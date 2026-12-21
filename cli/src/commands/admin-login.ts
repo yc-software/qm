@@ -2,7 +2,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { configPathInDir, loadConfigAt } from "../config.ts";
 import { CliError, note } from "../log.ts";
-import { deploymentSecretValue, isMissingOrPlaceholder, readEnvFile } from "../util.ts";
+import { adminGrantEntries, deploymentSecretValue, isMissingOrPlaceholder, readEnvFile } from "../util.ts";
 
 export function adminLoginUrl(options: {
   publicUrl: string;
@@ -33,10 +33,9 @@ export function adminLoginUrl(options: {
   }
   const admins = [
     ...new Set(
-      options.adminGrants.split(",").flatMap((entry) => {
-        const separator = entry.lastIndexOf(":");
-        const email = entry.slice(0, separator).trim().toLowerCase();
-        return entry.slice(separator + 1).trim() === "org_admin" &&
+      adminGrantEntries(options.adminGrants).flatMap((entry) => {
+        const email = entry.principal.toLowerCase();
+        return entry.role === "org_admin" &&
           email.length <= 254 &&
           /^[^@\s,;<>"]+@[^@\s,;<>"]+\.[^@\s,;<>"]+$/.test(email)
           ? [email]
@@ -68,16 +67,13 @@ export function adminLoginUrl(options: {
 export function runAdminLogin(options: { configPath?: string; envFile?: string; email?: string }): void {
   const configPath = options.configPath ?? configPathInDir(process.cwd());
   const loaded = configPath ? loadConfigAt(configPath) : undefined;
-  if (loaded && (!loaded.config.services.includes("portal") || !loaded.config.services.includes("admin"))) {
-    throw new CliError("admin-login requires the portal and admin services");
-  }
   const env = readEnvFile(options.envFile ?? join(loaded ? dirname(loaded.path) : process.cwd(), ".env"));
   const secretValue = (name: string): string | undefined => deploymentSecretValue(name, env.get(name));
   const config = loaded?.config;
   note(
     adminLoginUrl({
-      publicUrl: config?.publicUrl ?? secretValue("PORTAL_PUBLIC_URL") ?? "",
-      secret: secretValue(config?.secretEnv?.portal?.PORTAL_SESSION_SECRET ?? "PORTAL_SESSION_SECRET") ?? "",
+      publicUrl: config?.publicUrl ?? secretValue("PUBLIC_WEB_URL") ?? "",
+      secret: secretValue(config?.secretEnv?.core?.PORTAL_SESSION_SECRET ?? "PORTAL_SESSION_SECRET") ?? "",
       adminGrants:
         config?.env.core?.ADMIN_GRANTS ?? secretValue(config?.secretEnv?.core?.ADMIN_GRANTS ?? "ADMIN_GRANTS") ?? "",
       email: options.email,

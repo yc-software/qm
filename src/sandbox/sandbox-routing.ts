@@ -1,5 +1,10 @@
-import type { SandboxResources } from "./sandbox-resources.ts";
-import type { WorkspaceLayer } from "../types.ts";
+import { SANDBOX_BACKEND_NAMES } from "../../cli/src/sandbox-providers.ts";
+import type { SandboxResource, SandboxResources } from "./sandbox-resources.ts";
+import { RUN_TAG_ENV, takeLoadSample, withLoadProbe, type LoadSample } from "./load-probe.ts";
+import { traceElapsed } from "../../plugins/chassis/src/error-reporting.ts";
+import { bootTenant, tenancyBooted } from "../tenants/boot.ts";
+import { boundTenant } from "../tenants/context.ts";
+import type { ScopeId } from "../types.ts";
 import { swallow, swallowAs } from "../util/errors.ts";
 import {
   CapabilityUnsupportedError,
@@ -7,40 +12,72 @@ import {
   supportsBlobStaging,
   supportsProcessSessions,
   type AgentComputerProfile,
+  type AgentComputerSpec,
   type ExecOptions,
   type ExecResult,
   type ProvisionOptions,
   type Sandbox,
   type SandboxHandle,
   type StageOptions,
+  type StartProcessOptions,
   type TeardownOptions,
 } from "./sandbox.ts";
 
-export type SandboxBackendName =
-  | "sprites"
-  | "aws"
-  | "local"
-  | "smolmachines"
-  | "e2b"
-  | "modal"
-  | "porter"
-  | "agent37"
-  | "superserve"
-  | "do-managed-agents";
+const PRESSURE_RECORD_FULL60 = 75;
+const PRESSURE_CLEAR_FULL60 = 40;
+const LOAD_WRITE_INTERVAL_MS = 10_000;
+
+const tagged = (handle: SandboxHandle, o?: StartProcessOptions): StartProcessOptions | undefined =>
+  handle.runId ? { ...o, env: { ...o?.env, [RUN_TAG_ENV]: handle.runId } } : o;
+
+const createdSize = (
+  sample: LoadSample,
+  record: Pick<SandboxResource, "memoryGb" | "spec">,
+  live: AgentComputerSpec | undefined,
+): LoadSample => ({
+  ...sample,
+  memTotalMb:
+    (record.memoryGb ? record.memoryGb * 1024 : (record.spec?.memoryMb ?? live?.memoryMb)) || sample.memTotalMb,
+  diskTotalGb: record.spec?.diskGb || live?.diskGb || sample.diskTotalGb,
+});
+
+export type SandboxBackendName = (typeof SANDBOX_BACKEND_NAMES)[number];
+
+export type SandboxBackends = Record<string, Sandbox>;
 
 export class NoDefaultSandboxError extends Error {
   constructor() {
     super(
-      "this scope has no default sandbox; use sandbox list, create, set_default, then retry before reporting blocked",
+      "this scope has no default sandbox; get one as the sandbox tool describes, then retry before reporting blocked",
     );
   }
 }
 
 export interface RoutingSandboxOptions {
-  backends: Partial<Record<SandboxBackendName, Sandbox>>;
+  backends: SandboxBackends;
   defaultBackend: SandboxBackendName;
   resources: SandboxResources;
   onError?: (e: { category: string; code: string; message: string; scopeLabel?: string }) => void;
+}
+
+const TENANT_SEPARATED: ReadonlySet<string> = new Set<SandboxBackendName>([
+  "sprites",
+  "modal",
+  "superserve",
+  "local",
+  "aws",
+]);
+
+export function tenantMayUse(name: string): boolean {
+  if (TENANT_SEPARATED.has(name) || !tenancyBooted()) return true;
+  const tenant = boundTenant();
+  const boot = bootTenant();
+  return boot !== undefined && (tenant === undefined || tenant === boot);
+}
+
+export function requireTenantSeparation(name: string): void {
+  if (!tenantMayUse(name))
+    throw new Error(`sandbox backend ${name} does not keep tenants apart; only a single-tenant deployment can use it`);
 }
 
 export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
@@ -51,27 +88,54 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
     return s;
   })();
 
-  const backendFor = (name: SandboxBackendName): Sandbox => {
+  const backendFor = (name: string): Sandbox => {
+    requireTenantSeparation(name);
     const sandbox = backends[name];
     if (!sandbox) throw new Error(`sandbox backend unavailable: ${name}; refusing to use a substitute computer`);
     return sandbox;
   };
 
   const forHandle = (handle: SandboxHandle): Sandbox => {
+    requireTenantSeparation(handle.backend ?? defaultBackend);
     if (!handle.backend) return fallback;
-    const sandbox = backends[handle.backend as SandboxBackendName];
+    const sandbox = backends[handle.backend];
     if (!sandbox) throw new Error(`sandbox backend unavailable: ${handle.backend}`);
     return sandbox;
   };
 
-  const useHandle = <T>(handle: SandboxHandle, action: () => Promise<T>): Promise<T> =>
-    handle.resourceId ? resources.use(handle.resourceId, action) : action();
+  const useHandle = <T>(handle: SandboxHandle, action: () => Promise<T>, lock?: "shared"): Promise<T> =>
+    handle.resourceId ? resources.use(handle.resourceId, action, lock) : action();
 
-  async function computerTarget(scopeId: string) {
-    const resource = await resources.resolve(scopeId);
+  const resourceFor = (scopeId: string, sandboxId: string | undefined) =>
+    sandboxId !== undefined ? resources.get(sandboxId) : resources.resolve(scopeId);
+
+  async function computerTarget(scopeId: string, sandboxId?: string) {
+    const resource = await resourceFor(scopeId, sandboxId);
     if (!resource) throw new NoDefaultSandboxError();
-    return { sandbox: backendFor(resource.backend), scopeId: resource.backingScopeId, resourceId: resource.id };
+    return {
+      sandbox: backendFor(resource.backend),
+      scopeId: resource.backingScopeId,
+      resourceId: resource.id,
+      memoryGb: resource.memoryGb,
+    };
   }
+
+  const pressureEpisodes = new Set<string>();
+  const loadWrites = new Map<string, number>();
+  const notePressure = (resourceId: string, handle: SandboxHandle, sample: LoadSample): void => {
+    const io = sample.ioFull60;
+    if (io !== null && io >= PRESSURE_RECORD_FULL60 && !pressureEpisodes.has(resourceId)) {
+      pressureEpisodes.add(resourceId);
+      opts.onError?.({
+        category: "agent_computer",
+        code: "io_pressure_high",
+        message: `sandbox ${resourceId} (${handle.backend ?? defaultBackend}): io pressure full avg60=${io}% (load ${sample.load1}) — disk-bound work is stalling`,
+        ...(handle.scopeId ? { scopeLabel: handle.scopeId } : {}),
+      });
+    } else if (io === null || io < PRESSURE_CLEAR_FULL60) {
+      pressureEpisodes.delete(resourceId);
+    }
+  };
 
   const reportedGaps = new Set<string>();
   const requireCap = <K extends keyof Sandbox>(
@@ -105,39 +169,52 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
     profile: fallback.profile,
 
     async profileFor(scopeId: string, sandboxId?: string): Promise<AgentComputerProfile> {
-      const resource = sandboxId !== undefined ? await resources.get(sandboxId) : await resources.resolve(scopeId);
+      const resource = await resourceFor(scopeId, sandboxId);
       return resource ? backendFor(resource.backend).profile : fallback.profile;
     },
 
-    async provision(layers: WorkspaceLayer[], provOpts?: ProvisionOptions): Promise<SandboxHandle> {
-      const scope = provOpts?.routeScopeId ?? writableScope(layers);
-      const resource =
-        provOpts?.sandboxId !== undefined ? await resources.get(provOpts.sandboxId) : await resources.resolve(scope);
-      const backend = resource?.backend ?? defaultBackend;
+    async provision(scope: ScopeId, provOpts?: ProvisionOptions): Promise<SandboxHandle> {
+      const resource = await resourceFor(scope, provOpts?.sandboxId);
+      const backend = resource?.backend ?? (provOpts?.scratch ? await resources.defaultBackend() : defaultBackend);
       const sandbox = backendFor(backend);
-      const provision = async (targetLayers: WorkspaceLayer[]) => {
+      const provision = async (target: ScopeId, options = provOpts) => {
         try {
-          return await sandbox.provision(targetLayers, provOpts);
+          return await sandbox.provision(target, options);
         } catch (error) {
           if (error instanceof SandboxProvisionCleanupError) error.handle.backend = backend;
           throw error;
         }
       };
       if (provOpts?.scratch) {
-        const handle = await provision(layers);
+        const handle = await provision(scope);
         return { ...handle, backend, scopeId: scope };
       }
       if (!resource) throw new NoDefaultSandboxError();
-      const routedLayers = layers.map((layer) =>
-        layer.mode === "rw" ? { ...layer, scopeId: resource.backingScopeId } : layer,
-      );
-      const handle = await resources.use(resource.id, () => provision(routedLayers));
+      const sized = resource.memoryGb ? { ...provOpts, memoryGb: resource.memoryGb } : provOpts;
+      const handle = await resources.use(resource.id, () => provision(resource.backingScopeId, sized));
       return { ...handle, backend: resource.backend, scopeId: resource.ownerScopeId, resourceId: resource.id };
     },
 
-    run(handle, command, execOpts?: ExecOptions): Promise<ExecResult> {
-      const run = () => forHandle(handle).run(handle, command, execOpts);
-      return useHandle(handle, run);
+    async run(handle, command, execOpts?: ExecOptions): Promise<ExecResult> {
+      const resourceId = handle.resourceId;
+      if (!resourceId) return forHandle(handle).run(handle, command, execOpts);
+      const result = await resources.use(resourceId, () =>
+        forHandle(handle).run(handle, withLoadProbe(command, handle.runId), execOpts),
+      );
+      const { stdout, sample, commandMs } = takeLoadSample(result.stdout, Date.now());
+      if (commandMs !== undefined) traceElapsed("exec.command", commandMs);
+      if (!sample) return { ...result, stdout };
+      notePressure(resourceId, handle, sample);
+      if (sample.sampledAt - (loadWrites.get(resourceId) ?? 0) >= LOAD_WRITE_INTERVAL_MS) {
+        loadWrites.set(resourceId, sample.sampledAt);
+        await resources
+          .get(resourceId)
+          .then((record) =>
+            resources.recordLoad(resourceId, createdSize(sample, record, forHandle(handle).profile.spec)),
+          )
+          .catch(swallowAs("sandbox router: record load sample", undefined));
+      }
+      return { ...result, stdout, load: sample };
     },
     readFile(handle, relPath) {
       return useHandle(handle, () => forHandle(handle).readFile(handle, relPath));
@@ -160,54 +237,59 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
       const remove = () => forHandle(handle).removeDir(handle, relDir);
       return useHandle(handle, remove);
     },
-    removeDirAndList(handle, removeRelDir, listRelDir) {
-      return useHandle(handle, async () => {
-        const sandbox = forHandle(handle);
-        if (sandbox.removeDirAndList) return sandbox.removeDirAndList(handle, removeRelDir, listRelDir);
-        await sandbox.removeDir(handle, removeRelDir);
-        return sandbox
-          .listDir(handle, listRelDir)
-          .catch(swallowAs(`sandbox-routing: list ${listRelDir}`, [] as string[]));
-      });
-    },
     teardown(handle, tdOpts?: TeardownOptions): Promise<void> {
-      const action = () => forHandle(handle).teardown(handle, tdOpts);
-      return handle.resourceId
-        ? resources.use(
-            handle.resourceId,
-            action,
-            !!tdOpts?.destroy || (!tdOpts?.keepWarm && !!forHandle(handle).profile.parksOnTeardown),
-          )
-        : action();
+      const resourceId = handle.resourceId;
+      if (!resourceId) return forHandle(handle).teardown(handle, tdOpts);
+      if (tdOpts?.destroy) {
+        pressureEpisodes.delete(resourceId);
+        loadWrites.delete(resourceId);
+      }
+      const parks = !tdOpts?.destroy && !tdOpts?.keepWarm && !!forHandle(handle).profile.parksOnTeardown;
+      return resources.use(
+        resourceId,
+        async () => {
+          const held = parks && !!(await resources.get(resourceId)).holders?.length;
+          return forHandle(handle).teardown(handle, held ? { ...tdOpts, keepWarm: true } : tdOpts);
+        },
+        tdOpts?.destroy || parks ? "exclusive" : undefined,
+      );
     },
 
     ...(some(supportsProcessSessions)
       ? {
           startRegisteredProcess: (handle: SandboxHandle, command: string, register, o?) =>
-            useHandle(handle, async () => {
-              const sandbox = requireCap(forHandle(handle), "startProcess", handle.scopeId);
-              const started = await sandbox.startProcess(handle, command, o);
-              try {
-                await register(started.processId);
-              } catch (error) {
+            useHandle(
+              handle,
+              async () => {
+                const sandbox = requireCap(forHandle(handle), "startProcess", handle.scopeId);
+                const started = await sandbox.startProcess(handle, command, tagged(handle, o));
                 try {
-                  await requireCap(sandbox, "signalProcess", handle.scopeId).signalProcess(
-                    handle,
-                    started.processId,
-                    "KILL",
-                  );
-                } catch (cleanupError) {
-                  throw new AggregateError([error, cleanupError], "process registration failed and cleanup failed", {
-                    cause: cleanupError,
-                  });
+                  await register(started.processId);
+                } catch (error) {
+                  try {
+                    await requireCap(sandbox, "signalProcess", handle.scopeId).signalProcess(
+                      handle,
+                      started.processId,
+                      "KILL",
+                    );
+                  } catch (cleanupError) {
+                    throw new AggregateError([error, cleanupError], "process registration failed and cleanup failed", {
+                      cause: cleanupError,
+                    });
+                  }
+                  throw error;
                 }
-                throw error;
-              }
-              return started;
-            }),
+                return started;
+              },
+              "shared",
+            ),
           startProcess: (handle: SandboxHandle, command: string, o?) => {
             const start = () =>
-              requireCap(forHandle(handle), "startProcess", handle.scopeId).startProcess(handle, command, o);
+              requireCap(forHandle(handle), "startProcess", handle.scopeId).startProcess(
+                handle,
+                command,
+                tagged(handle, o),
+              );
             return useHandle(handle, start);
           },
           readProcess: (handle: SandboxHandle, id: string, o?) =>
@@ -238,8 +320,8 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
       : {}),
     ...(some((s) => typeof s.computerStatus === "function")
       ? {
-          computerStatus: async (scopeId: string) => {
-            const target = await computerTarget(scopeId);
+          computerStatus: async (scopeId: string, sandboxId?: string) => {
+            const target = await computerTarget(scopeId, sandboxId);
             const action = () => requireCap(target.sandbox, "computerStatus", scopeId).computerStatus(target.scopeId);
             return resources.use(target.resourceId, action);
           },
@@ -247,10 +329,11 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
       : {}),
     ...(some((s) => typeof s.restartComputer === "function")
       ? {
-          restartComputer: async (scopeId: string) => {
-            const target = await computerTarget(scopeId);
-            const action = () => requireCap(target.sandbox, "restartComputer", scopeId).restartComputer(target.scopeId);
-            return resources.use(target.resourceId, action, true);
+          restartComputer: async (scopeId: string, _memoryGb?: number, sandboxId?: string) => {
+            const target = await computerTarget(scopeId, sandboxId);
+            const action = () =>
+              requireCap(target.sandbox, "restartComputer", scopeId).restartComputer(target.scopeId, target.memoryGb);
+            return resources.use(target.resourceId, action, "exclusive");
           },
         }
       : {}),
@@ -287,10 +370,6 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
   return router;
 }
 
-const writableScope = (layers: WorkspaceLayer[]): string =>
-  (layers.find((l) => l.mode === "rw") ?? layers[0])?.scopeId ?? "default";
-
 const swallowReap = swallowAs("sandbox-router: reapDeepIdle on a backend", { reaped: 0 });
 
-const constructed = (backends: Partial<Record<SandboxBackendName, Sandbox>>): Sandbox[] =>
-  Object.values(backends).filter((s): s is Sandbox => !!s);
+const constructed = (backends: SandboxBackends): Sandbox[] => Object.values(backends).filter((s): s is Sandbox => !!s);

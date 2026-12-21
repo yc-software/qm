@@ -1,7 +1,8 @@
 import { reportBackendError } from "../../plugins/chassis/src/error-reporting.ts";
 import { errorAlreadyReported, markErrorReported } from "../util/errors.ts";
+import { isProviderDecision } from "../core/turn-error.ts";
 import type { ScopeId } from "../types.ts";
-import { createTimestampedEventSink } from "./scoped-event-sink.ts";
+import { ambientTenant, boundTenant, type Tenant } from "../tenants/context.ts";
 
 export interface ErrorEvent {
   ts: number;
@@ -13,33 +14,38 @@ export interface ErrorEvent {
 }
 
 export interface ErrorLog {
-  record(e: Omit<ErrorEvent, "ts">, error?: unknown): void;
+  record(t: Tenant, e: Omit<ErrorEvent, "ts">, error?: unknown): void;
   flush(): Promise<void>;
-  list(opts?: { scopeId?: string; sessionId?: string; limit?: number; offset?: number }): Promise<ErrorEvent[]>;
-  count(opts?: { scopeId?: string; sessionId?: string }): Promise<number>;
+  list(
+    t: Tenant,
+    opts?: { scopeId?: string; sessionId?: string; limit?: number; offset?: number },
+  ): Promise<ErrorEvent[]>;
+  count(t: Tenant, opts?: { scopeId?: string; sessionId?: string }): Promise<number>;
 }
 
-const MAX = 5000;
+function reportErrorEvent(event: Omit<ErrorEvent, "ts">, error?: unknown): void {
+  if (errorAlreadyReported(error)) return;
+  if (!isProviderDecision(error))
+    reportBackendError(error ?? new Error(event.message), `${event.category}:${event.code}`, { ...event });
+  markErrorReported(error);
+}
 
-export function createErrorLog(): ErrorLog {
-  const sink = createTimestampedEventSink<ErrorEvent>({ max: MAX, defaultLimit: 200, equalityFields: ["sessionId"] });
-  return {
-    record: sink.record,
-    flush: async () => {},
-    list: (opts = {}) => sink.list(opts),
-    count: async (opts = {}) => (await sink.list({ ...opts, limit: MAX })).length,
-  };
+export function recordErrorInBinding(
+  errors: Pick<ErrorLog, "record"> | undefined,
+  event: Omit<ErrorEvent, "ts">,
+  error?: unknown,
+): void {
+  if (!errors) return;
+  if (boundTenant() === undefined) reportErrorEvent(event, error);
+  else errors.record(ambientTenant(), event, error);
 }
 
 export function withErrorReporting(store: ErrorLog): ErrorLog {
   return {
     ...store,
-    record(event, error) {
-      if (!errorAlreadyReported(error)) {
-        reportBackendError(error ?? new Error(event.message), `${event.category}:${event.code}`, { ...event });
-        markErrorReported(error);
-      }
-      store.record(event);
+    record(tenant, event, error) {
+      reportErrorEvent(event, error);
+      store.record(tenant, event);
     },
   };
 }

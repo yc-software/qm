@@ -1,32 +1,31 @@
 import "./run-availability.ts";
-import { test, before } from "node:test";
+import { takeSignals } from "./support/build-app.ts";
+import { after, test } from "node:test";
 import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
-import { applyPgMigrations, migrateRegisteredPgSchemas, registeredPgMigrations } from "../src/persistence/pg-pool.ts";
+import pg from "pg";
 import { PARALLEL_EXCEPTION_QUERY } from "../src/deployment/postdeploy-smoke.ts";
-import { createPostgresSessionStore, rowToSession } from "../src/sessions/postgres-session-store.ts";
-import { SECURITY_SCREEN_STEP } from "../src/security/security-posture.ts";
+import { createPostgresUserStore } from "../src/identity/user-store.ts";
+import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
+import { migrateDatabase } from "../src/persistence/pg-pool.ts";
+import { rowToSession } from "../src/sessions/session-rows.ts";
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
-import { scopeId, type Principal, type TurnRequest, type TurnResult } from "../src/types.ts";
+import { scopeId, type Principal, type TurnRequest, type TurnResult, personalScope } from "../src/types.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import { assertLateJoinerScopes, assertLeanListing } from "./support/participant-scopes.ts";
 import { assertParticipantSessionParity } from "./support/participant-session-parity.ts";
 import { assertSpendRollupParity } from "./support/spend-rollup-parity.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
+import { testTenant } from "./support/test-tenant.ts";
 
-const URL = process.env.DATABASE_URL;
-const skip = URL ? false : "set DATABASE_URL (a Postgres) to run the Postgres store tests";
+const URL = testDatabaseUrl();
+const raw = new pg.Pool({ connectionString: URL });
+after(() => raw.end());
 
-before(async () => {
-  if (!URL) return;
-  const pg = (await import("pg")).default;
-  const p = new pg.Pool({ connectionString: URL });
-  await p.query("DROP TABLE IF EXISTS qm_schema_migrations CASCADE");
-  await p.query(
-    "DROP TABLE IF EXISTS session_spend_days, session_spend_dirty, sessions, items, participants, session_leases, session_llm_requests, session_pins, runs, tool_calls CASCADE",
-  );
-  await p.end();
-});
+type PgSessions = ReturnType<typeof createPostgresSessionStore>;
+const summaryOf = async (store: PgSessions, scope: Parameters<PgSessions["scopeSessionSummaries"]>[0], id: string) =>
+  (await store.scopeSessionSummaries(scope, false, { limit: 500 })).find((r) => r.id === id)!;
 
 const actor: Principal = { id: "internal:U1", type: "internal" };
 const turn = (text: string): OrchestratorInput => ({
@@ -36,11 +35,30 @@ const turn = (text: string): OrchestratorInput => ({
   text,
 });
 
+test("sessions inherit the origin of their nearest automated ancestor ", async () => {
+  {
+    const store = createPostgresSessionStore(URL);
+    const run = randomUUID();
+    const scope = scopeId("channel", "C1");
+    const cron = await store.getOrCreateByThread(`agent:main:cron:${run}`, "channel", scope);
+    const child = await store.getOrCreateByThread(`subagent:${run}:1`, "channel", scope);
+    const grandchild = await store.getOrCreateByThread(`subagent:${run}:2`, "channel", scope);
+    const orphan = await store.getOrCreateByThread(`subagent:${run}:3`, "channel", scope);
+    await store.setParentSession(child.id, cron.id);
+    await store.setParentSession(grandchild.id, child.id);
+    await store.setParentSession(orphan.id, `missing-${run}`);
+    const origin = async (id: string) => store.inheritedOrigin((await store.get(id))!);
+    assert.equal(await origin(grandchild.id), "cron");
+    assert.equal(await origin(cron.id), "cron");
+    assert.equal(await origin(orphan.id), "conversation");
+  }
+});
+
 test("pg session row mapping ignores incomplete fork provenance", () => {
   const session = rowToSession({
     id: "fork",
     type: "dm",
-    scope_id: "personal:U1",
+    scope_id: personalScope("U1"),
     thread_ref: "thread",
     created_at: 1,
     forked_from_session_id: "source",
@@ -50,108 +68,35 @@ test("pg session row mapping ignores incomplete fork provenance", () => {
   assert.equal(session.forkBoundarySeq, undefined);
 });
 
-test("pg session store: fork provenance survives a store restart", { skip }, async () => {
-  const first = createPostgresSessionStore(URL!);
+test("pg session store: fork provenance survives a store restart", async () => {
+  const first = createPostgresSessionStore(URL);
   const session = await first.getOrCreateByThread("fork-provenance", "dm", scopeId("personal", "U1"));
   await first.updateForkProvenance(session.id, {
     forkedFrom: { sessionId: "source-session", title: "Original" },
     forkBoundarySeq: 4,
   });
-  const restarted = createPostgresSessionStore(URL!);
+  const restarted = createPostgresSessionStore(URL);
   const loaded = await restarted.get(session.id);
   assert.deepEqual(loaded?.forkedFrom, { sessionId: "source-session", title: "Original" });
   assert.equal(loaded?.forkBoundarySeq, 4);
 });
 
-test("pg session store: getForParticipant returns exactly the row listByParticipant returns", { skip }, async () => {
-  await assertParticipantSessionParity(createPostgresSessionStore(URL!), `pg-parity-${randomUUID()}`);
+test("pg session store: getForParticipant returns exactly the row listByParticipant returns", async () => {
+  await assertParticipantSessionParity(createPostgresSessionStore(URL), `pg-parity-${randomUUID()}`);
 });
 
-test("pg participant presence checks seek into the visible history window", { skip }, async (t) => {
-  const store = createPostgresSessionStore(URL!);
-  const owner = `window-${randomUUID()}`;
-  const session = await store.getOrCreateByThread(owner, "channel", scopeId("channel", owner));
-  const pg = (await import("pg")).default;
-  const raw = new pg.Pool({ connectionString: URL });
-  try {
-    await raw.query(
-      `INSERT INTO items(tenant_id, session_id, seq, kind, body, created_at)
-       SELECT qm_tenant_id(), $1, n, 'UserMessage', '{"text":"window fixture"}', to_timestamp(n * 10 / 1000.0)
-         FROM generate_series(0, 3999) n`,
-      [session.id],
-    );
-    await raw.query("ANALYZE items");
-    await store.addParticipant(session.id, owner);
-    const captured: { text: string; values: unknown[] }[] = [];
-    const execute = pg.Client.prototype.query;
-    t.mock.method(pg.Client.prototype, "query", function (this: InstanceType<typeof pg.Client>, ...args: unknown[]) {
-      const config = args[0] as { text?: string; values?: unknown[] } | string;
-      const text = typeof config === "string" ? config : config.text;
-      if (text?.includes("AS has_entries")) {
-        captured.push({ text, values: typeof config === "string" ? (args[1] as unknown[]) : (config.values ?? []) });
-      }
-      return Reflect.apply(execute, this, args);
-    });
-    await store.listByParticipant(owner);
-    await store.getForParticipant(session.id, owner);
-    t.mock.restoreAll();
-    assert.equal(captured.length, 2);
-
-    const windows = [
-      { fromSeq: 4000, toSeq: null, from: 0, to: null, visible: [] },
-      { fromSeq: 0, toSeq: 1, from: 40000, to: 40000, visible: [0] },
-      { fromSeq: null, toSeq: null, from: 40000, to: null, visible: [] },
-      { fromSeq: null, toSeq: null, from: 0, to: 10, visible: [0] },
-      { fromSeq: 3998, toSeq: null, from: 40000, to: 39990, visible: [3998] },
-      { fromSeq: null, toSeq: 2, from: 10, to: 0, visible: [1] },
-      { fromSeq: 2, toSeq: 2, from: 0, to: null, visible: [] },
-    ];
-    type Plan = { "Relation Name"?: string; "Rows Removed by Filter"?: number; Plans?: Plan[] };
-    const rejectedEntries = (plan: Plan): number =>
-      (plan["Relation Name"] === "items" ? (plan["Rows Removed by Filter"] ?? 0) : 0) +
-      (plan.Plans ?? []).reduce((sum, child) => sum + rejectedEntries(child), 0);
-    for (const window of windows) {
-      await raw.query(
-        `UPDATE participants SET valid_from_seq=$3, valid_to_seq=$4, valid_from=$5, valid_to=$6
-          WHERE session_id=$1 AND principal_id=$2`,
-        [session.id, owner, window.fromSeq, window.toSeq, window.from, window.to],
-      );
-      assert.deepEqual(
-        (await store.visibleEntries(session.id, owner)).map((entry) => entry.seq),
-        window.visible,
-      );
-      assert.equal((await store.listByParticipant(owner))[0]!.hasEntries, window.visible.length > 0);
-      assert.equal((await store.getForParticipant(session.id, owner))!.hasEntries, window.visible.length > 0);
-      if (window.fromSeq === null ? window.toSeq !== null : window.toSeq === null && window.to !== null) continue;
-      for (const query of captured) {
-        const result = await raw.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${query.text}`, query.values);
-        const rejected = rejectedEntries(result.rows[0]["QUERY PLAN"][0].Plan);
-        assert.ok(
-          rejected < 32,
-          `presence check rejected ${rejected} historical entries for ${JSON.stringify(window)}`,
-        );
-      }
-    }
-  } finally {
-    t.mock.restoreAll();
-    await raw.end();
-  }
-});
-
-test("pg participant activity uses the latest user entry, including overheard entries", { skip }, async () => {
+test("pg participant activity uses the latest user entry, including overheard entries", async () => {
   let at = 1_000;
-  const store = createPostgresSessionStore(URL!, { now: () => at });
+  const store = createPostgresSessionStore(URL, { now: () => at });
   const owner = `activity-${randomUUID()}`;
   const scope = scopeId("personal", owner);
   const session = await store.getOrCreateByThread(owner, "dm", scope);
   await store.addParticipant(session.id, owner);
-  const { lease } = await store.acquireLease(session.id);
-  assert.ok(lease);
+  const writer = { sessionId: session.id };
   at = 300_000;
-  await store.append(lease, { type: "user", payload: { text: "overheard", overheard: true }, scopeLabel: scope });
+  await store.append(writer, { kind: "UserMessage", text: "overheard", body: { overheard: true } });
   at = 500_000;
-  await store.append(lease, { type: "assistant", payload: { text: "later reply" }, scopeLabel: scope });
-  await store.releaseLease(lease);
+  await store.append(writer, { kind: "AgentMessage", text: "later reply" });
   at = 400_000;
   const empty = await store.getOrCreateByThread(`${owner}-empty`, "dm", scope);
   await store.addParticipant(empty.id, owner);
@@ -166,17 +111,15 @@ test("pg participant activity uses the latest user entry, including overheard en
   assert.deepEqual(await store.listByParticipant(owner, { limit: 0 }), []);
 });
 
-test("pg session store: spendRollup matches the memory rollup row for row", { skip }, async () => {
-  await assertSpendRollupParity((now) => createPostgresSessionStore(URL!, { now }), `pg-spend-${randomUUID()}`);
+test("pg session store: spendRollup matches the memory rollup row for row", async () => {
+  await assertSpendRollupParity((now) => createPostgresSessionStore(URL, { now }), `pg-spend-${randomUUID()}`);
 });
 
-test("pg saved spend refreshes changed days and preserves live attribution", { skip }, async () => {
+test("pg saved spend refreshes changed days and preserves live attribution", async () => {
   const day = 86_400_000;
   const base = Date.UTC(2024, 0, 1);
   let at = base + 123;
-  const store = createPostgresSessionStore(URL!, { now: () => at });
-  const pg = (await import("pg")).default;
-  const raw = new pg.Pool({ connectionString: URL });
+  const store = createPostgresSessionStore(URL, { now: () => at });
   const scope = scopeId("personal", `saved-${randomUUID()}`);
   const session = await store.getOrCreateByThread(scope, "dm", scope);
   const range = { from: base, to: base + 2 * day };
@@ -190,63 +133,64 @@ test("pg saved spend refreshes changed days and preserves live attribution", { s
     });
   const read = async () => (await store.spendReport!(range)).rows;
   const check = async () => assert.deepEqual(await read(), await store.spendRollup(range));
-  try {
-    const first = await bill();
-    await check();
-    await store.refreshSpendRollup!();
-    await check();
-    at += 1_000;
-    await bill();
-    assert.equal((await read())[0]!.calls, 1);
-    assert.equal((await store.spendReport!(range)).asOf, base + 123);
-    await store.refreshSpendRollup!();
-    await check();
-    assert.equal((await read())[0]!.calls, 2);
-    const restarted = createPostgresSessionStore(URL!, { now: () => at });
-    assert.deepEqual((await restarted.spendReport!(range)).rows, await read());
+  const first = await bill();
+  await check();
+  await store.refreshSpendRollup!();
+  await check();
+  at += 1_000;
+  await bill();
+  assert.equal((await read())[0]!.calls, 1);
+  assert.equal((await store.spendReport!(range)).asOf, base + 123);
+  await store.refreshSpendRollup!();
+  await check();
+  assert.equal((await read())[0]!.calls, 2);
+  const restarted = createPostgresSessionStore(URL, { now: () => at });
+  assert.deepEqual((await restarted.spendReport!(range)).rows, await read());
 
-    await raw.query("UPDATE session_llm_requests SET created_at = $2, model = 'moved', usage_json = $3 WHERE id = $1", [
-      first.id,
-      base + day + 1,
-      JSON.stringify({ input: 1, costUsd: 2 }),
-    ]);
-    await store.refreshSpendRollup!();
-    await check();
-    assert.equal((await read()).length, 2);
-    const parent = await store.getOrCreateByThread(`cron:${randomUUID()}`, "dm", scope);
-    await store.setParentSession(session.id, parent.id);
-    await store.refreshSpendRollup!();
-    await check();
-    assert.ok((await read()).every((r) => r.origin === "cron"));
-    await raw.query("UPDATE sessions SET scope_id = $2 WHERE id = $1", [session.id, "personal:saved-moved"]);
-    await store.refreshSpendRollup!();
-    await check();
-    assert.ok((await read()).every((r) => r.scopeId === "personal:saved-moved"));
-    await store.deleteSession(parent.id);
-    await store.refreshSpendRollup!();
-    await check();
-    assert.ok((await read()).every((r) => r.origin === "conversation"));
-    const partial = { from: base + 124, to: base + day };
-    assert.deepEqual((await store.spendReport!(partial)).rows, await store.spendRollup(partial));
-    await store.deleteSession(session.id);
-    await store.refreshSpendRollup!();
-    assert.deepEqual(await read(), []);
-    assert.equal(
-      (await raw.query("SELECT jsonb_array_length(rows) AS n FROM session_spend_days WHERE day = $1", [base / day]))
-        .rows[0].n,
-      0,
-    );
-  } finally {
-    await raw.end();
-  }
+  await raw.query("UPDATE session_llm_requests SET created_at = $2, model = 'moved', usage_json = $3 WHERE id = $1", [
+    first.id,
+    base + day + 1,
+    '{"input": 1, "costUsd": -2}',
+  ]);
+  await raw.query("DELETE FROM qm_schema_migrations WHERE id = 'migrations/0049-zero-negative-request-cost'");
+  await migrateDatabase(URL);
+  await store.refreshSpendRollup!();
+  await check();
+  assert.equal((await read()).length, 2);
+  assert.ok((await read()).every((r) => r.costUsd >= 0));
+  const parent = await store.getOrCreateByThread(`cron:${randomUUID()}`, "dm", scope);
+  await store.setParentSession(session.id, parent.id);
+  await store.refreshSpendRollup!();
+  await check();
+  assert.ok((await read()).every((r) => r.origin === "cron"));
+  await raw.query("UPDATE sessions SET scope_id = $2 WHERE id = $1", [session.id, personalScope("saved-moved")]);
+  await store.refreshSpendRollup!();
+  await check();
+  assert.ok((await read()).every((r) => r.scopeId === personalScope("saved-moved")));
+  await store.deleteSession(parent.id);
+  await store.refreshSpendRollup!();
+  await check();
+  assert.ok((await read()).every((r) => r.origin === "conversation"));
+  const partial = { from: base + 124, to: base + day };
+  assert.deepEqual((await store.spendReport!(partial)).rows, await store.spendRollup(partial));
+  const unsaved = { from: base, to: base + 3 * day };
+  at = base + 2 * day;
+  await bill();
+  assert.deepEqual((await store.spendReport!(unsaved)).rows, await store.spendRollup(unsaved));
+  await store.deleteSession(session.id);
+  await store.refreshSpendRollup!();
+  assert.deepEqual(await read(), []);
+  assert.equal(
+    (await raw.query("SELECT jsonb_array_length(rows) AS n FROM session_spend_days WHERE day = $1", [base / day]))
+      .rows[0].n,
+    0,
+  );
 });
 
-test("pg spend refresh keeps concurrent writes pending and failures preserve the last report", { skip }, async () => {
+test("pg spend refresh keeps concurrent writes pending and failures preserve the last report", async () => {
   const base = Date.UTC(2025, 0, 1);
   const range = { from: base, to: base + 86_400_000 };
-  const store = createPostgresSessionStore(URL!, { now: () => base + 123 });
-  const pg = (await import("pg")).default;
-  const raw = new pg.Pool({ connectionString: URL });
+  const store = createPostgresSessionStore(URL, { now: () => base + 123 });
   const scope = scopeId("personal", `race-${randomUUID()}`);
   const session = await store.getOrCreateByThread(scope, "dm", scope);
   const bill = () =>
@@ -320,146 +264,120 @@ test("pg spend refresh keeps concurrent writes pending and failures preserve the
   } finally {
     pg.Client.prototype.query = query;
     Date.now = wallClock;
-    await raw.end();
   }
 });
 
-test(
-  "pg spend refresh takes the newest dirty day, then the stalest days, at least two per pass",
-  { skip },
-  async (t) => {
-    const pg = (await import("pg")).default;
-    const admin = new pg.Pool({ connectionString: URL });
-    const schema = `spend_order_${randomUUID().replaceAll("-", "")}`;
-    await admin.query(`CREATE SCHEMA ${schema}`);
-    const url = new globalThis.URL(URL!);
-    url.searchParams.set("options", `-c search_path=${schema}`);
-    const day = 86_400_000;
-    const base = Date.UTC(2025, 5, 1);
-    let clock = base + 3 * day;
-    let at = base;
-    let elapsed = 0;
-    let slow = false;
-    const store = createPostgresSessionStore(url.toString(), {
-      now: () => {
-        if (slow) elapsed += 10_000;
-        return at;
-      },
+test("pg spend refresh takes the newest dirty day, then the stalest days, at least two per pass", async (t) => {
+  const url = testDatabaseUrl();
+  const day = 86_400_000;
+  const base = Date.UTC(2025, 5, 1);
+  let clock = base + 3 * day;
+  let at = base;
+  let elapsed = 0;
+  let slow = false;
+  const store = createPostgresSessionStore(url.toString(), {
+    now: () => {
+      if (slow) elapsed += 10_000;
+      return at;
+    },
+  });
+  const raw = new pg.Pool({ connectionString: url.toString() });
+  t.after(() => raw.end());
+  const scope = scopeId("personal", "spend-order");
+  const session = await store.getOrCreateByThread("spend-order", "dm", scope);
+  const bill = async (offset: number) => {
+    at = base + offset * day;
+    await store.recordLlmRequest(session.id, {
+      turnSeq: null,
+      step: 0,
+      model: "order",
+      scopeLabel: scope,
+      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, costUsd: 1 },
     });
-    const raw = new pg.Pool({ connectionString: url.toString() });
-    const scope = scopeId("personal", "spend-order");
-    const session = await store.getOrCreateByThread("spend-order", "dm", scope);
-    const bill = async (offset: number) => {
-      at = base + offset * day;
-      await store.recordLlmRequest(session.id, {
-        turnSeq: null,
-        step: 0,
-        model: "order",
-        scopeLabel: scope,
-        usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, costUsd: 1 },
-      });
-      at = clock;
-    };
-    const slowPass = async () => {
-      clock += 60_000;
-      at = clock;
-      slow = true;
-      await store.refreshSpendRollup!();
-      slow = false;
-    };
-    const pending = async () =>
-      (await raw.query("SELECT DISTINCT day FROM session_spend_dirty WHERE day IS NOT NULL ORDER BY day")).rows.map(
-        (r) => Number(r.day) - base / day,
+    at = clock;
+  };
+  const slowPass = async () => {
+    clock += 60_000;
+    at = clock;
+    slow = true;
+    await store.refreshSpendRollup!();
+    slow = false;
+  };
+  const pending = async () =>
+    (await raw.query("SELECT DISTINCT day FROM session_spend_dirty WHERE day IS NOT NULL ORDER BY day")).rows.map(
+      (r) => Number(r.day) - base / day,
+    );
+  for (const offset of [0, 1, 2, 3]) {
+    await bill(offset);
+    at = base + offset * day;
+    await store.refreshSpendRollup!();
+  }
+  for (const offset of [0, 1, 2, 3]) await bill(offset);
+  t.mock.method(Date, "now", () => elapsed);
+  await slowPass();
+  assert.deepEqual(await pending(), [1, 2]);
+  await bill(2);
+  await bill(3);
+  await slowPass();
+  assert.deepEqual(await pending(), [2]);
+  await slowPass();
+  assert.deepEqual(await pending(), []);
+  clock = base + 10 * day;
+  for (const offset of [0, 1, 2]) await bill(offset);
+  await slowPass();
+  assert.deepEqual(await pending(), [1]);
+});
+
+test("pg saved spend resolves session changes after commit and preserves non-finite legacy costs", async () => {
+  const base = Date.UTC(2025, 2, 1);
+  let at = base + 123;
+  const range = { from: base, to: base + 86_400_000 };
+  const store = createPostgresSessionStore(URL, { now: () => at });
+  const editor = await raw.connect();
+  const scope = scopeId("personal", `commit-${randomUUID()}`);
+  const session = await store.getOrCreateByThread(scope, "dm", scope);
+  try {
+    await store.refreshSpendRollup!();
+    await editor.query("BEGIN");
+    await editor.query("UPDATE sessions SET origin = 'cron' WHERE id = $1", [session.id]);
+    await store.recordLlmRequest(session.id, {
+      turnSeq: null,
+      step: 0,
+      model: "commit",
+      scopeLabel: scope,
+      usage: { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 1, costUsd: 1 },
+    });
+    await store.refreshSpendRollup!();
+    assert.equal((await store.spendReport!(range)).rows[0]!.origin, "conversation");
+    await editor.query("COMMIT");
+    at += 1_000;
+    assert.ok((await store.spendReport!(range)).asOf! < at);
+    await store.refreshSpendRollup!();
+    assert.deepEqual((await store.spendReport!(range)).rows, await store.spendRollup(range));
+    assert.equal((await store.spendReport!(range)).rows[0]!.origin, "cron");
+    for (const cost of ["NaN", "Infinity", "-Infinity"]) {
+      await raw.query(
+        "INSERT INTO session_llm_requests(id, session_id, step, model, scope_label, created_at, usage_json) VALUES ($1,$2,0,$3,$4,$5,$6)",
+        [randomUUID(), session.id, cost, scope, base, JSON.stringify({ costUsd: cost })],
       );
-    try {
-      for (const offset of [0, 1, 2, 3]) {
-        await bill(offset);
-        at = base + offset * day;
-        await store.refreshSpendRollup!();
-      }
-      for (const offset of [0, 1, 2, 3]) await bill(offset);
-      t.mock.method(Date, "now", () => elapsed);
-      await slowPass();
-      assert.deepEqual(await pending(), [1, 2]);
-      await bill(2);
-      await bill(3);
-      await slowPass();
-      assert.deepEqual(await pending(), [2]);
-      await slowPass();
-      assert.deepEqual(await pending(), []);
-      clock = base + 10 * day;
-      for (const offset of [0, 1, 2]) await bill(offset);
-      await slowPass();
-      assert.deepEqual(await pending(), [1]);
-    } finally {
-      await raw.end();
-      await admin.query(`DROP SCHEMA ${schema} CASCADE`);
-      await admin.end();
     }
-  },
-);
+    await store.refreshSpendRollup!();
+    assert.deepEqual((await store.spendReport!(range)).rows, await store.spendRollup(range));
+    assert.ok(Number.isNaN((await store.spendReport!(range)).rows.find((r) => r.model === "NaN")!.costUsd));
+  } finally {
+    await editor.query("ROLLBACK");
+    editor.release();
+    await store.deleteSession(session.id);
+  }
+});
 
-test(
-  "pg saved spend resolves session changes after commit and preserves non-finite legacy costs",
-  { skip },
-  async () => {
-    const base = Date.UTC(2025, 2, 1);
-    let at = base + 123;
-    const range = { from: base, to: base + 86_400_000 };
-    const store = createPostgresSessionStore(URL!, { now: () => at });
-    const pg = (await import("pg")).default;
-    const raw = new pg.Pool({ connectionString: URL });
-    const editor = await raw.connect();
-    const scope = scopeId("personal", `commit-${randomUUID()}`);
-    const session = await store.getOrCreateByThread(scope, "dm", scope);
-    try {
-      await store.refreshSpendRollup!();
-      await editor.query("BEGIN");
-      await editor.query("UPDATE sessions SET origin = 'cron' WHERE id = $1", [session.id]);
-      await store.recordLlmRequest(session.id, {
-        turnSeq: null,
-        step: 0,
-        model: "commit",
-        scopeLabel: scope,
-        usage: { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 1, costUsd: 1 },
-      });
-      await store.refreshSpendRollup!();
-      assert.equal((await store.spendReport!(range)).rows[0]!.origin, "conversation");
-      await editor.query("COMMIT");
-      at += 1_000;
-      assert.ok((await store.spendReport!(range)).asOf! < at);
-      await store.refreshSpendRollup!();
-      assert.deepEqual((await store.spendReport!(range)).rows, await store.spendRollup(range));
-      assert.equal((await store.spendReport!(range)).rows[0]!.origin, "cron");
-      for (const cost of ["NaN", "Infinity", "-Infinity"]) {
-        await raw.query(
-          "INSERT INTO session_llm_requests(id, session_id, step, model, scope_label, created_at, usage_json) VALUES ($1,$2,0,$3,$4,$5,$6)",
-          [randomUUID(), session.id, cost, scope, base, JSON.stringify({ costUsd: cost })],
-        );
-      }
-      await store.refreshSpendRollup!();
-      assert.deepEqual((await store.spendReport!(range)).rows, await store.spendRollup(range));
-      assert.ok(Number.isNaN((await store.spendReport!(range)).rows.find((r) => r.model === "NaN")!.costUsd));
-    } finally {
-      await editor.query("ROLLBACK");
-      editor.release();
-      await store.deleteSession(session.id);
-      await raw.end();
-    }
-  },
-);
-
-test("pg spend indexes preserve legacy and unusual requests through migration and later writes", { skip }, async () => {
+test("pg spend rollup handles unusual usage rows and later writes", async () => {
   const at = Date.UTC(2022, 0, 1);
-  const store = createPostgresSessionStore(URL!, { now: () => at });
+  const store = createPostgresSessionStore(URL, { now: () => at });
   const session = await store.getOrCreateByThread("spend-index", "dm", scopeId("personal", "USPENDINDEX"));
-  const pg = (await import("pg")).default;
-  const raw = new pg.Pool({ connectionString: URL });
   const usage = { input: 10, output: 2, cacheRead: 3, cacheWrite: 4, totalTokens: 19, costUsd: 0.5 };
   const wideModel = Array.from({ length: 100 }, () => randomUUID()).join("");
   const wideUsage = { ...usage, legacyDetail: wideModel };
-  const deeplyNestedUsage =
-    JSON.stringify(usage).slice(0, -1) + ',"detail":' + "[".repeat(20_000) + "0" + "]".repeat(20_000) + "}";
   const insert = async (id: string, model: string, json: string | null, when = at, sessionId = session.id) => {
     await raw.query(
       "INSERT INTO session_llm_requests(id, session_id, step, model, scope_label, created_at, usage_json) VALUES ($1,$2,0,$3,$4,$5,$6)",
@@ -468,10 +386,6 @@ test("pg spend indexes preserve legacy and unusual requests through migration an
   };
   const range = { from: at, to: at + 1 };
   try {
-    await raw.query("DROP INDEX session_llm_requests_spend, session_llm_requests_spend_wide");
-    await raw.query(
-      "DELETE FROM qm_schema_migrations WHERE id IN ('sessions/store/0020-spend-usage-json', 'sessions/store/0020-spend-usage-json-size', 'sessions/store/0020-spend-usage-json-size-plpgsql', 'sessions/store/0021-spend-covering-index')",
-    );
     await insert("spend-index-normal", "normal", JSON.stringify(usage));
     await insert("spend-index-wide", wideModel, JSON.stringify(wideUsage));
     await insert("spend-index-null", "null", null);
@@ -485,16 +399,7 @@ test("pg spend indexes preserve legacy and unusual requests through migration an
       at,
       "missing-spend-session",
     );
-    await insert("spend-index-unicode", "bad-unicode", JSON.stringify({ ...usage, detail: "\u0000" }), at - 1);
     await insert("spend-index-fraction", "fraction", JSON.stringify({ ...usage, input: 0.5 }), at - 1);
-    await insert("spend-index-overflow", "overflow", JSON.stringify({ ...usage, input: 1e308 }), at - 1);
-    await insert("spend-index-deep-history", "deep-history", deeplyNestedUsage, at - 2);
-    await migrateRegisteredPgSchemas(URL!);
-    const indexes = await raw.query(
-      "SELECT indexrelid::regclass::text AS name, indisvalid, indisready FROM pg_index WHERE indexrelid IN ('session_llm_requests_spend'::regclass, 'session_llm_requests_spend_wide'::regclass)",
-    );
-    assert.equal(indexes.rows.length, 2);
-    assert.ok(indexes.rows.every((r) => r.indisvalid && r.indisready));
     const read = async () => (await store.spendRollup(range)).filter((r) => r.scopeId === session.scopeId);
     const before = await read();
     assert.equal(before.length, 3);
@@ -522,8 +427,6 @@ test("pg spend indexes preserve legacy and unusual requests through migration an
     });
     await raw.query("UPDATE session_llm_requests SET created_at = $1 WHERE model = 'fraction-after-index'", [at - 1]);
     await insert("spend-index-bad-later", "bad-later", "not json", at - 1);
-    await insert("spend-index-deep-later", "deep-later", deeplyNestedUsage, at - 2);
-    await assert.rejects(store.spendRollup({ from: at - 2, to: at - 1 }), { code: "54001" });
     await raw.query("UPDATE session_llm_requests SET usage_json = $1 WHERE id = 'spend-index-normal'", [
       JSON.stringify({ ...usage, costUsd: 2 }),
     ]);
@@ -531,73 +434,21 @@ test("pg spend indexes preserve legacy and unusual requests through migration an
       (await read()).reduce((sum, row) => sum + row.costUsd, 0),
       3,
     );
-    await raw.query("UPDATE sessions SET scope_id = 'personal:USPENDMOVED' WHERE id = $1", [session.id]);
-    const moved = (await store.spendRollup(range)).filter((r) => r.scopeId === "personal:USPENDMOVED");
+    await raw.query("UPDATE sessions SET scope_id = $2 WHERE id = $1", [session.id, personalScope("USPENDMOVED")]);
+    const moved = (await store.spendRollup(range)).filter((r) => r.scopeId === personalScope("USPENDMOVED"));
     assert.equal(
       moved.reduce((sum, row) => sum + row.calls, 0),
       4,
     );
-    await raw.query("UPDATE session_llm_requests SET created_at = $1 WHERE id = 'spend-index-bad-later'", [at]);
-    await assert.rejects(store.spendRollup(range), /invalid input syntax for type json/);
   } finally {
     await raw.query("DELETE FROM session_llm_requests WHERE session_id IN ($1, 'missing-spend-session')", [session.id]);
     await store.deleteSession(session.id);
-    await raw.end();
   }
 });
 
-test("pg spend usage guard upgrades the original migration without rewriting indexes or ledger", { skip }, async () => {
-  const pg = (await import("pg")).default;
-  const admin = new pg.Pool({ connectionString: URL });
-  const schema = `spend_upgrade_${randomUUID().replaceAll("-", "")}`;
-  await admin.query(`CREATE SCHEMA ${schema}`);
-  const url = new globalThis.URL(URL!);
-  url.searchParams.set("options", `-c search_path=${schema}`);
-  const raw = new pg.Pool({ connectionString: url.toString() });
-  const store = createPostgresSessionStore(url.toString());
-  const migrations = registeredPgMigrations(url.toString());
-  const original = migrations.find((migration) => migration.id === "sessions/store/0020-spend-usage-json")!;
-  try {
-    assert.equal(original.checksum, "febf07cde8b9ffe09a497d44a0e524a5c994f7708a0fab6d245315e4ab1e717a");
-    await applyPgMigrations(
-      raw,
-      migrations.filter((migration) => migration.id !== "sessions/store/0020-spend-usage-json-size"),
-    );
-    const ledger = (await raw.query("SELECT * FROM qm_schema_migrations ORDER BY id")).rows;
-    const indexes = (
-      await raw.query(
-        "SELECT indexrelid FROM pg_index WHERE indexrelid IN ('session_llm_requests_spend'::regclass, 'session_llm_requests_spend_wide'::regclass) ORDER BY indexrelid",
-      )
-    ).rows;
-    await store.countSessions();
-    assert.deepEqual(
-      (
-        await raw.query(
-          "SELECT * FROM qm_schema_migrations WHERE id <> 'sessions/store/0020-spend-usage-json-size' ORDER BY id",
-        )
-      ).rows,
-      ledger,
-    );
-    assert.deepEqual(
-      (
-        await raw.query(
-          "SELECT indexrelid FROM pg_index WHERE indexrelid IN ('session_llm_requests_spend'::regclass, 'session_llm_requests_spend_wide'::regclass) ORDER BY indexrelid",
-        )
-      ).rows,
-      indexes,
-    );
-    const deep = "[".repeat(20_000) + "0" + "]".repeat(20_000);
-    assert.equal((await raw.query("SELECT spend_usage_json($1) AS usage", [deep])).rows[0].usage, null);
-  } finally {
-    await raw.end();
-    await admin.query(`DROP SCHEMA ${schema} CASCADE`);
-    await admin.end();
-  }
-});
-
-test("pg spend ancestry only visits sessions with usage inside the requested range", { skip }, async (t) => {
+test("pg spend ancestry only visits sessions with usage inside the requested range", async (t) => {
   const at = Date.UTC(2023, 0, 1);
-  const store = createPostgresSessionStore(URL!, { now: () => at });
+  const store = createPostgresSessionStore(URL, { now: () => at });
   const scope = scopeId("personal", "USPENDANCESTRY");
   const parent = await store.getOrCreateByThread("cron:spend-ancestry", "dm", scope);
   const current = await store.getOrCreateByThread("spend-ancestry-current", "dm", scope);
@@ -611,12 +462,11 @@ test("pg spend ancestry only visits sessions with usage inside the requested ran
     scopeLabel: scope,
     usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, costUsd: 1 },
   });
-  const pg = (await import("pg")).default;
-  const raw = new pg.Pool({ connectionString: URL });
-  const execute = pg.Pool.prototype.query;
+  const execute = pg.Client.prototype.query;
   let query = "";
-  t.mock.method(pg.Pool.prototype, "query", function (this: InstanceType<typeof pg.Pool>, ...args: unknown[]) {
-    if (typeof args[0] === "string" && args[0].startsWith("WITH RECURSIVE")) query = args[0];
+  t.mock.method(pg.Client.prototype, "query", function (this: InstanceType<typeof pg.Client>, ...args: unknown[]) {
+    const text = typeof args[0] === "string" ? args[0] : (args[0] as { text?: unknown } | null)?.text;
+    if (typeof text === "string" && text.startsWith("WITH RECURSIVE")) query = text;
     return Reflect.apply(execute, this, args);
   });
   try {
@@ -631,104 +481,11 @@ test("pg spend ancestry only visits sessions with usage inside the requested ran
     assert.equal(ancestry?.["Actual Rows"], 2);
   } finally {
     for (const session of [current, historical, parent]) await store.deleteSession(session.id);
-    await raw.end();
   }
 });
 
-test("pg session store: a bare failed acquire means the session is gone, not a lease race", { skip }, async () => {
-  const s = createPostgresSessionStore(URL!);
-  const scope = scopeId("personal", "U1");
-  const missing = await s.acquireLease("00000000-0000-0000-0000-00000000dead", "turn");
-  assert.equal(missing.lease, null);
-  assert.equal(missing.heldUntil, undefined, "no phantom holder is invented for a deleted session");
-
-  const session = await s.getOrCreateByThread("release-race", "dm", scope);
-  const { lease } = await s.acquireLease(session.id, "turn");
-  assert.ok(lease);
-  const peeked = await s.peekLease(session.id);
-  assert.equal(peeked?.holder, "turn");
-  await s.releaseLease(lease!);
-  assert.equal(await s.peekLease(session.id), null);
-  const reacquired = await s.acquireLease(session.id, "turn");
-  assert.ok(reacquired.lease, "a released lease is immediately reacquirable");
-  await s.releaseLease(reacquired.lease!);
-});
-
-test("pg session store: replay windows count usable payloads, not metadata-only screens", { skip }, async () => {
-  let now = Date.now();
-  const store = createPostgresSessionStore(URL!, { now: () => now });
-  const scope = scopeId("personal", "screen-window");
-  const session = await store.getOrCreateByThread("screen-window", "dm", scope);
-  const record = (promptEnvelope: unknown, step = SECURITY_SCREEN_STEP) =>
-    store.recordLlmRequest(session.id, {
-      turnSeq: step === SECURITY_SCREEN_STEP ? null : 1,
-      step,
-      model: "screen-test",
-      scopeLabel: scope,
-      promptEnvelope,
-      usage: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, totalTokens: 10, costUsd: 0.01 },
-    });
-  const envelope = (content: unknown) => ({ messages: [{ role: "user", content }] });
-
-  const unusable = [
-    undefined,
-    null,
-    { system: "Claude configuration only" },
-    { threadStart: { model: "Codex" } },
-    { system: "OpenCode configuration without messages" },
-    { messages: [] },
-    { messages: { role: "user", content: "not an array" } },
-    { messages: [null] },
-    { messages: [{ role: "assistant", content: "not a user payload" }] },
-    { messages: [...envelope("one").messages, ...envelope("two").messages] },
-    envelope(42),
-    envelope(null),
-    envelope(["not string content"]),
-    envelope(""),
-    envelope(" \t\r\n\u00a0\u2003\ufeff "),
-  ];
-  for (const payload of unusable) await record(payload);
-  for (let i = 0; i < 205; i++) await record({ system: "metadata only" });
-  assert.deepEqual(await store.listScreenSamples(2), []);
-  now -= 2;
-  const oldest = await record(envelope("  older usable payload  "));
-  now++;
-  const newest = await record(envelope("newer usable payload"));
-  now += 2;
-  await record(envelope("ordinary turn, not a screening"), 0);
-  const before = await store.listLlmRequests(session.id);
-
-  assert.deepEqual(
-    (await store.listScreenSamples(2)).map((sample) => sample.id),
-    [newest.id, oldest.id],
-  );
-  assert.deepEqual(
-    (await store.listScreenSamples(1)).map((sample) => sample.id),
-    [newest.id],
-  );
-  assert.deepEqual(
-    (await store.listScreenSamples(1000)).map((sample) => sample.payload),
-    ["newer usable payload", "older usable payload"],
-  );
-  assert.deepEqual(await store.listScreenSamples(0), []);
-  assert.deepEqual(await store.listScreenSamples(-1), []);
-  assert.equal((await store.listScreenSamples(1.9)).length, 1);
-  assert.deepEqual(await store.listLlmRequests(session.id), before);
-  assert.equal(before.length, unusable.length + 208);
-
-  const tied = [await record(envelope("tied A")), await record(envelope("tied B"))];
-  assert.deepEqual(
-    (await store.listScreenSamples(2)).map((sample) => sample.id),
-    tied
-      .map((row) => row.id)
-      .sort()
-      .reverse(),
-  );
-});
-
-test("pg session store: one-per-thread, TTL/fenced lease, monotonic log, visibility window", { skip }, async () => {
-  let now = Date.now();
-  const s = createPostgresSessionStore(URL!, { leaseTtlMs: 50, now: () => now });
+test("pg session store: one-per-thread, monotonic log, membership visibility", async () => {
+  const s = createPostgresSessionStore(URL);
   const scope = scopeId("personal", "U1");
 
   const a = await s.getOrCreateByThread("t1", "dm", scope);
@@ -749,15 +506,10 @@ test("pg session store: one-per-thread, TTL/fenced lease, monotonic log, visibil
     scopeLabel: scope,
     promptEnvelope: { system: "sys" },
     truncated: true,
-    ttftMs: 1200,
-    durationMs: 8400,
     usage: { input: 30, output: 120, cacheRead: 5000, cacheWrite: 0, totalTokens: 5150, costUsd: 0.0123 },
   });
   const reqs = await s.listLlmRequests(a.id);
-  assert.equal(reqs[0]!.ttftMs, null, "absent per-call timing reads back null");
   assert.equal(reqs[0]!.usage, null, "absent usage reads back null");
-  assert.equal(reqs[1]!.ttftMs, 1200, "captured TTFT round-trips");
-  assert.equal(reqs[1]!.durationMs, 8400, "captured duration round-trips");
   assert.deepEqual(
     reqs[1]!.usage,
     { input: 30, output: 120, cacheRead: 5000, cacheWrite: 0, totalTokens: 5150, costUsd: 0.0123 },
@@ -770,7 +522,6 @@ test("pg session store: one-per-thread, TTL/fenced lease, monotonic log, visibil
     metaOnly.every((r) => r.promptEnvelope === undefined),
     "bodies omitted from the projection",
   );
-  assert.equal(metaOnly[1]!.ttftMs, 1200, "metadata (timing) still selected");
   await s.recordLlmRequest(a.id, {
     turnSeq: null,
     step: 0,
@@ -787,157 +538,72 @@ test("pg session store: one-per-thread, TTL/fenced lease, monotonic log, visibil
   assert.equal(union.filter((r) => r.turnSeq === 0).length, 2, "turnSeqs + orphans keeps the turn rows");
   assert.equal(union.filter((r) => r.turnSeq === null).length, 1, "…and unions in the orphan");
 
-  const { lease: dead } = await s.acquireLease(a.id, "compaction");
-  assert.ok(dead);
-  const blocked = await s.acquireLease(a.id, "turn");
-  assert.equal(blocked.lease, null, "live lease blocks a second writer");
-  assert.equal(blocked.heldBy, "compaction", "the blocked writer learns what kind of work holds the lock");
-  assert.equal(blocked.heldUntil! - blocked.heldSince!, 50, "…when it was taken, and when it lapses (one TTL)");
-
-  const e0 = await s.append(dead!, { type: "user", payload: { text: "hi" }, scopeLabel: scope });
-  const e1 = await s.append(dead!, { type: "assistant", payload: { text: "yo" }, scopeLabel: scope });
+  const writer = { sessionId: a.id };
+  const e0 = await s.append(writer, { kind: "UserMessage", text: "hi" });
+  const e1 = await s.append(writer, { kind: "AgentMessage", text: "yo" });
   assert.deepEqual([e0.seq, e1.seq], [0, 1], "monotonic seq");
   assert.deepEqual(
-    (await s.getEntries(a.id)).map((e) => e.type),
-    ["user", "assistant"],
+    (await s.getItems(a.id)).map((e) => e.kind),
+    ["UserMessage", "AgentMessage"],
   );
-  assert.equal((await s.getEntries(a.id, { limit: 1 }))[0]!.seq, 1, "limit returns the most recent");
-  assert.equal((await s.getEntry(a.id, 0))!.type, "user", "point fetch returns exactly the requested seq");
-  assert.equal((await s.getEntry(a.id, 1))!.seq, 1);
-  assert.equal(await s.getEntry(a.id, 99), undefined, "a missing seq is undefined");
-  assert.equal(await s.getEntry("nope", 0), undefined, "an unknown session is undefined");
+  assert.equal((await s.getItems(a.id, { limit: 1 }))[0]!.seq, 1, "limit returns the most recent");
+  assert.equal((await s.getItem(a.id, 0))!.kind, "UserMessage", "point fetch returns exactly the requested seq");
+  assert.equal((await s.getItem(a.id, 1))!.seq, 1);
+  assert.equal(await s.getItem(a.id, 99), undefined, "a missing seq is undefined");
+  assert.equal(await s.getItem("nope", 0), undefined, "an unknown session is undefined");
 
-  now += 70;
-  assert.equal(await s.renewLease(dead!), false, "an expired lease cannot be revived by its old holder");
-  const { lease: fresh } = await s.acquireLease(a.id);
-  assert.ok(fresh, "expired lease is reclaimable");
-  assert.equal(await s.renewLease(fresh!), true, "the live holder renews without writing an entry");
-  assert.equal(await s.renewLease(dead!), false, "the superseded holder cannot renew the new lock");
-  await assert.rejects(s.append(dead!, { type: "user", payload: {}, scopeLabel: scope }), /valid session lease/);
-
+  assert.equal((await s.visibleItems(a.id, "U1")).length, 0, "a non-participant sees nothing");
   await s.addParticipant(a.id, "U1");
-  assert.equal((await s.visibleEntries(a.id, "U1")).length, 0, "a late joiner sees none of the pre-tenure backlog");
-  await s.append(fresh!, { type: "user", payload: { text: "after-join" }, scopeLabel: scope });
-  const seen = await s.visibleEntries(a.id, "U1");
   assert.deepEqual(
-    seen.map((e) => (e.payload as { text?: string }).text),
-    ["after-join"],
-    "only entries from the member's tenure are visible",
+    (await s.visibleItems(a.id, "U1")).map((e) => e.text),
+    ["hi", "yo"],
+    "a late joiner sees the earlier history",
   );
   assert.equal((await s.listByParticipant("U1")).find((x) => x.id === a.id)?.hasEntries, true);
   assert.equal(
-    (await s.scanAll()).some((x) => x.id === a.id),
+    (await s.listByScope(a.scopeId)).some((x) => x.id === a.id),
     true,
   );
 
   assert.equal((await s.getByThread("t1"))?.id, a.id);
   assert.equal(await s.getByThread("never-written"), null, "missing thread → null, no session created");
 
-  assert.equal((await s.acquireLease(a.id)).lease, null, "lease still held by `fresh`");
-  await s.forceReleaseLease(a.id);
-  const { lease: reacquired } = await s.acquireLease(a.id);
-  assert.ok(reacquired, "force-released lease can be re-acquired");
-  await assert.rejects(s.append(fresh!, { type: "user", payload: {}, scopeLabel: scope }), /valid session lease/);
-
-  now += 5;
   await s.removeParticipant(a.id, "U1");
-  await s.addParticipant(a.id, "U1");
+  assert.deepEqual(await s.visibleItems(a.id, "U1"), [], "a removed participant sees nothing");
   assert.equal(
-    (await s.listByParticipant("U1")).find((x) => x.id === a.id)?.hasEntries,
+    (await s.listByParticipant("U1")).some((x) => x.id === a.id),
     false,
-    "old entries fall outside the new tenure",
-  );
-  now += 5;
-  await s.append(reacquired!, { type: "user", payload: { text: "re-joined" }, scopeLabel: scope });
-  assert.equal(
-    (await s.listByParticipant("U1")).find((x) => x.id === a.id)?.hasEntries,
-    true,
-    "an entry inside the new tenure counts",
+    "a removed participant loses the sidebar entry",
   );
 });
 
-test("pg lease: a lock taken by an older instance still blocks, and reports what it can", { skip }, async () => {
-  const s = createPostgresSessionStore(URL!, { leaseTtlMs: 60_000 });
-  const scope = scopeId("personal", "legacy-lease");
-  const session = await s.getOrCreateByThread("legacy-lease", "dm", scope);
-  assert.ok((await s.acquireLease(session.id, "turn")).lease);
-
-  const pg = (await import("pg")).default;
-  const raw = new pg.Pool({ connectionString: URL });
-  try {
-    await raw.query("UPDATE session_leases SET holder = NULL, acquired_at = NULL WHERE session_id = $1", [session.id]);
-  } finally {
-    await raw.end();
-  }
-
-  const blocked = await s.acquireLease(session.id, "turn");
-  assert.equal(blocked.lease, null, "a pre-column lock still blocks");
-  assert.equal(blocked.heldBy, undefined, "…and says so rather than inventing a holder");
-  assert.equal(blocked.heldSince, undefined);
-  assert.ok(blocked.heldUntil! > Date.now(), "the expiry is still readable, so the lock is still datable");
-});
-
-test("pg latestEntrySeq and participant windows round-trip", { skip }, async () => {
-  const s = createPostgresSessionStore(URL!);
+test("pg latestItemSeq and participants round-trip", async () => {
+  const s = createPostgresSessionStore(URL);
   const scope = scopeId("personal", "proj-reads");
   const session = await s.getOrCreateByThread("pg-projection-reads", "dm", scope);
-  const { lease } = await s.acquireLease(session.id);
-  assert.ok(lease);
+  const writer = { sessionId: session.id };
 
-  assert.equal(await s.latestEntrySeq(session.id), -1);
-  await s.append(lease!, { type: "user", payload: { text: "one" }, scopeLabel: scope });
-  await s.append(lease!, { type: "assistant", payload: { text: "two" }, scopeLabel: scope });
-  assert.equal(await s.latestEntrySeq(session.id), 1);
+  assert.equal(await s.latestItemSeq(session.id), -1);
+  await s.append(writer, { kind: "UserMessage", text: "one" });
+  await s.append(writer, { kind: "AgentMessage", text: "two" });
+  assert.equal(await s.latestItemSeq(session.id), 1);
 
-  await s.addParticipant(session.id, "proj-reads", undefined, { includeHistory: true });
+  await s.addParticipant(session.id, "proj-reads");
   await s.addParticipant(session.id, "late-joiner");
-  const windows = await s.participantWindowsOf(session.id);
-  const byPrincipal = Object.fromEntries(windows.map((w) => [w.principalId, w]));
-  assert.equal(byPrincipal["proj-reads"]!.validFromSeq, 0);
-  assert.equal(byPrincipal["proj-reads"]!.validToSeq, null);
-  assert.equal(byPrincipal["late-joiner"]!.validFromSeq, 2);
-  const listed = (await s.listParticipants()).filter((w) => w.sessionId === session.id);
-  assert.deepEqual(
-    listed.map((w) => [w.principalId, w.validFromSeq, w.validToSeq]).sort(),
-    windows.map((w) => [w.principalId, w.validFromSeq, w.validToSeq]).sort(),
-  );
+  const listed = (await s.listParticipants()).filter((p) => p.sessionId === session.id);
+  assert.deepEqual(listed.map((p) => p.principalId).sort(), ["late-joiner", "proj-reads"]);
+  assert.deepEqual((await s.participantsOf(session.id)).sort(), ["late-joiner", "proj-reads"]);
 });
 
-test("pg participant tenure remains exact when every event shares a timestamp", { skip }, async () => {
-  const at = Date.now() + 1_000_000;
-  const s = createPostgresSessionStore(URL!, { now: () => at });
-  const scope = scopeId("personal", "SAME-TICK");
-  const session = await s.getOrCreateByThread("same-tick-window", "dm", scope);
-  const { lease } = await s.acquireLease(session.id);
-  assert.ok(lease);
-  await s.append(lease!, { type: "user", payload: { text: "before" }, scopeLabel: scope });
-  await s.addParticipant(session.id, "SAME-TICK");
-  assert.deepEqual(await s.visibleEntries(session.id, "SAME-TICK"), []);
-  await s.append(lease!, { type: "user", payload: { text: "during" }, scopeLabel: scope });
-  assert.deepEqual(
-    (await s.visibleEntries(session.id, "SAME-TICK")).map((entry) => entry.seq),
-    [1],
-  );
-  await s.removeParticipant(session.id, "SAME-TICK");
-  await s.append(lease!, { type: "user", payload: { text: "gap" }, scopeLabel: scope });
-  await s.addParticipant(session.id, "SAME-TICK");
-  assert.deepEqual(await s.visibleEntries(session.id, "SAME-TICK"), []);
-  await s.append(lease!, { type: "user", payload: { text: "after" }, scopeLabel: scope });
-  assert.deepEqual(
-    (await s.visibleEntries(session.id, "SAME-TICK")).map((entry) => entry.seq),
-    [3],
-  );
-});
-
-test("pg deleteSession: hard-removes the session and its rows, leaves others", { skip }, async () => {
-  const s = createPostgresSessionStore(URL!);
+test("pg deleteSession: hard-removes the session and its rows, leaves others", async () => {
+  const s = createPostgresSessionStore(URL);
   const scope = scopeId("personal", "DEL1");
   const a = await s.getOrCreateByThread("del-t1", "dm", scope);
   const keep = await s.getOrCreateByThread("del-t2", "dm", scope);
   await s.addParticipant(a.id, "DEL1");
   await s.addParticipant(keep.id, "DEL1");
-  const { lease } = await s.acquireLease(a.id);
-  await s.append(lease!, { type: "user", payload: { text: "hi" }, scopeLabel: scope });
+  const writer = { sessionId: a.id };
+  await s.append(writer, { kind: "UserMessage", text: "hi" });
   await s.recordLlmRequest(a.id, {
     turnSeq: 0,
     step: 0,
@@ -950,7 +616,7 @@ test("pg deleteSession: hard-removes the session and its rows, leaves others", {
 
   assert.equal(await s.get(a.id), null, "session row gone");
   assert.equal(await s.getByThread("del-t1"), null, "thread index gone");
-  assert.equal((await s.getEntries(a.id)).length, 0, "entries gone");
+  assert.equal((await s.getItems(a.id)).length, 0, "entries gone");
   assert.equal((await s.listLlmRequests(a.id)).length, 0, "llm requests gone");
   assert.equal(
     (await s.listByParticipant("DEL1")).some((x) => x.id === a.id),
@@ -960,24 +626,27 @@ test("pg deleteSession: hard-removes the session and its rows, leaves others", {
   const keptRow = (await s.listByParticipant("DEL1")).find((x) => x.id === keep.id);
   assert.ok(keptRow, "other sessions untouched");
   assert.equal(keptRow!.hasEntries, false, "an entry-less session reads back hasEntries=false");
-  assert.equal((await s.acquireLease(a.id)).lease, null, "no lease is granted on a deleted session");
+  await assert.rejects(
+    s.append({ sessionId: a.id }, { kind: "UserMessage", text: "late" }),
+    /foreign key/,
+    "no append lands on a deleted session",
+  );
   const reborn = await s.getOrCreateByThread("del-t1", "dm", scope);
   assert.notEqual(reborn.id, a.id, "the thread gets a fresh session");
-  assert.notEqual((await s.acquireLease(reborn.id)).lease, null, "the fresh session is leasable");
 });
 
-test("pg scopeSessionSummaries: counts via aggregate, not per-transcript reads", { skip }, async () => {
-  const s = createPostgresSessionStore(URL!);
+test("pg scopeSessionSummaries: counts via aggregate, not per-transcript reads", async () => {
+  const s = createPostgresSessionStore(URL);
   const team = scopeId("channel", "team-eng");
   const other = scopeId("channel", "team-sales");
 
   const a = await s.getOrCreateByThread("sumA", "channel", team);
   const b = await s.getOrCreateByThread("sumB", "channel", team);
   const c = await s.getOrCreateByThread("sumC", "channel", other);
-  const { lease } = await s.acquireLease(a.id);
-  await s.append(lease!, { type: "user", payload: { text: "1" }, scopeLabel: team });
-  await s.append(lease!, { type: "assistant", payload: { text: "ack" }, scopeLabel: team });
-  await s.append(lease!, { type: "user", payload: { text: "2" }, scopeLabel: team });
+  const writer = { sessionId: a.id };
+  await s.append(writer, { kind: "UserMessage", text: "1" });
+  await s.append(writer, { kind: "AgentMessage", text: "ack" });
+  await s.append(writer, { kind: "UserMessage", text: "2" });
 
   const cron = await s.getOrCreateByThread("agent:main:cron:c1", "channel", team);
   const webhook = await s.getOrCreateByThread("agent:main:webhook:wh1", "channel", team);
@@ -1046,8 +715,8 @@ test("pg scopeSessionSummaries: counts via aggregate, not per-transcript reads",
   );
 });
 
-test("pg scopeSessionSummaries: cronId page filters one cron's fires", { skip }, async () => {
-  const s = createPostgresSessionStore(URL!);
+test("pg scopeSessionSummaries: cronId page filters one cron's fires", async () => {
+  const s = createPostgresSessionStore(URL);
   const team = scopeId("channel", "cron-groups");
   const c1a = await s.getOrCreateByThread("cron:g1:slot1", "channel", team);
   const c1b = await s.getOrCreateByThread("cron:g1:slot2", "channel", team);
@@ -1069,10 +738,10 @@ test("pg scopeSessionSummaries: cronId page filters one cron's fires", { skip },
   assert.equal(page.length, 1, "cronId filter applies before pagination");
 });
 
-test("pg scopeActivity: one row per scope with conversation, cron and other background counts", { skip }, async () => {
+test("pg scopeActivity: one row per scope with conversation, cron and other background counts", async () => {
   const nowRef = { v: 40_000_000_000 };
   const t0 = nowRef.v;
-  const s = createPostgresSessionStore(URL!, { now: () => nowRef.v });
+  const s = createPostgresSessionStore(URL, { now: () => nowRef.v });
   const a = scopeId("channel", "activity-a");
   const b = scopeId("channel", "activity-b");
   await s.getOrCreateByThread("activity:t1", "channel", a);
@@ -1093,116 +762,70 @@ test("pg scopeActivity: one row per scope with conversation, cron and other back
   );
 });
 
-test(
-  "pg session origin columns: written at insert, and the store migration fills rows that predate them",
-  { skip },
-  async () => {
-    const s = createPostgresSessionStore(URL!);
-    const team = scopeId("channel", "origin-columns");
-    const shapes: Record<string, { origin: string; cronId: string | null }> = {
-      "agent:main:cron:oc1": { origin: "cron", cronId: "oc1" },
-      "cron:oc2:slot": { origin: "cron", cronId: "oc2" },
-      "agent:main:webhook:ocw": { origin: "webhook", cronId: null },
-      "monitor:ocm:extra": { origin: "monitor", cronId: null },
-      "loop:ocl:fire:aaa": { origin: "loop", cronId: null },
-      "swarm:ocs:member": { origin: "swarm", cronId: null },
-      "ch:C1:oc-thread": { origin: "conversation", cronId: null },
-    };
-    const ids: string[] = [];
-    for (const threadRef of Object.keys(shapes)) ids.push((await s.getOrCreateByThread(threadRef, "channel", team)).id);
+test("pg session origin columns are written at insert", async () => {
+  const s = createPostgresSessionStore(URL);
+  const team = scopeId("channel", "origin-columns");
+  const shapes: Record<string, { origin: string; cronId: string | null }> = {
+    "agent:main:cron:oc1": { origin: "cron", cronId: "oc1" },
+    "cron:oc2:slot": { origin: "cron", cronId: "oc2" },
+    "agent:main:webhook:ocw": { origin: "webhook", cronId: null },
+    "monitor:ocm:extra": { origin: "monitor", cronId: null },
+    "loop:ocl:fire:aaa": { origin: "loop", cronId: null },
+    "swarm:ocs:member": { origin: "swarm", cronId: null },
+    "ch:C1:oc-thread": { origin: "conversation", cronId: null },
+  };
+  const ids: string[] = [];
+  for (const threadRef of Object.keys(shapes)) ids.push((await s.getOrCreateByThread(threadRef, "channel", team)).id);
 
-    const pg = (await import("pg")).default;
-    const raw = new pg.Pool({ connectionString: URL });
-    const q = async (text: string, params?: unknown[]) =>
-      (await raw.query(text, params)).rows as Record<string, unknown>[];
-    const columns = async () =>
-      Object.fromEntries(
-        (await q("SELECT thread_ref, origin, origin_id FROM sessions WHERE id = ANY($1)", [ids])).map((r) => [
-          r.thread_ref,
-          { origin: r.origin, cronId: r.origin_id },
-        ]),
-      );
-    const classify = async () => ({
-      summaries: (await s.scopeSessionSummaries(team, false, { limit: 500 }))
-        .map((r) => [r.threadRef, r.origin])
-        .sort(),
-      background: (await s.scopeSessionSummaries(team, false, { limit: 10, category: "background" }))
-        .map((r) => r.threadRef)
-        .sort(),
-      conversation: (await s.scopeSessionSummaries(team, false, { limit: 10, category: "conversation" })).map(
-        (r) => r.threadRef,
-      ),
-      cron: (await s.scopeSessionSummaries(team, false, { limit: 10, origin: "cron" })).map((r) => r.threadRef).sort(),
-      other: (await s.scopeSessionSummaries(team, false, { limit: 10, origin: "other_background" }))
-        .map((r) => r.threadRef)
-        .sort(),
-      oc2: (await s.scopeSessionSummaries(team, false, { limit: 10, cronId: "oc2" })).map((r) => r.threadRef),
-    });
-    try {
-      assert.deepEqual(await columns(), shapes, "insert derives origin and origin_id from the thread ref");
-      const stored = await classify();
-      assert.deepEqual(stored.other, [
-        "agent:main:webhook:ocw",
-        "loop:ocl:fire:aaa",
-        "monitor:ocm:extra",
-        "swarm:ocs:member",
-      ]);
-      assert.deepEqual(stored.conversation, ["ch:C1:oc-thread"]);
-      assert.deepEqual(stored.cron, ["agent:main:cron:oc1", "cron:oc2:slot"]);
-      assert.deepEqual(stored.oc2, ["cron:oc2:slot"]);
+  const q = async (text: string, params?: unknown[]) =>
+    (await raw.query(text, params)).rows as Record<string, unknown>[];
+  const columns = async () =>
+    Object.fromEntries(
+      (await q("SELECT thread_ref, origin, origin_id FROM sessions WHERE id = ANY($1)", [ids])).map((r) => [
+        r.thread_ref,
+        { origin: r.origin, cronId: r.origin_id },
+      ]),
+    );
+  const classify = async () => ({
+    conversation: (await s.scopeSessionSummaries(team, false, { limit: 10, category: "conversation" })).map(
+      (r) => r.threadRef,
+    ),
+    cron: (await s.scopeSessionSummaries(team, false, { limit: 10, origin: "cron" })).map((r) => r.threadRef).sort(),
+    other: (await s.scopeSessionSummaries(team, false, { limit: 10, origin: "other_background" }))
+      .map((r) => r.threadRef)
+      .sort(),
+    oc2: (await s.scopeSessionSummaries(team, false, { limit: 10, cronId: "oc2" })).map((r) => r.threadRef),
+  });
+  assert.deepEqual(await columns(), shapes, "insert derives origin and origin_id from the thread ref");
+  const stored = await classify();
+  assert.deepEqual(stored.other, [
+    "agent:main:webhook:ocw",
+    "loop:ocl:fire:aaa",
+    "monitor:ocm:extra",
+    "swarm:ocs:member",
+  ]);
+  assert.deepEqual(stored.conversation, ["ch:C1:oc-thread"]);
+  assert.deepEqual(stored.cron, ["agent:main:cron:oc1", "cron:oc2:slot"]);
+  assert.deepEqual(stored.oc2, ["cron:oc2:slot"]);
 
-      await q("UPDATE sessions SET origin = NULL, origin_id = NULL WHERE id = ANY($1)", [ids]);
-      await q("UPDATE sessions SET origin = 'conversation' WHERE id = ANY($1) AND thread_ref ~ '^(loop|swarm):'", [
-        ids,
-      ]);
-      await q("DELETE FROM session_spend_dirty WHERE session_id = ANY($1)", [ids]);
-      const unrelated = randomUUID();
-      await q("INSERT INTO session_spend_dirty(session_id) VALUES ($1)", [unrelated]);
-      await q("DELETE FROM qm_schema_migrations WHERE id = 'sessions/store/0034-session-origin-backfill'");
-      await applyPgMigrations(raw, registeredPgMigrations(URL!));
-      assert.deepEqual(await columns(), shapes, "the migration derives the same values the insert path wrote");
-      assert.deepEqual(await classify(), stored, "migrated rows classify identically");
-      assert.deepEqual(
-        (
-          await q(
-            "SELECT s.thread_ref FROM session_spend_dirty d JOIN sessions s ON s.id = d.session_id WHERE d.session_id = ANY($1)",
-            [ids],
-          )
-        )
-          .map((r) => r.thread_ref)
-          .sort(),
-        ["loop:ocl:fire:aaa", "swarm:ocs:member"],
-        "filling in the columns leaves no spend to recompute, but reclassified loops and swarms recompute theirs",
-      );
-      await q("DELETE FROM session_spend_dirty WHERE session_id = ANY($1)", [ids]);
-      assert.deepEqual(
-        await q("DELETE FROM session_spend_dirty WHERE session_id = $1 RETURNING session_id", [unrelated]),
-        [{ session_id: unrelated }],
-        "another transaction's pending spend survives the backfill",
-      );
-      await q("UPDATE sessions SET origin = 'cron' WHERE id = ANY($1) AND thread_ref = 'ch:C1:oc-thread'", [ids]);
-      assert.deepEqual(
-        (await s.scopeSessionSummaries(team, false, { limit: 10, origin: "cron" }))
-          .filter((r) => r.threadRef === "ch:C1:oc-thread")
-          .map((r) => r.origin),
-        ["cron"],
-        "a listed session reports the stored origin its filter matched",
-      );
-    } finally {
-      await raw.end();
-    }
-  },
-);
+  await q("UPDATE sessions SET origin = 'cron' WHERE id = ANY($1) AND thread_ref = 'ch:C1:oc-thread'", [ids]);
+  assert.deepEqual(
+    (await s.scopeSessionSummaries(team, false, { limit: 10, origin: "cron" }))
+      .filter((r) => r.threadRef === "ch:C1:oc-thread")
+      .map((r) => r.origin),
+    ["cron"],
+    "a listed session reports the stored origin its filter matched",
+  );
+});
 
-test("pg scopeSessionSummaries: keyset cursor pages stitch into the full listing", { skip }, async () => {
+test("pg scopeSessionSummaries: keyset cursor pages stitch into the full listing", async () => {
   let clock = Date.now() + 1_000_000;
-  const s = createPostgresSessionStore(URL!, { now: () => ++clock });
+  const s = createPostgresSessionStore(URL, { now: () => ++clock });
   const scope = scopeId("channel", "keyset");
   for (let i = 0; i < 5; i++) {
     const sess = await s.getOrCreateByThread(`keyset:${i}`, "channel", scope);
-    const { lease } = await s.acquireLease(sess.id);
-    await s.append(lease!, { type: "user", payload: { text: `m${i}` }, scopeLabel: scope });
-    await s.releaseLease(lease!);
+    const writer = { sessionId: sess.id };
+    await s.append(writer, { kind: "UserMessage", text: `m${i}` });
   }
   const all = await s.scopeSessionSummaries(scope, false, { limit: 10 });
   const page1 = await s.scopeSessionSummaries(scope, false, { limit: 2 });
@@ -1223,15 +846,9 @@ test("pg scopeSessionSummaries: keyset cursor pages stitch into the full listing
   );
   assert.equal(page3.length, 1, "final partial page");
 
-  const pg = (await import("pg")).default;
-  const raw = new pg.Pool({ connectionString: URL });
-  try {
-    await raw.query("UPDATE sessions SET messages = NULL, turns = NULL, last_activity = NULL WHERE id = $1", [
-      all[2]!.id,
-    ]);
-  } finally {
-    await raw.end();
-  }
+  await raw.query("UPDATE sessions SET messages = NULL, turns = NULL, last_activity = NULL WHERE id = $1", [
+    all[2]!.id,
+  ]);
   const rerun = await s.scopeSessionSummaries(scope, false, { limit: 10 });
   const p1 = await s.scopeSessionSummaries(scope, false, { limit: 2 });
   const p2 = await s.scopeSessionSummaries(scope, false, {
@@ -1253,123 +870,110 @@ test("pg scopeSessionSummaries: keyset cursor pages stitch into the full listing
   );
 });
 
-test("pg scopeSessionSummaries: previews are stored on append and match the JS extraction", { skip }, async () => {
-  const s = createPostgresSessionStore(URL!);
+test("pg scopeSessionSummaries: previews are stored on append and match the JS extraction", async () => {
+  const s = createPostgresSessionStore(URL);
   const scope = scopeId("channel", "pvw");
   const obj = await s.getOrCreateByThread("pvwA", "channel", scope);
-  const { lease } = await s.acquireLease(obj.id);
-  await s.append(lease!, {
-    type: "user",
-    payload: { text: `[${"c".repeat(3000)}]\n\nthe real opener` },
-    scopeLabel: scope,
-  });
-  await s.append(lease!, { type: "user", payload: { text: "x".repeat(300) }, scopeLabel: scope });
-  await s.releaseLease(lease!);
+  const writer = { sessionId: obj.id };
+  await s.append(writer, { kind: "UserMessage", text: `[${"c".repeat(3000)}]\n\nthe real opener` });
+  await s.append(writer, { kind: "UserMessage", text: "x".repeat(300) });
   const strp = await s.getOrCreateByThread("pvwB", "channel", scope);
-  const { lease: lease2 } = await s.acquireLease(strp.id);
-  await s.append(lease2!, { type: "user", payload: "a bare string payload", scopeLabel: scope });
-  await s.append(lease2!, { type: "user", payload: { text: "nul\u0000byte" }, scopeLabel: scope });
-  await s.releaseLease(lease2!);
+  const lease2 = { sessionId: strp.id };
+  await s.append(lease2, { kind: "UserMessage", text: "a bare string payload" });
+  await s.append(lease2, { kind: "UserMessage", text: "nul\u0000byte" });
   const nontext = await s.getOrCreateByThread("pvwC", "channel", scope);
-  const { lease: lease3 } = await s.acquireLease(nontext.id);
-  await s.append(lease3!, { type: "user", payload: { text: 42 }, scopeLabel: scope });
-  await s.releaseLease(lease3!);
+  const lease3 = { sessionId: nontext.id };
+  await s.append(lease3, { kind: "UserMessage", body: { text: 42 } });
 
   const rows = await s.scopeSessionSummaries(scope, false, { limit: 500 });
   const ra = rows.find((r) => r.id === obj.id)!;
   assert.equal(ra.firstMessage, "the real opener", "bracketed boilerplate stripped (even a >2KB block)");
   assert.equal(ra.lastMessage, "x".repeat(99) + "…", "last-message preview truncated to 100 like before");
   const rb = rows.find((r) => r.id === strp.id)!;
-  assert.equal(rb.firstMessage, "a bare string payload", "a bare-string payload still previews");
+  assert.equal(rb.firstMessage, "a bare string payload", "a plain message previews");
   assert.equal(rb.lastMessage, "nulbyte", "a null byte never reaches the text column");
   assert.equal(rows.find((r) => r.id === nontext.id)!.firstMessage, "", "a non-string text field has no preview");
 
-  const pg = (await import("pg")).default;
-  const raw = new pg.Pool({ connectionString: URL });
-  try {
-    const stored = await raw.query(
-      "SELECT id, first_user_preview, last_user_preview FROM sessions WHERE id = ANY($1) ORDER BY thread_ref",
-      [[obj.id, strp.id, nontext.id]],
-    );
-    assert.deepEqual(
-      stored.rows.map((r) => [r.first_user_preview, r.last_user_preview]),
-      [
-        ["the real opener", "x".repeat(99) + "…"],
-        ["a bare string payload", "nulbyte"],
-        ["", ""],
-      ],
-      "the append path persists bounded previews on the session row",
-    );
-  } finally {
-    await raw.end();
-  }
+  const stored = await raw.query(
+    "SELECT id, first_user_preview, last_user_preview FROM sessions WHERE id = ANY($1) ORDER BY thread_ref",
+    [[obj.id, strp.id, nontext.id]],
+  );
+  assert.deepEqual(
+    stored.rows.map((r) => [r.first_user_preview, r.last_user_preview]),
+    [
+      ["the real opener", "x".repeat(99) + "…"],
+      ["a bare string payload", "nulbyte"],
+      ["", ""],
+    ],
+    "the append path persists bounded previews on the session row",
+  );
 });
 
-test("pg appendMany maintains first/last user previews across batches", { skip }, async () => {
-  const s = createPostgresSessionStore(URL!);
+test("pg append returns the same sanitized text it stores for a lone surrogate", async () => {
+  const s = createPostgresSessionStore(URL);
+  const scope = scopeId("channel", "surrogate");
+  const session = await s.getOrCreateByThread("surrogateA", "channel", scope);
+  const writer = { sessionId: session.id };
+  const cut = "emoji 😀".slice(0, 7);
+  const appended = await s.append(writer, { kind: "UserMessage", text: `${cut}\u0000` });
+  const [stored] = await s.getItems(session.id);
+  assert.equal(appended.text, "emoji \uFFFD");
+  assert.deepEqual(stored, appended);
+});
+
+test("pg appendMany maintains first/last user previews across batches", async () => {
+  const s = createPostgresSessionStore(URL);
   const scope = scopeId("channel", "pvw-batch");
   const session = await s.getOrCreateByThread("pvwBatch", "channel", scope);
   const preview = async () => {
-    const row = (await s.scopeSessionSummaries(scope, false, { limit: 10 })).find((r) => r.id === session.id)!;
+    const row = await summaryOf(s, scope, session.id);
     return [row.firstMessage, row.lastMessage, row.turns];
   };
   assert.deepEqual(await preview(), ["", "", 0], "a fresh session has no preview");
-  const { lease } = await s.acquireLease(session.id);
-  await s.appendMany(lease!, [
-    { type: "assistant", payload: { text: "greeting" }, scopeLabel: scope },
-    { type: "user", payload: { text: "an overheard aside", overheard: true }, scopeLabel: scope },
-    { type: "user", payload: { text: "first ask" }, scopeLabel: scope },
-    { type: "user", payload: { text: "second ask" }, scopeLabel: scope },
+  const writer = { sessionId: session.id };
+  await s.appendMany(writer, [
+    { kind: "AgentMessage", text: "greeting" },
+    { kind: "UserMessage", text: "an overheard aside", body: { overheard: true } },
+    { kind: "UserMessage", text: "first ask" },
+    { kind: "UserMessage", text: "second ask" },
   ]);
   assert.deepEqual(await preview(), ["first ask", "second ask", 2], "one batch sets both ends, skipping overheard");
-  await s.appendMany(lease!, [{ type: "assistant", payload: { text: "reply" }, scopeLabel: scope }]);
+  await s.appendMany(writer, [{ kind: "AgentMessage", text: "reply" }]);
   assert.deepEqual(await preview(), ["first ask", "second ask", 2], "a batch without user turns keeps both");
-  await s.append(lease!, { type: "user", payload: { text: "third ask" }, scopeLabel: scope });
+  await s.append(writer, { kind: "UserMessage", text: "third ask" });
   assert.deepEqual(await preview(), ["first ask", "third ask", 3], "later user turns move only the last preview");
-  await s.append(lease!, { type: "user", payload: { text: "eavesdrop", overheard: true }, scopeLabel: scope });
+  await s.append(writer, { kind: "UserMessage", text: "eavesdrop", body: { overheard: true } });
   assert.deepEqual(await preview(), ["first ask", "third ask", 3], "an overheard turn is not the last message");
-  await s.releaseLease(lease!);
 });
 
-test(
-  "pg scopeSessionSummaries: rows without stored previews fall back to the title and never read items",
-  { skip },
-  async () => {
-    let clock = Date.now() + 5_000_000;
-    const s = createPostgresSessionStore(URL!, { now: () => (clock += 120_000) });
-    const scope = scopeId("channel", "pvw-legacy");
-    const titled = await s.getOrCreateByThread("pvwLegacyTitled", "channel", scope);
-    const bare = await s.getOrCreateByThread("pvwLegacyBare", "channel", scope);
-    for (const session of [titled, bare]) {
-      const { lease } = await s.acquireLease(session.id);
-      await s.append(lease!, { type: "user", payload: { text: "open" }, scopeLabel: scope });
-      await s.releaseLease(lease!);
-    }
-    const pg = (await import("pg")).default;
-    const raw = new pg.Pool({ connectionString: URL });
-    try {
-      await raw.query("UPDATE sessions SET first_user_preview = NULL, last_user_preview = NULL WHERE id = ANY($1)", [
-        [titled.id, bare.id],
-      ]);
-      await raw.query("UPDATE sessions SET title = 'Quarterly plan' WHERE id = $1", [titled.id]);
-      const rows = await s.scopeSessionSummaries(scope, false, { limit: 10 });
-      assert.deepEqual(
-        rows.map((r) => [r.id, r.firstMessage, r.lastMessage]),
-        [
-          [bare.id, "", ""],
-          [titled.id, "Quarterly plan", ""],
-        ],
-        "previews come only from stored session columns",
-      );
-    } finally {
-      await raw.end();
-    }
-  },
-);
+test("pg scopeSessionSummaries: rows without stored previews fall back to the title and never read items", async () => {
+  let clock = Date.now() + 5_000_000;
+  const s = createPostgresSessionStore(URL, { now: () => (clock += 120_000) });
+  const scope = scopeId("channel", "pvw-legacy");
+  const titled = await s.getOrCreateByThread("pvwLegacyTitled", "channel", scope);
+  const bare = await s.getOrCreateByThread("pvwLegacyBare", "channel", scope);
+  for (const session of [titled, bare]) {
+    const writer = { sessionId: session.id };
+    await s.append(writer, { kind: "UserMessage", text: "open" });
+  }
+  await raw.query("UPDATE sessions SET first_user_preview = NULL, last_user_preview = NULL WHERE id = ANY($1)", [
+    [titled.id, bare.id],
+  ]);
+  await raw.query("UPDATE sessions SET title = 'Quarterly plan' WHERE id = $1", [titled.id]);
+  const rows = await s.scopeSessionSummaries(scope, false, { limit: 10 });
+  assert.deepEqual(
+    rows.map((r) => [r.id, r.firstMessage, r.lastMessage]),
+    [
+      [bare.id, "", ""],
+      [titled.id, "Quarterly plan", ""],
+    ],
+    "previews come only from stored session columns",
+  );
+});
 
-test("pg scopeSessionSummaries: keyset pages break last_activity ties by id without gaps", { skip }, async () => {
+test("pg scopeSessionSummaries: keyset pages break last_activity ties by id without gaps", async () => {
   const at = Date.now() + 9_000_000;
-  const s = createPostgresSessionStore(URL!, { now: () => at });
+  const s = createPostgresSessionStore(URL, { now: () => at });
   const scope = scopeId("channel", `ties-${randomUUID()}`);
   for (let i = 0; i < 7; i++) await s.getOrCreateByThread(`ties:${scope}:${i}`, "channel", scope);
   const all = await s.scopeSessionSummaries(scope, false, { limit: 50 });
@@ -1400,8 +1004,8 @@ test("pg scopeSessionSummaries: keyset pages break last_activity ties by id with
   }
 });
 
-test("pg scopeSessionSummaries: a cancelled caller releases the listing query", { skip }, async () => {
-  const s = createPostgresSessionStore(URL!);
+test("pg scopeSessionSummaries: a cancelled caller releases the listing query", async () => {
+  const s = createPostgresSessionStore(URL);
   const scope = scopeId("channel", "listing-abort");
   await s.getOrCreateByThread("listing-abort", "channel", scope);
   const controller = new AbortController();
@@ -1414,14 +1018,12 @@ test("pg scopeSessionSummaries: a cancelled caller releases the listing query", 
   assert.equal((await s.scopeSessionSummaries(scope, false, { limit: 10 })).length, 1);
 });
 
-test("pg scopeSessionSummaries: the listing plan is an index walk with no per-row subplans", { skip }, async (t) => {
-  const s = createPostgresSessionStore(URL!);
+test("pg scopeSessionSummaries: the listing plan is an index walk with no per-row subplans", async (t) => {
+  const s = createPostgresSessionStore(URL);
   const scope = scopeId("channel", "plan-shape");
   const session = await s.getOrCreateByThread("plan-shape", "channel", scope);
-  const { lease } = await s.acquireLease(session.id);
-  await s.append(lease!, { type: "user", payload: { text: "hi" }, scopeLabel: scope });
-  await s.releaseLease(lease!);
-  const pg = (await import("pg")).default;
+  const writer = { sessionId: session.id };
+  await s.append(writer, { kind: "UserMessage", text: "hi" });
   const execute = pg.Client.prototype.query;
   const captured: { text: string; values: unknown[] }[] = [];
   t.mock.method(pg.Client.prototype, "query", function (this: InstanceType<typeof pg.Client>, ...args: unknown[]) {
@@ -1442,108 +1044,72 @@ test("pg scopeSessionSummaries: the listing plan is an index walk with no per-ro
   });
   t.mock.restoreAll();
   assert.equal(captured.length, 3);
-  const raw = await new pg.Pool({ connectionString: URL }).connect();
+  const client = await raw.connect();
   try {
-    await raw.query("BEGIN");
-    await raw.query("SET LOCAL enable_seqscan = off");
-    await raw.query("SET LOCAL enable_bitmapscan = off");
-    await raw.query("SET LOCAL enable_sort = off");
+    await client.query("BEGIN");
+    await client.query("SET LOCAL enable_seqscan = off");
+    await client.query("SET LOCAL enable_bitmapscan = off");
+    await client.query("SET LOCAL enable_sort = off");
     const indexes = [
       "sessions_conversations_by_scope_activity",
       "sessions_by_activity",
       "sessions_other_background_by_scope_activity",
     ];
     for (const [query, index] of captured.map((c, i) => [c, indexes[i]!] as const)) {
-      const explained = await raw.query(`EXPLAIN (FORMAT JSON) ${query.text}`, query.values);
+      const explained = await client.query(`EXPLAIN (FORMAT JSON) ${query.text}`, query.values);
       const plan = JSON.stringify(explained.rows[0]["QUERY PLAN"]);
       assert.doesNotMatch(plan, /SubPlan|"Relation Name":"items"/, "no correlated subquery over items");
       assert.doesNotMatch(plan, /"Node Type":"Sort"/, "the index supplies the order; nothing is sorted");
       assert.match(plan, new RegExp(`"Index Name":"${index}"`), `${index} serves the listing`);
     }
-    await raw.query("ROLLBACK");
+    await client.query("ROLLBACK");
   } finally {
-    raw.release();
+    client.release();
   }
 });
 
-test("pg sessions table indexes scoped activity pages", { skip }, async () => {
-  const s = createPostgresSessionStore(URL!);
-  await s.scanAll();
-  const pg = (await import("pg")).default;
-  const raw = new pg.Pool({ connectionString: URL });
-  try {
-    const result = await raw.query("SELECT indexname, indexdef FROM pg_indexes WHERE indexname = ANY($1::text[])", [
-      ["sessions_by_scope", "sessions_by_scope_activity", "sessions_by_activity"],
-    ]);
-    const indexes = new Map(result.rows.map((row) => [row.indexname as string, row.indexdef as string]));
-    assert.match(indexes.get("sessions_by_scope") ?? "", /\(scope_id, created_at DESC\)/);
-    assert.match(
-      indexes.get("sessions_by_scope_activity") ?? "",
-      /scope_id, COALESCE\(last_activity, created_at\) DESC, id DESC/,
-    );
-    assert.match(
-      indexes.get("sessions_by_activity") ?? "",
-      /COALESCE\(last_activity, created_at\) DESC, id DESC/,
-      "the org-wide listing walks its own activity index",
-    );
-    const relopts = await raw.query("SELECT reloptions FROM pg_class WHERE relname = 'sessions'");
-    assert.ok(
-      ((relopts.rows[0]?.reloptions ?? []) as string[]).includes("fillfactor=70"),
-      "sessions leaves page room so counter-only appends can go HOT",
-    );
-  } finally {
-    await raw.end();
-  }
-});
-
-test("pg append debounces last_activity by 60s but keeps counters exact", { skip }, async () => {
+test("pg append debounces last_activity by 60s but keeps counters exact", async () => {
   const nowRef = { v: 20_000_000_000 };
   const t0 = nowRef.v;
-  const s = createPostgresSessionStore(URL!, { now: () => nowRef.v });
+  const s = createPostgresSessionStore(URL, { now: () => nowRef.v });
   const scope = scopeId("channel", "debounce");
   const session = await s.getOrCreateByThread("debounceA", "channel", scope);
-  const { lease } = await s.acquireLease(session.id);
-  assert.ok(lease);
-  const activityOf = async () =>
-    (await s.scopeSessionSummaries(scope, false, { limit: 500 })).find((r) => r.id === session.id)!;
+  const writer = { sessionId: session.id };
+  const activityOf = async () => await summaryOf(s, scope, session.id);
 
   nowRef.v = t0 + 30_000;
-  await s.append(lease, { type: "user", payload: { text: "within the window" }, scopeLabel: scope });
+  await s.append(writer, { kind: "UserMessage", text: "within the window" });
   let row = await activityOf();
   assert.equal(row.lastActivity, t0, "an append within 60s leaves last_activity alone");
   assert.equal(row.messages, 1, "…while messages stays exact");
   assert.equal(row.turns, 1, "…and turns stays exact");
 
   nowRef.v = t0 + 90_000;
-  await s.append(lease, { type: "user", payload: { text: "past the window" }, scopeLabel: scope });
+  await s.append(writer, { kind: "UserMessage", text: "past the window" });
   row = await activityOf();
   assert.equal(row.lastActivity, t0 + 90_000, "an append past 60s advances last_activity");
   assert.equal(row.messages, 2);
   assert.equal(row.turns, 2);
 
   nowRef.v = t0 + 120_000;
-  await s.append(lease, { type: "assistant", payload: { text: "still within" }, scopeLabel: scope });
+  await s.append(writer, { kind: "AgentMessage", text: "still within" });
   row = await activityOf();
   assert.equal(row.lastActivity, t0 + 90_000, "the window measures from the stored value, not the last append");
   assert.equal(row.messages, 3);
-  await s.releaseLease(lease);
 });
 
-test("pg store startup never rewrites or waits on session rows", { skip }, async () => {
+test("pg store startup never rewrites or waits on session rows", async () => {
   const nowRef = { v: Date.now() - 60_000 };
-  const s = createPostgresSessionStore(URL!, { now: () => nowRef.v });
+  const s = createPostgresSessionStore(URL, { now: () => nowRef.v });
   const scope = scopeId("channel", "boot-no-lock");
   const ids: string[] = [];
   for (let i = 0; i < 4; i++) ids.push((await s.getOrCreateByThread(`bootNoLock${i}`, "channel", scope)).id);
   nowRef.v += 10_000;
   for (const id of ids) {
-    const { lease } = await s.acquireLease(id);
-    await s.append(lease!, { type: "user", payload: { text: "hi" }, scopeLabel: scope });
-    await s.releaseLease(lease!);
+    const writer = { sessionId: id };
+    await s.append(writer, { kind: "UserMessage", text: "hi" });
   }
   const [held, writing, ...idle] = ids as [string, string, ...string[]];
-  const pg = (await import("pg")).default;
-  const raw = new pg.Pool({ connectionString: URL });
   const holder = await raw.connect();
   let open = false;
   const within = <T>(p: Promise<T>, what: string): Promise<T> =>
@@ -1559,27 +1125,25 @@ test("pg store startup never rewrites or waits on session rows", { skip }, async
     open = true;
     await holder.query("SELECT 1 FROM sessions WHERE id = $1 FOR UPDATE", [held]);
 
-    const boots = [0, 1, 2].map(() => createPostgresSessionStore(URL!));
+    const boots = [0, 1, 2].map(() => createPostgresSessionStore(URL));
     await within(Promise.all(boots.map((b) => b.get(held))), "concurrent fresh-store startup");
-    const { lease } = await boots[0]!.acquireLease(writing);
+    const writer = { sessionId: writing };
     await within(
-      boots[0]!.append(lease!, { type: "assistant", payload: { text: "beside a boot" }, scopeLabel: scope }),
+      boots[0]!.append(writer, { kind: "AgentMessage", text: "beside a boot" }),
       "append on a freshly booted store",
     );
-    await boots[0]!.releaseLease(lease!);
     assert.deepEqual(await rowVersions(), before, "startup writes no session rows");
-    const row = (await boots[1]!.scopeSessionSummaries(scope, false, { limit: 500 })).find((r) => r.id === writing)!;
+    const row = await summaryOf(boots[1]!, scope, writing);
     assert.equal(row.messages, 2, "normal appends keep exact counters");
     assert.equal(row.turns, 1);
   } finally {
     if (open) await holder.query("ROLLBACK");
     holder.release();
-    await raw.end();
   }
 });
 
-test("pg scopeHasSessions + listByScope answer scope questions without a table scan", { skip }, async () => {
-  const s = createPostgresSessionStore(URL!);
+test("pg scopeHasSessions + listByScope answer scope questions without a table scan", async () => {
+  const s = createPostgresSessionStore(URL);
   const scope = scopeId("channel", "scoped-reads");
   const other = scopeId("channel", "scoped-reads-other");
   assert.equal(await s.scopeHasSessions(scope), false, "an unused scope reports no sessions");
@@ -1591,303 +1155,135 @@ test("pg scopeHasSessions + listByScope answer scope questions without a table s
   assert.deepEqual(new Set(listed.map((x) => x.id)), new Set([a.id, b.id]), "only the asked-for scope comes back");
 });
 
-test("pg safe JSON functions are marked parallel-unsafe", { skip }, async () => {
-  const pg = (await import("pg")).default;
-  const raw = new pg.Pool({ connectionString: URL });
-  try {
-    const seed = createPostgresSessionStore(URL!);
-    await seed.scanAll();
-    await raw.query(`CREATE OR REPLACE FUNCTION safe_jsonb(t text) RETURNS jsonb
-      LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $safe_jsonb$
-      BEGIN RETURN t::jsonb; EXCEPTION WHEN others THEN RETURN NULL; END $safe_jsonb$`);
-    await raw.query("CREATE INDEX safe_jsonb_parallel_repair_test ON sessions ((safe_jsonb(title) ->> 'ts'))");
-
-    const s = createPostgresSessionStore(URL!);
-    await s.scanAll();
-
-    const result = await raw.query(
-      `SELECT proname, proparallel
-         FROM pg_proc
-        WHERE oid IN (
-          'safe_json(text)'::regprocedure,
-          'safe_jsonb(text)'::regprocedure
-        )`,
-    );
-    assert.deepEqual(
-      new Map(result.rows.map((row) => [row.proname as string, row.proparallel as string])),
-      new Map([
-        ["safe_json", "u"],
-        ["safe_jsonb", "u"],
-      ]),
-    );
-    assert.equal(
-      (await raw.query("SELECT to_regclass('safe_jsonb_parallel_repair_test') AS index")).rows[0]!.index,
-      "safe_jsonb_parallel_repair_test",
-    );
-  } finally {
-    await raw.query("DROP INDEX IF EXISTS safe_jsonb_parallel_repair_test");
-    await raw.query("DROP FUNCTION IF EXISTS safe_jsonb(text)");
-    await raw.end();
-  }
+test("no plpgsql exception handler is marked parallel-safe anywhere in the schema", async () => {
+  const seed = createPostgresSessionStore(URL);
+  await seed.countSessions();
+  const offenders = await raw.query(PARALLEL_EXCEPTION_QUERY);
+  assert.deepEqual(offenders.rows, [], "plpgsql EXCEPTION handlers marked PARALLEL SAFE");
 });
 
-test("no plpgsql exception handler is marked parallel-safe anywhere in the schema", { skip }, async () => {
-  const seed = createPostgresSessionStore(URL!);
-  await seed.scanAll();
-  const pg = (await import("pg")).default;
-  const raw = new pg.Pool({ connectionString: URL });
-  try {
-    const offenders = await raw.query(PARALLEL_EXCEPTION_QUERY);
-    assert.deepEqual(offenders.rows, [], "plpgsql EXCEPTION handlers marked PARALLEL SAFE");
-  } finally {
-    await raw.end();
-  }
+test("pg overheard catch-up entries are excluded from turns/preview/retention (jsonb payload filter)", async () => {
+  const s = createPostgresSessionStore(URL);
+  const scope = scopeId("channel", "ov");
+  const a = await s.getOrCreateByThread("ovA", "channel", scope);
+  await s.addParticipant(a.id, "OV1");
+  const writer = { sessionId: a.id };
+  await s.append(writer, {
+    kind: "UserMessage",
+    externalId: "1",
+    text: "overheard chatter",
+    body: { overheard: true, name: "Alice" },
+  });
+  await s.append(writer, { kind: "UserMessage", text: "the real question" });
+  await s.append(writer, { kind: "AgentMessage", text: "answer" });
+  await s.append(writer, {
+    kind: "UserMessage",
+    externalId: "2",
+    text: "more chatter",
+    body: { overheard: true, name: "Bob" },
+  });
+
+  const row = await summaryOf(s, scope, a.id);
+  assert.equal(row.turns, 1, "summary turns excludes overheard");
+  assert.equal(row.messages, 4, "messages still counts every durable entry");
+  assert.equal(row.firstMessage, "the real question", "overheard is not the first message");
+  assert.equal(row.lastMessage, "the real question", "overheard is not the last message");
 });
 
-test("pg attributedTurns: covering join credits only user entries, per principal/session/day", { skip }, async () => {
-  const s = createPostgresSessionStore(URL!);
-  const scope = scopeId("channel", "uet");
-  const a = await s.getOrCreateByThread("uetA", "channel", scope);
-  const b = await s.getOrCreateByThread("uetB", "channel", scope);
-  await s.addParticipant(a.id, "UET1");
-  await s.addParticipant(b.id, "UET1");
-  const { lease } = await s.acquireLease(a.id);
-  const u0 = await s.append(lease!, { type: "user", payload: { text: "1" }, scopeLabel: scope });
-  await s.append(lease!, { type: "assistant", payload: { text: "ack" }, scopeLabel: scope });
-  const u1 = await s.append(lease!, { type: "user", payload: { text: "2" }, scopeLabel: scope });
-
-  const rows = await s.attributedTurns();
-  const forA = rows.filter((r) => r.sessionId === a.id);
-  assert.equal(forA.length, 1, "one (principal, session, day) bucket");
-  assert.equal(forA[0]!.principalId, "UET1");
-  assert.equal(forA[0]!.turns, 2, "only the two user entries; assistant excluded");
-  assert.equal(forA[0]!.firstAt, u0.createdAt);
-  assert.equal(forA[0]!.lastAt, u1.createdAt);
-  assert.equal(forA[0]!.day, Math.floor(u0.createdAt / 86_400_000));
-  assert.equal(
-    rows.some((r) => r.sessionId === b.id),
-    false,
-    "a session with no user entries yields no rows",
-  );
-});
-
-test(
-  "pg attributedTurns: the SQL covering join applies each window's [valid_from, valid_to) half-open",
-  { skip },
-  async () => {
-    const nowRef = { v: 20_000_000_000 };
-    const s = createPostgresSessionStore(URL!, { now: () => nowRef.v });
-    const scope = scopeId("channel", "cov");
-    const t0 = nowRef.v;
-    const sess = await s.getOrCreateByThread("covA", "channel", scope);
-    await s.addParticipant(sess.id, "COV1");
-    const { lease } = await s.acquireLease(sess.id);
-    nowRef.v = t0 + 1000;
-    const early = await s.append(lease!, { type: "user", payload: { text: "early" }, scopeLabel: scope });
-    nowRef.v = t0 + 2000;
-    await s.addParticipant(sess.id, "COV2");
-    nowRef.v = t0 + 3000;
-    const mid = await s.append(lease!, { type: "user", payload: { text: "both" }, scopeLabel: scope });
-    nowRef.v = t0 + 4000;
-    await s.removeParticipant(sess.id, "COV2");
-    nowRef.v = t0 + 5000;
-    const late = await s.append(lease!, { type: "user", payload: { text: "late" }, scopeLabel: scope });
-    await s.releaseLease(lease!);
-
-    const rows = await s.attributedTurns();
-    const c1 = rows.filter((r) => r.principalId === "COV1" && r.sessionId === sess.id);
-    const c2 = rows.filter((r) => r.principalId === "COV2" && r.sessionId === sess.id);
-    assert.equal(
-      c1.reduce((n, r) => n + r.turns, 0),
-      3,
-      "the open-ended window gets all three turns",
-    );
-    assert.equal(c1[0]!.firstAt, early.createdAt);
-    assert.equal(c1[0]!.lastAt, late.createdAt);
-    assert.equal(
-      c2.reduce((n, r) => n + r.turns, 0),
-      1,
-      "the closed window gets only the turn inside [valid_from, valid_to)",
-    );
-    assert.equal(c2[0]!.firstAt, mid.createdAt);
-    assert.equal(c2[0]!.lastAt, mid.createdAt);
-  },
-);
-
-test(
-  "pg overheard catch-up entries are excluded from turns/preview/retention (jsonb payload filter)",
-  { skip },
-  async () => {
-    const s = createPostgresSessionStore(URL!);
-    const scope = scopeId("channel", "ov");
-    const a = await s.getOrCreateByThread("ovA", "channel", scope);
-    await s.addParticipant(a.id, "OV1");
-    const { lease } = await s.acquireLease(a.id);
-    await s.append(lease!, {
-      type: "user",
-      payload: { overheard: true, ts: "1", name: "Alice", text: "overheard chatter" },
-      scopeLabel: scope,
-    });
-    await s.append(lease!, { type: "user", payload: { text: "the real question" }, scopeLabel: scope });
-    await s.append(lease!, { type: "assistant", payload: { text: "answer" }, scopeLabel: scope });
-    await s.append(lease!, {
-      type: "user",
-      payload: { overheard: true, ts: "2", name: "Bob", text: "more chatter" },
-      scopeLabel: scope,
-    });
-    await s.releaseLease(lease!);
-
-    const row = (await s.scopeSessionSummaries(scope, false, { limit: 500 })).find((r) => r.id === a.id)!;
-    assert.equal(row.turns, 1, "summary turns excludes overheard");
-    assert.equal(row.messages, 4, "messages still counts every durable entry");
-    assert.equal(row.firstMessage, "the real question", "overheard is not the first message");
-    assert.equal(row.lastMessage, "the real question", "overheard is not the last message");
-
-    const attributed = (await s.attributedTurns()).filter((t) => t.sessionId === a.id);
-    assert.equal(
-      attributed.reduce((n, t) => n + t.turns, 0),
-      1,
-      "retention counts only the real user turn",
-    );
-  },
-);
-
-test("pg null-byte payloads: stripped on write and counted alongside raw items", { skip }, async () => {
-  const s = createPostgresSessionStore(URL!);
+test("pg null-byte payloads: stripped on write and counted alongside raw items", async () => {
+  const s = createPostgresSessionStore(URL);
   const scope = scopeId("channel", "nul");
   const a = await s.getOrCreateByThread("nulA", "channel", scope);
   await s.addParticipant(a.id, "NUL1");
-  const { lease } = await s.acquireLease(a.id);
-  const e = await s.append(lease!, { type: "user", payload: { text: "a\u0000b" }, scopeLabel: scope });
-  await s.releaseLease(lease!);
-  assert.equal(
-    (e.payload as { text?: string }).text,
-    "ab",
-    "append returns the sanitized payload, matching what is stored",
-  );
-  assert.equal(((await s.getEntries(a.id))[0]!.payload as { text?: string }).text, "ab", "null byte stripped at write");
+  const writer = { sessionId: a.id };
+  const e = await s.append(writer, { kind: "UserMessage", text: "a\u0000b", author: "NUL1" });
+  assert.equal(e.text, "ab", "append returns the sanitized text, matching what is stored");
+  assert.equal((await s.getItems(a.id))[0]!.text, "ab", "null byte stripped at write");
 
-  const pg = (await import("pg")).default;
-  const raw = new pg.Pool({ connectionString: URL });
-  try {
-    await raw.query(
-      "INSERT INTO items(tenant_id, session_id, seq, kind, body, created_at) VALUES (qm_tenant_id(),$1,$2,'UserMessage',$3,to_timestamp($4 / 1000.0))",
-      [a.id, 1, { text: "xy" }, Date.now()],
-    );
-    await raw.query("UPDATE sessions SET messages = NULL, turns = NULL, last_activity = NULL WHERE id = $1", [a.id]);
-  } finally {
-    await raw.end();
-  }
-  const attributed = (await s.attributedTurns()).filter((t) => t.sessionId === a.id);
-  assert.equal(
-    attributed.reduce((n, t) => n + t.turns, 0),
-    2,
-    "both user turns counted",
+  await raw.query(
+    "INSERT INTO items(tenant_id, session_id, seq, kind, author, body, created_at) VALUES (qm_bound_tenant(),$1,$2,'UserMessage','NUL1',$3,to_timestamp($4 / 1000.0))",
+    [a.id, 1, { text: "xy" }, Date.now()],
   );
-  const { lease: lease2 } = await s.acquireLease(a.id);
-  await s.append(lease2!, { type: "user", payload: { text: "z" }, scopeLabel: scope });
-  await s.releaseLease(lease2!);
-  const row = (await s.scopeSessionSummaries(scope, false, { limit: 500 })).find((r) => r.id === a.id)!;
+  await raw.query("UPDATE sessions SET messages = NULL, turns = NULL, last_activity = NULL WHERE id = $1", [a.id]);
+  const activity = (await createPostgresUserStore(URL).activity(testTenant)).find((r) => r.principalId === "NUL1");
+  assert.equal(activity?.turns, 2, "both user turns counted");
+  const lease2 = { sessionId: a.id };
+  await s.append(lease2, { kind: "UserMessage", text: "z" });
+  const row = await summaryOf(s, scope, a.id);
   assert.equal(row.turns, 3, "append recounts NULL turns");
   assert.equal(row.messages, 3, "messages self-heal from the entry seq");
 });
 
-test(
-  "pg session counters: legacy and mismatched counters heal on the next append, not at startup",
-  { skip },
-  async () => {
-    const s = createPostgresSessionStore(URL!);
-    const scope = scopeId("channel", "counters");
-    const a = await s.getOrCreateByThread("countersA", "channel", scope);
-    const b = await s.getOrCreateByThread("countersB", "channel", scope);
-    const { lease } = await s.acquireLease(a.id);
-    await s.append(lease!, { type: "user", payload: { text: "hi" }, scopeLabel: scope });
-    await s.append(lease!, { type: "assistant", payload: { text: "yo" }, scopeLabel: scope });
-    await s.append(lease!, { type: "user", payload: { text: "heard", overheard: true }, scopeLabel: scope });
-    await s.releaseLease(lease!);
+test("pg session counters: legacy and mismatched counters heal on the next append, not at startup", async () => {
+  const s = createPostgresSessionStore(URL);
+  const scope = scopeId("channel", "counters");
+  const a = await s.getOrCreateByThread("countersA", "channel", scope);
+  const b = await s.getOrCreateByThread("countersB", "channel", scope);
+  const writer = { sessionId: a.id };
+  await s.append(writer, { kind: "UserMessage", text: "hi" });
+  await s.append(writer, { kind: "AgentMessage", text: "yo" });
+  await s.append(writer, { kind: "UserMessage", text: "heard", body: { overheard: true } });
 
-    const pg = (await import("pg")).default;
-    const raw = new pg.Pool({ connectionString: URL });
-    try {
-      await raw.query("UPDATE sessions SET messages = NULL, turns = NULL, last_activity = NULL WHERE id = ANY($1)", [
-        [a.id, b.id],
-      ]);
-      const s2 = createPostgresSessionStore(URL!);
-      const rows = await s2.scopeSessionSummaries(scope, false, { limit: 500 });
-      const ra = rows.find((r) => r.id === a.id)!;
-      assert.equal(ra.messages, 0, "startup no longer backfills: an idle legacy row reads as zero until it is written");
-      assert.equal(ra.lastActivity, ra.createdAt, "…and sorts by created_at");
-      assert.equal((await s2.getEntries(a.id)).length, 3, "its stored messages are all still readable");
-      const rb = rows.find((r) => r.id === b.id)!;
-      assert.equal(rb.messages, 0, "entry-less legacy session reads as zero");
-      assert.equal(rb.lastActivity, rb.createdAt, "entry-less last-activity falls back to created_at");
+  await raw.query("UPDATE sessions SET messages = NULL, turns = NULL, last_activity = NULL WHERE id = ANY($1)", [
+    [a.id, b.id],
+  ]);
+  const s2 = createPostgresSessionStore(URL);
+  const rows = await s2.scopeSessionSummaries(scope, false, { limit: 500 });
+  const ra = rows.find((r) => r.id === a.id)!;
+  assert.equal(ra.messages, 0, "startup no longer backfills: an idle legacy row reads as zero until it is written");
+  assert.equal(ra.lastActivity, ra.createdAt, "…and sorts by created_at");
+  assert.equal((await s2.getItems(a.id)).length, 3, "its stored messages are all still readable");
+  const rb = rows.find((r) => r.id === b.id)!;
+  assert.equal(rb.messages, 0, "entry-less legacy session reads as zero");
+  assert.equal(rb.lastActivity, rb.createdAt, "entry-less last-activity falls back to created_at");
 
-      const { lease: legacyLease } = await s2.acquireLease(a.id);
-      await s2.append(legacyLease!, {
-        type: "assistant",
-        payload: { text: "first write on new code" },
-        scopeLabel: scope,
-      });
-      await s2.releaseLease(legacyLease!);
-      const entries = await s2.getEntries(a.id);
-      const legacy = (await s2.scopeSessionSummaries(scope, false, { limit: 500 })).find((r) => r.id === a.id)!;
-      assert.equal(legacy.messages, 4, "append counts every entry of a legacy row");
-      assert.equal(legacy.turns, 1, "append recount excludes overheard user rows");
-      assert.equal(legacy.lastActivity, entries[entries.length - 1]!.createdAt, "last-activity = newest entry");
+  const legacyWriter = { sessionId: a.id };
+  await s2.append(legacyWriter, { kind: "AgentMessage", text: "first write on new code" });
+  const entries = await s2.getItems(a.id);
+  const legacy = await summaryOf(s2, scope, a.id);
+  assert.equal(legacy.messages, 4, "append counts every entry of a legacy row");
+  assert.equal(legacy.turns, 1, "append recount excludes overheard user rows");
+  assert.equal(legacy.lastActivity, entries[entries.length - 1]!.createdAt, "last-activity = newest entry");
 
-      await raw.query(
-        "INSERT INTO items(tenant_id, session_id, seq, kind, body, created_at) VALUES (qm_tenant_id(),$1,$2,'UserMessage',$3,to_timestamp($4 / 1000.0))",
-        [a.id, 4, { text: "from the old instance" }, Date.now()],
-      );
-      const { lease: lease2 } = await s2.acquireLease(a.id);
-      await s2.append(lease2!, { type: "user", payload: { text: "back on new code" }, scopeLabel: scope });
-      await s2.releaseLease(lease2!);
-      const healed = (await s2.scopeSessionSummaries(scope, false, { limit: 500 })).find((r) => r.id === a.id)!;
-      assert.equal(healed.messages, 6, "messages self-heal from the entry seq");
-      assert.equal(healed.turns, 3, "seq/messages mismatch triggers a full turns recount");
+  await raw.query(
+    "INSERT INTO items(tenant_id, session_id, seq, kind, author, body, created_at) VALUES (qm_bound_tenant(),$1,$2,'UserMessage','NUL1',$3,to_timestamp($4 / 1000.0))",
+    [a.id, 4, { text: "from the old instance" }, Date.now()],
+  );
+  const lease2 = { sessionId: a.id };
+  await s2.append(lease2, { kind: "UserMessage", text: "back on new code" });
+  const healed = await summaryOf(s2, scope, a.id);
+  assert.equal(healed.messages, 6, "messages self-heal from the entry seq");
+  assert.equal(healed.turns, 3, "seq/messages mismatch triggers a full turns recount");
 
-      await raw.query(
-        "INSERT INTO items(tenant_id, session_id, seq, kind, body, created_at) VALUES (qm_tenant_id(),$1,0,'UserMessage',$2,to_timestamp($3 / 1000.0)), (qm_tenant_id(),$1,1,'AgentMessage',$4,to_timestamp($5 / 1000.0))",
-        [b.id, { text: "drained turn" }, Date.now(), { text: "reply" }, Date.now() + 1],
-      );
-      await raw.query("UPDATE sessions SET messages = 0, turns = 0 WHERE id = $1", [b.id]);
-      const s3 = createPostgresSessionStore(URL!);
-      const stale = (await s3.scopeSessionSummaries(scope, false, { limit: 500 })).find((r) => r.id === b.id)!;
-      assert.equal(stale.messages, 0, "a fresh store leaves stale non-NULL counters alone");
-      const { lease: leaseB } = await s3.acquireLease(b.id);
-      await s3.append(leaseB!, { type: "assistant", payload: { text: "next" }, scopeLabel: scope });
-      await s3.releaseLease(leaseB!);
-      const rb2 = (await s3.scopeSessionSummaries(scope, false, { limit: 500 })).find((r) => r.id === b.id)!;
-      assert.equal(rb2.messages, 3, "the next append repairs stale non-NULL counters");
-      assert.equal(rb2.turns, 1, "…and restores turns the old writer never counted");
+  await raw.query(
+    "INSERT INTO items(tenant_id, session_id, seq, kind, body, created_at) VALUES (qm_bound_tenant(),$1,0,'UserMessage',$2,to_timestamp($3 / 1000.0)), (qm_bound_tenant(),$1,1,'AgentMessage',$4,to_timestamp($5 / 1000.0))",
+    [b.id, { text: "drained turn" }, Date.now(), { text: "reply" }, Date.now() + 1],
+  );
+  await raw.query("UPDATE sessions SET messages = 0, turns = 0 WHERE id = $1", [b.id]);
+  const s3 = createPostgresSessionStore(URL);
+  const stale = await summaryOf(s3, scope, b.id);
+  assert.equal(stale.messages, 0, "a fresh store leaves stale non-NULL counters alone");
+  await s3.append({ sessionId: b.id }, { kind: "AgentMessage", text: "next" });
+  const rb2 = await summaryOf(s3, scope, b.id);
+  assert.equal(rb2.messages, 3, "the next append repairs stale non-NULL counters");
+  assert.equal(rb2.turns, 1, "…and restores turns the old writer never counted");
 
-      const future = Date.now() + 5_000_000;
-      await raw.query("UPDATE sessions SET last_activity = $2 WHERE id = $1", [a.id, future]);
-      const { lease: lease3 } = await s3.acquireLease(a.id);
-      await s3.append(lease3!, { type: "assistant", payload: { text: "late clock" }, scopeLabel: scope });
-      await s3.releaseLease(lease3!);
-      const ra2 = (await s3.scopeSessionSummaries(scope, false, { limit: 500 })).find((r) => r.id === a.id)!;
-      assert.equal(ra2.lastActivity, future, "an older-clocked append never moves last_activity backwards");
-      const ra3 = (await createPostgresSessionStore(URL!).scopeSessionSummaries(scope, false, { limit: 500 })).find(
-        (r) => r.id === a.id,
-      )!;
-      assert.equal(ra3.lastActivity, future, "a fresh store never moves last_activity either");
+  const future = Date.now() + 5_000_000;
+  await raw.query("UPDATE sessions SET last_activity = $2 WHERE id = $1", [a.id, future]);
+  const lease3 = { sessionId: a.id };
+  await s3.append(lease3, { kind: "AgentMessage", text: "late clock" });
+  const ra2 = await summaryOf(s3, scope, a.id);
+  assert.equal(ra2.lastActivity, future, "an older-clocked append never moves last_activity backwards");
+  const ra3 = await summaryOf(createPostgresSessionStore(URL), scope, a.id);
+  assert.equal(ra3.lastActivity, future, "a fresh store never moves last_activity either");
 
-      await raw.query("UPDATE sessions SET turns = 7 WHERE id = $1", [b.id]);
-    } finally {
-      await raw.end();
-    }
-    assert.equal(
-      (await s.scopeSessionSummaries(scope, false, { limit: 500 })).find((r) => r.id === b.id)!.turns,
-      7,
-      "listings read the stored turns counter, never the entries",
-    );
-  },
-);
+  await raw.query("UPDATE sessions SET turns = 7 WHERE id = $1", [b.id]);
+  assert.equal((await summaryOf(s, scope, b.id)).turns, 7, "listings read the stored turns counter, never the entries");
+});
 
-test("pg run store: Unicode stays jsonb-safe through enqueue, edit and both steering paths", { skip }, async () => {
-  const { runs, close } = createPostgresRunStore(URL!);
-  const signals = createPostgresRunSignalStore(URL!);
+test("pg run store: Unicode stays jsonb-safe through enqueue, edit and both steering paths", async () => {
+  const { runs, close } = createPostgresRunStore(URL);
+  const signals = createPostgresRunSignalStore(URL);
   const thread = `unicode-${randomUUID()}`;
   const unsafe = "nul\u0000 lone\ud800 low\udfff emoji😀 literal\\u0000";
   const safe = "nul lone� low� emoji😀 literal\\u0000";
@@ -1909,38 +1305,29 @@ test("pg run store: Unicode stays jsonb-safe through enqueue, edit and both stee
     const privateRun = (
       await runs.enqueue({ sessionId: thread, request: { ...turn(unsafe), privateSessionMessage: true } })
     ).run;
-    assert.equal((await runs.latestForThread(thread))?.id, privateRun.id);
-    assert.equal((await runs.latestForThread(thread, { excludePrivateMessages: true }))?.id, first.id);
     assert.equal(await runs.editPendingText(first.id, `edit ${unsafe}`, unsafe), true);
     assert.equal(await runs.editPendingText(first.id, "stale", unsafe), false);
     assert.equal((await runs.get(first.id))?.request.displayText, `edit ${safe}`);
-    assert.equal(
-      await runs.steerQueued(
-        first.id,
-        privateRun.id,
-        {
-          kind: "steer",
-          text: `edit ${unsafe}`,
-          request: { ...inbound, text: `edit ${unsafe}` },
-          dedupeKey: `${thread}-queued`,
-        },
-        signals,
-      ),
-      true,
+    assert.ok(
+      await runs.steerQueued(testTenant, first.id, privateRun.id, {
+        kind: "steer",
+        text: `edit ${unsafe}`,
+        request: { ...inbound, text: `edit ${unsafe}` },
+        dedupeKey: `${thread}-queued`,
+      }),
     );
     assert.equal(await runs.get(first.id), null);
-    const queued = await signals.takePending(privateRun.id);
+    const queued = await takeSignals(signals, privateRun.id);
     assert.equal(queued[0]?.text, `edit ${safe}`);
     assert.equal(queued[0]?.request?.text, `edit ${safe}`);
-    assert.equal(
+    assert.ok(
       await signals.send(privateRun.id, {
         kind: "steer",
         text: unsafe,
         request: inbound,
       }),
-      true,
     );
-    const direct = await signals.takePending(privateRun.id);
+    const direct = await takeSignals(signals, privateRun.id);
     assert.equal(direct[0]?.text, safe);
     assert.equal(direct[0]?.request?.text, safe);
   } finally {
@@ -1950,20 +1337,20 @@ test("pg run store: Unicode stays jsonb-safe through enqueue, edit and both stee
   }
 });
 
-test("pg run store: terminalFinished lists finished runs by (finishedAt, id) up to the bound", { skip }, async () => {
-  const { runs, close } = createPostgresRunStore(URL!);
+test("pg run store: terminalFinished lists finished runs by (finishedAt, id) up to the bound", async () => {
+  const { runs, close } = createPostgresRunStore(URL);
   const tag = randomUUID();
   try {
     const ids: string[] = [];
     for (const ref of ["a", "b", "c"]) {
       const thread = `${tag}-${ref}`;
       const run = (await runs.enqueue({ sessionId: thread, request: turn(ref) })).run;
-      const claimed = await runs.claimForSession(thread, "w", 5_000);
+      const claimed = await runs.claimById(run.id, "w", 5_000);
       await runs.complete(run.id, claimed?.leaseToken ?? "", { status: "ok", reply: ref });
       ids.push(run.id);
     }
     const open = (await runs.enqueue({ sessionId: `${tag}-open`, request: turn("open") })).run;
-    await runs.claimForSession(`${tag}-open`, "w", 5_000);
+    await runs.claimById(open.id, "w", 5_000);
     const far = Date.now() + 60_000;
     const started = (await runs.get(ids[0]!))!.startedAt! - 1;
     const listed = await runs.terminalFinished({ finishedAt: started, id: "" }, far, 10_000);
@@ -1984,34 +1371,8 @@ test("pg run store: terminalFinished lists finished runs by (finishedAt, id) up 
   }
 });
 
-test("pg run store: a session_busy completion frees the dedup key so the same key runs again", { skip }, async () => {
-  const { runs, close } = createPostgresRunStore(URL!);
-  try {
-    const key = `busy-${randomUUID()}`;
-    const first = (await runs.enqueue({ sessionId: `sBusy-${key}`, request: turn("later"), dedupKey: key })).run;
-    const claimed = await runs.claimById(first.id, "w", 5_000);
-    await runs.complete(first.id, claimed!.leaseToken!, {
-      status: "refused",
-      refusalKind: "session_busy",
-      reason: "b",
-    });
-    assert.equal((await runs.get(first.id))?.dedupKey, null);
-    const retry = await runs.enqueue({ sessionId: `sBusy-${key}`, request: turn("later"), dedupKey: key });
-    assert.equal(retry.deduped, false);
-    assert.notEqual(retry.run.id, first.id);
-    const again = await runs.claimById(retry.run.id, "w", 5_000);
-    await runs.complete(retry.run.id, again!.leaseToken!, { status: "ok", reply: "done" });
-    assert.equal(
-      (await runs.enqueue({ sessionId: `sBusy-${key}`, request: turn("later"), dedupKey: key })).deduped,
-      true,
-    );
-  } finally {
-    await close();
-  }
-});
-
-test("pg run store: the turn boundary is recorded once and survives a re-claim", { skip }, async () => {
-  const { runs, close } = createPostgresRunStore(URL!);
+test("pg run store: the turn boundary is recorded once and survives a re-claim", async () => {
+  const { runs, close } = createPostgresRunStore(URL);
   try {
     const session = `sSeq-${randomUUID()}`;
     const run = (await runs.enqueue({ sessionId: session, request: turn("where is that running?") })).run;
@@ -2027,17 +1388,17 @@ test("pg run store: the turn boundary is recorded once and survives a re-claim",
   }
 });
 
-test("pg run store: enqueue dedup, atomic one-per-session claim, fencing, ledger, reaper", { skip }, async () => {
-  const { runs, ledger, close } = createPostgresRunStore(URL!);
+test("pg run store: enqueue dedup, atomic one-per-session claim, fencing, reaper", async () => {
+  const { runs, close } = createPostgresRunStore(URL);
   try {
     const r1 = (await runs.enqueue({ sessionId: "sA", request: turn("1") })).run;
     await runs.enqueue({ sessionId: "sA", request: turn("2") });
     const rB = (await runs.enqueue({ sessionId: "sB", request: turn("b") })).run;
-    const first = await runs.claim("w1", 5_000);
+    const first = (await runs.claim("w1", 5_000))[0] ?? null;
     assert.equal(first?.id, r1.id, "oldest pending claimed first");
-    const second = await runs.claim("w2", 5_000);
+    const second = (await runs.claim("w2", 5_000))[0] ?? null;
     assert.equal(second?.id, rB.id, "sA already running → skip its 2nd, take sB");
-    assert.equal(await runs.claim("w3", 5_000), null, "nothing else eligible");
+    assert.equal((await runs.claim("w3", 5_000))[0] ?? null, null, "nothing else eligible");
 
     assert.equal(
       await runs.complete(first!.id, "wrong", { status: "ok" } as TurnResult),
@@ -2062,11 +1423,6 @@ test("pg run store: enqueue dedup, atomic one-per-session claim, fencing, ledger
     assert.equal(raced.filter((r) => r.deduped === false).length, 1, "exactly one inserter");
     assert.equal(raced.filter((r) => r.deduped === true).length, N - 1, "the rest are dedup hits");
 
-    assert.equal((await ledger.begin("run1", 1, 0)).cached, false);
-    await ledger.record("run1", 1, 0, JSON.stringify({ ok: true }));
-    assert.deepEqual(JSON.parse((await ledger.begin("run1", 1, 0)).output ?? "null"), { ok: true });
-    assert.equal((await ledger.begin("run1", 2, 0)).cached, false, "attempt 2 call 0 is a fresh slot");
-
     const r = (await runs.enqueue({ sessionId: "sR", request: turn("x"), maxAttempts: 3 })).run;
     await runs.claim("dead", 1);
     await new Promise((res) => setTimeout(res, 20));
@@ -2078,11 +1434,9 @@ test("pg run store: enqueue dedup, atomic one-per-session claim, fencing, ledger
   }
 });
 
-test("pg run store: duplicate enqueue never updates a protected run owner", { skip }, async () => {
-  const first = createPostgresRunStore(URL!);
-  const sibling = createPostgresRunStore(URL!);
-  const pg = (await import("pg")).default;
-  const raw = new pg.Pool({ connectionString: URL });
+test("pg run store: duplicate enqueue never updates a protected run owner", async () => {
+  const first = createPostgresRunStore(URL);
+  const sibling = createPostgresRunStore(URL);
   const key = `protected-${randomUUID()}`;
   let runId: string | undefined;
   try {
@@ -2123,16 +1477,13 @@ test("pg run store: duplicate enqueue never updates a protected run owner", { sk
     await raw.query("DROP TRIGGER IF EXISTS reject_run_owner_update ON runs");
     await raw.query("DROP FUNCTION IF EXISTS reject_run_owner_update()");
     if (runId) await raw.query("DELETE FROM runs WHERE id=$1", [runId]);
-    await raw.end();
     await first.close();
     await sibling.close();
   }
 });
 
-test("pg run store: enqueue retries when a conflicting key is released before lookup", { skip }, async () => {
-  const { runs, close } = createPostgresRunStore(URL!);
-  const pg = (await import("pg")).default;
-  const raw = new pg.Pool({ connectionString: URL });
+test("pg run store: enqueue retries when a conflicting key is released before lookup", async () => {
+  const { runs, close } = createPostgresRunStore(URL);
   const key = `released-${randomUUID()}`;
   try {
     const original = await runs.enqueue({ sessionId: key, request: turn("original"), dedupKey: key });
@@ -2154,72 +1505,46 @@ test("pg run store: enqueue retries when a conflicting key is released before lo
     await raw.query("DROP TRIGGER IF EXISTS release_conflicting_run_key ON runs");
     await raw.query("DROP FUNCTION IF EXISTS release_conflicting_run_key()");
     await raw.query("DELETE FROM runs WHERE session_id=$1", [key]);
-    await raw.end();
     await close();
   }
 });
 
-test("pg run store: waitFor survives a transient poll failure without an unhandled rejection", { skip }, async () => {
-  const { runs, close } = createPostgresRunStore(URL!);
-  let unhandled: unknown;
-  const onUnhandledRejection = (err: unknown): void => {
-    unhandled = err;
-  };
-  process.once("unhandledRejection", onUnhandledRejection);
+test("pg run store: releaseLease (deploy drain) hands the run back as a retry without spending budget; stale token is a no-op", async () => {
+  const { runs, close } = createPostgresRunStore(URL);
   try {
-    const r = (await runs.enqueue({ sessionId: "sWaitFor", request: turn("x") })).run;
-    const pending = runs.waitFor(r.id, 800);
-    // Kill the pool mid-poll: the next getRun() tick will reject, exercising the
-    // catch path instead of leaking an unhandled rejection out of setInterval.
-    await new Promise((res) => setTimeout(res, 50));
-    await close();
-    await assert.rejects(pending, /did not finish within 800ms/, "still settles via its own timeout, not a crash");
+    const r = (await runs.enqueue({ sessionId: "sDrain", request: turn("long turn") })).run;
+    const claimed = await runs.claimById(r.id, "w1", 60_000);
+    assert.equal(claimed?.id, r.id);
+    const token = claimed!.leaseToken!;
+    const claimCount = claimed!.attempts;
+
+    assert.equal(await runs.releaseLease(r.id, "wrong-token"), false);
+    assert.equal((await runs.get(r.id))?.status, "running");
+
+    assert.equal(await runs.releaseLease(r.id, token), true);
+    const released = await runs.get(r.id);
+    assert.equal(released?.status, "pending", "released immediately, not after TTL");
+    assert.equal(released?.leaseToken, null);
+    assert.equal(released?.leaseExpiresAt, null);
+    assert.equal(released?.workerId, null);
+    assert.equal(released?.attempts, claimCount, "claim count untouched");
+    assert.equal(released?.errorAttempts, 0, "a drain is not an error");
+
+    const reclaimed = await runs.claimById(r.id, "w2", 60_000);
+    assert.equal(reclaimed?.id, r.id);
+    assert.equal(reclaimed?.attempts, claimCount + 1, "reclaim treated as a retry");
+    assert.equal(reclaimed?.errorAttempts, 0);
+
+    assert.equal(await runs.complete(r.id, reclaimed!.leaseToken!, { status: "ok", reply: "done" }), true);
+    assert.equal(await runs.releaseLease(r.id, reclaimed!.leaseToken!), false);
+    assert.equal((await runs.get(r.id))?.status, "done");
   } finally {
-    process.removeListener("unhandledRejection", onUnhandledRejection);
+    await close();
   }
-  assert.equal(unhandled, undefined, "a transient poll failure must not escape as an unhandled rejection");
 });
 
-test(
-  "pg run store: releaseLease (deploy drain) hands the run back as a retry without spending budget; stale token is a no-op",
-  { skip },
-  async () => {
-    const { runs, close } = createPostgresRunStore(URL!);
-    try {
-      const r = (await runs.enqueue({ sessionId: "sDrain", request: turn("long turn") })).run;
-      const claimed = await runs.claimById(r.id, "w1", 60_000);
-      assert.equal(claimed?.id, r.id);
-      const token = claimed!.leaseToken!;
-      const claimCount = claimed!.attempts;
-
-      assert.equal(await runs.releaseLease(r.id, "wrong-token"), false);
-      assert.equal((await runs.get(r.id))?.status, "running");
-
-      assert.equal(await runs.releaseLease(r.id, token), true);
-      const released = await runs.get(r.id);
-      assert.equal(released?.status, "pending", "released immediately, not after TTL");
-      assert.equal(released?.leaseToken, null);
-      assert.equal(released?.leaseExpiresAt, null);
-      assert.equal(released?.workerId, null);
-      assert.equal(released?.attempts, claimCount, "claim count untouched");
-      assert.equal(released?.errorAttempts, 0, "a drain is not an error");
-
-      const reclaimed = await runs.claimById(r.id, "w2", 60_000);
-      assert.equal(reclaimed?.id, r.id);
-      assert.equal(reclaimed?.attempts, claimCount + 1, "reclaim treated as a retry");
-      assert.equal(reclaimed?.errorAttempts, 0);
-
-      assert.equal(await runs.complete(r.id, reclaimed!.leaseToken!, { status: "ok", reply: "done" }), true);
-      assert.equal(await runs.releaseLease(r.id, reclaimed!.leaseToken!), false);
-      assert.equal((await runs.get(r.id))?.status, "done");
-    } finally {
-      await close();
-    }
-  },
-);
-
-test("pg run store: delivery state round-trips; onTerminal fires once with it", { skip }, async () => {
-  const { runs, close } = createPostgresRunStore(URL!);
+test("pg run store: delivery state round-trips; onTerminal fires once with it", async () => {
+  const { runs, close } = createPostgresRunStore(URL);
   try {
     const r = (await runs.enqueue({ sessionId: "sDeliver", request: turn("x") })).run;
     assert.equal(r.deliveryState, null);
@@ -2258,40 +1583,33 @@ test("pg run store: delivery state round-trips; onTerminal fires once with it", 
   }
 });
 
-test("pg run store: reaper cannot clobber a run that completed or renewed its lease mid-sweep", { skip }, async () => {
-  const { runs, close } = createPostgresRunStore(URL!);
+test("pg run store: reaper cannot clobber a run that completed or renewed its lease mid-sweep", async () => {
+  const { runs, close } = createPostgresRunStore(URL);
   try {
-    const retiredSessions: string[] = [];
-    const collect = async (ids: string[]): Promise<void> => {
-      retiredSessions.push(...ids);
-    };
-
     const completed = (await runs.enqueue({ sessionId: "sweepDone", request: turn("x") })).run;
     const claimedDone = await runs.claimById(completed.id, "w1", 1);
     assert.ok(claimedDone?.leaseToken);
     await new Promise((res) => setTimeout(res, 20));
     assert.equal(await runs.complete(completed.id, claimedDone!.leaseToken!, { status: "ok", reply: "won" }), true);
-    await runs.reapExpired(collect);
+    await runs.reapExpired();
     const done = await runs.get(completed.id);
     assert.equal(done?.status, "done", "completed run is not flipped back to pending");
     assert.equal(done?.result?.reply, "won");
-    assert.ok(!retiredSessions.includes("sweepDone"), "a completed run's session is never released by the sweep");
 
     const renewed = (await runs.enqueue({ sessionId: "sweepAlive", request: turn("y") })).run;
     const claimedAlive = await runs.claimById(renewed.id, "w2", 1);
     assert.ok(claimedAlive?.leaseToken);
     await new Promise((res) => setTimeout(res, 20));
     assert.equal(await runs.heartbeat(renewed.id, claimedAlive!.leaseToken!, 60_000), true);
-    await runs.reapExpired(collect);
+    await runs.reapExpired();
     assert.equal((await runs.get(renewed.id))?.status, "running", "renewed lease survives the sweep");
-    assert.ok(!retiredSessions.includes("sweepAlive"), "a renewed run's session is never released by the sweep");
   } finally {
     await close();
   }
 });
 
-test("pg run store: reaper parks over-age runs, requeues young ones, and audits every reap", { skip }, async () => {
-  const { runs, close } = createPostgresRunStore(URL!);
+test("pg run store: reaper parks over-age runs, requeues young ones, and audits every reap", async () => {
+  const { runs, close } = createPostgresRunStore(URL);
   try {
     type ReapEvent = import("../src/runs/run-store.ts").ReapEvent;
 
@@ -2299,7 +1617,7 @@ test("pg run store: reaper parks over-age runs, requeues young ones, and audits 
     assert.ok((await runs.claimById(old.id, "wOld", 1))?.leaseToken);
     await new Promise((res) => setTimeout(res, 20));
     const oldEvents: ReapEvent[] = [];
-    const sweptOld = await runs.reapExpired(undefined, { maxAgeMs: 5, onReap: (e) => oldEvents.push(e) });
+    const sweptOld = await runs.reapExpired({ maxAgeMs: 5, onReap: (e) => oldEvents.push(e) });
     assert.equal(sweptOld.parked, 1, "an over-age run parks");
     assert.equal(sweptOld.requeued, 0);
     const parked = await runs.get(old.id);
@@ -2317,7 +1635,7 @@ test("pg run store: reaper parks over-age runs, requeues young ones, and audits 
     assert.ok((await runs.claimById(young.id, "wYoung", 1))?.leaseToken);
     await new Promise((res) => setTimeout(res, 20));
     const youngEvents: ReapEvent[] = [];
-    const sweptYoung = await runs.reapExpired(undefined, { maxAgeMs: 600_000, onReap: (e) => youngEvents.push(e) });
+    const sweptYoung = await runs.reapExpired({ maxAgeMs: 600_000, onReap: (e) => youngEvents.push(e) });
     assert.equal(sweptYoung.requeued, 1, "a young expired run requeues");
     assert.equal(sweptYoung.parked, 0);
     assert.equal((await runs.get(young.id))?.status, "pending");
@@ -2330,10 +1648,8 @@ test("pg run store: reaper parks over-age runs, requeues young ones, and audits 
   }
 });
 
-test("pg run store: one-running-per-session holds under concurrent claims (unique index)", { skip }, async () => {
-  const { runs, close } = createPostgresRunStore(URL!);
-  const pg = (await import("pg")).default;
-  const raw = new pg.Pool({ connectionString: URL });
+test("pg run store: one-running-per-session holds under concurrent claims (unique index)", async () => {
+  const { runs, close } = createPostgresRunStore(URL);
   try {
     const r1 = (await runs.enqueue({ sessionId: "sRace", request: turn("a") })).run;
     const r2 = (await runs.enqueue({ sessionId: "sRace", request: turn("b") })).run;
@@ -2346,72 +1662,53 @@ test("pg run store: one-running-per-session holds under concurrent claims (uniqu
     );
     assert.equal(await runs.claimById(r2.id, "w2", 60_000), null, "claimById refuses while a sibling runs");
 
-    const claims = await Promise.all(Array.from({ length: 8 }, (_, i) => runs.claim(`race-${i}`, 60_000)));
-    const raceClaims = claims.filter((run) => run?.sessionId === "sRace");
+    const claims = await Promise.all(Array.from({ length: 8 }, (_, i) => runs.claim(`race-${i}`, 60_000, 8)));
+    const raceClaims = claims.flat().filter((run) => run.sessionId === "sRace");
     assert.equal(raceClaims.length, 0, "concurrent claims never double-run a session");
     assert.equal((await runs.get(r2.id))?.status, "pending", "the queued sibling stays queued");
   } finally {
-    await raw.end();
     await close();
   }
 });
 
-test(
-  "pg run store: same-instant submissions keep send order, and the claim takes the displayed head",
-  { skip },
-  async () => {
-    const { runs, close } = createPostgresRunStore(URL!);
-    try {
-      // created_at is Date.now(), so six quick enqueues tie; seq breaks the tie in insertion
-      // order. The queue read and the claim agree on it, so what a surface shows as next IS next.
-      const created = [];
-      for (let i = 0; i < 6; i++) created.push((await runs.enqueue({ sessionId: "sSeq", request: turn(`m${i}`) })).run);
-      const expected = created.map((r) => r.id);
-      assert.deepEqual(
-        (await runs.inFlightForThread("sSeq")).map((r) => r.id),
-        expected,
-        "the queue reads back in send order even when created_at ties",
-      );
-      const claimed = await runs.claim("wSeq", 60_000);
-      assert.equal(claimed?.id, expected[0], "the worker claims exactly the head the queue displays");
+test("pg run store: same-instant submissions keep send order, and the claim takes the displayed head", async () => {
+  const { runs, close } = createPostgresRunStore(URL);
+  try {
+    const created = [];
+    for (let i = 0; i < 6; i++) created.push((await runs.enqueue({ sessionId: "sSeq", request: turn(`m${i}`) })).run);
+    const expected = created.map((r) => r.id);
+    assert.deepEqual(
+      (await runs.inFlightForThread("sSeq")).map((r) => r.id),
+      expected,
+      "the queue reads back in send order even when created_at ties",
+    );
+    const claimed = (await runs.claim("wSeq", 60_000))[0] ?? null;
+    assert.equal(claimed?.id, expected[0], "the worker claims exactly the head the queue displays");
 
-      // Rows that predate the seq column get backfilled in heap order, not send order. seq is a
-      // tie-break BEHIND created_at, so a scrambled backfill can only ever decide between rows
-      // sharing a millisecond — simulate the worst backfill and prove created_at still rules.
-      const pg = (await import("pg")).default;
-      const raw = new pg.Pool({ connectionString: URL });
-      try {
-        const early = (await runs.enqueue({ sessionId: "sBackfill", request: turn("early") })).run;
-        await new Promise((r) => setTimeout(r, 5));
-        const late = (await runs.enqueue({ sessionId: "sBackfill", request: turn("late") })).run;
-        await raw.query("UPDATE runs SET seq = 999999999 WHERE id = $1", [early.id]);
-        assert.deepEqual(
-          (await runs.inFlightForThread("sBackfill")).map((r) => r.id),
-          [early.id, late.id],
-          "created_at outranks a scrambled seq",
-        );
-      } finally {
-        await raw.end();
-      }
-    } finally {
-      await close();
-    }
-  },
-);
+    const early = (await runs.enqueue({ sessionId: "sBackfill", request: turn("early") })).run;
+    await new Promise((r) => setTimeout(r, 5));
+    const late = (await runs.enqueue({ sessionId: "sBackfill", request: turn("late") })).run;
+    await raw.query("UPDATE runs SET seq = 999999999 WHERE id = $1", [early.id]);
+    assert.deepEqual(
+      (await runs.inFlightForThread("sBackfill")).map((r) => r.id),
+      [early.id, late.id],
+      "created_at outranks a scrambled seq",
+    );
+  } finally {
+    await close();
+  }
+});
 
-test("pg run store: withdraw and claim cannot both win the same queued run", { skip }, async () => {
-  const { runs, close } = createPostgresRunStore(URL!);
+test("pg run store: withdraw and claim cannot both win the same queued run", async () => {
+  const { runs, close } = createPostgresRunStore(URL);
   try {
     const live = (await runs.enqueue({ sessionId: "sWd", request: turn("live") })).run;
     assert.ok(await runs.claimById(live.id, "w1", 60_000));
-    // Eight withdrawals of one queued run: the DELETE is guarded on status='pending', so exactly
-    // one can report success — the surface never shows a message as both removed and running.
     const queued = (await runs.enqueue({ sessionId: "sWd", request: turn("queued") })).run;
     const results = await Promise.all(Array.from({ length: 8 }, () => runs.withdraw(queued.id)));
     assert.equal(results.filter(Boolean).length, 1, "exactly one withdrawal wins");
     assert.equal(await runs.get(queued.id), null);
 
-    // And against a claim: whoever loses reports honestly rather than silently dropping the turn.
     const contested = (await runs.enqueue({ sessionId: "sWd2", request: turn("contested") })).run;
     const [withdrawn, claimed] = await Promise.all([
       runs.withdraw(contested.id),
@@ -2423,184 +1720,57 @@ test("pg run store: withdraw and claim cannot both win the same queued run", { s
   }
 });
 
-test("pg run store startup does not lock an already-migrated tool ledger", { skip }, async () => {
-  const baseline = createPostgresRunStore(URL!);
-  await baseline.runs.activeSessionIds();
-  const pg = (await import("pg")).default;
-  const reader = new pg.Client({ connectionString: URL });
-  await reader.connect();
-  const reboot = createPostgresRunStore(URL!);
-  let initialization: Promise<unknown> | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await reader.query("BEGIN");
-    await reader.query("SELECT output FROM tool_calls LIMIT 1");
-    const runId = `boot-ledger-${randomUUID()}`;
-    initialization = (async () => {
-      await reboot.runs.activeSessionIds();
-      await reboot.ledger.record(runId, 1, 0, "kept");
-      assert.deepEqual(await baseline.ledger.begin(runId, 1, 0), { cached: true, output: "kept" });
-    })();
-    await Promise.race([
-      initialization,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("run-store startup blocked on a ledger reader")), 5_000);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-    await reader.query("ROLLBACK");
-    await initialization?.catch(() => {});
-    await Promise.all([reader.end(), baseline.close(), reboot.close()]);
-  }
+test("pg sessionsByThreadRefs, distinctScopes, countSessions, distinctParticipants: bulk projections match a full scan", async () => {
+  const s = createPostgresSessionStore(URL);
+  const eng = scopeId("channel", "CENG");
+  const uma = scopeId("personal", "UMA");
+  const a = await s.getOrCreateByThread("btr-a", "channel", eng, "eng");
+  await s.getOrCreateByThread("btr-b", "channel", eng);
+  await s.getOrCreateByThread("btr-c", "dm", uma);
+  await s.updateTitle(a.id, "board deck");
+
+  const all = (await Promise.all((await s.distinctScopes()).map((d) => s.listByScope(d.scopeId)))).flat();
+  const byRefExpected = new Map(all.map((x) => [x.threadRef, x]));
+  const refs = await s.sessionsByThreadRefs(["btr-a", "btr-c", "btr-missing"]);
+  assert.deepEqual(refs.map((r) => r.threadRef).sort(), ["btr-a", "btr-c"], "only existing refs returned");
+  const ra = refs.find((r) => r.threadRef === "btr-a")!;
+  assert.equal(ra.scopeId, byRefExpected.get("btr-a")!.scopeId);
+  assert.equal(ra.type, byRefExpected.get("btr-a")!.type);
+  assert.equal(ra.title, "board deck", "title projected");
+  assert.equal(refs.find((r) => r.threadRef === "btr-c")!.type, "dm");
+  assert.deepEqual(await s.sessionsByThreadRefs([]), [], "empty input short-circuits");
+
+  const distinct = new Map((await s.distinctScopes()).map((d) => [d.scopeId, d.channelName]));
+  const scopesFromAll = new Set(all.map((x) => x.scopeId));
+  assert.deepEqual(
+    [...distinct.keys()].sort(),
+    [...scopesFromAll].sort(),
+    "same distinct scope set as the per-scope listings",
+  );
+  assert.equal(distinct.get(eng), "eng", "a non-null channel name wins for the scope");
+  assert.equal(distinct.get(uma), undefined, "no channel name for a personal scope");
+
+  assert.equal(await s.countSessions(), all.length, "same total as the per-scope listings");
+  await s.addParticipant(a.id, "UMA");
+  await s.addParticipant(a.id, "UBOB");
+  await s.removeParticipant(a.id, "UBOB");
+  const principalsFromAll = new Set((await s.listParticipants()).map((w) => w.principalId));
+  assert.deepEqual(
+    (await s.distinctParticipants()).sort(),
+    [...principalsFromAll].sort(),
+    "same principal set as listParticipants",
+  );
 });
 
-test("pg run store still repairs a legacy tool ledger without an attempt column", { skip }, async () => {
-  const baseline = createPostgresRunStore(URL!);
-  await baseline.runs.activeSessionIds();
-  await baseline.close();
-  const pg = (await import("pg")).default;
-  const raw = new pg.Client({ connectionString: URL });
-  await raw.connect();
-  const reboot = createPostgresRunStore(URL!);
-  try {
-    await raw.query("ALTER TABLE tool_calls DROP COLUMN attempt CASCADE");
-    const runId = `legacy-ledger-${randomUUID()}`;
-    await reboot.ledger.record(runId, 1, 0, "first");
-    await reboot.ledger.record(runId, 2, 0, "second");
-    assert.deepEqual(await reboot.ledger.begin(runId, 1, 0), { cached: true, output: "first" });
-    assert.deepEqual(await reboot.ledger.begin(runId, 2, 0), { cached: true, output: "second" });
-  } finally {
-    await Promise.all([raw.end(), reboot.close()]);
-  }
-});
-
-test("pg run store indexes newest active run by session", { skip }, async () => {
-  const { close } = createPostgresRunStore(URL!);
-  const pg = (await import("pg")).default;
-  const raw = new pg.Pool({ connectionString: URL });
-  try {
-    const result = await raw.query(
-      "SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_runs_session_active_created'",
-    );
-    assert.match(
-      result.rows[0]?.indexdef ?? "",
-      /\(session_id, created_at DESC\).*WHERE \(status = ANY \(ARRAY.*pending.*running/,
-    );
-  } finally {
-    await raw.end();
-    await close();
-  }
-});
-
-test("pg run store upgrades a database that already recorded migration 0001", { skip }, async () => {
-  const baseline = createPostgresRunStore(URL!);
-  await baseline.runs.activeSessionIds();
-  await baseline.close();
-
-  const pg = (await import("pg")).default;
-  const raw = new pg.Pool({ connectionString: URL });
-  try {
-    await raw.query("DROP INDEX IF EXISTS idx_runs_status_created_seq");
-    await raw.query("ALTER TABLE runs DROP COLUMN IF EXISTS seq");
-    await raw.query("DELETE FROM qm_schema_migrations WHERE id = 'runs/store/0002'");
-
-    const upgraded = createPostgresRunStore(URL!);
-    try {
-      await upgraded.runs.activeSessionIds();
-      const column = await raw.query(
-        "SELECT 1 FROM information_schema.columns WHERE table_name = 'runs' AND column_name = 'seq'",
-      );
-      const index = await raw.query("SELECT 1 FROM pg_indexes WHERE indexname = 'idx_runs_status_created_seq'");
-      assert.equal(column.rowCount, 1);
-      assert.equal(index.rowCount, 1);
-    } finally {
-      await upgraded.close();
-    }
-  } finally {
-    await raw.end();
-  }
-});
-
-test(
-  "pg run store: schema init demotes pre-existing duplicate running rows before creating the index",
-  { skip },
-  async () => {
-    const pg = (await import("pg")).default;
-    const raw = new pg.Pool({ connectionString: URL });
-    try {
-      await raw.query("DROP INDEX IF EXISTS idx_runs_one_running_per_session");
-      const req = JSON.stringify(turn("dup"));
-      await raw.query(
-        `INSERT INTO runs(id, session_id, status, request, created_at, started_at)
-       VALUES ('dup-keep', 'sDup', 'running', $1, 1, 1), ('dup-demote', 'sDup', 'running', $1, 2, 2)`,
-        [req],
-      );
-      await raw.query("DELETE FROM qm_schema_migrations WHERE id = 'runs/store/0001'");
-
-      const { runs, close } = createPostgresRunStore(URL!);
-      try {
-        assert.equal((await runs.get("dup-keep"))?.status, "running", "earliest running row survives");
-        assert.equal((await runs.get("dup-demote"))?.status, "pending", "later duplicate is requeued");
-      } finally {
-        await close();
-      }
-    } finally {
-      await raw.end();
-    }
-  },
-);
-
-test(
-  "pg sessionsByThreadRefs, distinctScopes, countSessions, distinctParticipants: bulk projections match a full scan",
-  { skip },
-  async () => {
-    const s = createPostgresSessionStore(URL!);
-    const eng = scopeId("channel", "CENG");
-    const uma = scopeId("personal", "UMA");
-    const a = await s.getOrCreateByThread("btr-a", "channel", eng, "eng");
-    await s.getOrCreateByThread("btr-b", "channel", eng);
-    await s.getOrCreateByThread("btr-c", "dm", uma);
-    await s.updateTitle(a.id, "board deck");
-
-    const all = await s.scanAll();
-    const byRefExpected = new Map(all.map((x) => [x.threadRef, x]));
-    const refs = await s.sessionsByThreadRefs(["btr-a", "btr-c", "btr-missing"]);
-    assert.deepEqual(refs.map((r) => r.threadRef).sort(), ["btr-a", "btr-c"], "only existing refs returned");
-    const ra = refs.find((r) => r.threadRef === "btr-a")!;
-    assert.equal(ra.scopeId, byRefExpected.get("btr-a")!.scopeId);
-    assert.equal(ra.type, byRefExpected.get("btr-a")!.type);
-    assert.equal(ra.title, "board deck", "title projected");
-    assert.equal(refs.find((r) => r.threadRef === "btr-c")!.type, "dm");
-    assert.deepEqual(await s.sessionsByThreadRefs([]), [], "empty input short-circuits");
-
-    const distinct = new Map((await s.distinctScopes()).map((d) => [d.scopeId, d.channelName]));
-    const scopesFromAll = new Set(all.map((x) => x.scopeId));
-    assert.deepEqual([...distinct.keys()].sort(), [...scopesFromAll].sort(), "same distinct scope set as scanAll");
-    assert.equal(distinct.get(eng), "eng", "a non-null channel name wins for the scope");
-    assert.equal(distinct.get(uma), undefined, "no channel name for a personal scope");
-
-    assert.equal(await s.countSessions(), all.length, "same total as scanAll");
-    await s.addParticipant(a.id, "UMA");
-    await s.addParticipant(a.id, "UBOB");
-    await s.removeParticipant(a.id, "UBOB");
-    const principalsFromAll = new Set((await s.listParticipants()).map((w) => w.principalId));
-    assert.deepEqual(
-      (await s.distinctParticipants()).sort(),
-      [...principalsFromAll].sort(),
-      "same principal set as listParticipants, removed participants included",
-    );
-  },
-);
-
-test("pg participant view: pin/color are per-participant, survive re-add, and clear", { skip }, async () => {
-  const s = createPostgresSessionStore(URL!);
+test("pg participant view: pin/color are per-participant and clear", async () => {
+  const s = createPostgresSessionStore(URL);
   const scope = scopeId("channel", "CPIN");
   const sess = await s.getOrCreateByThread("pv-pin", "channel", scope);
   await s.addParticipant(sess.id, "U1");
   await s.addParticipant(sess.id, "U2");
 
-  await s.updateParticipantView(sess.id, "U1", { title: "Mine", pinned: true, color: "#3b82f6" });
+  await s.updateParticipantView(sess.id, "U1", { title: "Mine", color: "#3b82f6" });
+  await s.pinSession(testTenant, personalScope("U1"), sess.id, "U1");
   const u1 = (await s.listByParticipant("U1")).find((x) => x.id === sess.id)!;
   assert.equal(u1.pinned, true);
   assert.equal(u1.color, "#3b82f6");
@@ -2608,20 +1778,15 @@ test("pg participant view: pin/color are per-participant, survive re-add, and cl
   assert.ok(!u2.pinned, "one participant's pin never pins the thread for another");
   assert.equal(u2.color ?? null, null);
 
-  await s.removeParticipant(sess.id, "U1");
-  await s.addParticipant(sess.id, "U1");
-  const readded = (await s.listByParticipant("U1")).find((x) => x.id === sess.id)!;
-  assert.equal(readded.pinned, true, "pin survives re-add");
-  assert.equal(readded.color, "#3b82f6", "color survives re-add");
-
-  await s.updateParticipantView(sess.id, "U1", { pinned: false, color: null });
+  await s.updateParticipantView(sess.id, "U1", { color: null });
+  await s.unpinSession(testTenant, personalScope("U1"), sess.id);
   const cleared = (await s.listByParticipant("U1")).find((x) => x.id === sess.id)!;
   assert.ok(!cleared.pinned);
   assert.equal(cleared.color ?? null, null, "null clears the color");
 });
 
-test("pg conversation pins: add, list, remove, and delete with the session", { skip }, async () => {
-  const s = createPostgresSessionStore(URL!);
+test("pg conversation pins: add, list, remove, and delete with the session", async () => {
+  const s = createPostgresSessionStore(URL);
   const scope = scopeId("personal", "UPINS");
   const sess = await s.getOrCreateByThread("pins-1", "dm", scope);
 
@@ -2652,250 +1817,199 @@ test("pg conversation pins: add, list, remove, and delete with the session", { s
   assert.equal((await s.listPins(sess.id)).length, 0, "pins go with the session");
 });
 
-test("pg search: full-text over entries with prefix match, window ACL, and type filter", { skip }, async () => {
-  const s = createPostgresSessionStore(URL!);
+test("pg search: full-text over entries with prefix match, membership ACL, and type filter", async () => {
+  const s = createPostgresSessionStore(URL);
   const scope = scopeId("personal", "USRCH");
   const sess = await s.getOrCreateByThread("srch-1", "dm", scope);
-  await s.addParticipant(sess.id, "USRCH", undefined, { includeHistory: true });
+  await s.addParticipant(sess.id, "USRCH");
 
-  const att = await s.acquireLease(sess.id);
-  const lease = att.lease!;
-  await s.append(lease, {
-    type: "user",
-    payload: { text: "can you refresh the memo board data?", name: "josh" },
-    scopeLabel: scope,
+  const writer = { sessionId: sess.id };
+  await s.append(writer, { kind: "UserMessage", text: "can you refresh the memo board data?", body: { name: "josh" } });
+  await s.append(writer, { kind: "AgentMessage", text: "Done — pushed the memo board refresh." });
+  await s.append(writer, {
+    kind: "ToolCall",
+    tool: "execute",
+    callId: "noise",
+    body: { text: "memo board tool noise" },
   });
-  await s.append(lease, {
-    type: "assistant",
-    payload: { text: "Done — pushed the memo board refresh." },
-    scopeLabel: scope,
-  });
-  await s.append(lease, {
-    type: "tool_call",
-    payload: { tool: "execute", callId: "noise", text: "memo board tool noise" },
-    scopeLabel: scope,
-  });
-  // A latecomer joins without history, then one more message lands.
   await s.addParticipant(sess.id, "ULATE");
-  await s.append(lease, { type: "user", payload: { text: "memo board postscript" }, scopeLabel: scope });
-  await s.releaseLease(lease);
+  await s.append(writer, { kind: "UserMessage", text: "memo board postscript" });
 
   const hits = await s.searchEntries("USRCH", "memo boar");
   assert.equal(hits.length, 3, "prefix terms match user and assistant text; tool calls are ignored");
   assert.equal(hits[0]!.text, "memo board postscript", "newest first");
   assert.equal(hits[2]!.author, "josh", "user hits carry the author");
 
-  const late = await s.searchEntries("ULATE", "memo");
-  assert.equal(late.length, 1, "a latecomer only searches inside their window");
-  assert.equal(late[0]!.text, "memo board postscript");
+  assert.equal((await s.searchEntries("ULATE", "memo")).length, 3, "a latecomer searches the whole conversation");
 
   assert.deepEqual(await s.searchEntries("UNONE", "memo"), [], "a non-participant sees nothing");
   assert.deepEqual(await s.searchEntries("USRCH", "  !!  "), [], "an unusable query is empty, not an error");
   assert.deepEqual(await s.searchEntries("USRCH", "memo missing"), [], "every term must match");
 });
 
-test("pg search: participation windows filter global matches before the result limit", { skip }, async () => {
-  let at = Date.now();
-  const s = createPostgresSessionStore(URL!, { now: () => at });
-  const scope = scopeId("personal", "SEARCH-WINDOW");
-  const session = await s.getOrCreateByThread("search-window-limit", "dm", scope);
-  const lease = (await s.acquireLease(session.id)).lease!;
-  const append = async (text: string) => {
-    at += 1;
-    return s.append(lease, { type: "user", payload: { text }, scopeLabel: scope });
+test("pg search: own chats and side chats only, no subagents or automations", async () => {
+  const s = createPostgresSessionStore(URL);
+  const scope = scopeId("personal", "UOWN");
+  const write = async (threadRef: string, text: string, surface?: string): Promise<string> => {
+    const sess = await s.getOrCreateByThread(threadRef, "dm", scope, undefined, surface);
+    await s.addParticipant(sess.id, "UOWN");
+    const writer = { sessionId: sess.id };
+    await s.append(writer, { kind: "UserMessage", text });
+    await s.updateTitle(sess.id, "Ownchat harbor");
+    return sess.id;
   };
-  await append("limitwindow before joining");
-  await s.addParticipant(session.id, "SEARCH-WINDOW");
-  const visible = await append("limitwindow visible");
-  await s.removeParticipant(session.id, "SEARCH-WINDOW");
-  await append("limitwindow after leaving");
-  await s.releaseLease(lease);
+  const chat = await write("own-chat", "ownchat harbor plans");
+  const child = await write("own-child", "ownchat harbor from a subagent");
+  await s.setParentSession(child, chat);
+  await write("own-cron", "ownchat harbor from a cron", "cron");
+  const side = await write("own-side", "ownchat harbor in a side chat");
+  await s.updateForkProvenance(side, {
+    forkedFrom: { sessionId: chat },
+    forkBoundarySeq: 1,
+    sideChat: { entrySeq: 1, quote: "plans", occurrence: 0, expanded: false },
+  });
+
+  assert.deepEqual(
+    (await s.searchEntries("UOWN", "ownchat harbor")).map((h) => h.sessionId).sort(),
+    [chat, side].sort(),
+  );
+  assert.deepEqual(
+    (await s.searchSessionTitles("UOWN", "ownchat harbor")).map((row) => row.id).sort(),
+    [chat, side].sort(),
+  );
+});
+
+test("pg search: membership filters global matches before the result limit", async () => {
+  let at = Date.now();
+  const s = createPostgresSessionStore(URL, { now: () => at });
+  const scope = scopeId("personal", "SEARCH-MEMBER");
+  const session = await s.getOrCreateByThread("search-member-limit", "dm", scope);
+  const writer = { sessionId: session.id };
+  at += 1;
+  const visible = await s.append(writer, { kind: "UserMessage", text: "limitmember visible" });
+  await s.addParticipant(session.id, "SEARCH-MEMBER");
 
   const hidden = await s.getOrCreateByThread("search-hidden-limit", "dm", scope);
-  const hiddenLease = (await s.acquireLease(hidden.id)).lease!;
   at += 1;
-  await s.append(hiddenLease, {
-    type: "user",
-    payload: { text: "limitwindow inaccessible session" },
-    scopeLabel: scope,
-  });
-  await s.releaseLease(hiddenLease);
+  await s.append({ sessionId: hidden.id }, { kind: "UserMessage", text: "limitmember inaccessible session" });
 
   for (const limit of [1, 200]) {
-    const hits = await s.searchEntries("SEARCH-WINDOW", "limitwindow", limit);
+    const hits = await s.searchEntries("SEARCH-MEMBER", "limitmember", limit);
     assert.deepEqual(
       hits.map((hit) => [hit.sessionId, hit.seq]),
       [[session.id, visible.seq]],
     );
   }
-  assert.deepEqual(await s.searchEntries("SEARCH-OUTSIDER", "limitwindow", 1), []);
+  await s.removeParticipant(session.id, "SEARCH-MEMBER");
+  assert.deepEqual(await s.searchEntries("SEARCH-MEMBER", "limitmember", 1), []);
 });
 
-test("pg search: message writes populate the index and tool results stay unfindable", { skip }, async () => {
-  const s = createPostgresSessionStore(URL!);
+test("pg search: message writes populate the index and tool results stay unfindable", async () => {
+  const s = createPostgresSessionStore(URL);
   const scope = scopeId("personal", "UIDX");
   const sess = await s.getOrCreateByThread("srch-idx-1", "dm", scope);
-  await s.addParticipant(sess.id, "UIDX", undefined, { includeHistory: true });
-  const lease = (await s.acquireLease(sess.id)).lease!;
-  await s.append(lease, {
-    type: "user",
-    payload: { text: "please rotate the deploy key", name: "alex" },
-    scopeLabel: scope,
+  await s.addParticipant(sess.id, "UIDX");
+  const writer = { sessionId: sess.id };
+  await s.append(writer, { kind: "UserMessage", text: "please rotate the deploy key", body: { name: "alex" } });
+  await s.append(writer, {
+    kind: "ToolResult",
+    tool: "execute",
+    callId: "c1",
+    isError: false,
+    text: "secret broker value QQ17",
   });
-  await s.append(lease, {
-    type: "tool_result",
-    payload: { tool: "execute", callId: "c1", isError: false, result: "secret broker value QQ17" },
-    scopeLabel: scope,
-  });
-  await s.append(lease, {
-    type: "assistant",
-    payload: { text: "Rotated the deploy key." },
-    scopeLabel: scope,
-  });
+  await s.append(writer, { kind: "AgentMessage", text: "Rotated the deploy key." });
 
   const before = await s.searchEntries("UIDX", "deploy key");
   assert.equal(before.length, 2, "message writes are searchable immediately");
   assert.equal(before.find((hit) => hit.type === "user")?.author, "alex");
 
-  await s.append(lease, { type: "user", payload: { text: "also rotate the staging deploy key" }, scopeLabel: scope });
+  await s.append(writer, { kind: "UserMessage", text: "also rotate the staging deploy key" });
   assert.equal((await s.searchEntries("UIDX", "deploy key")).length, 3, "a new message is indexed immediately");
 
   assert.deepEqual(await s.searchEntries("UIDX", "secret broker"), [], "tool results are unfindable");
 
   await s.addParticipant(sess.id, "ULATE2");
-  await s.append(lease, { type: "user", payload: { text: "deploy key postscript" }, scopeLabel: scope });
-  const late = await s.searchEntries("ULATE2", "deploy key");
-  assert.equal(late.length, 1, "a latecomer only searches messages inside their window");
-  assert.equal(late[0]!.text, "deploy key postscript");
+  await s.append(writer, { kind: "UserMessage", text: "deploy key postscript" });
+  assert.equal(
+    (await s.searchEntries("ULATE2", "deploy key")).length,
+    4,
+    "a latecomer searches the whole conversation",
+  );
 
-  await s.append(lease, {
-    type: "user",
-    payload: { text: "nul\u0000riddled deploy key", name: "e\u0000ve" },
-    scopeLabel: scope,
-  });
+  await s.append(writer, { kind: "UserMessage", text: "nul\u0000riddled deploy key", body: { name: "e\u0000ve" } });
   const nulHits = await s.searchEntries("UIDX", "nulriddled");
   assert.equal(nulHits.length, 1, "a NUL byte in the text never wedges the index write");
   assert.equal(nulHits[0]!.author, "eve");
-  await s.releaseLease(lease);
 });
 
-test(
-  "pg deleteSessionIfEmpty: an expired lease forfeits, and the stale holder cannot orphan entries",
-  { skip },
-  async () => {
-    let now = Date.now();
-    const s = createPostgresSessionStore(URL!, { leaseTtlMs: 40, now: () => now });
-    const scope = scopeId("personal", "USTALE");
-    const sess = await s.getOrCreateByThread("web:USTALE:seed", "dm", scope);
-    const att = await s.acquireLease(sess.id);
-    assert.ok(att.lease);
-    now += 60;
-    assert.equal(await s.deleteSessionIfEmpty(sess.id), true, "an expired lease does not block the discard");
-    assert.equal(await s.get(sess.id), null);
-    await assert.rejects(
-      s.append(att.lease!, { type: "user", payload: {}, scopeLabel: scope }),
-      /valid session lease/,
-      "the stale holder cannot append after the discard",
-    );
-    const pg = (await import("pg")).default;
-    const raw = new pg.Pool({ connectionString: URL });
-    const leftovers = await raw.query(
-      "SELECT (SELECT COUNT(*) FROM items WHERE session_id = $1) AS e, (SELECT COUNT(*) FROM session_leases WHERE session_id = $1) AS l",
-      [sess.id],
-    );
-    await raw.end();
-    assert.equal(Number(leftovers.rows[0].e), 0, "no orphaned entries after the stale append is refused");
-    assert.equal(Number(leftovers.rows[0].l), 0, "no orphaned lease row survives");
-  },
-);
-
-test("pg deleteSession: racing a fresh lease acquisition never orphans entries", { skip }, async () => {
-  const s = createPostgresSessionStore(URL!);
+test("pg deleteSession: racing an append never orphans entries", async () => {
+  const s = createPostgresSessionStore(URL);
   const scope = scopeId("personal", "UHARD");
+  const ids: string[] = [];
   for (let i = 0; i < 15; i++) {
     const sess = await s.getOrCreateByThread(`web:UHARD:${i}`, "dm", scope);
-    const [attempt] = await Promise.all([s.acquireLease(sess.id), s.deleteSession(sess.id)]);
+    ids.push(sess.id);
+    await Promise.allSettled([
+      s.append({ sessionId: sess.id }, { kind: "UserMessage", text: "racing" }),
+      s.deleteSession(sess.id),
+    ]);
     assert.equal(await s.get(sess.id), null, "the session is gone either way");
-    if (attempt.lease) {
-      await assert.rejects(
-        s.append(attempt.lease, { type: "user", payload: {}, scopeLabel: scope }),
-        /valid session lease/,
-        "a lease granted before the delete cannot orphan entries",
-      );
-    }
   }
-  const pg = (await import("pg")).default;
-  const raw = new pg.Pool({ connectionString: URL });
-  const leftovers = await raw.query(
-    "SELECT COUNT(*) AS n FROM session_leases l WHERE NOT EXISTS (SELECT 1 FROM sessions ss WHERE ss.id = l.session_id)",
-  );
-  await raw.end();
-  assert.equal(Number(leftovers.rows[0].n), 0, "no lease row survives its session");
+  const leftovers = await raw.query("SELECT COUNT(*) AS n FROM items WHERE session_id = ANY($1)", [ids]);
+  assert.equal(Number(leftovers.rows[0].n), 0, "no entry survives its session");
 });
 
-test("pg deleteSessionIfEmpty: racing a fresh lease acquisition never orphans the lease", { skip }, async () => {
-  const s = createPostgresSessionStore(URL!);
+test("pg deleteSessionIfEmpty: racing an append either discards the session or keeps the entry", async () => {
+  const s = createPostgresSessionStore(URL);
   const scope = scopeId("personal", "URACE");
   for (let i = 0; i < 15; i++) {
     const sess = await s.getOrCreateByThread(`web:URACE:${i}`, "dm", scope);
-    const [attempt, discarded] = await Promise.all([s.acquireLease(sess.id), s.deleteSessionIfEmpty(sess.id)]);
-    if (discarded) {
-      assert.equal(attempt.lease, null, "a discarded session never grants a lease");
+    const [appended, discarded] = await Promise.allSettled([
+      s.append({ sessionId: sess.id }, { kind: "UserMessage", text: "racing" }),
+      s.deleteSessionIfEmpty(sess.id),
+    ]);
+    assert.equal(discarded.status, "fulfilled");
+    if (discarded.value) {
+      assert.equal(appended.status, "rejected", "a discarded session takes no append");
       assert.equal(await s.get(sess.id), null);
     } else {
-      assert.ok(attempt.lease, "when the discard is refused the lease was granted");
-      assert.ok(await s.get(sess.id), "the session survives when the lease won");
-      await s.releaseLease(attempt.lease!);
-      assert.equal(await s.deleteSessionIfEmpty(sess.id), true);
+      assert.equal(appended.status, "fulfilled", "when the discard is refused the append landed");
+      assert.equal((await s.getItems(sess.id)).length, 1, "the session survives with its entry");
     }
   }
 });
 
-test("pg deleteSessionIfEmpty: a held lease or landed entries refuse the discard atomically", { skip }, async () => {
-  const s = createPostgresSessionStore(URL!);
+test("pg deleteSessionIfEmpty: landed entries refuse the discard atomically", async () => {
+  const s = createPostgresSessionStore(URL);
   const scope = scopeId("personal", "UDISC");
   const sess = await s.getOrCreateByThread("web:UDISC:seed", "dm", scope);
-  const att = await s.acquireLease(sess.id);
-  assert.ok(att.lease);
-  assert.equal(await s.deleteSessionIfEmpty(sess.id), false, "a held lease blocks the discard");
-  await s.append(att.lease, { type: "user", payload: { text: "seed" }, scopeLabel: scope });
-  await s.releaseLease(att.lease);
+  await s.append({ sessionId: sess.id }, { kind: "UserMessage", text: "seed" });
   assert.equal(await s.deleteSessionIfEmpty(sess.id), false, "entries block the discard");
   assert.ok(await s.get(sess.id), "the refused discard leaves the session intact");
 
   const empty = await s.getOrCreateByThread("web:UDISC:seed2", "dm", scope);
-  const att2 = await s.acquireLease(empty.id);
-  assert.ok(att2.lease);
-  await s.releaseLease(att2.lease);
-  assert.equal(await s.deleteSessionIfEmpty(empty.id), true, "a released empty session is discarded");
+  assert.equal(await s.deleteSessionIfEmpty(empty.id), true, "an empty session is discarded");
   assert.equal(await s.get(empty.id), null);
 
-  const pg = (await import("pg")).default;
-  const raw = new pg.Pool({ connectionString: URL });
-  const orphans = await raw.query(
-    "SELECT (SELECT COUNT(*) FROM items WHERE session_id = $1) AS e, (SELECT COUNT(*) FROM session_leases WHERE session_id = $1) AS l",
-    [empty.id],
-  );
-  await raw.end();
+  const orphans = await raw.query("SELECT COUNT(*) AS e FROM items WHERE session_id = $1", [empty.id]);
   assert.equal(Number(orphans.rows[0].e), 0, "no orphaned entries survive the discard");
-  assert.equal(Number(orphans.rows[0].l), 0, "no orphaned lease survives the discard");
 });
 
-test("pg search: globally limits indexed hits across sessions", { skip }, async () => {
-  const store = createPostgresSessionStore(URL!, { now: () => 5000 });
+test("pg search: globally limits indexed hits across sessions", async () => {
+  const store = createPostgresSessionStore(URL, { now: () => 5000 });
   const scope = scopeId("personal", "ULIMITSEARCH");
   const expected: Array<{ sessionId: string; seq: number }> = [];
   for (let i = 0; i < 3; i++) {
     const session = await store.getOrCreateByThread(`search-global-limit-${i}`, "dm", scope);
-    await store.addParticipant(session.id, "ULIMITSEARCH", undefined, { includeHistory: true });
-    const lease = (await store.acquireLease(session.id)).lease!;
+    await store.addParticipant(session.id, "ULIMITSEARCH");
+    const writer = { sessionId: session.id };
     for (let j = 0; j < 4; j++) {
-      const entry = await store.append(lease, { type: "user", payload: { text: "document limit" }, scopeLabel: scope });
+      const entry = await store.append(writer, { kind: "UserMessage", text: "document limit" });
       expected.push({ sessionId: session.id, seq: entry.seq });
     }
-    await store.releaseLease(lease);
   }
-  expected.sort((a, b) => a.sessionId.localeCompare(b.sessionId) || b.seq - a.seq);
+  expected.sort((a, b) => b.seq - a.seq || a.sessionId.localeCompare(b.sessionId));
   for (const limit of [1, 5, 12, 20]) {
     const hits = await store.searchEntries("ULIMITSEARCH", "doc lim", limit);
     assert.deepEqual(
@@ -2903,49 +2017,48 @@ test("pg search: globally limits indexed hits across sessions", { skip }, async 
       expected.slice(0, limit),
     );
   }
+  await assert.rejects(
+    store.searchEntries("ULIMITSEARCH", "doc lim", 5, undefined, undefined, false, AbortSignal.abort()),
+    { name: "AbortError" },
+    "a superseded search stops instead of finishing on the server",
+  );
+  await raw.query("ANALYZE items");
+  assert.deepEqual(
+    (await store.searchEntries("ULIMITSEARCH", "doc lim", 20)).map(({ sessionId, seq }) => ({ sessionId, seq })),
+    expected,
+    "once the words are known to be common, the planner's walk ranks the same rows",
+  );
 });
 
-test(
-  "pg search: reads items directly, items are append-only, and deleting the session removes its hits",
-  { skip },
-  async () => {
-    const store = createPostgresSessionStore(URL!);
-    const session = await store.getOrCreateByThread("search-atomic", "dm", scopeId("personal", "UATOMIC"));
-    await store.addParticipant(session.id, "UATOMIC", undefined, { includeHistory: true });
-    const pg = (await import("pg")).default;
-    const pool = new pg.Pool({ connectionString: URL });
-    const lease = (await store.acquireLease(session.id)).lease!;
-    try {
-      const entry = await store.append(lease, {
-        type: "user",
-        payload: { text: "original document" },
-        scopeLabel: session.scopeId,
-      });
-      await assert.rejects(
-        pool.query("UPDATE items SET body=$3 WHERE session_id=$1 AND seq=$2", [
-          session.id,
-          entry.seq,
-          { text: "edited document", name: "Editor" },
-        ]),
-        /UPDATE on items is forbidden/,
-      );
-      assert.equal((await store.searchEntries("UATOMIC", "original")).length, 1);
-      await assert.rejects(
-        pool.query("DELETE FROM items WHERE session_id=$1", [session.id]),
-        /only allowed through its session/,
-      );
-    } finally {
-      await store.releaseLease(lease);
-      await store.deleteSession(session.id);
-      await pool.end();
-    }
-    assert.deepEqual(await store.searchEntries("UATOMIC", "original"), []);
-  },
-);
+test("pg search: reads items directly, items are append-only, and deleting the session removes its hits", async () => {
+  const store = createPostgresSessionStore(URL);
+  const session = await store.getOrCreateByThread("search-atomic", "dm", scopeId("personal", "UATOMIC"));
+  await store.addParticipant(session.id, "UATOMIC");
+  const writer = { sessionId: session.id };
+  try {
+    const entry = await store.append(writer, { kind: "UserMessage", text: "original document" });
+    await assert.rejects(
+      raw.query("UPDATE items SET body=$3 WHERE session_id=$1 AND seq=$2", [
+        session.id,
+        entry.seq,
+        { text: "edited document", name: "Editor" },
+      ]),
+      /UPDATE on items is forbidden/,
+    );
+    assert.equal((await store.searchEntries("UATOMIC", "original")).length, 1);
+    await assert.rejects(
+      raw.query("DELETE FROM items WHERE session_id=$1", [session.id]),
+      /only allowed through its session/,
+    );
+  } finally {
+    await store.deleteSession(session.id);
+  }
+  assert.deepEqual(await store.searchEntries("UATOMIC", "original"), []);
+});
 
-test("pg session store: bounded participant listing is recent and optional", { skip }, async () => {
+test("pg session store: bounded participant listing is recent and optional", async () => {
   let at = 1000;
-  const store = createPostgresSessionStore(URL!, { now: () => at });
+  const store = createPostgresSessionStore(URL, { now: () => at });
   const ids: string[] = [];
   for (let i = 0; i < 5; i++) {
     at += 1000;
@@ -2961,40 +2074,31 @@ test("pg session store: bounded participant listing is recent and optional", { s
   assert.deepEqual(await store.listByParticipant("bounded-user", { limit: 0 }), []);
 });
 
-test("pg transcript write failure rolls back the entry and its counters", { skip }, async () => {
-  const s = createPostgresSessionStore(URL!);
+test("pg transcript write failure rolls back the entry and its counters", async () => {
+  const s = createPostgresSessionStore(URL);
   const scope = scopeId("personal", "canonical-failure");
   const session = await s.getOrCreateByThread("pg-canonical-failure", "dm", scope);
-  const { lease } = await s.acquireLease(session.id);
-  assert.ok(lease);
-  const pg = (await import("pg")).default;
-  const client = new pg.Client({ connectionString: URL! });
-  await client.connect();
-  await client.query(
+  const writer = { sessionId: session.id };
+  await raw.query(
     `CREATE FUNCTION reject_transcript_test() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'transcript unavailable'; END $$`,
   );
-  await client.query(
+  await raw.query(
     `CREATE TRIGGER reject_transcript_test BEFORE INSERT ON items FOR EACH ROW WHEN (NEW.session_id = '${session.id}') EXECUTE FUNCTION reject_transcript_test()`,
   );
   try {
-    await assert.rejects(
-      s.append(lease, { type: "user", payload: { text: "must rollback" }, scopeLabel: scope }),
-      /transcript unavailable/,
-    );
-    assert.deepEqual(await s.getEntries(session.id), []);
-    assert.equal(await s.latestEntrySeq(session.id), -1);
-    const counters = (await client.query("SELECT messages FROM sessions WHERE id=$1", [session.id])).rows[0];
+    await assert.rejects(s.append(writer, { kind: "UserMessage", text: "must rollback" }), /transcript unavailable/);
+    assert.deepEqual(await s.getItems(session.id), []);
+    assert.equal(await s.latestItemSeq(session.id), -1);
+    const counters = (await raw.query("SELECT messages FROM sessions WHERE id=$1", [session.id])).rows[0];
     assert.equal(counters.messages, 0);
   } finally {
-    await client.query("DROP TRIGGER reject_transcript_test ON items");
-    await client.query("DROP FUNCTION reject_transcript_test()");
-    await client.end();
-    await s.releaseLease(lease);
+    await raw.query("DROP TRIGGER reject_transcript_test ON items");
+    await raw.query("DROP FUNCTION reject_transcript_test()");
   }
 });
 
-test("pg terminal returns survive reopening the run store", { skip }, async () => {
-  const first = createPostgresRunStore(URL!);
+test("pg terminal returns survive reopening the run store", async () => {
+  const first = createPostgresRunStore(URL);
   const { run } = await first.runs.enqueue({
     sessionId: `agent:main:subagent:${randomUUID()}`,
     request: turn("return result"),
@@ -3002,7 +2106,7 @@ test("pg terminal returns survive reopening the run store", { skip }, async () =
   const claimed = await first.runs.claimById(run.id, "return-worker", 30_000);
   await first.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   await first.close();
-  const second = createPostgresRunStore(URL!);
+  const second = createPostgresRunStore(URL);
   assert.ok((await second.runs.pendingReturns(1000)).some((pending) => pending.id === run.id));
   assert.ok(!(await second.runs.pendingReturns(1000, run.id)).some((pending) => pending.id === run.id));
   await second.runs.markReturned(run.id);
@@ -3010,8 +2114,8 @@ test("pg terminal returns survive reopening the run store", { skip }, async () =
   await second.close();
 });
 
-test("pg child parentage and spawn metadata survive reopening", { skip }, async () => {
-  const first = createPostgresSessionStore(URL!);
+test("pg child parentage and spawn metadata survive reopening", async () => {
+  const first = createPostgresSessionStore(URL);
   const ownerScope = scopeId("personal", `parentage-${randomUUID()}`);
   const parent = await first.getOrCreateByThread(`parent-${randomUUID()}`, "dm", ownerScope);
   const child = await first.getOrCreateByThread(`agent:main:subagent:${randomUUID()}`, "dm", ownerScope);
@@ -3027,7 +2131,7 @@ test("pg child parentage and spawn metadata survive reopening", { skip }, async 
   };
   await first.setParentSession(child.id, parent.id);
   await first.setSpawnMeta(child.id, meta);
-  const reopened = createPostgresSessionStore(URL!);
+  const reopened = createPostgresSessionStore(URL);
   assert.equal((await reopened.get(child.id))?.parentSessionId, parent.id);
   assert.deepEqual((await reopened.get(child.id))?.spawnMeta, meta);
   assert.deepEqual(
@@ -3038,38 +2142,48 @@ test("pg child parentage and spawn metadata survive reopening", { skip }, async 
   assert.equal((await reopened.get(child.id))?.parentSessionId, undefined);
 });
 
-test(
-  "pg legacy completion wakeups remain discoverable after return and restart until withdrawn",
-  { skip },
-  async () => {
-    const first = createPostgresRunStore(URL!);
-    const { run } = await first.runs.enqueue({
-      sessionId: `agent:main:subagent:${randomUUID()}`,
-      request: turn("child"),
-    });
-    const claimed = await first.runs.claimById(run.id, "child", 30_000);
-    await first.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
-    const { run: wake } = await first.runs.enqueue({
-      sessionId: `parent-${randomUUID()}`,
-      dedupKey: `subagent-return:${run.id}`,
-      request: turn("completion"),
-    });
-    await first.runs.markReturned(run.id);
-    await first.close();
-    const second = createPostgresRunStore(URL!);
-    try {
-      assert.ok((await second.runs.pendingReturns(1000)).some((pending) => pending.id === run.id));
-      assert.ok(!(await second.runs.pendingReturns(1000, run.id)).some((pending) => pending.id === run.id));
-      assert.equal(await second.runs.withdraw(wake.id), true);
-      assert.ok(!(await second.runs.pendingReturns(1000)).some((pending) => pending.id === run.id));
-    } finally {
-      await second.close();
-    }
-  },
-);
+test("pg spawn metadata that jsonb can't hold still saves", async () => {
+  const store = createPostgresSessionStore(URL);
+  const session = await store.getOrCreateByThread(`nul-${randomUUID()}`, "dm", scopeId("personal", randomUUID()));
+  const actor = { id: "tester\u0000\ud800", type: "internal" as const };
+  const meta = {
+    surface: "web",
+    botActor: true,
+    actor,
+    conversation: { kind: "dm" as const, threadRef: "t", audience: [actor] },
+  };
+  await store.setSpawnMeta(session.id, meta);
+  assert.deepEqual((await store.get(session.id))?.spawnMeta, meta);
+});
 
-test("pg unstarted withdrawal preserves claimed and released turns atomically", { skip }, async () => {
-  const store = createPostgresRunStore(URL!);
+test("pg legacy completion wakeups remain discoverable after return and restart until withdrawn", async () => {
+  const first = createPostgresRunStore(URL);
+  const { run } = await first.runs.enqueue({
+    sessionId: `agent:main:subagent:${randomUUID()}`,
+    request: turn("child"),
+  });
+  const claimed = await first.runs.claimById(run.id, "child", 30_000);
+  await first.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
+  const { run: wake } = await first.runs.enqueue({
+    sessionId: `parent-${randomUUID()}`,
+    dedupKey: `subagent-return:${run.id}`,
+    request: turn("completion"),
+  });
+  await first.runs.markReturned(run.id);
+  await first.close();
+  const second = createPostgresRunStore(URL);
+  try {
+    assert.ok((await second.runs.pendingReturns(1000)).some((pending) => pending.id === run.id));
+    assert.ok(!(await second.runs.pendingReturns(1000, run.id)).some((pending) => pending.id === run.id));
+    assert.equal(await second.runs.withdraw(wake.id), true);
+    assert.ok(!(await second.runs.pendingReturns(1000)).some((pending) => pending.id === run.id));
+  } finally {
+    await second.close();
+  }
+});
+
+test("pg unstarted withdrawal preserves claimed and released turns atomically", async () => {
+  const store = createPostgresRunStore(URL);
   try {
     const { run } = await store.runs.enqueue({ sessionId: `wake-retry-${randomUUID()}`, request: turn("completion") });
     const claimed = await store.runs.claimById(run.id, "worker", 30_000);
@@ -3088,82 +2202,30 @@ test("pg unstarted withdrawal preserves claimed and released turns atomically", 
   }
 });
 
-test(
-  "pg spend_usage_json returns NULL for invalid or unusual usage text instead of raising (Postgres 18 inlines SQL functions)",
-  { skip },
-  async () => {
-    const store = createPostgresSessionStore(URL!);
-    await store.countSessions();
-    const pg = (await import("pg")).default;
-    const raw = new pg.Pool({ connectionString: URL });
-    try {
-      const { rows } = await raw.query(
-        `SELECT spend_usage_json(t) AS j FROM (VALUES ('not json'), ('{"costUsd":"abc"}'), ('{"costUsd":0.5,"input":1}'), (NULL)) v(t)`,
-      );
-      assert.deepEqual(
-        rows.map((row) => row.j),
-        [null, null, { costUsd: 0.5, input: 1 }, null],
-      );
-    } finally {
-      await raw.end();
-    }
-  },
-);
-
-test("desktop tool definitions survive a store restart without changing on later turns", { skip }, async () => {
-  const { desktopComputerTool } = await import("../plugins/chassis/src/desktop-computer.ts");
-  const first = createPostgresSessionStore(URL!);
-  const session = await first.getOrCreateByThread(
-    `desktop-${randomUUID()}`,
-    "dm",
-    scopeId("personal", "U1"),
-    undefined,
-    "web",
-    [desktopComputerTool],
+test("pg spend_usage_json returns NULL for invalid or unusual usage text instead of raising (Postgres 18 inlines SQL functions)", async () => {
+  const store = createPostgresSessionStore(URL);
+  await store.countSessions();
+  const { rows } = await raw.query(
+    `SELECT spend_usage_json(t) AS j FROM (VALUES ('not json'), ('{"costUsd":"abc"}'), ('{"costUsd":0.5,"input":1}'), (NULL)) v(t)`,
   );
-  const restarted = createPostgresSessionStore(URL!);
-  const loaded = await restarted.getOrCreateByThread(session.threadRef, "dm", session.scopeId, undefined, "web");
-  assert.deepEqual(loaded.clientTools, [desktopComputerTool]);
-  const changed = await restarted.getOrCreateByThread(session.threadRef, "dm", session.scopeId, undefined, "web", [
-    { ...desktopComputerTool, description: "new version" },
-  ]);
-  assert.deepEqual(changed.clientTools, [desktopComputerTool]);
+  assert.deepEqual(
+    rows.map((row) => row.j),
+    [null, null, { costUsd: 0.5, input: 1 }, null],
+  );
 });
 
-test("pg session lists leave out spawn metadata and group scopes per participant", { skip }, async () => {
-  await assertLeanListing(createPostgresSessionStore(URL!), "pg-lean");
+test("pg session lists leave out spawn metadata and group scopes per participant", async () => {
+  await assertLeanListing(createPostgresSessionStore(URL), "pg-lean");
 });
 
-test("pg participantScopes leaves out sessions whose content predates the participant", { skip }, async () => {
-  await assertLateJoinerScopes(createPostgresSessionStore(URL!), "pg-late");
+test("pg participantScopes counts sessions whose content predates the participant", async () => {
+  await assertLateJoinerScopes(createPostgresSessionStore(URL), "pg-late");
 });
 
-test("pg late joiners start after any stored sequence gap", { skip }, async () => {
-  const store = createPostgresSessionStore(URL!);
-  const scope = scopeId("channel", "gap-C1");
-  const session = await store.getOrCreateByThread("slack:gap-C1:1", "channel", scope, "eng");
-  await store.addParticipant(session.id, "gap-early");
-  const { lease } = await store.acquireLease(session.id);
-  assert.ok(lease);
-  await store.append(lease, { type: "user", payload: { text: "before" }, scopeLabel: scope });
-  await store.releaseLease(lease);
-  const pg = (await import("pg")).default;
-  const pool = new pg.Pool({ connectionString: URL });
-  await pool.query("UPDATE sessions SET messages = messages + 3 WHERE id = $1", [session.id]);
-  await pool.end();
-  await store.addParticipant(session.id, "gap-late");
-  assert.equal((await store.getForParticipant(session.id, "gap-late"))?.hasEntries, false);
-  assert.deepEqual(await store.participantScopes("gap-late"), [
-    { scopeId: scope, channelName: "eng", sessionCount: 0, lastActivityAt: null },
-  ]);
-});
-
-test("pg LLM capture retention drops old prompt envelopes and keeps request rows", { skip }, async () => {
+test("pg LLM capture retention drops old prompt envelopes and keeps request rows", async () => {
   const day = 86_400_000;
   let at = Date.UTC(2025, 0, 1);
-  const store = createPostgresSessionStore(URL!, { now: () => at });
-  const pg = (await import("pg")).default;
-  const raw = new pg.Pool({ connectionString: URL });
+  const store = createPostgresSessionStore(URL, { now: () => at });
   const tag = randomUUID();
   const scope = scopeId("personal", `retention-${tag}`);
   const session = await store.getOrCreateByThread(`retention-${tag}`, "dm", scope);
@@ -3176,105 +2238,105 @@ test("pg LLM capture retention drops old prompt envelopes and keeps request rows
       promptEnvelope: { messages: [{ role: "user", content: `${tag} ${text}` }] },
       usage: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, totalTokens: 10, costUsd: 0.5 },
     });
-  try {
-    const old = await record("old");
-    const reused = await record("reused");
-    for (let i = 0; i < 250; i++) await record(`bulk ${i}`);
-    at += 40 * day;
-    const kept = await record("recent");
-    await record("reused");
-    const range = { from: Date.UTC(2025, 0, 1), to: Date.UTC(2025, 0, 1) + 41 * day };
-    await store.refreshSpendRollup!();
-    const spendBefore = (await store.spendReport!(range)).rows;
-    const dirtyBefore = Number((await raw.query("SELECT count(*) AS n FROM session_spend_dirty")).rows[0].n);
+  const old = await record("old");
+  const reused = await record("reused");
+  for (let i = 0; i < 250; i++) await record(`bulk ${i}`);
+  at += 40 * day;
+  const kept = await record("recent");
+  await record("reused");
+  const range = { from: Date.UTC(2025, 0, 1), to: Date.UTC(2025, 0, 1) + 41 * day };
+  await store.refreshSpendRollup!();
+  const spendBefore = (await store.spendReport!(range)).rows;
+  const dirtyBefore = Number((await raw.query("SELECT count(*) AS n FROM session_spend_dirty")).rows[0].n);
 
-    assert.equal(await store.purgeLlmCaptures!(at - 30 * day, { stop: () => true }), 0);
-    assert.equal(await store.purgeLlmCaptures!(at - 30 * day), 251);
-    assert.equal(await store.purgeLlmCaptures!(at - 30 * day), 0);
+  assert.equal(await store.purgeLlmCaptures!(at - 30 * day, { stop: () => true }), 0);
+  assert.equal(await store.purgeLlmCaptures!(at - 30 * day), 251);
+  assert.equal(await store.purgeLlmCaptures!(at - 30 * day), 0);
 
-    const rows = new Map((await store.listLlmRequests(session.id)).map((r) => [r.id, r]));
-    assert.equal(rows.size, 254);
-    assert.equal(rows.get(old.id)!.promptEnvelope, undefined);
-    assert.ok(rows.get(old.id)!.usage, "usage survives the purge");
-    assert.ok(rows.get(reused.id)!.promptEnvelope, "an envelope reused within retention survives");
-    assert.ok(rows.get(kept.id)!.promptEnvelope);
-    assert.equal(
-      Number((await raw.query("SELECT count(*) AS n FROM session_spend_dirty")).rows[0].n),
-      dirtyBefore,
-      "purging prompts does not dirty spend days",
-    );
-    assert.deepEqual((await store.spendReport!(range)).rows, spendBefore);
-    assert.deepEqual(await store.spendRollup(range), spendBefore);
-    assert.equal(
-      (
-        await raw.query(
-          "SELECT count(*) AS n FROM information_schema.columns WHERE table_name = 'session_llm_requests' AND column_name = 'request'",
-        )
-      ).rows[0].n,
-      "0",
-    );
-  } finally {
-    await raw.end();
-  }
+  const rows = new Map((await store.listLlmRequests(session.id)).map((r) => [r.id, r]));
+  assert.equal(rows.size, 254);
+  assert.equal(rows.get(old.id)!.promptEnvelope, undefined);
+  assert.ok(rows.get(old.id)!.usage, "usage survives the purge");
+  assert.ok(rows.get(reused.id)!.promptEnvelope, "an envelope reused within retention survives");
+  assert.ok(rows.get(kept.id)!.promptEnvelope);
+  assert.equal(
+    Number((await raw.query("SELECT count(*) AS n FROM session_spend_dirty")).rows[0].n),
+    dirtyBefore,
+    "purging prompts does not dirty spend days",
+  );
+  assert.deepEqual((await store.spendReport!(range)).rows, spendBefore);
+  assert.deepEqual(await store.spendRollup(range), spendBefore);
 });
 
-test(
-  "pg session pages sort by the person's last message, which appends keep and the migration backfills",
-  { skip },
-  async () => {
-    const s = createPostgresSessionStore(URL!);
-    const me = `paging-${randomUUID()}`;
-    const personal = scopeId("personal", me);
-    const ids: string[] = [];
-    for (let i = 0; i < 3; i++) {
-      const session = await s.getOrCreateByThread(`web:${me}:${i}`, "dm", personal, undefined, "web");
-      await s.addParticipant(session.id, me, `Chat ${i}`);
-      ids.push(session.id);
-    }
-    const say = async (sessionId: string, type: "user" | "assistant") => {
-      const { lease } = await s.acquireLease(sessionId);
-      assert.ok(lease);
-      await s.append(lease, { type, payload: { text: type }, scopeLabel: personal });
-      await s.releaseLease(lease);
-    };
-    await say(ids[0]!, "user");
-    await say(ids[2]!, "assistant");
-    const order = async () => {
-      const first = await s.listParticipantPage(me, { limit: 2 });
-      const rest = first.next ? await s.listParticipantPage(me, { limit: 2, before: first.next }) : null;
-      assert.equal(rest?.next, null);
-      return [...first.sessions, ...(rest?.sessions ?? [])].map((row) => row.id);
-    };
-    assert.deepEqual(await order(), [ids[0], ids[2], ids[1]], "a reply doesn't move a chat; the person's message does");
+test("pg session pages sort by the person's last message, which appends keep", async () => {
+  const s = createPostgresSessionStore(URL);
+  const me = `paging-${randomUUID()}`;
+  const personal = scopeId("personal", me);
+  const ids: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    const session = await s.getOrCreateByThread(`web:${me}:${i}`, "dm", personal, undefined, "web");
+    await s.addParticipant(session.id, me, `Chat ${i}`);
+    ids.push(session.id);
+  }
+  await s.addParticipant((await s.getOrCreateByThread(`swarm:${me}`, "dm", personal, undefined, "swarm")).id, me, "W");
+  const say = async (sessionId: string, kind: "UserMessage" | "AgentMessage") => {
+    const writer = { sessionId: sessionId };
+    await s.append(writer, { kind, text: kind });
+  };
+  await say(ids[0]!, "UserMessage");
+  await say(ids[2]!, "AgentMessage");
+  const order = async () => {
+    const first = await s.listParticipantPage(me, { limit: 2 });
+    const rest = first.next ? await s.listParticipantPage(me, { limit: 2, before: first.next }) : null;
+    assert.equal(rest?.next, null);
+    return [...first.sessions, ...(rest?.sessions ?? [])].map((row) => row.id);
+  };
+  assert.deepEqual(await order(), [ids[0], ids[2], ids[1]], "a reply doesn't move a chat; the person's message does");
 
-    const pg = (await import("pg")).default;
-    const raw = new pg.Pool({ connectionString: URL });
-    try {
-      const stored = await raw.query("SELECT id, last_user_activity FROM sessions WHERE id = ANY($1) ORDER BY id", [
-        ids,
-      ]);
-      await raw.query("UPDATE sessions SET last_user_activity = NULL WHERE id = ANY($1)", [ids]);
-      await raw.query("DELETE FROM qm_schema_migrations WHERE id = 'sessions/store/0044-last-user-activity-backfill'");
-      await applyPgMigrations(raw, registeredPgMigrations(URL!));
-      assert.deepEqual(
-        (await raw.query("SELECT id, last_user_activity FROM sessions WHERE id = ANY($1) ORDER BY id", [ids])).rows,
-        stored.rows,
-        "the backfill derives what appends wrote",
-      );
-    } finally {
-      await raw.end();
-    }
+  const child = await s.getOrCreateByThread(`subagent:${me}:1`, "dm", personal, undefined, "web");
+  await s.setParentSession(child.id, ids[0]!);
+  const grandchild = await s.getOrCreateByThread(`subagent:${me}:2`, "dm", personal, undefined, "web");
+  await s.setParentSession(grandchild.id, child.id);
+  assert.deepEqual(
+    (await s.descendantsOf([ids[0]!])).map((d) => [d.id, d.rootId]).sort(),
+    [
+      [child.id, ids[0]],
+      [grandchild.id, ids[0]],
+    ].sort(),
+  );
+});
 
-    const child = await s.getOrCreateByThread(`subagent:${me}:1`, "dm", personal, undefined, "web");
-    await s.setParentSession(child.id, ids[0]!);
-    const grandchild = await s.getOrCreateByThread(`subagent:${me}:2`, "dm", personal, undefined, "web");
-    await s.setParentSession(grandchild.id, child.id);
-    assert.deepEqual(
-      (await s.descendantsOf([ids[0]!])).map((d) => [d.id, d.rootId]).sort(),
-      [
-        [child.id, ids[0]],
-        [grandchild.id, ids[0]],
-      ].sort(),
-    );
-  },
-);
+test("pg session pages apply every filter whether or not a scope narrows them", async () => {
+  const s = createPostgresSessionStore(URL);
+  const me = `filters-${randomUUID()}`;
+  const personal = scopeId("personal", me);
+  const channel = scopeId("channel", `C-${me}`);
+  const chat = async (ref: string, scope: typeof personal, surface: string, title: string) => {
+    const session = await s.getOrCreateByThread(`${ref}:${me}`, "dm", scope, undefined, surface);
+    await s.addParticipant(session.id, me, title);
+    return session.id;
+  };
+  const alpha = await chat("web:a", personal, "web", "Alpha");
+  const beta = await chat("slack:b", channel, "slack", "Beta");
+  const gamma = await chat("web:g", personal, "web", "Gamma");
+  const child = await chat("subagent:c", personal, "web", "Child");
+  await s.setParentSession(child, alpha);
+  await chat("cron:d", personal, "cron", "Nightly");
+  const theirs = await s.getOrCreateByThread(`web:theirs:${me}`, "dm", personal, undefined, "web");
+  await s.addParticipant(theirs.id, `${me}-other`, "Theirs");
+  await s.updateParticipantView(beta, me, { archived: true });
+  await s.pinSession(testTenant, personalScope(me), gamma, me);
+
+  const ids = async (query: Omit<Parameters<typeof s.listParticipantPage>[1], "limit">) =>
+    (await s.listParticipantPage(me, { limit: 10, ...query })).sessions.map((row) => row.id).sort();
+  assert.deepEqual(await ids({ archived: false, pinned: false }), [alpha]);
+  assert.deepEqual(await ids({ archived: false, pinned: true }), [gamma]);
+  assert.deepEqual(await ids({ archived: true }), [beta]);
+  assert.deepEqual(await ids({ archived: false }), [alpha, gamma].sort());
+  assert.deepEqual(await ids({ archived: false, scopeId: personal }), [alpha, gamma].sort());
+  assert.deepEqual(await ids({ archived: true, scopeId: channel }), [beta]);
+  assert.deepEqual(await ids({ archived: false, scopeId: channel }), []);
+  assert.deepEqual(await ids({ archived: false, sessionIds: [gamma, theirs.id, child] }), [gamma]);
+  assert.deepEqual(await ids({ archived: false, surface: "web", titleQuery: "alp" }), [alpha]);
+  assert.deepEqual(await ids({ archived: false, scopeId: personal, titleQuery: "gam" }), [gamma]);
+});

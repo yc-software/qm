@@ -6,22 +6,24 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
-import { createInsecureTestServer } from "../src/api/server.ts";
-import { type BuiltApp } from "../src/wiring.ts";
-import { buildApp } from "./support/build-app.ts";
+import { createInsecureTestServer, createServer } from "../src/api/server.ts";
+import { mintCapabilityToken, CAPABILITY_TTL_MS } from "../src/auth/capability-token.ts";
+import { scopeId } from "../src/types.ts";
+import { type Core } from "../src/wiring.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 
 import { createManagedSlack } from "../src/surfaces/slack-managed.ts";
+import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
 
 const ADMIN = { "content-type": "application/json", "x-admin-actor": "admin-alice@default-org" };
 
-function start(socketAppId = "A-ACME", managed = false): { base: string; built: BuiltApp; close: () => Promise<void> } {
+function start(socketAppId = "A-ACME", managed = false): { base: string; built: Core; close: () => Promise<void> } {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "byo-route-")) }));
   const server = createInsecureTestServer(built.app, {
+    ...testCore(built),
     oauthStateSecret: "byo-route-oauth-state-secret",
-    replayDedupe: built.replayDedupe,
-    connectorTokens: built.connectorTokens,
-    slackInstallation: built.slackInstallation,
     ...(managed
       ? {
           managedSlack: createManagedSlack({
@@ -29,6 +31,7 @@ function start(socketAppId = "A-ACME", managed = false): { base: string; built: 
             token: "test-token",
             appId: "A123",
             store: built.slackInstallation,
+            fetchImpl: async () => new Response("", { status: 404 }),
           }),
         }
       : {}),
@@ -47,10 +50,6 @@ function start(socketAppId = "A-ACME", managed = false): { base: string; built: 
       );
     }) as typeof fetch,
     slackInstallationSocketAppId: async () => socketAppId,
-    resolveClient: built.resolveClient,
-    config: built.config,
-    admin: built.admin,
-    auditLog: built.auditLog,
   });
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
@@ -67,11 +66,10 @@ const putConnector = (base: string, b: object) =>
 test("the slack-installation createUrl adopts the live branding label", async () => {
   const srv = start();
   try {
-    const nameFrom = async (): Promise<string> => {
-      const r = (await (await fetch(`${srv.base}/v1/admin/slack-installation`, { headers: ADMIN })).json()) as {
-        createUrl: string;
-      };
-      const manifest = JSON.parse(new URL(r.createUrl).searchParams.get("manifest_json") ?? "{}") as {
+    const nameFrom = async (query = ""): Promise<string> => {
+      const response = await fetch(`${srv.base}/v1/admin/slack-installation${query}`, { headers: ADMIN });
+      const { createUrl } = (await response.json()) as { createUrl: string };
+      const manifest = JSON.parse(new URL(createUrl).searchParams.get("manifest_json") ?? "{}") as {
         display_information?: { name?: string };
       };
       return manifest.display_information?.name ?? "";
@@ -87,6 +85,8 @@ test("the slack-installation createUrl adopts the live branding label", async ()
       ).status,
       200,
     );
+    assert.equal(await nameFrom("?name=%20my%2Bbot%20"), "my+bot");
+    assert.equal(await nameFrom("?name=%20"), "straylight");
     assert.equal(await nameFrom(), "straylight");
   } finally {
     await srv.close();
@@ -211,7 +211,7 @@ test("the catalog endpoint exposes per-provider setup guidance (no secrets)", as
       catalog: Array<{ provider: string; setupGuide: { url: string; steps: string[] }; consentMode: string }>;
     };
     const names = catalog.map((c) => c.provider).sort();
-    assert.deepEqual(names, ["dropbox", "github", "google", "linear", "notion", "slack", "x", "zoom"]);
+    assert.deepEqual(names, ["dropbox", "github", "google", "linear", "microsoft", "notion", "slack", "x", "zoom"]);
     const google = catalog.find((c) => c.provider === "google")!;
     assert.ok(google.setupGuide.steps.length >= 3);
     assert.match(google.setupGuide.url, /^https:\/\//);
@@ -249,6 +249,54 @@ test("managed deployments accept validated own apps and preserve credentials on 
     assert.equal(status.installAvailable, true);
     assert.equal(new URL(status.createUrl).searchParams.get("new_app"), "1");
     assert.equal((await srv.built.slackInstallation.get())?.botToken, "xoxb-own");
+  } finally {
+    await srv.close();
+  }
+});
+
+test("an agent capability token can read the connector catalog; an unauthenticated request cannot", async () => {
+  const secret = "catalog-route-secret".repeat(3);
+  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "catalog-")), signingSecret: secret }));
+  const server = createServer(built.app, {
+    ...testCore(built),
+    replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+    signingSecret: secret,
+  });
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
+  try {
+    const token = await mintCapabilityToken(
+      { actorId: "U1", scopeId: scopeId("personal", "U1"), exp: Date.now() + CAPABILITY_TTL_MS },
+      secret,
+    );
+    const res = await fetch(`${base}/v1/connectors/catalog`, { headers: { "x-agent-capability": token } });
+    assert.equal(res.status, 200);
+    const { catalog } = (await res.json()) as { catalog: Array<{ provider: string; configured: boolean }> };
+    assert.ok(catalog.some((c) => c.provider === "google" && c.configured === false));
+    assert.equal((await fetch(`${base}/v1/connectors/catalog`)).status, 401);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("connector writes save without consulting another scope's client", async () => {
+  const srv = start();
+  try {
+    const disabled = await putConnector(srv.base, {
+      provider: "google",
+      clientId: "org-cid",
+      clientSecret: "org-secret",
+      enabled: false,
+    });
+    assert.equal(disabled.status, 200);
+    const team = await fetch(`${srv.base}/v1/admin/scopes/team:eng/connectors`, {
+      method: "PUT",
+      headers: ADMIN,
+      body: JSON.stringify({ provider: "google", clientId: "team-cid", clientSecret: "team-secret" }),
+    });
+    assert.equal(team.status, 200);
+    const saved = await srv.built.config.getConnectorClientSecret(scopeId("team", "eng"), "google");
+    assert.equal(saved?.clientId, "team-cid");
   } finally {
     await srv.close();
   }

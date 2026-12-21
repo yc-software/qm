@@ -1,14 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createApp, type App, type AppDeps } from "../src/api/app.ts";
-import { createMemoryFileArtifactStore } from "../src/files/file-artifact-store.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
 import { createWebhookStore } from "../src/webhooks/webhook-store.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { createSkillStore } from "../src/skills/skill-store.ts";
-import type { Deployment } from "../src/deploy/deploy-store.ts";
+import type { PublishedApp } from "../src/deploy/deploy-store.ts";
 import { scopeId } from "../src/types.ts";
+import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
+import { testDatabaseUrl, testAdvisoryLock, testMap } from "./support/test-database.ts";
+import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
+import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
+import { testTenant as tenant } from "./support/test-tenant.ts";
 
 const ORG = "default-org";
 const U1 = "U1";
@@ -17,10 +21,12 @@ const channelScope = scopeId("channel", C1);
 const orgScope = scopeId("org", ORG);
 
 function makeDeps() {
-  const files = createMemoryFileArtifactStore(createMemoryDurableByteStore());
-  const crons = createCronStore();
-  const webhooks = createWebhookStore();
-  const acl = createAclStore(undefined, { resolveFiles: (refs) => files.resolveByIds(refs) });
+  const files = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
+  const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
+  const webhooks = createWebhookStore(testMap(), testMap());
+  const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()), {
+    resolveFiles: (refs) => files.resolveByIds(refs),
+  });
   const identity = {
     classify: (id: string) => ({ id, type: "internal" }),
     isInternal: (p: { type: string }) => p.type === "internal",
@@ -30,6 +36,25 @@ function makeDeps() {
       principalId === U1 ? [{ channelId: C1, name: "general", isPrivate: true }] : [],
     channelMember: async (channelId: string, principalId: string) => principalId === U1 && channelId === C1,
     channelPrivacy: async (channelId: string): Promise<boolean | undefined> => (channelId === C1 ? true : undefined),
+    groupRosters: async () => new Map(),
+    getMany: async () => new Map(),
+    groupMemberships: async () => new Map(),
+    channelMemberships: async (ids: readonly string[], principalId: string) =>
+      new Map(
+        await Promise.all(
+          ids.map(
+            async (id) =>
+              [
+                id,
+                {
+                  member: await directory.channelMember(id, principalId),
+                  membership: undefined,
+                  isPrivate: await directory.channelPrivacy(id),
+                },
+              ] as const,
+          ),
+        ),
+      ),
   };
   const sessions: {
     listByParticipant: (principalId: string) => Promise<unknown[]>;
@@ -38,9 +63,9 @@ function makeDeps() {
     listByParticipant: async (_p: string) => [],
     participantScopes: async (_p: string) => [],
   };
-  const skills = createSkillStore();
-  const deployRows: Deployment[] = [];
-  const deploy = { listDeployments: async () => deployRows };
+  const skills = createSkillStore({ advisoryLock: testAdvisoryLock(), backing: testMap() });
+  const deployRows: PublishedApp[] = [];
+  const deploy = { listApps: async () => deployRows };
   return { files, crons, webhooks, acl, identity, directory, sessions, skills, deploy, deployRows };
 }
 
@@ -58,7 +83,7 @@ async function setup(): Promise<{ app: App; deps: ReturnType<typeof makeDeps> }>
     createdInScope: channelScope,
     createdAt: 5,
   });
-  await deps.acl.grant({
+  await deps.acl.grant(tenant, {
     ownerScopeId: scopeId("personal", "U2"),
     ref: "f-channel",
     granteeScopeId: orgScope,
@@ -153,9 +178,9 @@ async function setup(): Promise<{ app: App; deps: ReturnType<typeof makeDeps> }>
   return { app: createApp(deps as unknown as AppDeps), deps };
 }
 
-test("a member sees a channel's files (incl. personally-owned deliverables), webhooks, crons, deployments and skills", async () => {
+test("a member sees a channel's files (incl. personally-owned deliverables), webhooks, crons, apps and skills", async () => {
   const { app } = await setup();
-  const out = await app.listScopeResources(U1, channelScope);
+  const out = await app.listScopeResources(tenant, U1, channelScope);
   assert.ok(out, "U1 is a member of C1");
   assert.deepEqual(
     out!.files.map((f) => f.name),
@@ -166,10 +191,10 @@ test("a member sees a channel's files (incl. personally-owned deliverables), web
   assert.equal(out!.webhooks.length, 1);
   assert.equal(out!.webhooks[0]!.action, "triage");
   assert.deepEqual(
-    out!.deployments.map((d) => d.name),
+    out!.apps.map((d) => d.name),
     ["C1 dashboard"],
   );
-  assert.equal(out!.deployments[0]!.permission, "write");
+  assert.equal(out!.apps[0]!.permission, "write");
   assert.deepEqual(
     out!.skills.map((s) => s.name),
     ["triage"],
@@ -194,7 +219,7 @@ test("a member of a PUBLIC channel may read its resources but NOT manage them", 
     ownerScopeId: pubScope,
   });
   const app = createApp(deps as unknown as AppDeps);
-  const out = await app.listScopeResources(U1, pubScope);
+  const out = await app.listScopeResources(tenant, U1, pubScope);
   assert.ok(out, "U1 can read the public channel's resources");
   assert.equal(out!.crons.length, 1);
   assert.equal(out!.manageable, false, "a public channel stays owner-only");
@@ -202,7 +227,7 @@ test("a member of a PUBLIC channel may read its resources but NOT manage them", 
 
 test("owning a resource in a scope does NOT grant access to that scope's context", async () => {
   const { app } = await setup();
-  assert.equal(await app.listScopeResources("U2", channelScope), null);
+  assert.equal(await app.listScopeResources(tenant, "U2", channelScope), null);
 });
 
 test("historical participation grants neither context listing nor current scope resources", async () => {
@@ -232,14 +257,14 @@ test("historical participation grants neither context listing nor current scope 
   const app = createApp(deps as unknown as AppDeps);
 
   assert.ok(!(await app.listContexts("U2")).some((context) => context.scopeId === channelScope));
-  assert.equal(await app.listScopeResources("U2", channelScope), null);
+  assert.equal(await app.listScopeResources(tenant, "U2", channelScope), null);
   assert.equal(await app.belongsToScope("U2", channelScope), false);
-  assert.ok(!(await app.listVisibleSkills("U2")).some((result) => result.skill?.scopeId === channelScope));
+  assert.ok(!(await app.listVisibleSkills("U2", false)).some((result) => result.skill?.scopeId === channelScope));
 });
 
 test("a context view never leaks another scope's files or crons", async () => {
   const { app } = await setup();
-  const out = await app.listScopeResources(U1, channelScope);
+  const out = await app.listScopeResources(tenant, U1, channelScope);
   assert.ok(out);
   assert.ok(
     out!.files.every((f) => f.createdInScope === channelScope),
@@ -250,8 +275,8 @@ test("a context view never leaks another scope's files or crons", async () => {
     "no cron from C2 appears",
   );
   assert.ok(
-    out!.deployments.every((d) => d.id === "d-c1"),
-    "no deployment created in C2 appears",
+    out!.apps.every((d) => d.id === "d-c1"),
+    "no app created in C2 appears",
   );
   assert.ok(
     out!.skills.every((s) => s.name === "triage"),
@@ -261,7 +286,7 @@ test("a context view never leaks another scope's files or crons", async () => {
 
 test("personal contexts are isolated: a viewer sees their own, never a teammate's", async () => {
   const { app } = await setup();
-  const mine = await app.listScopeResources(U1, scopeId("personal", U1));
+  const mine = await app.listScopeResources(tenant, U1, scopeId("personal", U1));
   assert.ok(mine, "U1 can read their own personal context");
   assert.deepEqual(
     mine!.crons.map((c) => c.action),
@@ -272,7 +297,7 @@ test("personal contexts are isolated: a viewer sees their own, never a teammate'
     ["notes.md"],
   );
   assert.equal(
-    await app.listScopeResources(U1, scopeId("personal", "U2")),
+    await app.listScopeResources(tenant, U1, scopeId("personal", "U2")),
     null,
     "U1 cannot read U2's personal context",
   );
@@ -280,22 +305,20 @@ test("personal contexts are isolated: a viewer sees their own, never a teammate'
 
 test("every file a context lists is one the viewer is authorized to open", async () => {
   const { app, deps } = await setup();
-  const out = await app.listScopeResources(U1, channelScope);
+  const out = await app.listScopeResources(tenant, U1, channelScope);
   assert.ok(out);
   for (const f of out!.files) {
     const art = await deps.files.get(f.id);
     assert.ok(art, "the listed file exists");
     const myScopes = [scopeId("personal", U1), orgScope];
     const ownedByViewer = myScopes.includes(art!.ownerScopeId);
-    const grants = await deps.acl.grantsFor(art!.ownerScopeId, art!.id);
+    const grants = await deps.acl.grantsFor(tenant, art!.ownerScopeId, art!.id);
     const sharedToViewer = grants.some((g) => myScopes.includes(g.granteeScopeId));
     assert.ok(ownedByViewer || sharedToViewer, `${f.name} is openable by U1 (owned or ACL-granted)`);
   }
 });
 
 test("webhook secrets are redacted by the route, not the app layer", async () => {
-  // The app returns the raw webhook (the route redacts). A C1 webhook created with a secret
-  // still carries it here — proving redaction is the route's job, mirroring the flat list.
   const deps = makeDeps();
   await deps.webhooks.create({
     action: "signed",
@@ -305,13 +328,16 @@ test("webhook secrets are redacted by the route, not the app layer", async () =>
     ownerScopeId: channelScope,
   });
   const app = createApp(deps as unknown as AppDeps);
-  const out = await app.listScopeResources(U1, channelScope);
+  const out = await app.listScopeResources(tenant, U1, channelScope);
   assert.equal(out!.webhooks[0]!.verification.secret, "topsecret");
 });
 
 test("team members belong to their team scope", async () => {
   const deps = makeDeps();
-  const teams = { isMember: async (principalId: string, teamId: string) => principalId === U1 && teamId === "labs" };
+  const teams = {
+    memberTeams: async (_tenant: unknown, principalId: string, ids: readonly string[]) =>
+      new Set(ids.filter((id) => principalId === U1 && id === "labs")),
+  };
   const app = createApp({ ...deps, teams } as unknown as AppDeps);
 
   assert.equal(await app.belongsToScope(U1, scopeId("team", "labs")), true);

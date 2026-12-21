@@ -1,4 +1,5 @@
-import type { ScopeId, SessionEntry } from "../../types.ts";
+import type { ScopeId } from "../../types.ts";
+import type { Item } from "../../sessions/items.ts";
 import type { MemoryService } from "../memory-service.ts";
 import { captureSession, type MemorableCapture, type MemorableToolCall } from "./capture.ts";
 import { memorableInject } from "./inject.ts";
@@ -7,12 +8,10 @@ import { relayRecord } from "./relay.ts";
 export interface MemorableProviderDeps {
   argv: readonly string[];
   env: NodeJS.ProcessEnv;
-  /** Loads the session entries a capture should be derived from. */
-  loadEntries: (sessionId: string) => Promise<SessionEntry[]>;
-  /** Redacts secret values before anything leaves the process. */
+  loadItems: (sessionId: string) => Promise<Item[]>;
   mask?: (text: string) => string;
-  injectTimeoutMs?: number;
-  recordTimeoutMs?: number;
+  injectTimeoutMs: number;
+  recordTimeoutMs: number;
   inject?: typeof memorableInject;
   relay?: typeof relayRecord;
 }
@@ -41,35 +40,27 @@ function redactCapture(capture: MemorableCapture, mask: (text: string) => string
   };
 }
 
-/**
- * Procedural memory backed by the Memorable CLI, exposed as an ordinary memory provider.
- *
- * Recall shells out to `memorable inject` with the turn's task; capture ignores the extracted
- * facts and instead derives a tool-call trace from the session that produced the turn, then
- * relays it through `memorable record`. Query and read are no-ops: procedures are not a
- * notebook and are never surfaced for direct editing.
- */
 export function createMemorableMemoryProvider(deps: MemorableProviderDeps): MemoryService {
   const inject = deps.inject ?? memorableInject;
   const relay = deps.relay ?? relayRecord;
   const mask = deps.mask ?? ((text: string) => text);
-  const spawnOpts = { env: deps.env };
 
   return {
     async recall(scopeId: ScopeId, context) {
       const task = context?.query?.trim();
       if (!task) return [];
-      const block = await inject(deps.argv, scopeId, task, spawnOpts, deps.injectTimeoutMs);
-      return block ? [{ text: block, score: 0.2 }] : [];
+      const block = await inject(deps.argv, scopeId, task, deps.env, deps.injectTimeoutMs);
+      return block ? [{ text: block }] : [];
     },
 
-    async capture(scopeId: ScopeId, _facts, _at, _author, context) {
+    async capture(scopeId: ScopeId, _facts, _at, _by, context) {
       if (context?.mode !== "automatic" || !context.sessionId) return 0;
-      const entries = await deps.loadEntries(context.sessionId);
-      const raw = captureSession(context.sessionId, entries);
-      const capture = redactCapture({ ...raw, scope_id: scopeId }, mask);
+      const capture = redactCapture(
+        captureSession(context.sessionId, scopeId, await deps.loadItems(context.sessionId)),
+        mask,
+      );
       if (!capture.workflows.length) return 0;
-      const outcome = await relay(deps.argv, capture, deps.recordTimeoutMs, spawnOpts);
+      const outcome = await relay(deps.argv, capture, deps.recordTimeoutMs, deps.env);
       if (!outcome.ok) throw new Error(`memorable record refused: ${outcome.reason}`);
       return capture.workflows.length;
     },

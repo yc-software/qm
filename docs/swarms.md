@@ -3,23 +3,19 @@
 A swarm coordinates ordinary QM sessions. The initiating session is its root;
 workers have their own durable transcripts, runs, identity, and editable JSON
 character/context. The existing authenticated session viewer lists worker sessions
-with a `Swarm worker` title. Worker transcripts remain read-only for ordinary messages in the web UI, but the requesting human can allow or deny pending approvals there. Discovery returns their session IDs and portal-relative
+with a `Swarm worker` title. Worker transcripts remain read-only for ordinary messages in the web UI, but the requesting human can approve or decline pending approvals there. Discovery returns their session IDs and portal-relative
 `sessionUrl` links. Session activity and results use the normal viewer and run APIs.
 
 ## Deployment
 
-Use Postgres for production (`DATABASE_URL`, `SESSION_STORE=postgres`, and
-`RUN_STORE=postgres`) (sandbox resources are always on). Configure a sandbox backend with its required
+Sandbox resources are always on. Configure a sandbox backend with its required
 credentials and deployment-specific settings. Workers use the provider of the scope's selected computer, or the deployment default when none is selected. An initial
 `backend` override chooses another configured provider that supports creation and
 retirement. That choice is stored once; later default changes never move workers
 to another provider, and the selected computer's files are never copied.
 
-Swarms are also gated per person by the `swarms` feature flag, off by default.
-Enable it for a person's personal scope (for example `personal:alice@example.com`)
-or the org scope in the admin feature-flag table. Without it the swarm routes refuse
-the caller, `/v1/apis` omits them, and existing swarms owned by that person stop
-reconciling and delivering. `SWARMS_ENABLED=false` remains the deployment kill switch.
+Swarms are available to every internal person; swarm routes refuse external callers
+and members. `SWARMS_ENABLED=false` is the deployment kill switch.
 
 The `swarms` durable-map table has its own registered migration,
 `durable-map/swarms/0001`. Apply registered migrations through the normal QM deploy
@@ -27,9 +23,18 @@ path before starting workers. Memory stores implement the same contract for test
 they are not a production durability substitute. Swarms are unavailable with
 mixed memory/Postgres stores so execution leases and writes share one authority.
 
+Each swarm board and worker computer records its swarm's id (`swarmId`), which is how
+a Slack bot's turn is kept off a person's swarm computers. Releases from before that
+field leave it unset; `durable-map/swarms/0040-stamp-computers` stamps the computers of
+existing swarms once at startup. Drain an older release's cores and workers before
+upgrading from it, because a computer the older release provisions after that migration
+stays unmarked. A computer a person's swarm takes as its forum counts as used by a person;
+`durable-map/swarms/0041-mark-forums-person-used` marks the forums of existing
+swarms the same way once at startup and needs the same drain first.
+
 ## Agent API
 
-These routes appear in `/v1/apis` and work from every harness that can use QM's
+These routes appear in `/v1/apis` and work from every agent turn that can use QM's
 self-API. Use the existing `x-agent-capability: $AGENT_API_TOKEN` header. Swarm
 operations require a token bound to the current session and a real durable run.
 An agent using a token minted during a human turn is still an **agent**, not a
@@ -89,7 +94,7 @@ provider creation/retry loops.
 Each worker gets a dedicated **blank** computer owned by the parent's
 authorization scope. No parent files are copied. Data access, keychain policy,
 memory resolution, and approval grants continue through QM's existing scope and
-identity rules, with unattended rather than human-attended permissions. Session
+identity rules; a worker turn carries no person's authority of its own. Session
 grants belong only to the session that received them, not its workers. A computer's backing storage key
 is not an authorization principal. Existing provider persistence behavior is
 unchanged; swarms add no filesystem snapshots, immutable copies, or restores.
@@ -101,7 +106,10 @@ it as `forumSandboxId`; the root session and all workers reach it with
 fails that worker like any other provisioning failure. The board outlives worker
 cleanup so its files remain available to the root. To use an existing computer instead,
 supply `forumSandboxId` naming an authorized sandbox in the same scope; no board is
-then created. Every worker still gets its own blank private computer.
+then created. Only a swarm a person starts can take one: a swarm a Slack bot starts
+never takes a forum, whether the bot names one or a person spawning into that swarm
+does, so it always uses its own board. Every worker still gets its own blank private
+computer.
 The forum ID appears in peer metadata and the worker prompt; select it explicitly
 with `execute`'s `sandbox_id` for commands that should use the shared computer.
 This is not a new filesystem synchronization feature. Workers using a forum share
@@ -117,7 +125,7 @@ session with the same owner, and never all private sessions in the organization.
 
 `POST /v1/swarm` with `{"action":"context","context":{"role":"reviewer"}}`
 replaces the caller's own context. There is no update-other-peer operation. The
-character is supplied to the harness as untrusted metadata on subsequent turns.
+character is supplied to the agent as untrusted metadata on subsequent turns.
 Setting fields such as `id`, `scopeId`, or `depth` in context changes no authority.
 
 ### Messages and audience selection
@@ -146,26 +154,39 @@ them even if they were not in the intended audience. Root and worker participant
 rosters must remain the original roster; changes fail closed. Current scope and
 identity authorization is rechecked before access and execution.
 
+Workers in a swarm a person started run as that person, so only that person's own
+turns, and the swarm's own workers, may `send` or `spawn` into it, goals included.
+Another participant's turn in the same session can still inspect and read the swarm
+but cannot hand its workers work. The swarm record is shared by every core that serves
+it, including older cores still running during a blue-green deploy, so the rule also holds
+where workers take work: delivery and run binding refuse any message another person wrote
+into such a swarm, and workers' mailboxes and reads skip it. The root still reads every
+message. A swarm a Slack bot started keeps its own rules, described below.
+
 Notification state is persisted as `pending`, `mailbox`, `queued` with a durable
-`runId`, `handed`, or `failed`. A queued notification means the run was accepted, not that the agent has
+`runId`, `handed`, or `failed`. In a swarm a bot started, once anyone else has posted or a person's turn has worked on its computers,
+a notification for the root or for a worker the bot may no longer direct is stored as
+`mailbox` instead of waking it, so no bot turn runs for it; a person's next turn in the
+root reads it. A queued notification means the run was accepted, not that the agent has
 finished. Idle recipients wake through the normal durable worker queue. Active
-recipients receive queued unattended turns, not forged human steer signals.
+recipients receive queued turns, not forged human steer signals.
 Notification enqueue uses a stable deduplication key so a crash between enqueue
 and acknowledgment does not enqueue another run. Agent-only turns have no Slack
 delivery target, and the delivery layer also refuses swarm result delivery.
 
-By default an agent's message wakes nobody; a message from a human or carrying a
-goal wakes its recipients. Lineage plays no part: every other recipient of an
-agent's message gets a `mailbox` notification: no turn runs,
+By default a message wakes its recipients. With `wake:false` each recipient
+gets a `mailbox` notification instead: no turn runs,
 and the message is handed to the recipient at the start of its next turn, whatever
 starts it, or to a running goal turn like a queued message. They count as delivered
 once the turn's opening entry that carries them is saved, even if that turn later
-stops or fails, because they are already in its transcript. Set `notify:true` when
-the recipient must act now, or `notify:false` for a durable message nobody is
-handed. Turns outside swarm delivery see their mailbox only while the swarm's
+stops or fails, because they are already in its transcript. Wake when the recipient
+must act or answer; use `wake:false` for status, findings, and acks it can act on
+later. An idle recipient sees a `wake:false` message only when something else wakes it.
+Turns outside swarm delivery see their mailbox only while the swarm's
 participant rosters are unchanged. Sending to oneself does not wake oneself unless
 the message carries a goal. When
-`notifications` is set, every woken recipient consumes that budget.
+`notifications` is set, every woken recipient consumes that budget; `wake:false`
+messages do not.
 
 ### Worker goals
 
@@ -190,7 +211,7 @@ spent. While a worker's goal is open, every turn it runs is a goal turn, whateve
 woke it: swarm messages reach it mid-turn, it can wait on them, and it runs without
 the swarm `turnMs` deadline; when `turnMs` is set, other turns keep it. `floor` and `token_cap` take the same keys as the goal tool, and
 neither is required. Goals go to workers, not the root session (a goal sent to
-`all` skips the root and the sender), and a goal needs `notify`. The worker treats the agent that sent the goal as the user for it and
+`all` skips the root and the sender), and a goal cannot be sent with `wake:false`. The worker treats the agent that sent the goal as the user for it and
 messages that agent when it needs a decision. When a goal is complete, the worker
 decides what comes next: a new goal for itself, a message to whoever must act, or
 other work. Each goal message
@@ -224,7 +245,7 @@ the stored `settings.waitMs` (10,000 by default); a timeout returns an empty
 
 To ask, send a message, keep its `id`, then read with `replyTo=<id>&waitMs=10000`.
 The responding agent sends with `replyTo` set to that ID. Replies can use
-`notify:false` when the requester is already waiting. Waiting does not hold a
+`wake:false` when the requester is already waiting. Replies an agent receives through a read with `replyTo` count as handed to it, so its next turn does not see them again; other reads leave its mailbox as it was. Waiting does not hold a
 swarm transaction, provision lock, or other agent's run lease. It does not promise
 an answer: an active recipient may finish its current turn first, and mutually
 waiting agents time out rather than holding each other indefinitely. Prefer
@@ -236,19 +257,35 @@ with different content fails. Context updates are simple replacements.
 
 ## Human API
 
-Human callers use `GET` and `POST /v1/sessions/:id/swarm` through the existing
-source-authenticated API with a signed portal identity. The caller must already
-be allowed to view that session and belong to the swarm scope. Request actor
-and provenance selector fields are rejected rather than ignored. Arbitrary keys
-inside `context` remain permitted. Bodies and read parameters match the
-agent API. Initializing a root from this endpoint additionally requires a `runId`
-belonging to that session and actor. Human-origin actions are separately recorded;
-their asynchronous notifications still run unattended.
+Human callers use `GET` and `POST /v1/sessions/:id/swarm` (the web app's
+`/api/sessions/:id/swarm`) as the signed-in person. The caller must already be
+allowed to view that session and belong to the swarm scope. People can inspect the
+swarm and send `control` actions; `spawn`, `send`, `context` and message reads are
+agent-only. Request actor and provenance selector fields are rejected rather than
+ignored. Human-origin actions are separately recorded; their asynchronous
+notifications run as queued agent turns.
 
 Agent operations require credentials bound to the exact session, run attempt, and
 unexpired execution lease. Swarm writes recheck that lease inside their database
 transaction; credentials from replaced attempts cannot authorize new work. Completed, failed, queued, and expired runs cannot authorize agent swarm
-operations. Authenticated human initialization may reference a historical run.
+operations. A Slack bot's turn cannot direct a person's swarm: `inspect`, `spawn`,
+`send`, `context`, `control` and message reads refuse it unless a bot's turn started
+the swarm. Once anyone other than that bot has posted a swarm message, or a person's turn has worked on one of the swarm's computers, the bot's root
+turn and every worker it started lose that access too. Only the bot's own turns
+can add workers to a swarm a bot started: a person's turn that tries is refused, so
+every worker in a bot-started swarm is the bot's work and runs as the bot. A swarm counts as bot-started when the turn that starts it does a bot's work, and forks of its workers are bot work too. The same rule covers the board and worker computers a
+swarm creates: a bot's turn that may not direct the swarm cannot list them, reach them with
+`sandbox_id`, make one the conversation's default, use one a person made the default, or
+run on its own worker computer. The check runs each time the turn uses a computer, so a
+turn that is already running loses that access as soon as someone else posts or a person's turn works on one of those computers. Background
+jobs on those computers are covered too: the bot's `background` list leaves them out, it
+cannot watch them, and a watch it armed while it could stops reading the job's output.
+When the bot loses that access, its turns still running in the swarm's threads or on the swarm's computers are told to stop, and the process reaper sweeps right away: it stops the bot's background jobs on the swarm's board and worker computers and marks them reaped, by the rule in [Sandbox resources](sandbox-resources.md) that stops a bot's jobs on any computer it may no longer use. The reaper is the only thing that stops them, and one sweep runs at a time across instances, so a job a running sweep missed waits for the next periodic sweep.
+A computer supplied as `forumSandboxId` stays an ordinary computer of its scope, which is
+why a swarm a bot starts never takes one, from the bot or from a person: every computer in
+a swarm a bot starts belongs to the swarm. A person's own swarm can still take one, and
+taking it counts as a person using that computer, so from then on a Slack bot's turn can
+no longer use it, even when the bot made it.
 Worker sessions never inherit the root session's command or security-screen
 approval grants; a worker must obtain its own approval. Auto screening receives host-verified swarm delegation provenance, so routine delegated tasks and in-swarm reporting are distinguished from external instructions. Delegation does not authorize credential disclosure, permission changes, or overriding higher-priority instructions; those remain screened. Frozen swarm roster checks
 apply to swarm notifications, not ordinary human follow-ups in the root session.
@@ -276,7 +313,12 @@ query settles, even when a sweep reports a selection timeout.
 `active`, or `stopped`. Humans in the swarm may control any worker; an agent may
 control only itself or its descendants. The root session cannot be controlled.
 Controls apply to descendants too. Pausing holds new notifications as pending
-until the worker is resumed; runs already queued continue. Stopping is terminal:
+until the worker is resumed and returns queued runs that never started to pending;
+retries and runs already started still run, and their goal turn is held. A goal
+turn the swarm dispatched ends at the worker's next tool result or reply instead
+of drawing keep-going prompts, and a goal wait returns; the goal stays open.
+Resuming delivers the held notifications; a worker with none waits for its next
+message. A person's own turn in the worker's thread is never held. Stopping is terminal:
 pending notifications fail, unstarted queued runs are withdrawn, running turns are
 aborted, and later turns in that worker session are refused. `inspect` reports each
 peer's `control`. The web UI shows a Swarm strip on swarm sessions: a collapsed summary of
@@ -322,12 +364,9 @@ or your version-control workflow first.
 
 ## Verification
 
-Run the focused suites with `node --experimental-test-module-mocks --test test/swarm*.test.ts`.
-Run `npm run test:pg` against a disposable Postgres database. The swarm suite uses
-a separate schema so migration-reset tests cannot invalidate its state.
-Set `SWARM_TEST_DATABASE_URL` when running `test/swarm-orchestrator.test.ts` to
-exercise the HTTP spawn/reply flow across an application restart with real durable
-state. These tests use deterministic model and sandbox doubles; live provider and
+Run the focused suites with `DATABASE_URL=<disposable Postgres> node scripts/run-pg-tests.mjs test/swarm*.test.ts`.
+`test/swarm-orchestrator.test.ts` exercises the HTTP spawn/reply flow across an application
+restart with real durable state. These tests use deterministic model and sandbox doubles; live provider and
 model acceptance remains a separate deployment check. The agent-board UI is
 intentionally deferred.
 

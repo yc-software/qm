@@ -1,6 +1,8 @@
-import { desktopTurnId, serveDesktopRun } from "./desktop-computer.ts";
-import { reportHandledError, reportRequestTiming, stopBrowserErrors } from "./browser-errors.ts";
-import { captureMessage, stopAnalytics } from "./product-analytics.ts";
+import { desktopProof, desktopTurnId, desktopTurnName } from "./desktop-computer.ts";
+import { appPageTurnFields } from "./app-page.ts";
+import { reportHandledError } from "./browser-errors.ts";
+import { captureMessage } from "./product-analytics.ts";
+import { api, ApiError, NetworkError, webFetch, withBase } from "./core-fetch.ts";
 import { streamedAnswer } from "./timeline.ts";
 import { fetchServerSentEvents } from "@tanstack/ai-client";
 import { postCallText, postResultOk } from "./surface-post.ts";
@@ -8,27 +10,36 @@ import type { RuntimeChange, RuntimeConfig } from "./runtime-config-cache.ts";
 import type { ChatBrowseStatus } from "./session-list.ts";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type { Attachment } from "@earendil-works/pi-web-ui";
-import type { Api, AssistantMessage, AssistantMessageEventStream, Context, Model, Usage } from "@earendil-works/pi-ai";
+import type {
+  Api,
+  AssistantMessage,
+  AssistantMessageEventStream,
+  Context,
+  Model,
+  TextContent,
+} from "@earendil-works/pi-ai";
 import type { Agent, AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
-import { errMessage, swallow } from "../../chassis/src/errors.ts";
+import { errChain, errMessage, swallow } from "../../chassis/src/errors.ts";
 import { userFacingFailureText } from "../../chassis/src/failure-copy.ts";
 import { groupDmText } from "./group-dm-label.ts";
 import { base64ToBytes } from "./paste-text.ts";
-import { defaultEffortForModel, harnessSupportsEffort } from "./runtime-capabilities.ts";
-import { SIGNIN_REQUIRED_EVENT, signinRedirect } from "./signin-return.ts";
+import { WEB_MESSAGE_SENT_EVENT } from "./welcome-session.ts";
 import { messageEntrySeqs } from "./message-link.ts";
 import type { GoalStripState } from "./goal-strip.ts";
-
-const BASE_URL = ((import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? "/").replace(/\/$/, "");
-
-export function withBase(path: string): string {
-  return `${BASE_URL}${path.startsWith("/") ? path : `/${path}`}`;
-}
-
-export function fileContentUrl(id: string, name?: string): string {
-  const base = `/api/files/${encodeURIComponent(id)}/content`;
-  return withBase(name ? `${base}/${encodeURIComponent(name)}` : base);
-}
+import type { ComposerSubmission } from "./composer.ts";
+import {
+  activityCreatedAt,
+  activityItems,
+  isHidden,
+  isNarration,
+  isUserMessage,
+  messageTs,
+  proddedReason,
+  retractedReason,
+  stepMessage,
+  type Item,
+  type RunActivityEntry,
+} from "./items.ts";
 
 const POLL_MS = 500;
 const POLL_RETRY_MAX_MS = 5_000;
@@ -116,7 +127,6 @@ type WebUserMessage = AgentMessage & {
   role: "user" | "user-with-attachments";
   content: string | Array<{ type: string; text?: string }>;
   attachments?: PiAttachment[];
-  clientTurnId?: string;
   sendFailure?: string;
 };
 
@@ -128,6 +138,7 @@ export interface DeliveredFile {
 }
 
 export interface CoreSession {
+  replyPreview?: string;
   id: string;
   type: "dm" | "channel" | "group";
   scopeId: string;
@@ -139,9 +150,11 @@ export interface CoreSession {
   pinned?: boolean;
   color?: string | null;
   unread?: boolean;
+  mentions?: number;
   lastActivityAt?: number;
   working?: boolean;
   awaitingInput?: boolean;
+  approvals?: { pending: number; latestAt: number };
   lastTurnFailed?: boolean;
   canContinue?: boolean;
   backgroundJobs?: number;
@@ -150,15 +163,24 @@ export interface CoreSession {
   goal?: { objective: string; activeMs: number; runningSince?: number; floor?: Record<string, number> };
   forkedFrom?: { sessionId: string; title?: string | null };
   forkBoundarySeq?: number;
+  sideChat?: { entrySeq: number; quote: string; occurrence: number; expanded: boolean };
   parentSessionId?: string;
   surface?: string;
   subagents?: { running: number; waiting: number };
+  workingSince?: number;
+  workingRun?: string;
+  purpose?: string;
+  personaId?: string;
+  meetingId?: string;
+  fireAndForget?: boolean;
 }
 
 export interface SessionPageQuery {
+  bot?: string;
   limit: number;
   before?: string | null;
   status?: ChatBrowseStatus;
+  meeting?: boolean;
   surface?: string;
   scope?: string | null;
   q?: string;
@@ -175,6 +197,8 @@ export function fetchSessionPage(query: SessionPageQuery): Promise<SessionPage> 
   const qs = new URLSearchParams({ limit: String(query.limit) });
   if (query.before) qs.set("before", query.before);
   if (query.status && query.status !== "active") qs.set("status", query.status);
+  if (query.bot) qs.set("bot", query.bot);
+  if (query.meeting) qs.set("meeting", "1");
   if (query.surface) qs.set("surface", query.surface);
   if (query.scope) qs.set("scope", query.scope);
   if (query.q?.trim()) qs.set("q", query.q.trim());
@@ -190,8 +214,11 @@ export async function fetchSessionChildren(id: string): Promise<CoreSession[] | 
   }
 }
 
-export async function fetchSessionRow(ref: { id: string } | { threadRef: string }): Promise<CoreSession | null> {
+export async function fetchSessionRow(
+  ref: { id: string } | { threadRef: string; surfaceMessageId?: string },
+): Promise<CoreSession | null> {
   const qs = new URLSearchParams("id" in ref ? { id: ref.id } : { threadRef: ref.threadRef });
+  if ("surfaceMessageId" in ref && ref.surfaceMessageId !== undefined) qs.set("surfaceMessageId", ref.surfaceMessageId);
   try {
     return (await api<{ session: CoreSession }>(`/api/sessions/row?${qs.toString()}`)).session;
   } catch (err) {
@@ -202,22 +229,21 @@ export async function fetchSessionRow(ref: { id: string } | { threadRef: string 
 
 export function inheritedTranscript(
   session: Pick<CoreSession, "forkedFrom" | "forkBoundarySeq">,
-  entries: SessionEntry[],
-): { inherited: SessionEntry[]; current: SessionEntry[] } {
-  if (!session.forkedFrom || session.forkBoundarySeq === undefined) return { inherited: [], current: entries };
-  const inherited: SessionEntry[] = [];
-  const current: SessionEntry[] = [];
-  for (const entry of entries)
-    (entry.seq !== undefined && entry.seq <= session.forkBoundarySeq ? inherited : current).push(entry);
+  items: Item[],
+): { inherited: Item[]; current: Item[] } {
+  if (!session.forkedFrom || session.forkBoundarySeq === undefined) return { inherited: [], current: items };
+  const inherited: Item[] = [];
+  const current: Item[] = [];
+  for (const item of items) (item.seq <= session.forkBoundarySeq ? inherited : current).push(item);
   return { inherited, current };
 }
 
-export function inheritedRefreshEntries(
+export function inheritedRefreshItems(
   session: Pick<CoreSession, "forkedFrom" | "forkBoundarySeq">,
-  entries: SessionEntry[],
+  items: Item[],
   inheritedLoaded: boolean,
-): SessionEntry[] | null {
-  const inherited = inheritedTranscript(session, entries).inherited;
+): Item[] | null {
+  const inherited = inheritedTranscript(session, items).inherited;
   return inherited.length && !inheritedLoaded ? inherited : null;
 }
 
@@ -235,26 +261,26 @@ export function forkOriginDetails(
 
 export function currentEarlierCount(
   session: Pick<CoreSession, "forkedFrom" | "forkBoundarySeq">,
-  earlierEntries: number,
+  earlierItems: number,
 ): number {
-  if (!session.forkedFrom || session.forkBoundarySeq === undefined) return earlierEntries;
-  return Math.max(0, earlierEntries - (session.forkBoundarySeq + 1));
+  if (!session.forkedFrom || session.forkBoundarySeq === undefined) return earlierItems;
+  return Math.max(0, earlierItems - (session.forkBoundarySeq + 1));
 }
 
 export async function loadInheritedTranscript(
   session: Pick<CoreSession, "id" | "forkedFrom" | "forkBoundarySeq">,
-  loaded: SessionEntry[],
+  loaded: Item[],
   fetcher: typeof fetchTranscript = fetchTranscript,
-): Promise<SessionEntry[]> {
+): Promise<Item[]> {
   if (loaded.length || !session.forkedFrom || session.forkBoundarySeq === undefined) return loaded;
   let beforeSeq = session.forkBoundarySeq + 1;
-  let inherited: SessionEntry[] = [];
+  let inherited: Item[] = [];
   for (;;) {
     const page = await fetcher(session.id, { beforeSeq, tailTurns: TAIL_TURNS });
-    const entries = inheritedTranscript(session, page.entries ?? []).inherited;
-    inherited = [...entries, ...inherited];
-    const earliestSeq = entries[0]?.seq;
-    if (!(page.earlierEntries ?? 0) || earliestSeq === undefined || earliestSeq <= 0 || earliestSeq >= beforeSeq) break;
+    const items = inheritedTranscript(session, page.items).inherited;
+    inherited = [...items, ...inherited];
+    const earliestSeq = items[0]?.seq;
+    if (!(page.earlierItems ?? 0) || earliestSeq === undefined || earliestSeq <= 0 || earliestSeq >= beforeSeq) break;
     beforeSeq = earliestSeq;
   }
   return inherited;
@@ -294,27 +320,23 @@ export interface CoreContext {
   isPrivate?: boolean;
   sessionCount: number;
   lastActivityAt: number | null;
-  project?: CoreProject;
+  groupMembers?: Array<{ principalId: string; displayName: string; avatarUrl?: string }>;
 }
 
-export interface CoreProject {
-  id: string;
-  name: string;
-  ownerId: string;
-  memberIds: string[];
-  channelMemberIds?: string[];
-  scopeId: string;
-  members: Array<{ principalId: string; displayName: string; avatarUrl?: string; viaChannel?: boolean }>;
-  slackChannel?: { channelId: string; channelName: string; linkedBy?: string; linkedAt?: number };
-  createdAt?: number;
-  updatedAt?: number;
-}
+export type ProjectIcon =
+  | { kind: "emoji"; value: string; bg?: string }
+  | { kind: "custom"; name: string; bg?: string }
+  | { kind: "image"; url: string; bg?: string };
 
 export function slackThreadUrl(workspaceUrl: string | null, threadRef: string): string | null {
   if (!workspaceUrl) return null;
   const m = threadRef.match(/^(?:dm|ch|grp):([A-Z0-9]+)(?::(\d+)\.(\d+))?$/i);
   if (!m) return null;
   return `${workspaceUrl}/archives/${m[1]}${m[2] ? `/p${m[2]}${m[3]}` : ""}`;
+}
+
+export function isSharedScopeId(scopeId: string): boolean {
+  return scopeId.startsWith("channel:") || scopeId.startsWith("group:");
 }
 
 export function sharedContextLabel(scopeId: string | null, name: string | null): string | null {
@@ -345,40 +367,49 @@ export async function updateSession(
 export async function forkSession(
   id: string,
   upToSeq?: number,
-): Promise<{ session: CoreSession; entries: SessionEntry[] }> {
-  return api<{ session: CoreSession; entries: SessionEntry[] }>(`/api/sessions/${encodeURIComponent(id)}/fork`, {
-    method: "POST",
-    body: JSON.stringify(upToSeq !== undefined ? { upToSeq } : {}),
-  });
+  sideChat?: { entrySeq: number; quote: string; occurrence: number },
+): Promise<{ session: CoreSession; items: Item[] }> {
+  return withItems(
+    await api<{ session: CoreSession; items: Item[] }>(`/api/sessions/${encodeURIComponent(id)}/fork`, {
+      method: "POST",
+      body: JSON.stringify({ upToSeq, sideChat }),
+    }),
+  );
+}
+
+const isForkUser = (message: unknown): boolean => {
+  const m = message as { role?: string; resumeAnchor?: boolean } | undefined;
+  return (m?.role === "user" || m?.role === "user-with-attachments") && !m.resumeAnchor;
+};
+
+function savedForkBase(messages: readonly unknown[], index: number, floorSeq: number) {
+  let unsaved = 0;
+  for (let i = index; i >= 0; i--) {
+    const seqs = messageEntrySeqs(messages[i]);
+    if (seqs.length) return { base: Math.max(...seqs), saved: true, unsaved };
+    if (isForkUser(messages[i])) unsaved++;
+  }
+  return { base: floorSeq, saved: false, unsaved };
+}
+
+export function forkCutSinceSeq(messages: readonly unknown[], index: number, floorSeq = -1): number {
+  return savedForkBase(messages, index, floorSeq).base + 1;
 }
 
 export function forkCutSeq(
-  entries: SessionEntry[],
+  items: Item[],
   messages: readonly unknown[],
   index: number,
   floorSeq = -1,
 ): number | undefined {
-  const isUser = (message: unknown): boolean => {
-    const m = message as { role?: string; opener?: boolean; resumeAnchor?: boolean } | undefined;
-    return (m?.role === "user" || m?.role === "user-with-attachments") && !m.opener && !m.resumeAnchor;
-  };
-  let base = floorSeq;
-  let unsaved = 0;
-  for (let i = index; i >= 0; i--) {
-    const seqs = messageEntrySeqs(messages[i]);
-    if (seqs.length) {
-      base = Math.max(...seqs);
-      break;
-    }
-    if (isUser(messages[i])) unsaved++;
-  }
-  if (isUser(messages[index]) && !unsaved) return base;
-  const later = entries.flatMap((entry) =>
-    entry.type === "user" && entry.seq !== undefined && entry.seq > base && userEntryMessage(entry) ? [entry.seq] : [],
+  const { base, saved, unsaved } = savedForkBase(messages, index, floorSeq);
+  if (isForkUser(messages[index]) && !unsaved) return base;
+  const later = items.flatMap((item) =>
+    isUserMessage(item) && item.seq > base && userItemMessage(item) ? [item.seq] : [],
   );
-  if (isUser(messages[index])) return later[unsaved - 1];
+  if (isForkUser(messages[index])) return later[unsaved - 1];
   const nextUser = later[unsaved];
-  return nextUser !== undefined ? nextUser - 1 : entries.at(-1)?.seq;
+  return nextUser !== undefined ? nextUser - 1 : (items.at(-1)?.seq ?? (saved ? base : undefined));
 }
 
 export const TAIL_TURNS = 25;
@@ -394,8 +425,8 @@ export interface SessionPin {
 
 export interface TranscriptPage {
   session?: CoreSession;
-  entries: SessionEntry[];
-  earlierEntries?: number;
+  items: Item[];
+  earlierItems?: number;
   pins?: SessionPin[];
   goal?: GoalStripState;
   runtime?: TurnRuntime;
@@ -404,19 +435,34 @@ export interface TranscriptPage {
 export async function fetchTranscript(
   id: string,
   window?: { tailTurns?: number; sinceSeq?: number; beforeSeq?: number },
+  signal?: AbortSignal,
 ): Promise<TranscriptPage> {
   const qs = new URLSearchParams();
   if (window?.tailTurns !== undefined) qs.set("tailTurns", String(window.tailTurns));
   if (window?.sinceSeq !== undefined) qs.set("sinceSeq", String(window.sinceSeq));
   if (window?.beforeSeq !== undefined) qs.set("beforeSeq", String(window.beforeSeq));
   const suffix = qs.size ? `?${qs.toString()}` : "";
-  return api<TranscriptPage>(`/api/sessions/${encodeURIComponent(id)}${suffix}`);
+  return withItems(await api<TranscriptPage>(`/api/sessions/${encodeURIComponent(id)}${suffix}`, { signal }));
+}
+
+function withItems<T extends { items: Item[] }>(page: T): T {
+  if (!Array.isArray(page.items)) throw new Error("Unexpected transcript response");
+  return page;
 }
 
 const resolvedCredentialApprovals = new Set<string>();
 
+const decidedApprovals = new Set<string>();
+
+export function hideDecidedApprovals(requestIds: string[]): () => void {
+  for (const id of requestIds) decidedApprovals.add(id);
+  return () => requestIds.forEach((id) => decidedApprovals.delete(id));
+}
+
 export function unresolvedApprovals(approvals: PendingApproval[]): PendingApproval[] {
-  const pending = approvals.filter((approval) => !resolvedCredentialApprovals.has(approval.requestId));
+  const pending = approvals.filter(
+    (approval) => !resolvedCredentialApprovals.has(approval.requestId) && !decidedApprovals.has(approval.requestId),
+  );
   return pending.length === approvals.length ? approvals : pending;
 }
 
@@ -429,15 +475,25 @@ export function fetchSessionApprovals(id: string): Promise<{ approvals: PendingA
     });
 }
 
-export async function fetchEntry(sessionId: string, seq: number): Promise<SessionEntry> {
-  const r = await api<{ entry: SessionEntry }>(
-    `/api/sessions/${encodeURIComponent(sessionId)}/entries/${encodeURIComponent(String(seq))}`,
+export async function fetchItem(sessionId: string, seq: number): Promise<Item> {
+  const r = await api<{ item: Item }>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/items/${encodeURIComponent(String(seq))}`,
   );
-  return r.entry;
+  return r.item;
 }
 
 export async function regenerateTitle(id: string): Promise<{ title: string | null }> {
   return api<{ title: string | null }>(`/api/sessions/${encodeURIComponent(id)}/title`, { method: "POST" });
+}
+
+export async function suggestNextPrompt(id: string): Promise<{ suggestion: string | null }> {
+  return api<{ suggestion: string | null }>(`/api/sessions/${encodeURIComponent(id)}/next-prompt`, {
+    method: "POST",
+  });
+}
+
+export async function clearMainChat(id: string): Promise<void> {
+  await api(`/api/sessions/${encodeURIComponent(id)}/clear`, { method: "POST" });
 }
 
 export async function detachSession(id: string): Promise<{ detached: true }> {
@@ -447,41 +503,10 @@ export async function detachSession(id: string): Promise<{ detached: true }> {
 export async function cancelSessionGoal(id: string): Promise<{ cancelled: true }> {
   return api<{ cancelled: true }>(`/api/sessions/${encodeURIComponent(id)}/goal/cancel`, { method: "POST" });
 }
-export interface SessionEntry {
-  type:
-    | "user"
-    | "assistant"
-    | "thinking"
-    | "text_start"
-    | "text"
-    | "tool_call"
-    | "tool_result"
-    | "system"
-    | "approval_request"
-    | "approval_resolved"
-    | "delivery";
-  payload: unknown;
-  createdAt: number;
-  seq?: number;
-  parentSeq?: number | null;
-  truncated?: boolean;
-}
-
-export interface ToolActivity {
-  seq: number;
-  parentSeq: number | null;
-  type:
-    | "tool_call"
-    | "tool_result"
-    | "approval_request"
-    | "approval_resolved"
-    | "thinking"
-    | "text"
-    | "text_start"
-    | "user";
-  payload: unknown;
-  createdAt: number;
-  truncated?: boolean;
+export async function resumeSessionGoal(id: string): Promise<{ resumed: true; goal: GoalStripState }> {
+  return api<{ resumed: true; goal: GoalStripState }>(`/api/sessions/${encodeURIComponent(id)}/goal/resume`, {
+    method: "POST",
+  });
 }
 type WorkStatus = "thinking" | "working" | "complete" | "failed";
 export interface WorkBlock {
@@ -490,7 +515,7 @@ export interface WorkBlock {
   startedAt?: number;
   finishedAt?: number;
   stale?: boolean;
-  activity: ToolActivity[];
+  activity: RunActivityEntry[];
   reasoning?: LiveReasoning[];
   attempt?: number;
   pendingApprovals?: PendingApproval[];
@@ -505,7 +530,6 @@ interface LiveReasoning {
 }
 
 export interface TurnRuntime {
-  harnessId: string;
   modelId: string;
   label?: string;
   change?: { rule: string } | { agent: "task" | "scope" };
@@ -517,32 +541,39 @@ export function switchedDefault(runtime: TurnRuntime | null | undefined): boolea
 
 export function workPausedForApproval(work: WorkBlock): boolean {
   const last = work.activity.at(-1);
+  if (!last || !("item" in last)) return false;
+  const { kind, body } = last.item;
   return (
-    last?.type === "approval_request" ||
-    ((last?.type === "tool_result" || last?.type === "tool_call") &&
-      (last.payload as { blocked?: unknown } | null)?.blocked === "needs_approval")
+    kind === "Elicitation" || ((kind === "ToolResult" || kind === "ToolCall") && body.blocked === "needs_approval")
   );
 }
 
 export interface PendingApproval {
   requestId: string;
+  sessionId?: string;
   command: string;
   reason?: string;
   purpose?: string;
   summary?: string;
   matched?: string;
   grantModes?: { session: boolean; always: boolean };
+  grantCovers?: string;
+  grantCaution?: string;
   blocksInput?: boolean;
+  executesOnApprove?: boolean;
+  call?: { tool: string; input: Record<string, unknown> };
+  subagent?: string;
 }
 
-export function approvalBlocksComposer(approval: PendingApproval): boolean {
-  return approval.blocksInput !== false;
+export function approvalDecidableDuringRun(approval: PendingApproval): boolean {
+  return approval.executesOnApprove === true && approval.blocksInput === false;
 }
 
-export interface ApprovalDecision {
+export interface ApprovalAnswer {
   requestId: string;
   approved: boolean;
   scope?: "once" | "session" | "always";
+  also?: string[];
 }
 export type AssistantWork = AssistantMessage & {
   persisted?: boolean;
@@ -551,10 +582,26 @@ export type AssistantWork = AssistantMessage & {
   deliveredFiles?: DeliveredFile[];
   retryableSend?: boolean;
   interruptedRunId?: string;
-  sendBlocked?: "pending_approval";
+  sendBlocked?: "pending_approval" | "resend";
+  setupCard?: "model_connect";
   sendFailed?: "attachments";
   droppedAttachmentIds?: string[];
+  continuing?: string;
+  via?: string;
+  viaTitle?: string;
+  viaId?: string;
+  personaId?: string;
+  supersedes?: number[];
+  edits?: AssistantWork[];
+  editedAt?: number;
+  runId?: string;
 };
+
+function tagPersona(item: Item, turnRows: AgentMessage[]): void {
+  const personaId = item.body.personaId;
+  if (typeof personaId !== "string") return;
+  for (const row of turnRows) if (row.role === "assistant") (row as AssistantWork).personaId = personaId;
+}
 
 export interface RunPoll {
   status: "pending" | "running" | "done" | "failed";
@@ -565,6 +612,8 @@ export interface RunPoll {
     seq: number | null;
     text: string;
     createdAt: number;
+    speakerId?: string;
+    speaker?: string;
     attachments?: Array<{ name: string; mimetype: string; sizeBytes: number }>;
   };
   result: {
@@ -572,6 +621,8 @@ export interface RunPoll {
     reply?: string;
     reason?: string;
     refusalKind?: string;
+    setupCard?: string;
+    errorCode?: string;
     stopped?: boolean;
     pendingApprovals?: PendingApproval[];
     attachments?: Array<{ name: string; mimetype?: string; sizeBytes?: number; artifactId?: string }>;
@@ -581,7 +632,7 @@ export interface RunPoll {
   alive?: boolean;
   stale?: boolean;
   replyComplete?: boolean;
-  activity?: unknown[];
+  activity?: RunActivityEntry[];
   reasoning?: LiveReasoning[];
   attempt?: number;
   startedAt?: number | null;
@@ -590,9 +641,22 @@ export interface RunPoll {
 export interface TurnOptions {
   effortLevel?: string;
   fastMode?: boolean;
-  harness?: string;
   scopeId?: string | null;
   channelName?: string | null;
+  ephemeral?: boolean;
+  declinePendingApprovals?: boolean;
+  spoken?: boolean;
+}
+
+export async function deleteEphemeralSession(threadRef: string, keepalive = false): Promise<void> {
+  const path = `/api/ephemeral?threadRef=${encodeURIComponent(threadRef)}`;
+  if (keepalive) {
+    void webFetch(withBase(path), { method: "DELETE", keepalive: true }).catch(() => {});
+    return;
+  }
+  await api<{ deleted?: boolean }>(path, { method: "DELETE" }).catch((e) =>
+    swallow("web-ui: delete ephemeral session", e),
+  );
 }
 
 export interface ActiveRun {
@@ -611,13 +675,12 @@ export function runIsTerminal(run: Pick<RunPoll, "status" | "result" | "replyCom
   return run.status === "done" || run.status === "failed" || run.result != null || run.replyComplete === true;
 }
 
-export function hasRecordedRunReply(entries: SessionEntry[], runId: string): boolean {
+export function hasRecordedRunReply(items: Item[], runId: string): boolean {
   let matchesRun = false;
-  for (const entry of entries) {
-    const payload = entry.payload as { runId?: string; steered?: boolean } | null;
-    if (entry.type === "user") {
-      if (!payload?.steered || payload.runId !== undefined) matchesRun = payload?.runId === runId;
-    } else if (matchesRun && entry.type === "assistant") {
+  for (const item of items) {
+    if (isUserMessage(item)) {
+      if (item.kind === "UserMessage" || item.turnId !== null) matchesRun = item.turnId === runId;
+    } else if (matchesRun && item.kind === "AgentMessage" && item.variant === null) {
       return true;
     }
   }
@@ -631,6 +694,7 @@ export function resumeAnchor(): AgentMessage {
 export function continuableMessages(
   messages: AgentMessage[],
   input?: RunPoll["input"],
+  runId = input?.runId,
 ): { messages: AgentMessage[]; popped: AgentMessage[] } {
   const kept = messages.slice();
   const popped: AgentMessage[] = [];
@@ -649,23 +713,16 @@ export function continuableMessages(
       runId: input.runId,
       content: input.text,
       timestamp: input.createdAt,
-      ...(input.attachments?.length
-        ? {
-            attachments: input.attachments.map((attachment, index) => ({
-              id: `${input.runId}:${index}`,
-              type: attachment.mimetype.startsWith("image/") ? ("image" as const) : ("document" as const),
-              fileName: attachment.name,
-              mimeType: attachment.mimetype,
-              size: attachment.sizeBytes,
-            })),
-          }
-        : {}),
+      ...(input.speakerId ? { speakerId: input.speakerId } : {}),
+      ...(input.speaker ? { speaker: input.speaker } : {}),
+      ...(input.attachments?.length ? { attachments: historyAttachments(input.attachments, input.runId) } : {}),
     };
     return { messages: [...kept, user as AgentMessage], popped };
   }
   while (kept.length && (kept[kept.length - 1] as { role?: string }).role === "assistant") {
-    const work = (kept.at(-1) as AssistantWork).work;
-    if (!input && work && workPausedForApproval(work)) {
+    const last = kept.at(-1) as AssistantWork;
+    const earlierRun = Boolean(runId && last.runId && last.runId !== runId);
+    if (earlierRun || last.stopReason === "aborted" || (!input && last.work && workPausedForApproval(last.work))) {
       kept.push(resumeAnchor());
       break;
     }
@@ -674,25 +731,21 @@ export function continuableMessages(
   return { messages: kept.length ? kept : [resumeAnchor()], popped };
 }
 
-function zeroUsage(): Usage {
-  return {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens: 0,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  };
-}
-
-function baseAssistant(model: Model<Api>): AssistantMessage {
+function placeholderAssistant(model?: Model<Api>): AssistantMessage {
   return {
     role: "assistant",
     content: [{ type: "text", text: "" }],
-    api: model.api,
-    provider: model.provider,
-    model: model.id,
-    usage: zeroUsage(),
+    api: model?.api ?? "unknown",
+    provider: model?.provider ?? "unknown",
+    model: model?.id ?? "unknown",
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
     stopReason: "stop",
     timestamp: Date.now(),
   };
@@ -744,7 +797,7 @@ function attachmentBytes(a: PiAttachment): Uint8Array {
   return base64ToBytes(a.content);
 }
 
-function toHex(buf: ArrayBuffer): string {
+export function toHex(buf: ArrayBuffer): string {
   return Array.from(new Uint8Array(buf))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
@@ -763,66 +816,31 @@ async function toCoreAttachment(a: PiAttachment): Promise<CoreAttachment> {
   return { name: a.fileName, mimetype: a.mimeType, sizeBytes: sizeBytes ?? a.size, blobId };
 }
 
-export class ApiError extends Error {
-  status: number;
-  body: unknown;
-  constructor(message: string, status: number, body?: unknown) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
-    this.body = body;
-  }
-}
-
-export interface SigninRequired {
-  mode?: "portal" | "dev";
-  reason?: "unauthenticated" | "not_allowed";
-}
-
-let onSigninRequired: ((detail: SigninRequired) => void) | null = null;
-
-export function setSigninRequiredHandler(fn: (detail: SigninRequired) => void): void {
-  onSigninRequired = fn;
-}
-
-function reportSigninRequired(detail: SigninRequired): void {
-  onSigninRequired?.(detail);
-}
-
-export async function webFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const startMs = Date.now();
-  const request = input instanceof Request ? input : null;
-  const url = request?.url ?? String(input);
-  const method = init?.method ?? request?.method ?? "GET";
-  let response: Response;
-  try {
-    response = await fetch(input, init);
-  } catch (error) {
-    reportRequestTiming(url, method, startMs, null);
-    throw error;
-  }
-  reportRequestTiming(url, method, startMs, response.status);
-  if (response.status !== 401) return response;
-  stopBrowserErrors();
-  stopAnalytics();
-  let body: unknown;
-  try {
-    body = await response.clone().json();
-  } catch {
-    body = null;
-  }
-  const redirect = signinRedirect((body as { loginUrl?: unknown } | null)?.loginUrl, window.location);
-  if (redirect) window.location.assign(redirect);
-  else {
-    reportSigninRequired((body ?? {}) as SigninRequired);
-    window.dispatchEvent(new Event(SIGNIN_REQUIRED_EVENT));
-  }
-  return response;
-}
-
 export interface UiStateRecord {
   value: unknown;
   updatedAt: number;
+}
+
+export function fetchScopePins(scopeId: string): Promise<{ sessions: CoreSession[]; canPin: boolean }> {
+  return api<{ sessions: CoreSession[]; canPin: boolean }>(`/api/scope-pins?scope=${encodeURIComponent(scopeId)}`);
+}
+
+export async function setScopePin(
+  scopeId: string,
+  sessionId: string,
+  pinned: boolean,
+): Promise<{ sessions: CoreSession[]; canPin: boolean }> {
+  if (pinned) {
+    await api(`/api/scope-pins/${encodeURIComponent(sessionId)}?scope=${encodeURIComponent(scopeId)}`, {
+      method: "DELETE",
+    });
+  } else {
+    await api(`/api/scope-pins/${encodeURIComponent(sessionId)}`, {
+      method: "PUT",
+      body: JSON.stringify({ scopeId }),
+    });
+  }
+  return fetchScopePins(scopeId);
 }
 
 export function fetchUiState(key: string): Promise<UiStateRecord> {
@@ -927,31 +945,6 @@ export async function loadChatPrefs(): Promise<void> {
   );
 }
 
-export async function api<T = unknown>(path: string, init?: RequestInit): Promise<T> {
-  const r = await webFetch(withBase(path), { headers: { "content-type": "application/json" }, ...init });
-  const text = await r.text();
-  let body: unknown = {};
-  try {
-    body = text ? JSON.parse(text) : {};
-  } catch (e) {
-    swallow("web-ui: parse api response body", e);
-  }
-  if (!r.ok) {
-    const details = body as { message?: string; reason?: string; error?: string } | null;
-    const msg = details?.message ?? details?.reason ?? details?.error ?? `HTTP ${r.status}`;
-    throw new ApiError(msg, r.status, body);
-  }
-  if (path === "/api/turn" && typeof init?.body === "string") {
-    const request = JSON.parse(init.body) as { desktopClientId?: string };
-    const response = body as { runId?: string } | null;
-    if (request.desktopClientId && response?.runId)
-      void serveDesktopRun(response.runId, request.desktopClientId, withBase, api).catch((error) =>
-        reportHandledError("desktop-computer", error),
-      );
-  }
-  return body as T;
-}
-
 export async function fetchRuntimeConfig(scopeId?: string | null, account?: "company"): Promise<RuntimeConfig | null> {
   try {
     const params = new URLSearchParams();
@@ -1003,12 +996,15 @@ export function hasLiveRun(slot: RunSlot): boolean {
   return slot.runId !== null;
 }
 
-export type SignalOutcome = { ok: true } | { ok: false; reason: string; replayed?: boolean };
+export type SignalOutcome =
+  { ok: true; queuedRunId?: string } | { ok: false; reason: string; why?: string; replayed?: boolean };
 
 export interface SteerContext {
   threadRef: string | null;
   scopeId?: string | null;
   channelName?: string | null;
+  remark?: boolean;
+  spoken?: boolean;
 }
 
 export async function signalLiveRun(
@@ -1026,10 +1022,12 @@ export async function signalLiveRun(
           threadRef: context.threadRef,
           ...(context.scopeId ? { scopeId: context.scopeId } : {}),
           ...(context.channelName ? { channelName: context.channelName } : {}),
+          ...(context.remark ? { remark: true } : {}),
+          ...(context.spoken ? { spoken: true } : {}),
         }
       : {};
   try {
-    await api(runPath(run.runId, "/signal"), {
+    const accepted = await api<{ queuedRunId?: unknown }>(runPath(run.runId, "/signal"), {
       method: "POST",
       signal: kind === "abort" ? AbortSignal.timeout(RUN_REQUEST_TIMEOUT_MS) : undefined,
       body: JSON.stringify({
@@ -1039,16 +1037,14 @@ export async function signalLiveRun(
         ...(queuedRunId ? { queuedRunId } : {}),
       }),
     });
-    return { ok: true };
+    return typeof accepted.queuedRunId === "string" ? { ok: true, queuedRunId: accepted.queuedRunId } : { ok: true };
   } catch (err) {
-    // The run ended before (or as) the signal arrived. For a steer, core replays the
-    // text as a fresh turn when it can; surface that outcome instead of failing so the
-    // caller can attach to the replay run or resend, rather than dropping the message.
     if (err instanceof ApiError && (err.status === 409 || err.status === 404)) {
-      const body = (err.body ?? {}) as { reason?: string; replayed?: boolean };
+      const body = (err.body ?? {}) as { reason?: string; why?: string; replayed?: boolean };
       return {
         ok: false,
         reason: body.reason ?? (err.status === 404 ? "not_found" : "terminal"),
+        ...(body.why ? { why: body.why } : {}),
         ...(body.replayed ? { replayed: true } : {}),
       };
     }
@@ -1070,7 +1066,7 @@ export function makeCoreStreamFn(
     options?: { signal?: AbortSignal },
   ): AssistantMessageEventStream => {
     const stream = createAssistantMessageEventStream();
-    void drive(stream, model, threadRef, agent, getTurnOptions, options?.signal, onWork, false, slot, onSendIssues);
+    void drive(stream, model, threadRef, agent, getTurnOptions, options?.signal, onWork, slot, onSendIssues);
     return stream;
   };
   return fn as unknown as StreamFn;
@@ -1085,7 +1081,7 @@ export async function activeRunForThread(threadRef: string): Promise<ActiveRun> 
   return { ...live, queued: r.queued ?? [] };
 }
 
-export const PENDING_APPROVAL_REASON = "Approve or deny the pending command to continue.";
+export const PENDING_APPROVAL_REASON = "Approve or decline the pending call to continue.";
 
 export async function queueTurn(
   threadRef: string,
@@ -1094,16 +1090,27 @@ export async function queueTurn(
   getTurnOptions?: () => TurnOptions,
   idempotencyKey?: string,
   attachments: CoreAttachment[] = [],
-): Promise<QueuedRun> {
-  const submit = await api<{ status?: string; runId?: string; reason?: string }>("/api/turn", {
-    method: "POST",
-    body: JSON.stringify(
-      turnRequestBody(threadRef, text, agent.state.model, agent, getTurnOptions, { idempotencyKey, attachments }),
-    ),
+  midTurn: "steer" | "queue" = "queue",
+): Promise<QueuedRun & { steered?: boolean; steerTs?: string }> {
+  const submit = await postTurn<{
+    status?: string;
+    runId?: string;
+    reason?: string;
+    steered?: boolean;
+    steerTs?: string;
+  }>({
+    ...turnRequestBody(threadRef, text, agent.state.model?.id, getTurnOptions, { idempotencyKey, attachments }),
+    midTurn,
   });
   if (submit.status === "pending_approval") throw new Error(submit.reason ?? PENDING_APPROVAL_REASON);
-  if (!submit.runId) throw new Error("Could not queue the message.");
-  return { runId: submit.runId, text, ...(attachments.length ? { hasAttachments: true } : {}) };
+  if (!submit.runId && !submit.steered) throw new Error("Could not queue the message.");
+  return {
+    runId: submit.runId ?? "",
+    text,
+    ...(attachments.length ? { hasAttachments: true } : {}),
+    ...(submit.steered ? { steered: true } : {}),
+    ...(submit.steerTs ? { steerTs: submit.steerTs } : {}),
+  };
 }
 
 export async function editQueuedRun(runId: string, text: string, expectedText: string): Promise<void> {
@@ -1116,11 +1123,12 @@ export async function withdrawRun(runId: string): Promise<boolean> {
 }
 
 export function makeRunResumeStreamFn(
-  runId: string,
+  run: string | Promise<LocatedRun | null>,
   initialRun?: RunPoll,
   onWork?: WorkObserver,
   slot?: RunSlot,
   seedText?: string,
+  seedWork?: Pick<WorkBlock, "startedAt" | "activity">,
 ): StreamFn {
   const fn = (
     model: Model<Api>,
@@ -1128,15 +1136,23 @@ export function makeRunResumeStreamFn(
     options?: { signal?: AbortSignal },
   ): AssistantMessageEventStream => {
     const stream = createAssistantMessageEventStream();
-    void resumeDrive(stream, model, runId, initialRun, options?.signal, onWork, slot, seedText);
+    void resumeDrive(stream, model, run, initialRun, options?.signal, onWork, slot, seedText, seedWork);
     return stream;
   };
   return fn as unknown as StreamFn;
 }
 
-export async function resolveApproval(decision: ApprovalDecision): Promise<string | null> {
+export interface LocatedRun {
+  runId: string;
+  run: RunPoll;
+}
+
+export type ApprovalSubmission =
+  { status: "gone" } | { status: "settled" } | { status: "queued" } | { status: "resumed"; runId: string };
+
+export async function resolveApproval(decision: ApprovalAnswer): Promise<ApprovalSubmission> {
   if (decision.requestId.startsWith("keychain:")) {
-    if (resolvedCredentialApprovals.has(decision.requestId)) return "";
+    if (resolvedCredentialApprovals.has(decision.requestId)) return { status: "settled" };
     const id = decision.requestId.slice("keychain:".length);
     let choice = "deny";
     if (decision.approved) choice = decision.scope === "always" ? "standing" : "once";
@@ -1147,23 +1163,28 @@ export async function resolveApproval(decision: ApprovalDecision): Promise<strin
     if (!["approved", "declined", "expired"].includes(result.ask?.status))
       throw new Error("The credential request is still pending. Please try again.");
     resolvedCredentialApprovals.add(decision.requestId);
-    return "";
+    return { status: "settled" };
   }
-  const submit = await api<{ runId?: string }>(`/api/approvals/${encodeURIComponent(decision.requestId)}`, {
-    method: "POST",
-    body: JSON.stringify({ approved: decision.approved, ...(decision.scope ? { scope: decision.scope } : {}) }),
-  }).catch((err: unknown) => {
+  const submit = await api<{ status?: string; runId?: string; steered?: boolean }>(
+    `/api/approvals/${encodeURIComponent(decision.requestId)}`,
+    {
+      method: "POST",
+      body: JSON.stringify({ approved: decision.approved, scope: decision.scope, also: decision.also }),
+    },
+  ).catch((err: unknown) => {
     if (err instanceof ApiError && err.status === 404) return null;
     throw err;
   });
-  if (!submit) return null;
+  if (!submit) return { status: "gone" };
+  if (!submit.runId && submit.status === "queued") return { status: "queued" };
   if (!submit.runId) throw new Error("Could not continue after the approval.");
-  return submit.runId;
+  if (submit.steered) decidedApprovals.add(decision.requestId);
+  return { status: "resumed", runId: submit.runId };
 }
 
 export async function runApprovalTurn(
   agent: Agent,
-  decision: ApprovalDecision,
+  decision: ApprovalAnswer,
   onWork: WorkObserver | undefined,
   slot?: RunSlot,
 ): Promise<void> {
@@ -1177,19 +1198,20 @@ export async function runApprovalTurn(
   if (outcome.stopReason === "error") throw new Error(outcome.errorMessage || "Could not send the approval.");
 }
 
-const APPROVAL_GONE_MESSAGE = "This approval is no longer available — it may have expired or already been handled.";
+export const APPROVAL_GONE_MESSAGE =
+  "This approval is no longer available — it may have expired or already been handled.";
 const APPROVAL_NOT_APPLIED_MESSAGE =
   "This approval couldn't be applied right now — the conversation is waiting on a different approval.";
 
 async function driveApproval(
   stream: AssistantMessageEventStream,
   model: Model<Api>,
-  decision: ApprovalDecision,
+  decision: ApprovalAnswer,
   onWork?: WorkObserver,
   slot?: RunSlot,
 ): Promise<void> {
   const gen = beginSubmit(slot);
-  const partial = baseAssistant(model);
+  const partial = placeholderAssistant(model);
   const work: WorkBlock = { status: "thinking", activity: [] };
   (partial as AssistantWork).work = work;
   const notify = (): void => onWork?.(work);
@@ -1238,53 +1260,60 @@ function approvalFailureMessage(e: unknown): string {
   return errMessage(e);
 }
 
-export function makeOpenerStreamFn(
-  threadRef: string,
-  agent: Agent,
-  getTurnOptions: (() => TurnOptions) | undefined,
-  onWork: WorkObserver | undefined,
-  slot?: RunSlot,
-): StreamFn {
-  const fn = (
-    model: Model<Api>,
-    _context: Context,
-    options?: { signal?: AbortSignal },
-  ): AssistantMessageEventStream => {
-    const stream = createAssistantMessageEventStream();
-    void drive(stream, model, threadRef, agent, getTurnOptions, options?.signal, onWork, true, slot);
-    return stream;
-  };
-  return fn as unknown as StreamFn;
+async function postTurn<T>(body: Record<string, unknown>): Promise<T> {
+  const proven = { ...body, ...(await desktopProof("/api/turn")) };
+  const submit = await api<T>("/api/turn", { method: "POST", body: JSON.stringify(proven) });
+  window.dispatchEvent(new Event(WEB_MESSAGE_SENT_EVENT));
+  return submit;
 }
 
 function turnRequestBody(
   threadRef: string,
   text: string,
-  model: Model<Api>,
-  agent: Agent,
+  model: string | undefined,
   getTurnOptions?: () => TurnOptions,
   send: { idempotencyKey?: string; attachments?: CoreAttachment[] } = {},
 ): Record<string, unknown> {
   const { idempotencyKey, attachments = [] } = send;
   const turnOptions = getTurnOptions?.() ?? {};
-  const thinkingLevel =
-    turnOptions.harness && harnessSupportsEffort(turnOptions.harness)
-      ? (turnOptions.effortLevel ?? agent.state.thinkingLevel ?? defaultEffortForModel(model))
-      : undefined;
+  const thinkingLevel = turnOptions.effortLevel;
   const timezone = browserTimezone();
+  const desktopName = desktopTurnName();
   return {
     desktopClientId: desktopTurnId(),
+    ...(desktopName ? { desktopName } : {}),
     text,
     threadRef,
-    ...(turnOptions.harness ? { harness: turnOptions.harness, model: model.id } : {}),
-    ...(thinkingLevel ? { thinkingLevel } : {}),
+    ...(thinkingLevel && model ? { model, thinkingLevel } : {}),
     ...(typeof turnOptions.fastMode === "boolean" ? { fastMode: turnOptions.fastMode } : {}),
     ...(timezone ? { timezone } : {}),
     ...(turnOptions.scopeId ? { scopeId: turnOptions.scopeId } : {}),
     ...(turnOptions.channelName ? { channelName: turnOptions.channelName } : {}),
+    ...(turnOptions.ephemeral ? { ephemeral: true } : {}),
+    ...(turnOptions.declinePendingApprovals ? { declinePendingApprovals: true } : {}),
+    ...(turnOptions.spoken ? { spoken: true } : {}),
     ...(attachments.length ? { attachments } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
+    ...appPageTurnFields(threadRef),
   };
+}
+
+export function submitTurn<T>(
+  threadRef: string,
+  text: string,
+  options: TurnOptions,
+  idempotencyKey: string,
+): Promise<T> {
+  return postTurn<T>(turnRequestBody(threadRef, text, undefined, () => options, { idempotencyKey }));
+}
+
+export async function fireTurn(threadRef: string, text: string, selection: ComposerSubmission): Promise<void> {
+  const { model, thinkingLevel, fastMode, attachments } = selection;
+  const turn = turnRequestBody(threadRef, text, model, () => ({ effortLevel: thinkingLevel, fastMode }), {
+    idempotencyKey: mintSendKey(),
+    attachments,
+  });
+  await postTurn({ ...turn, fireAndForget: true });
 }
 
 interface SendKeyed {
@@ -1315,12 +1344,11 @@ async function drive(
   getTurnOptions?: () => TurnOptions,
   signal?: AbortSignal,
   onWork?: WorkObserver,
-  opener?: boolean,
   slot?: RunSlot,
   onSendIssues?: SendIssueObserver,
 ): Promise<void> {
   const gen = beginSubmit(slot);
-  const partial = baseAssistant(model);
+  const partial = placeholderAssistant(model);
   const work: WorkBlock = { status: "thinking", activity: [] };
   (partial as AssistantWork).work = work;
   const notify = (): void => onWork?.(work);
@@ -1329,17 +1357,8 @@ async function drive(
     stream.push({ type: "start", partial });
     stream.push({ type: "text_start", contentIndex: 0, partial });
 
-    const { text, attachments, idempotencyKey, issues, droppedIds, retryable } = opener
-      ? {
-          text: "",
-          attachments: [] as CoreAttachment[],
-          idempotencyKey: undefined,
-          issues: [] as string[],
-          droppedIds: [] as string[],
-          retryable: [] as Attachment[],
-        }
-      : await latestUserTurn(agent);
-    if (!opener && !text.trim() && attachments.length === 0) {
+    const { text, attachments, idempotencyKey, issues, droppedIds, retryable } = await latestUserTurn(agent);
+    if ((!text.trim() && attachments.length === 0) || retryable.length > 0) {
       work.status = "failed";
       work.finishedAt = Date.now();
       notify();
@@ -1352,23 +1371,16 @@ async function drive(
     }
     if (issues.length) onSendIssues?.(issues, retryable);
 
-    const submit = await api<{ status?: string; runId?: string; reply?: string; reason?: string }>("/api/turn", {
-      method: "POST",
-      body: JSON.stringify({
-        ...turnRequestBody(threadRef, text, model, agent, getTurnOptions, { idempotencyKey, attachments }),
-        ...(opener ? { proactiveOpener: true, desktopClientId: undefined } : {}),
-      }),
+    const submit = await postTurn<{ status?: string; runId?: string; reply?: string; reason?: string }>({
+      ...turnRequestBody(threadRef, text, model?.id, getTurnOptions, { idempotencyKey, attachments }),
+      midTurn: "queue",
     });
 
     if (submit.runId) {
-      if (!opener) {
-        const userMessages = agent.state.messages.filter(
-          (message) =>
-            (message.role === "user" || message.role === "user-with-attachments") &&
-            !(message as { opener?: boolean }).opener,
-        );
-        captureMessage(submit.runId, userMessages.length === 1);
-      }
+      const userMessages = agent.state.messages.filter(
+        (message) => message.role === "user" || message.role === "user-with-attachments",
+      );
+      captureMessage(submit.runId, userMessages.length === 1);
       const message = agent.state.messages.find((message) => idempotencyKey && sendKeyOf(message) === idempotencyKey);
       if (message) (message as unknown as HistoryUserMessage).runId = submit.runId;
       await followRun(stream, partial, submit.runId, signal, notify, undefined, slot, gen);
@@ -1392,14 +1404,14 @@ async function drive(
     work.status = "failed";
     work.finishedAt = Date.now();
     notify();
-    if (e instanceof TypeError) {
+    if (e instanceof NetworkError) {
       const errorMessage = "Message wasn’t sent. Check your connection and try again.";
       const message = latestUserMessage(agent);
       if (message) message.sendFailure = errorMessage;
       fail(stream, partial, errorMessage, true);
       return;
     }
-    fail(stream, partial, e instanceof Error ? e.message : String(e));
+    fail(stream, partial, errChain(e));
   } finally {
     dropStopForGeneration(slot, gen);
   }
@@ -1408,19 +1420,22 @@ async function drive(
 async function resumeDrive(
   stream: AssistantMessageEventStream,
   model: Model<Api>,
-  runId: string,
-  initialRun?: RunPoll,
+  target: string | Promise<LocatedRun | null>,
+  knownRun?: RunPoll,
   signal?: AbortSignal,
   onWork?: WorkObserver,
   slot?: RunSlot,
   seedText?: string,
+  seedWork?: Pick<WorkBlock, "startedAt" | "activity">,
 ): Promise<void> {
   const gen = beginSubmit(slot);
-  const partial = baseAssistant(model);
-  const snapshotText = initialRun?.partial ?? "";
-  (partial as AssistantWork).streamingBaseline =
-    snapshotText.length > (seedText?.length ?? 0) ? snapshotText : (seedText ?? "");
-  const work: WorkBlock = { status: "thinking", activity: [] };
+  const partial = placeholderAssistant(model);
+  const baseline = (run: RunPoll | undefined): string =>
+    (run?.partial?.length ?? 0) > (seedText?.length ?? 0) ? run!.partial! : (seedText ?? "");
+  (partial as AssistantWork).streamingBaseline = baseline(knownRun);
+  const work: WorkBlock = seedWork
+    ? { status: "working", startedAt: seedWork.startedAt, activity: seedWork.activity }
+    : { status: "thinking", activity: [] };
   (partial as AssistantWork).work = work;
   const notify = (): void => onWork?.(work);
   try {
@@ -1428,18 +1443,24 @@ async function resumeDrive(
     stream.push({ type: "start", partial });
     stream.push({ type: "text_start", contentIndex: 0, partial });
     const st: Acc = { acc: "", startOffset: 0, lastProgressAt: now() };
-    // Keep any assistant text the transcript already showed for this in-flight
-    // run visible: seed the accumulator with it so attaching the live stream
-    // never blanks text the person has already read. The server's own partial
-    // (when longer) simply replaces it via the normal delta path.
     if (seedText?.trim()) pushDelta(stream, partial, st, seedText);
+    const located = typeof target === "string" ? { runId: target, run: knownRun } : await target;
+    if (!located) {
+      work.status = "complete";
+      work.finishedAt = Date.now();
+      notify();
+      finish(stream, partial, st, st.acc);
+      return;
+    }
+    const initialRun = located.run;
+    (partial as AssistantWork).streamingBaseline = baseline(initialRun);
     if (initialRun && applyRun(stream, partial, st, initialRun, notify) === "terminal") return;
-    await followRun(stream, partial, runId, signal, notify, st, slot, gen);
+    await followRun(stream, partial, located.runId, signal, notify, st, slot, gen);
   } catch (e) {
     work.status = "failed";
     work.finishedAt = Date.now();
     notify();
-    fail(stream, partial, e instanceof Error ? e.message : String(e));
+    fail(stream, partial, errChain(e));
   } finally {
     dropStopForGeneration(slot, gen);
   }
@@ -1476,6 +1497,15 @@ async function followRun(
   }
 }
 
+export async function stopThreadRun(threadRef: string): Promise<"stopped" | "ended"> {
+  const { runId } = await activeRunForThread(threadRef);
+  if (!runId) return "ended";
+  const outcome = await signalLiveRun({ ...createRunSlot(), runId }, "abort", undefined, { threadRef: null });
+  if (outcome.ok) return "stopped";
+  if (outcome.reason === "terminal" || outcome.reason === "not_found") return "ended";
+  throw new Error(outcome.why ?? outcome.reason);
+}
+
 function runPath(runId: string, suffix: string): string {
   return `/api/runs/${encodeURIComponent(runId)}${suffix}`;
 }
@@ -1485,31 +1515,41 @@ export interface Acc {
   acc: string;
   lastProgressAt: number;
   staleSince?: number;
+  onRun?: (run: RunPoll) => void;
 }
 
-function isRenderableThinking(payload: unknown): boolean {
-  const p = payload as { thinking?: string; redacted?: boolean } | null;
-  return !!p && !p.redacted && typeof p.thinking === "string" && p.thinking.trim().length > 0;
+export async function watchRun(runId: string, signal?: AbortSignal): Promise<{ run: RunPoll; reply: string } | null> {
+  let latest: RunPoll | null = null;
+  const partial = placeholderAssistant();
+  const st: Acc = {
+    acc: "",
+    startOffset: 0,
+    lastProgressAt: now(),
+    onRun: (run) => {
+      latest = run;
+    },
+  };
+  await followRun(createAssistantMessageEventStream(), partial, runId, signal, undefined, st);
+  const settled: RunPoll | null = latest;
+  return settled && runIsTerminal(settled) ? { run: settled, reply: st.acc } : null;
 }
 
-function parseActivity(raw: unknown): ToolActivity[] {
+function isRenderableThinking(item: Item): boolean {
+  return item.body.redacted !== true && Boolean(item.text?.trim());
+}
+
+function isWorkItem(item: Item): boolean {
+  if (item.kind === "Reasoning") return isRenderableThinking(item);
+  if (item.kind === "AgentMessage") return item.variant === "narration";
+  if (item.kind === "SteeringMessage") return !isHidden(item);
+  return ACTIVITY_KINDS.has(item.kind);
+}
+
+function parseActivity(raw: RunPoll["activity"]): RunActivityEntry[] {
   if (!Array.isArray(raw)) return [];
-  const out: ToolActivity[] = [];
-  for (const item of raw) {
-    const a = item as Partial<ToolActivity> | null;
-    if (!a || typeof a.seq !== "number" || typeof a.type !== "string" || !ACTIVITY_TYPES.has(a.type)) continue;
-    if (a.type === "thinking" && !isRenderableThinking(a.payload)) continue;
-    if (a.type === "user" && !(a.payload as { steered?: boolean; hidden?: boolean } | null)?.steered) continue;
-    if (a.type === "user" && (a.payload as { hidden?: boolean } | null)?.hidden) continue;
-    out.push({
-      seq: a.seq,
-      parentSeq: a.parentSeq ?? null,
-      type: a.type as ToolActivity["type"],
-      payload: a.payload,
-      createdAt: a.createdAt ?? 0,
-    });
-  }
-  return out;
+  return raw.filter((entry): entry is RunActivityEntry =>
+    "item" in entry ? isWorkItem(entry.item) : entry.marker === "text_start",
+  );
 }
 
 function mergeReasoning(work: WorkBlock | undefined, block: LiveReasoning, offset = 0): boolean {
@@ -1533,7 +1573,10 @@ function setWorkStale(work: WorkBlock | undefined, stale: boolean, notify?: () =
   notify?.();
 }
 
-function mergeWork(work: WorkBlock | undefined, run: { activity?: unknown[]; startedAt?: number | null }): boolean {
+function mergeWork(
+  work: WorkBlock | undefined,
+  run: { activity?: RunActivityEntry[]; startedAt?: number | null },
+): boolean {
   if (!work) return false;
   let changed = false;
   if (typeof run.startedAt === "number" && work.startedAt == null) {
@@ -1559,6 +1602,7 @@ function applyRun(
   run: RunPoll,
   notify?: () => void,
 ): "open" | "terminal" {
+  st.onRun?.(run);
   const work = (partial as AssistantWork).work;
   const beforeActivity = work?.activity.length ?? 0;
   if (mergeWork(work, run)) {
@@ -1619,10 +1663,12 @@ function applyRun(
   }
   if (approvalDenied) {
     (partial as AssistantWork & { approvalDecision?: "denied" }).approvalDecision = "denied";
-    finish(stream, partial, st, "Denied.");
+    finish(stream, partial, st, "Declined.");
     return "terminal";
   }
   if (!paused && !quiet && (run.status === "failed" || (res && res.status !== "ok"))) {
+    if (res?.refusalKind === "project_version_changed") (partial as AssistantWork).sendBlocked = "resend";
+    if (res?.setupCard === "model_connect") (partial as AssistantWork).setupCard = "model_connect";
     fail(stream, partial, userFacingFailureText(res ?? { status: "failed" }));
     return "terminal";
   }
@@ -1654,6 +1700,10 @@ export async function pollRun(
       consecutiveFailures = 0;
     } catch (e) {
       if (signal?.aborted) return abortStream(stream, partial);
+      if (e instanceof ApiError && e.status === 404) {
+        reportHandledError("web:run_poll_hidden", e);
+        return finish(stream, partial, st, "");
+      }
       if (e instanceof ApiError && e.status >= 400 && e.status < 500) return fail(stream, partial, e.message);
       consecutiveFailures++;
       if (now() - st.lastProgressAt > RUN_IDLE_MS) return failIdle();
@@ -1670,18 +1720,32 @@ export async function pollRun(
   }
 }
 
+import type { ReplyNotice } from "./notifications";
+
 export interface SessionStateEvent {
   threadRef: string;
   sessionId?: string;
-  state: "working" | "awaiting_approval" | "idle" | "metadata" | "ui";
+  state: "working" | "awaiting_approval" | "idle" | "metadata" | "ui" | "notify";
   at: number;
   ui?: unknown;
+  notice?: ReplyNotice;
 }
 
 export interface InboxItemEvent {
   loopId: string;
   itemId: string;
   op: string;
+}
+
+const sessionStateWatchers = new Set<(event: SessionStateEvent | null) => void>();
+
+export function watchSessionState(watcher: (event: SessionStateEvent | null) => void): () => void {
+  sessionStateWatchers.add(watcher);
+  return () => sessionStateWatchers.delete(watcher);
+}
+
+function tellSessionStateWatchers(event: SessionStateEvent | null): void {
+  for (const watcher of sessionStateWatchers) watcher(event);
 }
 
 export function subscribeDeliveries(
@@ -1692,42 +1756,78 @@ export function subscribeDeliveries(
   onInboxResync?: () => void,
 ): () => void {
   if (typeof EventSource === "undefined") return () => {};
-  const es = new EventSource(withBase("/api/deliveries/events"));
   let everOpened = false;
-  es.onopen = (): void => {
-    if (everOpened) {
-      onResync?.();
-      onInboxResync?.();
-    }
-    everOpened = true;
+  let silence: ReturnType<typeof setTimeout> | undefined;
+  const watchSilence = (): void => {
+    clearTimeout(silence);
+    silence = setTimeout(() => {
+      es.close();
+      es = connect();
+    }, SSE_SILENCE_MS);
   };
-  es.addEventListener("session_state_resync", () => onResync?.());
-  es.addEventListener("inbox_resync", () => onInboxResync?.());
-  es.addEventListener("session_state", (e: MessageEvent) => {
-    try {
-      const ev = JSON.parse(e.data) as SessionStateEvent;
-      if (typeof ev.threadRef === "string" && ev.threadRef && typeof ev.state === "string") onSessionState?.(ev);
-    } catch (err) {
-      swallow("web-ui: handle session-state frame", err);
-    }
-  });
-  es.addEventListener("inbox_item", (e: MessageEvent) => {
-    try {
-      const ev = JSON.parse(e.data) as InboxItemEvent;
-      if (typeof ev.loopId === "string" && typeof ev.itemId === "string") onInboxItem?.(ev);
-    } catch (err) {
-      swallow("web-ui: handle inbox-item frame", err);
-    }
-  });
-  es.addEventListener("delivery", (e: MessageEvent) => {
-    try {
-      const d = JSON.parse(e.data) as { threadRef?: string };
-      if (typeof d.threadRef === "string" && d.threadRef) onThread(d.threadRef);
-    } catch (err) {
-      swallow("web-ui: handle delivery nudge", err);
-    }
-  });
-  return () => es.close();
+  const connect = (): EventSource => {
+    const es = new EventSource(withBase("/api/deliveries/events"));
+    es.addEventListener("ping", watchSilence);
+    es.onopen = (): void => {
+      watchSilence();
+      if (everOpened) {
+        onResync?.();
+        onInboxResync?.();
+        tellSessionStateWatchers(null);
+      }
+      everOpened = true;
+    };
+    es.addEventListener("session_state_resync", () => {
+      onResync?.();
+      tellSessionStateWatchers(null);
+    });
+    es.addEventListener("inbox_resync", () => onInboxResync?.());
+    es.addEventListener("session_state", (e: MessageEvent) => {
+      try {
+        const ev = JSON.parse(e.data) as SessionStateEvent;
+        if (typeof ev.threadRef === "string" && ev.threadRef && typeof ev.state === "string") {
+          onSessionState?.(ev);
+          tellSessionStateWatchers(ev);
+        }
+      } catch (err) {
+        swallow("web-ui: handle session-state frame", err);
+      }
+    });
+    es.addEventListener("inbox_item", (e: MessageEvent) => {
+      try {
+        const ev = JSON.parse(e.data) as InboxItemEvent;
+        if (typeof ev.loopId === "string" && typeof ev.itemId === "string") onInboxItem?.(ev);
+      } catch (err) {
+        swallow("web-ui: handle inbox-item frame", err);
+      }
+    });
+    es.addEventListener("delivery", (e: MessageEvent) => {
+      try {
+        const d = JSON.parse(e.data) as { threadRef?: string };
+        if (typeof d.threadRef === "string" && d.threadRef) onThread(d.threadRef);
+      } catch (err) {
+        swallow("web-ui: handle delivery nudge", err);
+      }
+    });
+    return es;
+  };
+  let es = connect();
+  const suspend = (event: PageTransitionEvent): void => {
+    if (!event.persisted) return;
+    clearTimeout(silence);
+    es.close();
+  };
+  const resume = (event: PageTransitionEvent): void => {
+    if (event.persisted) es = connect();
+  };
+  window.addEventListener("pagehide", suspend);
+  window.addEventListener("pageshow", resume);
+  return () => {
+    window.removeEventListener("pagehide", suspend);
+    window.removeEventListener("pageshow", resume);
+    clearTimeout(silence);
+    es.close();
+  };
 }
 
 async function streamRunViaSse(
@@ -1748,9 +1848,7 @@ async function streamRunViaSse(
     clearTimeout(timer);
     timer = setTimeout(abort, SSE_SILENCE_MS);
   };
-  const transport = fetchServerSentEvents(withBase(runPath(runId, "/events")), {
-    credentials: "same-origin",
-  });
+  const transport = fetchServerSentEvents(withBase(runPath(runId, "/events")), { credentials: "same-origin" });
   try {
     for await (const event of transport.joinRun(runId, controller.signal)) {
       received();
@@ -1761,10 +1859,12 @@ async function streamRunViaSse(
           typeof value.offset !== "number" ||
           !Number.isSafeInteger(value.offset) ||
           value.offset < 0 ||
-          typeof value.delta !== "string"
-        )
+          typeof value.delta !== "string" ||
+          value.offset > Math.max(st.startOffset + st.acc.length, value.startOffset ?? 0)
+        ) {
+          reportHandledError("web:run_sse_frame", new Error(`run ${runId} delta at offset ${String(value.offset)}`));
           return "fallback";
-        if (value.offset > Math.max(st.startOffset + st.acc.length, value.startOffset ?? 0)) return "fallback";
+        }
         applyStreamText(stream, partial, st, value.delta, value.offset, value.startOffset ?? 0);
       } else if (event.name === "reasoning") {
         const value = event.value as { step: string; index: number; offset: number; delta: string };
@@ -1775,20 +1875,19 @@ async function streamRunViaSse(
         }
       } else if (event.name === "run") {
         const run = event.value as RunPoll;
-        // Completion must carry the final result, including files and approvals.
         const terminal = run.status === "done" || run.status === "failed" || run.result != null;
         if (applyRun(stream, partial, st, { ...run, replyComplete: terminal }, notify) === "terminal") return "done";
         if (run.alive) st.lastProgressAt = now();
       }
     }
-    return "fallback";
-  } catch {
-    return "fallback";
+  } catch (error) {
+    if (!signal?.aborted) reportHandledError("web:run_sse", new Error(`run ${runId}`, { cause: error }));
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", abort);
     controller.abort();
   }
+  return "fallback";
 }
 
 function fail(
@@ -1871,9 +1970,9 @@ function finish(stream: AssistantMessageEventStream, partial: AssistantMessage, 
   stream.end(message);
 }
 
-function deliveredFilesFromAttachments(
-  attachments: Array<{ name?: string; mimetype?: string; sizeBytes?: number; artifactId?: string }> | undefined,
-): DeliveredFile[] {
+type UserAttachment = { name?: string; mimetype?: string; sizeBytes?: number; artifactId?: string };
+
+function deliveredFilesFromAttachments(attachments: UserAttachment[] | undefined): DeliveredFile[] {
   return (attachments ?? [])
     .filter((a) => typeof a?.name === "string" && a.name.trim())
     .map((a) => ({
@@ -1884,19 +1983,16 @@ function deliveredFilesFromAttachments(
     }));
 }
 
-function sleep(ms: number): Promise<void> {
+export function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-const ACTIVITY_TYPES = new Set<string>([
-  "user",
-  "tool_call",
-  "tool_result",
-  "approval_request",
-  "approval_resolved",
-  "thinking",
-  "text_start",
-  "text",
+const ACTIVITY_KINDS = new Set<Item["kind"]>([
+  "SteeringMessage",
+  "ToolCall",
+  "ToolResult",
+  "Elicitation",
+  "ElicitationResponse",
 ]);
 
 interface HistoryAttachment {
@@ -1918,6 +2014,7 @@ interface HistoryUserMessage {
   steered?: boolean;
   speaker?: string;
   speakerId?: string;
+  overheard?: boolean;
   ts?: string;
   edited?: boolean;
   deleted?: boolean;
@@ -1940,9 +2037,8 @@ function xmlAttrUnescape(s: string): string {
     .replace(/&amp;/g, "&");
 }
 
-function subagentMailOf(payload: unknown): SubagentMailRef | undefined {
-  const text = (payload as { text?: unknown } | null)?.text;
-  if (typeof text !== "string") return undefined;
+function subagentMailOf(text: string | null): SubagentMailRef | undefined {
+  if (text === null) return undefined;
   const m = SUBAGENT_MAIL_RE.exec(text);
   if (!m) return undefined;
   return { title: xmlAttrUnescape(m[1]!), sessionId: m[2]!, kind: m[3]! };
@@ -1955,6 +2051,7 @@ interface MessageRevisionNote {
   ts: string;
   content: string;
   speaker?: string;
+  byAgent?: boolean;
   timestamp?: number;
 }
 
@@ -1965,60 +2062,85 @@ interface GoalCancelledNote {
   timestamp?: number;
 }
 
-export type HistorySystemNote = MessageRevisionNote | GoalCancelledNote;
+interface TranscriptNotice {
+  role: "system-note";
+  note: "notice";
+  content: string;
+  timestamp?: number;
+}
+
+interface NotedPerson {
+  id: string;
+  name: string;
+}
+
+interface MembersChangedNote {
+  role: "system-note";
+  note: "members_changed";
+  action: "added" | "removed";
+  by: NotedPerson;
+  members: NotedPerson[];
+  timestamp?: number;
+}
+
+export type HistorySystemNote = MessageRevisionNote | GoalCancelledNote | TranscriptNotice | MembersChangedNote;
 
 export interface HistoryApprovalDecision {
   role: "approval-decision";
-  requestId?: string;
+  entrySeq?: number;
+  requestId: string;
   approved: boolean;
   command: string;
   scope?: string;
+  declined?: string;
+  purpose?: string;
+  summary?: string;
+  grantCovers?: string;
+  call?: { tool: string; input: Record<string, unknown> };
   timestamp: number;
 }
 
-function approvalDecisionMessage(
-  entry: Pick<SessionEntry, "type" | "payload" | "createdAt" | "seq">,
-): HistoryApprovalDecision | null {
-  if (entry.type !== "approval_resolved") return null;
-  const decision = entry.payload as {
-    requestId?: unknown;
-    approved?: unknown;
-    command?: unknown;
-    scope?: unknown;
-  } | null;
-  if (typeof decision?.approved !== "boolean" || typeof decision.command !== "string") return null;
+function approvalDecisionMessage(item: Item): HistoryApprovalDecision | null {
+  if (item.kind !== "ElicitationResponse") return null;
+  const { command, scope, declined, purpose, summary, grantCovers } = item.body;
+  const call = item.body.call as { tool?: unknown; input?: unknown } | undefined;
+  if (typeof item.approved !== "boolean" || typeof command !== "string") return null;
   return {
     role: "approval-decision",
-    ...(entry.seq !== undefined ? { entrySeq: entry.seq } : {}),
-    approved: decision.approved,
-    command: decision.command,
-    ...(typeof decision.requestId === "string" ? { requestId: decision.requestId } : {}),
-    ...(typeof decision.scope === "string" ? { scope: decision.scope } : {}),
-    timestamp: entry.createdAt,
+    entrySeq: item.seq,
+    approved: item.approved,
+    command,
+    requestId: item.elicitId,
+    ...(typeof scope === "string" ? { scope } : {}),
+    ...(typeof declined === "string" ? { declined } : {}),
+    ...(typeof purpose === "string" ? { purpose } : {}),
+    ...(typeof summary === "string" ? { summary } : {}),
+    ...(typeof grantCovers === "string" ? { grantCovers } : {}),
+    ...(typeof call?.tool === "string" && call.input && typeof call.input === "object" && !Array.isArray(call.input)
+      ? { call: { tool: call.tool, input: call.input as Record<string, unknown> } }
+      : {}),
+    timestamp: item.createdAt,
   };
 }
 
 export function messagesWithStreaming(messages: AgentMessage[], streaming?: AgentMessage | null): AgentMessage[] {
   const source = streaming ? [...messages, streaming] : messages;
   const out: AgentMessage[] = [];
-  const recorded = source.filter(
-    (message) => (message as { role: string }).role === "approval-decision",
-  ) as unknown as HistoryApprovalDecision[];
+  const recorded = new Set<string>();
+  const decidedAt = new Map<string, number>();
+  const record = (decision: HistoryApprovalDecision): void => {
+    recorded.add(`${decision.requestId}\n${decision.timestamp}`);
+    decidedAt.set(decision.requestId, Math.max(decidedAt.get(decision.requestId) ?? -Infinity, decision.timestamp));
+  };
+  for (const message of source)
+    if ((message as { role: string }).role === "approval-decision")
+      record(message as unknown as HistoryApprovalDecision);
   for (const message of source) {
-    for (const activity of (message as AssistantWork).work?.activity ?? []) {
-      const decision = approvalDecisionMessage(activity);
-      if (!decision) continue;
-      const exists = recorded.some((existing) =>
-        decision.requestId
-          ? existing.requestId === decision.requestId && existing.timestamp === decision.timestamp
-          : existing.timestamp === decision.timestamp &&
-            existing.command === decision.command &&
-            existing.approved === decision.approved,
-      );
-      if (!exists) {
-        out.push(decision as unknown as AgentMessage);
-        recorded.push(decision);
-      }
+    for (const item of activityItems((message as AssistantWork).work?.activity ?? [])) {
+      const decision = approvalDecisionMessage(item);
+      if (!decision || recorded.has(`${decision.requestId}\n${decision.timestamp}`)) continue;
+      out.push(decision as unknown as AgentMessage);
+      record(decision);
     }
     out.push(message);
   }
@@ -2026,129 +2148,171 @@ export function messagesWithStreaming(messages: AgentMessage[], streaming?: Agen
     const assistant = message as AssistantWork;
     const work = assistant.work;
     if (!work?.pendingApprovals?.length) return message;
-    const requestedAt = work.activity.length
-      ? Math.max(...work.activity.map((activity) => activity.createdAt))
-      : assistant.timestamp;
+    const requestedAt = work.activity.length ? Math.max(...work.activity.map(activityCreatedAt)) : assistant.timestamp;
     const pendingApprovals = work.pendingApprovals.filter(
-      (approval) =>
-        !recorded.some((decision) => decision.requestId === approval.requestId && decision.timestamp >= requestedAt),
+      (approval) => !((decidedAt.get(approval.requestId) ?? -Infinity) >= requestedAt),
     );
     if (pendingApprovals.length === work.pendingApprovals.length) return message;
     return { ...assistant, work: { ...work, pendingApprovals } };
   });
 }
 
-function goalCancelledPayload(payload: unknown): GoalCancelledNote | null {
-  const p = payload as { kind?: unknown; objective?: unknown } | null;
-  if (p?.kind !== "goal_cancelled" || typeof p.objective !== "string") return null;
-  return { role: "system-note", note: "goal_cancelled", content: p.objective };
+function goalCancelledNote(item: Item): GoalCancelledNote | null {
+  if (item.kind !== "Wake" || item.body.kind !== "goal_cancelled" || typeof item.body.objective !== "string")
+    return null;
+  return { role: "system-note", note: "goal_cancelled", content: item.body.objective };
 }
 
-function messageRevisionPayload(payload: unknown): MessageRevisionNote | null {
-  const p = payload as { kind?: unknown; action?: unknown; ts?: unknown; text?: unknown; name?: unknown } | null;
-  if (p?.kind !== "message_revision") return null;
-  if (p.action !== "edited" && p.action !== "deleted") return null;
-  if (typeof p.ts !== "string" || !p.ts) return null;
+function notedPerson(value: unknown): NotedPerson | null {
+  const { id, name } = (value ?? {}) as Partial<NotedPerson>;
+  return typeof id === "string" && id && typeof name === "string" ? { id, name } : null;
+}
+
+function membersChangedNote(item: Item): MembersChangedNote | null {
+  const { kind, action, by, members } = item.body;
+  if (item.kind !== "Wake" || kind !== "members_changed" || (action !== "added" && action !== "removed")) return null;
+  const actor = notedPerson(by);
+  const people = Array.isArray(members) ? members.flatMap((member) => notedPerson(member) ?? []) : [];
+  return actor && people.length
+    ? { role: "system-note", note: "members_changed", action, by: actor, members: people }
+    : null;
+}
+
+function applyMessageEdit(out: AgentMessage[], edit: Item): void {
+  const text = typeof edit.body.text === "string" ? edit.body.text : "";
+  const target = out.findLast(
+    (message) =>
+      (message as AssistantWork).role === "assistant" &&
+      (message as { entrySeqs?: number[] }).entrySeqs?.includes(edit.targetSeq!),
+  ) as AssistantWork | undefined;
+  if (!target || edit.body.action !== "edited" || !text) return;
+  const replaced = { ...target, edits: undefined, timestamp: target.editedAt ?? target.timestamp };
+  target.edits = [...(target.edits ?? []), replaced];
+  target.content = [{ type: "text", text }];
+  target.editedAt = edit.createdAt;
+}
+
+function messageRevisionNote(item: Item): MessageRevisionNote | null {
+  if (item.kind !== "Retraction") return null;
+  const { action, ts, text, name, sourceRole } = item.body;
+  if (action !== "edited" && action !== "deleted") return null;
+  if (typeof ts !== "string" || !ts) return null;
+  const byAgent = sourceRole === "agent";
   return {
     role: "system-note",
     note: "message_revision",
-    action: p.action,
-    ts: p.ts,
-    content: typeof p.text === "string" ? p.text : "",
-    ...(typeof p.name === "string" && p.name.trim() ? { speaker: p.name.trim() } : {}),
+    action,
+    ts,
+    content: typeof text === "string" ? text : "",
+    ...(byAgent ? { byAgent } : {}),
+    ...(!byAgent && typeof name === "string" && name.trim() ? { speaker: name.trim() } : {}),
   };
 }
 
-function userEntryText(payload: unknown): string | null {
-  const p = (payload ?? {}) as { text?: unknown; display?: unknown; hidden?: unknown };
-  if (p.hidden) return null;
-  let display = "";
-  if (typeof p.display === "string" && p.display.trim()) display = p.display;
-  else if (typeof p.text === "string") display = p.text;
-  return display.trim() ? display : null;
+function isAgentEcho(item: Item): boolean {
+  return item.body.overheard === true && item.body.sourceRole === "agent";
 }
 
-export function userEntryMessage(
-  entry: Pick<SessionEntry, "payload" | "seq" | "createdAt">,
-): HistoryUserMessage | null {
-  const payload = entry.payload as {
-    text?: string;
-    hidden?: boolean;
-    runId?: string;
-    steered?: boolean;
-    name?: string;
-    speakerId?: string;
-    ts?: string;
-    attachments?: Array<{ name?: string; mimetype?: string; sizeBytes?: number; artifactId?: string }>;
-  } | null;
-  if (payload?.hidden) return null;
-  const text = userEntryText(payload) ?? "";
-  const attachments = payload?.attachments ?? [];
+function userItemText(item: Item): string | null {
+  const display = item.body.display;
+  if (typeof display === "string" && display.trim()) return display;
+  return item.text?.trim() ? item.text : null;
+}
+
+export function userItemMessage(item: Item): HistoryUserMessage | null {
+  if (isHidden(item) || isAgentEcho(item)) return null;
+  const text = userItemText(item) ?? "";
+  const attachments = Array.isArray(item.body.attachments) ? (item.body.attachments as UserAttachment[]) : [];
   if (!text && !attachments.length) return null;
-  const mail = subagentMailOf(payload);
+  const mail = subagentMailOf(item.text);
+  const { name, speakerId } = item.body;
+  const ts = messageTs(item);
   return {
     role: "user",
-    ...(typeof payload?.runId === "string" ? { runId: payload.runId } : {}),
-    ...(entry.seq !== undefined ? { entrySeq: entry.seq } : {}),
+    ...(item.turnId !== null ? { runId: item.turnId } : {}),
+    entrySeq: item.seq,
     content: text,
-    timestamp: entry.createdAt,
+    timestamp: item.createdAt,
     ...(mail ? { subagentMail: mail } : {}),
-    ...(payload?.steered ? { steered: true } : {}),
-    ...(typeof payload?.speakerId === "string" && payload.speakerId ? { speakerId: payload.speakerId } : {}),
-    ...(typeof payload?.name === "string" && payload.name.trim() ? { speaker: payload.name.trim() } : {}),
-    ...(typeof payload?.ts === "string" && payload.ts ? { ts: payload.ts } : {}),
-    ...(attachments.length
-      ? {
-          attachments: attachments.map((a, i) => ({
-            id: a.artifactId ?? `${entry.seq ?? entry.createdAt}:${i}`,
-            type: a.mimetype?.startsWith("image/") ? ("image" as const) : ("document" as const),
-            fileName: a.name ?? "file",
-            mimeType: a.mimetype ?? "application/octet-stream",
-            ...(typeof a.sizeBytes === "number" ? { size: a.sizeBytes } : {}),
-            ...(a.artifactId ? { artifactId: a.artifactId } : {}),
-          })),
-        }
-      : {}),
+    ...(item.kind === "SteeringMessage" ? { steered: true } : {}),
+    ...(typeof speakerId === "string" && speakerId ? { speakerId } : {}),
+    ...(item.body.overheard === true ? { overheard: true } : {}),
+    ...(typeof name === "string" && name.trim() ? { speaker: name.trim() } : {}),
+    ...(ts ? { ts } : {}),
+    ...(attachments.length ? { attachments: historyAttachments(attachments, String(item.seq)) } : {}),
   };
+}
+
+function historyAttachments(attachments: UserAttachment[], idPrefix: string): HistoryAttachment[] {
+  return attachments.map((a, i) => ({
+    id: a.artifactId ?? `${idPrefix}:${i}`,
+    type: a.mimetype?.startsWith("image/") ? ("image" as const) : ("document" as const),
+    fileName: a.name ?? "file",
+    mimeType: a.mimetype ?? "application/octet-stream",
+    ...(typeof a.sizeBytes === "number" ? { size: a.sizeBytes } : {}),
+    ...(a.artifactId ? { artifactId: a.artifactId } : {}),
+  }));
 }
 
 export function appendConsumedSteers(messages: AgentMessage[], work: WorkBlock): void {
   const recorded = new Set(messages.map((message) => (message as { entrySeq?: number }).entrySeq));
-  for (const activity of work.activity) {
-    if (activity.type !== "user" || recorded.has(activity.seq)) continue;
-    const message = userEntryMessage(activity);
-    if (!message?.steered) continue;
+  for (const item of activityItems(work.activity)) {
+    if (item.kind !== "SteeringMessage" || recorded.has(item.seq)) continue;
+    const message = userItemMessage(item);
+    if (!message) continue;
     messages.push(message as AgentMessage);
-    recorded.add(activity.seq);
+    recorded.add(item.seq);
   }
 }
 
-const SILENCE_TOOLS = new Set(["finish_silently", "stay_silent"]);
+export const SILENCE_TOOLS = new Set(["finish_silently", "stay_silent"]);
 
-function deliveredSilence(a: ToolActivity): boolean {
-  if (a.type !== "tool_result") return false;
-  const p = a.payload as { tool?: string; silent?: boolean; ok?: boolean } | null;
-  return (p?.tool === "finish_silently" && p?.silent === true) || (p?.tool === "stay_silent" && p?.ok === true);
+export function deliveredSilence(item: Item): boolean {
+  if (item.kind !== "ToolResult") return false;
+  return (
+    (item.tool === "finish_silently" && item.body.silent === true) ||
+    (item.tool === "stay_silent" && item.body.ok === true)
+  );
 }
 
-function isFinishedReplyEntry(entry: SessionEntry): boolean {
-  if (entry.type !== "text") return false;
-  const step = (entry.payload as { step?: { stopReason?: unknown } } | null)?.step;
-  if (step?.stopReason !== "stop") return false;
-  return Boolean((entry.payload as { text?: string } | null)?.text?.trim());
+function isFinishedReplyItem(item: Item): boolean {
+  return (
+    isNarration(item) &&
+    !retractedReason(item) &&
+    stepMessage(item)?.stopReason === "stop" &&
+    Boolean(item.text?.trim())
+  );
 }
 
-export function entriesToMessages(entries: SessionEntry[], model?: Model<Api>): AgentMessage[] {
+function isWorkHistoryItem(item: Item): boolean {
+  if (item.kind === "Reasoning") return isRenderableThinking(item);
+  return item.kind === "ToolCall" || item.kind === "ToolResult" || item.kind === "Elicitation" || isNarration(item);
+}
+
+export function messageText(message: AgentMessage): string {
+  const content = (message as { content?: unknown }).content;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .filter((c): c is TextContent => Boolean(c) && typeof c === "object" && (c as { type?: string }).type === "text")
+      .map((c) => c.text ?? "")
+      .join("\n");
+  }
+  return "";
+}
+
+export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage[] {
   const out: AgentMessage[] = [];
   const userByTs = new Map<string, HistoryUserMessage>();
-  let pending: ToolActivity[] = [];
+  let pending: Item[] = [];
   let deliveryFiles: DeliveredFile[] = [];
   let posted = false;
   let stoppedShown = false;
   let hiddenPrompt = false;
-  const heldPosts = new Map<string, { text: string; activity: ToolActivity }>();
+  let turn = { id: null as string | null, start: 0 };
+  const heldPosts = new Map<string, { text: string; item: Item }>();
   const spillHeldPosts = (): void => {
-    for (const held of heldPosts.values()) pending.push(held.activity);
+    for (const held of heldPosts.values()) pending.push(held.item);
     heldPosts.clear();
   };
   const appendDeliveryFiles = (files: DeliveredFile[]): void => {
@@ -2160,18 +2324,13 @@ export function entriesToMessages(entries: SessionEntry[], model?: Model<Api>): 
     }
     deliveryFiles.push(...files);
   };
-  const appendPostFiles = (resultPayload: unknown): void => {
-    const files = (
-      resultPayload as {
-        files?: Array<{ name?: string; mimetype?: string; sizeBytes?: number; artifactId?: string }>;
-      } | null
-    )?.files;
-    deliveryFiles.push(...deliveredFilesFromAttachments(files));
+  const appendPostFiles = (result: Item): void => {
+    deliveryFiles.push(...deliveredFilesFromAttachments(result.body.files as UserAttachment[] | undefined));
   };
 
-  const appendAttachedFiles = (resultPayload: unknown): void => {
+  const appendAttachedFiles = (result: Item): void => {
     const before = deliveryFiles.length;
-    appendPostFiles(resultPayload);
+    appendPostFiles(result);
     const restaged = new Set(deliveryFiles.slice(before).map((f) => f.name));
     if (restaged.size)
       deliveryFiles = [
@@ -2190,48 +2349,40 @@ export function entriesToMessages(entries: SessionEntry[], model?: Model<Api>): 
     if (!text && !pending.length && !deliveryFiles.length && !stopped) return;
     if (stopped) stoppedShown = true;
     if (hiddenPrompt && !text && !stopped && pending.some(deliveredSilence)) {
-      pending = pending.filter((a) => !SILENCE_TOOLS.has((a.payload as { tool?: string } | null)?.tool ?? ""));
-      if (!pending.some((a) => a.type === "tool_call") && !deliveryFiles.length) {
+      pending = pending.filter((item) => !SILENCE_TOOLS.has(item.tool ?? ""));
+      if (!pending.some((item) => item.kind === "ToolCall") && !deliveryFiles.length) {
         pending = [];
         return;
       }
     }
-    entrySeqs = [...entrySeqs, ...pending.map((entry) => entry.seq)];
-    const lastText = pending.findLastIndex((a) => a.type === "text");
+    entrySeqs = [...entrySeqs, ...pending.map((item) => item.seq)];
+    const lastText = pending.findLastIndex((item) => isNarration(item) && !retractedReason(item));
     if (lastText >= 0) {
-      const segment = ((pending[lastText]!.payload as { text?: string } | null)?.text ?? "").trim();
+      const segment = (pending[lastText]!.text ?? "").trim();
       if (text) {
-        if (
-          segment === text.trim() &&
-          (pending[lastText]!.payload as { phase?: string } | null)?.phase !== "commentary"
-        )
-          pending.splice(lastText, 1);
+        if (segment === text.trim() && pending[lastText]!.body.phase !== "commentary") pending.splice(lastText, 1);
       } else if (closed && !stopped && segment && !pending.some(deliveredSilence)) {
         text = segment;
         pending.splice(lastText, 1);
       }
     }
     const msg: AssistantWork = {
+      ...placeholderAssistant(model),
       persisted: true,
+      ...(turn.id !== null ? { runId: turn.id } : {}),
       ...(entrySeqs.length ? { entrySeqs } : {}),
-      role: "assistant",
       content: [{ type: "text", text }],
-      api: model?.api ?? "unknown",
-      provider: model?.provider ?? "unknown",
-      model: model?.id ?? "unknown",
-      usage: zeroUsage(),
       stopReason: stopped ? "aborted" : "stop",
       timestamp: at ?? pending[pending.length - 1]?.createdAt,
     };
     if (pending.length || (stopped && timing?.startedAt !== undefined)) {
-      const boundary = pending.findLast(
-        (entry) => typeof (entry.payload as { workStartedAt?: unknown } | null)?.workStartedAt === "number",
-      )?.payload as { workStartedAt: number } | undefined;
+      const boundary = pending.findLast((item) => typeof item.body.workStartedAt === "number")?.body.workStartedAt as
+        number | undefined;
       msg.work = {
         status: "complete",
-        startedAt: timing?.startedAt ?? boundary?.workStartedAt ?? pending[0]?.createdAt,
+        startedAt: timing?.startedAt ?? boundary ?? pending[0]?.createdAt,
         finishedAt: timing?.finishedAt ?? at ?? pending[pending.length - 1]?.createdAt,
-        activity: pending,
+        activity: pending.map((item) => ({ item })),
       };
     }
     if (deliveryFiles.length) msg.deliveredFiles = deliveryFiles;
@@ -2239,25 +2390,10 @@ export function entriesToMessages(entries: SessionEntry[], model?: Model<Api>): 
     pending = [];
     deliveryFiles = [];
   };
-  for (const e of entries) {
-    const payload = e.payload as {
-      text?: string;
-      display?: string;
-      tool?: string;
-      callId?: string;
-      attachments?: Array<{ name?: string; mimetype?: string; sizeBytes?: number; artifactId?: string }>;
-      files?: Array<{ name?: string; mimetype?: string; sizeBytes?: number; artifactId?: string }>;
-      hidden?: boolean;
-      steered?: boolean;
-      name?: string;
-      ts?: string;
-      workStartedAt?: number;
-      workFinishedAt?: number;
-      stopped?: boolean;
-      runId?: string;
-    } | null;
-    const text = payload?.text ?? "";
-    if (e.type === "approval_resolved") {
+  for (const e of items) {
+    if (e.turnId !== turn.id) turn = { id: e.turnId, start: out.length };
+    const text = e.text ?? "";
+    if (e.kind === "ElicitationResponse") {
       const decision = approvalDecisionMessage(e);
       if (decision) {
         spillHeldPosts();
@@ -2266,148 +2402,136 @@ export function entriesToMessages(entries: SessionEntry[], model?: Model<Api>): 
       }
       continue;
     }
-    if (isFinishedReplyEntry(e)) {
+    if (isFinishedReplyItem(e)) {
       spillHeldPosts();
-      flushWork(text, e.createdAt, true, undefined, false, e.seq === undefined ? [] : [e.seq]);
+      flushWork(text, e.createdAt, true, undefined, false, [e.seq]);
+      const prodded = proddedReason(e);
+      const flushed = out.at(-1) as AssistantWork | undefined;
+      if (prodded && flushed?.role === "assistant") flushed.continuing = prodded;
       posted = false;
       continue;
     }
-    if (e.type !== "user" && ACTIVITY_TYPES.has(e.type)) {
-      const activity: ToolActivity = {
-        seq: e.seq ?? out.length,
-        parentSeq: e.parentSeq ?? null,
-        type: e.type as ToolActivity["type"],
-        payload: e.payload,
-        createdAt: e.createdAt,
-        ...(e.truncated ? { truncated: true } : {}),
-      };
-      if (e.type === "tool_call") {
-        const postText = postCallText(e.payload);
-        if (postText !== null && typeof payload?.callId === "string") {
-          heldPosts.set(payload.callId, { text: postText, activity });
+    if (isWorkHistoryItem(e)) {
+      if (e.kind === "ToolCall") {
+        const postText = postCallText(e);
+        if (postText !== null && e.callId) {
+          heldPosts.set(e.callId, { text: postText, item: e });
           continue;
         }
       }
-      if (e.type === "tool_result" && typeof payload?.callId === "string" && heldPosts.has(payload.callId)) {
-        const held = heldPosts.get(payload.callId)!;
-        heldPosts.delete(payload.callId);
-        if (postResultOk(e.payload)) {
-          appendPostFiles(e.payload);
-          flushWork(held.text, e.createdAt, false, undefined, false, [
-            held.activity.seq,
-            ...(e.seq === undefined ? [] : [e.seq]),
-          ]);
+      if (e.kind === "ToolResult" && e.callId && heldPosts.has(e.callId)) {
+        const held = heldPosts.get(e.callId)!;
+        heldPosts.delete(e.callId);
+        if (postResultOk(e)) {
+          appendPostFiles(e);
+          flushWork(held.text, e.createdAt, false, undefined, false, [held.item.seq, e.seq]);
           posted = true;
         } else {
-          pending.push(held.activity, activity);
+          pending.push(held.item, e);
         }
         continue;
       }
-      if (
-        e.type === "tool_result" &&
-        (e.payload as { tool?: unknown } | null)?.tool === "attach" &&
-        postResultOk(e.payload)
-      ) {
-        appendAttachedFiles(e.payload);
-      }
-      if (e.type !== "thinking" || isRenderableThinking(e.payload)) {
-        pending.push(activity);
-      }
+      if (e.kind === "ToolResult" && e.tool === "attach" && postResultOk(e)) appendAttachedFiles(e);
+      pending.push(e);
       continue;
     }
-    if (e.type === "user") {
-      if (!payload?.steered) {
-        stoppedShown = false;
-        hiddenPrompt = payload?.hidden === true;
+    if (isUserMessage(e)) {
+      if (isAgentEcho(e)) {
+        posted = false;
+        spillHeldPosts();
+        flushWork("", e.createdAt);
+        continue;
       }
-      if (payload?.hidden) continue;
-      if (!payload?.steered) {
+      const steered = e.kind === "SteeringMessage";
+      if (!steered) {
+        stoppedShown = false;
+        hiddenPrompt = isHidden(e);
+      }
+      if (isHidden(e)) continue;
+      if (!steered) {
         posted = false;
         spillHeldPosts();
         flushWork("", e.createdAt);
       }
-      const msg = userEntryMessage(e);
+      const msg = userItemMessage(e);
       if (msg) {
         if (msg.ts) userByTs.set(msg.ts, msg);
-        if (msg.steered) {
-          pending.push({
-            seq: e.seq ?? out.length,
-            parentSeq: e.parentSeq ?? null,
-            type: "user",
-            payload: e.payload,
-            createdAt: e.createdAt,
-          });
-        }
+        if (steered) pending.push(e);
         out.push(msg as AgentMessage);
       }
-    } else if (e.type === "assistant") {
+    } else if (e.kind === "AgentMessage" && e.variant === null) {
+      const { workStartedAt, workFinishedAt } = e.body;
       const timing = {
-        ...(typeof payload?.workStartedAt === "number" ? { startedAt: payload.workStartedAt } : {}),
-        ...(typeof payload?.workFinishedAt === "number" ? { finishedAt: payload.workFinishedAt } : {}),
+        ...(typeof workStartedAt === "number" ? { startedAt: workStartedAt } : {}),
+        ...(typeof workFinishedAt === "number" ? { finishedAt: workFinishedAt } : {}),
       };
-      const stopped = payload?.stopped === true || text.trim() === "(stopped)";
-      if (text || pending.length || heldPosts.size || stopped) {
+      const stopped = e.body.stopped === true;
+      const before = out.length;
+      if (typeof e.body.via === "string" && text.trim()) {
+        spillHeldPosts();
+        flushWork("", e.createdAt);
+        flushWork(text, e.createdAt, true, timing, stopped, [e.seq]);
+        const delivered = out.at(-1) as AssistantWork;
+        delivered.via = e.body.via;
+        if (typeof e.body.sourceTitle === "string") delivered.viaTitle = e.body.sourceTitle;
+        if (typeof e.body.sourceId === "string" && e.body.sourceId) delivered.viaId = e.body.sourceId;
+      } else if (text || pending.length || heldPosts.size || stopped) {
         spillHeldPosts();
         if (posted && text) {
-          pending.push({
-            seq: e.seq ?? out.length,
-            parentSeq: e.parentSeq ?? null,
-            type: "text",
-            payload: { text, demoted: true },
-            createdAt: e.createdAt,
-          });
-          flushWork("", e.createdAt, false, timing, stopped, e.seq === undefined ? [] : [e.seq]);
+          pending.push({ ...e, variant: "narration", body: { demoted: true } });
+          flushWork("", e.createdAt, false, timing, stopped, [e.seq]);
         } else {
-          flushWork(text, e.createdAt, !posted, timing, stopped, e.seq === undefined ? [] : [e.seq]);
+          flushWork(text, e.createdAt, !posted, timing, stopped, [e.seq]);
         }
       }
+      tagPersona(e, out.slice(turn.start));
+      if (Array.isArray(e.body.supersedes) && out.length > before)
+        (out.at(-1) as AssistantWork).supersedes = e.body.supersedes.filter(Number.isSafeInteger);
       posted = false;
-    } else if (e.type === "delivery") {
-      appendDeliveryFiles(deliveredFilesFromAttachments(payload?.files));
-    } else if (e.type === "system") {
-      if ((e.payload as { kind?: unknown } | null)?.kind === "turn_stopped") {
-        spillHeldPosts();
-        if (pending.length || !stoppedShown)
-          flushWork("", e.createdAt, !posted, undefined, true, e.seq === undefined ? [] : [e.seq]);
-        posted = false;
-        continue;
+    } else if (e.kind === "AgentMessage" && e.variant === "files_delivered") {
+      appendDeliveryFiles(deliveredFilesFromAttachments(e.body.files as UserAttachment[] | undefined));
+    } else if (e.kind === "Stop") {
+      spillHeldPosts();
+      if (pending.length || !stoppedShown) flushWork("", e.createdAt, !posted, undefined, true, [e.seq]);
+      posted = false;
+    } else if (goalCancelledNote(e)) {
+      spillHeldPosts();
+      flushWork("", e.createdAt);
+      out.push({ ...goalCancelledNote(e)!, timestamp: e.createdAt } as unknown as AgentMessage);
+    } else if (membersChangedNote(e)) {
+      out.push({ ...membersChangedNote(e)!, timestamp: e.createdAt } as unknown as AgentMessage);
+    } else if (e.kind === "Retraction" && typeof e.targetSeq === "number") {
+      applyMessageEdit(out, e);
+    } else if (messageRevisionNote(e)) {
+      const revision = messageRevisionNote(e)!;
+      spillHeldPosts();
+      flushWork("", e.createdAt);
+      const original = userByTs.get(revision.ts);
+      if (original) {
+        if (revision.action === "deleted") original.deleted = true;
+        else original.edited = true;
       }
-      const goalNote = goalCancelledPayload(e.payload);
-      if (goalNote) {
-        spillHeldPosts();
-        flushWork("", e.createdAt);
-        out.push({ ...goalNote, timestamp: e.createdAt } as unknown as AgentMessage);
-        continue;
-      }
-      const revision = messageRevisionPayload(e.payload);
-      if (revision) {
-        spillHeldPosts();
-        flushWork("", e.createdAt);
-        const original = userByTs.get(revision.ts);
-        if (original) {
-          if (revision.action === "deleted") original.deleted = true;
-          else original.edited = true;
-        }
-        out.push({ ...revision, timestamp: e.createdAt } as unknown as AgentMessage);
-        continue;
-      }
-      const failure = e.payload as { kind?: string; message?: string } | null;
-      if (failure?.kind === "turn_failure" && typeof failure.message === "string" && failure.message) {
-        spillHeldPosts();
-        flushWork("", e.createdAt);
-        const msg: AssistantMessage = {
-          role: "assistant",
-          content: [{ type: "text", text: "" }],
-          api: model?.api ?? "unknown",
-          provider: model?.provider ?? "unknown",
-          model: model?.id ?? "unknown",
-          usage: zeroUsage(),
-          stopReason: "error",
-          errorMessage: failure.message,
-          timestamp: e.createdAt,
-        };
-        out.push(msg as AgentMessage);
-      }
+      out.push({ ...revision, timestamp: e.createdAt } as unknown as AgentMessage);
+    } else if (e.kind === "Error" && e.text && e.errorCode === "steer_withheld") {
+      spillHeldPosts();
+      flushWork("", e.createdAt);
+      out.push({
+        role: "system-note",
+        note: "notice",
+        content: e.text,
+        timestamp: e.createdAt,
+      } as unknown as AgentMessage);
+    } else if (e.kind === "Error" && e.text) {
+      spillHeldPosts();
+      flushWork("", e.createdAt);
+      const msg: AssistantWork = {
+        ...placeholderAssistant(model),
+        stopReason: "error",
+        errorMessage: e.text,
+        timestamp: e.createdAt,
+        ...(e.body.setupCard === "model_connect" ? { setupCard: "model_connect" as const } : {}),
+      };
+      out.push(msg as AgentMessage);
     }
   }
   spillHeldPosts();
@@ -2427,11 +2551,7 @@ export function attachPendingApprovals(
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i] as AssistantWork;
       if (m.role !== "assistant" || !m.work) continue;
-      if (
-        m.work.activity.some(
-          (a) => a.type === "tool_call" && (a.payload as { command?: string } | null)?.command === command,
-        )
-      )
+      if (activityItems(m.work.activity).some((item) => item.kind === "ToolCall" && item.body.command === command))
         return m;
     }
     return undefined;
@@ -2442,16 +2562,7 @@ export function attachPendingApprovals(
     if (trailing) return trailing;
     const tail = messages[messages.length - 1] as AssistantWork | undefined;
     if (tail && tail.role === "assistant") return (trailing = tail);
-    trailing = {
-      role: "assistant",
-      content: [{ type: "text", text: "" }],
-      api: model?.api ?? "unknown",
-      provider: model?.provider ?? "unknown",
-      model: model?.id ?? "unknown",
-      usage: zeroUsage(),
-      stopReason: "stop",
-      timestamp: Date.now(),
-    };
+    trailing = placeholderAssistant(model);
     messages.push(trailing as AgentMessage);
     return trailing;
   };
@@ -2470,4 +2581,13 @@ function latestUserMessage(agent: Agent): WebUserMessage | undefined {
     if (message?.role === "user" || message?.role === "user-with-attachments") return message as WebUserMessage;
   }
   return undefined;
+}
+
+export async function startGoogleConnect(): Promise<void> {
+  const result = await api<{ authorizeUrl?: string }>("/api/connectors/google/start", {
+    method: "POST",
+    body: JSON.stringify({ returnTo: location.pathname }),
+  });
+  if (!result.authorizeUrl) throw new Error("Google didn't return a sign-in page.");
+  location.href = result.authorizeUrl;
 }

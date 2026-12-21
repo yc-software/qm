@@ -1,108 +1,56 @@
+import { parseSpendLimit, type SpendLimit } from "../../ratelimit/spend-limits.ts";
 import type { TeamChange } from "../../teams/teams.ts";
 import { decisionsResource } from "./decisions-resource.ts";
 import { parseAckEmoji } from "../../slack/config.ts";
 import { orgId as configOrgId } from "../../config.ts";
 import type { ServerDeps } from "../deps.ts";
-import type { ApiCtx } from "./route.ts";
+import { tenantOf, type ApiCtx } from "./route.ts";
 import { parseCommandPolicy } from "../../policy/command-policy.ts";
-import { parseScopeId, scopeId, type CommandPolicy, type Grant, type ScopeId } from "../../types.ts";
+import { parseScopeId, scopeId, scopeLabel, type CommandPolicy, type Grant, type ScopeId } from "../../types.ts";
 import {
-  defaultModelForHarness,
+  defaultModel,
   fastModeModelIds,
-  harnessSupportsFastMode,
-  HARNESS_IDS,
-  harnessIdOrPi,
-  isHarnessId,
-  modelSupportedByHarness,
+  modelSupported,
   modelServiceable,
-  modelProviderAvailabilityFor,
   resolveModel,
   resolveEmbeddingModel,
   embeddingModelCatalog,
-  thinkingLevelsForHarness,
+  thinkingLevelsFor,
   selectableBaseModels,
-  ALL_PROVIDERS_AVAILABLE,
-  type HarnessId,
+  HISTORY_BUDGET_DEFAULT_TOKENS,
 } from "../../model/pi-models.ts";
-import { resolveRuntimeChoiceDurable } from "../../harness/harness-router.ts";
+import { resolveRuntimeChoice } from "../../agent/runtime-choice.ts";
+import { APP_EDIT_DEFAULT_RUNTIME } from "../runtime-config.ts";
+import type { ScopedConfigStore } from "../../resolution/config-store.ts";
 import { sanitizeBranding } from "../../resolution/branding.ts";
+import { credentialInjectionError, type CredentialInjection } from "../../credentials/credential-injection.ts";
+import { isDeploymentDefault } from "../../credentials/deployment-credentials.ts";
 import {
-  credentialInjectionError,
   isValidCredentialSlug,
   isValidServiceCredentialEnvKey,
   isValidBrokerHost,
   isValidBrokerMethod,
   isValidBrokerPathPrefix,
-  type CredentialInjection,
   type DecryptedServiceCredential,
   type PublicServiceCredential,
   type ServiceCredentialInput,
 } from "../../credentials/keychain.ts";
-import { parseBotLedger } from "../../surface-cache/channel-policy-store.ts";
-import { authorizeUrl, PROVIDERS, type ConsentMode } from "../../connectors/oauth.ts";
-import { resolverFor } from "./connectors.ts";
+import { parseTriggerBots, policyView } from "../../surface-cache/channel-policy-store.ts";
+import { PROVIDERS, type ConsentMode } from "../../connectors/oauth.ts";
 import { encodeRef, serviceCredRef } from "../../acl/resource-ref.ts";
-import { audit } from "./shared.ts";
+import { audit, orgScope } from "./shared.ts";
 import { errMessage, reportFailure, swallowAs } from "../../util/errors.ts";
-import {
-  DEFAULT_SECURITY_SCREEN_RUBRIC,
-  parseSecurityPosture,
-  SECURITY_POSTURES,
-  type SecurityPosture,
-} from "../../security/security-posture.ts";
+import type { ActivitySeeds } from "../../../plugins/chassis/src/suggested-activities.ts";
+import { parseActivitySeeds } from "../../suggestions/company-seeds.ts";
+import { parseSecurityPosture, SECURITY_POSTURES, type SecurityPosture } from "../../security/security-posture.ts";
 import type { ApprovalGrantModes } from "../../types.ts";
 import { parseEgressPolicy } from "../../resolution/egress-policy.ts";
-import { FEATURE_NAMES, FEATURES, type FeatureName } from "../../feature-flags.ts";
+import { teamFlagTarget, FEATURE_NAMES, FEATURES, type FeatureName } from "../../feature-flags.ts";
 import { parseSharingPosture, SHARING_POSTURES, type SharingPosture } from "../../resolution/sharing-posture.ts";
-
-export interface AutoFlaggerDraft {
-  harnessId: HarnessId;
-  modelId: string;
-  rubric: string;
-}
-
-const AUTO_FLAGGER_MAX_RUBRIC_CHARS = 20_000;
-
-/** The flagger a deployment falls back to when nothing is configured. */
-export function defaultAutoFlaggerConfig(deps: Pick<ServerDeps, "harnessId" | "baseModelDefault">): AutoFlaggerDraft {
-  const harnessId = harnessIdOrPi(deps.harnessId);
-  return {
-    harnessId,
-    modelId: defaultModelForHarness(harnessId, deps.baseModelDefault),
-    rubric: DEFAULT_SECURITY_SCREEN_RUBRIC,
-  };
-}
-
-/**
- * Validate an Auto flagger configuration — shared by the governance save and the test run, so a
- * rubric that tests cleanly is exactly the one that can be applied.
- */
-export async function parseAutoFlaggerDraft(
-  deps: Pick<ServerDeps, "providerKeys" | "modelCredentials">,
-  body: { harnessId?: unknown; modelId?: unknown; rubric?: unknown },
-): Promise<{ value: AutoFlaggerDraft } | { error: string }> {
-  if (typeof body.harnessId !== "string" || !isHarnessId(body.harnessId)) {
-    return { error: "auto-flagger requires a valid harnessId" };
-  }
-  if (typeof body.modelId !== "string" || !body.modelId.trim()) {
-    return { error: "auto-flagger requires a modelId" };
-  }
-  const modelId = body.modelId.trim();
-  if (!modelSupportedByHarness(modelId, body.harnessId)) {
-    return { error: `model ${modelId} is not supported by ${body.harnessId}` };
-  }
-  if (typeof body.rubric !== "string" || !body.rubric.trim() || body.rubric.length > AUTO_FLAGGER_MAX_RUBRIC_CHARS) {
-    return {
-      error: `auto-flagger requires a non-empty rubric of at most ${AUTO_FLAGGER_MAX_RUBRIC_CHARS} characters`,
-    };
-  }
-  const configuredKeys = deps.providerKeys ?? ALL_PROVIDERS_AVAILABLE;
-  const managedKeys = deps.modelCredentials ? await deps.modelCredentials.availability() : configuredKeys;
-  if (!modelServiceable(modelId, modelProviderAvailabilityFor(body.harnessId, configuredKeys, managedKeys))) {
-    return { error: `model ${modelId} isn't serviceable on this deployment` };
-  }
-  return { value: { harnessId: body.harnessId, modelId, rubric: body.rubric.trim() } };
-}
+import { appHandleResource } from "./admin/app-handle.ts";
+import { personNamer } from "./admin/common.ts";
+import type { Tenant } from "../../tenants/context.ts";
+import { COMPACT_KEEP_PERCENT } from "../../agent/context-compaction.ts";
 
 type Actor = { id: string };
 
@@ -110,12 +58,34 @@ type AdminResourceKind = "boolean" | "string" | "text" | "string-list" | "enum" 
 
 type ApplyResult = { ok: true } | { error: string; code?: string; status?: number };
 
+function flagChange(body: unknown): { feature: FeatureName; target: ScopeId; on: boolean } | { error: string } {
+  const {
+    featureName,
+    scopeId: target,
+    on,
+  } = (body ?? {}) as { featureName?: unknown; scopeId?: unknown; on?: unknown };
+  if (typeof featureName !== "string" || !(FEATURE_NAMES as readonly string[]).includes(featureName)) {
+    return { error: `feature-flags requires featureName: ${FEATURE_NAMES.join(" | ")}` };
+  }
+  if (typeof target !== "string" || !target.trim()) return { error: "feature-flags requires scopeId" };
+  return { feature: featureName as FeatureName, target: target as ScopeId, on: on === true };
+}
+
+async function flagTargetName(ctx: ApiCtx, target: ScopeId): Promise<string> {
+  if (target === orgScope(ctx.deps)) return "the whole organization";
+  const { kind, ref } = parseScopeId(target);
+  if (kind === "personal") return (await personNamer(ctx.app, ctx.deps, [ref]))(ref) ?? target;
+  if (kind === "team") return (await ctx.deps.teams?.namesByIds(tenantOf(ctx), [ref]))?.get(ref) ?? target;
+  return target;
+}
+
 export interface AdminResource {
   id: string;
   kind: AdminResourceKind;
   readKey?: string;
-  get?: (deps: ServerDeps, scope: string) => unknown | Promise<unknown>;
+  get?: (deps: ServerDeps, scope: string, tenant: Tenant) => unknown | Promise<unknown>;
   apply: (ctx: ApiCtx, actor: Actor, scope: string) => Promise<ApplyResult>;
+  signOffSummary?: (ctx: ApiCtx) => Promise<string | undefined>;
   target?: "org" | "any";
   secret?: boolean;
   clearable?: boolean;
@@ -143,7 +113,19 @@ function generic<V>(
 const orgOnly = (scope: string, label: string): { error: string } | null =>
   parseScopeId(scope).kind === "org" ? null : { error: `${label}; target an org scope` };
 
-const boolBody = (body: unknown): { value: boolean } => ({ value: !!(body as { on?: unknown }).on });
+const orgBoolean = (label: string, set: (deps: ServerDeps, scope: string, on: boolean) => Promise<void>) =>
+  generic<boolean>((body, { scope }) => orgOnly(scope, label) ?? { value: !!(body as { on?: unknown }).on }, set);
+
+function clearableInt(
+  raw: unknown,
+  min: number,
+  max: number,
+  error: string,
+): { value: number | null } | { error: string } {
+  if (raw === undefined || raw === null || raw === "") return { value: null };
+  const value = typeof raw === "number" || typeof raw === "string" ? Number(raw) : NaN;
+  return Number.isInteger(value) && value >= min && value <= max ? { value } : { error };
+}
 
 const MAX_ORDERS_CHARS = 20_000;
 const MAX_SOUL_CHARS = 100_000;
@@ -153,15 +135,38 @@ function channelContainer(scope: string): string | undefined {
   return ref && (kind === "channel" || kind === "group") ? ref : undefined;
 }
 
+export const PURPOSE_RUNTIME_RESOURCES: readonly {
+  id: string;
+  purpose: Parameters<ScopedConfigStore["setPurposeRuntime"]>[0];
+  name: string;
+  label?: string;
+}[] = [
+  { id: "cron-runtime", purpose: "cron", name: "Cron model" },
+  { id: "subagent-runtime", purpose: "subagent", name: "Subagent model" },
+  { id: "fallback-runtime", purpose: "fallback", name: "Fallback model" },
+  {
+    id: "app-edit-runtime",
+    purpose: "appEdit",
+    name: "App edit model",
+    label: `Runtime for chats beside a published app until the person picks another model in that chat; it takes precedence over their conversation runtime and saved model variant. Unset means ${APP_EDIT_DEFAULT_RUNTIME.modelId}. When the person cannot run it on this deployment, the chat uses their conversation runtime.`,
+  },
+];
+
+const RUNTIME_RESOURCES: {
+  id: string;
+  purpose?: Parameters<ScopedConfigStore["setPurposeRuntime"]>[0];
+  label?: string;
+}[] = [{ id: "runtime" }, ...PURPOSE_RUNTIME_RESOURCES];
+
 export const ADMIN_RESOURCES: readonly AdminResource[] = [
   {
     id: "security-posture",
     kind: "enum",
     target: "any",
-    label: "Harness security posture. The org value is a minimum; narrower scopes may tighten it but cannot weaken it.",
+    label: "Security posture. The org value is a minimum; narrower scopes may tighten it but cannot weaken it.",
     readKey: "securityPosture",
     enumValues: SECURITY_POSTURES,
-    get: (deps, scope) => deps.config!.getSecurityPostureDurable(scope),
+    get: (deps, scope) => deps.config.getSecurityPostureDurable(scope),
     apply: generic<SecurityPosture>(
       (body) => {
         const posture = parseSecurityPosture((body as { posture?: unknown }).posture);
@@ -169,7 +174,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
           ? { value: posture }
           : { error: `security-posture requires { posture: ${SECURITY_POSTURES.join(" | ")} }` };
       },
-      (deps, scope, posture) => deps.config!.setSecurityPosture(scope, posture),
+      (deps, scope, posture) => deps.config.setSecurityPosture(scope, posture),
     ),
   },
   {
@@ -180,7 +185,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       "Cross-context read posture. The organization is a ceiling; personal and room scopes may opt out. Isolated wins.",
     readKey: "sharingPosture",
     enumValues: SHARING_POSTURES,
-    get: (deps, scope) => deps.config!.getSharingPostureDurable(scope),
+    get: (deps, scope) => deps.config.getSharingPostureDurable(scope),
     apply: generic<SharingPosture | null>(
       (body) => {
         if ((body as { inherit?: unknown }).inherit === true) return { value: null };
@@ -190,32 +195,8 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
           : { error: `sharing-posture requires { posture: ${SHARING_POSTURES.join(" | ")} }` };
       },
       (deps, scope, posture) =>
-        posture === null ? deps.config!.clearSharingPosture(scope) : deps.config!.setSharingPosture(scope, posture),
+        posture === null ? deps.config.clearSharingPosture(scope) : deps.config.setSharingPosture(scope, posture),
     ),
-  },
-  {
-    id: "auto-flagger",
-    refreshesModels: true,
-    kind: "custom",
-    target: "org",
-    clearable: true,
-    label:
-      "The model and classification rubric used to screen external content when the deployment enables model screening.",
-    readKey: "autoFlagger",
-    get: (deps) => deps.config!.getAutoFlaggerConfig(),
-    apply: async (ctx, _actor, scope) => {
-      const bad = orgOnly(scope, "the Auto flagger is org-wide");
-      if (bad) return bad;
-      const body = ctx.body as { reset?: unknown };
-      if (body.reset === true) {
-        await ctx.deps.config!.setAutoFlaggerConfig(null);
-        return { ok: true };
-      }
-      const parsed = await parseAutoFlaggerDraft(ctx.deps, ctx.body as Record<string, unknown>);
-      if ("error" in parsed) return parsed;
-      await ctx.deps.config!.setAutoFlaggerConfig(parsed.value);
-      return { ok: true };
-    },
   },
   decisionsResource,
   {
@@ -225,7 +206,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     label:
       'Which standing HiLO approval options are offered: "Allow session" and "Allow always". Composes tighten-only with the org value; disabling a mode also suspends existing grants of that mode until re-enabled.',
     readKey: "approvalGrantModes",
-    get: (deps, scope) => deps.config!.getApprovalGrantModesDurable(scope),
+    get: (deps, scope) => deps.config.getApprovalGrantModesDurable(scope),
     apply: generic<ApprovalGrantModes>(
       (body) => {
         const b = body as { session?: unknown; always?: unknown };
@@ -234,38 +215,38 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         }
         return { value: { session: b.session, always: b.always } };
       },
-      (deps, scope, modes) => deps.config!.setApprovalGrantModes(scope, modes),
+      (deps, scope, modes) => deps.config.setApprovalGrantModes(scope, modes),
     ),
   },
   {
     id: "command-policy",
     kind: "custom",
     readKey: "commandPolicy",
-    get: (deps, scope) => deps.config!.getCommandPolicy(scope),
+    get: (deps, scope) => deps.config.getCommandPolicy(scope),
     apply: generic<CommandPolicy>(
       (body) => {
         const p = parseCommandPolicy(body);
         return "error" in p ? { error: p.error } : { value: p.policy };
       },
-      (deps, scope, policy) => deps.config!.setCommandPolicy(scope, policy),
+      (deps, scope, policy) => deps.config.setCommandPolicy(scope, policy),
     ),
   },
   {
     id: "soul",
     kind: "text",
     readKey: "soul",
-    get: (deps, scope) => deps.config!.getSoul(scope),
+    get: (deps, scope) => deps.config.getSoul(scope),
     apply: async (ctx, actor, scope) => {
       const body = ctx.body as { content?: unknown; expectedVersion?: unknown };
       if (typeof body.content !== "string") return { error: "soul requires { content: string }" };
       if (body.content.length > MAX_SOUL_CHARS) return { error: `SOUL must be at most ${MAX_SOUL_CHARS} characters` };
       if (body.expectedVersion === undefined) {
-        await ctx.deps.config!.setSoul(scope, body.content, actor.id);
+        await ctx.deps.config.setSoul(scope, body.content, actor.id);
         return { ok: true };
       }
       if (typeof body.expectedVersion !== "number")
         return { error: "expectedVersion must be a number", code: "bad_version" };
-      const version = await ctx.deps.config!.setSoulIfVersion(scope, body.expectedVersion, body.content, actor.id);
+      const version = await ctx.deps.config.setSoulIfVersion(scope, body.expectedVersion, body.content, actor.id);
       if (version === null) {
         return {
           error: "SOUL changed after this draft was loaded. Reload before saving.",
@@ -282,19 +263,16 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     readKey: "ambientPolicy",
     get: async (deps, scope) => {
       const ref = channelContainer(scope);
-      if (!deps.channelPolicy || !ref) return undefined;
-      const p = await deps.channelPolicy.get(ref).catch(swallowAs("admin: read channel ambient policy", undefined));
-      if (p === undefined) return undefined;
-      return {
-        orders: p?.orders ?? "",
-        bots: p?.bots ?? {},
-        ambientEnabled: p?.ambientEnabled ?? null,
-        updatedAt: p?.updatedAt ?? 0,
-      };
+      if (!ref) return undefined;
+      const [p, seen] = await Promise.all([
+        deps.channelPolicy.get(ref).catch(swallowAs("admin: read channel ambient policy", undefined)),
+        deps.surfaceCache.bots(ref).catch(swallowAs("admin: read bots seen in channel", undefined)),
+      ]);
+      if (p === undefined || seen === undefined) return undefined;
+      return policyView(p, seen);
     },
     apply: async (ctx, actor, scope) => {
       const deps = ctx.deps;
-      if (!deps.channelPolicy) return { error: "not available on this deployment", status: 404 };
       const ref = channelContainer(scope);
       if (!ref) return { error: "ambient policy applies to channel and group scopes only" };
       const b = (ctx.body ?? {}) as {
@@ -308,7 +286,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         return {
           error: `standing order is capped at ${MAX_ORDERS_CHARS} characters — it is rendered into every ambient judgment`,
         };
-      const parsed = parseBotLedger(b.bots);
+      const parsed = parseTriggerBots(b.bots);
       if ("error" in parsed) return { error: parsed.error };
       if (b.ambientEnabled !== undefined && b.ambientEnabled !== null && typeof b.ambientEnabled !== "boolean")
         return { error: "ambientEnabled must be a boolean or null (null = default rule)" };
@@ -325,7 +303,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         bots: parsed.bots,
         ambientEnabled: b.ambientEnabled as boolean | null | undefined,
       });
-      audit(ctx.deps, { principalId: actor.id, action: "surface.policy.set", resource: ref, scopeLabel: scope });
+      audit(ctx, { principalId: actor.id, action: "surface.policy.set", resource: ref, scopeLabel: scope });
       return { ok: true };
     },
   },
@@ -333,49 +311,57 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     id: "egress",
     kind: "custom",
     readKey: "egress",
-    get: (deps, scope) => deps.config!.getEgress(scope),
+    get: (deps, scope) => deps.config.getEgress(scope),
     apply: generic(
       (body) => {
         const parsed = parseEgressPolicy(body);
         return "error" in parsed ? parsed : { value: parsed.policy };
       },
-      (deps, scope, v) => deps.config!.setEgress(scope, v),
+      (deps, scope, v) => deps.config.setEgress(scope, v),
     ),
   },
   {
     id: "feature-flags",
     kind: "custom",
     target: "org",
+    authz: "org-admin",
     readKey: "featureFlags",
     label: "Live feature rollout table. Each feature maps to the scopes where it is enabled.",
     get: async (deps) => {
-      if (!deps.featureFlags) return undefined;
       const rows = await deps.featureFlags.list();
       return FEATURE_NAMES.map((featureName) => ({
         ...FEATURES[featureName],
+        teamTarget: teamFlagTarget(featureName) ?? null,
         ...(rows.find((row) => row.featureName === featureName) ?? { featureName, enabledScopes: [] }),
       }));
     },
+    signOffSummary: async (ctx) => {
+      const change = flagChange(ctx.body);
+      if ("error" in change) return undefined;
+      const state = change.on ? "on" : "off";
+      return `Turn ${state} ${FEATURES[change.feature].label} for ${await flagTargetName(ctx, change.target)}`;
+    },
     apply: async (ctx, actor, scope) => {
-      if (!ctx.deps.featureFlags) return { error: "not available on this deployment", status: 404 };
-      const body = (ctx.body ?? {}) as { featureName?: unknown; scopeId?: unknown; on?: unknown };
-      if (typeof body.featureName !== "string" || !(FEATURE_NAMES as readonly string[]).includes(body.featureName)) {
-        return { error: `feature-flags requires featureName: ${FEATURE_NAMES.join(" | ")}` };
+      if (scope !== orgScope(ctx.deps)) return { error: "feature flags are organization settings" };
+      const change = flagChange(ctx.body);
+      if ("error" in change) return change;
+      const { feature, target, on } = change;
+      const parsed = parseScopeId(target);
+      if (on && "orgOnly" in FEATURES[feature] && target !== scope)
+        return { error: "this feature must target the organization" };
+      if (on && parsed.kind === "team") {
+        if (!teamFlagTarget(feature)) return { error: "this feature does not support team targeting" };
+        const names = await ctx.deps.teams?.namesByIds(tenantOf(ctx), [parsed.ref]);
+        if (!names?.has(parsed.ref)) return { error: "team not found or team scopes are disabled" };
+      } else if (on && "personalOnly" in FEATURES[feature] && parsed.kind !== "personal" && target !== scope) {
+        return { error: "this feature does not support shared scope targeting" };
       }
-      if (typeof body.scopeId !== "string" || !body.scopeId.trim()) {
-        return { error: "feature-flags requires scopeId" };
-      }
-      const before = await ctx.deps.featureFlags.enabled(body.featureName as FeatureName, body.scopeId as ScopeId);
-      await ctx.deps.featureFlags.setEnabled(
-        body.featureName as FeatureName,
-        body.scopeId as ScopeId,
-        body.on === true,
-        actor.id,
-      );
-      audit(ctx.deps, {
+      const before = (await ctx.deps.featureFlags.get(feature))?.enabledScopes.includes(target) ?? false;
+      await ctx.deps.featureFlags.setEnabled(feature, target, on, actor.id);
+      audit(ctx, {
         principalId: actor.id,
         action: "feature-flag.update",
-        resource: `${body.featureName}:${body.scopeId}:${before}->${body.on === true}`,
+        resource: `${feature}:${target}:${before}->${on}`,
         scopeLabel: scope,
       });
       return { ok: true };
@@ -388,13 +374,13 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     readKey: "teams",
     label:
       "Teams. Each team is a team:<id> scope shared by its members. Send { id, name?, isolatedInOpen?, addMembers?, addAdmins?, drop?, addRooms?, dropRooms? } or { id, remove: true }. Rooms are channel or group scopes where the team stays available; isolatedInOpen keeps it isolated when the org posture is Open.",
-    get: (deps) => deps.teams?.list(),
+    get: (deps, _scope, tenant) => deps.teams?.list(tenant),
     apply: async (ctx, actor, scope) => {
       if (!ctx.deps.teams) return { error: "not available on this deployment", status: 404 };
       const change = parseTeamChange(ctx.body);
       if ("error" in change) return change;
-      await ctx.deps.teams.apply(change, actor.id);
-      audit(ctx.deps, {
+      await ctx.deps.teams.apply(tenantOf(ctx), change, actor.id);
+      audit(ctx, {
         principalId: actor.id,
         action: change.remove ? "team.remove" : "team.update",
         resource: `team:${change.id}`,
@@ -404,27 +390,15 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     },
   },
   {
-    id: "unfulfilled-insights",
-    kind: "boolean",
-    readKey: "unfulfilledInsights",
-    get: (deps, scope) => deps.config!.getUnfulfilledInsights(scope),
-    apply: generic(boolBody, (deps, scope, on) => deps.config!.setUnfulfilledInsights(scope, on)),
-  },
-  {
     id: "external-slack-participants",
     kind: "boolean",
     target: "org",
     label:
       "Supports external Slack participants: internal members may chat with the agent in Slack rooms whose audience includes an external user (Connect member or guest). Externals themselves still can't interact.",
     readKey: "externalSlackParticipants",
-    get: (deps, scope) => deps.config!.getExternalSlackParticipants(scope),
-    apply: generic<boolean>(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "the external-Slack-participants toggle is org-wide");
-        if (bad) return bad;
-        return boolBody(body);
-      },
-      (deps, scope, on) => deps.config!.setExternalSlackParticipants(scope, on),
+    get: (deps, scope) => deps.config.getExternalSlackParticipantsDurable(scope),
+    apply: orgBoolean("the external-Slack-participants toggle is org-wide", (deps, scope, on) =>
+      deps.config.setExternalSlackParticipants(scope, on),
     ),
   },
   {
@@ -434,14 +408,9 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     label:
       "Channel pinned-header default: on means the agent posts and pins its header message (naming the model in use) in every Slack channel unless a channel explicitly turns it off.",
     readKey: "channelHeaderPinDefault",
-    get: (deps, scope) => (parseScopeId(scope).kind === "org" ? deps.config!.getChannelHeaderPin(scope) : undefined),
-    apply: generic<boolean>(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "the channel pinned-header default is org-wide");
-        if (bad) return bad;
-        return boolBody(body);
-      },
-      (deps, scope, on) => deps.config!.setChannelHeaderPin(scope, on),
+    get: (deps, scope) => (parseScopeId(scope).kind === "org" ? deps.config.getChannelHeaderPin(scope) : undefined),
+    apply: orgBoolean("the channel pinned-header default is org-wide", (deps, scope, on) =>
+      deps.config.setChannelHeaderPin(scope, on),
     ),
   },
   {
@@ -451,15 +420,8 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     label:
       "Ambient behavior org-wide: off means the agent never acts on overheard messages anywhere, regardless of per-channel settings.",
     readKey: "orgAmbient",
-    get: (deps, scope) => (parseScopeId(scope).kind === "org" ? deps.config!.getOrgAmbient() : undefined),
-    apply: generic<boolean>(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "the ambient switch here is org-wide");
-        if (bad) return bad;
-        return boolBody(body);
-      },
-      (deps, _scope, on) => deps.config!.setOrgAmbient(on),
-    ),
+    get: (deps, scope) => (parseScopeId(scope).kind === "org" ? deps.config.getOrgAmbient() : undefined),
+    apply: orgBoolean("the ambient switch here is org-wide", (deps, _scope, on) => deps.config.setOrgAmbient(on)),
   },
   {
     id: "interactive-fast-mode",
@@ -468,14 +430,9 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     label:
       "Fast mode for interactive turns org-wide: on means human turns run in fast mode on fast-capable models unless the turn asks otherwise. Requires fast-mode quota with the provider.",
     readKey: "interactiveFastMode",
-    get: (deps, scope) => (parseScopeId(scope).kind === "org" ? deps.config!.getInteractiveFastMode() : undefined),
-    apply: generic<boolean>(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "the interactive fast-mode switch is org-wide");
-        if (bad) return bad;
-        return boolBody(body);
-      },
-      (deps, _scope, on) => deps.config!.setInteractiveFastMode(on),
+    get: (deps, scope) => (parseScopeId(scope).kind === "org" ? deps.config.getInteractiveFastMode() : undefined),
+    apply: orgBoolean("the interactive fast-mode switch is org-wide", (deps, _scope, on) =>
+      deps.config.setInteractiveFastMode(on),
     ),
   },
   {
@@ -485,14 +442,9 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     label:
       "Individual authorization for AI usage org-wide: on means each user must connect their own Claude or Codex account (API key or subscription login) before using the assistant; the org's shared model credentials are not used for their turns.",
     readKey: "individualModelAuth",
-    get: (deps, scope) => (parseScopeId(scope).kind === "org" ? deps.config!.getIndividualModelAuth() : undefined),
-    apply: generic<boolean>(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "the individual-authorization switch is org-wide");
-        if (bad) return bad;
-        return boolBody(body);
-      },
-      (deps, _scope, on) => deps.config!.setIndividualModelAuth(on),
+    get: (deps, scope) => (parseScopeId(scope).kind === "org" ? deps.config.getIndividualModelAuth() : undefined),
+    apply: orgBoolean("the individual-authorization switch is org-wide", (deps, _scope, on) =>
+      deps.config.setIndividualModelAuth(on),
     ),
   },
   {
@@ -505,7 +457,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     get enumValues() {
       return embeddingModelCatalog();
     },
-    get: (deps) => deps.config!.getEmbeddingModelDurable(),
+    get: (deps) => deps.config.getEmbeddingModelDurable(),
     apply: async (ctx, _actor, scope) => {
       const bad = orgOnly(scope, "the memory embedding model is org-wide");
       if (bad) return bad;
@@ -514,7 +466,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         return { error: "Provide an embedding modelId, or null to disable semantic recall" };
       if (modelId !== null && !resolveEmbeddingModel(modelId))
         return { error: "Unknown or unverified embedding model" };
-      await ctx.deps.config!.setEmbeddingModel(modelId as string | null);
+      await ctx.deps.config.setEmbeddingModel(modelId as string | null);
       return { ok: true };
     },
   },
@@ -528,70 +480,41 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     get enumValues() {
       return selectableBaseModels();
     },
-    get: (deps, scope) => deps.config!.getBaseModel(scope),
+    get: (deps, scope) => deps.config.getBaseModel(scope),
     apply: async (ctx, _actor, scope) => {
       const raw = (ctx.body as { modelId?: unknown }).modelId;
       if (raw !== undefined && raw !== null && typeof raw !== "string")
         return { error: "base-model requires { modelId: string } (empty string clears the override)" };
       const modelId = typeof raw === "string" ? raw.trim() : "";
       if (modelId && !resolveModel(modelId)) return { error: `unknown model id: ${modelId}` };
-      const configuredKeys = ctx.deps.providerKeys ?? ALL_PROVIDERS_AVAILABLE;
-      const managedKeys = ctx.deps.modelCredentials ? await ctx.deps.modelCredentials.availability() : configuredKeys;
-      const unserviceable = (harness: string): { error: string } | null =>
-        modelId && !modelServiceable(modelId, modelProviderAvailabilityFor(harness, configuredKeys, managedKeys))
-          ? {
-              error: `model ${modelId} isn't serviceable on this deployment: its provider key is not configured for the ${harness} harness`,
-            }
-          : null;
-      const runtime = await ctx.deps.config!.getRuntimeSelectionDurable(scope);
-      if (!modelId) await ctx.deps.config!.setRuntimeSelection(scope, null);
-      else if (runtime) {
-        if (!isHarnessId(runtime.harnessId) || !modelSupportedByHarness(modelId, runtime.harnessId))
-          return { error: `model ${modelId} is not supported by ${runtime.harnessId}` };
-        const bad = unserviceable(runtime.harnessId);
-        if (bad) return bad;
-        await ctx.deps.config!.setRuntimeSelection(scope, {
-          harnessId: runtime.harnessId,
+      const managedKeys = await ctx.deps.modelCredentials.availability();
+      const runtime = await ctx.deps.config.getRuntimeSelectionDurable(scope);
+      if (!modelId) await ctx.deps.config.setRuntimeSelection(scope, null);
+      else {
+        if (!modelSupported(modelId)) return { error: `model ${modelId} is not supported` };
+        if (!modelServiceable(modelId, managedKeys))
+          return {
+            error: `model ${modelId} isn't serviceable on this deployment: its provider key is not configured`,
+          };
+        const current =
+          runtime ??
+          (await resolveRuntimeChoice(ctx.deps.config, scopeId("org", configOrgId()), scope, {
+            modelId: defaultModel(ctx.deps.baseModelDefault),
+          }));
+        await ctx.deps.config.setRuntimeSelection(scope, {
           modelId,
-          ...(runtime.effortLevel ? { effortLevel: runtime.effortLevel } : {}),
-          ...(typeof runtime.fastMode === "boolean"
-            ? {
-                fastMode:
-                  runtime.fastMode &&
-                  harnessSupportsFastMode(runtime.harnessId) &&
-                  fastModeModelIds().includes(modelId),
-              }
-            : {}),
-        });
-      } else {
-        const harnessId = harnessIdOrPi(ctx.deps.harnessId);
-        const effective = await resolveRuntimeChoiceDurable(ctx.deps.config!, scopeId("org", configOrgId()), scope, {
-          harnessId,
-          modelId: defaultModelForHarness(harnessId, ctx.deps.baseModelDefault),
-        });
-        if (!modelSupportedByHarness(modelId, effective.harnessId))
-          return { error: `model ${modelId} is not supported by ${effective.harnessId}` };
-        const bad = unserviceable(effective.harnessId);
-        if (bad) return bad;
-        await ctx.deps.config!.setRuntimeSelection(scope, {
-          harnessId: effective.harnessId,
-          modelId,
-          ...(effective.effortLevel ? { effortLevel: effective.effortLevel } : {}),
-          ...(typeof effective.fastMode === "boolean"
-            ? {
-                fastMode:
-                  effective.fastMode &&
-                  harnessSupportsFastMode(effective.harnessId) &&
-                  fastModeModelIds().includes(modelId),
-              }
+          ...(current.effortLevel ? { effortLevel: current.effortLevel } : {}),
+          ...(typeof current.fastMode === "boolean"
+            ? { fastMode: current.fastMode && fastModeModelIds().includes(modelId) }
             : {}),
         });
       }
       return { ok: true };
     },
   },
-  ...([undefined, "cron", "subagent", "fallback"] as const).map((purpose): AdminResource => ({
-    id: purpose ? `${purpose}-runtime` : "runtime",
+  ...RUNTIME_RESOURCES.map(({ id, purpose, label }): AdminResource => ({
+    id,
+    ...(label ? { label } : {}),
     refreshesModels: true,
     kind: "custom",
     target: purpose ? "org" : "any",
@@ -599,79 +522,45 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     readKey: purpose ? `${purpose}Runtime` : "runtime",
     get: async (deps, scope) =>
       purpose
-        ? ((await deps.config!.getPurposeRuntimeDurable(purpose)) ?? null)
-        : deps.config!.getRuntimeSelection(scope),
+        ? ((await deps.config.getPurposeRuntimeDurable(purpose)) ?? null)
+        : deps.config.getRuntimeSelection(scope),
     apply: async (ctx, _actor, scope) => {
       if (purpose) {
         const bad = orgOnly(scope, `${purpose} runtime defaults are org-wide`);
         if (bad) return bad;
       }
       if ((ctx.body as { inherit?: unknown } | null)?.inherit === true || (purpose && ctx.body === null)) {
-        if (purpose) await ctx.deps.config!.clearPurposeRuntime(purpose);
-        else await ctx.deps.config!.setRuntimeSelection(scope, null);
+        if (purpose) await ctx.deps.config.clearPurposeRuntime(purpose);
+        else await ctx.deps.config.setRuntimeSelection(scope, null);
         return { ok: true };
       }
-      const harnessId = (ctx.body as { harnessId?: unknown }).harnessId;
       const modelId = (ctx.body as { modelId?: unknown }).modelId;
       const effortLevel = (ctx.body as { effortLevel?: unknown }).effortLevel ?? (purpose ? undefined : "auto");
       const fastMode = (ctx.body as { fastMode?: unknown }).fastMode ?? (purpose ? undefined : false);
-      if (!isHarnessId(harnessId)) return { error: `runtime requires harnessId (${HARNESS_IDS.join(" | ")})` };
-      const approved = (await ctx.deps.config!.getApprovedHarnessesDurable()) ?? [ctx.deps.harnessId ?? "pi"];
-      if (!approved.includes(harnessId)) return { error: `harness ${harnessId} is not approved` };
-      if (typeof modelId !== "string" || !modelSupportedByHarness(modelId, harnessId))
-        return { error: `model ${String(modelId)} is not supported by ${harnessId}` };
-      const thinkingLevels = thinkingLevelsForHarness(harnessId, modelId);
+      if (typeof modelId !== "string" || !modelSupported(modelId))
+        return { error: `model ${String(modelId)} is not supported` };
+      const thinkingLevels = thinkingLevelsFor(modelId);
       if (effortLevel !== undefined && (typeof effortLevel !== "string" || !thinkingLevels.includes(effortLevel)))
-        return { error: `runtime requires effortLevel (${thinkingLevels.join(" | ")}) for ${harnessId}` };
+        return { error: `runtime requires effortLevel (${thinkingLevels.join(" | ")}) for ${modelId}` };
       if (fastMode !== undefined && typeof fastMode !== "boolean")
         return { error: "runtime requires fastMode (boolean)" };
-      if (
-        purpose &&
-        fastMode === true &&
-        (!harnessSupportsFastMode(harnessId) || !fastModeModelIds().includes(modelId))
-      )
-        return { error: `fast mode is not supported by ${harnessId} with ${modelId}` };
-      const configuredKeys = ctx.deps.providerKeys ?? ALL_PROVIDERS_AVAILABLE;
-      const managedKeys = ctx.deps.modelCredentials ? await ctx.deps.modelCredentials.availability() : configuredKeys;
-      if (!modelServiceable(modelId, modelProviderAvailabilityFor(harnessId, configuredKeys, managedKeys)))
+      if (purpose && fastMode === true && !fastModeModelIds().includes(modelId))
+        return { error: `fast mode is not supported by ${modelId}` };
+      const managedKeys = await ctx.deps.modelCredentials.availability();
+      if (!modelServiceable(modelId, managedKeys))
         return {
-          error: `model ${modelId} isn't serviceable on this deployment: its provider key is not configured for the ${harnessId} harness`,
+          error: `model ${modelId} isn't serviceable on this deployment: its provider key is not configured`,
         };
       const choice = {
-        harnessId,
         modelId,
         ...(typeof effortLevel === "string" ? { effortLevel } : {}),
-        ...(typeof fastMode === "boolean"
-          ? { fastMode: fastMode && harnessSupportsFastMode(harnessId) && fastModeModelIds().includes(modelId) }
-          : {}),
+        ...(typeof fastMode === "boolean" ? { fastMode: fastMode && fastModeModelIds().includes(modelId) } : {}),
       };
-      if (purpose) await ctx.deps.config!.setPurposeRuntime(purpose, choice);
-      else await ctx.deps.config!.setRuntimeSelection(scope, choice);
+      if (purpose) await ctx.deps.config.setPurposeRuntime(purpose, choice);
+      else await ctx.deps.config.setRuntimeSelection(scope, choice);
       return { ok: true };
     },
   })),
-  {
-    id: "approved-harnesses",
-    kind: "string-list",
-    target: "org",
-    clearable: true,
-    readKey: "approvedHarnesses",
-    enumValues: HARNESS_IDS,
-    get: (deps) => deps.config!.getApprovedHarnesses(),
-    apply: generic(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "approved harnesses are org-wide");
-        if (bad) return bad;
-        const raw = (body as { ids?: unknown }).ids;
-        if (!Array.isArray(raw)) return { error: "approved-harnesses requires { ids: string[] }" };
-        if (raw.some((id) => !isHarnessId(id)))
-          return { error: `unknown harness (expected ${HARNESS_IDS.join(" | ")})` };
-        const ids = [...new Set(raw.filter(isHarnessId))];
-        return { value: ids.length ? ids : null };
-      },
-      (deps, _scope, ids) => deps.config!.setApprovedHarnesses(ids),
-    ),
-  },
   {
     id: "webui-models",
     refreshesModels: true,
@@ -684,7 +573,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     get enumValues() {
       return selectableBaseModels();
     },
-    get: (deps, scope) => deps.config!.getWebuiModels(scope),
+    get: (deps, scope) => deps.config.getWebuiModels(scope),
     apply: generic<string[] | null>(
       (body, { scope }) => {
         const bad = orgOnly(scope, "the web UI model picker is org-wide");
@@ -699,7 +588,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         const unique = ids.filter((id) => (seen.has(id) ? false : (seen.add(id), true)));
         return { value: unique.length ? unique : null };
       },
-      (deps, scope, ids) => deps.config!.setWebuiModels(scope, ids),
+      (deps, scope, ids) => deps.config.setWebuiModels(scope, ids),
     ),
   },
   {
@@ -710,7 +599,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     label:
       "Slack ack emoji (names the bot may react with to acknowledge a message). Empty restores the built-in rotation.",
     readKey: "ackEmoji",
-    get: (deps, scope) => deps.config!.getAckEmoji(scope),
+    get: (deps, scope) => deps.config.getAckEmoji(scope),
     apply: generic<string[] | null>(
       (body, { scope }) => {
         const bad = orgOnly(scope, "the ack emoji set is org-wide");
@@ -727,16 +616,17 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         }
         return { value: names.length ? names : null };
       },
-      (deps, scope, names) => deps.config!.setAckEmoji(scope, names),
+      (deps, scope, names) => deps.config.setAckEmoji(scope, names),
     ),
   },
+  appHandleResource,
   {
     id: "branding",
     kind: "custom",
     target: "org",
     clearable: true,
     readKey: "branding",
-    get: (deps, scope) => deps.config!.getBranding(scope),
+    get: (deps, scope) => deps.config.getBranding(scope),
     apply: async (ctx, _actor, scope) => {
       const bad = orgOnly(scope, "branding is org-wide");
       if (bad) return bad;
@@ -746,6 +636,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         markUrl?: unknown;
         selfLabel?: unknown;
         orgName?: unknown;
+        supportSlackUrl?: unknown;
       };
       const accentInput = typeof body.accent === "string" ? body.accent.trim() : "";
       const markUrlInput = typeof body.markUrl === "string" ? body.markUrl.trim() : "";
@@ -756,41 +647,36 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       if (markUrlInput && !value?.markUrl) {
         return { error: "branding mark image must be an https URL" };
       }
-      await ctx.deps.config!.setBranding(scope, value ?? null);
+      if (typeof body.supportSlackUrl === "string" && body.supportSlackUrl.trim() && !value?.supportSlackUrl) {
+        return { error: "branding help link must be an https URL" };
+      }
+      await ctx.deps.config.setBranding(scope, value ?? null);
       return { ok: true };
     },
   },
   {
-    id: "browse-model",
-    refreshesModels: true,
-    kind: "enum",
+    id: "activity-seeds",
+    kind: "custom",
     target: "org",
     clearable: true,
     label:
-      "The model driving the browser agent in the browse skill, org-wide (empty follows the deployment's base model; fast mode applies only on Opus models).",
-    readKey: "browseModel",
-    get enumValues() {
-      return selectableBaseModels();
-    },
-    get: (deps, scope) => deps.config!.getBrowseModel(scope),
-    apply: async (ctx, _actor, scope) => {
-      const bad = orgOnly(scope, "the browse model is org-wide");
-      if (bad) return bad;
-      const raw = (ctx.body as { modelId?: unknown }).modelId;
-      if (raw !== undefined && raw !== null && typeof raw !== "string") {
-        return { error: "browse-model requires { modelId: string } (empty string clears the override)" };
-      }
-      const modelId = typeof raw === "string" ? raw.trim() : "";
-      if (modelId && !resolveModel(modelId)) return { error: `unknown model id: ${modelId}` };
-      const configuredKeys = ctx.deps.providerKeys ?? ALL_PROVIDERS_AVAILABLE;
-      const managedKeys = ctx.deps.modelCredentials ? await ctx.deps.modelCredentials.availability() : configuredKeys;
-      const providers = modelProviderAvailabilityFor(ctx.deps.harnessId ?? "pi", configuredKeys, managedKeys);
-      if (modelId && !modelServiceable(modelId, providers)) {
-        return { error: `model ${modelId} isn't serviceable on this deployment: its provider key is not configured` };
-      }
-      await ctx.deps.config!.setBrowseModel(scope, modelId || null);
-      return { ok: true };
-    },
+      "This organization's starting suggested activities and welcome: { seeds: { activities, apps? } }, or { seeds: null } to clear.",
+    readKey: "activitySeeds",
+    get: (deps, scope) => deps.config.getActivitySeeds(scope),
+    apply: generic<ActivitySeeds | null>(
+      (body, { scope }) => {
+        const bad = orgOnly(scope, "activity seeds are org-wide");
+        if (bad) return bad;
+        const seeds = (body as { seeds?: unknown } | null)?.seeds;
+        if (seeds === undefined || seeds === null) return { value: null };
+        try {
+          return { value: parseActivitySeeds(seeds) };
+        } catch (error) {
+          return { error: errMessage(error) };
+        }
+      },
+      (deps, scope, value) => deps.config.setActivitySeeds(scope, value),
+    ),
   },
   {
     id: "browse-max-steps",
@@ -799,29 +685,77 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     clearable: true,
     label: "Max browser steps per browse task (empty restores the default of 50).",
     readKey: "browseMaxSteps",
-    get: (deps, scope) => deps.config!.getBrowseMaxSteps(scope),
+    get: (deps, scope) => deps.config.getBrowseMaxSteps(scope),
     apply: generic<number | null>(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "the browse step limit is org-wide");
-        if (bad) return bad;
-        const raw = (body as { steps?: unknown }).steps;
-        if (raw === undefined || raw === null || raw === "") return { value: null };
-        let steps = NaN;
-        if (typeof raw === "number") steps = raw;
-        else if (typeof raw === "string") steps = Number(raw.trim());
-        if (!Number.isInteger(steps) || steps < 1 || steps > 500) {
-          return { error: "browse-max-steps requires { steps: integer 1-500 } (empty clears to the default of 50)" };
-        }
-        return { value: steps };
-      },
-      (deps, scope, steps) => deps.config!.setBrowseMaxSteps(scope, steps),
+      (body, { scope }) =>
+        orgOnly(scope, "the browse step limit is org-wide") ??
+        clearableInt(
+          (body as { steps?: unknown }).steps,
+          1,
+          500,
+          "browse-max-steps requires { steps: integer 1-500 } (empty clears to the default of 50)",
+        ),
+      (deps, scope, steps) => deps.config.setBrowseMaxSteps(scope, steps),
+    ),
+  },
+  {
+    id: "compaction-keep-percent",
+    kind: "string",
+    target: "org",
+    clearable: true,
+    label: `Percent of the history budget compaction keeps verbatim, ${COMPACT_KEEP_PERCENT.min}-${COMPACT_KEEP_PERCENT.max} (empty restores the default of ${COMPACT_KEEP_PERCENT.default}). Lower keeps less recent history verbatim but compacts less often and costs less.`,
+    readKey: "compactionKeepPercent",
+    get: (deps) => deps.config.getCompactionSettings().keepPercent,
+    apply: generic<number | null>(
+      (body, { scope }) =>
+        orgOnly(scope, "the compaction keep percent is org-wide") ??
+        clearableInt(
+          (body as { percent?: unknown }).percent,
+          COMPACT_KEEP_PERCENT.min,
+          COMPACT_KEEP_PERCENT.max,
+          `compaction-keep-percent requires { percent: integer ${COMPACT_KEEP_PERCENT.min}-${COMPACT_KEEP_PERCENT.max} } (empty clears to the default of ${COMPACT_KEEP_PERCENT.default})`,
+        ),
+      (deps, _scope, percent) => deps.config.setCompactionKeepPercent(percent),
+    ),
+  },
+  {
+    id: "history-budget-tokens",
+    kind: "string",
+    target: "org",
+    clearable: true,
+    label: `Ceiling on the conversation history budget in tokens, a positive integer (empty restores the default of ${HISTORY_BUDGET_DEFAULT_TOKENS}). The budget still never exceeds half of a model's usable context window. Applies to every model. Lower makes long conversations cheaper on per-token providers but keeps less history verbatim.`,
+    readKey: "historyBudgetTokens",
+    get: (deps) => deps.config.getCompactionSettings().historyBudgetTokens,
+    apply: generic<number | null>(
+      (body, { scope }) =>
+        orgOnly(scope, "the history budget is org-wide") ??
+        clearableInt(
+          (body as { tokens?: unknown }).tokens,
+          1,
+          Number.MAX_SAFE_INTEGER,
+          `history-budget-tokens requires { tokens: positive integer } (empty clears to the default of ${HISTORY_BUDGET_DEFAULT_TOKENS})`,
+        ),
+      (deps, _scope, tokens) => deps.config.setHistoryBudgetTokens(tokens),
+    ),
+  },
+  {
+    id: "spend-limit",
+    kind: "custom",
+    target: "any",
+    label:
+      "Model spend caps in USD: { dailyUsd?, monthlyUsd? } per UTC day and month. On the org scope it is the default for each person's personal scope; on any other scope it caps that scope and overrides the default. {} means no cap there; { inherit: true } clears it.",
+    readKey: "spendLimit",
+    get: (deps, scope) => deps.config.getSpendLimitDurable(scope),
+    apply: generic<SpendLimit | null>(
+      (body) => parseSpendLimit(body),
+      (deps, scope, limit) => deps.config.setSpendLimit(scope, limit),
     ),
   },
   {
     id: "connectors",
     kind: "custom",
     readKey: "connectors",
-    get: (deps, scope) => deps.config!.listConnectorClients(scope),
+    get: (deps, scope) => deps.config.listConnectorClients(scope),
     apply: async (ctx, actor, scope) => {
       const { deps } = ctx;
       const b = ctx.body as {
@@ -838,13 +772,13 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       const provider = typeof b.provider === "string" ? b.provider : "";
       if (!PROVIDERS[provider]) return { error: `unknown OAuth provider: ${provider}` };
       if (b.delete === true) {
-        await deps.config!.deleteConnectorClient(scope, provider);
+        await deps.config.deleteConnectorClient(scope, provider);
         return { ok: true };
       }
       if (typeof b.clientId !== "string" || typeof b.clientSecret !== "string") {
         return { error: "connectors requires { provider, clientId, clientSecret }" };
       }
-      await deps.config!.setConnectorClient(scope, provider, {
+      await deps.config.setConnectorClient(scope, provider, {
         clientId: b.clientId,
         clientSecret: b.clientSecret,
         ...(Array.isArray(b.scopes) ? { scopes: b.scopes.map(String) } : {}),
@@ -854,16 +788,6 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         ...(typeof b.enabled === "boolean" ? { enabled: b.enabled } : {}),
         updatedBy: actor.id,
       });
-      try {
-        const client = await resolverFor(deps)(provider, {});
-        authorizeUrl(provider, {
-          redirectUri: client.redirectAllowlist?.[0] ?? "https://example.invalid/cb",
-          state: "dry-run",
-          client,
-        });
-      } catch (e) {
-        return { error: errMessage(e), code: "connector_invalid" };
-      }
       return { ok: true };
     },
   },
@@ -874,8 +798,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     secret: true,
     apply: async (ctx, actor, scope) => {
       const { deps } = ctx;
-      if (!deps.acl) return { error: "ACL store not wired", code: "not_found", status: 404 };
-      if (!deps.serviceCreds) return { error: "credential store not wired", code: "not_found", status: 404 };
+      const tenant = tenantOf(ctx);
       const bad = orgOnly(scope, "service credentials are org-scoped");
       if (bad) return bad;
       const b = ctx.body as {
@@ -897,7 +820,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       const slug = typeof b.slug === "string" ? b.slug : "";
       if (!isValidCredentialSlug(slug)) return { error: "slug must be lowercase kebab-case (a-z, 0-9, -)" };
       const ref = encodeRef(serviceCredRef(slug));
-      const allCreds = await deps.serviceCreds.listServiceCredentials(scope);
+      const allCreds = (await deps.serviceCreds.listServiceCredentials(scope)).filter((c) => !isDeploymentDefault(c));
       const existing = allCreds.find((c) => c.slug === slug);
       if (existing?.source === "deployment")
         return {
@@ -917,7 +840,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         };
       }
       if (!existing && typeof b.expectedUpdatedAt === "number") return conflict();
-      const grantsBefore = await deps.acl.grantsFor(scope, ref);
+      const grantsBefore = await deps.acl.grantsFor(tenant, scope, ref);
       const secretBefore = existing ? await deps.serviceCreds.getServiceCredentialSecret(scope, slug) : null;
       const desiredGrants = (desired: string[]): Grant[] => {
         const desiredSet = new Set(desired);
@@ -991,15 +914,15 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
           if (!existing) {
             credentialRestored =
               mutationVersion !== null &&
-              (await deps.serviceCreds!.deleteServiceCredentialIfCurrent(scope, slug, mutationVersion));
+              (await deps.serviceCreds.deleteServiceCredentialIfCurrent(scope, slug, mutationVersion));
           } else if (deletedCredential) {
             credentialRestored =
-              (await deps.serviceCreds!.setServiceCredentialIfAbsent(scope, restoreInput(existing, secretBefore))) !==
+              (await deps.serviceCreds.setServiceCredentialIfAbsent(scope, restoreInput(existing, secretBefore))) !==
               null;
           } else {
             credentialRestored =
               mutationVersion !== null &&
-              (await deps.serviceCreds!.setServiceCredentialIfCurrent(
+              (await deps.serviceCreds.setServiceCredentialIfCurrent(
                 scope,
                 restoreInput(existing, secretBefore),
                 mutationVersion,
@@ -1007,20 +930,21 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
           }
           if (!credentialRestored) return false;
           const grantsRestored =
-            (await deps.acl!.replaceGrantsIfCurrent(scope, ref, grantsWritten, grantsBefore, actor.id)) ||
-            grantShape(await deps.acl!.grantsFor(scope, ref)) === grantShape(grantsBefore);
+            (await deps.acl.replaceGrantsIfCurrent(tenant, scope, ref, grantsWritten, grantsBefore)) ||
+            grantShape(await deps.acl.grantsFor(tenant, scope, ref)) === grantShape(grantsBefore);
           if (!grantsRestored) return false;
-          const restored = (await deps.serviceCreds!.listServiceCredentials(scope)).find(
+          const restored = (await deps.serviceCreds.listServiceCredentials(scope)).find(
             (credential) => credential.slug === slug,
           );
-          const restoredSecret = restored ? await deps.serviceCreds!.getServiceCredentialSecret(scope, slug) : null;
-          const restoredGrants = await deps.acl!.grantsFor(scope, ref);
+          const restoredSecret = restored ? await deps.serviceCreds.getServiceCredentialSecret(scope, slug) : null;
+          const restoredGrants = await deps.acl.grantsFor(tenant, scope, ref);
           return (
             publicShape(restored) === publicShape(existing) &&
             (restoredSecret?.secret ?? null) === (secretBefore?.secret ?? null) &&
             grantShape(restoredGrants) === grantShape(grantsBefore)
           );
-        } catch {
+        } catch (e) {
+          reportFailure("admin: credential rollback", e);
           return false;
         }
       };
@@ -1036,7 +960,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       };
       const auditGrantChanges = (changes: Array<{ action: "share" | "unshare"; grantee: string }>) => {
         for (const change of changes)
-          audit(deps, {
+          audit(ctx, {
             principalId: actor.id,
             action: `service_credential.${change.action}`,
             resource: ref,
@@ -1050,10 +974,13 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         )
           return conflict();
         deletedCredential = true;
-        const replacement: Grant[] = [];
-        grantsWritten = replacement;
         try {
-          if (!(await deps.acl.replaceGrantsIfCurrent(scope, ref, grantsBefore, replacement, actor.id)))
+          const fallsBack = (await deps.serviceCreds.listServiceCredentials(scope)).some(
+            (c) => c.slug === slug && isDeploymentDefault(c),
+          );
+          const replacement: Grant[] = fallsBack ? grantsBefore : [];
+          grantsWritten = replacement;
+          if (!(await deps.acl.replaceGrantsIfCurrent(tenant, scope, ref, grantsBefore, replacement)))
             return mutationFailed("delete");
           auditGrantChanges(grantChanges(replacement));
           return { ok: true };
@@ -1107,14 +1034,16 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       const badGrantee = desired?.find((g) => {
         const parsed = parseScopeId(g);
         return (
-          !["org", "personal", "team", "channel"].includes(parsed.kind ?? "") ||
+          !["org", "personal", "team", "channel", "persona"].includes(parsed.kind ?? "") ||
           !parsed.ref ||
           parsed.ref.includes(":") ||
           (parsed.kind === "org" && g !== scope)
         );
       });
       if (badGrantee !== undefined)
-        return { error: `grantee must be this org or a valid personal:/team:/channel: scope (got ${badGrantee})` };
+        return {
+          error: `grantee must be this org or a valid personal:/team:/channel:/persona: scope (got ${scopeLabel(badGrantee as ScopeId)})`,
+        };
       if (b.deployments !== undefined && typeof b.deployments !== "boolean")
         return { error: "deployments must be true or false" };
       const injectionError = credentialInjectionError(b.injection);
@@ -1159,7 +1088,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       );
       grantsWritten = replacement;
       try {
-        if (!(await deps.acl.replaceGrantsIfCurrent(scope, ref, grantsBefore, replacement, actor.id)))
+        if (!(await deps.acl.replaceGrantsIfCurrent(tenant, scope, ref, grantsBefore, replacement)))
           return mutationFailed(existing ? "update" : "create");
         auditGrantChanges(grantChanges(replacement));
         return { ok: true };

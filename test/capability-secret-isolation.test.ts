@@ -5,29 +5,42 @@ import type { Server } from "node:http";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type BuiltApp } from "../src/wiring.ts";
-import { buildApp } from "./support/build-app.ts";
+import { type Core } from "../src/wiring.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
 import { mintCapabilityToken, CONTROL_PLANE_AUD, CAPABILITY_TTL_MS } from "../src/auth/capability-token.ts";
 import { testConfig } from "./support/test-config.ts";
+import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
+import { personalScope } from "../src/types.ts";
+import { signedRequestHeaders } from "../plugins/chassis/src/source-auth-sign.ts";
 
 const SOURCE = "shared-source-auth-secret-for-tests-0001";
 const CAP = "core-only-capability-secret-for-tests-01";
+const SOURCE_PREVIOUS = "rotated-out-source-auth-secret-for-tests";
+const CAP_PREVIOUS = "rotated-out-capability-secret-for-tests1";
 
 describe("capability tokens verify under the core-only capability secret, not the shared source-auth secret", () => {
   let server: Server;
   let base: string;
-  let built: BuiltApp;
+  let built: Core;
 
   const cap = async (secret: string) =>
     mintCapabilityToken(
-      { actorId: "U1", scopeId: "personal:U1", aud: CONTROL_PLANE_AUD, exp: Date.now() + CAPABILITY_TTL_MS },
+      { actorId: "U1", scopeId: personalScope("U1"), aud: CONTROL_PLANE_AUD, exp: Date.now() + CAPABILITY_TTL_MS },
       secret,
     );
 
   before(async () => {
     built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "cap-iso-")), signingSecret: SOURCE }));
-    server = createServer(built.app, { signingSecret: SOURCE, capabilitySecret: CAP, scheduler: built.scheduler });
+    server = createServer(built.app, {
+      ...testCore(built),
+      replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+      signingSecret: SOURCE,
+      signingSecretPrevious: SOURCE_PREVIOUS,
+      capabilitySecret: CAP,
+      capabilitySecretPrevious: CAP_PREVIOUS,
+    });
     await new Promise<void>((resolve) => server.listen(0, resolve));
     base = `http://localhost:${(server.address() as AddressInfo).port}`;
   });
@@ -45,18 +58,34 @@ describe("capability tokens verify under the core-only capability secret, not th
   it("rejects a capability forged with only the shared source-auth secret (what a surface holds)", async () => {
     assert.equal((await apis(await cap(SOURCE))).status, 401);
   });
+
+  it("accepts a capability signed with the previous capability secret during rotation, never the previous source secret", async () => {
+    assert.equal((await apis(await cap(CAP_PREVIOUS))).status, 200);
+    assert.equal((await apis(await cap(SOURCE_PREVIOUS))).status, 401);
+  });
+
+  it("accepts a source-signed request under the previous source secret during rotation", async () => {
+    const path = "/v1/auth/broker/host-tenant?host=example.com";
+    const signed = async (secret: string) =>
+      (await fetch(`${base}${path}`, { headers: signedRequestHeaders(secret, "GET", path) })).status;
+    assert.deepEqual(
+      [await signed(SOURCE), await signed(SOURCE_PREVIOUS), await signed(CAP_PREVIOUS)],
+      [200, 200, 401],
+    );
+  });
 });
 
 describe("createServer refuses to boot enforcement that a surface could bypass", () => {
-  let built: BuiltApp;
+  let built: Core;
   before(() => {
     built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "cap-failclosed-")), signingSecret: SOURCE }));
   });
 
   const boot = (extra: Record<string, unknown>) =>
     createServer(built.app, {
+      ...testCore(built),
+      replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
       signingSecret: SOURCE,
-      scheduler: built.scheduler,
       requireSignedPortalIdentity: true,
       ...extra,
     });
@@ -97,27 +126,30 @@ describe("createServer refuses to boot enforcement that a surface could bypass",
   });
 
   it("does not gate when enforcement is off, even with shared secrets", () => {
-    const server = createServer(built.app, { signingSecret: SOURCE, scheduler: built.scheduler });
+    const server = createServer(built.app, {
+      ...testCore(built),
+      replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+      signingSecret: SOURCE,
+    });
     assert.ok(server);
     server.close();
   });
 
   it("production refuses an unauthenticated core unless explicitly isolated", () => {
-    assert.throws(
-      () => createServer(built.app, { production: true, scheduler: built.scheduler }),
-      /CORE_SIGNING_SECRET/,
-    );
-    const server = createServer(built.app, {
-      production: true,
-      allowUnauthenticatedCore: true,
-      scheduler: built.scheduler,
-    });
+    assert.throws(() => createServer(built.app, { ...testCore(built), production: true }), /CORE_SIGNING_SECRET/);
+    const server = createServer(built.app, { ...testCore(built), production: true, allowUnauthenticatedCore: true });
     server.close();
   });
 
   it("production enables signed-identity enforcement without a separate opt-in", () => {
     assert.throws(
-      () => createServer(built.app, { production: true, signingSecret: SOURCE, scheduler: built.scheduler }),
+      () =>
+        createServer(built.app, {
+          ...testCore(built),
+          replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+          production: true,
+          signingSecret: SOURCE,
+        }),
       /CAPABILITY_SECRET is not set/,
     );
   });

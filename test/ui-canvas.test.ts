@@ -1,19 +1,22 @@
+import { publicRoom, seedChannels, seedMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
-import { type BuiltApp } from "../src/wiring.ts";
-import { buildApp } from "./support/build-app.ts";
+import { type Core } from "../src/wiring.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { createInsecureTestServer, createServer } from "../src/api/server.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, CONTROL_PLANE_AUD } from "../src/auth/capability-token.ts";
 import type { CapabilityClaims } from "../src/auth/capability-token.ts";
 import type { SessionStateEvent } from "../src/runs/session-state-bus.ts";
 import { uiStateId } from "../src/surfaces/ui-state.ts";
-import { installSharedCanvas, readUiCanvas } from "../src/surfaces/ui-canvas.ts";
-import { Readable } from "node:stream";
 import { testConfig } from "./support/test-config.ts";
+import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
+import { liveRun, liveRunBinding } from "./support/live-run.ts";
+import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 
 const body = async (r: Response | Promise<Response>): Promise<any> => (await r).json();
 
@@ -21,15 +24,16 @@ const SECRET = "ui-canvas-test-secret-value!".repeat(2);
 const THREAD = "web:U1:canvas";
 
 describe("ui canvas and ui observe", () => {
-  let built: BuiltApp;
+  let built: Core;
   let agentServer: Server;
   let sourceServer: Server;
+  let browserServer: Server;
+  let browserBase: string;
   let agentBase: string;
   let sourceBase: string;
   let sessionId: string;
   const runs = new Map<string, { id: string; status: string; request: { actor: { id: string } } }>([
-    ["run-live", { id: "run-live", status: "running", request: { actor: { id: "U1" } } }],
-    ["run-done", { id: "run-done", status: "done", request: { actor: { id: "U1" } } }],
+    ["run-live", { ...liveRun("U1", THREAD), id: "run-live" }],
   ]);
   const events: SessionStateEvent[] = [];
 
@@ -38,10 +42,13 @@ describe("ui canvas and ui observe", () => {
       {
         actorId: "U1",
         scopeId: scopeId("personal", "U1"),
+        audienceScopeId: scopeId("personal", "U1"),
         aud: CONTROL_PLANE_AUD,
         exp: Date.now() + CAPABILITY_TTL_MS,
-        liveActor: true,
+        internalAudience: true,
+        personAuthority: true,
         surface: "web",
+        ...liveRunBinding("U1"),
         runId: "run-live",
         threadRef: THREAD,
         ...extra,
@@ -76,8 +83,22 @@ describe("ui canvas and ui observe", () => {
       sessionStateBus: built.sessionStateBus,
       runs: { get: async (id: string) => runs.get(id) ?? null } as never,
     };
-    agentServer = createServer(built.app, { signingSecret: SECRET, ...deps });
-    sourceServer = createInsecureTestServer(built.app, deps);
+    agentServer = createServer(built.app, {
+      ...testCore(built),
+      replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+      signingSecret: SECRET,
+      ...deps,
+    });
+    sourceServer = createInsecureTestServer(built.app, { ...testCore(built), ...deps });
+    browserServer = createServer(built.app, {
+      ...testCore(built),
+      replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+      signingSecret: SECRET,
+      ...browserSessionDeps,
+      ...deps,
+    });
+    await new Promise<void>((resolve) => browserServer.listen(0, resolve));
+    browserBase = `http://localhost:${(browserServer.address() as AddressInfo).port}`;
     await new Promise<void>((resolve) => agentServer.listen(0, resolve));
     await new Promise<void>((resolve) => sourceServer.listen(0, resolve));
     agentBase = `http://localhost:${(agentServer.address() as AddressInfo).port}`;
@@ -97,6 +118,7 @@ describe("ui canvas and ui observe", () => {
   after(async () => {
     await new Promise<void>((resolve) => agentServer.close(() => resolve()));
     await new Promise<void>((resolve) => sourceServer.close(() => resolve()));
+    await new Promise<void>((resolve) => browserServer.close(() => resolve()));
   });
 
   it("is off until the ui_canvas flag is enabled for the person", async () => {
@@ -106,13 +128,11 @@ describe("ui canvas and ui observe", () => {
     await built.featureFlags.setEnabled("ui_canvas", scopeId("personal", "U1"), true, "test");
   });
 
-  it("refuses tokens that are not a live web turn", async () => {
-    for (const extra of [{ surface: "slack" }, { liveActor: false }, { triggered: true }, { botActor: true }]) {
+  it("refuses tokens that are not a web turn, and bot work", async () => {
+    for (const extra of [{ surface: "slack" }, { personAuthority: false }, { botActor: true }]) {
       const r = await agent("POST", "/v1/ui/canvas", { html: "x" }, extra as Partial<CapabilityClaims>);
       assert.equal(r.status, 403, JSON.stringify(extra));
     }
-    const ended = await agent("POST", "/v1/ui/canvas", { html: "x" }, { runId: "run-done" });
-    assert.equal(ended.status, 409);
   });
 
   it("writes, updates, pins, replaces and signals only the owner", async () => {
@@ -132,16 +152,6 @@ describe("ui canvas and ui observe", () => {
     assert.deepEqual([event.sessionId, event.participants, event.ui], [sessionId, ["U1"], { kind: "canvas" }]);
   });
 
-  it("installs a shared sidebar file as the always-on canvas", async () => {
-    const file = (body: string) => ({ stream: Readable.from([Buffer.from(body)]) });
-    assert.equal(await installSharedCanvas(built.uiState, "U2", null), "no such file is shared with you");
-    assert.match(String(await installSharedCanvas(built.uiState, "U2", file("{"))), /^not a shared canvas: .*JSON/);
-    assert.match(String(await installSharedCanvas(built.uiState, "U2", file('{"js":1}'))), /must be strings/);
-    await installSharedCanvas(built.uiState, "U2", file('{"html":"<nav/>","js":"1"}'));
-    const live = await readUiCanvas(built.uiState, "U2", "always-on");
-    assert.deepEqual([live?.html, live?.css, live?.js, live?.pinned], ["<nav/>", "", "1", true]);
-  });
-
   it("rejects bad and oversized writes", async () => {
     assert.equal((await agent("POST", "/v1/ui/canvas", { html: 5 })).status, 400);
     assert.equal((await agent("POST", "/v1/ui/canvas", {})).status, 400);
@@ -152,6 +162,8 @@ describe("ui canvas and ui observe", () => {
     const own = await source("GET", `/v1/ui/canvases/${sessionId}?principalId=U1`);
     assert.equal((await body(own)).canvas.html, "<b/>");
     assert.equal((await source("GET", `/v1/ui/canvases/${sessionId}?principalId=U2`)).status, 404);
+    assert.equal((await source("GET", "/v1/ui/canvases/gone?principalId=U1")).status, 404);
+    assert.equal((await source("POST", "/v1/ui/canvases/gone", { principalId: "U1", pinned: true })).status, 404);
     const pin = await source("POST", `/v1/ui/canvases/${sessionId}`, { principalId: "U1", pinned: true });
     assert.equal((await body(pin)).canvas.pinned, true);
     await built.featureFlags.setEnabled("ui_canvas", scopeId("personal", "U1"), false, "test");
@@ -182,9 +194,41 @@ describe("ui canvas and ui observe", () => {
     }
   });
 
-  it("observes only in the person's own conversations", async () => {
-    const shared = await agent("POST", "/v1/ui/observe", {}, { scopeId: scopeId("channel", "C1") });
-    assert.equal(shared.status, 403);
+  it("restricts canvas and observe routes to the person's own web conversations", async () => {
+    await agent("POST", "/v1/ui/canvas", { alwaysOn: true, html: "<p>mine</p>", js: "1" });
+    await seedMembers(built.app, [testMember("U1")]);
+    await seedChannels(built.app, [publicRoom("C1", "shared")]);
+    const t = "web:C1:shared";
+    runs.set("run-shared", { ...liveRun("U1", t), id: "run-shared" });
+    const shared = await built.sessions.getOrCreateByThread(t, "channel", scopeId("channel", "C1"), "s", "web");
+    const calls: ReadonlyArray<[string, string, unknown?]> = [
+      ["POST", "/v1/ui/observe", {}],
+      ...["", "?alwaysOn=true"].flatMap((q): Array<[string, string, unknown?]> => [
+        ["GET", `/v1/ui/canvas${q}`],
+        ["POST", `/v1/ui/canvas${q}`, { html: "<p>x</p>" }],
+        ["DELETE", `/v1/ui/canvas${q}`],
+      ]),
+    ];
+    const signalsBefore = events.length;
+    for (const extra of [
+      { scopeId: scopeId("channel", "C1"), threadRef: t, runId: "run-shared" },
+      { scopeId: scopeId("personal", "U2") },
+      { audienceScopeId: scopeId("channel", "C1") },
+      { threadRef: t, runId: "run-shared" },
+    ])
+      for (const [m, p, d] of calls) {
+        const r = await agent(m, p, d, extra);
+        assert.deepEqual([r.status, (await body(r)).error], [403, "not_private"], `${m} ${p}`);
+      }
+    assert.equal(events.length, signalsBefore);
+    assert.equal((await body(agent("GET", "/v1/ui/canvas?alwaysOn=true"))).canvas.html, "<p>mine</p>");
+    assert.equal((await source("GET", "/v1/ui/canvases/always-on?principalId=U1")).status, 200);
+    await built.uiState.put(uiStateId("U1", `canvas:${shared.id}`), { value: { html: "x", rev: 1 }, updatedAt: 1 });
+    assert.equal((await source("GET", `/v1/ui/canvases/${shared.id}?principalId=U1`)).status, 404);
+    assert.equal((await source("GET", `/v1/ui/canvases/${shared.id}/script.js?principalId=U1&rev=1`)).status, 404);
+    const pin = await source("POST", `/v1/ui/canvases/${shared.id}`, { principalId: "U1", pinned: true });
+    assert.equal(pin.status, 404);
+    await agent("DELETE", "/v1/ui/canvas?alwaysOn=true");
   });
 
   it("returns the snapshot the owner's browser posts back", async () => {
@@ -220,5 +264,68 @@ describe("ui canvas and ui observe", () => {
     await built.uiState.put(uiStateId("U1", "observe:forged"), { value: { runId: "run-other" }, updatedAt: 1 });
     const r = await source("POST", "/v1/ui/observe/forged/result", { principalId: "U1", snapshot: {} });
     assert.equal(r.status, 404);
+  });
+
+  it("serves the signed-in browser its canvas, script at the current revision and pin, and nothing while impersonating", async () => {
+    const browser = (cookie: string, method = "GET", path = "", payload?: unknown) =>
+      fetch(`${browserBase}${path}`, {
+        method,
+        headers: { cookie, origin: browserSessionDeps.portalUrl, "content-type": "application/json" },
+        ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+      });
+    const owner = browserSessionCookie("U1");
+    const rev = (await body(agent("POST", "/v1/ui/canvas", { replace: true, html: "<p/>", js: "canvas.send('hi')" })))
+      .canvas.rev;
+    const read = await browser(owner, "GET", `/api/ui-canvas/${sessionId}`);
+    assert.equal((await body(read)).canvas.js, "canvas.send('hi')");
+    const script = await browser(owner, "GET", `/api/ui-canvas/${sessionId}/script.js?rev=${rev}`);
+    assert.equal(script.status, 200);
+    assert.match(script.headers.get("content-type") ?? "", /^application\/javascript/);
+    assert.equal(script.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(script.headers.get("cache-control"), "no-store");
+    assert.equal(script.headers.get("service-worker-allowed"), null);
+    assert.equal(
+      await script.text(),
+      `((canvas) => {\ncanvas.send('hi')\n})(window.qmUiCanvasTake?.(${JSON.stringify(sessionId)}, ${rev}));\n`,
+    );
+    for (const site of ["cross-site", "same-site"]) {
+      const included = await fetch(`${browserBase}/api/ui-canvas/${sessionId}/script.js?rev=${rev}`, {
+        headers: { cookie: owner, "sec-fetch-site": site, "sec-fetch-dest": "script" },
+      });
+      assert.equal(included.status, 403, site);
+    }
+    for (const h of [{ "service-worker": "script" }, { "sec-fetch-dest": "serviceworker" }] as Record<string, string>[])
+      assert.equal(
+        (
+          await fetch(`${browserBase}/api/ui-canvas/${sessionId}/script.js?rev=${rev}`, {
+            headers: { cookie: owner, "sec-fetch-site": "same-origin", ...h },
+          })
+        ).status,
+        403,
+      );
+    const stale = await browser(owner, "GET", `/api/ui-canvas/${sessionId}/script.js?rev=${rev - 1}`);
+    assert.deepEqual([stale.status, await body(stale)], [409, { error: "stale_revision" }]);
+    assert.equal((await browser(browserSessionCookie("U2"), "GET", `/api/ui-canvas/${sessionId}`)).status, 404);
+    const named = await browser(owner, "POST", `/api/ui-canvas/${sessionId}`, { pinned: true, principalId: "U2" });
+    assert.equal(named.status, 403);
+    const pinned = await browser(owner, "POST", `/api/ui-canvas/${sessionId}`, { pinned: true });
+    assert.equal((await body(pinned)).canvas.pinned, true);
+    assert.equal((await browser(owner, "POST", "/api/ui-canvas/observe/forged", { snapshot: {} })).status, 404);
+    const impersonating = `${browserSessionCookie("admin-alice")}; ${browserImpersonationCookie("admin-alice", "U1")}`;
+    for (const [method, path, payload] of [
+      ["GET", `/api/ui-canvas/${sessionId}`],
+      ["GET", `/api/ui-canvas/${sessionId}/script.js?rev=${rev}`],
+      ["POST", `/api/ui-canvas/${sessionId}`, { dismiss: true }],
+      ["POST", "/api/ui-canvas/observe/forged", { snapshot: {} }],
+    ] as const) {
+      const refused = await browser(impersonating, method, path, payload);
+      assert.deepEqual(
+        [refused.status, await body(refused)],
+        [403, { error: "forbidden", message: "Unavailable while impersonating." }],
+        path,
+      );
+    }
+    assert.equal((await body(agent("GET", "/v1/ui/canvas"))).canvas.pinned, true);
+    await agent("DELETE", "/v1/ui/canvas");
   });
 });

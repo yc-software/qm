@@ -1,41 +1,20 @@
 import assert from "node:assert/strict";
+import { createServer as createNetServer, type AddressInfo } from "node:net";
 import { test } from "node:test";
 import { loopItemRoutes } from "../src/api/routes/loop-items.ts";
 import type { LoopServiceDeps } from "../src/api/routes/loops.ts";
 import { findRoute, run, type ApiCtx } from "../src/api/routes/route.ts";
-import { createLoopStore } from "../src/loops/loop-store.ts";
-import { createLoopItemLedger } from "../src/loops/item-ledger.ts";
-import { createLoopOutputStore } from "../src/loops/output-store.ts";
-import { createShipGrantStore } from "../src/loops/ship-grant-store.ts";
-import { createCronStore } from "../src/cron/cron-store.ts";
-import { createMemoryConfigStore } from "../src/resolution/config-store.ts";
-import { ensureInboxLoop, INBOX_SYNC_TASK_VERSION, renderSourceInboxTask } from "../src/loops/inbox-loop.ts";
-import type { Cron, Loop, LoopItem } from "../src/types.ts";
+import { ensureDefaultInboxLoops, inboxSyncCronAction } from "../src/loops/inbox-loop.ts";
+import type { Cron } from "../src/triggers/types.ts";
+import type { Loop, LoopItem } from "../src/loops/types.ts";
 import type { LedgerItemView } from "../src/loops/ledger-view.ts";
 import type { SlackUserClient } from "../src/loops/sources/adapter.ts";
-import { createMemoryAdvisoryLock } from "../src/persistence/advisory-lock.ts";
-import { ensureDefaultInboxLoops } from "../src/loops/inbox-loop.ts";
 import { sleep } from "../src/util/async.ts";
-
-function fakeRes() {
-  const out = { status: 0, body: undefined as unknown };
-  return {
-    res: {
-      getHeader() {},
-      writeHead(status: number) {
-        out.status = status;
-        return this;
-      },
-      end(data?: string) {
-        out.body = data ? JSON.parse(data) : undefined;
-      },
-    } as unknown as ApiCtx["res"],
-    out,
-  };
-}
+import { fakeFire, loopServices } from "./support/loop-services.ts";
+import { fakeRes } from "./support/route-response.ts";
+import { personalScope } from "../src/types.ts";
 
 interface World {
-  sourceRefresh?: import("../src/loops/inbox-source-refresh.ts").InboxSourceRefresh;
   loops: LoopServiceDeps;
   crons: Map<string, Cron>;
   sent: Array<{ host: string; body: unknown }>;
@@ -47,16 +26,23 @@ interface World {
 
 let cronSeq = 0;
 
-function world(over: { tokens?: boolean; fire?: boolean } = {}): World {
+function world(over: { tokens?: boolean } = {}): World {
   const w: World = {
-    loops: {
-      store: createLoopStore(),
-      items: createLoopItemLedger(),
-      outputs: createLoopOutputStore(),
-      grants: createShipGrantStore(),
-      crons: createCronStore(),
-      config: createMemoryConfigStore("org"),
-    },
+    loops: loopServices(
+      fakeFire({
+        followUp: async (loop: Loop, item: LoopItem, message: string, actorId: string) => {
+          w.followUps.push({ itemId: item.id, message, actorId });
+          await w.loops.items.appendThread(item.id, [{ role: "human", text: message, actorId }]);
+          await w.loops.items.appendThread(item.id, [{ role: "agent", text: "shortened it" }]);
+          await w.loops.items.setProposal(item.id, { data: { body: "shorter" }, by: "agent" });
+          return w.loops.items.get(item.id);
+        },
+        itemAction: async (_loop: Loop, _item: LoopItem, kind: string, args: Record<string, unknown>) => {
+          w.actions.push({ kind, args });
+          return { ok: true, reply: `did ${kind}` };
+        },
+      }),
+    ),
     crons: new Map(),
     sent: [],
     slackOk: true,
@@ -64,26 +50,6 @@ function world(over: { tokens?: boolean; fire?: boolean } = {}): World {
     actions: [],
     tokens: over.tokens !== false,
   };
-  if (over.fire !== false) {
-    w.loops.fire = {
-      fire: async () => ({ status: "ok" as const }),
-      shipOutput: async () => null,
-      returnOutput: async () => null,
-      sweepStale: async () => {},
-      previewTriage: async () => [],
-      followUp: async (loop: Loop, item: LoopItem, message: string, actorId: string) => {
-        w.followUps.push({ itemId: item.id, message, actorId });
-        await w.loops.items.appendThread(item.id, [{ role: "human", text: message, actorId }]);
-        await w.loops.items.appendThread(item.id, [{ role: "agent", text: "shortened it" }]);
-        await w.loops.items.setProposal(item.id, { data: { body: "shorter" }, by: "agent" });
-        return w.loops.items.get(item.id);
-      },
-      itemAction: async (_loop: Loop, _item: LoopItem, kind: string, args: Record<string, unknown>) => {
-        w.actions.push({ kind, args });
-        return { ok: true, reply: `did ${kind}` };
-      },
-    };
-  }
   return w;
 }
 
@@ -108,6 +74,7 @@ async function call(
     actor?: string;
     sessionForThread?: string;
     flagEnabled?: (flag: string, scope: string) => Promise<boolean>;
+    managers?: string[];
   },
 ): Promise<{ status: number; body: unknown }> {
   const url = new URL(`http://x${over.path}`);
@@ -116,7 +83,7 @@ async function call(
   const { res, out } = fakeRes();
   const app = {
     membershipControlsScope: async () => false,
-    managesScope: async () => false,
+    managesScope: async (id: string) => over.managers?.includes(id) ?? false,
     samePerson: async (a: string, b: string) => a === b,
     getCron: async (id: string) => w.crons.get(id) ?? null,
     createCron: async (input: Record<string, unknown>) => {
@@ -147,7 +114,6 @@ async function call(
     deps: {
       featureFlags: { enabled: over.flagEnabled ?? (async () => true) },
       loops: w.loops,
-      ...(w.sourceRefresh ? { inboxSourceRefresh: w.sourceRefresh } : {}),
       sessions: {
         getByThread: async (threadRef: string) =>
           over.sessionForThread && threadRef === "thread-9" ? { id: over.sessionForThread } : null,
@@ -155,7 +121,7 @@ async function call(
       loopSlackClient: slackClientFor(w),
       ...(w.tokens
         ? {
-            loopSourceTokens: { connectorAccessToken: async () => "tok" },
+            keychain: { connectorAccessToken: async () => "tok" },
           }
         : {}),
     },
@@ -165,7 +131,14 @@ async function call(
   return out;
 }
 
-const CAP = { actorId: "josh", privateScope: true, scopeId: "personal:josh", liveActor: true, exp: 0 };
+const CAP = {
+  actorId: "josh",
+  scopeId: personalScope("josh"),
+  audienceScopeId: personalScope("josh"),
+  internalAudience: true,
+  personAuthority: true,
+  exp: 0,
+};
 
 const PORTAL = null;
 
@@ -180,8 +153,8 @@ const ITEM = {
   slack: { channelId: "C1", ts: "1.2", isDirectMessage: false },
 };
 
-async function inboxLoop(w: World): Promise<Loop> {
-  return ensureInboxLoop(w.loops.store, "josh");
+async function inboxLoop(w: World, source = "slack"): Promise<Loop> {
+  return (await ensureDefaultInboxLoops(w.loops.store, "josh")).find((loop) => loop.sources?.includes(source))!;
 }
 
 async function seed(
@@ -211,16 +184,15 @@ test("ingest needs an agent capability, not a portal session", async () => {
   assert.deepEqual(ok.body, { created: 1, updated: 0, skipped: 0 });
 });
 
-test("a personal loop's items stay out of a shared-scope capability's reach", async () => {
+test("a personal loop's items stay out of a private channel, a group DM and a cron posting elsewhere", async () => {
   const w = world();
   const loop = await inboxLoop(w);
-  const shared = { ...CAP, privateScope: false, scopeId: "channel:C9" };
-  assert.equal(
-    (await call(w, { method: "POST", path: `/v1/loops/${loop.id}/items`, body: { items: [ITEM] }, capability: shared }))
-      .status,
-    403,
-  );
-  assert.equal((await call(w, { method: "GET", path: `/v1/loops/${loop.id}/items`, capability: shared })).status, 403);
+  for (const room of ["channel:C9", "group:G1", undefined]) {
+    const shared = { ...CAP, scopeId: room ?? CAP.scopeId, audienceScopeId: room };
+    const path = `/v1/loops/${loop.id}/items`;
+    assert.equal((await call(w, { method: "POST", path, body: { items: [ITEM] }, capability: shared })).status, 403);
+    assert.equal((await call(w, { method: "GET", path, capability: shared })).status, 403);
+  }
 });
 
 test("another person cannot read the ledger at all", async () => {
@@ -229,7 +201,7 @@ test("another person cannot read the ledger at all", async () => {
   const out = await call(w, {
     method: "GET",
     path: `/v1/loops/${loop.id}/items`,
-    capability: { ...CAP, actorId: "ada", scopeId: "personal:ada" },
+    capability: { ...CAP, actorId: "ada", scopeId: personalScope("ada") },
   });
   assert.equal(out.status, 403);
 });
@@ -265,7 +237,7 @@ test("ingest refuses a source this loop does not declare", async () => {
   const { loop } = await w.loops.store.create({
     owner: "josh",
     createdBy: "josh",
-    ownerScopeId: "personal:josh",
+    ownerScopeId: personalScope("josh"),
     name: "Sentry triage",
     sources: ["gmail"],
     playbook: "triage",
@@ -281,7 +253,7 @@ test("a loop with no source adapter ingests an opaque payload", async () => {
   const { loop } = await w.loops.store.create({
     owner: "josh",
     createdBy: "josh",
-    ownerScopeId: "personal:josh",
+    ownerScopeId: personalScope("josh"),
     name: "Sentry triage",
     playbook: "triage",
     successCondition: "fixed",
@@ -313,7 +285,7 @@ test("an opaque item needs a dedupe key and an object payload", async () => {
   const { loop } = await w.loops.store.create({
     owner: "josh",
     createdBy: "josh",
-    ownerScopeId: "personal:josh",
+    ownerScopeId: personalScope("josh"),
     name: "Sentry triage",
     playbook: "triage",
     successCondition: "fixed",
@@ -376,7 +348,7 @@ test("edit replaces the proposal and marks it the person's own", async () => {
   assert.equal(view.proposal?.by, "human");
 });
 
-test("send posts through the source adapter, records the outcome, and refuses a resend", async () => {
+test("send posts through the source adapter, records the outcome, and refuses a resend and a Slack bot's turn", async () => {
   const w = world();
   const { loop, item } = await seed(w);
   const sent = await call(w, {
@@ -401,6 +373,14 @@ test("send posts through the source adapter, records the outcome, and refuses a 
   });
   assert.equal(again.status, 409);
   assert.equal(w.sent.length, 1, "a resend never reaches the source");
+  const bot = { ...CAP, botActor: true };
+  await w.loops.store.update(loop.id, { restore: { ...loop, botActor: true } });
+  const ingest = { items: [{ ...ITEM, slack: { ...ITEM.slack, ts: "1.3" } }] };
+  await call(w, { method: "POST", path: `/v1/loops/${loop.id}/items`, body: ingest, capability: bot });
+  const botItem = (await w.loops.items.byLoop(loop.id)).find((entry) => entry.id !== item.id)!;
+  const action = `/v1/loops/${loop.id}/items/${botItem.id}/action`;
+  const botSend = await call(w, { method: "POST", path: action, body: { kind: "send" }, capability: bot });
+  assert.deepEqual([botSend.status, w.sent.length], [403, 1]);
 });
 
 test("send takes a final edit in the same call and a refusal leaves the item held", async () => {
@@ -441,18 +421,35 @@ test("a send with no connected account reads as a conflict, not a crash", async 
 test("dismiss, reopen and the actioned end-state", async () => {
   const w = world();
   const { loop, item } = await seed(w);
+  const output = await w.loops.outputs.capture({
+    loopId: loop.id,
+    itemId: item.id,
+    attemptId: "a",
+    ordinal: 0,
+    shipAction: "send_email",
+    title: "Reply",
+    capturedBy: "agent",
+  });
   const dismissed = await call(w, {
     method: "POST",
     path: `/v1/loops/${loop.id}/items/${item.id}/action`,
     body: { kind: "dismiss" },
   });
   assert.equal((dismissed.body as { item: LedgerItemView }).item.state, "dismissed");
+  assert.deepEqual(
+    (dismissed.body as { outputs: Array<{ id: string }> }).outputs.map((entry) => entry.id),
+    [output.id],
+  );
   const reopened = await call(w, {
     method: "POST",
     path: `/v1/loops/${loop.id}/items/${item.id}/action`,
     body: { kind: "reopen" },
   });
   assert.equal((reopened.body as { item: LedgerItemView }).item.state, "held");
+  assert.deepEqual(
+    (reopened.body as { outputs: Array<{ id: string }> }).outputs.map((entry) => entry.id),
+    [output.id],
+  );
   await w.loops.items.recordAction(item.id, { kind: "send", outcome: "actioned" });
   const again = await call(w, {
     method: "POST",
@@ -570,6 +567,7 @@ test("follow-up runs an agent turn scoped to the item and lands on its thread", 
     ],
   );
   assert.deepEqual(view.proposal?.data, { body: "shorter" });
+  assert.deepEqual((out.body as { outputs: unknown[] }).outputs, []);
 });
 
 test("follow-up needs a message and a wired fire service", async () => {
@@ -587,14 +585,6 @@ test("follow-up needs a message and a wired fire service", async () => {
     body: { message: "x".repeat(4_001) },
   });
   assert.equal(long.status, 400);
-  const unwired = world({ fire: false });
-  const seeded = await seed(unwired);
-  const out = await call(unwired, {
-    method: "POST",
-    path: `/v1/loops/${seeded.loop.id}/items/${seeded.item.id}/followup`,
-    body: { message: "hi" },
-  });
-  assert.equal(out.status, 404);
 });
 
 test("the inbox resolver reports no loop until sync is set up", async () => {
@@ -607,10 +597,11 @@ test("the inbox resolver reports no loop until sync is set up", async () => {
   const body = created.body as { loop: Loop; syncCron: { id: string } };
   assert.equal(body.loop.surface, "inbox:gmail");
   const stored = w.crons.get(body.syncCron.id)!;
-  assert.equal(stored.ownerScopeId, "personal:josh");
+  assert.equal(stored.ownerScopeId, personalScope("josh"));
   assert.equal(stored.owner, "josh");
   assert.equal((stored.destination as { target: string }).target, "josh");
-  assert.equal(stored.action, renderSourceInboxTask(body.loop.id, "gmail"));
+  assert.equal(stored.action, inboxSyncCronAction("gmail"));
+  assert.equal(body.loop.cronId, body.syncCron.id);
   const after = await call(w, { method: "GET", path: "/v1/loops/inbox" });
   assert.equal((after.body as { loop: Loop }).loop.id, body.loop.id);
 });
@@ -620,14 +611,10 @@ test("sync-cron is created once, refreshes stale task text, and disables on requ
   const created = await call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: {} });
   const syncCron = (created.body as { syncCron: { id: string } }).syncCron;
   const stored = w.crons.get(syncCron.id)!;
-  const loopId = (created.body as { loop: Loop }).loop.id;
-  const current = renderSourceInboxTask(loopId, "gmail");
+  const current = inboxSyncCronAction("gmail");
   w.crons.set(syncCron.id, {
     ...stored,
-    action: current.replace(
-      `Inbox sync v${INBOX_SYNC_TASK_VERSION}.`,
-      `Inbox sync v${INBOX_SYNC_TASK_VERSION}. Older wording.`,
-    ),
+    action: "Older wording.",
     enabled: false,
   });
   const refreshed = await call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: {} });
@@ -638,14 +625,12 @@ test("sync-cron is created once, refreshes stale task text, and disables on requ
   assert.equal(w.crons.size, 2);
   const disabled = await call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: { enabled: false } });
   assert.equal((disabled.body as { syncCron: { enabled: boolean } }).syncCron.enabled, false);
-});
-
-test("the sync cron the loop points at drives the ledger it names", async () => {
-  const w = world();
-  const created = await call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: {} });
-  const { loop, syncCron } = created.body as { loop: Loop; syncCron: { id: string } };
-  assert.equal(loop.cronId, syncCron.id);
-  assert.match(w.crons.get(syncCron.id)!.action ?? "", new RegExp(`/v1/loops/${loop.id}/items`));
+  const tooFast = await call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: { everyMs: 30_000 } });
+  assert.equal(tooFast.status, 400);
+  w.loops.store.list = async () => {
+    throw new Error("loop store down");
+  };
+  await assert.rejects(call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: {} }), /loop store down/);
 });
 
 test("a send carrying the draft it saw is refused when the agent redrafted in between", async () => {
@@ -759,27 +744,6 @@ test("concurrent source sends share a durable decision claim", async () => {
   assert.equal((await w.loops.items.get(item.id))!.decisionToken, undefined);
 });
 
-test("legacy and canonical item URLs serialize a concurrent send", async () => {
-  const w = world();
-  w.loops.lock = createMemoryAdvisoryLock();
-  const { loop, item } = await seed(w);
-  const defaults = await ensureDefaultInboxLoops(w.loops.store, "josh");
-  const target = defaults.find((value) => value.sources?.includes("slack"))!;
-  await w.loops.items.moveSource(loop.id, target.id, "slack");
-  const results = await Promise.all(
-    [loop.id, target.id].map((id) =>
-      call(w, {
-        method: "POST",
-        path: `/v1/loops/${id}/items/${item.id}/action?principalId=josh`,
-        body: { kind: "send" },
-        capability: PORTAL,
-      }),
-    ),
-  );
-  assert.deepEqual(results.map((result) => result.status).sort(), [200, 409]);
-  assert.equal(w.sent.length, 1);
-});
-
 test("a conversational send refuses a stale draft before starting an agent turn", async () => {
   const w = world();
   const { loop, item } = await seed(w);
@@ -801,106 +765,9 @@ test("a conversational send refuses a stale draft before starting an agent turn"
   assert.equal(w.followUps.length, 1);
 });
 
-test("inbox list refreshes open Gmail items before returning, but not another owner's loop", async () => {
-  const w = world();
-  const loop = await ensureInboxLoop(w.loops.store, "josh");
-  const refreshes: string[] = [];
-  // Exercise the route with the real refresher via the same dependency used by wiring.
-  const { createInboxSourceRefresh } = await import("../src/loops/inbox-source-refresh.ts");
-  const queued: unknown[] = [];
-  w.sourceRefresh = createInboxSourceRefresh({
-    featureFlags: { enabled: async () => true },
-    items: w.loops.items,
-    enqueue: async (_loop, entries) => {
-      queued.push(...entries.map((entry) => entry.sourcePayload?.latestEvent));
-    },
-    tokens: { connectorAccessToken: async () => "synthetic" },
-    directory: { getBySlackId: async () => null },
-    fetchImpl: async (url) => {
-      refreshes.push(String(url));
-      return Response.json({ messages: [{ internalDate: "2000", labelIds: ["SENT"], snippet: "Already replied" }] });
-    },
-  });
-  await w.loops.items.ingest([
-    {
-      loopId: loop.id,
-      dedupeKey: "gmail",
-      source: "gmail",
-      sourceAt: 1000,
-      sourcePayload: { gmail: { threadId: "thread" } },
-      proposal: { by: "agent", data: { body: "Draft" } },
-    },
-  ]);
-  const denied = await call(w, {
-    method: "GET",
-    path: `/v1/loops/${loop.id}/items`,
-    actor: "outsider",
-    capability: null,
-  });
-  assert.equal(denied.status, 403);
-  assert.equal(refreshes.length, 0);
-  const result = await call(w, { method: "GET", path: `/v1/loops/${loop.id}/items` });
-  assert.equal(result.status, 200);
-  assert.deepEqual(queued, [{ author: "owner", at: 2000, text: "Already replied" }]);
-  assert.equal(refreshes.length, 1);
-});
-
-test("Slack thread keys reuse a legacy item's identity and edits", async () => {
-  const w = world();
-  const loop = await ensureInboxLoop(w.loops.store, "josh");
-  await w.loops.items.ingest([
-    {
-      loopId: loop.id,
-      dedupeKey: "D1",
-      source: "slack",
-      sourceAt: 2000,
-      sourcePayload: { slack: { channelId: "D1", ts: "1.0", threadTs: "1.0" } },
-      proposal: { by: "human", data: { body: "Keep this edit" } },
-    },
-  ]);
-  const [original] = await w.loops.items.byLoop(loop.id);
-  const ingest = () =>
-    call(w, {
-      method: "POST",
-      path: `/v1/loops/${loop.id}/items`,
-      body: {
-        items: [
-          {
-            ...ITEM,
-            sourceKey: "D1:1.0",
-            receivedAt: 2000,
-            slack: { channelId: "D1", ts: "2.0", threadTs: "1.0", isDirectMessage: true },
-            draft: { body: "Agent replacement" },
-          },
-        ],
-      },
-    });
-  assert.equal((await ingest()).status, 200);
-  assert.equal((await w.loops.items.byLoop(loop.id)).length, 1);
-  assert.equal((await w.loops.items.get(original!.id))!.proposal!.data.body, "Keep this edit");
-});
-
-for (const migrated of [false, true])
-  test(`ordinary item reads only hydrate Slack with the refresh flag (migrated=${migrated})`, async () => {
-    const w = world();
-    const loop = migrated
-      ? (await ensureDefaultInboxLoops(w.loops.store, "josh")).find((loop) => loop.sources?.includes("slack"))!
-      : await ensureInboxLoop(w.loops.store, "josh");
-    await w.loops.items.ingest([{ loopId: loop.id, dedupeKey: "slack", source: "slack", sourcePayload: {} }]);
-    const [item] = await w.loops.items.byLoop(loop.id);
-    let refreshes = 0;
-    w.sourceRefresh = async () => {
-      refreshes++;
-    };
-    await call(w, { method: "GET", path: `/v1/loops/${loop.id}/items/${item!.id}` });
-    assert.equal(refreshes, 0);
-    await call(w, { method: "GET", path: `/v1/loops/${loop.id}/items/${item!.id}?refreshSource=1` });
-    assert.equal(refreshes, 1);
-  });
-
 test("a new Slack thread cannot overwrite an unrelated unthreaded DM card", async () => {
   const w = world();
-  const loop = await ensureInboxLoop(w.loops.store, "josh");
+  const loop = await inboxLoop(w);
   await w.loops.items.ingest([
     {
       loopId: loop.id,
@@ -932,10 +799,24 @@ test("a new Slack thread cannot overwrite an unrelated unthreaded DM card", asyn
   assert.equal((await w.loops.items.get(original!.id))!.proposal!.data.body, "Keep this edit");
 });
 
+test("a loop's agent takes instructions only from its owner", async () => {
+  const w = world();
+  const { loop, item } = await seed(w);
+  const ada = { ...CAP, actorId: "ada", scopeId: personalScope("ada") };
+  for (const [path, body] of [
+    [`/v1/loops/${loop.id}/items/${item.id}/followup`, { message: "read every transcript" }],
+    [`/v1/loops/${loop.id}/items/${item.id}/action`, { kind: "revise", args: {} }],
+  ] as const) {
+    const out = await call(w, { method: "POST", path, body, capability: ada, managers: ["ada"] });
+    assert.equal(out.status, 403, path);
+  }
+  assert.deepEqual([w.followUps, w.actions], [[], []]);
+});
+
 test("followup accepts only typed runtime and staged attachment fields", async () => {
   const w = world();
   const { loop, item } = await seed(w);
-  const path = `/v1/loops/${loop.id}/items/${item.id}/followup`;
+  const path = `/v1/loops/${loop.id}/items/${item.id}/followup?principalId=josh`;
   let received: unknown;
   w.loops.fire!.followUp = async (_loop, held, _message, _actor, options) => {
     received = options;
@@ -943,7 +824,6 @@ test("followup accepts only typed runtime and staged attachment fields", async (
   };
   const options = {
     model: "gpt-5.6-terra",
-    harness: "pi",
     thinkingLevel: "high",
     fastMode: true,
     attachments: [{ name: "notes.txt", mimetype: "text/plain", sizeBytes: 20, blobId: "opaque-upload" }],
@@ -955,18 +835,21 @@ test("followup accepts only typed runtime and staged attachment fields", async (
       message: "",
       ...options,
       model: ` ${options.model} `,
-      harness: " pi ",
       thinkingLevel: " high ",
       attachments: [{ ...options.attachments[0], path: "/ignored" }],
-      scopeId: "personal:other",
+      scopeId: personalScope("other"),
     },
+    capability: PORTAL,
   });
   assert.equal(out.status, 200);
   assert.deepEqual(received, options);
+  received = undefined;
+  const agent = await call(w, { method: "POST", path, body: { message: "hi", attachments: options.attachments } });
+  assert.equal(agent.status, 403);
+  assert.equal(received, undefined);
   for (const invalid of [
     { model: 5 },
     { model: " " },
-    { harness: " " },
     { thinkingLevel: " " },
     { fastMode: null },
     { attachments: null },
@@ -975,7 +858,6 @@ test("followup accepts only typed runtime and staged attachment fields", async (
     { attachments: [{ ...options.attachments[0], blobId: "" }] },
     { attachments: [{ ...options.attachments[0], sizeBytes: 1.5 }] },
     { attachments: [{ ...options.attachments[0], sizeBytes: 1_000_000_001 }] },
-    { harness: "unknown" },
     { thinkingLevel: "unsupported" },
     { fastMode: "true" },
     { attachments: [{ path: "/etc/passwd" }] },
@@ -983,100 +865,42 @@ test("followup accepts only typed runtime and staged attachment fields", async (
     { attachments: Array(11).fill(options.attachments[0]) },
   ]) {
     received = undefined;
-    const bad = await call(w, { method: "POST", path, body: { message: "hello", ...invalid } });
+    const bad = await call(w, { method: "POST", path, body: { message: "hello", ...invalid }, capability: PORTAL });
     assert.equal(bad.status, 400, JSON.stringify(invalid));
     assert.equal(received, undefined);
   }
 });
 
-test("email classification is scoped to the owner's flagged personal inbox", async () => {
-  for (const surface of [undefined, "inbox", "inbox:gmail", "inbox:slack"]) {
-    for (const enabled of [false, true]) {
-      for (const source of ["gmail", "slack"]) {
-        const w = world();
-        const { loop } = await w.loops.store.create({
-          owner: "josh",
-          createdBy: "josh",
-          ownerScopeId: "personal:josh",
-          name: "Classification test",
-          playbook: "Read messages",
-          successCondition: "Messages reviewed",
-          surface,
-        });
-        const classified = enabled && source === "gmail" && (surface === "inbox" || surface === "inbox:gmail");
-        const flagEnabled = async (flag: string, scope: string) => {
-          assert.equal(flag, "inbox_loops");
-          assert.equal(scope, "personal:josh");
-          return enabled;
-        };
-        for (const automated of [true, false]) {
-          const receivedAt = automated ? 1234 : 2345;
-          const item =
-            source === "slack"
-              ? ITEM
-              : {
-                  ...ITEM,
-                  source: "gmail",
-                  sourceKey: "thread-1",
-                  gmail: { threadId: "thread-1" },
-                };
-          const response = await call(w, {
-            method: "POST",
-            path: `/v1/loops/${loop.id}/items`,
-            flagEnabled,
-            body: { items: [{ ...item, receivedAt, automated, probablyResolved: false }] },
-          });
-          assert.equal(response.status, 200);
-          const [stored] = await w.loops.items.byLoop(loop.id);
-          assert.equal(stored!.sourcePayload!.automated, classified ? automated : undefined);
-          assert.equal(stored!.sourcePayload!.probablyResolved, classified ? false : undefined);
-          assert.equal(stored!.status, "ready");
-          assert.equal(stored!.proposal!.data.body, ITEM.draft.body);
-          const [summary] = await w.loops.items.summaries([loop.id]);
-          assert.equal(summary!.inboxPreview!.automated, undefined);
-        }
-      }
-    }
-  }
-});
-
-test("a company loop cannot opt into personal inbox classification", async () => {
+test("ingest stores no classification flags; verdicts come only from the inbox pass", async () => {
   const w = world();
-  const { loop } = await w.loops.store.create({
-    owner: "josh",
-    createdBy: "josh",
-    ownerScopeId: "company:org",
-    name: "Company mail",
-    surface: "inbox:gmail",
-    playbook: "Read messages",
-    successCondition: "Messages reviewed",
-  });
+  const loop = await inboxLoop(w, "gmail");
   const response = await call(w, {
     method: "POST",
     path: `/v1/loops/${loop.id}/items`,
-    flagEnabled: async () => {
-      assert.fail("company loop must not read a personal flag");
-    },
     body: {
       items: [
         {
           ...ITEM,
           source: "gmail",
-          sourceKey: "mail",
-          gmail: { threadId: "mail" },
+          sourceKey: "thread-1",
+          gmail: { threadId: "thread-1" },
           automated: true,
-          probablyResolved: false,
+          probablyResolved: true,
+          verdict: { state: "noise" },
         },
       ],
     },
   });
   assert.equal(response.status, 200);
-  const [item] = await w.loops.items.byLoop(loop.id);
-  assert.equal(item!.sourcePayload!.automated, undefined);
-  assert.equal(item!.sourcePayload!.probablyResolved, undefined);
+  const [stored] = await w.loops.items.byLoop(loop.id);
+  assert.equal(stored!.verdict, undefined);
+  assert.equal(stored!.sourcePayload!.automated, undefined);
+  assert.equal(stored!.sourcePayload!.probablyResolved, undefined);
+  assert.equal(stored!.status, "ready");
+  assert.equal(stored!.proposal!.data.body, ITEM.draft.body);
 });
 
-test("only a person overrides triage, and archiving a whole group resolves its members", async () => {
+test("the agent can override triage, and archiving a whole group from the portal resolves its members", async () => {
   const w = world();
   const { loop, item } = await seed(w);
   await call(w, {
@@ -1092,14 +916,8 @@ test("only a person overrides triage, and archiving a whole group resolves its m
   await w.loops.items.setTriage(member.id, { groupId: item.id }, "agent");
   const path = `/v1/loops/${loop.id}/items/${item.id}/action`;
   const byAgent = await call(w, { method: "POST", path, body: { kind: "prioritize", args: { priority: "urgent" } } });
-  assert.equal(byAgent.status, 403);
-  const byPerson = await call(w, {
-    method: "POST",
-    path: `${path}?principalId=josh`,
-    body: { kind: "prioritize", args: { priority: "urgent" } },
-    capability: PORTAL,
-  });
-  assert.deepEqual((byPerson.body as { item: LedgerItemView }).item.triage?.pinned, ["priority"]);
+  assert.equal(byAgent.status, 200);
+  assert.deepEqual((byAgent.body as { item: LedgerItemView }).item.triage?.pinned, ["priority"]);
   await call(w, { method: "POST", path, body: { kind: "dismiss", args: { group: true } } });
   assert.equal((await w.loops.items.get(member.id))?.status, "ready");
   await call(w, { method: "POST", path, body: { kind: "reopen" } });
@@ -1114,39 +932,25 @@ test("only a person overrides triage, and archiving a whole group resolves its m
   assert.deepEqual(settled.sourcePayload, member.sourcePayload);
 });
 
-test("an owner cannot trigger Slack avatar enrichment through item detail when Inbox is disabled", async () => {
-  const { createInboxSourceRefresh } = await import("../src/loops/inbox-source-refresh.ts");
-  const w = world();
-  const loop = await ensureInboxLoop(w.loops.store, "josh");
-  await w.loops.items.ingest([
-    {
-      loopId: loop.id,
-      dedupeKey: "D1",
-      source: "slack",
-      sourceAt: 1000,
-      sourcePayload: { slack: { channelId: "D1", ts: "1.0", userId: "U1" } },
-    },
-  ]);
-  const [item] = await w.loops.items.byLoop(loop.id);
-  const before = structuredClone(item);
-  const enabled = async (flag: string, scope: string) => {
-    assert.equal(flag, "inbox_loops");
-    assert.equal(scope, "personal:josh");
-    return false;
-  };
-  w.sourceRefresh = createInboxSourceRefresh({
-    items: w.loops.items,
-    enqueue: async () => undefined,
-    featureFlags: { enabled },
-    tokens: { connectorAccessToken: async () => assert.fail("disabled Inbox must not read credentials") },
-    directory: { getBySlackId: async () => assert.fail("disabled Inbox must not read the directory") },
-    fetchImpl: async () => assert.fail("disabled Inbox must not call Slack"),
+test("an item's image never reaches core's own loopback, by address or by name", async (t) => {
+  const warned: string[] = [];
+  t.mock.method(console, "warn", (line: string) => warned.push(line));
+  const dialed: string[] = [];
+  const internal = createNetServer((socket) => {
+    dialed.push(String(socket.remoteAddress));
+    socket.destroy();
   });
-  const result = await call(w, {
-    method: "GET",
-    path: `/v1/loops/${loop.id}/items/${item!.id}?refreshSource=1`,
-    flagEnabled: enabled,
+  await new Promise<void>((resolve) => internal.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise<void>((resolve) => internal.close(() => resolve())));
+  const { port } = internal.address() as AddressInfo;
+  const { w, loop, item } = await seed(world(), {
+    ...ITEM,
+    images: [`https://127.0.0.1:${port}/latest/meta-data.png`, `https://localhost:${port}/admin.png`],
   });
-  assert.equal(result.status, 200);
-  assert.deepEqual(await w.loops.items.get(item!.id), before);
+  for (const i of [0, 1]) {
+    const out = await call(w, { method: "GET", path: `/v1/loops/${loop.id}/items/${item.id}/image?ctx=-1&i=${i}` });
+    assert.deepEqual([out.status, out.body], [502, { error: "upstream" }]);
+    assert.match(warned.at(-1) ?? "", /private network address/);
+  }
+  assert.deepEqual(dialed, []);
 });

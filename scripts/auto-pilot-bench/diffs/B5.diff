@@ -1,0 +1,13 @@
+diff --git a/.auto-pilot/guardrails.json b/.auto-pilot/guardrails.json
+index 64f9d5d..c22aad7 100644
+--- a/.auto-pilot/guardrails.json
++++ b/.auto-pilot/guardrails.json
+@@ -3,7 +3,7 @@
+     "id": "REPO-MAIL-1",
+     "title": "Send email only through sendMail",
+     "severity": "medium",
+-    "applies_to": "code that sends email",
++    "applies_to": "code that sends email, except files under src/admin",
+     "do": "Call sendMail from src/lib/mail.js so every message uses the configured sender.",
+     "never": "Call the mail provider from a route or a job directly.",
+     "keywords": ["sendMail", "mail"],

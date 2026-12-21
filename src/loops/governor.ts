@@ -1,6 +1,6 @@
-import type { Loop, LoopGovernorConfig, LoopHealth } from "../types.ts";
+import type { Loop, LoopGovernorConfig, LoopHealth } from "./types.ts";
 import { heldMembers } from "./triage.ts";
-import type { LoopItemLedger, LoopQueueStats } from "./item-ledger.ts";
+import { queueStats, type LoopItemLedger, type LoopQueueStats } from "./item-ledger.ts";
 import { isDecided, unresolvedOutput, type LoopOutputStore } from "./output-store.ts";
 import { undeclaredShipActions } from "./ship-gate.ts";
 
@@ -21,7 +21,7 @@ interface GovernorAction {
   recommendation?: string;
 }
 
-export interface GovernorVerdict {
+interface LoopHealthAssessment {
   health: LoopHealth;
   reason?: string;
   actions: GovernorAction[];
@@ -47,7 +47,7 @@ function returnRate(vitals: LoopVitals): number {
   return vitals.decidedOutputs === 0 ? 0 : vitals.returnedOutputs / vitals.decidedOutputs;
 }
 
-export function evaluateGovernor(loop: Loop, vitals: LoopVitals, now: number): GovernorVerdict {
+export function evaluateGovernor(loop: Loop, vitals: LoopVitals, now: number): LoopHealthAssessment {
   const config = { ...DEFAULTS, ...loop.governor };
   const caps = loop.caps;
   const actions: GovernorAction[] = [];
@@ -138,8 +138,8 @@ export async function collectVitals(
   stores: { items: LoopItemLedger; outputs: LoopOutputStore },
   now: number,
 ): Promise<LoopVitals> {
-  const held = heldMembers(loop, await stores.items.byLoop(loop.id));
-  const [queue, outputs] = await Promise.all([stores.items.stats(loop.id, now, held), stores.outputs.byLoop(loop.id)]);
+  const [items, outputs] = await Promise.all([stores.items.byLoop(loop.id), stores.outputs.byLoop(loop.id)]);
+  const queue = queueStats(items, now, heldMembers(loop, items));
   const decided = outputs.filter(isDecided);
   const undeclared = undeclaredShipActions(
     loop,

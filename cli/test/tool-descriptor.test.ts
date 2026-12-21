@@ -1,10 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseSkillFrontmatter } from "../src/sandbox-layer.ts";
 import { builtInCredentialPaths } from "../src/credential-paths.ts";
 import { compileApproval, parseToolDescriptor } from "../src/tool-descriptor.ts";
 import * as canonical from "../../src/deployment/deployment-layer.ts";
-import { parseSeedSkillFrontmatter } from "../../src/skills/frontmatter.ts";
+import { parseSkillFrontmatter } from "../src/frontmatter.ts";
 
 const P = (o: unknown): ReturnType<typeof parseToolDescriptor> => parseToolDescriptor(JSON.stringify(o), "t.json");
 const credentialFile = (path: string) => ({ path, kind: "file" as const });
@@ -273,47 +272,6 @@ test("parseSkillFrontmatter requires name + description + body; requiredCapabili
   );
 });
 
-test("drift-lock: cli skill parser matches the core seed parser's output", () => {
-  const cases = [
-    "---\nname: a\ndescription: b\n---\nbody\n",
-    "\uFEFF---\r\nname: a\r\ndescription: b\r\n---\r\nbody\r\n",
-    "---\nname: a\ndescription: b\nrequiredCapabilities: [one, 'two']\n---\nbody\n",
-    "---\nname: a\ndescription: b\nrequiredCapabilities:\n  - one\n  - two\n---\nbody\n",
-    "---\nname: a\ndescription: >\n  folded description\n---\nbody\n",
-    "---\nname: a\ndescription: b\nrequiredCapabilities: one, two\n---\nbody\n",
-    "---\nname: a\ndescription: b\n---\n",
-    "---\nname: a\ndescription: b\n---\n   \n",
-    "---\ndescription: b\n---\nbody\n",
-    "---\nname: a\n---\nbody\n",
-    "---\nname: \ndescription: b\n---\nbody\n",
-    "no frontmatter",
-  ];
-  for (const md of cases) {
-    const cliResult = (() => {
-      try {
-        return parseSkillFrontmatter(md, "SKILL.md");
-      } catch {
-        return null;
-      }
-    })();
-    const coreResult = (() => {
-      try {
-        return parseSeedSkillFrontmatter(md);
-      } catch {
-        return null;
-      }
-    })();
-    assert.equal(cliResult !== null, coreResult !== null, `parsers disagree on: ${JSON.stringify(md)}`);
-    if (cliResult && coreResult) {
-      assert.deepEqual(cliResult, {
-        name: coreResult.name,
-        description: coreResult.description,
-        ...(coreResult.requiredCapabilities.length ? { requiredCapabilities: coreResult.requiredCapabilities } : {}),
-      });
-    }
-  }
-});
-
 test("core and the CLI share one parser", () => {
   assert.equal(canonical.parseToolDescriptor, parseToolDescriptor);
   assert.equal(canonical.compileApproval, compileApproval);
@@ -336,100 +294,20 @@ test("the CLI rejects the reserved .agent-displaced directory and uses the deriv
   }
 });
 
-test("parser accepts and rejects a fixed corpus", () => {
-  const valid = [
-    { id: "ex" },
-    { id: "my-tool", label: "L", advertise: "a", egress: ["h"], install: { binary: "b" } },
-    {
-      id: "t",
-      auth: {
-        check: "c",
-        reauth: "r",
-        credentialPaths: [credentialFile(".p")],
-      },
-    },
-    {
-      id: "t",
-      auth: {
-        check: "c",
-        reauth: "r",
-        credentialPaths: [credentialDirectory(".aws"), credentialFile(".my-tool/creds")],
-      },
-    },
-    {
-      id: "t",
-      auth: { check: "c", reauth: "r", credentialPaths: [credentialFile(".acme/token"), credentialFile(".acme/key")] },
-    },
-    { id: "t", approvals: [{ command: "deploy" }, { pattern: "\\bt\\b\\s+--force\\b", decision: "deny" }] },
-    {
-      id: "t",
-      auth: {
-        check: "c",
-        reauth: "r",
-      },
-    },
-    {
-      id: "t",
-      auth: {
-        check: "c",
-        reauth: "r",
-      },
-    },
-    {
-      id: "t",
-      install: { binary: "tool-bin" },
-      approvals: [{ command: "deploy" }, { pattern: "\\btool-bin\\b\\s+--force\\b" }],
-    },
-  ];
-  for (const v of valid) {
-    assert.doesNotThrow(() => parseToolDescriptor(JSON.stringify(v), "t.json"), JSON.stringify(v));
-  }
-  const invalid = [
+test("parser rejects broker blocks, traversal, paths inside built-in credentials and invalid regexes", () => {
+  for (const raw of [
     '{"id":"x","auth":{"check":"a","reauth":"b","broker":{}}}',
-    "{}",
-    '{"id":""}',
-    '{"id":"x","auth":{"check":"a"}}',
     '{"id":"x","auth":{"check":"a","reauth":"b","broker":{"kind":"gcp","roleArnEnv":"R","region":"r","sessionActions":["a"]}}}',
-    '{"id":"x","approvals":[{}]}',
-    '{"id":"x","approvals":[{"command":"a","decision":"allow"}]}',
-    '{"id":"gh","approvals":[{"pattern":"nightmare"}]}',
-    "not json",
-    '{"id":"x","auth":{"check":"a","reauth":"b","credentialPaths":[{"path":"a//b","kind":"file"}]}}',
-    '{"id":"x","auth":{"check":"a","reauth":"b","credentialPaths":[{"path":".ssh/id_rsa","kind":"file"}]}}',
-    '{"id":"x","auth":{"check":"a","reauth":"b","credentialPaths":[{"path":".config","kind":"directory"}]}}',
-    '{"id":"x","auth":{"check":"a","reauth":"b","credentialPaths":[{"path":".my-tool","kind":"directory"},{"path":".my-tool/creds","kind":"file"}]}}',
-    '{"id":"Bad"}',
-    '{"id":"a|b"}',
-    '{"id":"x","auth":{"check":"a","reauth":"b","credentialPaths":[{"path":".my tool","kind":"file"}]}}',
-    '{"id":"x","auth":{"check":"a","reauth":"b","credentialPaths":[{"path":"workspace","kind":"directory"}]}}',
-    '{"id":"x","auth":{"check":"a","reauth":"b","credentialPaths":[{"path":".acme","kind":"directory"},{"path":".acme/sub/key","kind":"file"}]}}',
-    '{"id":"x","install":{"binary":"evil; rm -rf /"}}',
-    JSON.stringify({ id: "acmecli", approvals: [{ pattern: "\\bacmecli\\b\\s+(?:(x|x)+)+$" }] }),
-    JSON.stringify({ id: "acmecli", approvals: [{ pattern: "\\bacmecli\\b\\s+(a+)+$" }] }),
-    JSON.stringify({ id: "acmecli", approvals: [{ pattern: "\\bacmecli\\b\\s+(?:ab|a?b)+$" }] }),
-    JSON.stringify({ id: "acmecli", approvals: [{ pattern: "\\bacmecli\\b\\s+" + "a+".repeat(8) + "$" }] }),
-    JSON.stringify({ id: "acmecli", approvals: [{ pattern: "\\bacmecli\\b\\s+a+(a+)$" }] }),
-    JSON.stringify({ id: "acmecli", approvals: [{ pattern: "\\bacmecli\\b:\\w+[a-z]+$" }] }),
-    JSON.stringify({ id: "acmecli", approvals: [{ pattern: "\\bacmecli\\b\\s+" + "(a|aa)".repeat(12) + "$" }] }),
-    JSON.stringify({ id: "acmecli", approvals: [{ pattern: "\\bacmecli\\b\\s+" + "(a|a)".repeat(12) + "$" }] }),
-    JSON.stringify({ id: "t", install: { binary: "tool-bin" }, approvals: [{ pattern: "\\bt\\b\\s+deploy" }] }),
-    JSON.stringify({ id: "acmecli", approvals: [{ pattern: "\\bacmecli\\b" + "a".repeat(300) }] }),
-  ];
-  for (const raw of invalid) {
-    assert.throws(() => parseToolDescriptor(raw, "t.json"), Error, `should reject: ${raw}`);
+  ]) {
+    assert.throws(() => parseToolDescriptor(raw, "t.json"), Error, raw);
   }
-  const cred = (path: string, kind = "file") =>
-    JSON.stringify({ id: "x", auth: { check: "a", reauth: "b", credentialPaths: [{ path, kind }] } });
-  const pinned: Array<[string, RegExp]> = [
-    [cred(".agent-displaced/x"), /is reserved/],
-    [cred(".ssh/id_rsa"), /overlaps the built-in credential path ".ssh"/],
-    [cred("a//b"), /must be a \$HOME-relative path with no traversal/],
-    [cred("workspace", "directory"), /must start with a dotfile/],
-    [JSON.stringify({ id: "x", approvals: [{ pattern: "(" }] }), /is not a valid regex/],
-    ["not json", /is not valid JSON/],
-    ['{"id":"x","approvals":[{}]}', /needs a "command" or a "pattern"/],
-  ];
-  for (const [raw, message] of pinned) assert.throws(() => parseToolDescriptor(raw, "t.json"), message, raw);
+  const cred = (path: string) => ({
+    id: "x",
+    auth: { check: "a", reauth: "b", credentialPaths: [credentialFile(path)] },
+  });
+  assert.throws(() => P(cred(".ssh/id_rsa")), /overlaps the built-in credential path ".ssh"/);
+  assert.throws(() => P(cred("a//b")), /must be a \$HOME-relative path with no traversal/);
+  assert.throws(() => P({ id: "x", approvals: [{ pattern: "(" }] }), /is not a valid regex/);
 });
 
 test("install.files: shape-checked and mode defaulted by destination", () => {

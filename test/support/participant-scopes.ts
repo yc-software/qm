@@ -1,19 +1,17 @@
 import assert from "node:assert/strict";
 import type { ScopeId, SpawnMeta } from "../../src/types.ts";
 import type { SessionStore } from "../../src/sessions/session-store.ts";
+import { personalScope } from "../../src/types.ts";
 
-async function appendUser(store: SessionStore, sessionId: string, scope: ScopeId, text: string): Promise<void> {
-  const { lease } = await store.acquireLease(sessionId);
-  assert.ok(lease);
-  await store.append(lease, { type: "user", payload: { text }, scopeLabel: scope });
-  await store.releaseLease(lease);
+async function appendUser(store: SessionStore, sessionId: string, text: string): Promise<void> {
+  await store.append({ sessionId }, { kind: "UserMessage", text });
 }
 
 export async function assertLateJoinerScopes(store: SessionStore, prefix: string): Promise<void> {
   const scope = `channel:${prefix}-C1` as ScopeId;
   const session = await store.getOrCreateByThread(`slack:${prefix}-C1:1`, "channel", scope, "eng");
   await store.addParticipant(session.id, `${prefix}-early`);
-  await appendUser(store, session.id, scope, "before the late joiner");
+  await appendUser(store, session.id, "before the late joiner");
   await store.addParticipant(session.id, `${prefix}-late`);
 
   const [early] = await store.participantScopes(`${prefix}-early`);
@@ -23,28 +21,21 @@ export async function assertLateJoinerScopes(store: SessionStore, prefix: string
     (await store.getForParticipant(session.id, `${prefix}-early`))?.lastActivityAt,
     "a scope's recency is its newest session's user activity",
   );
-  assert.deepEqual(await store.participantScopes(`${prefix}-late`), [
-    { scopeId: scope, channelName: "eng", sessionCount: 0, lastActivityAt: null },
-  ]);
-  assert.equal((await store.getForParticipant(session.id, `${prefix}-late`))?.hasEntries, false);
-
-  await appendUser(store, session.id, scope, "after the late joiner");
   const [late] = await store.participantScopes(`${prefix}-late`);
-  assert.equal(late?.sessionCount, 1, "the late joiner counts the session once it has something they can see");
+  assert.equal(late?.sessionCount, 1, "a late joiner counts a session whose content predates them");
+  assert.equal((await store.getForParticipant(session.id, `${prefix}-late`))?.hasEntries, true);
 }
 
 export async function assertLeanListing(store: SessionStore, prefix: string): Promise<void> {
   const me = `${prefix}-U1`;
-  const personal = `personal:${me}` as ScopeId;
+  const personal = personalScope(me) as ScopeId;
   const channel = `channel:${prefix}-C1` as ScopeId;
   const spawnMeta = {
     surface: "web",
     conversation: { kind: "dm", threadRef: `web:${me}:root`, audience: [] },
     actor: { id: me, type: "internal" },
   } as unknown as SpawnMeta;
-  const child = await store.getOrCreateByThread(`subagent:${prefix}-root:1`, "dm", personal, undefined, "web", [
-    { name: "screenshot", description: "Take a screenshot", inputSchema: { type: "object" } },
-  ]);
+  const child = await store.getOrCreateByThread(`subagent:${prefix}-root:1`, "dm", personal, undefined, "web");
   await store.setSpawnMeta(child.id, spawnMeta);
   await store.addParticipant(child.id, me, "Child task");
   const empty = await store.getOrCreateByThread(`web:${me}:empty`, "dm", personal);
@@ -57,7 +48,6 @@ export async function assertLeanListing(store: SessionStore, prefix: string): Pr
   const listed = (await store.listByParticipant(me)).find((session) => session.id === child.id);
   assert.equal(listed?.title, "Child task");
   assert.equal(listed?.spawnMeta, undefined);
-  assert.equal(listed?.clientTools, undefined);
   assert.ok((await store.getForParticipant(child.id, me))?.spawnMeta, "a single session read keeps spawn metadata");
 
   const scopes = new Map((await store.participantScopes(me)).map((scope) => [scope.scopeId, scope]));

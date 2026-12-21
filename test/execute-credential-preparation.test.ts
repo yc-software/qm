@@ -1,7 +1,8 @@
+import { testTenant } from "./support/test-tenant.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createToolContext, type CommandCredential, type ToolContextDeps } from "../src/tools/primitives.ts";
-import { createAgentTools } from "../src/harness/agent-tools.ts";
+import { createAgentTools } from "../src/agent/agent-tools.ts";
 import type { ExecOptions, Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
 import { scopeId } from "../src/types.ts";
 
@@ -18,12 +19,14 @@ function context(events: string[], credentials: CommandCredential[], extra: Part
     },
   } as unknown as Sandbox;
   const ctx = createToolContext({
+    tenant: testTenant,
     sandbox,
     async provision() {
       events.push("provision");
       return handle;
     },
-    layers: [{ scopeId: scopeId("personal", "credential-tester"), mountPath: "", mode: "rw" }],
+    writableScopeId: scopeId("personal", "credential-tester"),
+    readOnlyScopeIds: [],
     commandPolicy() {
       events.push("policy");
       return { mode: "denylist", rules: [] };
@@ -31,7 +34,6 @@ function context(events: string[], credentials: CommandCredential[], extra: Part
     authorizeCommand: () => false,
     commandCredentials: credentials,
     grantedHandles: [],
-    workspace: {} as never,
     deploy: {} as never,
     acl: {} as never,
     createdBy: "credential-tester",
@@ -263,51 +265,6 @@ test("background jobs with private credentials start on their own job computer",
   assert.ok(!events.includes("scratch") && !events.includes("resource"));
 });
 
-test("replay returns cached masked bytes without resolving a consumed single-use credential", async () => {
-  let stored: string | undefined;
-  let available = true;
-  let resolutions = 0;
-  const events: string[] = [];
-  const extra: Partial<ToolContextDeps> = {
-    runId: "once-replay",
-    attempt: 1,
-    ledger: {
-      begin: async () => (stored === undefined ? { cached: false } : { cached: true, output: stored }),
-      record: async (_run, _attempt, _index, output) => {
-        stored = output;
-      },
-    } as ToolContextDeps["ledger"],
-    resolveCommandCredentials: async () => {
-      resolutions++;
-      return available
-        ? [
-            {
-              handle: "single",
-              resolve: async () => ({
-                env: [{ key: "TOKEN", value: "synthetic-secret" }],
-                singleUse: true,
-                commit: async () => {
-                  available = false;
-                },
-              }),
-            },
-          ]
-        : [];
-    },
-    sandbox: {
-      run: async () => ({ stdout: "value=synthetic-secret", stderr: "", code: 0, timedOut: false }),
-    } as unknown as Sandbox,
-  };
-  const first = await context(events, [], extra).ctx.execute("print token", { credentials: ["single"] });
-  assert.equal(first.stdout, "value=<redacted:credential>");
-  assert.ok(!stored?.includes("synthetic-secret"));
-  events.length = 0;
-  const replay = await context(events, [], extra).ctx.execute("print token", { credentials: ["single"] });
-  assert.deepEqual(replay, first);
-  assert.equal(resolutions, 1);
-  assert.deepEqual(events, []);
-});
-
 test("the model and transcript see when a command moved to the scratch computer", async () => {
   const entries: Array<Record<string, unknown>> = [];
   let available = true;
@@ -319,7 +276,10 @@ test("the model and transcript see when a command moved to the scratch computer"
   });
   const execute = createAgentTools({
     current: ctx,
-    emit: (entry) => void entries.push(entry.payload as Record<string, unknown>),
+    emit: async (item) => {
+      entries.push({ ...item.body, isError: item.isError });
+      return undefined;
+    },
     scopeLabel: scopeId("channel", "room"),
   })[0]!;
   const run = (params: Record<string, unknown>) =>

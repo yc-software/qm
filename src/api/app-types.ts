@@ -1,14 +1,23 @@
+import type { MergeQuestionStore } from "../auto-pilot/merge-questions.ts";
+import type { ReviewStore } from "../auto-pilot/review.ts";
+import type { AskReviewer } from "../auto-pilot/service.ts";
+import type { PersonaHandover } from "../personas/persona-handover.ts";
+import type { Tenant } from "../tenants/context.ts";
+import type { PersonaService } from "../personas/persona-service.ts";
 import type { TeamStore } from "../teams/teams.ts";
+import type { CronScriptTrial } from "../cron/script.ts";
 import type { ExternalSlackPolicies } from "../resolution/external-slack.ts";
 import type { Mailer } from "../../plugins/chassis/src/resend.ts";
-import type { DeploymentInvitation } from "../deploy/email-access.ts";
+import type { AppInvitation } from "../deploy/email-access.ts";
+import type { SeededApp } from "../deploy/seeded-apps.ts";
 import type { AdmittedWork } from "../util/admitted-work.ts";
-import type { EventBus } from "../util/event-bus.ts";
+import type { EventBus, SubscribeOptions } from "../util/event-bus.ts";
 import type { RunStreamEvent } from "../runs/run-stream-events.ts";
 import type { ResourceSearchStore, ResourceSearchHit } from "../search/resource-search.ts";
 import type { ModelOverlayStore } from "../model/model-overlay-store.ts";
 import type { SwarmService } from "../swarms/swarm-service.ts";
 import type {
+  CommandApprovalGrant,
   DeliveryProvenance,
   Grant,
   PendingApproval,
@@ -17,17 +26,22 @@ import type {
   Principal,
   ScopeId,
   Session,
-  SessionEntry,
   TurnRequest,
   TurnResult,
   TurnRuntime,
 } from "../types.ts";
-import type { OutgoingAttachment } from "../types.ts";
-import type { SecurityScreenProbe } from "../security/security-screener.ts";
 import type { Readable } from "node:stream";
-import { type FileArtifact, type FileArtifactStore, type ListOwnedOptions } from "../files/file-artifact-store.ts";
+import {
+  fileEtag,
+  type FileArtifact,
+  type FileArtifactStore,
+  type ListOwnedOptions,
+} from "../files/file-artifact-store.ts";
+import type { ByteRange } from "../files/durable-byte-store.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
-import type { SessionStore, TranscriptEntry } from "../sessions/session-store.ts";
+import type { UserStore } from "../identity/user-store.ts";
+import type { SessionSearchRoom, SessionStore, TranscriptItem } from "../sessions/session-store.ts";
+import type { Item } from "../sessions/items.ts";
 import { type Sandbox } from "../sandbox/sandbox.ts";
 import type { ProcessRegistry } from "../processes/process-registry.ts";
 import type { MonitorStore } from "../monitors/monitor-store.ts";
@@ -37,13 +51,10 @@ import type { Run, RunDeliveryState, RunStore } from "../runs/run-store.ts";
 import type { GoalView, ReasoningBlock, TurnStream } from "../runs/turn-stream.ts";
 import type { SessionStateBus, SessionStateEvent } from "../runs/session-state-bus.ts";
 import type { LedgerEventBus, OwnedLedgerEvent } from "../loops/ledger-events.ts";
-import type { SubscribeOptions } from "../util/event-bus.ts";
 import type { RunActivityEntry, RunActivityStore } from "../runs/run-activity-store.ts";
-import type { RunSignal, RunSignalStore } from "../runs/run-signal-store.ts";
-import type { ModelGateway } from "../model/model-gateway.ts";
-import type { ModelCredentialStore } from "../model/model-credential-store.ts";
+import type { RunSignal, RunSignalStore, SteerResult } from "../runs/run-signal-store.ts";
+import type { CustomProviderStore, ModelCredentialStore } from "../model/model-credential-store.ts";
 import type { UserModelCredentialStore } from "../model/user-model-credential-store.ts";
-import type { CustomProviderStore } from "../model/custom-provider-store.ts";
 import type { McpServerStore } from "../mcp/mcp-server-store.ts";
 import type { McpToolService } from "../mcp/mcp-tool-service.ts";
 import type { AclStore } from "../acl/acl-store.ts";
@@ -53,12 +64,13 @@ import type { SkillPackFetcher } from "../skills/pack-fetcher.ts";
 import { type IngestPlan, type ImportResult } from "../skills/ingest.ts";
 import { type SkillBundleStore } from "../skills/skill-bundle-store.ts";
 import type { AuditLog } from "../audit/audit-log.ts";
-import type { CapabilityClaims } from "../auth/capability-token.ts";
+import type { CapabilityClaims, ScopeAuthorizationClaims } from "../auth/capability-token.ts";
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import { type AdminService } from "../admin/admin-service.ts";
 import type { CronStore, CreateCronInput, CronPatch } from "../cron/cron-store.ts";
+import type { WatchCheck } from "../auto-pilot/pull-watch.ts";
 import type { CronFireRecord } from "../cron/fire-store.ts";
-import type { WebhookStore, WebhookEvent, CreateWebhookInput } from "../webhooks/webhook-store.ts";
+import type { WebhookStore, WebhookEvent, CreateWebhookInput, WebhookPatch } from "../webhooks/webhook-store.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import type {
   ChannelMembership,
@@ -70,17 +82,10 @@ import type {
   GroupMembership,
   RecipientResolution,
 } from "../directory/directory-store.ts";
-import type {
-  Cron,
-  CronFireLogEntry,
-  CronFireNote,
-  Delivery,
-  Destination,
-  SurfaceContextQuery,
-  SurfaceContextRequest,
-  SurfaceContextResult,
-  Webhook,
-} from "../types.ts";
+import type { Delivery, Destination, OutgoingAttachment } from "../types.ts";
+import type { Cron, CronFireLogEntry, CronFireNote, CronOrigin, TriggerBase, Webhook } from "../triggers/types.ts";
+import type { ReachResolution, ReachTarget } from "../reach/reach.ts";
+import type { SurfaceContextQuery, SurfaceContextRequest, SurfaceContextResult } from "../reach/reach.ts";
 import type {
   ActiveThread,
   CachedMessage,
@@ -89,68 +94,80 @@ import type {
   ReadMessagesOpts,
   SearchOpts,
   SurfaceCache,
+  SurfaceSource,
 } from "../surface-cache/surface-cache.ts";
-import { type BotPolicy, type ChannelPolicy, type ChannelPolicyStore } from "../surface-cache/channel-policy-store.ts";
+import { type TriggerBot, type ChannelPolicy, type ChannelPolicyStore } from "../surface-cache/channel-policy-store.ts";
 import { type AmbientDecision } from "../surface-cache/ambient-judge.ts";
+import type { SurfaceRegistry } from "../surfaces/registry.ts";
 import type { AmbientJudgmentStore } from "../surface-cache/ambient-judgment-store.ts";
 import type { AckEmojiPickStore } from "../surface-cache/ack-emoji-pick-store.ts";
-import type { Deployment } from "../deploy/deploy-store.ts";
+import { isPublicApp, lentConnectors, type PublishedApp, type AppDraft } from "../deploy/deploy-store.ts";
 import type { DeploymentLayerRuntime } from "../deployment/load-layer.ts";
-import { type ArtifactHome, type ArtifactType } from "./artifact-share.ts";
+import { type ArtifactHome, type ArtifactType, type ShareAccess, type SkillEditor } from "./artifact-share.ts";
+import type { ResourceKind } from "../acl/resource-ref.ts";
 import type {
   DeployService,
   DeployInput,
   RedeployInput,
   Reach,
   ReachOptions,
-  DeploymentGrantee,
+  AppGrantee,
+  AppActor,
+  SigningAppActor,
 } from "../deploy/deploy-service.ts";
 import { type DurableMap } from "../persistence/durable-map.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { Environment, EnvironmentAttachment, EnvironmentStore } from "../environments/environment-store.ts";
 import type { ModelProviderAvailability } from "../model/pi-models.ts";
-import type { RuntimeChoice } from "../harness/harness.ts";
-import { type ReachOpts, type ReachResolution, type ReachTarget } from "../reach/reach.ts";
-import { type Project, type ProjectStore } from "../projects/project-store.ts";
-import type { SearchHit } from "../search/core-search.ts";
+import type { RuntimeChoice } from "../agent/agent.ts";
+import type { Icon } from "../util/icon.ts";
+import type { ManagedGroups, SharedChats } from "../sessions/shared-chat.ts";
+import type { CoreSearch } from "../search/core-search.ts";
+import type { ErrorLog } from "../admin/error-log.ts";
 
-interface DeploymentVersionView {
+interface AppVersionView {
   version: number;
   createdAt: number;
   commit?: string;
   parentCommit?: string;
 }
 
-export interface DeploymentView {
+export interface AppView {
   id: string;
   ownerScopeId: ScopeId;
   createdBy: string;
   createdInScope?: ScopeId;
   name?: string;
   displayName?: string;
+  icon?: Icon;
   currentVersion: number;
   appliedVersion?: number;
-  status: Deployment["status"];
+  status: PublishedApp["status"];
   alwaysOn?: boolean;
   embedAncestors?: string[];
+  thumbnailAt?: number;
+  connectors?: string[];
   public: boolean;
   lastAccessAt?: number;
   createdAt?: number;
   updatedAt?: number;
-  versions: DeploymentVersionView[];
+  versions: AppVersionView[];
 }
 
-export interface ViewerDeployment extends DeploymentView {
+export interface ViewerApp extends AppView {
   permission: Permission;
+  webUrl?: string;
+  gitUrl?: string;
 }
 
-export function deploymentView(d: Deployment): DeploymentView {
+export function appView(d: PublishedApp): AppView {
   const versions = d.versions.map(({ version, createdAt, commit, parentCommit }) => ({
     version,
     createdAt,
     ...(commit ? { commit } : {}),
     ...(parentCommit ? { parentCommit } : {}),
   }));
+  const connectors = lentConnectors(d);
   return {
     id: d.id,
     ownerScopeId: d.ownerScopeId,
@@ -158,12 +175,15 @@ export function deploymentView(d: Deployment): DeploymentView {
     ...(d.createdInScope ? { createdInScope: d.createdInScope } : {}),
     ...(d.name ? { name: d.name } : {}),
     ...(d.displayName ? { displayName: d.displayName } : {}),
+    ...(d.icon ? { icon: d.icon } : {}),
     currentVersion: d.currentVersion,
     ...(d.appliedVersion !== undefined ? { appliedVersion: d.appliedVersion } : {}),
     status: d.status,
     ...(d.alwaysOn ? { alwaysOn: true } : {}),
     ...(d.embedAncestors?.length ? { embedAncestors: d.embedAncestors } : {}),
-    public: d.public === true,
+    ...(d.thumbnailAt !== undefined ? { thumbnailAt: d.thumbnailAt } : {}),
+    ...(connectors.length ? { connectors } : {}),
+    public: isPublicApp(d),
     ...(d.lastAccessAt !== undefined ? { lastAccessAt: d.lastAccessAt } : {}),
     ...(versions[0] ? { createdAt: versions[0].createdAt } : {}),
     ...(versions.at(-1) ? { updatedAt: versions.at(-1)!.createdAt } : {}),
@@ -171,8 +191,10 @@ export function deploymentView(d: Deployment): DeploymentView {
   };
 }
 interface ReachNowInput {
+  tenant: Tenant;
   senderId: string;
   senderScope: ScopeId;
+  sessionId?: string;
   text?: string;
   recipient?: string;
   channel?: string;
@@ -182,7 +204,9 @@ interface ReachNowInput {
   attachments?: OutgoingAttachment[];
   react?: { messageTs: string; emoji: string };
   delete?: { messageTs: string };
+  edit?: { messageTs: string };
   currentDestination?: Destination;
+  turn?: { surface?: string; liveReplies?: boolean };
 }
 export type ReachNowResult =
   | {
@@ -200,20 +224,48 @@ export type ReachNowResult =
       candidates?: Array<Record<string, string>>;
     };
 
-export type VisibleCron = Cron & { scopeName?: string };
+export interface CronCopy {
+  id: string;
+  owner: string;
+  status: "on" | "paused" | "edited";
+  deliversTo?: string;
+}
 
-export type ProjectView = Project & {
-  scopeId: ScopeId;
-  members: Array<{ principalId: string; displayName: string; avatarUrl?: string; viaChannel?: boolean }>;
-};
+export type VisibleCron = Cron & { scopeName?: string; copies?: CronCopy[]; sharedBy?: string };
 
-type ProjectViewMutation =
-  | { status: "ok"; project: ProjectView; changed: boolean }
-  | { status: "not_found" | "forbidden" | "invalid_member" | "invalid_name" | "invalid_channel" | "channel_in_use" };
+export type CronEditor = Pick<CapabilityClaims, "actorId" | "runId" | "botActor">;
 
-interface DeploymentGitUrl {
+export type SessionViewer = Pick<CapabilityClaims, "actorId" | "botActor"> | CapabilityClaims;
+
+export interface ChatMembers {
+  members: Array<{ principalId: string; displayName: string; avatarUrl?: string; owner?: true }>;
+  canAdd: boolean;
+  canRemove: boolean;
+}
+
+type ChatMembersMutation =
+  | { status: "ok"; chat: ChatMembers | null }
+  | { status: "confirm_audience"; gains: Array<{ principalId: string; displayName: string }> }
+  | { status: "not_found" | "forbidden" | "invalid_member" };
+
+export interface AppGitUrl {
   url: string;
   permission: "read" | "write";
+}
+
+export type AppGitCaller = Pick<CapabilityClaims, "actorId" | "botActor" | "ephemeral"> | CapabilityClaims;
+
+export interface AppGitUrlOptions {
+  secret: string;
+  baseUrl: string;
+  ttlMs?: number;
+}
+
+interface AppGitAccessScope {
+  scopeId?: ScopeId;
+  scopeVersion?: string;
+  botActor?: true;
+  attestedRoomActor?: true;
 }
 
 interface SessionBackgroundView {
@@ -249,6 +301,17 @@ interface TranscriptWindow {
   beforeSeq?: number;
 }
 
+export type ScopePinResult =
+  | { status: "ok"; scopeId: ScopeId; sessionId: string; pinned: boolean }
+  | { status: "invalid"; message: string }
+  | { status: "forbidden" | "not_found" };
+
+export interface ScopePinsView {
+  scopeId: ScopeId;
+  canPin: boolean;
+  sessions: Session[];
+}
+
 export interface SessionPinView {
   id: string;
   text?: string;
@@ -272,15 +335,33 @@ export interface SessionSearchHit {
   snippet: string;
   createdAt: number;
   archived?: boolean;
+  score?: number;
+  chatMatches?: number;
 }
 
 export interface App {
+  tenantFor: import("../tenants/lookup.ts").TenantLookup["tenantFor"];
   swarms?: SwarmService;
-  turn(req: TurnRequest, replay?: { signalDedupKey: string }): Promise<TurnResult>;
-  getApproval(requestId: string, viewer?: string): Promise<(PendingApprovalRecord & { requestId: string }) | null>;
-  subscribeSessionStates(cb: (event: SessionStateEvent) => void, opts?: SubscribeOptions): () => void;
-  subscribeLedgerEvents(cb: (event: OwnedLedgerEvent) => void, opts?: SubscribeOptions): () => void;
-  listSessionApprovals(sessionId: string, viewer: string): Promise<PendingApproval[]>;
+  personas?: PersonaService;
+  personaHandover?: PersonaHandover;
+  turn(req: TurnRequest, replay?: { signalDedupKey: string }, queue?: RunStore["enqueue"]): Promise<TurnResult>;
+  getApproval(
+    requestId: string,
+    viewer?: string,
+  ): Promise<
+    | (Omit<PendingApprovalRecord, "call" | "classifiedAttachments" | "allowedInputBy" | "cardBatch"> & {
+        batch?: PendingApproval[];
+        requestId: string;
+        grantCovers?: string;
+        grantCaution?: string;
+        executesOnApprove?: boolean;
+        call?: PendingApproval["call"];
+      })
+    | null
+  >;
+  subscribeSessionStates(cb: (event: SessionStateEvent) => void | Promise<void>, opts?: SubscribeOptions): () => void;
+  subscribeLedgerEvents(cb: (event: OwnedLedgerEvent) => void | Promise<void>, opts?: SubscribeOptions): () => void;
+  listSessionApprovals(tenant: Tenant, sessionId: string, viewer: string): Promise<PendingApproval[]>;
   pendingApprovalForThread(threadRef: string, viewer?: string): Promise<TurnResult | null>;
   subscribeRun(runId: string, listener: (event: RunStreamEvent) => void, onResync?: () => void): () => void;
   syncRunStream(runId: string, offset: number, reasoning: Record<string, number>): void;
@@ -296,6 +377,8 @@ export interface App {
       seq: number | null;
       text: string;
       createdAt: number;
+      speakerId?: string;
+      speaker?: string;
       attachments?: Array<{ name: string; mimetype: string; sizeBytes: number }>;
     };
     goal?: GoalView;
@@ -314,8 +397,7 @@ export interface App {
     startedAt: number | null;
     finishedAt: number | null;
   } | null>;
-  getRunToolEntries(runId: string, viewer?: string, afterSeq?: number): Promise<SessionEntry[]>;
-  stopConversation(threadRef: string, viewer?: string): Promise<boolean>;
+  getRunToolItems(runId: string, viewer?: string, afterSeq?: number): Promise<Item[]>;
   activeRunForThread(
     threadRef: string,
     viewer?: string,
@@ -328,37 +410,33 @@ export interface App {
   ): Promise<{ edited: boolean; reason?: string }>;
   withdrawRun(runId: string, viewer?: string): Promise<{ withdrawn: boolean; reason?: string }>;
   signalRun(
+    tenant: Tenant,
     runId: string,
-    signal: RunSignal,
+    signal: RunSignal & { tree?: boolean; remark?: boolean },
     viewer?: string,
-  ): Promise<{ accepted: boolean; reason?: string; replayed?: boolean }>;
+  ): Promise<{ accepted: boolean; reason?: string; why?: string; queuedRunId?: string; replayed?: boolean }>;
   replayOrphanedRunSignals(runId: string): Promise<void>;
+  steerRun(run: Run, signal: RunSignal): Promise<SteerResult>;
+  resolveDedupedSteer(dedupeKey: string, threadRef: string): Promise<SteerResult | { mismatch: true } | undefined>;
   getSession(
     sessionId: string,
     window?: TranscriptWindow,
-  ): Promise<{ session: Session; entries: TranscriptEntry[]; earlierEntries?: number; pins?: SessionPinView[] } | null>;
+  ): Promise<{ session: Session; items: TranscriptItem[]; earlierItems?: number; pins?: SessionPinView[] } | null>;
   getSessionForViewer(
     sessionId: string,
-    principalId: string,
+    viewer: SessionViewer,
     window?: TranscriptWindow,
   ): Promise<{
     session: Session;
-    entries: TranscriptEntry[];
-    earlierEntries?: number;
+    items: TranscriptItem[];
+    earlierItems?: number;
     pins?: SessionPinView[];
     goal?: GoalView;
     runtime?: TurnRuntime;
+    latestPromptAt?: number;
   } | null>;
-  canViewSessionSnapshot(
-    sessionId: string,
-    principalId: string,
-    visibility: { minSeq: number; maxSeq: number; minCreatedAt: number; maxCreatedAt: number },
-  ): Promise<boolean>;
-  getSessionEntryForViewer(
-    sessionId: string,
-    principalId: string,
-    seq: number,
-  ): Promise<{ entry: SessionEntry } | null>;
+  canViewSessionSnapshot(sessionId: string, principalId: string): Promise<boolean>;
+  getSessionItemForViewer(sessionId: string, principalId: string, seq: number): Promise<{ item: Item } | null>;
   pinConversationItem(
     threadRef: string,
     addedBy: string,
@@ -366,21 +444,30 @@ export interface App {
   ): Promise<PinItemResult>;
   listConversationPins(threadRef: string, reader: string): Promise<SessionPinView[] | null>;
   unpinConversationItem(threadRef: string, pinId: string): Promise<boolean | null>;
-  listSessions(principalId: string): Promise<Session[]>;
+  listSessions(viewer: SessionViewer): Promise<Session[]>;
   listSessionPage(principalId: string, query: SessionPageQuery): Promise<SessionPageResult>;
+  sessionTails(
+    principalId: string,
+    ids: string[],
+  ): Promise<Array<{ id: string; preview: TranscriptItem[]; hasEarlier: boolean }>>;
+  botOverview(tenant: Tenant, principalId: string, query: { surface?: string }): Promise<Session[]>;
+  sideChats(principalId: string, sessionId: string): Promise<Session[] | null>;
+  expandSideChat(principalId: string, sessionId: string): Promise<Session | null>;
   sessionChildren(principalId: string, sessionId: string): Promise<Session[] | null>;
   sessionRow(principalId: string, ref: { id?: string; threadRef?: string }): Promise<Session | null>;
+  sessionRows(principalId: string, ids: readonly string[]): Promise<Session[]>;
   searchResources(
+    tenant: Tenant,
     principalId: string,
     query: string,
   ): Promise<{ hits: ResourceSearchHit[]; failed: string[]; limited: string[] }>;
-  searchConversations: App["search"];
-  searchSessions(principalId: string, query: string, limit?: number): Promise<SessionSearchHit[]>;
-  search(
+  searchConversations: CoreSearch["search"];
+  searchSessions(
+    viewer: Pick<CapabilityClaims, "actorId" | "botActor">,
     query: string,
-    principals: readonly Principal[],
-    limit?: number,
-  ): Promise<{ hits: SearchHit[]; failedBackends: string[] }>;
+    opts?: { limit?: number; titlesOnly?: boolean; room?: SessionSearchRoom; shared?: boolean; signal?: AbortSignal },
+  ): Promise<SessionSearchHit[]>;
+  search: CoreSearch["search"];
   sessionBackground(sessionId: string, viewer: string): Promise<SessionBackgroundView | null>;
   readSessionBackgroundOutput(
     sessionId: string,
@@ -389,15 +476,9 @@ export interface App {
     sinceCursor: number,
   ): Promise<SessionBackgroundOutput | null>;
   listContexts(principalId: string): Promise<ContextSummary[]>;
-  listProjects(principalId: string): Promise<ProjectView[]>;
-  createProject(principalId: string, name: string): Promise<ProjectView | null>;
-  addProjectMember(id: string, principalId: string, memberId: string): Promise<ProjectViewMutation>;
-  removeProjectMember(id: string, principalId: string, memberId: string): Promise<ProjectViewMutation>;
-  setProjectSlackChannel(id: string, principalId: string, channel: string | null): Promise<ProjectViewMutation>;
-  renameProject(id: string, principalId: string, name: string): Promise<ProjectViewMutation>;
   updateSession(
     sessionId: string,
-    principalId: string,
+    viewer: SessionViewer,
     patch: {
       title?: string | null;
       archived?: boolean;
@@ -405,44 +486,191 @@ export interface App {
       color?: string | null;
       readAt?: number;
     },
+    tenant: Tenant,
   ): Promise<Session | null>;
+  listScopePins(
+    tenant: Tenant,
+    scopeId: ScopeId,
+    viewer: SessionViewer,
+    opts?: { limit?: number },
+  ): Promise<ScopePinsView | null>;
+  listScopePinsBatch(
+    tenant: Tenant,
+    scopes: readonly ScopeId[],
+    viewer: SessionViewer,
+  ): Promise<Map<ScopeId, Session[]>>;
+  pinScopeSession(tenant: Tenant, scopeId: ScopeId, sessionId: string, viewer: SessionViewer): Promise<ScopePinResult>;
+  unpinScopeSession(
+    tenant: Tenant,
+    scopeId: ScopeId,
+    sessionId: string,
+    viewer: SessionViewer,
+  ): Promise<ScopePinResult>;
   regenerateTitle(sessionId: string, principalId: string): Promise<{ title: string | null } | null>;
+  suggestNextPrompt(
+    tenant: Tenant,
+    sessionId: string,
+    principalId: string,
+  ): Promise<{ suggestion: string | null } | null>;
   detachSession(sessionId: string, principalId: string): Promise<{ detached: true } | null>;
+  clearMainChat(tenant: Tenant, sessionId: string, principalId: string): Promise<{ cleared: boolean } | null>;
   cancelSessionGoal(
     sessionId: string,
     principalId: string,
   ): Promise<{ cancelled: true } | { cancelled: false; reason: "no_open_goal" | "busy" } | null>;
-  spawnSession(principalId: string, opts: { scopeId: ScopeId; title?: string }): Promise<{ session: Session } | null>;
+  resumeSessionGoal(
+    sessionId: string,
+    principalId: string,
+  ): Promise<{ resumed: true; goal: GoalView } | { resumed: false; reason: "no_open_goal" | "busy" } | null>;
+  spawnSession(
+    principalId: string,
+    opts: { scopeId: ScopeId; title?: string; threadRef?: string },
+  ): Promise<{ session: Session } | null>;
+  deleteSession(
+    tenant: Tenant,
+    sessionId: string,
+    principalId: string,
+    signOff: (summary: string) => Promise<boolean>,
+  ): Promise<"deleted" | "not_found" | "in_flight" | "held">;
   discardSession(sessionId: string, principalId: string): Promise<boolean>;
+  deleteEphemeralSession(
+    tenant: Tenant,
+    threadRef: string,
+    principalId: string,
+  ): Promise<{ deleted: true } | { deleted: false; reason: "not_found" | "in_flight" }>;
+  purgeExpiredEphemeralSessions(cutoffMs: number, opts?: { deadline?: number; stop?: () => boolean }): Promise<number>;
+  sessionParticipants(sessionId: string, principalId: string): Promise<ChatMembers | null>;
+  suggestedPeople(tenant: Tenant, principalId: string, limit: number): Promise<DirectoryMember[]>;
+  addSessionParticipants(
+    tenant: Tenant,
+    sessionId: string,
+    principalId: string,
+    memberIds: readonly string[],
+    audience?: readonly string[],
+  ): Promise<ChatMembersMutation>;
+  removeSessionParticipant(
+    tenant: Tenant,
+    sessionId: string,
+    principalId: string,
+    memberId: string,
+  ): Promise<ChatMembersMutation>;
+  entersSharedChat(threadRef: string): Promise<boolean>;
   forkSession(
     sessionId: string,
     principalId: string,
-    opts?: { upToSeq?: number },
-  ): Promise<{ session: Session; entries: SessionEntry[] } | null>;
-  listFilesForViewer(principalId: string, opts?: ListOwnedOptions, inScope?: ScopeId): Promise<FileListPage>;
+    opts?: { upToSeq?: number; sideChat?: { entrySeq: number; quote: string; occurrence: number } },
+  ): Promise<{ session: Session; items: Item[] } | null>;
+  listFilesForViewer(
+    tenant: Tenant,
+    principalId: string,
+    opts?: ListOwnedOptions,
+    inScope?: ScopeId,
+    ownScopeBotWork?: boolean,
+    capability?: CapabilityClaims | null,
+    withEtag?: boolean,
+  ): Promise<FileListPage>;
   uploadFileForViewer(
+    tenant: Tenant,
     principalId: string,
     input: { scopeId?: ScopeId; name: string; mimetype?: string; data: AsyncIterable<Uint8Array> },
   ): Promise<FileListItem | null>;
-  listScopeResources(principalId: string, scope: ScopeId): Promise<ScopeResources | null>;
+  editFileForViewer(
+    tenant: Tenant,
+    id: string,
+    principalId: string,
+    ifMatch: string | undefined,
+    impersonatedBy?: string,
+    verifySession?: () => Promise<boolean>,
+  ): Promise<
+    | FileEditRefusal
+    | ((data: AsyncIterable<Uint8Array>) => Promise<{ file: FileListItem; etag: string } | FileEditRefusal>)
+  >;
+  listScopeResources(tenant: Tenant, principalId: string, scope: ScopeId): Promise<ScopeResources | null>;
+  loopAdministration(
+    actor: Pick<CapabilityClaims, "actorId" | "botActor">,
+    loops: readonly Pick<TriggerBase, "owner" | "ownerScopeId" | "botActor">[],
+    scopeManagers?: boolean,
+  ): Promise<boolean[]>;
+  cronAdministration(
+    tenant: Tenant,
+    actor: Pick<CapabilityClaims, "actorId" | "botActor">,
+    crons: readonly Cron[],
+  ): Promise<boolean[]>;
   managesScope(principalId: string, scope: ScopeId): Promise<boolean>;
   currentScopeMembers(scope: ScopeId): Promise<Principal[] | undefined>;
   isCurrentSharedScopeMember(principalId: string, scope: ScopeId): Promise<boolean>;
   isOpenScopeMember(principalId: string, scope: ScopeId): Promise<boolean>;
   membershipControlsScope(scope: ScopeId): Promise<boolean>;
-  authorizesCapabilityScope(
-    claims: Pick<CapabilityClaims, "actorId" | "scopeId" | "scopeVersion" | "botActor" | "liveActor" | "members">,
+  roomAudience(
+    capability: CapabilityClaims,
+  ): Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean }>;
+  canReadRoomSession(session: Session, capability: CapabilityClaims, members: readonly Principal[]): Promise<boolean>;
+  authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean>;
+  authorizesAudienceScope(capability: CapabilityClaims, roomScope: ScopeId): Promise<boolean>;
+  sharedResourceForViewer(
+    tenant: Tenant,
+    resource: { ownerScopeId: ScopeId; ref: string },
+    principalId: string,
+    capability?: CapabilityClaims | null,
   ): Promise<boolean>;
-  openFileForViewer(id: string, principalId: string): Promise<OpenedFile | null>;
-  grant(g: Grant): Promise<void>;
-  revokeGrant(ownerScopeId: ScopeId, ref: string, granteeScopeId: ScopeId, revokedBy: string): Promise<void>;
-  promoteSkill(id: string, targetScopeId: ScopeId, actorId: string, liveActor: boolean): Promise<Skill>;
+  sharedRefsForViewer(
+    tenant: Tenant,
+    kind: ResourceKind,
+    principalId: string,
+    capability?: CapabilityClaims | null,
+  ): Promise<{ ownerScopeId: ScopeId; id: string }[]>;
+  fileForViewer(
+    tenant: Tenant,
+    id: string,
+    principalId: string,
+    ownScopeBotWork: boolean,
+    capability?: CapabilityClaims | null,
+    withEtag?: boolean,
+  ): Promise<FileListItem | null>;
+  openFileForViewer(
+    tenant: Tenant,
+    id: string,
+    principalId: string,
+    ownScopeBotWork: boolean,
+    range?: (sizeBytes: number, etag: string) => ByteRange | undefined,
+    capability?: CapabilityClaims | null,
+    withEditing?: boolean,
+  ): Promise<OpenedFile | null>;
+  fileOpenerForViewer(
+    tenant: Tenant,
+    principalId: string,
+    ownScopeBotWork: boolean,
+    capability?: CapabilityClaims | null,
+    preloadIds?: readonly string[],
+    roomAudience?: () => Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }>,
+  ): ((
+    id: string,
+    range?: (sizeBytes: number, etag: string) => ByteRange | undefined,
+  ) => Promise<OpenedFile | null>) & {
+    canView(id: string): Promise<boolean>;
+  };
+  grant(tenant: Tenant, g: Grant, opts?: { notify?: boolean }): Promise<void>;
+  revokeGrant(
+    tenant: Tenant,
+    ownerScopeId: ScopeId,
+    ref: string,
+    granteeScopeId: ScopeId,
+    revokedBy: string,
+  ): Promise<void>;
+  grantees(tenant: Tenant, ownerScopeId: ScopeId, ref: string): Promise<ShareAccess[]>;
+  promoteSkill(id: string, targetScopeId: ScopeId, actorId: string, personAuthority: boolean): Promise<Skill>;
   belongsToScope(principalId: string, scope: ScopeId): Promise<boolean>;
+  belongsToScopes(tenant: Tenant, principalId: string, scopes: readonly ScopeId[]): Promise<Map<ScopeId, boolean>>;
+  isOrgAdmin(principalId: string): Promise<boolean>;
+  administersScope(principalId: string, scope: ScopeId): Promise<boolean>;
   canManageArtifactHome(homeScopeId: ScopeId, createdBy: string, principalId: string): Promise<boolean>;
   artifactGrantPermission(ownerScopeId: ScopeId, ref: string, principalId: string): Promise<Permission | null>;
-  getArtifactHome(type: ArtifactType, idOrName: string): Promise<ArtifactHome | null>;
-  moveArtifactHome(type: ArtifactType, id: string, toScope: ScopeId, movedBy: string): Promise<void>;
-  getSoul(scopeId: ScopeId): {
+  getArtifactHome(tenant: Tenant, type: ArtifactType, idOrName: string): Promise<ArtifactHome | null>;
+  moveArtifactHome(tenant: Tenant, type: ArtifactType, id: string, toScope: ScopeId, movedBy: string): Promise<void>;
+  getSoul(
+    scopeId: ScopeId,
+    reader: { actorId: string; ownScopeBotWork: boolean },
+  ): {
     scopeId: ScopeId;
     soul: string | null;
     soulVersion: number;
@@ -455,27 +683,34 @@ export interface App {
     scopeId: ScopeId,
     content: string,
     actorId: string,
-    opts?: { allowSharedScope?: boolean; expectedVersion?: number },
+    opts?: { botActor?: boolean; expectedVersion?: number; sessionId?: string },
   ): Promise<number>;
-  createCron(input: CreateCronInput): Promise<Cron>;
+  createCron(input: CreateCronInput, trial?: CronScriptTrial, watchCheck?: WatchCheck): Promise<Cron>;
+  delegatedWatchOrigin(claims: CapabilityClaims): Promise<string | undefined | null>;
   getCron(id: string): Promise<Cron | null>;
-  listCrons(): Promise<Cron[]>;
-  listCronsForViewer(principalId: string): Promise<{ owned: Cron[]; visible: VisibleCron[] }>;
-  updateCron(id: string, patch: CronPatch): Promise<Cron | null>;
-  deleteCron(id: string): Promise<void>;
+  listCrons(ids?: readonly string[]): Promise<Cron[]>;
+  scopedCrons(scope: ScopeId, id?: string): Promise<Cron[]>;
+  listCronsForViewer(principalId: string): Promise<{ owned: VisibleCron[]; visible: VisibleCron[] }>;
+  shareCron(id: string, recipient: string, by: string): Promise<{ copy: Cron; existed: boolean; note?: string }>;
+  cronOrigin(cron: Cron): Promise<CronOrigin>;
+  cronCopies(id: string): Promise<CronCopy[]>;
+  cronSharing(cron: VisibleCron): Promise<VisibleCron>;
+  unshareCron(id: string, recipient: string): Promise<void>;
+  updateCron(id: string, patch: CronPatch, by: CronEditor, trial?: CronScriptTrial): Promise<Cron | null>;
+  deleteCron(id: string, by: CronEditor): Promise<void>;
   setCronEnabled(id: string, enabled: boolean): Promise<void>;
-  setCronFireNote(id: string, note: CronFireNote): Promise<"applied" | "superseded" | "missing">;
+  setCronFireNote(id: string, note: CronFireNote, by: CronEditor): Promise<"applied" | "superseded" | "missing">;
   listCronFires(id: string, opts?: { limit?: number }): Promise<{ runs: CronFireLogEntry[]; total: number }>;
   cronFiresByThreadRefs(threadRefs: readonly string[]): Promise<CronFireRecord[]>;
   latestCronFireForThread(id: string, threadRef: string): Promise<CronFireLogEntry | undefined>;
-  setCronRuntime(id: string, runtime: Exclude<Cron["runtime"], undefined>): Promise<Cron | null>;
-  setCronDestination(id: string, destination: Destination | undefined): Promise<Cron | null>;
+
+  setCronDestination(id: string, destination: Destination | undefined, by: CronEditor): Promise<Cron | null>;
   createWebhook(input: CreateWebhookInput): Promise<Webhook>;
   getWebhook(id: string): Promise<Webhook | null>;
   listWebhookEvents(id: string, viewer: string): Promise<Array<WebhookEvent & { sessionId?: string }>>;
   listWebhooks(): Promise<Webhook[]>;
   setWebhookEnabled(id: string, enabled: boolean): Promise<void>;
-  updateWebhook(id: string, patch: { action: string }): Promise<Webhook | null>;
+  updateWebhook(id: string, patch: WebhookPatch): Promise<Webhook | null>;
   pendingDeliveries(type: string, claimMs?: number): Promise<Delivery[]>;
   enqueueDelivery(input: {
     destination: Destination;
@@ -483,12 +718,23 @@ export interface App {
     idempotencyKey: string;
     provenance?: DeliveryProvenance;
   }): Promise<void>;
+  enqueueDeliveries(
+    inputs: readonly {
+      destination: Destination;
+      text: string;
+      idempotencyKey: string;
+      provenance?: DeliveryProvenance;
+    }[],
+  ): Promise<void>;
   createContextRequest(source: string, query: SurfaceContextQuery): Promise<SurfaceContextRequest>;
   getContextRequest(id: string): Promise<SurfaceContextRequest | null>;
   deleteContextRequest(id: string): Promise<void>;
   pendingContextRequests(source: string): Promise<SurfaceContextRequest[]>;
   fulfillContextRequest(id: string, outcome: { result?: SurfaceContextResult; error?: string }): Promise<boolean>;
   onContextRequestCreated(listener: (request: SurfaceContextRequest) => void): () => void;
+  surfaceMirrored(kind: string): boolean;
+  chatSurfaces(): { kind: string; label: string; mark?: string; url?: string }[];
+  holdSurfaceRoom(container: string, source: SurfaceSource, left?: string): Promise<void>;
   ingestSurfaceEvents(
     events: IngestEvent[],
     surface?: string,
@@ -503,7 +749,7 @@ export interface App {
     container: string,
     orders: string,
     setBy?: string,
-    bots?: Record<string, BotPolicy>,
+    bots?: Record<string, TriggerBot>,
     sessionId?: string,
     ambientEnabled?: boolean | null,
   ): Promise<ChannelPolicy | null>;
@@ -512,11 +758,13 @@ export interface App {
     container: string,
     opts?: { reason?: "messages" | "scheduled" },
   ): Promise<AmbientDecision>;
-  ackDelivery(id: string, slackApiMs?: number): Promise<void>;
+  ackDelivery(id: string, slackApiMs?: number, messageTs?: string): Promise<void>;
+  failDelivery(id: string, reason: string): Promise<Delivery | null>;
   ackDeliveryByKey(idempotencyKey: string): Promise<void>;
   setRunDeliveryState(runId: string, state: RunDeliveryState): Promise<boolean>;
-  upsertDirectory(members: DirectoryMember[], syncedAt?: number): Promise<boolean>;
+  upsertDirectory(tenant: Tenant, members: DirectoryMember[], syncedAt?: number): Promise<boolean>;
   upsertChannels(
+    tenant: Tenant,
     channels: DirectoryChannel[],
     channelMembers?: ChannelMembership[],
     syncedAt?: number,
@@ -525,47 +773,84 @@ export interface App {
     partial?: boolean,
   ): Promise<boolean>;
   upsertGroups(
+    tenant: Tenant,
     groupMembers: GroupMembership[],
     syncedAt?: number,
     groupIds?: string[],
     groupRosterIds?: string[],
+    groupObservedIds?: string[],
   ): Promise<boolean>;
-  setDirectoryWorkspaceUrl(url: string): Promise<void>;
+  registerGroupRoster(
+    tenant: Tenant,
+    groupId: string,
+    principalIds: readonly string[] | undefined,
+    observedAt: number,
+  ): Promise<boolean>;
+  setDirectoryWorkspace(tenant: Tenant, meta: DirectoryMeta): Promise<void>;
   directoryMeta(): Promise<DirectoryMeta>;
   resolveRecipient(query: string): Promise<RecipientResolution>;
   resolveChannel(query: string): Promise<ChannelResolution>;
   directoryMember(principalId: string): Promise<DirectoryMember | null>;
+  directoryMembersFor(principalIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
   samePerson(a: string, b: string): Promise<boolean>;
   personMatcher(actorId: string): Promise<(id: string) => Promise<boolean>>;
   cronAdminUrl(cron: Cron): string | undefined;
   channelName(channelId: string): Promise<string | undefined>;
   ambientJudge?(systemPrompt: string, prompt: string): Promise<string | undefined>;
+  summarizeCronEdit?(change: string, signal?: AbortSignal): Promise<string | undefined>;
   directoryMembers(): Promise<DirectoryMember[]>;
   directoryChannels(): Promise<DirectoryChannel[]>;
+  directoryChannelsFor(principalId: string, channelIds?: readonly string[]): Promise<DirectoryChannel[]>;
   channelMember(channelId: string, principalId: string): Promise<boolean>;
-  channelVisibleTo(actorId: string, channelId: string, isPrivate?: boolean): Promise<boolean>;
+  channelMemberships(
+    channelIds: readonly string[],
+    principalId: string,
+  ): Promise<Map<string, import("../directory/directory-store.ts").ChannelMembershipFacts>>;
+  channelRosters(tenant: Tenant, channelIds: readonly string[]): Promise<Map<string, string[]>>;
   recordPrincipalDelivery(deliveryId: string, recipientThreadRef: string): Promise<void>;
   reachNow(input: ReachNowInput): Promise<ReachNowResult>;
-  resolveReachTarget(target: ReachTarget, authorityId: string, opts?: ReachOpts): Promise<ReachResolution>;
-  deploy(input: DeployInput): Promise<Deployment>;
-  redeploy(id: string, input: RedeployInput): Promise<Deployment>;
-  listDeployments(): Promise<Deployment[]>;
-  getDeployment(idOrName: string): Promise<Deployment | null>;
-  listDeploymentsForViewer(principalId: string): Promise<ViewerDeployment[]>;
-  effectiveDeploymentPermission(d: Deployment, principalId: string): Promise<Permission | null>;
-  deploymentGitPermissionFor(idOrName: string, principalId: string): Promise<"read" | "write" | null>;
+  resolveReachTarget(target: ReachTarget, authorityId: string, openGroupFor?: Tenant): Promise<ReachResolution>;
+  deploy(input: DeployInput): Promise<PublishedApp>;
+  redeploy(id: string, input: RedeployInput): Promise<PublishedApp>;
+  listApps(): Promise<PublishedApp[]>;
+  getApp(idOrName: string): Promise<PublishedApp | null>;
+  listAppsForViewer(tenant: Tenant, viewer: AppGitCaller, git?: AppGitUrlOptions): Promise<ViewerApp[]>;
+  effectiveAppPermission(d: PublishedApp, principalId: string): Promise<Permission | null>;
+  appGitPermissionFor(
+    idOrName: string,
+    viewer: Pick<CapabilityClaims, "actorId" | "botActor" | "ephemeral">,
+  ): Promise<"read" | "write" | null>;
+  appGitPermissionsFor(
+    tenant: Tenant,
+    publishedApps: readonly PublishedApp[],
+    viewer: Pick<CapabilityClaims, "actorId" | "botActor" | "ephemeral">,
+  ): Promise<Array<"read" | "write" | null>>;
   listSkills(): Promise<Skill[]>;
   getSkill(id: string): Promise<Skill | null>;
   archiveSkill(id: string): Promise<Skill>;
-  listVisibleSkills(principalId: string): Promise<SkillResolution[]>;
-  canManageSkill(skill: Skill, principalId: string): Promise<boolean>;
+  listVisibleSkills(
+    principalId: string,
+    ownScopeBotWork: boolean,
+    onlyScope?: ScopeId | null,
+  ): Promise<SkillResolution[]>;
+  canManageSkill(skill: Skill, principalId: string, botWork: boolean): Promise<boolean>;
+  manageableSkills(
+    tenant: Tenant,
+    skills: readonly Skill[],
+    principalId: string,
+    botWork: boolean,
+  ): Promise<Set<string>>;
   updateOwnedSkill(
     id: string,
     principalId: string,
     patch: { description?: string; body?: string },
-    opts?: { liveActor?: boolean },
-  ): Promise<Skill | "trigger_blocked" | null>;
-  restoreOwnedSkill(id: string, principalId: string): Promise<Skill | null>;
+    opts?: SkillEditor,
+  ): Promise<Skill | "authority_required" | null>;
+  restoreOwnedSkill(
+    id: string,
+    principalId: string,
+    opts?: SkillEditor,
+  ): Promise<Skill | "exists" | "authority_required" | null>;
   listSkillPacks(): Promise<SkillPack[]>;
   getSkillPack(id: string): Promise<SkillPack | null>;
   registerSkillPack(input: NewSkillPack): Promise<SkillPack>;
@@ -582,128 +867,170 @@ export interface App {
     body: string;
     requiredCapabilities?: string[];
   }): Promise<Skill | null>;
-  deleteOwnedSkill(input: {
-    principalId: string;
-    id: string;
-    liveActor?: boolean;
-  }): Promise<"missing" | "forbidden" | "trigger_blocked" | "deleted">;
-  rollbackDeployment(id: string, version: number): Promise<void>;
-  archiveDeployment(id: string): Promise<void>;
-  restoreDeployment(id: string, actorId?: string): Promise<Deployment>;
-  canManageDeployment(idOrName: string, callerId: string, actingScopeId?: ScopeId): Promise<boolean>;
-  renameDeployment(id: string, name: string): Promise<Deployment>;
-  setDeploymentDisplayName(id: string, displayName: string): Promise<Deployment>;
-  setDeploymentAlwaysOn(id: string, alwaysOn: boolean): Promise<Deployment>;
-  setDeploymentEmbedAncestors(id: string, embedAncestors: string[]): Promise<Deployment>;
-  setDeploymentPublic(idOrName: string, isPublic: boolean, actor: { createdBy: string }): Promise<Deployment>;
-  maintainDeployments(): Promise<number>;
-  reachDeployment(id: string, principalId: string, opts?: ReachOptions): Promise<Reach>;
-  deploymentLogsFor(
+  deleteOwnedSkill(
+    input: SkillEditor & { principalId: string; id: string },
+  ): Promise<"missing" | "forbidden" | "authority_required" | "deleted">;
+  rollbackApp(id: string, version: number, actor?: string): Promise<void>;
+  archiveApp(id: string): Promise<void>;
+  restoreApp(id: string, actorId?: string): Promise<PublishedApp>;
+  canManageApp(
+    idOrName: string,
+    caller: Pick<CapabilityClaims, "actorId" | "botActor">,
+    actingScopeId?: ScopeId,
+  ): Promise<boolean>;
+  renameApp(id: string, name: string): Promise<PublishedApp>;
+  setAppDisplayName(id: string, displayName: string): Promise<PublishedApp>;
+  setAppIcon(id: string, icon: Icon | null, actorId?: string): Promise<PublishedApp>;
+  setAppAlwaysOn(id: string, alwaysOn: boolean): Promise<PublishedApp>;
+  setAppEmbedAncestors(id: string, embedAncestors: string[]): Promise<PublishedApp>;
+  setAppThumbnail(id: string, thumbnail: string, actor: string): Promise<PublishedApp>;
+  appThumbnail(id: string): Promise<string | null>;
+  canSetAppPublic(idOrName: string, actor: AppActor): Promise<boolean>;
+  setAppPublic(idOrName: string, isPublic: boolean, actor: SigningAppActor): Promise<PublishedApp>;
+  setAppConnectors(idOrName: string, connectors: string[], actor: SigningAppActor): Promise<PublishedApp>;
+  ensureSeededApp(
+    person: string,
+    seed: string,
+    opts: { reset?: boolean; signOff: SigningAppActor["signOff"] },
+  ): Promise<SeededApp>;
+  maintainApps(): Promise<number>;
+  publishDueLiveEdits(): Promise<number>;
+  appLiveEdit(id: string): Promise<{ draft: AppDraft | null } | null>;
+  reachApp(id: string, principalId: string, opts?: ReachOptions): Promise<Reach>;
+  appLogsFor(
     id: string,
     principalId: string,
     opts: { tailLines: number },
   ): Promise<{ status: "ok"; logs: string | null } | { status: "not_found" | "denied" }>;
-  shareDeployment(
+  shareApp(
     idOrName: string,
     grantee: ScopeId,
     permission: Permission | null,
-    actor: { createdBy: string },
-  ): Promise<DeploymentGrantee[]>;
-  inviteToDeployment(
+    actor: AppActor,
+    opts?: { notify?: boolean },
+  ): Promise<AppGrantee[]>;
+  inviteToApp(
     idOrName: string,
     email: string,
-    actorId: string,
+    actor: AppActor,
+    opts?: { notify?: boolean },
   ): Promise<{
-    grantees: DeploymentGrantee[];
-    invitation: DeploymentInvitation;
+    grantees: AppGrantee[];
+    invitation: AppInvitation;
   }>;
-  deploymentGrantees(idOrName: string): Promise<DeploymentGrantee[]>;
-  deploymentGitRepoPath(id: string): Promise<string | null>;
-  runDeploymentGitPush<T>(id: string, runReceivePack: () => Promise<{ result: T; ok: boolean }>): Promise<T>;
-  deploymentGitUrlFor(
-    idOrName: string,
+  appGrantees(idOrName: string): Promise<AppGrantee[]>;
+  appUrl(publishedApp: PublishedApp): string | undefined;
+  appGitRepoPath(id: string): Promise<string | null>;
+  runAppGitPush<T>(
+    id: string,
+    actor: string | undefined,
+    runReceivePack: () => Promise<{ result: T; ok: boolean }>,
+    scope?: Pick<AppGitAccessScope, "scopeId" | "scopeVersion">,
+  ): Promise<T | null>;
+  appGitUrlFor(idOrName: string, caller: AppGitCaller, opts: AppGitUrlOptions): Promise<AppGitUrl | null>;
+  authorizesAppGitAccess(
+    id: string,
     principalId: string,
-    opts: { secret: string; baseUrl: string; ttlMs?: number },
-  ): Promise<DeploymentGitUrl | null>;
-  authorizesDeploymentGitAccess(id: string, principalId: string, permission: "read" | "write"): Promise<boolean>;
-  reapIdleDeployments(ttlMs: number, now?: number): Promise<number>;
+    permission: "read" | "write",
+    scope?: AppGitAccessScope,
+  ): Promise<boolean>;
+  reapIdleApps(ttlMs: number, now?: number): Promise<number>;
   listEnvironments(): Promise<{ environment: Environment; attachments: EnvironmentAttachment[] }[]>;
   createEnvironment(input: { scopeId: ScopeId; name: string; actorId: string }): Promise<Environment>;
   resolveEnvironmentByName(name: string): Promise<Environment | null>;
   attachScope(input: { scopeId: ScopeId; environmentId: string; actorId: string }): Promise<void>;
 }
 
+interface AppGitPrincipals {
+  authorizes(
+    publishedApp: PublishedApp,
+    principalId: string,
+    permission: "read" | "write",
+  ): Promise<boolean | undefined>;
+}
+
 export interface AppDeps {
+  linkedWebContinuation?: { issuer: string };
+  autoPilotReviews?: ReviewStore;
+  mergeQuestions?: MergeQuestionStore;
+  autoPilotAsk?: AskReviewer;
+  isOrgAdmin?: (principalId: string) => Promise<boolean>;
+  personas?: PersonaService;
+  personaHandover?: PersonaHandover;
   externalSlackPolicies?: ExternalSlackPolicies;
   admittedWork?: AdmittedWork;
   shutdown?: () => AbortSignal;
-  resourceSearch?: ResourceSearchStore;
+  resourceSearch: ResourceSearchStore;
   swarms?: SwarmService;
   identity: IdentityService;
+  users: UserStore;
   publicWebUrl?: string;
-  inviteMailer?: Mailer;
+  chatWebUrl?: string;
+  inviteMailer: Mailer | undefined;
   sessions: SessionStore;
-  screenSecurity?: SecurityScreenProbe;
   orchestrator: Orchestrator;
   runs: RunStore;
-  leaseTtlMs: number;
   maxAttempts: number;
   runWaitMs?: number;
   turnStream?: TurnStream;
   runStreamEvents?: EventBus<RunStreamEvent>;
   runActivity?: RunActivityStore;
-  signals?: RunSignalStore;
-  modelGateway: ModelGateway;
-  modelCredentials?: ModelCredentialStore;
-  userModelCredentials?: UserModelCredentialStore;
-  mcpServers?: McpServerStore;
-  mcpToolService?: McpToolService;
+  signals: RunSignalStore;
+  settleTreeWakes?: (root: Session, botRunsOnly?: boolean) => Promise<void>;
+  modelCredentials: ModelCredentialStore;
+  userModelCredentials: UserModelCredentialStore;
+  mcpServers: McpServerStore;
+  mcpToolService: McpToolService;
   modelCredentialFetch?: typeof fetch;
-  modelRegistry?: ModelOverlayStore;
-  refreshModels?: () => Promise<void>;
-  customProviders?: CustomProviderStore;
-  refreshCustomProviders?: () => Promise<void>;
+  modelRegistry: ModelOverlayStore;
+  refreshModels: () => Promise<void>;
+  customProviders: CustomProviderStore;
+  refreshCustomProviders: () => Promise<void>;
   acl: AclStore;
-  admin?: AdminService;
+  admin: AdminService;
   skills: SkillStore;
   skillPacks?: SkillPackStore;
-  skillFetcher?: SkillPackFetcher;
-  skillBundles?: SkillBundleStore;
-  advisoryLock?: AdvisoryLock;
+  skillFetcher: SkillPackFetcher;
+  skillBundles: SkillBundleStore;
+  advisoryLock: AdvisoryLock;
   auditLog: AuditLog;
   config: ScopedConfigStore;
   crons: CronStore;
   webhooks: WebhookStore;
   deliveries: DeliveryStore;
   directory: DirectoryStore;
-  teams?: Pick<TeamStore, "isMember">;
+  teams?: TeamStore;
   emailAuthMembers?: DirectoryMember[];
-  projects?: ProjectStore;
+  managedGroups: ManagedGroups;
+  sharedChats: SharedChats;
   deploy: DeployService;
   deployAppsDomain?: string;
-  deploymentLayer?: DeploymentLayerRuntime;
+  appGitPrincipals?: AppGitPrincipals;
+  deploymentLayer: DeploymentLayerRuntime;
   files: FileArtifactStore;
-  approvals?: DurableMap<PendingApprovalRecord>;
-  sessionStateBus?: SessionStateBus;
-  ledgerEventBus?: LedgerEventBus;
-  contextRequests?: DurableMap<SurfaceContextRequest>;
-  environments?: EnvironmentStore;
+  approvals: DurableMap<PendingApprovalRecord>;
+  approvalGrants: DurableMap<CommandApprovalGrant>;
+  continueApproval?: import("../triggers/approval-continuation.ts").ApprovalContinuation;
+  sessionStateBus: SessionStateBus;
+  ledgerEventBus: LedgerEventBus;
+  contextRequests: DurableMap<SurfaceContextRequest>;
+  environments: EnvironmentStore;
   processes?: ProcessRegistry;
-  monitors?: MonitorStore;
-  sandbox?: Sandbox;
+  monitors: MonitorStore;
+  sandbox: Sandbox;
   reaperPoke?: () => void;
   engaged?: EngagedRegistry;
-  surfaceCache?: SurfaceCache;
-  channelPolicy?: ChannelPolicyStore;
+  surfaceCache: SurfaceCache;
+  surfaces: SurfaceRegistry;
+  channelPolicy: ChannelPolicyStore;
   ambientJudge?: (systemPrompt: string, prompt: string, signal?: AbortSignal) => Promise<string | undefined>;
-  ambientCursors?: DurableMap<{ lastJudgedTs: string; lastJudgedAt?: number }>;
+  summarizeCronEdit?: (change: string, signal?: AbortSignal) => Promise<string | undefined>;
   ambientJudgments?: AmbientJudgmentStore;
+  errors: ErrorLog;
   ackEmojiPicks?: AckEmojiPickStore;
   judgeModelId?: () => string;
-  harnessId?: string;
-  modelProviders?: ModelProviderAvailability;
   providerKeys?: ModelProviderAvailability;
-  runtimeFallback?: RuntimeChoice;
+  runtimeFallback: RuntimeChoice;
 }
 
 export interface ContextSummary {
@@ -713,7 +1040,7 @@ export interface ContextSummary {
   isPrivate?: boolean;
   sessionCount: number;
   lastActivityAt: number | null;
-  project?: ProjectView;
+  groupMembers?: Array<{ principalId: string; displayName: string; avatarUrl?: string }>;
 }
 
 interface FileListItem {
@@ -726,7 +1053,20 @@ interface FileListItem {
   createdAt: number;
   createdInScope?: ScopeId;
   openable: boolean;
+  etag?: string;
 }
+
+type FileEditRefusal =
+  | "unauthorized"
+  | "not_found"
+  | "forbidden"
+  | "unsupported_media_type"
+  | "precondition_required"
+  | "invalid_if_match"
+  | "weak_validator"
+  | "precondition_failed"
+  | "stale"
+  | "edit_expired";
 
 export interface FileListPage {
   owned: FileListItem[];
@@ -737,14 +1077,17 @@ export interface FileListPage {
 interface OpenedFile {
   name: string;
   mimetype: string;
+  etag: string;
+  editable?: boolean;
   sizeBytes: number;
   stream: Readable;
+  range?: ByteRange;
 }
 
-export interface ScopeDeployment {
+export interface ScopeApp {
   id: string;
   name: string;
-  status: Deployment["status"];
+  status: PublishedApp["status"];
   permission: Permission;
   currentVersion: number;
 }
@@ -760,12 +1103,12 @@ interface ScopeResources {
   files: FileListItem[];
   webhooks: Webhook[];
   crons: Cron[];
-  deployments: ScopeDeployment[];
+  apps: ScopeApp[];
   skills: ScopeSkill[];
   manageable: boolean;
 }
 
-export function toFileItem(a: FileArtifact): FileListItem {
+export function toFileItem(a: FileArtifact, opts?: { withEtag?: boolean }): FileListItem {
   return {
     id: a.id,
     ownerScopeId: a.ownerScopeId,
@@ -776,6 +1119,7 @@ export function toFileItem(a: FileArtifact): FileListItem {
     createdAt: a.createdAt,
     ...(a.createdInScope ? { createdInScope: a.createdInScope } : {}),
     openable: a.blobKey != null,
+    ...(opts?.withEtag && a.blobKey ? { etag: fileEtag(a) } : {}),
   };
 }
 
@@ -783,6 +1127,13 @@ export class SoulUpdateDeniedError extends Error {
   constructor() {
     super("not authorized to update SOUL for this scope");
     this.name = "SoulUpdateDeniedError";
+  }
+}
+
+export class SideChatAnchorError extends Error {
+  constructor() {
+    super("sideChat needs a nonempty quote and an entrySeq inside the forked range");
+    this.name = "SideChatAnchorError";
   }
 }
 
@@ -801,9 +1152,11 @@ interface SessionPageQuery {
   limit: number;
   before?: { activity: number; id: string };
   status?: SessionPageStatus;
+  meeting?: boolean;
   surface?: string;
   scopeId?: ScopeId;
   titleQuery?: string;
+  bot?: string;
 }
 
 export type SessionPageStatus = "active" | "archived" | "waiting";

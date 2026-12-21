@@ -9,8 +9,8 @@ import { buildApp } from "./support/build-app.ts";
 import type { Config } from "../src/config.ts";
 import { scopeId, type ScopeId } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
-import { createMemoryMap } from "../src/persistence/durable-map.ts";
 import { createSkillStore, type Skill } from "../src/skills/skill-store.ts";
+import { testMap, testAdvisoryLock } from "./support/test-database.ts";
 
 function freshApp() {
   const config: Config = testConfig({
@@ -41,7 +41,7 @@ test("listVisibleSkills returns a principal's personal + org skills with scope l
   await publish(skills, scopeId("personal", "U1"), "make-digest", "assemble a morning digest");
   await publish(skills, scopeId("org", "default-org"), "deploy-bot", "ship the bot to prod");
 
-  const visible = await app.listVisibleSkills("U1");
+  const visible = await app.listVisibleSkills("U1", false);
   const byName = new Map(visible.map((r) => [r.skill!.manifest.name, r]));
   assert.equal(byName.get("make-digest")!.skill!.scopeId, scopeId("personal", "U1"));
   assert.equal(byName.get("deploy-bot")!.skill!.scopeId, scopeId("org", "default-org"));
@@ -52,7 +52,7 @@ test("a personal skill shadows a same-named org skill (most-specific wins, shado
   await publish(skills, scopeId("org", "default-org"), "notes", "the org-wide notes skill");
   await publish(skills, scopeId("personal", "U1"), "notes", "U1's own notes skill");
 
-  const visible = await app.listVisibleSkills("U1");
+  const visible = await app.listVisibleSkills("U1", false);
   const notes = visible.filter((r) => r.skill!.manifest.name === "notes");
   assert.equal(notes.length, 1, "one winner per name");
   assert.equal(notes[0]!.skill!.scopeId, scopeId("personal", "U1"), "personal wins over org");
@@ -64,7 +64,7 @@ test("another principal does not see U1's personal skill (scope boundary)", asyn
   const { app, skills } = freshApp();
   await publish(skills, scopeId("personal", "U1"), "make-digest", "assemble a morning digest");
 
-  const visible = await app.listVisibleSkills("U2");
+  const visible = await app.listVisibleSkills("U2", false);
   assert.ok(!visible.some((r) => r.skill!.manifest.name === "make-digest"));
 });
 
@@ -77,19 +77,25 @@ test("an unpublished (draft/reviewed) skill is not visible", async () => {
   });
   await skills.review(draft.id, "reviewer-1", []);
 
-  const visible = await app.listVisibleSkills("U1");
+  const visible = await app.listVisibleSkills("U1", false);
   assert.ok(!visible.some((r) => r.skill!.manifest.name === "wip"));
 });
 
-test("visibleFor reads the full skills table once, not once per skill name", async () => {
-  const backing = createMemoryMap<Skill>();
+test("visibleFor reads the requested scopes once, not once per skill name", async () => {
+  const backing = testMap<Skill>();
   let allReads = 0;
+  let selectReads = 0;
   const originalAll = backing.all.bind(backing);
+  const originalSelect = backing.select.bind(backing);
   backing.all = () => {
     allReads += 1;
     return originalAll();
   };
-  const skills = createSkillStore({ backing });
+  backing.select = (query) => {
+    selectReads += 1;
+    return originalSelect(query);
+  };
+  const skills = createSkillStore({ advisoryLock: testAdvisoryLock(), backing });
 
   const org = scopeId("org", "default-org");
   const personal = scopeId("personal", "U1");
@@ -114,7 +120,8 @@ test("visibleFor reads the full skills table once, not once per skill name", asy
   allReads = 0;
   const visible = await skills.visibleFor([personal, org]);
 
-  assert.equal(allReads, 1, "one full skills read per visibleFor call");
+  assert.equal(allReads, 0, "no full skills table read");
+  assert.equal(selectReads, 1, "one scoped skills read per visibleFor call");
   assert.equal(visible.length, 200);
   const shadowed = visible.find((r) => r.skill!.manifest.name === "skill-0")!;
   assert.equal(shadowed.skill!.scopeId, personal);

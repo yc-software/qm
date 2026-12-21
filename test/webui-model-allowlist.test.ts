@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import { buildApp } from "../src/wiring.ts";
 import { testConfig } from "./support/test-config.ts";
+import { testCore } from "./support/build-app.ts";
 
 const ADMIN = { "content-type": "application/json", "x-admin-actor": "admin-alice@default-org" };
 
@@ -28,20 +29,16 @@ test("the org allowed-models list restricts the runtime-config picker and cleari
     { modelCredentialFetch },
   );
   const server = createInsecureTestServer(built.app, {
-    config: built.config,
-    modelCredentials: built.modelCredentials,
+    ...testCore(built),
     modelCredentialFetch,
-    harnessId: "pi",
     providerKeys: { anthropic: false, openai: false, openrouter: true },
-    admin: built.admin,
-    auditLog: built.auditLog,
   });
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
   const runtimeModels = async (): Promise<string[]> => {
     const response = await fetch(`${base}/v1/runtime-config?principalId=alice&scopeId=personal%3Aalice`);
     assert.equal(response.status, 200);
-    return ((await response.json()) as { modelsByHarness: Record<string, string[]> }).modelsByHarness.pi!;
+    return ((await response.json()) as { models: string[] }).models;
   };
   try {
     const unrestricted = await runtimeModels();
@@ -68,5 +65,6 @@ test("the org allowed-models list restricts the runtime-config picker and cleari
     assert.ok(restored.includes("deepseek/deepseek-chat-v3.1"));
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    await built.runtime.stop();
   }
 });

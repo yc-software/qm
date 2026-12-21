@@ -1,5 +1,9 @@
 import { posix } from "node:path";
-import { asError, type DecisionBackend, type DecisionProvider, type DecisionQuestion } from "./decisions.ts";
+import { type DecisionBackend, type DecisionProvider, type DecisionQuestion } from "./decisions.ts";
+import { modelGatewayHeaders, type ModelGatewayTransportConfig } from "../model/provider-endpoints.ts";
+import { publicFetch, type AddressFetch } from "../util/network.ts";
+import type { Tenant } from "../tenants/context.ts";
+import { asError } from "../util/errors.ts";
 
 const MAX_RESPONSE_BYTES = 1_000_000;
 
@@ -60,7 +64,7 @@ function normalize(
 }
 
 async function postJson(
-  fetchImpl: typeof fetch,
+  fetchImpl: AddressFetch,
   url: string,
   headers: Record<string, string>,
   body: unknown,
@@ -98,6 +102,31 @@ const typesafeQuestions = (questions: Questions) =>
   );
 const byKey = (answers: unknown) => (k: string) => ((answers ?? {}) as Record<string, unknown>)[k];
 
+function messageContent(body: Record<string, unknown>): string {
+  const content = (body.choices as { message?: { content?: string } }[] | undefined)?.[0]?.message?.content;
+  if (typeof content !== "string") throw new Error(`classifier returned no message content: ${sample(body)}`);
+  return content;
+}
+
+const chatJsonInstructions = (questions: Questions) =>
+  [
+    "Answer each question about the state the user sends, giving every option a probability from 0 to 1; a question's probabilities sum to 1.",
+    ...Object.entries(questions).map(
+      ([key, q]) =>
+        `\n${key}: ${q.question}\n${Object.entries(q.options)
+          .map(([option, description]) => `- ${option}: ${description}`)
+          .join("\n")}`,
+    ),
+    `\nReply with only this JSON object, replacing each 0 with that option's probability:\n${JSON.stringify(
+      Object.fromEntries(
+        Object.entries(questions).map(([key, q]) => [
+          key,
+          Object.fromEntries(Object.keys(q.options).map((o) => [o, 0])),
+        ]),
+      ),
+    )}`,
+  ].join("\n");
+
 const PROTOCOLS: Record<
   DecisionProvider["protocol"],
   {
@@ -128,6 +157,22 @@ const PROTOCOLS: Record<
     request: (model, questions, state) => ({ model, questions: typesafeQuestions(questions), state }),
     answers: (body) => byKey(body.answers),
   },
+  "chat-json": {
+    path: "/chat/completions",
+    request: (model, questions, state) => ({
+      model,
+      messages: [
+        { role: "system", content: chatJsonInstructions(questions) },
+        { role: "user", content: state },
+      ],
+      response_format: { type: "json_object" },
+    }),
+    answers: (body) => {
+      const content = messageContent(body);
+      const parsed = parseJson(content.slice(content.indexOf("{"), content.lastIndexOf("}") + 1));
+      return (k) => ({ probabilities: parsed[k] });
+    },
+  },
   "chat-completions": {
     path: "/chat/completions",
     request: (model, questions, state) => ({
@@ -136,8 +181,7 @@ const PROTOCOLS: Record<
       typesafe: { questions: typesafeQuestions(questions), state },
     }),
     answers: (body) => {
-      const content = (body.choices as { message?: { content?: string } }[] | undefined)?.[0]?.message?.content;
-      if (typeof content !== "string") throw new Error(`classifier returned no message content: ${sample(body)}`);
+      const content = messageContent(body);
       const parsed = parseJson(content);
       return byKey(parsed.answers ?? parsed);
     },
@@ -145,20 +189,18 @@ const PROTOCOLS: Record<
 };
 
 export function createDecisionBackend(opts: {
-  providers: (ids: string[]) => readonly DecisionProvider[] | Promise<readonly DecisionProvider[]>;
-  gateway?: { url: string; apiKey: string; apiKeyHeader?: string };
+  providers: (tenant: Tenant, ids: string[]) => readonly DecisionProvider[] | Promise<readonly DecisionProvider[]>;
+  builtIn?: readonly DecisionProvider[];
+  gateway?: Pick<ModelGatewayTransportConfig, "url" | "apiKey" | "apiKeyHeader" | "actorKey">;
   credential: (slug: string) => Promise<{ host: string; enabled: boolean; headers: Record<string, string> } | null>;
-  fetch?: typeof fetch;
+  fetch?: AddressFetch;
 }): DecisionBackend {
-  const fetchImpl = opts.fetch ?? fetch;
-  const endpoint = async (provider: DecisionProvider): Promise<{ base: string; auth: Record<string, string> }> => {
+  const endpoint = async (
+    provider: DecisionProvider,
+  ): Promise<{ base: string; auth: Record<string, string>; send: AddressFetch }> => {
     if (!provider.baseUrl) {
       if (!opts.gateway) throw new Error(`decision provider ${provider.id}: no model gateway is configured`);
-      const header = opts.gateway.apiKeyHeader;
-      return {
-        base: opts.gateway.url,
-        auth: header ? { [header]: opts.gateway.apiKey } : { authorization: `Bearer ${opts.gateway.apiKey}` },
-      };
+      return { base: opts.gateway.url, auth: modelGatewayHeaders(opts.gateway, "decision"), send: opts.fetch ?? fetch };
     }
     const rec = await opts.credential(provider.credential!);
     if (!rec?.enabled)
@@ -168,25 +210,26 @@ export function createDecisionBackend(opts: {
       throw new Error(
         `decision provider ${provider.id}: credential ${provider.credential} is for ${rec.host}, not ${url.host}`,
       );
-    return { base: provider.baseUrl, auth: rec.headers };
+    return { base: provider.baseUrl, auth: rec.headers, send: opts.fetch ?? publicFetch };
   };
   return {
-    async choose({ questions, state, model, signal }) {
+    async choose({ tenant, questions, state, model, signal }) {
       signal.throwIfAborted();
       const aborted = new Promise<never>((_, reject) =>
         signal.addEventListener("abort", () => reject(signal.reason as Error), { once: true }),
       );
       aborted.catch(() => {});
-      const provider = (await Promise.race([opts.providers([model.provider]), aborted])).find(
-        (p) => p.id === model.provider,
-      );
+      const provider = [
+        ...(await Promise.race([opts.providers(tenant, [model.provider]), aborted])),
+        ...(opts.builtIn ?? []),
+      ].find((p) => p.id === model.provider);
       if (!provider) throw new Error(`decision provider ${model.provider} is not configured`);
-      const { base, auth } = await Promise.race([endpoint(provider), aborted]);
+      const { base, auth, send } = await Promise.race([endpoint(provider), aborted]);
       const keys = Object.keys(questions);
       const wire = PROTOCOLS[provider.protocol];
       const url = new URL(base);
       url.pathname = posix.join(url.pathname, wire.path);
-      const body = await postJson(fetchImpl, url.toString(), auth, wire.request(model.model, questions, state), signal);
+      const body = await postJson(send, url.toString(), auth, wire.request(model.model, questions, state), signal);
       const answers = wire.answers(body);
       return Object.fromEntries(
         keys.map((k) => {

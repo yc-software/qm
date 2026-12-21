@@ -1,13 +1,41 @@
 import { SWARM_DEFAULTS } from "../src/swarms/swarm-settings.ts";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createSwarmService, type SwarmCaller } from "../src/swarms/swarm-service.ts";
 import { SWARM_LIMITS } from "../src/swarms/swarm-store.ts";
 import { runResultDelivery } from "../src/delivery/run-result-delivery.ts";
 import { createTurnSandboxes, type TurnSandboxContext } from "../src/core/orchestrator/sandboxes.ts";
-import { processRun } from "../src/runs/worker.ts";
-import type { Orchestrator } from "../src/core/orchestrator.ts";
 import { swarmFixture } from "./support/swarm-fixture.ts";
+import { testTenant } from "./support/test-tenant.ts";
+import { testPgPool } from "./support/test-database.ts";
+import type { AdvisoryLock } from "../src/persistence/advisory-lock.ts";
+import { personalScope } from "../src/types.ts";
+import { withoutClient } from "./support/turn-extra.ts";
+
+const sharedPool = testPgPool();
+
+async function enableMockTimers(
+  context: TestContext,
+  options: Parameters<TestContext["mock"]["timers"]["enable"]>[0],
+): Promise<void> {
+  for (const pool of [await sharedPool.pool(), await sharedPool.sessionPool()]) {
+    const idle = await Promise.all(Array.from({ length: pool.idleCount }, () => pool.connect()));
+    for (const client of idle) client.release(true);
+  }
+  context.mock.timers.enable(options);
+}
+
+async function until(check: () => boolean | Promise<boolean>): Promise<void> {
+  const deadline = performance.now() + 10_000;
+  while (!(await check())) {
+    if (performance.now() > deadline) throw new Error("condition never held");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
+
+async function unlocked(lock: AdvisoryLock, key: string): Promise<void> {
+  await until(async () => (await lock.tryWithLock(key, async () => true)) !== null);
+}
 
 test("delayed ready acknowledgment cannot roll back a delivered worker across phase locks", async (context) => {
   const fixture = await swarmFixture();
@@ -27,23 +55,23 @@ test("delayed ready acknowledgment cannot roll back a delivered worker across ph
     }
     return updated;
   };
-  context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  await enableMockTimers(context, { apis: ["Date", "setTimeout"], now: Date.now() });
   try {
     const firstSweep = fixture.service.sweep();
     await readyWritten.promise;
-    assert.equal(await fixture.serviceOptions.lock.tryWithLock!(resourceLock, async () => true), null);
+    assert.equal(await fixture.serviceOptions.lock.tryWithLock(resourceLock, async () => true), null);
     await second.sweep();
     const delivered = (await fixture.store.get(fixture.root.id))!;
     const notification = delivered.messages[0]!.notifications[worker!.id]!;
     assert.equal(notification.state, "queued");
     const run = await fixture.runs.claimById(notification.runId!, "delayed-ready-worker", 60_000);
     assert.ok(run);
-    assert.ok(await second.binding({ ...run.request, runId: run.id }));
+    assert.ok(await second.binding(testTenant, { ...run.request, runId: run.id }));
     context.mock.timers.tick(SWARM_LIMITS.reconcileMs + 1);
     await firstSweep;
-    assert.equal(await fixture.serviceOptions.lock.tryWithLock!(resourceLock, async () => true), null);
+    assert.equal(await fixture.serviceOptions.lock.tryWithLock(resourceLock, async () => true), null);
     acknowledgment.resolve();
-    await fixture.serviceOptions.lock.withLock(resourceLock, async () => undefined);
+    await unlocked(fixture.serviceOptions.lock, resourceLock);
     await second.sweep();
     const final = (await fixture.store.get(fixture.root.id))!;
     const member = final.members.find((peer) => peer.id === worker!.id)!;
@@ -54,7 +82,7 @@ test("delayed ready acknowledgment cannot roll back a delivered worker across ph
     assert.ok(await fixture.sessions.get(member.sessionId!));
     assert.equal((await fixture.runs.get(run.id))!.status, "running");
     assert.deepEqual(final.messages[0]!.notifications[worker!.id], notification);
-    assert.ok(await second.binding({ ...run.request, runId: run.id }));
+    assert.ok(await second.binding(testTenant, { ...run.request, runId: run.id }));
   } finally {
     acknowledgment.resolve();
     context.mock.timers.reset();
@@ -91,18 +119,18 @@ test("ordinary root and worker turns bypass frozen rosters but swarm notificatio
   await service.sweep();
   const workerRun = (await runs.list()).find((run) => run.request.swarm)!;
   const manual = { ...workerRun.request, swarm: undefined, origin: { kind: "human" as const } };
-  const binding = (await service.binding(manual))!;
+  const binding = (await service.binding(testTenant, manual))!;
   await sessions.addParticipant(root.id, "bob");
-  assert.equal(await service.binding({ ...template, text: "Human follow-up" }), null);
-  assert.equal((await service.binding(manual))!.sandboxId, binding.sandboxId);
+  assert.equal(await service.binding(testTenant, { ...template, text: "Human follow-up" }), null);
+  assert.equal((await service.binding(testTenant, manual))!.sandboxId, binding.sandboxId);
   await sessions.addParticipant(binding.member.sessionId!, "bob");
-  assert.equal((await service.binding(manual))!.sandboxId, binding.sandboxId);
+  assert.equal((await service.binding(testTenant, manual))!.sandboxId, binding.sandboxId);
   await assert.rejects(
-    service.binding({ ...manual, actor: { id: "stranger", type: "internal" } }),
+    service.binding(testTenant, { ...manual, actor: { id: "stranger", type: "internal" } }),
     /session access denied/,
   );
   for (const run of (await runs.list()).filter((run) => run.request.swarm))
-    await assert.rejects(service.binding({ ...run.request, runId: run.id }), /swarm authorization changed/);
+    await assert.rejects(service.binding(testTenant, { ...run.request, runId: run.id }), /swarm authorization changed/);
 });
 
 test("sweeps use bounded pages and advance past pending cleanup to later swarms", async () => {
@@ -174,14 +202,14 @@ test("provisioning deadlines isolate healthy swarms and retire late private reso
     reached();
     return late;
   };
-  context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  await enableMockTimers(context, { apis: ["Date", "setTimeout"], now: Date.now() });
   try {
     const sweep = first.service.sweep();
     await entered;
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.equal((await first.store.get(second.root.id))!.members[1]!.state, "ready");
+    await until(async () => (await first.store.get(second.root.id))!.members[1]!.state === "ready");
+    await unlocked(first.serviceOptions.lock, `swarm-reconcile:${second.root.id}`);
     context.mock.timers.tick((SWARM_LIMITS.provisionMs ?? 10_000) + 1);
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await until(async () => (await first.store.get(first.root.id))!.members[1]!.state === "failed");
     context.mock.timers.tick(SWARM_LIMITS.reconcileMs);
     await sweep;
     assert.equal(inventoryReads, 0);
@@ -192,7 +220,7 @@ test("provisioning deadlines isolate healthy swarms and retire late private reso
     assert.equal((await first.store.get(first.root.id))!.members[1]!.attempts, 1);
     release();
     await late;
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await unlocked(first.serviceOptions.lock, `swarm-reconcile:${first.root.id}`);
     await createSwarmService(first.serviceOptions).sweep();
     assert.equal((await first.records.get(slow!.id))!.state, "retired");
     assert.equal((await first.records.get(forum.id))!.state, "ready");
@@ -224,27 +252,35 @@ test("timed-out provider calls retain bounded execution slots across repeated sw
   let active = 0;
   let maximum = 0;
   const provision = first.backend.provision;
-  first.backend.provision = async (layers, options) => {
-    entered.push(layers.find((layer) => layer.mode === "rw")!.scopeId);
+  first.backend.provision = async (owner, options) => {
+    entered.push(owner);
     maximum = Math.max(maximum, ++active);
     try {
       if (entered.length <= SWARM_LIMITS.sweepConcurrency) await new Promise<void>((resolve) => releases.push(resolve));
-      return await provision(layers, options);
+      return await provision(owner, options);
     } finally {
       active--;
     }
   };
-  context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  const unlocked = async () =>
+    (
+      await Promise.all(
+        fixtures.map((fixture) =>
+          first.serviceOptions.lock.tryWithLock(`swarm-reconcile:${fixture.root.id}`, async () => true),
+        ),
+      )
+    ).filter((free) => free !== null).length;
+  await enableMockTimers(context, { apis: ["Date", "setTimeout"], now: Date.now() });
   try {
     const sweep = first.service.sweep();
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await until(() => entered.length >= SWARM_LIMITS.sweepConcurrency);
     assert.equal(entered.length, SWARM_LIMITS.sweepConcurrency);
     context.mock.timers.tick(SWARM_LIMITS.reconcileMs + 1);
     await sweep;
     await first.service.sweep();
     assert.equal(entered.length, SWARM_LIMITS.sweepConcurrency);
     for (const release of releases.slice(1)) release();
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await until(async () => active === 1 && (await unlocked()) === fixtures.length - 1);
     await first.service.sweep();
     assert.equal(entered.length, fixtures.length * 4 - SWARM_LIMITS.sweepConcurrency - 2);
     assert.equal(maximum, SWARM_LIMITS.sweepConcurrency);
@@ -269,7 +305,7 @@ test("ready notifications progress while every provider slot remains fenced afte
     requestId: "follow-up",
     audience: [worker!.id],
     text: "Continue",
-    notify: true,
+    wake: true,
   });
   for (const fixture of fixtures.slice(0, -1))
     await fixture.service.spawn(fixture.caller, { requestId: "stalled", text: "Work" });
@@ -279,13 +315,17 @@ test("ready notifications progress while every provider slot remains fenced afte
     await new Promise<void>((resolve) => releases.push(resolve));
     return create(...args);
   };
-  context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  await enableMockTimers(context, { apis: ["Date", "setTimeout"], now: Date.now() });
   try {
     const sweep = first.service.sweep();
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await until(() => releases.length >= SWARM_LIMITS.sweepConcurrency);
     assert.equal(releases.length, SWARM_LIMITS.sweepConcurrency);
     context.mock.timers.tick(SWARM_LIMITS.provisionMs + 1);
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await until(async () => {
+      for (const fixture of fixtures.slice(0, -1))
+        if ((await first.store.get(fixture.root.id))!.members[1]!.state !== "failed") return false;
+      return true;
+    });
     context.mock.timers.tick(SWARM_LIMITS.reconcileMs + 1);
     await sweep;
     for (let iteration = 0; iteration < 10; iteration++) await first.service.sweep();
@@ -314,12 +354,17 @@ test("timed-out pending selection stays single-flight until the query settles", 
   });
   const pending = store.pending.bind(store);
   let selections = 0;
+  let settled = 0;
   store.pending = async (afterId) => {
     selections++;
     await gate;
-    return pending(afterId);
+    try {
+      return await pending(afterId);
+    } finally {
+      settled++;
+    }
   };
-  context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  await enableMockTimers(context, { apis: ["Date", "setTimeout"], now: Date.now() });
   try {
     for (let iteration = 0; iteration < 6; iteration++) {
       const sweep = assert.rejects(service.sweep(), /swarm pending batch timed out/);
@@ -328,7 +373,7 @@ test("timed-out pending selection stays single-flight until the query settles", 
     }
     assert.equal(selections, 1);
     release();
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await until(() => settled === 1);
     await service.sweep();
     assert.equal(selections, 2);
   } finally {
@@ -367,24 +412,29 @@ test("late session creation remains fenced from cleanup until its side effect se
     reached = resolve;
   });
   const createSession = fixture.sessions.getOrCreateByThread.bind(fixture.sessions);
+  let late: Promise<unknown> | undefined;
   fixture.sessions.getOrCreateByThread = async (...args) => {
-    if (args[0] === member!.threadRef) {
-      reached();
-      await gate;
-    }
-    return createSession(...args);
+    if (args[0] !== member!.threadRef) return createSession(...args);
+    reached();
+    await gate;
+    const created = createSession(...args);
+    late = created;
+    return created;
   };
-  context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  await enableMockTimers(context, { apis: ["Date", "setTimeout"], now: Date.now() });
   try {
     const sweep = fixture.service.sweep();
-    await entered;
+    await Promise.race([entered, sweep]);
+    assert.partialDeepStrictEqual((await fixture.store.get(fixture.root.id))!.members[1], { state: "reserved" });
     context.mock.timers.tick(SWARM_LIMITS.reconcileMs + 1);
     await sweep;
+    await until(async () => (await fixture.store.get(fixture.root.id))!.members[1]!.cleanupPending === true);
     await createSwarmService(fixture.serviceOptions).sweep();
-    assert.equal((await fixture.store.get(fixture.root.id))!.members[1]!.cleanupPending, true);
     assert.equal((await fixture.records.get(member!.id))!.state, "ready");
     release();
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await until(() => late !== undefined);
+    await late;
+    await unlocked(fixture.serviceOptions.lock, `swarm-reconcile:${fixture.root.id}`);
     await createSwarmService(fixture.serviceOptions).sweep();
     assert.equal(await fixture.sessions.getByThread(member!.threadRef), null);
     assert.equal((await fixture.records.get(member!.id))!.state, "retired");
@@ -420,7 +470,7 @@ test("failed participant writes retain every sibling write before session cleanu
   const sweep = fixture.service.sweep();
   try {
     await entered;
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await until(async () => (await fixture.store.get(fixture.root.id))!.members[1]!.cleanupPending === true);
     await createSwarmService(fixture.serviceOptions).sweep();
     const session = (await fixture.sessions.getByThread(member!.threadRef))!;
     assert.ok(session);
@@ -443,8 +493,7 @@ test("initial pool creates durable ordinary sessions with distinct blank Modal d
   const { service, caller, sandbox, root, sessions, store, runs } = fixture;
   const parent = await fixture.sandboxes.create("alice", root.scopeId, "modal", "Parent");
   await fixture.sandboxes.setDefault("alice", root.scopeId, parent.id);
-  const layers = [{ scopeId: root.scopeId, mode: "rw" as const, mountPath: "/" }];
-  const parentHandle = await sandbox.provision(layers);
+  const parentHandle = await sandbox.provision(root.scopeId);
   await sandbox.writeFile(parentHandle, "private-file", "do not copy");
   const workers = await service.spawn(caller, {
     requestId: "pool",
@@ -463,7 +512,7 @@ test("initial pool creates durable ordinary sessions with distinct blank Modal d
     assert.equal(session?.scopeId, root.scopeId);
     assert.equal(session?.surface, "swarm");
     assert.match(session!.title!, /Swarm worker/);
-    const handle = await sandbox.provision(layers, { sandboxId: peer.sandboxId });
+    const handle = await sandbox.provision(root.scopeId, { sandboxId: peer.sandboxId });
     handles.push(handle);
     assert.equal(handle.scopeId, root.scopeId);
     assert.equal(await sandbox.readFile(handle, "private-file"), null);
@@ -471,18 +520,17 @@ test("initial pool creates durable ordinary sessions with distinct blank Modal d
   assert.equal(new Set(handles.map((handle) => handle.id)).size, 3);
   await sandbox.writeFile(handles[0]!, "result", "worker only");
   assert.equal(await sandbox.readFile(handles[1]!, "result"), null);
-  assert.equal((await sandbox.provision(layers)).id, parentHandle.id);
+  assert.equal((await sandbox.provision(root.scopeId)).id, parentHandle.id);
   const message = (await store.get(root.id))!.messages[0]!;
   assert.equal(message.author, "agent");
   for (const notification of Object.values(message.notifications)) {
     const run = (await runs.get(notification.runId!))!;
     assert.equal(run.request.origin.kind, "automation");
     assert.equal(run.request.deliveryTarget, undefined);
-    assert.equal(run.request.origin.kind === "automation" && run.request.origin.useOwnerKeychain, undefined);
     assert.equal(
       runResultDelivery({
         ...run,
-        request: { ...run.request, surface: "slack", deliveryTarget: "dm" },
+        request: { ...withoutClient(run.request), surface: "slack", deliveryTarget: "dm" },
         status: "done",
         result: { status: "ok", reply: "agent-only" },
       }),
@@ -505,7 +553,7 @@ test("own JSON context stays separate from trusted identity and scoped audience"
     group: "feature",
     role: "worker",
     id: "forged",
-    scopeId: "personal:bob",
+    scopeId: personalScope("bob"),
     parentId: "forged",
   });
   const view = await service.inspect(worker);
@@ -546,7 +594,6 @@ test("unrelated sessions, forged capabilities, and revoked scope membership fail
   await service.spawn(caller, { requestId: "one", text: "Work" });
   const other = await sessions.getOrCreateByThread("other", "dm", root.scopeId);
   await sessions.addParticipant(other.id, "alice");
-  assert.equal(caller.kind, "agent");
   if (caller.kind !== "agent") throw new Error("wrong caller");
   await assert.rejects(
     service.inspect({ kind: "agent", claims: { ...caller.claims, threadRef: other.threadRef } }),
@@ -554,7 +601,7 @@ test("unrelated sessions, forged capabilities, and revoked scope membership fail
   );
   await assert.rejects(service.inspect({ kind: "agent", claims: { ...caller.claims, actorId: "bob" } }), /denied/);
   await assert.rejects(
-    service.inspect({ kind: "agent", claims: { ...caller.claims, scopeId: "personal:bob" } }),
+    service.inspect({ kind: "agent", claims: { ...caller.claims, scopeId: personalScope("bob") } }),
     /capability/,
   );
   await assert.rejects(
@@ -579,7 +626,7 @@ test("eligible recipients exclude a session whose roster changes", async () => {
   assert.ok(!message.audience.includes(peer.id));
   await assert.rejects(service.read(await workerCaller(peer.id), {}), /roster changed/);
   const run = (await runs.list()).find((entry) => entry.request.swarm)!;
-  await assert.rejects(service.binding({ ...run.request, runId: run.id }), /authorization changed/);
+  await assert.rejects(service.binding(testTenant, { ...run.request, runId: run.id }), /authorization changed/);
 });
 
 test("spawn and send retry keys are idempotent and reject conflicting payloads", async () => {
@@ -650,15 +697,15 @@ test("notification and message budgets include initial work and prevent recursio
     swarm.notificationCount = settings.notifications;
   });
   await assert.rejects(
-    service.send(caller, { requestId: "notify", audience: "all", text: "Work", notify: true }),
+    service.send(caller, { requestId: "notify", audience: "all", text: "Work", wake: true }),
     /notification budget/,
   );
-  await service.send(caller, { requestId: "quiet", audience: "all", text: "No wake", notify: false });
+  await service.send(caller, { requestId: "quiet", audience: "all", text: "No wake", wake: false });
   for (let index = 2; index < settings.messages; index++) {
-    await service.send(caller, { requestId: `quiet-${index}`, audience: "all", text: "Archive", notify: false });
+    await service.send(caller, { requestId: `quiet-${index}`, audience: "all", text: "Archive", wake: false });
   }
   await assert.rejects(
-    service.send(caller, { requestId: "excess", audience: [], text: "Archive", notify: false }),
+    service.send(caller, { requestId: "excess", audience: [], text: "Archive", wake: false }),
     /message budget/,
   );
   assert.equal((await service.read(caller, {})).length, 32);
@@ -676,7 +723,7 @@ test("without caps, message, notification and spawn counts are unlimited", async
   await service.spawn(caller, { requestId: "one", count: 2, text: "Work", settings: { agents: 64 } });
   await service.sweep();
   for (let index = 0; index < 130; index++)
-    await service.send(caller, { requestId: `notify-${index}`, audience: "all", text: "Work", notify: true });
+    await service.send(caller, { requestId: `notify-${index}`, audience: "all", text: "Work", wake: true });
   await service.sweep();
   assert.equal((await runs.list({ limit: 1_000 })).filter((run) => run.request.swarm).length, 262);
   for (let index = 0; index < 33; index++) await service.spawn(caller, { requestId: `spawn-${index}`, text: "Work" });
@@ -709,7 +756,10 @@ test("sandbox reservation survives a crash after provisioning without creating a
   await createSwarmService(serviceOptions).sweep();
   assert.equal(provisioned.length, count);
   assert.equal((await service.inspect(caller)).peers[1]!.state, "ready");
-  await assert.rejects(sandboxes.create("bob", "personal:bob", "modal", "forged", worker!.id), /ownership mismatch/);
+  await assert.rejects(
+    sandboxes.create("bob", personalScope("bob"), "modal", "forged", worker!.id),
+    /ownership mismatch/,
+  );
 });
 
 test("slow provisioning does not accumulate overlapping outbox sweeps", async () => {
@@ -719,9 +769,9 @@ test("slow provisioning does not accumulate overlapping outbox sweeps", async ()
     release = resolve;
   });
   const provision = backend.provision;
-  backend.provision = async (layers, options) => {
+  backend.provision = async (owner, options) => {
     await gate;
-    return provision(layers, options);
+    return provision(owner, options);
   };
   await service.spawn(caller, { requestId: "one", text: "Work" });
   const first = service.sweep();
@@ -755,7 +805,7 @@ test("provisioning failure is bounded and rolls back owned resources without que
 test("explicit forum supplements private worker disks and remains scope-authorized", async () => {
   const { service, caller, sandboxes, sandbox, root } = await swarmFixture();
   const forum = await sandboxes.create("alice", root.scopeId, "modal", "Forum");
-  const other = await sandboxes.create("bob", "personal:bob", "modal", "Private");
+  const other = await sandboxes.create("bob", personalScope("bob"), "modal", "Private");
   await assert.rejects(
     service.spawn(caller, { requestId: "wrong", text: "Work", forumSandboxId: other.id }),
     /permission/,
@@ -765,19 +815,18 @@ test("explicit forum supplements private worker disks and remains scope-authoriz
   const peers = (await service.inspect(caller)).peers.slice(1);
   assert.ok(peers.every((member) => member.forumSandboxId === forum.id && member.sandboxId !== forum.id));
   assert.equal(new Set(peers.map((member) => member.sandboxId)).size, 2);
-  const layers = [{ scopeId: root.scopeId, mode: "rw" as const, mountPath: "/" }];
-  const shared = await sandbox.provision(layers, { sandboxId: forum.id });
+  const shared = await sandbox.provision(root.scopeId, { sandboxId: forum.id });
   await sandbox.writeFile(shared, "shared-result", "for peers");
   for (const peer of peers) {
-    const own = await sandbox.provision(layers, { sandboxId: peer.sandboxId });
+    const own = await sandbox.provision(root.scopeId, { sandboxId: peer.sandboxId });
     assert.equal(await sandbox.readFile(own, "shared-result"), null);
-    const selected = await sandbox.provision(layers, { sandboxId: peer.forumSandboxId });
+    const selected = await sandbox.provision(root.scopeId, { sandboxId: peer.forumSandboxId });
     assert.equal(await sandbox.readFile(selected, "shared-result"), "for peers");
   }
 });
 
-test("correlated bounded waits observe replies without creating extra notifications", async () => {
-  const { service, caller, workerCaller } = await swarmFixture();
+test("correlated bounded waits observe wake:false replies without waking anyone or handing them over twice", async () => {
+  const { service, caller, workerCaller, store, root } = await swarmFixture();
   const [worker] = await service.spawn(caller, { requestId: "one", text: "Work" });
   await service.sweep();
   const question = await service.send(caller, {
@@ -791,10 +840,12 @@ test("correlated bounded waits observe replies without creating extra notificati
     text: "Finished",
     audience: [caller.claims.sessionId!],
     replyTo: question.id,
-    notify: false,
+    wake: false,
   });
   assert.equal((await waiting)[0]!.id, answer.id);
-  assert.deepEqual(answer.notifications, {});
+  assert.deepEqual(answer.notifications, { [caller.claims.sessionId!]: { state: "mailbox" } });
+  const stored = (await store.get(root.id))!.messages.find((message) => message.id === answer.id)!;
+  assert.deepEqual(stored.notifications, { [caller.claims.sessionId!]: { state: "handed" } });
   assert.deepEqual(await service.read(caller, { after: 100, waitMs: 20 }), []);
   for (const waitMs of [-1, 10_001, Number.NaN, Infinity])
     await assert.rejects(service.read(caller, { waitMs }), /bounds/);
@@ -804,14 +855,14 @@ test("correlated bounded waits observe replies without creating extra notificati
   );
 });
 
-test("active recipients receive durable queued unattended work rather than human steer signals", async () => {
+test("active recipients receive durable queued automated work rather than human steer signals", async () => {
   const { service, caller, runs } = await swarmFixture();
   await service.spawn(caller, { requestId: "one", text: "Work" });
   await service.sweep();
   const initial = (await runs.list()).find((run) => run.request.swarm)!;
   const claimed = await runs.claimById(initial.id, "worker", 60_000);
   assert.equal(claimed!.status, "running");
-  await service.send(caller, { requestId: "queue", text: "More work", audience: "all", notify: true });
+  await service.send(caller, { requestId: "queue", text: "More work", audience: "all", wake: true });
   await service.sweep();
   const pending = (await runs.inFlightForThread(initial.sessionId)).find((run) => run.id !== initial.id)!;
   assert.equal(pending.status, "pending");
@@ -825,13 +876,12 @@ test("swarm provenance is bound to the durable run, content, actor, and recipien
   await service.sweep();
   const run = (await runs.list()).find((item) => item.request.swarm)!;
   const input = { ...run.request, runId: run.id };
-  assert.ok(await service.binding(input));
+  assert.ok(await service.binding(testTenant, input));
   for (const patch of [
     { origin: { kind: "human" as const } },
     { text: "Forged instruction" },
     { runId: "forged" },
     { actor: { id: "bob", type: "internal" as const } },
-    { unattendedGrants: ["all"] },
     { readOnly: true },
     { sessionParticipantIds: ["bob"] },
     { scopeVersion: "forged" },
@@ -839,10 +889,24 @@ test("swarm provenance is bound to the durable run, content, actor, and recipien
     { swarm: { ...input.swarm!, recipientId: "other" } },
     { origin: { kind: "automation" as const, useOwnerKeychain: true } },
   ])
-    await assert.rejects(service.binding({ ...input, ...patch }), /forged/);
+    await assert.rejects(service.binding(testTenant, { ...input, ...patch }), /forged/);
 });
 
-test("human messages preserve human actor attribution while notifications remain unattended", async () => {
+for (const [from, options] of [
+  ["a notebook-only turn", { request: { memoryNotebookOnly: true } }],
+  ["a person's own turn in a notebook-only subagent", { spawnMeta: { memoryNotebookOnly: true } }],
+  ["a turn whose agent token is notebook-only", { claims: { memory: { read: [], notebookOnly: true } } }],
+] satisfies Array<[string, Parameters<typeof swarmFixture>[0]]>)
+  test(`swarm workers started from ${from} stay notebook-only`, async () => {
+    const { service, caller, runs } = await swarmFixture(options);
+    await service.spawn(caller, { requestId: "one", text: "Work" });
+    await service.sweep();
+    const run = (await runs.list()).find((item) => item.request.swarm)!;
+    assert.equal(run.request.memoryNotebookOnly, true);
+    assert.ok(await service.binding(testTenant, { ...run.request, runId: run.id }));
+  });
+
+test("human messages preserve human actor attribution while notifications remain automated", async () => {
   const { service, caller, root } = await swarmFixture();
   await service.spawn(caller, { requestId: "one", text: "Work" });
   await service.sweep();
@@ -882,7 +946,7 @@ test("the root can extend an expired work window", async () => {
   await service.send(caller, { requestId: "message", text: "Work", audience: "all" });
 });
 
-test("memory store has transaction rollback and detached read parity", async () => {
+test("swarm store has transaction rollback and detached read parity", async () => {
   const { service, caller, root, store } = await swarmFixture();
   await service.spawn(caller, { requestId: "one", text: "Work" });
   const original = (await store.get(root.id))!;
@@ -898,63 +962,39 @@ test("memory store has transaction rollback and detached read parity", async () 
   assert.equal((await store.get(root.id))!.notificationCount, 1);
 });
 
-test("the orchestrator sandbox path selects worker storage without changing authorization layers", async () => {
+test("the orchestrator sandbox path selects worker storage without changing the authorized scope", async () => {
   const { service, caller, sandbox, sandboxes, runs, root } = await swarmFixture();
   await service.spawn(caller, { requestId: "one", text: "Work" });
   await service.sweep();
   const run = (await runs.list()).find((item) => item.request.swarm)!;
-  const binding = (await service.binding({ ...run.request, runId: run.id }))!;
+  const binding = (await service.binding(testTenant, { ...run.request, runId: run.id }))!;
   const storageScopeId = "environment:shared";
-  const layers = [{ scopeId: storageScopeId, mountPath: "/", mode: "rw" as const }];
   const turn = createTurnSandboxes({
     deps: { sandbox, sandboxResources: sandboxes, swarms: service },
     input: { ...run.request, runId: run.id },
     actor: run.request.actor,
     session: { id: binding.member.sessionId },
-    resolution: { layers, egress: { allowedHosts: [] } },
+    resolution: { writableScopeId: storageScopeId, readOnlyScopeIds: [], egress: { allowedHosts: [] } },
     scopeId: root.scopeId,
     memoryScopeId: storageScopeId,
     transferId: "transfer",
-    turnSessionDir: "/tmp/session",
-    turnFilesDir: "/tmp/files",
+    swarmSandboxId: binding.sandboxId,
+    turnSessionKey: "session",
     connectorEnv: {},
     isolateOwnerKeychain: false,
     credentialServices: [],
     quarantinedServices: [],
     visibleSkills: [],
     visibleSkillsForTurn: async () => [],
-    emitGapWork: () => {},
     perf: { credsMs: 0 },
   } as unknown as TurnSandboxContext);
   const handle = await turn.provision();
   assert.equal(handle.resourceId, binding.sandboxId);
   assert.equal(handle.scopeId, root.scopeId);
-  assert.equal(layers[0]!.scopeId, storageScopeId);
   const forum = await sandboxes.create("alice", root.scopeId, "modal", "Forum");
   assert.equal((await turn.provisionResource(forum.id)).resourceId, forum.id);
-  const foreign = await sandboxes.create("bob", "personal:bob", "modal", "Other scope");
+  const foreign = await sandboxes.create("bob", personalScope("bob"), "modal", "Other scope");
   await assert.rejects(turn.provisionResource(foreign.id), /requires permission to use its owning scope/);
-});
-
-test("durable worker rejects excessive swarm claims before calling the harness", async () => {
-  const { service, caller, runs } = await swarmFixture();
-  await service.spawn(caller, { requestId: "one", text: "Work" });
-  await service.sweep();
-  const pending = (await runs.list()).find((item) => item.request.swarm)!;
-  const claimed = (await runs.claimById(pending.id, "test", 60_000))!;
-  let called = false;
-  const orchestrator = {
-    handleTurn: async () => {
-      called = true;
-      return { status: "silent" as const };
-    },
-  } as unknown as Orchestrator;
-  await assert.rejects(
-    processRun({ runs, orchestrator, leaseTtlMs: 60_000 }, { ...claimed, attempts: 4 }),
-    /claim budget/,
-  );
-  assert.equal(called, false);
-  assert.equal((await runs.get(claimed.id))!.status, "failed");
 });
 
 for (const action of ["spawn", "send", "context"] as const) {

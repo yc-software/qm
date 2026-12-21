@@ -1,19 +1,22 @@
-import { effortLevelsForHarness } from "./composer-loadout.ts";
+import { effortLevelsForModel } from "./composer-loadout.ts";
 
 const COLORS = ["#e8843a", "#e45d79", "#a78bfa", "#60a5fa", "#5cc074", "#f6cc46"];
 let activeBurst: HTMLElement | null = null;
 let activeAnchor: Element | null = null;
 
-function isHighestEffort(level: string, harnessId: string): boolean {
-  const levels = effortLevelsForHarness(harnessId);
+function isHighestEffort(level: string): boolean {
+  const levels = effortLevelsForModel();
   return levels.length > 1 && levels.at(-1)?.value === level;
 }
 
-export function burstEffortConfetti(event: Event, level: string, harnessId: string): void {
-  if (!isHighestEffort(level, harnessId) || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+export function burstEffortConfetti(event: Event, level: string): void {
   const target = event.currentTarget as HTMLElement | null;
-  if (!target?.isConnected || typeof target.animate !== "function") return;
-  const anchor = target.querySelector<HTMLElement>(".effort-peak") ?? target;
+  if (target && isHighestEffort(level)) burstConfetti(target.querySelector<HTMLElement>(".effort-peak") ?? target);
+}
+
+export function burstConfetti(anchor: HTMLElement): void {
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (!anchor.isConnected || typeof anchor.animate !== "function") return;
   if (activeBurst && activeAnchor === anchor) return;
   const rect = anchor.getBoundingClientRect();
   if (!rect.width || !rect.height) return;

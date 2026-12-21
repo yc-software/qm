@@ -1,9 +1,13 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import type { ClientConfig, Pool, PoolClient } from "pg";
+import { readdirSync, readFileSync } from "node:fs";
+import type { EventEmitter } from "node:events";
+import type { Socket } from "node:net";
+import type { ClientConfig, Pool, PoolClient, QueryResult } from "pg";
 import { parseIntoClientConfig } from "pg-connection-string";
-import { createKeyedQueue, sleep } from "../util/async.ts";
-import { errMessage, swallow, swallowAs } from "../util/errors.ts";
+import { boundTenant, explicitTenantId, pinTenant, type Tenant } from "../tenants/context.ts";
+import { createKeyedQueue, sleep, withAbort } from "../util/async.ts";
+import { errMessage, swallow } from "../util/errors.ts";
+import { tracePoolCheckout, untraced } from "../../plugins/chassis/src/error-reporting.ts";
 
 export type { Pool, PoolClient };
 
@@ -15,26 +19,38 @@ interface PgPoolingConfig {
   caCert?: string;
   queryMax?: number;
   sessionMax?: number;
+  workers?: number;
+  processes?: number;
 }
 
 let poolingConfig: PgPoolingConfig = {};
 
 export function configurePgPooling(config: PgPoolingConfig): void {
   if (config.poolUrl && !config.databaseUrl) throw new Error("DATABASE_POOL_URL requires DATABASE_URL");
-  for (const [name, value] of [
-    ["DATABASE_POOL_MAX", config.queryMax],
-    ["DATABASE_DIRECT_POOL_MAX", config.sessionMax],
-  ] as const) {
-    if (value !== undefined && (!Number.isInteger(value) || value < 1 || value > 100)) {
-      throw new Error(`${name} must be an integer between 1 and 100`);
-    }
-  }
   poolingConfig = { ...config };
 }
 
 const migrationQueue = createKeyedQueue();
+const connectionTimeoutMs = 10_000;
 
-const sharedPools = new Map<string, { pool: Pool; users: number }>();
+const sharedPools = new Map<string, { pool: Pool; sized: Promise<Pool>; users: number }>();
+
+const unsizedMax = { query: 20, session: 64, migration: 1 };
+
+export function connectionShare(server: { maxConnections: number; reserved: number }, processes: number): number {
+  return Math.max(1, Math.floor((server.maxConnections - server.reserved) / Math.max(1, processes) / 2));
+}
+
+async function sizeFromServer(pool: Pool, kind: "query" | "session", processes: number): Promise<number> {
+  const { rows } = await pool.query<{ max_connections: number; reserved: number }>(
+    `SELECT current_setting('max_connections')::int AS max_connections,
+            current_setting('superuser_reserved_connections')::int
+              + coalesce(current_setting('reserved_connections', true)::int, 0) AS reserved`,
+  );
+  const server = { maxConnections: rows[0]!.max_connections, reserved: rows[0]!.reserved };
+  const ceiling = kind === "query" ? 2 * (poolingConfig.workers ?? Infinity) : unsizedMax.session;
+  return Math.min(ceiling, connectionShare(server, processes));
+}
 
 async function retainPool(connectionString: string, kind: "query" | "session" | "migration"): Promise<Pool> {
   const pg = (await import("pg")).default;
@@ -42,25 +58,55 @@ async function retainPool(connectionString: string, kind: "query" | "session" | 
   const existing = sharedPools.get(key);
   if (existing) {
     existing.users++;
-    return existing.pool;
+    return existing.sized;
   }
-  const setting = kind === "query" ? "DATABASE_POOL_MAX" : "DATABASE_DIRECT_POOL_MAX";
-  const max = { query: poolingConfig.queryMax ?? 10, session: poolingConfig.sessionMax ?? 32, migration: 1 }[kind];
-  if (!Number.isInteger(max) || max < 1 || max > 100)
-    throw new Error(`${setting} must be an integer between 1 and 100`);
-  const connection = pgConnectionOptions(
-    connectionString,
-    kind === "query" && connectionString === poolingConfig.poolUrl ? poolingConfig.caCert : undefined,
+  const viaPooler = kind === "query" && connectionString === poolingConfig.poolUrl;
+  const fixed = { query: poolingConfig.queryMax, session: poolingConfig.sessionMax, migration: 1 }[kind];
+  const connection = pgConnectionOptions(connectionString, viaPooler ? poolingConfig.caCert : undefined);
+  const pool = guardedPool(
+    new pg.Pool({
+      ...connection,
+      max: fixed ?? unsizedMax[kind],
+      connectionTimeoutMillis: connectionTimeoutMs,
+      allowExitOnIdle: true,
+      pipeline: true,
+    }),
   );
-  const pool = guardedPool(new pg.Pool({ ...connection, max, connectionTimeoutMillis: 10_000 }));
-  sharedPools.set(key, { pool, users: 1 });
-  return pool;
+  traceCheckouts(pool);
+  const sized =
+    fixed === undefined && kind !== "migration" && !viaPooler
+      ? sizeFromServer(pool, kind, poolingConfig.processes ?? 2).then(
+          (max) => (pool.options.max = max),
+          (error: unknown) =>
+            console.warn(
+              `[pg] ${kind} pool max stays ${pool.options.max}: reading max_connections failed:`,
+              errMessage(error),
+            ),
+        )
+      : Promise.resolve();
+  const entry = { pool, sized: sized.then(() => pool), users: 1 };
+  sharedPools.set(key, entry);
+  return entry.sized;
 }
 
 function guardedPool(pool: Pool): Pool {
   pool.on("error", () => {});
   pool.on("connect", (client) => client.on("error", (error) => console.error("[pg] client error:", errMessage(error))));
   return pool;
+}
+
+function traceCheckouts(pool: Pool): void {
+  const connect: () => Promise<PoolClient> = pool.connect.bind(pool);
+  const checkout = (callback?: Parameters<Pool["connect"]>[0]): Promise<PoolClient> | undefined => {
+    const checkedOut = tracePoolCheckout(connect);
+    if (!callback) return checkedOut;
+    void checkedOut.then(
+      (client) => callback(undefined, client, (discard) => client.release(discard)),
+      (error: Error) => callback(error, undefined, () => {}),
+    );
+    return undefined;
+  };
+  pool.connect = checkout as Pool["connect"];
 }
 
 async function releasePool(
@@ -94,59 +140,102 @@ function pooledDatabaseUrl(connectionString: string): string {
 
 export const PG_MIGRATIONS_TABLE = "qm_schema_migrations";
 
-export interface PgMigrationDefinition {
+export interface PgMigration {
   id: string;
   statements: readonly string[];
-  expectedChecksum?: string;
-  legacyId?: string;
-  prepare?: readonly string[];
-}
-
-export interface PgMigration extends PgMigrationDefinition {
   checksum: string;
-}
-
-export interface PgMaintenanceDefinition extends PgMigrationDefinition {
-  beforeMigrations?: boolean;
+  replaces?: readonly string[];
 }
 
 export interface PgQueryOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
+  jit?: false;
+}
+
+export interface TenantDb {
+  q(text: string, params?: unknown[], options?: PgQueryOptions): Promise<Rows>;
+  query(text: string, params?: unknown[], options?: PgQueryOptions): Promise<{ rows: Rows; rowCount: number }>;
+  transaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T>;
 }
 
 export interface PgPool {
   pool(): Promise<Pool>;
   sessionPool(): Promise<Pool>;
+  listen(channel: string, receive: (payload: string) => void, resync: () => void): Promise<() => Promise<void>>;
   q(text: string, params?: unknown[], options?: PgQueryOptions): Promise<Rows>;
   query(text: string, params?: unknown[], options?: PgQueryOptions): Promise<{ rows: Rows; rowCount: number }>;
-  registerMigration(migration: PgMigrationDefinition): void;
-  migrate(migration: PgMigrationDefinition): Promise<void>;
+  forTenant(tenant: Tenant): TenantDb;
   close(): Promise<void>;
 }
 
-async function withStatementTimeout<T>(
-  client: PoolClient,
-  timeoutMs: number | undefined,
-  run: () => Promise<T>,
-): Promise<T> {
-  if (timeoutMs === undefined) return run();
+type PgSetting = readonly [name: string, value: string];
+
+function tenantSettings(tenant: string | undefined): PgSetting[] {
+  return tenant === undefined ? [] : [["qm.tenant_id", tenant]];
+}
+
+function querySettings(tenant: string | undefined, { timeoutMs, jit }: PgQueryOptions): PgSetting[] {
+  const settings: PgSetting[] = [...tenantSettings(tenant), ...(jit === false ? [["jit", "off"] as PgSetting] : [])];
+  if (timeoutMs === undefined) return settings;
   if (!Number.isFinite(timeoutMs) || timeoutMs < 1) throw new Error("Query timeout must be a positive finite number");
-  await client.query("BEGIN");
-  try {
-    await client.query(`SET LOCAL statement_timeout = ${Math.round(timeoutMs)}`);
-    const result = await run();
-    await client.query("COMMIT");
-    return result;
-  } catch (error) {
-    await client.query("ROLLBACK").catch(swallowAs("pg-pool: rollback query timeout", undefined));
-    throw error;
+  return [...settings, ["statement_timeout", String(Math.round(timeoutMs))]];
+}
+
+function settingsQuery(settings: readonly PgSetting[]): { text: string; values: string[] } {
+  const assignments = settings.map((_, i) => `set_config($${2 * i + 1}, $${2 * i + 2}, true)`);
+  return { text: `SELECT ${assignments.join(", ")}`, values: settings.flat() };
+}
+
+async function pipelinedTransaction(
+  client: PoolClient,
+  settings: readonly PgSetting[],
+  text: string,
+  values: unknown[],
+  signal: AbortSignal | undefined,
+): Promise<QueryResult> {
+  const settled = await withAbort(() => {
+    const statements = [
+      untraced(() => client.query("BEGIN")),
+      ...(settings.length ? [untraced(() => client.query(settingsQuery(settings)))] : []),
+      client.query({ text, values }),
+    ];
+    return Promise.allSettled(signal ? statements : [...statements, untraced(() => client.query("COMMIT"))]);
+  }, signal);
+  if (signal) {
+    signal.throwIfAborted();
+    settled.push(...(await Promise.allSettled([untraced(() => client.query("COMMIT"))])));
   }
+  const failed = settled.find((outcome) => outcome.status === "rejected");
+  if (failed) throw failed.reason;
+  const status = client.getTransactionStatus();
+  if (status !== "I") throw new Error(`pg-pool: pipelined query left its connection in transaction status ${status}`);
+  return (settled[settings.length ? 2 : 1] as PromiseFulfilledResult<QueryResult>).value;
+}
+
+type CancelConnection = EventEmitter & {
+  stream: Socket;
+  connect(...target: [string] | [number, string]): void;
+  cancel(processID: number, secretKey: number): void;
+};
+
+function cancelThenClose(pg: typeof import("pg").default, client: PoolClient): void {
+  const { processID, secretKey, connection } = client as PoolClient & { processID: number; secretKey: number };
+  const stream = connection.stream as Socket;
+  const cancel = new pg.Connection() as unknown as CancelConnection;
+  cancel.on("connect", () => cancel.cancel(processID, secretKey));
+  cancel.on("error", (error) => swallow("pg-pool: cancel request", error));
+  cancel.once("end", () => stream.destroy());
+  cancel.stream.setTimeout(connectionTimeoutMs, () =>
+    cancel.stream.destroy(new Error(`cancel request got no reply within ${connectionTimeoutMs}ms`)),
+  );
+  if (client.host.startsWith("/")) cancel.connect(`${client.host}/.s.PGSQL.${client.port}`);
+  else cancel.connect(client.port, stream.remoteAddress ?? client.host);
 }
 
 async function rollbackOrReport(client: PoolClient, context: string): Promise<Error | undefined> {
   try {
-    await client.query("ROLLBACK");
+    await untraced(() => client.query("ROLLBACK"));
     return undefined;
   } catch (error) {
     swallow(context, error);
@@ -154,30 +243,30 @@ async function rollbackOrReport(client: PoolClient, context: string): Promise<Er
   }
 }
 
-export async function withPgTransaction<T>(pool: Pool, fn: (client: PoolClient) => Promise<T>): Promise<T> {
+export function withPgTransaction<T>(pool: Pool, fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  const tenant = boundTenant();
+  return pinTenant(tenant, () => runPgTransaction(pool, tenant, fn));
+}
+
+async function runPgTransaction<T>(
+  pool: Pool,
+  tenant: string | undefined,
+  fn: (client: PoolClient) => Promise<T>,
+): Promise<T> {
   const client = await pool.connect();
   let rollbackError: Error | undefined;
   try {
-    await client.query("BEGIN");
+    const settings = tenantSettings(tenant);
+    await untraced(() => client.query("BEGIN"));
+    if (settings.length) await untraced(() => client.query(settingsQuery(settings)));
     const result = await fn(client);
-    await client.query("COMMIT");
+    await untraced(() => client.query("COMMIT"));
     return result;
   } catch (error) {
     rollbackError = await rollbackOrReport(client, "pg-pool: rollback transaction");
     throw error;
   } finally {
     client.release(rollbackError);
-  }
-}
-
-export function assertOneStatement(stmt: string): void {
-  const bare = stmt
-    .replace(/--[^\n]*/g, "")
-    .replace(/\$([A-Za-z0-9_]*)\$[\s\S]*?\$\1\$/g, "")
-    .replace(/'(?:[^']|'')*'/g, "")
-    .replace(/;\s*$/, "");
-  if (bare.includes(";")) {
-    throw new Error(`pg-pool: each schema element must be a single statement (found ';' in: ${stmt.slice(0, 80)}…)`);
   }
 }
 
@@ -193,35 +282,6 @@ export function pgMigrationChecksum(statements: readonly string[]): string {
     .digest("hex");
 }
 
-export function definePgMigration(
-  id: string,
-  statements: readonly string[],
-  expectedChecksum?: string,
-  legacyId?: string,
-  prepare: readonly string[] = [],
-): PgMigration {
-  if (!/^[a-z0-9][a-z0-9._/-]*$/i.test(id) || id.includes("..")) {
-    throw new Error(`pg-pool: invalid migration id ${JSON.stringify(id)}`);
-  }
-  const normalized = statements.map((statement) => statement.trim()).filter((statement) => statement.length > 0);
-  for (const statement of normalized) assertOneStatement(statement);
-  const checksum = pgMigrationChecksum(normalized);
-  if (expectedChecksum !== undefined && checksum !== expectedChecksum) {
-    throw new Error(
-      `pg-pool: migration ${id} source checksum mismatch (expected=${expectedChecksum}, actual=${checksum})`,
-    );
-  }
-  const preparation = prepare.map((statement) => statement.trim()).filter((statement) => statement.length > 0);
-  for (const statement of preparation) assertOneStatement(statement);
-  return {
-    id,
-    statements: normalized,
-    checksum,
-    ...(legacyId ? { legacyId } : {}),
-    ...(preparation.length ? { prepare: preparation } : {}),
-  };
-}
-
 const SCHEMA_LOCK_POLL_MS = 50;
 
 async function lockSchema(client: PoolClient, name: string): Promise<void> {
@@ -234,46 +294,110 @@ async function lockSchema(client: PoolClient, name: string): Promise<void> {
   }
 }
 
+function describePgError(error: unknown): string {
+  const fields = error as { code?: unknown; detail?: unknown; hint?: unknown; routine?: unknown };
+  return [
+    errMessage(error),
+    ...(["code", "detail", "hint", "routine"] as const)
+      .filter((key) => typeof fields[key] === "string" && fields[key])
+      .map((key) => `${key}: ${String(fields[key])}`),
+  ].join("; ");
+}
+
+function unmigrated(migration: PgMigration): Error {
+  const message = `misconfiguration: migration ${migration.id} has not been applied and this database login lacks migration authority; run migrations as the schema owner or the migration ledger owner with CREATE on the schema before starting`;
+  console.error(`[pg-pool] ${message}`);
+  return new Error(message);
+}
+
 export async function applyPgMigrations(pool: Pool, migrations: readonly PgMigration[]): Promise<void> {
   if (!migrations.length) return;
   const client = await pool.connect();
   let discard: Error | undefined;
   try {
     await lockSchema(client, "qm:schema-migrations");
-    await client.query(
-      `CREATE TABLE IF NOT EXISTS ${PG_MIGRATIONS_TABLE}(
+    let owns: boolean | undefined;
+    const mayMigrate = async (migration: PgMigration): Promise<void> => {
+      owns ??=
+        (
+          await client.query<{ owns: boolean }>(
+            `SELECT pg_has_role(current_user, n.nspowner, 'USAGE') OR (
+               has_schema_privilege(current_user, n.oid, 'CREATE') AND (
+                 ledger.oid IS NULL OR pg_has_role(current_user, ledger.relowner, 'USAGE')
+               )
+             ) AS owns
+             FROM pg_namespace n
+             LEFT JOIN pg_class ledger ON ledger.oid = to_regclass($1)
+             WHERE n.nspname = current_schema()`,
+            [PG_MIGRATIONS_TABLE],
+          )
+        ).rows[0]?.owns === true;
+      if (!owns) throw unmigrated(migration);
+    };
+    const ledger = await client.query<{ present: boolean }>("SELECT to_regclass($1) IS NOT NULL AS present", [
+      PG_MIGRATIONS_TABLE,
+    ]);
+    if (!ledger.rows[0]?.present) {
+      await mayMigrate(migrations[0]!);
+      await client.query(
+        `CREATE TABLE IF NOT EXISTS ${PG_MIGRATIONS_TABLE}(
         id TEXT PRIMARY KEY,
         checksum TEXT NOT NULL,
         applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
       )`,
-    );
-    for (const migration of migrations) {
-      const applied = await client.query<{ checksum: string }>(
-        `SELECT checksum FROM ${PG_MIGRATIONS_TABLE} WHERE id = $1`,
-        [migration.id],
       );
-      if (applied.rows[0]) {
-        if (applied.rows[0].checksum !== migration.checksum) {
+    }
+    const known = new Map(
+      (
+        await client.query<{ id: string; checksum: string }>(`SELECT id, checksum FROM ${PG_MIGRATIONS_TABLE}`)
+      ).rows.map((row) => [row.id, row.checksum]),
+    );
+    const recorded = async (id: string): Promise<string | undefined> => {
+      if (!known.has(id)) {
+        const row = await client.query<{ checksum: string }>(
+          `SELECT checksum FROM ${PG_MIGRATIONS_TABLE} WHERE id = $1`,
+          [id],
+        );
+        if (row.rows[0]) known.set(id, row.rows[0].checksum);
+      }
+      return known.get(id);
+    };
+    for (const migration of migrations) {
+      const applied = await recorded(migration.id);
+      if (applied !== undefined) {
+        if (applied !== migration.checksum) {
           throw new Error(
-            `pg-pool: migration ${migration.id} checksum mismatch (database=${applied.rows[0].checksum}, source=${migration.checksum})`,
+            `pg-pool: migration ${migration.id} checksum mismatch (database=${applied}, source=${migration.checksum})`,
           );
         }
         continue;
       }
-      if (migration.prepare) {
-        await client.query("SET statement_timeout = 0");
-        try {
-          for (const statement of migration.prepare) await client.query(statement);
-        } catch (error) {
-          await client
-            .query("RESET statement_timeout")
-            .catch(swallowAs(`pg-pool: reset statement timeout after preparing ${migration.id}`, undefined));
-          throw error;
-        }
-        await client.query("RESET statement_timeout");
+      await mayMigrate(migration);
+      const present = migration.replaces
+        ? new Set(
+            (
+              await client.query<{ id: string }>(`SELECT id FROM ${PG_MIGRATIONS_TABLE} WHERE id = ANY($1)`, [
+                migration.replaces,
+              ])
+            ).rows.map((row) => row.id),
+          )
+        : new Set<string>();
+      const replaced = present.size;
+      if (replaced && replaced < migration.replaces!.length) {
+        const missing = migration.replaces!.filter((id) => !present.has(id));
+        throw new Error(
+          `pg-pool: ${migration.id} replaces ${migration.replaces!.length} earlier migrations, but this database is missing ${missing.length} of them (${missing.join(", ")}); upgrade it with the last QM release that still shipped them first`,
+        );
+      }
+      if (replaced) {
+        await client.query(`INSERT INTO ${PG_MIGRATIONS_TABLE}(id, checksum) VALUES ($1, $2)`, [
+          migration.id,
+          migration.checksum,
+        ]);
+        continue;
       }
       if (migration.statements.some((statement) => concurrentIndexName(statement))) {
-        if (migration.legacyId || !migration.statements.every((statement) => concurrentIndexName(statement))) {
+        if (!migration.statements.every((statement) => concurrentIndexName(statement))) {
           throw new Error(`pg-pool: concurrent index migration ${migration.id} must contain only concurrent indexes`);
         }
         for (const statement of migration.statements) {
@@ -308,48 +432,29 @@ export async function applyPgMigrations(pool: Pool, migrations: readonly PgMigra
         ]);
         continue;
       }
-      await client.query("BEGIN");
+      await untraced(() => client.query("BEGIN"));
       try {
-        let adopted = false;
-        if (migration.legacyId) {
-          const legacyTable = await client.query<{ present: boolean }>(
-            "SELECT to_regclass('schema_migrations') IS NOT NULL AS present",
-          );
-          if (legacyTable.rows[0]?.present) {
-            const legacy = await client.query("SELECT id FROM schema_migrations WHERE id = $1", [migration.legacyId]);
-            adopted = legacy.rows.length > 0;
-          }
-        }
-        if (!adopted) for (const statement of migration.statements) await client.query(statement);
+        for (const statement of migration.statements) await client.query(statement);
         await client.query(`INSERT INTO ${PG_MIGRATIONS_TABLE}(id, checksum) VALUES ($1, $2)`, [
           migration.id,
           migration.checksum,
         ]);
-        await client.query("COMMIT");
+        await untraced(() => client.query("COMMIT"));
       } catch (error) {
+        console.error(`[pg-pool] migration ${migration.id} failed: ${describePgError(error)}`);
         discard = await rollbackOrReport(client, `pg-pool: rollback migration ${migration.id}`);
         throw error;
       }
     }
   } finally {
-    await client
-      .query("SELECT pg_advisory_unlock(hashtext('qm:schema-migrations'))")
-      .catch(swallowAs("pg-pool: schema-migrations unlock", undefined));
+    await client.query("SELECT pg_advisory_unlock(hashtext('qm:schema-migrations'))").catch((error: unknown) => {
+      swallow("pg-pool: schema-migrations unlock", error);
+      discard ??= error instanceof Error ? error : new Error(String(error));
+    });
     client.release(discard);
   }
 }
 
-/**
- * Extra root-CA trust for the Postgres connection, with full verification
- * semantics kept. Managed providers (Supabase's pooler, RDS, …) often pin a
- * private root the container's trust store doesn't carry; without a supported
- * way to add it, operators were left choosing between sslmode=no-verify and
- * forking the image. DATABASE_CA_CERT carries PEM content (a secret-store
- * value); DATABASE_CA_CERT_FILE points at a mounted file. Parsed once at the
- * process boundary (config.ts / a script's own env read), installed here, and
- * applied to every pg pool and client this process opens — database CA trust
- * is inherently process-global, like NODE_EXTRA_CA_CERTS.
- */
 export function resolvePgCaTrust(opts: { cert?: string; certFile?: string }): { ssl?: { ca: string } } {
   if (opts.cert?.trim()) return { ssl: { ca: opts.cert } };
   if (opts.certFile?.trim()) {
@@ -380,258 +485,144 @@ export function pgConnectionOptions(connectionString: string, ca = installedCaTr
   return { ...config, ssl: { ...(typeof config.ssl === "object" ? config.ssl : {}), ca } };
 }
 
-const registeredMigrations = new Map<string, Map<string, PgMigration>>();
-const registeredPreMigrationMaintenance = new Map<string, Map<string, PgMigration>>();
+const DB_DIR = new URL("../../db/", import.meta.url);
 
-function registerPgMigration(connectionString: string, migration: PgMigration, registry = registeredMigrations): void {
-  let database = registry.get(connectionString);
-  if (!database) {
-    database = new Map();
-    registry.set(connectionString, database);
-  }
-  const existing = database.get(migration.id);
-  if (existing && existing.checksum !== migration.checksum) {
-    throw new Error(`pg-pool: migration ${migration.id} was registered twice with different checksums`);
-  }
-  database.set(migration.id, migration);
+export function definePgMigration({ id, statements, replaces }: Omit<PgMigration, "checksum">): PgMigration {
+  const normalized = statements.map((statement) => statement.trim()).filter(Boolean);
+  return { id, statements: normalized, checksum: pgMigrationChecksum(normalized), ...(replaces ? { replaces } : {}) };
 }
 
-export function registeredPgMigrations(connectionString: string): readonly PgMigration[] {
-  return [...(registeredMigrations.get(connectionString)?.values() ?? [])].sort((a, b) => a.id.localeCompare(b.id));
+function sqlMigration(id: string, file: string, replaces?: string): PgMigration {
+  return definePgMigration({
+    id,
+    statements: [readFileSync(new URL(file, DB_DIR), "utf8")],
+    ...(replaces ? { replaces: readFileSync(new URL(replaces, DB_DIR), "utf8").split("\n").filter(Boolean) } : {}),
+  });
 }
 
-async function applyPgMaintenance(pool: Pool, maintenance: readonly PgMigration[]): Promise<void> {
-  if (!maintenance.length) return;
-  const client = await pool.connect();
-  let discard: Error | undefined;
+export function dbMigrations({ vector = false } = {}): PgMigration[] {
+  const files = readdirSync(new URL("migrations/", DB_DIR))
+    .filter((name) => name.endsWith(".sql"))
+    .sort();
+  return [
+    { ...sqlMigration("schema", "schema.sql", "schema-replaces.txt"), checksum: "current" },
+    ...files.map((name) => sqlMigration(`migrations/${name.slice(0, -4)}`, `migrations/${name}`)),
+    ...(vector ? [sqlMigration("vector", "vector.sql", "vector-replaces.txt")] : []),
+  ];
+}
+
+export async function pgvectorAvailable(connectionString: string): Promise<boolean> {
+  const pool = await retainPool(connectionString, "migration");
   try {
-    await lockSchema(client, "qm:schema-maintenance");
-    for (const operation of maintenance) {
-      await client.query("BEGIN");
-      try {
-        for (const statement of operation.statements) await client.query(statement);
-        await client.query("COMMIT");
-      } catch (error) {
-        discard = await rollbackOrReport(client, `pg-pool: rollback maintenance ${operation.id}`);
-        throw error;
-      }
-    }
+    return (await pool.query("SELECT 1 FROM pg_available_extensions WHERE name = 'vector'")).rowCount === 1;
   } finally {
-    await client
-      .query("SELECT pg_advisory_unlock(hashtext('qm:schema-maintenance'))")
-      .catch(swallowAs("pg-pool: schema-maintenance unlock", undefined));
-    client.release(discard);
+    await releasePool(connectionString, pool, "migration");
   }
 }
 
-export async function migrateRegisteredPgSchemas(connectionString?: string): Promise<void> {
-  const databases = connectionString
-    ? [[connectionString, registeredMigrations.get(connectionString)] as const]
-    : [...registeredMigrations.entries()];
-  for (const [databaseUrl, registered] of databases) {
-    if (!registered?.size) continue;
-    await migrationQueue(databaseUrl, async () => {
-      const pg = (await import("pg")).default;
-      const pool = guardedPool(new pg.Pool(pgConnectionOptions(databaseUrl)));
-      try {
-        await applyPgMaintenance(pool, [...(registeredPreMigrationMaintenance.get(databaseUrl)?.values() ?? [])]);
-        await applyPgMigrations(
-          pool,
-          [...registered.values()].sort((a, b) => a.id.localeCompare(b.id)),
-        );
-      } finally {
-        await pool.end();
-      }
-    });
-  }
+export function migrateDatabase(connectionString: string, { vector = false } = {}): Promise<void> {
+  return migrationQueue(connectionString, async () => {
+    const pool = await retainPool(connectionString, "migration");
+    try {
+      await applyPgMigrations(pool, dbMigrations({ vector }));
+    } finally {
+      await releasePool(connectionString, pool, "migration");
+    }
+  });
 }
 
-export function createPgPool(connectionString: string): PgPool;
-export function createPgPool(
-  connectionString: string,
-  migrationId: string,
-  statements: readonly string[],
-  maintenance?: readonly PgMaintenanceDefinition[],
-): PgPool;
-export function createPgPool(
-  connectionString: string,
-  definitions: readonly PgMigrationDefinition[],
-  maintenance?: readonly PgMaintenanceDefinition[],
-): PgPool;
-export function createPgPool(
-  connectionString: string,
-  idOrDefinitions: string | readonly PgMigrationDefinition[] = [],
-  statementsOrMaintenance: readonly string[] | readonly PgMaintenanceDefinition[] = [],
-  maintenanceDefinitions: readonly PgMaintenanceDefinition[] = [],
-): PgPool {
-  const definitions =
-    typeof idOrDefinitions === "string"
-      ? [{ id: idOrDefinitions, statements: statementsOrMaintenance as readonly string[] }]
-      : idOrDefinitions;
-  const migrations = definitions.map((definition) =>
-    definePgMigration(
-      definition.id,
-      definition.statements,
-      definition.expectedChecksum,
-      definition.legacyId,
-      definition.prepare,
-    ),
-  );
-  for (const migration of migrations) registerPgMigration(connectionString, migration);
-  const maintenanceSource =
-    typeof idOrDefinitions === "string"
-      ? maintenanceDefinitions
-      : (statementsOrMaintenance as readonly PgMaintenanceDefinition[]);
-  const preMigrationMaintenance = maintenanceSource
-    .filter((definition) => definition.beforeMigrations)
-    .map((definition) => definePgMigration(definition.id, definition.statements));
-  for (const maintenance of preMigrationMaintenance) {
-    registerPgMigration(connectionString, maintenance, registeredPreMigrationMaintenance);
-  }
-  const postMigrationMaintenance = maintenanceSource
-    .filter((definition) => !definition.beforeMigrations)
-    .map((definition) => definePgMigration(definition.id, definition.statements));
-  let readyP: Promise<void> | null = null;
+export function createPgPool(connectionString: string): PgPool {
   let sessionPoolP: Promise<Pool> | null = null;
   let queryPoolP: Promise<Pool> | null = null;
   let closed = false;
   const queryUrl = pooledDatabaseUrl(connectionString);
-  async function withMigrationPool<T>(fn: (pool: Pool) => Promise<T>): Promise<T> {
-    return migrationQueue(connectionString, async () => {
-      const instance = await retainPool(connectionString, "migration");
-      try {
-        return await fn(instance);
-      } finally {
-        await releasePool(connectionString, instance, "migration");
-      }
-    });
-  }
-  async function ready(): Promise<void> {
-    if (closed) throw new Error("Postgres store is closed");
-    await (readyP ??= withMigrationPool(async (instance) => {
-      await applyPgMaintenance(instance, preMigrationMaintenance);
-      await applyPgMigrations(instance, migrations);
-      await applyPgMaintenance(instance, postMigrationMaintenance);
-    }).catch((error) => {
-      readyP = null;
-      throw error;
-    }));
-    if (closed) throw new Error("Postgres store is closed");
-  }
   async function pool(): Promise<Pool> {
-    await ready();
     if (closed) throw new Error("Postgres store is closed");
-    return (queryPoolP ??= retainPool(queryUrl, "query"));
+    const instance = await (queryPoolP ??= retainPool(queryUrl, "query"));
+    if (closed) throw new Error("Postgres store is closed");
+    return instance;
   }
   async function sessionPool(): Promise<Pool> {
-    await ready();
     if (closed) throw new Error("Postgres store is closed");
-    return (sessionPoolP ??= retainPool(connectionString, "session"));
+    const instance = await (sessionPoolP ??= retainPool(connectionString, "session"));
+    if (closed) throw new Error("Postgres store is closed");
+    return instance;
   }
-  async function query(
+  async function run(
+    tenant: string | undefined,
     text: string,
-    params: unknown[] = [],
-    options: PgQueryOptions = {},
+    params: unknown[],
+    options: PgQueryOptions,
   ): Promise<{ rows: Rows; rowCount: number }> {
+    const { signal } = options;
+    const settings = querySettings(tenant, options);
     const p = await pool();
-    if (!options.signal && options.timeoutMs === undefined) {
+    if (!signal && !settings.length) {
       const res = await p.query(text, params);
       return { rows: res.rows as Rows, rowCount: res.rowCount ?? 0 };
     }
-    if (!options.signal) {
-      const client = await p.connect();
-      let queryError: Error | undefined;
-      try {
-        return await withStatementTimeout(client, options.timeoutMs, async () => {
-          const res = await client.query({ text, values: params });
-          return { rows: res.rows as Rows, rowCount: res.rowCount ?? 0 };
-        });
-      } catch (error) {
-        queryError = error instanceof Error ? error : new Error(String(error));
-        throw error;
-      } finally {
-        client.release(queryError);
-      }
-    }
-    if (options.signal.aborted) throw new DOMException("Postgres query cancelled", "AbortError");
-    const connectPromise = p.connect();
-    let connectAbort: (() => void) | undefined;
-    const connectAbortPromise = new Promise<never>((_, reject) => {
-      connectAbort = () => reject(new DOMException("Postgres query cancelled", "AbortError"));
-      options.signal!.addEventListener("abort", connectAbort, { once: true });
-    });
+    signal?.throwIfAborted();
+    const connecting = p.connect();
     let client: PoolClient;
     try {
-      client = await Promise.race([connectPromise, connectAbortPromise]);
+      client = await withAbort(() => connecting, signal);
     } catch (error) {
-      void connectPromise
-        .then(
-          (lateClient) => lateClient.release(error instanceof Error ? error : new Error(String(error))),
-          () => undefined,
-        )
-        .catch(() => undefined);
+      void connecting.then(
+        (late) => late.release(true),
+        () => undefined,
+      );
       throw error;
-    } finally {
-      if (connectAbort) options.signal.removeEventListener("abort", connectAbort);
     }
-    let queryError: Error | undefined;
-    let released = false;
-    const cancel = () => {
-      if (released) return;
-      released = true;
-      client.release(new Error("Postgres query cancelled"));
-    };
-    options.signal.addEventListener("abort", cancel, { once: true });
+    let discard: Error | undefined;
     try {
-      if (released) throw new Error("Postgres query cancelled");
-      return await withStatementTimeout(client, options.timeoutMs, async () => {
-        const res = await client.query({ text, values: params });
-        return { rows: res.rows as Rows, rowCount: res.rowCount ?? 0 };
-      });
+      const res = await pipelinedTransaction(client, settings, text, params, signal);
+      return { rows: res.rows as Rows, rowCount: res.rowCount ?? 0 };
     } catch (error) {
-      queryError = error instanceof Error ? error : new Error(String(error));
+      const aborted = signal?.aborted === true && error === signal.reason;
+      const pg = (await import("pg")).default;
+      if (aborted) cancelThenClose(pg, client);
+      if (aborted || !(error instanceof pg.DatabaseError) || error.code === "57014")
+        discard = error instanceof Error ? error : new Error(String(error));
       throw error;
     } finally {
-      options.signal?.removeEventListener("abort", cancel);
-      if (!released) client.release(queryError);
+      client.release(discard);
     }
+  }
+  function query(text: string, params: unknown[] = [], options: PgQueryOptions = {}) {
+    return run(boundTenant(), text, params, options);
   }
   async function q(text: string, params: unknown[] = [], options?: PgQueryOptions): Promise<Rows> {
     return (await query(text, params, options)).rows;
   }
+  function forTenant(tenant: Tenant): TenantDb {
+    const scoped = async (text: string, params: unknown[] = [], options: PgQueryOptions = {}) =>
+      run(explicitTenantId(tenant), text, params, options);
+    return {
+      query: scoped,
+      q: async (text, params, options) => (await scoped(text, params, options)).rows,
+      async transaction(fn) {
+        const id = explicitTenantId(tenant);
+        const p = await pool();
+        return pinTenant(id, () => runPgTransaction(p, id, fn));
+      },
+    };
+  }
+  async function listen(
+    channel: string,
+    receive: (payload: string) => void,
+    resync: () => void,
+  ): Promise<() => Promise<void>> {
+    if (closed) throw new Error("Postgres store is closed");
+    const { subscribePostgresChannel } = await import("./postgres-listener.ts");
+    return subscribePostgresChannel(connectionString, channel, receive, resync);
+  }
   async function close(): Promise<void> {
     if (closed) return;
     closed = true;
-    await readyP?.catch(() => {});
     await Promise.all([
       queryPoolP?.then((instance) => releasePool(queryUrl, instance, "query")),
       sessionPoolP?.then((instance) => releasePool(connectionString, instance, "session")),
     ]);
   }
-  async function migrate(definition: PgMigrationDefinition): Promise<void> {
-    const migration = definePgMigration(
-      definition.id,
-      definition.statements,
-      definition.expectedChecksum,
-      definition.legacyId,
-      definition.prepare,
-    );
-    registerPgMigration(connectionString, migration);
-    if (closed) throw new Error("Postgres store is closed");
-    await ready();
-    await withMigrationPool((instance) => applyPgMigrations(instance, [migration]));
-  }
-  function registerMigration(definition: PgMigrationDefinition): void {
-    registerPgMigration(
-      connectionString,
-      definePgMigration(
-        definition.id,
-        definition.statements,
-        definition.expectedChecksum,
-        definition.legacyId,
-        definition.prepare,
-      ),
-    );
-  }
-  return { pool, sessionPool, q, query, registerMigration, migrate, close };
+  return { pool, sessionPool, listen, q, query, forTenant, close };
 }

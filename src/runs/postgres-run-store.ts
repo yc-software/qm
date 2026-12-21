@@ -1,29 +1,36 @@
-import { createPostgresNotifyBus } from "../persistence/postgres-notify-bus.ts";
+import type { Tenant } from "../tenants/context.ts";
 import { randomUUID } from "node:crypto";
-import { EventEmitter } from "node:events";
-import { createPgPool } from "../persistence/pg-pool.ts";
-import { jsonbStringify } from "../persistence/durable-map.ts";
-import { pgTextSafe } from "../util/text.ts";
+import { createPgPool, type PoolClient } from "../persistence/pg-pool.ts";
+import { jsonbStringify, pgTextSafe } from "../util/text.ts";
 import { isObj } from "../util/objects.ts";
 import type { TurnResult } from "../types.ts";
-import type { OrchestratorInput } from "../core/orchestrator.ts";
-import { resolveTurnOrigin } from "../core/turn-origin.ts";
-import type { EnqueueInput, EnqueueResult, ReapEvent, Run, RunDeliveryState, RunStop, RunStore } from "./run-store.ts";
-import type { RunPriority } from "./run-store.ts";
-import {
-  countedClaims,
-  isTerminal,
-  releasesDedupKey,
-  runPriority,
-  stopErrorCode,
-  withTraceCarrier,
-} from "./run-store.ts";
-import { errMessage, swallow } from "../util/errors.ts";
-import type { LedgerBegin, ToolLedger } from "./tool-ledger.ts";
+import type { EnqueueInput, EnqueueResult, ReapEvent, Run, RunStop, RunStore } from "./run-store.ts";
+import { countedClaims, isTerminal, runPriority, stopErrorCode, withTraceCarrier } from "./run-store.ts";
+import { createRunWatch, NOTIFY_SESSION_AVAILABLE } from "./run-watch.ts";
+import { createRunReturns } from "./run-returns.ts";
+import { createRunReads } from "./run-reads.ts";
+import { parked, rowToRun, turnOrder } from "./run-rows.ts";
+import { claimRows, claimThenBind, claimThenLoad, type ClaimedRow } from "../tenants/claim.ts";
+
+export async function lockThreadsRuns(
+  client: PoolClient,
+  tenantId: string,
+  threadRefs: readonly string[],
+): Promise<void> {
+  await client.query(
+    "SELECT pg_advisory_xact_lock(hashtextextended($1 || ':' || ref, 1)) FROM unnest($2::text[]) AS ref ORDER BY ref",
+    [tenantId, [...new Set(threadRefs)]],
+  );
+}
+
+export async function purgeRunChildren(client: PoolClient, tenantId: string, runIds: readonly string[]): Promise<void> {
+  if (!runIds.length) return;
+  await client.query("DELETE FROM run_activity WHERE tenant_id = $1 AND run_id = ANY($2::text[])", [tenantId, runIds]);
+  await client.query("DELETE FROM run_signals WHERE tenant_id = $1 AND run_id = ANY($2::text[])", [tenantId, runIds]);
+}
 
 export interface PostgresRuntime {
   runs: RunStore;
-  ledger: ToolLedger;
   close(): Promise<void>;
 }
 
@@ -31,221 +38,43 @@ function isUniqueViolation(err: unknown): boolean {
   return isObj(err) && err.code === "23505";
 }
 
-function rowToRun(r: Record<string, unknown>): Run {
-  const request = JSON.parse(r.request as string) as OrchestratorInput;
-  return {
-    id: r.id as string,
-    sessionId: r.session_id as string,
-    status: r.status as Run["status"],
-    request: { ...request, origin: resolveTurnOrigin(request) },
-    result: r.result != null ? (JSON.parse(r.result as string) as TurnResult) : null,
-    deliveryState: r.delivery_state != null ? (JSON.parse(r.delivery_state as string) as RunDeliveryState) : null,
-    turnUserSeq: r.turn_user_seq != null ? Number(r.turn_user_seq) : null,
-    dedupKey: (r.idempotency_key as string | null) ?? null,
-    attempts: Number(r.attempts),
-    errorAttempts: Number(r.error_attempts),
-    maxAttempts: Number(r.max_attempts),
-    priority: Number(r.claim_priority) as RunPriority,
-    preemptions: Number(r.preemptions),
-    leaseToken: (r.lease_token as string | null) ?? null,
-    leaseExpiresAt: r.lease_expires_at === null ? null : Number(r.lease_expires_at),
-    workerId: (r.worker_id as string | null) ?? null,
-    createdAt: Number(r.created_at),
-    startedAt: r.started_at === null ? null : Number(r.started_at),
-    finishedAt: r.finished_at === null ? null : Number(r.finished_at),
-    lastStop: r.last_stop != null ? (JSON.parse(r.last_stop as string) as RunStop) : null,
-  };
-}
+const before = (a: string, b: string) => `(CASE
+    WHEN ${parked(a)} IS NOT TRUE AND ${parked(b)} IS NOT TRUE
+      THEN (${a}.created_at, ${a}.seq) < (${b}.created_at, ${b}.seq)
+    ELSE (${turnOrder(a)}) < (${turnOrder(b)}) END)`;
+
+const claimable = (
+  now: string,
+  behindRunning = false,
+) => `candidate.status='pending' AND candidate.retry_after <= ${now}
+  AND NOT EXISTS (
+    SELECT 1 FROM runs sibling WHERE sibling.tenant_id=candidate.tenant_id AND sibling.session_id=candidate.session_id
+      AND (${behindRunning ? "false" : "sibling.status='running'"} OR (sibling.status='pending'
+        AND (sibling.retry_after > ${now} OR ${before("sibling", "candidate")})))
+    OFFSET 0
+  )`;
 
 const FENCE_HOLD_MS = 600_000;
 
 export function createPostgresRunStore(connectionString: string, opts?: { maxClaims?: number }): PostgresRuntime {
-  const available = createPostgresNotifyBus<null>(connectionString, "qm_run_available", "run availability");
   const maxClaims = opts?.maxClaims ?? Number.POSITIVE_INFINITY;
-  const events = new EventEmitter();
-  events.setMaxListeners(0);
 
-  const { query: q, close: closePool } = createPgPool(
-    connectionString,
-    [
-      {
-        id: "runs/store/0001",
-        expectedChecksum: "07a121d0fa4e8ae4049e0574939dbf938c8615dc39ce29b74805a7e8ccb4ad0f",
-        statements: [
-          `CREATE TABLE IF NOT EXISTS runs(
-        id TEXT PRIMARY KEY, session_id TEXT NOT NULL, status TEXT NOT NULL,
-        request TEXT NOT NULL, result TEXT, idempotency_key TEXT UNIQUE,
-        attempts INT NOT NULL DEFAULT 0, max_attempts INT NOT NULL DEFAULT 3,
-        lease_token TEXT, lease_expires_at BIGINT, worker_id TEXT,
-        created_at BIGINT NOT NULL, started_at BIGINT, finished_at BIGINT
-      )`,
-          `ALTER TABLE runs ADD COLUMN IF NOT EXISTS delivery_state TEXT`,
-          `ALTER TABLE runs ADD COLUMN IF NOT EXISTS error_attempts INT NOT NULL DEFAULT 0`,
-          `CREATE INDEX IF NOT EXISTS idx_runs_status_created ON runs(status, created_at)`,
-          `CREATE INDEX IF NOT EXISTS idx_runs_session_active_created
-        ON runs(session_id, created_at DESC) WHERE status IN ('pending','running')`,
-          `DROP INDEX IF EXISTS idx_runs_status_priority_created`,
-          `UPDATE runs SET status='pending', lease_token=NULL, lease_expires_at=NULL, worker_id=NULL
-      WHERE status='running' AND id IN (
-        SELECT id FROM (
-          SELECT id, row_number() OVER (PARTITION BY session_id ORDER BY started_at ASC NULLS LAST, id) AS rn
-          FROM runs WHERE status='running'
-        ) dup WHERE dup.rn > 1
-      )`,
-          `CREATE UNIQUE INDEX IF NOT EXISTS idx_runs_one_running_per_session ON runs(session_id) WHERE status='running'`,
-          `CREATE TABLE IF NOT EXISTS tool_calls(
-        run_id TEXT NOT NULL, attempt INT NOT NULL DEFAULT 1, call_index INT NOT NULL,
-        output TEXT NOT NULL, created_at BIGINT NOT NULL,
-        PRIMARY KEY(run_id, attempt, call_index)
-      )`,
-          `ALTER TABLE tool_calls ADD COLUMN IF NOT EXISTS attempt INT NOT NULL DEFAULT 1`,
-          `ALTER TABLE tool_calls DROP CONSTRAINT IF EXISTS tool_calls_pkey`,
-          `ALTER TABLE tool_calls ADD PRIMARY KEY (run_id, attempt, call_index)`,
-        ],
-      },
-      {
-        id: "runs/store/0002",
-        expectedChecksum: "c0fc23238fbe0ace56a28278bcb6cadfb100eb2c24ee83ce873588d466930270",
-        statements: [
-          `ALTER TABLE runs ADD COLUMN IF NOT EXISTS seq BIGSERIAL`,
-          `CREATE INDEX IF NOT EXISTS idx_runs_status_created_seq ON runs(status, created_at, seq)`,
-        ],
-      },
-      {
-        id: "runs/store/0003",
-        expectedChecksum: "8594c46c02ee90d43292a4c083fedea6c72d93b5f414f75e9e20d2db51b1b595",
-        statements: [`SET LOCAL lock_timeout = '3s'`, `ALTER TABLE runs ADD COLUMN IF NOT EXISTS turn_user_seq BIGINT`],
-      },
-      {
-        id: "runs/store/0004",
-        statements: [
-          `SET LOCAL lock_timeout = '3s'`,
-          `ALTER TABLE runs ADD COLUMN IF NOT EXISTS retry_after BIGINT NOT NULL DEFAULT 0`,
-        ],
-      },
-      {
-        id: "runs/store/0004-subagent-returns",
-        statements: [
-          `ALTER TABLE runs ADD COLUMN IF NOT EXISTS returned_at BIGINT`,
-          `CREATE INDEX IF NOT EXISTS idx_runs_pending_child_returns ON runs(id) WHERE status IN ('done','failed') AND returned_at IS NULL AND session_id LIKE 'agent:main:subagent:%'`,
-        ],
-      },
-      {
-        id: "runs/store/0005-session-history",
-        statements: [
-          `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_runs_session_created_seq ON runs(session_id, created_at DESC, seq DESC)`,
-          `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_runs_created ON runs(created_at DESC)`,
-        ],
-      },
-      {
-        id: "runs/store/0006-terminal-finished",
-        statements: [
-          `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_runs_terminal_finished ON runs(finished_at, id) WHERE status IN ('done','failed')`,
-        ],
-      },
-      {
-        id: "runs/store/0007-last-stop",
-        statements: [`SET LOCAL lock_timeout = '3s'`, `ALTER TABLE runs ADD COLUMN IF NOT EXISTS last_stop TEXT`],
-      },
-      {
-        id: "runs/store/0008-claim-priority",
-        statements: [
-          `SET LOCAL lock_timeout = '3s'`,
-          `ALTER TABLE runs ADD COLUMN IF NOT EXISTS claim_priority SMALLINT NOT NULL DEFAULT 2`,
-          `ALTER TABLE runs ADD COLUMN IF NOT EXISTS preemptions INT NOT NULL DEFAULT 0`,
-        ],
-      },
-      {
-        id: "runs/store/0009-claim-priority-index",
-        statements: [
-          `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_runs_pending_priority ON runs(claim_priority, created_at, seq) WHERE status='pending'`,
-        ],
-      },
-      {
-        id: "runs/store/0010-drop-turn-metrics",
-        statements: [`SET LOCAL lock_timeout = '60s'`, `DROP TABLE IF EXISTS turn_metrics`],
-      },
-    ],
-    [
-      {
-        id: "runs/maintenance/tool-calls-key",
-        beforeMigrations: true,
-        statements: [
-          `DO $$
-      BEGIN
-        IF to_regclass('tool_calls') IS NOT NULL THEN
-          IF NOT EXISTS (SELECT 1 FROM pg_attribute
-                         WHERE attrelid = 'tool_calls'::regclass AND attname = 'attempt' AND NOT attisdropped) THEN
-            ALTER TABLE tool_calls ADD COLUMN IF NOT EXISTS attempt INT NOT NULL DEFAULT 1;
-          END IF;
-          IF EXISTS (
-            SELECT 1 FROM pg_constraint c
-            WHERE c.conrelid = 'tool_calls'::regclass AND c.contype = 'p'
-              AND (SELECT array_agg(a.attname::text ORDER BY k.ord)
-                   FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord)
-                   JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum
-                  ) <> ARRAY['run_id','attempt','call_index']
-          ) OR NOT EXISTS (
-            SELECT 1 FROM pg_constraint c
-            WHERE c.conrelid = 'tool_calls'::regclass AND c.contype = 'p'
-          ) THEN
-            DELETE FROM tool_calls t USING (
-              SELECT ctid, row_number() OVER (
-                PARTITION BY run_id, attempt, call_index ORDER BY created_at DESC, ctid DESC
-              ) AS rn FROM tool_calls
-            ) dup WHERE t.ctid = dup.ctid AND dup.rn > 1;
-            ALTER TABLE tool_calls DROP CONSTRAINT IF EXISTS tool_calls_pkey;
-            ALTER TABLE tool_calls ADD PRIMARY KEY (run_id, attempt, call_index);
-          END IF;
-        END IF;
-      END $$`,
-        ],
-      },
-    ],
-  );
-
-  const availabilityListeners = new Map<() => void, number>();
-  let availabilityTimer: ReturnType<typeof setTimeout> | undefined;
-  let availabilityProbe: Promise<void> | null = null;
-  let availabilityClosed = false;
-
-  function watchAvailability(): void {
-    if (availabilityClosed || availabilityListeners.size === 0 || availabilityTimer || availabilityProbe) return;
-    availabilityTimer = setTimeout(
-      () => {
-        availabilityTimer = undefined;
-        availabilityProbe = q(
-          `SELECT EXISTS (
-          SELECT 1 FROM runs r WHERE r.status='pending' AND r.retry_after <= $1
-          AND NOT EXISTS (
-            SELECT 1 FROM runs blocked WHERE blocked.session_id=r.session_id
-              AND (blocked.status='running' OR (blocked.status='pending' AND blocked.retry_after > $1))
-          )
-        ) AS available`,
-          [Date.now()],
-        )
-          .then(({ rows }) => {
-            if (rows[0]?.available) for (const listener of availabilityListeners.keys()) listener();
-          })
-          .catch((error: unknown) => swallow("run availability probe", error))
-          .finally(() => {
-            availabilityProbe = null;
-            watchAvailability();
-          });
-      },
-      Math.min(...availabilityListeners.values()),
-    );
-    availabilityTimer.unref();
-  }
+  const pg = createPgPool(connectionString);
+  const { query: q, close: closePool } = pg;
 
   async function getRun(id: string): Promise<Run | null> {
     const { rows } = await q("SELECT * FROM runs WHERE id = $1", [id]);
     return rows[0] ? rowToRun(rows[0]) : null;
   }
+  const { close: closeWatch, ...watch } = createRunWatch(connectionString, pg, getRun);
+  function loaded(claim: () => Promise<ClaimedRow[]>): Promise<Run[]> {
+    return claimThenLoad(claim, async (ids) =>
+      (await q("SELECT * FROM runs WHERE id = ANY($1)", [ids])).rows.map(rowToRun),
+    );
+  }
   const terminalListeners: Array<(run: Run) => void> = [];
   function settle(run: Run | null): void {
     if (!run || !isTerminal(run.status)) return;
-    events.emit(run.id, run);
     for (const listener of terminalListeners) listener(run);
   }
   async function retire(
@@ -262,7 +91,7 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
       const { rowCount } = await q(
         `UPDATE runs SET status='pending', lease_token=NULL, lease_expires_at=NULL, worker_id=NULL,
            error_attempts=error_attempts+$4, retry_after=$5, last_stop=$6
-         WHERE id=$1 AND lease_token=$2 AND status='running' AND ($3::bigint IS NULL OR lease_expires_at <= $3) RETURNING pg_notify('qm_run_available', 'null')`,
+         WHERE id=$1 AND lease_token=$2 AND status='running' AND ($3::bigint IS NULL OR lease_expires_at <= $3) RETURNING ${NOTIFY_SESSION_AVAILABLE}`,
         [
           run.id,
           run.leaseToken,
@@ -282,71 +111,61 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
     const { rowCount } = await q(
       `UPDATE runs SET status='failed', result=$4, lease_token=NULL, lease_expires_at=NULL, worker_id=NULL, finished_at=$5,
          error_attempts=error_attempts+$6
-       WHERE id=$1 AND lease_token=$2 AND status='running' AND ($3::bigint IS NULL OR lease_expires_at <= $3) RETURNING pg_notify('qm_run_available', 'null')`,
+       WHERE id=$1 AND lease_token=$2 AND status='running' AND ($3::bigint IS NULL OR lease_expires_at <= $3) RETURNING ${NOTIFY_SESSION_AVAILABLE}`,
       [run.id, run.leaseToken, ifExpiredAt, JSON.stringify(result), Date.now(), countsAsError ? 1 : 0],
     );
     if (rowCount > 0) settle(await getRun(run.id));
     return { requeued: false, applied: rowCount > 0 };
   }
 
-  const claimable = (now: string) => `candidate.status='pending' AND candidate.retry_after <= ${now}
-    AND NOT EXISTS (
-      SELECT 1 FROM runs sibling WHERE sibling.session_id=candidate.session_id
-        AND (sibling.status='running' OR (sibling.status='pending'
-          AND (sibling.retry_after > ${now} OR (sibling.created_at, sibling.seq) < (candidate.created_at, candidate.seq))))
-      OFFSET 0
-    )`;
-
-  async function claim(workerId: string, ttlMs: number, runId?: string, sessionId?: string): Promise<Run | null> {
-    const token = randomUUID();
+  async function claim(
+    workerId: string,
+    ttlMs: number,
+    target: { limit?: number; runId?: string } = {},
+  ): Promise<Run[]> {
     const now = Date.now();
     try {
       const { rows } = await q(
-        `UPDATE runs SET status='running', lease_token=$1, lease_expires_at=$2, worker_id=$3,
-           attempts=attempts+1, started_at=COALESCE(started_at,$4)
-         WHERE id = (
-           SELECT candidate.id FROM runs candidate WHERE ${claimable("$4")}
-             AND ($5::text IS NULL OR candidate.id=$5)
-             AND ($6::text IS NULL OR candidate.session_id=$6)
-           ORDER BY candidate.claim_priority ASC, candidate.created_at ASC, candidate.seq ASC FOR UPDATE SKIP LOCKED LIMIT 1
-         ) RETURNING *`,
-        [token, now + ttlMs, workerId, now, runId ?? null, sessionId ?? null],
+        `WITH picked AS (
+           SELECT candidate.id FROM runs candidate WHERE ${claimable("$3")}
+             AND ($4::text IS NULL OR candidate.id=$4)
+           ORDER BY candidate.claim_priority ASC, candidate.created_at ASC, candidate.seq ASC FOR UPDATE SKIP LOCKED LIMIT $5
+         )
+         UPDATE runs SET status='running', lease_token=gen_random_uuid()::text, lease_expires_at=$1, worker_id=$2,
+           attempts=attempts+1, started_at=COALESCE(started_at,$3)
+         FROM picked WHERE runs.id = picked.id RETURNING runs.*`,
+        [now + ttlMs, workerId, now, target.runId ?? null, target.limit ?? 1],
       );
-      return rows[0] ? rowToRun(rows[0]) : null;
+      return rows.map(rowToRun);
     } catch (err) {
-      if (isUniqueViolation(err)) return null;
+      if (isUniqueViolation(err)) return [];
       throw err;
     }
   }
 
   const runs: RunStore = {
-    subscribeAvailable(listener, options) {
-      availabilityListeners.set(listener, options?.pollMs ?? 50);
-      clearTimeout(availabilityTimer);
-      availabilityTimer = undefined;
-      const off = available.subscribe(listener, options);
-      watchAvailability();
-      return () => {
-        off();
-        availabilityListeners.delete(listener);
-        if (availabilityListeners.size === 0) {
-          clearTimeout(availabilityTimer);
-          availabilityTimer = undefined;
-        }
-      };
-    },
+    ...createRunReads(pg),
+    ...createRunReturns(pg, loaded),
+    ...watch,
     ...(Number.isFinite(maxClaims) ? { maxClaims } : {}),
 
-    async enqueue({ sessionId, request, dedupKey, maxAttempts = 3 }: EnqueueInput): Promise<EnqueueResult> {
+    async enqueue(
+      { sessionId, request, dedupKey, maxAttempts = 3 }: EnqueueInput,
+      client?: PoolClient,
+    ): Promise<EnqueueResult> {
       const id = randomUUID();
       const delegating = request.delegatingRunId ? await getRun(request.delegatingRunId) : null;
       const priority = runPriority(request, delegating?.priority ?? null);
+      const insert = client ? (text: string, params: unknown[]) => client.query(text, params) : q;
       for (;;) {
-        const { rows } = await q(
-          `INSERT INTO runs(id, session_id, status, request, idempotency_key, attempts, max_attempts, created_at, claim_priority)
-           VALUES ($1,$2,'pending',$3,$4,0,$5,$6,$7)
-           ON CONFLICT (idempotency_key) DO NOTHING
-           RETURNING *, pg_notify('qm_run_available', 'null')`,
+        const { rows } = await insert(
+          `WITH _lock AS MATERIALIZED (
+             SELECT pg_advisory_xact_lock(hashtextextended(public.qm_bound_tenant()::text || ':' || $2, 1))
+           )
+           INSERT INTO runs(id, session_id, status, request, idempotency_key, attempts, max_attempts, created_at, claim_priority)
+           SELECT $1,$2,'pending',$3,$4,0,$5,$6,$7 FROM _lock
+           ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
+           RETURNING *, ${NOTIFY_SESSION_AVAILABLE}`,
           [
             id,
             sessionId,
@@ -358,29 +177,30 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
           ],
         );
         if (rows[0]) return { run: rowToRun(rows[0]), deduped: false };
-        const existing = await runs.getByDedupKey(dedupKey!);
+        const existing = await runs.getByDedupKey(dedupKey!, client);
         if (existing) return { run: existing, deduped: true };
       }
     },
 
-    async getByDedupKey(dedupKey) {
-      const { rows } = await q(`SELECT * FROM runs WHERE idempotency_key = $1`, [dedupKey]);
-      return rows[0] ? rowToRun(rows[0]) : null;
+    async claim(workerId, ttlMs, limit = 1) {
+      const now = Date.now();
+      const claimed = await claimRows(pg, "claim_runs", [now + ttlMs, workerId, now, limit]).catch((err: unknown) => {
+        if (isUniqueViolation(err)) return [];
+        throw err;
+      });
+      return loaded(async () => claimed);
     },
-
-    claim,
-
-    claimById: (runId, workerId, ttlMs) => claim(workerId, ttlMs, runId),
-    claimForSession: (sessionId, workerId, ttlMs) => claim(workerId, ttlMs, undefined, sessionId),
+    claimById: async (runId, workerId, ttlMs) => (await claim(workerId, ttlMs, { runId }))[0] ?? null,
     async personWaiting(createdBefore) {
+      return (await claimRows(pg, "claim_waiting_runs", [createdBefore, Date.now()])).length > 0;
+    },
+    async personWaitingIn(sessionIds, createdBefore) {
       const { rows } = await q(
-        `SELECT EXISTS (
-           SELECT 1 FROM runs candidate WHERE ${claimable("$2")}
-             AND candidate.claim_priority=0 AND candidate.created_at <= $1
-         ) AS waiting`,
-        [createdBefore, Date.now()],
+        `SELECT DISTINCT candidate.session_id FROM runs candidate WHERE candidate.session_id = ANY($1::text[])
+           AND candidate.claim_priority=0 AND candidate.created_at <= $2 AND ${claimable("$3", true)}`,
+        [sessionIds, createdBefore, Date.now()],
       );
-      return rows[0]?.waiting === true;
+      return new Set(rows.map((row) => row.session_id as string));
     },
 
     async heartbeat(runId, leaseToken, ttlMs): Promise<boolean> {
@@ -391,20 +211,19 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
       return rowCount > 0;
     },
 
-    async releaseLease(runId, leaseToken, stop): Promise<boolean> {
+    async releaseLease(runId, leaseToken, stop, retryAfter = 0): Promise<boolean> {
       const { rowCount } = await q(
-        "UPDATE runs SET status='pending', lease_token=NULL, lease_expires_at=NULL, worker_id=NULL, last_stop=COALESCE($3, last_stop), preemptions=preemptions+$4 WHERE id=$1 AND lease_token=$2 AND status='running' RETURNING pg_notify('qm_run_available', 'null')",
-        [runId, leaseToken, stop ? JSON.stringify(stop) : null, stop?.kind === "parked" ? 1 : 0],
+        `UPDATE runs SET status='pending', lease_token=NULL, lease_expires_at=NULL, worker_id=NULL, last_stop=COALESCE($3, last_stop), preemptions=preemptions+$4, handbacks=handbacks+1, retry_after=GREATEST(retry_after, $5) WHERE id=$1 AND lease_token=$2 AND status='running' RETURNING ${NOTIFY_SESSION_AVAILABLE}`,
+        [runId, leaseToken, stop ? JSON.stringify(stop) : null, stop?.kind === "parked" ? 1 : 0, retryAfter],
       );
       return rowCount > 0;
     },
 
     async complete(runId, leaseToken, result): Promise<boolean> {
       const { rowCount } = await q(
-        `UPDATE runs SET status='done', result=$1, lease_token=NULL, lease_expires_at=NULL, finished_at=$2,
-           idempotency_key = CASE WHEN $5 THEN NULL ELSE idempotency_key END
-         WHERE id=$3 AND lease_token=$4 RETURNING pg_notify('qm_run_available', 'null')`,
-        [JSON.stringify(result), Date.now(), runId, leaseToken, releasesDedupKey(result)],
+        `UPDATE runs SET status='done', result=$1, lease_token=NULL, lease_expires_at=NULL, finished_at=$2
+         WHERE id=$3 AND lease_token=$4 RETURNING ${NOTIFY_SESSION_AVAILABLE}`,
+        [JSON.stringify(result), Date.now(), runId, leaseToken],
       );
       if (rowCount > 0) {
         settle(await getRun(runId));
@@ -435,101 +254,38 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
       return rowCount > 0;
     },
 
-    async setDeliveryState(runId: string, leaseToken: string | null, state: RunDeliveryState): Promise<boolean> {
-      const { rowCount } =
-        leaseToken === null
-          ? await q(
-              "UPDATE runs SET delivery_state=(COALESCE(delivery_state, '{}')::jsonb || $1::jsonb)::text WHERE id=$2",
-              [JSON.stringify(state), runId],
-            )
-          : await q(
-              "UPDATE runs SET delivery_state=(COALESCE(delivery_state, '{}')::jsonb || $1::jsonb)::text WHERE id=$2 AND lease_token=$3",
-              [JSON.stringify(state), runId, leaseToken],
-            );
-      return rowCount > 0;
+    async markBotLimited(tenant, runId): Promise<void> {
+      await pg
+        .forTenant(tenant)
+        .q("UPDATE runs SET bot_limited = true WHERE tenant_id = $1 AND id = $2 AND NOT bot_limited", [
+          tenant.id,
+          runId,
+        ]);
     },
 
-    async latestForThreads(threadRefs, opts) {
-      if (!threadRefs.length) return new Map();
-      const { rows } = await q(
-        `SELECT latest.* FROM unnest($1::text[]) AS threads(id)
-         CROSS JOIN LATERAL (
-           SELECT * FROM runs WHERE session_id = threads.id
-           AND (NOT $2::boolean OR COALESCE(request::jsonb->>'privateSessionMessage', 'false') <> 'true')
-           ORDER BY created_at DESC, seq DESC LIMIT 1
-         ) latest`,
-        [[...new Set(threadRefs)], Boolean(opts?.excludePrivateMessages)],
-      );
-      return new Map(
-        rows.map((row) => {
-          const run = rowToRun(row);
-          return [run.sessionId, run];
-        }),
+    async rehome(tenant, runId, leaseToken, request): Promise<void> {
+      await pg.forTenant(tenant).q(
+        `UPDATE runs SET request = (request::jsonb || $4::jsonb)::text
+         WHERE tenant_id = $1 AND id = $2 AND lease_token = $3 AND status = 'running'`,
+        [tenant.id, runId, leaseToken, pgTextSafe(JSON.stringify(request))],
       );
     },
-    async latestForThread(threadRef, opts) {
-      const { rows } = await q(
-        "SELECT * FROM runs WHERE session_id = $1 AND (NOT $2::boolean OR COALESCE(request::jsonb->>'privateSessionMessage', 'false') <> 'true') ORDER BY created_at DESC, seq DESC LIMIT 1",
-        [threadRef, Boolean(opts?.excludePrivateMessages)],
+
+    async rehomeInFlight(tenant, requests): Promise<void> {
+      if (!requests.size) return;
+      await pg.forTenant(tenant).q(
+        `UPDATE runs r SET request = (r.request::jsonb || m.request::jsonb)::text
+           FROM unnest($2::text[], $3::text[]) AS m(thread_ref, request)
+          WHERE r.tenant_id = $1 AND r.session_id = m.thread_ref AND r.status IN ('pending', 'running')`,
+        [tenant.id, [...requests.keys()], [...requests.values()].map((request) => pgTextSafe(JSON.stringify(request)))],
       );
-      return rows[0] ? rowToRun(rows[0]) : null;
     },
-    async pendingReturns(limit = 100, afterId = "") {
-      const { rows } = await q(
-        `SELECT * FROM (
-           SELECT * FROM runs WHERE status IN ('done','failed') AND returned_at IS NULL
-           AND session_id LIKE 'agent:main:subagent:%' AND id > $2
-           UNION
-           SELECT child.* FROM runs wake JOIN runs child
-           ON child.id = substring(wake.idempotency_key FROM length('subagent-return:') + 1)
-           WHERE wake.status = 'pending' AND wake.attempts = 0 AND wake.turn_user_seq IS NULL
-           AND wake.idempotency_key LIKE 'subagent-return:%'
-           AND child.status IN ('done','failed') AND child.session_id LIKE 'agent:main:subagent:%'
-           AND child.id > $2
-         ) pending WHERE retry_after <= $3 ORDER BY id LIMIT $1`,
-        [limit, afterId, Date.now()],
-      );
-      return rows.map(rowToRun);
-    },
-    async terminalFinished(after, beforeMs, limit) {
-      const { rows } = await q(
-        `SELECT * FROM runs WHERE status IN ('done','failed') AND finished_at <= $1
-           AND (finished_at > $2 OR (finished_at = $2 AND id > $3))
-         ORDER BY finished_at, id LIMIT $4`,
-        [beforeMs, after.finishedAt, after.id, limit],
-      );
-      return rows.map(rowToRun);
-    },
-    async markReturned(runId) {
-      await q("UPDATE runs SET returned_at = $2 WHERE id = $1 AND status IN ('done','failed')", [runId, Date.now()]);
-    },
-    async deferReturn(runId, delayMs) {
-      await q("UPDATE runs SET retry_after = $2 WHERE id = $1 AND status IN ('done','failed')", [
-        runId,
-        Date.now() + Math.max(0, delayMs),
-      ]);
-    },
+
     onTerminal(listener): void {
       terminalListeners.push(listener);
     },
 
     get: getRun,
-
-    async activeForThread(sessionId: string): Promise<Run | null> {
-      const { rows } = await q(
-        "SELECT * FROM runs WHERE session_id = $1 AND status IN ('pending','running') ORDER BY (status = 'running') DESC, created_at ASC, seq ASC LIMIT 1",
-        [sessionId],
-      );
-      return rows[0] ? rowToRun(rows[0]) : null;
-    },
-
-    async inFlightForThread(sessionId: string): Promise<Run[]> {
-      const { rows } = await q(
-        "SELECT * FROM runs WHERE session_id = $1 AND status IN ('pending','running') ORDER BY created_at ASC, seq ASC",
-        [sessionId],
-      );
-      return rows.map(rowToRun);
-    },
 
     async editPendingText(runId: string, text: string, expectedText: string): Promise<boolean> {
       const { rowCount } = await q(
@@ -543,66 +299,68 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
 
     async withdraw(runId: string, opts): Promise<boolean> {
       const { rowCount } = await q(
-        "DELETE FROM runs WHERE id = $1 AND status = 'pending' AND (NOT $2::boolean OR (attempts = 0 AND turn_user_seq IS NULL))",
+        `DELETE FROM runs WHERE id = $1 AND status = 'pending' AND (NOT $2::boolean OR (attempts = 0 AND turn_user_seq IS NULL)) RETURNING ${NOTIFY_SESSION_AVAILABLE}`,
         [runId, Boolean(opts?.unstartedOnly)],
       );
       return (rowCount ?? 0) > 0;
     },
 
-    async steerQueued(queuedRunId, targetRunId, signal, signals) {
-      await signals.hasDedupeKey(signal.dedupeKey!);
-      const { rows } = await q(
+    async withdrawPendingForThreads(tenant, threadRefs): Promise<number> {
+      if (!threadRefs.length) return 0;
+      const unique = [...new Set(threadRefs)];
+      return pg.forTenant(tenant).transaction(async (client) => {
+        await lockThreadsRuns(client, tenant.id, unique);
+        const gone = await client.query<{ id: string }>(
+          `DELETE FROM runs WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND status = 'pending' RETURNING id, ${NOTIFY_SESSION_AVAILABLE}`,
+          [tenant.id, unique],
+        );
+        await purgeRunChildren(
+          client,
+          tenant.id,
+          gone.rows.map((r) => r.id),
+        );
+        return gone.rows.length;
+      });
+    },
+
+    async steerQueued(tenant, queuedRunId, targetRunId, signal) {
+      const rows = await pg.forTenant(tenant).q(
         `WITH target AS (
-           SELECT id FROM runs WHERE id=$2 AND status IN ('pending','running') FOR UPDATE
+           SELECT session_id FROM runs WHERE tenant_id=$7 AND id=$2 AND status IN ('pending','running') FOR UPDATE
          ), moved AS (
-           DELETE FROM runs WHERE id=$1 AND id<>$2 AND status='pending'
+           DELETE FROM runs WHERE tenant_id=$7 AND id=$1 AND id<>$2 AND status='pending'
+           AND NOT EXISTS (SELECT 1 FROM run_signals s WHERE s.tenant_id=runs.tenant_id AND s.run_id=runs.id AND s.consumed_at IS NULL)
            AND COALESCE(request::jsonb->>'displayText',request::jsonb->>'text') = $5::jsonb->'request'->>'text'
-           AND EXISTS (SELECT 1 FROM target) RETURNING id
+           AND request::jsonb #>> '{origin,kind}' IS NOT NULL
+           AND session_id=(SELECT session_id FROM target)
+           RETURNING id, seq, created_at, request::jsonb->'origin' AS origin, ${NOTIFY_SESSION_AVAILABLE}
          ), sent AS (
-           INSERT INTO run_signals(run_id,kind,text,payload,created_at,dedupe_key)
-           SELECT $2,$3,$4,$5,$6,$7 FROM moved RETURNING id
-         ) SELECT pg_notify('run_signals',$2) FROM sent`,
+           INSERT INTO run_signals(tenant_id,run_id,kind,text,payload,created_at,dedupe_key)
+           SELECT $7,$2,$3,$4,jsonb_set($5::jsonb,'{request,origin}',origin) || jsonb_build_object('queuedSeq',seq::text),created_at,$6 FROM moved RETURNING id
+         ) SELECT id, pg_notify('run_signals',$2) FROM sent`,
         [
           queuedRunId,
           targetRunId,
           signal.kind,
           signal.text === undefined ? null : pgTextSafe(signal.text),
-          jsonbStringify(signal),
-          Date.now(),
+          jsonbStringify({ ...signal, queuedRunId }),
           signal.dedupeKey ?? null,
+          tenant.id,
         ],
       );
-      return rows.length > 0;
+      return rows[0] ? String(rows[0].id) : undefined;
     },
 
-    async activeSessionIds(): Promise<string[]> {
-      const { rows } = await q("SELECT DISTINCT session_id FROM runs WHERE status IN ('pending','running')");
-      return rows.map((r) => r.session_id as string);
-    },
-
-    async list({ limit = 200, threadRef }: { limit?: number; threadRef?: string } = {}): Promise<Run[]> {
-      const { rows } = threadRef
-        ? await q(
-            "SELECT * FROM runs WHERE session_id = $1 OR starts_with(session_id, $1 || ':task:') OR starts_with(session_id, $1 || ':status:') ORDER BY created_at DESC LIMIT $2",
-            [threadRef, limit],
-          )
-        : await q("SELECT * FROM runs ORDER BY created_at DESC LIMIT $1", [limit]);
-      return rows.map(rowToRun);
-    },
-
-    async reapExpired(
-      onRetired?: (sessionIds: string[]) => Promise<void>,
-      opts?: { maxAgeMs?: number; onReap?: (event: ReapEvent) => void },
-    ): Promise<{ requeued: number; parked: number }> {
+    async reapExpired(opts?: {
+      maxAgeMs?: number;
+      onReap?: (event: ReapEvent, tenant: Tenant) => void;
+    }): Promise<{ requeued: number; parked: number }> {
       const now = Date.now();
-      const { rows } = await q(
-        "SELECT * FROM runs WHERE status='running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= $1",
-        [now],
-      );
-      const expired = rows.map(rowToRun);
       let requeued = 0;
       let parked = 0;
-      for (const run of expired) {
+      const reap = async (id: string, tenant: Tenant): Promise<void> => {
+        const run = await getRun(id);
+        if (!run) return;
         const tooOld = opts?.maxAgeMs !== undefined && run.startedAt !== null && now - run.startedAt > opts.maxAgeMs;
         const reason = tooOld ? "run exceeded max age (reaped)" : "lease expired (reaped)";
         const fenceToken = randomUUID();
@@ -610,90 +368,32 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
           "UPDATE runs SET lease_token=$1, lease_expires_at=$5 WHERE id=$2 AND lease_token=$3 AND status='running' AND lease_expires_at <= $4 RETURNING id",
           [fenceToken, run.id, run.leaseToken, now, now + FENCE_HOLD_MS],
         );
-        if (!fenced.rows[0]) continue;
-        if (onRetired) await onRetired([run.sessionId]);
+        if (!fenced.rows[0]) return;
         const r = await retire({ ...run, leaseToken: fenceToken }, reason, !tooOld);
-        if (!r.applied) continue;
+        if (!r.applied) return;
         if (r.requeued) requeued++;
         else parked++;
-        opts?.onReap?.({
-          runId: run.id,
-          sessionId: run.sessionId,
-          workerId: run.workerId,
-          attempts: run.attempts,
-          errorAttempts: run.errorAttempts,
-          outcome: r.requeued ? "requeued" : "parked",
-        });
-      }
+        opts?.onReap?.(
+          {
+            runId: run.id,
+            sessionId: run.sessionId,
+            workerId: run.workerId,
+            attempts: run.attempts,
+            errorAttempts: run.errorAttempts,
+            outcome: r.requeued ? "requeued" : "parked",
+          },
+          tenant,
+        );
+      };
+      await claimThenBind(() => claimRows(pg, "claim_expired_runs", [now]), reap);
       return { requeued, parked };
     },
 
-    waitFor(runId, timeoutMs = 60_000): Promise<Run> {
-      return new Promise<Run>((resolve, reject) => {
-        let done = false;
-        const finish = (r: Run): void => {
-          if (done) return;
-          done = true;
-          clearInterval(poll);
-          clearTimeout(timer);
-          events.off(runId, onSettle);
-          resolve(r);
-        };
-        function onSettle(r: Run): void {
-          finish(r);
-        }
-        events.once(runId, onSettle);
-        const poll = setInterval(() => {
-          void getRun(runId)
-            .then((r) => {
-              if (r && isTerminal(r.status)) finish(r);
-            })
-            .catch((err: unknown) => {
-              console.error(
-                "%s",
-                `[postgres-run-store] waitFor poll for run ${runId} failed transiently:`,
-                errMessage(err),
-              );
-            });
-        }, 250);
-        poll.unref?.();
-        const timer = setTimeout(() => {
-          if (done) return;
-          done = true;
-          clearInterval(poll);
-          events.off(runId, onSettle);
-          reject(new Error(`run ${runId} did not finish within ${timeoutMs}ms`));
-        }, timeoutMs);
-        timer.unref?.();
-      });
-    },
-
     async close(): Promise<void> {
-      availabilityClosed = true;
-      clearTimeout(availabilityTimer);
-      availabilityListeners.clear();
-      await availabilityProbe;
-      await available.close?.();
+      await closeWatch();
       await closePool();
     },
   };
 
-  const ledger: ToolLedger = {
-    async begin(runId, attempt, callIndex): Promise<LedgerBegin> {
-      const { rows } = await q("SELECT output FROM tool_calls WHERE run_id=$1 AND attempt=$2 AND call_index=$3", [
-        runId,
-        attempt,
-        callIndex,
-      ]);
-      return rows[0] ? { cached: true, output: rows[0].output as string } : { cached: false };
-    },
-    async record(runId, attempt, callIndex, output): Promise<void> {
-      await q(
-        "INSERT INTO tool_calls(run_id, attempt, call_index, output, created_at) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
-        [runId, attempt, callIndex, output, Date.now()],
-      );
-    },
-  };
-
-  return { runs, ledger, close: () => runs.close!() };
+  return { runs, close: () => runs.close!() };
 }

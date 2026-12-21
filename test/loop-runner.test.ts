@@ -1,11 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { setTimeout as sleep } from "node:timers/promises";
 import { createLoopStore } from "../src/loops/loop-store.ts";
 import { createLoopItemLedger } from "../src/loops/item-ledger.ts";
 import { createLoopOutputStore } from "../src/loops/output-store.ts";
 import { buildShipGrant } from "../src/loops/ship-gate.ts";
 import { fireNeedsAttention, runLoopFire, type LoopRunnerEffects, type LoopStores } from "../src/loops/runner.ts";
-import { scopeId, type Loop } from "../src/types.ts";
+import { TransientTurnFailure } from "../src/core/turn-error.ts";
+import { scopeId } from "../src/types.ts";
+import type { Loop } from "../src/loops/types.ts";
+import { testMap } from "./support/test-database.ts";
+import { settle } from "./support/settle.ts";
 
 const base = {
   owner: "U1",
@@ -18,7 +23,11 @@ const base = {
 };
 
 function stores(): LoopStores {
-  return { loops: createLoopStore(), items: createLoopItemLedger(), outputs: createLoopOutputStore() };
+  return {
+    loops: createLoopStore(testMap()),
+    items: createLoopItemLedger(testMap()),
+    outputs: createLoopOutputStore(testMap()),
+  };
 }
 
 function shipVia(s: LoopStores): LoopRunnerEffects["ship"] {
@@ -131,38 +140,47 @@ test("an auto-gated action ships without a person, and the item closes", async (
   assert.deepEqual(await s.outputs.awaitingReview(loop.id), []);
 });
 
-test("a partial auto-ship parks for human review without superseding or requeueing", async () => {
-  const s = stores();
-  const loop = await loopIn(s, { shipActions: [{ action: "open_pr", gate: "auto" }] });
-  const doShip = shipVia(s);
-  let ships = 0;
-  const summary = await runLoopFire(
-    loop,
-    s,
-    effects(s, {
-      captureOutputs: async () => [
-        { shipAction: "open_pr", title: "one", capturedBy: "ledger", externalRef: "pr-1" },
-        { shipAction: "open_pr", title: "two", capturedBy: "ledger", externalRef: "pr-2" },
-      ],
-      ship: async (input) => {
-        ships += 1;
-        if (ships === 2) throw new Error("provider unavailable");
-        return doShip(input);
-      },
-    }),
-  );
-  const item = (await s.items.byLoop(loop.id))[0]!;
-  const outputs = await s.outputs.byItem(item.id);
-  assert.deepEqual(
-    outputs.map((output) => output.state),
-    ["shipped", "ready"],
-  );
-  assert.equal(item.status, "ready");
-  assert.equal(item.parkedReason, "partial auto-ship: 1 of 2 actions completed before failure — needs human review");
-  assert.deepEqual(summary.parked, [item.id]);
-  assert.deepEqual(summary.continued, []);
-  const next = await runLoopFire(loop, s, effects(s));
-  assert.equal(next.worked, 0);
+test("an auto-ship that throws parks for human review without superseding or requeueing", async () => {
+  for (const [failAt, states] of [
+    [1, ["ready", "ready"]],
+    [2, ["shipped", "ready"]],
+  ] as const) {
+    const s = stores();
+    const loop = await loopIn(s, { shipActions: [{ action: "open_pr", gate: "auto" }] });
+    const doShip = shipVia(s);
+    let ships = 0;
+    const summary = await runLoopFire(
+      loop,
+      s,
+      effects(s, {
+        captureOutputs: async () => [
+          { shipAction: "open_pr", title: "one", capturedBy: "ledger", externalRef: "pr-1" },
+          { shipAction: "open_pr", title: "two", capturedBy: "ledger", externalRef: "pr-2" },
+        ],
+        ship: async (input) => {
+          ships += 1;
+          if (ships === failAt) throw new TransientTurnFailure("provider unavailable");
+          return doShip(input);
+        },
+      }),
+    );
+    const item = (await s.items.byLoop(loop.id))[0]!;
+    const outputs = await s.outputs.byItem(item.id);
+    assert.deepEqual(
+      outputs.map((output) => output.state),
+      states,
+    );
+    assert.equal(item.status, "ready");
+    assert.equal(
+      item.parkedReason,
+      `auto-ship stopped with ${failAt - 1} of 2 actions shipped: provider unavailable — needs human review`,
+    );
+    assert.deepEqual(summary.parked, [item.id]);
+    assert.deepEqual(summary.continued, []);
+    assert.equal((await s.loops.get(loop.id))?.consecutiveFailedFires, 1);
+    const next = await runLoopFire(loop, s, effects(s));
+    assert.equal(next.worked, 0);
+  }
 });
 
 test("a standing grant graduates its slice and leaves the rest for review", async () => {
@@ -239,15 +257,35 @@ test("a failing item is retried until its attempt cap, then parked", async () =>
   const loop = await loopIn(s, { caps: { maxItemAttempts: 2 } });
   const boom = effects(s, {
     work: async () => {
-      throw new Error("sandbox died");
+      throw new TransientTurnFailure("sandbox died");
     },
   });
   const first = await runLoopFire(loop, s, boom);
   assert.equal(first.continued.length, 1);
   assert.deepEqual(first.failures, ["SENTRY-1: sandbox died"]);
+  assert.equal((await s.loops.get(loop.id))?.consecutiveFailedFires, 0);
   const second = await runLoopFire(loop, s, boom);
   assert.equal(second.parked.length, 1);
+  assert.equal((await s.loops.get(loop.id))?.consecutiveFailedFires, 1);
   assert.equal((await s.items.get(second.parked[0]!))?.parkedReason, "sandbox died");
+});
+
+test("a failing item's cause goes to the log, and its failure line and park reason stay short", async (t) => {
+  const logged: string[] = [];
+  t.mock.method(console, "error", (...args: unknown[]) => logged.push(args.map(String).join(" ")));
+  const s = stores();
+  const loop = await loopIn(s, { caps: { maxItemAttempts: 1 } });
+  const oom = effects(s, {
+    work: async () => {
+      throw new Error("sandbox died", { cause: new Error("out of memory") });
+    },
+  });
+  const summary = await runLoopFire(loop, s, oom);
+  assert.deepEqual(summary.failures, ["SENTRY-1: sandbox died"]);
+  assert.equal((await s.items.get(summary.parked[0]!))?.parkedReason, "sandbox died");
+  assert.ok(
+    logged.some((line) => line.includes(`[loops] ${loop.id} SENTRY-1 failed: sandbox died <- Error: out of memory`)),
+  );
 });
 
 test("a failing item without an explicit cap parks at the default attempt limit", async () => {
@@ -395,8 +433,10 @@ test("a quiet fire that needs nobody says so", async () => {
   assert.equal(fireNeedsAttention(summary), false);
 });
 
-async function settle(): Promise<void> {
-  for (let i = 0; i < 50; i++) await new Promise((resolve) => setImmediate(resolve));
+async function startedCount(started: string[], count: number): Promise<number> {
+  await settle(async () => started.length >= count);
+  await sleep(50);
+  return started.length;
 }
 
 function heldWork(started: string[], release: Map<string, () => void>): LoopRunnerEffects["work"] {
@@ -420,11 +460,9 @@ test("a concurrency cap of 2 starts a second item while the first still runs, an
       work: heldWork(started, release),
     }),
   );
-  await settle();
-  assert.equal(started.length, 2);
+  assert.equal(await startedCount(started, 2), 2);
   release.get(started[1]!)!();
-  await settle();
-  assert.equal(started.length, 3);
+  assert.equal(await startedCount(started, 3), 3);
   release.get(started[0]!)!();
   release.get(started[2]!)!();
   const summary = await fire;
@@ -446,14 +484,11 @@ test("an unset concurrency cap still starts the next item only after the previou
       work: heldWork(started, release),
     }),
   );
-  await settle();
-  assert.equal(started.length, 1);
+  assert.equal(await startedCount(started, 1), 1);
   release.get(started[0]!)!();
-  await settle();
-  assert.equal(started.length, 2);
+  assert.equal(await startedCount(started, 2), 2);
   release.get(started[1]!)!();
-  await settle();
-  assert.equal(started.length, 3);
+  assert.equal(await startedCount(started, 3), 3);
   release.get(started[2]!)!();
   const summary = await fire;
   assert.deepEqual([...started].sort(), ["A", "B", "C"]);
@@ -481,10 +516,9 @@ test("an undeclared ship action parks its own item and leaves the item running b
       ],
     }),
   );
-  await settle();
-  assert.equal(started.length, 2);
+  assert.equal(await startedCount(started, 2), 2);
   release.get("A")!();
-  await settle();
+  await startedCount(started, 2);
   release.get("B")!();
   const summary = await fire;
   const idOf = new Map((await s.items.byLoop(loop.id)).map((item) => [item.sourceKey, item.id]));
@@ -530,12 +564,10 @@ test("a failed claim does not reject the fire while a sibling item is still in f
     .finally(() => {
       fireSettled = true;
     });
-  await settle();
-  assert.equal(started.length, 1);
+  assert.equal(await startedCount(started, 1), 1);
   assert.equal(fireSettled, false);
   release.get(started[0]!)!();
-  await settle();
-  assert.equal(started.length, 2);
+  assert.equal(await startedCount(started, 2), 2);
   assert.equal(fireSettled, false);
   release.get(started[1]!)!();
   assert.equal(await outcome, "ledger unavailable");

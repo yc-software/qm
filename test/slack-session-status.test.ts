@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createMemoryMap } from "../src/persistence/durable-map.ts";
 import { createNoopLeaderLease } from "../src/persistence/leader-lease.ts";
-import { createFeatureFlagStore } from "../src/feature-flags.ts";
+import { createSessionWork } from "../src/sessions/session-work.ts";
 import { createSlackSessionStatus, type SlackSessionStatusState } from "../src/slack/session-status.ts";
 import { createSlackCoreClient, type SlackCoreClientDeps } from "../src/api/slack-core-client.ts";
 import { createTurnStream } from "../src/runs/turn-stream.ts";
 import type { ProcessRecord } from "../src/processes/process-registry.ts";
-import type { Session, Monitor } from "../src/types.ts";
+import type { Session, WornPersona } from "../src/types.ts";
+import type { Monitor } from "../src/triggers/types.ts";
 import { isTerminal, type Run } from "../src/runs/run-store.ts";
+import { testMap } from "./support/test-database.ts";
 
 function deferred() {
   let resolve!: () => void;
@@ -18,37 +19,95 @@ function deferred() {
   return { promise, resolve };
 }
 
+const ACK = {
+  text: "On it.",
+  blocks: [
+    { type: "section", text: { type: "mrkdwn", text: "On it." } },
+    { type: "context", elements: [{ type: "mrkdwn", text: "From Cron Doctor" }] },
+  ],
+};
+
 function fixture() {
   let at = 1_000;
-  const store = createMemoryMap<SlackSessionStatusState>();
-  const flags = createFeatureFlagStore(createMemoryMap());
+  let persona: WornPersona | null = null;
+  const store = testMap<SlackSessionStatusState>();
   const records = new Map<string, Run>();
   const jobs: ProcessRecord[] = [];
   const watches: Monitor[] = [];
+  const children: Session[] = [];
+  const purposes = new Map<string, string>();
+  const unreturned = new Set<string>();
+  const outbox: Array<{ provenance?: { sourceThreadRef: string } }> = [];
+  const deleted: string[] = [];
   const runs = {
     get: async (id: string) => records.get(id) ?? null,
     inFlightForThread: async (threadRef: string) =>
       [...records.values()].filter((run) => run.sessionId === threadRef && !isTerminal(run.status)),
+    activeForThreads: async (threadRefs: readonly string[]) =>
+      new Map(
+        [...records.values()]
+          .filter((run) => threadRefs.includes(run.sessionId) && !isTerminal(run.status))
+          .map((run) => [run.sessionId, run]),
+      ),
+    pendingReturns: async (_limit?: number, _after?: string, threadRefs: readonly string[] = []) =>
+      [...records.values()].filter(
+        (run) => unreturned.has(run.id) && isTerminal(run.status) && threadRefs.includes(run.sessionId),
+      ),
   };
   const cards: Array<{ method: string; args: Record<string, unknown> }> = [];
   const client = {
     apiCall: async (method: string, args: Record<string, unknown>) => {
-      assert.ok(["chat.postMessage", "chat.update"].includes(method));
+      assert.ok(["chat.postMessage", "chat.update", "chat.delete"].includes(method));
+      if (method === "chat.delete") {
+        deleted.push(String(args.ts));
+        return {};
+      }
       cards.push({ method, args });
       return { ts: method === "chat.update" ? String(args.ts) : `card.${cards.length}` };
     },
   };
-  const manager = () =>
-    createSlackSessionStatus(store, createNoopLeaderLease(), runs, flags, () => at, {
+  const work = createSessionWork(
+    {
+      runs,
       processes: {
         liveByScope: async (scope) =>
           jobs.filter((job) => job.scopeId === scope && job.status === "running" && job.expiresAt > at),
       },
-      monitors: { enabled: async () => watches.filter((watch) => watch.enabled) },
-      publicWebUrl: "https://qm.example.test/web-ui/",
-      sessions: {
-        getByThread: async (threadRef) => (threadRef === "ch:C1:1.0" ? ({ id: "canonical-uuid" } as Session) : null),
+      monitors: { ownedBy: async (scope) => watches.filter((watch) => watch.ownerScopeId === scope) },
+      deliveries: {
+        pending: async (_type, thread) => outbox.filter((d) => d.provenance?.sourceThreadRef === thread) as never,
       },
+      sessions: {
+        getByThread: async (threadRef) =>
+          threadRef === "ch:C1:1.0" ? ({ id: "canonical-uuid", scopeId: "channel:C1" } as Session) : null,
+        childrenOf: async (id) => children.filter((child) => child.parentSessionId === id),
+        descendantsOf: async (rootIds) => {
+          const found: Array<{ id: string; rootId: string; threadRef: string; parentId: string }> = [];
+          const walk = (rootId: string, parentId: string) => {
+            for (const child of children.filter((c) => c.parentSessionId === parentId)) {
+              found.push({ id: child.id, rootId, threadRef: child.threadRef, parentId });
+              walk(rootId, child.id);
+            }
+          };
+          for (const rootId of rootIds) walk(rootId, rootId);
+          return found;
+        },
+        latestToolSteps: async (ids) =>
+          new Map(
+            ids.flatMap((id) => {
+              const purpose = purposes.get(id);
+              return purpose ? [[id.toLowerCase(), { tool: "execute", at, purpose }]] : [];
+            }),
+          ),
+      },
+    },
+    () => at,
+  );
+  const manager = (rows = store, chatWebUrl = "https://qm.example.test/web-ui/") =>
+    createSlackSessionStatus(rows, createNoopLeaderLease(), runs, () => at, {
+      work,
+      chatWebUrl,
+      persona: () => persona,
     });
   const status = manager();
   const add = (id: string) => {
@@ -92,33 +151,51 @@ function fixture() {
     watches.push(monitor);
     return monitor;
   };
+  const subagent = (id: string, title: string, scope = "channel:C1", parentSessionId = "canonical-uuid") => {
+    const child = { id, title, scopeId: scope, threadRef: `sub:${id}`, parentSessionId } as Session;
+    children.push(child);
+    const run = add(`${id}-run`);
+    run.sessionId = child.threadRef;
+    return run;
+  };
   return {
     store,
-    flags,
     records,
+    purposes,
+    unreturned,
+    outbox,
+    deleted,
+    work,
+    subagent,
     runs,
     cards,
     client,
     manager,
     status,
+    ride: status.card(client, "T1:B1", "C1", "1.0"),
+    wear: (worn: WornPersona) => {
+      persona = worn;
+    },
     add,
     background,
     watch,
-    enable: () => flags.setEnabled("slack_loading_indicator", "channel:C1", true, "admin"),
-    start: (id: string, account = "T1:B1") => status.start(client, account, id, "C1", "1.0"),
+    start: async (id: string, account = "T1:B1") => {
+      await status.start(client, account, id, "C1", "1.0");
+      at += 15_000;
+      await status.reconcile(client, account);
+    },
     reconcile: () => status.reconcile(client, "T1:B1"),
     card: () => cards.at(-1)!.args.blocks as Array<Record<string, unknown>>,
+    now: () => at,
     advance: (ms: number) => {
       at += ms;
     },
   };
 }
 
-test("cards require opt-in, a reply thread and non-private engagement", async () => {
+test("cards require a reply thread and non-private engagement", async () => {
   const f = fixture();
   const run = f.add("r1");
-  await f.start(run.id);
-  await f.enable();
   await f.status.start(f.client, "T1:B1", run.id, "D1");
   run.deliveryState = null;
   await f.start(run.id);
@@ -131,19 +208,18 @@ test("cards require opt-in, a reply thread and non-private engagement", async ()
 
 test("concurrent starts share one card, terminal runs cannot clear active work, and later work gets a fresh card", async () => {
   const f = fixture();
-  await f.enable();
   const old = f.add("old");
   const next = f.add("next");
   await Promise.all([f.start(old.id), f.start(next.id), f.start(old.id)]);
-  assert.equal(f.cards.length, 1);
+  const posts = () => f.cards.filter((call) => call.method === "chat.postMessage").length;
+  assert.equal(posts(), 1);
   old.status = "done";
   await f.reconcile();
   await f.start(old.id);
-  assert.equal(f.cards.length, 1);
+  assert.equal(posts(), 1);
   next.status = "failed";
   await f.reconcile();
-  assert.equal(f.card()[0]?.title, "No active work");
-  assert.equal(f.card()[0]?.status, "complete");
+  assert.deepEqual(f.deleted, ["card.1"]);
   assert.deepEqual(await f.store.all(), []);
   const oldCard = f.card()[0]?.task_id;
   f.add("later");
@@ -154,7 +230,6 @@ test("concurrent starts share one card, terminal runs cannot clear active work, 
 
 test("restart preserves card identity and pending or expired-lease work is waiting, not working", async () => {
   const f = fixture();
-  await f.enable();
   const run = f.add("r1");
   await f.start(run.id);
   const restarted = f.manager();
@@ -162,55 +237,284 @@ test("restart preserves card identity and pending or expired-lease work is waiti
   assert.equal(f.cards.length, 1);
   run.leaseExpiresAt = 0;
   await restarted.reconcile(f.client, "T1:B1");
-  assert.equal(f.card()[0]?.title, "Waiting to resume");
+  assert.deepEqual([f.card()[0]?.title, line(f.card()[0])], ["Queued", [OPEN]]);
   run.status = "pending";
   await restarted.reconcile(f.client, "T1:B1");
   assert.equal(f.cards.length, 2);
   run.status = "running";
   run.leaseExpiresAt = Number.MAX_SAFE_INTEGER;
   await restarted.reconcile(f.client, "T1:B1");
-  assert.equal(f.card()[0]?.title, "Working");
+  assert.equal(f.card()[0]?.title, "Thinking it through");
   assert.ok(f.cards.slice(1).every((call) => call.args.ts === "card.1"));
 });
 
-test("background lifecycle survives restart and gains a canonical link after five minutes including waits", async () => {
+test("background lifecycle survives restart, links to the web conversation from the start, and vanishes at the end", async () => {
   const f = fixture();
-  await f.enable();
   const run = f.add("r1");
   await f.start(run.id);
+  assert.equal(f.card().length, 1);
+  assert.deepEqual(line(f.card()[0]), [OPEN]);
   const job = f.background();
   run.status = "done";
   await f.reconcile();
-  assert.equal(f.card()[0]?.title, "Background work");
+  assert.equal(f.card()[0]?.title, "Background job");
   const monitor = f.watch();
   await f.manager().reconcile(f.client, "T1:B1");
-  assert.equal(f.card()[0]?.title, "Monitoring");
-  f.advance(300_000);
-  await f.reconcile();
-  assert.equal(f.card().length, 1);
-  f.advance(1);
-  await f.reconcile();
-  assert.deepEqual(f.card()[1], {
-    type: "context",
-    elements: [{ type: "mrkdwn", text: "<https://qm.example.test/web-ui/s/canonical-uuid|Follow via QM Web>" }],
-  });
+  assert.equal(f.card()[0]?.title, "Watching for updates");
+  assert.deepEqual(line(f.card()[0]), [OPEN]);
+  f.advance(290_000);
   const wake = f.add("wake");
   await f.reconcile();
-  assert.equal(f.card()[0]?.title, "Working");
+  assert.equal(f.card()[0]?.title, "Thinking it through");
   assert.equal((await f.store.all())[0]?.startedAt, 1_000);
   wake.status = "done";
   job.status = "exited";
   monitor.enabled = false;
   await f.reconcile();
-  assert.equal(f.card()[0]?.title, "No active work");
-  assert.equal(f.card().length, 2);
+  assert.deepEqual(f.deleted, ["card.1"]);
+  assert.deepEqual(await f.store.all(), []);
   assert.equal(f.cards.filter((call) => call.method === "chat.postMessage").length, 1);
   assert.ok(!JSON.stringify(f.cards).includes("secret-"));
 });
 
-test("unrelated, expired, disabled, private and nonengaged work never keeps a card active", async () => {
+const OPEN = { type: "link", url: "https://qm.example.test/web-ui/s/canonical-uuid", text: "Open in QM" };
+const line = (block: Record<string, unknown> | undefined) =>
+  (block?.details as { elements: Array<{ elements: unknown[] }> } | undefined)?.elements[0]?.elements;
+
+test("the card shows the latest step without an emoji and vanishes once the reply has landed", async () => {
   const f = fixture();
-  await f.enable();
+  const run = f.add("r1");
+  await f.status.start(f.client, "T1:B1", run.id, "C1", "1.0");
+  assert.deepEqual(f.cards, []);
+  f.advance(30_000);
+  await f.reconcile();
+  assert.equal(f.card()[0]?.title, "Thinking it through");
+  assert.deepEqual(line(f.card()[0]), [OPEN]);
+  f.purposes.set("r1", "Reading status implementation");
+  f.advance(51_000);
+  await f.reconcile();
+  assert.equal(f.card()[0]?.title, "Reading status implementation");
+  assert.deepEqual(line(f.card()[0]), [OPEN, { type: "text", text: " · 1m" }]);
+  const posts = f.cards.length;
+  await f.reconcile();
+  assert.equal(f.cards.length, posts);
+  const job = f.background();
+  job.purpose = "Waiting on CI";
+  run.status = "done";
+  await f.reconcile();
+  assert.equal(f.card()[0]?.title, "Waiting on CI");
+  assert.deepEqual(line(f.card()[0]), [OPEN, { type: "text", text: " · 1m" }]);
+  job.status = "exited";
+  f.outbox.push({ provenance: { sourceThreadRef: "ch:C1:1.0" } }, { provenance: { sourceThreadRef: "ch:C1:9.0" } });
+  const shown = f.cards.length;
+  await f.reconcile();
+  assert.equal(f.cards.length, shown);
+  assert.deepEqual(f.deleted, []);
+  f.outbox.splice(0, 1);
+  await f.reconcile();
+  assert.deepEqual(f.deleted, ["card.1"]);
+  assert.deepEqual(await f.store.all(), []);
+});
+
+test("a message QM posts carries the card after fifteen quiet seconds and gets its own content back", async () => {
+  const f = fixture();
+  const run = f.add("r1");
+  run.deliveryState = null;
+  await f.ride.posted(ACK, "ack.1", run.id);
+  f.advance(14_999);
+  await f.reconcile();
+  assert.equal(f.cards.length, 0);
+  f.advance(1);
+  await f.reconcile();
+  assert.deepEqual(
+    f.cards.map((call) => [call.method, call.args.ts, call.args.text]),
+    [["chat.update", "ack.1", "On it."]],
+  );
+  assert.deepEqual([f.card().slice(0, 2), f.card()[2]?.type], [ACK.blocks, "task_card"]);
+  await f.ride.posted({ text: "Done." }, "answer.1", run.id);
+  assert.deepEqual(f.cards.at(-1)?.args, { channel: "C1", ts: "ack.1", text: "On it.", blocks: ACK.blocks });
+  run.status = "done";
+  await f.reconcile();
+  assert.deepEqual([f.cards.length, f.deleted, await f.store.all()], [2, [], []]);
+});
+
+test("a plain-text message shows as a section above the card and returns to plain text", async () => {
+  const f = fixture();
+  const run = f.add("r1");
+  await f.ride.posted({ text: "On it." }, "ack.1", run.id);
+  f.advance(15_000);
+  await f.reconcile();
+  assert.deepEqual([f.card()[0], f.card()[1]?.type], [ACK.blocks[0], "task_card"]);
+  run.status = "done";
+  await f.reconcile();
+  assert.deepEqual(f.card(), []);
+});
+
+test("with no message the card stands alone under the persona, and a message that follows takes its place", async () => {
+  const f = fixture();
+  f.wear({ id: "p1", name: "Cron Doctor" });
+  const run = f.add("r1");
+  await f.start(run.id);
+  assert.deepEqual([f.cards[0]?.method, f.cards[0]?.args.username], ["chat.postMessage", "Cron Doctor"]);
+  await f.ride.posted(ACK, "ack.1", run.id);
+  assert.deepEqual([f.deleted, f.cards.length], [["card.1"], 1]);
+  f.advance(15_000);
+  await f.reconcile();
+  assert.deepEqual(
+    [f.cards.at(-1)?.method, f.cards.at(-1)?.args.ts, f.card().map((block) => block.type)],
+    ["chat.update", "ack.1", ["section", "context", "task_card"]],
+  );
+});
+
+test("the card a persona's own Slack app posts keeps that app's name, whatever started the turn", async () => {
+  const f = fixture();
+  f.wear({ id: "p1", name: "Cron Doctor" });
+  const run = f.add("r1");
+  Object.assign(f.client, { personaId: "p1" });
+  await f.start(run.id);
+  assert.deepEqual([f.cards[0]?.method, f.cards[0]?.args.username], ["chat.postMessage", undefined]);
+});
+
+test("a message released before another writer rewrites it is never written to again", async () => {
+  const f = fixture();
+  const run = f.add("r1");
+  await f.ride.posted(ACK, "ack.1", run.id);
+  f.advance(15_000);
+  await f.reconcile();
+  await f.ride.release("another.message");
+  assert.equal((await f.store.all())[0]?.cardTs, "ack.1");
+  await f.ride.release("ack.1");
+  assert.deepEqual([f.cards.at(-1)?.method, f.card().length], ["chat.postMessage", 1]);
+  run.status = "done";
+  await f.reconcile();
+  assert.deepEqual([f.cards.filter((call) => call.args.ts === "ack.1").length, f.deleted], [1, ["card.2"]]);
+});
+
+test("without a web URL the details line is the plain-text state", async () => {
+  const f = fixture();
+  await f.start(f.add("r1").id);
+  f.advance(60_000);
+  await f.manager(f.store, "").reconcile(f.client, "T1:B1");
+  assert.deepEqual(line(f.card()[0]), [{ type: "text", text: "Working on it · 1m" }]);
+});
+
+test("work that ends before the card is due posts nothing", async () => {
+  const f = fixture();
+  const quick = f.add("quick");
+  quick.sessionId = "ch:C1:2.0";
+  await f.status.start(f.client, "T1:B1", quick.id, "C1", "2.0");
+  quick.status = "done";
+  f.advance(30_000);
+  await f.reconcile();
+  assert.ok(f.cards.every((call) => call.args.thread_ts !== "2.0"));
+  assert.ok((await f.store.all()).every((row) => row.threadTs !== "2.0"));
+});
+
+test("running subagents keep one flat card titled with their latest step", async () => {
+  const f = fixture();
+  const run = f.add("r1");
+  await f.start(run.id);
+  const child = f.subagent("c1", "Slack status card personality");
+  f.purposes.set(child.id, "Reading Slack docs");
+  f.subagent("c2", "Elsewhere", "channel:other");
+  run.status = "done";
+  await f.reconcile();
+  assert.equal(f.card().length, 1);
+  assert.equal(f.card()[0]?.type, "task_card");
+  assert.equal(f.card()[0]?.title, "Reading Slack docs");
+  assert.deepEqual(line(f.card()[0]), [OPEN]);
+  f.purposes.set(child.id, "PR checks for the card");
+  await f.reconcile();
+  assert.equal(f.card()[0]?.title, "PR checks for the card");
+  child.status = "done";
+  const job = f.background("sub:c1");
+  job.purpose = "Waiting on CI";
+  await f.reconcile();
+  assert.equal(f.card()[0]?.title, "Waiting on CI");
+  const watch = f.watch("sub:c1");
+  watch.purpose = "Watching the deploy";
+  job.status = "exited";
+  await f.reconcile();
+  assert.equal(f.card()[0]?.title, "Watching the deploy");
+  watch.enabled = false;
+  await f.reconcile();
+  assert.deepEqual(f.deleted, ["card.1"]);
+});
+
+test("a turn that hands work to a subagent and finishes before the card starts still gets a card while that work runs", async () => {
+  const f = fixture();
+  const run = f.add("r1");
+  run.status = "done";
+  const child = f.subagent("c1", "Worker");
+  child.status = "done";
+  const job = f.background("sub:c1");
+  job.purpose = "Waiting on CI";
+  await f.start(run.id);
+  assert.equal(f.card()[0]?.title, "Waiting on CI");
+  job.status = "exited";
+  await f.reconcile();
+  assert.deepEqual(f.deleted, ["card.1"]);
+  const quick = f.add("quick");
+  quick.status = "done";
+  await f.start(quick.id);
+  assert.deepEqual(await f.store.all(), []);
+});
+
+test("a finished subagent whose result has not reached the parent yet keeps the card working", async () => {
+  const f = fixture();
+  const run = f.add("r1");
+  await f.start(run.id);
+  const child = f.subagent("c1", "Worker");
+  child.status = "done";
+  f.unreturned.add(child.id);
+  run.status = "done";
+  await f.reconcile();
+  assert.equal(f.card()[0]?.title, "Wrapping up");
+  assert.equal(f.card()[0]?.status, "in_progress");
+  f.unreturned.delete(child.id);
+  await f.reconcile();
+  assert.deepEqual(f.deleted, ["card.1"]);
+});
+
+test("a busy grandchild's step titles the card", async () => {
+  const f = fixture();
+  const run = f.add("r1");
+  await f.start(run.id);
+  const child = f.subagent("c1", "Coordinator");
+  child.status = "done";
+  const grandchild = f.subagent("g1", "Worker", "channel:C1", "c1");
+  f.purposes.set(grandchild.id, "Running the test suite");
+  run.status = "done";
+  await f.reconcile();
+  assert.equal(f.card().length, 1);
+  assert.equal(f.card()[0]?.title, "Running the test suite");
+});
+
+test("an unchanged live card costs no store writes or Slack calls per sweep", async () => {
+  const f = fixture();
+  const run = f.add("r1");
+  await f.start(run.id);
+  let writes = 0;
+  const counted = {
+    ...f.store,
+    update: (...args: Parameters<typeof f.store.update>) => {
+      writes++;
+      return f.store.update(...args);
+    },
+  };
+  const status = f.manager(counted);
+  const calls = f.cards.length;
+  await status.reconcile(f.client, "T1:B1");
+  await status.reconcile(f.client, "T1:B1");
+  assert.equal(writes, 0);
+  assert.equal(f.cards.length, calls);
+  f.purposes.set("r1", "Reading files");
+  await f.reconcile();
+  assert.equal(f.card()[0]?.title, "Reading files");
+});
+
+test("unrelated, expired, disabled and private work never keeps a card active", async () => {
+  const f = fixture();
   const run = f.add("r1");
   await f.start(run.id);
   f.background("other-thread");
@@ -221,35 +525,15 @@ test("unrelated, expired, disabled, private and nonengaged work never keeps a ca
   f.watch().ownerScopeId = "channel:other";
   f.watch().enabled = false;
   f.watch().expiresAt = 0;
-  f.add("quiet").deliveryState = null;
   f.add("private").request.privateSessionMessage = true;
   f.add("other").sessionId = "other-thread";
   run.status = "done";
   await f.reconcile();
-  assert.equal(f.card()[0]?.title, "No active work");
-});
-
-test("opt-out settles only this account's card without cancelling work", async () => {
-  const f = fixture();
-  await f.enable();
-  f.add("r1");
-  await f.start("r1");
-  await f.start("r1", "T2:B2");
-  const job = f.background();
-  await f.flags.setEnabled("slack_loading_indicator", "channel:C1", false, "admin");
-  await f.reconcile();
-  assert.equal(f.card()[0]?.title, "No active work");
-  assert.equal(f.card()[0]?.status, "complete");
-  assert.equal(job.status, "running");
-  assert.deepEqual(
-    (await f.store.all()).map((row) => row.account),
-    ["T2:B2"],
-  );
+  assert.deepEqual(f.deleted, ["card.1"]);
 });
 
 test("transient failures retry the same card after restart; inaccessible threads retire", async () => {
   const f = fixture();
-  await f.enable();
   const run = f.add("r1");
   await f.start(run.id);
   const call = f.client.apiCall;
@@ -261,7 +545,7 @@ test("transient failures retry the same card after restart; inaccessible threads
   assert.equal((await f.store.all()).length, 1);
   f.client.apiCall = call;
   await f.manager().reconcile(f.client, "T1:B1");
-  assert.equal(f.cards.at(-1)?.args.ts, "card.1");
+  assert.deepEqual(f.deleted, ["card.1"]);
   assert.deepEqual(await f.store.all(), []);
   f.add("new");
   f.client.apiCall = async () => {
@@ -273,7 +557,6 @@ test("transient failures retry the same card after restart; inaccessible threads
 
 test("delayed insert after lease loss cannot replace a newer card", async () => {
   const f = fixture();
-  await f.enable();
   const old = f.add("old");
   const lost = deferred(),
     blocked = deferred(),
@@ -289,7 +572,8 @@ test("delayed insert after lease loss cannot replace a newer card", async () => 
     },
     { hold: async (_key, fn) => fn(lost.promise) },
     f.runs,
-    f.flags,
+    f.now,
+    { work: f.work },
   );
   const pending = first.start(f.client, "T1:B1", old.id, "C1", "1.0");
   await begun.promise;
@@ -307,12 +591,13 @@ test("delayed insert after lease loss cannot replace a newer card", async () => 
 for (const method of ["chat.postMessage", "chat.update"]) {
   test(`late ${method} after lease loss retains its receipt and repairs stale content`, async () => {
     const f = fixture();
-    await f.enable();
     const run = f.add("r1");
     const lost = deferred(),
       blocked = deferred(),
       begun = deferred();
-    const first = createSlackSessionStatus(f.store, { hold: async (_key, fn) => fn(lost.promise) }, f.runs, f.flags);
+    const first = createSlackSessionStatus(f.store, { hold: async (_key, fn) => fn(lost.promise) }, f.runs, f.now, {
+      work: f.work,
+    });
     if (method === "chat.update") {
       await f.start(run.id);
       run.status = "done";
@@ -324,8 +609,11 @@ for (const method of ["chat.postMessage", "chat.update"]) {
         return f.client.apiCall(called, args);
       },
     };
-    const pending =
-      method === "chat.update" ? first.reconcile(delayed, "T1:B1") : first.start(delayed, "T1:B1", run.id, "C1", "1.0");
+    if (method === "chat.postMessage") {
+      await first.start(delayed, "T1:B1", run.id, "C1", "1.0");
+      f.advance(30_000);
+    }
+    const pending = first.reconcile(delayed, "T1:B1");
     await begun.promise;
     lost.resolve();
     if (method === "chat.update") {
@@ -336,7 +624,8 @@ for (const method of ["chat.postMessage", "chat.update"]) {
     await pending;
     await f.reconcile();
     assert.equal(f.cards.filter((call) => call.method === "chat.postMessage").length, 1);
-    assert.equal(f.card()[0]?.title, method === "chat.update" ? "Working" : "No active work");
+    if (method === "chat.update") assert.equal(f.card()[0]?.title, "Thinking it through");
+    else assert.deepEqual(f.deleted, ["card.1"]);
   });
 }
 
@@ -347,7 +636,7 @@ test("core engagement is signaled once for local or durable replies, never quiet
       engaged = 0;
     const core = createSlackCoreClient({
       runs: {
-        onTerminal() {},
+        watchSession: () => ({ changed: async () => {}, close() {} }),
         get: async () => {
           if (++polls === 1 && mode === "local") stream.begin("r1");
           return {

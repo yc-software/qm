@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { harness } from "./deep-link-boot-fixture.ts";
+import { connectWidget, harness, settle } from "./deep-link-boot-fixture.ts";
 
-test("an app-scoped picker shows only the requested app and continues the chat after a verified return", async () => {
+test("a card for one app shows only that app and marks it connected after a verified return", async () => {
   const h = await harness({
     path: "/s/sess-deep?composioReturn=return-nonce&status=success&connectedAccountId=ca_test",
     connectionReturn: true,
@@ -10,40 +10,34 @@ test("an app-scoped picker shows only the requested app and continues the chat a
   });
   try {
     await h.boot();
-    const connected: string[] = [];
-    const other = Object.assign(document.createElement("qm-onboarding-welcome"), {
-      me: { org: "test", user: "tester" },
-      widget: "apps",
-      setupOnly: true,
-      toolkit: "notion",
-      returnKey: "reply:0:0:0",
-      onConnected: (name: string) => connected.push(`other:${name}`),
-    });
-    const scoped = Object.assign(document.createElement("qm-onboarding-welcome"), {
-      me: { org: "test", user: "tester" },
-      widget: "apps",
-      setupOnly: true,
-      toolkit: "gmail",
-      returnKey: "reply:1:0:0",
-      onConnected: (name: string) => connected.push(name),
-    });
-    const twin = Object.assign(document.createElement("qm-onboarding-welcome"), {
-      me: { org: "test", user: "tester" },
-      widget: "apps",
-      setupOnly: true,
-      toolkit: "gmail",
-      returnKey: "reply:1:0:0",
-      onConnected: (name: string) => connected.push(`twin:${name}`),
-    });
-    document.querySelector(".message-stack")!.append(other, scoped, twin);
-    for (let i = 0; i < 100 && sessionStorage.getItem("qm-connection-return:test:tester"); i++)
-      await new Promise((resolve) => setTimeout(resolve, 5));
+    const other = connectWidget({ toolkit: "notion", returnKey: "reply:0:0:0" });
+    const scoped = connectWidget();
+    connectWidget();
+    const g = Object.assign(document.createElement("qm-onboarding-welcome"), { widget: "apps", toolkit: "granola" });
+    document.querySelector(".message-stack")!.append(g);
+    await settle(() => !sessionStorage.getItem("qm-connection-return:test:tester"));
     await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.deepEqual(connected, ["Gmail"]);
-    assert.match(scoped.querySelector("h3")?.textContent ?? "", /Connect Gmail/);
+    assert.equal(scoped.querySelector(".connection-card strong")?.textContent, "Gmail");
+    assert.equal(scoped.querySelector(".connection-card-status")?.textContent?.trim(), "Connected");
+    const reopened = connectWidget();
+    await settle(() => reopened.querySelector(".connection-card-status")?.textContent?.trim() === "Connected");
+    assert.deepEqual(
+      [scoped, reopened].map((card) => card.querySelector(".connection-card.just-connected") !== null),
+      [true, false],
+      "the card the person returned to celebrates; one that loads already connected does not",
+    );
+    assert.deepEqual(
+      [...scoped.querySelectorAll(".connection-card button")].map((button) => button.getAttribute("aria-label")),
+      ["Add another Gmail account", "Disconnect Gmail"],
+    );
+    const again = Object.assign(document.createElement("qm-onboarding-welcome"), { widget: "apps", toolkit: "gmail" });
+    document.querySelector(".message-stack")!.append(again);
+    await Promise.resolve();
+    assert.ok(again.querySelector(".connection-card.pending.compact"), "a recheck keeps the connected card's layout");
     assert.equal(scoped.querySelector('input[type="search"]'), null);
-    assert.equal(scoped.querySelectorAll(".connection-picker-app").length, 1);
-    assert.match(scoped.textContent ?? "", /Gmail connected/);
+    assert.equal(scoped.querySelector(".connection-picker"), null);
+    assert.equal(g.querySelector(".connection-card strong")?.textContent, "Granola MCP");
+    assert.ok(other.querySelector(".connection-picker"), "an app the catalog does not have falls back to the picker");
   } finally {
     await h.close();
   }

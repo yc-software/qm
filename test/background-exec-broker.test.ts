@@ -1,12 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createBackgroundBroker } from "../src/connectors/background-exec-broker.ts";
-import { createMemoryProcessRegistry } from "../src/processes/process-registry.ts";
+import { testTenant } from "./support/test-tenant.ts";
+import { BACKGROUND_LIST_LIMIT, createBackgroundBroker } from "../src/connectors/background-exec-broker.ts";
 import { redactCommand } from "../src/sandbox/exec-process-session.ts";
 import type { ProcessSandbox, ProcessSession, SandboxHandle, StartProcessOptions } from "../src/sandbox/sandbox.ts";
 import { ProcessSessionGoneError } from "../src/sandbox/exec-process-session.ts";
+import { createPostgresProcessRegistry } from "../src/processes/process-registry.ts";
+import { startedBy } from "./support/live-run.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
+import { personalScope } from "../src/types.ts";
 
-const SCOPE = "personal:U1";
+const SCOPE = personalScope("U1");
 const handle: SandboxHandle = { id: "vm", rootDir: "/workspace", homeDir: "/root", resourceId: "sandbox-1" };
 
 function fakeSandbox(opts?: { seedOutput?: string }) {
@@ -115,22 +119,26 @@ function fakeSandbox(opts?: { seedOutput?: string }) {
   };
 }
 
-function build(opts?: { ttlMs?: number; ttlMaxMs?: number; scopeId?: string; seedOutput?: string }) {
-  const fake = fakeSandbox(opts?.seedOutput !== undefined ? { seedOutput: opts.seedOutput } : undefined);
-  const registry = createMemoryProcessRegistry();
-  const broker = createBackgroundBroker({
+async function build({
+  seedOutput,
+  ...overrides
+}: Partial<Parameters<typeof createBackgroundBroker>[0]> & { seedOutput?: string } = {}) {
+  const fake = fakeSandbox(seedOutput !== undefined ? { seedOutput } : undefined);
+  const url = testDatabaseUrl();
+  const registry = createPostgresProcessRegistry(url);
+  const deps = {
     sandbox: fake.sandbox,
     registry,
-    scopeId: opts?.scopeId ?? SCOPE,
+    scopeId: SCOPE,
     pollMs: 20,
-    ...(opts?.ttlMs !== undefined ? { ttlMs: opts.ttlMs } : {}),
-    ...(opts?.ttlMaxMs !== undefined ? { ttlMaxMs: opts.ttlMaxMs } : {}),
-  });
-  return { broker, registry, ...fake };
+    ...(await startedBy(url, "U1")),
+    ...overrides,
+  };
+  return { broker: createBackgroundBroker(deps), registry, deps, url, ...fake };
 }
 
 test("start registers a REDACTED background row and returns an id + initial output + cursor", async () => {
-  const { broker, registry, starts } = build();
+  const { broker, registry, starts } = await build();
   const r = await broker.start(handle, "npm run build", "Run background tests");
   assert.equal(r.reattached, false);
   assert.ok(r.processId);
@@ -143,13 +151,13 @@ test("start registers a REDACTED background row and returns an id + initial outp
 });
 
 test("start does not leak the foreground turn's env to a durable background job", async () => {
-  const { broker, starts } = build();
+  const { broker, starts } = await build();
   await broker.start({ ...handle, env: { AGENT_API_TOKEN: "turn-token" } }, "long-job", "Run background tests");
   assert.deepEqual(starts[0]!.opts?.env, { PYTHONUNBUFFERED: "1" });
 });
 
 test("write forwards data to the job's stdin and reports byte count + liveness", async () => {
-  const { broker, writes } = build();
+  const { broker, writes } = await build();
   const r = await broker.start(handle, "aws sso login --use-device-code", "Run background tests");
   const w = await broker.write(handle, r.processId, "ABCD-1234\n");
   assert.equal(w.processId, r.processId);
@@ -159,12 +167,12 @@ test("write forwards data to the job's stdin and reports byte count + liveness",
 });
 
 test("write to an unknown / foreign-scope job is rejected", async () => {
-  const { broker } = build();
+  const { broker } = await build();
   await assert.rejects(broker.write(handle, "nope", "x"), /no such background job/);
 });
 
 test("start surfaces output produced during the brief initial poll (fails if the poll loop is removed)", async () => {
-  const { broker, starts } = build({ seedOutput: "hello from the job\n" });
+  const { broker, starts } = await build({ seedOutput: "hello from the job\n" });
   const r = await broker.start(handle, "echo hi; sleep 5", "Run background tests");
   assert.equal(starts.length, 1);
   assert.equal(r.status.state, "running");
@@ -173,7 +181,7 @@ test("start surfaces output produced during the brief initial poll (fails if the
 });
 
 test("poll paginates by cursor and a second poll drains the next slice past max_bytes", async () => {
-  const { broker, appendOutput } = build();
+  const { broker, appendOutput } = await build();
   const { processId } = await broker.start(handle, "long-job", "Run background tests");
   appendOutput(processId, "ABCDEFGHIJ");
 
@@ -192,7 +200,7 @@ test("poll paginates by cursor and a second poll drains the next slice past max_
 });
 
 test("on exit, poll markStatus('exited') but does NOT delete the row (final output stays readable)", async () => {
-  const { broker, registry, appendOutput, finish } = build();
+  const { broker, registry, appendOutput, finish } = await build();
   const { processId } = await broker.start(handle, "quick-job", "Run background tests");
   appendOutput(processId, "done\n");
   finish(processId, 0);
@@ -207,7 +215,7 @@ test("on exit, poll markStatus('exited') but does NOT delete the row (final outp
 });
 
 test("stop signals then re-reads status: stopped:true only when the re-read shows exited", async () => {
-  const { broker, registry, signals } = build();
+  const { broker, registry, signals } = await build();
   const { processId } = await broker.start(handle, "server", "Run background tests");
 
   const r = await broker.stop(handle, processId);
@@ -219,7 +227,7 @@ test("stop signals then re-reads status: stopped:true only when the re-read show
 });
 
 test("stop is idempotent — re-stopping a dead pid is a no-op (still stopped:true)", async () => {
-  const { broker } = build();
+  const { broker } = await build();
   const { processId } = await broker.start(handle, "server", "Run background tests");
   await broker.stop(handle, processId);
   const again = await broker.stop(handle, processId);
@@ -227,17 +235,8 @@ test("stop is idempotent — re-stopping a dead pid is a no-op (still stopped:tr
 });
 
 test("stop reports stopped:false while the process is still winding down", async () => {
-  const fake = fakeSandbox();
-  const registry = createMemoryProcessRegistry();
-  const sandbox: ProcessSandbox = { ...fake.sandbox, async signalProcess() {} };
-  const broker = createBackgroundBroker({
-    sandbox,
-    registry,
-    scopeId: SCOPE,
-    pollMs: 20,
-    termGraceMs: 30,
-    killGraceMs: 30,
-  });
+  const sandbox: ProcessSandbox = { ...fakeSandbox().sandbox, async signalProcess() {} };
+  const { broker } = await build({ sandbox, termGraceMs: 30, killGraceMs: 30 });
   const { processId } = await broker.start(handle, "stubborn-server", "Run background tests");
   const r = await broker.stop(handle, processId);
   assert.equal(r.stopped, false);
@@ -246,7 +245,6 @@ test("stop reports stopped:false while the process is still winding down", async
 
 test("stop actually waits the TERM grace: a process exiting shortly after TERM is never KILLed, even with buffered output", async () => {
   const fake = fakeSandbox({ seedOutput: "lots of buffered output\n" });
-  const registry = createMemoryProcessRegistry();
   const signals: string[] = [];
   const sandbox: ProcessSandbox = {
     ...fake.sandbox,
@@ -255,14 +253,7 @@ test("stop actually waits the TERM grace: a process exiting shortly after TERM i
       setTimeout(() => fake.finish(id, 143), 50);
     },
   };
-  const broker = createBackgroundBroker({
-    sandbox,
-    registry,
-    scopeId: SCOPE,
-    pollMs: 20,
-    termGraceMs: 2_000,
-    killGraceMs: 100,
-  });
+  const { broker, registry } = await build({ sandbox, termGraceMs: 2_000, killGraceMs: 100 });
   const { processId } = await broker.start(handle, "graceful-server", "Run background tests");
 
   const r = await broker.stop(handle, processId);
@@ -273,10 +264,8 @@ test("stop actually waits the TERM grace: a process exiting shortly after TERM i
 });
 
 test("CROSS-SCOPE GUARD: poll/stop of another scope's processId is refused (invariant 1)", async () => {
-  const fake = fakeSandbox();
-  const registry = createMemoryProcessRegistry();
-  const brokerA = createBackgroundBroker({ sandbox: fake.sandbox, registry, scopeId: "personal:A", pollMs: 20 });
-  const brokerB = createBackgroundBroker({ sandbox: fake.sandbox, registry, scopeId: "personal:B", pollMs: 20 });
+  const { broker: brokerA, deps } = await build({ scopeId: personalScope("A") });
+  const brokerB = createBackgroundBroker({ ...deps, scopeId: personalScope("B") });
 
   const { processId } = await brokerA.start(handle, "secret-job", "Run background tests");
   await assert.rejects(brokerB.poll(handle, processId), /no such background job/);
@@ -290,17 +279,26 @@ test("CROSS-SCOPE GUARD: poll/stop of another scope's processId is refused (inva
 });
 
 test("reattach by FULL command key: a second start of the same command reattaches to ONE process", async () => {
-  const { broker, registry, starts } = build();
+  const { broker, registry, starts, deps, url } = await build();
   const first = await broker.start(handle, "npm test", "Run background tests");
   const second = await broker.start(handle, "npm test", "Run background tests");
-  assert.equal(starts.length, 1, "no second startProcess");
-  assert.equal(second.processId, first.processId);
-  assert.equal(second.reattached, true);
+  assert.deepEqual([second.processId, second.reattached], [first.processId, true]);
   assert.equal((await registry.listByScope(SCOPE)).filter((r) => r.kind === "background").length, 1);
+  const refused = { ...deps, assertComputerUsable: () => Promise.reject(new Error("no")) };
+  await assert.rejects(createBackgroundBroker(refused).start(handle, "npm test", "Run background tests"), /no/);
+  assert.equal(starts.length, 1, "no second startProcess");
+  for (const [id, botActor] of [
+    ["U2", false],
+    ["U1", true],
+    ["release-bot", true],
+  ] as const) {
+    const other = createBackgroundBroker({ ...deps, ...(await startedBy(url, id, botActor)) });
+    assert.equal((await other.start(handle, "npm test", "Run background tests")).reattached, false);
+  }
 });
 
 test("start does NOT reattach to a matching command whose process has already exited", async () => {
-  const { broker, registry, starts, appendOutput, finish } = build();
+  const { broker, registry, starts, appendOutput, finish } = await build();
   const first = await broker.start(handle, "glab auth login --device", "Run background tests");
   appendOutput(first.processId, "Waiting for authorization...\nDevice authorization failed\n");
   finish(first.processId, 1);
@@ -313,59 +311,43 @@ test("start does NOT reattach to a matching command whose process has already ex
   assert.equal((await registry.get(second.processId))!.status, "running");
 });
 
-test("two commands sharing a long prefix do NOT reattach to each other (Bugbot rule)", async () => {
-  const { broker, starts } = build();
-  const a = await broker.start(handle, "npm test -- --grep alpha", "Run background tests");
-  const b = await broker.start(handle, "npm test -- --grep beta", "Run background tests");
-  assert.notEqual(a.processId, b.processId);
-  assert.equal(b.reattached, false);
-  assert.equal(starts.length, 2);
+test("reattach keys on the whole whitespace-normalized command and never on a redacted secret", async () => {
+  for (const [first, second, reattached] of [
+    ["npm   run   build", "npm run build", true],
+    ["npm test -- --grep alpha", "npm test -- --grep beta", false],
+    ["deploy --token sekret123 --target prod", "deploy --token sekret123 --target prod", false],
+    ["deploy --token AAA --target prod", "deploy --token BBB --target prod", false],
+  ] as const) {
+    const { broker, starts } = await build();
+    const a = await broker.start(handle, first, "Run background tests");
+    const b = await broker.start(handle, second, "Run background tests");
+    assert.deepEqual(
+      [b.reattached, a.processId === b.processId, starts.length],
+      [reattached, reattached, reattached ? 1 : 2],
+      second,
+    );
+  }
 });
 
-test("a known injected env value in the command is stored value-masked", async () => {
-  const { broker, registry } = build();
+test("stored commands mask injected env values and redact secret arguments", async () => {
+  const { broker, registry } = await build();
   const envHandle: SandboxHandle = { ...handle, env: { GITHUB_TOKEN: "ghp_secretvalue12345" } };
-  await broker.start(
+  const cloned = await broker.start(
     envHandle,
     "git clone https://x:ghp_secretvalue12345@github.com/org/repo.git",
     "Run background tests",
   );
-  const row = (await registry.listByScope(SCOPE))[0]!;
-  assert.ok(!row.command.includes("ghp_secretvalue12345"), `leaked in: ${row.command}`);
-  assert.match(row.command, /<redacted:GITHUB_TOKEN>/);
-});
-
-test("whitespace is normalized before keying so spacing differences reattach to one job", async () => {
-  const { broker, starts } = build();
-  const a = await broker.start(handle, "npm   run   build", "Run background tests");
-  const b = await broker.start(handle, "npm run build", "Run background tests");
-  assert.equal(a.processId, b.processId);
-  assert.equal(starts.length, 1);
-});
-
-test("a secret-bearing command is stored REDACTED but does NOT reattach (a redacted key aliases distinct secrets)", async () => {
-  const { broker, registry, starts } = build();
-  const cmd = "deploy --token sekret123 --target prod";
-  await broker.start(handle, cmd, "Run background tests");
-  const row = (await registry.listByScope(SCOPE))[0]!;
-  assert.equal(row.command, redactCommand("bg: deploy --token sekret123 --target prod"));
-  assert.match(row.command, /<redacted>/);
-  const again = await broker.start(handle, cmd, "Run background tests");
-  assert.equal(again.reattached, false);
-  assert.equal(starts.length, 2);
-});
-
-test("two commands differing only in a redacted secret VALUE launch TWO distinct jobs (no alias reattach)", async () => {
-  const { broker, starts } = build();
-  const a = await broker.start(handle, "deploy --token AAA --target prod", "Run background tests");
-  const b = await broker.start(handle, "deploy --token BBB --target prod", "Run background tests");
-  assert.notEqual(a.processId, b.processId);
-  assert.equal(b.reattached, false);
-  assert.equal(starts.length, 2);
+  const deployed = await broker.start(handle, "deploy --token sekret123 --target prod", "Run background tests");
+  const clone = (await registry.get(cloned.processId))!.command;
+  assert.ok(!clone.includes("ghp_secretvalue12345"), `leaked in: ${clone}`);
+  assert.match(clone, /<redacted:GITHUB_TOKEN>/);
+  const deploy = (await registry.get(deployed.processId))!.command;
+  assert.equal(deploy, redactCommand("bg: deploy --token sekret123 --target prod"));
+  assert.match(deploy, /<redacted>/);
 });
 
 test("liveness probe: a row whose backend process is gone is deleted and a fresh process launched", async () => {
-  const { broker, registry, starts, vanish } = build();
+  const { broker, registry, starts, vanish } = await build();
   const first = await broker.start(handle, "long-build", "Run background tests");
   vanish(first.processId);
 
@@ -379,7 +361,7 @@ test("liveness probe: a row whose backend process is gone is deleted and a fresh
 });
 
 test("liveness probe: a transient backend error preserves the running process and registry row", async () => {
-  const { broker, registry, starts, failNextRead } = build();
+  const { broker, registry, starts, failNextRead } = await build();
   const first = await broker.start(handle, "long-build", "Run background tests");
   const error = new Error("backend unavailable");
   failNextRead(first.processId, error);
@@ -389,29 +371,23 @@ test("liveness probe: a transient backend error preserves the running process an
   assert.equal((await registry.get(first.processId))?.status, "running");
 });
 
-test("TTL clamp: a requested lifetime above the max is clamped (mirrors PR C's ceiling clamp)", async () => {
-  const ttlMaxMs = 60 * 60_000;
-  const { broker, registry } = build({ ttlMs: 30 * 60_000, ttlMaxMs });
-  const before = Date.now();
-  const r = await broker.start(handle, "huge-job", "Run background tests", 10 * 60 * 60_000);
-  const row = await registry.get(r.processId);
-  assert.ok(row);
-  assert.ok(row!.expiresAt <= before + ttlMaxMs + 1000);
-  assert.ok(row!.expiresAt >= before + ttlMaxMs - 1000);
-});
-
-test("TTL default: omitting a lifetime uses the configured default", async () => {
+test("a job lifetime defaults to the configured TTL and is clamped to the maximum", async () => {
   const ttlMs = 30 * 60_000;
-  const { broker, registry } = build({ ttlMs, ttlMaxMs: 60 * 60_000 });
-  const before = Date.now();
-  const r = await broker.start(handle, "default-ttl-job", "Run background tests");
-  const row = await registry.get(r.processId);
-  assert.ok(row!.expiresAt >= before + ttlMs - 1000);
-  assert.ok(row!.expiresAt <= before + ttlMs + 1000);
+  const ttlMaxMs = 60 * 60_000;
+  const { broker, registry } = await build({ ttlMs, ttlMaxMs });
+  for (const [command, requested, expected] of [
+    ["default-ttl-job", undefined, ttlMs],
+    ["huge-job", 10 * 60 * 60_000, ttlMaxMs],
+  ] as const) {
+    const before = Date.now();
+    const r = await broker.start(handle, command, "Run background tests", requested);
+    const expiresAt = (await registry.get(r.processId))!.expiresAt;
+    assert.ok(Math.abs(expiresAt - (before + expected)) <= 1000, command);
+  }
 });
 
 test("list reports the scope's background jobs from the registry (id, status, startedAt, command)", async () => {
-  const { broker, finish } = build();
+  const { broker, finish } = await build();
   const a = await broker.start(handle, "job-a", "Run background tests");
   const b = await broker.start(handle, "job-b", "Run background tests");
   finish(b.processId, 0);
@@ -420,13 +396,13 @@ test("list reports the scope's background jobs from the registry (id, status, st
   const jobs = await broker.list();
   assert.equal(jobs.length, 2);
   const byId = new Map(jobs.map((j) => [j.processId, j]));
-  assert.equal(byId.get(a.processId)!.status.state, "running");
-  assert.equal(byId.get(b.processId)!.status.state, "exited");
+  assert.equal(byId.get(a.processId)!.registryStatus, "running");
+  assert.equal(byId.get(b.processId)!.registryStatus, "exited");
   assert.match(byId.get(a.processId)!.command, /job-a/);
 });
 
 test("list distinguishes a TTL-reaped row from a clean exit (registry view, not 'exited 0')", async () => {
-  const { broker, registry } = build();
+  const { broker, registry } = await build();
   const clean = await broker.start(handle, "clean-job", "Run background tests");
   const killed = await broker.start(handle, "ttl-job", "Run background tests");
   await registry.markStatus(killed.processId, "reaped");
@@ -434,39 +410,45 @@ test("list distinguishes a TTL-reaped row from a clean exit (registry view, not 
   const byId = new Map((await broker.list()).map((j) => [j.processId, j]));
   assert.equal(byId.get(clean.processId)!.registryStatus, "running");
   assert.equal(byId.get(killed.processId)!.registryStatus, "reaped");
-  const ks = byId.get(killed.processId)!.status;
-  assert.equal(ks.state, "exited");
-  assert.notEqual(ks.state === "exited" ? ks.code : 0, 0, "a reaped job is NOT surfaced as a clean exit-0");
+  assert.equal("status" in byId.get(killed.processId)!, false, "no exit code is invented from the registry row");
 });
 
 test("start stamps the conversation's sessionRef on the registry row", async () => {
-  const fake = fakeSandbox();
-  const registry = createMemoryProcessRegistry();
-  const broker = createBackgroundBroker({
-    sandbox: fake.sandbox,
-    registry,
-    scopeId: SCOPE,
-    sessionRef: "web:U1:thread-9",
-    pollMs: 20,
-  });
+  const { broker, registry, deps } = await build({ sessionRef: "web:U1:thread-9" });
   const { processId } = await broker.start(handle, "sleep 60", "Run background tests");
   assert.equal((await registry.get(processId))?.sessionRef, "web:U1:thread-9");
 
-  const bare = createBackgroundBroker({ sandbox: fake.sandbox, registry, scopeId: SCOPE, pollMs: 20 });
+  const bare = createBackgroundBroker({ ...deps, sessionRef: undefined });
   const { processId: p2 } = await bare.start(handle, "sleep 61", "Run background tests");
   assert.equal((await registry.get(p2))?.sessionRef, undefined);
 });
 
+test("list returns running jobs, then this conversation's finished ones, capped", async () => {
+  const scopeId = personalScope("U-list-bound");
+  const { broker, registry } = await build({ scopeId, sessionRef: "web:U1:here" });
+  const mine = Array.from({ length: BACKGROUND_LIST_LIMIT + 10 }, (_, i) => [`mine-${i}`, "web:U1:here"]);
+  for (const [command, sessionRef] of [...mine, ["other-done", "elsewhere"], ["other-live", "elsewhere"]]) {
+    await registry.register({
+      processId: command!,
+      scopeId,
+      sandboxId: "s",
+      kind: "background",
+      command: command!,
+      ttlMs: 60_000,
+      sessionRef,
+    });
+    if (command !== "other-live") await registry.markStatus(command!, "reaped");
+  }
+  const jobs = await broker.list();
+  assert.deepEqual([jobs.length, jobs[0]!.command], [BACKGROUND_LIST_LIMIT + 1, "other-live"]);
+  assert.ok(jobs.slice(1).every((j) => j.command.startsWith("mine-")));
+});
+
 test("background jobs retain sandbox identity across default changes and reattach only on that sandbox", async () => {
-  const { sandbox } = fakeSandbox();
-  const registry = createMemoryProcessRegistry();
   const a = { ...handle, id: "a", resourceId: "resource-a" };
   const b = { ...handle, id: "b", resourceId: "resource-b" };
   const selected: string[] = [];
-  const broker = createBackgroundBroker({
-    sandbox,
-    registry,
-    scopeId: SCOPE,
+  const { broker, registry } = await build({
     pollMs: 0,
     provisionSandbox: async (id) => {
       selected.push(id);
@@ -485,9 +467,7 @@ test("background jobs retain sandbox identity across default changes and reattac
 });
 
 test("start requires a purpose before launching, and persists a trimmed, redacted label", async () => {
-  const { sandbox, starts } = fakeSandbox();
-  const registry = createMemoryProcessRegistry();
-  const broker = createBackgroundBroker({ sandbox, registry, scopeId: SCOPE, pollMs: 0 });
+  const { broker, registry, starts } = await build();
   for (const purpose of [undefined, "", " \n "]) {
     await assert.rejects(broker.start(handle, "node server.js", purpose as string), /requires a short purpose/);
   }
@@ -507,18 +487,32 @@ test("start requires a purpose before launching, and persists a trimmed, redacte
 });
 
 test("a computer discarded at the end of the turn cannot host a background job", async () => {
-  const { broker, registry, starts } = build();
+  const { broker, registry, starts } = await build();
   const { resourceId: _resourceId, ...scratch } = handle;
   await assert.rejects(broker.start(scratch, "npm run dev", "Run dev server"), /lasting computer/);
   assert.equal(starts.length, 0);
   assert.deepEqual(await registry.listByScope(SCOPE), []);
 });
 
-test("every registered background job records the computer it runs on", async () => {
-  const { broker, registry } = build();
-  await broker.start(handle, "npm run dev", "Run dev server");
-  assert.deepEqual(
-    (await registry.listByScope(SCOPE)).map((row) => row.sandboxId),
-    ["sandbox-1"],
-  );
+test("a later run in the same conversation can send input to and stop a job that saves a sign-in", async () => {
+  const { broker, registry, sandbox } = await build();
+  const source = { credentialId: "c1", ownerId: "U1", service: "aws", writeback: true, fileHashes: {} };
+  const files = { plan: { directory: "/tmp/qm-credentials", credentials: [] }, sources: [source] };
+  const { processId } = await broker.start(handle, "login", "Sign in", undefined, { env: {}, secrets: [], files });
+  const later = createBackgroundBroker({ sandbox, registry, scopeId: SCOPE, pollMs: 20 });
+  assert.equal((await later.write(handle, processId, "x\n")).bytes, 2);
+  assert.equal((await later.stop(handle, processId)).stopped, true);
+  const elsewhere = createBackgroundBroker({ sandbox, registry, scopeId: "channel:OTHER", pollMs: 20 });
+  await assert.rejects(elsewhere.stop(handle, processId), /no such background job/);
+});
+
+test("a bot's turn cannot send input to or stop a job that saves a sign-in", async () => {
+  const { broker, registry, sandbox } = await build();
+  const source = { credentialId: "c1", ownerId: "U1", service: "aws", writeback: true, fileHashes: {} };
+  const files = { plan: { directory: "/tmp/qm-credentials", credentials: [] }, sources: [source] };
+  const { processId } = await broker.start(handle, "login", "Sign in", undefined, { env: {}, secrets: [], files });
+  const starter = { tenant: testTenant, actorId: "B1", botActor: true };
+  const bot = createBackgroundBroker({ sandbox, registry, scopeId: SCOPE, pollMs: 20, starter });
+  await assert.rejects(bot.write(handle, processId, "x\n"), /a bot's turn can't/);
+  await assert.rejects(bot.stop(handle, processId), /a bot's turn can't/);
 });

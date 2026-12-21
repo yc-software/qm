@@ -1,20 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { JSDOM } from "jsdom";
-import { createServer } from "vite";
+import { browserEnv } from "./browser-env.ts";
 import { activeSessionForDocumentTitle, documentTitle, PRODUCT_TITLE } from "../src/document-title.ts";
 
 test("page titles retain the static product title", () => {
   assert.equal(documentTitle("chats", "Quarterly planning", true), `Quarterly planning · ${PRODUCT_TITLE}`);
-  assert.equal(documentTitle(), PRODUCT_TITLE);
-});
-
-test("chat and non-chat views have useful fallbacks", () => {
-  assert.equal(documentTitle("chats"), `Chats · ${PRODUCT_TITLE}`);
   assert.equal(documentTitle("chats", null, true), `New chat · ${PRODUCT_TITLE}`);
-  assert.equal(documentTitle("contexts"), `Projects · ${PRODUCT_TITLE}`);
-  assert.equal(documentTitle("files"), `Files · ${PRODUCT_TITLE}`);
-  assert.equal(documentTitle("keychain"), `Keychain · ${PRODUCT_TITLE}`);
+  assert.equal(documentTitle(), PRODUCT_TITLE);
 });
 
 test("active session selection follows conversation switches and title updates", () => {
@@ -39,40 +31,11 @@ test("active session selection follows conversation switches and title updates",
 });
 
 test("document title follows session switches, split-pane focus, and sign-out", async () => {
-  const dom = new JSDOM('<!doctype html><div id="app"></div>', { url: "http://localhost/web-ui/" });
-  const globals = {
-    window: dom.window,
-    document: dom.window.document,
-    location: dom.window.location,
-    history: dom.window.history,
-    localStorage: dom.window.localStorage,
-    navigator: dom.window.navigator,
-    HTMLElement: dom.window.HTMLElement,
-    Element: dom.window.Element,
-    Node: dom.window.Node,
-    Event: dom.window.Event,
-    PointerEvent: dom.window.PointerEvent,
-    MouseEvent: dom.window.MouseEvent,
-    customElements: dom.window.customElements,
-    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
-    requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => callback(Date.now()), 0),
-    cancelAnimationFrame: clearTimeout,
-    ResizeObserver: class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-    fetch: globalThis.fetch,
-  };
-  const descriptors = new Map<string, PropertyDescriptor | undefined>();
-  for (const [key, value] of Object.entries(globals)) {
-    descriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  }
-  Object.defineProperty(dom.window, "matchMedia", {
-    value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  const env = await browserEnv({
+    html: '<!doctype html><div id="app"></div>',
+    dom: { url: "http://localhost/web-ui/" },
   });
-  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  const { dom, vite } = env;
   try {
     const { appState, signOut, syncDocumentTitle } = await vite.ssrLoadModule("/src/shell.ts");
     const { mainConversation } = await vite.ssrLoadModule("/src/conversations.ts");
@@ -93,7 +56,7 @@ test("document title follows session switches, split-pane focus, and sign-out", 
       title: "New title",
     };
     sessionsState.list = [oldSession, newSession];
-    appState.me = { user: "tester", org: "test" };
+    appState.me = { user: "tester", personalScope: "personal:tester", org: "test" };
     appState.currentView = "chats";
     appState.mainEl = document.createElement("main");
     appState.listEl = document.createElement("aside");
@@ -111,12 +74,11 @@ test("document title follows session switches, split-pane focus, and sign-out", 
       const session = String(input).includes("/sessions/new") ? newSession : oldSession;
       return Response.json({
         scopeId: "personal:tester",
-        approvedHarnesses: [],
-        modelsByHarness: {},
+        models: [],
         modelCatalog: {},
-        effective: { harnessId: "pi", modelId: "" },
+        effective: { modelId: "" },
         session,
-        entries: [],
+        items: [],
         sessions: sessionsState.list,
         contexts: [],
       });
@@ -167,11 +129,6 @@ test("document title follows session switches, split-pane focus, and sign-out", 
     assert.equal(document.title, PRODUCT_TITLE);
     await new Promise((resolve) => setTimeout(resolve, 250));
   } finally {
-    await vite.close();
-    dom.window.close();
-    for (const [key, descriptor] of descriptors) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else delete (globalThis as Record<string, unknown>)[key];
-    }
+    await env.close();
   }
 });

@@ -1,7 +1,8 @@
+import { testTenant } from "./support/test-tenant.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createToolContext, type ToolContextDeps } from "../src/tools/primitives.ts";
-import { scopeId, type WorkspaceLayer } from "../src/types.ts";
+import { scopeId } from "../src/types.ts";
 import type { Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
 import type { SandboxAccessPlan } from "../src/sandbox/sandbox-resources.ts";
 
@@ -17,7 +18,7 @@ function plan(id: string, ownerScopeId: string, crossScope = false): SandboxAcce
   } as unknown as SandboxAccessPlan;
 }
 
-function harness(opts: { access?: SandboxAccessPlan; extra?: Partial<ToolContextDeps> } = {}) {
+function agent(opts: { access?: SandboxAccessPlan; extra?: Partial<ToolContextDeps> } = {}) {
   const disks = new Map<string, Map<string, string>>([
     ["default", new Map([["notes.md", "default copy"]])],
     [
@@ -28,10 +29,8 @@ function harness(opts: { access?: SandboxAccessPlan; extra?: Partial<ToolContext
       ]),
     ],
   ]);
-  const stored: Array<{ scope: string; path: string }> = [];
   const deployed: Array<Record<string, unknown>> = [];
   let defaultProvisions = 0;
-  const layers: WorkspaceLayer[] = [{ scopeId: conversation, mountPath: "", mode: "rw" }];
   const sandbox = {
     profile: { backend: "modal" },
     readFile: async (h: SandboxHandle, path: string) => disks.get(h.id)?.get(path) ?? null,
@@ -45,6 +44,7 @@ function harness(opts: { access?: SandboxAccessPlan; extra?: Partial<ToolContext
     listDir: async (h: SandboxHandle) => [...disks.get(h.id)!.keys()].filter((p) => p.startsWith("app/")),
   } as unknown as Sandbox;
   const ctx = createToolContext({
+    tenant: testTenant,
     sandbox,
     provision: async () => {
       defaultProvisions += 1;
@@ -59,33 +59,29 @@ function harness(opts: { access?: SandboxAccessPlan; extra?: Partial<ToolContext
       authorize?.(input as SandboxAccessPlan);
       return selectedBox;
     },
-    layers,
+    writableScopeId: conversation,
+    readOnlyScopeIds: [],
     commandPolicy: () => ({ mode: "denylist", rules: [] }),
     authorizeCommand: () => false,
     grantedHandles: [],
-    workspace: {
-      write: async (scope: string, path: string) => {
-        stored.push({ scope, path });
-      },
-    } as never,
     files: {} as never,
     acl: {} as never,
     deploy: {
-      getDeployment: async () => ({ entrypoint: "node server.js" }),
+      getApp: async () => ({ entrypoint: "node server.js" }),
       deployOrUpdate: async (input: Record<string, unknown>) => {
         deployed.push(input);
         return { id: "d1", name: "site", currentVersion: 2, createdInScope: input.createdInScope };
       },
-      deploymentGrantees: async () => [],
+      appGrantees: async () => [],
     } as never,
     createdBy: "U1",
     ...opts.extra,
   });
-  return { ctx, disks, stored, deployed, provisions: () => defaultProvisions };
+  return { ctx, disks, deployed, provisions: () => defaultProvisions };
 }
 
 test("a selected sandbox read never falls back to the default computer", async () => {
-  const h = harness({ access: plan("sb1", conversation) });
+  const h = agent({ access: plan("sb1", conversation) });
   assert.deepEqual(await h.ctx.read("notes.md", undefined, "sb1"), {
     content: "selected copy",
     sourceScopeId: conversation,
@@ -95,25 +91,23 @@ test("a selected sandbox read never falls back to the default computer", async (
   assert.equal(h.provisions(), 0);
 });
 
-test("a selected write persists to that computer's backing store, not the conversation default", async () => {
-  const h = harness({ access: plan("sb1", conversation) });
+test("a selected write lands on that computer, not the conversation default", async () => {
+  const h = agent({ access: plan("sb1", conversation) });
   await h.ctx.write("notes.md", "edited", "sb1");
   assert.equal(h.disks.get("selected")!.get("notes.md"), "edited");
   assert.equal(h.disks.get("default")!.get("notes.md"), "default copy");
-  assert.deepEqual(h.stored, [{ scope: conversation, path: "sandbox-files/sb1/notes.md" }]);
   assert.equal(h.provisions(), 0);
 });
 
 test("another conversation's computer can be read but not written", async () => {
-  const h = harness({ access: plan("sb2", other, true) });
+  const h = agent({ access: plan("sb2", other, true) });
   assert.equal((await h.ctx.read("notes.md", undefined, "sb2")).sourceScopeId, other);
   await assert.rejects(h.ctx.write("notes.md", "x", "sb2"), /owned by this conversation/);
   assert.equal(h.disks.get("selected")!.get("notes.md"), "selected copy");
-  assert.deepEqual(h.stored, []);
 });
 
 test("publish reads files from the selected sandbox while the app stays owned by its creator", async () => {
-  const h = harness({ access: plan("sb2", other, true) });
+  const h = agent({ access: plan("sb2", other, true) });
   await h.ctx.publish({ dir: "app", entrypoint: "node server.js", name: "site", sandboxId: "sb2" });
   assert.equal(h.provisions(), 0);
   const [deploy] = h.deployed;
@@ -126,38 +120,23 @@ test("publish reads files from the selected sandbox while the app stays owned by
 });
 
 test("metadata-only publish needs no computer but still rejects an unknown sandbox", async () => {
-  const h = harness();
+  const h = agent();
   await h.ctx.publish({ name: "site", rollbackTo: 1 });
   assert.equal(h.provisions(), 0);
   await assert.rejects(h.ctx.publish({ name: "site", rollbackTo: 1, sandboxId: "missing" }), /sandbox not found/);
   assert.equal(h.deployed.length, 1);
 });
 
-test("naming the default sandbox explicitly persists exactly like omitting it", async () => {
-  const access = plan("sb1", conversation);
-  const h = harness({
-    access,
-    extra: {
-      provision: async () => ({ ...selectedBox, resourceId: "sb1" }),
-      sandboxResources: { get: async () => access.resource, resolve: async () => access.resource } as never,
-    },
-  });
-  await h.ctx.write("notes.md", "implicit");
-  await h.ctx.write("notes.md", "explicit", "sb1");
-  assert.deepEqual(new Set(h.stored.map((e) => `${e.scope} ${e.path}`)), new Set([`${conversation} notes.md`]));
-});
-
 test("an absolute path inside a computer's workspace reads and writes like its workspace path", async () => {
-  const h = harness({ access: plan("sb1", conversation) });
+  const h = agent({ access: plan("sb1", conversation) });
   assert.equal((await h.ctx.read("/workspace/notes.md", undefined, "sb1")).content, "selected copy");
   assert.equal((await h.ctx.read("/workspace/./notes.md")).content, "default copy");
   await h.ctx.write("/workspace/notes.md", "edited", "sb1");
   assert.equal(h.disks.get("selected")!.get("notes.md"), "edited");
-  assert.deepEqual(h.stored, [{ scope: conversation, path: "sandbox-files/sb1/notes.md" }]);
 });
 
 test("an absolute path outside the workspace reads nothing and says so", async () => {
-  const h = harness({ access: plan("sb1", conversation) });
+  const h = agent({ access: plan("sb1", conversation) });
   for (const path of ["/elsewhere/notes.md", "/workspace/../etc/notes.md"])
     assert.deepEqual(await h.ctx.read(path, undefined, "sb1"), {
       content: null,
@@ -167,4 +146,14 @@ test("an absolute path outside the workspace reads nothing and says so", async (
   assert.deepEqual(await h.ctx.read("/workspace/absent.md", undefined, "sb1"), { content: null, sourceScopeId: null });
   await assert.rejects(h.ctx.write("/etc/notes.md", "x", "sb1"), /not in the computer's workspace/);
   assert.equal(h.disks.get("selected")!.has("etc/notes.md"), false);
+});
+
+test("a computer that acts as its creator refuses command credentials", async () => {
+  const access = plan("sb1", conversation);
+  access.resource.actsAsCreator = true;
+  const h = agent({ access, extra: { commandCredentials: [{ handle: "token", env: [] }] } });
+  await assert.rejects(
+    h.ctx.execute("true", { sandboxId: "sb1", credentials: ["token"] }),
+    /already holds its creator's own credentials; run without credentials/,
+  );
 });

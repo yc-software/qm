@@ -16,17 +16,23 @@ Re-saving a service replaces the entry in place. The credential id is derived fr
 service and slot, so the handle, owner and grants are unchanged; `createdAt` is kept, while
 files, origin, label and expiry come from the new save.
 
+Any run carrying the owner's authority may replace an existing entry, including a scheduled
+fire or a background job whose turn has ended. Work a bot started may save a new service but
+not replace one.
+
 ## Execution
 
-In a shared conversation, every command that names a saved login runs on the turn's
-scratch computer, so the bundle is staged there and never on the conversation's computer;
-in the owner's personal conversation it is staged on their own computer unless another
-conversation shares that computer through an environment.
+Every command that names a saved login runs on the turn's scratch computer, in shared and
+personal conversations alike, so the bundle is staged there and never on the conversation's
+computer. A background job that names one runs on its own job computer.
 
 `src/credentials/execute-files.ts` stages requested bundles in a private
 `/tmp/qm-credentials.<random>/home`, points the CLI at it, captures changed files after the
-command and writes them back with `keychain.updateFiles`, which rejects stale writes. Only
-the owner's executions write back; a grant uses the saved files as they are. Each execution
+command and writes them back with `keychain.updateFiles`, which rejects stale writes. Only the
+owner's executions write back; a grant uses the saved files as they are. An owner's execution
+writes back every change, whatever started it: a typed turn, a cron, loop, watch or webhook
+fire, a subagent, a swarm worker, or a background job that outlives its turn, so a full
+re-login made in the background is saved like one made in a conversation. Each execution
 removes its own directory in `finally`.
 
 Background jobs accept the same `credentials` handles. The staging plan, credential ids,

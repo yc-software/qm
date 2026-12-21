@@ -77,15 +77,22 @@ test("updating text preserves the active target and empty text clears it", () =>
   assert.equal(pane.hasAttribute("data-qm-tooltip-anchor"), false);
 });
 
-test("focus shows and blur or click removes the tooltip and anchor", () => {
+test("keyboard focus shows and blur or click removes the tooltip and anchor", () => {
   attachTooltip(pane, "Keyboard label");
   for (const event of ["blur", "click"]) {
-    pane.dispatchEvent(new dom.window.Event("focus"));
+    pane.focus();
     assert.equal(pane.hasAttribute("data-qm-tooltip-anchor"), true);
     pane.dispatchEvent(new dom.window.Event(event));
     assert.equal(pane.hasAttribute("data-qm-tooltip-anchor"), false);
     assert.equal(document.querySelector(".qm-tooltip")!.classList.contains("visible"), false);
+    pane.blur();
   }
+});
+
+test("focus that is not keyboard-visible shows no tooltip", () => {
+  attachTooltip(pane, "Keyboard label");
+  pane.dispatchEvent(new dom.window.Event("focus"));
+  assert.equal(pane.hasAttribute("data-qm-tooltip-anchor"), false);
 });
 
 test("hoverless devices do not create a visible tooltip or anchor", () => {
@@ -94,4 +101,23 @@ test("hoverless devices do not create a visible tooltip or anchor", () => {
   assert.equal(tip.classList.contains("visible"), false);
   assert.equal(pane.hasAttribute("data-qm-tooltip-anchor"), false);
   Reflect.deleteProperty(dom.window, "matchMedia");
+});
+
+test("conditional tooltip text is resolved again on hover and keyboard focus", () => {
+  let labelVisible = true;
+  attachTooltip(pane, (target) => {
+    assert.equal(target, pane);
+    return labelVisible ? "" : "Selected model";
+  });
+  pane.dispatchEvent(new dom.window.MouseEvent("mouseenter"));
+  assert.equal(pane.hasAttribute("data-qm-tooltip-anchor"), false);
+  labelVisible = false;
+  pane.dispatchEvent(new dom.window.MouseEvent("mouseenter"));
+  assert.equal(document.querySelector(".qm-tooltip")!.textContent, "Selected model");
+  assert.equal(pane.hasAttribute("data-qm-tooltip-anchor"), true);
+  pane.dispatchEvent(new dom.window.Event("blur"));
+  labelVisible = true;
+  pane.dispatchEvent(new dom.window.Event("focus"));
+  assert.equal(pane.hasAttribute("data-qm-tooltip-anchor"), false);
+  hideTooltip();
 });

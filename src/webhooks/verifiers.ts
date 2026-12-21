@@ -1,15 +1,18 @@
 import { createHash, createHmac } from "node:crypto";
-import type { Webhook } from "../types.ts";
+import { Webhook as StandardWebhook, WebhookVerificationError } from "standardwebhooks";
+import type { Webhook } from "../triggers/types.ts";
 import { constantTimeEqual } from "../util/crypto.ts";
+import { isObj } from "../util/objects.ts";
 
 export interface VerifierInput {
   secret?: string;
+  presentedToken?: string;
   headers: Record<string, string | string[] | undefined>;
   rawBody: string;
 }
 
 export interface Verifier {
-  verify(input: VerifierInput): boolean;
+  verify(input: VerifierInput): boolean | string;
   deliveryId(input: VerifierInput): string;
   handshake?(input: VerifierInput, parsedBody: unknown): string | null;
 }
@@ -19,15 +22,13 @@ function header(headers: VerifierInput["headers"], name: string): string | undef
   return Array.isArray(v) ? v[0] : v;
 }
 
-function hmacHex(secret: string, body: string): string {
+export function hmacHex(secret: string, body: string): string {
   return createHmac("sha256", secret).update(body).digest("hex");
 }
 
 function bodyHash(rawBody: string): string {
   return createHash("sha256").update(rawBody).digest("hex");
 }
-
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 
 function signedBodyId(rawBody: string, field: string): string {
   try {
@@ -54,17 +55,19 @@ const github: Verifier = {
   },
 };
 
-const SLACK_TS_TOLERANCE_SECONDS = 60 * 5;
+const UNIX_TS_TOLERANCE_SECONDS = 60 * 5;
+
+function freshUnixSeconds(raw: string): boolean {
+  const ts = Number(raw);
+  return raw.trim() !== "" && Number.isFinite(ts) && Math.abs(Date.now() / 1000 - ts) <= UNIX_TS_TOLERANCE_SECONDS;
+}
 
 const slack: Verifier = {
   verify({ secret, headers, rawBody }) {
     if (!secret) return false;
     const sig = header(headers, "x-slack-signature");
     const ts = header(headers, "x-slack-request-timestamp");
-    if (!sig || !ts) return false;
-    const tsSeconds = Number(ts);
-    if (!Number.isFinite(tsSeconds)) return false;
-    if (Math.abs(Date.now() / 1000 - tsSeconds) > SLACK_TS_TOLERANCE_SECONDS) return false;
+    if (!sig || !ts || !freshUnixSeconds(ts)) return false;
     return constantTimeEqual(sig, `v0=${hmacHex(secret, `v0:${ts}:${rawBody}`)}`);
   },
   deliveryId({ rawBody }) {
@@ -86,7 +89,7 @@ const stripe: Verifier = {
     const parts = sig.split(",").map((p) => p.split("=") as [string, string]);
     const t = parts.find(([k]) => k === "t")?.[1];
     const v1s = parts.filter(([k, v]) => k === "v1" && v).map(([, v]) => v);
-    if (!t || v1s.length === 0) return false;
+    if (!t || v1s.length === 0 || !freshUnixSeconds(t)) return false;
     const expected = hmacHex(secret, `${t}.${rawBody}`);
     return v1s.some((v1) => constantTimeEqual(v1, expected));
   },
@@ -137,7 +140,51 @@ const linear: Verifier = {
   },
 };
 
-const VERIFIERS: Record<WebhookScheme, Verifier> = { github, slack, stripe, linear, "hmac-sha256": hmacSha256 };
+const token: Verifier = {
+  verify({ secret, presentedToken }) {
+    if (!secret) return false;
+    if (presentedToken === undefined) return "no token presented";
+    return constantTimeEqual(presentedToken, secret) || "token does not match";
+  },
+  deliveryId({ rawBody }) {
+    return bodyHash(rawBody);
+  },
+};
+
+const standardWebhooks: Verifier = {
+  verify({ secret, headers, rawBody }) {
+    if (!secret) return false;
+    const webhook = new StandardWebhook(secret);
+    try {
+      webhook.verify(
+        rawBody,
+        {
+          "webhook-id": header(headers, "webhook-id") ?? "",
+          "webhook-timestamp": header(headers, "webhook-timestamp") ?? "",
+          "webhook-signature": header(headers, "webhook-signature") ?? "",
+        },
+        { jsonParse: false },
+      );
+      return true;
+    } catch (e) {
+      if (e instanceof WebhookVerificationError) return e.message;
+      throw e;
+    }
+  },
+  deliveryId({ headers, rawBody }) {
+    return header(headers, "webhook-id") ?? bodyHash(rawBody);
+  },
+};
+
+const VERIFIERS: Record<WebhookScheme, Verifier> = {
+  github,
+  slack,
+  stripe,
+  linear,
+  "hmac-sha256": hmacSha256,
+  token,
+  "standard-webhooks": standardWebhooks,
+};
 
 export type WebhookScheme = Webhook["verification"]["scheme"];
 

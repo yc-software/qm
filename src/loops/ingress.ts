@@ -1,19 +1,24 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { inTenant } from "../tenants/claim.ts";
+import type { TenantLookup } from "../tenants/lookup.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
-import type { Loop, LoopItem } from "../types.ts";
+import type { Loop, LoopItem, LoopOutput } from "./types.ts";
 import type { LoopStore } from "./loop-store.ts";
-import type { IngestEntryInput, LoopItemLedger } from "./item-ledger.ts";
+import { loopItemId, type IngestEntryInput, type LoopItemLedger } from "./item-ledger.ts";
 import type { LoopOutputStore } from "./output-store.ts";
-import { isResolved } from "./ledger-view.ts";
 import type { LoopFireService } from "./loop-fire.ts";
 import { getVerifier, type VerifierInput } from "../webhooks/verifiers.ts";
 import { hashId } from "../util/crypto.ts";
+import { jitteredBackoffMs } from "../util/async.ts";
 import { errMessage, swallow } from "../util/errors.ts";
-import { isObj } from "./sources/adapter.ts";
+import { isObj } from "../util/objects.ts";
+import { claimThenBind } from "../tenants/claim.ts";
+import { withTenant } from "../tenants/context.ts";
 import { slackConversationRef } from "./sources/slack.ts";
 import { isDirectChannelType } from "../slack/payloads.ts";
 import { createGmailPushClient, verifyGmailPush, type GmailCursor, type GmailPushConfig } from "./gmail-push.ts";
+import { personalScope } from "../types.ts";
 
 export interface LoopIngress {
   id: string;
@@ -35,37 +40,17 @@ export interface LoopIngress {
 
 export type IngressEntry = IngestEntryInput & { merge?: boolean };
 
-export interface LatestEvent {
-  author: "owner" | "other";
-  at: number;
-  text?: string;
-  from?: string;
-}
-
-export const EVENT_TEXT_CHARS = 2_000;
-
-export function conversationEvent(
+export function conversationChanged(
   item: { loopId: string; sourceKey: string; source?: string | undefined },
-  event: LatestEvent,
+  at: number,
 ): IngressEntry {
-  const text = event.text?.trim().slice(0, EVENT_TEXT_CHARS);
-  const other = event.author === "other";
-  const from = other ? event.from?.slice(0, 300) : undefined;
   return {
     loopId: item.loopId,
     dedupeKey: item.sourceKey,
     ...(item.source !== undefined ? { source: item.source } : {}),
-    sourceAt: event.at,
+    sourceAt: at,
     merge: true,
-    sourcePayload: {
-      latestEvent: {
-        author: event.author,
-        at: event.at,
-        ...(text && !other ? { text } : {}),
-        ...(from ? { from } : {}),
-      },
-      ...(other ? { receivedAt: event.at, ...(text ? { snippet: text } : {}) } : {}),
-    },
+    sourcePayload: {},
   };
 }
 
@@ -73,8 +58,6 @@ function ledgerEntry(raw: IngressEntry, existing: LoopItem | undefined): IngestE
   const { merge, ...base } = raw;
   if (!merge) return base;
   if (!existing) return null;
-  if (isResolved(existing) && (base.sourcePayload?.latestEvent as LatestEvent | undefined)?.author === "owner")
-    return null;
   return {
     ...base,
     ...(base.source === undefined && existing.source !== undefined ? { source: existing.source } : {}),
@@ -82,6 +65,9 @@ function ledgerEntry(raw: IngressEntry, existing: LoopItem | undefined): IngestE
     sourcePayload: { ...existing.sourcePayload, ...base.sourcePayload },
   };
 }
+
+const awaitingConfirmation = (output: LoopOutput): boolean =>
+  output.state === "shipping" || output.state === "unconfirmed";
 
 export interface IngressDelivery {
   id: string;
@@ -105,6 +91,7 @@ export interface LoopIngressDeps {
   outputs: LoopOutputStore;
   fire: Pick<LoopFireService, "fire">;
   lock: AdvisoryLock;
+  tenants: Pick<TenantLookup, "gmailTenants">;
   gmailConfig?: GmailPushConfig;
   gmailClient?: ReturnType<typeof createGmailPushClient>;
   verifyGoogle?: typeof verifyGmailPush;
@@ -150,21 +137,20 @@ export function createLoopIngress(deps: LoopIngressDeps) {
         .sort((a, b) => a.receivedAt - b.receivedAt)
         .slice(0, 20);
       const ingest = async (entries: IngressEntry[]) => {
-        for (const raw of entries) {
-          const existing = (await deps.items.byLoop(source.loopId)).find((item) => item.sourceKey === raw.dedupeKey);
-          const entry = ledgerEntry(raw, existing);
-          if (!entry) continue;
-          const refreshed = existing && (entry.sourceAt ?? 0) > (existing.sourceAt ?? 0);
-          if (
-            refreshed &&
-            (await deps.outputs.byItem(existing.id)).some(
-              (output) => output.state === "shipping" || output.state === "unconfirmed",
-            )
-          )
-            throw new Error("Confirm the previous output before refreshing this conversation");
-          await deps.items.ingest([entry]);
-          if (refreshed) await deps.outputs.supersedeActiveSiblings(existing.id, "");
-        }
+        const known = await deps.items.getMany(entries.map((raw) => loopItemId(source.loopId, raw.dedupeKey)));
+        const existing = new Map(known.map((item) => [item.sourceKey, item]));
+        const refreshed: string[] = [];
+        const planned = entries.flatMap((raw) => {
+          const prior = existing.get(raw.dedupeKey);
+          const entry = ledgerEntry(raw, prior);
+          if (!entry) return [];
+          if (prior && (entry.sourceAt ?? 0) > (prior.sourceAt ?? 0)) refreshed.push(prior.id);
+          return [entry];
+        });
+        if ((await deps.outputs.byItem(refreshed)).some(awaitingConfirmation))
+          throw new Error("Confirm the previous output before refreshing this conversation");
+        await deps.items.ingest(planned);
+        await deps.outputs.supersedeActiveSiblings(refreshed, "");
       };
       for (const delivery of pending) {
         const attempt = delivery.attempts + 1;
@@ -191,19 +177,15 @@ export function createLoopIngress(deps: LoopIngressDeps) {
           swallow("Loop ingress delivery", error);
           await deps.sources.merge(source.id, { lastError: errMessage(error) });
           await deps.deliveries.merge(delivery.id, {
-            nextAttemptAt: Date.now() + Math.min(3_600_000, 30_000 * 2 ** Math.min(attempt, 7)),
+            nextAttemptAt: Date.now() + jitteredBackoffMs(attempt + 1, { baseDelayMs: 30_000, maxDelayMs: 3_600_000 }),
           });
           return;
         }
       }
     };
     const keys = [`loop-ingress:${sourceId}`, `loop-lifecycle:${initial.loopId}`];
-    const acquire = async (held: string[], action: () => Promise<void>) => {
-      if (deps.lock.tryWithLocks) await deps.lock.tryWithLocks(held, action);
-      else await deps.lock.withLock(`loop-ingress:${sourceId}`, action);
-    };
-    await acquire([...keys, `loop-intake:${initial.loopId}`], run);
-    await acquire(keys, async () => {
+    await deps.lock.tryWithLocks([...keys, `loop-intake:${initial.loopId}`], run);
+    await deps.lock.tryWithLocks(keys, async () => {
       const source = await deps.sources.get(sourceId);
       if (
         !source?.enabled ||
@@ -214,15 +196,9 @@ export function createLoopIngress(deps: LoopIngressDeps) {
         return;
       const queued = await deps.items.queued(source.loopId);
       if (queued.length) {
-        for (const item of queued) {
-          if (
-            (await deps.outputs.byItem(item.id)).some(
-              (output) => output.state === "shipping" || output.state === "unconfirmed",
-            )
-          )
-            return;
-          await deps.outputs.supersedeActiveSiblings(item.id, "");
-        }
+        const ids = queued.map((item) => item.id);
+        if ((await deps.outputs.byItem(ids)).some(awaitingConfirmation)) return;
+        await deps.outputs.supersedeActiveSiblings(ids, "");
         await deps.sources.merge(source.id, { nextWorkAt: Date.now() + 30_000 });
         const result = await deps.fire.fire(source.loopId, `loop-ingress:${source.id}:${randomUUID()}`, undefined, {
           enumerate: false,
@@ -258,6 +234,31 @@ export function createLoopIngress(deps: LoopIngressDeps) {
     });
   }
 
+  async function renew(source: LoopIngress): Promise<void> {
+    if (source.kind === "gmail" && deps.gmailClient && (source.nextWatchAt ?? 0) <= Date.now()) {
+      await deps.lock.withLock(`loop-ingress:${source.id}`, async () => {
+        const current = await deps.sources.get(source.id);
+        if (!current?.enabled || (current.nextWatchAt ?? 0) > Date.now()) return;
+        try {
+          const watch = await deps.gmailClient!.watch(source.owner);
+          if (current.gmail && watch.email !== current.gmail.email) throw new Error("Connected Gmail account changed");
+          await deps.sources.merge(source.id, {
+            gmail: { ...watch, historyId: current.gmail?.historyId ?? watch.historyId },
+            nextWatchAt: Date.now() + 86_400_000,
+            lastError: undefined,
+          });
+          await enqueue(source, `reconcile:${Date.now()}`, { historyId: watch.historyId });
+        } catch (error) {
+          await deps.sources.merge(source.id, { lastError: errMessage(error), nextWatchAt: Date.now() + 300_000 });
+        }
+      });
+    }
+    if (source.kind === "gmail" && (source.nextReconcileAt ?? 0) <= Date.now()) {
+      await enqueue(source, `reconcile:${Math.floor(Date.now() / 600_000)}`, {});
+      await deps.sources.merge(source.id, { nextReconcileAt: Date.now() + 600_000 });
+    }
+  }
+
   return {
     gmailAvailable: Boolean(deps.gmailConfig && deps.gmailClient),
     async enqueueConversation(loop: Pick<Loop, "id" | "owner">, entries: IngressEntry[]): Promise<boolean> {
@@ -267,8 +268,10 @@ export function createLoopIngress(deps: LoopIngressDeps) {
       void process(source.id).catch((error) => swallow("Loop conversation event", error));
       return true;
     },
-    async list(loopId: string) {
-      return (await deps.sources.select({ omit: ["secret"], where: { field: "loopId", anyOfFold: [loopId] } })).filter(
+    async list(loopId: string | readonly string[]) {
+      const ids = typeof loopId === "string" ? [loopId] : loopId;
+      if (!ids.length) return [];
+      return (await deps.sources.select({ omit: ["secret"], where: { field: "loopId", anyOfFold: ids } })).filter(
         (source) => source.kind !== "conversation",
       );
     },
@@ -287,10 +290,10 @@ export function createLoopIngress(deps: LoopIngressDeps) {
           input.channels.some((channel) => !/^[CDG][A-Z0-9]+$/.test(channel)))
       )
         throw new Error("Slack requires a signing secret, workspace ID, and selected channel IDs");
-      if (input.kind === "gmail" && loop.ownerScopeId !== `personal:${loop.owner}`)
+      if (input.kind === "gmail" && loop.ownerScopeId !== personalScope(loop.owner))
         throw new Error("Gmail ingestion requires a personal Loop");
       return deps.lock.withLock(`loop-ingress-setup:${loop.id}`, async () => {
-        const existing = (await deps.sources.all()).find(
+        const existing = (await deps.sources.select({ where: { field: "loopId", anyOfFold: [loop.id] } })).find(
           (source) => source.loopId === loop.id && source.kind === input.kind,
         );
         if (existing) throw new Error("This Loop already has that source. Disable or enable the existing source.");
@@ -361,15 +364,14 @@ export function createLoopIngress(deps: LoopIngressDeps) {
         } catch {
           return { status: 400, body: "Invalid Gmail notification" };
         }
-        const sources = (await deps.sources.all()).filter(
-          (source) =>
-            source.enabled &&
-            source.kind === "gmail" &&
-            source.gmail?.email === String(notification.emailAddress).toLowerCase(),
-        );
-        for (const source of sources)
-          if (await deps.enabledFor(source.owner))
-            await enqueue(source, String(notification.historyId), { historyId: String(notification.historyId) });
+        const email = String(notification.emailAddress).toLowerCase();
+        const historyId = String(notification.historyId);
+        for (const tenant of await deps.tenants.gmailTenants(email))
+          await inTenant(tenant, async () => {
+            for (const source of await deps.sources.all())
+              if (source.enabled && source.kind === "gmail" && source.gmail?.email === email)
+                if (await deps.enabledFor(source.owner)) await enqueue(source, historyId, { historyId });
+          });
         return { status: 202, body: "Accepted" };
       }
       const source = await deps.sources.get(id);
@@ -382,7 +384,7 @@ export function createLoopIngress(deps: LoopIngressDeps) {
         return { status: 404, body: "Not found" };
       const verifier = getVerifier(source.kind === "slack" ? "slack" : "hmac-sha256")!;
       const input = { ...request, secret: source.secret };
-      if (!verifier.verify(input)) return { status: 401, body: "Invalid signature" };
+      if (verifier.verify(input) !== true) return { status: 401, body: "Invalid signature" };
       let payload: unknown;
       try {
         payload = JSON.parse(request.rawBody);
@@ -420,7 +422,6 @@ export function createLoopIngress(deps: LoopIngressDeps) {
           summary: event.text.slice(0, 500),
           sourceAt: at,
           sourcePayload: {
-            source: "slack",
             title: event.channel,
             from: event.user,
             snippet: event.text.slice(0, 10_000),
@@ -443,41 +444,18 @@ export function createLoopIngress(deps: LoopIngressDeps) {
     },
     async maintain() {
       if (Date.now() >= nextCleanupAt) {
-        for (const delivery of await deps.deliveries.select({ omit: ["entries"] }))
-          if (delivery.completedAt && delivery.completedAt < Date.now() - 30 * 86_400_000)
-            await deps.deliveries.delete(delivery.id);
+        await claimThenBind(deps.deliveries.claimTenants, () =>
+          deps.deliveries.deleteBefore("completedAt", Date.now() - 30 * 86_400_000),
+        );
         nextCleanupAt = Date.now() + 86_400_000;
       }
-      const sources = await deps.sources.all();
-      for (const source of sources) {
-        if (!source.enabled || !(await deps.enabledFor(source.owner))) continue;
-        if (source.kind === "gmail" && deps.gmailClient && (source.nextWatchAt ?? 0) <= Date.now()) {
-          await deps.lock.withLock(`loop-ingress:${source.id}`, async () => {
-            const current = await deps.sources.get(source.id);
-            if (!current?.enabled || (current.nextWatchAt ?? 0) > Date.now()) return;
-            try {
-              const watch = await deps.gmailClient!.watch(source.owner);
-              if (current.gmail && watch.email !== current.gmail.email)
-                throw new Error("Connected Gmail account changed");
-              await deps.sources.merge(source.id, {
-                gmail: { ...watch, historyId: current.gmail?.historyId ?? watch.historyId },
-                nextWatchAt: Date.now() + 86_400_000,
-                lastError: undefined,
-              });
-              await enqueue(source, `reconcile:${Date.now()}`, { historyId: watch.historyId });
-            } catch (error) {
-              await deps.sources.merge(source.id, { lastError: errMessage(error), nextWatchAt: Date.now() + 300_000 });
-            }
-          });
-        }
-        if (source.kind === "gmail" && (source.nextReconcileAt ?? 0) <= Date.now()) {
-          await enqueue(source, `reconcile:${Math.floor(Date.now() / 600_000)}`, {});
-          await deps.sources.merge(source.id, { nextReconcileAt: Date.now() + 600_000 });
-        }
-      }
-      for (const source of sources) {
-        if (source.enabled) await process(source.id).catch((error) => swallow("Loop ingestion", error));
-      }
+      const sources = await claimThenBind(deps.sources.claimTenants, async (_claim, tenant) => {
+        const enabled = (await deps.sources.entries()).filter(([, source]) => source.enabled);
+        for (const [, source] of enabled) if (await deps.enabledFor(source.owner)) await renew(source);
+        return enabled.map(([id]) => ({ tenantId: tenant.id, id }));
+      });
+      for (const source of sources.flat())
+        await withTenant(source.tenantId, () => process(source.id)).catch((error) => swallow("Loop ingestion", error));
     },
     process,
   };

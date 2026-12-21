@@ -1,3 +1,5 @@
+import { trimTrailingSlashes } from "../../../src/util/text.ts";
+
 export interface CanaryChannelCandidate {
   id: string;
   name: string;
@@ -18,29 +20,25 @@ export async function discoverCanaryChannel(
 ): Promise<CanaryChannelCandidate | null> {
   const channels: CanaryChannelCandidate[] = [];
   let cursor = "";
-  try {
-    for (let page = 0; page < 5; page++) {
-      const url =
-        `${apiBase.replace(/\/+$/, "")}/users.conversations?types=public_channel,private_channel&exclude_archived=true&limit=200` +
-        (cursor ? `&cursor=${encodeURIComponent(cursor)}` : "");
-      const res = await fetchImpl(url, {
-        headers: { authorization: `Bearer ${botToken}` },
-        signal: AbortSignal.timeout(10_000),
-      });
-      const body = (await res.json()) as {
-        ok?: boolean;
-        channels?: CanaryChannelCandidate[];
-        response_metadata?: { next_cursor?: string };
-      };
-      if (!body.ok || !Array.isArray(body.channels)) return channels.length ? pickCanaryChannel(channels) : null;
-      channels.push(...body.channels);
-      const dedicated = channels.find((c) => c.name === "dev-canary" && !c.is_archived);
-      if (dedicated) return dedicated;
-      cursor = body.response_metadata?.next_cursor ?? "";
-      if (!cursor) break;
-    }
-    return pickCanaryChannel(channels);
-  } catch {
-    return channels.length ? pickCanaryChannel(channels) : null;
-  }
+  do {
+    const url =
+      `${trimTrailingSlashes(apiBase)}/users.conversations?types=public_channel,private_channel&exclude_archived=true&limit=200` +
+      (cursor ? `&cursor=${encodeURIComponent(cursor)}` : "");
+    const res = await fetchImpl(url, {
+      headers: { authorization: `Bearer ${botToken}` },
+      signal: AbortSignal.timeout(10_000),
+    });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      channels?: CanaryChannelCandidate[];
+      response_metadata?: { next_cursor?: string };
+    };
+    if (!body.ok || !Array.isArray(body.channels)) throw new Error(`users.conversations failed: ${body.error}`);
+    channels.push(...body.channels);
+    const dedicated = channels.find((c) => c.name === "dev-canary" && !c.is_archived);
+    if (dedicated) return dedicated;
+    cursor = body.response_metadata?.next_cursor ?? "";
+  } while (cursor);
+  return pickCanaryChannel(channels);
 }

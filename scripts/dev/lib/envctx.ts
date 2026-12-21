@@ -2,17 +2,15 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { liveEnvPath } from "./pool.ts";
+import { localPostgresConfig } from "./postgres.ts";
 import { readEnvFile } from "../../../cli/src/util.ts";
 import { bestEffort, sha256Hex } from "./util.ts";
 import { run } from "./proc.ts";
-import { codexAuthFileForEnv, readCodexOAuthAuthFile } from "../../../src/model/chatgpt-auth-file.ts";
 
 export interface AssembledEnv {
   env: Record<string, string>;
   anthropicKeySource: string;
   openaiKeySource: string;
-  codexAuthSource: string;
-  harness: "pi" | "claude";
   liveEnvFile: string;
   warnings: string[];
 }
@@ -127,48 +125,32 @@ export async function assembleEnv(opts: {
     openaiKeySource = "the worktree .env";
   }
 
-  if (!env.CODEX_AUTH_FILE && wtEnv.CODEX_AUTH_FILE) env.CODEX_AUTH_FILE = wtEnv.CODEX_AUTH_FILE;
-  let codexAuthSource = "";
-  const codexAuthCandidate = codexAuthFileForEnv({ ...env, ...opts.callerEnv });
-  const codexOAuthConfigured = Boolean(codexAuthCandidate && readCodexOAuthAuthFile(codexAuthCandidate));
-  if (codexOAuthConfigured && codexAuthCandidate) {
-    env.CODEX_AUTH_FILE = codexAuthCandidate;
-    codexAuthSource = codexAuthCandidate;
-  }
-
-  let harness: "pi" | "claude";
-  if (opts.callerEnv.HARNESS === "claude") {
-    harness = "claude";
-    env.HARNESS = harness;
-  } else if (env.ANTHROPIC_API_KEY || env.OPENAI_API_KEY || codexOAuthConfigured) {
-    harness = "pi";
-    env.HARNESS = harness;
+  if (env.ANTHROPIC_API_KEY || env.OPENAI_API_KEY) {
     if (!env.ANTHROPIC_API_KEY && env.OPENAI_API_KEY && !env.MODEL_PROVIDER) env.MODEL_PROVIDER = "openai";
     if (!env.PI_CAPTURE_REQUESTS) env.PI_CAPTURE_REQUESTS = "1";
   } else {
     throw new Error(
-      `ANTHROPIC_API_KEY, OPENAI_API_KEY, or a ChatGPT login (CODEX_AUTH_FILE) is required: dev instances exercise real LLM calls by default. Export a key or add one to ${liveEnvFile}.`,
+      `ANTHROPIC_API_KEY or OPENAI_API_KEY is required: dev instances exercise real LLM calls by default. Export a key or add one to ${liveEnvFile}.`,
     );
   }
 
-  for (const key of DEV_SECURITY_SECRET_KEYS) {
+  for (const key of [...DEV_SECURITY_SECRET_KEYS, "SURFACE_DEBUG_FOOTER", "DATABASE_URL"]) {
     if (!env[key] && wtEnv[key]) env[key] = wtEnv[key];
   }
-  for (const k of ["SURFACE_DEBUG_FOOTER"]) {
-    if (!env[k] && wtEnv[k]) env[k] = wtEnv[k];
-  }
 
-  return { env, anthropicKeySource, openaiKeySource, codexAuthSource, harness, liveEnvFile, warnings };
+  completeDevSecuritySecrets(env, env.DATABASE_URL || localPostgresConfig(opts.worktree).url);
+  return { env, anthropicKeySource, openaiKeySource, liveEnvFile, warnings };
 }
 
 export function envFileGet(path: string, key: string): string {
   return readEnvFile(path).get(key) ?? "";
 }
 
-export function callerEnvSnapshot(): Record<string, string> {
+export function callerEnvSnapshot(orgId: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (typeof v === "string") out[k] = v;
   }
+  out.DEV_INSTANCE_ORG_ID = orgId;
   return out;
 }

@@ -5,12 +5,13 @@ import type {
   LoopItem,
   LoopItemStatus,
   LoopItemTriage,
+  LoopItemVerdict,
   LoopProposal,
   LoopSourcePayload,
   LoopThreadMessage,
-} from "../types.ts";
+} from "./types.ts";
 import { isResolved } from "./ledger-view.ts";
-import { createMemoryMap, type DurableMap } from "../persistence/durable-map.ts";
+import type { DurableMap } from "../persistence/durable-map.ts";
 import { contentPart } from "../triggers/trigger-store.ts";
 import { hashId } from "../util/crypto.ts";
 import { randomUUID } from "node:crypto";
@@ -59,6 +60,24 @@ interface PruneOptions {
 
 export type TriagePatch = Partial<Pick<LoopItemTriage, "at" | "priority" | "reason" | "groupId">>;
 
+export interface RecordVerdictInput {
+  verdict: LoopItemVerdict;
+  sourcePayload: LoopSourcePayload;
+  sourceAt: number;
+  draft?: LoopSourcePayload;
+  replied?: string;
+}
+
+export const INBOX_SUMMARY_FIELDS = [
+  "title",
+  "from",
+  "fromDetail",
+  "snippet",
+  "receivedAt",
+  "sentChat",
+  "participants",
+] as const;
+
 interface RecordActionInput {
   kind: string;
   result?: string;
@@ -81,17 +100,15 @@ export interface LoopItemLedger {
   ): Promise<LoopItem | null>;
   appendThread(id: string, messages: Array<Omit<LoopThreadMessage, "id" | "at">>): Promise<LoopItem | null>;
   setTriage(id: string, patch: TriagePatch, by: "agent" | "human"): Promise<LoopItem | null>;
+  recordVerdict(id: string, input: RecordVerdictInput): Promise<LoopItem | null>;
   recordAction(id: string, input: RecordActionInput): Promise<LoopItem | null>;
   reopen(id: string, opts?: { sentReply?: boolean }): Promise<LoopItem | null>;
   prune(loopId: string, options: PruneOptions): Promise<number>;
   get(id: string): Promise<LoopItem | null>;
+  getMany(ids: readonly string[]): Promise<LoopItem[]>;
   byLoop(loopId: string): Promise<LoopItem[]>;
-  moveSource(from: string, to: string, source: string): Promise<void>;
-  summaries(
-    loopIds: string[],
-    options?: { includeInboxMetadata?: boolean },
-  ): Promise<Array<Omit<LoopItem, "proposal" | "agentDrafts" | "thread" | "sourcePayload">>>;
-  queued(loopId: string, limit?: number): Promise<LoopItem[]>;
+  summaries(loopIds: string[]): Promise<LoopItemSummary[]>;
+  queued(loopId: string): Promise<LoopItem[]>;
   claim(id: string, claimedAt?: number, expectedLoopId?: string): Promise<LoopItem | null>;
   acquireDecision(id: string, decisionAt?: number): Promise<string | null>;
   releaseDecision(id: string, token: string): Promise<boolean>;
@@ -101,9 +118,10 @@ export interface LoopItemLedger {
   returnToWork(id: string, guidance: string, claimToken?: string): Promise<LoopItem | null>;
   park(id: string, reason: string, claimToken?: string): Promise<LoopItem | null>;
   skip(id: string, reason: string): Promise<LoopItem | null>;
-  stats(loopId: string, now: number, held?: ReadonlySet<string>): Promise<LoopQueueStats>;
   deleteByLoop(loopId: string): Promise<void>;
 }
+
+export type LoopItemSummary = Omit<LoopItem, "proposal" | "agentDrafts" | "thread">;
 
 export function loopItemId(loopId: string, sourceKey: string): string {
   return hashId([contentPart(loopId), contentPart(sourceKey)]);
@@ -112,6 +130,31 @@ export function loopItemId(loopId: string, sourceKey: string): string {
 const CLAIM_LEASE_MS = 600_000;
 const LEDGER_THREAD_MAX = 200;
 export const DECISION_LEASE_MS = 300_000;
+
+export function queuedItems(items: LoopItem[], now = Date.now()): LoopItem[] {
+  return items
+    .filter(
+      (item) =>
+        item.status === "queued" || (item.status === "in_progress" && (item.claimedAt ?? 0) + CLAIM_LEASE_MS <= now),
+    )
+    .sort((a, b) => a.createdAt - b.createdAt);
+}
+
+export function queueStats(items: LoopItem[], now: number, held?: ReadonlySet<string>): LoopQueueStats {
+  const counted = items.filter((item) => !held?.has(item.id));
+  const queued = counted.filter((item) => item.status === "queued");
+  const oldest = queued.reduce<number | undefined>(
+    (acc, item) => Math.min(acc ?? item.createdAt, item.createdAt),
+    undefined,
+  );
+  return {
+    queued: queued.length,
+    inProgress: counted.filter((item) => item.status === "in_progress").length,
+    ready: counted.filter((item) => item.status === "ready").length,
+    failed: counted.filter((item) => item.status === "failed").length,
+    ...(oldest !== undefined ? { oldestQueuedAgeMs: Math.max(0, now - oldest) } : {}),
+  };
+}
 
 function nextIngestStatus(item: LoopItem, proposal: LoopProposal | undefined): LoopItemStatus {
   if (item.status === "in_progress") return "in_progress";
@@ -146,15 +189,6 @@ function withAgentDraft(
   return { agentDrafts: next.slice(-AGENT_DRAFT_HISTORY), agentMentionKeys: [...keys] };
 }
 
-function inboxPreview(payload: LoopSourcePayload | undefined): LoopSourcePayload {
-  if (!payload) return {};
-  return Object.fromEntries(
-    ["title", "from", "fromDetail", "snippet", "receivedAt", "probablyResolved", "sentChat"].flatMap((key) =>
-      payload[key] === undefined ? [] : [[key, payload[key]]],
-    ),
-  );
-}
-
 function mergeIngest(item: LoopItem, entry: IngestEntryInput, now: number): LoopItem | null {
   const newerSource = entry.sourceAt !== undefined && entry.sourceAt > (item.sourceAt ?? 0);
   if (isResolved(item) && !newerSource) return null;
@@ -174,7 +208,6 @@ function mergeIngest(item: LoopItem, entry: IngestEntryInput, now: number): Loop
     status,
     ...withAgentDraft(item, proposal),
     sourcePayload: entry.sourcePayload,
-    inboxPreview: inboxPreview(entry.sourcePayload),
     sourceAt: entry.sourceAt ?? item.sourceAt,
     actedAt: undefined,
     actionKind: undefined,
@@ -210,14 +243,13 @@ function mergeIngest(item: LoopItem, entry: IngestEntryInput, now: number): Loop
 }
 
 export function createLoopItemLedger(
-  backing: DurableMap<LoopItem> = createMemoryMap<LoopItem>(),
+  backing: DurableMap<LoopItem>,
   onEvent?: (event: LedgerEvent) => void,
   coordination?: {
     lock: import("../persistence/advisory-lock.ts").AdvisoryLock;
     accepts: (loopId: string) => Promise<boolean>;
   },
 ): LoopItemLedger {
-  if (!backing.update) throw new Error("loop items need atomic durable updates");
   const update = backing.update.bind(backing);
   const emit = (item: LoopItem | null | undefined, op: LedgerEventOp): void => {
     if (item && onEvent) onEvent({ loopId: item.loopId, itemId: item.id, op, at: Date.now() });
@@ -241,46 +273,13 @@ export function createLoopItemLedger(
   };
 
   const forLoop = async (loopId: string): Promise<LoopItem[]> =>
-    (await backing.all()).filter((item) => item.loopId === loopId);
-
-  const idFor = async (loopId: string, sourceKey: string): Promise<string> => {
-    const id = loopItemId(loopId, sourceKey);
-    if (await backing.get(id)) return id;
-    return (
-      (
-        await backing.select({
-          where: { field: "loopId", anyOfFold: [loopId] },
-          omit: ["sourcePayload", "proposal", "agentDrafts", "thread"],
-        })
-      ).find((item) => item.loopId === loopId && item.sourceKey === sourceKey)?.id ?? id
+    (await backing.select({ where: { field: "loopId", anyOfFold: [loopId] } })).filter(
+      (item) => item.loopId === loopId,
     );
-  };
 
   const ledger: LoopItemLedger = {
-    async moveSource(from, to, source) {
-      const targets = await forLoop(to);
-      for (const item of await forLoop(from)) {
-        if ((item.source ?? item.sourcePayload?.source) !== source) continue;
-        if (targets.some((target) => target.sourceKey === item.sourceKey && target.id !== item.id)) continue;
-        await update(item.id, (current) => {
-          if (
-            current.loopId !== from ||
-            current.status === "in_progress" ||
-            (current.decisionToken && (current.decisionAt ?? 0) + DECISION_LEASE_MS > Date.now())
-          )
-            return current;
-          return {
-            ...current,
-            source,
-            loopId: to,
-            previousLoopId: from,
-            inboxPreview: inboxPreview(current.sourcePayload),
-          };
-        });
-      }
-    },
     async enqueue(input) {
-      const id = await idFor(input.loopId, input.sourceKey);
+      const id = loopItemId(input.loopId, input.sourceKey);
       const now = Date.now();
       const candidate: LoopItem = {
         id,
@@ -294,64 +293,23 @@ export function createLoopItemLedger(
         updatedAt: now,
         ...(input.sourceSummary !== undefined ? { sourceSummary: input.sourceSummary } : {}),
       };
-      if (backing.insertIfAbsent) {
-        const created = await backing.insertIfAbsent(id, candidate);
-        return { item: created ? candidate : ((await backing.get(id)) ?? candidate), created };
-      }
-      const stored = await backing.putIfAbsent(id, candidate);
-      return { item: stored, created: stored.createdAt === candidate.createdAt };
+      const created = await backing.insertIfAbsent(id, candidate);
+      return { item: created ? candidate : ((await backing.get(id)) ?? candidate), created };
     },
-    async summaries(loopIds, options) {
-      if (!options?.includeInboxMetadata)
-        return backing.select({
-          where: { field: "loopId", anyOfFold: loopIds },
-          omit: ["proposal", "agentDrafts", "thread", "sourcePayload"],
-        });
-      const items = await backing.select({
+    summaries(loopIds) {
+      return backing.select({
         where: { field: "loopId", anyOfFold: loopIds },
         omit: ["proposal", "agentDrafts", "thread"],
-        pickNested: { sourcePayload: ["source", "automated", "participants", "slackAvatarsRefreshAt"] },
-      });
-      return items.map(({ sourcePayload, ...item }) => {
-        const source = item.source ?? (typeof sourcePayload?.source === "string" ? sourcePayload.source : undefined);
-        return {
-          ...item,
-          ...(source !== undefined ? { source } : {}),
-          ...(source === "slack"
-            ? {
-                inboxPreview: {
-                  ...item.inboxPreview,
-                  participants: sourcePayload?.participants,
-                  slackAvatarsRefreshAt: sourcePayload?.slackAvatarsRefreshAt,
-                },
-              }
-            : {}),
-          ...(source === "gmail"
-            ? { inboxPreview: { ...item.inboxPreview, automated: sourcePayload?.automated === true } }
-            : {}),
-        };
+        pickNested: { sourcePayload: [...INBOX_SUMMARY_FIELDS] },
       });
     },
     async ingest(entries) {
       const outcome: IngestOutcome = { created: 0, updated: 0, skipped: 0 };
       if (!entries.length) return outcome;
-      const existing = await backing.select({
-        where: { field: "loopId", anyOfFold: [...new Set(entries.map((entry) => entry.loopId))] },
-        omit: ["sourcePayload", "proposal", "agentDrafts", "thread"],
-      });
-      const ids = new Set(existing.map((item) => item.id));
-      const legacy = new Map<string, string>();
-      for (const item of existing) {
-        const key = JSON.stringify([item.loopId, item.sourceKey]);
-        if (!legacy.has(key)) legacy.set(key, item.id);
-      }
       const changed: LoopItem[] = [];
       await backing.mutateMany(
         entries.map((entry) => {
-          const canonical = loopItemId(entry.loopId, entry.dedupeKey);
-          const id = ids.has(canonical)
-            ? canonical
-            : (legacy.get(JSON.stringify([entry.loopId, entry.dedupeKey])) ?? canonical);
+          const id = loopItemId(entry.loopId, entry.dedupeKey);
           return {
             id,
             apply: (item: LoopItem | null): LoopItem => {
@@ -365,7 +323,6 @@ export function createLoopItemLedger(
                 runIds: [],
                 outputIds: [],
                 sourcePayload: entry.sourcePayload,
-                inboxPreview: inboxPreview(entry.sourcePayload),
                 createdAt: now,
                 updatedAt: now,
                 ...(entry.source !== undefined ? { source: entry.source } : {}),
@@ -485,6 +442,56 @@ export function createLoopItemLedger(
       if (applied) emit(after, "triage");
       return applied ? after : null;
     },
+    async recordVerdict(id, input) {
+      const after = await update(id, (item) => {
+        const now = Date.now();
+        const newer = item.verdict
+          ? input.verdict.lastSeenTs !== item.verdict.lastSeenTs
+          : input.sourceAt > (item.sourceAt ?? 0);
+        const incoming = input.draft ? { data: input.draft, by: "agent" as const, at: now } : undefined;
+        const keepCurrent =
+          (item.proposal?.by === "human" && !newer) ||
+          (incoming !== undefined && item.proposal?.by === "agent" && sameDraft(item.proposal, incoming));
+        const proposal = keepCurrent ? item.proposal : incoming;
+        const reopened = isResolved(item) && newer && input.verdict.state === "needs_reply";
+        const replied = input.replied !== undefined && !isResolved(item);
+        return {
+          ...item,
+          verdict: input.verdict,
+          sourcePayload: { ...input.sourcePayload, ...(item.sourcePayload?.sentChat ? { sentChat: true } : {}) },
+          sourceAt: input.sourceAt,
+          proposal,
+          ...withAgentDraft(item, proposal),
+          ...(replied
+            ? {
+                status: "skipped" as const,
+                actionKind: "replied",
+                actedAt: now,
+                actionResult: input.replied,
+                claimToken: undefined,
+                claimedAt: undefined,
+                parkedReason: undefined,
+              }
+            : {}),
+          ...(!replied && (reopened || item.status === "queued" || item.status === "failed")
+            ? {
+                status: "ready" as const,
+                actedAt: undefined,
+                actionKind: undefined,
+                actionResult: undefined,
+                parkedReason: undefined,
+                outputIds: [],
+                claimToken: undefined,
+                claimedAt: undefined,
+                attempts: 0,
+              }
+            : {}),
+          updatedAt: now,
+        };
+      });
+      emit(after, "verdict");
+      return after;
+    },
     async recordAction(id, input) {
       let applied = false;
       const after = await update(id, (item) => {
@@ -535,32 +542,25 @@ export function createLoopItemLedger(
     async prune(loopId, options) {
       const now = options.now ?? Date.now();
       const items = await forLoop(loopId);
+      const settled = (item: LoopItem) => isResolved(item) || (item.verdict && item.verdict.state !== "needs_reply");
       const expired = items.filter(
-        (item) => isResolved(item) && now - (item.actedAt ?? item.updatedAt) >= options.retentionMs,
+        (item) => settled(item) && now - (item.actedAt ?? item.updatedAt) >= options.retentionMs,
       );
       const doomed = new Map(expired.map((item) => [item.id, item]));
       const surviving = items.filter((item) => !doomed.has(item.id));
       if (surviving.length > options.maxItems) {
         const resolvedOldestFirst = surviving
-          .filter(isResolved)
+          .filter(settled)
           .sort((a, b) => (a.actedAt ?? a.updatedAt) - (b.actedAt ?? b.updatedAt));
         for (const item of resolvedOldestFirst.slice(0, surviving.length - options.maxItems)) doomed.set(item.id, item);
       }
-      for (const id of doomed.keys()) await backing.delete(id);
+      await backing.deleteMany([...doomed.keys()]);
       return doomed.size;
     },
     get: (id) => backing.get(id),
+    getMany: (ids) => backing.getMany(ids),
     byLoop: forLoop,
-    async queued(loopId, limit) {
-      const queued = (await forLoop(loopId))
-        .filter(
-          (item) =>
-            item.status === "queued" ||
-            (item.status === "in_progress" && (item.claimedAt ?? 0) + CLAIM_LEASE_MS <= Date.now()),
-        )
-        .sort((a, b) => a.createdAt - b.createdAt);
-      return limit === undefined ? queued : queued.slice(0, limit);
-    },
+    queued: async (loopId) => queuedItems(await forLoop(loopId)),
     async claim(id, claimedAt = Date.now(), expectedLoopId) {
       const now = claimedAt;
       let applied = false;
@@ -675,7 +675,7 @@ export function createLoopItemLedger(
     skip: (id, reason) =>
       transition(
         id,
-        new Set(["queued", "in_progress"]),
+        new Set(["queued", "in_progress", "ready", "failed"]),
         (item, now) => ({
           ...item,
           status: "skipped",
@@ -686,42 +686,19 @@ export function createLoopItemLedger(
         undefined,
         "skipped",
       ),
-    async stats(loopId, now, held) {
-      const items = (await forLoop(loopId)).filter((item) => !held?.has(item.id));
-      const queued = items.filter((item) => item.status === "queued");
-      const oldest = queued.reduce<number | undefined>(
-        (acc, item) => (acc === undefined || item.createdAt < acc ? item.createdAt : acc),
-        undefined,
-      );
-      return {
-        queued: queued.length,
-        inProgress: items.filter((item) => item.status === "in_progress").length,
-        ready: items.filter((item) => item.status === "ready").length,
-        failed: items.filter((item) => item.status === "failed").length,
-        ...(oldest !== undefined ? { oldestQueuedAgeMs: Math.max(0, now - oldest) } : {}),
-      };
-    },
     async deleteByLoop(loopId) {
-      for (const item of await forLoop(loopId)) await backing.delete(item.id);
+      await backing.deleteMany((await forLoop(loopId)).map((item) => item.id));
     },
   };
   if (!coordination) return ledger;
-  const guarded = async <T>(ids: string[], fn: () => Promise<T>, check = true): Promise<T> => {
-    let run = async () => {
-      if (check)
-        for (const id of ids)
-          if (!(await coordination.accepts(id))) throw new Error("This Loop no longer accepts intake");
+  const guarded = <T>(loopId: string, fn: () => Promise<T>): Promise<T> =>
+    coordination.lock.withLock(`loop-intake:${loopId}`, async () => {
+      if (!(await coordination.accepts(loopId))) throw new Error("This Loop no longer accepts intake");
       return fn();
-    };
-    for (const id of [...new Set(ids)].sort().reverse()) {
-      const next = run;
-      run = () => coordination.lock.withLock(`loop-intake:${id}`, next);
-    }
-    return run();
-  };
+    });
   return {
     ...ledger,
-    enqueue: (input) => guarded([input.loopId], () => ledger.enqueue(input)),
+    enqueue: (input) => guarded(input.loopId, () => ledger.enqueue(input)),
     ingest: async (entries) => {
       const result = { created: 0, updated: 0, skipped: 0 };
       const groups = new Map<string, typeof entries>();
@@ -731,13 +708,12 @@ export function createLoopItemLedger(
         groups.set(entry.loopId, group);
       }
       for (const [loopId, group] of groups) {
-        const next = await guarded([loopId], () => ledger.ingest(group));
+        const next = await guarded(loopId, () => ledger.ingest(group));
         result.created += next.created;
         result.updated += next.updated;
         result.skipped += next.skipped;
       }
       return result;
     },
-    moveSource: (from, to, source) => guarded([from, to], () => ledger.moveSource(from, to, source), false),
   };
 }

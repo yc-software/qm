@@ -58,15 +58,14 @@ test("a machine that already matches costs one probe and no transfer", async () 
   assert.deepEqual(io.writes, []);
 });
 
-test("a stale machine gets every file staged under a shared nonce, chmodded, moved atomically, and re-probed", async () => {
+test("a stale machine gets every file staged beside its target, chmodded, moved atomically, and re-probed", async () => {
   const install = createLayerToolInstaller(() => FILES);
   const io = fakeIo({ probe: 1 });
   await install(io);
   assert.equal(io.writes.length, 2);
   const [bin, lib] = io.writes;
-  assert.match(bin!.abs, /^\/usr\/local\/bin\/acme\.staged-[0-9a-f]{8}$/);
-  const nonce = bin!.abs.slice(-8);
-  assert.equal(lib!.abs, `/usr/local/lib/acme/lib.mjs.staged-${nonce}`);
+  assert.ok(bin!.abs.startsWith("/usr/local/bin/.qm-"), bin!.abs);
+  assert.ok(lib!.abs.startsWith("/usr/local/lib/acme/.qm-"), lib!.abs);
   assert.equal(bin!.data, SCRIPT);
   assert.equal(lib!.data, LIB);
   assert.equal(io.scripts[1], "mkdir -p '/usr/local/bin' '/usr/local/lib/acme'");
@@ -108,14 +107,17 @@ test("a layer with no install files never touches the machine", async () => {
 test("combined preparation still runs with no deployment tools", async () => {
   const io = fakeIo({ probe: 0 });
   await createLayerToolInstaller(() => [])(io, "mkdir -p /workspace");
-  assert.deepEqual(io.scripts, ["(mkdir -p /workspace) || exit 125; true"]);
+  assert.deepEqual(io.scripts, ["mkdir -p /workspace"]);
   assert.equal(io.writes.length, 0);
 });
 
 test("failed preparation cannot be mistaken for an outdated tool", async () => {
   const io = fakeIo({ probe: 0 });
-  io.exec = async () => ({ code: 125, stdout: "", stderr: "permission denied" });
-  await assert.rejects(createLayerToolInstaller(() => FILES)(io, "false"), /provision prep failed.*permission denied/);
+  io.exec = async () => ({ code: 125, stdout: "", stderr: `${"x".repeat(300)} permission denied` });
+  await assert.rejects(
+    createLayerToolInstaller(() => FILES)(io, "false"),
+    /provision prep failed.*x{300} permission denied/,
+  );
   assert.equal(io.writes.length, 0);
 });
 
@@ -126,7 +128,7 @@ test("combined preparation installs outdated tools and snapshots the desired fil
   io.exec = async (script, timeout) => {
     if (script.startsWith("(mkdir")) {
       io.scripts.push(script);
-      return { code: 1, stdout: "", stderr: "" };
+      return { code: 44, stdout: "", stderr: "" };
     }
     return exec(script, timeout);
   };
@@ -143,5 +145,17 @@ test("a timed-out combined preparation fails without writing deployment tools", 
   const io = fakeIo({ probe: 0 });
   io.exec = async () => ({ code: 124, stdout: "", stderr: "timeout" });
   await assert.rejects(createLayerToolInstaller(() => FILES)(io, "sleep 100"), /provision prep failed/);
+  assert.equal(io.writes.length, 0);
+});
+
+test("silent timeouts, exit 1 kills, and silent exits fail prep without installing tools", async () => {
+  const io = fakeIo({ probe: 0 });
+  io.exec = async () => ({ code: 1, stdout: "", stderr: "", timedOut: true });
+  await assert.rejects(createLayerToolInstaller(() => FILES)(io, "sleep 100"), /timed out after 60s with no output/);
+  io.exec = async () => ({ code: 1, stdout: "", stderr: "", timedOut: false });
+  await assert.rejects(createLayerToolInstaller(() => FILES)(io, "mkdir -p /w"), /exit 1 with no output/);
+  await assert.rejects(createLayerToolInstaller(() => [])(io, "mkdir -p /w"), /exit 1 with no output/);
+  io.exec = async () => ({ code: 124, stdout: "", stderr: "", timedOut: true });
+  await assert.rejects(createLayerToolInstaller(() => FILES)(io), /probe failed.*timed out after 60s/);
   assert.equal(io.writes.length, 0);
 });

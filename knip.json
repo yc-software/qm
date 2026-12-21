@@ -1,7 +1,7 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "treatConfigHintsAsErrors": true,
-  "ignoreBinaries": ["tail", "cloudflared"],
+  "ignoreBinaries": ["tail", "cloudflared", "litestream", "sips"],
   "ignoreIssues": {
     "scripts/migrate-principals-to-email.d.mts": ["files"],
     "src/slack/lib.ts": ["exports", "types"]
@@ -9,11 +9,15 @@
   "workspaces": {
     ".": {
       "entry": [
+        "deploy/render-runner/start.mjs",
         "src/migrate-main.ts",
+        "src/render/start.ts",
         "src/sandbox/local-sandbox.ts",
         "scripts/aws-deploy-smoke.ts",
+        "scripts/db.ts",
         "scripts/aws-litestream-smoke.ts",
         "scripts/e2b-live-smoke.mjs",
+        "scripts/seed-upgrade-rows.mjs",
         "scripts/modal-live-smoke.mjs",
         "scripts/dev/cli.ts",
         "scripts/dev/supervisor/main.ts",
@@ -21,14 +25,18 @@
         "scripts/dev/twin-instance.ts",
         "scripts/dev/twin-multiws-check.ts",
         "scripts/dev/twin-pump.ts",
+        "scripts/backfill-memory-sensitivity.ts",
         "scripts/migrate-principals-to-email.mjs",
         "scripts/mine-slack-scenarios.ts",
         "scripts/skills-materialize-smoke.ts",
         "scripts/slack-user-token.ts",
+        "scripts/tenant.ts",
         "superserve/templates/qm-agent.ts",
         "superserve/templates/verify-qm-agent.ts",
-        "docs/qa/resource-search-demo.mjs",
-        "src/deploy/vendor/devbar.js"
+        "apps-seed/*/server.mjs",
+        "apps-seed/*/public/app.js",
+        "skills-seed/qm-kit/starter/server.js",
+        "skills-seed/qm-kit/kit/build.mjs"
       ]
     },
     "desktop": {
@@ -39,6 +47,12 @@
         "test/**/*.test.mjs",
         "runtime.js",
         "runtime-preload.cjs",
+        "live.js",
+        "live-preload.cjs",
+        "recorder.js",
+        "recorder-preload.cjs",
+        "pill.js",
+        "pill-preload.cjs",
         "permissions-preload.cjs",
         "test/**/*.electron.mjs"
       ]
@@ -53,14 +67,17 @@
     "plugins/web-ui": {
       "entry": [
         "src/shared-session.ts",
+        "src/file-page.ts",
+        "src/shell.ts",
+        "src/sessions.ts",
         "src/lazy-katex.ts",
         "src/lazy-hljs.ts",
         "src/hljs-lang-stub.ts",
         "test/**/*.test.ts",
-        "src/app-devbar.ts",
         "src/inbox.ts",
         "src/context-model.ts",
-        "src/assistant-sidebar.ts"
+        "src/assistant-sidebar.ts",
+        "src/voice/native.ts"
       ],
       "ignoreDependencies": [
         "katex-real",

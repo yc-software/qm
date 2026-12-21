@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { isTerminal } from "../../runs/run-store.ts";
-import { waitForClientResult } from "../../runs/run-signal-store.ts";
+import { relayToClient, signalClient } from "../../surfaces/client-relay.ts";
 import type { UiSignal } from "../../runs/session-state-bus.ts";
 import {
   readUiCanvas,
@@ -14,10 +13,11 @@ import {
 import { uiStateId, UI_STATE_MAX_BYTES } from "../../surfaces/ui-state.ts";
 import { scopeId } from "../../types.ts";
 import { sendJson } from "../http.ts";
+import { carriesPersonAuthority } from "../artifact-share.ts";
+import { selfReadAudience } from "../../auth/self-read-audience.ts";
 import { conversationRef } from "./pins.ts";
-import { samePerson } from "../../directory/person.ts";
+import { attestableAudience, samePerson } from "../../directory/person.ts";
 import { audit, isObj } from "./shared.ts";
-import { swallow } from "../../util/errors.ts";
 import type { ApiCtx, Route } from "./route.ts";
 
 const OBSERVE_TIMEOUT_MS = 15_000;
@@ -28,7 +28,6 @@ interface UiTurn {
   sessionId: string;
   threadRef: string;
   runId: string;
-  personal: boolean;
 }
 
 async function liveWebTurn(ctx: ApiCtx): Promise<UiTurn | null> {
@@ -36,52 +35,44 @@ async function liveWebTurn(ctx: ApiCtx): Promise<UiTurn | null> {
   const threadRef = await conversationRef(ctx);
   if (!threadRef) return null;
   const cap = ctx.capability!;
-  if (!deps.uiState || !deps.runs || !deps.sessions) {
-    sendJson(res, 404, { error: "not_available", message: "this deployment has no UI state store" });
-    return null;
-  }
-  if ((await deps.featureFlags?.enabled("ui_canvas", scopeId("personal", cap.actorId))) !== true) {
+  if (!(await canvasEnabled(ctx, cap.actorId))) {
     sendJson(res, 403, {
       error: "feature_disabled",
       message: "The ui_canvas feature flag is off for this person. An org admin can enable it under feature flags.",
     });
     return null;
   }
-  if (cap.surface !== "web" || !cap.liveActor || cap.triggered || cap.botActor) {
+  if (cap.surface !== "web" || !carriesPersonAuthority(cap)) {
     sendJson(res, 403, {
-      error: "not_live_web_turn",
-      message: "Only available during a turn the person started from the web UI.",
+      error: "not_web_turn",
+      message: "Only available on a web UI turn.",
     });
     return null;
   }
-  const run = cap.runId ? await deps.runs.get(cap.runId) : null;
-  if (!run || isTerminal(run.status)) {
-    sendJson(res, 409, { error: "turn_ended", message: "The turn that issued this token has ended." });
+  const notPrivate = (): null => {
+    sendJson(res, 403, {
+      error: "not_private",
+      message: "Only available in the person's own web conversations, not shared ones.",
+    });
     return null;
-  }
+  };
+  if (!selfReadAudience(cap, cap.actorId).inOwnPrivate) return notPrivate();
   const session = await deps.sessions.getByThread(threadRef);
   if (!session) {
     sendJson(res, 404, { error: "not_found", message: "no such conversation" });
     return null;
   }
+  if (!attestableAudience(cap.actorId, session.scopeId)) return notPrivate();
   return {
     actorId: cap.actorId,
     sessionId: session.id,
     threadRef,
-    runId: run.id,
-    personal: cap.scopeId === scopeId("personal", cap.actorId),
+    runId: cap.runId!,
   };
 }
 
 function signalBrowser(ctx: ApiCtx, turn: Pick<UiTurn, "actorId" | "sessionId" | "threadRef">, ui: UiSignal): void {
-  ctx.deps.sessionStateBus?.emit({
-    threadRef: turn.threadRef,
-    sessionId: turn.sessionId,
-    participants: [turn.actorId],
-    state: "ui",
-    at: Date.now(),
-    ui,
-  });
+  signalClient(ctx.deps.sessionStateBus, turn, ui);
 }
 
 function canvasSummary(canvas: UiCanvas | null): Record<string, unknown> | null {
@@ -146,7 +137,7 @@ async function applyCanvas(
   }
   if (patch && !canvas)
     return sendJson(ctx.res, 404, { error: "no_canvas", message: "there is no canvas yet; pass html, css or js" });
-  audit(ctx.deps, {
+  audit(ctx, {
     principalId: turn.actorId,
     action: patch ? "ui.canvas.write" : "ui.canvas.dismiss",
     resource: target === ALWAYS_ON_CANVAS ? "ui:always-on" : `session:${turn.sessionId}`,
@@ -175,34 +166,28 @@ async function observe(ctx: ApiCtx): Promise<void> {
   const { res, deps, body } = ctx;
   const turn = await liveWebTurn(ctx);
   if (!turn) return;
-  if (!turn.personal) {
-    return sendJson(res, 403, {
-      error: "not_private",
-      message: "UI observation is only available in the person's own web conversations, not shared ones.",
-    });
-  }
-  if (!deps.signals) return sendJson(res, 404, { error: "not_available", message: "run signals are unavailable" });
   const b = isObj(body) ? body : {};
   const selector = typeof b.selector === "string" && b.selector.trim() ? b.selector.trim() : undefined;
   if (selector && selector.length > MAX_SELECTOR_CHARS)
     return sendJson(res, 400, { error: "bad_request", message: "selector is too long" });
   const callId = randomUUID();
-  const pendingId = uiStateId(turn.actorId, uiObserveKey(callId));
-  await deps.uiState!.put(pendingId, { value: { runId: turn.runId }, updatedAt: Date.now() });
-  signalBrowser(ctx, turn, {
-    kind: "observe",
-    callId,
-    ...(selector ? { selector } : {}),
-    ...(b.css === true ? { css: true } : {}),
-    ...(b.screenshot === true ? { screenshot: true } : {}),
-  });
-  let outcome: Awaited<ReturnType<typeof waitForClientResult>>;
-  try {
-    outcome = await waitForClientResult(deps.signals, turn.runId, callId, { timeoutMs: OBSERVE_TIMEOUT_MS });
-  } finally {
-    await deps.uiState!.delete(pendingId).catch((error: unknown) => swallow("ui observe pending cleanup", error));
-  }
-  audit(deps, {
+  const { outcome } = await relayToClient(
+    { ...(deps.sessionStateBus ? { bus: deps.sessionStateBus } : {}), uiState: deps.uiState!, signals: deps.signals },
+    {
+      to: turn,
+      pendingId: uiStateId(turn.actorId, uiObserveKey(callId)),
+      pending: { runId: turn.runId },
+      ui: {
+        kind: "observe",
+        callId,
+        ...(selector ? { selector } : {}),
+        ...(b.css === true ? { css: true } : {}),
+        ...(b.screenshot === true ? { screenshot: true } : {}),
+      },
+      timeoutMs: OBSERVE_TIMEOUT_MS,
+    },
+  );
+  audit(ctx, {
     principalId: turn.actorId,
     action: "ui.observe",
     resource: `session:${turn.sessionId}`,
@@ -224,10 +209,9 @@ async function observeResult(ctx: ApiCtx): Promise<void> {
   const principalId = typeof b.principalId === "string" ? b.principalId : "";
   if (!principalId || !isObj(b.snapshot))
     return sendJson(res, 400, { error: "bad_request", message: "principalId and snapshot required" });
-  if (!deps.uiState || !deps.signals) return sendJson(res, 404, { error: "not_found" });
   const pending = await deps.uiState.take(uiStateId(principalId, uiObserveKey(params.callId!)));
   const runId = isObj(pending?.value) && typeof pending.value.runId === "string" ? pending.value.runId : null;
-  const run = runId ? await deps.runs?.get(runId) : null;
+  const run = runId ? await deps.runs.get(runId) : null;
   if (!run || !samePerson(run.request.actor.id, principalId)) return sendJson(res, 404, { error: "not_found" });
   await deps.signals.send(run.id, {
     kind: "client_result",
@@ -239,21 +223,62 @@ async function observeResult(ctx: ApiCtx): Promise<void> {
 }
 
 async function canvasEnabled(ctx: ApiCtx, principalId: string): Promise<boolean> {
-  return (await ctx.deps.featureFlags?.enabled("ui_canvas", scopeId("personal", principalId))) === true;
+  return (await ctx.deps.featureFlags.enabled("ui_canvas", scopeId("personal", principalId))) === true;
 }
 
-async function isCanvasTarget(ctx: ApiCtx, target: string): Promise<boolean> {
-  return target === ALWAYS_ON_CANVAS || Boolean(await ctx.deps.sessions?.get(target));
+async function resolveCanvasTarget(
+  ctx: ApiCtx,
+  principalId: string,
+  target: string,
+): Promise<{ kind: "always-on" } | { kind: "session"; threadRef: string } | null> {
+  if (!principalId) {
+    sendJson(ctx.res, 400, { error: "bad_request", message: "principalId and a session id required" });
+    return null;
+  }
+  if (!(await canvasEnabled(ctx, principalId))) {
+    sendJson(ctx.res, 404, { error: "not_found" });
+    return null;
+  }
+  if (target === ALWAYS_ON_CANVAS) return { kind: "always-on" };
+  const session = await ctx.deps.sessions.get(target);
+  if (session && attestableAudience(principalId, session.scopeId))
+    return { kind: "session", threadRef: session.threadRef };
+  sendJson(ctx.res, 404, { error: "not_found" });
+  return null;
+}
+
+async function userCanvasOf(ctx: ApiCtx): Promise<UiCanvas | null> {
+  const { res, deps, url, params } = ctx;
+  const principalId = url.searchParams.get("principalId") ?? "";
+  if (!(await resolveCanvasTarget(ctx, principalId, params.sessionId!))) return null;
+  const canvas = await readUiCanvas(deps.uiState, principalId, params.sessionId!);
+  if (!canvas) sendJson(res, 404, { error: "not_found" });
+  return canvas;
 }
 
 async function userCanvasContent(ctx: ApiCtx): Promise<void> {
-  const { res, deps, url, params } = ctx;
-  const principalId = url.searchParams.get("principalId") ?? "";
-  if (!principalId || !(await isCanvasTarget(ctx, params.sessionId!)))
-    return sendJson(res, 400, { error: "bad_request", message: "principalId and a session id required" });
-  if (!deps.uiState || !(await canvasEnabled(ctx, principalId))) return sendJson(res, 404, { error: "not_found" });
-  const canvas = await readUiCanvas(deps.uiState, principalId, params.sessionId!);
-  return canvas ? sendJson(res, 200, { canvas }) : sendJson(res, 404, { error: "not_found" });
+  const canvas = await userCanvasOf(ctx);
+  if (canvas) sendJson(ctx.res, 200, { canvas });
+}
+
+async function userCanvasScript(ctx: ApiCtx): Promise<void> {
+  const { req, res, url, params } = ctx;
+  const site = req.headers["sec-fetch-site"];
+  if (site !== undefined && site !== "same-origin")
+    return sendJson(res, 403, { error: "forbidden", message: "cross-origin request refused" });
+  if (req.headers["service-worker"] !== undefined || req.headers["sec-fetch-dest"] === "serviceworker")
+    return sendJson(res, 403, { error: "forbidden", message: "service worker script request refused" });
+  const canvas = await userCanvasOf(ctx);
+  if (!canvas) return;
+  if (String(canvas.rev) !== url.searchParams.get("rev")) return sendJson(res, 409, { error: "stale_revision" });
+  res.writeHead(200, {
+    "content-type": "application/javascript; charset=utf-8",
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+  });
+  res.end(
+    `((canvas) => {\n${canvas.js}\n})(window.qmUiCanvasTake?.(${JSON.stringify(params.sessionId!)}, ${Number(canvas.rev)}));\n`,
+  );
 }
 
 async function userCanvas(ctx: ApiCtx): Promise<void> {
@@ -261,17 +286,15 @@ async function userCanvas(ctx: ApiCtx): Promise<void> {
   const b = isObj(body) ? body : {};
   const principalId = typeof b.principalId === "string" ? b.principalId : "";
   const sessionId = params.sessionId!;
-  if (!principalId || !(await isCanvasTarget(ctx, sessionId)))
-    return sendJson(res, 400, { error: "bad_request", message: "principalId and a session id required" });
-  if (!deps.uiState || !(await canvasEnabled(ctx, principalId))) return sendJson(res, 404, { error: "not_found" });
+  const target = await resolveCanvasTarget(ctx, principalId, sessionId);
+  if (!target) return;
   if (b.dismiss !== true && typeof b.pinned !== "boolean")
     return sendJson(res, 400, { error: "bad_request", message: "pass dismiss or pinned" });
   const patch = b.dismiss === true ? null : { pinned: b.pinned as boolean };
   const canvas = await writeUiCanvas(deps.uiState, principalId, sessionId, patch);
   if (patch && !canvas) return sendJson(res, 404, { error: "not_found" });
-  const session = await deps.sessions?.get(sessionId);
-  if (session)
-    signalBrowser(ctx, { actorId: principalId, sessionId, threadRef: session.threadRef }, { kind: "canvas" });
+  if (target.kind === "session")
+    signalBrowser(ctx, { actorId: principalId, sessionId, threadRef: target.threadRef }, { kind: "canvas" });
   return sendJson(res, 200, { canvas: canvasSummary(canvas) });
 }
 
@@ -283,10 +306,34 @@ export const uiCanvasRoutes: ReadonlyArray<Route<ApiCtx>> = [
   {
     method: "POST",
     path: "/v1/ui/observe/:callId/result",
+    browser: "self",
+    actor: "body.principalId",
     auth: "source",
     maxBodyBytes: 2_000_000,
     handle: observeResult,
   },
-  { method: "GET", path: "/v1/ui/canvases/:sessionId", auth: "source", handle: userCanvasContent },
-  { method: "POST", path: "/v1/ui/canvases/:sessionId", auth: "source", handle: userCanvas },
+  {
+    method: "GET",
+    path: "/v1/ui/canvases/:sessionId",
+    browser: "self",
+    actor: "query.principalId",
+    auth: "source",
+    handle: userCanvasContent,
+  },
+  {
+    method: "GET",
+    path: "/v1/ui/canvases/:sessionId/script.js",
+    browser: "self",
+    actor: "query.principalId",
+    auth: "source",
+    handle: userCanvasScript,
+  },
+  {
+    method: "POST",
+    path: "/v1/ui/canvases/:sessionId",
+    browser: "self",
+    actor: "body.principalId",
+    auth: "source",
+    handle: userCanvas,
+  },
 ];

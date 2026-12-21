@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { CoreSession } from "../src/core-bridge.ts";
 import { harness } from "./deep-link-boot-fixture.ts";
+import { until } from "./until.ts";
 
 function sessions(count: number): CoreSession[] {
   return Array.from({ length: count }, (_, i) => ({
@@ -132,7 +133,79 @@ test("chat browsing pages rows from the server and searches the complete history
   }
 });
 
-async function until(check: () => boolean, describe: () => unknown = () => ""): Promise<void> {
-  for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.ok(check(), `condition never held ${String(describe())}`);
-}
+test("meetings page loads older meetings from the server, paginates, and shows live meetings immediately", async () => {
+  const chats = sessions(60);
+  const meetings: CoreSession[] = Array.from({ length: 55 }, (_, i) => ({
+    id: `meeting-${i}`,
+    threadRef: `web:tester:meeting:${i}`,
+    scopeId: "personal:tester",
+    type: "dm",
+    title: `Meeting ${i}`,
+    meetingId: `m-${i}`,
+    createdAt: 500_000 - i,
+  }));
+  const h = await harness({ path: "/settings", listSessions: [...chats, ...meetings], meetingsEnabled: true });
+  try {
+    h.releaseSessions();
+    await h.boot();
+    await h.sessionsReady();
+    h.appState.currentView = "meetings";
+    void h.renderMeetingsPage();
+    const main = document.querySelector("#main")!;
+    await until(() => main.querySelectorAll(".chat-row").length === 50);
+    button(main, "Show more meetings").click();
+    await until(() => main.querySelectorAll(".chat-row").length === 55);
+    const live: CoreSession = {
+      ...meetings[0]!,
+      id: "meeting-live",
+      threadRef: "web:tester:meeting:live",
+      title: "Live",
+      meetingId: "m-live",
+      createdAt: 2_000_000,
+    };
+    h.sessionsState.list = [live, ...h.sessionsState.list];
+    h.renderList();
+    await until(() => main.querySelectorAll(".chat-row").length === 56);
+    assert.match(main.querySelector(".chat-row")?.textContent ?? "", /Live/);
+  } finally {
+    await h.close();
+  }
+});
+
+test("a long shared context shows five chats until Show more, and keeps the open chat visible", async () => {
+  const scopeId = "channel:C-long";
+  const list = sessions(9).map((item): CoreSession => ({ ...item, scopeId, type: "channel" }));
+  const opened = list[7]!;
+  const h = await harness({
+    path: `/s/${opened.id}`,
+    session: opened,
+    listSessions: list,
+    contexts: [
+      {
+        scopeId,
+        kind: "channel",
+        name: "launch",
+        sessionCount: 9,
+        lastActivityAt: null,
+      },
+    ],
+  });
+  try {
+    await h.boot();
+    h.releaseSessions();
+    await h.sessionsReady();
+    const sidebar = document.querySelector("#sidebar-body")!;
+    const rows = () =>
+      [...sidebar.querySelectorAll<HTMLElement>(".recent-project-children .session-row")].map(
+        (row) => row.dataset.sessionId,
+      );
+    await until(() => rows().length === 6, rows);
+    assert.deepEqual(rows(), ["chat-0", "chat-1", "chat-2", "chat-3", "chat-4", "chat-7"]);
+    button(sidebar, "Show more").click();
+    assert.equal(rows().length, 9);
+    button(sidebar, "Show less").click();
+    assert.equal(rows().length, 6);
+  } finally {
+    await h.close();
+  }
+});

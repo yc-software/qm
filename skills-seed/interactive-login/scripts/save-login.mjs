@@ -14,7 +14,8 @@ if (!AGENT_API_URL || !AGENT_API_TOKEN) {
   console.error("AGENT_API_URL and AGENT_API_TOKEN must be set");
   process.exit(2);
 }
-
+const reason = (error) => [error.message, error.cause?.code, error.cause?.message].filter(Boolean).join(": ");
+const headers = { "x-agent-capability": AGENT_API_TOKEN, "content-type": "application/json" };
 const files = [];
 const walk = (path) => {
   for (const entry of readdirSync(path, { withFileTypes: true })) {
@@ -29,8 +30,9 @@ const walk = (path) => {
   }
 };
 walk(dir);
+const remove = () => rmSync(dir, { recursive: true, force: true });
 const discard = (message) => {
-  rmSync(dir, { recursive: true, force: true });
+  remove();
   console.error(`${message}; ${dir} was removed`);
   process.exit(1);
 };
@@ -38,10 +40,14 @@ if (!files.length) discard(`${dir} contained no files, so the login did not comp
 
 const response = await fetch(`${AGENT_API_URL}/v1/keychain/credentials`, {
   method: "POST",
-  headers: { "x-agent-capability": AGENT_API_TOKEN, "content-type": "application/json" },
-  body: JSON.stringify({ service, files, ...(label ? { accountLabel: label } : {}) }),
+  headers,
+  body: JSON.stringify({
+    service,
+    files,
+    ...(label ? { accountLabel: label } : {}),
+  }),
 }).catch((error) => {
-  console.error(`keychain save failed: ${error.message}; run this again to retry`);
+  console.error(`keychain save failed: ${reason(error)}; run this again to retry`);
   process.exit(1);
 });
 const text = await response.text();
@@ -52,5 +58,5 @@ if (!response.ok) {
   process.exit(1);
 }
 const { credential } = JSON.parse(text);
-rmSync(dir, { recursive: true, force: true });
+remove();
 console.log(`saved ${credential.service} (${files.length} files) as ${credential.credentialHandle}`);

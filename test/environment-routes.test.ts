@@ -1,3 +1,4 @@
+import { channelPair, publicRoom, storeChannels } from "./support/directory-fixtures.ts";
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
@@ -5,19 +6,21 @@ import type { Server } from "node:http";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type BuiltApp } from "../src/wiring.ts";
-import { buildApp } from "./support/build-app.ts";
+import { type Core } from "../src/wiring.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
 import { scopeId } from "../src/types.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS } from "../src/auth/capability-token.ts";
 import { testConfig } from "./support/test-config.ts";
+import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
 
 const SECRET = "env-route-test-secret".repeat(3);
 
 describe("environment verbs (list / create / attach, owner-gated)", async () => {
   let server: Server;
   let base: string;
-  let built: BuiltApp;
+  let built: Core;
 
   const cap = (actorId: string, scope = scopeId("personal", actorId)) =>
     mintCapabilityToken({ actorId, scopeId: scope, exp: Date.now() + CAPABILITY_TTL_MS }, SECRET);
@@ -37,11 +40,12 @@ describe("environment verbs (list / create / attach, owner-gated)", async () => 
         signingSecret: SECRET,
       }),
     );
-    await built.directory.replaceChannels(
-      [{ channelId: "C-eng", name: "eng", isPrivate: false }],
-      [{ channelId: "C-eng", principalId: "U-owner" }],
-    );
-    server = createServer(built.app, { signingSecret: SECRET, scheduler: built.scheduler });
+    await storeChannels(built.directory, [publicRoom("C-eng", "eng")], [channelPair("C-eng", "U-owner")]);
+    server = createServer(built.app, {
+      ...testCore(built),
+      replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+      signingSecret: SECRET,
+    });
     await new Promise<void>((resolve) => server.listen(0, resolve));
     base = `http://localhost:${(server.address() as AddressInfo).port}`;
   });

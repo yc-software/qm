@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { CI_JOBS, readReceipt, reusableCi } from "../scripts/reuse-ci.ts";
+import {
+  CI_JOBS,
+  PR_JOBS,
+  ReuseRefused,
+  mergeQueueCi,
+  queuedPull,
+  readReceipt,
+  reusableCi,
+} from "../scripts/reuse-ci.ts";
 
 const repository = "example/qm";
 const release = "a".repeat(40),
@@ -15,10 +23,7 @@ const success = { status: "completed", conclusion: "success" };
 function fixture() {
   const pull = {
     number: 7,
-    merged: true,
-    state: "closed",
-    merged_at: "today",
-    merge_commit_sha: release,
+    state: "open",
     head: { sha: head, ref: "web-fix", repo: { full_name: repository } },
     base: { ref: "main", repo: { full_name: repository } },
   };
@@ -45,7 +50,7 @@ function fixture() {
     path: "dynamic/github-code-scanning/codeql",
     repository: { full_name: repository },
   };
-  const jobs = [...CI_JOBS, "Certify tested tree"].map((name, index) => ({
+  const jobs = PR_JOBS.map((name, index) => ({
     ...success,
     id: index + 100,
     name,
@@ -59,7 +64,6 @@ function fixture() {
   const receipt = { sha: tested, tree, runId: run.id, attempt: run.run_attempt, pr: pull.number };
   const data: Record<string, any> = {
     [`commits/${release}`]: { sha: release, parents: [{ sha: base }], commit: { tree: { sha: tree } } },
-    [`commits/${release}/pulls?per_page=100`]: [pull],
     [`pulls/${pull.number}`]: pull,
     [`contents/.github/workflows/cicd.yml?ref=${base}`]: { type: "file", sha: "f".repeat(40) },
     [`contents/.github/workflows/cicd.yml?ref=${release}`]: { type: "file", sha: "f".repeat(40) },
@@ -93,13 +97,14 @@ function fixture() {
         },
         repository,
         release,
+        pull.number,
         now,
       );
     },
   };
 }
 
-test("reuses the full tested merge tree, not the PR head SHA or an artifact name", async () => {
+test("a merge group reuses the PR run that tested its exact tree, not the PR head SHA or an artifact name", async () => {
   assert.deepEqual(await fixture().resolve(), {
     sha: release,
     tree,
@@ -116,13 +121,13 @@ test("changed bases, trees, workflow, producer identity, attempts and missing ga
       f.data[`commits/${release}`].parents.push({ sha: head });
     },
     (f: any) => {
-      f.data[`commits/${release}/pulls?per_page=100`] = [];
+      f.pull.state = "closed";
     },
     (f: any) => {
-      f.data[`commits/${release}/pulls?per_page=100`].push(f.pull);
-    },
-    (f: any) => {
-      f.pull.merged = false;
+      f.jobs.splice(
+        f.jobs.findIndex((job: any) => job.name === "Co-author trailers"),
+        1,
+      );
     },
     (f: any) => {
       f.pull.head.repo.full_name = "fork/qm";
@@ -258,7 +263,7 @@ test("changed bases, trees, workflow, producer identity, attempts and missing ga
   ]) {
     const f = fixture();
     change(f);
-    assert.equal(await f.resolve(), undefined, change.toString());
+    await assert.rejects(f.resolve(), ReuseRefused, change.toString());
   }
 });
 
@@ -270,7 +275,117 @@ test("a newer failed run prevents recycling an older green run", async () => {
     run_number: 21,
     conclusion: "failure",
   });
-  assert.equal(await f.resolve(), undefined);
+  await assert.rejects(f.resolve(), ReuseRefused);
+});
+
+function mergeGroup() {
+  const run = {
+    ...success,
+    id: 40,
+    run_attempt: 1,
+    run_number: 50,
+    head_sha: release,
+    head_branch: `gh-readonly-queue/main/pr-7-${base}`,
+    repository: { full_name: repository },
+    head_repository: { full_name: repository },
+    path: ".github/workflows/cicd.yml",
+    event: "merge_group",
+  };
+  const jobs = CI_JOBS.map((name, index) => ({
+    ...success,
+    id: index + 200,
+    name,
+    run_id: run.id,
+    run_attempt: run.run_attempt,
+    head_sha: release,
+  }));
+  const data: Record<string, any> = {
+    [`actions/workflows/cicd.yml/runs?event=merge_group&head_sha=${release}&per_page=100`]: {
+      total_count: 1,
+      workflow_runs: [run],
+    },
+    [`actions/runs/40/attempts/1/jobs?per_page=100`]: { total_count: jobs.length, jobs },
+  };
+  return {
+    data,
+    run,
+    jobs,
+    resolve: () =>
+      mergeQueueCi(
+        async (path) => {
+          assert.ok(data[path], path);
+          return data[path];
+        },
+        repository,
+        release,
+      ),
+  };
+}
+
+test("a main push reuses the merge group run that tested its exact commit", async () => {
+  assert.deepEqual(await mergeGroup().resolve(), { sha: release, ci: { runId: 40, attempt: 1 } });
+});
+
+test("a main push reuses a merge group run still settling once every quality job has passed", async () => {
+  const f = mergeGroup();
+  f.run.status = "in_progress";
+  delete (f.run as any).conclusion;
+  assert.deepEqual(await f.resolve(), { sha: release, ci: { runId: 40, attempt: 1 } });
+});
+
+test("a merge group without a queued PR runs full checks", async () => {
+  const api = async (value: unknown) => assert.fail(String(value));
+  await assert.rejects(reusableCi(api, api, repository, release, undefined, now), /not a merge queue ref/);
+});
+
+test("only a queue ref for main names the queued PR", () => {
+  assert.equal(queuedPull(`refs/heads/gh-readonly-queue/main/pr-7-${base}`), 7);
+  for (const ref of [
+    `refs/heads/gh-readonly-queue/other/pr-7-${base}`,
+    `refs/heads/gh-readonly-queue/main/pr-7-${base.slice(1)}`,
+    `refs/heads/gh-readonly-queue/main/pr--${base}`,
+    "refs/heads/main",
+    `refs/pull/7/merge`,
+  ])
+    assert.equal(queuedPull(ref), undefined, ref);
+});
+
+test("a main push without a green merge group run of its exact commit runs full checks", async () => {
+  for (const change of [
+    (f: any) =>
+      (f.data[`actions/workflows/cicd.yml/runs?event=merge_group&head_sha=${release}&per_page=100`].workflow_runs = []),
+    (f: any) => (f.run.conclusion = "failure"),
+    (f: any) => (f.run.conclusion = "cancelled"),
+    (f: any) => (f.run.event = "pull_request"),
+    (f: any) => (f.run.path = ".github/workflows/fake.yml"),
+    (f: any) => {
+      f.run.head_sha = head;
+      for (const job of f.jobs) job.head_sha = head;
+    },
+    (f: any) => (f.run.head_branch = `gh-readonly-queue/other/pr-7-${base}`),
+    (f: any) => (f.run.head_repository.full_name = "fork/qm"),
+    (f: any) => (f.run.repository.full_name = "fork/qm"),
+    (f: any) => {
+      f.data[`actions/workflows/cicd.yml/runs?event=merge_group&head_sha=${release}&per_page=100`].workflow_runs.push({
+        ...f.run,
+        id: 41,
+        run_number: 51,
+        conclusion: "failure",
+      });
+    },
+    (f: any) =>
+      (f.data[`actions/workflows/cicd.yml/runs?event=merge_group&head_sha=${release}&per_page=100`].total_count = 101),
+    (f: any) => (f.jobs[0].conclusion = "skipped"),
+    (f: any) => (f.jobs[0].run_attempt = 2),
+    (f: any) => (f.jobs[0].head_sha = head),
+    (f: any) => f.jobs.splice(1, 1),
+    (f: any) => f.jobs.push(f.jobs[0]),
+    (f: any) => (f.jobs[0].status = "in_progress"),
+  ]) {
+    const f = mergeGroup();
+    change(f);
+    await assert.rejects(f.resolve(), ReuseRefused, change.toString());
+  }
 });
 
 test("receipt parser rejects missing, multiple and malformed job output", () => {
@@ -289,36 +404,60 @@ const jobs = Object.fromEntries(
   ),
 );
 
-test("all quality jobs keep successful names and missing proof runs full checks", () => {
+test("all quality jobs keep successful names and missing proof or selection runs full checks", () => {
   assert.ok(workflow.includes("permissions:\n  contents: read"));
   assert.ok(jobs.core!.includes("if: always() && !cancelled()"));
-  assert.ok(jobs.core!.includes('test "$TYPECHECK" = success && test "$TESTS" = success'));
-  const names: string[] = [];
+  const passed = { SELECT: "success", TYPECHECK: "success", TESTS: "success", SHARDS: "2" };
+  const gate = (over: object) =>
+    spawnSync("bash", ["-e", "-c", jobs.core!.split("run: |\n")[1]!], { env: { ...process.env, ...passed, ...over } });
+  assert.deepEqual([gate({}).status, gate({ TESTS: "skipped", SHARDS: "0" }).status], [0, 0]);
+  for (const over of [{ SELECT: "failure" }, { TYPECHECK: "failure" }, { TESTS: "failure" }, { TESTS: "skipped" }])
+    assert.notEqual(gate(over).status, 0, JSON.stringify(over));
+  const names = ["Core tests (${{ matrix.shard }}/${{ needs.select.outputs.shard-count }})"];
   for (const [id, block] of Object.entries(jobs)) {
-    if (["reuse", "certify", "notify-deployments"].includes(id)) continue;
+    if (["reuse", "certify", "notify-deployments", "core-tests"].includes(id)) continue;
     const name = block.match(/^ {4}name: (.+)$/m)![1]!;
-    if (id === "core-tests") names.push(...[1, 2, 3, 4, 5].map((n) => name.replace("${{ matrix.shard }}", String(n))));
-    else names.push(name);
-    if (["core", "coauthor-trailers", "dependency-audit"].includes(id)) continue;
-    assert.ok(block.includes("needs: reuse\n    if: always() && !cancelled()"));
+    if (id !== "web-ui-checks") names.push(name);
+    if (["select", "core", "web-ui-plugin", "dependency-audit", "coauthor-trailers"].includes(id)) continue;
+    const suite = { cli: "needs.select.outputs.cli", "web-ui-checks": "env.SELECTED" }[id];
+    assert.ok(block.includes(`needs: ${suite ? "[reuse, select]" : "reuse"}\n    if: always() && !cancelled()`), id);
     const steps = block.split(/(?=^ {6}- (?:name|uses):)/m).slice(1);
-    assert.ok(steps[0]!.includes("if: needs.reuse.outputs.reusable == 'true'"));
-    for (const step of steps.slice(1)) assert.ok(step.includes("if: needs.reuse.outputs.reusable != 'true'"));
+    const run = `needs.reuse.outputs.reusable != 'true'${suite ? ` && ${suite} == 'true'` : ""}`;
+    const skip = `needs.reuse.outputs.reusable == 'true'${suite ? ` || ${suite} != 'true'` : ""}`;
+    assert.ok(steps[0]!.includes(`if: ${skip}\n`), id);
+    for (const step of steps.slice(1)) assert.ok(step.includes(`if: ${run}`), id);
   }
-  assert.deepEqual(names.sort(), [...CI_JOBS].sort());
+  assert.deepEqual(
+    names.filter((name) => !name.startsWith("Core tests")).sort(),
+    PR_JOBS.filter((name) => name !== "Certify tested tree").sort(),
+  );
+  assert.ok(jobs["core-tests"]!.includes("if: always() && !cancelled() && needs.select.result == 'success'"));
+  assert.ok(jobs["core-tests"]!.includes("shard: ${{ fromJSON(needs.select.outputs.shards) }}"));
   assert.ok(jobs.reuse!.includes("continue-on-error: true"));
   assert.ok(jobs.reuse!.includes("steps.proof.outcome == 'success' && steps.proof.outputs.reusable == 'true'"));
-  assert.ok(jobs.reuse!.includes("if: github.event_name == 'push' && github.ref == 'refs/heads/main'"));
+  assert.ok(
+    jobs.reuse!.includes("if: github.event_name == 'merge_group' || (github.event_name == 'push' && !inputs.full)\n"),
+  );
+  assert.ok(
+    jobs["web-ui-checks"]!.includes(
+      "SELECTED: ${{ matrix.check == 'core image' && needs.select.outputs.core-image || needs.select.outputs.web-ui }}",
+    ),
+  );
+  assert.ok(
+    jobs.select!.includes("github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha"),
+  );
 });
 
 test("deployment notice fires only for a fully green main push and holds no repository access", () => {
   const job = jobs["notify-deployments"]!;
   assert.ok(
-    job.includes("if: always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main'"),
+    job.includes(
+      "if: always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.full",
+    ),
   );
   assert.ok(
     job.includes(
-      "needs: [core, cli, lint, dependency-audit, core-postgres, admin-plugin, web-ui-plugin, auth-plugin, portal-plugin]",
+      "needs: [core, cli, lint, dependency-audit, core-postgres, web-ui-plugin, auth-plugin, portal-plugin]",
     ),
   );
   assert.ok(job.includes("permissions: {}"));
@@ -340,7 +479,7 @@ test("receipt is an isolated immutable checkout with no secrets, artifacts, cach
   assert.ok(job.includes("permissions:\n      contents: read"));
   assert.ok(
     job.includes(
-      "needs: [core, cli, lint, core-postgres, admin-plugin, web-ui-plugin, auth-plugin, portal-plugin, coauthor-trailers]",
+      "needs: [core, cli, lint, core-postgres, web-ui-plugin, auth-plugin, portal-plugin, coauthor-trailers]",
     ),
   );
   assert.equal([...job.matchAll(/^ {6}- /gm)].length, 3);
@@ -362,7 +501,6 @@ test("inline receipt eligibility rejects missing or failed prerequisites, not an
     "cli",
     "lint",
     "core-postgres",
-    "admin-plugin",
     "web-ui-plugin",
     "auth-plugin",
     "portal-plugin",

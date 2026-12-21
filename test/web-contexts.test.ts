@@ -1,3 +1,11 @@
+import {
+  channelPair,
+  privateRoom,
+  publicRoom,
+  seedChannels,
+  seedMembers,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -7,13 +15,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { createInsecureTestServer } from "../src/api/server.ts";
-import { buildApp } from "./support/build-app.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import type { ContextSummary } from "../src/api/app.ts";
 import { testConfig } from "./support/test-config.ts";
+import { personalScope } from "../src/types.ts";
 
 function start() {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "webctx-")) }));
-  const server = createInsecureTestServer(built.app);
+  const server = createInsecureTestServer(built.app, testCore(built));
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
   return { built, base, close: () => new Promise<void>((r) => server.close(() => r())) };
@@ -37,26 +46,24 @@ test("GET /v1/contexts: personal always; public channels and current private mem
   try {
     const before = await contexts(s.base, "alice");
     assert.equal(before.length, 1);
-    assert.equal(before[0]!.scopeId, "personal:alice");
+    assert.equal(before[0]!.scopeId, personalScope("alice"));
     assert.equal(before[0]!.kind, "personal");
 
-    await s.built.app.upsertChannels(
-      [
-        { channelId: "C1", name: "eng", isPrivate: false },
-        { channelId: "C2", name: "sekrit", isPrivate: true },
-      ],
-      [{ channelId: "C2", principalId: "alice" }],
+    await seedChannels(
+      s.built.app,
+      [publicRoom("C1", "eng"), privateRoom("C2", "sekrit")],
+      [channelPair("C2", "alice")],
     );
 
     const alice = await contexts(s.base, "alice");
-    assert.deepEqual(alice.map((c) => c.scopeId).sort(), ["channel:C1", "channel:C2", "personal:alice"]);
+    assert.deepEqual(alice.map((c) => c.scopeId).sort(), ["channel:C1", "channel:C2", personalScope("alice")]);
     assert.equal(alice[0]!.kind, "personal", "personal sorts first");
     assert.equal(alice.find((c) => c.scopeId === "channel:C2")!.isPrivate, true);
 
     const bob = await contexts(s.base, "bob");
     assert.deepEqual(
       bob.map((c) => c.scopeId).sort(),
-      ["channel:C1", "personal:bob"],
+      ["channel:C1", personalScope("bob")],
       "public rooms remain usable without stale-session authority",
     );
   } finally {
@@ -67,16 +74,11 @@ test("GET /v1/contexts: personal always; public channels and current private mem
 test("web turns into a shared scope are membership-checked; sessions then count toward the context", async () => {
   const s = start();
   try {
-    await s.built.app.upsertDirectory([
-      { principalId: "alice", displayName: "Alice", type: "internal" },
-      { principalId: "bob", displayName: "Bob", type: "internal" },
-    ]);
-    await s.built.app.upsertChannels(
-      [
-        { channelId: "C1", name: "eng", isPrivate: false },
-        { channelId: "C2", name: "sekrit", isPrivate: true },
-      ],
-      [{ channelId: "C2", principalId: "alice" }],
+    await seedMembers(s.built.app, [testMember("alice", "Alice"), testMember("bob", "Bob")]);
+    await seedChannels(
+      s.built.app,
+      [publicRoom("C1", "eng"), privateRoom("C2", "sekrit")],
+      [channelPair("C2", "alice")],
     );
 
     const aliceOk = await webTurn(s.base, "alice", { kind: "channel", threadRef: "web:alice:t1", channelRef: "C2" });
@@ -101,7 +103,7 @@ test("web turns into a shared scope are membership-checked; sessions then count 
     const c2 = alice.find((c) => c.scopeId === "channel:C2")!;
     assert.equal(c2.sessionCount, 1);
     assert.ok((c2.lastActivityAt ?? 0) > 0);
-    const aliceSessions = await s.built.app.listSessions("alice");
+    const aliceSessions = await s.built.app.listSessions({ actorId: "alice" });
     const expected = Math.max(
       ...aliceSessions.filter((x) => x.scopeId === "channel:C2").map((x) => x.lastActivityAt ?? x.createdAt),
     );
@@ -173,12 +175,10 @@ test("prior participation never authorizes a shared scope after directory member
 test("a web turn can't pair an authorized scope claim with a thread living elsewhere", async () => {
   const s = start();
   try {
-    await s.built.app.upsertChannels(
-      [{ channelId: "C2", name: "sekrit", isPrivate: true }],
-      [
-        { channelId: "C2", principalId: "alice" },
-        { channelId: "C2", principalId: "carol" },
-      ],
+    await seedChannels(
+      s.built.app,
+      [privateRoom("C2", "sekrit")],
+      [channelPair("C2", "alice"), channelPair("C2", "carol")],
     );
 
     assert.equal((await webTurn(s.base, "alice", { kind: "dm", threadRef: "web:alice:p1" })).status, 200);
@@ -212,12 +212,12 @@ test("a web turn can't pair an authorized scope claim with a thread living elsew
   }
 });
 
-test("directory push stores the workspace URL; /v1/directory/meta serves it", async () => {
+test("directory push stores the workspace URL and app icon; /v1/directory/meta serves them", async () => {
   const s = start();
   try {
     const before = await fetch(`${s.base}/v1/directory/meta`);
     assert.equal(before.status, 200);
-    assert.deepEqual(await before.json(), { workspaceUrl: null });
+    assert.deepEqual(await before.json(), { workspaceUrl: null, appIconUrl: null });
 
     const push = await fetch(`${s.base}/v1/directory`, {
       method: "POST",
@@ -225,12 +225,22 @@ test("directory push stores the workspace URL; /v1/directory/meta serves it", as
       body: JSON.stringify({
         members: [{ principalId: "alice", displayName: "Alice", type: "internal" }],
         workspaceUrl: "https://acme.slack.com/",
+        appIconUrl: "https://avatars.slack-edge.com/app_72.png",
       }),
     });
     assert.equal(push.status, 200);
 
-    const after = (await (await fetch(`${s.base}/v1/directory/meta`)).json()) as { workspaceUrl: string | null };
-    assert.equal(after.workspaceUrl, "https://acme.slack.com", "stored normalized, trailing slash dropped");
+    assert.deepEqual(await (await fetch(`${s.base}/v1/directory/meta`)).json(), {
+      workspaceUrl: "https://acme.slack.com",
+      appIconUrl: "https://avatars.slack-edge.com/app_72.png",
+    });
+
+    const bad = await fetch(`${s.base}/v1/directory`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ members: [], workspaceUrl: "https://acme.slack.com/archives" }),
+    });
+    assert.equal(bad.status, 400);
   } finally {
     await s.close();
   }

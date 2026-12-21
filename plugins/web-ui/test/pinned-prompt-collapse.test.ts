@@ -36,14 +36,14 @@ function fixture() {
   stack.getBoundingClientRect = () => ({ top: -scroller.scrollTop }) as DOMRect;
   row.getBoundingClientRect = () => ({ top: 0, height: content.clientHeight + 24 }) as DOMRect;
   const observed = new Set<Element>();
-  let resize = (_entries: Array<{ target: Element }>) => {};
+  let resize = (_items: Array<{ target: Element }>) => {};
   const restore = ["ResizeObserver", "getComputedStyle"].map(
     (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const,
   );
   Object.assign(globalThis, {
     getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
     ResizeObserver: class {
-      constructor(callback: (entries: Array<{ target: Element }>) => void) {
+      constructor(callback: (items: Array<{ target: Element }>) => void) {
         resize = callback;
       }
       observe(element: Element) {
@@ -329,9 +329,11 @@ test("the collapse is measured from the row's resting place, so it survives bein
   }
 });
 
-test("rest heights are re-measured for pane and content changes, condensed or not", () => {
+test("rest heights are re-measured for pane and content changes, condensed or not, from the unpinned row", () => {
   const f = fixture();
   try {
+    f.row.getBoundingClientRect = () =>
+      ({ top: 0, height: f.content.clientHeight + (f.row.classList.contains("stuck") ? 0 : 24) }) as DOMRect;
     f.scroll(500);
     assert.equal(f.row.classList.contains("pin-condensed"), true);
     f.grow(40);

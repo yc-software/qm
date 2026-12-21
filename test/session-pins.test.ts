@@ -3,12 +3,14 @@ import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
-import { type BuiltApp } from "../src/wiring.ts";
-import { buildApp } from "./support/build-app.ts";
+import { type Core } from "../src/wiring.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, CONTROL_PLANE_AUD } from "../src/auth/capability-token.ts";
 import { testConfig } from "./support/test-config.ts";
+import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
 
 const SECRET = "session-pins-secret-value!".repeat(2);
 
@@ -19,19 +21,21 @@ function dm(externalId: string, text: string, thread: string): TurnRequest {
 describe("conversation pins self-API", async () => {
   let server: Server;
   let base: string;
-  let built: BuiltApp;
+  let built: Core;
   let sessionId: string;
   const THREAD = "web:U1:pins";
 
-  const capFor = (actorId: string, threadRef?: string) =>
+  const capFor = (actorId: string, threadRef?: string, botActor?: true) =>
     mintCapabilityToken(
       {
         actorId,
         scopeId: scopeId("personal", actorId),
         aud: CONTROL_PLANE_AUD,
         exp: Date.now() + CAPABILITY_TTL_MS,
-        liveActor: true,
+        internalAudience: true,
+        personAuthority: true,
         ...(threadRef ? { threadRef } : {}),
+        ...(botActor ? { botActor } : {}),
       },
       SECRET,
     );
@@ -48,7 +52,11 @@ describe("conversation pins self-API", async () => {
 
   before(async () => {
     built = buildApp(testConfig({ signingSecret: SECRET }));
-    server = createServer(built.app, { signingSecret: SECRET, sessions: built.sessions });
+    server = createServer(built.app, {
+      ...testCore(built),
+      replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+      signingSecret: SECRET,
+    });
     await new Promise<void>((resolve) => server.listen(0, resolve));
     base = `http://localhost:${(server.address() as AddressInfo).port}`;
     sessionId = (await built.app.turn(dm("U1", "remember the launch date is Sept 4", THREAD))).sessionId!;
@@ -84,8 +92,8 @@ describe("conversation pins self-API", async () => {
 
   it("pins a transcript entry by seq with a preview", async () => {
     const token = await capFor("U1", THREAD);
-    const entries = await built.sessions.getEntries(sessionId);
-    const userEntry = entries.find((e) => e.type === "user");
+    const items = await built.sessions.getItems(sessionId);
+    const userEntry = items.find((e) => e.kind === "UserMessage");
     assert.ok(userEntry, "session has a user entry");
     const res = await call("POST", "/v1/pins", { seq: userEntry!.seq }, token);
     assert.equal(res.status, 200);
@@ -121,6 +129,8 @@ describe("conversation pins self-API", async () => {
     const listing = await call("GET", "/v1/pins", undefined, await capFor("U1", THREAD));
     assert.ok(((await listing.json()) as { pins: { id: string }[] }).pins.some((p) => p.id === pin.id));
     assert.equal((await call("GET", "/v1/pins", undefined, await capFor("U2", nested.threadRef))).status, 403);
+    assert.equal((await call("GET", "/v1/pins", undefined, await capFor("U1", nested.threadRef, true))).status, 403);
+    assert.equal((await call("GET", "/v1/pins", undefined, await capFor("U1", THREAD, true))).status, 403);
     assert.equal((await call("DELETE", `/v1/pins/${pin.id}`, undefined, token)).status, 200);
   });
 
@@ -131,23 +141,47 @@ describe("conversation pins self-API", async () => {
   });
 
   it("surfaces pins on the transcript for the web UI", async () => {
-    const found = await built.app.getSessionForViewer(sessionId, "U1");
+    const found = await built.app.getSessionForViewer(sessionId, { actorId: "U1" });
     assert.ok(found, "viewer can read the session");
     assert.ok((found!.pins?.length ?? 0) >= 2, "transcript response carries the pins");
     const entryPin = found!.pins!.find((p) => p.entrySeq !== undefined);
     assert.ok(entryPin?.preview, "entry pins are decorated with a preview");
   });
 
-  it("hides entry-pin previews from viewers outside the participant window", async () => {
+  it("shows entry-pin previews to a participant who joined later", async () => {
     await built.sessions.addParticipant(sessionId, "U3");
-    const found = await built.app.getSessionForViewer(sessionId, "U3");
+    const found = await built.app.getSessionForViewer(sessionId, { actorId: "U3" });
     assert.ok(found, "the late joiner can read the session");
     const entryPin = found!.pins!.find((p) => p.entrySeq !== undefined);
-    assert.ok(entryPin, "the pin itself is listed");
-    assert.equal(entryPin!.preview, undefined, "no preview for an entry outside the viewer's window");
-    const mine = await built.app.getSessionForViewer(sessionId, "U1");
-    const minePin = mine!.pins!.find((p) => p.entrySeq !== undefined);
-    assert.ok(minePin?.preview, "the original participant still sees the preview");
+    assert.ok(entryPin?.preview, "the late joiner sees the pinned entry's preview");
+  });
+
+  it("batches previews outside the requested transcript window", async () => {
+    const old = (await built.sessions.getItems(sessionId)).filter(
+      (item) => item.kind === "UserMessage" || item.kind === "AgentMessage",
+    );
+    for (const item of old) await built.sessions.addPin(sessionId, { entrySeq: item.seq, addedBy: "U1" }, 100);
+    const getItem = built.sessions.getItem.bind(built.sessions);
+    const getItems = built.sessions.getItems.bind(built.sessions);
+    let reads = 0;
+    built.sessions.getItem = async (...args) => {
+      reads++;
+      return getItem(...args);
+    };
+    built.sessions.getItems = async (...args) => {
+      reads++;
+      return getItems(...args);
+    };
+    try {
+      const view = await built.app.getSessionForViewer(sessionId, { actorId: "U1" }, { sinceSeq: 999999 });
+      assert.deepEqual(view?.items, []);
+      assert.ok(view?.pins?.filter((pin) => pin.entrySeq !== undefined).every((pin) => pin.preview));
+      assert.equal(reads, 1);
+      assert.equal(await built.app.getSessionForViewer(sessionId, { actorId: "outsider" }), null);
+    } finally {
+      built.sessions.getItem = getItem;
+      built.sessions.getItems = getItems;
+    }
   });
 
   it("unpins an item", async () => {
@@ -170,6 +204,11 @@ describe("conversation pins self-API", async () => {
       actor: { externalId: "U9" },
       conversation: { kind: "dm", threadRef: SLACK_DM },
       origin: { kind: "human", messageTs: "1723497600.000100" },
+      surfaceOrigin: {
+        author: { surface: "slack", account: "persona:a", id: "U9" },
+        workspace: "T1",
+        audience: "internal",
+      },
       text: "the venue is booked for Sept 4",
     };
     await built.app.turn(slackTurn);
@@ -181,6 +220,11 @@ describe("conversation pins self-API", async () => {
     assert.equal(queued.length, 1, "the DM entry pin enqueues one native pin action");
     assert.deepEqual(queued[0]!.destination.pin, { messageTs: "1723497600.000100" });
     assert.equal(queued[0]!.destination.target, "D0PINCHAN");
+    assert.deepEqual(
+      queued[0]!.destination.account,
+      { id: "persona:a", workspace: "T1" },
+      "through the app the DM is with",
+    );
     await built.deliveries.ack(queued[0]!.id, Date.now());
 
     const noteRes = await call("POST", "/v1/pins", { text: "just a note" }, token);

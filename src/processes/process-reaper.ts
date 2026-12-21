@@ -1,10 +1,11 @@
 import type { ProcessRecord, ProcessRegistry } from "./process-registry.ts";
 import { createSweeper } from "../util/sweeper.ts";
 import type { LeaderLease } from "../persistence/leader-lease.ts";
-import { awaitProcessExit } from "../sandbox/await-process-exit.ts";
+import { pollProcess } from "../sandbox/process-poll.ts";
 import { ProcessSessionGoneError } from "../sandbox/exec-process-session.ts";
 import type { ProcessSandbox, SandboxHandle } from "../sandbox/sandbox.ts";
-import { errMessage, swallow } from "../util/errors.ts";
+import { errMessage, swallow, swallowAs } from "../util/errors.ts";
+import { claimThenBind, type ClaimedRow } from "../tenants/claim.ts";
 
 const PROCESS_REAPER_LEASE_KEY = "processes:reaper";
 
@@ -22,16 +23,16 @@ export function createReaperKillHook(
   const killGraceMs = opts?.killGraceMs ?? 2_000;
   return async (rec) => {
     if (!rec.sandboxId) return;
-    const handle = await sandbox.provision([{ scopeId: rec.scopeId, mode: "rw", mountPath: "" }], {
+    const handle = await sandbox.provision(rec.scopeId, {
       sandboxId: rec.sandboxId,
     });
     try {
       try {
         await sandbox.signalProcess(handle, rec.processId, "TERM");
-        let status = await awaitProcessExit(sandbox, handle, rec.processId, termGraceMs);
+        let { status } = await pollProcess(sandbox, handle, rec.processId, { deadlineMs: termGraceMs, collect: false });
         if (status.state !== "exited") {
           await sandbox.signalProcess(handle, rec.processId, "KILL");
-          status = await awaitProcessExit(sandbox, handle, rec.processId, killGraceMs);
+          ({ status } = await pollProcess(sandbox, handle, rec.processId, { deadlineMs: killGraceMs, collect: false }));
         }
         if (status.state !== "exited") throw new Error(`process survived TERM+KILL: ${rec.processId}`);
       } catch (e) {
@@ -56,12 +57,14 @@ export interface ProcessReaper {
   start(): void;
   stop(): Promise<void>;
   sweep(): Promise<{ reaped: number }>;
+  sweepNow(): Promise<{ reaped: number } | null>;
 }
 
 export interface ProcessReaperOptions {
   intervalMs: number;
   kill?: (rec: ProcessRecord) => Promise<void>;
   onReaped?: (rec: ProcessRecord) => Promise<void>;
+  claimOwed?: () => Promise<readonly ClaimedRow[]>;
   afterSweep?: () => Promise<void>;
   leaderLease: LeaderLease;
 }
@@ -69,33 +72,45 @@ export interface ProcessReaperOptions {
 export function createProcessReaper(registry: ProcessRegistry, opts: ProcessReaperOptions): ProcessReaper {
   const leaderLease = opts.leaderLease;
   async function sweep(): Promise<{ reaped: number }> {
-    const expired = await registry.listExpired();
     let reaped = 0;
-    for (const rec of expired) {
-      if (opts.kill) {
-        try {
-          await opts.kill(rec);
-        } catch (error) {
-          swallow(`process reaper: kill ${rec.processId}`, error);
-          continue;
+    await claimThenBind(
+      async () =>
+        (
+          await Promise.all([
+            registry.claimExpired(),
+            opts.claimOwed?.().catch(swallowAs("process reaper: claim owed stops", [])) ?? [],
+          ])
+        ).flat(),
+      async (id) => {
+        const rec = await registry.get(id);
+        if (rec?.status !== "running") return;
+        if (opts.kill) {
+          try {
+            await opts.kill(rec);
+          } catch (error) {
+            swallow(`process reaper: kill ${rec.processId}`, error);
+            return;
+          }
         }
-      }
-      const flipped = await registry.markStatus(rec.processId, "reaped");
-      if (!flipped) continue;
-      reaped++;
-      if (opts.onReaped)
-        await opts
-          .onReaped(rec)
-          .catch((err) => console.error("[process-reaper] onReaped hook failed:", errMessage(err)));
-    }
+        const flipped = await registry.markStatus(rec.processId, "reaped");
+        if (!flipped) return;
+        reaped++;
+        if (opts.onReaped)
+          await opts
+            .onReaped(rec)
+            .catch((err) => console.error("[process-reaper] onReaped hook failed:", errMessage(err)));
+      },
+    );
     await opts.afterSweep?.();
     return { reaped };
   }
 
-  const sweeper = createSweeper(() => leaderLease.hold(PROCESS_REAPER_LEASE_KEY, sweep), opts.intervalMs);
+  const sweepNow = () => leaderLease.hold(PROCESS_REAPER_LEASE_KEY, sweep);
+  const sweeper = createSweeper(sweepNow, opts.intervalMs);
   return {
     start: () => sweeper.start(),
     stop: () => sweeper.stop(),
     sweep,
+    sweepNow,
   };
 }

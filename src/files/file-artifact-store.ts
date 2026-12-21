@@ -1,13 +1,10 @@
 import { createHash } from "node:crypto";
 import type { Readable } from "node:stream";
+import { text } from "node:stream/consumers";
 import type { ScopeId } from "../types.ts";
-import type { ByteSource, DurableByteStore } from "./durable-byte-store.ts";
-
-function idOrderDesc(a: string, b: string): number {
-  if (a < b) return 1;
-  if (a > b) return -1;
-  return 0;
-}
+import type { Tenant } from "../tenants/context.ts";
+import type { ByteRange, ByteSource } from "./durable-byte-store.ts";
+import { swallow } from "../util/errors.ts";
 
 export type FileDirection = "in" | "out";
 export type FileSource = "live" | "backfill";
@@ -28,6 +25,57 @@ export interface FileArtifact {
   createdAt: number;
   updatedAt: number;
   enabled: boolean;
+}
+
+export const fileEtag = (file: Pick<FileArtifact, "blobKey">): string => `"${file.blobKey}"`;
+
+type EditPrecondition = { kind: "any" } | { kind: "tags"; blobKeys: readonly string[] };
+
+type ParsedIfMatch =
+  EditPrecondition | { kind: "missing" } | { kind: "empty" } | { kind: "weak_only" } | { kind: "invalid" };
+
+type ReplaceContentResult<R extends string = never> =
+  | { status: "ok"; artifact: FileArtifact }
+  | { status: "stale" }
+  | { status: "expired" }
+  | { status: "aborted"; reason: R };
+
+export function parseIfMatch(header: string | undefined): ParsedIfMatch {
+  if (header === undefined) return { kind: "missing" };
+  const trimmed = header.trim();
+  if (trimmed === "*") return { kind: "any" };
+  const items: string[] = [];
+  let start = 0;
+  let inQuotes = false;
+  for (let i = 0; i < header.length; i++) {
+    const ch = header[i]!;
+    if (ch === '"') inQuotes = !inQuotes;
+    else if (ch === "," && !inQuotes) {
+      items.push(header.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  if (inQuotes) return { kind: "invalid" };
+  items.push(header.slice(start).trim());
+  const nonEmpty = items.filter((item) => item.length > 0);
+  if (nonEmpty.length === 0) return { kind: "empty" };
+  const blobKeys: string[] = [];
+  let sawWeak = false;
+  for (const item of nonEmpty) {
+    if (item.startsWith('W/"') && item.endsWith('"') && item.length >= 4 && !item.slice(3, -1).includes('"')) {
+      sawWeak = true;
+    } else if (item.startsWith('"') && item.endsWith('"') && item.length >= 2 && !item.slice(1, -1).includes('"')) {
+      blobKeys.push(item.slice(1, -1));
+    } else {
+      return { kind: "invalid" };
+    }
+  }
+  if (blobKeys.length === 0 && sawWeak) return { kind: "weak_only" };
+  return { kind: "tags", blobKeys };
+}
+
+export function matchesEditPrecondition(blobKey: string, precondition: EditPrecondition): boolean {
+  return precondition.kind === "any" || precondition.blobKeys.includes(blobKey);
 }
 
 export interface PutFileInput {
@@ -61,7 +109,9 @@ export interface ListOwnedOptions {
   cursor?: string;
   includeDisabled?: boolean;
   createdInScope?: ScopeId;
+  ownerScope?: ScopeId;
   nameQuery?: string;
+  name?: string;
 }
 
 export type FileArtifactRef = Pick<FileArtifact, "ownerScopeId" | "id">;
@@ -78,7 +128,14 @@ export interface FileArtifactStore {
 
   get(id: string, opts?: { includeDisabled?: boolean }): Promise<FileArtifact | null>;
 
-  open(id: string): Promise<{ artifact: FileArtifact; sizeBytes: number; stream: Readable } | null>;
+  getMany?(ids: readonly string[]): Promise<FileArtifact[]>;
+
+  open(id: string, range?: ByteRange): Promise<{ artifact: FileArtifact; sizeBytes: number; stream: Readable } | null>;
+
+  openArtifact?(
+    artifact: FileArtifact,
+    range?: ByteRange,
+  ): Promise<{ artifact: FileArtifact; sizeBytes: number; stream: Readable } | null>;
 
   listOwnedByScopes(scopes: readonly ScopeId[], opts?: ListOwnedOptions): Promise<FilePage>;
 
@@ -92,11 +149,117 @@ export interface FileArtifactStore {
 
   setEnabled(id: string, enabled: boolean): Promise<void>;
 
+  setOwnerScope(tenant: Tenant, id: string, ownerScopeId: ScopeId): Promise<void>;
+
+  replaceContent<R extends string = never>(
+    tenant: Tenant,
+    held: FileArtifact,
+    precondition: EditPrecondition,
+    data: ByteSource,
+    maxBytes: number,
+    editedBy: string,
+    impersonatedBy?: string,
+    beforeCommit?: () => Promise<R | null>,
+  ): Promise<ReplaceContentResult<R>>;
+
+  reclaimBlobs?(): Promise<number>;
+
   delete(id: string): Promise<void>;
+}
+
+export async function loadAuthorizedArtifacts(
+  files: Pick<FileArtifactStore, "get" | "getMany">,
+  ids: readonly string[],
+  authorize: (artifact: FileArtifact) => boolean | Promise<boolean>,
+): Promise<{ artifacts: Map<string, FileArtifact>; failed: Set<string> }> {
+  const unique = [...new Set(ids)];
+  const failed = new Set<string>();
+  if (!unique.length) return { artifacts: new Map(), failed };
+  const loaded: FileArtifact[] = [];
+  if (files.getMany) {
+    try {
+      loaded.push(...(await files.getMany(unique)));
+    } catch (e) {
+      swallow("files: load artifacts", e);
+      for (const id of unique) failed.add(id);
+    }
+  } else {
+    const settled = await Promise.allSettled(unique.map((id) => files.get(id)));
+    settled.forEach((r, i) => {
+      if (r.status === "fulfilled") {
+        if (r.value) loaded.push(r.value);
+        return;
+      }
+      swallow(`files: load artifact ${unique[i]}`, r.reason);
+      failed.add(unique[i]!);
+    });
+  }
+  const { readable, failed: authFailed } = await authorizeArtifacts(loaded, authorize);
+  for (const id of authFailed) failed.add(id);
+  return { artifacts: new Map(readable.map((artifact) => [artifact.id, artifact])), failed };
+}
+
+export async function recheckAuthorizedArtifacts(
+  files: Pick<FileArtifactStore, "get" | "getMany">,
+  loaded: readonly FileArtifact[],
+  authorize: (artifact: FileArtifact) => boolean | Promise<boolean>,
+): Promise<Set<string>> {
+  const { artifacts } = await loadAuthorizedArtifacts(
+    files,
+    loaded.map((artifact) => artifact.id),
+    authorize,
+  );
+  const unchanged = loaded.filter((artifact) => {
+    const current = artifacts.get(artifact.id);
+    return current?.ownerScopeId === artifact.ownerScopeId && current.blobKey === artifact.blobKey;
+  });
+  return new Set(unchanged.map((artifact) => artifact.id));
+}
+
+async function authorizeArtifacts(
+  artifacts: readonly FileArtifact[],
+  authorize: (artifact: FileArtifact) => boolean | Promise<boolean>,
+): Promise<{ readable: FileArtifact[]; failed: Set<string> }> {
+  const settled = await Promise.allSettled(artifacts.map(async (artifact) => authorize(artifact)));
+  const readable: FileArtifact[] = [];
+  const failed = new Set<string>();
+  settled.forEach((r, i) => {
+    if (r.status === "fulfilled") {
+      if (r.value) readable.push(artifacts[i]!);
+      return;
+    }
+    swallow(`files: authorize artifact ${artifacts[i]!.id}`, r.reason);
+    failed.add(artifacts[i]!.id);
+  });
+  return { readable, failed };
+}
+
+export async function openAuthorizedArtifact(
+  files: Pick<FileArtifactStore, "open" | "openArtifact">,
+  artifact: FileArtifact,
+  range?: ByteRange,
+): Promise<{ artifact: FileArtifact; sizeBytes: number; stream: Readable } | null> {
+  const opened = files.openArtifact ? await files.openArtifact(artifact, range) : await files.open(artifact.id, range);
+  if (!opened) return null;
+  if (opened.artifact.ownerScopeId !== artifact.ownerScopeId || opened.artifact.blobKey !== artifact.blobKey) {
+    opened.stream.destroy();
+    return null;
+  }
+  return opened;
 }
 
 export function fileArtifactId(seed: string, direction: FileDirection, batchIndex: number): string {
   return createHash("sha256").update(`${seed}:${direction}:${batchIndex}`).digest("hex").slice(0, 32);
+}
+
+export async function latestOwnedFile(
+  files: Pick<FileArtifactStore, "listOwnedByScopes" | "open">,
+  owner: ScopeId,
+  name: string,
+): Promise<{ artifact: FileArtifact; text: string } | undefined> {
+  const [artifact] = (await files.listOwnedByScopes([owner], { name, limit: 1 })).files;
+  const opened = artifact ? await files.open(artifact.id) : null;
+  return opened ? { artifact: opened.artifact, text: (await text(opened.stream)).trim() } : undefined;
 }
 
 export function artifactPath(id: string, name: string): string {
@@ -120,136 +283,7 @@ export function decodeCursor(cursor: string): { createdAt: number; id: string } 
   }
 }
 
-function afterCursor(a: FileArtifact, c: { createdAt: number; id: string }): boolean {
-  return a.createdAt < c.createdAt || (a.createdAt === c.createdAt && a.id < c.id);
-}
-
-export function clampLimit(limit?: number): number {
+export function clampFilePageLimit(limit?: number): number {
   if (limit == null || !Number.isFinite(limit) || limit <= 0) return DEFAULT_LIMIT;
   return Math.min(Math.floor(limit), MAX_LIMIT);
-}
-
-export function createMemoryFileArtifactStore(byteStore: DurableByteStore): FileArtifactStore {
-  const rows = new Map<string, FileArtifact>();
-  const deleted = new Set<string>();
-
-  async function listFiles(
-    scopes: readonly ScopeId[],
-    opts?: ListOwnedOptions,
-    sharedRefs?: readonly FileArtifactRef[],
-  ): Promise<FilePage> {
-    const owners = new Set(scopes);
-    const shared = new Set(sharedRefs?.map((r) => JSON.stringify([r.ownerScopeId, r.id])));
-    const limit = clampLimit(opts?.limit);
-    const cursor = opts?.cursor ? decodeCursor(opts.cursor) : null;
-    const nameQuery = opts?.nameQuery?.toLowerCase();
-    let all = [...rows.values()]
-      .filter(
-        (r) =>
-          (owners.has(r.ownerScopeId) && (opts?.includeDisabled || r.enabled)) ||
-          (r.enabled && shared.has(JSON.stringify([r.ownerScopeId, r.id]))),
-      )
-      .filter((r) => opts?.createdInScope == null || r.createdInScope === opts.createdInScope)
-      .filter((r) => nameQuery == null || r.name.toLowerCase().includes(nameQuery));
-    if (sharedRefs !== undefined) {
-      all.sort(
-        (a, b) =>
-          Number(owners.has(b.ownerScopeId)) - Number(owners.has(a.ownerScopeId)) ||
-          a.createdAt - b.createdAt ||
-          idOrderDesc(b.id, a.id),
-      );
-      const documents = new Map<string, FileArtifact>();
-      for (const row of all) {
-        const key = JSON.stringify([row.createdInScope ?? row.ownerScopeId, row.sha256 ?? "id:" + row.id]);
-        if (!documents.has(key)) documents.set(key, row);
-      }
-      all = [...documents.values()];
-    }
-    all = all
-      .filter((r) => !cursor || afterCursor(r, cursor))
-      .sort((a, b) => b.createdAt - a.createdAt || idOrderDesc(a.id, b.id));
-    const files = all.slice(0, limit);
-    const nextCursor = all.length > limit && files.length > 0 ? encodeCursor(files[files.length - 1]!) : undefined;
-    return { files, ...(nextCursor ? { nextCursor } : {}) };
-  }
-
-  return {
-    async put(input) {
-      const existing = rows.get(input.id);
-      if (existing) return { artifact: existing, created: false };
-      const { blobKey, sizeBytes, sha256 } = await byteStore.put(
-        input.data,
-        input.maxBytes != null ? { maxBytes: input.maxBytes } : {},
-      );
-      return this.publish({ ...input, blobKey, sizeBytes, sha256 });
-    },
-
-    async publish(input) {
-      if (input.reuseExistingPath) {
-        const existing = [...rows.values()].find(
-          (row) => row.enabled && row.ownerScopeId === input.ownerScopeId && row.path === input.path,
-        );
-        if (existing) return { artifact: existing, created: false };
-      }
-      if (deleted.has(input.id)) throw new FileArtifactDeletedError();
-      const existing = rows.get(input.id);
-      if (existing) return { artifact: existing, created: false };
-      const { blobKey, sizeBytes, sha256 } = input;
-      const at = input.createdAt ?? Date.now();
-      const artifact: FileArtifact = {
-        id: input.id,
-        ownerScopeId: input.ownerScopeId,
-        createdBy: input.createdBy,
-        name: input.name,
-        path: input.path,
-        mimetype: input.mimetype,
-        sizeBytes,
-        blobKey,
-        sha256,
-        direction: input.direction,
-        source: "live",
-        ...(input.createdInScope ? { createdInScope: input.createdInScope } : {}),
-        createdAt: at,
-        updatedAt: at,
-        enabled: true,
-      };
-      rows.set(artifact.id, artifact);
-      return { artifact, created: true };
-    },
-
-    async get(id, opts) {
-      const r = rows.get(id);
-      if (!r) return null;
-      if (!r.enabled && !opts?.includeDisabled) return null;
-      return r;
-    },
-
-    async open(id) {
-      const r = rows.get(id);
-      if (!r || !r.enabled || !r.blobKey) return null;
-      const bytes = await byteStore.open(r.blobKey);
-      if (!bytes) return null;
-      return { artifact: r, sizeBytes: bytes.sizeBytes, stream: bytes.stream };
-    },
-
-    listOwnedByScopes: (scopes, opts) => listFiles(scopes, opts),
-
-    listDocuments: (scopes, sharedRefs, opts) => listFiles(scopes, opts, sharedRefs),
-
-    async resolveByIds(refs) {
-      if (refs.length === 0) return [];
-      const want = new Set(refs.map((r) => `${r.ownerScopeId}\0${r.id}`));
-      return [...rows.values()].filter((r) => r.enabled && want.has(`${r.ownerScopeId}\0${r.id}`));
-    },
-
-    async setEnabled(id, enabled) {
-      const r = rows.get(id);
-      if (r) rows.set(id, { ...r, enabled, updatedAt: Date.now() });
-    },
-
-    async delete(id) {
-      deleted.add(id);
-      rows.delete(id);
-    },
-  };
 }

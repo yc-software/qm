@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { EmbeddingModel } from "./model-overlay.ts";
-import { modelGatewayRequest, type ModelGatewayTransportConfig } from "./provider-endpoints.ts";
-import { providerTurnError } from "../harness/provider-error.ts";
+import { modelGatewayHeaders, modelGatewayRequest, type ModelGatewayTransportConfig } from "./provider-endpoints.ts";
+import { providerTurnError } from "./provider-error.ts";
 import { httpFailure } from "../util/errors.ts";
 
 export interface MemoryEmbedder {
@@ -9,14 +9,16 @@ export interface MemoryEmbedder {
   embed(texts: string[], signal: AbortSignal): Promise<number[][]>;
 }
 
+export const PGVECTOR_MAX_DIMENSIONS = 16_000;
+
 export function unitVector(value: unknown): number[] {
-  if (
-    !Array.isArray(value) ||
-    !value.length ||
-    value.length > 16384 ||
-    !value.every((v) => typeof v === "number" && Number.isFinite(v))
-  ) {
+  if (!Array.isArray(value) || !value.length || !value.every((v) => typeof v === "number" && Number.isFinite(v))) {
     throw new Error("Invalid memory embedding");
+  }
+  if (value.length > PGVECTOR_MAX_DIMENSIONS) {
+    throw new Error(
+      `Memory embedding has ${value.length} dimensions; pgvector stores at most ${PGVECTOR_MAX_DIMENSIONS}`,
+    );
   }
   const norm = Math.hypot(...value);
   if (!Number.isFinite(norm) || norm === 0) throw new Error("Invalid memory embedding norm");
@@ -43,7 +45,10 @@ export function createMemoryEmbedder(
         method: "POST",
         redirect: "error",
         signal,
-        headers: { "content-type": "application/json", ...(routed?.headers ?? { authorization: `Bearer ${key}` }) },
+        headers: {
+          "content-type": "application/json",
+          ...(routed && gateway ? modelGatewayHeaders(gateway, "embedding") : { authorization: `Bearer ${key}` }),
+        },
         body: JSON.stringify({ model: target, input: texts, encoding_format: "float" }),
       });
       if (!response.ok) {

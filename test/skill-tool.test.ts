@@ -1,8 +1,9 @@
+import { testTenant } from "./support/test-tenant.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createToolContext, type ToolContextDeps, type SkillResult } from "../src/tools/primitives.ts";
 import type { Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
-import { scopeId } from "../src/types.ts";
+import { scopeId, personalScope } from "../src/types.ts";
 
 function ctx(useSkill: (name: string, path: string, sandboxId?: string) => Promise<SkillResult>) {
   const calls: string[] = [];
@@ -20,15 +21,16 @@ function ctx(useSkill: (name: string, path: string, sandboxId?: string) => Promi
     },
   };
   const tc = createToolContext({
+    tenant: testTenant,
     sandbox,
     provision: async () => ({ id: "h", rootDir: "/workspace" }) as SandboxHandle,
     useSkill,
     backgroundBroker: backgroundBroker as never,
-    layers: [{ scopeId: scopeId("personal", "U1"), mountPath: "", mode: "rw" }],
+    writableScopeId: scopeId("personal", "U1"),
+    readOnlyScopeIds: [],
     commandPolicy: () => ({ mode: "denylist", rules: [] }),
     authorizeCommand: () => false,
     grantedHandles: [],
-    workspace: {} as never,
     deploy: {} as never,
     acl: {} as never,
     createdBy: "U1",
@@ -82,13 +84,14 @@ test("skill without a materializer reports no file", async () => {
 
 function createToolContextWithout(extra: Partial<ToolContextDeps> = {}) {
   const tc = createToolContext({
+    tenant: testTenant,
     sandbox: {} as unknown as Sandbox,
     provision: async () => ({ id: "h", rootDir: "/workspace" }) as SandboxHandle,
-    layers: [{ scopeId: scopeId("personal", "U1"), mountPath: "", mode: "rw" }],
+    writableScopeId: scopeId("personal", "U1"),
+    readOnlyScopeIds: [],
     commandPolicy: () => ({ mode: "denylist", rules: [] }),
     authorizeCommand: () => false,
     grantedHandles: [],
-    workspace: {} as never,
     deploy: {} as never,
     acl: {} as never,
     createdBy: "U1",
@@ -122,34 +125,37 @@ test("skill discovery pages the current visible catalog with ids, without provis
     provision: async () => {
       throw new Error("must not provision");
     },
-    listSkills: async (source) => skills.filter(({ skill }) => skill.scopeId === (source ?? "personal:U1")),
+    listSkills: async (source) => skills.filter(({ skill }) => skill.scopeId === (source ?? personalScope("U1"))),
   });
   assert.deepEqual(await tc.listSkills(), { sourceScopeId: null, skills: [] });
-  assert.deepEqual(await tc.listSkills("", 0, 2, "personal:someone"), {
-    sourceScopeId: "personal:someone",
+  assert.deepEqual(await tc.listSkills("", 0, 2, personalScope("someone")), {
+    sourceScopeId: personalScope("someone"),
     skills: [0, 1].map((i) => ({
       id: `id-${i}`,
       name: `skill-${i}`,
       description: "General task",
-      source: "personal:someone",
+      source: personalScope("someone"),
     })),
     nextOffset: 2,
   });
-  assert.deepEqual(await tc.listSkills("", 2, 2, "personal:someone"), {
-    sourceScopeId: "personal:someone",
-    skills: [{ id: "id-2", name: "skill-2", description: "Telescope planning", source: "personal:someone" }],
+  assert.deepEqual(await tc.listSkills("", 2, 2, personalScope("someone")), {
+    sourceScopeId: personalScope("someone"),
+    skills: [{ id: "id-2", name: "skill-2", description: "Telescope planning", source: personalScope("someone") }],
   });
-  assert.deepEqual(await tc.listSkills("telescope", 0, 50, "personal:someone"), {
-    sourceScopeId: "personal:someone",
-    skills: [{ id: "id-2", name: "skill-2", description: "Telescope planning", source: "personal:someone" }],
+  assert.deepEqual(await tc.listSkills("telescope", 0, 50, personalScope("someone")), {
+    sourceScopeId: personalScope("someone"),
+    skills: [{ id: "id-2", name: "skill-2", description: "Telescope planning", source: personalScope("someone") }],
   });
   skills[1]!.skill.scopeId = scopeId("personal", "U1");
   const native = await tc.listSkills();
   assert.deepEqual(native, {
     sourceScopeId: null,
-    skills: [{ id: "id-1", name: "skill-1", description: "General task", source: "personal:U1" }],
+    skills: [{ id: "id-1", name: "skill-1", description: "General task", source: personalScope("U1") }],
   });
-  assert.deepEqual(await tc.listSkills("", 0, 100, "personal:missing"), { sourceScopeId: null, skills: [] });
+  assert.deepEqual(await tc.listSkills("", 0, 100, personalScope("missing")), { sourceScopeId: null, skills: [] });
   skills.pop();
-  assert.deepEqual(await tc.listSkills("telescope", 0, 50, "personal:someone"), { sourceScopeId: null, skills: [] });
+  assert.deepEqual(await tc.listSkills("telescope", 0, 50, personalScope("someone")), {
+    sourceScopeId: null,
+    skills: [],
+  });
 });

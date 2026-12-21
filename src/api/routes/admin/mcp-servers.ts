@@ -1,27 +1,38 @@
-// Admin CRUD for registered MCP servers.
-//
-// Registration is deliberately admin-only: a registered server is an outbound
-// HTTP destination every scope's agents can call, so it is governed like a
-// model-provider credential, not like a personal connector.
-
 import {
   isValidMcpServerId,
   type McpApprovalPolicy,
   type McpServer,
+  type McpServerApp,
   type McpServerAuthMode,
 } from "../../../mcp/mcp-server-store.ts";
-import { isAccountType, PROVIDERS } from "../../../connectors/oauth.ts";
-import { discoverOAuth, httpsUrl, parseScopes, type DiscoveredOAuth } from "../../../mcp/oauth-discovery.ts";
+import { isAccountType, oauthCallbackUrl, PROVIDERS } from "../../../connectors/oauth.ts";
+import {
+  discoverOAuth,
+  httpsUrl,
+  parseScopes,
+  registerPublicClient,
+  type DiscoveredOAuth,
+} from "../../../mcp/oauth-discovery.ts";
+import { errMessage } from "../../../util/errors.ts";
 import { sendJson } from "../../http.ts";
 import type { ApiCtx } from "../route.ts";
-import { audit, authorizeAdmin, orgScope } from "../shared.ts";
+import { audit, requireOrgAdmin, isObj, orgScope } from "../shared.ts";
+import { isToolkitId } from "../../../mcp/connector-apps.ts";
 
 const AUTH_MODES: McpServerAuthMode[] = ["none", "bearer", "client-credentials", "oauth-user"];
 const APPROVAL_POLICIES: McpApprovalPolicy[] = ["annotations", "all", "none"];
 
-async function actor(ctx: ApiCtx) {
-  const scope = orgScope(ctx.deps);
-  return authorizeAdmin(ctx, scope);
+function parseApps(value: unknown): McpServerApp[] | null {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return null;
+  const apps = value.map((app): McpServerApp | null => {
+    if (!isObj(app)) return null;
+    const connectUrl = httpsUrl(app.connectUrl);
+    const name = typeof app.name === "string" ? app.name.trim() : "";
+    if (!isToolkitId(app.toolkit) || !name || !connectUrl) return null;
+    return { toolkit: app.toolkit, name, connectUrl };
+  });
+  return apps.every((app) => app !== null) ? apps : null;
 }
 
 function redact(server: McpServer): Omit<McpServer, "bearerToken" | "clientSecret"> & {
@@ -33,10 +44,9 @@ function redact(server: McpServer): Omit<McpServer, "bearerToken" | "clientSecre
 }
 
 export async function getMcpServers(ctx: ApiCtx): Promise<void> {
-  const authorized = await actor(ctx);
+  const authorized = await requireOrgAdmin(ctx);
   if (!authorized) return;
-  if (!ctx.deps.mcpServers) return sendJson(ctx.res, 404, { error: "not_found" });
-  audit(ctx.deps, {
+  audit(ctx, {
     principalId: authorized.id,
     action: "mcp-servers.read",
     resource: "mcp-servers",
@@ -45,20 +55,21 @@ export async function getMcpServers(ctx: ApiCtx): Promise<void> {
   const servers = await ctx.deps.mcpServers.list();
   return sendJson(ctx.res, 200, {
     servers: servers.map(redact),
-    tools: ctx.deps.mcpToolService?.toolDefs().map(({ name, serverId, description, readOnly, needsApproval }) => ({
-      name,
-      serverId,
-      description,
-      readOnly,
-      needsApproval,
-    })),
+    tools: (await ctx.deps.mcpToolService.toolDefs())?.map(
+      ({ name, serverId, description, readOnly, needsApproval }) => ({
+        name,
+        serverId,
+        description,
+        readOnly,
+        needsApproval,
+      }),
+    ),
   });
 }
 
 export async function putMcpServer(ctx: ApiCtx): Promise<void> {
-  const authorized = await actor(ctx);
+  const authorized = await requireOrgAdmin(ctx);
   if (!authorized) return;
-  if (!ctx.deps.mcpServers) return sendJson(ctx.res, 404, { error: "not_found" });
   const id = ctx.params.id ?? "";
   if (!isValidMcpServerId(id)) {
     return sendJson(ctx.res, 400, {
@@ -66,7 +77,12 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
       message: "id must be 2-40 chars: lowercase letters, digits, hyphens, starting with a letter",
     });
   }
-  const b = ctx.body as Partial<McpServer> & { validate?: boolean };
+  const body = ctx.body as Partial<McpServer> & { validate?: boolean };
+  const existing = await ctx.deps.mcpServers.get(id);
+  const b: typeof body = {
+    ...existing,
+    ...Object.fromEntries(Object.entries(body).filter(([, v]) => v != null && v !== "")),
+  };
   const url = typeof b.url === "string" ? b.url.trim() : "";
   let parsed: URL;
   try {
@@ -83,12 +99,14 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
       message: "url must not carry credentials, query, or fragment",
     });
   }
-  const auth = (b.auth ?? "none") as McpServerAuthMode;
+  let discovered: DiscoveredOAuth | undefined;
+  const discover = async () => (discovered ??= await discoverOAuth(parsed));
+  const probe = !b.auth && !existing && b.validate !== false && parsed.protocol === "https:";
+  const auth = (b.auth ?? (probe && (await discover()).authorize ? "oauth-user" : "none")) as McpServerAuthMode;
   if (!AUTH_MODES.includes(auth)) {
     return sendJson(ctx.res, 400, { error: "bad_request", message: `auth must be one of ${AUTH_MODES.join(", ")}` });
   }
-  const existing = await ctx.deps.mcpServers.get(id);
-  const approval = b.approval ?? existing?.approval ?? "annotations";
+  const approval = b.approval ?? "annotations";
   if (!APPROVAL_POLICIES.includes(approval)) {
     return sendJson(ctx.res, 400, {
       error: "bad_request",
@@ -96,8 +114,8 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
     });
   }
   const oauthUser = auth === "oauth-user";
-  const catalog = (b.catalog ?? existing?.catalog) === true;
-  const attestActor = (b.attestActor ?? existing?.attestActor) === true;
+  const catalog = b.catalog === true;
+  const attestActor = b.attestActor === true;
   if ((catalog || attestActor) && oauthUser) {
     return sendJson(ctx.res, 400, {
       error: "bad_request",
@@ -107,7 +125,7 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
   if (oauthUser && PROVIDERS[id]) {
     return sendJson(ctx.res, 400, { error: "bad_request", message: `id ${id} is reserved by a built-in connector` });
   }
-  const credentialScope = oauthUser ? "per-user" : (b.credentialScope ?? existing?.credentialScope ?? "shared");
+  const credentialScope = oauthUser ? "per-user" : (b.credentialScope ?? "shared");
   if (credentialScope !== "shared" && credentialScope !== "per-user") {
     return sendJson(ctx.res, 400, { error: "bad_request", message: "credentialScope must be shared or per-user" });
   }
@@ -121,7 +139,21 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
         "attestActor requires catalog, shared credentials, and bearer or client-credentials auth, so only QM can assert the person",
     });
   }
-  const credentialHost = b.credentialHost ?? existing?.credentialHost ?? (oauthUser ? parsed.hostname : undefined);
+  const attestAudience = body.attestAudience ?? (attestActor ? existing?.attestAudience : undefined) ?? "personal";
+  if (attestAudience !== "personal" && attestAudience !== "any") {
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "attestAudience must be personal or any" });
+  }
+  if (attestAudience === "any" && !attestActor) {
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "attestAudience any requires attestActor" });
+  }
+  const apps = parseApps(b.apps);
+  if (!apps) {
+    return sendJson(ctx.res, 400, {
+      error: "bad_request",
+      message: "apps must be a list of { toolkit, name, connectUrl (HTTPS) }",
+    });
+  }
+  const credentialHost = b.credentialHost ?? (oauthUser ? parsed.hostname : undefined);
   if (
     oauthUser &&
     typeof credentialHost === "string" &&
@@ -139,9 +171,9 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
       return sendJson(ctx.res, 400, { error: "bad_request", message: `${field} must be an HTTPS URL` });
     }
   }
-  let oauthAuthorizeUrl = httpsUrl(b.oauthAuthorizeUrl) ?? (oauthUser ? existing?.oauthAuthorizeUrl : undefined);
-  let oauthTokenUrl = httpsUrl(b.oauthTokenUrl) ?? (oauthUser ? existing?.oauthTokenUrl : undefined);
-  const credentialAccountType = b.credentialAccountType ?? existing?.credentialAccountType ?? "default";
+  let oauthAuthorizeUrl = httpsUrl(b.oauthAuthorizeUrl);
+  let oauthTokenUrl = httpsUrl(b.oauthTokenUrl);
+  const credentialAccountType = b.credentialAccountType ?? "default";
   if (!isAccountType(credentialAccountType)) {
     return sendJson(ctx.res, 400, {
       error: "bad_request",
@@ -158,21 +190,13 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
   ) {
     return sendJson(ctx.res, 400, { error: "bad_request", message: "per-user credentials require a credentialHost" });
   }
-  if (
-    credentialScope === "per-user" &&
-    parsed.protocol !== "https:" &&
-    !["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname)
-  ) {
-    return sendJson(ctx.res, 400, {
-      error: "bad_request",
-      message: "per-user credentials require HTTPS (except loopback)",
-    });
+  if (credentialScope === "per-user" && parsed.protocol !== "https:") {
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "per-user credentials require HTTPS" });
   }
-  let discovered: DiscoveredOAuth | undefined;
   if (oauthUser && (!oauthAuthorizeUrl || !oauthTokenUrl)) {
-    discovered = await discoverOAuth(parsed);
-    oauthAuthorizeUrl ??= discovered.authorize;
-    oauthTokenUrl ??= discovered.token;
+    const found = await discover();
+    oauthAuthorizeUrl ??= found.authorize;
+    oauthTokenUrl ??= found.token;
   }
   const server: McpServer = {
     id,
@@ -181,27 +205,30 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
     auth,
     credentialScope,
     ...(credentialScope === "per-user" ? { credentialHost, credentialAccountType } : {}),
-    ...(auth === "bearer"
-      ? { bearerToken: typeof b.bearerToken === "string" && b.bearerToken ? b.bearerToken : existing?.bearerToken }
-      : {}),
+    ...(auth === "bearer" ? { bearerToken: b.bearerToken } : {}),
     ...(oauthUser
       ? {
-          clientId: typeof b.clientId === "string" && b.clientId ? b.clientId.trim() : existing?.clientId,
+          clientId: typeof b.clientId === "string" ? b.clientId.trim() : undefined,
           oauthAuthorizeUrl,
           oauthTokenUrl,
-          oauthScopes: parseScopes(b.oauthScopes) ?? existing?.oauthScopes ?? discovered?.scopes ?? [],
+          oauthScopes: parseScopes(b.oauthScopes) ?? discovered?.scopes ?? [],
         }
       : {}),
     ...(auth === "client-credentials"
       ? {
-          clientId: typeof b.clientId === "string" && b.clientId ? b.clientId : existing?.clientId,
-          clientSecret: typeof b.clientSecret === "string" && b.clientSecret ? b.clientSecret : existing?.clientSecret,
+          clientId: b.clientId,
+          clientSecret: b.clientSecret,
         }
       : {}),
+    ...(existing?.tools ? { tools: existing.tools } : {}),
+    ...(existing?.about ? { about: existing.about } : {}),
+    ...(existing?.instructions ? { instructions: existing.instructions } : {}),
     ...(approval === "annotations" ? {} : { approval }),
     ...(catalog ? { catalog } : {}),
     ...(attestActor ? { attestActor } : {}),
-    readOnly: b.readOnly !== false,
+    ...(attestAudience === "any" ? { attestAudience } : {}),
+    ...(apps.length ? { apps } : {}),
+    readOnly: b.readOnly === true,
     enabled: b.enabled !== false,
     updatedAt: Date.now(),
     updatedBy: authorized.id,
@@ -215,27 +242,40 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
       message: "client-credentials auth requires clientId and clientSecret",
     });
   }
+  const callbacks = [...new Set([ctx.deps.publicUrl, ctx.deps.portalUrl].filter((u): u is string => !!u))].map((base) =>
+    oauthCallbackUrl(base, id),
+  );
+  if (oauthUser && !server.clientId && callbacks.length) {
+    const found = await discover();
+    if (found.registrable)
+      server.clientId = await registerPublicClient(found.registrable, callbacks).catch(
+        (e) => void found.errors.push(`dynamic registration: ${errMessage(e)}`),
+      );
+  }
   if (oauthUser && (!server.clientId || !server.oauthAuthorizeUrl || !server.oauthTokenUrl)) {
     return sendJson(ctx.res, 400, {
       error: "bad_request",
       message:
-        "oauth-user auth requires clientId plus HTTPS oauthAuthorizeUrl and oauthTokenUrl, or OAuth metadata to discover them" +
+        "oauth-user auth needs a clientId when the server offers no dynamic client registration, plus HTTPS oauthAuthorizeUrl and oauthTokenUrl, or OAuth metadata to discover them" +
         (discovered?.errors.length ? ` (discovery: ${discovered.errors.join("; ")})` : ""),
     });
   }
   let toolNames: string[] | undefined;
   if (b.validate !== false && !oauthUser && ctx.deps.mcpToolService) {
     try {
-      toolNames = await ctx.deps.mcpToolService.probe(server, authorized.id);
+      const listing = await ctx.deps.mcpToolService.probe(server, authorized.id);
+      toolNames = listing.tools.map((t) => t.name);
+      server.about = listing.about;
+      server.instructions = listing.instructions;
     } catch (e) {
       return sendJson(ctx.res, 400, {
         error: "unreachable",
-        message: `tools/list against ${parsed.host} failed: ${e instanceof Error ? e.message : String(e)}`,
+        message: `tools/list against ${parsed.host} failed: ${errMessage(e)}`,
       });
     }
   }
   await ctx.deps.mcpServers.put(server);
-  audit(ctx.deps, {
+  audit(ctx, {
     principalId: authorized.id,
     action: "mcp-servers.update",
     resource: id,
@@ -245,13 +285,12 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
 }
 
 export async function deleteMcpServer(ctx: ApiCtx): Promise<void> {
-  const authorized = await actor(ctx);
+  const authorized = await requireOrgAdmin(ctx);
   if (!authorized) return;
-  if (!ctx.deps.mcpServers) return sendJson(ctx.res, 404, { error: "not_found" });
   const id = ctx.params.id ?? "";
   if (!(await ctx.deps.mcpServers.get(id))) return sendJson(ctx.res, 404, { error: "not_found" });
   await ctx.deps.mcpServers.delete(id);
-  audit(ctx.deps, {
+  audit(ctx, {
     principalId: authorized.id,
     action: "mcp-servers.delete",
     resource: id,

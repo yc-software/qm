@@ -1,3 +1,4 @@
+import { testTenant } from "./support/test-tenant.ts";
 import { SandboxProvisionCleanupError, cleanupFailedProvision } from "../src/sandbox/sandbox.ts";
 import { createTurnSandboxes, type TurnSandboxContext } from "../src/core/orchestrator/sandboxes.ts";
 import { fakeSprites } from "./support/auto-fake-sprites.ts";
@@ -8,18 +9,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "./support/build-app.ts";
 import type { Config } from "../src/config.ts";
-import { createAgentTools, type ToolContextRef } from "../src/harness/agent-tools.ts";
+import { createAgentTools, type ToolContextRef } from "../src/agent/agent-tools.ts";
 import { createToolContext, type ToolContext, type ToolContextDeps } from "../src/tools/primitives.ts";
-import { scopeId, type TurnRequest, type WorkspaceLayer } from "../src/types.ts";
+import { scopeId, type TurnRequest, personalScope } from "../src/types.ts";
 import type { Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
 import { testConfig } from "./support/test-config.ts";
+import type { NewItem } from "../src/sessions/items.ts";
 
 const scopedHandle: SandboxHandle = { id: "scoped-box", rootDir: "/workspace" };
 const scratchHandle: SandboxHandle = { id: "scratch-box", rootDir: "/workspace", scratch: true };
 
 function routingCtx(extra: Partial<ToolContextDeps> = {}) {
   const calls = { provision: 0, scratch: 0, ranOn: [] as string[] };
-  const layers: WorkspaceLayer[] = [{ scopeId: scopeId("personal", "U1"), mountPath: "", mode: "rw" }];
   const sandbox = {
     async run(handle: SandboxHandle) {
       calls.ranOn.push(handle.id);
@@ -27,6 +28,7 @@ function routingCtx(extra: Partial<ToolContextDeps> = {}) {
     },
   } as unknown as Sandbox;
   const ctx = createToolContext({
+    tenant: testTenant,
     sandbox,
     provision: async () => {
       calls.provision++;
@@ -36,11 +38,11 @@ function routingCtx(extra: Partial<ToolContextDeps> = {}) {
       calls.scratch++;
       return scratchHandle;
     },
-    layers,
+    writableScopeId: scopeId("personal", "U1"),
+    readOnlyScopeIds: [],
     commandPolicy: () => ({ mode: "denylist", rules: [] }),
     authorizeCommand: () => false,
     grantedHandles: [],
-    workspace: {} as never,
     deploy: {} as never,
     acl: {} as never,
     createdBy: "U1",
@@ -55,6 +57,8 @@ test("execute routes scratch:true to the scratch box and default to the scoped b
   assert.deepEqual({ ...calls }, { provision: 1, scratch: 0, ranOn: ["scoped-box"] });
   await ctx.execute("echo hi", { scratch: true });
   assert.deepEqual({ ...calls }, { provision: 1, scratch: 1, ranOn: ["scoped-box", "scratch-box"] });
+  await assert.rejects(ctx.execute("echo hi", { scratch: true, sandboxId: "box" }), /one computer/);
+  assert.deepEqual(calls.ranOn, ["scoped-box", "scratch-box"]);
 });
 
 test("execute scratch:true without a wired scratch path fails loudly, never silently scoped", async () => {
@@ -65,10 +69,12 @@ test("execute scratch:true without a wired scratch path fails loudly, never sile
 function sinkToolContext() {
   const seen: Array<{ command: string; opts: unknown }> = [];
   const tc = {
+    scratchAvailable: true,
     async execute(command: string, opts?: unknown) {
       seen.push({ command, opts });
       return { stdout: `ran ${command}`, stderr: "", code: 0, timedOut: false };
     },
+    skill: async () => ({ content: null, sourceScopeId: null }),
   } as unknown as ToolContext;
   return { tc, seen };
 }
@@ -93,7 +99,6 @@ test("scope defaults to the durable scoped box; scratch is an explicit opt-in", 
     "timeout_seconds",
     "credentials",
     "scope",
-    "durable",
     "retrySafe",
   ]);
 
@@ -113,47 +118,27 @@ test("scope defaults to the durable scoped box; scratch is an explicit opt-in", 
   await call(execute, {
     command: "echo hi",
     scope: "scoped",
-    durable: true,
     timeout_seconds: 9,
     purpose: "Run test command",
   });
   assert.deepEqual(seen.at(-1)!.opts, { timeoutSeconds: 9 });
 });
 
-test("unsupported scope/durable pairings return a crisp [error] without executing", async () => {
-  const { tc, seen } = sinkToolContext();
-  const [execute] = createAgentTools({ current: tc });
-
-  const e1 = textOf(
-    await call(execute, { command: "echo hi", scope: "scratch", durable: true, purpose: "Run test command" }),
-  );
-  assert.match(e1, /\[error\] a scratch box cannot be made durable yet/);
-
-  const e2 = textOf(
-    await call(execute, { command: "echo hi", scope: "scoped", durable: false, purpose: "Run test command" }),
-  );
-  assert.match(e2, /\[error\] the scoped computer is always durable today/);
-
-  assert.equal(seen.length, 0, "invalid pairings never reach the sandbox");
-});
-
 test("the tool_call/tool_result entries record which box ran the command", async () => {
-  const emitted: Array<{ type: string; payload: { tool?: string; scope?: string } }> = [];
+  const emitted: string[] = [];
   const { tc } = sinkToolContext();
   const ref: ToolContextRef = {
     current: tc,
-    emit: (e) => {
-      emitted.push(e as never);
+    emit: async (item) => {
+      emitted.push(`${item.kind}:${String(item.body?.scope)}`);
+      return undefined;
     },
     scopeLabel: scopeId("personal", "U1"),
   };
   const [execute] = createAgentTools(ref);
   await call(execute, { command: "echo hi", scope: "scratch", purpose: "Run test command" });
   await call(execute, { command: "echo hi", purpose: "Run test command" });
-  assert.deepEqual(
-    emitted.map((e) => `${e.type}:${e.payload.scope}`),
-    ["tool_call:scratch", "tool_result:scratch", "tool_call:scoped", "tool_result:scoped"],
-  );
+  assert.deepEqual(emitted, ["ToolCall:scratch", "ToolResult:scratch", "ToolCall:scoped", "ToolResult:scoped"]);
 });
 
 async function freshApp(extra: Partial<Config> = {}) {
@@ -162,8 +147,8 @@ async function freshApp(extra: Partial<Config> = {}) {
     ...extra,
   });
   const built = buildApp(config);
-  const computer = await built.sandboxResources.create("U1", "personal:U1", "sprites", "scoped");
-  await built.sandboxResources.setDefault("U1", "personal:U1", computer.id);
+  const computer = await built.sandboxResources.create("U1", personalScope("U1"), "sprites", "scoped");
+  await built.sandboxResources.setDefault("U1", personalScope("U1"), computer.id);
   return built;
 }
 
@@ -256,7 +241,7 @@ test("execute exposes only requested keychain environment values to one command"
   assert.equal(scopedHandle.env, undefined, "command credentials never mutate SandboxHandle");
 });
 
-test("execute rejects unavailable, conflicting, and reached credential requests", async () => {
+test("execute rejects unavailable and conflicting credential requests", async () => {
   const { ctx } = routingCtx({
     commandCredentials: [
       { handle: "kc_one12345678", env: [{ key: "TOKEN", value: "one" }] },
@@ -268,10 +253,6 @@ test("execute rejects unavailable, conflicting, and reached credential requests"
   await assert.rejects(
     ctx.execute("true", { credentials: ["kc_one12345678", "kc_two12345678"] }),
     /conflicting environment key/,
-  );
-  await assert.rejects(
-    ctx.execute("true", { reachTarget: "#other", credentials: ["kc_one12345678"] }),
-    /scoped or scratch computers/,
   );
 });
 
@@ -304,28 +285,9 @@ test("execute refuses a credential that would override the computer's own enviro
   assert.equal(ran, 1);
 });
 
-test("execute schema lists exact command credential handles", async () => {
-  const { tc, seen } = sinkToolContext();
-  const [execute] = createAgentTools({ current: tc }, { commandCredentialHandles: ["kc_github12345"] });
-  assert.deepEqual(schemaProps(execute!), [
-    "command",
-    "background",
-    "sandbox_id",
-    "purpose",
-    "timeout_seconds",
-    "credentials",
-    "scope",
-    "durable",
-    "retrySafe",
-  ]);
-
-  await call(execute, { command: "gh api user", credentials: ["kc_github12345"], purpose: "Run test command" });
-  assert.deepEqual(seen.at(-1)?.opts, { credentials: ["kc_github12345"] });
-});
-
 test("execute masks credential output before model delivery, screening, and transcript logging", async () => {
   const secret = "execution-secret-123456";
-  const emitted: unknown[] = [];
+  const emitted: NewItem[] = [];
   const screened: unknown[] = [];
   const { ctx } = routingCtx({
     sandbox: {
@@ -335,20 +297,18 @@ test("execute masks credential output before model delivery, screening, and tran
     } as unknown as Sandbox,
     commandCredentials: [{ handle: "kc_test123456", env: [{ key: "TOKEN", value: secret }] }],
   });
-  const [execute] = createAgentTools(
-    {
-      current: ctx,
-      scopeLabel: scopeId("personal", "U1"),
-      emit: async (entry) => {
-        emitted.push(entry);
-      },
-      screenToolResult: async (input) => {
-        screened.push(input);
-        return { outcome: "allow" };
-      },
+  const [execute] = createAgentTools({
+    current: ctx,
+    scopeLabel: scopeId("personal", "U1"),
+    emit: async (entry) => {
+      emitted.push(entry);
+      return undefined;
     },
-    { commandCredentialHandles: ["kc_test123456"] },
-  );
+    screenToolResult: async (input) => {
+      screened.push(input);
+      return { outcome: "allow" };
+    },
+  });
   const result = await call(execute, {
     command: "diagnose",
     credentials: ["kc_test123456"],
@@ -360,12 +320,7 @@ test("execute masks credential output before model delivery, screening, and tran
   assert.match(textOf(result), /<redacted:credential>/);
   assert.match(textOf(result), /exit 0/);
   assert.equal(screened.length, 1);
-  assert.ok(
-    emitted.some((entry) => {
-      const e = entry as { type?: string; payload?: { isError?: boolean; code?: number } };
-      return e.type === "tool_result" && e.payload?.isError === false && e.payload?.code === 0;
-    }),
-  );
+  assert.ok(emitted.some((item) => item.kind === "ToolResult" && item.isError === false && item.body?.code === 0));
 });
 
 test("execute checks only the current execution environment, including inherited credentials", async () => {
@@ -408,7 +363,7 @@ test("execute replaces credential-bearing provider errors without retaining the 
 
 test("execute records a safe provider-error result for native replay", async () => {
   const secret = "provider-secret-12345";
-  const entries: unknown[] = [];
+  const entries: NewItem[] = [];
   const { ctx } = routingCtx({
     provision: async () => ({ ...scopedHandle, env: { TOKEN: secret } }),
     sandbox: {
@@ -422,12 +377,13 @@ test("execute records a safe provider-error result for native replay", async () 
     scopeLabel: scopeId("personal", "U1"),
     emit: async (entry) => {
       entries.push(entry);
+      return undefined;
     },
   });
   const result = await call(execute, { command: "diagnose", purpose: "Run test command" });
   assert.match(textOf(result), /<redacted:credential>/);
   assert.ok(!JSON.stringify({ result, entries }).includes(secret));
-  assert.ok(entries.some((entry) => (entry as { type?: string }).type === "tool_result"));
+  assert.ok(entries.some((item) => item.kind === "ToolResult"));
 });
 
 test("execute respects secret metadata even for configuration-named credentials", async () => {
@@ -492,33 +448,31 @@ test("scratch credentials are selected per command and masked before returning",
   assert.equal(environments[1]?.TOKEN, undefined);
 });
 
-function turnBoxes(sandbox: Partial<Sandbox>, transferId = "turn-a") {
+function turnBoxes(sandbox: Partial<Sandbox>, transferId = "turn-a", actorId = "U1") {
   const events: import("../src/audit/audit-log.ts").AuditEvent[] = [];
   const errors: unknown[] = [];
   const boxes = createTurnSandboxes({
     deps: {
       sandbox,
-      auditLog: { record: (event: import("../src/audit/audit-log.ts").AuditEvent) => events.push(event) },
+      auditLog: { record: (_t: unknown, event: import("../src/audit/audit-log.ts").AuditEvent) => events.push(event) },
       errors: { record: (...args: unknown[]) => errors.push(args) },
     },
     input: { runId: "run-1" },
-    actor: { id: "U1" },
+    actor: { id: actorId },
     session: { id: "session-1" },
     transferId,
     scopeId: scopeId("channel", "C1"),
     memoryScopeId: scopeId("channel", "C1"),
     connectorEnv: { AGENT_API_TOKEN: "scope-capability" },
     resolution: {
-      layers: [
-        { scopeId: scopeId("channel", "C1"), mode: "rw", mountPath: "" },
-        { scopeId: scopeId("org", "global"), mode: "ro", mountPath: "global" },
-      ],
+      writableScopeId: scopeId("channel", "C1"),
+      readOnlyScopeIds: [scopeId("org", "global")],
     },
   } as unknown as TurnSandboxContext);
   return { boxes, events, errors };
 }
 
-test("scratch provisioning is singleflight within a turn and isolated across turns", async () => {
+test("scratch provisioning is singleflight within a turn and isolated across turns and people", async () => {
   const provisions: Parameters<Sandbox["provision"]>[] = [];
   const releases: Parameters<Sandbox["teardown"]>[] = [];
   const sandbox: Partial<Sandbox> = {
@@ -532,7 +486,7 @@ test("scratch provisioning is singleflight within a turn and isolated across tur
     },
   };
   const first = turnBoxes(sandbox);
-  const second = turnBoxes(sandbox, "turn-b");
+  const second = turnBoxes(sandbox, "turn-b", "U2");
   const [a, b, c] = await Promise.all([
     first.boxes.provisionScratch(),
     first.boxes.provisionScratch(),
@@ -541,16 +495,20 @@ test("scratch provisioning is singleflight within a turn and isolated across tur
   assert.equal(a, b);
   assert.notEqual(a.id, c.id);
   assert.equal(provisions.length, 2);
-  for (const [layers, opts] of provisions) {
-    assert.deepEqual(
-      layers.map((layer) => layer.mountPath),
-      ["global"],
-    );
+  for (const [owner, opts] of provisions) {
+    assert.equal(owner, scopeId("channel", "C1"));
     assert.deepEqual(opts?.env, { AGENT_API_TOKEN: "scope-capability" });
   }
   await first.boxes.reclaimBox();
+  assert.deepEqual(
+    releases.map(([handle]) => handle.id),
+    [a.id],
+  );
   await second.boxes.reclaimBox();
-  assert.equal(releases.length, 2);
+  assert.deepEqual(
+    releases.map(([handle]) => handle.id),
+    [a.id, c.id],
+  );
   assert.ok(releases.every(([, opts]) => opts?.destroy === true));
   assert.deepEqual(
     first.events.map((event) => event.action),
@@ -580,7 +538,6 @@ test("reclaim waits for in-flight scratch creation before destroying its handle"
   ready.resolve(scratchHandle);
   await Promise.all([provision, reclaim]);
   assert.deepEqual(destroyed, [scratchHandle.id]);
-  assert.equal(boxes.scratchBox.handle, null);
 });
 
 test("scratch destruction failures keep their cause and retain the handle for retry", async () => {
@@ -606,7 +563,7 @@ test("scratch destruction failures keep their cause and retain the handle for re
     return true;
   });
   assert.equal(attempts, 3);
-  assert.equal(boxes.scratchBox.handle, scratchHandle);
+  assert.equal(await boxes.provisionScratch(), scratchHandle);
   assert.equal(events.filter((event) => event.action === "sandbox.scratch.release_failed").length, 1);
   assert.equal(events.filter((event) => event.action === "sandbox.scratch.released").length, 0);
   assert.equal(
@@ -616,7 +573,9 @@ test("scratch destruction failures keep their cause and retain the handle for re
   assert.equal(errors.length, 1);
   fail = false;
   await boxes.reclaimBox();
-  assert.equal(boxes.scratchBox.handle, null);
+  assert.equal(attempts, 4);
+  await boxes.reclaimBox();
+  assert.equal(attempts, 4);
 });
 
 test("failed scratch provisioning is audited with its error and can retry", async () => {
@@ -669,14 +628,12 @@ for (const recovers of [true, false]) {
       return true;
     });
     await assert.rejects(boxes.provisionScratch(), /cleanup is still pending/);
-    assert.equal(boxes.scratchBox.handle, null);
-    assert.equal(boxes.scratchBox.pending?.id, partial.id);
     if (recovers) await boxes.reclaimBox();
     else await assert.rejects(boxes.reclaimBox(), /Disposable sandbox destruction failed/);
     const failure = events.find((event) => event.action === "sandbox.scratch.provision_failed")!;
     assert.equal(JSON.parse(failure.detail!).sandboxId, partial.id);
     assert.equal(JSON.parse(failure.detail!).backend, "local");
     assert.equal(events.at(-1)?.action, `sandbox.scratch.${recovers ? "released" : "release_failed"}`);
-    assert.equal(boxes.scratchBox.pending === null, recovers);
+    await assert.rejects(boxes.provisionScratch(), recovers ? /initialization failed/ : /cleanup is still pending/);
   });
 }

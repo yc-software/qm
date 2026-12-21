@@ -25,8 +25,10 @@ import {
   GovernorUndecided,
   supersedeGoal,
   type GoalInbox,
-} from "../src/harness/goal.ts";
-import { createGrindMeter, grindState, meterGrindCall } from "../src/harness/grind.ts";
+  createGrindMeter,
+  grindState,
+  meterGrindCall,
+} from "../src/agent/goal.ts";
 
 test("createGoalRecord validates and normalizes", () => {
   const goal = createGoalRecord({ objective: "  get the tests green  " });
@@ -85,40 +87,32 @@ test("enforceGoal keeps prompting while the goal is active and stops the moment 
   const goal = createGoalRecord({ objective: "do it" });
   const meter = createGrindMeter();
   let prompts = 0;
-  const result = await enforceGoal({
+  await enforceGoal({
     goal,
     meter,
-    outcome: "ok",
-    ok: "ok",
     blocked: () => false,
-    beforePrompt: () => {},
     prompt: async () => {
       prompts++;
       if (prompts === 3) goal.status = "complete";
-      return "ok";
+      return true;
     },
   });
   assert.equal(prompts, 3);
-  assert.equal(result, "ok");
 });
 
 test("enforceGoal never waives an active goal, even when the agent does nothing", async () => {
   const goal = createGoalRecord({ objective: "impossible" });
   let prompts = 0;
-  const result = await enforceGoal({
+  await enforceGoal({
     goal,
     meter: createGrindMeter(),
-    outcome: "ok",
-    ok: "ok",
     blocked: () => prompts >= 50,
-    beforePrompt: () => {},
     prompt: async () => {
       prompts++;
-      return "ok";
+      return true;
     },
   });
   assert.equal(prompts, 50, "only an external blocker (user stop, approval, wall clock) ends the loop");
-  assert.equal(result, "ok");
   assert.equal(goal.status, "active");
 });
 
@@ -130,13 +124,11 @@ test("enforceGoal sends exactly one wind-down prompt when the token cap is spent
   await enforceGoal({
     goal,
     meter,
-    outcome: "ok",
-    ok: "ok",
     blocked: () => false,
-    beforePrompt: (note) => {
+    prompt: async (note) => {
       notes.push(note);
+      return true;
     },
-    prompt: async () => "ok",
   });
   assert.equal(notes.length, 1);
   assert.match(notes[0]!, /token cap is exhausted/);
@@ -149,13 +141,10 @@ test("enforceGoal never waives a floor for idle rounds: an idle agent keeps bein
   await enforceGoal({
     goal,
     meter: createGrindMeter(),
-    outcome: "ok",
-    ok: "ok",
     blocked: () => prompts >= 40,
-    beforePrompt: () => {},
     prompt: async () => {
       prompts++;
-      return "ok";
+      return true;
     },
   });
   assert.equal(prompts, 40);
@@ -167,13 +156,10 @@ test("enforceGoal leaves a paused goal alone, even with an unmet floor", async (
   await enforceGoal({
     goal,
     meter: createGrindMeter(),
-    outcome: "ok",
-    ok: "ok",
     blocked: () => false,
-    beforePrompt: () => {},
     prompt: async () => {
       prompts++;
-      return "ok";
+      return true;
     },
   });
   assert.equal(prompts, 0);
@@ -185,13 +171,10 @@ test("enforceGoal respects external blockers (approval pause, abort)", async () 
   await enforceGoal({
     goal,
     meter: createGrindMeter(),
-    outcome: "ok",
-    ok: "ok",
     blocked: () => true,
-    beforePrompt: () => {},
     prompt: async () => {
       prompts++;
-      return "ok";
+      return true;
     },
   });
   assert.equal(prompts, 0);
@@ -276,13 +259,11 @@ test("enforceGoal enforces the token cap even while the floor is unmet", async (
   await enforceGoal({
     goal,
     meter: createGrindMeter(),
-    outcome: "ok",
-    ok: "ok",
     blocked: () => false,
-    beforePrompt: (note) => {
+    prompt: async (note) => {
       notes.push(note);
+      return true;
     },
-    prompt: async () => "ok",
   });
   assert.equal(notes.length, 1);
   assert.match(notes[0]!, /token cap is exhausted/);
@@ -326,6 +307,15 @@ test("floor cap policy: unmet floor holds the cap open in one-minute rechecks", 
   assert.equal(h.policy.raceCapMs(), GOAL_FLOOR_RECHECK_MS);
   h.advance(3_600_000);
   assert.equal(h.policy.extendMs(), GOAL_FLOOR_RECHECK_MS, "an hour in, the floor still owed time keeps extending");
+});
+
+test("floor cap policy: time left is unknown without a cap or while a floor is owed", () => {
+  assert.equal(policyHarness({ goal: null, capMs: 0 }).policy.timeLeftMs(), undefined);
+  const owed = policyHarness({ goal: createGoalRecord({ objective: "grind", floor: { minMs: 120_000 } }) });
+  assert.equal(owed.policy.timeLeftMs(), undefined);
+  const plain = policyHarness({ goal: null, capMs: 600_000 });
+  plain.advance(700_000);
+  assert.equal(plain.policy.timeLeftMs(), 0);
 });
 
 test("floor cap policy: a sole time floor grants the cap from the exact floor deadline", () => {
@@ -406,6 +396,8 @@ test("governGoal parses the verdict, treats a non-verdict as no decision, and ga
   assert.equal(goal.status, "active");
   assert.equal(applyGovernorVerdict(goal, pause).verdict, "pause");
   assert.equal(goal.status, "paused");
+  assert.equal(goal.pauseReason, "which account?");
+  assert.equal(goal.governor, undefined, "the pause reason is stored once");
   assert.equal(
     (await judged('{"verdict": "complete", "reasons": "x"}', { trigger: "checkpoint" })).verdict,
     "continue",
@@ -424,7 +416,8 @@ test("governGoal parses the verdict, treats a non-verdict as no decision, and ga
 });
 
 test("enforceGoal checks in with the governor every few rounds, steps back, then pauses for the user", async () => {
-  const goal = createGoalRecord({ objective: "deploy to styleup" });
+  let clock = 1_000;
+  const goal = createGoalRecord({ objective: "deploy to styleup", now: clock });
   const verdicts: GovernorVerdict[] = [
     { verdict: "step_back", reasons: "waiting on the same approval for 3 rounds" },
     { verdict: "pause", reasons: "Approve the StyleUp request in Slack?" },
@@ -433,13 +426,11 @@ test("enforceGoal checks in with the governor every few rounds, steps back, then
   const notes: string[] = [];
   await enforceGoal({
     goal,
-    meter: createGrindMeter(),
-    outcome: "ok",
-    ok: "ok",
+    meter: createGrindMeter(clock),
     blocked: () => notes.length > 20,
-    beforePrompt: () => {},
-    prompt: async (note) => (notes.push(note), "ok"),
+    prompt: async (note) => ((clock += 60_000), notes.push(note), true),
     govern: async (previous) => (seenPrevious.push(previous), verdicts.shift()!),
+    now: () => clock,
   });
   const n = GOAL_GOVERNOR_ROUNDS;
   assert.equal(notes.length, 2 * n + 1, "a checkpoint every N rounds, then one pause prompt");
@@ -448,6 +439,7 @@ test("enforceGoal checks in with the governor every few rounds, steps back, then
   assert.match(notes[2 * n]!, /governor paused this goal[\s\S]*Approve the StyleUp request/);
   assert.equal(goal.status, "paused");
   assert.equal(goal.pauseReason, "Approve the StyleUp request in Slack?");
+  assert.equal(goal.activeMs, 2 * n * 60_000, "active time before governor pause is banked");
   assert.deepEqual(seenPrevious, [
     undefined,
     { verdict: "step_back", reasons: "waiting on the same approval for 3 rounds" },
@@ -465,11 +457,8 @@ test("enforceGoal also checks in after 30 minutes of work, and a failing governo
   await enforceGoal({
     goal,
     meter: createGrindMeter(),
-    outcome: "ok",
-    ok: "ok",
     blocked: () => rounds >= 2,
-    beforePrompt: () => {},
-    prompt: async () => ((clock += 31 * 60_000), rounds++, "ok"),
+    prompt: async () => ((clock += 31 * 60_000), rounds++, true),
     govern: async () => {
       checks++;
       throw new Error("judge down");
@@ -513,11 +502,8 @@ test("a goal message that arrives mid-turn replaces the running goal at the next
   await enforceGoal({
     goal,
     meter: createGrindMeter(1_000),
-    outcome: "ok",
-    ok: "ok",
     blocked: () => goal.status !== "active" || notes.length >= GOAL_GOVERNOR_ROUNDS + 2,
-    beforePrompt: () => {},
-    prompt: async (note) => (notes.push(note), "ok"),
+    prompt: async (note) => (notes.push(note), true),
     govern: async () => (governed.push(goal.objective), { verdict: "continue", reasons: "keep going" }),
     inbox: inboxOf(
       () => inbox.shift(),
@@ -540,11 +526,8 @@ test("messages waiting when a goal turn would end are handed over instead of lef
   await enforceGoal({
     goal,
     meter: createGrindMeter(),
-    outcome: "ok",
-    ok: "ok",
     blocked: () => false,
-    beforePrompt: () => {},
-    prompt: async (note) => (notes.push(note), "ok"),
+    prompt: async (note) => (notes.push(note), true),
     inbox: inboxOf(() => inbox.shift()),
   });
   assert.deepEqual(notes, ["Swarm message m3: thanks, also check the index"]);
@@ -570,11 +553,8 @@ test("a replacement goal starts its turn and spend floors from zero", async () =
   await enforceGoal({
     goal,
     meter,
-    outcome: "ok",
-    ok: "ok",
     blocked: () => notes.length >= 1,
-    beforePrompt: () => {},
-    prompt: async (note) => (notes.push(note), "ok"),
+    prompt: async (note) => (notes.push(note), true),
     inbox: inboxOf(
       () => "Swarm message m4: lane B",
       (current) => supersedeGoal(current, { objective: "lane B", floor: { minTurns: 10, minUsd: 1 }, assignedAt: 1 }),
@@ -602,17 +582,14 @@ test("a goal replaced mid-prompt gets its own wind-down when its cap runs out", 
   await enforceGoal({
     goal,
     meter: createGrindMeter(0),
-    outcome: "ok",
-    ok: "ok",
     blocked: () => notes.length >= 3,
-    beforePrompt: () => {},
     prompt: async (note) => {
       notes.push(note);
       if (notes.length === 1) {
         supersedeGoal(goal, { objective: "lane B", token_cap: 10, assignedAt: 1 });
         goal.tokensUsed = 10;
       }
-      return "ok";
+      return true;
     },
   });
   assert.match(notes[0]!, /token cap is exhausted[\s\S]*lane A/);
@@ -628,11 +605,8 @@ test("messages received while the turn is being stopped are not acknowledged", a
   await enforceGoal({
     goal,
     meter: createGrindMeter(),
-    outcome: "ok",
-    ok: "ok",
     blocked: () => stopped,
-    beforePrompt: () => {},
-    prompt: async (note) => (notes.push(note), "ok"),
+    prompt: async (note) => (notes.push(note), true),
     inbox: {
       async receive() {
         stopped = true;
@@ -653,11 +627,8 @@ test("a goal turn keeps going when its inbox cannot be read", async () => {
   await enforceGoal({
     goal,
     meter: createGrindMeter(),
-    outcome: "ok",
-    ok: "ok",
     blocked: () => notes.length >= 2,
-    beforePrompt: () => {},
-    prompt: async (note) => (notes.push(note), "ok"),
+    prompt: async (note) => (notes.push(note), true),
     inbox: {
       receive: async () => {
         throw new Error("swarm store unavailable");
@@ -667,4 +638,23 @@ test("a goal turn keeps going when its inbox cannot be read", async () => {
   });
   assert.equal(notes.length, 2);
   assert.match(notes[0]!, /Continue working toward it/);
+});
+
+test("a swarm-paused worker's goal turn ends instead of drawing keep-going prompts", async () => {
+  const goal = createGoalRecord({ objective: "lane A" });
+  let paused = false;
+  const notes: string[] = [];
+  await enforceGoal({
+    goal,
+    meter: createGrindMeter(),
+    blocked: () => notes.length >= 5,
+    prompt: async (note) => {
+      notes.push(note);
+      paused = true;
+      return true;
+    },
+    inbox: { receive: async () => [], acknowledge: async () => {}, held: async () => paused },
+  });
+  assert.equal(notes.length, 1);
+  assert.equal(goal.status, "active");
 });

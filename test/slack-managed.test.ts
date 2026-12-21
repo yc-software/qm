@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test from "node:test";
 import type { App as BoltApp, ReceiverEvent } from "@slack/bolt";
-import { createMemoryMap } from "../src/persistence/durable-map.ts";
 import { createSlackInstallationStore } from "../src/surfaces/slack-installation.ts";
 import { createManagedSlack } from "../src/surfaces/slack-managed.ts";
+import { boundTenant } from "../src/tenants/context.ts";
+import { testMap } from "./support/test-database.ts";
 
 const installation = {
   botToken: "xoxb-test",
@@ -22,7 +23,7 @@ const event = {
 };
 
 async function fixture(t: test.TestContext, appId = "A123") {
-  const map = createMemoryMap();
+  const map = testMap();
   const store = createSlackInstallationStore(
     "company",
     map as Parameters<typeof createSlackInstallationStore>[1],
@@ -118,7 +119,18 @@ test("managed delivery isolates workspace, app, generation, and credentials and 
   } as unknown as BoltApp);
   await receiver.start(0 as never);
   assert.equal((await request("events", body, "POST", "wrong-company")).status, 401);
+  const warn = t.mock.method(console, "warn", () => {});
   assert.equal((await request("events", { ...body, installId: "old" })).status, 409);
+  assert.equal(warn.mock.calls[0]?.arguments[0], "[slack-managed] installation_mismatch");
+  assert.deepEqual(JSON.parse(String(warn.mock.calls[0]?.arguments[1])), {
+    tenant: boundTenant() ?? null,
+    teamId: "T123",
+    storedTeamId: "T123",
+    storedInstallId: "install-1",
+    inputInstallId: "old",
+    storedAppId: "A123",
+    optsAppId: "A123",
+  });
   assert.equal((await request("events", { ...body, body: { ...event, team_id: "TOTHER" } })).status, 400);
   assert.equal((await request("events", { ...body, body: { ...event, api_app_id: "AOTHER" } })).status, 400);
   assert.equal(received.length, 0);
@@ -134,6 +146,15 @@ test("managed delivery isolates workspace, app, generation, and credentials and 
   assert.deepEqual(await response.json(), { text: "Accepted" });
   await request("installation", { installId: installation.installId }, "DELETE");
   assert.equal((await request("events", body)).status, 409);
+  assert.deepEqual(JSON.parse(String(warn.mock.calls[1]?.arguments[1])), {
+    tenant: boundTenant() ?? null,
+    teamId: "T123",
+    storedTeamId: null,
+    storedInstallId: null,
+    inputInstallId: "install-1",
+    storedAppId: null,
+    optsAppId: "A123",
+  });
 });
 
 test("failed delivery withholds acknowledgment", async (t) => {
@@ -150,7 +171,7 @@ test("failed delivery withholds acknowledgment", async (t) => {
 });
 
 test("installation launch restricts redirect origin and hides service credentials", async () => {
-  const store = createSlackInstallationStore("company", createMemoryMap(), "test-key");
+  const store = createSlackInstallationStore("company", testMap(), "test-key");
   const bridge = createManagedSlack({
     serviceUrl: "https://slack.example.com",
     token: "company-token",
@@ -232,7 +253,7 @@ test("explicit app pin still rejects another app at installation", async (t) => 
 test("managed Slack refuses a service credential that a bearer header cannot carry", () => {
   const store = createSlackInstallationStore(
     "company",
-    createMemoryMap() as Parameters<typeof createSlackInstallationStore>[1],
+    testMap() as Parameters<typeof createSlackInstallationStore>[1],
     "test-encryption-key",
   );
   for (const token of ["", "company-token\n", " company-token"]) {

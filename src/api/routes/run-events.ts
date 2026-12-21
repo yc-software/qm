@@ -2,34 +2,33 @@ import { sendJson } from "../http.ts";
 import { LRUCache } from "lru-cache";
 import { reasoningKey } from "../../runs/run-stream-events.ts";
 import { REASONING_MAX_BLOCKS } from "../../runs/turn-stream.ts";
-import type { SessionEntry } from "../../types.ts";
+import { visibleBody, type Item } from "../../sessions/items.ts";
 import type { ApiCtx, Route } from "./route.ts";
+import { swallowAs } from "../../util/errors.ts";
 
 const HEARTBEAT_MS = 15_000;
 const MAX_BUFFER_BYTES = 1_048_576;
 
-function toolEvent(entry: SessionEntry): { id: string; data: Record<string, unknown> } | null {
-  const payload = (entry.payload ?? {}) as Record<string, unknown>;
-  const { tool, callId, ...rest } = payload;
-  if (typeof callId !== "string" || !callId) return null;
-  if (entry.type === "tool_call") {
+function toolEvent(item: Item): { id: string; data: Record<string, unknown> } | null {
+  if (!item.callId) return null;
+  if (item.kind === "ToolCall") {
     return {
-      id: `tool:${callId}:start`,
+      id: `tool:${item.callId}:start`,
       data: {
         type: "TOOL_CALL_START",
-        toolCallId: callId,
-        toolCallName: typeof tool === "string" ? tool : "tool",
-        args: rest,
+        toolCallId: item.callId,
+        toolCallName: item.tool ?? "tool",
+        args: visibleBody(item),
       },
     };
   }
   return {
-    id: `tool:${callId}:result`,
+    id: `tool:${item.callId}:result`,
     data: {
       type: "TOOL_CALL_RESULT",
-      toolCallId: callId,
-      content: String(payload.result ?? ""),
-      isError: payload.isError === true,
+      toolCallId: item.callId,
+      content: item.text ?? "",
+      isError: item.isError === true,
     },
   };
 }
@@ -83,21 +82,21 @@ async function streamRun(ctx: ApiCtx): Promise<void> {
     send(data, id);
   };
   const snapshot = async (run: NonNullable<typeof initial>): Promise<void> => {
-    const toolEntries = await app.getRunToolEntries(runId, actor?.p, toolCursor);
+    const toolItems = await app.getRunToolItems(runId, actor?.p, toolCursor);
     if (closed) return;
     offset = Math.max(offset, (run.partialStartOffset ?? 0) + (run.partial?.length ?? 0));
     for (const block of run.reasoning ?? []) {
       const key = reasoningKey(block);
       sentReasoning.set(key, Math.max(sentReasoning.get(key) ?? 0, block.text.length));
     }
-    for (const entry of toolEntries) {
-      const event = toolEvent(entry);
+    for (const item of toolItems) {
+      const event = toolEvent(item);
       if (event && !sentToolEvents.has(event.id)) {
         await sendDrained(event.data, event.id);
         if (closed) return;
         sentToolEvents.add(event.id);
       }
-      toolCursor = entry.seq;
+      toolCursor = item.seq;
     }
     await sendDrained({ type: "CUSTOM", name: "run", value: run });
     if (closed) return;
@@ -135,12 +134,15 @@ async function streamRun(ctx: ApiCtx): Promise<void> {
       sync();
     }
   };
+  const refreshInBackground = (): void => {
+    refresh().catch(swallowAs("run events: refresh", undefined));
+  };
   const unsubscribe = app.subscribeRun(
     runId,
     (event) => {
       if (closed) return;
       if (event.kind === "refresh") {
-        void refresh();
+        refreshInBackground();
         return;
       }
       if (event.kind === "reasoning") {
@@ -178,13 +180,13 @@ async function streamRun(ctx: ApiCtx): Promise<void> {
     () => {
       syncing = false;
       sync();
-      void refresh();
+      refreshInBackground();
     },
   );
   const heartbeat = setInterval(() => {
     syncing = false;
     sync();
-    void refresh();
+    refreshInBackground();
   }, HEARTBEAT_MS);
   heartbeat.unref?.();
   res.on("close", cleanup);
@@ -201,5 +203,5 @@ async function streamRun(ctx: ApiCtx): Promise<void> {
 }
 
 export const runEventRoutes: ReadonlyArray<Route<ApiCtx>> = [
-  { method: "GET", path: "/v1/runs/:id/events", actor: "person", auth: "source", handle: streamRun },
+  { method: "GET", path: "/v1/runs/:id/events", browser: true, actor: "person", auth: "source", handle: streamRun },
 ];

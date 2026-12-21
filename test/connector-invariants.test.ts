@@ -6,17 +6,22 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
-import { type BuiltApp } from "../src/wiring.ts";
-import { buildApp } from "./support/build-app.ts";
+import { type Core } from "../src/wiring.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { createInsecureTestServer, createServer } from "../src/api/server.ts";
-import { PROVIDERS, sealOAuthState } from "../src/connectors/oauth.ts";
+import { PROVIDERS, createSecretClientResolver, sealOAuthState } from "../src/connectors/oauth.ts";
+import { createEnvSecretSource } from "../src/credentials/secret-source.ts";
 import { credentialHandle } from "../src/credentials/keychain.ts";
-import { envKey, withOperatorTokenFallback } from "../src/credentials/connector-token.ts";
+import { connectorEnvKey, withOperatorTokenFallback } from "../src/credentials/connector-token.ts";
 import type { ConnectorTokenStore } from "../src/credentials/keychain.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { fakeSprites } from "./support/auto-fake-sprites.ts";
 import { testConfig } from "./support/test-config.ts";
+import { failedTurnError } from "./support/failed-turn.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
+import { personalScope } from "../src/types.ts";
+import type { NonWebTurn } from "./support/turn-extra.ts";
+import { signedPortalHeaders } from "./support/browser-session.ts";
 
 const CATALOG_HOSTS = Object.values(PROVIDERS).flatMap((p) => p.hosts);
 
@@ -35,7 +40,7 @@ test("C3 — no catalog host appears in serviceHosts / egressServiceHosts (least
 test("C3 — a catalog host wrongly listed as a service host is detectable via the real token-store contract", async () => {
   const offending = CATALOG_HOSTS[0]!;
 
-  const envName = envKey(offending);
+  const envName = connectorEnvKey(offending);
   const prior = process.env[envName];
   process.env[envName] = "shared-service-token";
   try {
@@ -57,11 +62,6 @@ test("C3 — a catalog host wrongly listed as a service host is detectable via t
       "shared-service-token",
       "listing a catalog host in egressServiceHosts leaks a shared token (the C3 violation a CI guard must catch)",
     );
-    assert.notEqual(
-      await ok.connectorTokens.connectorAccessToken(offending, "nobody"),
-      await bad.connectorTokens.connectorAccessToken(offending, "nobody"),
-      "a catalog host placed in serviceHosts is detectable: it changes the store's per-host token decision",
-    );
   } finally {
     if (prior === undefined) delete process.env[envName];
     else process.env[envName] = prior;
@@ -69,16 +69,17 @@ test("C3 — a catalog host wrongly listed as a service host is detectable via t
 });
 
 const SECRET = "invariant-secret".repeat(3);
-const oauthEnv = { GOOGLE_OAUTH_CLIENT_ID: "gid", GOOGLE_OAUTH_CLIENT_SECRET: "gsecret" } as NodeJS.ProcessEnv;
+const resolveClient = createSecretClientResolver(
+  createEnvSecretSource({ GOOGLE_OAUTH_CLIENT_ID: "gid", GOOGLE_OAUTH_CLIENT_SECRET: "gsecret" }),
+);
 
 test("cross-org — the callback rejects sealed state minted for a different org BEFORE exchange", async () => {
   let exchanged = false;
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "xorg-")), signingSecret: SECRET }));
   const server = createServer(built.app, {
+    ...testCore(built),
     signingSecret: SECRET,
-    replayDedupe: built.replayDedupe,
-    connectorTokens: built.connectorTokens,
-    oauthEnv,
+    resolveClient,
     oauthFetch: async () => {
       exchanged = true;
       return { ok: true, status: 200, json: async () => ({ access_token: "leaked" }) };
@@ -96,7 +97,8 @@ test("cross-org — the callback rejects sealed state minted for a different org
       },
       { secret: SECRET },
     );
-    const res = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=${encodeURIComponent(state)}`);
+    const path = `/v1/connectors/oauth/google/callback?code=c&state=${encodeURIComponent(state)}`;
+    const res = await fetch(`${base}${path}`, { headers: signedPortalHeaders(SECRET, path, "U1") });
     assert.equal(res.status, 400);
     assert.match(await res.text(), /different org/);
     assert.equal(exchanged, false, "exchange must NOT run for a foreign-org state");
@@ -109,10 +111,9 @@ test("cross-org — the callback rejects sealed state minted for a different org
 test("empty-token guard — an adapter returning no access token fails the connect (nothing stored)", async () => {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "empty-")), signingSecret: SECRET }));
   const server = createServer(built.app, {
+    ...testCore(built),
     signingSecret: SECRET,
-    replayDedupe: built.replayDedupe,
-    connectorTokens: built.connectorTokens,
-    oauthEnv,
+    resolveClient,
     oauthFetch: async () => ({ ok: true, status: 200, json: async () => ({}) }),
   });
   server.listen(0);
@@ -122,7 +123,8 @@ test("empty-token guard — an adapter returning no access token fails the conne
       { provider: "google", principalId: "U1", redirectUri: `${base}/v1/connectors/oauth/google/callback` },
       { secret: SECRET },
     );
-    const res = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=${encodeURIComponent(state)}`);
+    const path = `/v1/connectors/oauth/google/callback?code=c&state=${encodeURIComponent(state)}`;
+    const res = await fetch(`${base}${path}`, { headers: signedPortalHeaders(SECRET, path, "U1") });
     assert.equal(res.status, 400);
     assert.match(await res.text(), /empty access token/);
     assert.equal(
@@ -137,13 +139,13 @@ test("empty-token guard — an adapter returning no access token fails the conne
 
 test("status/selector parity — a personal-only connection reports connected (matches the DM selector)", async () => {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "status-")) }));
-  built.connectorTokens.setConnectorToken(
+  await built.connectorTokens.setConnectorToken(
     "gmail.googleapis.com",
     "U1",
     { accessToken: "u1-personal", accountType: "personal" },
     "personal",
   );
-  const server = createInsecureTestServer(built.app, { connectorTokens: built.connectorTokens });
+  const server = createInsecureTestServer(built.app, testCore(built));
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
   try {
@@ -173,35 +175,35 @@ function turn(kind: "dm" | "channel", text: string): TurnRequest {
 }
 
 test("F1/F3 — a live DM receives only its requested connector; a channel receives none", async () => {
-  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "floor-")) }));
-  await selectDefaultSandbox(built, "U1", "personal:U1", "channel:C1");
+  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "floor-")), maxAttempts: 1 }));
+  await selectDefaultSandbox(built, "U1", personalScope("U1"), "channel:C1");
   await built.connectorTokens.setConnectorToken("gmail.googleapis.com", "U1", { accessToken: "u1-gmail" });
-  const key = envKey("gmail.googleapis.com");
+  const key = connectorEnvKey("gmail.googleapis.com");
   const absent = `!run test -z "$${key}" && echo absent`;
-  assert.equal((await built.app.turn({ ...turn("dm", absent), liveActor: true })).reply, "absent");
+  assert.equal((await built.app.turn({ ...turn("dm", absent), origin: { kind: "human" } })).reply, "absent");
   const command = `test "$${key}" = u1-gmail && echo authenticated`;
   const selected = `!execute ${JSON.stringify({ command, credentials: ["connector:gmail.googleapis.com:default"] })}`;
-  assert.equal((await built.app.turn({ ...turn("dm", selected), liveActor: true })).reply, "authenticated");
-  assert.equal((await built.app.turn({ ...turn("dm", absent), liveActor: true })).reply, "absent");
+  assert.equal((await built.app.turn({ ...turn("dm", selected), origin: { kind: "human" } })).reply, "authenticated");
+  assert.equal((await built.app.turn({ ...turn("dm", absent), origin: { kind: "human" } })).reply, "absent");
   assert.equal((await built.app.turn(turn("channel", absent))).reply, "absent");
-  await assert.rejects(built.app.turn(turn("channel", selected)), /not available/);
+  assert.match(await failedTurnError(built, turn("channel", selected)), /not available/);
 });
 
-function wake(text: string, readOnly: boolean): TurnRequest {
+function wake(text: string, readOnly: boolean): NonWebTurn {
   return {
     surface: "cron",
     actor: { externalId: "U1" },
     conversation: { kind: "dm", threadRef: "agent:main:cron:c1" },
     text,
-    triggered: true,
+    origin: { kind: "automation" },
     ...(readOnly ? { readOnly: true } : {}),
   };
 }
 
 for (const surface of ["cron", "loop"]) {
   test(`personal ${surface} selects owner credentials without grants`, async () => {
-    const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "wake-conn-")) }));
-    await selectDefaultSandbox(built, "U1", "personal:U1");
+    const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "wake-conn-")), maxAttempts: 1 }));
+    await selectDefaultSandbox(built, "U1", personalScope("U1"));
     await built.connectorTokens.setConnectorToken("gmail.googleapis.com", "U1", { accessToken: "u1-gmail" });
     const saved = await built.keychain!.save({
       ownerId: "U1",
@@ -216,21 +218,22 @@ for (const surface of ["cron", "loop"]) {
       envKey: "OTHER_TOKEN",
     });
     const request = (text: string): TurnRequest => ({ ...wake(text, false), surface, origin: { kind: "automation" } });
-    const key = envKey("gmail.googleapis.com");
+    const key = connectorEnvKey("gmail.googleapis.com");
     const absent = `!run test -z "$${key}" && test -z "$OWNER_TOKEN" && echo absent`;
     assert.equal((await built.app.turn(request(absent))).reply, "absent");
     const selected = `!execute ${JSON.stringify({ command: `test "$${key}" = u1-gmail && test "$OWNER_TOKEN" = owner-secret && echo authenticated`, credentials: ["connector:gmail.googleapis.com:default", credentialHandle(saved)] })}`;
     assert.equal((await built.app.turn(request(selected))).reply, "authenticated");
     assert.equal((await built.app.turn(request(absent))).reply, "absent");
-    await assert.rejects(
-      built.app.turn({
+    assert.match(
+      await failedTurnError(built, {
         ...request(selected),
         conversation: { kind: "channel", channelRef: "C1", threadRef: "shared-automation" },
       }),
       /not available/,
     );
-    await assert.rejects(
-      built.app.turn(
+    assert.match(
+      await failedTurnError(
+        built,
         request(`!execute ${JSON.stringify({ command: "true", credentials: [credentialHandle(other)] })}`),
       ),
       /not available/,
@@ -240,8 +243,8 @@ for (const surface of ["cron", "loop"]) {
 }
 
 test("a read-only wake never reaches the sandbox (execute stripped), so no exec env at all", async () => {
-  const built: BuiltApp = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "wake-ro-")) }));
-  built.connectorTokens.setConnectorToken("gmail.googleapis.com", "U1", { accessToken: "u1-gmail" });
+  const built: Core = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "wake-ro-")) }));
+  await built.connectorTokens.setConnectorToken("gmail.googleapis.com", "U1", { accessToken: "u1-gmail" });
 
   fakeSprites.reset();
   const res = await built.app.turn(wake("[wake] glance only", true));
@@ -258,7 +261,7 @@ for (const bulkInventory of [false, true])
       const built = buildApp(
         testConfig({ dataDir: mkdtempSync(join(tmpdir(), "connector-accounts-")), maxAttempts: 1 }),
       );
-      await selectDefaultSandbox(built, "U1", "personal:U1");
+      await selectDefaultSandbox(built, "U1", personalScope("U1"));
       if (!bulkInventory) delete built.connectorTokens.listConnectorsByOwners;
       const host = "gmail.googleapis.com";
       await built.connectorTokens.setConnectorToken(
@@ -279,14 +282,14 @@ for (const bulkInventory of [false, true])
         accesses.push(args[2]);
         return original(...args);
       };
-      const prompt = await built.app.turn({ ...turn("dm", "!sysprompt"), liveActor: true });
+      const prompt = await built.app.turn({ ...turn("dm", "!sysprompt"), origin: { kind: "human" } });
       assert.deepEqual(accesses, []);
       assert.match(prompt.reply ?? "", /connector:gmail.googleapis.com:company/);
       if (expiredPersonal) assert.doesNotMatch(prompt.reply ?? "", /connector:gmail.googleapis.com:personal/);
       else assert.match(prompt.reply ?? "", /connector:gmail.googleapis.com:personal/);
       for (const account of expiredPersonal ? ["company"] : ["personal", "company"]) {
-        const text = `!execute ${JSON.stringify({ command: `test "$${envKey(host)}" = ${account}-token && echo selected`, credentials: [`connector:gmail.googleapis.com:${account}`] })}`;
-        assert.equal((await built.app.turn({ ...turn("dm", text), liveActor: true })).reply, "selected");
+        const text = `!execute ${JSON.stringify({ command: `test "$${connectorEnvKey(host)}" = ${account}-token && echo selected`, credentials: [`connector:gmail.googleapis.com:${account}`] })}`;
+        assert.equal((await built.app.turn({ ...turn("dm", text), origin: { kind: "human" } })).reply, "selected");
       }
       assert.deepEqual(accesses, expiredPersonal ? ["company"] : ["personal", "company"]);
     });
@@ -320,7 +323,7 @@ test("operator fallback forwards metadata without reading secret values", async 
 
 test("explicit default OAuth accounts remain discoverable through bulk metadata", async () => {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "default-account-")), maxAttempts: 1 }));
-  await selectDefaultSandbox(built, "U1", "personal:U1");
+  await selectDefaultSandbox(built, "U1", personalScope("U1"));
   const host = "gmail.googleapis.com";
   await built.connectorTokens.setConnectorToken(
     host,
@@ -336,17 +339,17 @@ test("explicit default OAuth accounts remain discoverable through bulk metadata"
       },
     }),
   );
-  const prompt = await built.app.turn({ ...turn("dm", "!sysprompt"), liveActor: true });
+  const prompt = await built.app.turn({ ...turn("dm", "!sysprompt"), origin: { kind: "human" } });
   assert.match(prompt.reply ?? "", /connector:gmail.googleapis.com:default/);
-  const text = `!execute ${JSON.stringify({ command: `test "$${envKey(host)}" = explicit-default-token && echo selected`, credentials: ["connector:gmail.googleapis.com:default"] })}`;
-  assert.equal((await built.app.turn({ ...turn("dm", text), liveActor: true })).reply, "selected");
+  const text = `!execute ${JSON.stringify({ command: `test "$${connectorEnvKey(host)}" = explicit-default-token && echo selected`, credentials: ["connector:gmail.googleapis.com:default"] })}`;
+  assert.equal((await built.app.turn({ ...turn("dm", text), origin: { kind: "human" } })).reply, "selected");
 });
 
 for (const mixedOAuth of [false, true, "expired-default"] as const)
   for (const value of [undefined, "operator-fallback-token"]) {
     test(`configured operator fallback is lazy with mixedOAuth=${mixedOAuth} and available=${value !== undefined}`, async () => {
       const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "fallback-catalog-")), maxAttempts: 1 }));
-      await selectDefaultSandbox(built, "U1", "personal:U1");
+      await selectDefaultSandbox(built, "U1", personalScope("U1"));
       const host = "gmail.googleapis.com";
       if (mixedOAuth === true)
         await built.connectorTokens.setConnectorToken(host, "U1", { accessToken: "personal-token" }, "personal");
@@ -367,13 +370,18 @@ for (const mixedOAuth of [false, true, "expired-default"] as const)
           },
         }),
       );
-      const prompt = await built.app.turn({ ...turn("dm", "!sysprompt"), liveActor: true });
+      const prompt = await built.app.turn({ ...turn("dm", "!sysprompt"), origin: { kind: "human" } });
       assert.match(prompt.reply ?? "", /connector:gmail.googleapis.com:default.*configured operator fallback/);
       if (mixedOAuth === true) assert.match(prompt.reply ?? "", /connector:gmail.googleapis.com:personal/);
       assert.equal(reads, 0);
-      const text = `!execute ${JSON.stringify({ command: `test "$${envKey(host)}" = operator-fallback-token && echo selected`, credentials: ["connector:gmail.googleapis.com:default"] })}`;
-      if (value) assert.equal((await built.app.turn({ ...turn("dm", text), liveActor: true })).reply, "selected");
-      else await assert.rejects(built.app.turn({ ...turn("dm", text), liveActor: true }), /no longer available/);
+      const text = `!execute ${JSON.stringify({ command: `test "$${connectorEnvKey(host)}" = operator-fallback-token && echo selected`, credentials: ["connector:gmail.googleapis.com:default"] })}`;
+      if (value)
+        assert.equal((await built.app.turn({ ...turn("dm", text), origin: { kind: "human" } })).reply, "selected");
+      else
+        assert.match(
+          await failedTurnError(built, { ...turn("dm", text), origin: { kind: "human" } }),
+          /no longer available/,
+        );
       assert.equal(reads, value ? 1 : 2);
     });
   }

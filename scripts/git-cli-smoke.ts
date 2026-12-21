@@ -5,7 +5,6 @@ import { pathToFileURL } from "node:url";
 import { shq } from "../src/util/shell.ts";
 
 export interface GitCliSmokeCommandOptions {
-  requireGlab?: boolean;
   requireGhAuth?: boolean;
   requireGlabAuth?: boolean;
   statusDir?: string;
@@ -19,9 +18,7 @@ export function buildGitCliSmokeCommand(options: GitCliSmokeCommandOptions = {})
 export function buildGitCliSmokeScript(options: GitCliSmokeCommandOptions = {}): string {
   const requireGhAuth = options.requireGhAuth === true;
   const requireGlabAuth = options.requireGlabAuth === true;
-  const requireGlab = options.requireGlab === true || requireGlabAuth;
   const statusDir = shq(options.statusDir ?? "/tmp");
-  const requiredGlabFlag = requireGlab ? "1" : "0";
   const requiredGhAuthFlag = requireGhAuth ? "1" : "0";
   const requiredGlabAuthFlag = requireGlabAuth ? "1" : "0";
 
@@ -80,7 +77,7 @@ if [ -n "$glab_path" ]; then
   glab_version="$(glab --version 2>/dev/null | head -n 1 | tr '\\n' ' ')"
   if [ -z "$glab_version" ]; then glab_version=unknown; fi
   glab_auth="$(check_auth_status glab)"
-elif [ "${requiredGlabFlag}" = 1 ]; then
+elif [ "${requiredGlabAuthFlag}" = 1 ]; then
   fail_smoke binary_missing glab 'glab is not on PATH; install it residently on the Agent Computer'
 fi
 
@@ -88,7 +85,7 @@ if [ "$glab_auth" != ok ] && [ "${requiredGlabAuthFlag}" = 1 ]; then
   fail_smoke "$glab_auth" glab 'glab auth status failed; run glab auth login on the resident Agent Computer or check host reachability'
 fi
 
-printf 'git cli ok: git=%s gh=%s glab=%s git_version=%s gh_version=%s glab_version=%s gh_auth=%s glab_auth=%s glab_required=%s gh_auth_required=%s glab_auth_required=%s\\n' "$git_path" "$gh_path" "\${glab_path:-missing}" "$git_version" "$gh_version" "$glab_version" "$gh_auth" "$glab_auth" "${requiredGlabFlag}" "${requiredGhAuthFlag}" "${requiredGlabAuthFlag}"
+printf 'git cli ok: git=%s gh=%s glab=%s git_version=%s gh_version=%s glab_version=%s gh_auth=%s glab_auth=%s gh_auth_required=%s glab_auth_required=%s\\n' "$git_path" "$gh_path" "\${glab_path:-missing}" "$git_version" "$gh_version" "$glab_version" "$gh_auth" "$glab_auth" "${requiredGhAuthFlag}" "${requiredGlabAuthFlag}"
 `.trim();
 }
 
@@ -100,20 +97,17 @@ export async function main(): Promise<void> {
   const config = loadConfig();
   const actorProvided = Boolean(process.env.GIT_CLI_SMOKE_ACTOR_ID);
   const actorId = process.env.GIT_CLI_SMOKE_ACTOR_ID ?? `qm-git-cli-smoke-${Date.now()}`;
-  const requireGlab = process.env.GIT_CLI_SMOKE_REQUIRE_GLAB === "1";
   const requireGhAuth = process.env.GIT_CLI_SMOKE_REQUIRE_GH_AUTH === "1";
   const requireGlabAuth = process.env.GIT_CLI_SMOKE_REQUIRE_GLAB_AUTH === "1";
 
-  if (!actorProvided) process.env.GIT_CLI_SMOKE_DESTROY = process.env.GIT_CLI_SMOKE_DESTROY ?? "1";
+  const destroy = (process.env.GIT_CLI_SMOKE_DESTROY ?? (actorProvided ? "0" : "1")) === "1";
 
   const built = buildApp({
     ...config,
     dataDir: process.env.DATA_DIR ?? mkdtempSync(join(tmpdir(), "qm-git-cli-smoke-")),
-    sessionStore: "memory",
-    runStore: "memory",
   });
 
-  const command = buildGitCliSmokeCommand({ requireGlab, requireGhAuth, requireGlabAuth });
+  const command = buildGitCliSmokeCommand({ requireGhAuth, requireGlabAuth });
 
   try {
     const result = await built.app.turn({
@@ -128,13 +122,15 @@ export async function main(): Promise<void> {
     console.log(result.reply);
   } finally {
     await built.runtime.stop();
-    if (process.env.GIT_CLI_SMOKE_DESTROY === "1" && process.env.SPRITES_TOKEN) {
+    if (destroy && process.env.SPRITES_TOKEN) {
       const [{ SpritesClient }, { sandboxScopeName }] = await Promise.all([
         import("@fly/sprites"),
         import("../src/sandbox/exec-sandbox-base.ts"),
       ]);
       const name = sandboxScopeName(process.env.SPRITES_NAME_PREFIX ?? "qm", `personal:${actorId}`);
-      await new SpritesClient(process.env.SPRITES_TOKEN).deleteSprite(name).catch(() => {});
+      await new SpritesClient(process.env.SPRITES_TOKEN).deleteSprite(name).catch((err: unknown) => {
+        console.error(`git cli smoke: failed to delete sprite ${name}`, err);
+      });
     }
   }
 }

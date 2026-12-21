@@ -13,7 +13,6 @@ use objc2_app_kit::{NSApplicationActivationOptions, NSEvent, NSEventModifierFlag
 use objc2_foundation::NSPoint;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::ffi::c_void;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -56,8 +55,17 @@ fn synthetic_focus(pid: i32, window: u32, subtype: i16) -> Result<(), Failure> {
     Ok(())
 }
 
+fn foreground() -> Result<i32, Failure> {
+    let unidentified = |reason: String| Failure::new(ErrorCode::ActionFailed, format!("Cannot identify the foreground app: {reason}"));
+    match crate::mac::system_focused_pid().map_err(unidentified)? {
+        Some(pid) => Ok(pid),
+        None => crate::intervention::front_process_pid()
+            .map_err(|process| unidentified(format!("accessibility reports no focused application; {process}"))),
+    }
+}
+
 fn frontmost() -> Option<i32> {
-    crate::mac::system_focused_pid()
+    foreground().ok()
 }
 
 type Update = unsafe extern "C" fn(i32) -> i32;
@@ -71,18 +79,13 @@ struct Updates {
 impl Updates {
     fn freeze() -> Result<Self, Failure> {
         let lookup = |name: &std::ffi::CStr| {
-            let pointer = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
-            if pointer.is_null() {
-                Err(Failure::new(ErrorCode::ActionFailed, "WindowServer activation support is unavailable"))
-            } else {
-                Ok(pointer)
-            }
+            unsafe { crate::skylight::symbol::<Update>(name) }
+                .ok_or_else(|| Failure::new(ErrorCode::ActionFailed, "WindowServer activation support is unavailable"))
         };
-        let main = unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(lookup(c"CGSMainConnectionID")?) };
-        let disable = unsafe { std::mem::transmute::<*mut c_void, Update>(lookup(c"CGSDisableUpdate")?) };
-        let enable = unsafe { std::mem::transmute::<*mut c_void, Update>(lookup(c"CGSReenableUpdate")?) };
-        let connection = unsafe { main() };
-        if connection == 0 || unsafe { disable(connection) } != 0 {
+        let disable = lookup(c"CGSDisableUpdate")?;
+        let enable = lookup(c"CGSReenableUpdate")?;
+        let connection = crate::skylight::connection().map_err(|why| Failure::new(ErrorCode::ActionFailed, why))?;
+        if unsafe { disable(connection) } != 0 {
             return Err(Failure::new(ErrorCode::ActionFailed, "Cannot suspend display updates for activation"));
         }
         Ok(Self { connection, enable, frozen: true })
@@ -202,7 +205,7 @@ fn enforce_window(target: i32, window: u32, original: i32) -> Result<(), Failure
     })();
     let restoration = (|| {
         check_current()?;
-        if !matches!(frontmost(), Some(pid) if pid == original || pid == target) {
+        if !matches!(foreground()?, pid if pid == original || pid == target) {
             return Ok(());
         }
         if frontmost() != Some(original) && !original_app.activateWithOptions(NSApplicationActivationOptions::empty()) {
@@ -214,13 +217,13 @@ fn enforce_window(target: i32, window: u32, original: i32) -> Result<(), Failure
             std::thread::sleep(Duration::from_millis(8));
         }
         check_current()?;
-        if frontmost() != Some(original) {
+        if foreground()? != original {
             return Err(Failure::new(ErrorCode::ActionFailed, "Original foreground app did not return after activation"));
         }
         if let Some((id, original_window)) = original_window {
             restore_order(target, id, &original_window)?;
         }
-        if frontmost() == Some(original) {
+        if foreground()? == original {
             transition.verify_keyboard_owner()?;
         }
         check_current()
@@ -330,6 +333,7 @@ impl Activation {
             if window == 0 {
                 return Err(Failure::new(ErrorCode::ActionFailed, "Background window has no ID; observe again"));
             }
+            crate::intervention::check_secure_input()?;
             send(target, window, 1)?;
             let mut activated = self.activated.borrow_mut();
             if let Some(current) = activated.iter_mut().find(|(pid, _)| *pid == target) {
@@ -350,9 +354,7 @@ pub fn activate_target(target: i32, window: u32) -> Result<(), Failure> {
         .ok_or_else(|| Failure::new(ErrorCode::ActionFailed, "Target activation requires protected input"))?;
     crate::intervention::include_target(target);
     check_current()?;
-    let original = crate::intervention::refresh_focus(
-        frontmost().ok_or_else(|| Failure::new(ErrorCode::ActionFailed, "Cannot identify the foreground app"))?,
-    )?;
+    let original = crate::intervention::refresh_focus(foreground()?)?;
     let state = activation.retained.ensure(target)?;
     if !state.ready(window)? {
         activation.activated.borrow_mut().retain(|(pid, _)| *pid != target);
@@ -384,7 +386,7 @@ impl Focus {
             return Err(Failure::new(ErrorCode::ActionFailed, "Screen is locked or console session unavailable"));
         }
         retained.ensure(target)?;
-        let original = frontmost().ok_or_else(|| Failure::new(ErrorCode::ActionFailed, "Cannot identify the foreground app"))?;
+        let original = foreground()?;
         let keyboard_owner = crate::intervention::keyboard_focus_pid()?;
         let intervention = crate::intervention::Intervention::begin(target, original, keyboard_owner)?;
         let activation = Rc::new(Activation { selected: Cell::new((target, window)), activated: RefCell::new(Vec::new()), retained });

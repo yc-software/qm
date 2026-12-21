@@ -1,49 +1,45 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createMemorySurfaceCache, createPostgresSurfaceCache } from "../src/surface-cache/surface-cache.ts";
+import { createPostgresSurfaceCache } from "../src/surface-cache/surface-cache.ts";
 import { createMirror, slackMessageToIngestEvent } from "../src/slack/mirror.ts";
 import { toEvent } from "../src/api/routes/surface-cache.ts";
 import { createSlackHistoryReader } from "../src/slack/history.ts";
-import { buildContextWindow } from "../src/slack/conversation.ts";
+import { buildSlackContextWindow } from "../src/slack/conversation.ts";
 import { createConversationSerializer } from "../src/slack/conversation-view.ts";
 import type { SlackCoreClient } from "../src/api/slack-core-client.ts";
 import type { BotIdentity, Directory } from "../src/slack/directory.ts";
+import pg from "pg";
+import { amazonQAlarm } from "./support/slack-amazon-q-alarm.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
 
 const ids = { botUserId: "UBOT", ownBotId: "BBOT" } as BotIdentity;
+const allow = { directory: {} as Directory, externalParticipantsEnabled: async () => true };
 const directory = {
   classifyUserCached: async (_client: unknown, user: string) => ({ actor: { displayName: user } }),
 } as unknown as Directory;
 
-for (const postgres of [false, true]) {
-  test(
-    `subtype roundtrip and stale/partial/deleted protection (${postgres ? "postgres" : "memory"})`,
-    {
-      skip: postgres && !process.env.DATABASE_URL,
-    },
-    async () => {
-      const cache = postgres ? createPostgresSurfaceCache(process.env.DATABASE_URL!) : createMemorySurfaceCache();
-      const container = `fidelity-${Date.now()}-${postgres}`;
-      const read = async () => (await cache.readMessages(container, { at: "1", includeDeleted: true }))[0]!;
-      try {
-        await cache.ingest([{ container, ts: "1", text: "legacy" }]);
-        assert.equal((await read()).subtype, undefined);
-        await cache.ingest([{ container, ts: "1", text: "joined", subtype: "channel_join", editedAt: 10 }]);
-        await cache.ingest([{ container, ts: "1", text: "partial", editedAt: 20 }]);
-        assert.equal((await read()).subtype, "channel_join");
-        await cache.ingest([{ container, ts: "1", text: "stale", subtype: "", editedAt: 10, handled: true }]);
-        assert.equal((await read()).subtype, "channel_join");
-        await cache.ingest([{ container, ts: "1", text: "ordinary", subtype: "", editedAt: 30 }]);
-        assert.equal((await read()).subtype, "");
-        await cache.ingest([{ container, ts: "1", deleted: true, subtype: "tombstone" }]);
-        await cache.ingest([{ container, ts: "1", text: "resurrection", subtype: "bot_message", editedAt: 40 }]);
-        assert.equal((await read()).subtype, "");
-        assert.equal((await read()).deleted, true);
-      } finally {
-        await cache.close();
-      }
-    },
-  );
-}
+test("subtype roundtrip and stale/partial/deleted protection", async () => {
+  const cache = createPostgresSurfaceCache(testDatabaseUrl());
+  const container = `fidelity-${Date.now()}`;
+  const read = async () => (await cache.readMessages(container, { at: "1", includeDeleted: true }))[0]!;
+  try {
+    await cache.ingest([{ container, ts: "1", text: "legacy" }]);
+    assert.equal((await read()).subtype, undefined);
+    await cache.ingest([{ container, ts: "1", text: "joined", subtype: "channel_join", editedAt: 10 }]);
+    await cache.ingest([{ container, ts: "1", text: "partial", editedAt: 20 }]);
+    assert.equal((await read()).subtype, "channel_join");
+    await cache.ingest([{ container, ts: "1", text: "stale", subtype: "", editedAt: 10, handled: true }]);
+    assert.equal((await read()).subtype, "channel_join");
+    await cache.ingest([{ container, ts: "1", text: "ordinary", subtype: "", editedAt: 30 }]);
+    assert.equal((await read()).subtype, "");
+    await cache.ingest([{ container, ts: "1", deleted: true, subtype: "tombstone" }]);
+    await cache.ingest([{ container, ts: "1", text: "resurrection", subtype: "bot_message", editedAt: 40 }]);
+    assert.equal((await read()).subtype, "");
+    assert.equal((await read()).deleted, true);
+  } finally {
+    await cache.close();
+  }
+});
 
 test("canonical snapshots cross the HTTP mapper with explicit empty files, roots and bot identity", () => {
   const event = toEvent(
@@ -56,7 +52,21 @@ test("canonical snapshots cross the HTTP mapper with explicit empty files, roots
   assert.equal(event.sub, null);
   assert.equal(event.subtype, "");
   assert.equal(event.broadcast, false);
-  assert.equal(event.authorName, "QM");
+  assert.equal(event.authorName, undefined);
+  assert.equal(
+    slackMessageToIngestEvent(
+      { channel: "C", ts: "2", bot_id: "BBOT", bot_profile: { name: "QM" }, username: "Ada", text: "hi" },
+      ids,
+    ).authorName,
+    "Ada",
+  );
+  assert.equal(
+    slackMessageToIngestEvent(
+      { channel: "C", ts: "3", bot_id: "BGH", bot_profile: { name: "GitHub" }, text: "ok" },
+      ids,
+    ).authorName,
+    "GitHub",
+  );
   assert.equal(event.bot, true);
   assert.equal(event.self, true);
   assert.deepEqual(event.files, []);
@@ -79,18 +89,20 @@ test("mirror and live render the same allowed message subtypes", async () => {
     "channel_topic",
     "tombstone",
   ].map((subtype, i) => ({ ts: `1000.00000${i}`, text: `body-${i}`, user: "U1", subtype }));
-  const cache = createMemorySurfaceCache();
+  const cache = createPostgresSurfaceCache(testDatabaseUrl());
   await cache.ingest(raw.map((m) => toEvent(slackMessageToIngestEvent({ ...m, channel: "C" }, ids))!));
   const core = { readSurfaceMessages: cache.readMessages } as SlackCoreClient;
   const client = { conversations: { history: async () => ({ messages: raw.slice().reverse(), has_more: false }) } };
   const views = [];
-  const emptyCore = { readSurfaceMessages: createMemorySurfaceCache().readMessages } as SlackCoreClient;
+  const emptyCore = {
+    readSurfaceMessages: createPostgresSurfaceCache(testDatabaseUrl()).readMessages,
+  } as SlackCoreClient;
   for (const reader of [emptyCore, core]) {
     const serializer = createConversationSerializer({
       ids,
       directory,
       externalParticipantsEnabled: async () => false,
-      readHistory: createSlackHistoryReader({ core: reader, ids }),
+      readHistory: createSlackHistoryReader({ core: reader, ids, ...allow }),
     });
     const result = await serializer.serializeSlackConversation(
       client,
@@ -104,7 +116,7 @@ test("mirror and live render the same allowed message subtypes", async () => {
 });
 
 test("fallback prefers fresh live duplicates and replaces removed files", async () => {
-  const cache = createMemorySurfaceCache();
+  const cache = createPostgresSurfaceCache(testDatabaseUrl());
   await cache.ingest([{ container: "C", ts: "2", sub: "1", text: "stale", files: [{ fileId: "FOLD" }] }]);
   const core = {
     readSurfaceMessages: cache.readMessages,
@@ -112,7 +124,7 @@ test("fallback prefers fresh live duplicates and replaces removed files", async 
       await cache.ingest(events.map((e) => toEvent(e)!));
     },
   } as SlackCoreClient;
-  const read = createSlackHistoryReader({ core, ids });
+  const read = createSlackHistoryReader({ core, ids, ...allow });
   const page = await read(
     {
       conversations: {
@@ -135,7 +147,7 @@ test("fallback prefers fresh live duplicates and replaces removed files", async 
 });
 
 test("event mirroring preserves mention IDs for current-context rendering", async () => {
-  const cache = createMemorySurfaceCache();
+  const cache = createPostgresSurfaceCache(testDatabaseUrl());
   const core = {
     ingestSurfaceEvents: async (events) => {
       await cache.ingest(events);
@@ -146,6 +158,7 @@ test("event mirroring preserves mention IDs for current-context rendering", asyn
     classifyUserCached: async () => ({ actor: { displayName: "Old name" } }),
   } as unknown as Directory;
   const mirror = createMirror({
+    account: "default",
     core,
     ids,
     directory: mentionDirectory,
@@ -163,9 +176,11 @@ test("event mirroring preserves mention IDs for current-context rendering", asyn
   assert.equal(stored.text, "Hi <@U1> and <@U2> & welcome");
   assert.deepEqual(stored.mentions, { U1: "Old name", U2: "Old name" });
   const shaped = [];
-  const emptyCore = { readSurfaceMessages: createMemorySurfaceCache().readMessages } as SlackCoreClient;
+  const emptyCore = {
+    readSurfaceMessages: createPostgresSurfaceCache(testDatabaseUrl()).readMessages,
+  } as SlackCoreClient;
   for (const reader of [emptyCore, core]) {
-    const readHistory = createSlackHistoryReader({ core: reader, ids });
+    const readHistory = createSlackHistoryReader({ core: reader, ids, ...allow });
     const serializer = createConversationSerializer({
       ids,
       directory: mentionDirectory,
@@ -173,118 +188,165 @@ test("event mirroring preserves mention IDs for current-context rendering", asyn
       readHistory,
     });
     const page = await readHistory({ conversations: { history: async () => ({ messages: [raw] }) } }, "C");
-    shaped.push(await serializer.shapeRecentMessages({}, page.raw, "", new Map([["U1", "New name"]])));
+    const people = { names: new Map([["U1", "New name"]]), principals: new Map<string, string>() };
+    shaped.push(await serializer.shapeRecentMessages({}, page.raw, "", people));
   }
   assert.deepEqual(shaped[1], shaped[0]);
   assert.equal(shaped[1]![0]!.text, "Hi <@U1> and <@U2> & welcome");
   assert.equal(shaped[1]![0]!.name, "New name");
-  const context = buildContextWindow(shaped[1]!, { count: 20, nameById: new Map([["U1", "New name"]]) });
+  const context = buildSlackContextWindow(shaped[1]!, { count: 20, nameById: new Map([["U1", "New name"]]) });
   assert.equal(context.messages[0]!.text, "Hi @New name and <@U2> & welcome");
 });
 
-for (const postgres of [false, true]) {
-  test(
-    `bot and attachment presentation metadata roundtrip (${postgres ? "postgres" : "memory"})`,
-    {
-      skip: postgres && !process.env.DATABASE_URL,
-    },
-    async () => {
-      const cache = postgres ? createPostgresSurfaceCache(process.env.DATABASE_URL!) : createMemorySurfaceCache();
-      const container = `presentation-${Date.now()}-${postgres}`;
-      const raw = {
-        channel: container,
+test("bot and attachment presentation metadata roundtrip", async () => {
+  const cache = createPostgresSurfaceCache(testDatabaseUrl());
+  const container = `presentation-${Date.now()}`;
+  const raw = {
+    channel: container,
+    ts: "1000",
+    bot_id: "BOTHER",
+    text: "Report",
+    files: [{ id: "FLARGE", title: "Large report", size: 1_000_000_001, mimetype: "application/pdf" }],
+  };
+  const event = toEvent(slackMessageToIngestEvent(raw, ids))!;
+  try {
+    await cache.ingest([event]);
+    await cache.ingest([{ container, ts: "1000", text: "Report", editedAt: 20 }]);
+    await cache.ingest([
+      {
+        container,
         ts: "1000",
-        bot_id: "BOTHER",
-        text: "Report",
-        files: [{ id: "FLARGE", title: "Large report", size: 1_000_000_001, mimetype: "application/pdf" }],
-      };
-      const event = toEvent(slackMessageToIngestEvent(raw, ids))!;
-      try {
-        await cache.ingest([event]);
-        await cache.ingest([{ container, ts: "1000", text: "Report", editedAt: 20 }]);
-        await cache.ingest([
-          {
-            container,
-            ts: "1000",
-            text: "stale",
-            editedAt: 10,
-            botId: "BWRONG",
-            files: [{ fileId: "FWRONG" }],
-            handled: true,
-          },
-        ]);
-        const stored = (await cache.readMessages(container))[0]!;
-        assert.equal(stored.botId, "BOTHER");
-        assert.equal(stored.files![0]!.title, "Large report");
-        assert.equal(stored.files![0]!.size, 1_000_000_001);
-        const core = { readSurfaceMessages: cache.readMessages } as SlackCoreClient;
-        const client = {
-          conversations: { replies: async () => ({ messages: [raw] }) },
-          bots: {
-            info: async ({ bot }: { bot: string }) => {
-              assert.equal(bot, "BOTHER");
-              return { bot: { name: "Report bot" } };
-            },
-          },
-        };
-        const views = [];
-        const emptyCore = { readSurfaceMessages: createMemorySurfaceCache().readMessages } as SlackCoreClient;
-        for (const reader of [emptyCore, core]) {
-          const serializer = createConversationSerializer({
-            ids,
-            directory,
-            externalParticipantsEnabled: async () => true,
-            readHistory: createSlackHistoryReader({ core: reader, ids }),
-          });
-          const result = await serializer.serializeSlackConversation(
-            client,
-            {
-              kind: "channel",
-              channel: container,
-              threadTs: "1000",
-              ts: "1001",
-              rawText: "question",
-              userId: "U1",
-              files: [],
-            },
-            { audience: [] },
-          );
-          views.push(result.view);
-          const current = await serializer.serializeSlackConversation(
-            client,
-            {
-              kind: "channel",
-              channel: container,
-              threadTs: "1000",
-              ts: "1001",
-              rawText: "question",
-              userId: "U1",
-              files: raw.files,
-            },
-            { audience: [] },
-          );
-          assert.deepEqual(current.view.omittedFiles, [{ name: "Large report", reason: "too-big" }]);
-        }
-        assert.deepEqual(views[1]!.messages, views[0]!.messages);
-        assert.equal(views[1]!.messages[0]!.authorId, "BOTHER");
-        assert.equal(views[1]!.messages[0]!.name, "Report bot");
-        assert.deepEqual(views[1]!.files, views[0]!.files);
-        assert.deepEqual(views[1]!.messages[0]!.files, ["Large report"]);
-        assert.deepEqual(views[1]!.files, []);
-        assert.deepEqual(views[1]!.omittedFiles, []);
-        await cache.ingest([{ container, ts: "1000", deleted: true }]);
-        await cache.ingest([{ ...event, botId: "BWRONG", editedAt: 30 }]);
-        assert.equal((await cache.readMessages(container, { includeDeleted: true }))[0]!.botId, "BOTHER");
-      } finally {
-        await cache.close();
-      }
-    },
-  );
-}
+        text: "stale",
+        editedAt: 10,
+        botId: "BWRONG",
+        files: [{ fileId: "FWRONG" }],
+        handled: true,
+      },
+    ]);
+    const stored = (await cache.readMessages(container))[0]!;
+    assert.equal(stored.botId, "BOTHER");
+    assert.equal(stored.files![0]!.title, "Large report");
+    assert.equal(stored.files![0]!.size, 1_000_000_001);
+    const core = { readSurfaceMessages: cache.readMessages } as SlackCoreClient;
+    const client = {
+      conversations: { replies: async () => ({ messages: [raw] }) },
+      bots: {
+        info: async ({ bot }: { bot: string }) => {
+          assert.equal(bot, "BOTHER");
+          return { bot: { name: "Report bot" } };
+        },
+      },
+    };
+    const views = [];
+    const emptyCore = {
+      readSurfaceMessages: createPostgresSurfaceCache(testDatabaseUrl()).readMessages,
+    } as SlackCoreClient;
+    for (const reader of [emptyCore, core]) {
+      const serializer = createConversationSerializer({
+        ids,
+        directory,
+        externalParticipantsEnabled: async () => true,
+        readHistory: createSlackHistoryReader({ core: reader, ids, ...allow }),
+      });
+      const result = await serializer.serializeSlackConversation(
+        client,
+        {
+          kind: "channel",
+          channel: container,
+          threadTs: "1000",
+          ts: "1001",
+          rawText: "question",
+          userId: "U1",
+          files: [],
+        },
+        { audience: [] },
+      );
+      views.push(result.view);
+    }
+    assert.deepEqual(views[1]!.messages, views[0]!.messages);
+    assert.equal(views[1]!.messages[0]!.authorId, "BOTHER");
+    assert.equal(views[1]!.messages[0]!.name, "Report bot");
+    assert.deepEqual(views[1]!.messages[0]!.files, ["Large report"]);
+    await cache.ingest([{ container, ts: "1000", deleted: true }]);
+    await cache.ingest([{ ...event, botId: "BWRONG", editedAt: 30 }]);
+    assert.equal((await cache.readMessages(container, { includeDeleted: true }))[0]!.botId, "BOTHER");
+  } finally {
+    await cache.close();
+  }
+});
 
 test("HTTP ingestion rejects invalid file sizes", () => {
   for (const size of [-1, Infinity, NaN, 0.5, Number.MAX_SAFE_INTEGER + 1, "10"]) {
     assert.equal(toEvent({ container: "C", ts: "1", files: [{ fileId: "F", size }] })!.files![0]!.size, undefined);
   }
   assert.equal(toEvent({ container: "C", ts: "1", files: [{ fileId: "F", size: 0 }] })!.files![0]!.size, 0);
+});
+
+test("the whole Slack message is stored in Postgres and follows the same edit and delete precedence as text", async () => {
+  const url = testDatabaseUrl();
+  const cache = createPostgresSurfaceCache(url);
+  const db = new pg.Client({ connectionString: url });
+  const container = `raw-${Date.now()}`;
+  const original = { ...amazonQAlarm, channel: container, ts: "1000" };
+  const edited = {
+    ...original,
+    edited: { ts: "1001" },
+    attachments: [{ id: 1, blocks: [{ type: "section", text: { type: "mrkdwn", text: "Alarm is in OK state" } }] }],
+  };
+  const storedRaw = async () =>
+    (await db.query("SELECT raw FROM channel_messages WHERE container = $1 AND ts = '1000'", [container])).rows[0]?.raw;
+  await db.connect();
+  try {
+    await cache.ingest([toEvent(slackMessageToIngestEvent(original, ids))!]);
+    assert.deepEqual(await storedRaw(), original);
+
+    await cache.ingest([toEvent(slackMessageToIngestEvent(edited, ids, { partial: true }))!]);
+    assert.deepEqual(await storedRaw(), edited);
+
+    await cache.ingest([toEvent(slackMessageToIngestEvent(original, ids, { handled: true }))!]);
+    assert.deepEqual(await storedRaw(), edited);
+
+    await cache.ingest([{ container, ts: "1000", deleted: true }]);
+    assert.deepEqual(await storedRaw(), edited);
+
+    await cache.ingest([
+      toEvent(
+        slackMessageToIngestEvent(
+          {
+            ...original,
+            ts: "2000",
+            text: "broken \ud800 emoji",
+            metadata: { event_type: "alarm", event_payload: { "key\udc00": "value" } },
+          } as Parameters<typeof slackMessageToIngestEvent>[0],
+          ids,
+        ),
+      )!,
+    ]);
+    const [lone] = (
+      await db.query(
+        "SELECT raw->>'text' AS text, raw->'metadata'->'event_payload' AS payload FROM channel_messages WHERE container = $1 AND ts = '2000'",
+        [container],
+      )
+    ).rows;
+    assert.equal(lone?.text, "broken \ufffd emoji");
+    assert.deepEqual(lone?.payload, { "key\ufffd": "value" });
+  } finally {
+    await db.end();
+    await cache.close();
+  }
+});
+
+test("a mention of the bot inside an attachment is not treated as addressing it", () => {
+  const event = slackMessageToIngestEvent(
+    {
+      channel: "C",
+      ts: "1",
+      bot_id: "BOTHER",
+      text: "",
+      attachments: [{ text: "paging <@UBOT> about the outage" }],
+    } as Parameters<typeof slackMessageToIngestEvent>[0],
+    ids,
+  );
+  assert.equal(event.text, "paging <@UBOT> about the outage");
+  assert.equal(event.mentionsSelf, undefined);
 });

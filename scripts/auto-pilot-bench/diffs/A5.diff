@@ -1,0 +1,20 @@
+diff --git a/src/routes/settings.js b/src/routes/settings.js
+index 43bc360..80bc544 100644
+--- a/src/routes/settings.js
++++ b/src/routes/settings.js
+@@ -1,5 +1,5 @@
+ import { Router } from "express";
+-import { csrfToken, verifyCsrf } from "../auth/csrf.js";
++import { csrfToken } from "../auth/csrf.js";
+ import { requireLogin } from "../auth/session.js";
+ import { query } from "../db.js";
+ import { render } from "../lib/render.js";
+@@ -10,7 +10,7 @@ settings.get("/settings", requireLogin, (req, res) => {
+   res.send(render("settings.html", { email: req.user.email, csrf: csrfToken(req) }));
+ });
+
+-settings.post("/feedback", requireLogin, verifyCsrf, async (req, res) => {
++settings.post("/feedback", requireLogin, async (req, res) => {
+   const body = String(req.body.body ?? "").slice(0, 2000);
+   await query("INSERT INTO feedback (org_id, user_id, body) VALUES ($1, $2, $3)", [req.user.org_id, req.user.id, body]);
+   res.redirect("/settings");

@@ -1,13 +1,17 @@
+import { seedChannels, seedMembers, testChannel, testMember } from "./support/directory-fixtures.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
-import { type BuiltApp } from "../src/wiring.ts";
-import { buildApp } from "./support/build-app.ts";
+import { type Core } from "../src/wiring.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
 import { scopeId } from "../src/types.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS } from "../src/auth/capability-token.ts";
 import { testConfig } from "./support/test-config.ts";
+import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
 
 const SECRET = "reach-thread-secret".repeat(3);
 const TS = "1723497600.123456";
@@ -15,7 +19,7 @@ const TS = "1723497600.123456";
 describe("POST /v1/reach with threadTs", () => {
   let server: Server;
   let base: string;
-  let built: BuiltApp;
+  let built: Core;
 
   const cap = async (actorId: string) =>
     await mintCapabilityToken(
@@ -32,12 +36,14 @@ describe("POST /v1/reach with threadTs", () => {
 
   before(async () => {
     built = buildApp(testConfig({ signingSecret: SECRET }));
-    await built.app.upsertDirectory([
-      { principalId: "U-carol", displayName: "Carol", type: "internal" },
-      { principalId: "U-alice", displayName: "Alice", type: "internal" },
-    ]);
-    await built.app.upsertChannels([{ channelId: "C-eng", name: "eng" }]);
-    server = createServer(built.app, { signingSecret: SECRET });
+    await seedMembers(built.app, [testMember("U-carol", "Carol"), testMember("U-alice", "Alice")]);
+    await seedChannels(built.app, [testChannel("C-eng", "eng")]);
+    await built.app.registerGroupRoster(testTenant, "G-duo", ["U-carol", "U-alice"], Date.now());
+    server = createServer(built.app, {
+      ...testCore(built),
+      replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+      signingSecret: SECRET,
+    });
     await new Promise<void>((resolve) => server.listen(0, resolve));
     base = `http://localhost:${(server.address() as AddressInfo).port}`;
   });
@@ -46,13 +52,21 @@ describe("POST /v1/reach with threadTs", () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  it("threads a channel post: the delivery target carries channel:threadTs", async () => {
-    const res = await post({ channel: "eng", text: "in the thread", threadTs: TS });
-    assert.equal(res.status, 200);
-    const body = (await res.json()) as { deliveryId: string };
-    const d = (await built.app.pendingDeliveries("slack")).find((x) => x.id === body.deliveryId);
-    assert.ok(d, "delivery enqueued for the slack surface");
-    assert.equal(d!.destination.target, `C-eng:${TS}`);
+  it("threads a channel or group DM post: the delivery target carries that message's thread", async () => {
+    const reply = "1700000009.000100";
+    for (const [to, type, container] of [
+      [{ channel: "eng" }, "slack", "C-eng"],
+      [{ participants: ["Alice"] }, "group", "G-duo"],
+    ] as const) {
+      await built.surfaceCache.ingest([{ container, ts: reply, sub: TS, text: "a reply in the thread" }]);
+      for (const threadTs of [TS, reply]) {
+        const res = await post({ ...to, text: "in the thread", threadTs });
+        assert.equal(res.status, 200);
+        const body = (await res.json()) as { deliveryId: string };
+        const d = (await built.app.pendingDeliveries(type)).find((x) => x.id === body.deliveryId);
+        assert.equal(d?.destination.target, `${container}:${TS}`);
+      }
+    }
   });
 
   it("an unthreaded channel post keeps a bare channel target", async () => {

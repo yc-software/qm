@@ -1,5 +1,6 @@
 import type { AdmittedWork } from "../util/admitted-work.ts";
-import type { Monitor, TurnRequest, TurnResult } from "../types.ts";
+import type { TurnRequest, TurnResult } from "../types.ts";
+import type { Monitor } from "../triggers/types.ts";
 import type { MonitorStore } from "./monitor-store.ts";
 import type { ProcessRegistry } from "../processes/process-registry.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
@@ -8,15 +9,23 @@ import type { IdentityService } from "../identity/identity-service.ts";
 import { supportsProcessSessions, type ProcessSandbox, type Sandbox, type SandboxHandle } from "../sandbox/sandbox.ts";
 import { ProcessSessionGoneError } from "../sandbox/exec-process-session.ts";
 import { runTrigger, type TriggerDeps, type TriggerOutcome } from "../triggers/run-trigger.ts";
+import { cronTriggerAuthority } from "../cron/authority.ts";
 import type { LeaderLease } from "../persistence/leader-lease.ts";
 import { createSweeper } from "../util/sweeper.ts";
+import { type Tenant, withTenant } from "../tenants/context.ts";
 import { errMessage, reportFailureAs } from "../util/errors.ts";
 import type { CurrentScopeMembers } from "../resolution/scope-membership.ts";
 import { compileMonitorPattern } from "./monitor-broker.ts";
-import { buildEventWakeEnvelope, capForEscaping } from "../core/wake-envelope.ts";
+import {
+  assertBotMayUseComputer,
+  botMayUseComputers,
+  SandboxAccessError,
+  type SandboxResources,
+} from "../sandbox/sandbox-resources.ts";
+import type { SwarmService } from "../swarms/swarm-service.ts";
+import { buildEventWakeEnvelope, capWakeEvent } from "../wake/wake-envelope.ts";
 
 const TICK_LEASE_KEY = "monitor:poller:tick";
-const MAX_EVENT_CHARS = 16_000;
 const MAX_TAIL_CHARS = 4_096;
 const MAX_READ_BYTES = 64 * 1024;
 const DEFAULT_HEARTBEAT_MS = 180_000;
@@ -39,6 +48,8 @@ export interface MonitorPollerDeps {
   run: (req: TurnRequest) => Promise<TurnResult>;
   directory?: TriggerDeps["directory"];
   currentScopeMembers?: CurrentScopeMembers;
+  managedGroups?: TriggerDeps["managedGroups"];
+  personas?: TriggerDeps["personas"];
   sessions?: TriggerDeps["sessions"];
   resolveRecipient?: TriggerDeps["resolveRecipient"];
   now?: () => number;
@@ -47,6 +58,8 @@ export interface MonitorPollerDeps {
   onProcessExit?: (handle: SandboxHandle, processId: string) => Promise<void>;
   heartbeatMs?: number;
   minFireIntervalMs?: number;
+  sandboxResources?: SandboxResources;
+  swarms?: Pick<SwarmService, "botMayUseComputer">;
 }
 
 type MonitorEvent =
@@ -101,8 +114,7 @@ function replyGuidance(ev: MonitorEvent): string {
 
 function renderEvent(m: Monitor, output: string, ev: MonitorEvent): { input: string; securityScreenData: string } {
   const what = describeEvent(ev);
-  const kept = capForEscaping(output, MAX_EVENT_CHARS, "tail");
-  const capped = kept.length < output.length ? `…[truncated]\n${kept}` : kept;
+  const capped = capWakeEvent(output, "tail");
   return {
     input: buildEventWakeEnvelope({
       reason: "monitor",
@@ -140,6 +152,8 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
     run: deps.run,
     ...(deps.directory ? { directory: deps.directory } : {}),
     ...(deps.currentScopeMembers ? { currentScopeMembers: deps.currentScopeMembers } : {}),
+    ...(deps.managedGroups ? { managedGroups: deps.managedGroups } : {}),
+    ...(deps.personas ? { personas: deps.personas } : {}),
     ...(deps.sessions ? { sessions: deps.sessions } : {}),
     ...(deps.resolveRecipient ? { resolveRecipient: deps.resolveRecipient } : {}),
   };
@@ -149,15 +163,16 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
     fireKey: string,
     event: { input: string; securityScreenData: string },
     withErrorNotice = false,
-  ): Promise<TriggerOutcome> {
+  ): Promise<TriggerOutcome | null> {
+    if (!(await stillLive(m))) return null;
     return runTrigger(triggerDeps, {
-      owner: m.owner,
-      ownerScopeId: m.ownerScopeId,
+      ...cronTriggerAuthority(m),
       input: event.input,
       securityScreenData: event.securityScreenData,
       fireKey,
       surface: "monitor",
       threadRef: m.threadRef,
+      redrivesHandOff: true,
       ...(m.destination ? { destination: m.destination } : {}),
       ...(withErrorNotice
         ? {
@@ -168,10 +183,12 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
     });
   }
 
-  async function reportLost(m: Monitor): Promise<void> {
+  async function reportLost(m: Monitor): Promise<boolean> {
     const outcome = await fire(m, `monitor:${m.id}:lost`, renderEvent(m, m.tail ?? "", { kind: "lost" }));
+    if (!outcome || outcome.inFlight) return false;
     if (!outcome.authzFailed && outcome.note) await deps.monitors.recordError(m.id, outcome.note);
     await deps.monitors.setEnabled(m.id, false);
+    return true;
   }
 
   async function stillLive(m: Monitor): Promise<boolean> {
@@ -190,8 +207,7 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
       });
     } catch (e) {
       if (e instanceof ProcessSessionGoneError) {
-        await reportLost(m);
-        return true;
+        return reportLost(m);
       }
       await deps.monitors.recordError(m.id, errMessage(e));
       return false;
@@ -221,6 +237,7 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
           `monitor:${m.id}:quiet:${quietSince}`,
           renderEvent(m, raw.slice(-MAX_TAIL_CHARS), { kind: "quiet", quietMins }),
         );
+        if (!outcome || outcome.inFlight) return false;
         if (outcome.authzFailed) {
           await deps.monitors.setEnabled(m.id, false);
           return true;
@@ -248,6 +265,7 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
       fireKey = `monitor:${m.id}:expired`;
     }
     const outcome = await fire(m, fireKey, renderEvent(m, events, ev), true);
+    if (!outcome || outcome.inFlight) return false;
     if (outcome.authzFailed) {
       await deps.monitors.setEnabled(m.id, false);
       return true;
@@ -264,13 +282,64 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
     return true;
   }
 
+  type Handles = Map<string, { tenantId: string; handle: SandboxHandle }>;
+
+  async function pollMonitor(
+    sandbox: ProcessSandbox,
+    handles: Handles,
+    m: Monitor,
+    t: number,
+    tenant: Tenant,
+  ): Promise<number> {
+    const rec = await deps.processes.get(m.processId);
+    if (!rec?.sandboxId) {
+      return (await reportLost(m)) ? 1 : 0;
+    }
+    try {
+      await assertBotMayUseComputer(
+        deps.sandboxResources,
+        rec.scopeId,
+        rec.sandboxId,
+        m.botActor
+          ? botMayUseComputers(deps.swarms, { actorId: m.owner, threadRef: m.threadRef, sessionId: "" })
+          : undefined,
+      );
+    } catch (e) {
+      if (!(e instanceof SandboxAccessError)) throw e;
+      await deps.monitors.recordError(m.id, e.message);
+      await deps.monitors.setEnabled(m.id, false);
+      return 0;
+    }
+    const tenantId = tenant.id;
+    const targetKey = `${tenantId}:${rec.sandboxId}`;
+    let handle = handles.get(targetKey)?.handle;
+    if (!handle) {
+      try {
+        handle = await sandbox.provision(rec.scopeId, {
+          sandboxId: rec.sandboxId,
+        });
+      } catch (e) {
+        await deps.monitors.recordError(m.id, errMessage(e));
+        return 0;
+      }
+      handles.set(targetKey, { tenantId, handle });
+    }
+    try {
+      return (await poll(sandbox, handle, m, t)) ? 1 : 0;
+    } catch (e) {
+      await deps.monitors.recordError(m.id, errMessage(e));
+      console.error("%s", `[monitor] poll failed for ${m.id}:`, errMessage(e));
+      return 0;
+    }
+  }
+
   async function pollAll(t: number, observed: number): Promise<void> {
     if (!supportsProcessSessions(deps.sandbox)) return;
     const sandbox = deps.sandbox;
-    const enabled = (await deps.monitors.enabled()).sort((a, b) => a.createdAt - b.createdAt);
+    const enabled = (await deps.monitors.claimEnabled()).sort((a, b) => a.createdAt - b.createdAt);
     if (enabled.length === 0) return;
 
-    const handles = new Map<string, SandboxHandle>();
+    const handles: Handles = new Map();
     let fires = 0;
     try {
       for (const m of enabled) {
@@ -279,35 +348,11 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
           console.warn(`[monitor] fan-out capped: fired ${fires}/${enabled.length} watched jobs this tick`);
           break;
         }
-        const rec = await deps.processes.get(m.processId);
-        if (!rec?.sandboxId) {
-          await reportLost(m);
-          fires++;
-          continue;
-        }
-        const targetKey = rec.sandboxId;
-        let handle = handles.get(targetKey);
-        if (!handle) {
-          try {
-            handle = await sandbox.provision([{ scopeId: rec.scopeId, mode: "rw", mountPath: "" }], {
-              sandboxId: rec.sandboxId,
-            });
-          } catch (e) {
-            await deps.monitors.recordError(m.id, errMessage(e));
-            continue;
-          }
-          handles.set(targetKey, handle);
-        }
-        try {
-          if (await poll(sandbox, handle, m, t)) fires++;
-        } catch (e) {
-          await deps.monitors.recordError(m.id, errMessage(e));
-          console.error("%s", `[monitor] poll failed for ${m.id}:`, errMessage(e));
-        }
+        fires += await withTenant(m.tenantId, (tenant) => pollMonitor(sandbox, handles, m, t, tenant));
       }
     } finally {
-      for (const handle of handles.values()) {
-        await sandbox.teardown(handle, { keepWarm: true }).catch((e: unknown) => {
+      for (const { tenantId, handle } of handles.values()) {
+        await withTenant(tenantId, () => sandbox.teardown(handle, { keepWarm: true })).catch((e: unknown) => {
           console.error("[monitor] teardown failed:", errMessage(e));
         });
       }

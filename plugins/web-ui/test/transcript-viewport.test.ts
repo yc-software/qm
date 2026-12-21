@@ -4,13 +4,82 @@ import test from "node:test";
 import { JSDOM } from "jsdom";
 import { createTranscriptViewport, preserveTranscriptScroll } from "../src/transcript-viewport.ts";
 
+test("the scrollbar follows scrolling without requiring wheel input or pane focus", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture();
+  f.s.parentElement!.classList.add("split-canvas");
+  try {
+    assert.equal(f.s.classList.contains("user-scrolling"), false);
+    assert.notEqual(f.s.ownerDocument.activeElement, f.s);
+    f.scroll(500);
+    assert.equal(f.s.classList.contains("user-scrolling"), true);
+    t.mock.timers.tick(500);
+    f.scroll(400);
+    t.mock.timers.tick(500);
+    assert.equal(f.s.classList.contains("user-scrolling"), true);
+    f.viewport.follow(true);
+    f.flush();
+    f.scroll(800);
+    t.mock.timers.tick(500);
+    assert.equal(f.s.classList.contains("user-scrolling"), false);
+    f.scroll(300);
+    f.viewport.dispose();
+    assert.equal(f.s.classList.contains("user-scrolling"), false);
+    f.scroll(200);
+    assert.equal(f.s.classList.contains("user-scrolling"), false);
+  } finally {
+    f.close();
+  }
+});
+
+test("the End key reveals the scrollbar for the user-requested jump", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture();
+  f.s.parentElement!.classList.add("split-canvas");
+  try {
+    f.scroll(300);
+    t.mock.timers.tick(1000);
+    assert.equal(f.s.classList.contains("user-scrolling"), false);
+    f.s.dispatchEvent(new f.s.ownerDocument.defaultView!.KeyboardEvent("keydown", { key: "End" }));
+    f.flush();
+    assert.equal(f.s.scrollTop, 800);
+    assert.equal(f.s.classList.contains("user-scrolling"), true);
+    t.mock.timers.tick(1000);
+    assert.equal(f.s.classList.contains("user-scrolling"), false);
+  } finally {
+    f.close();
+  }
+});
+
+test("scrollbar presentation follows transitions between single and split views", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture();
+  const canvas = f.s.parentElement!;
+  try {
+    f.scroll(500);
+    assert.equal(f.s.classList.contains("user-scrolling"), false);
+    canvas.className = "split-canvas single-pane";
+    f.scroll(400);
+    assert.equal(f.s.classList.contains("user-scrolling"), false);
+    canvas.classList.remove("single-pane");
+    f.scroll(300);
+    assert.equal(f.s.classList.contains("user-scrolling"), true);
+    canvas.classList.add("single-pane");
+    f.scroll(200);
+    assert.equal(f.s.classList.contains("user-scrolling"), false);
+  } finally {
+    f.close();
+  }
+});
+
 test("layout mutations preserve bottom following and an earlier reading anchor independently", () => {
   const dom = new JSDOM(
-    '<main><section class="chat-scroll"><div class="message-stack"><p>Reading here</p></div></section><section class="chat-scroll"></section></main>',
+    '<main><section class="chat-scroll"><div class="message-stack"><article data-index="0"><qm-markdown><p>Reading here</p></qm-markdown></article></div></section><section class="chat-scroll"></section></main>',
   );
   const root = dom.window.document.querySelector("main")!;
   const [reading, following] = [...root.querySelectorAll<HTMLElement>("section")];
   const anchor = reading!.querySelector("p")!;
+  reading!.querySelector("article")!.getBoundingClientRect = () => anchor.getBoundingClientRect();
   let height = 1000;
   let anchorTop = 330;
   for (const element of [reading!, following!]) {
@@ -75,33 +144,11 @@ function fixture(options: Parameters<typeof createTranscriptViewport>[0] = {}) {
       top = Math.min(value, height - 200);
     },
   });
-  const frames = new Map<number, FrameRequestCallback>();
-  let id = 0;
-  let resize = () => {};
-  const restore = ["requestAnimationFrame", "cancelAnimationFrame", "ResizeObserver", "getComputedStyle"].map(
-    (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const,
-  );
-  Object.assign(globalThis, {
-    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
-    requestAnimationFrame: (cb: FrameRequestCallback) => {
-      frames.set(++id, cb);
-      return id;
-    },
-    cancelAnimationFrame: (n: number) => frames.delete(n),
-    ResizeObserver: class {
-      constructor(cb: () => void) {
-        resize = cb;
-      }
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  });
+  const frames = frameHarness(dom);
   const viewport = createTranscriptViewport(options);
   viewport.sync(s);
   viewport.follow(true);
-  for (const cb of frames.values()) cb(0);
-  frames.clear();
+  frames.flush();
   writes.length = 0;
   return {
     s,
@@ -111,7 +158,7 @@ function fixture(options: Parameters<typeof createTranscriptViewport>[0] = {}) {
     resize: (pinHeight: number, top: number) => {
       pinsHeight = pinHeight;
       promptTop = top;
-      resize();
+      frames.resize();
     },
     fit: () => {
       height = 200;
@@ -131,13 +178,45 @@ function fixture(options: Parameters<typeof createTranscriptViewport>[0] = {}) {
       s.dispatchEvent(new dom.window.Event("scroll"));
     },
     wheelUp: () => s.dispatchEvent(new dom.window.WheelEvent("wheel", { deltaY: -1 })),
+    flush: frames.flush,
+    close: () => {
+      viewport.dispose();
+      frames.close();
+    },
+  };
+}
+
+function frameHarness(dom: JSDOM) {
+  const frames = new Map<number, FrameRequestCallback>();
+  let id = 0;
+  let observed: (entries?: unknown[]) => void = () => {};
+  const restore = ["requestAnimationFrame", "cancelAnimationFrame", "ResizeObserver", "getComputedStyle"].map(
+    (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const,
+  );
+  Object.assign(globalThis, {
+    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+    requestAnimationFrame: (cb: FrameRequestCallback) => {
+      frames.set(++id, cb);
+      return id;
+    },
+    cancelAnimationFrame: (n: number) => frames.delete(n),
+    ResizeObserver: class {
+      constructor(cb: (entries?: unknown[]) => void) {
+        observed = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  });
+  return {
+    resize: () => observed([]),
     flush: () => {
       const pending = [...frames.values()];
       frames.clear();
       for (const cb of pending) cb(0);
     },
     close: () => {
-      viewport.dispose();
       dom.window.close();
       for (const [key, descriptor] of restore) {
         if (descriptor) Object.defineProperty(globalThis, key, descriptor);
@@ -323,6 +402,27 @@ test("resizing a settled transcript updates the prompt expansion control", () =>
   }
 });
 
+test("leaving the bottom by more than a glance marks the transcript until the reader jumps back", () => {
+  const f = fixture();
+  try {
+    assert.equal(f.s.hasAttribute("data-away-from-bottom"), false);
+    f.scroll(700);
+    assert.equal(f.s.hasAttribute("data-away-from-bottom"), false);
+    f.scroll(500);
+    assert.equal(f.s.hasAttribute("data-away-from-bottom"), true);
+    f.viewport.follow(true);
+    assert.equal(f.s.hasAttribute("data-away-from-bottom"), false);
+    f.flush();
+    assert.equal(f.s.scrollTop, 800);
+    f.scroll(300);
+    assert.equal(f.s.hasAttribute("data-away-from-bottom"), true);
+    f.viewport.dispose();
+    assert.equal(f.s.hasAttribute("data-away-from-bottom"), false);
+  } finally {
+    f.close();
+  }
+});
+
 test("even a small upward scroll stops following; returning to the bottom resumes it", () => {
   const f = fixture();
   try {
@@ -351,6 +451,20 @@ test("an upward wheel that cannot move a short transcript keeps following its gr
     f.viewport.follow();
     f.flush();
     assert.equal(f.s.scrollTop, 100);
+  } finally {
+    f.close();
+  }
+});
+
+test("a fresh jump and growth observed while following reach the bottom before the next paint", () => {
+  const f = fixture();
+  try {
+    f.scroll(100);
+    f.viewport.follow(true);
+    assert.equal(f.s.scrollTop, 800);
+    f.grow();
+    f.resize(30, 50);
+    assert.equal(f.s.scrollTop, 900);
   } finally {
     f.close();
   }
@@ -449,14 +563,14 @@ test("disposing cancels queued work and clears sticky presentation", () => {
   }
 });
 
-test("native scroll anchoring is restored when the reader leaves the bottom", () => {
+test("the viewport owns scroll anchoring in every state instead of the engine's native anchoring", () => {
   const f = fixture();
   try {
     assert.equal(f.s.style.overflowAnchor, "none");
     f.scroll(700);
-    assert.equal(f.s.style.overflowAnchor, "");
-    f.scroll(800);
     assert.equal(f.s.style.overflowAnchor, "none");
+    f.viewport.dispose();
+    assert.equal(f.s.style.overflowAnchor, "");
   } finally {
     f.close();
   }
@@ -467,6 +581,8 @@ test("replacing a scroller does not arm follow without an explicit fresh-session
   try {
     f.viewport.dispose();
     f.viewport.sync(f.s);
+    f.scroll(100);
+    f.writes.length = 0;
     f.viewport.follow();
     f.flush();
     assert.equal(f.writes.length, 0);
@@ -676,6 +792,26 @@ test("asynchronous growth leaves a reader in place", () => {
     assert.equal(f.s.scrollTop, 600);
     f.scroll(800);
     f.viewport.follow();
+    f.flush();
+    assert.equal(f.s.scrollTop, 800);
+  } finally {
+    f.close();
+  }
+});
+
+test("opening a work log at the bottom grows below the clicked row instead of following", () => {
+  const f = fixture();
+  try {
+    const doc = f.s.ownerDocument;
+    const row = doc.createElement("details");
+    row.className = "work work-fold";
+    const summary = doc.createElement("summary");
+    row.append(summary);
+    f.s.querySelector(".message-stack")!.append(row);
+    summary.getBoundingClientRect = () => ({ top: 150 }) as DOMRect;
+    summary.dispatchEvent(new doc.defaultView!.MouseEvent("click", { bubbles: true }));
+    f.grow();
+    f.resize(30, 50);
     f.flush();
     assert.equal(f.s.scrollTop, 800);
   } finally {
@@ -994,7 +1130,7 @@ test("the latest-prompt marker moves between rows and is restored after a templa
   }
 });
 
-test("an inline steer does not take the sticky prompt marker from the original request", () => {
+test("an inline steer takes the sticky prompt marker from the original request", () => {
   const f = fixture();
   try {
     const work = f.s.ownerDocument.createElement("article");
@@ -1002,8 +1138,355 @@ test("an inline steer does not take the sticky prompt marker from the original r
     work.innerHTML = '<div class="inline-steer"><article class="user-row steered-row" data-index="1"></article></div>';
     f.prompt.after(work);
     f.viewport.sync(f.s);
-    assert.equal(f.prompt.classList.contains("latest-prompt"), true);
-    assert.equal(work.querySelector(".steered-row")!.classList.contains("latest-prompt"), false);
+    assert.equal(f.prompt.classList.contains("latest-prompt"), false);
+    assert.equal(work.querySelector(".steered-row")!.classList.contains("latest-prompt"), true);
+  } finally {
+    f.close();
+  }
+});
+
+test("a steer rendered inside the running turn is the latest prompt and anchors to the block above it", () => {
+  const dom = new JSDOM(
+    '<section><div class="message-stack"><article class="user-row" data-index="0"></article>' +
+      '<article class="assistant-row" data-index="1"><div class="assistant-body"><details class="work"></details>' +
+      '<div class="inline-steer" style="display: contents"><article class="user-row steered-row" data-index="2"><div class="pin-content"></div></article></div>' +
+      '<div class="inline-steer" style="display: contents"><article class="user-row steered-row" data-index="3"><div class="pin-content"></div></article></div>' +
+      "</div></article></div></section>",
+  );
+  const s = dom.window.document.querySelector("section")!;
+  const [first, earlier, steer] = [...s.querySelectorAll<HTMLElement>(".user-row")];
+  const content = steer!.querySelector<HTMLElement>(".pin-content")!;
+  let scrollTop = 0;
+  Object.defineProperties(s, {
+    scrollHeight: { value: 1000 },
+    clientHeight: { value: 200 },
+    scrollTop: { get: () => scrollTop, set: (value: number) => (scrollTop = value) },
+  });
+  s.getBoundingClientRect = () => ({ top: 20 }) as DOMRect;
+  earlier!.getBoundingClientRect = () => ({ top: 100 - scrollTop, bottom: 140 - scrollTop, height: 40 }) as DOMRect;
+  steer!.getBoundingClientRect = () => ({ top: Math.max(20, 156 - scrollTop), height: 50 }) as DOMRect;
+  content.getBoundingClientRect = () => ({ height: 40 }) as DOMRect;
+  Object.defineProperty(content, "scrollHeight", { value: 40 });
+  const restore = Object.getOwnPropertyDescriptor(globalThis, "getComputedStyle");
+  Object.assign(globalThis, { getComputedStyle: dom.window.getComputedStyle.bind(dom.window) });
+  const viewport = createTranscriptViewport();
+  try {
+    viewport.sync(s);
+    assert.equal(first!.classList.contains("latest-prompt"), false);
+    assert.equal(earlier!.classList.contains("latest-prompt"), false);
+    assert.equal(steer!.classList.contains("latest-prompt"), true);
+    s.scrollTop = 1;
+    s.dispatchEvent(new dom.window.Event("scroll"));
+    assert.equal(steer!.classList.contains("stuck"), false);
+    s.scrollTop = 150;
+    s.dispatchEvent(new dom.window.Event("scroll"));
+    assert.equal(steer!.classList.contains("stuck"), true);
+    assert.equal(steer!.style.getPropertyValue("--pin-content-max"), "26px");
+    assert.equal(steer!.classList.contains("pin-condensed"), false);
+  } finally {
+    viewport.dispose();
+    if (restore) Object.defineProperty(globalThis, "getComputedStyle", restore);
+  }
+});
+
+test("a redraw holds the transcript's height until the follow frame so a rebuilt reply cannot clamp the scroll", () => {
+  const f = fixture();
+  const stack = f.s.querySelector<HTMLElement>(".message-stack")!;
+  stack.getBoundingClientRect = () => ({ height: 1000 }) as DOMRect;
+  try {
+    f.viewport.beforeRender();
+    assert.equal(stack.style.minHeight, "1000px");
+    f.viewport.afterRender();
+    assert.equal(stack.style.minHeight, "1000px");
+    f.grow();
+    f.flush();
+    assert.equal(stack.style.minHeight, "");
+    assert.equal(f.s.scrollTop, 900);
+    assert.deepEqual(f.writes, [1100]);
+  } finally {
+    f.close();
+  }
+});
+
+test("a held height waits for in-flight content renders before it is released", async () => {
+  const f = fixture();
+  const stack = f.s.querySelector<HTMLElement>(".message-stack")!;
+  stack.getBoundingClientRect = () => ({ height: 1000 }) as DOMRect;
+  try {
+    const completion = Promise.withResolvers<void>();
+    f.viewport.beforeRender();
+    f.s.dispatchEvent(
+      new f.s.ownerDocument.defaultView!.CustomEvent("qm-content-updating", {
+        bubbles: true,
+        detail: completion.promise,
+      }),
+    );
+    f.viewport.afterRender();
+    f.flush();
+    assert.equal(stack.style.minHeight, "1000px");
+    completion.resolve();
+    await completion.promise;
+    await Promise.resolve();
+    f.grow();
+    f.flush();
+    assert.equal(stack.style.minHeight, "");
+    assert.equal(f.s.scrollTop, 900);
+  } finally {
+    f.close();
+  }
+});
+
+test("a reader keeps a rising height floor until following resumes, so no shrink can clamp them", () => {
+  const f = fixture();
+  const stack = f.s.querySelector<HTMLElement>(".message-stack")!;
+  let height = 1000;
+  stack.getBoundingClientRect = () => ({ height: Math.max(height, parseFloat(stack.style.minHeight) || 0) }) as DOMRect;
+  try {
+    f.scroll(600);
+    f.viewport.beforeRender();
+    assert.equal(stack.style.minHeight, "1000px");
+    f.viewport.afterRender();
+    f.flush();
+    assert.equal(stack.style.minHeight, "1000px");
+    height = 700;
+    f.viewport.beforeRender();
+    assert.equal(stack.style.minHeight, "1000px");
+    height = 1200;
+    f.viewport.beforeRender();
+    assert.equal(stack.style.minHeight, "1200px");
+    f.viewport.cancelFollow();
+    assert.equal(stack.style.minHeight, "1200px");
+    f.viewport.follow(true);
+    f.flush();
+    assert.equal(stack.style.minHeight, "");
+  } finally {
+    f.close();
+  }
+});
+
+function readingFixture(rows: number[]) {
+  const dom = new JSDOM('<section class="chat-scroll"><div class="message-stack"></div></section>');
+  const document = dom.window.document;
+  const s = document.querySelector("section")!;
+  const stack = s.querySelector<HTMLElement>(".message-stack")!;
+  const heights: number[] = [];
+  const texts: string[] = [];
+  const seqs = new Map<string, string>();
+  const draw = (): void => {
+    const nodes = [...stack.children] as HTMLElement[];
+    texts.forEach((text, index) => {
+      let row = nodes[index];
+      if (!row) {
+        row = document.createElement("article");
+        row.append(document.createElement("qm-markdown"));
+        row.firstElementChild!.append(document.createElement("p"));
+        stack.append(row);
+      }
+      row.dataset.index = String(index);
+      if (text && !seqs.has(text)) seqs.set(text, String(100 + seqs.size));
+      row.dataset.entrySeqs = text ? seqs.get(text)! : "";
+      row.querySelector("p")!.textContent = text || `Message ${index}`;
+    });
+    for (const extra of nodes.slice(texts.length)) extra.remove();
+  };
+  const above = (element: Element): number => {
+    const row = element.closest<HTMLElement>("[data-index]")!;
+    return heights.slice(0, [...stack.children].indexOf(row)).reduce((sum, h) => sum + h, 0);
+  };
+  let top = 0;
+  const total = (): number => heights.reduce((sum, h) => sum + h, 0);
+  Object.defineProperties(s, {
+    scrollHeight: { get: total },
+    clientHeight: { value: 200 },
+    scrollTop: { get: () => top, set: (value: number) => (top = Math.max(0, Math.min(value, total() - 200))) },
+  });
+  s.getBoundingClientRect = () => ({ top: 20 }) as DOMRect;
+  const rect = (element: Element): DOMRect => {
+    const row = element.closest<HTMLElement>("[data-index]")!;
+    const index = [...stack.children].indexOf(row);
+    const own = (element as HTMLElement).dataset;
+    const y = 20 + above(element) - top + Number(own.y ?? 0);
+    const height = own.h ? Number(own.h) : (heights[index] ?? 0);
+    return { top: y, bottom: y + height, height } as DOMRect;
+  };
+  const originalRect = dom.window.Element.prototype.getBoundingClientRect;
+  dom.window.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+    if (this.closest("[data-index]")) return rect(this);
+    return originalRect.call(this);
+  };
+  stack.getBoundingClientRect = () => ({ top: 20 - top, height: total() }) as DOMRect;
+  const frames = frameHarness(dom);
+  rows.forEach((height, index) => {
+    heights.push(height);
+    texts.push(`Paragraph ${index}`);
+  });
+  draw();
+  const viewport = createTranscriptViewport({ pinPrompt: () => false });
+  viewport.sync(s);
+  const paragraph = (text: string): HTMLElement =>
+    [...stack.querySelectorAll<HTMLElement>("p")].find((node) => node.textContent === text)!;
+  return {
+    s,
+    stack,
+    viewport,
+    heights,
+    texts,
+    draw,
+    flush: frames.flush,
+    paragraph,
+    layout: frames.resize,
+    scroll: (value: number) => {
+      s.scrollTop = value;
+      s.dispatchEvent(new dom.window.Event("scroll"));
+    },
+    top: (text: string) => paragraph(text).getBoundingClientRect().top,
+    close: () => {
+      viewport.dispose();
+      frames.close();
+    },
+  };
+}
+
+test("growth above a reader is absorbed so the line being read does not move", () => {
+  const f = readingFixture([300, 300, 300, 300]);
+  try {
+    f.scroll(650);
+    const before = f.top("Paragraph 2");
+    f.heights[1] = 480;
+    f.layout();
+    assert.equal(f.top("Paragraph 2"), before);
+    assert.equal(f.s.scrollTop, 830);
+  } finally {
+    f.close();
+  }
+});
+
+test("earlier messages prepended into reused rows keep the reader on the same text", () => {
+  const f = readingFixture([300, 300, 300]);
+  try {
+    f.scroll(350);
+    const before = f.top("Paragraph 1");
+    f.texts.unshift("Earlier A", "Earlier B");
+    f.heights.unshift(250, 250);
+    f.draw();
+    f.layout();
+    assert.equal(f.top("Paragraph 1"), before);
+    assert.equal(f.s.scrollTop, 850);
+  } finally {
+    f.close();
+  }
+});
+
+test("a reply rebuilt at settle is found again by its text even though its row key changed", () => {
+  const f = readingFixture([300, 300, 600]);
+  try {
+    f.texts[2] = "";
+    f.draw();
+    f.stack.children[2]!.setAttribute("data-entry-seqs", "150");
+    f.scroll(750);
+    const streaming = f.stack.children[2]!.querySelector("p")!;
+    streaming.textContent = "Reply so far";
+    f.scroll(749);
+    f.scroll(750);
+    const before = streaming.getBoundingClientRect().top;
+    f.viewport.beforeRender();
+    const settled = f.stack.ownerDocument.createElement("p");
+    settled.textContent = "Reply so far, now complete";
+    streaming.replaceWith(settled);
+    f.stack.children[2]!.setAttribute("data-entry-seqs", "200 201");
+    f.heights[1] = 340;
+    f.viewport.afterRender();
+    f.flush();
+    assert.equal(settled.getBoundingClientRect().top, before);
+  } finally {
+    f.close();
+  }
+});
+
+test("a scroll the reader made before a layout change is kept rather than undone", () => {
+  const f = readingFixture([300, 300, 300, 300]);
+  try {
+    f.scroll(650);
+    f.s.scrollTop = 500;
+    f.heights[0] = 400;
+    f.layout();
+    assert.equal(f.s.scrollTop, 500);
+  } finally {
+    f.close();
+  }
+});
+
+test("new content below a reader marks the jump control until the reader returns to the bottom", () => {
+  const f = readingFixture([300, 300, 300, 300]);
+  try {
+    f.scroll(300);
+    assert.equal(f.s.hasAttribute("data-new-below"), false);
+    f.heights[3] = 500;
+    f.layout();
+    assert.equal(f.s.scrollTop, 300);
+    assert.equal(f.s.hasAttribute("data-new-below"), true);
+    f.scroll(1200);
+    assert.equal(f.s.hasAttribute("data-new-below"), false);
+    f.scroll(300);
+    f.heights[0] = 200;
+    f.layout();
+    assert.equal(f.s.hasAttribute("data-new-below"), false);
+  } finally {
+    f.close();
+  }
+});
+
+test("following discards the old reading spot so a later pause does not jump back to it", () => {
+  const f = readingFixture([300, 300, 300, 300]);
+  try {
+    f.scroll(300);
+    f.viewport.follow(true);
+    f.flush();
+    assert.equal(f.s.scrollTop, 1000);
+    f.heights.push(300);
+    f.texts.push("Paragraph 4");
+    f.draw();
+    f.viewport.cancelFollow();
+    f.layout();
+    assert.equal(f.s.scrollTop, 1000);
+  } finally {
+    f.close();
+  }
+});
+
+test("work summaries above the reply never become the reading anchor, so reshaping them leaves the reply still", () => {
+  const f = readingFixture([300, 600, 300]);
+  try {
+    const row = f.stack.children[1]!;
+    const doc = f.stack.ownerDocument;
+    const summary = doc.createElement("summary");
+    summary.textContent = "Ran a command";
+    Object.assign(summary.dataset, { y: "0", h: "20" });
+    row.prepend(summary);
+    const reply = row.querySelector("p")!;
+    Object.assign(reply.dataset, { y: "40", h: "560" });
+    f.scroll(290);
+    const before = reply.getBoundingClientRect().top;
+    summary.dataset.y = "20";
+    reply.dataset.y = "80";
+    f.layout();
+    assert.equal(reply.getBoundingClientRect().top, before);
+  } finally {
+    f.close();
+  }
+});
+
+test("the scroll event echoing the viewport's own correction does not re-anchor the reader", () => {
+  const f = readingFixture([300, 300, 300, 300]);
+  try {
+    f.scroll(650);
+    const before = f.top("Paragraph 2");
+    f.heights[1] = 480;
+    f.layout();
+    f.heights[0] = 400;
+    f.s.dispatchEvent(new f.s.ownerDocument.defaultView!.Event("scroll"));
+    f.layout();
+    assert.equal(f.top("Paragraph 2"), before);
   } finally {
     f.close();
   }

@@ -1,10 +1,10 @@
 import { escapeSlackText } from "./mrkdwn.ts";
-import { isOwnStatusCard } from "./message-gating.ts";
+import { isOwnStatusCard, writtenByAny } from "./message-gating.ts";
 import { slackMessageToIngestEvent } from "./mirror.ts";
 import { SHARED_SLACK_HISTORY_LIMIT, slackHistoryRateLimitMessage } from "./history-rate-limit.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { CachedMessage } from "../surface-cache/types.ts";
-import type { BotIdentity } from "./directory.ts";
+import type { BotIdentity, Directory } from "./directory.ts";
 import type { SlackHistoryMessage } from "./payloads.ts";
 import { parseMessageList } from "./payloads.ts";
 import { swallow } from "../util/errors.ts";
@@ -32,6 +32,10 @@ const MIRROR_CONTEXT_NOTE =
 export function createSlackHistoryReader(deps: {
   core: SlackCoreClient;
   ids: BotIdentity;
+  siblings?(): BotIdentity[];
+  directory: Pick<Directory, "isAllInternalRoom">;
+  externalParticipantsEnabled(): Promise<boolean>;
+  externalAccess?: boolean;
   managed?: boolean;
   historyLimit?: number;
   setupUrl?: string;
@@ -44,9 +48,10 @@ export function createSlackHistoryReader(deps: {
     threadTs?: string,
     before?: string,
     expandThreads = false,
+    pageLimit = limit,
   ): Promise<SlackHistoryPage> {
     const historyClient = deps.historyClient ?? client;
-    const paging = { channel, limit, ...(before ? { latest: before, inclusive: false } : {}) };
+    const paging = { channel, limit: pageLimit, ...(before ? { latest: before, inclusive: false } : {}) };
     const page = parseMessageList(
       threadTs
         ? await historyClient.conversations.replies({ ...paging, ts: threadTs })
@@ -111,13 +116,25 @@ export function createSlackHistoryReader(deps: {
     };
   }
 
+  async function canPersistChannel(client: any, channel: string): Promise<boolean> {
+    if (await deps.externalParticipantsEnabled()) return true;
+    try {
+      return await deps.directory.isAllInternalRoom(client, channel, { authz: "history-mirror" });
+    } catch (error) {
+      swallow("slack: history room gate", error);
+      return false;
+    }
+  }
+
   async function remember(channel: string, messages: SlackHistoryMessage[]): Promise<void> {
     if (!messages.length || !deps.core.rememberSurfaceHistory) return;
     await deps.core
       .rememberSurfaceHistory(
         messages
           .filter((m) => m.ts)
-          .map((m) => slackMessageToIngestEvent({ ...m, channel }, deps.ids, { handled: true })),
+          .map((m) =>
+            slackMessageToIngestEvent({ ...m, channel }, deps.ids, { handled: true, siblings: deps.siblings?.() }),
+          ),
       )
       .catch((error) => swallow("slack: history mirror ingest", error));
   }
@@ -130,7 +147,13 @@ export function createSlackHistoryReader(deps: {
         throw new Error("Live Slack thread exceeds the history limit; its replies could not be read completely.");
       return page;
     }
-    const historyClient = deps.historyClient ?? client;
+    if (deps.externalAccess) {
+      const page = await liveHistory(client, channel, threadTs, before, expandThreads);
+      return {
+        ...page,
+        ...(page.hasMore ? { note: "Slack history is truncated; older messages may be absent." } : {}),
+      };
+    }
     const key = threadTs ? `${channel}:${threadTs}` : channel;
     let mirrored: SlackHistoryMessage[] = [];
     let mirrorResult: SlackHistoryPage | undefined;
@@ -141,15 +164,16 @@ export function createSlackHistoryReader(deps: {
         const rows = mirrorPage.rows;
         mirrored = rows
           .filter((m) => !m.deleted && (!before || m.ts < before))
-          .map((m) => ({
+          .map((m) => ({ m, by: { user: m.authorId, bot_id: m.botId } }))
+          .map(({ m, by }) => ({ m, own: m.self && (!(by.user || by.bot_id) || writtenByAny([deps.ids], by)) }))
+          .map(({ m, own }) => ({
             ts: m.ts,
             ...(m.subtype !== undefined ? { subtype: m.subtype } : {}),
             text: escapeSlackText(m.text),
-            ...(m.mentionsSelf ? { mentionsSelf: true } : {}),
             ...(m.sub ? { thread_ts: m.sub } : {}),
-            ...(m.self || m.authorId ? { user: m.self ? deps.ids.botUserId : m.authorId } : {}),
+            ...(own || m.authorId ? { user: own ? deps.ids.botUserId : m.authorId } : {}),
             ...(m.authorName ? { username: m.authorName } : {}),
-            ...(m.bot ? { bot_id: m.botId ?? (m.self ? deps.ids.ownBotId : "mirrored-bot") } : {}),
+            ...(m.bot ? { bot_id: m.botId ?? (own ? deps.ids.ownBotId : "mirrored-bot") } : {}),
             ...(m.files?.length
               ? {
                   files: m.files.map((f) => ({
@@ -179,23 +203,21 @@ export function createSlackHistoryReader(deps: {
     }
     if (!before && backfilled.has(key))
       return mirrorResult ?? { raw: mirrored, hasMore: true, note: MIRROR_CONTEXT_NOTE };
+    const allowPersist = await canPersistChannel(client, channel);
     try {
-      if (!before) backfilled.add(key);
-      const paging = {
+      if (allowPersist && !before) backfilled.add(key);
+      const page = await liveHistory(
+        client,
         channel,
-        limit: mirrorResult ? Math.min(limit, SHARED_SLACK_HISTORY_LIMIT) : limit,
-        ...(before ? { latest: before, inclusive: false } : {}),
-      };
-      const page = parseMessageList(
-        threadTs
-          ? await historyClient.conversations.replies({ ...paging, ts: threadTs })
-          : await historyClient.conversations.history(paging),
+        threadTs,
+        before,
+        false,
+        mirrorResult ? Math.min(limit, SHARED_SLACK_HISTORY_LIMIT) : limit,
       );
-      page.messages = page.messages.filter((m) => !isOwnStatusCard(m, deps.ids.botUserId, deps.ids.ownBotId));
-      await remember(channel, page.messages);
-      if (deps.core.readSurfaceMessages && page.messages.length) {
+      if (allowPersist) await remember(channel, page.raw);
+      if (allowPersist && deps.core.readSurfaceMessages && page.raw.length) {
         const stored = await deps.core.readSurfaceMessages(channel, {
-          timestamps: page.messages.flatMap((m) => (m.ts ? [m.ts] : [])),
+          timestamps: page.raw.flatMap((m) => (m.ts ? [m.ts] : [])),
           limit: 500,
           includeDeleted: true,
           noFallback: true,
@@ -203,7 +225,7 @@ export function createSlackHistoryReader(deps: {
         for (const row of stored) if (row.deleted) deleted.add(row.ts);
       }
       const byTs = new Map<string, SlackHistoryMessage>();
-      for (const message of [...mirrored, ...page.messages])
+      for (const message of [...mirrored, ...page.raw])
         if (message.ts && !deleted.has(message.ts)) byTs.set(message.ts, message);
       return {
         raw: [...byTs.values()],
@@ -211,7 +233,7 @@ export function createSlackHistoryReader(deps: {
         ...(page.hasMore ? { note: "Slack history is truncated; older messages may be absent." } : {}),
       };
     } catch (error) {
-      if (!before && slackHistoryRateLimitMessage(error) && deps.core.noteSurfaceHistoryGap)
+      if (allowPersist && !before && slackHistoryRateLimitMessage(error) && deps.core.noteSurfaceHistoryGap)
         await deps.core
           .noteSurfaceHistoryGap(
             channel,

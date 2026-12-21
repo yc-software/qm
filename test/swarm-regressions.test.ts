@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { swarmFixture } from "./support/swarm-fixture.ts";
+import { testTenant } from "./support/test-tenant.ts";
+import { testMap } from "./support/test-database.ts";
+import { personalScope } from "../src/types.ts";
 
 test("explicit self-recipient remains in shared history without waking itself", async () => {
   const f = await swarmFixture();
@@ -41,7 +44,7 @@ test("a swarm turn resumed after a shutdown hand-back keeps its dispatch provena
   await f.service.spawn(f.caller, { requestId: "initial", text: "work" });
   await f.service.sweep();
   const run = (await f.runs.list()).find((item) => item.request.swarm)!;
-  assert.ok(await f.service.binding({ ...run.request, runId: run.id, resumeCause: { kind: "shutdown" } }));
+  assert.ok(await f.service.binding(testTenant, { ...run.request, runId: run.id, resumeCause: { kind: "shutdown" } }));
 });
 test("settings validate shape before creating a swarm", async () => {
   for (const settings of [
@@ -77,13 +80,13 @@ test("eligible and forged recipients reject atomically rather than partially sen
 });
 
 test("provider default is pinned before retries and child provisioning, with no Modal fallback", async () => {
-  const { createMemoryMap } = await import("../src/persistence/durable-map.ts");
   const { createSandboxResources } = await import("../src/sandbox/sandbox-resources.ts");
   const { createSwarmService } = await import("../src/swarms/swarm-service.ts");
   const f = await swarmFixture();
   const options: Parameters<typeof createSandboxResources>[0] = {
     records: f.records,
-    defaults: createMemoryMap(),
+    loads: testMap(),
+    defaults: testMap(),
     backends: { aws: { ...f.backend, profile: { ...f.backend.profile, backend: "aws" } } },
     defaultBackend: "aws",
     lock: f.serviceOptions.lock,
@@ -105,25 +108,25 @@ test("provider default is pinned before retries and child provisioning, with no 
 });
 
 test("selected scope computer determines new worker provider, but its private disk is not reused", async () => {
-  const { createMemoryMap } = await import("../src/persistence/durable-map.ts");
   const { createSandboxResources } = await import("../src/sandbox/sandbox-resources.ts");
   const { createSwarmService } = await import("../src/swarms/swarm-service.ts");
   const f = await swarmFixture();
   const sandboxes = createSandboxResources({
     records: f.records,
-    defaults: createMemoryMap(),
+    loads: testMap(),
+    defaults: testMap(),
     backends: { modal: f.backend, aws: { ...f.backend, profile: { ...f.backend.profile, backend: "aws" } } },
     defaultBackend: "modal",
     lock: f.serviceOptions.lock,
     canUseScope: async () => true,
   });
-  const selected = await sandboxes.create("alice", "personal:alice", "aws", "selected");
-  await sandboxes.setDefault("alice", "personal:alice", selected.id);
+  const selected = await sandboxes.create("alice", personalScope("alice"), "aws", "selected");
+  await sandboxes.setDefault("alice", personalScope("alice"), selected.id);
   const service = createSwarmService({ ...f.serviceOptions, sandboxes });
   const [peer] = await service.spawn(f.caller, { requestId: "initial", text: "work" });
   await service.sweep();
   const record = (await f.records.get(peer!.id))!;
   assert.equal(record.backend, "aws");
   assert.notEqual(record.backingScopeId, selected.backingScopeId);
-  assert.equal((await sandboxes.resolve("personal:alice"))!.id, selected.id);
+  assert.equal((await sandboxes.resolve(personalScope("alice")))!.id, selected.id);
 });

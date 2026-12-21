@@ -1,58 +1,28 @@
 import { resolveMentions } from "./mrkdwn.ts";
+import type { ConversationKind, ConversationTurn, OverheardMessage } from "../types.ts";
 export { resolveMentions } from "./mrkdwn.ts";
-import { encodeTs, summarizeReactions, type ReactionTally } from "./reactions.ts";
-import { utcMinute } from "../util/time.ts";
-import { MAX_ATTACHMENTS_PER_TURN } from "./attachments.ts";
+import { encodeTs } from "./reactions.ts";
+import { summarizeReactions, type ReactionTally } from "../surfaces/reactions.ts";
+import {
+  buildContextWindow,
+  clipText,
+  compareTs as compareSlackTimestamps,
+  detectInputs,
+  epochTsTime,
+  MAX_RECENT_MESSAGES,
+} from "../surfaces/context-window.ts";
+export { MAX_RECENT_MESSAGES } from "../surfaces/context-window.ts";
 
-export interface ContextWireMessage {
-  ts: string;
-  time?: string;
-  author: string;
-  text: string;
-  threadTs?: string;
-  files?: string[];
-  reactions?: ReactionTally[];
-}
-
-const MAX_CONTEXT_MESSAGE_CHARS = 600;
-
-function compareSlackTimestamps(a: { ts: string }, b: { ts: string }): number {
-  if (a.ts < b.ts) return -1;
-  if (a.ts > b.ts) return 1;
-  return 0;
-}
-
-export function buildContextWindow(
+export function buildSlackContextWindow(
   scanned: readonly RecentMessage[],
   opts: { count: number; match?: string; scanHasMore?: boolean; nameById?: ReadonlyMap<string, string> },
-): { messages: ContextWireMessage[]; hasMore: boolean; nextBefore?: string; selfTs?: string[] } {
-  const asc = [...scanned].sort(compareSlackTimestamps);
-  const needle = opts.match?.trim().toLowerCase();
-  const matched = needle ? asc.filter((m) => (m.text ?? "").toLowerCase().includes(needle)) : asc;
-  const count = Math.max(1, Math.floor(opts.count));
-  const kept = matched.slice(-count);
-  const messages = kept.map((m) => {
-    const time = formatSlackTs(m.ts);
-    return {
-      ts: m.ts,
-      ...(time ? { time } : {}),
-      author: m.isSelf ? "you" : m.name || "someone",
-      text: clipMessage(resolveMentions(m.text ?? "", opts.nameById), MAX_CONTEXT_MESSAGE_CHARS),
-      ...(m.parentTs ? { threadTs: m.parentTs } : {}),
-      ...(m.files?.length ? { files: m.files } : {}),
-      ...(m.reactions ? { reactions: m.reactions } : {}),
-    };
+): ReturnType<typeof buildContextWindow> {
+  const { nameById, ...rest } = opts;
+  return buildContextWindow(scanned, {
+    ...rest,
+    renderText: (text) => resolveMentions(text, nameById),
+    clipChars: MAX_CONTEXT_MESSAGE_CHARS,
   });
-  const droppedMatches = matched.length > kept.length;
-  let nextBefore = opts.scanHasMore ? asc[0]?.ts : undefined;
-  if (droppedMatches) nextBefore = kept[0]?.ts;
-  const selfTs = kept.filter((m) => m.isSelf).map((m) => m.ts);
-  return {
-    messages,
-    hasMore: Boolean(opts.scanHasMore) || droppedMatches,
-    ...(nextBefore ? { nextBefore } : {}),
-    ...(selfTs.length ? { selfTs } : {}),
-  };
 }
 
 export interface RecentMessage {
@@ -60,6 +30,7 @@ export interface RecentMessage {
   name: string;
   text: string;
   authorId?: string;
+  principalId?: string;
   isTrigger?: boolean;
   isBot?: boolean;
   isSelf?: boolean;
@@ -68,8 +39,7 @@ export interface RecentMessage {
   files?: string[];
 }
 
-export const MAX_RECENT_MESSAGES = 20;
-const MAX_RECENT_MESSAGE_CHARS = 300;
+const MAX_CONTEXT_MESSAGE_CHARS = 600;
 const MAX_TURN_MESSAGE_CHARS = 4000;
 
 export function recentWindow(
@@ -111,38 +81,15 @@ function arrangeForDisplay(messages: readonly RecentMessage[]): Array<{ message:
   return out;
 }
 
-interface ConversationMember {
-  id: string;
-  name: string;
-  mentionId?: string;
-  isYou?: boolean;
-  isBot?: boolean;
-}
-
 export interface ConversationView {
   contextNote?: string;
-  channel: { name?: string; kind: "dm" | "channel" | "group"; isPrivate?: boolean };
-  members: readonly ConversationMember[];
+  channel: { kind: ConversationKind; isPrivate?: boolean };
   messages: readonly RecentMessage[];
-  here: { kind: "thread"; youOpenedIt: boolean; starterName?: string; openerText?: string } | { kind: "top-level" };
-  files: ReadonlyArray<{ name: string }>;
-  omittedFiles: ReadonlyArray<{ name: string; reason: "too-big" | string }>;
+  here: { kind: "thread"; youOpenedIt: boolean; openerText?: string } | { kind: "top-level" };
   nameById?: ReadonlyMap<string, string>;
 }
 
-export interface ConversationTurn {
-  role: "user" | "assistant";
-  name?: string;
-  text: string;
-}
-
-export interface OverheardMessage {
-  ts: string;
-  role: "user" | "self";
-  name?: string;
-  text: string;
-  files?: string[];
-}
+export type { ConversationTurn, OverheardMessage } from "../types.ts";
 
 export interface RenderedConversation {
   header: string;
@@ -153,16 +100,9 @@ export interface RenderedConversation {
   detectOpener?: string;
 }
 
-const clipMessage = (t: string, max: number = MAX_RECENT_MESSAGE_CHARS): string => {
-  const s = (t ?? "").replace(/\s+/g, " ").trim();
-  return s.length > max ? `${s.slice(0, max)}…` : s;
-};
+const clipMessage = (t: string, max: number): string => clipText(t, max);
 
-export function formatSlackTs(ts: string): string {
-  const sec = Number(ts);
-  if (!Number.isFinite(sec) || sec <= 0) return "";
-  return utcMinute(sec * 1000);
-}
+export const formatSlackTs = epochTsTime;
 
 function messageTurnText(
   m: RecentMessage,
@@ -186,8 +126,8 @@ export function renderConversationView(view: ConversationView): RenderedConversa
   const display = arrangeForDisplay(msgs).filter(({ message: m }) => !m.isTrigger);
   const rawTurns: ConversationTurn[] = display.map(({ message: m, isReply }) => {
     const text = messageTurnText(m, isReply, view.nameById);
-    if (m.isSelf) return { role: "assistant", text };
-    return { role: "user", name: m.name || "someone", text };
+    if (m.isSelf) return { role: "assistant", ...(m.name ? { name: m.name } : {}), text };
+    return { role: m.isBot ? "bot" : "user", name: m.name || "someone", text };
   });
   const priorTurns = mergeConsecutiveTurns(rawTurns);
 
@@ -195,69 +135,48 @@ export function renderConversationView(view: ConversationView): RenderedConversa
     .map(({ message: m }) => {
       const text = clipMessage(resolveMentions(m.text ?? "", view.nameById), MAX_TURN_MESSAGE_CHARS);
       if (!text && !m.files?.length) return undefined;
+      let role: OverheardMessage["role"] = m.isBot ? "bot" : "user";
+      if (m.isSelf) role = "self";
       return {
         ts: m.ts,
-        role: (m.isSelf ? "self" : "user") as "user" | "self",
-        ...(m.isSelf ? {} : { name: m.name || "someone" }),
+        role,
+        ...(m.name || !m.isSelf ? { name: m.name || "someone" } : {}),
+        ...(m.principalId && !m.isSelf ? { speakerId: m.principalId } : {}),
         text,
         ...(m.files?.length ? { files: m.files } : {}),
       };
     })
     .filter((m): m is OverheardMessage => m !== undefined);
 
-  let where = `You are in ${view.channel.name ? `#${view.channel.name}` : "a channel"}${view.channel.isPrivate ? " (private)" : ""}.`;
+  let where = `You are in a channel${view.channel.isPrivate ? " (private)" : ""}.`;
   if (view.channel.kind === "dm") where = "This is a direct message.";
   else if (view.channel.kind === "group") where = "This is a group direct message.";
-  const mentionable = (m: ConversationMember): string => {
-    const mentionId = m.mentionId ?? (/^[A-Z0-9]+$/i.test(m.id) ? m.id : undefined);
-    const tags = [mentionId ? `<@${mentionId}>` : "", m.isBot ? "agent" : ""].filter(Boolean);
-    return `@${m.name}${tags.length ? ` (${tags.join(", ")})` : ""}`;
-  };
-  const who = view.members.length
-    ? "People here: " + view.members.map((m) => (m.isYou ? "you" : mentionable(m))).join(", ") + "."
-    : "";
   let here: string;
   if (view.here.kind === "top-level") here = "You are replying to a top-level message (not in a thread).";
   else if (view.here.youOpenedIt) here = "You are replying in a thread you started.";
-  else here = `You are replying in a thread${view.here.starterName ? ` @${view.here.starterName} started` : ""}.`;
-  const fileNames = view.files.map((f) => f.name).filter((n) => n.trim());
-  const shownFileNames = fileNames.slice(0, MAX_ATTACHMENTS_PER_TURN);
-  const moreFileNames = fileNames.length - shownFileNames.length;
-  const fileLine = shownFileNames.length
-    ? "Files referenced in this conversation: " +
-      shownFileNames.join(", ") +
-      (moreFileNames > 0 ? ` (+${moreFileNames} more).` : ".")
-    : "";
-  const omittedLine = view.omittedFiles.length
-    ? "Files too big to view this turn: " + view.omittedFiles.map((f) => f.name).join(", ") + "."
-    : "";
+  else here = "You are replying in a thread.";
 
-  const header = [fileLine, omittedLine, where, who, here, view.contextNote].filter(Boolean).join(" ");
+  const header = [where, here, view.contextNote].filter(Boolean).join(" ");
 
-  const detectContext = msgs
-    .filter((m) => !m.isBot && !m.isSelf && !m.isTrigger)
-    .map((m) => `${m.name || "someone"}: ${clipMessage(resolveMentions(m.text ?? "", view.nameById))}`)
-    .join("\n");
-  const detectOpener =
-    view.here.kind === "thread" && view.here.youOpenedIt
-      ? clipMessage(view.here.openerText ?? "") || undefined
-      : undefined;
+  const detect = detectInputs(
+    msgs.map((m) => ({ ...m, text: resolveMentions(m.text ?? "", view.nameById) })),
+    view.here.kind === "thread" && view.here.youOpenedIt ? view.here.openerText : undefined,
+  );
 
-  return { header, priorTurns, overheard, allowedTs, detectContext, ...(detectOpener ? { detectOpener } : {}) };
+  return { header, priorTurns, overheard, allowedTs, ...detect };
 }
 
 export function mergeConsecutiveTurns(turns: readonly ConversationTurn[]): ConversationTurn[] {
   const out: ConversationTurn[] = [];
-  const inlineName = (t: ConversationTurn): string => (t.role === "user" && t.name ? `${t.name}: ${t.text}` : t.text);
+  const inlineName = (t: ConversationTurn): string =>
+    t.role !== "assistant" && t.name ? `${t.name}: ${t.text}` : t.text;
   for (const t of turns) {
     const prev = out[out.length - 1];
-    if (!prev || prev.role !== t.role) {
-      out.push(
-        t.role === "user" && t.name ? { role: "user", name: t.name, text: t.text } : { role: t.role, text: t.text },
-      );
+    if (!prev || prev.role !== t.role || (t.role === "assistant" && prev.name !== t.name)) {
+      out.push({ role: t.role, ...(t.name ? { name: t.name } : {}), text: t.text });
       continue;
     }
-    if (prev.role === "user" && prev.name !== undefined) {
+    if (prev.role !== "assistant" && prev.name !== undefined) {
       prev.text = inlineName(prev);
       delete prev.name;
     }

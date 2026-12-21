@@ -7,14 +7,22 @@ import { mintCapabilityToken } from "../src/auth/capability-token.ts";
 import { mintPortalIdentity } from "../src/auth/portal-identity.ts";
 import { signedRequestHeaders } from "../plugins/chassis/src/source-auth-sign.ts";
 import { swarmFixture } from "./support/swarm-fixture.ts";
+import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
+import { testCore } from "./support/build-app.ts";
 
 test("swarm HTTP rejects body identity selectors and completed capabilities while allowing arbitrary context keys", async () => {
   const fixture = await swarmFixture();
   if (fixture.caller.kind !== "agent") throw new Error("wrong caller");
   const capabilitySecret = "swarm-regression-capability-secret";
   const server = createServer(
-    { swarms: fixture.service, authorizesCapabilityScope: async () => true } as unknown as App,
     {
+      swarms: fixture.service,
+      authorizesCapabilityScope: async () => true,
+    } as unknown as App,
+    {
+      ...testCore(),
+      replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
       signingSecret: "swarm-regression-source-secret-distinct",
       capabilitySecret,
     },
@@ -79,12 +87,14 @@ test("authenticated swarm API binds agent operations to the token and human oper
   const app = {
     swarms: fixture.service,
     authorizesCapabilityScope: async () => true,
-    getSessionForViewer: async (id: string, actorId: string) => {
-      const session = await fixture.sessions.getForParticipant(id, actorId);
-      return session ? { session, entries: [] } : null;
+    getSessionForViewer: async (id: string, viewer: { actorId: string }) => {
+      const session = await fixture.sessions.getForParticipant(id, viewer.actorId);
+      return session ? { session, items: [] } : null;
     },
   } as unknown as App;
   const server = createServer(app, {
+    ...testCore(),
+    replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
     signingSecret: secret,
     capabilitySecret,
     portalIdentitySecret,
@@ -121,26 +131,13 @@ test("authenticated swarm API binds agent operations to the token and human oper
     const path = `/v1/sessions/${fixture.root.id}/swarm`;
     assert.equal((await fetch(`${base}${path}`, { headers })).status, 403);
     const portal = await mintPortalIdentity({ p: "alice", exp: Date.now() + 60_000 }, portalIdentitySecret);
-    const body = JSON.stringify({
-      action: "send",
-      requestId: "human",
-      audience: "all",
-      text: "Review",
+    const inspected = await fetch(`${base}${path}`, {
+      headers: signedRequestHeaders(secret, "GET", path, "", { "x-portal-identity": portal }),
     });
-    const human = await fetch(`${base}${path}`, {
-      method: "POST",
-      headers: signedRequestHeaders(secret, "POST", path, body, {
-        "x-portal-identity": portal,
-        "content-type": "application/json",
-      }),
-      body,
-    });
-    assert.equal(human.status, 202);
-    const humanData = (await human.json()) as { message: { author: string; actorId: string } };
-    assert.equal(humanData.message.author, "human");
-    assert.equal(humanData.message.actorId, "alice");
-    const unsigned = await fetch(`${base}${path}`, { headers: signedRequestHeaders(secret, "GET", path) });
-    assert.equal(unsigned.status, 403);
+    assert.equal(inspected.status, 200);
+    assert.equal(((await inspected.json()) as { peers: unknown[] }).peers.length, 3);
+    const anonymous = await fetch(`${base}${path}`, { headers: signedRequestHeaders(secret, "GET", path) });
+    assert.equal(anonymous.status, 401);
     const bodyWithoutIdentity = JSON.stringify({ ...spawn, requestId: "forged-human" });
     assert.equal(
       (
@@ -163,7 +160,6 @@ test("authenticated swarm API binds agent operations to the token and human oper
 
 test("swarm HTTP rejects credentials from a replaced run attempt", async () => {
   const fixture = await swarmFixture();
-  assert.equal(fixture.caller.kind, "agent");
   if (fixture.caller.kind !== "agent") throw new Error("wrong caller");
   const first = (await fixture.runs.get(fixture.caller.claims.runId!))!;
   const claims = {
@@ -174,8 +170,16 @@ test("swarm HTTP rejects credentials from a replaced run attempt", async () => {
   };
   const secret = "swarm-attempt-regression-secret";
   const server = createServer(
-    { swarms: fixture.service, authorizesCapabilityScope: async () => true } as unknown as App,
-    { signingSecret: "swarm-attempt-source-secret-distinct-long", capabilitySecret: secret },
+    {
+      swarms: fixture.service,
+      authorizesCapabilityScope: async () => true,
+    } as unknown as App,
+    {
+      ...testCore(),
+      replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+      signingSecret: "swarm-attempt-source-secret-distinct-long",
+      capabilitySecret: secret,
+    },
   );
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/swarm`;
@@ -207,10 +211,18 @@ test("HTTP retry after a lost initial response exposes only a complete pool and 
   const f = await swarmFixture();
   if (f.caller.kind !== "agent") throw new Error("wrong caller");
   const capabilitySecret = "swarm-atomic-http-test-secret";
-  const server = createServer({ swarms: f.service, authorizesCapabilityScope: async () => true } as unknown as App, {
-    signingSecret: "swarm-atomic-http-source-secret-distinct",
-    capabilitySecret,
-  });
+  const server = createServer(
+    {
+      swarms: f.service,
+      authorizesCapabilityScope: async () => true,
+    } as unknown as App,
+    {
+      ...testCore(),
+      replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+      signingSecret: "swarm-atomic-http-source-secret-distinct",
+      capabilitySecret,
+    },
+  );
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/swarm`;
   const headers = {

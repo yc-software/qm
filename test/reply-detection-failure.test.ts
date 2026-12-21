@@ -1,76 +1,78 @@
 import { test } from "node:test";
+import { testTenant } from "./support/test-tenant.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createOrchestrator } from "../src/core/orchestrator.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
-import { createMemoryConfigStore } from "../src/resolution/config-store.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { createResolutionService } from "../src/resolution/resolution-service.ts";
-import { createMemorySessionStore } from "../src/sessions/memory-session-store.ts";
-import { createLocalWorkspaceStore } from "../src/workspace/workspace-store.ts";
-import { createMemoryService } from "../src/memory/memory-service.ts";
-import { createModelGateway } from "../src/model/model-gateway.ts";
-import { createAuditLog } from "../src/audit/audit-log.ts";
-import { createErrorLog } from "../src/admin/error-log.ts";
-import { createRateLimiter } from "../src/ratelimit/rate-limiter.ts";
-import { createMockHarness } from "./support/mock-harness.ts";
+import { createMockAgent } from "./support/mock-agent.ts";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDockerDeployProvider } from "../src/deploy/docker-deploy-provider.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
-import { createMemoryFileArtifactStore } from "../src/files/file-artifact-store.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
-import type { Harness } from "../src/harness/harness.ts";
+import type { Agent, DetectInput, SessionRoute } from "../src/agent/agent.ts";
+import { renderDetectPrompt } from "../src/agent/utility-prompts.ts";
+import { resolveRuntimeChoice, withResolvedRuntime } from "../src/agent/runtime-choice.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import type { Conversation, Principal } from "../src/types.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
+import { orchestratorTestDeps } from "./support/orchestrator-deps.ts";
+import { createPostgresAuditLog } from "../src/admin/postgres-audit-log.ts";
+import { createPostgresErrorLog } from "../src/admin/postgres-error-log.ts";
+import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
+import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
+import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
+import { testConfigStore, testDatabaseUrl, testDeployBackings, testMap } from "./support/test-database.ts";
+import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 
 const actor: Principal = { id: "U1", type: "internal" };
 
-test("an ambient message whose reply detection fails stays silent and leaves the failure in the error and audit logs", async () => {
-  const base = createMockHarness();
+test("a persona app's ambient check knows it is that persona, runs on the scope's model, and fails silent and logged", async () => {
+  const base = createMockAgent();
   let ran = false;
-  const harness: Harness = {
+  let detected: DetectInput | undefined;
+  const detector: Agent = {
     ...base,
-    turns: {
-      ...base.turns,
-      runTurn: async () => {
-        ran = true;
-        return { reply: "spurious" };
-      },
+    runTurn: async () => {
+      ran = true;
+      return { reply: "spurious" };
     },
-    models: {
-      ...base.models,
-      shouldRespond: async () => {
-        throw new Error("401 invalid x-api-key");
-      },
+    shouldRespond: async (detect) => {
+      detected = detect;
+      throw new Error("401 invalid x-api-key");
     },
   };
-  const config = createMemoryConfigStore("default-org");
-  const acl = createAclStore();
-  const auditLog = createAuditLog();
-  const errors = createErrorLog();
-  const workspace = createLocalWorkspaceStore(mkdtempSync(join(tmpdir(), "rdf-")));
+  const config = testConfigStore("default-org");
+  await config.setRuntimeSelection("channel:C1", { modelId: "claude-sonnet-5" });
+  const resolve = (route: SessionRoute) =>
+    resolveRuntimeChoice(config, "org:default-org", route.scopeLabel!, { modelId: "claude-opus-4-8" }, route.runtime);
+  const agent = withResolvedRuntime(detector, resolve, resolve);
+  const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
+  const auditLog = createPostgresAuditLog(testDatabaseUrl());
+  const errors = createPostgresErrorLog(testDatabaseUrl());
   const orch = createOrchestrator({
-    ...singleProcessDeps(),
-    identity: createIdentityService(),
+    ...orchestratorTestDeps(),
+    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     resolution: createResolutionService("default-org", config, acl),
-    sessions: createMemorySessionStore(),
-    workspace,
-    files: createMemoryFileArtifactStore(createMemoryDurableByteStore()),
+    config,
+    sessions: createPostgresSessionStore(testDatabaseUrl()),
+    files: createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore()),
     sandbox: {
       profile: { backend: "fake", writablePersistence: "snapshot_to_workspace", processSessions: false },
     } as Sandbox,
-    modelGateway: createModelGateway(),
     auditLog,
     errors,
-    rateLimiter: createRateLimiter({ maxPerWindow: 1000, windowMs: 60_000 }),
-    harness,
-    memory: createMemoryService(workspace),
+    agent,
+    personas: {
+      forTurn: async () => ({ persona: { name: "Onboarder", description: "", instructions: "" }, scope: "persona:p" }),
+      startOnDefaultModel: async (session: unknown) => session,
+    } as never,
+    memory: createPostgresMemoryService(testDatabaseUrl()),
     deploy: createDeployService({
       ...singleProcessDeps(),
-      deployStore: createDeployStore(),
+      deployStore: createDeployStore(testDeployBackings()),
       provider: createDockerDeployProvider(),
       deployDir: join(tmpdir(), "rdf-deploy"),
       auditLog,
@@ -84,16 +86,21 @@ test("an ambient message whose reply detection fails stays silent and leaves the
     actor,
     conversation: { kind: "channel", threadRef: "ch:C1:200.1", channelRef: "C1", audience: [actor] } as Conversation,
     origin: { kind: "ambient" },
-    text: "anyone know why the deploy is stuck?",
+    personaId: "p-onboarder",
+    gatewayContext: { botHandle: "onboarder-app" },
+    detectContext: "U2: @onboarder-app the deploy is stuck",
+    text: "anyone know why?",
   });
 
   assert.equal(result.status, "silent");
+  assert.equal(detected?.runtime?.modelId, "claude-sonnet-5");
+  assert.ok(renderDetectPrompt(detected!).includes("Onboarder (@onboarder-app)"));
   assert.equal(ran, false);
-  const [failure] = await errors.list({ sessionId: result.sessionId! });
+  const [failure] = await errors.list(testTenant, { sessionId: result.sessionId! });
   assert.deepEqual(
     { category: failure?.category, code: failure?.code, message: failure?.message },
     { category: "turn", code: "detection_failed", message: "401 invalid x-api-key" },
   );
-  const silent = (await auditLog.events()).find((e) => e.action === "turn.silent");
+  const silent = (await auditLog.events(testTenant)).find((e) => e.action === "turn.silent");
   assert.equal(silent?.detail, "detection failed: 401 invalid x-api-key");
 });

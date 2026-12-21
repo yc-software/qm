@@ -1,0 +1,13 @@
+{
+  "name": "qm-kit-build",
+  "private": true,
+  "description": "Build tools for qm-kit apps. Installed once per sandbox by build.mjs, outside the app, so none of it is published.",
+  "dependencies": {
+    "@fontsource-variable/geist": "5.3.1",
+    "@fontsource-variable/geist-mono": "5.3.1",
+    "@tailwindcss/cli": "4.3.5",
+    "chart.js": "4.6.3",
+    "lucide": "0.544.0",
+    "tailwindcss": "4.3.5"
+  }
+}

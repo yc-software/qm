@@ -8,6 +8,7 @@ import { errDetail, swallow } from "../../chassis/src/errors.ts";
 const MAX_TIMINGS_PER_PAGE = 200;
 const API_RESOURCES = new Set([
   "approvals",
+  "apps",
   "blobs",
   "channel-header-pin",
   "composio",
@@ -15,15 +16,14 @@ const API_RESOURCES = new Set([
   "contexts",
   "crons",
   "deliveries",
-  "deployments",
   "directory",
   "files",
   "inbox",
   "keychain",
   "loops",
   "memory",
+  "personas",
   "playgrounds",
-  "projects",
   "resources",
   "runs",
   "runtime-config",
@@ -32,8 +32,8 @@ const API_RESOURCES = new Set([
   "sessions",
   "skills",
   "slack-installation",
+  "spend",
   "suggested-activities",
-  "surface-config",
   "turn",
   "ui-state",
   "user-model-auth",
@@ -82,6 +82,31 @@ export function reportRequestTiming(url: string, method: string, startMs: number
   timing("http.client", `${/^[A-Z]{3,7}$/.test(method) ? method : "GET"} ${apiRouteName(target.pathname)}`, startMs, {
     status: status === null ? "internal_error" : traceStatus(status),
     data: { url: target.href, http_status: status === null ? "network" : String(status) },
+  });
+}
+
+export function reportSessionSwitch(
+  startMs: number,
+  result: {
+    fetchedMs: number;
+    endMs: number;
+    loaded: boolean;
+    prefetched: boolean;
+    cached: boolean;
+    tracked: boolean;
+    items: number;
+  },
+): void {
+  timing("ui.action", "session_switch", startMs, {
+    status: result.loaded ? "ok" : "internal_error",
+    endMs: result.endMs,
+    data: {
+      prefetched: String(result.prefetched),
+      cached: String(result.cached),
+      tracked: String(result.tracked),
+      items: String(result.items),
+    },
+    measurements: { fetch: result.fetchedMs - startMs, render: result.endMs - result.fetchedMs },
   });
 }
 
@@ -167,7 +192,8 @@ export async function initializeBrowserErrors(me: Me): Promise<void> {
       tracePropagationTargets: [],
       initialScope: { tags: { service: "web-ui-browser", org: me.org }, user: { username: me.user } },
       beforeSend: (event, hint) => {
-        const error = hint.originalException;
+        const thrown = hint.originalException;
+        const error = thrown instanceof Error && thrown.name === "NetworkError" ? thrown.cause : thrown;
         return current !== generation ||
           (error instanceof Error &&
             (error.name === "AbortError" ||

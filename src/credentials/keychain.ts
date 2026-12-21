@@ -1,23 +1,41 @@
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { orgId as configOrgId } from "../config.ts";
-import { randomBytes } from "node:crypto";
-import { validateHeaderName, validateHeaderValue } from "node:http";
-import { HOP_BY_HOP } from "../util/http-proxy.ts";
-import { scopeId as toScopeId, parseScopeId, type Destination, type ScopeId } from "../types.ts";
+import { hkdfSync, randomBytes } from "node:crypto";
+import {
+  actingScope,
+  scopeId as toScopeId,
+  parseScopeId,
+  type Destination,
+  type ScopeId,
+  type ScopeKind,
+} from "../types.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
-import { encryptSecret, decryptSecret, type SecretKey } from "../connectors/connector-client-store.ts";
+import type { SurfaceUser } from "../surfaces/contract.ts";
+import { deriveConnectorKey, type SecretKey } from "../connectors/connector-client-store.ts";
+import { createEncryptedSecretStore, deleteReplacedSecrets, type SecretStoreFactory } from "./secret-store.ts";
 import { errMessage } from "../util/errors.ts";
 import { canonicalPerson, personIds, personKey, samePerson } from "../directory/person.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
 import { hashId } from "../util/crypto.ts";
+import { mergeCredentialFiles, type CredentialFileMerge } from "./file-merge.ts";
 import { shq } from "../util/shell.ts";
 import { homeRelativePath } from "./paths.ts";
-import { connectorTokenNote, envKey } from "./connector-token.ts";
+import { connectorEnvKey } from "./connector-token.ts";
+import { connectorHostLabel } from "../connectors/oauth.ts";
+import { credentialInjectionError, type CredentialInjection } from "./credential-injection.ts";
+import { claimThenBind } from "../tenants/claim.ts";
+import { personalGitRemote } from "./personal-git.ts";
+import { currentTenant } from "../tenants/context.ts";
+import { singleLine } from "../util/text.ts";
 
-const COMPOSIO_ENV_KEY = "COMPOSIO_API_KEY";
+export const COMPOSIO_ENV_KEY = "COMPOSIO_API_KEY";
 
 export function isBackendCredential(c: { envKey?: string; fields?: ReadonlyArray<{ envKey: string }> }): boolean {
   return c.envKey === COMPOSIO_ENV_KEY || c.fields?.some((f) => f.envKey === COMPOSIO_ENV_KEY) === true;
+}
+
+export function isUsableComposioKey(c: PublicServiceCredential): boolean {
+  return c.enabled && c.hasSecret && c.delivery === "env" && c.envKey === COMPOSIO_ENV_KEY;
 }
 
 export function isComposioHost(host: string): boolean {
@@ -26,78 +44,6 @@ export function isComposioHost(host: string): boolean {
 }
 
 type CredentialKind = "env" | "file" | "broker";
-
-export interface CredentialInjection {
-  header?: string;
-  scheme?: string;
-  actor?: boolean;
-  headers?: Record<string, string>;
-}
-
-const DEFAULT_AUTH_HEADER = "Authorization";
-const RESERVED_FIXED_HEADERS = new Set([
-  ...HOP_BY_HOP,
-  "authorization",
-  "content-encoding",
-  "content-length",
-  "content-type",
-  "cookie",
-  "expect",
-  "host",
-  "x-qm-actor",
-]);
-
-const headerError = (validate: () => void): boolean => {
-  try {
-    validate();
-    return false;
-  } catch {
-    return true;
-  }
-};
-
-function fixedHeadersError(headers: unknown, authHeader: string): string | undefined {
-  if (headers === undefined) return undefined;
-  if (!headers || typeof headers !== "object" || Array.isArray(headers)) return "injection.headers must be an object";
-  const seen = new Set<string>();
-  for (const [name, value] of Object.entries(headers)) {
-    const lower = name.toLowerCase();
-    if (headerError(() => validateHeaderName(name)))
-      return `injection.headers: "${name}" is not a valid HTTP header name`;
-    if (RESERVED_FIXED_HEADERS.has(lower) || lower === authHeader) return `injection.headers cannot set ${lower}`;
-    if (seen.has(lower)) return `injection.headers lists ${lower} more than once`;
-    seen.add(lower);
-    if (typeof value !== "string" || !value || headerError(() => validateHeaderValue(name, value)))
-      return `injection.headers.${name} must be a non-empty valid HTTP header value`;
-  }
-  return undefined;
-}
-
-export function credentialRequestHeaders(rec: {
-  injection?: CredentialInjection;
-  secret: string;
-}): Record<string, string> {
-  const header = rec.injection?.header || DEFAULT_AUTH_HEADER;
-  const rawScheme = rec.injection?.scheme ?? "Bearer ";
-  const scheme = rawScheme && !/\s$/.test(rawScheme) ? `${rawScheme} ` : rawScheme;
-  return { ...rec.injection?.headers, [header]: `${scheme}${rec.secret}` };
-}
-
-export function credentialInjectionError(value: unknown): string | undefined {
-  if (value === undefined) return undefined;
-  if (!value || typeof value !== "object" || Array.isArray(value)) return "injection must be an object";
-  const injection = value as CredentialInjection;
-  if (injection.actor !== undefined && typeof injection.actor !== "boolean") return "injection.actor must be boolean";
-  if (
-    injection.header !== undefined &&
-    (typeof injection.header !== "string" || headerError(() => validateHeaderName(injection.header!)))
-  )
-    return "authentication header must be a valid HTTP header name";
-  if (injection.header?.toLowerCase() === "x-qm-actor") return "x-qm-actor is reserved for broker actor attestation";
-  if (injection.scheme !== undefined && (typeof injection.scheme !== "string" || /[\r\n]/.test(injection.scheme)))
-    return "authentication value prefix must be a single line";
-  return fixedHeadersError(injection.headers, (injection.header || DEFAULT_AUTH_HEADER).toLowerCase());
-}
 
 interface BrokerDelivery {
   name: string;
@@ -163,6 +109,7 @@ export interface KeychainCredential {
   fingerprint: string;
   origin?: string;
   expiresAt?: number;
+  writer?: { holder: string; until: number };
   createdAt: number;
   updatedAt: number;
 }
@@ -186,6 +133,7 @@ export interface KeychainGrant {
   usedAt?: number;
   usedBy?: string;
   askId?: string;
+  botActor?: true;
 }
 
 type AskStatus = "pending" | "approved" | "declined" | "expired";
@@ -201,8 +149,10 @@ export interface KeychainAsk {
   requesterThreadRef?: string;
   requesterSeq?: number;
   requesterMessageTs?: string;
+  ownerSurfaceUser?: Pick<SurfaceUser, "surface" | "account" | "id">;
   purpose: string;
   requestedMode?: GrantMode;
+  botActor?: boolean;
   status: AskStatus;
   createdAt: number;
   expiresAt: number;
@@ -309,13 +259,10 @@ export interface OAuthToken {
   clientRef?: string;
   accountType?: string;
   orgId?: string;
-  /** OIDC id token, for providers whose API needs it alongside the access token (e.g. Codex). */
   idToken?: string;
-  /** Provider-side account identifier carried with the token (e.g. ChatGPT account id). */
   accountId?: string;
 }
 
-/** Derived, sandbox-safe view of a connector token: never carries the refresh token. */
 export interface DerivedOAuthAuth {
   accessToken: string;
   idToken?: string;
@@ -348,6 +295,7 @@ interface ConnectorMeta {
   expiresAt?: number;
   connected: boolean;
   needsReconnect?: boolean;
+  refreshError?: string;
 }
 
 export interface ConnectorTokenStore {
@@ -357,11 +305,6 @@ export interface ConnectorTokenStore {
   deleteConnectorToken(host: string, principalId: string, accountType?: string): Promise<void>;
   connectorTokenStatus(host: string, principalId: string, accountType?: string): Promise<OAuthTokenStatus>;
   connectorAccessToken(host: string, principalId: string, accountType?: string): Promise<string | null>;
-  /**
-   * Fresh derived material for the connector token (access + id token +
-   * account id), refreshing single-flight if stale. The refresh token never
-   * leaves the keychain record.
-   */
   connectorDerivedAuth(host: string, principalId: string, accountType?: string): Promise<DerivedOAuthAuth | null>;
 }
 
@@ -387,10 +330,10 @@ interface CreateGrantInput {
   purpose: string;
   expiresAt?: number;
   askId?: string;
+  botActor?: boolean;
 }
 
 interface CreateAskInput {
-  triggered?: boolean;
   credentialId: string;
   requesterId: string;
   requesterScopeId: ScopeId;
@@ -398,8 +341,11 @@ interface CreateAskInput {
   requesterThreadRef?: string;
   requesterSeq?: number;
   requesterMessageTs?: string;
+  ownerSurfaceUser?: Pick<SurfaceUser, "surface" | "account" | "id">;
+  ownerSpoke?: boolean;
   purpose: string;
   requestedMode?: GrantMode;
+  botActor?: boolean;
   expiresAt?: number;
 }
 
@@ -434,6 +380,8 @@ interface MaterializedFileCred {
   origin?: string;
   grantId?: string;
   purpose?: string;
+  writeback?: boolean;
+  baseline?: Record<string, string>;
 }
 
 export type MaterializedCred = ({ kind: "env" } & MaterializedEnvCred) | ({ kind: "file" } & MaterializedFileCred);
@@ -454,17 +402,23 @@ interface GrantListFilter {
 
 export interface Keychain extends ServiceCredentialStore, ConnectorTokenStore {
   save(input: SaveCredentialInput): Promise<KeychainCredentialMeta>;
-  updateFiles(materialized: Extract<MaterializedCred, { kind: "file" }>, files: CredentialFile[]): Promise<void>;
+  create(input: SaveCredentialInput): Promise<KeychainCredentialMeta | null>;
+  claimWriter(ownerId: string, id: string, writer: { holder: string; until: number }): Promise<boolean | null>;
+  releaseWriter(ownerId: string, id: string, holder: string): Promise<boolean | null>;
+  updateFiles(
+    materialized: Extract<MaterializedCred, { kind: "file" }>,
+    files: CredentialFile[],
+  ): Promise<CredentialFileSave>;
   writebackBaseline(
     source: FileCredentialSource,
-    fingerprint: string,
+    fileHashes: Record<string, string>,
   ): Promise<Extract<MaterializedCred, { kind: "file" }>>;
   listAllMetadata(): Promise<KeychainCredentialMeta[]>;
   listByOwner(ownerId: string): Promise<KeychainCredentialMeta[]>;
   listByOwners(ownerIds: string[]): Promise<Map<string, KeychainCredentialMeta[]>>;
   listConnectorsByOwners(ownerIds: string[]): Promise<Map<string, ConnectorMeta[]>>;
   getCredential(id: string): Promise<KeychainCredentialMeta | null>;
-  /** Decrypt an env credential the caller OWNS — no grant machinery, never someone else's. */
+  getCredentials(ids: readonly string[]): Promise<Map<string, KeychainCredentialMeta>>;
   readOwnSecret(ownerId: string, credentialId: string): Promise<string | null>;
   remove(ownerId: string, id: string): Promise<boolean>;
 
@@ -479,14 +433,17 @@ export interface Keychain extends ServiceCredentialStore, ConnectorTokenStore {
   getGrant(id: string): Promise<KeychainGrant | null>;
   listGrants(filter: GrantListFilter): Promise<KeychainGrant[]>;
   revokeGrant(ownerId: string, grantId: string): Promise<boolean>;
-  grantsForScope(scopeId: ScopeId): Promise<Array<{ grant: KeychainGrant; credential: KeychainCredentialMeta }>>;
+  grantsForScope(
+    scopeId: ScopeId,
+    opts?: { includePersonGrants?: boolean },
+  ): Promise<Array<{ grant: KeychainGrant; credential: KeychainCredentialMeta }>>;
 
   createAsk(input: CreateAskInput): Promise<{ ask: KeychainAsk; existing: boolean }>;
   getAsk(id: string): Promise<KeychainAsk | null>;
   listAsks(filter: AskListFilter): Promise<KeychainAsk[]>;
   approveAsk(input: ApproveAskInput): Promise<{ ask: KeychainAsk; grant: KeychainGrant }>;
   declineAsk(input: { askId: string; ownerId: string; note?: string }): Promise<KeychainAsk>;
-  unnotifiedResolvedAsks(now: number): Promise<KeychainAsk[]>;
+  unnotifiedResolvedAsks(now: number): Promise<Array<KeychainAsk & { tenantId: string }>>;
   markAskNotified(id: string, status: KeychainAsk["status"]): Promise<void>;
 
   composioKey(ownerId: string, credentialId: string): Promise<string | null>;
@@ -506,10 +463,6 @@ export interface Keychain extends ServiceCredentialStore, ConnectorTokenStore {
   materializeStanding(scopeId: ScopeId): Promise<MaterializedEnvCred[]>;
 }
 
-function fingerprintOf(secret: string): string {
-  return hashId([secret]);
-}
-
 export function credentialHandle(credential: Pick<KeychainCredential, "id" | "service">): string {
   return `${encodeURIComponent(credential.service)}:${credential.id}`;
 }
@@ -519,9 +472,12 @@ export interface FileCredentialSource {
   ownerId: string;
   service: string;
   grantId?: string;
+  writeback?: boolean;
 }
 
-export function credentialFilesFingerprint(files: CredentialFile[]): string {
+export type CredentialFileSave = Pick<CredentialFileMerge, "overruled">;
+
+function credentialFilesFingerprint(files: CredentialFile[]): string {
   return fileCredentialFingerprint(
     files
       .map((file) => ({ ...file, mode: restoredFileMode(file.mode) }))
@@ -530,7 +486,11 @@ export function credentialFilesFingerprint(files: CredentialFile[]): string {
 }
 
 function fileCredentialFingerprint(files: CredentialFile[]): string {
-  return fingerprintOf(JSON.stringify(files.map((f) => ({ ...f, path: homeRelativePath(f.path) }))));
+  return hashId([JSON.stringify(files.map((f) => ({ ...f, path: homeRelativePath(f.path) })))]);
+}
+
+export function credentialFileHashes(files: CredentialFile[]): Record<string, string> {
+  return Object.fromEntries(files.map((file) => [file.path, credentialFilesFingerprint([file])]));
 }
 
 function keychainFilePath(path: string): string {
@@ -543,8 +503,18 @@ function keychainFilePath(path: string): string {
   }
 }
 
+function keychainService(service: string): string {
+  return service.trim().toLowerCase();
+}
+
 function credId(ownerId: string, service: string, slot: string): string {
   return hashId([ownerId, service, slot]);
+}
+
+export function envCredentialId(ownerId: string, service: string, envKeys?: string[]): string {
+  const normalized = keychainService(service);
+  const keys = envKeys?.length ? [...envKeys].sort() : [defaultEnvKey(normalized)];
+  return credId(canonicalPerson(ownerId), normalized, `env:${keys.join(",")}`);
 }
 
 function defaultEnvKey(service: string): string {
@@ -553,7 +523,7 @@ function defaultEnvKey(service: string): string {
 
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-function isPersonalCredentialEnvKey(envKey: string): boolean {
+export function isPersonalCredentialEnvKey(envKey: string): boolean {
   return ENV_KEY_RE.test(envKey) && !envKey.startsWith("AGENT_");
 }
 
@@ -562,8 +532,27 @@ function legacyUsernameEnvKey(passwordEnvKey: string): string {
   return `${base || passwordEnvKey}_USERNAME`;
 }
 
-function consumedGrant(grant: KeychainGrant): boolean {
-  return grant.status === "used" || (grant.mode === "once" && grant.usedAt !== undefined);
+function grantRefusal(grant: KeychainGrant, scopeId: ScopeId, t: number): KeychainError | undefined {
+  if (grant.audienceScopeId !== scopeId) return new KeychainError(403, "grant is for a different conversation");
+  if (grant.status === "revoked") return new KeychainError(410, "grant was revoked");
+  if (grant.status === "used" || (grant.mode === "once" && grant.usedAt !== undefined))
+    return new KeychainError(410, "one-time grant already used");
+  if (expired(grant, t)) return new KeychainError(410, "grant is expired");
+  return undefined;
+}
+
+function askTask(a: {
+  credentialId: string;
+  requesterScopeId: string;
+  requesterThreadRef?: string;
+  botActor?: boolean;
+}): string {
+  return JSON.stringify([
+    a.credentialId,
+    a.requesterScopeId,
+    cronIdOf(a.requesterThreadRef) ?? a.requesterThreadRef,
+    a.botActor === true,
+  ]);
 }
 
 function expired(rec: { expiresAt?: number }, now: number): boolean {
@@ -575,7 +564,7 @@ function credExpired(rec: { kind: CredentialKind; expiresAt?: number }, now: num
 }
 
 function toMeta(rec: Omit<KeychainCredential, "secretEnc"> & { secretEnc?: string }): KeychainCredentialMeta {
-  const { secretEnc: _, ...meta } = rec;
+  const { secretEnc: _, writer: __, ...meta } = rec;
   return {
     ...meta,
     ...((rec.kind === "env" || rec.kind === "file") && !isBackendCredential(rec)
@@ -612,6 +601,7 @@ export function createKeychain(deps: {
   grants: DurableMap<KeychainGrant>;
   asks: DurableMap<KeychainAsk>;
   key: SecretKey;
+  secrets?: SecretStoreFactory;
   lock: AdvisoryLock;
   refreshConnector?: OAuthRefresh;
   oauthSkewMs?: number;
@@ -620,6 +610,22 @@ export function createKeychain(deps: {
 }): Keychain {
   const now = deps.now ?? Date.now;
   const lock = deps.lock;
+  const secrets = (deps.secrets ?? createEncryptedSecretStore)(deps.key);
+  const secretName = (id: string, slot: "secret" | "refresh-token" | "id-token") => `keychain/${id}/${slot}`;
+  const fingerprintKey = deriveConnectorKey(deps.key.current, "keychain-credential-fingerprint").current;
+  const fingerprintOf = (secret: string) =>
+    Buffer.from(hkdfSync("sha256", secret, fingerprintKey, "", 8)).toString("hex");
+
+  const secretRefs = (rec: KeychainCredential | null | undefined) =>
+    rec ? [rec.secretEnc, rec.refresh?.refreshTokenEnc, rec.refresh?.idTokenEnc] : [];
+
+  async function deleteDroppedSecrets(
+    previous: KeychainCredential | null | undefined,
+    stored: KeychainCredential | null | undefined,
+    written: readonly (string | undefined)[] = [],
+  ) {
+    await deleteReplacedSecrets(secrets, [...written, ...secretRefs(previous)], secretRefs(stored));
+  }
   const oauthSkew = deps.oauthSkewMs ?? 60_000;
   const oauthRefreshMargin = Math.max(deps.oauthRefreshMarginMs ?? 10 * 60_000, oauthSkew);
 
@@ -628,8 +634,11 @@ export function createKeychain(deps: {
     return rec && samePerson(rec.ownerId, ownerId) ? rec : null;
   }
 
-  function decryptToEnv(rec: KeychainCredential, extra?: { grantId: string; purpose: string }): MaterializedEnvCred {
-    const raw = decryptSecret(rec.secretEnc, deps.key);
+  async function decryptToEnv(
+    rec: KeychainCredential,
+    extra?: { grantId: string; purpose: string },
+  ): Promise<MaterializedEnvCred> {
+    const raw = await secrets.get(rec.secretEnc);
     let env: Array<{ key: string; value: string; secret?: boolean }>;
     if (rec.fields) {
       const values = JSON.parse(raw) as Record<string, string>;
@@ -649,8 +658,11 @@ export function createKeychain(deps: {
     };
   }
 
-  function decryptToFiles(rec: KeychainCredential, extra?: { grantId: string; purpose: string }): MaterializedFileCred {
-    const raw = decryptSecret(rec.secretEnc, deps.key);
+  async function decryptToFiles(
+    rec: KeychainCredential,
+    extra?: { grantId: string; purpose: string },
+  ): Promise<MaterializedFileCred> {
+    const raw = await secrets.get(rec.secretEnc);
     const files: CredentialFile[] = rec.targets
       ? (JSON.parse(raw) as CredentialFile[])
       : [{ path: keychainFilePath(rec.target ?? ""), contentBase64: Buffer.from(raw, "utf8").toString("base64") }];
@@ -664,9 +676,12 @@ export function createKeychain(deps: {
     };
   }
 
-  function tryDecrypt<T>(rec: KeychainCredential, fn: (rec: KeychainCredential) => T): T | null {
+  async function tryDecrypt<T>(
+    rec: KeychainCredential,
+    fn: (rec: KeychainCredential) => T | Promise<T>,
+  ): Promise<T | null> {
     try {
-      return fn(rec);
+      return await fn(rec);
     } catch (err) {
       console.error(
         `[keychain] credential ${rec.id} (${rec.service}, owner ${rec.ownerId}) does not decrypt under the current key — skipped: ${errMessage(err)}`,
@@ -675,18 +690,30 @@ export function createKeychain(deps: {
     }
   }
 
+  async function getCredentials(ids: readonly string[]): Promise<Map<string, KeychainCredentialMeta>> {
+    const unique = [...new Set(ids)];
+    if (!unique.length) return new Map();
+    const recs = await deps.creds.getMany(unique);
+    return new Map(recs.map((rec) => [rec.id, toMeta(rec)]));
+  }
+
+  const grantsWhere = async (field: "audienceScopeId" | "credentialId", value: string) =>
+    (await deps.grants.select({ where: { field, anyOfFold: [value] } })).filter((g) => g[field] === value);
+
   async function activeGrantsFor(scopeId: ScopeId): Promise<KeychainGrant[]> {
     const t = now();
-    return (await deps.grants.all()).filter(
-      (g) => g.audienceScopeId === scopeId && g.status === "active" && !consumedGrant(g) && !expired(g, t),
+    return (await grantsWhere("audienceScopeId", scopeId)).filter(
+      (g) => g.status === "active" && !grantRefusal(g, scopeId, t),
     );
   }
+
+  const credentialsOf = async (grants: readonly KeychainGrant[]) =>
+    new Map((await deps.creds.getMany([...new Set(grants.map((g) => g.credentialId))])).map((c) => [c.id, c]));
 
   async function freshAsk(rec: KeychainAsk, t: number): Promise<KeychainAsk> {
     if (rec.status !== "pending" && rec.status !== "expired") return rec;
     const grant = await deps.grants.get(hashId([rec.credentialId, "ask", rec.id]));
     if (grant?.askId === rec.id) {
-      if (!deps.asks.update) throw new KeychainError(503, "ask store does not support atomic resolution");
       return (
         (await deps.asks.update(rec.id, (current) =>
           current.status === "pending" || current.status === "expired"
@@ -696,7 +723,6 @@ export function createKeychain(deps: {
       );
     }
     if (rec.status !== "pending" || rec.expiresAt >= t) return rec;
-    if (!deps.asks.update) throw new KeychainError(503, "ask store does not support atomic expiry");
     return (
       (await deps.asks.update(rec.id, (current) =>
         current.status === "pending" && current.expiresAt < t
@@ -732,17 +758,10 @@ export function createKeychain(deps: {
     return deps.creds.get(brokerId(orgScopeId, slug));
   }
 
-  function serviceCredentialRecord(
-    orgScopeId: string,
-    input: ServiceCredentialInput,
-    prior: KeychainCredential | null,
-  ): KeychainCredential {
+  function checkServiceCredentialInput(input: ServiceCredentialInput): void {
     const injectionError = credentialInjectionError(input.injection);
     if (injectionError) throw new Error(injectionError);
-    const trimmedSecret = input.secret?.trim();
-    const t = Math.max(now(), (prior?.updatedAt ?? 0) + 1);
-    const delivery = input.delivery ?? "broker";
-    if (delivery === "env") {
+    if ((input.delivery ?? "broker") === "env") {
       if (!input.envKey || !isValidServiceCredentialEnvKey(input.envKey)) {
         throw new Error(
           `env-delivery credential ${input.slug} needs an UPPER_SNAKE_CASE envKey outside AGENT_* (got ${JSON.stringify(input.envKey ?? null)})`,
@@ -751,6 +770,26 @@ export function createKeychain(deps: {
     } else if (input.envKey) {
       throw new Error(`broker-delivery credential ${input.slug} must not carry an envKey`);
     }
+  }
+
+  async function sealServiceSecret(orgScopeId: string, input: ServiceCredentialInput): Promise<string | undefined> {
+    checkServiceCredentialInput(input);
+    const trimmedSecret = input.secret?.trim();
+    return trimmedSecret
+      ? secrets.put(secretName(brokerId(orgScopeId, input.slug), "secret"), trimmedSecret)
+      : undefined;
+  }
+
+  function serviceCredentialRecord(
+    orgScopeId: string,
+    input: ServiceCredentialInput,
+    prior: KeychainCredential | null,
+    sealedSecret: string | undefined,
+  ): KeychainCredential {
+    checkServiceCredentialInput(input);
+    const trimmedSecret = input.secret?.trim();
+    const t = Math.max(now(), (prior?.updatedAt ?? 0) + 1);
+    const delivery = input.delivery ?? "broker";
     return {
       id: brokerId(orgScopeId, input.slug),
       ownerId: orgScopeId,
@@ -768,7 +807,7 @@ export function createKeychain(deps: {
         enabled: input.enabled !== false,
         ...(input.updatedBy ? { updatedBy: input.updatedBy } : {}),
       },
-      secretEnc: trimmedSecret ? encryptSecret(trimmedSecret, deps.key) : (prior?.secretEnc ?? ""),
+      secretEnc: trimmedSecret && sealedSecret ? sealedSecret : (prior?.secretEnc ?? ""),
       fingerprint: trimmedSecret ? fingerprintOf(trimmedSecret) : (prior?.fingerprint ?? ""),
       createdAt: prior?.createdAt ?? t,
       updatedAt: t,
@@ -780,17 +819,42 @@ export function createKeychain(deps: {
     credId(principalId, host.toLowerCase(), oauthSlot(accountType));
   const inflightRefreshes = new Map<string, Promise<string | null>>();
 
-  async function putConnectorToken(
+  const sameVersion = (a: KeychainCredential, b: KeychainCredential) =>
+    a.updatedAt === b.updatedAt && a.fingerprint === b.fingerprint;
+
+  interface SealedTokens {
+    accessToken: string;
+    refreshToken?: string;
+    idToken?: string;
+  }
+
+  async function sealTokens(id: string, token: OAuthToken): Promise<SealedTokens> {
+    const [accessToken, refreshToken, idToken] = await Promise.all([
+      secrets.put(secretName(id, "secret"), token.accessToken),
+      token.refreshToken
+        ? secrets.put(secretName(id, "refresh-token"), token.refreshToken)
+        : Promise.resolve(undefined),
+      token.idToken ? secrets.put(secretName(id, "id-token"), token.idToken) : Promise.resolve(undefined),
+    ]);
+    return {
+      accessToken,
+      ...(refreshToken ? { refreshToken } : {}),
+      ...(idToken ? { idToken } : {}),
+    };
+  }
+
+  function connectorRec(
+    id: string,
     host: string,
     principalId: string,
     token: OAuthToken,
-    accountType?: string,
-  ): Promise<KeychainCredential> {
+    sealed: SealedTokens,
+    accountType: string | undefined,
+    prior: KeychainCredential | null,
+  ): KeychainCredential {
     const t = now();
-    const id = oauthId(host, principalId, accountType);
-    const prior = await deps.creds.get(id);
     const at = token.accountType ?? accountType;
-    const rec: KeychainCredential = {
+    return {
       id,
       ownerId: principalId,
       orgId: token.orgId ?? configOrgId(),
@@ -798,13 +862,13 @@ export function createKeychain(deps: {
       kind: "env",
       host: host.toLowerCase(),
       managed: "connector",
-      secretEnc: encryptSecret(token.accessToken, deps.key),
+      secretEnc: sealed.accessToken,
       fingerprint: fingerprintOf(token.accessToken),
       origin: "connector-oauth",
       ...(token.expiresAt !== undefined ? { expiresAt: token.expiresAt } : {}),
       refresh: {
-        ...(token.refreshToken ? { refreshTokenEnc: encryptSecret(token.refreshToken, deps.key) } : {}),
-        ...(token.idToken ? { idTokenEnc: encryptSecret(token.idToken, deps.key) } : {}),
+        ...(sealed.refreshToken ? { refreshTokenEnc: sealed.refreshToken } : {}),
+        ...(sealed.idToken ? { idTokenEnc: sealed.idToken } : {}),
         ...(token.accountId ? { accountId: token.accountId } : {}),
         ...(at ? { accountType: at } : {}),
         ...(token.clientRef ? { clientRef: token.clientRef } : {}),
@@ -814,7 +878,20 @@ export function createKeychain(deps: {
       createdAt: prior?.createdAt ?? t,
       updatedAt: t,
     };
+  }
+
+  async function putConnectorToken(
+    host: string,
+    principalId: string,
+    token: OAuthToken,
+    accountType?: string,
+  ): Promise<KeychainCredential> {
+    const prior = await connectorRecord(host, principalId, accountType);
+    const ownerId = prior?.ownerId ?? canonicalPerson(principalId);
+    const id = prior?.id ?? oauthId(host, ownerId, accountType);
+    const rec = connectorRec(id, host, ownerId, token, await sealTokens(id, token), accountType, prior);
     await deps.creds.put(id, rec);
+    await deleteDroppedSecrets(prior, rec);
     return rec;
   }
 
@@ -823,14 +900,21 @@ export function createKeychain(deps: {
     principalId: string,
     accountType?: string,
   ): Promise<KeychainCredential | null> {
-    return deps.creds.get(oauthId(host, principalId, accountType));
+    const ids = [...new Set([principalId, ...personIds(principalId)])].map((id) => oauthId(host, id, accountType));
+    const recs = await deps.creds.getMany(ids);
+    return ids.map((id) => recs.find((rec) => rec.id === id)).find((rec) => rec !== undefined) ?? null;
   }
 
-  function recToOAuthToken(rec: KeychainCredential): OAuthToken {
+  async function recToOAuthToken(rec: KeychainCredential): Promise<OAuthToken> {
+    const [accessToken, refreshToken, idToken] = await Promise.all([
+      secrets.get(rec.secretEnc),
+      rec.refresh?.refreshTokenEnc ? secrets.get(rec.refresh.refreshTokenEnc) : Promise.resolve(undefined),
+      rec.refresh?.idTokenEnc ? secrets.get(rec.refresh.idTokenEnc) : Promise.resolve(undefined),
+    ]);
     return {
-      accessToken: decryptSecret(rec.secretEnc, deps.key),
-      ...(rec.refresh?.refreshTokenEnc ? { refreshToken: decryptSecret(rec.refresh.refreshTokenEnc, deps.key) } : {}),
-      ...(rec.refresh?.idTokenEnc ? { idToken: decryptSecret(rec.refresh.idTokenEnc, deps.key) } : {}),
+      accessToken,
+      ...(refreshToken ? { refreshToken } : {}),
+      ...(idToken ? { idToken } : {}),
       ...(rec.refresh?.accountId ? { accountId: rec.refresh.accountId } : {}),
       ...(rec.expiresAt !== undefined ? { expiresAt: rec.expiresAt } : {}),
       ...(rec.refresh?.grantedScopes ? { grantedScopes: rec.refresh.grantedScopes } : {}),
@@ -845,81 +929,90 @@ export function createKeychain(deps: {
     return msg.length > 500 ? `${msg.slice(0, 497)}...` : msg;
   }
 
-  async function markConnectorRefreshFailure(rec: KeychainCredential, message: string): Promise<void> {
-    const t = now();
-    const current = await deps.creds.get(rec.id);
-    if (!current || current.updatedAt !== rec.updatedAt || current.fingerprint !== rec.fingerprint) return;
-    await deps.creds.merge(rec.id, {
-      refresh: { ...current.refresh, refreshFailedAt: t, refreshError: message },
-      updatedAt: t,
+  const refreshDue = (rec: KeychainCredential) =>
+    rec.expiresAt !== undefined && now() >= rec.expiresAt - oauthRefreshMargin;
+  const accessTokenOf = (rec: KeychainCredential) => tryDecrypt(rec, (r) => secrets.get(r.secretEnc));
+  const unexpiredAccessToken = async (rec: KeychainCredential) =>
+    oauthExpired(rec, now(), oauthSkew) ? null : accessTokenOf(rec);
+
+  async function refreshAndStore(id: string, host: string, refresh: OAuthRefresh): Promise<string | null> {
+    return lock.withLock(`keychain-connector-refresh:${id}`, async () => {
+      const rec = await deps.creds.get(id);
+      if (!rec) return null;
+      if (!refreshDue(rec)) return accessTokenOf(rec);
+      const stored = await tryDecrypt(rec, recToOAuthToken);
+      if (!stored?.refreshToken) return unexpiredAccessToken(rec);
+      try {
+        const fresh = await refresh(host, stored, {
+          ...(stored.accountType ? { accountType: stored.accountType } : {}),
+          ...(stored.clientRef ? { clientRef: stored.clientRef } : {}),
+        });
+        if (!fresh.accessToken) throw new Error("refresh returned an empty access token");
+        const merged: OAuthToken = {
+          ...(stored.clientRef ? { clientRef: stored.clientRef } : {}),
+          ...(stored.accountType ? { accountType: stored.accountType } : {}),
+          ...(stored.orgId ? { orgId: stored.orgId } : {}),
+          ...(stored.idToken ? { idToken: stored.idToken } : {}),
+          ...(stored.accountId ? { accountId: stored.accountId } : {}),
+          ...fresh,
+        };
+        const sealed = await sealTokens(id, merged);
+        let replaced = false;
+        const written = await deps.creds.update(id, (current) => {
+          if (!sameVersion(current, rec)) return current;
+          replaced = true;
+          return connectorRec(id, host, rec.ownerId, merged, sealed, rec.refresh?.accountType, current);
+        });
+        await deleteDroppedSecrets(replaced ? rec : null, written, [
+          sealed.accessToken,
+          sealed.refreshToken,
+          sealed.idToken,
+        ]);
+        return written ? accessTokenOf(written) : null;
+      } catch (e) {
+        const message = storedRefreshError(e);
+        console.error(`[keychain] connector token refresh failed for ${host}: ${message}`);
+        const t = now();
+        try {
+          await deps.creds.update(id, (current) =>
+            sameVersion(current, rec)
+              ? { ...current, refresh: { ...current.refresh, refreshFailedAt: t, refreshError: message }, updatedAt: t }
+              : current,
+          );
+        } catch (writeErr) {
+          console.error(
+            `[keychain] connector token refresh failure metadata write failed for ${host}: ${errMessage(writeErr)}`,
+          );
+        }
+        return unexpiredAccessToken(rec);
+      }
     });
   }
 
-  async function refreshAndStore(
-    host: string,
-    principalId: string,
-    accountType: string | undefined,
-    rec: KeychainCredential,
-  ): Promise<string | null> {
-    if (!deps.refreshConnector) return null;
-    const stored = tryDecrypt(rec, recToOAuthToken);
-    if (!stored) return null;
-    try {
-      const fresh = await deps.refreshConnector(host, stored, {
-        ...(stored.accountType ? { accountType: stored.accountType } : {}),
-        ...(stored.clientRef ? { clientRef: stored.clientRef } : {}),
-      });
-      if (!fresh.accessToken) throw new Error("refresh returned an empty access token");
-      const merged: OAuthToken = {
-        ...(stored.clientRef ? { clientRef: stored.clientRef } : {}),
-        ...(stored.accountType ? { accountType: stored.accountType } : {}),
-        ...(stored.orgId ? { orgId: stored.orgId } : {}),
-        ...(stored.idToken ? { idToken: stored.idToken } : {}),
-        ...(stored.accountId ? { accountId: stored.accountId } : {}),
-        ...fresh,
-      };
-      // Compare-and-set: if another flight already rotated this credential,
-      // keep its result rather than clobbering a newer refresh token.
-      const current = await deps.creds.get(rec.id);
-      if (current && (current.updatedAt !== rec.updatedAt || current.fingerprint !== rec.fingerprint)) {
-        const latest = tryDecrypt(current, recToOAuthToken);
-        return latest?.accessToken ?? null;
-      }
-      await putConnectorToken(host, principalId, merged, accountType);
-      return merged.accessToken;
-    } catch (e) {
-      const message = storedRefreshError(e);
-      console.error(`[keychain] connector token refresh failed for ${host}: ${message}`);
-      try {
-        await markConnectorRefreshFailure(rec, message);
-      } catch (writeErr) {
-        console.error(
-          `[keychain] connector token refresh failure metadata write failed for ${host}: ${errMessage(writeErr)}`,
-        );
-      }
-      return null;
-    }
-  }
-
   async function connectorTokenForRecord(rec: KeychainCredential): Promise<string | null> {
-    const t = now();
-    const refreshable = rec.refresh?.refreshTokenEnc && deps.refreshConnector && rec.host ? rec.host : null;
-    if (refreshable && rec.expiresAt !== undefined && t >= rec.expiresAt - oauthRefreshMargin) {
-      let pending = inflightRefreshes.get(rec.id);
+    const refresh = deps.refreshConnector;
+    if (refresh && rec.refresh?.refreshTokenEnc && rec.host && refreshDue(rec)) {
+      const refreshKey = `${currentTenant()}\0${rec.id}`;
+      let pending = inflightRefreshes.get(refreshKey);
       if (!pending) {
-        pending = refreshAndStore(refreshable, rec.ownerId, rec.refresh?.accountType, rec);
-        inflightRefreshes.set(rec.id, pending);
-        void pending.finally(() => inflightRefreshes.delete(rec.id));
+        pending = refreshAndStore(rec.id, rec.host, refresh).catch((e) => {
+          console.error(`[keychain] connector token refresh could not run for ${rec.host}: ${errMessage(e)}`);
+          return unexpiredAccessToken(rec);
+        });
+        inflightRefreshes.set(refreshKey, pending);
+        void pending.finally(() => inflightRefreshes.delete(refreshKey));
       }
       return pending;
     }
-    if (oauthExpired(rec, t, oauthSkew) && !refreshable) return null;
-    return tryDecrypt(rec, (r) => decryptSecret(r.secretEnc, deps.key));
+    return unexpiredAccessToken(rec);
   }
 
-  async function saveCredential(input: SaveCredentialInput): Promise<KeychainCredentialMeta> {
-    const service = input.service.trim().toLowerCase();
+  async function credentialRecord(input: SaveCredentialInput) {
+    const service = keychainService(input.service);
     if (!service) throw new KeychainError(400, "service required");
+    const acting = actingScope(input.ownerId);
+    if (acting && parseScopeId(acting).kind === "persona")
+      throw new KeychainError(403, "a persona can't own a credential; a person saves it and grants it to the persona");
     let files: CredentialFile[] | undefined;
     if (input.files?.length) {
       files = checkedFiles(input.files.map((f) => ({ ...f, path: keychainFilePath(f.path) })));
@@ -954,15 +1047,12 @@ export function createKeychain(deps: {
     const fieldsMeta = fields?.map((f) => ({ envKey: f.envKey, secret: f.secret }));
     const targets = files?.map((f) => f.path);
     const t = now();
-    let slot = `env:${envKey}`;
-    if (kind === "file") slot = "file";
-    else if (fields)
-      slot = `env:${fields
-        .map((f) => f.envKey)
-        .sort()
-        .join(",")}`;
     const ownerId = canonicalPerson(input.ownerId);
-    const id = credId(ownerId, service, slot);
+    const id =
+      kind === "file"
+        ? credId(ownerId, service, "file")
+        : envCredentialId(ownerId, service, fields ? fields.map((f) => f.envKey) : [envKey!]);
+    const secretEnc = await secrets.put(secretName(id, "secret"), secret);
     const buildRec = (prior?: KeychainCredential | null): KeychainCredential => {
       return {
         id,
@@ -975,17 +1065,32 @@ export function createKeychain(deps: {
         ...(targets ? { targets } : {}),
         ...(input.host ? { host: input.host } : {}),
         ...(input.accountLabel ? { accountLabel: input.accountLabel } : {}),
-        secretEnc: encryptSecret(secret, deps.key),
+        secretEnc,
         fingerprint: fingerprintOf(secret),
         ...(input.origin ? { origin: input.origin } : {}),
         ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
+        ...(prior?.writer ? { writer: prior.writer } : {}),
         createdAt: prior?.createdAt ?? t,
         updatedAt: t,
       };
     };
-    const rec = buildRec(await deps.creds.get(id));
-    await deps.creds.put(id, rec);
-    return toMeta(rec);
+    return { id, buildRec };
+  }
+
+  async function saveCredential(input: SaveCredentialInput): Promise<KeychainCredentialMeta> {
+    const { id, buildRec } = await credentialRecord(input);
+    let previous: KeychainCredential | null = null;
+    const [rec] = await deps.creds.mutateMany([
+      {
+        id,
+        apply: (prior) => {
+          previous = prior;
+          return buildRec(prior);
+        },
+      },
+    ]);
+    await deleteDroppedSecrets(previous, rec);
+    return toMeta(rec!);
   }
 
   async function materializeConnectorEnv(
@@ -1004,21 +1109,21 @@ export function createKeychain(deps: {
       credentialId: cred.id,
       ownerId: cred.ownerId,
       service: cred.service,
-      env: [{ key: envKey(cred.host), value }],
+      env: [{ key: connectorEnvKey(cred.host), value }],
       ...extra,
     };
   }
 
-  function materializeDecrypted(
+  async function materializeDecrypted(
     cred: KeychainCredential,
     extra?: { grantId: string; purpose: string },
-  ): MaterializedCred {
+  ): Promise<MaterializedCred> {
     if (isBackendCredential(cred))
       throw new KeychainError(403, "Composio keys stay in the backend; use /v1/composio through the agent API");
-    const materialized = tryDecrypt(cred, (c) =>
+    const materialized = await tryDecrypt(cred, async (c): Promise<MaterializedCred> =>
       c.kind === "file"
-        ? { kind: "file" as const, ...decryptToFiles(c, extra) }
-        : { kind: "env" as const, ...decryptToEnv(c, extra) },
+        ? { kind: "file" as const, ...(await decryptToFiles(c, extra)) }
+        : { kind: "env" as const, ...(await decryptToEnv(c, extra)) },
     );
     if (!materialized) {
       throw new KeychainError(422, "credential does not decrypt under the current key");
@@ -1028,13 +1133,10 @@ export function createKeychain(deps: {
 
   async function claimOnceGrant(grant: KeychainGrant, scopeId: ScopeId, usedBy: string): Promise<void> {
     if (grant.mode !== "once") return;
-    if (!deps.grants.update) throw new KeychainError(503, "grant store does not support atomic one-time use");
     const usedAt = now();
     const claimed = await deps.grants.update(grant.id, (current) => {
-      if (current.audienceScopeId !== scopeId) throw new KeychainError(403, "grant is for a different conversation");
-      if (current.status === "revoked") throw new KeychainError(410, "grant was revoked");
-      if (consumedGrant(current)) throw new KeychainError(410, "one-time grant already used");
-      if (expired(current, usedAt)) throw new KeychainError(410, "grant is expired");
+      const refusal = grantRefusal(current, scopeId, usedAt);
+      if (refusal) throw refusal;
       return { ...current, status: "used", usedAt, usedBy };
     });
     if (!claimed) throw new KeychainError(404, "unknown grant");
@@ -1043,10 +1145,8 @@ export function createKeychain(deps: {
   async function authorizedGrant(grantId: string, scopeId: ScopeId) {
     const grant = await deps.grants.get(grantId);
     if (!grant) throw new KeychainError(404, "unknown grant");
-    if (grant.audienceScopeId !== scopeId) throw new KeychainError(403, "grant is for a different conversation");
-    if (grant.status === "revoked") throw new KeychainError(410, "grant was revoked");
-    if (consumedGrant(grant)) throw new KeychainError(410, "one-time grant already used");
-    if (expired(grant, now())) throw new KeychainError(410, "grant is expired");
+    const refusal = grantRefusal(grant, scopeId, now());
+    if (refusal) throw refusal;
     const cred = await deps.creds.get(grant.credentialId);
     if (!cred) throw new KeychainError(404, "credential no longer exists");
     if (cred.kind === "broker") {
@@ -1062,12 +1162,14 @@ export function createKeychain(deps: {
     const { grant, cred } = await authorizedGrant(grantId, scopeId);
     const extra = { grantId: grant.id, purpose: grant.purpose };
     const materialized =
-      cred.managed === "connector" ? await materializeConnectorEnv(cred, extra) : materializeDecrypted(cred, extra);
+      cred.managed === "connector"
+        ? await materializeConnectorEnv(cred, extra)
+        : await materializeDecrypted(cred, extra);
     const version = cred.managed === "connector" ? await deps.creds.get(cred.id) : cred;
     if (
       !version ||
       (cred.managed === "connector" &&
-        (materialized.kind !== "env" || version.fingerprint !== fingerprintOf(materialized.env[0]!.value)))
+        (materialized.kind !== "env" || (await accessTokenOf(version)) !== materialized.env[0]!.value))
     )
       throw new KeychainError(409, "credential changed while preparing execution; request it again");
     return {
@@ -1113,65 +1215,123 @@ export function createKeychain(deps: {
       createdAt: t,
       ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
       ...(input.askId ? { askId: input.askId } : {}),
+      ...(input.botActor ? { botActor: true } : {}),
     };
     if (input.askId) return deps.grants.putIfAbsent(grant.id, grant);
     await deps.grants.put(grant.id, grant);
     return grant;
   }
 
+  const revoked = (current: KeychainGrant): KeychainGrant =>
+    current.status === "active" ? { ...current, status: "revoked", revokedAt: now() } : current;
+  const revokeActiveGrant = (id: string) => deps.grants.update(id, revoked);
+
   async function deleteCredential(id: string): Promise<void> {
-    for (const grant of await deps.grants.all()) {
-      if (grant.credentialId === id && grant.status === "active") {
-        await deps.grants.merge(grant.id, { status: "revoked", revokedAt: now() });
-      }
-    }
-    await deps.creds.delete(id);
+    const active = (await grantsWhere("credentialId", id)).filter((g) => g.status === "active");
+    await deps.grants.mutateMany(active.map((g) => ({ id: g.id, apply: (current) => current && revoked(current) })));
+    await deleteDroppedSecrets(await deps.creds.take(id), null);
   }
 
   return {
     save: saveCredential,
 
+    async create(input) {
+      const { id, buildRec } = await credentialRecord(input);
+      const rec = buildRec();
+      if (await deps.creds.insertIfAbsent(id, rec)) return toMeta(rec);
+      await deleteDroppedSecrets(null, null, [rec.secretEnc]);
+      return null;
+    },
+
+    async claimWriter(ownerId, id, writer) {
+      let claimed: boolean | null = null;
+      await deps.creds.update(id, (current) => {
+        if (!samePerson(current.ownerId, ownerId)) return current;
+        claimed = !current.writer || current.writer.holder === writer.holder || current.writer.until <= now();
+        return claimed ? { ...current, writer } : current;
+      });
+      return claimed;
+    },
+
+    async releaseWriter(ownerId, id, holder) {
+      let released: boolean | null = null;
+      await deps.creds.update(id, (current) => {
+        if (!samePerson(current.ownerId, ownerId)) return current;
+        released = !current.writer || current.writer.holder === holder || current.writer.until <= now();
+        if (!released) return current;
+        const { writer: _, ...rest } = current;
+        return rest;
+      });
+      return released;
+    },
+
     async updateFiles(materialized, files) {
-      if (materialized.grantId) return;
+      const unchanged = { overruled: [] };
+      if (!materialized.writeback) return unchanged;
       const normalized = checkedFiles(files.map((file) => ({ ...file, path: keychainFilePath(file.path) })));
       if (!normalized.length) throw new KeychainError(409, "Refreshed credential files are missing");
       const fingerprint = credentialFilesFingerprint;
-      if (fingerprint(normalized) === fingerprint(materialized.files)) return;
-
-      if (!deps.creds.update) throw new Error("credential store does not support atomic file refresh");
-      const updated = await deps.creds.update(materialized.credentialId, (current) => {
+      const baseline = new Map(Object.entries(materialized.baseline ?? credentialFileHashes(materialized.files)));
+      const ours = Object.entries(credentialFileHashes(normalized));
+      if (ours.length === baseline.size && ours.every(([path, hash]) => baseline.get(path) === hash)) return unchanged;
+      return lock.withLock(`keychain-file-update:${materialized.credentialId}`, async () => {
+        const current = await deps.creds.get(materialized.credentialId);
+        if (!current) throw new KeychainError(410, "Credential was removed during execution");
         if (current.kind !== "file" || !samePerson(current.ownerId, materialized.ownerId))
           throw new KeychainError(409, "Credential changed during execution");
-        const currentFiles = decryptToFiles(current).files;
-        if (fingerprint(currentFiles) === fingerprint(normalized)) return current;
-        if (fingerprint(currentFiles) !== fingerprint(materialized.files))
-          throw new KeychainError(409, "Credential changed during execution; refreshed files were not saved");
-        const secret = JSON.stringify(normalized);
-        return {
-          ...current,
-          targets: normalized.map((file) => file.path),
-          secretEnc: encryptSecret(secret, deps.key),
-          fingerprint: fingerprintOf(secret),
-          updatedAt: now(),
-        };
+        const currentFiles = (await decryptToFiles(current)).files;
+        const merged = mergeCredentialFiles({
+          baseline,
+          stored: currentFiles,
+          refreshed: normalized,
+          hash: (file) => fingerprint([file]),
+        });
+        const next = checkedFiles(merged.files);
+        if (!next.length) {
+          console.warn(
+            `[credentials] ${materialized.credentialId}: a save would have left no files, so the stored login was kept unchanged`,
+          );
+          return { overruled: merged.overruled };
+        }
+        if (fingerprint(next) !== fingerprint(currentFiles)) {
+          const secret = JSON.stringify(next);
+          const secretEnc = await secrets.put(secretName(current.id, "secret"), secret);
+          const written = await deps.creds.update(materialized.credentialId, (latest) => ({
+            ...latest,
+            targets: next.map((file) => file.path),
+            secretEnc,
+            fingerprint: fingerprintOf(secret),
+            updatedAt: now(),
+          }));
+          await deleteDroppedSecrets(current, written, [secretEnc]);
+          if (!written) throw new KeychainError(410, "Credential was removed during execution");
+        }
+        if (merged.overruled.length)
+          console.warn(
+            `[credentials] ${materialized.credentialId}: kept the stored version of ${merged.overruled.join(", ")} over a concurrent change`,
+          );
+        for (const { path, kept } of merged.byExpiry)
+          console.warn(
+            `[credentials] ${materialized.credentialId}: kept the ${kept} version of ${path} over a concurrent change because it expires later`,
+          );
+        return { overruled: merged.overruled };
       });
-      if (!updated) throw new KeychainError(410, "Credential was removed during execution");
     },
 
-    async writebackBaseline(source, fingerprint) {
+    async writebackBaseline(source, fileHashes) {
       const current = await deps.creds.get(source.credentialId);
       if (!current || current.kind !== "file" || !samePerson(current.ownerId, source.ownerId))
         throw new KeychainError(410, "Credential was removed during execution");
-      const files = decryptToFiles(current).files;
-      if (credentialFilesFingerprint(files) !== fingerprint)
-        throw new KeychainError(409, "Credential changed during execution; refreshed files were not saved");
+      const files = (await decryptToFiles(current)).files;
       return {
         kind: "file",
         credentialId: current.id,
         ownerId: current.ownerId,
         service: current.service,
         files,
+        baseline: fileHashes,
         ...(source.grantId ? { grantId: source.grantId } : {}),
+        ...(source.writeback ? { writeback: true } : {}),
       };
     },
 
@@ -1199,10 +1359,12 @@ export function createKeychain(deps: {
       return rec ? toMeta(rec) : null;
     },
 
+    getCredentials,
+
     async readOwnSecret(ownerId, id) {
       const rec = await getOwned(ownerId, id);
       if (!rec || rec.kind !== "env") return null;
-      return tryDecrypt(rec, (r) => decryptSecret(r.secretEnc, deps.key));
+      return tryDecrypt(rec, (r) => secrets.get(r.secretEnc));
     },
 
     async remove(ownerId, id) {
@@ -1216,20 +1378,14 @@ export function createKeychain(deps: {
     createGrant: mintGrant,
 
     async grantConnectorToScope({ host, principalId, accountType, audienceScopeId, purpose }) {
-      const id = oauthId(host, principalId, accountType);
-      const cred = await deps.creds.get(id);
+      const cred = await connectorRecord(host, principalId, accountType);
       if (!cred) return null;
-      for (const g of await deps.grants.all()) {
-        if (
-          g.credentialId === id &&
-          g.audienceScopeId === audienceScopeId &&
-          g.mode === "standing" &&
-          g.status === "active"
-        ) {
-          return g;
-        }
-      }
-      return mintGrant({ credentialId: id, ownerId: principalId, audienceScopeId, mode: "standing", purpose });
+      const id = cred.id;
+      const existing = (await grantsWhere("audienceScopeId", audienceScopeId)).find(
+        (g) => g.credentialId === id && g.mode === "standing" && g.status === "active",
+      );
+      if (existing) return existing;
+      return mintGrant({ credentialId: id, ownerId: cred.ownerId, audienceScopeId, mode: "standing", purpose });
     },
 
     async getGrant(id) {
@@ -1251,18 +1407,19 @@ export function createKeychain(deps: {
     async revokeGrant(ownerId, grantId) {
       const g = await deps.grants.get(grantId);
       if (!g || !samePerson(g.ownerId, ownerId)) return false;
-      if (g.status === "active") await deps.grants.merge(grantId, { status: "revoked", revokedAt: now() });
+      await revokeActiveGrant(grantId);
       return true;
     },
 
-    async grantsForScope(scopeId) {
-      const out: Array<{ grant: KeychainGrant; credential: KeychainCredentialMeta }> = [];
-      for (const grant of await activeGrantsFor(scopeId)) {
-        const cred = await deps.creds.get(grant.credentialId);
-        if (cred && (cred.managed === "connector" || !credExpired(cred, now())))
-          out.push({ grant, credential: toMeta(cred) });
-      }
-      return out;
+    async grantsForScope(scopeId, opts) {
+      const grants = (await activeGrantsFor(scopeId)).filter((g) => opts?.includePersonGrants || g.botActor === true);
+      const credentials = await getCredentials(grants.map((grant) => grant.credentialId));
+      return grants.flatMap((grant) => {
+        const credential = credentials.get(grant.credentialId);
+        return credential && (credential.managed === "connector" || !credExpired(credential, now()))
+          ? [{ grant, credential }]
+          : [];
+      });
     },
 
     async createAsk(input) {
@@ -1281,19 +1438,16 @@ export function createKeychain(deps: {
       ) {
         throw new KeychainError(403, "personal requests require the credential owner's own conversation");
       }
-      const origin = cronIdOf(input.requesterThreadRef) ?? input.requesterThreadRef;
+      const task = askTask({ ...input, credentialId: cred.id });
       for (const rec of (await deps.asks.all()).reverse().sort((a, b) => b.createdAt - a.createdAt)) {
         const a = await freshAsk(rec, t);
-        const sameOrigin = (cronIdOf(a.requesterThreadRef) ?? a.requesterThreadRef) === origin;
-        if (a.credentialId !== cred.id || a.requesterScopeId !== input.requesterScopeId || !sameOrigin) continue;
+        if (askTask(a) !== task) continue;
         if (a.status === "pending") return { ask: a, existing: true };
-        if (a.status === "approved") break;
-        if (input.triggered && (a.status === "declined" || a.status === "expired")) {
-          throw new KeychainError(
-            409,
-            "the owner declined or did not answer this task's request — wait for a live owner turn instead of asking again",
-          );
-        }
+        if (a.status === "approved" || input.ownerSpoke) break;
+        throw new KeychainError(
+          409,
+          `the owner ${a.status === "declined" ? "declined" : "did not answer"} this task's earlier request, so it isn't asked again; if the owner asks here to share it, file a new ask while handling their message and their card is the consent`,
+        );
       }
       const ask: KeychainAsk = {
         id: randomBytes(6).toString("hex"),
@@ -1306,8 +1460,10 @@ export function createKeychain(deps: {
         ...(input.requesterThreadRef ? { requesterThreadRef: input.requesterThreadRef } : {}),
         ...(input.requesterSeq !== undefined ? { requesterSeq: input.requesterSeq } : {}),
         ...(input.requesterMessageTs ? { requesterMessageTs: input.requesterMessageTs } : {}),
+        ...(input.ownerSurfaceUser ? { ownerSurfaceUser: input.ownerSurfaceUser } : {}),
         purpose,
         ...(input.requestedMode ? { requestedMode: input.requestedMode } : {}),
+        ...(input.botActor ? { botActor: true } : {}),
         status: "pending",
         createdAt: t,
         expiresAt: input.expiresAt ?? t + ASK_TTL_MS,
@@ -1349,6 +1505,7 @@ export function createKeychain(deps: {
           purpose: input.purpose,
           ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
           askId: ask.id,
+          ...(ask.botActor ? { botActor: true } : {}),
         });
         const patch = { status: "approved" as const, resolvedAt: t, grantId: grant.id, notifiedAt: undefined };
         await deps.asks.merge(ask.id, patch);
@@ -1373,51 +1530,58 @@ export function createKeychain(deps: {
     },
 
     async unnotifiedResolvedAsks(nowAt) {
-      const out: KeychainAsk[] = [];
-      const taskDecisions = new Set<string>();
-      for (const rec of (await deps.asks.all()).reverse().sort((a, b) => b.createdAt - a.createdAt)) {
-        const a = await freshAsk(rec, nowAt);
-        const origin = cronIdOf(a.requesterThreadRef) ?? a.requesterThreadRef;
-        const task = JSON.stringify([a.credentialId, a.requesterScopeId, origin]);
-        const retainDecision =
-          origin !== undefined && !taskDecisions.has(task) && !!(await deps.creds.get(a.credentialId));
-        taskDecisions.add(task);
-        if (a.status === "pending") continue;
-        if (a.notifiedAt === undefined) out.push(a);
-        else if (!retainDecision && a.notifiedAt < nowAt - ASK_PRUNE_AFTER_MS) await deps.asks.delete(a.id);
-      }
-      return out;
+      const out = await claimThenBind(deps.asks.claimTenants, async () => {
+        const found: Array<KeychainAsk & { tenantId: string }> = [];
+        const taskDecisions = new Set<string>();
+        for (const rec of (await deps.asks.all()).reverse().sort((a, b) => b.createdAt - a.createdAt)) {
+          const a = await freshAsk(rec, nowAt);
+          const task = askTask(a);
+          const retain =
+            a.requesterThreadRef !== undefined && !taskDecisions.has(task) && !!(await deps.creds.get(a.credentialId));
+          taskDecisions.add(task);
+          if (a.status === "pending") continue;
+          if (a.notifiedAt === undefined) found.push({ ...a, tenantId: currentTenant() });
+          else if (!retain && a.notifiedAt < nowAt - ASK_PRUNE_AFTER_MS) await deps.asks.delete(a.id);
+        }
+        return found;
+      });
+      return out.flat().sort((a, b) => b.createdAt - a.createdAt);
     },
 
     async markAskNotified(id, status) {
-      if (!deps.asks.update) throw new KeychainError(503, "ask store does not support atomic notification");
       await deps.asks.update(id, (current) =>
         current.status === status ? { ...current, notifiedAt: now() } : current,
       );
     },
 
     async setServiceCredential(orgScopeId, input) {
+      const sealed = await sealServiceSecret(orgScopeId, input);
       const prior = await brokerRecord(orgScopeId, input.slug);
-      const rec = serviceCredentialRecord(orgScopeId, input, prior);
+      const rec = serviceCredentialRecord(orgScopeId, input, prior, sealed);
       await deps.creds.put(rec.id, rec);
+      await deleteDroppedSecrets(prior, rec);
     },
 
     async setServiceCredentialIfAbsent(orgScopeId, input) {
-      if (!deps.creds.insertIfAbsent) throw new Error("credential store does not support atomic inserts");
-      const rec = serviceCredentialRecord(orgScopeId, input, null);
-      return (await deps.creds.insertIfAbsent(rec.id, rec)) ? rec.updatedAt : null;
+      const rec = serviceCredentialRecord(orgScopeId, input, null, await sealServiceSecret(orgScopeId, input));
+      if (await deps.creds.insertIfAbsent(rec.id, rec)) return rec.updatedAt;
+      await deleteDroppedSecrets(null, null, [rec.secretEnc]);
+      return null;
     },
 
     async setServiceCredentialIfCurrent(orgScopeId, input, expectedUpdatedAt) {
-      if (!deps.creds.update) throw new Error("credential store does not support atomic updates");
       let updatedAt: number | null = null;
-      await deps.creds.update(brokerId(orgScopeId, input.slug), (prior) => {
+      let replaced: KeychainCredential | null = null;
+      const sealed = await sealServiceSecret(orgScopeId, input);
+      const stored = await deps.creds.update(brokerId(orgScopeId, input.slug), (prior) => {
         if (prior.kind !== "broker" || prior.ownerId !== orgScopeId || prior.updatedAt !== expectedUpdatedAt)
           return prior;
-        const next = serviceCredentialRecord(orgScopeId, input, prior);
+        const next = serviceCredentialRecord(orgScopeId, input, prior, sealed);
         updatedAt = next.updatedAt;
+        replaced = prior;
         return next;
       });
+      await deleteDroppedSecrets(replaced, stored, [sealed]);
       return updatedAt;
     },
 
@@ -1428,34 +1592,26 @@ export function createKeychain(deps: {
     },
 
     async deleteServiceCredential(orgScopeId, slug) {
-      await deps.creds.delete(brokerId(orgScopeId, slug));
+      await deleteDroppedSecrets(await deps.creds.take(brokerId(orgScopeId, slug)), null);
     },
 
     async deleteServiceCredentialIfCurrent(orgScopeId, slug, expectedUpdatedAt) {
-      if (!deps.creds.deleteIf) throw new Error("credential store does not support atomic deletes");
-      return deps.creds.deleteIf(
-        brokerId(orgScopeId, slug),
-        (prior) => prior.kind === "broker" && prior.ownerId === orgScopeId && prior.updatedAt === expectedUpdatedAt,
-      );
+      let deleted: KeychainCredential | undefined;
+      const removed = await deps.creds.deleteIf(brokerId(orgScopeId, slug), (prior) => {
+        if (prior.kind !== "broker" || prior.ownerId !== orgScopeId || prior.updatedAt !== expectedUpdatedAt)
+          return false;
+        deleted = prior;
+        return true;
+      });
+      if (removed) await deleteDroppedSecrets(deleted, null);
+      return removed;
     },
 
     async getServiceCredentialSecret(orgScopeId, slug) {
       const rec = await brokerRecord(orgScopeId, slug);
       if (!rec?.secretEnc) return null;
-      const b = rec.broker ?? { name: rec.service, enabled: true };
-      return {
-        slug: rec.service,
-        name: b.name,
-        secret: decryptSecret(rec.secretEnc, deps.key),
-        delivery: b.delivery ?? "broker",
-        ...(b.envKey ? { envKey: b.envKey } : {}),
-        host: rec.host ?? "",
-        ...(b.injection ? { injection: b.injection } : {}),
-        ...(b.allowedMethods ? { allowedMethods: b.allowedMethods } : {}),
-        ...(b.allowedPathPrefixes ? { allowedPathPrefixes: b.allowedPathPrefixes } : {}),
-        deployments: b.deployments !== false,
-        enabled: b.enabled,
-      };
+      const { hasSecret: _, updatedBy: __, updatedAt: ___, ...credential } = brokerToPublic(rec);
+      return { ...credential, secret: await secrets.get(rec.secretEnc) };
     },
 
     async setConnectorToken(host, principalId, token, accountType) {
@@ -1463,24 +1619,27 @@ export function createKeychain(deps: {
     },
 
     async deleteConnectorToken(host, principalId, accountType) {
-      await deleteCredential(oauthId(host, principalId, accountType));
+      const rec = await connectorRecord(host, principalId, accountType);
+      if (rec) await deleteCredential(rec.id);
     },
 
     async connectorTokenStatus(host, principalId, accountType) {
       const rec = await connectorRecord(host, principalId, accountType);
       if (!rec) return { connected: false };
-      const hasRefresh = !!rec.refresh?.refreshTokenEnc;
+      const {
+        credentialId: _,
+        ownerId: __,
+        host: ___,
+        refreshError: ____,
+        ...meta
+      } = connectorMeta(rec, now(), oauthSkew);
       const refreshFailedAt = rec.refresh?.refreshFailedAt;
       const refreshFailed = typeof refreshFailedAt === "number";
-      const tokenExpired = oauthExpired(rec, now(), oauthSkew);
       return {
-        connected: true,
-        ...(rec.expiresAt !== undefined ? { expiresAt: rec.expiresAt } : {}),
-        ...(hasRefresh ? { hasRefreshToken: true } : {}),
-        ...(tokenExpired && (!hasRefresh || refreshFailed) ? { needsReconnect: true } : {}),
+        ...meta,
+        ...(rec.refresh?.refreshTokenEnc ? { hasRefreshToken: true } : {}),
         ...(refreshFailed ? { refreshFailedAt } : {}),
         ...(refreshFailed && rec.refresh?.refreshError ? { refreshError: rec.refresh.refreshError } : {}),
-        ...(rec.refresh?.accountType ? { accountType: rec.refresh.accountType } : {}),
         ...(rec.refresh?.grantedScopes ? { grantedScopes: rec.refresh.grantedScopes } : {}),
       };
     },
@@ -1496,9 +1655,8 @@ export function createKeychain(deps: {
       if (!rec) return null;
       const accessToken = await connectorTokenForRecord(rec);
       if (accessToken === null) return null;
-      // Re-read: a refresh inside connectorTokenForRecord may have rotated the record.
       const fresh = (await connectorRecord(host, principalId, accountType)) ?? rec;
-      const token = tryDecrypt(fresh, recToOAuthToken);
+      const token = await tryDecrypt(fresh, recToOAuthToken);
       if (!token) return null;
       return {
         accessToken: token.accessToken,
@@ -1521,7 +1679,7 @@ export function createKeychain(deps: {
     async composioKey(ownerId, credentialId) {
       const cred = await getOwned(ownerId, credentialId);
       if (!cred || cred.kind !== "env" || !isBackendCredential(cred) || credExpired(cred, now())) return null;
-      return tryDecrypt(cred, decryptToEnv)?.env.find((e) => e.key === COMPOSIO_ENV_KEY)?.value ?? null;
+      return (await tryDecrypt(cred, decryptToEnv))?.env.find((e) => e.key === COMPOSIO_ENV_KEY)?.value ?? null;
     },
     prepareMaterialize,
 
@@ -1544,51 +1702,48 @@ export function createKeychain(deps: {
 
     async materializeOwn(ownerId) {
       const t = now();
-      return (await deps.creds.select({ where: byOwners([ownerId]) }))
-        .filter(
-          (c) =>
-            samePerson(c.ownerId, ownerId) &&
-            c.kind === "env" &&
-            !c.managed &&
-            !isBackendCredential(c) &&
-            !expired(c, t),
-        )
-        .map((c) => tryDecrypt(c, decryptToEnv))
-        .filter((c): c is MaterializedEnvCred => c !== null);
+      const owned = (await deps.creds.select({ where: byOwners([ownerId]) })).filter(
+        (c) =>
+          samePerson(c.ownerId, ownerId) && c.kind === "env" && !c.managed && !isBackendCredential(c) && !expired(c, t),
+      );
+      return (await Promise.all(owned.map((c) => tryDecrypt(c, decryptToEnv)))).filter(
+        (c): c is MaterializedEnvCred => c !== null,
+      );
     },
 
     async materializeOwnFiles(ownerId) {
-      return (await deps.creds.select({ where: byOwners([ownerId]) }))
-        .filter((c) => samePerson(c.ownerId, ownerId) && c.kind === "file" && listed(c))
-        .map((c) => tryDecrypt(c, decryptToFiles))
-        .filter((c): c is MaterializedFileCred => c !== null);
+      const owned = (await deps.creds.select({ where: byOwners([ownerId]) })).filter(
+        (c) => samePerson(c.ownerId, ownerId) && c.kind === "file" && listed(c),
+      );
+      return (await Promise.all(owned.map((c) => tryDecrypt(c, decryptToFiles)))).filter(
+        (c): c is MaterializedFileCred => c !== null,
+      );
     },
 
     async materializeStanding(scopeId) {
-      const out: MaterializedEnvCred[] = [];
-      for (const grant of await activeGrantsFor(scopeId)) {
-        if (grant.mode !== "standing") continue;
-        const cred = await deps.creds.get(grant.credentialId);
-        if (!cred || cred.kind !== "env" || isBackendCredential(cred)) continue;
-        if (cred.managed === "connector") {
-          const value = cred.host ? await connectorTokenForRecord(cred) : null;
-          if (value && cred.host) {
-            out.push({
+      const standing = (await activeGrantsFor(scopeId)).filter((g) => g.mode === "standing");
+      const creds = await credentialsOf(standing);
+      const results = await Promise.all(
+        standing.map(async (grant): Promise<MaterializedEnvCred | null> => {
+          const cred = creds.get(grant.credentialId);
+          if (!cred || cred.kind !== "env" || isBackendCredential(cred)) return null;
+          if (cred.managed === "connector") {
+            const value = cred.host ? await connectorTokenForRecord(cred) : null;
+            if (!value || !cred.host) return null;
+            return {
               credentialId: cred.id,
               ownerId: cred.ownerId,
               service: cred.service,
-              env: [{ key: envKey(cred.host), value }],
+              env: [{ key: connectorEnvKey(cred.host), value }],
               grantId: grant.id,
               purpose: grant.purpose,
-            });
+            };
           }
-          continue;
-        }
-        if (cred.managed || credExpired(cred, now())) continue;
-        const mat = tryDecrypt(cred, (c) => decryptToEnv(c, { grantId: grant.id, purpose: grant.purpose }));
-        if (mat) out.push(mat);
-      }
-      return out;
+          if (cred.managed || credExpired(cred, now())) return null;
+          return tryDecrypt(cred, (c) => decryptToEnv(c, { grantId: grant.id, purpose: grant.purpose }));
+        }),
+      );
+      return results.filter((c): c is MaterializedEnvCred => c !== null);
     },
   };
 }
@@ -1616,6 +1771,12 @@ export function fileCredentialEnvironment(files: CredentialFile[], home: string)
   return env;
 }
 
+const ASK_PLACES: Partial<Record<ScopeKind, string>> = {
+  group: "a group conversation",
+  channel: "a Slack channel",
+  personal: "their own conversation",
+};
+
 function hoursLeft(expiresAt: number, now: number): number {
   return Math.max(1, Math.round((expiresAt - now) / 3_600_000));
 }
@@ -1633,17 +1794,14 @@ export function renderAskNotice(
 ): string {
   const { ask, credential } = input;
   const who = input.requesterName ? `${input.requesterName} (${ask.requesterId})` : ask.requesterId;
-  // Never surface a raw Slack scope id to a person — describe the place instead.
+  const kind = parseScopeId(ask.requesterScopeId).kind;
   let where: string;
   if (input.channelName) where = `**#${input.channelName.replace(/^#/, "")}**`;
   else if (input.scopeName) where = `**${input.scopeName}**`;
-  else if (ask.requesterScopeId.startsWith("group:")) where = "a group conversation";
-  else if (ask.requesterScopeId.startsWith("channel:")) where = "a Slack channel";
-  else if (ask.requesterScopeId.startsWith("personal:")) where = "their own conversation";
-  else where = "a shared conversation";
+  else where = (kind && ASK_PLACES[kind]) ?? "a shared conversation";
   const task = input.taskTitle ? `Scheduled task "${input.taskTitle}": ` : "";
   const account = credential.accountLabel ? ` (${credential.accountLabel})` : "";
-  const self = ask.requesterScopeId.startsWith("personal:") && samePerson(ask.ownerId, ask.requesterId);
+  const self = kind === "personal" && samePerson(ask.ownerId, ask.requesterId);
   return (
     `${task}${self ? "A task in your personal conversation" : `${who} in ${where}`} wants to use your **${credential.service}** credential${account}. ` +
     `Approve or deny on the card (expires in ${hoursLeft(ask.expiresAt, now)}h).`
@@ -1651,14 +1809,11 @@ export function renderAskNotice(
 }
 
 export interface KeychainManifestInput {
-  scopeId: ScopeId;
-  conversationKind: "dm" | "channel" | "group";
-  openSpeakerKeychain?: boolean;
-  actorId: string;
   members: Array<{ id: string; displayName?: string }>;
   entriesByOwner: Map<string, KeychainCredentialMeta[]>;
   connectorsByOwner?: Map<string, ConnectorMeta[]>;
   scopeGrants: Array<{ grant: KeychainGrant; credential: KeychainCredentialMeta }>;
+  unshared?: number;
   execution?: Array<{
     handle: string;
     ownerId: string;
@@ -1666,32 +1821,67 @@ export interface KeychainManifestInput {
     description: string;
   }>;
   detectedByOwner?: Map<string, string[]>;
-  scopeAsks?: KeychainAsk[];
 }
 
-function expiryNote(c: KeychainCredentialMeta, now: number, own: boolean): string {
-  if (c.kind === "file" || typeof c.expiresAt !== "number") return "";
-  if (c.expiresAt < now) {
-    return own
-      ? ", EXPIRED — they must re-auth before it can be used"
-      : ", EXPIRED — ask the owner to re-auth before requesting a grant";
+interface CredentialLine {
+  label: string;
+  use: string;
+  expired: boolean;
+  refreshError?: string;
+}
+
+export const credentialLineText = (line: CredentialLine): string => {
+  if (!line.expired) return `${line.label}; ${line.use}`;
+  return `${line.label}; expired${line.refreshError ? ` (refresh failed: ${line.refreshError})` : ""}`;
+};
+
+export const connectorHandle = (host: string, accountType?: string): string =>
+  `connector:${host}:${accountType ?? "default"}`;
+
+export function connectorLine(
+  host: string,
+  accountType?: string,
+  expired = false,
+  refreshError?: string,
+): CredentialLine {
+  const account = accountType && accountType !== "default" ? ` (${accountType})` : "";
+  return {
+    label: `${connectorHostLabel(host)}${account}`,
+    use: `env \`${connectorEnvKey(host)}\``,
+    expired,
+    ...(expired && refreshError ? { refreshError } : {}),
+  };
+}
+
+export function visibleCredentialLabel(c: KeychainCredentialMeta): string | undefined {
+  if (c.kind === "broker" || c.managed === "connector" || isBackendCredential(c)) return undefined;
+  const service = singleLine(c.service);
+  if (!service) return undefined;
+  const account = c.accountLabel ? singleLine(c.accountLabel) : "";
+  return account ? `${service} (${account})` : service;
+}
+
+function credentialLine(c: KeychainCredentialMeta, now: number): CredentialLine {
+  if (c.managed === "connector") {
+    const meta = connectorMeta(c, now);
+    return connectorLine(meta.host, meta.accountType, meta.needsReconnect, meta.refreshError);
   }
-  return `, expires at ${new Date(c.expiresAt).toISOString()}`;
-}
-
-function credentialDescription(c: KeychainCredentialMeta, now: number, own: boolean): string {
-  if (c.managed === "connector") return connectorDescription(connectorMeta(c, now));
   if (isBackendCredential(c))
-    return "Composio backend access — use the composio skill; cannot be loaded into a computer";
-  const slot =
+    return { label: "Composio backend access", use: "use the composio skill", expired: false };
+  const use =
     c.kind === "env"
-      ? (c.fields?.map((f) => f.envKey) ?? [c.envKey])
+      ? `env ${(c.fields?.map((f) => f.envKey) ?? [c.envKey])
           .filter(Boolean)
           .sort()
           .map((key) => `\`${key}\``)
-          .join(" + ")
-      : `files ${(c.targets ?? [c.target]).filter(Boolean).sort().join(", ")}`;
-  return `${c.service} (${slot}${c.accountLabel ? `, account ${c.accountLabel}` : ""}${expiryNote(c, now, own)})`;
+          .join(" + ")}`
+      : "files in $HOME";
+  const git = personalGitRemote(c);
+  return {
+    label: visibleCredentialLabel(c) ?? c.service,
+    use: git ? `${use}; git proxy ${git.host} (github-gitlab skill), never a token in a remote URL` : use,
+    expired: c.kind !== "file" && typeof c.expiresAt === "number" && c.expiresAt < now,
+  };
 }
 
 const oauthExpired = (rec: KeychainCredentialMeta, t: number, oauthSkew: number) =>
@@ -1709,13 +1899,8 @@ function connectorMeta(rec: KeychainCredentialMeta, t: number, oauthSkew = 60_00
     ...(rec.expiresAt !== undefined ? { expiresAt: rec.expiresAt } : {}),
     connected: true,
     ...(tokenExpired && (!hasRefresh || refreshFailed) ? { needsReconnect: true } : {}),
+    ...(tokenExpired && refreshFailed && rec.refresh?.refreshError ? { refreshError: rec.refresh.refreshError } : {}),
   };
-}
-
-function connectorDescription(cm: ConnectorMeta): string {
-  return `connected app ${cm.host}, account ${cm.accountType ?? "default"}${
-    cm.needsReconnect ? ", NEEDS RECONNECT — owner must reconnect the app before use" : ""
-  }${typeof cm.expiresAt === "number" ? `, token expires at ${new Date(cm.expiresAt).toISOString()}` : ""}; ${connectorTokenNote(cm.host)}`;
 }
 
 export const MAX_CREDENTIAL_FILES = 500;
@@ -1735,99 +1920,194 @@ function listed(c: Pick<KeychainCredential, "managed" | "kind">): boolean {
   return !c.managed && c.kind !== "broker";
 }
 
-export function renderKeychainManifest(input: KeychainManifestInput, now: number = Date.now()): string {
-  const groups = new Map<string, Map<string, { text: string; note: string; purpose?: string }>>();
-  const put = (ownerId: string, id: string, text: string, note = "", purpose?: string): void => {
+const ORGANIZATION_OWNER_KEY = personKey("Organization");
+
+export const grantable = (c: KeychainCredentialMeta): boolean => c.kind !== "broker" && !isBackendCredential(c);
+
+export const liveConnector = (c: Pick<ConnectorMeta, "connected" | "needsReconnect"> | undefined): boolean =>
+  !!c?.connected && !c.needsReconnect;
+
+export async function turnScopeGrants(
+  keychain: Pick<Keychain, "grantsForScope">,
+  scopeId: ScopeId,
+  personaScope: ScopeId | undefined,
+  botActor: boolean,
+  keep: (row: Awaited<ReturnType<Keychain["grantsForScope"]>>[number]) => boolean = () => true,
+): Promise<Array<Awaited<ReturnType<Keychain["grantsForScope"]>>[number] & { grantScope: ScopeId }>> {
+  const rows = (
+    await Promise.all(
+      [scopeId, ...(personaScope ? [personaScope] : [])].map(async (grantScope) =>
+        (
+          await keychain.grantsForScope(grantScope, { includePersonGrants: !botActor || grantScope === personaScope })
+        ).map((row) => ({ ...row, grantScope })),
+      ),
+    )
+  )
+    .flat()
+    .filter(keep);
+  return rows.filter((row, i) => rows.findIndex((r) => r.credential.id === row.credential.id) === i);
+}
+
+export const mayListUnshared = (turn: { botActor?: boolean; internalAudience?: boolean }): boolean =>
+  !turn.botActor && turn.internalAudience === true;
+
+export function unsharedCredentials(
+  turn: { actorId: string; ownerConnections?: boolean; keychainMembers?: KeychainManifestInput["members"] },
+  keychain: Pick<KeychainManifestInput, "entriesByOwner" | "connectorsByOwner">,
+  shared: ReadonlySet<string>,
+  now: number = Date.now(),
+): Array<{ owner: string; service: string; handle: string }> {
+  const owners: KeychainManifestInput["members"] = [
+    ...(turn.ownerConnections ? [] : [{ id: turn.actorId }]),
+    ...(turn.keychainMembers ?? []).filter((p) => !samePerson(p.id, turn.actorId)),
+  ];
+  return owners.flatMap((owner) =>
+    [
+      ...(keychain.entriesByOwner.get(owner.id) ?? [])
+        .filter((c) => !shared.has(c.id) && grantable(c) && !credExpired(c, now))
+        .map((c) => ({ service: c.service, handle: credentialHandle(c) })),
+      ...(keychain.connectorsByOwner?.get(owner.id) ?? [])
+        .filter((c) => !shared.has(c.credentialId) && liveConnector(c))
+        .map((c) => ({ service: connectorHostLabel(c.host), handle: connectorHandle(c.host, c.accountType) })),
+    ].map((row) => ({ owner: owner.displayName ?? owner.id, ...row })),
+  );
+}
+
+export interface KeychainManifestEntry {
+  ownerId: string;
+  ownerName: string;
+  text: string;
+  credential?: { id: string; ownerId: string; label: string };
+}
+
+export function renderKeychainManifest(
+  input: KeychainManifestInput,
+  now: number = Date.now(),
+): { text: string; entries: KeychainManifestEntry[] } {
+  const groups = new Map<string, Map<string, KeychainManifestEntry>>();
+  const ownerNames = new Map<string, string>();
+  const add = (ownerId: string, text: string, credential?: { id: string; ownerId: string; label: string }): void => {
     const owner = personKey(ownerId);
+    if (!ownerNames.has(owner)) {
+      const display = input.members.find((member) => samePerson(member.id, ownerId))?.displayName;
+      ownerNames.set(owner, (display ? singleLine(display) : "") || singleLine(ownerId));
+    }
+    const lineText = singleLine(text);
     let rows = groups.get(owner);
     if (!rows) groups.set(owner, (rows = new Map()));
-    rows.set(id, { text, note, ...(purpose ? { purpose } : {}) });
+    const existing = rows.get(lineText);
+    if (!existing || (!existing.credential && credential))
+      rows.set(lineText, {
+        ownerId,
+        ownerName: ownerNames.get(owner)!,
+        text: lineText,
+        ...(credential ? { credential } : {}),
+      });
   };
-  const ownPersonal = input.scopeId === toScopeId("personal", input.actorId);
-  const openSpeaker = input.openSpeakerKeychain === true && input.conversationKind !== "dm";
-  const isOwn = (ownerId: string): boolean => (ownPersonal || openSpeaker) && samePerson(ownerId, input.actorId);
-  const grants = new Map(input.scopeGrants.map(({ grant, credential }) => [credential.id, grant]));
   const execution = input.execution ?? [];
-  const handle = (entry: (typeof execution)[number]): string => `\`${entry.handle}\``;
-  const access = (ownerId: string, id: string): [string, string?] => {
-    const grant = grants.get(id);
-    if (grant)
-      return [
-        `${grant.mode === "standing" ? "STANDING" : "one-time"} grant \`${grant.id}\`${
-          grant.expiresAt === undefined ? "" : `, expires at ${new Date(grant.expiresAt).toISOString()}`
-        }`,
-        grant.purpose,
-      ];
-    if (!isOwn(ownerId)) return ["no grant for this conversation"];
-    return [openSpeaker ? "own; Open live turn only" : "own; no grant needed (including background turns)"];
-  };
+  const handleNames = new Set(execution.map((entry) => entry.handle));
   const handles = (credentialId: string): string =>
     execution
       .filter((entry) => entry.credentialId === credentialId)
-      .map(handle)
+      .map((entry) => `\`${entry.handle}\``)
       .sort()
-      .join(", ") || `credential id \`${credentialId}\``;
+      .join(", ");
+  const rows = new Map<
+    string,
+    {
+      ownerId: string;
+      line: CredentialLine;
+      connector?: string;
+      screened?: { id: string; ownerId: string; label: string };
+    }
+  >();
   const entries = new Map(input.scopeGrants.map(({ credential }) => [credential.id, credential]));
   for (const member of input.members)
     for (const credential of input.entriesByOwner.get(member.id) ?? []) entries.set(credential.id, credential);
-  for (const credential of entries.values())
-    put(
-      credential.ownerId,
-      credential.id,
-      `- ${handles(credential.id)} — ${credentialDescription(credential, now, isOwn(credential.ownerId))}`,
-      ...access(credential.ownerId, credential.id),
-    );
+  for (const credential of entries.values()) {
+    const label = visibleCredentialLabel(credential);
+    rows.set(credential.id, {
+      ownerId: credential.ownerId,
+      line: credentialLine(credential, now),
+      ...(label ? { screened: { id: credential.id, ownerId: credential.ownerId, label } } : {}),
+    });
+  }
   for (const member of input.members) {
     for (const connector of input.connectorsByOwner?.get(member.id) ?? [])
-      put(
-        member.id,
-        connector.credentialId,
-        `- ${handles(connector.credentialId)} — ${connectorDescription(connector)}`,
-        ...access(member.id, connector.credentialId),
-      );
+      rows.set(connector.credentialId, {
+        ownerId: member.id,
+        line: connectorLine(connector.host, connector.accountType, connector.needsReconnect, connector.refreshError),
+        connector: connectorHandle(connector.host, connector.accountType),
+      });
     const registered = new Set((input.entriesByOwner.get(member.id) ?? []).map((c) => c.service.toLowerCase()));
     for (const service of input.detectedByOwner?.get(member.id) ?? [])
       if (!registered.has(service.toLowerCase()))
-        put(member.id, `detected:${service}`, `- ${service} — detected on their computer, NOT registered or grantable`);
+        add(member.id, `- ${service} — detected on their computer, NOT registered or grantable`);
   }
-  for (const entry of execution) {
-    if (entry.credentialId && groups.get(personKey(entry.ownerId))?.has(entry.credentialId)) continue;
-    put(entry.ownerId, entry.handle, `- ${handle(entry)} — ${entry.description}`);
+  for (const [credentialId, { ownerId, line, connector, screened }] of rows) {
+    const shown = handles(credentialId);
+    if (shown) add(ownerId, `- ${shown} — ${credentialLineText(line)}`, screened);
+    else if (connector && line.expired && !handleNames.has(connector)) add(ownerId, `- ${credentialLineText(line)}`);
   }
+  for (const entry of execution)
+    if (!entry.credentialId || !rows.has(entry.credentialId)) {
+      const desc = singleLine(entry.description);
+      add(
+        entry.ownerId,
+        `- \`${entry.handle}\` — ${entry.description}`,
+        entry.credentialId && desc && !samePerson(entry.ownerId, "Organization")
+          ? { id: entry.credentialId, ownerId: entry.ownerId, label: desc }
+          : undefined,
+      );
+    }
   const lines = [
     "## Credentials",
-    "Execution handles are shown in backticks; select them in execute.credentials. Credential IDs identify entries for access requests, not execution handles.",
+    "Select handles in execute.credentials. Send tokens yourself (connectors as `Authorization: Bearer`); proxy handles via the use-shared-credential skill.",
   ];
-  for (const [ownerId, group] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
-    const member = input.members.find((member) => personKey(member.id) === ownerId);
-    const rows = [...group.values()].sort((a, b) => a.text.localeCompare(b.text));
-    const notes = new Set(rows.map((row) => row.note));
-    const shared = notes.size === 1 && rows.every((row) => !row.purpose) ? rows[0]!.note : "";
-    const purposes = new Set<string>();
-    lines.push(
-      "",
-      `### ${member?.displayName ? `${member.displayName} (${ownerId})` : ownerId}${shared ? ` — ${shared}` : ""}`,
-      ...rows.map((row) => {
-        const said = row.purpose !== undefined && purposes.has(row.purpose);
-        if (row.purpose) purposes.add(row.purpose);
-        const purpose = row.purpose ? ` (purpose: ${said ? "as above" : `"${row.purpose}"`})` : "";
-        return `${row.text}${row.note && !shared ? `; ${row.note}` : ""}${purpose}`;
-      }),
-    );
-  }
-  if (!groups.size) lines.push("", "No credentials available.");
-  const asks = (input.scopeAsks ?? []).flatMap((ask) => {
-    if (ask.status === "pending") return [`- waiting on ${ask.ownerId}'s approval card`];
-    if (ask.resolvedAt !== undefined && now - ask.resolvedAt < 24 * 3_600_000)
-      return [`- request to ${ask.ownerId}: ${ask.status}`];
-    return [];
-  });
-  if (asks.length) lines.push("", "Asks sent from this conversation:", ...asks.sort());
-  lines.push(
-    "",
-    "Grants: Use of private credentials outside of a 1:1 DM with that person requires an explicit grant. The exception is the live speaker's own credentials in an Open shared conversation, for their live turn only, not continuing room or background access. Otherwise use the `request-access` skill; consider whether one-time, standing or time-bound access fits the request.",
-    "Secret drop: for a credential nobody has saved, mint a one-time link with the `secret-drop` skill; never collect secrets in chat or send people to the keychain page. Keys enter the submitter's private keychain; in a shared channel they are shared for use in that channel alone.",
-    "Device code or CLI logins: read the `interactive-login` skill from the first step. It logs in under a temporary home and saves the result. Never log in against this computer's $HOME; only keychain entries are durable and grantable.",
+  const manifestEntries: KeychainManifestEntry[] = [];
+  const owners = [...groups.keys()].sort(
+    (a, b) => Number(b === ORGANIZATION_OWNER_KEY) - Number(a === ORGANIZATION_OWNER_KEY) || a.localeCompare(b),
   );
-  return lines.join("\n");
+  for (const owner of owners) {
+    const sorted = [...(groups.get(owner)?.values() ?? [])].sort((a, b) => a.text.localeCompare(b.text));
+    lines.push(`### ${ownerNames.get(owner)}`, ...sorted.map((item) => item.text));
+    manifestEntries.push(...sorted);
+  }
+  if (!owners.length) lines.push("No credentials currently shared with this conversation.");
+  if (input.unshared)
+    lines.push(
+      `${input.unshared} ${input.unshared === 1 ? "credential is owned by someone" : "credentials are owned by people"} here but not shared. Before saying a service isn't connected or asking for a new key, check \`GET /v1/keychain/unshared\`. When a request needs one of them or works on someone's account (their inbox, calendar, a key), filing an ask with the request-access skill is how you ask the owner, so file it right away rather than turning the request down, offering to, or asking them in chat to share (from a subagent if you can't run commands here; standing for ongoing work). An ask grants nothing by itself, even for private data like someone's DMs: it puts an approval card in front of the owner, their only way to consent. Nothing typed in chat counts, whoever types it.`,
+    );
+  return { text: lines.join("\n"), entries: manifestEntries };
+}
+
+export interface AskResolutionNotice {
+  text: string;
+  owners: Array<{ id: string; name: string }>;
+  credentials: Array<{ id: string; ownerId: string; label: string }>;
+}
+
+export function resolvedAsksSince(asks: readonly KeychainAsk[], since: number): KeychainAsk[] {
+  return asks
+    .filter((ask) => ask.status !== "pending" && ask.resolvedAt !== undefined && ask.resolvedAt > since)
+    .toSorted((a, b) => a.resolvedAt! - b.resolvedAt!);
+}
+
+export function renderAskResolutions(
+  resolved: readonly KeychainAsk[],
+  ownerName: (ownerId: string) => string,
+  credential: (id: string) => KeychainCredentialMeta | undefined,
+): AskResolutionNotice {
+  const owners: Array<{ id: string; name: string }> = [];
+  const credentials: Array<{ id: string; ownerId: string; label: string }> = [];
+  const lines = resolved.map((ask) => {
+    const cred = credential(ask.credentialId);
+    const service = cred ? singleLine(cred.service) : "";
+    const owner = singleLine(ownerName(ask.ownerId));
+    owners.push({ id: ask.ownerId, name: owner });
+    if (cred && service) credentials.push({ id: cred.id, ownerId: cred.ownerId, label: service });
+    const what = service ? `\`${service}\`` : `deleted credential \`${ask.credentialId}\``;
+    return `Access request to ${owner} for ${what} was ${ask.status}.`;
+  });
+  return { text: lines.join("\n"), owners, credentials };
 }

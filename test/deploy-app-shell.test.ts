@@ -1,3 +1,4 @@
+import { channelPair, privateRoom, storeChannels } from "./support/directory-fixtures.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -10,25 +11,31 @@ import { createInsecureTestServer } from "../src/api/server.ts";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
-import { createDirectoryStore } from "../src/directory/directory-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
-import { createMemorySessionStore } from "../src/sessions/memory-session-store.ts";
-import { createCanReadScope, createCanWriteScope } from "../src/resolution/scope-membership.ts";
-import { createHmac } from "node:crypto";
-import { scopeId } from "../src/types.ts";
+import { createCanReadScope, createCanWriteAnyScope } from "../src/resolution/scope-membership.ts";
+import { seal } from "../plugins/chassis/src/sealed.ts";
+import { deriveKey } from "../plugins/portal/src/session.ts";
+import { scopeId, personalScope } from "../src/types.ts";
 
-import { createMemoryMap } from "../src/persistence/durable-map.ts";
 import { createFeatureFlagStore, type FeatureFlagRecord } from "../src/feature-flags.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
+import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
+import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
+import { testConfigStore, testDatabaseUrl, testMap, testDeployBackings } from "./support/test-database.ts";
+import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
+import { testTenant as tenant } from "./support/test-tenant.ts";
+import { orgId } from "../src/config.ts";
+import { testCore } from "./support/build-app.ts";
 
 const auditLog = { record() {}, events: async () => [], tail: async () => [] };
 const GATE_SECRET = "gate-secret";
 const PORTAL = "https://portal.example.com";
 
 function appServingUpstream(upstreamPort: number) {
-  const deployStore = createDeployStore();
-  const acl = createAclStore();
-  const directory = createDirectoryStore();
+  const backings = testDeployBackings();
+  const deployStore = createDeployStore(backings);
+  const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
+  const directory = createPostgresDirectoryStore(testDatabaseUrl());
   const deploy = createDeployService({
     ...singleProcessDeps(),
     deployStore,
@@ -40,15 +47,15 @@ function appServingUpstream(upstreamPort: number) {
     auditLog,
     acl,
     canReadScope: createCanReadScope({ directory }),
-    canWriteScope: createCanWriteScope({ directory }),
+    canWriteAnyScope: createCanWriteAnyScope({ directory }),
     deployDir: mkdtempSync(join(tmpdir(), "app-shell-")),
   });
   const app = createApp({
     deploy,
     acl,
     directory,
-    sessions: createMemorySessionStore(),
-    identity: createIdentityService(),
+    sessions: createPostgresSessionStore(backings.databaseUrl),
+    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     orgId: "acme",
   } as unknown as Parameters<typeof createApp>[0]);
   return { app, directory, acl };
@@ -90,10 +97,12 @@ async function widgetFixture(upstreamHandler?: Parameters<typeof createHttpServe
     name: "mysite",
     createdInScope: scopeId("channel", "CBUILT"),
   });
-  await app.shareDeployment(d.id, scopeId("personal", "U-viewer"), "read", { createdBy: "U1" });
-  const featureFlags = createFeatureFlagStore(createMemoryMap<FeatureFlagRecord>());
+  await app.shareApp(d.id, scopeId("personal", "U-viewer"), "read", { createdBy: "U1" });
+  const featureFlags = createFeatureFlagStore(testMap<FeatureFlagRecord>());
   const server = createInsecureTestServer(app, {
+    ...testCore(),
     featureFlags,
+    config: testConfigStore("acme"),
     deployAppsDomain: "apps.example.com",
     deployGateSecret: GATE_SECRET,
     deployAppsLoginUrl: PORTAL,
@@ -105,17 +114,14 @@ async function widgetFixture(upstreamHandler?: Parameters<typeof createHttpServe
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await new Promise<void>((resolve) => upstream.close(() => resolve()));
   };
-  return { app, directory, acl, d, port, close, featureFlags };
+  return { app, directory, acl, d, port, close };
 }
 
 const HOST = "mysite.apps.example.com";
 function mintPortalSession(sub: string, expiresInSeconds = 3600): string {
-  const key = createHmac("sha256", "portal-session-secret").update("portal.session.v1").digest();
   const now = Math.floor(Date.now() / 1000);
-  const body = Buffer.from(
-    JSON.stringify({ k: "session", sub, org: "acme", iat: now, exp: now + expiresInSeconds }),
-  ).toString("base64url");
-  return `${body}.${createHmac("sha256", key).update(body).digest("base64url")}`;
+  const session = { k: "session", sub, org: orgId(), iat: now, exp: now + expiresInSeconds };
+  return seal(session, deriveKey("portal-session-secret", "portal.session.v1"));
 }
 const viewerCookie = () => `portal_session=${mintPortalSession("U-viewer")}`;
 test("app shell: a normal signed-in manager gets the shell without an edit link", async () => {
@@ -344,10 +350,10 @@ test("app shell: an app cannot plant the owner cookie on its visitors", async ()
 test("app shell: manage grants are checked on every navigation and version request", async () => {
   const f = await widgetFixture();
   try {
-    await f.app.shareDeployment("mysite", scopeId("personal", "U-viewer"), "write", { createdBy: "U1" });
+    await f.app.shareApp("mysite", scopeId("personal", "U-viewer"), "write", { createdBy: "U1" });
     const page = await httpGet(f.port, "/", { Host: HOST, Cookie: viewerCookie(), "Sec-Fetch-Dest": "document" });
     assert.match(page.body, /__qmAppShell/);
-    await f.app.shareDeployment("mysite", scopeId("personal", "U-viewer"), "read", { createdBy: "U1" });
+    await f.app.shareApp("mysite", scopeId("personal", "U-viewer"), "read", { createdBy: "U1" });
     const revoked = await httpGet(f.port, "/", { Host: HOST, Cookie: viewerCookie(), "Sec-Fetch-Dest": "document" });
     assert.doesNotMatch(revoked.body, /__qmAppShell/);
     const version = await httpGet(f.port, "/__claw__/version", { Host: HOST, Cookie: viewerCookie() });
@@ -360,13 +366,10 @@ test("app shell: manage grants are checked on every navigation and version reque
 test("app shell: a manager from the creation scope can load the app and its assets without a read grant", async () => {
   const f = await widgetFixture();
   try {
-    await f.acl.revoke(f.d.ownerScopeId, `deployment:${f.d.id}`, scopeId("channel", "CBUILT"), "U1");
-    await f.directory.replaceChannels(
-      [{ channelId: "CBUILT", name: "builders", isPrivate: true }],
-      [{ channelId: "CBUILT", principalId: "U2" }],
-    );
-    assert.equal(await f.app.canManageDeployment("mysite", "U2"), true);
-    assert.equal((await f.app.reachDeployment("mysite", "U2")).status, "denied");
+    await f.acl.revoke(tenant, f.d.ownerScopeId, `deployment:${f.d.id}`, scopeId("channel", "CBUILT"));
+    await storeChannels(f.directory, [privateRoom("CBUILT", "builders")], [channelPair("CBUILT", "U2")]);
+    assert.equal(await f.app.canManageApp("mysite", { actorId: "U2" }), true);
+    assert.equal((await f.app.reachApp("mysite", "U2")).status, "denied");
     const headers = { Host: HOST, Cookie: `portal_session=${mintPortalSession("U2")}` };
     const page = await httpGet(f.port, "/", { ...headers, "Sec-Fetch-Dest": "document" });
     assert.match(page.body, /__qmAppShell/);
@@ -375,7 +378,7 @@ test("app shell: a manager from the creation scope can load the app and its asse
       assert.equal(resource.status, 200);
       assert.equal(resource.body, "<html><body>APP</body></html>");
     }
-    await f.directory.replaceChannels([{ channelId: "CBUILT", name: "builders", isPrivate: true }], []);
+    await storeChannels(f.directory, [privateRoom("CBUILT", "builders")], []);
     const denied = await httpGet(f.port, "/", headers);
     assert.equal(denied.status, 403);
   } finally {
@@ -430,38 +433,48 @@ test("app shell: bare escape renders frame-denying apps at top level without for
   }
 });
 
-test("app shell: annotation assets are served to a flagged app owner", async () => {
+test("app shell: the version poll tells the top bar who can open the app", async () => {
   const f = await widgetFixture();
-  await f.featureFlags.setEnabled("app_annotations", scopeId("personal", "U1"), true, "admin");
   try {
-    for (const kind of ["js", "css"]) {
-      const asset = await httpGet(f.port, `/__claw__/annotate.${kind}`, {
-        Host: HOST,
-        Cookie: `portal_session=${mintPortalSession("U1")}`,
-      });
-      assert.equal(asset.status, 200);
-      assert.ok(asset.body.length > 1000);
-      assert.doesNotMatch(asset.body, /__qmAppShell/);
-    }
+    const headers = { Host: HOST, Cookie: `portal_session=${mintPortalSession("U1")}` };
+    const before = JSON.parse((await httpGet(f.port, "/__claw__/version", headers)).body).access;
+    assert.deepEqual(
+      { level: before.level, label: before.label, canEdit: before.canEdit },
+      { level: "restricted", label: "Shared", canEdit: true },
+      "the fixture app is shared with a viewer and the channel it was built in",
+    );
+    await f.app.shareApp(f.d.id, "org:acme", "read", { createdBy: "U1" });
+    const after = JSON.parse((await httpGet(f.port, "/__claw__/version", headers)).body).access;
+    assert.equal(after.level, "org", "a sharing change shows up on the next poll");
+    assert.equal(after.label, "Your organization");
   } finally {
     await f.close();
   }
 });
 
-test("app shell: annotations default off and follow the signed-in manager flag", async () => {
-  const f = await widgetFixture();
-  try {
-    const headers = { Host: HOST, Cookie: `portal_session=${mintPortalSession("U1")}`, "sec-fetch-dest": "document" };
-    const disabled = await httpGet(f.port, "/", headers);
-    assert.doesNotMatch(disabled.body, /ann-toggle|qm:devbar/);
-    assert.equal((await httpGet(f.port, "/__claw__/annotate.js", headers)).status, 404);
-    await f.featureFlags.setEnabled("app_annotations", scopeId("personal", "someone-else"), true, "admin");
-    assert.doesNotMatch((await httpGet(f.port, "/", headers)).body, /ann-toggle/);
-    await f.featureFlags.setEnabled("app_annotations", scopeId("personal", "U1"), true, "admin");
-    assert.match((await httpGet(f.port, "/", headers)).body, /ann-toggle/);
-    await f.featureFlags.setEnabled("app_annotations", scopeId("personal", "U1"), false, "admin");
-    assert.equal((await httpGet(f.port, "/__claw__/annotate.css", headers)).status, 404);
-  } finally {
-    await f.close();
-  }
+test("app shell: access summary wording", async () => {
+  const { appAccess } = await import("../src/deploy/app-access.ts");
+  const base = { ownerScopeId: personalScope("U1"), public: false, grantees: [], canEdit: true };
+  assert.equal(appAccess(base).label, "Restricted");
+  assert.equal(appAccess(base).detail, "Only you can open");
+  assert.equal(appAccess({ ...base, public: true, grantees: [{ scope: "org:acme" }] }).level, "public");
+  const people = appAccess({ ...base, grantees: [{ scope: personalScope("a") }, { scope: personalScope("b") }] });
+  assert.equal(people.label, "2 people");
+  assert.equal(people.level, "restricted");
+  const manager = appAccess({ ...base, canEdit: false, grantees: [{ scope: personalScope("a") }] });
+  assert.equal(manager.detail, "Shared with 1 person");
+  const channel = appAccess({ ...base, ownerScopeId: "channel:C1", canEdit: false });
+  assert.equal(channel.label, "Channel");
+  const mixed = appAccess({ ...base, grantees: [{ scope: "channel:C1" }, { scope: personalScope("a") }] });
+  assert.equal(mixed.label, "Shared");
+  assert.equal(mixed.detail, "Shared with 1 channel and 1 person");
+  const org = appAccess({ ...base, grantees: [{ scope: "org:acme" }], orgName: "Acme" });
+  assert.deepEqual([org.label, org.detail], ["Acme", "Anyone signed in to Acme can open"]);
+  const orgOwned = appAccess({
+    ...base,
+    ownerScopeId: "org:acme",
+    grantees: [{ scope: personalScope("a") }],
+    orgName: "Acme",
+  });
+  assert.deepEqual([orgOwned.level, orgOwned.label], ["org", "Acme"]);
 });

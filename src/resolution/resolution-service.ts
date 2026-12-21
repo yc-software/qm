@@ -1,15 +1,22 @@
-import type { Conversation, Principal, Resolution, ScopeId, WorkspaceLayer } from "../types.ts";
+import type { Conversation, Principal, Resolution, ScopeId } from "../types.ts";
 import { scopeId } from "../types.ts";
 import { composePolicy, defaultOrgPolicy } from "../policy/command-policy.ts";
 import type { ScopedConfigStore } from "./config-store.ts";
 import type { AclStore } from "../acl/acl-store.ts";
-import { audienceEgressFloor, audienceDeniedFloor } from "./audience-floor.ts";
-import { principalEntitledToScope } from "./context-filter.ts";
+import { audienceEgressFloor } from "./audience-floor.ts";
+import { entitledScopes } from "./context-filter.ts";
 import { resolveSecurityPolicy, type SecurityScreenMode } from "../security/security-posture.ts";
+import type { Tenant } from "../tenants/context.ts";
 
 export interface ResolutionService {
   scopeFor(conversation: Conversation, actor: Principal): ScopeId;
-  resolve(conversation: Conversation, actor: Principal, external?: boolean): Promise<Resolution>;
+  resolve(
+    tenant: Tenant,
+    conversation: Conversation,
+    actor: Principal,
+    external: boolean,
+    ownScopeBotWork: boolean,
+  ): Promise<Resolution>;
 }
 
 export function conversationScope(
@@ -47,7 +54,7 @@ export function createResolutionService(
 
   return {
     scopeFor,
-    async resolve(conversation, actor, external = false): Promise<Resolution> {
+    async resolve(tenant, conversation, actor, external, ownScopeBotWork): Promise<Resolution> {
       const scope = scopeFor(conversation, actor);
       const isDm = conversation.kind === "dm";
       const liveConfigScopes = new Set<ScopeId>([orgScope, scope, scopeId("personal", actor.id)]);
@@ -57,18 +64,13 @@ export function createResolutionService(
       }
       await config.refreshSecurity([...liveConfigScopes]);
 
-      const layers: WorkspaceLayer[] = [
-        ...(!external ? [{ scopeId: orgScope, mountPath: "global", mode: "ro" as const }] : []),
-        { scopeId: scope, mountPath: "", mode: "rw" },
-      ];
-      if (!external) {
-        for (const tid of (isDm ? actor.teamIds : conversation.teamIds) ?? []) {
-          layers.push({ scopeId: scopeId("team", tid), mountPath: `team-${tid}`, mode: "ro" });
-        }
-      }
+      const readOnlyScopeIds = external
+        ? []
+        : [orgScope, ...((isDm ? actor.teamIds : conversation.teamIds) ?? []).map((tid) => scopeId("team", tid))];
 
       const orgSoul = external ? "" : (config.getSoul(orgScope) ?? "");
-      const scopeSoul = external ? null : config.getSoul(scope);
+      const soulScopeId = external || ownScopeBotWork ? undefined : scope;
+      const scopeSoul = soulScopeId ? config.getSoul(soulScopeId) : null;
       const systemPrompt = composeSoul(orgSoul, scopeSoul);
 
       const orgPolicy = config.getCommandPolicy(orgScope) ?? defaultOrgPolicy();
@@ -80,17 +82,15 @@ export function createResolutionService(
         : await config.resolveSharingPostureDurable(scopeId("personal", actor.id), scope);
       const approvalGrantModes = await config.getApprovalGrantModesDurable(scope);
 
-      const egress = {
-        allowedHosts: audienceEgressFloor(conversation.audience, config, orgScope, scope),
-        deniedHosts: audienceDeniedFloor(conversation.audience, config, orgScope, scope),
-      };
+      const egress = audienceEgressFloor(conversation.audience, config, orgScope, scope);
 
       const grantedHandles = external
         ? []
-        : await acl.handlesForAudience(conversation.audience, scope, orgScope, principalEntitledToScope);
+        : await acl.handlesForAudience(tenant, conversation.audience, scope, orgScope, entitledScopes(ownScopeBotWork));
 
       return {
-        layers,
+        writableScopeId: scope,
+        readOnlyScopeIds,
         systemPrompt,
         egress,
         commandPolicy,
@@ -99,6 +99,8 @@ export function createResolutionService(
         approvalGrantModes,
         orgScopeId: orgScope,
         grantedHandles,
+        ...(scopeSoul?.trim() ? { guidance: scopeSoul } : {}),
+        ...(soulScopeId ? { soulScopeId } : {}),
       };
     },
   };

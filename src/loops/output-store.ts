@@ -1,5 +1,5 @@
-import type { LoopOutput, LoopOutputState, LoopShipResult } from "../types.ts";
-import { createMemoryMap, type DurableMap } from "../persistence/durable-map.ts";
+import type { LoopOutput, LoopOutputState, LoopShipResult } from "./types.ts";
+import type { DurableMap } from "../persistence/durable-map.ts";
 import { contentPart } from "../triggers/trigger-store.ts";
 import { hashId } from "../util/crypto.ts";
 import { randomUUID } from "node:crypto";
@@ -30,16 +30,15 @@ interface DecideOutputInput {
 }
 
 export interface LoopOutputStore {
-  rebindItem(itemId: string, from: string, to: string): Promise<void>;
   capture(input: CaptureOutputInput): Promise<LoopOutput>;
   get(id: string): Promise<LoopOutput | null>;
   byLoop(loopId: string): Promise<LoopOutput[]>;
-  byItem(itemId: string): Promise<LoopOutput[]>;
+  byItem(itemId: string | readonly string[]): Promise<LoopOutput[]>;
   awaitingReview(loopId: string): Promise<LoopOutput[]>;
   classify(id: string, input: ClassifyOutputInput): Promise<LoopOutput | null>;
   promoteAttempt(itemId: string, attemptId: string): Promise<LoopOutput[]>;
   supersedeAttempt(itemId: string, attemptId: string): Promise<LoopOutput[]>;
-  supersedeActiveSiblings(itemId: string, exceptOutputId: string): Promise<LoopOutput[]>;
+  supersedeActiveSiblings(itemId: string | readonly string[], exceptOutputId: string): Promise<LoopOutput[]>;
   claimShipping(id: string, claimedAt?: number): Promise<LoopOutput | null>;
   beginShipAttempt(id: string, claimToken: string, shipFireKey: string): Promise<LoopOutput | null>;
   markUnconfirmed(id: string, claimToken: string): Promise<LoopOutput | null>;
@@ -87,16 +86,19 @@ export function unresolvedOutput(output: LoopOutput): boolean {
 }
 
 export function createLoopOutputStore(
-  backing: DurableMap<LoopOutput> = createMemoryMap<LoopOutput>(),
+  backing: DurableMap<LoopOutput>,
   onEvent?: (output: LoopOutput) => void,
 ): LoopOutputStore {
   const forLoop = async (loopId: string): Promise<LoopOutput[]> =>
     (await backing.all()).filter((output) => output.loopId === loopId);
 
+  const ofItem = async (itemId: string | readonly string[]): Promise<LoopOutput[]> => {
+    const ids = [itemId].flat();
+    if (!ids.length) return [];
+    return (await backing.select({ where: { field: "itemId", anyOfFold: ids } })).filter((o) => ids.includes(o.itemId));
+  };
   const byAttempt = async (itemId: string, attemptId: string): Promise<LoopOutput[]> =>
-    (await backing.all()).filter((output) => output.itemId === itemId && output.attemptId === attemptId);
-
-  if (!backing.update) throw new Error("loop outputs need atomic durable updates");
+    (await ofItem(itemId)).filter((output) => output.attemptId === attemptId);
   const atomicUpdate = backing.update.bind(backing);
   const update = async (id: string, change: (output: LoopOutput) => LoopOutput): Promise<LoopOutput | null> => {
     const output = await atomicUpdate(id, change);
@@ -118,12 +120,6 @@ export function createLoopOutputStore(
   };
 
   return {
-    async rebindItem(itemId, from, to) {
-      for (const output of await backing.select({ where: { field: "itemId", anyOfFold: [itemId] } })) {
-        if (output.itemId !== itemId) continue;
-        await update(output.id, (current) => (current.loopId === from ? { ...current, loopId: to } : current));
-      }
-    },
     async capture(input) {
       const id = loopOutputId(
         input.loopId,
@@ -170,9 +166,7 @@ export function createLoopOutputStore(
     },
     get: (id) => backing.get(id),
     byLoop: forLoop,
-    async byItem(itemId) {
-      return (await backing.all()).filter((output) => output.itemId === itemId);
-    },
+    byItem: ofItem,
     async awaitingReview(loopId) {
       return (await forLoop(loopId))
         .filter((output) => output.state === "ready")
@@ -207,11 +201,8 @@ export function createLoopOutputStore(
     },
     async supersedeActiveSiblings(itemId, exceptOutputId) {
       const superseded: LoopOutput[] = [];
-      for (const output of (await backing.all()).filter(
-        (candidate) =>
-          candidate.itemId === itemId &&
-          candidate.id !== exceptOutputId &&
-          (candidate.state === "staged" || unresolvedOutput(candidate)),
+      for (const output of (await ofItem(itemId)).filter(
+        (candidate) => candidate.id !== exceptOutputId && (candidate.state === "staged" || unresolvedOutput(candidate)),
       )) {
         const after = await applyIf(
           output.id,
@@ -323,7 +314,7 @@ export function createLoopOutputStore(
       return expired;
     },
     async deleteByLoop(loopId) {
-      for (const output of await forLoop(loopId)) await backing.delete(output.id);
+      await backing.deleteMany((await forLoop(loopId)).map((output) => output.id));
     },
   };
 }

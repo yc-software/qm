@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -6,6 +5,7 @@ import {
   CONFIG_FILENAME,
   configPathInDir,
   loadConfigAt,
+  renderSource,
   validOrgId,
   type EmailTransport,
   type ModelProvider,
@@ -15,7 +15,7 @@ import {
 import { die, note, ok, warn } from "../log.ts";
 import { assertNodeEngine } from "../preflight.ts";
 import { cliPackageName, cliVersion } from "../manifest.ts";
-import { computedSecrets, renderEnvExample } from "../secrets.ts";
+import { computedSecrets, mintLocalSecret, renderEnvExample } from "../secrets.ts";
 import { renderSlackManifests, usesSlackOidc } from "../slack-manifests.ts";
 import { hostingProvider } from "../backends/registry.ts";
 
@@ -74,7 +74,7 @@ Run every command from this directory.
    without changing anything.
 3. After the target prerequisites are complete, \`npm exec qm -- up\` brings the
    deployment up and prints the URLs. An AWS directory must first complete the
-   edge and authenticated-portal steps in its AWS bootstrap section below.
+   edge and sign-in steps in its AWS bootstrap section below.
    \`--build-from <path to a QM checkout>\` builds modified runtime code
    from your source fork or a contributor checkout.
 4. \`npm exec qm -- status\`, \`npm exec qm -- logs [service]\`, and
@@ -152,9 +152,10 @@ function envPathIsTracked(dir: string): boolean {
 
 function initialEnv(config: QmConfig): string {
   const generated = new Map(
-    computedSecrets(config)
-      .filter((secret) => secret.generate === "openssl rand -hex 32")
-      .map((secret) => [secret.name, randomBytes(32).toString("hex")]),
+    computedSecrets(config).flatMap((secret) => {
+      const value = mintLocalSecret(secret);
+      return value ? [[secret.name, value] as const] : [];
+    }),
   );
   return renderEnvExample(config)
     .replace(
@@ -207,12 +208,10 @@ function packageContent(dir: string, orgId: string): string {
   const packageName = cliPackageName();
   const dependencies = objectField("dependencies");
   const installedPackage = typeof dependencies[packageName] === "string" ? dependencies[packageName] : cliVersion();
-  delete dependencies["qm-cli"];
   delete dependencies[packageName];
   for (const group of ["devDependencies", "optionalDependencies"] as const) {
     const groupDependencies = objectField(group);
-    if ("qm-cli" in groupDependencies || packageName in groupDependencies) {
-      delete groupDependencies["qm-cli"];
+    if (packageName in groupDependencies) {
       delete groupDependencies[packageName];
       existing[group] = groupDependencies;
     }
@@ -246,7 +245,13 @@ function scaffoldDeploymentSkill(dir: string): void {
     ["deployment.md"],
     [".codex", "skills", "deploy-qm", "SKILL.md"],
     [".codex", "skills", "deploy-qm", "agents", "openai.yaml"],
-    ...["fly", "aws", "slack", "email"].map((name) => [".codex", "skills", "deploy-qm", "references", `${name}.md`]),
+    ...["fly", "aws", "render", "slack", "email"].map((name) => [
+      ".codex",
+      "skills",
+      "deploy-qm",
+      "references",
+      `${name}.md`,
+    ]),
   ];
   for (const segments of files) {
     const source =
@@ -262,11 +267,19 @@ export function runInit(opts: {
   target?: Target;
   modelProvider?: ModelProvider;
   emailTransport?: EmailTransport;
+  repo?: string;
+  branch?: string;
   dir?: string;
 }): void {
   assertNodeEngine();
   const orgId = opts.org ?? "default-org";
   if (!validOrgId(orgId)) die(`--org must be a lowercase DNS label (a-z, 0-9, and hyphens between)`);
+  const target: Target = opts.target ?? "docker";
+  if ((opts.repo !== undefined) !== (opts.branch !== undefined)) die(`--repo and --branch must be given together`);
+  if (opts.repo !== undefined && target !== "render") die(`--repo and --branch require --target render`);
+  if (target === "render" && opts.repo === undefined) die(`--target render requires --repo and --branch`);
+  const source =
+    opts.repo !== undefined ? renderSource({ repo: opts.repo, branch: opts.branch }, "render.source") : undefined;
   const dir = opts.dir ?? process.cwd();
   const configPath = join(dir, CONFIG_FILENAME);
   const existingConfigPath = configPathInDir(dir);
@@ -278,11 +291,10 @@ export function runInit(opts: {
     die(`${join(dir, ".env")} is tracked by Git — refusing to generate signing keys into it`);
   }
 
-  const target: Target = opts.target ?? "docker";
   const modelProvider: ModelProvider = opts.modelProvider ?? "anthropic";
   const emailTransport: EmailTransport = opts.emailTransport ?? "resend";
   const provider = hostingProvider(target);
-  writeFileSync(configPath, provider.scaffold.renderConfig(orgId, modelProvider, emailTransport));
+  writeFileSync(configPath, provider.scaffold.renderConfig(orgId, modelProvider, emailTransport, source));
   ok(`wrote ${CONFIG_FILENAME} (orgId=${orgId}, target=${target}, modelProvider=${modelProvider})`);
 
   const config = loadConfigAt(configPath).config;
@@ -299,7 +311,11 @@ export function runInit(opts: {
   for (const file of provider.scaffold.files(config)) writeIfAbsent(dir, file.segments, file.content);
 
   note("");
-  note(`CLI ${cliVersion()} selects immutable runtime image digests from its release manifest.`);
+  note(
+    config.render?.source
+      ? `Render builds ${config.render.source.repo} branch ${config.render.source.branch} on each qm up.`
+      : `CLI ${cliVersion()} selects immutable runtime image digests from its release manifest.`,
+  );
   note(`AGENTS.md explains this directory and how to customize the deployment.`);
   note("");
   note("Next:");

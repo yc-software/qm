@@ -1,11 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { collectNamedOutbound, materializeInbound, type ArtifactRegistration } from "../src/core/attachments.ts";
-import { createMemoryFileArtifactStore, type FileArtifactStore } from "../src/files/file-artifact-store.ts";
+import { type FileArtifactStore } from "../src/files/file-artifact-store.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import { createMemoryBlobTransferStore } from "../src/persistence/blob-transfer.ts";
 import { scopeId } from "../src/types.ts";
 import type { Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
+import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
 
 const owner = scopeId("channel", "C1");
 const HANDLE = { id: "h", rootDir: "/workspace" } as SandboxHandle;
@@ -51,7 +53,7 @@ async function drain(store: FileArtifactStore, id: string): Promise<Buffer> {
 }
 
 test("collectNamedOutbound registers an 'out' artifact at the registration owner, openable", async () => {
-  const store = createMemoryFileArtifactStore(createMemoryDurableByteStore());
+  const store = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
   const { sandbox } = memSandbox({ "flag.png": PNG });
 
   const out = await collectNamedOutbound(sandbox, HANDLE, ["flag.png"], createMemoryBlobTransferStore(), reg(store));
@@ -69,7 +71,7 @@ test("collectNamedOutbound registers an 'out' artifact at the registration owner
 });
 
 test("collectNamedOutbound is idempotent on re-run with the same seed (G6 requeue: no dup row)", async () => {
-  const store = createMemoryFileArtifactStore(createMemoryDurableByteStore());
+  const store = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
   const { sandbox } = memSandbox({ "a.txt": "one", "b.txt": "two" });
 
   await collectNamedOutbound(sandbox, HANDLE, ["a.txt", "b.txt"], createMemoryBlobTransferStore(), reg(store));
@@ -98,14 +100,11 @@ test("a doc-store fault does NOT break delivery (best-effort registration)", asy
 });
 
 test("materializeInbound registers an 'in' artifact, openable", async () => {
-  const store = createMemoryFileArtifactStore(createMemoryDurableByteStore());
+  const store = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
   const transfer = createMemoryBlobTransferStore();
   const { blobId } = await transfer.put(PNG);
-  const { sandbox } = memSandbox();
 
   const inb = await materializeInbound(
-    sandbox,
-    HANDLE,
     [{ name: "shared.png", mimetype: "image/png", sizeBytes: PNG.length, blobId }],
     transfer,
     reg(store),
@@ -128,33 +127,22 @@ test("materializeInbound registers an 'in' artifact, openable", async () => {
   );
 });
 
-test("materializeInbound omits artifactId when registration fails or is absent", async () => {
+test("materializeInbound reports a file it could not save to Files instead of passing it on", async () => {
   const transfer = createMemoryBlobTransferStore();
-  const { blobId } = await transfer.put(PNG);
-  const { sandbox } = memSandbox();
-  const noReg = await materializeInbound(
-    sandbox,
-    HANDLE,
-    [{ name: "a.png", mimetype: "image/png", sizeBytes: PNG.length, blobId }],
-    transfer,
-  );
-  assert.equal(noReg.metas[0]!.artifactId, undefined);
-
   const throwing = {
     put: async () => {
       throw new Error("doc store down");
     },
   } as unknown as FileArtifactStore;
-  const { blobId: blob2 } = await transfer.put(PNG);
+  const { blobId } = await transfer.put(PNG);
   const errors: unknown[] = [];
   const failed = await materializeInbound(
-    sandbox,
-    HANDLE,
-    [{ name: "b.png", mimetype: "image/png", sizeBytes: PNG.length, blobId: blob2 }],
+    [{ name: "b.png", mimetype: "image/png", sizeBytes: PNG.length, blobId }],
     transfer,
     reg(throwing, { onError: (e) => errors.push(e) }),
   );
-  assert.equal(failed.metas.length, 1, "the file still reaches the inbox");
-  assert.equal(failed.metas[0]!.artifactId, undefined, "no artifactId is fabricated on a store fault");
+  assert.deepEqual(failed.metas, []);
+  assert.deepEqual(failed.images, []);
+  assert.deepEqual(failed.unsaved, ["b.png"]);
   assert.equal(errors.length, 1);
 });

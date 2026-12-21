@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Agent } from "@earendil-works/pi-agent-core";
 import { JSDOM } from "jsdom";
-import { createServer } from "vite";
+import { testViteServer } from "./vite-server.ts";
 import type { ComposerSurface, ConvCtx } from "../src/conv-types.ts";
 
 test("a steered queued message shows in the transcript as waiting until model intake or the run ends", async (t) => {
@@ -37,14 +37,14 @@ test("a steered queued message shows in the transcript as waiting until model in
     descriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
   }
-  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  const vite = await testViteServer();
   let composer: ComposerSurface | undefined;
   try {
     const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
     const { createComposerSurface } = await vite.ssrLoadModule("/src/composer.ts");
     const { seedRuntimeConfig } = await vite.ssrLoadModule("/src/runtime-config-store.ts");
     const { render } = await vite.ssrLoadModule("lit");
-    appState.me = { user: "tester", org: "test" };
+    appState.me = { user: "tester", personalScope: "personal:tester", org: "test" };
     const model = {
       id: "alpha",
       name: "Alpha",
@@ -60,11 +60,10 @@ test("a steered queued message shows in the transcript as waiting until model in
     };
     seedRuntimeConfig("personal:tester", {
       scopeId: "personal:tester",
-      approvedHarnesses: ["pi"],
-      modelsByHarness: { pi: ["alpha"] },
+      models: ["alpha"],
       modelCatalog: { alpha: model },
-      orgDefault: { harnessId: "pi", modelId: "alpha", revision: 1 },
-      effective: { harnessId: "pi", modelId: "alpha" },
+      orgDefault: { modelId: "alpha", revision: 1 },
+      effective: { modelId: "alpha" },
       scopeOverride: null,
       upgradeAvailable: false,
     });
@@ -78,7 +77,7 @@ test("a steered queued message shows in the transcript as waiting until model in
     const ctx = {
       pane: false,
       chat: {
-        state: { agent, host, threadRef, sessionId: "s", scopeId: "personal:tester" },
+        state: { agent, host, threadRef, sessionId: "s", scopeId: "personal:tester", resolvingApprovals: new Set() },
         isStopping: () => false,
         hasLiveRun: () => live,
         signalLiveRun: async (_kind: string, _text: string, queuedRunId: string) => {
@@ -134,6 +133,57 @@ test("a steered queued message shows in the transcript as waiting until model in
       agentState.messages.push({ role: "user", content: "same text", steered: true, entrySeq: 6, ts: "other" });
       draw();
       assert.deepEqual(waiting(), ["same text"]);
+    });
+
+    await t.test("a file steered directly or from the queue shows in its waiting row before intake", async () => {
+      const { setAlwaysSteer } = await vite.ssrLoadModule("/src/core-bridge.ts");
+      const realFetch = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("/api/blobs")) return Response.json({ blobId: "b1", sizeBytes: 3 });
+        const queued = String(init?.body).includes('"midTurn":"queue"');
+        if (url.includes("/api/turn"))
+          return Response.json(queued ? { runId: "qf" } : { steered: true, steerTs: "steer:file" });
+        return Response.json({});
+      }) as typeof fetch;
+      const file = { id: "a1", type: "image", fileName: "shot.png", mimeType: "image/png", size: 3, content: "AAAA" };
+      const send = async (text: string): Promise<void> => {
+        composer!.state.draft = text;
+        composer!.state.attachments = [file] as never;
+        await composer!.submit();
+        assert.equal(composer!.state.error, "");
+      };
+      const files = (text: string) =>
+        composer!
+          .waitingSteers(agent)
+          .find((q) => q.text === text)
+          ?.attachments?.map((a) => a.fileName);
+      try {
+        await send("queued look");
+        composer!.setQueuedRuns(threadRef, [{ runId: "qf", text: "queued look", hasAttachments: true }]);
+        draw();
+        host.querySelector<HTMLButtonElement>(".queued-steer")!.click();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        assert.deepEqual(files("queued look"), ["shot.png"]);
+        intake("qf", 8);
+        setAlwaysSteer(true);
+        await send("look at this");
+        assert.deepEqual(files("look at this"), ["shot.png"]);
+        agentState.messages.push({
+          role: "user",
+          content: "look at this",
+          steered: true,
+          entrySeq: 7,
+          ts: "steer:file",
+        });
+        assert.deepEqual(
+          composer!.waitingSteers(agent).map((q) => q.text),
+          ["same text"],
+        );
+      } finally {
+        setAlwaysSteer(false);
+        globalThis.fetch = realFetch;
+      }
     });
 
     await t.test("the waiting steer goes when the run ends without intake", async () => {

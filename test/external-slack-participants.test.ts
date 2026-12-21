@@ -1,3 +1,4 @@
+import { channelPair, seedChannels, testChannel } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -5,12 +6,12 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
-import { buildApp } from "./support/build-app.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { createInsecureTestServer } from "../src/api/server.ts";
-import { createMemoryConfigStore, type PersistedScopedFlag } from "../src/resolution/config-store.ts";
-import { createMemoryMap } from "../src/persistence/durable-map.ts";
+import { type PersistedScopedFlag } from "../src/resolution/config-store.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
+import { testConfigStore, testMap } from "./support/test-database.ts";
 
 const org = scopeId("org", "default-org");
 const internalActor = { externalId: "U1" };
@@ -30,24 +31,23 @@ function freshApp() {
 }
 
 test("external-slack-participants: default off; the org flip is what turns it on", async () => {
-  const c = createMemoryConfigStore("default-org");
-  assert.equal(c.getExternalSlackParticipants(org), false);
+  const c = testConfigStore("default-org");
+  assert.equal(await c.getExternalSlackParticipantsDurable(org), false);
   await c.setExternalSlackParticipants(org, true);
-  assert.equal(c.getExternalSlackParticipants(org), true);
+  assert.equal(await c.getExternalSlackParticipantsDurable(org), true);
   await c.setExternalSlackParticipants(org, false);
-  assert.equal(c.getExternalSlackParticipants(org), false);
+  assert.equal(await c.getExternalSlackParticipantsDurable(org), false);
 });
 
 test("external-slack-participants: the durable read sees a flip from another instance without a restart", async () => {
-  const store = createMemoryMap<PersistedScopedFlag>();
-  const a = createMemoryConfigStore("default-org", { externalSlackParticipants: store });
-  const b = createMemoryConfigStore("default-org", { externalSlackParticipants: store });
+  const store = testMap<PersistedScopedFlag>();
+  const a = testConfigStore("default-org", { externalSlackParticipants: store });
+  const b = testConfigStore("default-org", { externalSlackParticipants: store });
 
   await a.setExternalSlackParticipants(org, true);
   await Promise.resolve();
 
-  assert.equal(b.getExternalSlackParticipants(org), false, "the sibling's stale read-cache hasn't seen the flip");
-  assert.equal(await b.getExternalSlackParticipantsDurable(org), true, "but the durable read picks it up at once");
+  assert.equal(await b.getExternalSlackParticipantsDurable(org), true);
 });
 
 test("a Slack channel turn with an external in the audience is refused while the toggle is off", async () => {
@@ -64,6 +64,9 @@ test("with the toggle on, an internal actor may drive a Slack turn in a room wit
   const res = await built.app.turn(externalChannelTurn("slack"));
   assert.equal(res.status, "ok");
   assert.match(res.reply ?? "", /You said: hello channel/);
+  await seedChannels(built.app, [testChannel("C1", "c1")], [channelPair("C1", "U1")]);
+  const runId = (await built.runs.list())[0]!.id;
+  assert.equal(await built.app.swarms!.authorizes({ actorId: "U1", scopeId: scopeId("channel", "C1"), runId }), false);
 });
 
 test("the toggle relaxes only Slack: a non-Slack surface with an external audience stays refused", async () => {
@@ -103,13 +106,7 @@ test("a bot assertion can enter the turn pipeline", async () => {
 
 test("admin resource: org-only PUT, read-back, and the surface-config echo", async () => {
   const built = freshApp();
-  const server = createInsecureTestServer(built.app, {
-    config: built.config,
-    admin: built.admin,
-    auditLog: built.auditLog,
-    acl: built.acl,
-    serviceCreds: built.serviceCreds,
-  });
+  const server = createInsecureTestServer(built.app, testCore(built));
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
   const ADMIN = { "content-type": "application/json", "x-admin-actor": "admin-alice@default-org" };

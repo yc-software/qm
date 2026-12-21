@@ -1,22 +1,15 @@
-import {
-  sharedContextLabel,
-  type CoreContext,
-  type CoreProject,
-  type CoreSession,
-  type SessionBackgroundView,
-} from "./core-bridge.ts";
+import { sharedContextLabel, type CoreContext, type CoreSession, type SessionBackgroundView } from "./core-bridge.ts";
 import { descendantsOf } from "./subagent-activity.ts";
 import { goalFloorLabel, goalWorkedLabel } from "./goal-strip.ts";
 import { relTime } from "./ui.ts";
+import { appState, type Me } from "./shell-state.ts";
 
-type ProjectAwareContext = CoreContext & { project?: CoreProject };
-
-type RecentGroupKind = "personal" | "project" | "channel" | "group";
+type RecentGroupKind = "personal" | "channel" | "group" | "persona";
 
 export interface RecentProjectSeed {
   scopeId: string;
   name: string | null;
-  kind?: RecentGroupKind;
+  kind: RecentGroupKind;
 }
 
 export type RecentItem =
@@ -29,8 +22,21 @@ export function activityOf(s: CoreSession): number {
 
 export type ChatBrowseStatus = "active" | "waiting" | "archived";
 
-export function surfaceOf(s: Pick<CoreSession, "surface">): "web" | "slack" | "core" {
-  return s.surface === "web" || s.surface === "slack" ? s.surface : "core";
+export function chatSurfaceOf(s: Pick<CoreSession, "surface">): NonNullable<Me["chatSurfaces"]>[number] | null {
+  return appState.me?.chatSurfaces?.find((surface) => surface.kind === s.surface) ?? null;
+}
+
+export function surfaceOf(s: Pick<CoreSession, "surface">): "web" | "chat" | "core" {
+  if (s.surface === "web") return "web";
+  return chatSurfaceOf(s) ? "chat" : "core";
+}
+
+export function isLinkedRootConversation(session: Pick<CoreSession, "surface" | "parentSessionId"> | null): boolean {
+  return session?.surface === "partner-chat" && !session.parentSessionId;
+}
+
+export function repliesAsViewer(s: Pick<CoreSession, "surface">): boolean {
+  return s.surface === "slack";
 }
 
 const AUTOMATION_RUN_LABELS: Record<string, string> = {
@@ -44,7 +50,10 @@ export function automationRunLabel(s: Pick<CoreSession, "surface">): string | nu
 }
 
 export function sidebarSessions(sessions: readonly CoreSession[]): CoreSession[] {
-  return sessions.filter((session) => !session.parentSessionId && !automationRunLabel(session));
+  return sessions.filter(
+    (session) =>
+      !session.parentSessionId && (!session.sideChat || session.sideChat.expanded) && !automationRunLabel(session),
+  );
 }
 
 export function splitPinned<T extends Pick<CoreSession, "pinned">>(sessions: readonly T[]): { pinned: T[]; rest: T[] } {
@@ -63,15 +72,21 @@ export function chatBrowseStatusMatches(
   return status === "waiting" ? Boolean(session.awaitingInput) : !session.awaitingInput;
 }
 
-export function recentProjectSeeds(contexts: readonly ProjectAwareContext[]): RecentProjectSeed[] {
+export function recentProjectSeeds(contexts: readonly CoreContext[]): RecentProjectSeed[] {
   return contexts.map((context): RecentProjectSeed => {
-    if (context.project)
-      return { scopeId: context.scopeId, name: context.project.name.trim() || null, kind: "project" };
     if (context.kind === "personal") return { scopeId: context.scopeId, name: "Personal", kind: "personal" };
     if (context.kind === "group")
       return { scopeId: context.scopeId, name: sharedContextLabel(context.scopeId, context.name), kind: "group" };
     return { scopeId: context.scopeId, name: sharedContextLabel(context.scopeId, context.name), kind: "channel" };
   });
+}
+
+export function sidebarProjectSeeds(
+  contexts: readonly CoreContext[],
+  groupByActivity: boolean,
+  personaSeeds: readonly RecentProjectSeed[] = [],
+): RecentProjectSeed[] {
+  return groupByActivity ? [] : [...recentProjectSeeds(contexts), ...personaSeeds];
 }
 
 export function groupProjectSessions(
@@ -82,30 +97,31 @@ export function groupProjectSessions(
   const projects = new Map<string, Extract<RecentItem, { kind: "project" }>>();
   const items: RecentItem[] = [];
   for (const session of [...sessions].sort((a, b) => activityOf(b) - activityOf(a))) {
-    const seed = seeds.get(session.scopeId);
+    const personaKey = session.personaId ? `persona:${session.personaId}` : null;
+    const key = personaKey && seeds.has(personaKey) ? personaKey : session.scopeId;
+    const seed = seeds.get(key);
     if (!seed) {
       items.push({ kind: "session", session });
       continue;
     }
-    let project = projects.get(session.scopeId);
+    let project = projects.get(key);
     if (!project) {
       project = {
         kind: "project",
-        scopeId: session.scopeId,
+        scopeId: key,
         name: seed.name,
-        groupKind: seed.kind ?? "project",
+        groupKind: seed.kind,
         sessions: [],
       };
-      projects.set(session.scopeId, project);
+      projects.set(key, project);
       items.push(project);
     }
     project.sessions.push(session);
   }
   for (const seed of projectSeeds) {
     if (projects.has(seed.scopeId)) continue;
-    const kind = seed.kind ?? "project";
-    if (kind === "channel" || kind === "group") continue;
-    items.push({ kind: "project", scopeId: seed.scopeId, name: seed.name, groupKind: kind, sessions: [] });
+    if (seed.kind === "channel" || seed.kind === "group") continue;
+    items.push({ kind: "project", scopeId: seed.scopeId, name: seed.name, groupKind: seed.kind, sessions: [] });
   }
   return items;
 }
@@ -124,7 +140,6 @@ export function withPendingSession(list: CoreSession[], pending: CoreSession): C
   return [pending, ...list.filter((s) => s.threadRef !== pending.threadRef)];
 }
 
-/** An unsent new chat the user walked away from, with nothing worth keeping. */
 export function isAbandonedNewChat(state: {
   threadRef: string | null;
   nextThreadRef: string | null;
@@ -241,7 +256,6 @@ export interface BackgroundCounts {
   jobs: number;
   watches: number;
   crons: number;
-  subagents: number;
   goal: boolean;
   label: string;
 }
@@ -250,8 +264,6 @@ export function backgroundLabel(
   jobs: number,
   watches: number,
   crons: number,
-  subagents = 0,
-  subagentsWaiting = 0,
   goal?: { activeMs: number; runningSince?: number; floor?: Record<string, number> },
   now = Date.now(),
 ): BackgroundCounts | null {
@@ -260,15 +272,10 @@ export function backgroundLabel(
     parts.push(
       `goal · ${goalWorkedLabel(goal.activeMs + (goal.runningSince ? Math.max(0, now - goal.runningSince) : 0), goalFloorLabel(goal.floor ?? null))}`,
     );
-  if (subagents > 0) parts.push(`${subagents} subagent${subagents === 1 ? "" : "s"} running`);
-  if (subagentsWaiting > 0)
-    parts.push(`${subagentsWaiting} subagent${subagentsWaiting === 1 ? " needs" : "s need"} you`);
   if (jobs > 0) parts.push(`${jobs} background job${jobs === 1 ? "" : "s"} running`);
   if (watches > 0) parts.push(`${watches} watch${watches === 1 ? "" : "es"} armed`);
   if (crons > 0) parts.push(`${crons} cron${crons === 1 ? "" : "s"} scheduled here`);
-  return parts.length
-    ? { jobs, watches, crons, subagents: subagents + subagentsWaiting, goal: Boolean(goal), label: parts.join(" · ") }
-    : null;
+  return parts.length ? { jobs, watches, crons, goal: Boolean(goal), label: parts.join(" · ") } : null;
 }
 
 export function watchActivityLabel(w: { lastFiredAt?: number }): string {
@@ -277,18 +284,10 @@ export function watchActivityLabel(w: { lastFiredAt?: number }): string {
 
 export function rowIndicators(s: CoreSession, liveThreads: ReadonlySet<string> | string | null): RowIndicators {
   const live = typeof liveThreads === "string" ? new Set([liveThreads]) : (liveThreads ?? new Set<string>());
-  const children = s.subagents ?? { running: 0, waiting: 0 };
   return {
     working: Boolean(s.working) || (Boolean(s.threadRef) && live.has(s.threadRef)),
-    awaiting: Boolean(s.awaitingInput) || children.waiting > 0,
-    background: backgroundLabel(
-      s.backgroundJobs ?? 0,
-      s.watches ?? 0,
-      s.crons ?? 0,
-      children.running,
-      children.waiting,
-      s.goal,
-    ),
+    awaiting: Boolean(s.awaitingInput) || (s.subagents?.waiting ?? 0) > 0,
+    background: backgroundLabel(s.backgroundJobs ?? 0, s.watches ?? 0, s.crons ?? 0, s.goal),
   };
 }
 
@@ -299,24 +298,6 @@ export function conversationBackground(
 ): RowIndicators["background"] {
   const row = list.find((s) => (sessionId ? s.id === sessionId : Boolean(threadRef) && s.threadRef === threadRef));
   return row ? rowIndicators(row, null).background : null;
-}
-
-export function shouldStartProactiveOpener(state: {
-  started: boolean;
-  sessionId: string | null;
-  scopeId: string | null;
-  messageCount: number;
-  loaded: boolean;
-  sessions: readonly Pick<CoreSession, "id" | "surface">[];
-}): boolean {
-  return (
-    !state.started &&
-    state.sessionId === null &&
-    state.scopeId === null &&
-    state.messageCount === 0 &&
-    state.loaded &&
-    !state.sessions.some((session) => session.id && !automationRunLabel(session))
-  );
 }
 
 export function cronRowMeta(c: SessionBackgroundView["crons"][number]): string {
@@ -330,6 +311,6 @@ function nextFireIn(at: number): string {
   const mins = Math.round((at - Date.now()) / 60_000);
   if (mins <= 0) return "due now";
   if (mins < 60) return `in ${mins}m`;
-  if (mins < 1440) return `in ${Math.floor(mins / 60)}h ${String(mins % 60).padStart(2, "0")}m`;
+  if (mins < 1440) return `in ${Math.floor(mins / 60)}h ${mins % 60}m`;
   return `in ${Math.floor(mins / 1440)}d`;
 }

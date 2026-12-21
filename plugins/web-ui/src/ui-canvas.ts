@@ -1,6 +1,8 @@
 import { html, nothing, render } from "lit";
 import { ChevronDown, ChevronUp, Pin, PinOff, X } from "lucide";
-import { api, ApiError, withBase, type CoreSession, type SessionStateEvent } from "./core-bridge.ts";
+import { type CoreSession, type SessionStateEvent, sleep } from "./core-bridge.ts";
+import { api, ApiError, withBase } from "./core-fetch.ts";
+import { isLinkedRootConversation } from "./session-list.ts";
 import type { ConvCtx, Conversation } from "./conv-types.ts";
 import { appState } from "./shell-state.ts";
 import { icon } from "./icons.ts";
@@ -61,6 +63,7 @@ const SENT_PREFIX = "[canvas] ";
 
 const loaded = new Map<string, CanvasRecord | null>();
 const loading = new Map<string, { dirty: boolean }>();
+const mutating = new Map<string, number>();
 const panels = new Map<string, Panel>();
 const handoff = new Map<string, UiCanvasApi>();
 const waiting = new Map<string, Set<Owner>>();
@@ -126,6 +129,7 @@ function load(sessionId: string, owner?: Owner): void {
     })
     .then((canvas) => {
       loading.delete(sessionId);
+      if (mutating.has(sessionId)) return;
       if (state.dirty) return load(sessionId);
       if (canvas === undefined) return void waiting.delete(sessionId);
       loaded.set(sessionId, canvas);
@@ -321,13 +325,20 @@ async function update(panel: Panel, change: { pinned?: boolean; dismiss?: true }
     loaded.set(panel.sessionId, panel.canvas);
     drawHead(panel);
   }
-  await api(`/api/ui-canvas/${encodeURIComponent(panel.sessionId)}`, {
+  const { sessionId, owner } = panel;
+  mutating.set(sessionId, (mutating.get(sessionId) ?? 0) + 1);
+  await api(`/api/ui-canvas/${encodeURIComponent(sessionId)}`, {
     method: "POST",
     body: JSON.stringify(change),
-  }).catch((error: unknown) => {
-    reportHandledError("ui_canvas_update", error);
-    load(panel.sessionId);
-  });
+  })
+    .catch((error: unknown) => reportHandledError("ui_canvas_update", error))
+    .finally(() => {
+      const left = (mutating.get(sessionId) ?? 1) - 1;
+      if (left) return void mutating.set(sessionId, left);
+      mutating.delete(sessionId);
+      waiting.set(sessionId, (waiting.get(sessionId) ?? new Set()).add(owner));
+      load(sessionId);
+    });
 }
 
 async function sendFromCanvas(panel: Panel, text: string): Promise<boolean> {
@@ -335,9 +346,15 @@ async function sendFromCanvas(panel: Panel, text: string): Promise<boolean> {
   const agent = chat.state.agent;
   if (panel.lifetime.signal.aborted || !agent || chat.state.sessionId !== panel.sessionId || !text.trim()) return false;
   const message = SENT_PREFIX + text.trim();
-  if (agent.state.isStreaming) return (await chat.signalLiveRun("steer", message)).ok;
+  if (agent.state.isStreaming && !isLinkedRootConversation(chat.state.forkSession))
+    return (await chat.signalLiveRun("steer", message)).ok;
   if (composer.state.draft || composer.state.attachments.length) return false;
-  await composer.sendSuggestedPrompt(message, agent);
+  if (agent.state.isStreaming) {
+    if (!composer.readyToSend()) return false;
+    await composer.submit(message);
+  } else {
+    await composer.sendSuggestedPrompt(message, agent);
+  }
   return true;
 }
 
@@ -365,11 +382,9 @@ async function observeOnce(
   conversations: Conversation[],
   sessions: CoreSession[],
 ): Promise<void> {
-  if (document.visibilityState !== "visible") await new Promise((r) => setTimeout(r, HIDDEN_TAB_DELAY_MS));
+  if (document.visibilityState !== "visible") await sleep(HIDDEN_TAB_DELAY_MS);
   await navigator.locks.request(`qm-observe:${signal.callId}`, { ifAvailable: true }, (lock) =>
-    lock
-      ? answerObserve(signal, conversations, sessions).then(() => new Promise((r) => setTimeout(r, OBSERVE_WINDOW_MS)))
-      : undefined,
+    lock ? answerObserve(signal, conversations, sessions).then(() => sleep(OBSERVE_WINDOW_MS)) : undefined,
   );
 }
 

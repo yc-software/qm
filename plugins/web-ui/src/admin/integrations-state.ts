@@ -1,0 +1,307 @@
+import { openDesktopBrowser } from "../../../chassis/src/desktop-browser.ts";
+import { errMessage } from "../../../chassis/src/errors.ts";
+import { returnToHost } from "../host-return.ts";
+import { connectorName } from "../keychain-state.ts";
+import { SettingState } from "./setting-state.ts";
+
+const SLACK_ERRORS: Record<string, string> = {
+  slack_install_cancelled:
+    "The install was cancelled in Slack. Choose Add to Slack in your QM conversation when you're ready.",
+  workspace_already_connected: "That Slack workspace is already connected to another QM workspace.",
+  workspace_not_enabled: "QM can't be added to that Slack workspace. Choose your own company's workspace.",
+};
+export type Api = (
+  method: string,
+  path: string,
+  body?: unknown,
+) => Promise<{ ok: boolean; status?: number; data?: any }>;
+export const context = { api: (async () => ({ ok: false })) as Api, orgScope: () => "" };
+export class SlackSetting extends SettingState {
+  scope = "";
+  collect() {
+    if (this.key === "ack-emoji") return { names: [...(this.draft.names || [])] };
+    return { on: !!this.draft.on };
+  }
+  change(value: any) {
+    this.draft = { ...this.draft, ...value };
+    this.changed();
+  }
+  load(value: any, scope: string, available: boolean) {
+    this.scope = scope;
+    this.available = available;
+    this.draft = { on: !!value };
+    if (this.key === "ack-emoji") this.draft = { names: [...(value || [])] };
+    this.loaded();
+  }
+}
+export const states = new Map(
+  ["external-slack-participants", "channel-header-pin-default", "ack-emoji"].map((key) => [key, new SlackSetting(key)]),
+);
+export function loadScope(data: any, scope: string) {
+  for (const [key, field] of Object.entries({
+    "external-slack-participants": "externalSlackParticipants",
+    "channel-header-pin-default": "channelHeaderPinDefault",
+    "ack-emoji": "ackEmoji",
+  }))
+    states.get(key)!.load(data[field], scope, scope.startsWith("org:") && field in data);
+}
+type Connector = {
+  provider: string;
+  configured?: boolean;
+  clientId?: string;
+  enabled?: boolean;
+  hasSecret?: boolean;
+  updatedBy?: string;
+  updatedAt?: string;
+  inherited?: boolean;
+  redirectPath?: string;
+  scopes?: string[];
+  setupGuide?: { url: string; console: string; steps: string[] };
+};
+class Status {
+  message = "";
+  tone = "";
+  request = 0;
+  render = () => {};
+  setStatus(message: string, tone: string) {
+    this.message = message;
+    this.tone = tone;
+    this.render();
+  }
+}
+class ConnectorsState extends Status {
+  catalog: Connector[] = [];
+  list: Connector[] = [];
+  editor = false;
+  editing = "";
+  draft = { provider: "", clientId: "", clientSecret: "", enabled: true };
+  revision = 0;
+  saving = false;
+  get displayed(): Connector[] {
+    return [
+      ...this.list,
+      ...this.catalog
+        .filter((c) => c.configured && !this.list.some((e) => e.provider === c.provider))
+        .map((c) => ({ provider: c.provider, inherited: true })),
+    ];
+  }
+  change(field: string, value: string | boolean) {
+    this.draft = { ...this.draft, [field]: value };
+    this.revision++;
+    this.render();
+  }
+  reset() {
+    this.edit(undefined, false);
+  }
+  edit(connector?: Connector, editor = true) {
+    this.editing = connector && !connector.inherited ? connector.provider : "";
+    this.draft = {
+      provider: connector?.provider || this.catalog[0]?.provider || "",
+      clientId: connector?.clientId || "",
+      clientSecret: "",
+      enabled: connector?.enabled !== false,
+    };
+    this.editor = editor;
+    this.revision++;
+    this.render();
+  }
+  async load() {
+    const request = ++this.request,
+      scope = context.orgScope();
+    const [catalog, result] = await Promise.all([
+      context.api("GET", "/api/connector-catalog"),
+      context.api("GET", "/api/scopes/" + encodeURIComponent(scope) + "?view=connectors"),
+    ]);
+    if (request !== this.request || scope !== context.orgScope()) return;
+    if (!catalog.ok) return this.setStatus(catalog.data?.message || "Failed to load connector setup.", "err");
+    this.catalog = catalog.data.catalog || [];
+    if (!result.ok) return this.setStatus(result.data?.message || "Failed to load.", "err");
+    this.list = result.data.connectors || [];
+    if (!this.editing && !this.catalog.some((c) => c.provider === this.draft.provider))
+      this.draft.provider = this.catalog[0]?.provider || "";
+    this.render();
+  }
+  async save() {
+    if (this.saving) return;
+    const body = { ...this.draft, clientId: this.draft.clientId.trim() };
+    if (!body.provider) return this.setStatus("Choose a connector.", "err");
+    if (!body.clientId) return this.setStatus("Client ID is required.", "err");
+    if (!body.clientSecret) return this.setStatus("Client secret is required.", "err");
+    const revision = this.revision,
+      scope = context.orgScope();
+    this.saving = true;
+    this.setStatus("Saving...", "saving");
+    try {
+      const result = await context.api("PUT", "/api/scopes/" + encodeURIComponent(scope) + "/connectors", body);
+      if (scope !== context.orgScope()) return;
+      if (!result.ok) return this.setStatus(result.data?.message || `Save failed (${result.status}).`, "err");
+      if (revision === this.revision) this.reset();
+      await this.load();
+      this.setStatus(revision + 1 === this.revision ? "Saved" : "Saved. Your newer edits are not saved.", "ok");
+    } catch (error) {
+      this.setStatus(errMessage(error, "Save failed."), "err");
+    } finally {
+      this.saving = false;
+      this.render();
+    }
+  }
+  async remove(provider: string) {
+    if (
+      !confirm(
+        "Delete the OAuth client for " +
+          connectorName(provider) +
+          "? This hides the connector in everyone's web UI; existing links stop working.",
+      )
+    )
+      return;
+    const scope = context.orgScope(),
+      revision = this.revision;
+    const result = await context.api("PUT", "/api/scopes/" + encodeURIComponent(scope) + "/connectors", {
+      provider,
+      delete: true,
+    });
+    if (scope !== context.orgScope()) return;
+    if (!result.ok) return this.setStatus(result.data?.message || "Delete failed.", "err");
+    if (revision === this.revision && this.editing === provider) this.reset();
+    await this.load();
+    this.setStatus("Deleted", "ok");
+  }
+}
+export const connectors = new ConnectorsState();
+class SlackInstallationState extends Status {
+  data: Record<string, any> = {};
+  guide = false;
+  botToken = "";
+  appToken = "";
+  revision = 0;
+  busy = "";
+  linkStarted = false;
+  get connected() {
+    return !!this.data.configured && !(this.data.source === "service" && this.data.setup?.connected === false);
+  }
+  async load() {
+    const request = ++this.request;
+    const result = await context.api("GET", "/api/slack-installation");
+    if (request !== this.request) return;
+    if (!result.ok) return this.setStatus(result.data?.message || "Failed to load Slack status.", "err");
+    this.data = result.data;
+    const params = new URLSearchParams(location.search),
+      step = params.get("slack");
+    if (params.get("setup") === "slack") this.guide = true;
+    this.render();
+    if (
+      !this.linkStarted &&
+      (this.connected || this.data.installAvailable) &&
+      ["setup", "install"].includes(step || "")
+    ) {
+      this.linkStarted = true;
+      if (!this.connected) await this.start(step!);
+      else if (!returnToHost("slack-install"))
+        this.setStatus("Slack is already configured. Return to your conversation.", "ok");
+    }
+    if (step === "connected" && this.connected && !returnToHost("slack-install") && this.data.setup?.connected)
+      this.setStatus("Connected. You can return to your QM conversation.", "ok");
+    const failure = params.get("slack_error");
+    if (failure && !this.data.configured)
+      this.setStatus(SLACK_ERRORS[failure] ?? `Slack wasn't connected (${failure}). Try Add to Slack again.`, "err");
+  }
+  async run(busy: string, work: () => Promise<unknown>, failure?: string) {
+    this.busy = busy;
+    this.render();
+    try {
+      await work();
+    } catch (error) {
+      if (!failure) throw error;
+      this.setStatus(failure, "err");
+    } finally {
+      this.busy = "";
+      this.render();
+    }
+  }
+  async start(step = "install") {
+    if (this.busy) return;
+    const failure = "Could not start Slack installation. Please try again.";
+    await this.run(
+      "start",
+      async () => {
+        const browser = new URL(location.href);
+        browser.searchParams.set("slack", step);
+        if (await openDesktopBrowser(browser.href)) return;
+        const result = await context.api("POST", "/api/slack-installation/start", { step });
+        if (!result.ok || !result.data.url) return this.setStatus(result.data?.message || failure, "err");
+        const form = document.createElement("form");
+        form.method = "POST";
+        form.action = result.data.url;
+        document.body.appendChild(form);
+        form.submit();
+      },
+      failure,
+    );
+  }
+  async save() {
+    if (this.busy) return;
+    const botToken = this.botToken.trim(),
+      appToken = this.appToken.trim(),
+      revision = this.revision;
+    this.message = "Validating with Slack…";
+    this.tone = "saving";
+    await this.run(
+      "save",
+      async () => {
+        const result = await context.api("PUT", "/api/slack-installation", { botToken, appToken });
+        if (!result.ok) return this.setStatus(result.data?.message || "Slack validation failed.", "err");
+        if (revision === this.revision) {
+          this.botToken = "";
+          this.appToken = "";
+        }
+        await this.load();
+        this.setStatus("Tokens verified and saved. Allow a few seconds, then test a mention and DM in Slack.", "ok");
+      },
+      "Slack validation failed. Please try again.",
+    );
+  }
+  async remove() {
+    if (
+      this.busy ||
+      !confirm(
+        "Disconnect this Slack app? QM will stop replying in Slack until you reconnect. The app will remain installed in your workspace.",
+      )
+    )
+      return;
+    await this.run("remove", async () => {
+      const result = await context.api("DELETE", "/api/slack-installation");
+      if (!result.ok) return this.setStatus(result.data?.message || "Remove failed.", "err");
+      await this.load();
+      this.setStatus("Slack disconnected.", "ok");
+    });
+  }
+}
+export const installation = new SlackInstallationState();
+export const emoji = {
+  open: false,
+  query: "",
+  catalog: {} as Record<string, string>,
+  standard: [] as string[][],
+  loaded: false,
+  error: "",
+  async load() {
+    if (this.loaded) return;
+    this.loaded = true;
+    try {
+      const result = await context.api("GET", "/api/slack-emoji");
+      if (result.ok) {
+        this.catalog = result.data.emoji || {};
+        this.standard = result.data.standard || [];
+      } else
+        this.error =
+          result.status === 404
+            ? "Slack isn't connected on this deployment, so no emoji can be listed. Set SLACK_BOT_TOKEN on the core service (or complete the Slack installation on this page); on deployments where the token lives with the Slack plugin, the catalog appears after the plugin next starts and publishes it."
+            : "Couldn't load emoji from Slack" +
+              (result.data?.message ? " (" + result.data.message + ")" : "") +
+              ". Check the bot token and try again.";
+    } catch {
+      this.error = "Couldn't reach the server to load emoji. Reload and try again.";
+    }
+    states.get("ack-emoji")!.render();
+  },
+};

@@ -9,10 +9,9 @@ import {
   validateCustomProviderSpec,
 } from "../src/model/custom-providers.ts";
 import { builtInModelCatalog } from "../src/model/model-catalog.ts";
-import { createCustomProviderStore } from "../src/model/custom-provider-store.ts";
-import { modelSupportedByHarness, modelServiceable, resolveModel } from "../src/model/pi-models.ts";
-import { createMemoryMap } from "../src/persistence/durable-map.ts";
-import type { StoredCustomProvider } from "../src/model/custom-provider-store.ts";
+import { createCustomProviderStore, type StoredCustomProvider } from "../src/model/model-credential-store.ts";
+import { modelServiceable, modelSupportsForcedToolChoice, resolveModel } from "../src/model/pi-models.ts";
+import { testMap } from "./support/test-database.ts";
 
 afterEach(() => setCustomProviders([]));
 
@@ -52,6 +51,23 @@ test("anthropic-protocol providers produce anthropic-messages models with defaul
   assert.equal(model.cost.input, 0);
 });
 
+test("only Claude models that reject forced tool_choice stop forcing it, built in or behind a custom provider", () => {
+  const rejecting = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1", "claude-fable-5-2"];
+  const ids = [...rejecting, "claude-fable-5", "claude-opus-5", "claude-haiku-5-5"];
+  setCustomProviders([
+    {
+      id: "eu",
+      name: "EU",
+      protocol: "anthropic",
+      baseUrl: "https://eu.example.com",
+      models: ids.map((id) => ({ id })),
+    },
+  ]);
+  for (const id of ids)
+    for (const model of [resolveModel(id), resolveModel(`custom/eu/${id}`)])
+      assert.equal(model && modelSupportsForcedToolChoice(model), !rejecting.includes(id), model?.id);
+});
+
 test("openai-responses survives both custom model mappings", () => {
   setCustomProviders([
     {
@@ -72,12 +88,6 @@ test("custom models resolve in their own namespace, so they never shadow a built
   assert.equal(resolveModel("custom/acme-gateway/acme-large")?.provider, "acme-gateway");
   assert.equal(resolveModel("custom/acme-gateway/claude-opus-5")?.name, "impostor");
   assert.equal(String(resolveModel("claude-opus-5")?.provider), "anthropic");
-});
-
-test("custom models are gated to the pi harness", () => {
-  setCustomProviders([GATEWAY]);
-  assert.equal(modelSupportedByHarness("custom/acme-gateway/acme-large", "pi"), true);
-  assert.equal(modelSupportedByHarness("custom/acme-gateway/acme-large", "claude"), false);
 });
 
 test("a registered custom model is serviceable regardless of built-in key availability", () => {
@@ -107,8 +117,16 @@ test("spec validation rejects reserved ids, bad slugs, bad URLs, and empty model
   assert.throws(() => validateCustomProviderSpec({ ...GATEWAY, models: [{ id: "a" }, { id: "a" }] }), /duplicate/);
 });
 
+test("spec validation accepts large catalogs and long names", () => {
+  const models = Array.from({ length: 201 }, (_, i) => ({
+    id: `model-${i}-${"x".repeat(250)}`,
+    name: "n".repeat(300),
+  }));
+  validateCustomProviderSpec({ ...GATEWAY, id: `acme-${"g".repeat(40)}`, name: "A".repeat(150), models });
+});
+
 test("store round-trip: upsert encrypts the key, statuses never leak it, delete disables", async () => {
-  const backing = createMemoryMap<StoredCustomProvider>();
+  const backing = testMap<StoredCustomProvider>();
   const store = createCustomProviderStore({ backing, keyMaterial: "test-key-material" });
 
   await store.upsert(GATEWAY, "sk-secret-123", "admin@example.com");
@@ -124,20 +142,25 @@ test("store round-trip: upsert encrypts the key, statuses never leak it, delete 
   assert.equal(await store.resolveKey("acme-gateway"), "sk-secret-123");
   assert.deepEqual(await store.enabled(), [GATEWAY]);
 
-  // Upsert without a key keeps the existing one.
   await store.upsert({ ...GATEWAY, name: "Renamed" }, undefined, "admin@example.com");
   assert.equal(await store.resolveKey("acme-gateway"), "sk-secret-123");
+  for (const moved of [{ baseUrl: "https://attacker.example/v1" }, { protocol: "anthropic" as const }])
+    await assert.rejects(store.upsert({ ...GATEWAY, ...moved }, undefined, "a@b.c"), /re-enter the API key/);
+  assert.deepEqual(await store.enabled(), [{ ...GATEWAY, name: "Renamed" }]);
 
   assert.equal(await store.delete("acme-gateway", "admin@example.com"), true);
   assert.equal(await store.resolveKey("acme-gateway"), null);
   assert.deepEqual(await store.enabled(), []);
   assert.equal((await store.statuses())[0]!.disabled, true);
+  assert.equal((await store.statuses())[0]!.hasKey, false);
+  await store.upsert(GATEWAY, undefined, "admin@example.com");
+  assert.equal(await store.resolveKey("acme-gateway"), null);
   assert.equal(await store.delete("never-existed", "admin@example.com"), false);
 });
 
 test("store validates specs on upsert", async () => {
   const store = createCustomProviderStore({
-    backing: createMemoryMap<StoredCustomProvider>(),
+    backing: testMap<StoredCustomProvider>(),
     keyMaterial: "k",
   });
   await assert.rejects(store.upsert({ ...GATEWAY, id: "anthropic" }, "k", "a@b.c"), /reserved/);
@@ -211,7 +234,7 @@ for (const protocol of ["openai", "openai-responses", "anthropic"] as const) {
   for (const reasoning of [undefined, false, true]) {
     test(`custom ${protocol} reasoning=${reasoning} survives persistence and runtime mappings`, async () => {
       const spec = { ...GATEWAY, protocol, models: [{ ...GATEWAY.models[0]!, reasoning }] };
-      const backing = createMemoryMap<StoredCustomProvider>();
+      const backing = testMap<StoredCustomProvider>();
       const store = createCustomProviderStore({ backing, keyMaterial: "reasoning-test" });
       await store.upsert(spec, "local", "admin@example.com");
       const reloaded = createCustomProviderStore({ backing, keyMaterial: "reasoning-test" });
@@ -223,7 +246,7 @@ for (const protocol of ["openai", "openai-responses", "anthropic"] as const) {
       };
       assert.equal(json.providers[spec.id]!.models[0]!.reasoning, reasoning ?? false);
       assert.deepEqual(json.providers[spec.id]!.models[0]!.cost, model.cost);
-      assert.deepEqual((await reloaded.statuses())[0]!.models, spec.models);
+      assert.deepEqual((await reloaded.statuses())[0]!.models, JSON.parse(JSON.stringify(spec.models)));
     });
   }
 }

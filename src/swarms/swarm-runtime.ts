@@ -1,15 +1,16 @@
 import type { OrchestratorInput } from "../core/orchestrator.ts";
 import {
-  modelSupportedByHarness,
+  modelSupported,
   modelUnavailableReason,
-  thinkingLevelsForHarness,
+  supportedEffortLevel,
+  thinkingLevelsFor,
   THINKING_LEVELS,
 } from "../model/pi-models.ts";
 
 export type SwarmMemberRuntime = Pick<OrchestratorInput, "model" | "thinkingLevel" | "fastMode">;
-export type SwarmTemplate = Omit<OrchestratorInput, keyof SwarmMemberRuntime | "harness">;
-
-const SERVING_HARNESSES = ["pi", "claude"] as const;
+export type SwarmTemplate = Omit<OrchestratorInput, keyof SwarmMemberRuntime | "clientSurface"> & {
+  clientSurface?: never;
+};
 
 export const SPAWN_RUNTIME_FIELDS = ["model", "effort", "fastMode"] as const;
 export type SpawnRuntimeFields = Partial<Record<(typeof SPAWN_RUNTIME_FIELDS)[number], unknown>>;
@@ -40,13 +41,16 @@ export function inheritRuntime(
   const runtime = { ...parent, ...chosen };
   if (runtime.model) {
     const model = runtime.model;
-    const harnesses = SERVING_HARNESSES.filter((harness) => modelSupportedByHarness(model, harness));
-    if (!harnesses.length) throw new Error(`unknown model ${model}`);
+    if (!modelSupported(model)) throw new Error(`unknown model ${model}`);
     const unavailable = modelUnavailableReason(model);
     if (unavailable) throw new Error(`${model}: ${unavailable}`);
     const effort = runtime.thinkingLevel;
-    if (effort && !harnesses.some((harness) => thinkingLevelsForHarness(harness, model).includes(effort)))
-      throw new Error(`${effort} reasoning is not supported by ${model}`);
+    if (effort && !thinkingLevelsFor(model).includes(effort)) {
+      if (chosen.thinkingLevel !== undefined) throw new Error(`${effort} reasoning is not supported by ${model}`);
+      const fallback = supportedEffortLevel(model, effort);
+      if (fallback) runtime.thinkingLevel = fallback;
+      else delete runtime.thinkingLevel;
+    }
   }
   return Object.keys(runtime).length ? runtime : undefined;
 }

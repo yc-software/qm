@@ -33,16 +33,26 @@ pub struct Rendered {
     pub removed: Vec<u32>,
 }
 
-pub fn render(lines: &[(Key, String)], base: Option<&HashMap<Key, String>>, moved: &HashSet<u32>) -> Rendered {
+pub fn render(lines: &[(Key, String)], base: Option<&[(Key, String)]>, moved: &HashSet<u32>) -> Rendered {
     let full = || Rendered { tree: lines.iter().map(|(_, l)| format!("{l}\n")).collect(), diffed: false, removed: vec![] };
     let Some(base) = base else { return full() };
+    let old: HashMap<&Key, (usize, &str)> = base.iter().enumerate().map(|(i, (k, l))| (k, (i, l.as_str()))).collect();
     let mut tree = String::new();
     let mut changed = 0;
+    let mut last_pos = None;
     for (key, line) in lines {
         let rebound = matches!(key, Key::Element(id) if moved.contains(id));
-        let mark = match base.get(key) {
-            Some(old) if old == line && !rebound => continue,
-            Some(_) => "~",
+        let mark = match old.get(key) {
+            Some(&(pos, prev)) => {
+                if last_pos.is_some_and(|p| pos < p) {
+                    return full();
+                }
+                last_pos = Some(pos);
+                if prev == line && !rebound {
+                    continue;
+                }
+                "~"
+            }
             None => "+",
         };
         changed += 1;
@@ -52,13 +62,13 @@ pub fn render(lines: &[(Key, String)], base: Option<&HashMap<Key, String>>, move
         return full();
     }
     let present: HashSet<&Key> = lines.iter().map(|(k, _)| k).collect();
-    if base.keys().any(|key| !matches!(key, Key::Element(_)) && !present.contains(key)) {
+    if base.iter().any(|(key, _)| !matches!(key, Key::Element(_)) && !present.contains(key)) {
         return full();
     }
     let mut removed: Vec<u32> = base
-        .keys()
-        .filter(|k| !present.contains(k))
-        .filter_map(|k| match k {
+        .iter()
+        .filter(|(k, _)| !present.contains(k))
+        .filter_map(|(k, _)| match k {
             Key::Element(id) => Some(*id),
             _ => None,
         })
@@ -71,6 +81,11 @@ const TEXT_ROLES: &[&str] = &["AXStaticText", "AXTextArea", "AXTextField", "AXHe
 const TOGGLES: &[&str] = &["AXCheckBox", "AXRadioButton", "AXSwitch", "AXToggle", "AXMenuItem"];
 const QUIET_SUBROLES: &[&str] = &["AXUnknown", "AXStandardWindow", "AXTextAttachment"];
 pub const MAX_TEXT: usize = 1000;
+const SECURE: &str = "AXSecureTextField";
+
+pub fn secure(role: &str, subrole: Option<&str>) -> bool {
+    role == SECURE || subrole == Some(SECURE)
+}
 const FOLDS: &[&str] = &["AXHeading", "AXLink"];
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -93,6 +108,7 @@ pub struct Props {
     pub settable: bool,
     pub actions: Vec<String>,
     pub list_item: bool,
+    pub secure: bool,
 }
 
 pub fn clip(s: &str, n: usize) -> String {
@@ -159,7 +175,7 @@ impl Props {
             .as_ref()
             .map(|v| v.text.as_str())
             .or(self.value.as_deref())
-            .filter(|v| Some(*v) != name && toggle.is_none() && self.heading_level().is_none());
+            .filter(|v| !self.secure && Some(*v) != name && toggle.is_none() && self.heading_level().is_none());
         let description = self.description.as_deref().filter(|d| Some(*d) != name);
         let placeholder = self.placeholder.as_deref().filter(|_| value.is_none());
         let keep = self.list_item
@@ -173,6 +189,7 @@ impl Props {
             || self.focused
             || self.selected
             || self.settable
+            || self.secure
             || !self.actions.is_empty();
         let level = self.heading_level().filter(|_| name.is_some());
         let bullet = self.list_item && self.role == "AXGroup";
@@ -211,6 +228,9 @@ impl Props {
             s += &format!(" url \"{}\"", clip(u, 160));
         }
         let mut tags = vec![];
+        if self.secure {
+            tags.push("password");
+        }
         if self.focused {
             tags.push("focused");
         }
@@ -236,7 +256,7 @@ impl Props {
         if !secondary.is_empty() {
             s += &format!(" <{}>", secondary.join(","));
         }
-        if let Some(markdown) = &self.rich_text {
+        if let Some(markdown) = self.rich_text.as_ref().filter(|_| !self.secure) {
             s += &format!(" markdown:\n{markdown}");
         }
         (s, keep)
@@ -707,7 +727,7 @@ mod tests {
 
     #[test]
     fn marks_added_and_changed_lines_and_lists_removed_ids() {
-        let before = lines(&[
+        let base = lines(&[
             (Key::Element(0), "[0] A"),
             (Key::Element(1), "[1] B"),
             (Key::Element(2), "[2] C"),
@@ -715,7 +735,6 @@ mod tests {
             (Key::Element(4), "[4] E"),
             (Key::Note(ROOT, 0), "… 3 offscreen"),
         ]);
-        let base: HashMap<Key, String> = before.into_iter().collect();
         let after = lines(&[
             (Key::Element(0), "[0] A"),
             (Key::Element(1), "[1] B changed"),
@@ -732,7 +751,7 @@ mod tests {
 
     #[test]
     fn falls_back_to_the_whole_tree_when_most_lines_changed() {
-        let base: HashMap<Key, String> = lines(&[(Key::Element(0), "[0] A"), (Key::Element(1), "[1] B")]).into_iter().collect();
+        let base = lines(&[(Key::Element(0), "[0] A"), (Key::Element(1), "[1] B")]);
         let after = lines(&[(Key::Element(0), "[0] A2"), (Key::Element(1), "[1] B2"), (Key::Element(2), "[2] C")]);
         let out = render(&after, Some(&base), &HashSet::new());
         assert!(!out.diffed);
@@ -744,8 +763,8 @@ mod tests {
     fn removed_selection_and_truncation_notes_refresh_the_tree() {
         let after = lines(&[(Key::Element(0), "[0] TextField"), (Key::Info(0), "Focus: [0]")]);
         for (key, text) in [(Key::Info(1), "Selected text: abc"), (Key::Note(ROOT, 0), "… 3 offscreen")] {
-            let mut base: HashMap<Key, String> = after.iter().cloned().collect();
-            base.insert(key, text.into());
+            let mut base = after.clone();
+            base.push((key, text.into()));
             let out = render(&after, Some(&base), &HashSet::new());
             assert!(!out.diffed);
             assert_eq!(out.tree, "[0] TextField\nFocus: [0]\n");
@@ -755,10 +774,18 @@ mod tests {
     #[test]
     fn reports_no_change_as_an_empty_diff() {
         let after = lines(&[(Key::Element(0), "[0] A")]);
-        let base: HashMap<Key, String> = after.iter().cloned().collect();
-        let out = render(&after, Some(&base), &HashSet::new());
+        let out = render(&after, Some(&after), &HashSet::new());
         assert!(out.diffed);
         assert_eq!(out.tree, "");
+    }
+
+    #[test]
+    fn reordered_rows_refresh_the_whole_tree() {
+        let base = lines(&[(Key::Element(0), "[0] A"), (Key::Element(1), "[1] B")]);
+        let after = lines(&[(Key::Element(1), "[1] B"), (Key::Element(0), "[0] A")]);
+        let out = render(&after, Some(&base), &HashSet::new());
+        assert!(!out.diffed);
+        assert_eq!(out.tree, "[1] B\n[0] A\n");
     }
 
     fn item(id: u32, text: &str, kids: Vec<Item>) -> Item {
@@ -864,6 +891,26 @@ mod tests {
 
     fn props(role: &str) -> Props {
         Props { role: role.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn password_fields_are_marked_and_never_show_a_value() {
+        assert!(secure("AXTextField", Some("AXSecureTextField")));
+        assert!(secure("AXSecureTextField", None));
+        assert!(!secure("AXTextField", Some("AXSearchField")));
+        let p = Props {
+            subrole: Some("AXSecureTextField".into()),
+            label: Some("Password".into()),
+            value: Some("hunter2".into()),
+            rich_text: Some("hunter2".into()),
+            secure: true,
+            ..props("AXTextField")
+        };
+        let (line, keep) = p.describe();
+        assert!(keep);
+        assert_eq!(line, "TextField:SecureTextField \"Password\" [password]");
+        let unlabeled = Props { secure: true, ..props("AXTextField") };
+        assert!(unlabeled.describe().1);
     }
 
     #[test]
@@ -1128,10 +1175,8 @@ mod tests {
 
     #[test]
     fn rebound_lines_count_as_changed() {
-        let base: HashMap<Key, String> =
-            lines(&[(Key::Element(0), "[0] A"), (Key::Element(1), "[1] B"), (Key::Element(2), "[2] C")]).into_iter().collect();
-        let after = lines(&[(Key::Element(0), "[0] A"), (Key::Element(1), "[1] B"), (Key::Element(2), "[2] C")]);
-        let out = render(&after, Some(&base), &HashSet::from([1]));
+        let base = lines(&[(Key::Element(0), "[0] A"), (Key::Element(1), "[1] B"), (Key::Element(2), "[2] C")]);
+        let out = render(&base, Some(&base), &HashSet::from([1]));
         assert_eq!(out.tree, "~ [1] B\n");
     }
 

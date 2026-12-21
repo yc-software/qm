@@ -1,4 +1,6 @@
+import { seedMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,6 +8,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
+import { personalScope } from "../src/types.ts";
+import { sharedChatScope } from "../src/sessions/shared-chat.ts";
 
 function fresh() {
   return buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "resource-search-")), seedSkills: false }));
@@ -14,7 +18,7 @@ function fresh() {
 test("resource search filters private data, includes owned drafts, and bounds snippets", async () => {
   const { app, skills } = fresh();
   const owned = await skills.create({
-    scopeId: "personal:U1",
+    scopeId: personalScope("U1"),
     createdBy: "U1",
     manifest: {
       name: "zanzibar-review",
@@ -24,7 +28,7 @@ test("resource search filters private data, includes owned drafts, and bounds sn
     },
   });
   await skills.create({
-    scopeId: "personal:U2",
+    scopeId: personalScope("U2"),
     createdBy: "U2",
     manifest: {
       name: "zanzibar-secret",
@@ -36,51 +40,46 @@ test("resource search filters private data, includes owned drafts, and bounds sn
   const cron = await app.createCron({
     owner: "U1",
     createdBy: "U1",
-    ownerScopeId: "personal:U1",
+    ownerScopeId: personalScope("U1"),
     action: "zanzibar ".repeat(200),
     schedule: { everyMs: 60000 },
   });
   await app.createCron({
     owner: "U2",
     createdBy: "U2",
-    ownerScopeId: "personal:U2",
+    ownerScopeId: personalScope("U2"),
     action: "zanzibar private",
     schedule: { everyMs: 60000 },
   });
-  const result = await app.searchResources("U1", "zanzibar");
+  const result = await app.searchResources(testTenant, "U1", "zanzibar");
   assert.deepEqual(result.failed, []);
   assert.deepEqual(new Set(result.hits.map((h) => h.id)), new Set([owned.id, cron.id]));
   assert.ok(result.hits.every((h) => h.title.length <= 121 && h.snippet.length <= 242));
   assert.ok(result.hits.every((h) => Object.keys(h).sort().join() === "id,kind,snippet,title"));
-  assert.deepEqual(await app.searchResources("U1", " "), { hits: [], failed: [], limited: [] });
-  assert.deepEqual(await app.searchResources("U1", "not searchable private body"), {
+  assert.deepEqual(await app.searchResources(testTenant, "U1", " "), { hits: [], failed: [], limited: [] });
+  assert.deepEqual(await app.searchResources(testTenant, "U1", "not searchable private body"), {
     hits: [],
     failed: [],
     limited: [],
   });
 });
 
-test("revoked project membership removes both project and cron hits, even for the creator", async () => {
+test("revoked shared-chat membership removes cron hits, even for the creator", async () => {
   const { app } = fresh();
-  await app.upsertDirectory([
-    { principalId: "owner", displayName: "Owner", type: "internal" },
-    { principalId: "member", displayName: "Member", type: "internal" },
-  ]);
-  const project = await app.createProject("owner", "Zanzibar launch");
-  assert.ok(project);
-  await app.addProjectMember(project.id, "owner", "member");
+  await seedMembers(app, [testMember("owner", "Owner"), testMember("member", "Member")]);
+  const chat = (await app.spawnSession("owner", { scopeId: personalScope("owner") }))!.session;
+  assert.equal((await app.addSessionParticipants(testTenant, chat.id, "owner", ["member"], ["member"])).status, "ok");
   const cron = await app.createCron({
     owner: "member",
     createdBy: "member",
-    ownerScopeId: project.scopeId,
+    ownerScopeId: sharedChatScope(chat.threadRef),
     action: "zanzibar work",
     schedule: { everyMs: 60000 },
   });
-  let result = await app.searchResources("member", "zanzibar");
+  let result = await app.searchResources(testTenant, "member", "zanzibar");
   assert.ok(result.hits.some((h) => h.id === cron.id));
-  assert.ok(result.hits.some((h) => h.id === project.scopeId));
-  await app.removeProjectMember(project.id, "owner", "member");
-  result = await app.searchResources("member", "zanzibar");
+  assert.equal((await app.removeSessionParticipant(testTenant, chat.id, "owner", "member")).status, "ok");
+  result = await app.searchResources(testTenant, "member", "zanzibar");
   assert.equal(result.hits.length, 0);
 });
 
@@ -90,7 +89,7 @@ test("private matches within the candidate cap are filtered and authorized hits 
     await app.createCron({
       owner: "U2",
       createdBy: "U2",
-      ownerScopeId: "personal:U2",
+      ownerScopeId: personalScope("U2"),
       title: `zanzibar private ${i}`,
       action: `zanzibar private ${i}`,
       schedule: { everyMs: 60000 },
@@ -102,21 +101,21 @@ test("private matches within the candidate cap are filtered and authorized hits 
         await app.createCron({
           owner: "U1",
           createdBy: "U1",
-          ownerScopeId: "personal:U1",
+          ownerScopeId: personalScope("U1"),
           title: `zanzibar own ${i}`,
           action: `zanzibar own ${i}`,
           schedule: { everyMs: 60000 },
         })
       ).id,
     );
-  const result = await app.searchResources("U1", "zanzibar");
+  const result = await app.searchResources(testTenant, "U1", "zanzibar");
   assert.equal(result.hits.length, 8);
   assert.ok(result.hits.every((h) => ids.has(h.id)));
 });
 
 test("private matches beyond the candidate cap reveal no search metadata", async () => {
   const { app } = fresh();
-  const empty = await app.searchResources("U1", "zanzibar");
+  const empty = await app.searchResources(testTenant, "U1", "zanzibar");
   for (let i = 0; i < 201; i++)
     await app.createCron({
       owner: `private${Math.floor(i / 100)}`,
@@ -126,12 +125,12 @@ test("private matches beyond the candidate cap reveal no search metadata", async
       action: `zanzibar private ${i}`,
       schedule: { everyMs: 60000 },
     });
-  assert.deepEqual(await app.searchResources("U1", "zanzibar"), empty);
+  assert.deepEqual(await app.searchResources(testTenant, "U1", "zanzibar"), empty);
 });
 
 test("published skill search resolves shadowing without calling the full visible-skills API", async () => {
   const { app, skills } = fresh();
-  for (const home of ["org:default-org", "personal:U1"] as const) {
+  for (const home of ["org:default-org", personalScope("U1")] as const) {
     const skill = await skills.create({
       scopeId: home,
       createdBy: "author",
@@ -148,29 +147,29 @@ test("published skill search resolves shadowing without calling the full visible
   app.listVisibleSkills = async () => {
     throw new Error("must not load full registry");
   };
-  const result = await app.searchResources("U1", "zanzibar");
+  const result = await app.searchResources(testTenant, "U1", "zanzibar");
   assert.deepEqual(result.failed, []);
   assert.equal(result.hits.length, 1);
-  assert.ok(result.hits[0]!.snippet.includes("personal:U1"));
+  assert.ok(result.hits[0]!.snippet.includes(personalScope("U1")));
 });
 
-test("webhook search uses the existing owner and project controls without exposing verification secrets", async () => {
+test("webhook search uses the existing owner and scope controls without exposing verification secrets", async () => {
   const { app } = fresh();
   const own = await app.createWebhook({
     owner: "U1",
     createdBy: "U1",
-    ownerScopeId: "personal:U1",
+    ownerScopeId: personalScope("U1"),
     action: "zanzibar event",
     verification: { scheme: "github", secret: "private-signing-secret" },
   });
   await app.createWebhook({
     owner: "U2",
     createdBy: "U2",
-    ownerScopeId: "personal:U2",
+    ownerScopeId: personalScope("U2"),
     action: "zanzibar hidden",
     verification: { scheme: "github", secret: "another-secret" },
   });
-  const result = await app.searchResources("U1", "zanzibar");
+  const result = await app.searchResources(testTenant, "U1", "zanzibar");
   assert.deepEqual(
     result.hits.map((h) => h.id),
     [own.id],

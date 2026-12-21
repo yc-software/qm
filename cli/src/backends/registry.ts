@@ -5,7 +5,13 @@ import { syncDeploymentLayer, type DeploymentLayerTransport } from "../deploymen
 import { TARGET_ENV_DEFAULTS, type TargetEnvDefaults } from "../target-env-defaults.ts";
 import { renderTerraformVars } from "../terraform.ts";
 import { buildAwsMicrovmImage, deleteAwsMicrovmImage, deleteAwsTaskDefinitions } from "../commands/infra.ts";
-import { awsScaffold, dockerScaffold, flyScaffold, type ProviderScaffold } from "../provider-scaffold.ts";
+import {
+  awsScaffold,
+  dockerScaffold,
+  flyScaffold,
+  renderScaffold,
+  type ProviderScaffold,
+} from "../provider-scaffold.ts";
 import type { ResolvedPlugin } from "../plugins.ts";
 import { runnableServices, serviceHost } from "../services.ts";
 import {
@@ -20,8 +26,14 @@ import {
   awsUp,
   awsDeploymentLayerTransport,
 } from "./aws.ts";
-import { dockerDeploymentLayerTransport, dockerDown, dockerLogs, dockerStatus, dockerUp } from "./docker.ts";
-import { doctorCommon, localDoctorSecrets } from "./doctor.ts";
+import {
+  dockerDeploymentLayerTransport,
+  dockerDoctor,
+  dockerDown,
+  dockerLogs,
+  dockerStatus,
+  dockerUp,
+} from "./docker.ts";
 import {
   flyCheckLive,
   flyDoctor,
@@ -34,6 +46,7 @@ import {
   flyDeploymentLayerTransport,
 } from "./fly.ts";
 import type { Backend, BackendUpOptions } from "./types.ts";
+import { createRenderBackend, renderConfigErrors, renderDeploymentLayerTransport } from "./render.ts";
 
 export interface DeployContext {
   config: QmConfig;
@@ -48,11 +61,8 @@ type InfraOperation = "render" | "build-image" | "delete-image" | "delete-task-d
 
 export interface HostingProvider {
   id: Target;
-  /** How this target's CLI reaches the deployed core's /v1/deployment-layer endpoint. */
   deploymentLayerTransport: DeploymentLayerTransport;
-  /** Per-target env defaults applied when a service env var is not set explicitly. */
   envDefaults: TargetEnvDefaults;
-  /** Optional `qm infra` operations; targets without managed infra omit this. */
   infra?: Partial<Record<InfraOperation, (ctx: DeployContext) => void | Promise<void>>>;
   upFlags: readonly string[];
   upOptions(ctx: DeployContext, flags: Readonly<Record<string, string | boolean>>, dryRun: boolean): BackendUpOptions;
@@ -62,7 +72,7 @@ export interface HostingProvider {
   validateConfig(config: QmConfig, plugins: readonly ResolvedPlugin[]): Array<{ clause: string; message: string }>;
 }
 
-const stringFlag = (flags: Readonly<Record<string, string | boolean>>, name: string): string | undefined => {
+export const stringFlag = (flags: Readonly<Record<string, string | boolean>>, name: string): string | undefined => {
   const value = flags[name];
   if (value === undefined) return undefined;
   if (typeof value !== "string") throw new CliError(`--${name} needs a value`, { clause: "cli.invocation" });
@@ -132,11 +142,7 @@ const docker: HostingProvider = {
     rollback: () => {
       throw new CliError("rollback is not implemented for target docker");
     },
-    doctor: () =>
-      doctorCommon(ctx.config, localDoctorSecrets(ctx.configDir, ctx.envFile), {
-        requiredSecretValues: true,
-        configDir: ctx.configDir,
-      }),
+    doctor: () => dockerDoctor(ctx.config, ctx.configDir, ctx.envFile),
     secretsPush: () => {
       note("docker reads .env directly; no secret upload is needed");
     },
@@ -168,17 +174,7 @@ const fly: HostingProvider = {
   },
   createBackend: (ctx) => ({
     up: async (opts) => {
-      await flyUp(ctx.config, ctx.configDir, {
-        dryRun: opts.dryRun,
-        configPath: ctx.configPath,
-        ...(opts.buildFrom !== undefined ? { buildFrom: opts.buildFrom } : {}),
-        ...(opts.buildFromPath ? { buildFromPath: opts.buildFromPath } : {}),
-        ...(opts.only ? { only: opts.only } : {}),
-        ...(opts.imageFrom ? { imageFrom: opts.imageFrom } : {}),
-        ...(opts.imageLabel ? { imageLabel: opts.imageLabel } : {}),
-        ...(opts.imageRepoPrefix ? { imageRepoPrefix: opts.imageRepoPrefix } : {}),
-        ...(opts.buildOnly ? { buildOnly: true } : {}),
-      });
+      await flyUp(ctx.config, ctx.configDir, { ...opts, configPath: ctx.configPath });
       if (!opts.dryRun && !opts.buildOnly && (!opts.only || opts.only.includes("core"))) {
         await syncDeploymentLayer({
           config: ctx.config,
@@ -277,18 +273,7 @@ const aws: HostingProvider = {
   createBackend: (ctx) => ({
     up: (opts) =>
       awsUp(ctx.config, ctx.configDir, {
-        dryRun: opts.dryRun,
-        ...(opts.yes !== undefined ? { yes: opts.yes } : {}),
-        ...(opts.buildFrom !== undefined ? { buildFrom: opts.buildFrom } : {}),
-        ...(opts.buildFromPath ? { buildFromPath: opts.buildFromPath } : {}),
-        ...(opts.imageLabel ? { imageLabel: opts.imageLabel } : {}),
-        ...(opts.buildOnly ? { buildOnly: true } : {}),
-        ...(opts.candidate ? { candidate: opts.candidate } : {}),
-        ...(opts.candidateOut ? { candidateOut: opts.candidateOut } : {}),
-        ...(opts.buildConcurrency !== undefined ? { buildConcurrency: opts.buildConcurrency } : {}),
-        ...(opts.restart ? { restart: opts.restart } : {}),
-        ...(opts.inactive ? { inactive: true } : {}),
-        ...(opts.only ? { only: opts.only } : {}),
+        ...opts,
         sandboxDir: ctx.sandboxDir,
         ...(ctx.envFile ? { envFile: ctx.envFile } : {}),
       }),
@@ -340,7 +325,19 @@ const aws: HostingProvider = {
   },
 };
 
-export const HOSTING_PROVIDERS = { docker, fly, aws } satisfies Record<Target, HostingProvider>;
+const render: HostingProvider = {
+  id: "render",
+  deploymentLayerTransport: renderDeploymentLayerTransport,
+  envDefaults: TARGET_ENV_DEFAULTS.render,
+  scaffold: renderScaffold,
+  upFlags: ["upgrade-minio"],
+  upOptions: (_ctx, flags, dryRun) => ({ dryRun, upgradeMinio: flags["upgrade-minio"] === true }),
+  createBackend: createRenderBackend,
+  coordinates: (config) => ({ accountOrOrganization: config.render?.workspaceId, region: config.render?.region }),
+  validateConfig: renderConfigErrors,
+};
+
+export const HOSTING_PROVIDERS = { docker, fly, aws, render } satisfies Record<Target, HostingProvider>;
 
 export const hostingProvider = (target: Target): HostingProvider => HOSTING_PROVIDERS[target];
 

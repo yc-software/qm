@@ -1,5 +1,6 @@
 import { errMessage, swallow } from "../util/errors.ts";
-import type { EgressPolicy, WorkspaceLayer } from "../types.ts";
+import type { EgressPolicy, ScopeId } from "../types.ts";
+import type { LoadSample } from "./load-probe.ts";
 
 export interface SandboxHandle {
   resourceId?: string;
@@ -12,6 +13,7 @@ export interface SandboxHandle {
   scratch?: boolean;
   backend?: string;
   scopeId?: string;
+  runId?: string;
 }
 
 export class SandboxProvisionCleanupError extends AggregateError {
@@ -67,9 +69,13 @@ export interface AgentComputerProfile {
   writablePersistence: WritablePersistence;
   processSessions: boolean;
   parksOnTeardown?: boolean;
+  actsAsCreator?: boolean;
   egressEnforcement?: EgressEnforcement;
   spec?: AgentComputerSpec;
+  sizesMemory?: boolean;
 }
+
+export type ImageFor = (scopeId: string) => Promise<string | undefined>;
 
 export function effectiveEgressEnforcement(
   profile: AgentComputerProfile,
@@ -99,14 +105,8 @@ export interface ProvisionOptions {
   egress?: EgressPolicy;
   egressToken?: string;
   scratch?: { key: string };
-  routeScopeId?: string;
   onStatus?: (text: string) => void;
-}
-
-export interface ExecPressure {
-  ioFull10: number;
-  ioFull60: number;
-  load1: number;
+  memoryGb?: number;
 }
 
 export interface ExecResult {
@@ -114,7 +114,7 @@ export interface ExecResult {
   stderr: string;
   code: number;
   timedOut: boolean;
-  pressure?: ExecPressure;
+  load?: LoadSample;
 }
 
 export interface ExecOptions {
@@ -186,23 +186,7 @@ export interface ComputerStatus {
   provisioned?: boolean;
   guestResponsive: boolean;
   probeError?: string;
-  pressure?: ExecPressure;
-  resources?: ComputerResources;
-}
-
-interface ComputerResources {
-  cpuUsedPct: number;
-  memUsedMb: number;
-  memTotalMb: number;
-  diskUsedGb: number;
-  diskTotalGb: number;
-}
-
-export type ComputerVerdict = "ok" | "wedged" | "down";
-
-export function computerVerdict(s: ComputerStatus): ComputerVerdict {
-  if (s.guestResponsive || s.lifecycleState === "paused") return "ok";
-  return s.provisioned ? "wedged" : "down";
+  load?: LoadSample;
 }
 
 export interface StageOptions {
@@ -218,7 +202,7 @@ export interface TeardownOptions {
 export interface Sandbox {
   readonly profile: AgentComputerProfile;
   profileFor?(scopeId: string, sandboxId?: string): Promise<AgentComputerProfile>;
-  provision(layers: WorkspaceLayer[], opts?: ProvisionOptions): Promise<SandboxHandle>;
+  provision(ownerScopeId: ScopeId, opts?: ProvisionOptions): Promise<SandboxHandle>;
   run(handle: SandboxHandle, command: string, opts?: ExecOptions): Promise<ExecResult>;
   readFile(handle: SandboxHandle, relPath: string): Promise<string | null>;
   writeFile(handle: SandboxHandle, relPath: string, data: string): Promise<void>;
@@ -229,7 +213,6 @@ export interface Sandbox {
   importFiles?(handle: SandboxHandle, entries: ReadonlyArray<{ path: string; data: Uint8Array }>): Promise<void>;
   listDir(handle: SandboxHandle, relDir: string): Promise<string[]>;
   removeDir(handle: SandboxHandle, relDir: string): Promise<void>;
-  removeDirAndList?(handle: SandboxHandle, removeRelDir: string, listRelDir: string): Promise<string[]>;
   exportFiles?(handle: SandboxHandle, opts?: AgentComputerExportOptions): Promise<AgentComputerExportEntry[]>;
   startRegisteredProcess?(
     handle: SandboxHandle,
@@ -243,8 +226,8 @@ export interface Sandbox {
   signalProcess?(handle: SandboxHandle, processId: string, signal: string): Promise<void>;
   listProcesses?(handle: SandboxHandle): Promise<ProcessSession[]>;
   persistHomeSnapshot?(scopeId: string): Promise<void>;
-  computerStatus?(scopeId: string): Promise<ComputerStatus>;
-  restartComputer?(scopeId: string): Promise<void>;
+  computerStatus?(scopeId: string, sandboxId?: string): Promise<ComputerStatus>;
+  restartComputer?(scopeId: string, memoryGb?: number, sandboxId?: string): Promise<void>;
   teardown(handle: SandboxHandle, opts?: TeardownOptions): Promise<void>;
   destroyScope?(scopeId: string): Promise<void>;
   reapDeepIdle?(idleMs: number, devIdleMs?: number): Promise<{ reaped: number }>;

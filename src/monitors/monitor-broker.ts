@@ -1,6 +1,9 @@
-import type { Destination, Monitor, ScopeId } from "../types.ts";
+import { isSystemActor, type Destination, type ScopeId } from "../types.ts";
+import { samePerson } from "../directory/person.ts";
+import { personOrOwningBot } from "../auth/capability-token.ts";
 import type { MonitorStore } from "./monitor-store.ts";
 import type { ProcessRegistry, ProcessStatus } from "../processes/process-registry.ts";
+import { errText } from "../util/errors.ts";
 
 export interface BackgroundWatchArmedResult {
   monitorId: string;
@@ -29,6 +32,7 @@ export interface BackgroundOutputTail {
 export interface BackgroundUnwatchResult {
   monitorId: string;
   removed: boolean;
+  notYours?: true;
 }
 
 export interface MonitorBroker {
@@ -37,7 +41,6 @@ export interface MonitorBroker {
     opts?: { instructions?: string; pattern?: string; sinceCursor?: number },
   ): Promise<BackgroundWatchResult>;
   unwatch(monitorId: string): Promise<BackgroundUnwatchResult>;
-  list(): Promise<Monitor[]>;
 }
 
 const EXPIRY_GRACE_MS = 5 * 60_000;
@@ -100,9 +103,12 @@ export interface MonitorBrokerDeps {
   scopeId: string;
   owner: string;
   ownerScopeId: ScopeId;
+  botActor?: boolean;
   threadRef: string;
   destination?: Destination;
+  returnsToParent?: boolean;
   graceMs?: number;
+  assertComputerUsable?: (sandboxId: string | undefined) => Promise<void>;
 }
 
 export function createMonitorBroker(deps: MonitorBrokerDeps): MonitorBroker {
@@ -113,6 +119,7 @@ export function createMonitorBroker(deps: MonitorBrokerDeps): MonitorBroker {
       if (!rec || rec.scopeId !== deps.scopeId || rec.kind !== "background") {
         throw new Error("no such background job to watch");
       }
+      await deps.assertComputerUsable?.(rec.sandboxId);
       if (rec.status !== "running") {
         const tail = await deps.readOutputTail(processId, WATCH_COMPLETED_TAIL_BYTES);
         return {
@@ -128,11 +135,16 @@ export function createMonitorBroker(deps: MonitorBrokerDeps): MonitorBroker {
         try {
           compileMonitorPattern(opts.pattern);
         } catch (e) {
-          throw new Error(`invalid pattern: ${e instanceof Error ? e.message : "unsafe regex"}`, { cause: e });
+          throw new Error(`invalid pattern: ${errText(e, "unsafe regex")}`, { cause: e });
         }
       }
       const existing = (await deps.store.list()).find(
-        (m) => m.enabled && m.processId === processId && m.threadRef === deps.threadRef,
+        (m) =>
+          m.enabled &&
+          m.processId === processId &&
+          m.threadRef === deps.threadRef &&
+          samePerson(m.owner, deps.owner) &&
+          Boolean(m.botActor) === Boolean(deps.botActor),
       );
       if (existing) {
         await deps.store.update(existing.id, {
@@ -146,7 +158,8 @@ export function createMonitorBroker(deps: MonitorBrokerDeps): MonitorBroker {
         owner: deps.owner,
         createdBy: deps.owner,
         ownerScopeId: deps.ownerScopeId,
-        ...(deps.destination ? { destination: deps.destination } : {}),
+        ...(deps.botActor ? { botActor: true } : {}),
+        ...(deps.destination && !deps.returnsToParent ? { destination: deps.destination } : {}),
         processId,
         command: rec.command,
         ...(rec.purpose ? { purpose: rec.purpose } : {}),
@@ -161,11 +174,12 @@ export function createMonitorBroker(deps: MonitorBrokerDeps): MonitorBroker {
     async unwatch(monitorId) {
       const m = await deps.store.get(monitorId);
       if (!m || m.ownerScopeId !== deps.ownerScopeId) return { monitorId, removed: false };
+      const owns = async () => samePerson(m.owner, deps.owner);
+      const caller = { actorId: deps.owner, botActor: deps.botActor };
+      if (!(await personOrOwningBot(caller, owns, m)) || !(isSystemActor(m.owner) || (await owns())))
+        return { monitorId, removed: false, notYours: true };
       await deps.store.delete(monitorId);
       return { monitorId, removed: true };
-    },
-    async list() {
-      return (await deps.store.list()).filter((m) => m.ownerScopeId === deps.ownerScopeId);
     },
   };
 }

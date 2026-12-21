@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { generateKeyPair, exportJWK, SignJWT } from "jose";
-import { deriveKey, open, seal, readCookie } from "../src/session.ts";
+import { open, seal } from "../../chassis/src/sealed.ts";
+import { deriveKey, readCookie } from "../src/session.ts";
 import { coreEmailAdmission, coreEmailAllowed } from "../../chassis/src/external-members.ts";
 
 const secret = "app-only-session-test-secret";
@@ -49,13 +50,11 @@ await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
 const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
 Object.assign(process.env, {
   NODE_ENV: "test",
-  PORTAL_PUBLIC_URL: origin,
+  PUBLIC_WEB_URL: origin,
   PORTAL_SESSION_SECRET: secret,
   CORE_ORG_ID: "acme",
   CORE_SIGNING_SECRET: "app-only-core-secret",
   CORE_API_URL: upstreamUrl,
-  WEB_UI_UPSTREAM: upstreamUrl,
-  ADMIN_UPSTREAM: upstreamUrl,
   AUTH_BROKER_UPSTREAM: upstreamUrl,
   PORTAL_APPS_DOMAIN: "apps.example.test",
   OIDC_ISSUER: upstreamUrl,
@@ -69,7 +68,6 @@ Object.assign(process.env, {
   OIDC_ALLOWED_EMAIL_DOMAIN: "",
   OIDC_PRINCIPAL_CLAIM: "email",
   PORTAL_LOCAL_AUTH_BYPASS: "0",
-  PORTAL_PLAYGROUND: "0",
   PORTAL_SESSION_RENEW_AFTER_S: "1",
 });
 const { server } = await import("../src/index.ts");
@@ -145,14 +143,14 @@ test("OIDC callback seals core app-only authority; ordinary admission stays ordi
 test("app-only sessions cannot reach or renew on any ordinary portal surface", async () => {
   const paths = [
     "/",
-    "/admin/",
-    "/admin/api/whoami",
+    "/settings/",
+    "/settings/users",
     "/api/whoami",
     "/api/sessions",
     "/api/deliveries/events",
     "/ws",
     "/v1/status",
-    "/v1/deployments",
+    "/v1/apps",
     "/d/demo/",
     "/app-edit/demo",
     "/auth/desktop",

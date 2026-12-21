@@ -1,20 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { randomUUID } from "node:crypto";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { createPostgresResourceSearch } from "../src/search/resource-search.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
+import { personalScope } from "../src/types.ts";
 
 const database = process.env.DATABASE_URL;
 test(
   "resource GIN indexes match real queries, exclude heavy fields, and track writes",
   { skip: !database },
   async () => {
-    const admin = createPgPool(database!);
-    const schema = `search_${randomUUID().replaceAll("-", "")}`;
-    await admin.q(`CREATE SCHEMA ${schema}`);
-    const url = new URL(database!);
-    url.searchParams.set("options", `-c search_path=${schema}`);
-    const pg = createPgPool(url.toString());
+    const pg = createPgPool(testDatabaseUrl());
     try {
       let searchSql = "";
       let searchParams: unknown[] = [];
@@ -28,7 +24,7 @@ test(
           return pg.q(sql, params, options);
         },
       });
-      for (const kind of ["skills", "crons", "deploys", "webhooks"] as const) await store.search(kind, "zanzibar", 50);
+      for (const kind of ["skills", "crons", "apps", "webhooks"] as const) await store.search(kind, "zanzibar", 50);
       for (const [table, record] of [
         [
           "skills",
@@ -61,9 +57,15 @@ test(
       ] as const) {
         await pg.q(`INSERT INTO ${table} (id, json) VALUES ($1, $2)`, [
           "hit",
-          JSON.stringify({ id: "hit", ...record, owner: "U1", ownerScopeId: "personal:U1", scopeId: "personal:U1" }),
+          JSON.stringify({
+            id: "hit",
+            ...record,
+            owner: "U1",
+            ownerScopeId: personalScope("U1"),
+            scopeId: personalScope("U1"),
+          }),
         ]);
-        const kind = table === "deployments" ? "deploys" : table;
+        const kind = table === "deployments" ? "apps" : table;
         const rows = await store.search(kind, "zanz release", 50);
         const actualSql = searchSql;
         const actualParams = searchParams;
@@ -73,8 +75,8 @@ test(
         assert.equal((await store.search(kind, "privatebody", 50)).length, 0);
         assert.equal((await store.search(kind, "' | &", 50)).length, 0);
         const indexes = await pg.q(
-          "SELECT indexdef FROM pg_indexes WHERE schemaname=$1 AND tablename=$2 AND indexname LIKE '%resource_search_gin'",
-          [schema, table],
+          "SELECT indexdef FROM pg_indexes WHERE schemaname='public' AND tablename=$1 AND indexname LIKE '%resource_search_gin'",
+          [table],
         );
         assert.equal(indexes.length, 1);
         const client = await (await pg.pool()).connect();
@@ -94,8 +96,6 @@ test(
       }
     } finally {
       await pg.close();
-      await admin.q(`DROP SCHEMA ${schema} CASCADE`);
-      await admin.close();
     }
   },
 );

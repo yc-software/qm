@@ -7,12 +7,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "./support/build-app.ts";
 import type { TurnRequest } from "../src/types.ts";
-import { scopeId } from "../src/types.ts";
+import { scopeId, personalScope } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
+import { USER_ITEM_KINDS } from "../src/sessions/items.ts";
 
 async function withDefaultComputer(built: ReturnType<typeof buildApp>) {
-  const computer = await built.sandboxResources.create("U1", "personal:U1", "sprites", "default");
-  await built.sandboxResources.setDefault("U1", "personal:U1", computer.id);
+  const computer = await built.sandboxResources.create("U1", personalScope("U1"), "sprites", "default");
+  await built.sandboxResources.setDefault("U1", personalScope("U1"), computer.id);
   return built;
 }
 
@@ -136,11 +137,11 @@ test("skill files stay on the computer across turns", async () => {
   assert.match((await app.turn({ ...request, text: "!skill helper" } as TurnRequest)).reply ?? "", /no skill file/);
 });
 
-test("skills index order uses visible history, resets with compaction, and leaves the system prefix stable", async () => {
+test("skills index order ignores skill use, so the system prompt stays byte-stable", async () => {
   const built = freshApp();
   for (let i = 0; i < 20; i++) {
     const skill = await built.skills.create({
-      scopeId: "personal:U1",
+      scopeId: personalScope("U1"),
       createdBy: "U1",
       manifest: {
         name: `helper-${String(i).padStart(2, "0")}`,
@@ -158,39 +159,21 @@ test("skills index order uses visible history, resets with compaction, and leave
     conversation: { kind: "dm" as const, threadRef: "shortlist-history" },
     text: "!sysprompt",
   };
-  const promoted = (prompt: string) => prompt.indexOf("**helper-19**") < prompt.indexOf("**helper-00**");
   const first = await built.app.turn(request);
-  assert.ok(!promoted(first.reply ?? ""));
+  assert.ok((first.reply ?? "").indexOf("- helper-00 — ") < (first.reply ?? "").indexOf("- helper-19 — "));
   const sessionId = first.sessionId!;
-  const { lease } = await built.sessions.acquireLease(sessionId, "turn");
-  assert.ok(lease);
-  await built.sessions.append(lease, {
-    type: "tool_call",
-    payload: { tool: "skills", callId: "skills-1", action: "read", name: "helper-19" },
-    scopeLabel: "personal:U1",
+  const writer = { sessionId: sessionId };
+  await built.sessions.append(writer, {
+    kind: "ToolCall",
+    tool: "skills",
+    callId: "skills-1",
+    body: { action: "read", name: "helper-19" },
   });
-  await built.sessions.releaseLease(lease);
-  const second = await built.app.turn(request);
-  assert.ok(promoted(second.reply ?? ""));
-  const unchanged = await built.app.turn(request);
-  assert.doesNotMatch(unchanged.reply ?? "", /\*\*helper-00\*\*/);
-  const entries = await built.sessions.getEntries(sessionId);
-  const reset = await built.sessions.acquireLease(sessionId, "compaction");
-  assert.ok(reset.lease);
-  await built.sessions.append(reset.lease, {
-    type: "system",
-    payload: { kind: "context_summary", text: "Earlier work complete", throughSeq: entries.at(-1)!.seq },
-    scopeLabel: "personal:U1",
-  });
-  await built.sessions.releaseLease(reset.lease);
-  const third = await built.app.turn(request);
-  assert.ok(!promoted(third.reply ?? ""));
+  await built.app.turn(request);
   const recorded = (await built.sessions.listLlmRequests(sessionId)).filter((r) => r.model === "mock");
   const systems = recorded.map((r) => (r.promptEnvelope as { system: string }).system);
-  assert.equal(systems.length, 4);
+  assert.equal(systems.length, 2);
   assert.equal(systems[0], systems[1]);
-  assert.equal(systems[1], systems[2]);
-  assert.equal(systems[2], systems[3]);
 });
 
 test("Open sharing keeps private skill metadata out of the persisted channel shortlist", async () => {
@@ -211,7 +194,7 @@ test("Open sharing keeps private skill metadata out of the persisted channel sho
     text: "!sysprompt",
   });
   assert.equal(result.status, "ok");
-  assert.doesNotMatch(result.reply ?? "", /assemble a morning digest|\*\*make-digest\*\*/);
+  assert.doesNotMatch(result.reply ?? "", /assemble a morning digest|^- make-digest — /m);
   const read = await built.app.turn({
     surface: "test",
     origin: { kind: "human" },
@@ -226,6 +209,9 @@ test("Open sharing keeps private skill metadata out of the persisted channel sho
     text: "!skill make-digest",
   });
   assert.match(read.reply ?? "", /Step 1: gather/);
-  const entries = await built.sessions.getEntries(result.sessionId!);
-  assert.doesNotMatch(JSON.stringify(entries.filter((e) => e.type === "user")), /assemble a morning digest/);
+  const items = await built.sessions.getItems(result.sessionId!);
+  assert.doesNotMatch(
+    JSON.stringify(items.filter((item) => USER_ITEM_KINDS.includes(item.kind))),
+    /assemble a morning digest/,
+  );
 });

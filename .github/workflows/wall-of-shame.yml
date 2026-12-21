@@ -3,23 +3,26 @@ name: Wall of shame review
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened]
+  merge_group:
 
 permissions:
   contents: read
 
 concurrency:
-  group: wall-of-shame-${{ github.event.pull_request.number }}
+  group: wall-of-shame-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   wall-of-shame:
     name: Wall of shame review
+    if: github.event_name == 'pull_request'
     timeout-minutes: 3
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
         with:
           node-version-file: .node-version
@@ -27,4 +30,6 @@ jobs:
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: node scripts/wall-of-shame-check.ts
+        run: |
+          set -euo pipefail
+          git diff --numstat -z -M HEAD^1 HEAD | node scripts/wall-of-shame-check.ts

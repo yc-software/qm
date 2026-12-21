@@ -1,22 +1,26 @@
+import { channelPair, storeChannels, storeMembers, testMember } from "./support/directory-fixtures.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createMemoryTidyService, withMemoryTidy, type MemoryTidyProfile } from "../src/memory/tidy.ts";
 import type { MemoryService } from "../src/memory/memory-service.ts";
-import { createMemoryMap } from "../src/persistence/durable-map.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
 import { createScheduler } from "../src/cron/scheduler.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import type { MemoryFact } from "../src/memory/facts.ts";
 import { scopeId, type ScopeId, type TurnRequest } from "../src/types.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
+import { testMap, testDatabaseUrl } from "./support/test-database.ts";
+import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
+import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 
-function fixture() {
+function fixture(extra: Partial<Parameters<typeof createScheduler>[0]> = {}) {
   const notebooks = new Map<ScopeId, MemoryFact[]>();
   const timezones = new Map<string, string>();
-  const store = createMemoryMap<MemoryTidyProfile>();
-  const crons = createCronStore();
+  const store = testMap<MemoryTidyProfile>();
+  const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
   const calls: TurnRequest[] = [];
   const fact = (updatedAt: number): MemoryFact => ({
     id: String(updatedAt),
@@ -38,14 +42,16 @@ function fixture() {
   const scheduler = createScheduler({
     ...singleProcessDeps(),
     crons,
-    deliveries: createDeliveryStore(),
-    identity: createIdentityService(),
-    idempotency: createIdempotencyStore(),
+    deliveries: createMemoryDeliveryStore(),
+    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
+    idempotency: createIdempotencyStore(testMap()),
     skipFire: (cron) => service.skipFire(cron),
+    notebookOnlyMemory: (cron) => service.manages(cron),
     run: async (request) => {
       calls.push(request);
       return { status: "silent" };
     },
+    ...extra,
   });
   const cronOf = async (scope: ScopeId) => (await crons.get((await store.get(scope))!.cronId!))!;
   const fireAt = async (scope: ScopeId, at: number) => {
@@ -138,6 +144,34 @@ test("a scheduled fire runs the tidy only when the notebook changed since the la
   assert.equal(f.calls.length, 2);
 });
 
+test("only the claimed tidy job's turns see the notebook alone, whatever its title or task says", async () => {
+  const f = fixture();
+  f.notebooks.set(alice, [f.fact(Date.now())]);
+  await f.service.ensure(alice);
+  const tidy = await f.cronOf(alice);
+  const copy = await f.crons.create({
+    owner: "alice",
+    createdBy: "alice",
+    ownerScopeId: alice,
+    title: tidy.title!,
+    schedule: { ...tidy.schedule, cron: "0 4 * * *" },
+    action: tidy.action!,
+  });
+
+  await f.fireAt(alice, Date.now() + 120_000);
+  await f.crons.update(tidy.id, { action: "Summarize my week." });
+  for (const id of [tidy.id, copy.id]) {
+    const fired = await f.scheduler.runNow(id);
+    assert.ok(fired.started);
+    await fired.settled;
+  }
+
+  assert.deepEqual(
+    f.calls.map((call) => call.memoryNotebookOnly === true),
+    [true, true, false],
+  );
+});
+
 test("a failed tidy does not count, and run-now always runs", async () => {
   const f = fixture();
   f.notebooks.set(alice, [f.fact(1)]);
@@ -165,4 +199,31 @@ test("never overrides the owner's edits or recreates a deleted tidy cron", async
   await f.crons.delete(id);
   await createMemoryTidyService(f.deps).ensure(alice);
   assert.equal((await f.crons.list()).length, 0);
+});
+
+test("room-owned tidy skips external or invalidated rooms without counting as tidied, then runs once internal", async () => {
+  const directory = createPostgresDirectoryStore(testDatabaseUrl());
+  const ch = { channelId: "C-ext", name: "shared", isPrivate: true };
+  await storeMembers(directory, [testMember("alice", "Alice")]);
+  await storeChannels(directory, [{ ...ch, isExternal: true }], [], 1, []);
+  const f = fixture({ directory });
+  const room = scopeId("channel", "C-ext");
+  f.notebooks.set(room, [f.fact(10)]);
+  await f.service.ensure(room);
+  const cron = await f.cronOf(room);
+  await f.fireAt(room, Date.now() + 120_000);
+  assert.deepEqual(
+    [f.calls.length, (await f.crons.get(cron.id))?.enabled, (await f.crons.listFires(cron.id)).runs.at(-1)?.status],
+    [0, true, "refused"],
+  );
+  assert.equal(await f.service.skipFire(await f.cronOf(room)), undefined);
+  await storeChannels(directory, [ch], [channelPair("C-ext", "alice")], 2, ["C-ext"]);
+  await f.fireAt(room, Date.now() + 240_000);
+  assert.equal(f.calls.length, 1);
+  const gc = scopeId("group", "partner-chat:1:group:9");
+  await directory.upsertGroup(testTenant, "partner-chat:1:group:9", ["bob@example.com"], "partner-chat", 1);
+  f.notebooks.set(gc, [f.fact(10)]);
+  await f.service.ensure(gc);
+  await f.fireAt(gc, Date.now() + 360_000);
+  assert.equal(f.calls.length, 2);
 });

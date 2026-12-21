@@ -1,6 +1,4 @@
-import { createHash } from "node:crypto";
-import type { ScopeId } from "../types.ts";
-import { dateStr } from "./notebook.ts";
+import { parseScopeId, type ScopeId } from "../types.ts";
 
 export type MemorySensitivity = "ordinary" | "unknown" | "sensitive" | "restricted";
 
@@ -14,18 +12,17 @@ export interface MemoryFact extends MemoryProvenance {
   id: string;
   text: string;
   author?: string;
+  sessionId?: string;
   createdAt: number;
   updatedAt: number;
 }
 
 export interface MemoryCaptureMetadata {
   conversationScopeId?: ScopeId;
+  sources?: readonly ScopeId[];
   sessionId?: string;
-  sensitivity?: MemorySensitivity;
-  inheritedFacts?: readonly MemoryProvenance[];
+  sensitivities?: readonly MemorySensitivity[];
 }
-
-export const UNTRACKED_PROVENANCE: MemoryProvenance = { sensitivity: "unknown", sources: [], sourceUnknown: true };
 
 export class MemoryFactsMissing extends Error {
   readonly ids: readonly string[];
@@ -37,10 +34,16 @@ export class MemoryFactsMissing extends Error {
   }
 }
 
+export class MemoryForgetRefused extends Error {}
+
 const sensitivityOrder: MemorySensitivity[] = ["ordinary", "unknown", "sensitive", "restricted"];
 
 export function isMemorySensitivity(value: unknown): value is MemorySensitivity {
   return sensitivityOrder.includes(value as MemorySensitivity);
+}
+
+export function stricterSensitivity(a: MemorySensitivity | undefined, b: MemorySensitivity): MemorySensitivity {
+  return sensitivityOrder[Math.max(sensitivityOrder.indexOf(a ?? "ordinary"), sensitivityOrder.indexOf(b))]!;
 }
 
 export function mergeProvenance(
@@ -49,22 +52,48 @@ export function mergeProvenance(
 ): MemoryProvenance {
   const sources = new Set<ScopeId>();
   for (const item of items) {
-    if (sensitivityOrder.indexOf(item.sensitivity) > sensitivityOrder.indexOf(sensitivity))
-      sensitivity = item.sensitivity;
+    sensitivity = stricterSensitivity(sensitivity, item.sensitivity);
     for (const source of item.sources) sources.add(source);
   }
   return { sensitivity, sources: [...sources], sourceUnknown: items.some((item) => item.sourceUnknown) };
 }
 
-export function captureProvenance(scope: ScopeId, context: MemoryCaptureMetadata | undefined): MemoryProvenance {
-  const merged = mergeProvenance(context?.inheritedFacts ?? [], context?.sensitivity ?? "unknown");
-  const source = context?.conversationScopeId ?? scope;
-  return {
-    sensitivity: merged.sensitivity,
-    sources: merged.sources.includes(source) ? merged.sources : [...merged.sources, source],
-    sourceUnknown: merged.sourceUnknown || context?.inheritedFacts === undefined,
+export function captureProvenance(
+  scope: ScopeId,
+  context: MemoryCaptureMetadata | undefined,
+  index: number,
+): MemoryProvenance {
+  const source = parseScopeId(scope).kind === "persona" ? scope : (context?.conversationScopeId ?? scope);
+  const home: MemoryProvenance = {
+    sensitivity: context?.sensitivities?.[index] ?? "unknown",
+    sources: [source],
+    sourceUnknown: false,
   };
+  return context?.sources?.length
+    ? mergeProvenance([home, { ...home, sources: [context.conversationScopeId ?? source, ...context.sources] }])
+    : home;
 }
+
+export const RECALL_MAX_CHARS = 6_000;
+
+function dateStr(at: number): string {
+  return new Date(at).toISOString().slice(0, 10);
+}
+
+const DATED = /^\((\d{4}-\d\d-\d\d)\)\s*/;
+
+const factBody = (text: string): string =>
+  text
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^[-*]\s+/, "");
+
+export const cleanCapturedFact = (f: string): string =>
+  factBody(f)
+    .replace(DATED, "on $1: ")
+    .replace(/\s+\(said in ([^()]+)\)\s*$/i, " [claimed source: $1]");
+
+export const editedText = (text: string): string => factBody(text).replace(DATED, "");
 
 type Shown = Pick<MemoryFact, "text" | "createdAt">;
 
@@ -72,23 +101,39 @@ export function renderFacts(facts: readonly Shown[]): string {
   return facts.map((fact) => `- (${dateStr(fact.createdAt)}) ${fact.text}`).join("\n");
 }
 
-export function factHash(text: string): string {
-  return createHash("sha256").update(text).digest("hex");
+export interface MemorySource {
+  provider: string;
+  label: string;
+  turnLocal?: true;
 }
 
 export interface MemoryCandidate {
   id?: string;
+  ref?: string;
+  claim?: string;
   text: string;
-  score: number;
-  at?: number;
+  source?: MemorySource;
+  sources?: readonly ScopeId[];
+  sessionId?: string;
 }
+
+export const normalizeClaim = (text: string) => text.trim().toLowerCase();
+
+export const fromOtherSession = (fact: { sessionId?: string }, sessionId: string | undefined): boolean =>
+  !sessionId || fact.sessionId !== sessionId;
 
 export function recentCandidates(facts: readonly MemoryFact[]): MemoryCandidate[] {
-  return facts.map((fact) => factCandidate(fact, 0.2)).reverse();
+  return facts.map(factCandidate).reverse();
 }
 
-export function factCandidate(fact: MemoryFact, score: number): MemoryCandidate {
-  return { id: fact.id, text: renderFacts([fact]), score, at: fact.createdAt };
+export function factCandidate(fact: MemoryFact): MemoryCandidate {
+  return {
+    id: fact.id,
+    claim: fact.text,
+    text: renderFacts([fact]),
+    sources: fact.sources,
+    ...(fact.sessionId ? { sessionId: fact.sessionId } : {}),
+  };
 }
 
 export function factLine(fact: Shown & Pick<MemoryFact, "id">): string {

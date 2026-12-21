@@ -1,15 +1,14 @@
 # Portal — the public SSO front door
 
-The portal is the **one** publicly-reachable app in the stack. It replaces the per-surface
-`fly proxy` tunnels (one per app, each on its own local port) with a single signed-in URL that
-fronts every surface. It does provider-neutral **OIDC** sign-in (Google Workspace
-is the email-first deployment default) and reverse-proxies — over Fly's private 6PN — to the
-surfaces, which all stay **private** (no public `[http_service]` of their own):
+The portal is the public front door of a QM deployment. Core runs it in-process on its public port
+(`PUBLIC_PORT`, see `src/web/front-door.ts`); it does provider-neutral **OIDC** sign-in (Google
+Workspace is the email-first deployment default) and hands signed-in requests to core in-process:
 
-| Path        | → upstream        | Notes                                                                         |
-| ----------- | ----------------- | ----------------------------------------------------------------------------- |
-| `/*` (root) | `<prefix>-web-ui` | Pi web UI SPA, root-mounted (`/web-ui/*` 308-redirects to root for old links) |
-| `/admin/*`  | `<prefix>-admin`  | governance — admin access derived from the core (`canAdminister`)             |
+| Path        | → handled by       | Notes                                                                           |
+| ----------- | ------------------ | ------------------------------------------------------------------------------- |
+| `/api/*`    | core's cookie lane | `/api` aliases of browser-enabled `/v1` routes; core binds the signed-in person |
+| `/*` (root) | core's web shell   | Web UI release, root-mounted (`/web-ui/*` 308-redirects to root for old links)  |
+| `/settings` | core's web shell   | Administrator settings; core checks admin                                       |
 
 User deployments are never served on this authenticated origin; they use the dedicated apps domain.
 
@@ -25,7 +24,7 @@ For companies using the additional trusted OIDC entry, set core
 provider. The default remains `/auth/login`.
 
 It is a thin `node:http` server (native TS type-stripping), like the other
-surfaces, and it does **not** import the core.
+surfaces. Core imports it; it does **not** import the core and talks to core only over core's HTTP API.
 
 ## How a request flows
 
@@ -38,11 +37,10 @@ surfaces, and it does **not** import the core.
    the subject from userinfo. The verified `sub` **is** the core principal id. It mints a
    signed `portal_session` cookie (`{sub, org, auth, exp}`, HMAC, 7-day sliding lifetime with a
    30-day absolute maximum by default).
-3. **Proxy** — every other path requires a valid session. The portal picks the upstream by the
-   **exact first path segment**, strips the prefix, and proxies to the private upstream,
-   synthesizing the surface cookie for compatibility and attaching a short-lived signed portal
-   identity. Surfaces pass that identity to core, which verifies it before any user-scoped action.
-   Before proxying, the portal asks core for the session subject's canonical principal
+3. **Hand-off** — every other path requires a valid session. Aliased `/api` paths go to core's
+   request handler, which reads the `portal_session` cookie itself and binds the signed-in (or
+   admin-impersonated) person; everything else goes to core's web shell (`src/web/shell.ts`), which
+   serves the live web UI release. Before handing off, the portal asks core for the session subject's canonical principal
    (`GET /v1/principals/:id/canonical`, cached for a minute). A sign-in that an org admin has
    linked to another identity therefore acts as that person's canonical principal; see
    [`docs/principal-links.md`](../../docs/principal-links.md).
@@ -53,7 +51,7 @@ An optional OIDC entry route at `/auth/trusted/login` operates alongside the
 existing `/auth/login` provider. Configure `PORTAL_TRUSTED_OIDC` as JSON with
 `issuer`, `authEndpoint`, `tokenEndpoint`, `userinfoEndpoint`, `jwksUri`, and
 `clientId`; supply its distinct `PORTAL_TRUSTED_OIDC_CLIENT_SECRET` separately.
-Register the exact `${PORTAL_PUBLIC_URL}/auth/trusted/callback` URL at that provider.
+Register the exact `${PUBLIC_WEB_URL}/auth/trusted/callback` URL at that provider.
 Endpoints must use HTTPS in production. This is an operator-configured trust
 relationship: the additional provider must enforce the destination company's
 admission policy before issuing tokens. Primary-provider email and workspace
@@ -67,13 +65,43 @@ entry path, set `PORTAL_TRUSTED_OIDC_ADMIN=1` on portal and set core's
 `TRUSTED_OIDC_ADMIN_ISSUER` to the exact trusted issuer. This requires a distinct
 `PORTAL_IDENTITY_SECRET` and durable replay storage. After verified provider login,
 portal submits a short-lived, single-use, purpose-bound assertion; core creates a
-normal durable organization-admin grant before portal issues the session. Primary
+normal durable organization-admin grant before portal issues the session. Outside the
+deployment's own boot tenant, core grants only in a tenant the subject already belongs to. Primary
 login and impersonation cannot request this promotion. Deactivated users stay blocked.
 Existing sessions need a fresh trusted sign-in. Revoking a grant removes admin access
 until the next successful trusted sign-in; disabling provisioning prevents future
 grants but does not remove existing ones. Company login and Slack integration retain their
 existing configuration. Deployment CLI secret wiring, account linking, and live
 qualification are pending; this is not a released deployment feature.
+
+Self-serve workspaces are available on a multitenant deployment whose core sets
+`WORKSPACE_PROVISIONER_URL` and whose trusted sign-in is configured with a distinct
+`PORTAL_IDENTITY_SECRET`. Core then reports self-serve as available in its sign-in
+lookups, and the trusted provider may return an `orgs` claim in userinfo (or the ID
+token): an array of `{ "id": string, "name": string }` naming the
+organizations the person may open a workspace for. When a trusted sign-in finds no
+workspace for the person and carries organizations, portal submits a short-lived,
+single-use, purpose-bound assertion for the chosen organization; with one organization it
+is chosen automatically, with several the workspace picker lists them. Core creates the
+organization's workspace on first use, keyed by issuer and organization id so concurrent
+sign-ins share one workspace, or joins the existing one, then records the person (and
+links their verified email) and, the first time they join, grants them organization admin.
+The name becomes the workspace brand. A person an admin removed from the
+workspace is refused. Self-serve never creates a deployment's first workspace, never
+reopens a workspace an operator switched off, and never runs on a deployment with a boot
+tenant.
+
+A new workspace starts switched off. Core POSTs `{ tenant, brandName, issuer, externalOrg,
+nonce }` to `WORKSPACE_PROVISIONER_URL`, source-signed with the key
+`HMAC-SHA256(CORE_SIGNING_SECRET, "workspace-provisioner")` (hex). A 200 reply of
+`{ "settings": { "modelGatewayKey": "…" } }` (nothing else) gives the workspace its own
+model gateway key and switches it on, once. Until a call succeeds sign-in fails and the
+next sign-in retries, so the provisioner must answer repeated calls for a tenant with the
+same key. A self-served workspace carries `deploymentModelKey: false`, so it never falls
+back to the deployment's model key: without a key of its own its model calls fail. Core
+refuses to start with `WORKSPACE_PROVISIONER_URL` alongside deployment-wide model provider
+credentials (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`,
+`CLAUDE_AUTH_CREDENTIAL`, `CODEX_AUTH_CREDENTIAL`).
 
 When `PORTAL_TRUSTED_OIDC_LABEL` is explicitly set, successful trusted sign-in
 makes the portal remember the configured issuer in a
@@ -85,6 +113,9 @@ preference only selects a provider; it grants no identity or administrator acces
 A new browser or cleared cookies still uses the primary provider by default.
 Use `/auth/login?provider=primary` to explicitly select the primary provider; the
 trusted sign-in error page offers this alternative.
+Signing out of a trusted sign-in lands on the signed-out page, even with the
+embedded broker, so a live session at the trusted provider does not sign the
+person straight back in.
 
 ## Operator admin login without email
 
@@ -92,7 +123,7 @@ Run `qm admin-login` with the deployment's configuration and secrets to generate
 a private admin login URL. Open it and confirm the displayed email. The URL
 expires after five minutes and works once. With multiple email-based
 `ADMIN_GRANTS` administrators, use `qm admin-login --email admin@example.com`.
-The command can also run with `PORTAL_PUBLIC_URL`, `PORTAL_SESSION_SECRET`, and
+The command can also run with `PUBLIC_WEB_URL`, `PORTAL_SESSION_SECRET`, and
 `ADMIN_GRANTS` in its environment, without a deployment config file.
 
 `GET /auth/admin-login` only renders the confirmation page. Its script moves the
@@ -101,7 +132,8 @@ signs in until the user submits that same-origin form. `POST /auth/admin-login`
 verifies the token's purpose, portal origin, signature and lifetime, checks the
 account's current admin status, and consumes its unique ID through core's
 durable Postgres replay store. It then issues the ordinary portal session and
-clears any old impersonation cookie. No account or role is created.
+clears any old impersonation cookie, then redirects to `/settings/history`. No
+account or role is created.
 
 This is an operator capability: keep deployment secrets and generated URLs
 private. It does not prove an email inbox, replace another user's login, or
@@ -109,7 +141,7 @@ depend on a hosting provider. Leave the built-in broker's sender and selected
 email credentials unset to run without email; configure them later and restart
 to enable ordinary email sign-in. Existing external OIDC login is unchanged.
 
-Live integration checks require a running core, Postgres, admin, portal and
+Live integration checks require a running core, Postgres, web-ui, portal and
 built-in auth broker with email unset. Set `QM_ADMIN_LOGIN_ENV_FILE` to a private
 JSON file containing that deployment's environment and run
 `node --test test/integration/admin-login.test.ts` from the repository root. Use a
@@ -117,24 +149,23 @@ disposable test deployment: the test redeems real links for its configured admin
 
 ## Security model (the parts that must be right)
 
-- **Identity comes from verified OIDC or an operator-issued admin link.** The browser cannot assert an unsigned identity. The
-  upstream request is built **from scratch** — an _allowlist_ of safe headers
-  (`content-type`/`accept`/`user-agent`/…) plus the one synthesized cookie. The client's
-  headers and cookies are **never** forwarded, so a browser can't smuggle a forged
-  `admin=`/`x-as-principal` into a 6PN-trusting upstream, and there's no CL/TE desync surface
-  (`node:http` frames the piped body itself).
+- **Identity comes from verified OIDC or an operator-issued admin link.** The browser cannot assert an unsigned identity:
+  core derives the person from the sealed `portal_session` cookie and strips client-sent identity headers
+  (`x-admin-actor`, `x-as-principal`, …) before any handler runs.
 - **Routing decides once.** The router rejects pathologically-encoded targets (`%2f`, `%5c`,
-  `%2e%2e`, `\`, `//`, NUL → 400), selects the upstream by exact segment, and derives the
-  `/admin` gate from that _selected_ key — never a second `startsWith` that could disagree
-  (tier-escape guard).
-- **Admin is derived from ONE source — the core's `admin_grants`.** The portal asks the admin
-  surface (`GET /api/whoami` over 6PN, **no signing secret**), which asks the core
-  (`GET /v1/admin/whoami` → `canAdminister`). The portal caches the boolean ~60s and **fails
-  closed** (admin surface down ⇒ no Admin link on the landing, `/admin` 403). `canAdminister` is
-  re-checked **per action** at the core — the live boundary. There is **no portal/admin id list**
-  anymore; the only place an admin is named is the core's `ADMIN_GRANTS`.
+  `%2e%2e`, `\`, `//`, NUL → 400) and selects the upstream by exact segment. Every path that is
+  not a deployment, auth or core passthrough goes to core as the signed-in user, so no path
+  spelling reaches a more privileged upstream.
+- **Admin is derived from ONE source — the core's `admin_grants`.** Settings pages live in web-ui
+  under `/settings`, and every admin action is checked **per action** at the core — the live
+  boundary. The portal itself needs admin status only for impersonation, operator admin login
+  and the unconfigured-deployment redirect to `/settings/onboarding`. For those it calls core
+  `GET /v1/admin/whoami` with source-auth signed headers, `x-admin-actor: <sub>@<org>` and the
+  signed portal identity. It caches the answer ~60s, retries once, and **fails closed**: an
+  outage or malformed answer counts as not-admin and is not cached. There is **no portal id
+  list**; the only place an admin is named is the core's `ADMIN_GRANTS`.
 - **Non-admin users need no per-id config.** `PORTAL_EXPECTED_TEAM_ID` pins the workspace, so any
-  verified member is a valid user (`WEB_UI_PRINCIPALS` empty = any verified principal).
+  verified member is a valid user.
 - **CSRF / open-redirect.** Every non-GET requires a same-origin `Origin`; `returnTo` is reduced
   to a same-origin path (rejects `//evil`, `/\evil`, `https:/evil`, `%2f%2f`/`%5c`). The one
   exception is an origin listed in `PORTAL_API_ALLOWED_ORIGINS`, and only on the chat API (below).
@@ -156,82 +187,31 @@ disposable test deployment: the test redeems real links for its configured admin
 
 - **Surface isolation.** The private surface hop carries a signed portal identity; core verifies
   it independently, so a synthesized cookie alone confers no user authority. User deployments
-  stay on a dedicated apps hostname and are never proxied through the portal or admin origin.
+  stay on a dedicated apps hostname and are never proxied through the portal origin.
 - **Local logout.** `POST /auth/logout` clears the portal cookies and returns
   `redirectTo`; browsers follow it to `/auth/signed-out`, a terminal page that
   never redirects to the provider. Sign-out is local to this portal: it does not
   contact the OIDC provider or end the provider session, so choosing **Sign in**
   may complete silently through an existing provider session. Sign out of the
-  provider directly to end it everywhere. Built-in broker and anonymous logout
-  retain their existing flows. Local-development logout also stops on the
+  provider directly to end it everywhere. Built-in broker logout retains its
+  existing flow. Local-development logout also stops on the
   signed-out page until the user chooses **Sign in**.
 - **Stateless session limits.** Clearing browser cookies does not revoke a copied
   portal session before `exp`; the core's `canAdminister` (re-read per request)
   remains the live admin revocation path.
 
-## Playground mode
+## Apps domain and cookie domain
 
-`PORTAL_PLAYGROUND=1` turns the deployment into a public try-it instance: an
-unauthenticated browser navigation (a `GET` that accepts HTML) mints an anonymous
-principal (`playground-<random>`), seals it into the ordinary `portal_session`
-cookie, and continues — so each visitor's sessions, files, memory, and sandbox are
-pinned to their browser through the same scoping that isolates real teammates.
-Non-HTML requests without a session still get `401`, so the SPA's API calls ride
-the cookie from the first page load and bare `curl` never mints.
-
-What playground mode does **not** change: `/auth/login` still runs the full OIDC
-flow (that's how the one admin signs in — production still demands the usual OIDC
-config), `/admin` refuses anonymous sessions outright, and admin identity remains
-the core's `ADMIN_GRANTS`. Signing out of an anonymous session just clears the
-cookie; the next visit starts a fresh playground identity.
-
-Minting is rate-limited per client address through the core's Postgres-backed
-single-use claim store (the same one the sign-in broker uses), so restarts and
-blue-green deploys can't reset it; if the core can't record the claim the portal
-fails closed and answers 429. `PORTAL_PLAYGROUND_MINTS_PER_IP` (default 30, at
-most 64 — the core grants at most 64 claim slots per request) per
-`PORTAL_PLAYGROUND_MINT_WINDOW_S` (default 3600, at most 86400 — the core's
-claim horizon); the portal refuses to boot outside those ranges rather than
-silently serving 429 to everyone. IPv6 clients are bucketed per /64, not per
-address, so a visitor with a routed prefix can't rotate through fresh budgets.
-The client address comes from `clientIpOf` — on Fly that's `fly-client-ip`;
-elsewhere set `PORTAL_XFF_TRUSTED_HOPS` when a reverse proxy fronts the portal,
-or every visitor (and every crawler that accepts HTML) shares the socket
-address's one bucket.
-
-Because playground authority must never leave this origin, the portal refuses
-to boot with `PORTAL_PLAYGROUND` alongside `PORTAL_COOKIE_DOMAIN`, an apps
-domain (`PORTAL_APPS_DOMAIN` / `DEPLOY_APPS_DOMAIN`), or an explicit
-`PORTAL_DEPLOYMENTS_ENABLED=1` — a domain-wide cookie or the deployment proxy
-would hand anonymous sessions to surfaces that never see the `anon` flag. The
-deployment proxy (`/d/<app>/`), on by default for signed-in portals, turns
-itself off under the playground, and anonymous sessions are refused it at
-request time too. Outside the playground, `PORTAL_APPS_DOMAIN` defaults to
-`DEPLOY_APPS_DOMAIN`, and `PORTAL_COOKIE_DOMAIN` to the portal host itself when
-the apps domain sits directly under it (`apps.<portal host>`), so one core-side
-variable configures both processes. Any other layout needs an explicit
-`PORTAL_COOKIE_DOMAIN` — deriving a shared parent by guesswork risks landing on
-a public suffix browsers refuse. Anonymous sessions are also refused the `/connect/*` and
-`/drop/*` flows, so a visitor can't attach real OAuth tokens or dropped secrets
-to a throwaway principal that a cleared cookie orphans.
-
-The `anon` flag lives only in the portal's session cookie — it does not cross
-the portal identity boundary. To the core, a playground visitor is an ordinary
-**internal** principal of the deployment's org: they can run turns, use their
-sandbox, create crons, and reach anything granted or published at `org:` scope,
-including org-granted credentials. That is the design — visitors are members of
-the playground org — so a playground must be its own deployment with nothing
-sensitive at org scope: no org-wide credential grants, no real connector
-credentials, no company data. A cleared cookie mints a fresh principal, so pair
-this with the core's real brakes: `BUDGET_USD_PER_WINDOW`,
-`ORG_BUDGET_USD_PER_WINDOW`, `RATE_LIMIT_PER_WINDOW`, and a single pinned model
-via the admin `base-model` / `webui-models` resources. Nothing
-garbage-collects an abandoned visitor's scope yet.
+`PORTAL_APPS_DOMAIN` defaults to `DEPLOY_APPS_DOMAIN`, and `PORTAL_COOKIE_DOMAIN`
+to the portal host itself when the apps domain sits directly under it
+(`apps.<portal host>`), so one core-side variable configures both processes. Any
+other layout needs an explicit `PORTAL_COOKIE_DOMAIN` — deriving a shared parent
+by guesswork risks landing on a public suffix browsers refuse.
 
 ## Env
 
-Non-secret (`[env]`): `PORT` (8097 local / 8080 image), `PORTAL_PUBLIC_URL`, `CORE_API_URL`,
-`CORE_ORG_ID`, `WEB_UI_UPSTREAM`, `ADMIN_UPSTREAM`,
+Non-secret (`[env]`): `PORT` (8097 local / 8080 image), `PUBLIC_WEB_URL`, `CORE_API_URL`,
+`CORE_ORG_ID`,
 `OIDC_AUTH_ENDPOINT` / `OIDC_TOKEN_ENDPOINT` / `OIDC_USERINFO_ENDPOINT` / `OIDC_ISSUER` /
 `OIDC_JWKS_URI` / `OIDC_SCOPES` / `OIDC_CLIENT_ID`, `PORTAL_EXPECTED_TEAM_ID`,
 `PORTAL_SESSION_TTL_S`, `PORTAL_SESSION_MAX_TTL_S`. `PORTAL_SESSION_MAX_TTL_S` caps a session's total life from authentication; it defaults to the larger of 30 days and `PORTAL_SESSION_TTL_S`, and boot fails if it is set below the TTL.
@@ -239,9 +219,10 @@ There is no `PORTAL_ADMIN_PRINCIPALS` — admin
 access is derived from the core (see the security model above).
 `PORTAL_API_ALLOWED_ORIGINS` (default empty) opens the chat API to other first-party origins;
 see the security model. Boot fails on an entry that is not a bare https origin (plain http only for localhost).
+`PORTAL_IOS_INSTALL_URL` (optional) adds a Get the app link to the public `/ios` page, which opens the iOS app at this portal's workspace; non-HTTPS values are ignored.
 For local development only, `PORTAL_LOCAL_AUTH_BYPASS=1` mints a local session as
 `PORTAL_DEV_PRINCIPAL` without contacting OIDC. The portal refuses this in production
-and only accepts it when `PORTAL_PUBLIC_URL` is loopback.
+and only accepts it when `PUBLIC_WEB_URL` is loopback.
 
 Identity: `OIDC_PRINCIPAL_CLAIM` — `email` (default; the org-canonical id: the
 verified work email, lowercased; sign-in fails unless the IdP marks the email verified) or `sub`
@@ -253,6 +234,9 @@ external user: the callback asks core over the signed core client
 (`GET /v1/auth/broker/email-allowed`) and accepts an active invitation, `hd` notwithstanding.
 An address the env rules permit never triggers the lookup; core unreachable means not allowed.
 Deployments keyed on `sub` never consult it, so external users cannot sign in there.
+The invitation email also carries a single-use `/auth/invite` link that signs the invited
+address in without the provider, for people the provider itself turns away (Slack, for
+example, won't let a workspace guest authorize an app).
 
 ### Google Workspace SSO with the email principal
 
@@ -281,19 +265,29 @@ The OIDC client is generic, so Google is pure config. One-time setup:
    **once**: `scripts/migrate-principals-to-email.mjs` (dry-run by default; see its header).
    Update the core's `ADMIN_GRANTS` to emails in the same change.
 
+### Microsoft Entra ID sign-in
+
+Microsoft is config too, with one difference: Microsoft's userinfo endpoint never reports
+`email_verified`. For a `login.microsoftonline.com` issuer the portal counts the email as verified
+only when the ID token carries the optional `xms_edov` claim (the email's domain is owned by a
+verified tenant) for that same address, so add the optional ID token claims `email` and `xms_edov`
+to the app registration. A Teams organization reuses its bot's app registration for sign-in; the
+full setup, including the endpoint values, is in [`docs/teams.md`](../../docs/teams.md).
+
 Secrets: `OIDC_CLIENT_SECRET`, `PORTAL_SESSION_SECRET`, and `PORTAL_IDENTITY_SECRET`; each must be
 distinct from `CORE_SIGNING_SECRET`.
 
 ## Run / test
 
+Core starts the portal in-process on `PUBLIC_PORT`.
+
 ```bash
-npm start
 npm run typecheck
 npm test
 ```
 
 See **`deploy/README.md` → Portal** for the public bring-up (IPs + cert, DNS, the Slack OIDC
-app, and secrets) and `cli/templates/fly/portal.toml`.
+app, and secrets) and the public `[http_service]` in `cli/templates/fly/core.toml`.
 
 With embedded auth, trusted OIDC, and `PORTAL_TRUSTED_OIDC_LABEL` explicitly set,
 all email sign-in pages offer a link

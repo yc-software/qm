@@ -1,21 +1,28 @@
-import { fetchServerSentEvents } from "@tanstack/ai-client";
 import { errMessage } from "../../chassis/src/errors.ts";
+import { reportHandledError } from "./browser-errors.ts";
 
 type Result = {
   content: string;
   isError?: boolean;
   images?: Array<{ data: string; mimeType: "image/png" | "image/jpeg" }>;
 };
-type Desk = {
-  call(args: unknown, clientId?: string, deadline?: number): Promise<Result>;
+export type Desk = {
+  call(args: unknown, clientId: string, deadline: number): Promise<Result>;
   stop?(clientId: string): Promise<unknown>;
+  name?(): Promise<string>;
+  prove?(route: string): Promise<string>;
 };
-type Activity = {
-  type: string;
-  payload?: { client?: boolean; tool?: string; callId?: string; args?: unknown };
-  createdAt?: number;
+type Claim = { runId: string; args: unknown; deadline: number };
+type Post = (path: string, body: unknown) => Promise<unknown>;
+
+const windowId = crypto.randomUUID();
+const running = new Map<string, string>();
+const claiming = new Set<string>();
+const stopped = new Set<string>();
+const unlessGone = (error: unknown) => {
+  if ((error as { status?: number }).status === 404) return null;
+  throw error;
 };
-export type DesktopRun = { desktopClientId?: string; status?: string; alive?: boolean; activity?: Activity[] };
 
 function desktop(): Desk | undefined {
   return (globalThis as { window?: { qmDesktop?: { computer?: Desk; platform?: string } } }).window?.qmDesktop
@@ -24,128 +31,109 @@ function desktop(): Desk | undefined {
     : undefined;
 }
 
+export function inDesktopApp(): boolean {
+  return Boolean((globalThis as { window?: { qmDesktop?: unknown } }).window?.qmDesktop);
+}
+
+export function webClientSurface(): "desktop" | "browser" {
+  return inDesktopApp() ? "desktop" : "browser";
+}
+
 export function desktopTurnId(): string | undefined {
-  return desktop() ? crypto.randomUUID() : undefined;
+  return desktop() ? windowId : undefined;
 }
 
-async function executeComputer(desk: Desk, raw: unknown, deadline?: number): Promise<Result> {
-  try {
-    return await desk.call(raw, undefined, deadline);
-  } catch (error) {
-    return { content: errMessage(error), isError: true };
+let machineName: string | undefined;
+let asking: Promise<void> | undefined;
+
+export function primeDesktopName(desk = desktop()): Promise<void> {
+  if (!desk?.name || machineName) return Promise.resolve();
+  asking ??= desk
+    .name()
+    .then(
+      (name) => {
+        machineName = name || undefined;
+      },
+      (error: unknown) => reportHandledError("desktop-computer", error),
+    )
+    .finally(() => {
+      asking = undefined;
+    });
+  return asking;
+}
+
+export function desktopTurnName(desk = desktop()): string | undefined {
+  if (!machineName) void primeDesktopName(desk);
+  return machineName;
+}
+
+export async function desktopProof(route: string, desk = desktop()): Promise<{ desktopInstallationProof?: string }> {
+  const proof = await desk?.prove?.(route).catch((error: unknown) => reportHandledError("desktop-computer", error));
+  return proof ? { desktopInstallationProof: proof } : {};
+}
+
+async function claimBody(route: string, desk: Desk) {
+  await primeDesktopName(desk);
+  return {
+    desktopClientId: windowId,
+    ...(machineName ? { name: machineName } : {}),
+    ...(await desktopProof(route, desk)),
+  };
+}
+
+void primeDesktopName();
+
+export async function answerDesktopCall(callId: string, post: Post, desk = desktop()): Promise<void> {
+  if (!desk || claiming.has(callId) || running.has(callId)) return;
+  const path = `/api/desktop/calls/${encodeURIComponent(callId)}`;
+  claiming.add(callId);
+  const claim = (await post(`${path}/claim`, await claimBody(`${path}/claim`, desk))
+    .catch(unlessGone)
+    .finally(() => claiming.delete(callId))) as Claim | null;
+  const stop = stopped.delete(callId);
+  if (!claim) return;
+  if (stop) {
+    await post(`${path}/result`, {
+      desktopClientId: windowId,
+      result: { content: "The turn was stopped before the call started, so nothing ran on the Mac.", isError: true },
+    }).catch(unlessGone);
+    return;
   }
-}
-
-export function createDesktopExecutor(
-  clientId: string,
-  desk: Desk,
-  send: (callId: string, result: Result) => Promise<unknown>,
-) {
-  const handled = new Set<string>();
-  return async (run: DesktopRun): Promise<void> => {
-    if (run.desktopClientId !== clientId || run.status !== "running" || !run.alive) return;
-    const complete = new Set(
-      run.activity?.filter((entry) => entry.type === "tool_result").map((entry) => entry.payload?.callId),
-    );
-    for (const entry of run.activity ?? []) {
-      const payload = entry.payload;
-      if (
-        entry.type !== "tool_call" ||
-        !payload?.client ||
-        payload.tool !== "desktop" ||
-        !payload.callId ||
-        complete.has(payload.callId) ||
-        handled.has(payload.callId)
-      )
-        continue;
-      handled.add(payload.callId);
-      if (!entry.createdAt || Date.now() - entry.createdAt > 55_000) continue;
-      const result = await executeComputer(desk, payload.args, entry.createdAt + 50_000);
-      await send(payload.callId, result);
-    }
-  };
-}
-
-export async function serveDesktopRun(
-  runId: string,
-  clientId: string,
-  base: (path: string) => string,
-  send: (path: string, init: RequestInit) => Promise<unknown>,
-): Promise<void> {
-  const desk = desktop();
-  if (!desk) return;
-  const controller = new AbortController();
-  const stop = () => {
-    controller.abort();
-    void desk.stop?.(clientId);
-  };
-  window.addEventListener("pagehide", stop, { once: true });
-  const scopedDesk: Desk = {
-    call: (args, _client, deadline) => desk.call(args, clientId, deadline),
-  };
-  let failure: unknown;
-  const execute = createDesktopExecutor(clientId, scopedDesk, (callId, result) =>
-    send(`/api/runs/${encodeURIComponent(runId)}/signal`, {
-      method: "POST",
-      body: JSON.stringify({ kind: "client_result", desktopClientId: clientId, callId, result }),
-    }),
-  );
-  try {
-    let connected = false;
-    let active = false;
-    const transport = fetchServerSentEvents(base(`/api/runs/${encodeURIComponent(runId)}/events`), {
-      credentials: "same-origin",
-      fetchClient: async (input, init) => {
-        if (connected) {
-          stop();
-          throw new Error("Desktop connection ended; submit a new turn to reconnect.");
-        }
-        connected = true;
-        const response = await fetch(input, init);
-        const reader = response.body?.getReader();
-        if (!reader) {
-          stop();
-          throw new Error("Desktop connection has no stream");
-        }
-        const body = new ReadableStream<Uint8Array>({
-          async pull(output) {
-            try {
-              const item = await reader.read();
-              if (item.done) {
-                stop();
-                output.close();
-              } else output.enqueue(item.value);
-            } catch (error) {
-              stop();
-              output.error(error);
-            }
-          },
-          cancel: () => reader.cancel(),
-        });
-        return new Response(body, { status: response.status, headers: response.headers });
+  running.set(callId, claim.runId);
+  const result = await desk
+    .call(claim.args, claim.runId, claim.deadline)
+    .catch((error: unknown): Result => ({ content: errMessage(error), isError: true }))
+    .finally(() => running.delete(callId));
+  await post(`${path}/result`, { desktopClientId: windowId, result }).catch(async (error: unknown) => {
+    reportHandledError("desktop-computer", error);
+    await post(`${path}/result`, {
+      desktopClientId: windowId,
+      result: {
+        content: `The desktop app ran the call but couldn't send its result: ${errMessage(error)}`,
+        isError: true,
       },
     });
-    for await (const event of transport.joinRun(runId, controller.signal)) {
-      if (event.type !== "CUSTOM" || event.name !== "run") continue;
-      const run = event.value as DesktopRun;
-      if (
-        run.desktopClientId !== clientId ||
-        run.status === "done" ||
-        run.status === "failed" ||
-        (active && (run.status !== "running" || !run.alive))
-      )
-        return;
-      if (run.status === "running" && run.alive) active = true;
-      void execute(run).catch((error) => {
-        failure = error;
-        stop();
-      });
-    }
-  } catch (error) {
-    if (!controller.signal.aborted) throw error;
-  } finally {
-    stop();
-    window.removeEventListener("pagehide", stop);
-  }
-  if (failure) throw failure;
+  });
+}
+
+export function stopDesktopCall(callId: string, desk = desktop()): void {
+  const runId = running.get(callId);
+  if (runId) void desk?.stop?.(runId);
+  else if (claiming.has(callId)) stopped.add(callId);
+}
+
+export async function reportDesktopMachine(callId: string, post: Post, desk = desktop()): Promise<void> {
+  if (!desk) return;
+  const route = `/api/desktop/calls/${encodeURIComponent(callId)}/claim`;
+  await post(route, await claimBody(route, desk)).catch(unlessGone);
+}
+
+export function handleDesktopSignal(ui: { callId?: string; stop?: boolean; list?: boolean }, post: Post): void {
+  if (!ui.callId) return;
+  if (ui.stop) return stopDesktopCall(ui.callId);
+  if (ui.list)
+    return void reportDesktopMachine(ui.callId, post).catch((error: unknown) =>
+      reportHandledError("desktop-computer", error),
+    );
+  void answerDesktopCall(ui.callId, post).catch((error: unknown) => reportHandledError("desktop-computer", error));
 }

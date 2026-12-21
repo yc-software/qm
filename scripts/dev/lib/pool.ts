@@ -9,15 +9,11 @@ const CONFIG_HOME = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
 const QM_CONFIG_DIR = join(CONFIG_HOME, "qm");
 
 export function poolStore(): string {
-  if (process.env.QM_POOL_STORE) return process.env.QM_POOL_STORE;
-  if (process.env.DEV_INSTANCE_POOL_STORE) return process.env.DEV_INSTANCE_POOL_STORE;
-  return join(QM_CONFIG_DIR, "slack-pool");
+  return process.env.QM_POOL_STORE || join(QM_CONFIG_DIR, "slack-pool");
 }
 
 export function liveEnvPath(): string {
-  if (process.env.QM_DEV_ENV) return process.env.QM_DEV_ENV;
-  if (process.env.DEV_INSTANCE_LIVE_ENV) return process.env.DEV_INSTANCE_LIVE_ENV;
-  return join(QM_CONFIG_DIR, "dev.env");
+  return process.env.QM_DEV_ENV || join(QM_CONFIG_DIR, "dev.env");
 }
 
 export function leasesDir(store = poolStore()): string {
@@ -68,7 +64,7 @@ export function slotValid(slot: string, store = poolStore()): boolean {
 }
 
 const LEGACY_PORT_SLOTS = 16;
-const PORTS_PER_SLOT = 7;
+const PORTS_PER_SLOT = 6;
 
 export function portSlotCount(basePort = Number(process.env.DEV_INSTANCE_BASE_PORT || 8080)): number {
   if (!Number.isInteger(basePort) || basePort < 0 || basePort > 65535) {
@@ -90,12 +86,10 @@ export function slotPorts(slot: string, basePort = Number(process.env.DEV_INSTAN
   const stride = legacy ? LEGACY_PORT_SLOTS : 1;
   return {
     core: first,
-    web: first + stride,
-    admin: first + 2 * stride,
-    portal: first + 3 * stride,
-    prodProxy: first + 4 * stride,
-    slackHealth: first + 5 * stride,
-    supervisor: first + 6 * stride,
+    portal: first + 2 * stride,
+    prodProxy: first + 3 * stride,
+    slackHealth: first + 4 * stride,
+    supervisor: first + 5 * stride,
   };
 }
 

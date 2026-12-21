@@ -1,4 +1,5 @@
 import { externalSlackNamespace } from "../src/slack/external-access.ts";
+import { slackSurfaceOrigin } from "../src/surfaces/slack/adapter.ts";
 import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import { Readable } from "node:stream";
@@ -9,7 +10,12 @@ import { encodeRef, serviceCredRef } from "../src/acl/resource-ref.ts";
 import { verifyCapabilityToken, type CapabilityClaims } from "../src/auth/capability-token.ts";
 import { externalTools } from "../src/core/orchestrator/external-tools.ts";
 import type { ToolContext } from "../src/tools/primitives.ts";
-import type { TurnRequest } from "../src/types.ts";
+import { scopeId, type TurnRequest, personalScope } from "../src/types.ts";
+import { selectDefaultSandbox } from "./support/default-sandbox.ts";
+import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
+import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
+import { testTenant as tenant } from "./support/test-tenant.ts";
 
 const policy = { companyDomains: ["example.com"], companyTeamIds: ["TCOMPANY"], serviceCredentials: ["safe"] };
 const externalSlackPolicies = { batch: policy };
@@ -19,14 +25,12 @@ function request(text: string): TurnRequest {
     surface: "slack",
     actor: { externalId: "U1" },
     origin: { kind: "human" },
-    externalSlack: {
+    surfaceOrigin: slackSurfaceOrigin({
       accountId: "batch",
       teamId: "T1",
       userId: "U1",
-      companyDomains: ["example.com"],
-      companyTeamIds: ["TCOMPANY"],
-      serviceCredentials: ["safe"],
-    },
+      external: { companyDomains: ["example.com"], companyTeamIds: ["TCOMPANY"], serviceCredentials: ["safe"] },
+    }),
     conversation: {
       kind: "channel",
       channelRef: `${namespace}:C1`,
@@ -47,19 +51,22 @@ test("external Slack strips private and org preloads before the prompt, but keep
     }),
   );
   await b.config.hydrate?.();
-  await b.identity.hydrate();
-  await b.deploymentLayerReady;
+  await b.identity.refresh();
+  await b.deploymentLayerReady();
   t.after(async () => {
     b.scheduler.stop();
-    b.deploymentLayerRefresh.stop();
     await b.runtime.stop();
   });
   await b.config.setSharingPosture("org:default-org", "open");
   await b.config.setSoul("org:default-org", "ORG_SOUL_SENTINEL");
-  await b.memory.capture("personal:U1", ["PERSONAL_MEMORY_SENTINEL"], Date.now(), "U1");
-  await b.memory.capture("org:default-org", ["ORG_MEMORY_SENTINEL"], Date.now(), "U1");
-  await b.workspace.write("org:default-org", "secret.txt", "ORG_FILE_SENTINEL");
-  await b.workspace.write("personal:U1", "secret.txt", "PERSONAL_FILE_SENTINEL");
+  await b.memory.capture(personalScope("U1"), ["PERSONAL_MEMORY_SENTINEL"], Date.now(), {
+    actorId: "U1",
+    context: "conversation",
+  });
+  await b.memory.capture("org:default-org", ["ORG_MEMORY_SENTINEL"], Date.now(), {
+    actorId: "U1",
+    context: "conversation",
+  });
   for (const slug of ["safe", "confidential"]) {
     await b.serviceCreds.setServiceCredential("org:default-org", {
       slug,
@@ -69,7 +76,7 @@ test("external Slack strips private and org preloads before the prompt, but keep
       secret: `SYNTHETIC_${slug}`,
       host: "",
     });
-    await b.acl.grant({
+    await b.acl.grant(tenant, {
       ownerScopeId: "org:default-org",
       ref: encodeRef(serviceCredRef(slug)),
       granteeScopeId: "org:default-org",
@@ -86,16 +93,14 @@ test("external Slack strips private and org preloads before the prompt, but keep
   b.keychain!.listConnectorsByOwners = mustNotRead;
   const prompt = await b.app.turn(request("!sysprompt"));
   assert.equal(prompt.status, "ok", JSON.stringify(prompt));
-  assert.doesNotMatch(
-    prompt.reply!,
-    /PERSONAL_MEMORY_SENTINEL|ORG_MEMORY_SENTINEL|ORG_SOUL_SENTINEL|PERSONAL_FILE_SENTINEL|ORG_FILE_SENTINEL|confidential/,
-  );
+  assert.doesNotMatch(prompt.reply!, /PERSONAL_MEMORY_SENTINEL|ORG_MEMORY_SENTINEL|ORG_SOUL_SENTINEL|confidential/);
   assert.match(prompt.reply!, /safe/);
-  const provisions: string[][] = [];
+  await selectDefaultSandbox(b, "U1", scopeId("channel", `${namespace}:C1`));
+  const provisions: string[] = [];
   const provision = b.sandbox.provision.bind(b.sandbox);
-  b.sandbox.provision = (layers, opts) => {
-    provisions.push(layers.map((l) => l.scopeId));
-    return provision(layers, opts);
+  b.sandbox.provision = (owner, opts) => {
+    provisions.push(owner);
+    return provision(owner, opts);
   };
   const run = b.sandbox.run.bind(b.sandbox);
   const seenClaims: CapabilityClaims[] = [];
@@ -114,20 +119,20 @@ test("external Slack strips private and org preloads before the prompt, but keep
   assert.match(code.reply!, /external-code-ok/);
   assert.equal(safeEnv, "SYNTHETIC_safe");
   assert.ok(provisions.length);
-  assert.ok(provisions.every((scopes) => scopes.every((scope) => scope.startsWith("channel:external-slack:"))));
+  assert.ok(provisions.every((scope) => scope.startsWith("channel:external-slack:")));
   assert.equal(seenClaims.at(-1)?.externalSlack, true);
   assert.equal(seenClaims.at(-1)?.ownerConnections, undefined);
   assert.equal(seenClaims.at(-1)?.memory, undefined);
   const missing = request("!sysprompt");
-  delete missing.externalSlack;
+  delete missing.surfaceOrigin;
   assert.equal((await b.app.turn(missing)).status, "refused");
   const privateRequest = {
     ...missing,
-    slackSource: { accountId: "batch", teamId: "T1", userId: "U1" },
+    surfaceOrigin: slackSurfaceOrigin({ accountId: "batch", teamId: "T1", userId: "U1" }),
     conversation: { kind: "dm" as const, threadRef: "slack-account:T1:dm:D1" },
   };
   assert.equal((await b.app.turn(privateRequest)).status, "refused");
-  assert.equal((await b.app.turn({ ...privateRequest, slackSource: undefined })).status, "refused");
+  assert.equal((await b.app.turn({ ...privateRequest, surfaceOrigin: undefined })).status, "refused");
 });
 
 test("external native tool ceiling cannot delegate, switch sandboxes, read confidential data or invoke MCP", async () => {
@@ -142,11 +147,11 @@ test("external native tool ceiling cannot delegate, switch sandboxes, read confi
   );
   await tools.execute("printf safe");
   assert.equal(runs, 1);
-  for (const opts of [{ scratch: true }, { reachTarget: "private" }, { sandboxId: "private" }])
+  for (const opts of [{ scratch: true }, { sandboxId: "private" }])
     await assert.rejects(tools.execute("unsafe", opts), /private access/);
   for (const call of [
     () => tools.memoryRead(),
-    () => tools.read("global/secret"),
+    () => tools.read("secret.txt"),
     () => tools.callMcpTool("private", {}),
     () => tools.cronList(),
   ])
@@ -157,10 +162,9 @@ test("external native tool ceiling cannot delegate, switch sandboxes, read confi
 
 test("external broker requires the current run lease and both external-safe and ordinary grants", async () => {
   const { externalSlackCapabilityAllowed } = await import("../src/api/external-slack-capability.ts");
-  const { createMemoryRunStore } = await import("../src/runs/memory-run-store.ts");
   const { createAclStore } = await import("../src/acl/acl-store.ts");
-  const { runs } = createMemoryRunStore();
-  const acl = createAclStore();
+  const { runs } = createPostgresRunStore(testDatabaseUrl());
+  const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
   const req = request("test");
   const { run: queued } = await runs.enqueue({
     sessionId: req.conversation.threadRef,
@@ -184,18 +188,18 @@ test("external broker requires the current run lease and both external-safe and 
     threadRef: run.sessionId,
     exp: Date.now() + 60_000,
   };
-  assert.equal(await externalSlackCapabilityAllowed(claims, { runs, acl, externalSlackPolicies }), false);
+  assert.equal(await externalSlackCapabilityAllowed(tenant, claims, { runs, acl, externalSlackPolicies }), false);
   for (const slug of ["safe", "confidential"])
-    await acl.grant({
+    await acl.grant(tenant, {
       ownerScopeId: "org:default-org",
       ref: encodeRef(serviceCredRef(slug)),
       granteeScopeId: "org:default-org",
       permission: "read",
       grantedBy: "U1",
     });
-  assert.equal(await externalSlackCapabilityAllowed(claims, { runs, acl, externalSlackPolicies }), true);
+  assert.equal(await externalSlackCapabilityAllowed(tenant, claims, { runs, acl, externalSlackPolicies }), true);
   assert.equal(
-    await externalSlackCapabilityAllowed(claims, {
+    await externalSlackCapabilityAllowed(tenant, claims, {
       runs,
       acl,
       externalSlackPolicies: { batch: { ...policy, serviceCredentials: [] } },
@@ -207,15 +211,15 @@ test("external broker requires the current run lease and both external-safe and 
     { credentials: ["confidential"] },
     { runLeaseToken: "stale" },
     { actorId: "U2" },
-    { scopeId: "personal:U1" },
+    { scopeId: personalScope("U1") },
     { runAttempt: run.attempts + 1 },
   ])
     assert.equal(
-      await externalSlackCapabilityAllowed({ ...claims, ...patch }, { runs, acl, externalSlackPolicies }),
+      await externalSlackCapabilityAllowed(tenant, { ...claims, ...patch }, { runs, acl, externalSlackPolicies }),
       false,
     );
-  await acl.revoke("org:default-org", encodeRef(serviceCredRef("safe")), "org:default-org", "U1");
-  assert.equal(await externalSlackCapabilityAllowed(claims, { runs, acl, externalSlackPolicies }), false);
+  await acl.revoke(tenant, "org:default-org", encodeRef(serviceCredRef("safe")), "org:default-org");
+  assert.equal(await externalSlackCapabilityAllowed(tenant, claims, { runs, acl, externalSlackPolicies }), false);
 });
 
 test("external policy changes invalidate retained requests while untouched workspaces stay unchanged", async () => {
@@ -227,14 +231,14 @@ test("external policy changes invalidate retained requests while untouched works
   assert.equal(externalSlackRequestAllowed(req, { batch: { ...policy, companyTeamIds: ["TOTHER"] } }), false);
   const legacy = {
     ...req,
-    externalSlack: undefined,
+    surfaceOrigin: undefined,
     conversation: { ...req.conversation, channelRef: "C1", threadRef: "C1:old" },
   };
   assert.equal(externalSlackRequestAllowed(legacy, externalSlackPolicies), false);
   assert.equal(externalSlackRequestAllowed({ ...legacy, surface: "web" }, externalSlackPolicies, true), false);
   assert.equal(
     externalSlackRequestAllowed(
-      { ...legacy, slackSource: { accountId: "staff", teamId: "STAFF", userId: "U1" } },
+      { ...legacy, surfaceOrigin: slackSurfaceOrigin({ accountId: "staff", teamId: "STAFF", userId: "U1" }) },
       externalSlackPolicies,
     ),
     true,
@@ -245,16 +249,38 @@ test("external policy changes invalidate retained requests while untouched works
   );
 });
 
+test("a generic-chat guest audience is admitted only in its own account's guest namespace with nothing shared", async () => {
+  const { externalSlackRequestAllowed } = await import("../src/resolution/external-slack.ts");
+  const access = { companyDomains: [], companyTeamIds: [], serviceCredentials: [] };
+  const author = { surface: "partner-chat", account: "7001", id: "5" };
+  const origin = { author, workspace: "7001", audience: "external" as const, access, guests: true as const };
+  const ref = "guests:partner-chat:7001:group:88";
+  const turn = (o: object = origin, threadRef = `${ref}:1`, kind: "group" | "dm" = "group") => ({
+    surface: "partner-chat",
+    conversation: { kind, channelRef: ref, threadRef },
+    surfaceOrigin: o as typeof origin,
+  });
+  assert.equal(externalSlackRequestAllowed(turn(), {}), true);
+  for (const denied of [
+    turn({ ...origin, author: { ...author, account: "7002" }, workspace: "7002" }),
+    turn({ ...origin, access: { ...access, serviceCredentials: ["safe"] } }),
+    turn({ ...origin, audience: "internal" }),
+    turn(origin, `${ref}:1`, "dm"),
+    turn(origin, "partner-chat:7001:group:88:1"),
+  ])
+    assert.equal(externalSlackRequestAllowed(denied, externalSlackPolicies), false);
+});
+
 test("external account DMs require admission under the current policy", async () => {
   const { externalSlackRequestAllowed } = await import("../src/resolution/external-slack.ts");
   const dm = {
     surface: "slack",
     conversation: { kind: "dm" as const, threadRef: "slack-account:T1:dm:D1" },
-    slackSource: { accountId: "batch", teamId: "T1", userId: "U1" },
+    surfaceOrigin: slackSurfaceOrigin({ accountId: "batch", teamId: "T1", userId: "U1" }),
   };
   assert.equal(externalSlackRequestAllowed(dm, externalSlackPolicies), false);
-  assert.equal(externalSlackRequestAllowed({ ...dm, slackSource: undefined }, externalSlackPolicies), false);
-  const current = { ...dm, slackSource: { ...dm.slackSource, externalPolicyNamespace: namespace } };
+  assert.equal(externalSlackRequestAllowed({ ...dm, surfaceOrigin: undefined }, externalSlackPolicies), false);
+  const current = { ...dm, surfaceOrigin: { ...dm.surfaceOrigin, policyNamespace: namespace } };
   assert.equal(externalSlackRequestAllowed(current, externalSlackPolicies), true);
   for (const changed of [
     { ...policy, companyTeamIds: ["TOTHER"] },
@@ -268,13 +294,11 @@ test("external account DMs require admission under the current policy", async ()
 test("external sandbox API token cannot reach private APIs, while its safe broker token works", async (t) => {
   const { createServer } = await import("../src/api/server.ts");
   const { mintCapabilityToken } = await import("../src/auth/capability-token.ts");
-  const { serverDeps } = await import("../src/wiring.ts");
   const config = testConfig({ signingSecret: "synthetic-signing-key-for-http-test", externalSlackPolicies });
   const b = buildApp(config);
-  await b.identity.hydrate();
+  await b.identity.refresh();
   t.after(async () => {
     b.scheduler.stop();
-    b.deploymentLayerRefresh.stop();
     await b.runtime.stop();
   });
   await b.serviceCreds.setServiceCredential("org:default-org", {
@@ -284,7 +308,7 @@ test("external sandbox API token cannot reach private APIs, while its safe broke
     delivery: "broker",
     secret: "SYNTHETIC_BROKER_SECRET",
   });
-  await b.acl.grant({
+  await b.acl.grant(tenant, {
     ownerScopeId: "org:default-org",
     ref: encodeRef(serviceCredRef("safe")),
     granteeScopeId: "org:default-org",
@@ -304,7 +328,7 @@ test("external sandbox API token cannot reach private APIs, while its safe broke
   const run = (await b.runs.claimById(queued.id, "test-worker", 60_000))!;
   let forwarded = 0;
   const server = createServer(b.app, {
-    ...serverDeps(config, b),
+    ...b,
     brokerFetch: async () => {
       forwarded++;
       return { status: 200, contentType: "application/json", text: async () => '{"public":"ok"}' };

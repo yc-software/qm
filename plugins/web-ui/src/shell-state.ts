@@ -1,22 +1,32 @@
-import type { SuggestedActivity } from "../../chassis/src/suggested-activities.ts";
+import type { PersonaView } from "./bot-types";
+import type { ActivitySeeds, SuggestedActivity } from "../../chassis/src/suggested-activities.ts";
 
 export type AuthMode = "portal" | "dev";
 
 export interface Me {
   browserErrors?: { dsn: string; release?: string; tracesSampleRate?: number };
-  analytics?: { apiKey: string; host: string };
+  analytics?: { module: string; options?: unknown };
   companyName?: string | null;
-  welcomeCohort?: string;
+  workspace?: string | null;
+  welcome?: ActivitySeeds;
   suggestedActivities?: SuggestedActivity[];
   suggestedActivitiesGeneration?: boolean;
   individualModelAuth?: boolean;
   modelAuthConnected?: boolean;
   mode?: AuthMode;
   user: string;
+  personalScope: string;
   org: string;
   slackWorkspaceUrl?: string | null;
+  slackAppIconUrl?: string | null;
+  slackConnected?: boolean;
+  appConnections?: boolean;
+  chatSurfaces?: { kind: string; label: string; mark?: string; url?: string }[];
   impersonatedBy?: string | null;
   displayName?: string | null;
+  hasSentWebMessage?: boolean;
+  supportSlackUrl?: string;
+  teammate?: string;
   permissions?: string[];
 }
 
@@ -24,15 +34,18 @@ const VIEWS = [
   "chats",
   "inbox",
   "calendar",
+  "app",
   "contexts",
   "webhooks",
   "crons",
   "loops",
   "files",
   "keychain",
-  "deploys",
+  "apps",
   "memory",
   "skills",
+  "personas",
+  "meetings",
   "settings",
 ] as const;
 export type View = (typeof VIEWS)[number];
@@ -48,7 +61,17 @@ export const appState = {
   topEl: null as HTMLElement | null,
   listEl: null as HTMLElement | null,
   mainEl: null as HTMLElement | null,
+  botRailEl: null as HTMLElement | null,
+  botDetailsEl: null as HTMLElement | null,
 };
+
+export function freshThreadRef(): string {
+  return `web:${appState.me?.user ?? "anon"}:${crypto.randomUUID()}`;
+}
+
+export function orgName(fallback = "your organization"): string {
+  return appState.me?.companyName?.trim() || fallback;
+}
 
 export function can(key: string): boolean {
   return appState.me?.permissions?.includes(key) === true;
@@ -59,3 +82,5 @@ export function canView(view: View): boolean {
   if (view === "inbox" || view === "calendar") return can("inbox");
   return true;
 }
+
+export const personasState = { list: [] as PersonaView[] };

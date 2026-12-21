@@ -1,3 +1,5 @@
+import type { StopScope, TurnResult } from "../types.ts";
+
 export interface TurnOutcomeInput {
   reply?: string;
   attachments: number;
@@ -29,6 +31,17 @@ export function approvalBlocksInput(kind: string | undefined, outcome: Pick<Turn
   return kind !== "input" && outcome.approvalsBlock;
 }
 
-export function sessionStateAfterTurn(o: TurnOutcome): "idle" | "awaiting_approval" {
-  return o.awaitingApproval ? "awaiting_approval" : "idle";
+export function heldReplyResult(o: {
+  sessionId: string;
+  stopped: boolean;
+  stopScope?: StopScope;
+  runCancelled: boolean;
+  surfaceTools: boolean;
+}): TurnResult | undefined {
+  if (!o.runCancelled && !o.surfaceTools) return undefined;
+  return {
+    status: "silent",
+    sessionId: o.sessionId,
+    ...(o.stopped ? { stopped: true, ...(o.stopScope ? { stopScope: o.stopScope } : {}) } : {}),
+  };
 }

@@ -1,4 +1,5 @@
-import type { LoopItem, LoopSourcePayload } from "../../types.ts";
+import { isObj } from "../../util/objects.ts";
+import type { LoopItem, LoopSourcePayload } from "../types.ts";
 
 export interface ConnectorTokenSource {
   connectorAccessToken(host: string, principalId: string, accountType?: string): Promise<string | null>;
@@ -50,8 +51,6 @@ export interface LoopSourceAdapter {
   parseProposal(raw: unknown): LoopSourcePayload | null;
   act(deps: SourceActionDeps, item: LoopItem, kind: string, args: LoopSourcePayload): Promise<SourceActionResult>;
 }
-
-export const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 
 export function clip(v: unknown, max: number): string | null {
   if (typeof v !== "string") return null;
@@ -160,7 +159,6 @@ export interface CommonSourceFields {
   context?: MessageContext[];
   receivedAt: number;
   externalUrl?: string;
-  probablyResolved?: boolean;
   images?: string[];
 }
 
@@ -176,7 +174,6 @@ export function parseCommonFields(raw: Record<string, unknown>): CommonSourceFie
   const fromDetail = clipOpt(raw.fromDetail, 200);
   const context = parseContext(raw.context);
   const externalUrl = httpUrl(raw.externalUrl);
-  const probablyResolved = raw.probablyResolved === true;
   const images = parseImageUrls(raw.images);
   return {
     title,
@@ -186,7 +183,6 @@ export function parseCommonFields(raw: Record<string, unknown>): CommonSourceFie
     ...(fromDetail ? { fromDetail } : {}),
     ...(context ? { context } : {}),
     ...(externalUrl ? { externalUrl } : {}),
-    ...(probablyResolved ? { probablyResolved } : {}),
     ...(images ? { images } : {}),
   };
 }

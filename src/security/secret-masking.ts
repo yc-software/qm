@@ -1,3 +1,5 @@
+import { REVIEW_GATE_ENV } from "../sandbox/review-gate.ts";
+
 const NON_SECRET_ENV_KEYS = new Set([
   "AGENT_API_URL",
   "MODEL_GATEWAY_URL",
@@ -11,14 +13,18 @@ const NON_SECRET_ENV_KEYS = new Set([
   "NO_PROXY",
   "no_proxy",
   "GIT_HTTP_PROXY_AUTHMETHOD",
+  "NODE_USE_ENV_PROXY",
 ]);
+
+const nonSecret = (key: string, value: string) =>
+  NON_SECRET_ENV_KEYS.has(key) || Object.entries(REVIEW_GATE_ENV).some(([k, v]) => k === key && v === value);
 
 const MIN_MASKABLE_LENGTH = 8;
 
 export function createSecretValueMasker(env: Record<string, string> | undefined): (text: string) => string {
   const variants: Array<{ needle: string; label: string }> = [];
   for (const [key, value] of Object.entries(env ?? {})) {
-    if (NON_SECRET_ENV_KEYS.has(key) || value.length < MIN_MASKABLE_LENGTH) continue;
+    if (nonSecret(key, value) || value.length < MIN_MASKABLE_LENGTH) continue;
     variants.push({ needle: value, label: key });
     const uri = encodeURIComponent(value);
     if (uri !== value) variants.push({ needle: uri, label: key });
@@ -57,7 +63,7 @@ export function executionSecretEnv(
   env: Record<string, string> | undefined,
   fields: readonly { key: string; value: string; secret?: boolean }[] = [],
 ): Record<string, string> {
-  const secrets = Object.fromEntries(Object.entries(env ?? {}).filter(([key]) => !NON_SECRET_ENV_KEYS.has(key)));
+  const secrets = Object.fromEntries(Object.entries(env ?? {}).filter(([key, value]) => !nonSecret(key, value)));
   const injected = fields.filter((field) => env?.[field.key] === field.value);
   for (const field of injected) if (field.secret === false) delete secrets[field.key];
   for (const field of injected) if (field.secret !== false) secrets[field.key] = field.value;

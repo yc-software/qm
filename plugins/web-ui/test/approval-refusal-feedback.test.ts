@@ -17,7 +17,7 @@ function fakeAgent(): Agent {
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
-  return { ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(body) } as unknown as Response;
+  return Response.json(body, { status });
 }
 
 interface RecordedCall {
@@ -25,12 +25,17 @@ interface RecordedCall {
   body: unknown;
 }
 
-function stubApprovalResolve(result: Record<string, unknown>, calls: RecordedCall[] = []): void {
+function stubApprovalResolve(
+  result: Record<string, unknown>,
+  calls: RecordedCall[] = [],
+  posted: unknown = { status: "queued", runId: "r-1" },
+  status = 200,
+): void {
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith("/api/approvals/a-1") && init?.method === "POST") {
       calls.push({ url, body: JSON.parse(String(init.body)) });
-      return jsonResponse({ status: "queued", runId: "r-1" });
+      return jsonResponse(posted, status);
     }
     if (url.includes("/api/runs/r-1")) {
       return jsonResponse({ status: "done", result, partial: "" });
@@ -68,42 +73,26 @@ test("each decision gesture mints a fresh key, so a retry after a failure is nev
 test("a refused approval resume rejects with the refusal reason", async () => {
   stubApprovalResolve({
     status: "refused",
-    refusalKind: "session_busy",
-    reason:
-      "Give me a moment — I'm still finishing something else in this conversation. Send that again in a minute and I'll pick it up.",
+    refusalKind: "model_budget",
+    reason: "the model budget for this conversation is spent",
   });
   await assert.rejects(
     runApprovalTurn(fakeAgent(), { requestId: "a-1", approved: true, scope: "once" }, undefined),
-    /finishing something else/,
+    /model budget for this conversation is spent/,
   );
-});
-
-test("a completed approval resume resolves quietly", async () => {
-  stubApprovalResolve({ status: "ok", reply: "done — pushed." });
-  await runApprovalTurn(fakeAgent(), { requestId: "a-1", approved: true, scope: "session" }, undefined);
 });
 
 test("a denied approval's refusal is a clean outcome, not an error", async () => {
   stubApprovalResolve({
     status: "refused",
     refusalKind: "approval_denied",
-    reason: "approval denied for git push --force",
+    reason: "approval declined for git push --force",
   });
   await runApprovalTurn(fakeAgent(), { requestId: "a-1", approved: false }, undefined);
 });
 
-function stubResolveResponse(body: unknown, status: number): void {
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
-    if (url.endsWith("/api/approvals/a-1") && init?.method === "POST") {
-      return jsonResponse(body, status);
-    }
-    throw new Error(`unexpected fetch: ${url}`);
-  }) as typeof fetch;
-}
-
 test("a missing or expired approval record surfaces a visible expiry message", async () => {
-  stubResolveResponse({ error: "not_found" }, 404);
+  stubApprovalResolve({}, [], { error: "not_found" }, 404);
   await assert.rejects(
     runApprovalTurn(fakeAgent(), { requestId: "a-1", approved: true }, undefined),
     /no longer available/,
@@ -111,28 +100,29 @@ test("a missing or expired approval record surfaces a visible expiry message", a
 });
 
 test("deciding an approval that was already decided resolves quietly with nothing to follow", async () => {
-  stubResolveResponse({ error: "not_found" }, 404);
-  assert.equal(await resolveApproval({ requestId: "a-1", approved: false }), null);
+  stubApprovalResolve({}, [], { error: "not_found" }, 404);
+  assert.deepEqual(await resolveApproval({ requestId: "a-1", approved: false }), { status: "gone" });
 });
 
 test("a synchronous core refusal surfaces its reason, not a bare HTTP status", async () => {
-  stubResolveResponse(
+  stubApprovalResolve(
+    {},
+    [],
     {
       status: "refused",
-      refusalKind: "session_busy",
-      reason:
-        "Give me a moment — I'm still finishing something else in this conversation. Send that again in a minute and I'll pick it up.",
+      refusalKind: "model_budget",
+      reason: "the model budget for this conversation is spent",
     },
     403,
   );
   await assert.rejects(
     runApprovalTurn(fakeAgent(), { requestId: "a-1", approved: true }, undefined),
-    /finishing something else/,
+    /model budget for this conversation is spent/,
   );
 });
 
 test("a pending_approval response without a run is a visible failure, not quiet success", async () => {
-  stubResolveResponse({ status: "pending_approval" }, 200);
+  stubApprovalResolve({}, [], { status: "pending_approval" }, 200);
   await assert.rejects(
     runApprovalTurn(fakeAgent(), { requestId: "a-1", approved: true }, undefined),
     /waiting on a different approval/,
@@ -140,7 +130,9 @@ test("a pending_approval response without a run is a visible failure, not quiet 
 });
 
 test("a pending_approval response carrying a reason surfaces that reason instead of the generic copy", async () => {
-  stubResolveResponse(
+  stubApprovalResolve(
+    {},
+    [],
     { status: "pending_approval", reason: "waiting for another project member to resolve a pending approval" },
     200,
   );

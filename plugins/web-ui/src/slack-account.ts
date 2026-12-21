@@ -4,7 +4,10 @@ import { ArrowUpRight, Check, Link2, UserRound } from "lucide";
 import { slackMark } from "./slack-mark";
 import { icon } from "./icons";
 import "./slack-account.css";
-import { withBase } from "./core-bridge";
+import { withBase } from "./core-fetch";
+import { errMessage } from "../../chassis/src/errors";
+import { reportHandledError } from "./browser-errors";
+import { returnToHost } from "./host-return";
 
 interface SlackAttempt {
   user: string;
@@ -15,9 +18,24 @@ interface SlackAttempt {
 
 let returnUrl: URL | null = null;
 
+const LINK_ERRORS: Record<string, string> = {
+  not_user: "Connect your personal Slack account, not a bot account.",
+  wrong_workspace: "Connect the Slack workspace where your company uses QM.",
+  workspace_unavailable:
+    "Slack access is authorized. Ask an administrator to finish installing the company bot, then check the connection again.",
+  member_unavailable:
+    "QM could not find your company Slack membership. Message the bot and try again, or ask your administrator for help.",
+  inactive_account: "An account is inactive. Ask your administrator for help.",
+  established_account:
+    "Your Slack identity already has connected services. Ask your administrator to combine these accounts so those connections are preserved.",
+  already_linked: "This Slack identity is connected to another QM account. Ask your administrator for help.",
+  link_unavailable: "QM could not check your Slack account just now. Try again in a moment.",
+  slack_link_failed: "These accounts need an administrator's help to connect. Your existing data has not been moved.",
+};
+
 export function captureSlackReturn(url: string): void {
   const parsed = new URL(url);
-  returnUrl = parsed.searchParams.has("slackReturn") ? parsed : null;
+  returnUrl = parsed.searchParams.has("slackReturn") || parsed.searchParams.has("slackLink") ? parsed : null;
 }
 
 export class SlackAccount extends LitElement {
@@ -28,9 +46,14 @@ export class SlackAccount extends LitElement {
     error: { state: true },
     connected: { state: true },
     label: { state: true },
+    checked: { state: true },
+    pending: { type: Boolean },
   };
   user = "";
   reply = false;
+  pending = false;
+  private checked = false;
+  private retry: ReturnType<typeof setTimeout> | undefined;
   private busy = false;
   private error = "";
   private connected = false;
@@ -50,6 +73,7 @@ export class SlackAccount extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    clearTimeout(this.retry);
     window.removeEventListener("focus", this.refreshStatus);
     document.removeEventListener("visibilitychange", this.refreshStatus);
   }
@@ -68,6 +92,13 @@ export class SlackAccount extends LitElement {
     } catch {
       this.attempt = null;
     }
+    this.checked = Boolean(state) || url.searchParams.get("connect") === "slack";
+    const refused = url.searchParams.get("slackLink");
+    if (refused) {
+      url.searchParams.delete("slackLink");
+      history.replaceState(history.state, "", url);
+      this.error = `Slack authorized, but your QM account was not linked. ${LINK_ERRORS[refused] ?? "Try again."}`;
+    }
     if (state) {
       const cancelled = url.searchParams.has("error");
       for (const key of ["slackReturn", "status", "error", "connectedAccountId"]) url.searchParams.delete(key);
@@ -83,7 +114,15 @@ export class SlackAccount extends LitElement {
         return;
       }
       void this.complete();
-    } else void this.status();
+    } else if (url.searchParams.get("connect") === "slack") {
+      url.searchParams.delete("connect");
+      history.replaceState(history.state, "", url);
+      void this.connect();
+    } else void this.status().then(() => this.returnLinked());
+  }
+
+  private returnLinked(): boolean {
+    return this.connected && returnToHost("slack-account");
   }
 
   private clearAttempt(): void {
@@ -97,13 +136,15 @@ export class SlackAccount extends LitElement {
         cache: "no-store",
         signal: AbortSignal.timeout(10_000),
       });
-      if (!response.ok) return;
+      if (!response.ok) throw new Error("Slack status unavailable");
       const result = await response.json();
       this.nativeOAuth = result.nativeOAuth === true;
       this.connected = result.connected === true;
       this.label = [result.user, result.workspace].filter(Boolean).join(" · ");
-    } catch {
-      return;
+      this.checked = true;
+    } catch (error) {
+      reportHandledError("slack_account_status", error);
+      if (this.isConnected && !this.checked) this.retry = setTimeout(this.refreshStatus, 3000);
     }
   }
 
@@ -112,8 +153,9 @@ export class SlackAccount extends LitElement {
     this.busy = true;
     this.error = "";
     try {
-      if (await openDesktopBrowser(withBase("/settings"))) return;
+      if (await openDesktopBrowser(withBase("/settings/connections?connect=slack"))) return;
       await this.status();
+      if (this.returnLinked()) return;
       if (this.nativeOAuth) {
         const response = await fetch(withBase("/api/connectors/slack/start"), {
           method: "POST",
@@ -156,7 +198,7 @@ export class SlackAccount extends LitElement {
       sessionStorage.setItem("qm-slack-account", JSON.stringify(this.attempt));
       location.assign(url.href);
     } catch (error) {
-      this.error = error instanceof Error ? error.message : "Could not connect Slack.";
+      this.error = errMessage(error, "Could not connect Slack.");
     } finally {
       this.busy = false;
     }
@@ -174,42 +216,57 @@ export class SlackAccount extends LitElement {
         signal: AbortSignal.timeout(45_000),
       });
       const result = await response.json();
-      if (!response.ok) throw Error(result.message ?? "Could not verify your Slack account. Try again.");
+      if (!response.ok)
+        throw Error(result.message ?? LINK_ERRORS[result.error] ?? "Could not verify your Slack account. Try again.");
       this.connected = true;
       this.label = [result.user, result.workspace].filter(Boolean).join(" · ");
       this.clearAttempt();
       this.dispatchEvent(new CustomEvent("slack-linked", { bubbles: true }));
+      this.returnLinked();
     } catch (error) {
-      this.error = error instanceof Error ? error.message : "Could not verify your Slack account.";
+      this.error = errMessage(error, "Could not verify your Slack account.");
     } finally {
       this.busy = false;
     }
   }
 
   protected render() {
+    const waiting = this.pending || !this.checked;
+    const [title, detail] = this.reply
+      ? [
+          "Connect your Slack account to reply",
+          "QM is in your Slack workspace, but your own account isn’t linked yet. Link it to send replies here as yourself.",
+        ]
+      : ["Link your Slack account", "Let QM search Slack and take action on your behalf."];
     return html`<section class="slack-account" aria-label="Your Slack account">
       ${
         this.connected && !this.reply
-          ? html`<div class="slack-connected" role="status">
-              ${icon(Check, 14)}<span>Your Slack account is linked${this.label ? ` · ${this.label}` : ""}</span>
-            </div>`
-          : html`<button class="welcome-slack" type="button" ?disabled=${this.busy} @click=${() => void this.connect()}>
+          ? html`<ul class="connection-connected" role="status" aria-label="Your Slack account">
+              <li>
+                <span class="connector-logo">${slackMark(20)}</span>
+                <span class="connection-connected-name"
+                  ><strong>Slack</strong>${this.label ? html`<small>${this.label}</small>` : nothing}</span
+                >
+                <span class="connection-connected-state">${icon(Check, 13)}Connected</span>
+              </li>
+            </ul>`
+          : html`<button
+              class=${waiting ? "welcome-slack pending" : "welcome-slack"}
+              type="button"
+              aria-busy=${waiting ? "true" : "false"}
+              ?disabled=${this.busy || waiting}
+              @click=${() => void this.connect()}
+            >
               <div class="slack-link-icon" aria-hidden="true">
                 <span class="slack-link-person">${icon(UserRound, 17)}</span>
                 <span class="slack-link-service">${slackMark(18)}</span>
                 <span class="slack-link-chain">${icon(Link2, 13)}</span>
               </div>
-              <span
-                ><strong>${this.busy ? "Linking Slack…" : "Link your Slack account"}</strong
-                ><small
-                  >${this.reply ? "Send replies here as yourself in Slack." : "Let QM search Slack and take action on your behalf."}</small
-                ></span
-              >
+              <span><strong>${this.busy ? "Linking Slack…" : title}</strong><small>${detail}</small></span>
               ${icon(ArrowUpRight, 16)}
             </button>`
       }
       ${this.error ? html`<p class="slack-account-error" role="alert">${this.error}</p>` : nothing}
-      ${this.attempt && !this.connected ? html`<button class="btn" type="button" ?disabled=${this.busy} @click=${() => void this.complete()}>Check connection</button>` : nothing}
     </section>`;
   }
 }

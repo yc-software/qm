@@ -1,12 +1,15 @@
 import { randomUUID } from "node:crypto";
-import type { Monitor } from "../types.ts";
-import { createMemoryMap, type DurableMap } from "../persistence/durable-map.ts";
+import type { Monitor } from "../triggers/types.ts";
+import type { DurableMap } from "../persistence/durable-map.ts";
 import {
   assertNoEscalation,
   buildTriggerBase,
   setTriggerEnabled,
   type CreateTriggerInput,
+  ownedBy,
 } from "../triggers/trigger-store.ts";
+import { claimThenBind } from "../tenants/claim.ts";
+import { currentTenant } from "../tenants/context.ts";
 
 interface CreateMonitorInput extends CreateTriggerInput {
   processId: string;
@@ -23,13 +26,31 @@ export interface MonitorStore {
   create(input: CreateMonitorInput): Promise<Monitor>;
   get(id: string): Promise<Monitor | null>;
   list(): Promise<Monitor[]>;
+  ownedBy(scopeId: string): Promise<Monitor[]>;
   enabled(): Promise<Monitor[]>;
+  claimEnabled(): Promise<Array<Monitor & { tenantId: string }>>;
   setEnabled(id: string, enabled: boolean): Promise<void>;
   delete(id: string): Promise<void>;
   deleteDefunct(now: number): Promise<number>;
   advance(id: string, fields: { cursor: number; tail?: string; firedAt?: number }): Promise<void>;
   update(id: string, fields: { instructions?: string; pattern?: string; cursor?: number }): Promise<void>;
   recordError(id: string, error: string): Promise<void>;
+}
+
+export async function armedWatches(
+  monitors: Pick<MonitorStore, "ownedBy">,
+  scopeId: string,
+  threadRefs: ReadonlySet<string>,
+  now: number,
+): Promise<Monitor[]> {
+  return (await monitors.ownedBy(scopeId)).filter(
+    (monitor) => monitor.enabled && threadRefs.has(monitor.threadRef) && monitor.expiresAt > now,
+  );
+}
+
+export function finalWakeMonitorId(fireKey: string | undefined): string | undefined {
+  const [kind, id, event] = fireKey?.split(":") ?? [];
+  return kind === "monitor" && (event === "exit" || event === "expired" || event === "lost") ? id : undefined;
 }
 
 const DEFUNCT_MONITOR_GRACE_MS = 7 * 24 * 60 * 60_000;
@@ -42,7 +63,7 @@ function defunctBefore(cutoff: number): (m: Monitor) => boolean {
   return (m) => !m.enabled && lastActivityAt(m) <= cutoff;
 }
 
-export function createMonitorStore(backing: DurableMap<Monitor> = createMemoryMap<Monitor>()): MonitorStore {
+export function createMonitorStore(backing: DurableMap<Monitor>): MonitorStore {
   return {
     async create(input) {
       assertNoEscalation(input);
@@ -62,8 +83,15 @@ export function createMonitorStore(backing: DurableMap<Monitor> = createMemoryMa
     },
     get: (id) => backing.get(id),
     list: () => backing.all(),
+    ownedBy: (scopeId) => ownedBy(backing, scopeId),
     async enabled() {
       return (await backing.all()).filter((m) => m.enabled);
+    },
+    async claimEnabled() {
+      const claimed = await claimThenBind(backing.claimTenants, async () =>
+        (await backing.all()).filter((m) => m.enabled).map((m) => ({ ...m, tenantId: currentTenant() })),
+      );
+      return claimed.flat();
     },
     setEnabled(id, enabled) {
       return setTriggerEnabled(backing, id, enabled);
@@ -71,16 +99,11 @@ export function createMonitorStore(backing: DurableMap<Monitor> = createMemoryMa
     delete: (id) => backing.delete(id),
     async deleteDefunct(now) {
       const isDefunct = defunctBefore(now - DEFUNCT_MONITOR_GRACE_MS);
-      let deleted = 0;
-      for (const m of (await backing.all()).filter(isDefunct)) {
-        if (backing.deleteIf) {
-          if (await backing.deleteIf(m.id, isDefunct)) deleted++;
-        } else {
-          await backing.delete(m.id);
-          deleted++;
-        }
-      }
-      return deleted;
+      const deleted = await claimThenBind(backing.claimTenants, async () => {
+        const defunct = (await backing.entries()).filter(([, m]) => isDefunct(m));
+        return Promise.all(defunct.map(([id]) => backing.deleteIf(id, isDefunct)));
+      });
+      return deleted.flat().filter(Boolean).length;
     },
     async advance(id, fields) {
       await backing.merge(id, {

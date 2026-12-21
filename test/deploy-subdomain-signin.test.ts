@@ -1,4 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { test } from "node:test";
+import { ownerUrl, TEST_TENANT } from "./support/test-tenant.ts";
+import { createPgPool } from "../src/persistence/pg-pool.ts";
+import { onTenantLoad } from "../src/tenants/cache.ts";
+import { loadTenantSettings } from "../src/tenants/settings.ts";
+import { bindBootTenant } from "../src/tenants/boot.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,14 +17,18 @@ import { createInsecureTestServer } from "../src/api/server.ts";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
-import { createDirectoryStore } from "../src/directory/directory-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
-import { createMemorySessionStore } from "../src/sessions/memory-session-store.ts";
 import { PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
 import { portalSession } from "../src/deploy/viewer-session.ts";
-import { scopeId } from "../src/types.ts";
+import { scopeId, personalScope } from "../src/types.ts";
 import type { FeatureFlagStore } from "../src/feature-flags.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
+import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
+import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
+import { testDatabaseUrl, testDeployBackings, testMap } from "./support/test-database.ts";
+import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
+import { orgId } from "../src/config.ts";
+import { testCore } from "./support/build-app.ts";
 
 let externalSharing = true;
 const externalSharingOn = { enabled: async () => externalSharing } as unknown as FeatureFlagStore;
@@ -27,17 +37,24 @@ const auditLog = { record() {}, events: async () => [], tail: async () => [] };
 const SESSION_SECRET = "portal-session-secret";
 const LOGIN_URL = "https://portal.example.com";
 
-function mintPortalSession(sub: string, expInSeconds = 3600, secret = SESSION_SECRET, appOnly?: true): string {
+function mintPortalSession(
+  sub: string,
+  expInSeconds = 3600,
+  secret = SESSION_SECRET,
+  appOnly?: true,
+  tenant?: string,
+): string {
   const key = createHmac("sha256", secret).update("portal.session.v1").digest();
   const now = Math.floor(Date.now() / 1000);
   const body = Buffer.from(
     JSON.stringify({
       k: "session",
       sub,
-      org: "acme",
+      org: orgId(),
       iat: now,
       exp: now + expInSeconds,
       ...(appOnly ? { appOnly } : {}),
+      ...(tenant ? { t: tenant } : {}),
     }),
   ).toString("base64url");
   const sig = createHmac("sha256", key).update(body).digest("base64url");
@@ -69,11 +86,28 @@ test("portalSession: verifies, and rejects tampering, expiry, wrong kind, wrong 
   assert.deepEqual(portalSession(undefined, SESSION_SECRET), null);
   assert.deepEqual(portalSession("portal_session=", SESSION_SECRET), null);
   const key = createHmac("sha256", SESSION_SECRET).update("portal.session.v1").digest();
-  const body = Buffer.from(
-    JSON.stringify({ k: "impersonate", sub: "eve", exp: Math.floor(Date.now() / 1000) + 60 }),
-  ).toString("base64url");
-  const sig = createHmac("sha256", key).update(body).digest("base64url");
-  assert.deepEqual(portalSession(`portal_session=${body}.${sig}`, SESSION_SECRET), null, "non-session claims");
+  const nowSec = Math.floor(Date.now() / 1000);
+  const okBase = { k: "session", sub: "alice@example.com", org: orgId(), iat: nowSec, exp: nowSec + 60 };
+  for (const bad of [
+    { k: "impersonate", sub: "eve", exp: nowSec + 60 },
+    { ...okBase, org: "other-org" },
+    { ...okBase, iat: 1 },
+    { ...okBase, t: "bad" },
+  ]) {
+    const b = Buffer.from(JSON.stringify(bad)).toString("base64url");
+    assert.equal(
+      portalSession(`portal_session=${b}.${createHmac("sha256", key).update(b).digest("base64url")}`, SESSION_SECRET),
+      null,
+    );
+  }
+  const tid = "00000000-0000-4000-8000-00000000000a";
+  assert.deepEqual(
+    portalSession(
+      `portal_session=${mintPortalSession("alice@example.com", 3600, SESSION_SECRET, undefined, tid)}`,
+      SESSION_SECRET,
+    ),
+    { sub: "alice@example.com", appOnly: false, t: tid },
+  );
 });
 
 test("forwarded app hosts fail closed before core routes when gateway configuration is absent", async () => {
@@ -82,7 +116,10 @@ test("forwarded app hosts fail closed before core routes when gateway configurat
     { deployAppsDomain: "apps.example.com" },
     { deployAppsDomain: "apps.example.com", deployGateSecret: "gate" },
   ]) {
-    const server = createInsecureTestServer({} as Parameters<typeof createInsecureTestServer>[0], config);
+    const server = createInsecureTestServer({} as Parameters<typeof createInsecureTestServer>[0], {
+      ...testCore(),
+      ...config,
+    });
     server.listen(0);
     try {
       const result = await httpGet((server.address() as AddressInfo).port, "/healthz", {
@@ -112,10 +149,14 @@ function httpGet(
   });
 }
 
-test("app sign-in uses the configured trusted entry and preserves the app return address", async () => {
+test("app sign-in uses the configured entry, or the portal handoff when multitenant, keeping the return address", async () => {
   const server = createInsecureTestServer(
-    { getDeployment: async () => null } as unknown as Parameters<typeof createInsecureTestServer>[0],
     {
+      tenantFor: async () => TEST_TENANT,
+      getApp: async () => null,
+    } as unknown as Parameters<typeof createInsecureTestServer>[0],
+    {
+      ...testCore(),
       deployAppsDomain: "apps.example.com",
       deployGateSecret: "gate",
       deployAppsSessionSecret: SESSION_SECRET,
@@ -125,16 +166,19 @@ test("app sign-in uses the configured trusted entry and preserves the app return
   );
   server.listen(0);
   try {
-    const result = await httpGet((server.address() as AddressInfo).port, "/counter?x=1", {
-      Host: "counter.apps.example.com",
-      Accept: "text/html",
-    });
-    assert.equal(result.status, 302);
-    const redirect = new URL(result.headers.location as string);
-    assert.equal(redirect.origin, LOGIN_URL);
-    assert.equal(redirect.pathname, "/auth/trusted/login");
-    assert.equal(redirect.searchParams.get("returnTo"), "https://counter.apps.example.com/counter?x=1&dpl_signin=1");
+    const back = encodeURIComponent("https://counter.apps.example.com/counter?x=1&dpl_signin=1");
+    const signIn = async () =>
+      (
+        await httpGet((server.address() as AddressInfo).port, "/counter?x=1", {
+          Host: "counter.apps.example.com",
+          Accept: "text/html",
+        })
+      ).headers.location;
+    assert.equal(await signIn(), `${LOGIN_URL}/auth/trusted/login?returnTo=${back}`);
+    await bindBootTenant(async () => undefined);
+    assert.equal(await signIn(), `${LOGIN_URL}/auth/host?to=${back}`);
   } finally {
+    await bindBootTenant(async () => TEST_TENANT);
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
@@ -172,7 +216,8 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
   upstream.listen(0);
   const upstreamPort = (upstream.address() as AddressInfo).port;
 
-  const deployStore = createDeployStore();
+  const backings = testDeployBackings();
+  const deployStore = createDeployStore(backings);
   const deploy = createDeployService({
     ...singleProcessDeps(),
     externalSharingAllowed: async () => true,
@@ -183,15 +228,15 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
       destroy: async () => {},
     },
     auditLog,
-    acl: createAclStore(),
+    acl: createAclStore(createPostgresGrantStore(testDatabaseUrl())),
     deployDir: mkdtempSync(join(tmpdir(), "signin-")),
   });
   const app = createApp({
     deploy,
-    acl: createAclStore(),
-    directory: createDirectoryStore(),
-    sessions: createMemorySessionStore(),
-    identity: createIdentityService(),
+    acl: createAclStore(createPostgresGrantStore(testDatabaseUrl())),
+    directory: createPostgresDirectoryStore(testDatabaseUrl()),
+    sessions: createPostgresSessionStore(backings.databaseUrl),
+    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
   } as unknown as Parameters<typeof createApp>[0]);
   await app.deploy({
     ownerScopeId: scopeId("personal", "alice@example.com"),
@@ -205,6 +250,7 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
     deliveries.push(input);
   };
   const server = createInsecureTestServer(app, {
+    ...testCore(),
     featureFlags: externalSharingOn,
     deployAppsDomain: "apps.example.com",
     deployGateSecret: "gate-secret",
@@ -235,7 +281,7 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
     assert.equal(xhr.status, 401, "a non-HTML request never gets a login redirect");
     assert.match(xhr.body, /loginUrl/, "…but is told where sign-in lives");
 
-    await app.setDeploymentPublic("mysite", true, { createdBy: "alice@example.com" });
+    await app.setAppPublic("mysite", true, { createdBy: "alice@example.com", signOff: async () => true });
     const publicVisitor = await httpGet(port, "/consultants?x=1", { Host: host, Accept: "text/html,*/*" });
     assert.equal(publicVisitor.status, 200, "a public app is reachable without a portal session");
     assert.equal(publicVisitor.body, "UPSTREAM OK");
@@ -259,7 +305,7 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
     const lockedXhr = await httpGet(port, "/api/data", { Host: host, Accept: "application/json" });
     assert.equal(lockedXhr.status, 401);
     externalSharing = true;
-    await app.setDeploymentPublic("mysite", false, { createdBy: "alice@example.com" });
+    await app.setAppPublic("mysite", false, { createdBy: "alice@example.com", signOff: async () => true });
 
     const backFromLogin = await httpGet(port, "/consultants?x=1&dpl_signin=1", {
       Host: host,
@@ -276,6 +322,14 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
     });
     assert.equal(owner.status, 200, "the signed-in owner reaches the app with no capability link");
     assert.equal(owner.body, "UPSTREAM OK");
+    const sealedFor = (tenant: string) =>
+      httpGet(port, "/consultants?x=1", {
+        Host: host,
+        Accept: "text/html",
+        Cookie: `portal_session=${mintPortalSession("alice@example.com", 3600, SESSION_SECRET, undefined, tenant)}`,
+      });
+    assert.equal((await sealedFor(TEST_TENANT)).status, 200, "a session sealed for this tenant reaches the app");
+    assert.equal((await sealedFor(randomUUID())).status, 404, "a session sealed for another tenant does not");
     assert.equal(upstreamCookie, undefined, "the portal session cookie never reaches the app");
     assert.equal(upstreamUrl, "/consultants?x=1", "the app sees the clean URL");
     for (const origin of ["https://sibling.apps.example.com", "https://portal.example.com", "null"]) {
@@ -342,9 +396,9 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
     assert.deepEqual(deliveries[0]!.destination, {
       type: "principal",
       target: "alice@example.com",
-      audienceScopeId: "personal:alice@example.com",
+      audienceScopeId: personalScope("alice@example.com"),
       onBehalfOf: "mallory@example.com",
-      deploymentAccess: { deploymentId: (await app.getDeployment("mysite"))!.id, requesterId: "mallory@example.com" },
+      deploymentAccess: { deploymentId: (await app.getApp("mysite"))!.id, requesterId: "mallory@example.com" },
     });
 
     const signedOutAsk = await httpPost(port, "/__claw__/request-access", { Host: host });
@@ -373,12 +427,13 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
 test("org-wide app access admits only signed-in org members", async () => {
   const upstream = createHttpServer((_req, res) => res.end("UPSTREAM OK"));
   upstream.listen(0);
-  const acl = createAclStore();
-  const identity = createIdentityService();
+  const backings = testDeployBackings();
+  const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
+  const identity = createIdentityService(testMap(), { externalMembers: testMap() });
   const deploy = createDeployService({
     ...singleProcessDeps(),
     externalSharingAllowed: async () => false,
-    deployStore: createDeployStore(),
+    deployStore: createDeployStore(backings),
     provider: {
       profile: { managedScaleToZero: false },
       apply: async () => ({ host: "127.0.0.1", port: (upstream.address() as AddressInfo).port }),
@@ -391,8 +446,8 @@ test("org-wide app access admits only signed-in org members", async () => {
   const app = createApp({
     deploy,
     acl,
-    directory: createDirectoryStore(),
-    sessions: createMemorySessionStore(),
+    directory: createPostgresDirectoryStore(testDatabaseUrl()),
+    sessions: createPostgresSessionStore(backings.databaseUrl),
     identity,
   } as unknown as Parameters<typeof createApp>[0]);
   const d = await app.deploy({
@@ -403,6 +458,7 @@ test("org-wide app access admits only signed-in org members", async () => {
     name: "teamsite",
   });
   const server = createInsecureTestServer(app, {
+    ...testCore(),
     featureFlags: { enabled: async () => false } as unknown as FeatureFlagStore,
     identity,
     deployAppsDomain: "apps.example.com",
@@ -412,30 +468,53 @@ test("org-wide app access admits only signed-in org members", async () => {
   });
   server.listen(0);
   const port = (server.address() as AddressInfo).port;
+  const owner = createPgPool(ownerUrl(backings.databaseUrl).toString());
+  const appPool = createPgPool(backings.databaseUrl);
+  const stopLoad = onTenantLoad(() => loadTenantSettings(appPool));
   const visit = (cookieFor?: string, appOnly?: true) =>
     httpGet(port, "/", {
-      Host: "teamsite.apps.example.com",
+      Host: "orgsite-teamsite.apps.example.com",
       Accept: "application/json",
       ...(cookieFor ? { Cookie: `portal_session=${mintPortalSession(cookieFor, 3600, SESSION_SECRET, appOnly)}` } : {}),
     });
   try {
+    await owner.q(`UPDATE tenants SET settings = settings || '{"handle":"orgsite"}'::jsonb WHERE id = $1`, [
+      TEST_TENANT,
+    ]);
     assert.equal((await visit("bob@example.com")).status, 403, "restricted: a signed-in member without a grant");
-    await app.shareDeployment(d.id, scopeId("org", "acme"), "read", { createdBy: "alice@example.com" });
+    await app.shareApp(d.id, scopeId("org", "acme"), "read", { createdBy: "alice@example.com" });
     assert.equal((await visit()).status, 401, "org access still requires sign-in");
     assert.equal((await visit("bob@example.com")).status, 200, "any signed-in org member can open it");
     assert.equal((await visit("guest@partner.test", true)).status, 403, "an app-only outside session is not the org");
     await identity.deactivate("carol@example.com", "directory-sync");
     assert.equal((await visit("carol@example.com")).status, 403, "someone who left the org is not the org");
-    await app.shareDeployment(d.id, scopeId("org", "acme"), null, { createdBy: "alice@example.com" });
+    await app.shareApp(d.id, scopeId("org", "acme"), null, { createdBy: "alice@example.com" });
     assert.equal((await visit("bob@example.com")).status, 403, "back to restricted closes it");
+    const hostTenant = `SELECT qm_tenant_for_app_host($1)::text AS tenant`;
+    assert.deepEqual(await owner.q(hostTenant, ["orgsite-teamsite"]), [{ tenant: TEST_TENANT }]);
+    assert.deepEqual(await owner.q(hostTenant, ["teamsite"]), [{ tenant: TEST_TENANT }]);
+    await owner.q(`UPDATE tenants SET settings = settings - 'handle' WHERE id = $1`, [TEST_TENANT]);
+    assert.deepEqual(
+      await owner.q(hostTenant, ["teamsite"]),
+      [{ tenant: TEST_TENANT }],
+      "an app name owned by one company keeps its legacy app host",
+    );
+    assert.deepEqual(await owner.q(hostTenant, ["nosuchsite"]), [{ tenant: null }]);
+    assert.deepEqual(await owner.q(hostTenant, ["orgsite-teamsite"]), [{ tenant: null }]);
   } finally {
+    await owner.q(`UPDATE tenants SET settings = settings - 'handle' WHERE id = $1`, [TEST_TENANT]);
+    stopLoad();
+    await owner.close();
+    await appPool.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await new Promise<void>((resolve) => upstream.close(() => resolve()));
   }
 });
 
 test("subdomain ingress: without the session config the domain has no door — a 503, not a bounce", async () => {
-  const deployStore = createDeployStore();
+  const backings = testDeployBackings();
+  const site = `nosession${randomUUID().slice(0, 8)}`;
+  const deployStore = createDeployStore(backings);
   const deploy = createDeployService({
     ...singleProcessDeps(),
     externalSharingAllowed: async () => true,
@@ -446,24 +525,25 @@ test("subdomain ingress: without the session config the domain has no door — a
       destroy: async () => {},
     },
     auditLog,
-    acl: createAclStore(),
+    acl: createAclStore(createPostgresGrantStore(testDatabaseUrl())),
     deployDir: mkdtempSync(join(tmpdir(), "signin-off-")),
   });
   const app = createApp({
     deploy,
-    acl: createAclStore(),
-    directory: createDirectoryStore(),
-    sessions: createMemorySessionStore(),
-    identity: createIdentityService(),
+    acl: createAclStore(createPostgresGrantStore(testDatabaseUrl())),
+    directory: createPostgresDirectoryStore(testDatabaseUrl()),
+    sessions: createPostgresSessionStore(backings.databaseUrl),
+    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
   } as unknown as Parameters<typeof createApp>[0]);
   await app.deploy({
     ownerScopeId: scopeId("personal", "alice@example.com"),
     createdBy: "alice@example.com",
     entrypoint: "x",
     files: [],
-    name: "mysite",
+    name: site,
   });
   const server = createInsecureTestServer(app, {
+    ...testCore(),
     featureFlags: externalSharingOn,
     deployAppsDomain: "apps.example.com",
     deployGateSecret: "gate-secret",
@@ -472,7 +552,7 @@ test("subdomain ingress: without the session config the domain has no door — a
   const port = (server.address() as AddressInfo).port;
   try {
     const r = await httpGet(port, "/", {
-      Host: "mysite.apps.example.com",
+      Host: `${site}.apps.example.com`,
       Accept: "text/html",
       Cookie: `portal_session=${mintPortalSession("alice@example.com")}`,
     });

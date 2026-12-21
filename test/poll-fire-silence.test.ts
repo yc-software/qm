@@ -22,14 +22,16 @@ function monitorFire(text: string, channel: string, root: string, fireKey: strin
     actor: { externalId: "U1" },
     conversation: { kind: "channel", threadRef: `ch:${channel}:${root}`, channelRef: channel },
     text,
-    triggered: true,
+    origin: {
+      kind: "automation",
+      destination: {
+        type: "slack",
+        target: `slack:${channel}:${root}`,
+        audienceScopeId: scopeId("channel", channel),
+      },
+    },
     surfaceTools: true,
     addressed: true,
-    triggerDestination: {
-      type: "slack",
-      target: `slack:${channel}:${root}`,
-      audienceScopeId: scopeId("channel", channel),
-    },
     idempotencyKey: fireKey,
     async: false,
   };
@@ -106,7 +108,7 @@ test("interactive mention: the first-block ack still posts immediately (unchange
       },
       deliveryTarget: "slack:C-live:900.1",
       text: "!preamble On it — checking.",
-      liveActor: true,
+      origin: { kind: "human" },
       async: true,
     });
     const deadline = Date.now() + 5_000;
@@ -116,6 +118,26 @@ test("interactive mention: the first-block ack still posts immediately (unchange
       if (!ack) await sleep(50);
     }
     assert.ok(ack, "a person is waiting: the ack still posts mid-turn");
+  } finally {
+    await built.runtime.stop();
+  }
+});
+
+test("a meeting check-in may end silently because it asks for an optional reply, not because it counts as a poll fire", async () => {
+  const built = freshApp();
+  built.runtime.start();
+  try {
+    const checkIn = (threadRef: string, replyOptional: boolean): TurnRequest => ({
+      surface: "meeting",
+      actor: { externalId: "U1" },
+      conversation: { kind: "dm", threadRef },
+      text: "!preamble-then-quiet Nothing worth flagging.",
+      origin: { kind: "automation" },
+      ...(replyOptional ? { replyOptional: true } : {}),
+      async: false,
+    });
+    assert.equal((await built.app.turn(checkIn("web:U1:meeting-a", true))).status, "silent");
+    assert.equal((await built.app.turn(checkIn("web:U1:meeting-b", false))).status, "ok");
   } finally {
     await built.runtime.stop();
   }

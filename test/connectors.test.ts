@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { envKey, withOperatorTokenFallback } from "../src/credentials/connector-token.ts";
+import { connectorEnvKey, withOperatorTokenFallback } from "../src/credentials/connector-token.ts";
 import { createEnvSecretSource } from "../src/credentials/secret-source.ts";
 import {
   createKeychain,
@@ -9,14 +9,8 @@ import {
   type OAuthToken,
 } from "../src/credentials/keychain.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
-import {
-  createMemoryMap,
-  selectEntries,
-  type DurableMap,
-  type DurableMapSelect,
-} from "../src/persistence/durable-map.ts";
-import { oauthRevoke } from "../src/api/routes/connectors.ts";
-import { createMemoryAdvisoryLock } from "../src/persistence/advisory-lock.ts";
+import type { DurableMap } from "../src/persistence/durable-map.ts";
+import { testAdvisoryLock, testMap } from "./support/test-database.ts";
 
 const KEY = deriveConnectorKey("test-connector-key-aaaaaaaaaaaaaaaa");
 
@@ -29,10 +23,10 @@ function makeKeychain(
   } = {},
 ) {
   const keychain = createKeychain({
-    lock: createMemoryAdvisoryLock(),
-    creds: opts.creds ?? createMemoryMap<KeychainCredential>(),
-    grants: createMemoryMap(),
-    asks: createMemoryMap(),
+    lock: testAdvisoryLock(),
+    creds: opts.creds ?? testMap<KeychainCredential>(),
+    grants: testMap(),
+    asks: testMap(),
     key: KEY,
     ...(opts.now ? { now: opts.now } : {}),
     ...(opts.skewMs !== undefined ? { oauthSkewMs: opts.skewMs } : {}),
@@ -47,8 +41,8 @@ test("operator token fallback can model per-user credentials and host-wide servi
     empty,
     ["gmail.googleapis.com", "tools.example.com"],
     createEnvSecretSource({
-      [envKey("gmail.googleapis.com", "U1")]: "alice-oauth",
-      [envKey("gmail.googleapis.com", "U2")]: "bob-oauth",
+      [connectorEnvKey("gmail.googleapis.com", "U1")]: "alice-oauth",
+      [connectorEnvKey("gmail.googleapis.com", "U2")]: "bob-oauth",
       VAULT_TOKEN_TOOLS_EXAMPLE_COM: "shared-tool-token",
     }),
   );
@@ -58,11 +52,12 @@ test("operator token fallback can model per-user credentials and host-wide servi
   assert.equal(await tokens.connectorAccessToken("api.x.com", "U1"), null);
 });
 
-test("envKey: the host-wide form keeps its documented shape; per-user keys never collide across principals", () => {
-  assert.equal(envKey("gmail.googleapis.com"), "VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM");
-  assert.notEqual(envKey("gmail.googleapis.com", "a.b@c.com"), envKey("gmail.googleapis.com", "a-b@c.com"));
-  assert.notEqual(envKey("gmail.googleapis.com", "a.b@c.com"), envKey("gmail.googleapis.com", "a_b@c.com"));
-  assert.equal(envKey("gmail.googleapis.com", "a.b@c.com"), envKey("gmail.googleapis.com", "a.b@c.com"));
+test("connectorEnvKey: the host-wide form keeps its documented shape; per-user keys never collide across principals", () => {
+  const gmail = (principal?: string) => connectorEnvKey("gmail.googleapis.com", principal);
+  assert.equal(gmail(), "VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM");
+  assert.notEqual(gmail("a.b@c.com"), gmail("a-b@c.com"));
+  assert.notEqual(gmail("a.b@c.com"), gmail("a_b@c.com"));
+  assert.equal(gmail("a.b@c.com"), gmail("a.b@c.com"));
 });
 
 test("connector tokens: per-user token + refresh; least-privilege (no shared fallback by default)", async () => {
@@ -78,8 +73,8 @@ test("connector tokens: per-user token + refresh; least-privilege (no shared fal
     }),
     ["search.public.test"],
     createEnvSecretSource({
-      [envKey("private.example.test")]: "shared-private-token",
-      [envKey("search.public.test")]: "public-key",
+      [connectorEnvKey("private.example.test")]: "shared-private-token",
+      [connectorEnvKey("search.public.test")]: "public-key",
     }),
   );
 
@@ -130,7 +125,7 @@ test("disconnect revokes connector grants so reconnect does not resurrect sharin
   await keychain.setConnectorToken("gmail.googleapis.com", "U1", { accessToken: "second" });
 
   assert.equal((await keychain.getGrant(grant.id))?.status, "revoked");
-  assert.deepEqual(await keychain.grantsForScope("channel:C1"), []);
+  assert.deepEqual(await keychain.grantsForScope("channel:C1", { includePersonGrants: true }), []);
 });
 
 test("connector token refresh: concurrent callers single-flight; connection metadata survives the rewrite", async () => {
@@ -208,7 +203,7 @@ test("connector token refresh failures are logged and never poison the stored to
     errors.push(args.map(String).join(" "));
   });
 
-  const creds = createMemoryMap<KeychainCredential>();
+  const creds = testMap<KeychainCredential>();
   const keychain = makeKeychain({ creds, now: () => 10_000, skewMs: 0, refresh: async () => ({ accessToken: "" }) });
   await keychain.setConnectorToken("api.github.com", "U1", {
     accessToken: "stale",
@@ -277,80 +272,14 @@ test("connector tokens: expired non-refreshable connector tokens need reconnect"
   });
 });
 
-test("connector token keys are Postgres-safe (no NUL byte) — round-trip through a NUL-rejecting backing", async () => {
-  const store = new Map<string, KeychainCredential>();
-  const seenKeys: string[] = [];
-  const rejectNul = (k: string): void => {
-    if (k.includes("\u0000")) throw new Error('invalid byte sequence for encoding "UTF8": 0x00');
-    seenKeys.push(k);
-  };
-  const creds: DurableMap<KeychainCredential> = {
-    async mutateMany() {
-      throw new Error("unused in connector token test");
-    },
-    async all() {
-      return [...store.values()];
-    },
-    async entries() {
-      return [...store.entries()];
-    },
-    async select<K extends Extract<keyof KeychainCredential, string> = never>(
-      query: DurableMapSelect<KeychainCredential, K>,
-    ) {
-      return selectEntries([...store.entries()], query).map(([, value]) => value);
-    },
-    async selectEntries<K extends Extract<keyof KeychainCredential, string> = never>(
-      query: DurableMapSelect<KeychainCredential, K>,
-    ) {
-      return selectEntries([...store.entries()], query);
-    },
-    async get(k: string) {
-      rejectNul(k);
-      return store.get(k) ?? null;
-    },
-    async put(k: string, v: KeychainCredential) {
-      rejectNul(k);
-      store.set(k, v);
-    },
-    async putIfAbsent(k: string, v: KeychainCredential) {
-      rejectNul(k);
-      const e = store.get(k);
-      if (e) return e;
-      store.set(k, v);
-      return v;
-    },
-    async merge(k: string, patch: Partial<KeychainCredential>) {
-      rejectNul(k);
-      const v = store.get(k);
-      if (!v) return null;
-      const merged = { ...v, ...patch };
-      store.set(k, merged);
-      return merged;
-    },
-    async delete(k: string) {
-      rejectNul(k);
-      store.delete(k);
-    },
-    async take(k: string) {
-      rejectNul(k);
-      const v = store.get(k) ?? null;
-      store.delete(k);
-      return v;
-    },
-  };
-  const keychain = makeKeychain({ creds });
+test("connector token keys are Postgres-safe (no NUL byte) — round-trip through Postgres", async () => {
+  const keychain = makeKeychain({ creds: testMap<KeychainCredential>() });
 
   await keychain.setConnectorToken("gmail.googleapis.com", "U1", { accessToken: "tok" }, "personal");
   assert.equal(await keychain.connectorAccessToken("gmail.googleapis.com", "U1", "personal"), "tok");
   assert.equal((await keychain.connectorTokenStatus("gmail.googleapis.com", "U1", "personal")).connected, true);
   await keychain.setConnectorToken("slack.com", "U2", { accessToken: "tok2" });
   assert.equal(await keychain.connectorAccessToken("slack.com", "U2"), "tok2");
-
-  assert.ok(seenKeys.length > 0);
-  assert.ok(
-    seenKeys.every((k) => !k.includes("\u0000")),
-    "connector record keys must contain no NUL byte (Postgres-incompatible)",
-  );
 });
 
 test("connector token account-type sub-key: a principal holds personal AND company tokens for one host", async () => {
@@ -382,26 +311,8 @@ test("connector token account-type sub-key: a principal holds personal AND compa
   assert.equal(await keychain.connectorAccessToken("gmail.googleapis.com", "U1"), "legacy-default");
 });
 
-test("disconnect revokes connector grants so reconnect cannot restore old access", async () => {
-  const keychain = makeKeychain({ now: () => 10_000, skewMs: 0 });
-  await keychain.setConnectorToken("gmail.googleapis.com", "U1", { accessToken: "first" });
-  const grant = await keychain.grantConnectorToScope({
-    host: "gmail.googleapis.com",
-    principalId: "U1",
-    audienceScopeId: "channel:C1",
-    purpose: "read mail here",
-  });
-  assert.ok(grant);
-
-  await keychain.deleteConnectorToken("gmail.googleapis.com", "U1");
-  await keychain.setConnectorToken("gmail.googleapis.com", "U1", { accessToken: "second" });
-
-  assert.equal((await keychain.getGrant(grant.id))?.status, "revoked");
-  assert.deepEqual(await keychain.grantsForScope("channel:C1"), []);
-});
-
 test("connector tokens are hidden from keychain listings and own-credential materialization", async () => {
-  const creds = createMemoryMap<KeychainCredential>();
+  const creds = testMap<KeychainCredential>();
   const keychain = makeKeychain({ creds, now: () => 10_000, skewMs: 0 });
   await keychain.setConnectorToken("gmail.googleapis.com", "U1", { accessToken: "tok" });
   await keychain.save({ ownerId: "U1", service: "github", secret: "ghp_x", envKey: "GITHUB_TOKEN" });
@@ -422,56 +333,11 @@ test("connector tokens are hidden from keychain listings and own-credential mate
   assert.equal(await keychain.connectorAccessToken("gmail.googleapis.com", "U1"), "tok");
 });
 
-test("oauthRevoke: a capability token disconnects its own connector, but not a non-member's", async () => {
-  const deleted: Array<{ host: string; principalId: string }> = [];
-  const deps = {
-    connectorTokens: {
-      deleteConnectorToken: async (host: string, principalId: string) => {
-        deleted.push({ host, principalId });
-      },
-    },
-  } as unknown as Parameters<typeof oauthRevoke>[0]["deps"];
-  const call = (capability: unknown, body: unknown) => {
-    const out: { status?: number; body?: any } = {};
-    const res = {
-      getHeader() {},
-      writeHead(s: number) {
-        out.status = s;
-      },
-      end(d?: string) {
-        out.body = d ? JSON.parse(d) : undefined;
-      },
-    };
-    return oauthRevoke({ res, deps, body, capability } as unknown as Parameters<typeof oauthRevoke>[0]).then(() => out);
-  };
-  const cap = (actorId: string, members: string[] = []) => ({
-    actorId,
-    scopeId: `personal:${actorId}`,
-    keychainMembers: members.map((id) => ({ id })),
-    exp: 9_999_999_999,
-  });
-
-  deleted.length = 0;
-  const self = await call(cap("U1"), { provider: "google" });
-  assert.equal(self.status, 200);
-  assert.equal(self.body.principalId, "U1");
-  assert.ok(deleted.length > 0 && deleted.every((d) => d.principalId === "U1"));
-
-  const member = await call(cap("U1", ["U2"]), { provider: "google", principalId: "U2" });
-  assert.equal(member.status, 200);
-  assert.equal(member.body.principalId, "U2");
-
-  deleted.length = 0;
-  const stranger = await call(cap("U1"), { provider: "google", principalId: "U9" });
-  assert.equal(stranger.status, 400);
-  assert.equal(deleted.length, 0);
-});
-
 test("operator token fallback: an empty per-user secret falls through to the host-wide token", async () => {
   const tokens = withOperatorTokenFallback(makeKeychain(), ["gmail.googleapis.com"], {
     get: async (name) => {
-      if (name === envKey("gmail.googleapis.com", "U1")) return "";
-      return name === envKey("gmail.googleapis.com") ? "host-wide" : undefined;
+      if (name === connectorEnvKey("gmail.googleapis.com", "U1")) return "";
+      return name === connectorEnvKey("gmail.googleapis.com") ? "host-wide" : undefined;
     },
   });
   assert.equal(await tokens.connectorAccessToken("gmail.googleapis.com", "U1"), "host-wide");

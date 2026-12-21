@@ -1,16 +1,19 @@
 import { cleanupFailedProvision } from "./sandbox.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash, randomUUID } from "node:crypto";
-import type { WorkspaceLayer } from "../types.ts";
-import type { WorkspaceStore } from "../workspace/workspace-store.ts";
+import { createHash } from "node:crypto";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createKeyedQueue } from "../util/async.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
-import { nonInteractiveShellPrefix, DROPPED_PROXY_ENV } from "./sandbox-env.ts";
+import {
+  nonInteractiveShellPrefix,
+  inPreferredShell,
+  turnEnv,
+  LINK_DEV_FD_IF_MISSING,
+  WORKSPACE_BASENAME,
+} from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
-import { materializeRoLayers } from "./ro-layers.ts";
 import { createLayerToolInstaller } from "./layer-tool-install.ts";
 import type { LayerInstallFile } from "../deployment/load-layer.ts";
 import {
@@ -25,7 +28,7 @@ import {
   ephemeralCredLinkPaths,
   type CredentialPathSpec,
 } from "../credentials/resident-paths.ts";
-import { killableScript, killScript } from "./exec-kill.ts";
+import { runAbortable } from "./exec-kill.ts";
 import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import { sandboxScopeName } from "./exec-sandbox-base.ts";
 import {
@@ -43,12 +46,10 @@ import type {
   Sandbox,
   SandboxHandle,
   TeardownOptions,
+  ImageFor,
 } from "./sandbox.ts";
 
 const DEFAULT_HOME_DIR = "/root";
-const WORKSPACE_BASENAME = "workspace";
-const RO_LAYERS_TAR = ".ro-layers.tar";
-const RO_LAYERS_MANIFEST = ".ro-layers.manifest";
 const DEFAULT_IDLE_PAUSE_SEC = 15 * 60;
 const DEFAULT_KEEP_WARM_SEC = 3600;
 const DEFAULT_RETENTION_SEC = 30 * 24 * 3600;
@@ -105,6 +106,7 @@ export function createConfigEpochResolver(
 }
 
 export interface SuperserveSandboxOptions extends BlobStagingOptions {
+  imageFor?: ImageFor;
   client: SuperserveClient;
   namePrefix?: string;
   defaultTimeoutSec?: number;
@@ -134,7 +136,7 @@ const pinnedSandbox = new AsyncLocalStorage<string>();
 const isConflict = (err: unknown): boolean =>
   typeof err === "object" && err !== null && (err as { statusCode?: unknown }).statusCode === 409;
 
-export function createSuperserveSandbox(workspace: WorkspaceStore, opts: SuperserveSandboxOptions): Sandbox {
+export function createSuperserveSandbox(opts: SuperserveSandboxOptions): Sandbox {
   const client = opts.client;
   const prefix = opts.namePrefix ?? "qm";
   const defaultTimeoutSec = opts.defaultTimeoutSec ?? 600;
@@ -172,21 +174,22 @@ export function createSuperserveSandbox(workspace: WorkspaceStore, opts: Superse
       [...(value?.denyOut ?? [])].map((rule) => rule.trim()).sort(),
     ]);
   const appliedNetwork = normalizedNetwork(adoptedNetwork);
-  const egressTag = createHash("sha256")
-    .update(JSON.stringify([[...(adoptedNetwork.allowOut ?? [])].sort(), [...(adoptedNetwork.denyOut ?? [])].sort()]))
-    .digest("hex")
-    .slice(0, 16);
+  const egressTag = createHash("sha256").update(appliedNetwork).digest("hex").slice(0, 16);
 
   const configEpoch = async (): Promise<number> =>
     typeof opts.configEpoch === "function" ? opts.configEpoch() : opts.configEpoch;
+  const stampedEpochCurrent = async (metadata: Record<string, string>): Promise<boolean> =>
+    Number(metadata[SUPERSERVE_METADATA.epoch] ?? 0) <= (await configEpoch());
   void configEpoch().catch(swallowAs("superserve-sandbox: claim config generation", undefined));
-  const scopeMetadata = async (name: string): Promise<Record<string, string>> => ({
+  const templateFor = async (scope: string): Promise<string | undefined> =>
+    (await opts.imageFor?.(scope)) ?? opts.template;
+  const scopeMetadata = async (name: string, template = opts.template): Promise<Record<string, string>> => ({
     [SUPERSERVE_METADATA.epoch]: String(await configEpoch()),
     [SUPERSERVE_METADATA.scope]: name,
     [SUPERSERVE_METADATA.prefix]: prefix,
     [SUPERSERVE_METADATA.kind]: "scope",
     [SUPERSERVE_METADATA.egress]: egressTag,
-    ...(opts.template ? { [SUPERSERVE_METADATA.template]: opts.template } : {}),
+    ...(template ? { [SUPERSERVE_METADATA.template]: template } : {}),
   });
 
   const scopeFilter = (name: string): Record<string, string> => ({ [SUPERSERVE_METADATA.scope]: name });
@@ -231,7 +234,7 @@ export function createSuperserveSandbox(workspace: WorkspaceStore, opts: Superse
     if (!live.current) return false;
     try {
       const info = await client.info(live.session.id, scopeFilter(name));
-      live.current = Number(info.metadata[SUPERSERVE_METADATA.epoch] ?? 0) <= (await configEpoch());
+      live.current = await stampedEpochCurrent(info.metadata);
       return live.current;
     } catch (err) {
       if (!(err instanceof SuperserveSandboxGoneError)) throw err;
@@ -245,12 +248,7 @@ export function createSuperserveSandbox(workspace: WorkspaceStore, opts: Superse
   }
 
   async function forget(scope: string, sandboxId: string): Promise<void> {
-    if (store.deleteIf) {
-      await store.deleteIf(scope, (record) => record.sandboxId === sandboxId);
-      return;
-    }
-    const stored = await store.get(scope);
-    if (stored?.sandboxId === sandboxId) await store.delete(scope);
+    await store.deleteIf(scope, (record) => record.sandboxId === sandboxId);
   }
 
   async function reconnect(
@@ -259,11 +257,12 @@ export function createSuperserveSandbox(workspace: WorkspaceStore, opts: Superse
     sandboxId: string,
   ): Promise<{ session: SuperserveSession; current: boolean }> {
     const info = await client.info(sandboxId, scopeFilter(name));
-    const stampedEpoch = Number(info.metadata[SUPERSERVE_METADATA.epoch] ?? 0);
-    if (stampedEpoch > (await configEpoch())) return { session: await client.connect(sandboxId), current: false };
-    if (opts.template && info.metadata[SUPERSERVE_METADATA.template] !== opts.template) {
+    if (!(await stampedEpochCurrent(info.metadata)))
+      return { session: await client.connect(sandboxId), current: false };
+    const template = await templateFor(scope);
+    if (template && info.metadata[SUPERSERVE_METADATA.template] !== template) {
       await client.kill(sandboxId);
-      const message = `sandbox ${sandboxId} was built from template ${info.metadata[SUPERSERVE_METADATA.template] ?? "unknown"}, not ${opts.template}; it was destroyed and the next provision creates a replacement`;
+      const message = `sandbox ${sandboxId} was built from template ${info.metadata[SUPERSERVE_METADATA.template] ?? "unknown"}, not ${template}; it was destroyed and the next provision creates a replacement`;
       reportError("sandbox_template", "template_changed", message, scope);
       throw new SuperserveSandboxGoneError(sandboxId, message);
     }
@@ -278,7 +277,7 @@ export function createSuperserveSandbox(workspace: WorkspaceStore, opts: Superse
       await client.update(sandboxId, {
         timeoutSeconds: Math.max(info.timeoutSeconds ?? 0, idlePauseSec),
         autoDeleteSeconds: retentionSec,
-        metadata: { ...info.metadata, ...(await scopeMetadata(info.name)) },
+        metadata: { ...info.metadata, ...(await scopeMetadata(info.name, template)) },
         ...(stale ? { network: adoptedNetwork } : {}),
       });
     } catch (err) {
@@ -314,7 +313,7 @@ export function createSuperserveSandbox(workspace: WorkspaceStore, opts: Superse
       try {
         const info = await client.info(cached.session.id, scopeFilter(name));
         if (normalizedNetwork(info.network) === appliedNetwork) {
-          cached.current = Number(info.metadata[SUPERSERVE_METADATA.epoch] ?? 0) <= (await configEpoch());
+          cached.current = await stampedEpochCurrent(info.metadata);
           return { live: cached, coldStart: false };
         }
         dropLive(name, cached.session.id);
@@ -349,10 +348,11 @@ export function createSuperserveSandbox(workspace: WorkspaceStore, opts: Superse
     }
 
     onStatus?.("Creating the sandbox…");
+    const template = await templateFor(scope);
     const session = await client.create({
       name,
-      metadata: await scopeMetadata(name),
-      ...(opts.template ? { template: opts.template } : {}),
+      metadata: await scopeMetadata(name, template),
+      ...(template ? { template } : {}),
       timeoutSeconds: idlePauseSec,
       autoDeleteSeconds: retentionSec,
       ...(network ? { network } : {}),
@@ -552,11 +552,9 @@ export function createSuperserveSandbox(workspace: WorkspaceStore, opts: Superse
     ...guardHandleOps(execFileOps),
     ...(blobStaging ? guardHandleOps(blobStaging) : {}),
 
-    async provision(layers: WorkspaceLayer[], provOpts?: ProvisionOptions): Promise<SandboxHandle> {
+    async provision(scope: string, provOpts?: ProvisionOptions): Promise<SandboxHandle> {
       return pinnedSandbox.exit(async () => {
         const scratch = provOpts?.scratch;
-        const writable = layers.find((l) => l.mode === "rw") ?? layers[0];
-        const scope = writable?.scopeId ?? "default";
         let pendingHandle: SandboxHandle | undefined;
         const provisionAndPrepare = async (): Promise<SandboxHandle> => {
           let name: string;
@@ -571,9 +569,7 @@ export function createSuperserveSandbox(workspace: WorkspaceStore, opts: Superse
           const homeDir = configuredHome;
           const workspaceDir = workspaceDirOf(homeDir);
           const providerSandboxId = liveByName.get(name)?.session.id;
-          const env = Object.fromEntries(
-            Object.entries(provOpts?.env ?? {}).filter(([k]) => !DROPPED_PROXY_ENV.has(k)),
-          );
+          const env = turnEnv(undefined, provOpts);
           const handle: SandboxHandle = {
             id: name,
             rootDir: workspaceDir,
@@ -588,20 +584,13 @@ export function createSuperserveSandbox(workspace: WorkspaceStore, opts: Superse
             assertCurrent(handle);
             if (!(await ownsGuest(name))) return handle;
             const credLinks = scratch ? "" : ` && ${ephemeralCredLinkScript(homeDir, opts.credentialPaths ?? [])}`;
-            const prep = await execRaw(name, `mkdir -p ${shq(workspaceDir)}${credLinks}`, PREP_TIMEOUT_SEC);
+            const prep = await execRaw(
+              name,
+              `mkdir -p ${shq(workspaceDir)}${credLinks}${LINK_DEV_FD_IF_MISSING}`,
+              PREP_TIMEOUT_SEC,
+            );
             if (prep.code !== 0)
               throw new Error(`superserve provision prep failed: ${(prep.stderr || prep.stdout).slice(0, 200)}`);
-            await materializeRoLayers(
-              workspace,
-              layers,
-              handle,
-              {
-                readFile: (h, rel) => sandbox.readFile(h, rel),
-                writeFileBytes: (h, rel, data) => sandbox.writeFileBytes(h, rel, data),
-                exec: (script, t) => execRaw(name, script, t),
-              },
-              { manifest: RO_LAYERS_MANIFEST, tar: RO_LAYERS_TAR, label: "superserve" },
-            );
             if (installLayerTools)
               await installLayerTools({
                 exec: (script, t) => execRaw(name, script, t),
@@ -629,23 +618,14 @@ export function createSuperserveSandbox(workspace: WorkspaceStore, opts: Superse
         const exports = Object.entries(handle.env ?? {})
           .map(([k, v]) => `export ${k}=${shq(v)}`)
           .join("; ");
-        const script = `${nonInteractiveShellPrefix()}${exports ? exports + "; " : ""}cd ${shq(handle.rootDir)} || exit 1; ${command}`;
-        const signal = execOpts?.signal;
-        if (!signal) return execRaw(handle.id, script, timeoutSec);
-        const killUid = randomUUID();
-        const fireKill = () => {
-          execRaw(handle.id, killScript(killUid), 15).catch(
-            swallowAs("superserve-sandbox: kill in-flight exec", undefined),
-          );
-        };
-        signal.throwIfAborted();
-        const onAbort = () => fireKill();
-        signal.addEventListener("abort", onAbort, { once: true });
-        try {
-          return await execRaw(handle.id, killableScript(script, killUid), timeoutSec);
-        } finally {
-          signal.removeEventListener("abort", onAbort);
-        }
+        const script = `${nonInteractiveShellPrefix()}${exports ? exports + "; " : ""}cd ${shq(handle.rootDir)} || exit 1; ${inPreferredShell(command)}`;
+        return runAbortable(
+          execOpts?.signal,
+          script,
+          (s) => execRaw(handle.id, s, timeoutSec),
+          (s) => execRaw(handle.id, s, 15),
+          "superserve-sandbox",
+        );
       });
     },
 
@@ -754,7 +734,7 @@ export function createSuperserveSandbox(workspace: WorkspaceStore, opts: Superse
     return advisoryLock.withLock(lockKey(scope), async () => {
       try {
         const info = await client.info(live.session.id, scopeFilter(name));
-        live.current = Number(info.metadata[SUPERSERVE_METADATA.epoch] ?? 0) <= (await configEpoch());
+        live.current = await stampedEpochCurrent(info.metadata);
         if (!live.current) return;
         await live.session.update({ timeoutSeconds: tdOpts?.keepWarm ? keepWarmSec : idlePauseSec });
       } catch (err) {

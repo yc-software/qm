@@ -1,7 +1,8 @@
+import { testTenant } from "./support/test-tenant.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createToolContext, type ToolContextDeps } from "../src/tools/primitives.ts";
-import { scopeId, type WorkspaceLayer } from "../src/types.ts";
+import { scopeId } from "../src/types.ts";
 import type { ExecOptions, ExecResult, Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
 
 const handle: SandboxHandle = { id: "h", rootDir: "/workspace" };
@@ -19,15 +20,15 @@ function recordingSandbox(): { sandbox: Sandbox; lastOpts: () => ExecOptions | u
 
 function ctxFor(sandbox: Sandbox, extra: Partial<ToolContextDeps> = {}) {
   const scope = scopeId("personal", "U1");
-  const layers: WorkspaceLayer[] = [{ scopeId: scope, mountPath: "", mode: "rw" }];
   return createToolContext({
+    tenant: testTenant,
     sandbox,
     provision: async () => handle,
-    layers,
+    writableScopeId: scope,
+    readOnlyScopeIds: [],
     commandPolicy: () => ({ mode: "denylist", rules: [] }),
     authorizeCommand: () => false,
     grantedHandles: [],
-    workspace: {} as never,
     deploy: {} as never,
     acl: {} as never,
     createdBy: "U1",
@@ -93,4 +94,21 @@ test("no timeout and no signal → no opts override leaks; a signal alone still 
   const signal = new AbortController().signal;
   await ctx.execute("echo hi", { signal });
   assert.deepEqual(lastOpts(), { signal });
+});
+
+test("oversized execute output logs a warning without truncating or leaking output", async (t) => {
+  const warns: string[] = [];
+  t.mock.method(console, "warn", (line: string) => warns.push(line));
+  const big = "secret-marker-" + "x".repeat(1_000_000);
+  const sandbox = {
+    async run(): Promise<ExecResult> {
+      return { stdout: big, stderr: "", code: 0, timedOut: false };
+    },
+  } as unknown as Sandbox;
+  const ctx = ctxFor(sandbox, { provision: async () => ({ ...handle, backend: "e2b" }) });
+  const res = await ctx.execute("echo big");
+  assert.equal(res.stdout.length, big.length);
+  assert.equal(warns.length, 1);
+  assert.match(warns[0]!, /^\[execute\] slow or large output bytes=1000014 maskMs=\d+ sandbox=h backend=e2b$/);
+  assert.ok(!warns[0]!.includes("secret-marker"));
 });

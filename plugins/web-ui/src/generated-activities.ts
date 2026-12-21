@@ -1,7 +1,8 @@
 import { parseSuggestedActivities, type SuggestedActivity } from "../../chassis/src/suggested-activities.ts";
-import { api } from "./core-bridge";
+import { api } from "./core-fetch";
 import { swallowAs } from "../../chassis/src/errors.ts";
 import type { Me } from "./shell-state";
+import { sleep } from "./core-bridge";
 
 const REFRESH_DEBOUNCE_MS = 3_000;
 const requests = new WeakMap<Me, { until: number; pending: Promise<void> }>();
@@ -28,7 +29,7 @@ export function loadGeneratedActivities(me: Me, onChange?: () => void, refresh =
       me.suggestedActivities = parseSuggestedActivities(JSON.stringify(response.activities));
       onChange?.();
       if (!response.pending) return;
-      await new Promise((resolve) => setTimeout(resolve, 10_000));
+      await sleep(10_000);
     }
     request.until = 0;
   })().catch(swallowAs("web-ui: load generated activities", undefined));

@@ -1,5 +1,8 @@
+import type { Tenant } from "../tenants/context.ts";
 import type { AdminToolAccess } from "./admin.ts";
-import { parkedOutputKey, type ToolOutputStore } from "../sessions/tool-output.ts";
+import type { SelfApiCall } from "./self-api.ts";
+import type { SideChatSourceEdit } from "../core/side-chat-edit.ts";
+import { parkedOutputKey, TOOL_OUTPUT_RETENTION_DAYS, type ToolOutputStore } from "../sessions/tool-output.ts";
 import { rankedSkills } from "../skills/materialize.ts";
 import type { SkillResolution } from "../skills/skill-store.ts";
 import {
@@ -7,17 +10,18 @@ import {
   processCredentialFiles,
   type ExecutionFileCredential,
 } from "../credentials/execute-files.ts";
-import type { MemoryCaptureMetadata } from "../memory/facts.ts";
 import { disclosedMemory } from "../memory/disclosure.ts";
+import { lookupText } from "../memory/mcp-memory-provider.ts";
 import { MaskedExecutionError, executionSecretEnv, createExactSecretValueMasker } from "../security/secret-masking.ts";
 import { withAbort, withTimeout } from "../util/async.ts";
-import type { RuntimeRequest, RuntimeResult } from "../harness/runtime-types.ts";
-import { readContextFile } from "../resolution/context-files.ts";
-import { type TurnContext } from "../resolution/turn-context.ts";
+import type { RuntimeRequest, RuntimeResult } from "../agent/runtime-types.ts";
+import { readContextFile, type SharedFileErrorCode } from "../resolution/context-files.ts";
+import type { TurnContext } from "../resolution/turn-context.ts";
 import { canReadNotebook, readNotebook, searchNotebooks } from "../memory/cross-scope.ts";
 import type { SandboxAccessPlan, SandboxResource, SandboxResources } from "../sandbox/sandbox-resources.ts";
-import { join } from "node:path";
-import { workspacePathOf } from "../sandbox/exec-file-ops.ts";
+import { posix } from "node:path";
+import { posixJoin, workspacePathOf } from "../sandbox/exec-file-ops.ts";
+import { shq } from "../util/shell.ts";
 import { DROPPED_PROXY_ENV } from "../sandbox/sandbox-env.ts";
 import { interpolateSplitEnv } from "../deployment/deployment-layer.ts";
 import type { CredentialPathSpec } from "../credentials/resident-paths.ts";
@@ -25,24 +29,23 @@ import type { ComputerStatus, ExecResult, Sandbox, SandboxHandle } from "../sand
 import { CapabilityUnsupportedError, hasParentPathSegment, supportsAgentComputerExport } from "../sandbox/sandbox.ts";
 import type {
   ApprovalGrantModes,
+  ApprovalGrantOffer,
   ClientToolResult,
   CommandPolicy,
   CommandRule,
   ConversationKind,
+  DesktopInstallation,
   GrantedHandle,
   Permission,
   Principal,
   ScopeId,
-  WorkspaceLayer,
 } from "../types.ts";
-import { parseScopeId, scopeId } from "../types.ts";
+import { isRecallRoom, parseScopeId, scopeId } from "../types.ts";
 import { type PublishAudienceKind } from "../resolution/publish-audience.ts";
-import type { WorkspaceStore } from "../workspace/workspace-store.ts";
-import type { BotPolicy } from "../surface-cache/channel-policy-store.ts";
-import type { GapPhase, GapWork } from "../sessions/session-store.ts";
+import type { TriggerBot } from "../surface-cache/channel-policy-store.ts";
 import type { SessionSyscalls } from "../sessions/session-syscalls.ts";
+import { carriesPersonAuthority } from "../api/artifact-share.ts";
 import { evaluateCommandWithLayer } from "../policy/command-policy.ts";
-import { createNullLedger, type ToolLedger } from "../runs/tool-ledger.ts";
 import { waitForClientResult, type RunSignalStore } from "../runs/run-signal-store.ts";
 import type {
   BackgroundCredentials,
@@ -54,18 +57,42 @@ import type {
   BackgroundJobSummary,
 } from "../connectors/background-exec-broker.ts";
 import type { MonitorBroker, BackgroundWatchResult, BackgroundUnwatchResult } from "../monitors/monitor-broker.ts";
-import { deploymentEntrypoint, type DeployService, type DeployFile } from "../deploy/deploy-service.ts";
-import { publicUrlOf } from "../deploy/deploy-store.ts";
+import { appEntrypoint, type DeployService, type DeployFile, type ExpectedApp } from "../deploy/deploy-service.ts";
+import { appUrlOf, isPublicApp } from "../deploy/deploy-store.ts";
 import { carriesGitMetadata } from "../deploy/deploy-fs.ts";
+import { approvalMemory, readApprovalPolicy } from "../auto-pilot/approval-policy.ts";
+import { createAutoPilot, type AutoPilot, type AutoPilotTurn } from "../auto-pilot/service.ts";
+import type { LiveEditSaved } from "../deploy/live-edits.ts";
+import { createAppFiles, type AppFiles } from "./app-files.ts";
 import type { AclStore } from "../acl/acl-store.ts";
 import type { AuditLog } from "../audit/audit-log.ts";
-import { TURN_FILES_DIR, type OutboundFile } from "../core/attachments.ts";
+import type { OutboundFile } from "../core/attachments.ts";
 import { errMessage, withCleanup } from "../util/errors.ts";
+import { tracePhase } from "../../plugins/chassis/src/error-reporting.ts";
+import { quotedData, trimTrailingSlashes, tryDecodeUtf8 } from "../util/text.ts";
 import type { FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
-import { MEMORY_FILE, type MemoryEdit, type MemoryService } from "../memory/memory-service.ts";
-import type { McpToolService } from "../mcp/mcp-tool-service.ts";
-import type { ReachResolution } from "../resolution/scope-reach.ts";
+import { renderFacts } from "../memory/facts.ts";
+import {
+  MEMORY_FILE,
+  readMemoryNotebook,
+  turnAuthority,
+  type MemoryEdit,
+  type MemoryService,
+} from "../memory/memory-service.ts";
+import { brainRefused, providerRef } from "../memory/provider-router.ts";
+import {
+  forgetFacts,
+  problemLine,
+  withProviders,
+  writeFacts,
+  type MemoryForget,
+  type MemoryProviderProblem,
+  type MemoryWrite,
+  type OutcomeReport,
+} from "../memory/provider-outcome.ts";
+import type { McpToolDescriptor, McpToolService } from "../mcp/mcp-tool-service.ts";
+import type { ConnectorSource } from "../surfaces/contract.ts";
 import type {
   ControlService,
   CronCreateRequest,
@@ -79,12 +106,16 @@ import type {
   ControlErr,
 } from "../api/control-service.ts";
 import type { ShareArtifactRequest, ShareArtifactResult } from "../api/artifact-share.ts";
-import type { Cron, Webhook } from "../types.ts";
+import { inTurnSignOff, signOffForget } from "./sign-off.ts";
+import type { Cron, Webhook } from "../triggers/types.ts";
+import type { WebhookPatch } from "../webhooks/webhook-store.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import type { VisibleCron } from "../api/app.ts";
 import { createPlaygroundArtifact, type PlaygroundArtifact } from "../playgrounds/playground.ts";
+import { DESKTOP_UNAVAILABLE_TEXT, type DesktopCall } from "../surfaces/desktop-calls.ts";
 
 export interface PublishInput {
+  expected?: ExpectedApp;
   dir?: string;
   entrypoint?: string;
   name?: string;
@@ -93,6 +124,7 @@ export interface PublishInput {
   rollbackTo?: number;
   alwaysOn?: boolean;
   embedAncestors?: string[];
+  thumbnail?: string;
   public?: boolean;
   share?: Array<{ scope: ScopeId; permission: Permission }>;
   sandboxId?: string;
@@ -117,6 +149,7 @@ interface PublishResult {
   alwaysOn?: boolean;
   embedAncestors?: string[];
   public?: boolean;
+  liveEdit?: LiveEditSaved;
 }
 
 export class NeedsApproval extends Error {
@@ -126,6 +159,7 @@ export class NeedsApproval extends Error {
   matched?: string;
   approvalKey?: string;
   grantModes?: ApprovalGrantModes;
+  grant?: ApprovalGrantOffer;
   constructor(
     command: string,
     reason: string,
@@ -133,6 +167,7 @@ export class NeedsApproval extends Error {
     matched?: string,
     approvalKey?: string,
     grantModes?: ApprovalGrantModes,
+    grant?: ApprovalGrantOffer,
   ) {
     super(`command requires approval: ${command}`);
     this.name = "NeedsApproval";
@@ -142,6 +177,7 @@ export class NeedsApproval extends Error {
     this.matched = matched;
     this.approvalKey = approvalKey;
     this.grantModes = grantModes;
+    this.grant = grant;
   }
 }
 
@@ -157,6 +193,8 @@ interface ReadResult {
   sourceScopeId: ScopeId | null;
   shared?: true;
   outsideWorkspace?: true;
+  error?: string;
+  errorCode?: SharedFileErrorCode;
 }
 
 export interface SkillResult {
@@ -166,14 +204,11 @@ export interface SkillResult {
   packDir?: string;
 }
 
-interface ReachedProvenance {
-  scopeId: ScopeId;
-  label: string;
-}
-
 export interface CommandCredential {
   handle: string;
+  grantScope?: ScopeId;
   scratchOnly?: boolean;
+  github?: boolean;
   env?: Array<{ key: string; value: string; secret?: boolean }>;
   resolve?: () => Promise<{
     commit?: () => Promise<void>;
@@ -195,32 +230,40 @@ export type AttachResult = { ok: true; files: AttachedFileMeta[]; staged: number
 export type AttachFiles = (files: readonly OutboundFile[], sandboxId?: string) => Promise<AttachResult>;
 
 export interface ToolContext extends SurfaceToolDeps {
-  installSharedCanvas?: (fileId: string) => Promise<string | null>;
+  autoPilot?: AutoPilot;
+  withdrawApproval?: (card: string) => Promise<{ withdrawn: string[] }>;
+  editSideChatSource?: SideChatSourceEdit;
   admin?: AdminToolAccess;
+  selfApi?: SelfApiCall;
   runtime?(request: RuntimeRequest, signal?: AbortSignal): Promise<RuntimeResult>;
   attach: AttachFiles;
   sessionSyscalls?: SessionSyscalls;
-  /** True when a person's own message started this turn (not a cron, webhook, ambient or delegated wake). */
   humanTurn?: boolean;
   toolOutput?: Pick<ToolOutputStore, "inlineTokens" | "save">;
-  commandCredentialHandles?: readonly string[];
+  scratchAvailable: boolean;
   execute(
     command: string,
     opts?: {
       timeoutSeconds?: number;
       sandboxId?: string;
       scratch?: boolean;
-      reachTarget?: string;
       signal?: AbortSignal;
       credentials?: string[];
     },
-  ): Promise<ExecResult & { reached?: ReachedProvenance; scratchReroute?: boolean }>;
+  ): Promise<ExecResult & { scratchReroute?: boolean }>;
   sandboxResources?(
     action: "list" | "create" | "default" | "retire",
-    input?: { backend?: string; name?: string; sandboxId?: string | null },
+    input?: {
+      backend?: string;
+      name?: string;
+      sandboxId?: string | null;
+      memoryGb?: number;
+      image?: string;
+      persona?: boolean;
+    },
   ): Promise<unknown>;
   computerStatus(sandboxId?: string): Promise<ComputerStatus>;
-  restartComputer(sandboxId?: string): Promise<void>;
+  restartComputer(sandboxId?: string, memoryGb?: number): Promise<void>;
   read(path: string, signal?: AbortSignal, sandboxId?: string): Promise<ReadResult>;
   listSkills(
     query?: string,
@@ -238,23 +281,43 @@ export interface ToolContext extends SurfaceToolDeps {
   ): Promise<SkillResult>;
   write(path: string, data: string, sandboxId?: string): Promise<void>;
   publish(input: PublishInput): Promise<PublishResult>;
-  setDeploymentPublic(id: string, isPublic: boolean): Promise<{ id: string; name?: string; public: boolean }>;
+  appFiles?: AppFiles;
+  setAppPublic(id: string, isPublic: boolean): Promise<{ id: string; name?: string; public: boolean }>;
   createPlayground(input: { title: string; html: string }): Promise<PlaygroundArtifact>;
-  memorySearch(q: string, limit?: number, scope?: ScopeId): Promise<string[] | null>;
+  memorySearch(
+    q: string,
+    limit?: number,
+    scope?: ScopeId,
+  ): Promise<{ hits: string[]; replayHits?: string[]; problems: MemoryProviderProblem[] } | null>;
   memoryRead(scope?: ScopeId): Promise<string | null>;
-  memoryAdd(facts: string[]): Promise<number | null>;
+  memoryAdd(facts: string[]): Promise<MemoryWrite | null>;
   memoryEdit(edits: MemoryEdit[]): Promise<true | null>;
-  memoryDelete(ids: string[]): Promise<true | null>;
+  memoryDelete(ids: string[], callId: string): Promise<MemoryForget | null>;
   history(q: string, limit?: number): Promise<string[]>;
   historyOpen(seq: number): Promise<string | null>;
-  callMcpTool(name: string, args: Record<string, unknown>, approval?: string): Promise<string>;
+  callMcpTool(
+    name: string,
+    args: Record<string, unknown>,
+    approval?: string,
+    onToolsChanged?: () => void,
+  ): Promise<string>;
+  mcpTools(): Promise<McpToolDescriptor[] | undefined>;
+  lookupBrain(
+    brain: string,
+    tool: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+    shared?: { scope: ScopeId; sourceId: string; endpoint: string },
+  ): Promise<string>;
   mcpToolNeedsApproval(name: string, args: Record<string, unknown>): Promise<boolean>;
   awaitClientResult(
     callId: string,
     timeoutMs: number,
     signal?: AbortSignal,
     toolName?: string,
+    args?: unknown,
   ): Promise<ClientToolResult | "timeout" | "cancelled">;
+  desktopInstallation?(machine?: string): Promise<DesktopInstallation | undefined>;
   backgroundStart(
     command: string,
     opts: { purpose: string; ttlSeconds?: number; sandboxId?: string; credentials?: string[] },
@@ -273,7 +336,7 @@ export interface ToolContext extends SurfaceToolDeps {
   backgroundUnwatch(monitorId: string): Promise<BackgroundUnwatchResult>;
   cronCreate(req: CronCreateRequest): Promise<CronCreateResult | ControlUnavailable>;
   cronList(): Promise<{ crons: Cron[]; visible: VisibleCron[] } | ControlUnavailable>;
-  cronGet(id: string): Promise<ControlOk<{ cron: Cron }> | ControlErr<"not_found" | "forbidden"> | ControlUnavailable>;
+  cronGet(id: string): Promise<Awaited<ReturnType<ControlService["getCron"]>> | ControlUnavailable>;
   cronRuns(
     id: string,
     req?: CronRunsRequest,
@@ -319,7 +382,7 @@ export interface ToolContext extends SurfaceToolDeps {
   ): Promise<ControlOk<Record<never, never>> | ControlErr<"not_found" | "forbidden"> | ControlUnavailable>;
   webhookUpdate(
     id: string,
-    action: string,
+    patch: WebhookPatch,
   ): Promise<
     ControlOk<{ webhook: Webhook }> | ControlErr<"not_found" | "forbidden" | "bad_request"> | ControlUnavailable
   >;
@@ -384,6 +447,8 @@ export interface SurfacePostResult {
   message?: string;
   matched?: string;
   attachments?: PostedFileMeta[];
+  ts?: string;
+  notes?: string[];
 }
 
 interface SurfaceReadResult {
@@ -415,23 +480,14 @@ export interface SurfaceSearchResult {
   message?: string;
 }
 
-interface SurfaceMembersResult {
-  ok: boolean;
-  members?: Array<{ displayName: string }>;
-  message?: string;
-}
-
-interface SurfaceFileResult {
-  ok: boolean;
-  content?: string;
-  name?: string;
-  sizeBytes?: number;
-  contentType?: string;
-  message?: string;
-}
-
 type SurfaceStandingOrderResult =
-  | { ok: true; orders: string; bots?: Record<string, BotPolicy>; ambientEnabled?: boolean }
+  | {
+      ok: true;
+      orders: string;
+      bots?: Record<string, TriggerBot>;
+      otherBots?: Array<{ id: string; name?: string }>;
+      ambientEnabled?: boolean;
+    }
   | { ok: false; message: string };
 
 export interface SurfaceToolDeps {
@@ -453,12 +509,10 @@ export interface SurfaceToolDeps {
   readThread(opts?: { limit?: number }): Promise<SurfaceReadResult>;
   whatsNew(opts?: { since?: string }): Promise<SurfaceWhatsNewResult>;
   search(query: string, opts?: SurfaceSearchToolOpts): Promise<SurfaceSearchResult>;
-  readMembers(): Promise<SurfaceMembersResult>;
-  readFile(ref: string): Promise<SurfaceFileResult>;
   getStandingOrder(): Promise<SurfaceStandingOrderResult>;
   setStandingOrder(
     orders: string | undefined,
-    bots?: Record<string, BotPolicy>,
+    bots?: Record<string, boolean>,
     ambientEnabled?: boolean | null,
     expectedOrders?: string,
   ): Promise<SurfaceStandingOrderResult>;
@@ -476,9 +530,10 @@ export const CONTROL_UNAVAILABLE: ControlUnavailable = {
 };
 
 export interface ToolContextDeps {
-  desktopClientId?: string;
+  tenant: Tenant;
+  desktopCall?: DesktopCall | undefined;
   admin?: AdminToolAccess;
-  installSharedCanvas?: (fileId: string) => Promise<string | null>;
+  selfApi?: SelfApiCall;
   sandbox: Sandbox;
   commandCredentials?: readonly CommandCredential[];
   resolveCommandCredentials?: (handles: readonly string[]) => Promise<readonly CommandCredential[]>;
@@ -490,26 +545,30 @@ export interface ToolContextDeps {
     authorize?: (access: SandboxAccessPlan) => void,
   ) => Promise<SandboxHandle>;
   accessSandboxResource?: (id: string) => Promise<SandboxAccessPlan>;
+  usableSandboxResources?: (records: readonly SandboxResource[]) => Promise<SandboxResource[]>;
+  defaultComputer?: () => Promise<SandboxResource | undefined>;
+  boundSandboxId?: string;
+  workdir?: string;
   listSkills?: (source?: string) => Promise<SkillResolution[]>;
   useSkill?: (name: string, path: string, sandboxId?: string, source?: string) => Promise<SkillResult>;
-  reach?: {
-    resolveChannel(query: string): Promise<ReachResolution>;
-    provisionFor(scopeId: ScopeId): Promise<SandboxHandle>;
-  };
-  layers: WorkspaceLayer[];
+  writableScopeId: ScopeId;
+  readOnlyScopeIds: ScopeId[];
+  personaScopeId?: ScopeId;
   commandPolicy: () => CommandPolicy;
   layerCommandRules?: () => readonly CommandRule[];
   authorizeCommand: (command: string, approvalKey?: string, exactApprovalKey?: boolean) => boolean;
+  restoreCommand?: (command: string) => void;
   grantedHandles: GrantedHandle[];
-  context?: TurnContext;
+  context?: Pick<TurnContext, "memory" | "readFile" | "liveFiles" | "searchMemory" | "readMemory" | "shownRoomSources">;
   sandboxResources?: SandboxResources;
   invalidateProvision?: () => void;
-  workspace: WorkspaceStore;
   deploy: DeployService;
+  editingApp?: string;
   acl: AclStore;
   files?: FileArtifactStore;
   auditLog?: AuditLog;
   createdBy: string;
+  botActor?: boolean;
   publicWebUrl?: string;
   publishContext?: {
     conversationKind: ConversationKind;
@@ -521,9 +580,13 @@ export interface ToolContextDeps {
   config?: ScopedConfigStore;
   memory?: MemoryService;
   memoryScopeId?: ScopeId;
-  memoryCaptureMetadata?: () => MemoryCaptureMetadata;
-  memoryAccess?: { write?: ScopeId; read: ScopeId[] };
+  memoryAccess?: { write?: ScopeId; orgWrite?: ScopeId; read: ScopeId[]; notebookOnly?: true };
   mcp?: McpToolService;
+  mcpTools?: () => Promise<McpToolDescriptor[] | undefined>;
+  audienceScopeId?: ScopeId;
+  actAsActor?: boolean;
+  messageId?: string;
+  mcpSource?: ConnectorSource;
   sessionHistory?: {
     search(q: string, limit?: number): Promise<string[]>;
     open(seq: number): Promise<string | null>;
@@ -535,22 +598,22 @@ export interface ToolContextDeps {
   };
   execTimeoutMs?: number;
   execTimeoutCeilingMs?: number;
-  ledger?: ToolLedger;
   signals?: RunSignalStore;
   runId?: string;
-  attempt?: number;
   backgroundBroker?: BackgroundExecBroker;
   monitorBroker?: MonitorBroker;
-  onGapWork?: (work: GapWork) => void;
   control?: ControlService;
   controlClaims?: CapabilityClaims;
+  inInternalRoom?: () => Promise<boolean>;
   webhookPublicUrl?: string;
   surface?: SurfaceToolDeps;
   attach?: AttachFiles;
   sessionSyscalls?: SessionSyscalls;
   humanTurn?: boolean;
+  personAuthority?: boolean;
   toolOutput?: ToolOutputStore;
   sessionId?: string;
+  autoPilot?: Pick<AutoPilotTurn, "store" | "ask">;
 }
 
 const scratchOnlyHandles = (credentials: readonly CommandCredential[]): string =>
@@ -560,23 +623,25 @@ const scratchOnlyHandles = (credentials: readonly CommandCredential[]): string =
     .join(", ");
 
 export function createToolContext(deps: ToolContextDeps): ToolContext {
-  const writableScopeId = deps.layers.find((l) => l.mode === "rw")?.scopeId ?? null;
+  const inWorkdir = (handle: SandboxHandle, command: string): string =>
+    deps.workdir ? `cd ${shq(posixJoin(handle.rootDir, deps.workdir))} || exit 1\n${command}` : command;
+  const { writableScopeId } = deps;
   const memory =
     deps.context?.memory ??
     (deps.memory
       ? disclosedMemory(deps.memory, {
           actor: { id: deps.createdBy, type: "internal" },
-          targetScope: writableScopeId ?? `personal:${deps.createdBy}`,
+          targetScope: writableScopeId,
           nativeScopes: [
-            ...deps.layers.map((layer) => layer.scopeId),
+            writableScopeId,
+            ...deps.readOnlyScopeIds,
             ...(deps.memoryAccess?.read ?? []).filter((scope) => scope.startsWith("org:")),
           ],
           audience: deps.publishContext?.publishMembers ?? [{ id: deps.createdBy, type: "internal" }],
           open: false,
+          ...(deps.memoryAccess?.notebookOnly ? { notebookOnly: true } : {}),
         })
       : undefined);
-  const fallbackMounts = deps.layers.filter((l) => l.mode === "ro" && l.mountPath);
-  const persistExclude = [...fallbackMounts.map((mount) => mount.mountPath!), TURN_FILES_DIR];
 
   const accessSandbox = async (id: string): Promise<SandboxAccessPlan> => {
     if (!deps.sandboxResources || !deps.accessSandboxResource) throw new Error("sandbox inventory unavailable");
@@ -590,12 +655,11 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     handle: SandboxHandle;
     resource?: SandboxResource;
     crossScope: boolean;
-    durableRef: (path: string) => string;
   }> => {
     if (id === undefined) {
       const handle = await deps.provision();
       const resource = handle.resourceId ? await deps.sandboxResources?.get(handle.resourceId) : undefined;
-      return { handle, ...(resource ? { resource } : {}), crossScope: false, durableRef: (path) => path };
+      return { handle, ...(resource ? { resource } : {}), crossScope: false };
     }
     let access = await accessSandbox(id);
     if (!deps.provisionResource) throw new Error("sandbox inventory unavailable");
@@ -603,32 +667,40 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       access = current;
     });
     const resource = access.resource;
-    const fallback = writableScopeId ? await deps.sandboxResources!.resolve(writableScopeId) : null;
-    const durableRef =
-      fallback?.id === resource.id ? (path: string) => path : (path: string) => `sandbox-files/${resource.id}/${path}`;
-    return { handle, resource, crossScope: access.crossScope, durableRef };
+    return { handle, resource, crossScope: access.crossScope };
   };
 
-  const authorizeExecution = (command: string, access?: SandboxAccessPlan, policy = deps.commandPolicy()): void => {
+  const refuseForeignCredentials = (access: SandboxAccessPlan, requested: readonly CommandCredential[]): void => {
+    if (access.crossScope && requested.some((c) => c.grantScope !== access.resource.ownerScopeId))
+      throw new Error("command credentials cannot be copied to another scope's computer");
+    if (access.resource.actsAsCreator && requested.length)
+      throw new Error("this computer already holds its creator's own credentials; run without credentials");
+  };
+
+  const authorizeExecution = (command: string, access?: SandboxAccessPlan, policy = deps.commandPolicy()): boolean => {
     const source = evaluateCommandWithLayer(command, policy, deps.layerCommandRules?.() ?? []);
     if (source.decision === "deny") throw new CommandDenied(command, source.reason ?? "denied by policy");
     if (!access?.crossScope) {
-      if (source.decision === "require_approval" && !deps.authorizeCommand(command, source.approvalKey))
+      if (source.decision !== "require_approval") return false;
+      const rule = source.approvalKey;
+      if (!deps.authorizeCommand(command, rule))
         throw new NeedsApproval(
           command,
           source.reason ?? "requires approval",
           "approval",
           source.matched,
-          source.approvalKey,
+          rule,
+          undefined,
+          rule ? { key: rule, covers: `Commands matching ${rule}` } : undefined,
         );
-      return;
+      return true;
     }
     const target = access.commandPolicy
       ? evaluateCommandWithLayer(command, access.commandPolicy, [])
       : { decision: "allow" as const };
     if (target.decision === "deny")
       throw new CommandDenied(command, target.reason ?? "denied by target sandbox policy");
-    if (source.decision !== "require_approval" && target.decision !== "require_approval") return;
+    if (source.decision !== "require_approval" && target.decision !== "require_approval") return false;
     const approvalKey = `sandbox:${JSON.stringify([
       access.resource.ownerScopeId,
       source.approvalKey ?? command,
@@ -645,56 +717,40 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         approvalKey,
         grantModes,
       );
+    return true;
+  };
+  const provisionAuthorized = async <T>(command: string, gated: boolean, open: () => Promise<T>): Promise<T> => {
+    try {
+      return await open();
+    } catch (err) {
+      if (gated) deps.restoreCommand?.(command);
+      throw err;
+    }
   };
 
-  const ledger = deps.ledger ?? createNullLedger();
   const runId = deps.runId;
-  const attempt = deps.attempt ?? 1;
-  let callIndex = -1;
 
-  async function timed<T>(phase: GapPhase, op: () => Promise<T>): Promise<T> {
-    const start = Date.now();
-    try {
-      return await op();
-    } finally {
-      try {
-        deps.onGapWork?.({ phase, start, end: Date.now() });
-      } catch (error) {
-        void error;
-      }
-    }
-  }
-
-  async function once<T>(produce: () => Promise<T>, shouldCache: (r: T) => boolean = () => true): Promise<T> {
-    const index = ++callIndex;
-    if (runId === undefined) return produce();
-    const prior = await timed("tool_ledger", () => ledger.begin(runId, attempt, index));
-    if (prior.cached) return JSON.parse(prior.output ?? "null") as T;
-    const result = await produce();
-    if (shouldCache(result))
-      await timed("tool_ledger", () => ledger.record(runId, attempt, index, JSON.stringify(result ?? null)));
-    return result;
-  }
-
+  const signOff = inTurnSignOff(deps.authorizeCommand);
   function controlOp<R>(
     run: (control: ControlService, claims: CapabilityClaims) => Promise<R>,
-    cache?: (r: R) => boolean,
   ): Promise<R | ControlUnavailable> {
     if (!deps.control || !deps.controlClaims) return Promise.resolve(CONTROL_UNAVAILABLE);
-    const call = () => run(deps.control!, deps.controlClaims!);
-    return cache ? once(call, cache) : call();
+    return run(deps.control, deps.controlClaims);
   }
 
-  function surfaceOp<R>(
-    run: (surface: SurfaceToolDeps) => Promise<R>,
-    cache?: (r: R) => boolean,
-  ): Promise<R | { ok: false; message: string }> {
+  async function assertInternalRoom(action: string): Promise<void> {
+    const check =
+      deps.inInternalRoom ??
+      (deps.control && deps.controlClaims ? () => deps.control!.inInternalRoom(deps.controlClaims!) : undefined);
+    if (check && !(await check())) throw new Error(`${action} requires an all-internal conversation`);
+  }
+
+  function surfaceOp<R>(run: (surface: SurfaceToolDeps) => Promise<R>): Promise<R | { ok: false; message: string }> {
     if (!deps.surface) return Promise.resolve({ ok: false, message: SURFACE_UNAVAILABLE_MESSAGE });
-    const call = () => run(deps.surface!);
-    return cache ? once(call, cache) : call();
+    return run(deps.surface);
   }
 
-  const selectCredentials = async (handles: readonly string[]) => {
+  const pickCredentials = async (handles: readonly string[]) => {
     const available = new Map(
       (
         (handles.length ? await deps.resolveCommandCredentials?.(handles) : undefined) ??
@@ -709,7 +765,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     });
   };
 
-  const stageCredentials = async (
+  const materializeCredentials = async (
     requested: readonly CommandCredential[],
     handle: SandboxHandle,
     use: "command" | "background",
@@ -733,12 +789,12 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       const materialized = credential.resolve ? await credential.resolve() : { env: credential.env ?? [] };
       prepared.push(materialized);
       for (const { key, value } of materialized.env) addCommandEnv(key, value);
-      deps.auditLog?.record({
+      deps.auditLog?.record(deps.tenant, {
         at: Date.now(),
         principalId: deps.createdBy,
         action: "keychain.materialize",
         resource: `${credential.handle} (${use})`,
-        scopeLabel: writableScopeId!,
+        scopeLabel: writableScopeId,
       });
     }
     signal?.throwIfAborted();
@@ -757,7 +813,10 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       } catch (error) {
         return withCleanup(
           () => Promise.reject(error),
-          () => fileExecution!.finish(),
+          async () => {
+            const note = await fileExecution!.finish();
+            if (note) console.warn(`${note} The command could not start.`);
+          },
         );
       }
     }
@@ -769,35 +828,38 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     };
   };
 
-  return {
+  const selectCredentials = (handles: readonly string[]) =>
+    tracePhase("exec.credentials", () => pickCredentials(handles));
+  const stageCredentials = (...args: Parameters<typeof materializeCredentials>) =>
+    tracePhase("exec.credentials", () => materializeCredentials(...args));
+
+  const context: ToolContext = {
+    scratchAvailable: Boolean(deps.provisionScratch),
     ...(deps.admin ? { admin: deps.admin } : {}),
-    ...(deps.installSharedCanvas ? { installSharedCanvas: deps.installSharedCanvas } : {}),
+    ...(deps.selfApi ? { selfApi: deps.selfApi } : {}),
     ...(deps.toolOutput ? { toolOutput: deps.toolOutput } : {}),
-    ...(deps.commandCredentials?.length
-      ? { commandCredentialHandles: deps.commandCredentials.map((credential) => credential.handle) }
+    ...(deps.editingApp
+      ? {
+          appFiles: createAppFiles({
+            deploy: deps.deploy,
+            app: deps.editingApp,
+            actorId: deps.createdBy,
+            botActor: deps.botActor,
+            actingScopeId: writableScopeId,
+          }),
+        }
       : {}),
     ...(deps.sandboxResources && deps.accessSandboxResource
       ? {
           async sandboxResources(
             action: "list" | "create" | "default" | "retire",
-            input?: { backend?: string; name?: string; sandboxId?: string | null },
+            input?: Parameters<NonNullable<ToolContext["sandboxResources"]>>[1],
           ): Promise<unknown> {
-            if (!writableScopeId) throw new Error("sandbox management requires an owning scope");
             const resources = deps.sandboxResources!;
             if (action === "list") {
+              if (!deps.usableSandboxResources) throw new Error("sandbox inventory unavailable");
               const listed = await resources.list(deps.createdBy, writableScopeId);
-              return {
-                ...listed,
-                sandboxes: (
-                  await Promise.all(
-                    listed.sandboxes.map(async (record) =>
-                      deps.accessSandboxResource!(record.id)
-                        .then((access) => access.resource)
-                        .catch(() => null),
-                    ),
-                  )
-                ).filter((record) => record !== null),
-              };
+              return { ...listed, sandboxes: await deps.usableSandboxResources(listed.sandboxes) };
             }
             if (action === "retire") {
               if (!input?.sandboxId) throw new Error("retire requires sandbox_id");
@@ -807,28 +869,43 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
             }
             if (action === "default") {
               if (input?.sandboxId === undefined) throw new Error("default requires sandbox_id or null");
+              if (input.sandboxId !== null) await accessSandbox(input.sandboxId);
+              if (deps.botActor)
+                throw new Error("a Slack bot's turn cannot change the default computer; pass sandbox_id instead");
               await resources.setDefault(deps.createdBy, writableScopeId, input.sandboxId);
               deps.invalidateProvision?.();
               return { defaultSandboxId: input.sandboxId };
             }
             if (!input?.backend || !deps.provisionResource) throw new Error("create requires an available backend");
-            const record = await resources.create(deps.createdBy, writableScopeId, input.backend, input.name);
+            if (input.persona && !deps.personaScopeId)
+              throw new Error("this conversation has no persona to own a computer");
+            const record = await resources.create(
+              deps.createdBy,
+              input.persona ? deps.personaScopeId! : writableScopeId,
+              input.backend,
+              input.name,
+              undefined,
+              undefined,
+              { memoryGb: input.memoryGb, image: input.image },
+              undefined,
+              !deps.botActor,
+            );
             await deps.provisionResource(record.id);
             return record;
           },
         }
       : {}),
-    async computerStatus(sandboxId?: string): Promise<ComputerStatus> {
+    async computerStatus(requested?: string): Promise<ComputerStatus> {
+      const sandboxId = requested ?? deps.boundSandboxId;
       const probe = async (status: ComputerStatus, provision: () => Promise<SandboxHandle>) => {
         if (!status.provisioned || status.lifecycleState === "paused") return status;
         try {
-          const code = await withTimeout(
-            async () =>
-              (await deps.sandbox.run(await provision(), "true", { timeoutMs: COMMAND_PATH_PROBE_TIMEOUT_MS })).code,
+          const { code, load } = await withTimeout(
+            async () => deps.sandbox.run(await provision(), "true", { timeoutMs: COMMAND_PATH_PROBE_TIMEOUT_MS }),
             COMMAND_PATH_PROBE_TIMEOUT_MS * 2,
             "command probe",
           );
-          return { ...status, guestResponsive: code === 0 };
+          return { ...status, guestResponsive: code === 0, ...(load ? { load } : {}) };
         } catch (e) {
           return { ...status, guestResponsive: false, probeError: errMessage(e) };
         }
@@ -839,24 +916,27 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         const access = await accessSandbox(sandboxId);
         return probe(await resources.status(deps.createdBy, sandboxId), () => deps.provisionResource!(access));
       }
+      const fallback = (await deps.defaultComputer?.())?.id;
       if (!deps.sandbox.computerStatus) {
         throw new CapabilityUnsupportedError(deps.sandbox.profile.backend, "reporting computer status");
       }
-      if (!writableScopeId) throw new Error("this turn has no scoped computer");
-      return probe(await deps.sandbox.computerStatus(writableScopeId), deps.provision);
+      return probe(await deps.sandbox.computerStatus(writableScopeId, fallback), deps.provision);
     },
-    async restartComputer(sandboxId?: string): Promise<void> {
+    async restartComputer(requested?: string, memoryGb?: number): Promise<void> {
+      const named = requested ?? deps.boundSandboxId;
+      const fallback = named === undefined ? (await deps.defaultComputer?.())?.id : undefined;
+      const sandboxId = named ?? (memoryGb === undefined ? undefined : fallback);
       if (sandboxId !== undefined) {
         const resources = deps.sandboxResources;
         if (!resources) throw new Error("sandbox inventory unavailable");
         await accessSandbox(sandboxId);
-        return resources.restart(deps.createdBy, sandboxId);
+        return resources.restart(deps.createdBy, sandboxId, memoryGb);
       }
+      if (memoryGb !== undefined) throw new Error("a memory size needs a computer from sandbox list");
       if (!deps.sandbox.restartComputer) {
         throw new CapabilityUnsupportedError(deps.sandbox.profile.backend, "restarting the computer");
       }
-      if (!writableScopeId) throw new Error("this turn has no scoped computer to restart");
-      await deps.sandbox.restartComputer(writableScopeId);
+      await deps.sandbox.restartComputer(writableScopeId, undefined, fallback);
     },
     async execute(
       command: string,
@@ -864,108 +944,112 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         timeoutSeconds?: number;
         sandboxId?: string;
         scratch?: boolean;
-        reachTarget?: string;
         signal?: AbortSignal;
         credentials?: string[];
       },
-    ): Promise<ExecResult & { reached?: ReachedProvenance; scratchReroute?: boolean }> {
-      return once(async () => {
-        const scratch = execOpts?.scratch === true;
-        const requestedCredentials = execOpts?.credentials ?? [];
-        if (requestedCredentials.length && (execOpts?.reachTarget !== undefined || !writableScopeId)) {
-          throw new Error("command credentials are available only on scoped or scratch computers");
-        }
-        const requested = await selectCredentials(requestedCredentials);
-        const scratchOnly = scratchOnlyHandles(requested);
-        const reachTarget = execOpts?.reachTarget;
-        if ([scratch, reachTarget !== undefined, execOpts?.sandboxId !== undefined].filter(Boolean).length > 1) {
-          throw new Error("a command runs on one computer — choose scoped, scratch, or a reached room");
-        }
-        if ((scratch || scratchOnly) && !deps.provisionScratch) {
-          throw new Error('scratch execution is not available on this computer — run without scope:"scratch"');
-        }
-        const scratchReroute = Boolean(scratchOnly) && !scratch;
-        let reached: ReachedProvenance | undefined;
-        if (reachTarget !== undefined) {
-          if (!deps.reach) {
-            throw new Error(
-              "visiting another conversation's computer works from a DM — here, ask in that channel instead",
-            );
+    ): Promise<ExecResult & { scratchReroute?: boolean }> {
+      const scratch = execOpts?.scratch === true;
+      const requestedCredentials = execOpts?.credentials ?? [];
+      const requested = await selectCredentials(requestedCredentials);
+      const scratchOnly = scratchOnlyHandles(requested);
+      if (scratch && execOpts?.sandboxId !== undefined) {
+        throw new Error('a command runs on one computer — pass `sandbox_id` or `scope: "scratch"`, not both');
+      }
+      if ((scratch || scratchOnly) && !deps.provisionScratch) {
+        throw new Error('scratch execution is not available on this computer — run without scope:"scratch"');
+      }
+      const scratchReroute = Boolean(scratchOnly) && !scratch;
+      const executionPolicy = deps.commandPolicy;
+      const { handle, script } = await tracePhase(
+        "exec.acquire",
+        async () => {
+          if (execOpts?.sandboxId !== undefined && !scratchOnly) {
+            if (!deps.sandboxResources || !deps.provisionResource) throw new Error("sandbox inventory unavailable");
+            const access = await accessSandbox(execOpts.sandboxId);
+            const named = await deps.provisionResource(access, (current) => {
+              refuseForeignCredentials(current, requested);
+              authorizeExecution(command, current, executionPolicy());
+            });
+            return { handle: named, script: command };
           }
-          const target = await deps.reach.resolveChannel(reachTarget);
-          if (target.kind === "error") throw new Error(target.message);
-          reached = { scopeId: target.scopeId, label: `#${target.channelName}` };
-        }
-        const executionPolicy = deps.commandPolicy;
-        let handle;
-        if (execOpts?.sandboxId !== undefined && !scratchOnly) {
-          if (!deps.sandboxResources || !deps.provisionResource) throw new Error("sandbox inventory unavailable");
-          const access = await accessSandbox(execOpts.sandboxId);
-          handle = await deps.provisionResource(access, (current) => {
-            if (current.crossScope && requestedCredentials.length)
-              throw new Error("command credentials cannot be copied to another scope's computer");
-            authorizeExecution(command, current, executionPolicy());
-          });
-        } else {
-          authorizeExecution(command, undefined, executionPolicy());
-          if (reached) handle = await deps.reach!.provisionFor(reached.scopeId);
-          else if (scratch || scratchOnly) handle = await deps.provisionScratch!();
-          else handle = await deps.provision();
-        }
-        const resolvedMs = execOpts?.timeoutSeconds != null ? execOpts.timeoutSeconds * 1000 : deps.execTimeoutMs;
-        const timeoutMs =
-          resolvedMs != null && deps.execTimeoutCeilingMs != null
-            ? Math.min(resolvedMs, deps.execTimeoutCeilingMs)
-            : resolvedMs;
-        const opts =
-          timeoutMs !== undefined || execOpts?.signal
-            ? {
-                ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-                ...(execOpts?.signal ? { signal: execOpts.signal } : {}),
-              }
-            : undefined;
-        if (reached) {
-          deps.auditLog?.record({
-            at: Date.now(),
-            principalId: deps.createdBy,
-            action: "reach_exec",
-            resource: command,
-            scopeLabel: reached.scopeId,
-          });
-        }
-        const executed = timed("exec", async () => {
-          execOpts?.signal?.throwIfAborted();
-          const { commandEnv, secretValues, fileExecution } = await stageCredentials(
-            requested,
-            handle,
-            "command",
-            execOpts?.signal,
-          );
-          const r = await withCleanup(
-            async (): Promise<ExecResult> => {
-              const commandHandle = Object.keys(commandEnv).length
-                ? { ...handle, env: { ...handle.env, ...commandEnv } }
-                : handle;
-              const secretEnv = executionSecretEnv(commandHandle.env, secretValues);
-              const mask = createExactSecretValueMasker(Object.values(secretEnv));
-              try {
-                const result = await deps.sandbox.run(commandHandle, command, opts);
-                return { ...result, stdout: mask(result.stdout), stderr: mask(result.stderr) };
-              } catch (error) {
-                const message = errMessage(error);
-                const masked = mask(message);
-                if (masked !== message) throw new MaskedExecutionError(error, mask, masked);
-                throw error;
-              }
-            },
-            async () => {
-              await fileExecution?.finish();
-            },
-          );
-          return { ...r, ...(reached ? { reached } : {}), ...(scratchReroute ? { scratchReroute } : {}) };
-        });
-        return executed;
+          const gated = authorizeExecution(command, undefined, executionPolicy());
+          if (scratch || scratchOnly)
+            return {
+              handle: await provisionAuthorized(command, gated, () => deps.provisionScratch!()),
+              script: command,
+            };
+          const scoped = await provisionAuthorized(command, gated, () => deps.provision());
+          return { handle: scoped, script: inWorkdir(scoped, command) };
+        },
+        { attributes: ({ handle }) => execAttributes(handle, false) },
+      );
+      const resolvedMs = execOpts?.timeoutSeconds != null ? execOpts.timeoutSeconds * 1000 : deps.execTimeoutMs;
+      const timeoutMs =
+        resolvedMs != null && deps.execTimeoutCeilingMs != null
+          ? Math.min(resolvedMs, deps.execTimeoutCeilingMs)
+          : resolvedMs;
+      const opts =
+        timeoutMs !== undefined || execOpts?.signal
+          ? {
+              ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+              ...(execOpts?.signal ? { signal: execOpts.signal } : {}),
+            }
+          : undefined;
+      execOpts?.signal?.throwIfAborted();
+      const { commandEnv, secretValues, fileExecution } = await stageCredentials(
+        requested,
+        handle,
+        "command",
+        execOpts?.signal,
+      );
+      let credentialNote: string | undefined;
+      const r = await withCleanup(
+        async (): Promise<ExecResult> => {
+          const commandHandle = Object.keys(commandEnv).length
+            ? { ...handle, env: { ...handle.env, ...commandEnv } }
+            : handle;
+          const secretEnv = executionSecretEnv(commandHandle.env, secretValues);
+          const mask = createExactSecretValueMasker(Object.values(secretEnv));
+          try {
+            const result = await tracePhase("exec.run", () => deps.sandbox.run(commandHandle, script, opts), {
+              attributes: (ran) => ({
+                ...execAttributes(handle, false),
+                "qm.exec.exit_code": ran.code,
+                "qm.exec.timed_out": ran.timedOut,
+                "qm.exec.stdout_bytes": Buffer.byteLength(ran.stdout),
+                "qm.exec.stderr_bytes": Buffer.byteLength(ran.stderr),
+              }),
+            });
+            const rawBytes = result.stdout.length + result.stderr.length;
+            const maskStart = performance.now();
+            const stdout = mask(result.stdout);
+            const stderr = mask(result.stderr);
+            const maskMs = performance.now() - maskStart;
+            if (rawBytes > 1_000_000 || maskMs > 50) {
+              console.warn(
+                `[execute] slow or large output bytes=${rawBytes} maskMs=${Math.round(maskMs)} sandbox=${commandHandle.id} backend=${commandHandle.backend ?? "unknown"}`,
+              );
+            }
+            return { ...result, stdout, stderr };
+          } catch (error) {
+            const message = errMessage(error);
+            const masked = mask(message);
+            if (masked !== message) throw new MaskedExecutionError(error, mask, masked);
+            throw error;
+          }
+        },
+        async () => {
+          credentialNote = fileExecution && (await tracePhase("exec.credentials", () => fileExecution.finish()));
+        },
+      ).catch((error: unknown) => {
+        if (credentialNote) console.warn(`${credentialNote} The command itself failed.`);
+        throw error;
       });
+      return {
+        ...r,
+        ...(credentialNote ? { stderr: r.stderr ? `${r.stderr}\n${credentialNote}` : credentialNote } : {}),
+        ...(scratchReroute ? { scratchReroute } : {}),
+      };
     },
 
     async read(path: string, signal?: AbortSignal, sandboxId?: string): Promise<ReadResult> {
@@ -974,13 +1058,26 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         if (!deps.memoryAccess?.read.includes(deps.memoryScopeId)) {
           throw new Error("memory recall is not enabled for this conversation; use the `memory` tool when enabled");
         }
+        if (deps.context && parseScopeId(writableScopeId).kind === "personal") {
+          const result = await withAbort(() => readMemoryNotebook(memory, deps.memoryScopeId!), signal);
+          if ("content" in result) return { content: result.content, sourceScopeId: deps.memoryScopeId };
+          for (const fact of result.facts)
+            for (const source of fact.sources) if (isRecallRoom(source)) deps.context.shownRoomSources.add(source);
+          return { content: renderFacts(result.facts), sourceScopeId: deps.memoryScopeId };
+        }
         const content = await withAbort(() => memory.read(deps.memoryScopeId!), signal);
         return { content, sourceScopeId: deps.memoryScopeId };
+      }
+      if (posix.normalize(`${path}/`) === "shared/") {
+        const live = deps.context ? await withAbort(() => deps.context!.liveFiles(), signal) : deps.grantedHandles;
+        const names = [...new Set(live.map((handle) => handle.handlePath))].sort();
+        return { content: names.length ? names.join("\n") : "[no files are shared with you]", sourceScopeId: null };
       }
       const sharedFile = deps.context
         ? await withAbort(() => deps.context!.readFile(path), signal)
         : await withAbort(() => readContextFile(path, deps.grantedHandles, deps.files), signal);
-      if (sharedFile && "error" in sharedFile) return { content: sharedFile.error, sourceScopeId: null };
+      if (sharedFile && "error" in sharedFile)
+        return { content: null, sourceScopeId: null, error: sharedFile.error, errorCode: sharedFile.errorCode };
       if (sharedFile) {
         const { grant: granted, bytes } = sharedFile;
         if (bytes === null) return { content: null, sourceScopeId: granted.ownerScopeId };
@@ -998,48 +1095,39 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         const parked = await withAbort(() => deps.toolOutput!.read(deps.sessionId!, parkedKey), signal);
         if (parked && "expired" in parked)
           return {
-            content: `[the full output in ${path} expired after 30 days; only the cut shown in the transcript remains]`,
+            content: `[the full output in ${path} expired after ${TOOL_OUTPUT_RETENTION_DAYS} days; only the cut shown in the transcript remains]`,
             sourceScopeId: writableScopeId,
           };
         if (parked) {
           const { handle } = await machine(sandboxId);
           await withAbort(() => deps.sandbox.writeFile(handle, path, parked.text), signal);
           return {
-            content: `[copied the full output (${parked.text.length} chars) to ${path} on the computer; read the parts you need with execute, e.g. sed -n or grep]`,
+            content: `[copied the full output (${parked.text.length} chars) to ${posixJoin(handle.rootDir, path)} on the computer; read the parts you need with execute, e.g. sed -n or grep]`,
             sourceScopeId: writableScopeId,
           };
         }
       }
       signal?.throwIfAborted();
-      const { handle, resource, crossScope } = await machine(sandboxId);
-      const mounts = crossScope ? fallbackMounts.filter((mount) => mount.mountPath === "global") : fallbackMounts;
+      const { handle, resource } = await machine(sandboxId);
       const rel = path.startsWith("/") ? workspacePathOf(handle.rootDir, path) : path;
       if (rel === null) return { content: null, sourceScopeId: null, outsideWorkspace: true };
-      return timed("file_op", async () => {
-        const direct = await withAbort(() => deps.sandbox.readFile(handle, rel), signal);
-        if (direct !== null) return { content: direct, sourceScopeId: resource?.ownerScopeId ?? writableScopeId };
-        for (const mount of mounts) {
-          const v = await withAbort(() => deps.sandbox.readFile(handle, join(mount.mountPath, rel)), signal);
-          if (v !== null) return { content: v, sourceScopeId: mount.scopeId };
-        }
-        return { content: null, sourceScopeId: null };
-      });
+      const direct = await withAbort(() => deps.sandbox.readFile(handle, rel), signal);
+      if (direct !== null) return { content: direct, sourceScopeId: resource?.ownerScopeId ?? writableScopeId };
+      return { content: null, sourceScopeId: null };
     },
 
     async createPlayground(input: { title: string; html: string }): Promise<PlaygroundArtifact> {
-      if (!deps.files || !writableScopeId) throw new Error("playgrounds require a writable artifact store");
-      return once(() =>
-        createPlaygroundArtifact(deps.files!, {
-          ...input,
-          ownerScopeId: writableScopeId,
-          createdBy: deps.createdBy,
-        }),
-      );
+      if (!deps.files) throw new Error("playgrounds require a writable artifact store");
+      return createPlaygroundArtifact(deps.files!, {
+        ...input,
+        ownerScopeId: writableScopeId,
+        createdBy: deps.createdBy,
+      });
     },
 
     async listSkills(query = "", offset = 0, limit = 50, source?: string) {
       const available = (await deps.listSkills?.(source)) ?? [];
-      const matches = rankedSkills(available, query, [], Boolean(query));
+      const matches = rankedSkills(available, query, Boolean(query));
       const start = Math.max(0, Math.floor(offset));
       const selected = matches.slice(start, start + Math.max(1, Math.min(100, Math.floor(limit))));
       const sourceScopeId = selected.length && source ? selected[0]!.skill!.scopeId : null;
@@ -1076,25 +1164,18 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
           `your durable memory isn't a file — use the \`memory\` tool instead (actions "add", "edit" and "delete")`,
         );
       }
-      const { handle, resource, crossScope, durableRef } = await machine(sandboxId);
+      const { handle, crossScope } = await machine(sandboxId);
       if (crossScope) throw new Error("files write needs a computer owned by this conversation");
-      const ownerScopeId = resource?.ownerScopeId ?? writableScopeId;
       const rel = path.startsWith("/") ? workspacePathOf(handle.rootDir, path) : path;
       if (rel === null)
         throw new Error(
           `${path} is not in the computer's workspace; only workspace files can be written, so name it relative to the workspace`,
         );
-      await once(() =>
-        timed("file_op", async () => {
-          await deps.sandbox.writeFile(handle, rel, data);
-          if (ownerScopeId && !isUnderAnyDir(rel, persistExclude))
-            await deps.workspace.write(ownerScopeId, durableRef(rel), data);
-        }),
-      );
+      await deps.sandbox.writeFile(handle, rel, data);
     },
 
     async publish(input: PublishInput): Promise<PublishResult> {
-      if (!writableScopeId) throw new Error("publish needs a writable scope to own the app");
+      await assertInternalRoom("publishing apps");
       if (input.share !== undefined || input.public !== undefined)
         throw new Error("publish does not accept sharing options; use apps action share to change access");
       const owner: ScopeId = scopeId("personal", deps.createdBy);
@@ -1104,8 +1185,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         const shouldInheritForRename = input.renameFrom !== undefined && input.dir !== undefined;
         const priorName =
           input.renameFrom === undefined || shouldInheritForRename ? (input.renameFrom ?? input.name) : undefined;
-        const prior = priorName ? await deps.deploy.getDeployment(priorName) : null;
-        effectiveEntrypoint = deploymentEntrypoint(prior);
+        const prior = priorName ? await deps.deploy.getApp(priorName) : null;
+        effectiveEntrypoint = appEntrypoint(prior);
         if (!effectiveEntrypoint && input.renameFrom === undefined) {
           throw new Error('publish requires an entrypoint, e.g. "node server.js"');
         }
@@ -1114,12 +1195,18 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         throw new Error("publish directory must stay inside the workspace — no .. path segments");
       }
       if (!effectiveEntrypoint && input.sandboxId !== undefined) await accessSandbox(input.sandboxId);
-      const files: DeployFile[] = effectiveEntrypoint
-        ? filesUnder(await collectTree(deps.sandbox, (await machine(input.sandboxId)).handle, input.dir), input.dir)
+      const source = effectiveEntrypoint ? (await machine(input.sandboxId)).handle : undefined;
+      const files: DeployFile[] = source
+        ? filesUnder(await collectTree(deps.sandbox, source, input.dir), input.dir)
         : [];
       if (effectiveEntrypoint && files.length === 0) {
         throw new Error(`publish: no files found under ${input.dir ?? "."} - nothing to deploy`);
       }
+      const reviewed = source && context.autoPilot && (await context.autoPilot.contentReviewed(files));
+      if (reviewed && !reviewed.reviewed)
+        throw new Error(
+          `auto-pilot: this app content (${reviewed.id}) has no review recorded by QM. Read the auto-pilot skill, run its review on this directory and publish again once it is clean.`,
+        );
       const authEnv = effectiveEntrypoint
         ? Object.assign(
             {},
@@ -1129,105 +1216,131 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
           )
         : {};
 
-      return once(async () => {
-        const d = await deps.deploy.deployOrUpdate({
-          ownerScopeId: owner,
-          createdBy: deps.createdBy,
-          createdInScope,
-          files,
-          ...(input.entrypoint ? { entrypoint: input.entrypoint } : {}),
-          ...(input.name !== undefined ? { name: input.name } : {}),
-          ...(input.renameFrom !== undefined ? { renameFrom: input.renameFrom } : {}),
-          ...(input.env !== undefined ? { env: input.env } : {}),
-          ...(Object.keys(authEnv).length ? { stampEnv: authEnv } : {}),
-          ...(input.rollbackTo !== undefined ? { rollbackTo: input.rollbackTo } : {}),
-          ...(input.alwaysOn !== undefined ? { alwaysOn: input.alwaysOn } : {}),
-          ...(input.embedAncestors !== undefined ? { embedAncestors: input.embedAncestors } : {}),
-        });
-        const ref = d.name ?? d.id;
-        const grantees = await deps.deploy.deploymentGrantees(d.id);
-        const audience = audienceFromGrantees(
-          grantees.map((g) => g.scope),
-          d.createdInScope,
-        );
-        const urlBase = deps.publicWebUrl?.replace(/\/$/, "") ?? "";
-        const url = publicUrlOf(d.endpoint) ?? `${urlBase}/d/${ref}/`;
-        const dataDir = effectiveEntrypoint ? deps.deploy.providerProfile?.dataDir : undefined;
-        return {
-          id: d.id,
-          ...(d.name ? { name: d.name } : {}),
-          version: d.currentVersion,
-          url,
-          audience,
-          ...(dataDir ? { dataDir } : {}),
-          ...(d.alwaysOn ? { alwaysOn: true } : {}),
-          ...(d.embedAncestors?.length ? { embedAncestors: d.embedAncestors } : {}),
-          ...(d.public ? { public: true } : {}),
-        };
+      const d = await deps.deploy.deployOrUpdate({
+        ...(input.expected ? { expected: input.expected } : {}),
+        ownerScopeId: owner,
+        createdBy: deps.createdBy,
+        botActor: deps.botActor,
+        createdInScope,
+        files,
+        ...(input.entrypoint ? { entrypoint: input.entrypoint } : {}),
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.renameFrom !== undefined ? { renameFrom: input.renameFrom } : {}),
+        ...(input.env !== undefined ? { env: input.env } : {}),
+        ...(Object.keys(authEnv).length ? { stampEnv: authEnv } : {}),
+        ...(input.rollbackTo !== undefined ? { rollbackTo: input.rollbackTo } : {}),
+        ...(input.alwaysOn !== undefined ? { alwaysOn: input.alwaysOn } : {}),
+        ...(input.embedAncestors !== undefined ? { embedAncestors: input.embedAncestors } : {}),
+        ...(input.thumbnail !== undefined ? { thumbnail: input.thumbnail } : {}),
       });
-    },
-
-    async setDeploymentPublic(id: string, isPublic: boolean) {
-      const d = await deps.deploy.setDeploymentPublic(id, isPublic, { createdBy: deps.createdBy });
-      return { id: d.id, ...(d.name ? { name: d.name } : {}), public: d.public === true };
-    },
-
-    async memorySearch(q: string, limit?: number, scope?: ScopeId): Promise<string[] | null> {
-      if (deps.context) return timed("recall", () => deps.context!.searchMemory(q, limit, scope));
-      if (!memory) return null;
-      return timed("recall", () =>
-        searchNotebooks(memory!, deps.memoryAccess?.read ?? [], q, limit, scope, deps.createdBy),
+      const ref = d.name ?? d.id;
+      const grantees = await deps.deploy.appGrantees(d.id);
+      const audience = audienceFromGrantees(
+        grantees.map((g) => g.scope),
+        d.createdInScope,
       );
+      const url =
+        deps.deploy.appUrl?.(d) ??
+        appUrlOf(d, { sharedWebUrl: deps.publicWebUrl, appsDomain: undefined }) ??
+        `/d/${ref}/`;
+      const dataDir = effectiveEntrypoint ? deps.deploy.providerProfile?.dataDir : undefined;
+      return {
+        id: d.id,
+        ...(d.name ? { name: d.name } : {}),
+        version: d.currentVersion,
+        url,
+        audience,
+        ...(dataDir ? { dataDir } : {}),
+        ...(d.alwaysOn ? { alwaysOn: true } : {}),
+        ...(d.embedAncestors?.length ? { embedAncestors: d.embedAncestors } : {}),
+        ...(isPublicApp(d) ? { public: true } : {}),
+        ...(d.liveEdit ? { liveEdit: d.liveEdit } : {}),
+      };
+    },
+
+    async setAppPublic(id: string, isPublic: boolean) {
+      if (deps.controlClaims && !carriesPersonAuthority(deps.controlClaims))
+        throw new Error("changing an app's public link needs its owner's authority");
+      await assertInternalRoom("changing an app's public link");
+      const actor = { createdBy: deps.createdBy, botActor: deps.botActor, signOff };
+      const d = await deps.deploy.setAppPublic(id, isPublic, actor);
+      return { id: d.id, ...(d.name ? { name: d.name } : {}), public: isPublicApp(d) };
+    },
+
+    async memorySearch(q: string, limit?: number, scope?: ScopeId) {
+      const context = deps.context;
+      const search = context
+        ? (report: OutcomeReport) => context.searchMemory(q, limit, scope, report, deps.sessionId)
+        : memory &&
+          ((report: OutcomeReport) =>
+            searchNotebooks(memory, deps.memoryAccess?.read ?? [], q, limit, scope, {
+              actorId: deps.createdBy,
+              ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}),
+              ...(deps.sessionId ? { sessionId: deps.sessionId } : {}),
+              report,
+            }));
+      if (!search) return null;
+      const { value, problems } = await withProviders("search", search);
+      return value === null ? null : { ...(value ?? { hits: [] }), problems };
     },
 
     async memoryRead(scope?: ScopeId): Promise<string | null> {
       const target = scope ?? deps.memoryAccess?.write ?? deps.memoryScopeId;
-      if (!memory || !target || !canReadNotebook(deps.memoryAccess ?? { read: [] }, target)) return null;
-      const body = await timed("recall", async () => {
-        if (deps.context && deps.memoryAccess?.read.includes(target)) return deps.context.readMemory(target);
-        return readNotebook(memory!, target);
-      });
-      if (body === null) return null;
-      return scope !== undefined ? `### ${target}\n${body}` : body;
+      if (!memory || !target) return null;
+      const access = deps.memoryAccess ?? { read: [] };
+      const allowed = canReadNotebook(access, target);
+      if (!deps.context && !allowed) return null;
+      const body = deps.context
+        ? ((await deps.context.readMemory(target)) ??
+          (allowed && !access.read.includes(target) ? await readNotebook(memory, target) : null))
+        : await readNotebook(memory, target);
+      if (body === null || !body.trim()) return body;
+      return scope !== undefined ? `### ${target}\n${quotedData(body)}` : quotedData(body);
     },
 
-    async memoryAdd(facts: string[]): Promise<number | null> {
+    async memoryAdd(facts: string[]) {
       const write = deps.memoryAccess?.write;
       if (!memory || !write) return null;
-      return once(() =>
-        timed("memory_write", () =>
-          memory!.capture(write, facts, Date.now(), deps.createdBy, {
-            ...deps.memoryCaptureMetadata?.(),
-            mode: "explicit",
-            actorId: deps.createdBy,
-            conversationScopeId: writableScopeId ?? write,
-          }),
-        ),
+      const sources = deps.context?.shownRoomSources.size ? [...deps.context.shownRoomSources] : undefined;
+      return writeFacts(
+        memory,
+        write,
+        facts,
+        turnAuthority(deps.createdBy, deps.memoryAccess),
+        {
+          ...(deps.sessionId ? { sessionId: deps.sessionId } : {}),
+          mode: "explicit",
+          ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}),
+          conversationScopeId: writableScopeId,
+          ...(sources ? { sources } : {}),
+        },
+        deps.runId,
       );
     },
 
     async memoryEdit(edits: MemoryEdit[]): Promise<true | null> {
       const write = deps.memoryAccess?.write;
       if (!memory?.edit || !write) return null;
-      return once(() =>
-        timed("memory_write", async () => {
-          await memory!.edit!(write, edits, deps.createdBy, {
-            ...deps.memoryCaptureMetadata?.(),
-            conversationScopeId: writableScopeId ?? write,
-          });
-          return true as const;
-        }),
-      );
+      const sources = deps.context?.shownRoomSources.size ? [...deps.context.shownRoomSources] : undefined;
+      await memory.edit(write, edits, turnAuthority(deps.createdBy, deps.memoryAccess), {
+        ...(deps.sessionId ? { sessionId: deps.sessionId } : {}),
+        conversationScopeId: writableScopeId,
+        ...(sources ? { sources } : {}),
+      });
+      return true;
     },
 
-    async memoryDelete(ids: string[]): Promise<true | null> {
+    async memoryDelete(ids: string[], callId: string) {
       const write = deps.memoryAccess?.write;
       if (!memory?.delete || !write) return null;
-      return once(() =>
-        timed("memory_write", async () => {
-          await memory!.delete!(write, ids, deps.createdBy);
-          return true as const;
-        }),
+      const approve = (refs: string[]) => signOffForget(refs, signOff);
+      return forgetFacts(
+        memory,
+        write,
+        ids,
+        turnAuthority(deps.createdBy, deps.memoryAccess, deps.personAuthority),
+        { ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}), approve },
+        deps.sessionId && `${deps.sessionId}:${callId}`,
       );
     },
 
@@ -1244,22 +1357,72 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       return deps.sessionHistory.open(seq);
     },
 
-    async callMcpTool(name: string, args: Record<string, unknown>, approval?: string): Promise<string> {
+    async callMcpTool(
+      name: string,
+      args: Record<string, unknown>,
+      approval?: string,
+      onToolsChanged?: () => void,
+    ): Promise<string> {
       if (!deps.mcp) throw new Error("no MCP connectors are configured");
-      return deps.mcp.call(name, args, deps.createdBy, approval);
+      return deps.mcp.call(
+        name,
+        args,
+        deps.createdBy,
+        approval,
+        deps.audienceScopeId,
+        { actAsActor: deps.actAsActor, botActor: deps.botActor, messageId: deps.messageId, source: deps.mcpSource },
+        onToolsChanged,
+      );
+    },
+
+    async mcpTools(): Promise<McpToolDescriptor[] | undefined> {
+      return deps.mcpTools?.();
+    },
+
+    async lookupBrain(
+      brain: string,
+      tool: string,
+      args: Record<string, unknown>,
+      signal?: AbortSignal,
+      shared?: { scope: ScopeId; sourceId: string; endpoint: string },
+    ): Promise<string> {
+      const scopeId = shared?.scope ?? deps.memoryScopeId;
+      if (!memory?.lookup || !scopeId || !deps.memoryAccess?.read.includes(scopeId))
+        throw brainRefused("No brain is connected to this conversation.");
+      return lookupText(
+        await memory.lookup(
+          scopeId,
+          providerRef(brain, tool),
+          args,
+          turnAuthority(deps.createdBy, deps.memoryAccess, deps.personAuthority),
+          {
+            ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}),
+            ...(signal ? { signal } : {}),
+            ...(shared ? { sourceId: shared.sourceId, endpoint: shared.endpoint } : {}),
+          },
+        ),
+      );
     },
 
     async mcpToolNeedsApproval(name: string, args: Record<string, unknown>): Promise<boolean> {
       if (!deps.mcp) throw new Error("no MCP connectors are configured");
-      return deps.mcp.needsApproval(name, args, deps.createdBy);
+      return deps.mcp.needsApproval(name, args, deps.createdBy, deps.audienceScopeId, {
+        actAsActor: deps.actAsActor,
+        botActor: deps.botActor,
+        source: deps.mcpSource,
+      });
     },
 
-    async awaitClientResult(callId, timeoutMs, signal, toolName) {
-      if (toolName === "desktop" && !deps.desktopClientId)
-        return { content: "Computer access unavailable; continue from QM desktop.", isError: true };
+    async awaitClientResult(callId, timeoutMs, signal, toolName, args) {
+      if (toolName === "desktop")
+        return deps.desktopCall
+          ? deps.desktopCall(args, timeoutMs, signal)
+          : { content: DESKTOP_UNAVAILABLE_TEXT, isError: true };
       if (!deps.signals || runId === undefined) throw new Error("client tools need a queued run");
       return waitForClientResult(deps.signals, runId, callId, { timeoutMs, ...(signal ? { signal } : {}) });
     },
+
+    desktopInstallation: async (machine) => deps.desktopCall?.installation?.(machine),
 
     async backgroundStart(
       command: string,
@@ -1267,59 +1430,66 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     ): Promise<BackgroundStartResult & { jobComputer?: boolean }> {
       if (!deps.backgroundBroker) throw new Error(BACKGROUND_UNAVAILABLE_MESSAGE);
       const requestedCredentials = opts.credentials ?? [];
-      if (requestedCredentials.length && !writableScopeId)
-        throw new Error("command credentials are available only on scoped computers");
       const requested = await selectCredentials(requestedCredentials);
       const scratchOnly = scratchOnlyHandles(requested);
       if (scratchOnly && !deps.provisionJobComputer)
         throw new Error(`background jobs here cannot use ${scratchOnly}; run the command in the foreground`);
       const policy = deps.commandPolicy;
-      let handle: SandboxHandle;
-      if (scratchOnly) {
-        authorizeExecution(command, undefined, policy());
-        handle = await deps.provisionJobComputer!();
-      } else if (opts?.sandboxId !== undefined) {
-        if (!deps.sandboxResources || !deps.provisionResource) throw new Error("sandbox inventory unavailable");
-        const access = await accessSandbox(opts.sandboxId);
-        handle = await deps.provisionResource(access, (current) => {
-          if (current.crossScope && requestedCredentials.length)
-            throw new Error("command credentials cannot be copied to another scope's computer");
-          authorizeExecution(command, current, policy());
-        });
-      } else {
-        authorizeExecution(command, undefined, policy());
-        handle = await deps.provision();
-      }
-      return once(
+      const { handle, script } = await tracePhase(
+        "exec.acquire",
         async () => {
-          const staged = requested.length ? await stageCredentials(requested, handle, "background") : undefined;
-          const release = async () => {
-            await staged?.fileExecution?.finish();
-          };
-          let credentials: BackgroundCredentials | undefined;
-          try {
-            credentials = staged && {
-              env: staged.commandEnv,
-              secrets: Object.values(executionSecretEnv(staged.commandEnv, staged.secretValues)),
-              ...(staged.fileExecution
-                ? { files: processCredentialFiles(staged.fileExecution.plan, staged.fileCredentials) }
-                : {}),
-              release,
+          if (scratchOnly) {
+            const gated = authorizeExecution(command, undefined, policy());
+            return {
+              handle: await provisionAuthorized(command, gated, () => deps.provisionJobComputer!()),
+              script: command,
             };
-          } catch (error) {
-            return withCleanup(() => Promise.reject(error), release);
           }
-          const started = await deps.backgroundBroker!.start(
+          if (opts?.sandboxId !== undefined) {
+            if (!deps.sandboxResources || !deps.provisionResource) throw new Error("sandbox inventory unavailable");
+            const access = await accessSandbox(opts.sandboxId);
+            const named = await deps.provisionResource(access, (current) => {
+              refuseForeignCredentials(current, requested);
+              authorizeExecution(command, current, policy());
+            });
+            return { handle: named, script: command };
+          }
+          const gated = authorizeExecution(command, undefined, policy());
+          const scoped = await provisionAuthorized(command, gated, () => deps.provision());
+          return { handle: scoped, script: inWorkdir(scoped, command) };
+        },
+        { attributes: ({ handle }) => execAttributes(handle, true) },
+      );
+      const staged = requested.length ? await stageCredentials(requested, handle, "background") : undefined;
+      const release = async () => {
+        await staged?.fileExecution?.finish();
+      };
+      let credentials: BackgroundCredentials | undefined;
+      try {
+        credentials = staged && {
+          env: staged.commandEnv,
+          secrets: Object.values(executionSecretEnv(staged.commandEnv, staged.secretValues)),
+          ...(staged.fileExecution
+            ? { files: processCredentialFiles(staged.fileExecution.plan, staged.fileCredentials) }
+            : {}),
+          release,
+        };
+      } catch (error) {
+        return withCleanup(() => Promise.reject(error), release);
+      }
+      const started = await tracePhase(
+        "exec.start",
+        () =>
+          deps.backgroundBroker!.start(
             handle,
-            command,
+            script,
             opts.purpose,
             opts?.ttlSeconds ? opts.ttlSeconds * 1000 : undefined,
             credentials,
-          );
-          return scratchOnly ? { ...started, jobComputer: true } : started;
-        },
-        () => true,
+          ),
+        { attributes: () => execAttributes(handle, true) },
       );
+      return scratchOnly ? { ...started, jobComputer: true } : started;
     },
 
     async backgroundPoll(
@@ -1328,24 +1498,17 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     ): Promise<BackgroundPollResult> {
       if (!deps.backgroundBroker) throw new Error(BACKGROUND_UNAVAILABLE_MESSAGE);
       const handle = (await deps.backgroundBroker.handleFor?.(processId)) ?? (await deps.provision());
-      return once(
-        () =>
-          deps.backgroundBroker!.poll(handle, processId, {
-            ...(opts?.sinceCursor !== undefined ? { sinceCursor: opts.sinceCursor } : {}),
-            ...(opts?.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
-            ...(opts?.waitSeconds !== undefined ? { waitMs: opts.waitSeconds * 1000 } : {}),
-          }),
-        (r) => r.status.state === "exited",
-      );
+      return deps.backgroundBroker!.poll(handle, processId, {
+        ...(opts?.sinceCursor !== undefined ? { sinceCursor: opts.sinceCursor } : {}),
+        ...(opts?.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
+        ...(opts?.waitSeconds !== undefined ? { waitMs: opts.waitSeconds * 1000 } : {}),
+      });
     },
 
     async backgroundStop(processId: string, signal?: string): Promise<BackgroundStopResult> {
       if (!deps.backgroundBroker) throw new Error(BACKGROUND_UNAVAILABLE_MESSAGE);
       const handle = (await deps.backgroundBroker.handleFor?.(processId)) ?? (await deps.provision());
-      return once(
-        () => deps.backgroundBroker!.stop(handle, processId, signal),
-        () => true,
-      );
+      return deps.backgroundBroker!.stop(handle, processId, signal);
     },
 
     async backgroundWrite(processId: string, data: string): Promise<BackgroundWriteResult> {
@@ -1353,10 +1516,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       const handle = (await deps.backgroundBroker.handleFor?.(processId)) ?? (await deps.provision());
       if (handle.resourceId && (await deps.sandboxResources?.get(handle.resourceId))?.jobOnly)
         throw new Error("a background job that uses private credentials does not accept input");
-      return once(
-        () => deps.backgroundBroker!.write(handle, processId, data),
-        () => true,
-      );
+      return deps.backgroundBroker!.write(handle, processId, data);
     },
 
     async backgroundList(): Promise<BackgroundJobSummary[]> {
@@ -1366,119 +1526,43 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
 
     async backgroundWatch(processId, opts) {
       if (!deps.monitorBroker) throw new Error(WATCH_UNAVAILABLE_MESSAGE);
-      return once(
-        () => deps.monitorBroker!.watch(processId, opts),
-        () => true,
-      );
+      return deps.monitorBroker!.watch(processId, opts);
     },
 
     async backgroundUnwatch(monitorId) {
       if (!deps.monitorBroker) throw new Error(WATCH_UNAVAILABLE_MESSAGE);
-      return once(
-        () => deps.monitorBroker!.unwatch(monitorId),
-        () => true,
-      );
+      return deps.monitorBroker!.unwatch(monitorId);
     },
 
-    cronCreate: (req) =>
-      controlOp(
-        (c, cl) => c.createCron(req, cl),
-        (r) => r.ok,
-      ),
-    cronList: () => controlOp((c, cl) => c.listCrons(cl)),
+    cronCreate: (req) => controlOp((c, cl) => c.createCron(deps.tenant, req, cl)),
+    cronList: () => controlOp((c, cl) => c.listCrons(cl, deps.tenant)),
     cronGet: (id) => controlOp((c, cl) => c.getCron(id, cl)),
     cronRuns: (id, req) => controlOp((c, cl) => c.getCronRuns(id, req ?? {}, cl)),
-    cronPatch: (id, req) =>
-      controlOp(
-        (c, cl) => c.patchCron(id, req, cl),
-        (r) => r.ok,
-      ),
-    cronNote: (id, note) =>
-      controlOp(
-        (c, cl) => c.noteCron(id, note, cl),
-        (r) => r.ok,
-      ),
-    cronDelete: (id) =>
-      controlOp(
-        (c, cl) => c.deleteCron(id, cl),
-        (r) => r.ok,
-      ),
-    cronSetEnabled: (id, enabled) =>
-      controlOp(
-        (c, cl) => c.setCronEnabled(id, enabled, cl),
-        (r) => r.ok,
-      ),
-    cronRun: (id) =>
-      controlOp(
-        (c, cl) => c.runCron(id, cl),
-        (r) => r.ok,
-      ),
-    cronRetarget: (id, destinationKey) =>
-      controlOp(
-        (c, cl) => c.retargetCron(id, destinationKey, cl),
-        (r) => r.ok,
-      ),
-    webhookCreate: (req) =>
-      controlOp(
-        (c, cl) => c.createWebhook(req, cl, deps.webhookPublicUrl),
-        (r) => r.ok,
-      ),
+    cronPatch: (id, req) => controlOp((c, cl) => c.patchCron(id, req, cl)),
+    cronNote: (id, note) => controlOp((c, cl) => c.noteCron(id, note, cl)),
+    cronDelete: (id) => controlOp((c, cl) => c.deleteCron(id, cl)),
+    cronSetEnabled: (id, enabled) => controlOp((c, cl) => c.setCronEnabled(id, enabled, cl)),
+    cronRun: (id) => controlOp((c, cl) => c.runCron(id, cl)),
+    cronRetarget: (id, destinationKey) => controlOp((c, cl) => c.retargetCron(id, destinationKey, cl)),
+    webhookCreate: (req) => controlOp((c, cl) => c.createWebhook(req, cl, deps.webhookPublicUrl, signOff)),
     webhookList: () => controlOp((c, cl) => c.listWebhooks(cl)),
-    webhookDisable: (id) =>
-      controlOp(
-        (c, cl) => c.disableWebhook(id, cl),
-        (r) => r.ok,
-      ),
-    webhookUpdate: (id, action) =>
-      controlOp(
-        (c, cl) => c.updateWebhook(id, { action }, cl),
-        (r) => r.ok,
-      ),
+    webhookDisable: (id) => controlOp((c, cl) => c.disableWebhook(id, cl)),
+    webhookUpdate: (id, patch) => controlOp((c, cl) => c.updateWebhook(id, patch, cl)),
     soulRead() {
       if (!deps.control || !deps.controlClaims) return CONTROL_UNAVAILABLE;
       return deps.control.readSoul(deps.controlClaims);
     },
-    soulWrite: (content, expectedVersion) =>
-      controlOp(
-        async (c, cl) => c.writeSoul(content, cl, expectedVersion),
-        (r) => r.ok,
-      ),
-    shareArtifact: (req) =>
-      controlOp(
-        (c, cl) => c.shareArtifact(req, cl),
-        (r) => r.ok,
-      ),
+    soulWrite: (content, expectedVersion) => controlOp(async (c, cl) => c.writeSoul(content, cl, expectedVersion)),
+    shareArtifact: (req) => controlOp((c, cl) => c.shareArtifact(req, cl, signOff)),
 
-    post: (text, opts, files, sandboxId) =>
-      surfaceOp(
-        (s) => s.post(text, opts, files, sandboxId),
-        (r) => r.ok,
-      ),
-    reach: (text, target, files, sandboxId) =>
-      surfaceOp(
-        (s) => s.reach(text, target, files, sandboxId),
-        (r) => r.ok,
-      ),
-    react: (input) =>
-      surfaceOp(
-        (s) => s.react(input),
-        (r) => r.ok,
-      ),
-    edit: (input) =>
-      surfaceOp(
-        (s) => s.edit(input),
-        (r) => r.ok,
-      ),
-    delete: (input) =>
-      surfaceOp(
-        (s) => s.delete(input),
-        (r) => r.ok,
-      ),
+    post: (text, opts, files, sandboxId) => surfaceOp((s) => s.post(text, opts, files, sandboxId)),
+    reach: (text, target, files, sandboxId) => surfaceOp((s) => s.reach(text, target, files, sandboxId)),
+    react: (input) => surfaceOp((s) => s.react(input)),
+    edit: (input) => surfaceOp((s) => s.edit(input)),
+    delete: (input) => surfaceOp((s) => s.delete(input)),
     readThread: (opts) => surfaceOp((s) => s.readThread(opts)),
     whatsNew: (opts) => surfaceOp((s) => s.whatsNew(opts)),
     search: (query, opts) => surfaceOp((s) => s.search(query, opts)),
-    readMembers: () => surfaceOp((s) => s.readMembers()),
-    readFile: (ref) => surfaceOp((s) => s.readFile(ref)),
     getStandingOrder: () => surfaceOp((s) => s.getStandingOrder()),
     setStandingOrder: (orders, bots, ambientEnabled, expectedOrders) =>
       surfaceOp((s) => s.setStandingOrder(orders, bots, ambientEnabled, expectedOrders)),
@@ -1487,6 +1571,34 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         ? deps.attach(files, sandboxId)
         : Promise.resolve({ ok: false as const, message: ATTACH_UNAVAILABLE_MESSAGE }),
   };
+  if (deps.autoPilot)
+    context.autoPilot = createAutoPilot({
+      ...deps.autoPilot,
+      actorId: deps.createdBy,
+      run: async (sandboxId) => {
+        const { handle } = await machine(sandboxId);
+        return (command) => deps.sandbox.run(handle, command);
+      },
+      collect: async (dir, sandboxId) =>
+        filesUnder(await collectTree(deps.sandbox, (await machine(sandboxId)).handle, dir), dir),
+      ownNotebook: async () => (await context.memoryRead()) ?? "",
+      approvalPolicy: (repo) =>
+        readApprovalPolicy(
+          deps.tenant,
+          repo,
+          deps.controlClaims,
+          memory,
+          deps.config,
+          approvalMemory(deps.memoryAccess, deps.memoryScopeId),
+        ),
+      searchMemory: async (query, limit) => {
+        const found = await context.memorySearch(query, limit);
+        if (!found) throw new Error("memory is not available on this turn");
+        if (found.problems.length) throw new Error(found.problems.map(problemLine).join("; "));
+        return found.hits;
+      },
+    });
+  return context;
 }
 
 const ATTACH_UNAVAILABLE_MESSAGE =
@@ -1517,13 +1629,10 @@ function audienceFromGrantees(
   };
 }
 
-function tryDecodeUtf8(bytes: Uint8Array): string | null {
-  try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    return null;
-  }
-}
+const execAttributes = (handle: SandboxHandle, background: boolean) => ({
+  "qm.exec.provider": handle.backend,
+  "qm.exec.background": background,
+});
 
 const COMMAND_PATH_PROBE_TIMEOUT_MS = 10_000;
 
@@ -1532,7 +1641,7 @@ async function collectTree(
   handle: SandboxHandle,
   dir?: string,
 ): Promise<Array<{ path: string; data: Uint8Array }>> {
-  const base = (dir ?? "").replace(/^\.?\/+/, "").replace(/\/+$/, "");
+  const base = trimTrailingSlashes((dir ?? "").replace(/^\.?\/+/, ""));
   if (supportsAgentComputerExport(sandbox)) {
     try {
       const entries = await sandbox.exportFiles(handle, {
@@ -1558,15 +1667,15 @@ async function collectTree(
 }
 
 function isUnderAnyDir(path: string, dirs: readonly string[]): boolean {
-  const p = path.replace(/^\.?\/+/, "").replace(/\/+$/, "");
+  const p = trimTrailingSlashes(path.replace(/^\.?\/+/, ""));
   return dirs.some((raw) => {
-    const dir = raw.replace(/^\.?\/+/, "").replace(/\/+$/, "");
+    const dir = trimTrailingSlashes(raw.replace(/^\.?\/+/, ""));
     return dir !== "" && (p === dir || p.startsWith(`${dir}/`));
   });
 }
 
 function filesUnder(snapshot: Array<{ path: string; data: Uint8Array }>, dir?: string): DeployFile[] {
-  const d = (dir ?? "").replace(/^\.?\/+/, "").replace(/\/+$/, "");
+  const d = trimTrailingSlashes((dir ?? "").replace(/^\.?\/+/, ""));
   if (!d || d === ".") return snapshot.map((f) => ({ path: f.path, data: f.data }));
   const prefix = `${d}/`;
   return snapshot

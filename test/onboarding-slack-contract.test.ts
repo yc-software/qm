@@ -23,23 +23,22 @@ test("missing-bot setup presents available links together, without inventing URL
   assert.match(admin, /all three links together in one message/);
   assert.match(admin, /Create token/);
   assert.match(admin, /Submit token/);
-  assert.match(admin, /Add to Slack/);
   assert.match(admin, /Never invent URLs/);
   assert.match(admin, /not a generic keychain token-drop/);
   assert.match(admin, /without another assistant reply/);
   assert.doesNotMatch(admin, /walk the admin through.*one step at a time/i);
 });
 
-test("admins set up a connector source before voice or work questions", () => {
+test("admins set up a connector source before work questions", () => {
   assert.match(PROACTIVE_OPENER_PROMPT, /first step is connecting their tools/);
   assert.ok(onboarding.indexOf("Connector source first for admins") < onboarding.indexOf("Slack bot first for admins"));
   assert.match(onboarding, /Never ask for the key or client\s+secrets in chat/);
   assert.match(onboarding, /GET \/v1\/composio\/toolkits/);
-  assert.match(onboarding, /Connected apps block/);
+  assert.match(onboarding, /direct OAuth apps/);
   assert.match(onboarding, /unknown, not absent/);
   assert.doesNotMatch(onboarding, /connector-sources/);
   assert.match(admin, /view=credentials[\s\S]*COMPOSIO_API_KEY/);
-  assert.match(admin, /<web origin>\/admin\/credentials[\s\S]*<web origin>\/admin\/connectors/);
+  assert.match(admin, /Settings → Credentials, Settings → Connectors/);
   assert.match(admin, /<web origin>\/v1\/connectors\/oauth\/<provider>\/callback/);
   assert.match(admin, /Never\s+ask\s+regular\s+users\s+to\s+configure\s+a\s+source/);
 });

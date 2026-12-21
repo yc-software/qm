@@ -1,11 +1,11 @@
 import type { OrchestratorInput } from "../core/orchestrator.ts";
-import { goalAssignedNote, supersedeGoal, type GoalInbox, type GoalRecord } from "../harness/goal.ts";
+import { goalAssignedNote, supersedeGoal, type GoalInbox, type GoalRecord } from "../agent/goal.ts";
 import { reportFailureAs, swallowAs } from "../util/errors.ts";
 import { swarmMessageText, type SwarmService } from "./swarm-service.ts";
 import type { SwarmMessage } from "./swarm-store.ts";
 
 export function createSwarmGoalInbox(deps: {
-  swarms: Pick<SwarmService, "queuedMessages" | "handOver">;
+  swarms: Pick<SwarmService, "queuedMessages" | "handOver" | "held">;
   input: OrchestratorInput;
   screen(text: string): Promise<string | null>;
   saveGoal(goal: GoalRecord): Promise<void>;
@@ -39,6 +39,7 @@ export function createSwarmGoalInbox(deps: {
         }
         return out;
       },
+      ...(deps.input.swarm ? { held: () => deps.swarms.held(deps.input) } : {}),
       async acknowledge(ids, goal) {
         const messages = ids.flatMap((id) => shown.get(id) ?? []);
         for (const message of messages)
@@ -63,13 +64,12 @@ export async function openSwarmMailbox(deps: {
   const messages = await deps.swarms
     .queuedMessages(deps.input, { mailboxOnly: true })
     .catch(reportFailureAs("swarm: read the mailbox", []));
-  const shown = await Promise.all(
-    messages.map(
-      async (message) =>
-        (await deps.screen(swarmMessageText(message))) ??
+  const shown: string[] = [];
+  for (const message of messages)
+    shown.push(
+      (await deps.screen(swarmMessageText(message))) ??
         `[Swarm message ${message.id} from agent ${message.senderId} was withheld by the security screen.]`,
-    ),
-  );
+    );
   return {
     text: shown.length ? `Swarm messages left in your mailbox since your last turn:\n\n${shown.join("\n\n")}` : "",
     async settle() {

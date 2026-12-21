@@ -1,7 +1,8 @@
-import { createMemoryRunStore } from "../src/runs/memory-run-store.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { createSlackCoreClient, type SlackCoreClientDeps } from "../src/api/slack-core-client.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { slackSurfaceOrigin } from "../src/surfaces/slack/adapter.ts";
 import {
   companySlackActor,
   externalSlackNamespace,
@@ -10,11 +11,14 @@ import {
 } from "../src/slack/external-access.ts";
 import { slackAccountConfigsFromEnv, slackPluginConfigFromEnv } from "../src/slack/config.ts";
 import { continueInPrivate, PRIVATE_CONTINUATION_ACK } from "../src/slack/private-continuation.ts";
-import { createDeliveryPoller } from "../src/slack/deliveries.ts";
+import { createSlackDeliverer } from "../src/slack/deliveries.ts";
 import type { SlackCoreClient } from "../src/api/slack-core-client.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { createDirectory } from "../src/slack/directory.ts";
 import { createTurnHandler } from "../src/slack/turn-handler.ts";
+import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
+import { personalScope } from "../src/types.ts";
 
 const policy = {
   companyDomains: ["company.example"],
@@ -120,6 +124,7 @@ test("external account directory lookups admit only company workspace DMs", asyn
       users: { info: async () => ({ user }) },
     };
     const directory = createDirectory({
+      tenant: testTenant,
       core: {} as SlackCoreClient,
       ids,
       externalAccess: policy,
@@ -155,10 +160,10 @@ test("external account directory lookups admit only company workspace DMs", asyn
       client,
     );
     assert.equal(turns.length, trusted ? 1 : 0);
-    assert.deepEqual(personalScopes, trusted ? ["personal:employee@company.example"] : []);
+    assert.deepEqual(personalScopes, trusted ? [personalScope("employee@company.example")] : []);
     if (trusted) {
-      assert.equal(turns[0]?.slackSource?.externalPolicyNamespace, externalSlackNamespace("TPARTNER", policy));
-      assert.equal(turns[0]?.externalSlack, undefined);
+      assert.equal(turns[0]?.surfaceOrigin?.policyNamespace, externalSlackNamespace("TPARTNER", policy));
+      assert.equal(turns[0]?.surfaceOrigin?.audience, "internal");
     }
   }
 });
@@ -183,7 +188,12 @@ function handoffFixture() {
   const source: TurnRequest = {
     surface: "slack",
     actor: { externalId: "employee@company.example" },
-    externalSlack: { accountId: "partner", teamId: "TPARTNER", userId: "UEMPLOYEE", ...policy },
+    surfaceOrigin: slackSurfaceOrigin({
+      accountId: "partner",
+      teamId: "TPARTNER",
+      userId: "UEMPLOYEE",
+      external: policy,
+    }),
     conversation: {
       kind: "group",
       threadRef: "external-slack:TPARTNER:policy:group:CEXTERNAL:1",
@@ -193,7 +203,7 @@ function handoffFixture() {
     text: "Invite Alex and Morgan next Tuesday.",
     priorTurns: [{ role: "user", text: "Alex: alex@outside.example; Morgan: morgan@outside.example" }],
     attachments: [{ name: "agenda.txt", mimetype: "text/plain", blobId: "public-agenda", sizeBytes: 8 }],
-    triggerTs: "1.0",
+    origin: { kind: "human", messageTs: "1.0" },
   };
   const submissions: Omit<TurnRequest, "surface">[] = [];
   const work = new Set<string>();
@@ -239,23 +249,22 @@ test("handoff preserves request and participant list, runs in requester DM, and 
   await continueInPrivate(f.core, "source-run", "Create the invite using my calendar", lookup);
   assert.deepEqual(f.opened, ["UEMPLOYEE", "UEMPLOYEE"]);
   assert.equal(f.work.size, 1);
-  assert.equal(f.posts.length, 2);
-  assert.equal(f.posts[0]?.text, PRIVATE_CONTINUATION_ACK);
-  assert.equal(f.posts[1]?.channel, "DPRIVATE");
-  assert.equal(f.posts[1]?.text, "Synthetic private answer");
+  assert.deepEqual(
+    f.posts.map((post) => post.text),
+    [PRIVATE_CONTINUATION_ACK],
+    "the DM job owns the answer",
+  );
   const request = f.submissions[0]!;
   assert.equal(request.actor.externalId, f.source.actor.externalId);
   assert.equal(request.conversation.kind, "dm");
-  assert.equal(request.externalSlack, undefined);
-  assert.equal(request.slackSource?.externalPolicyNamespace, externalSlackNamespace("TPARTNER", policy));
+  assert.equal(request.surfaceOrigin?.audience, "internal");
+  assert.equal(request.surfaceOrigin?.policyNamespace, externalSlackNamespace("TPARTNER", policy));
   assert.equal(request.deliveryTarget, "DPRIVATE");
   assert.match(request.conversation.threadRef, /^slack-account:TPARTNER:/);
   assert.match(request.text, /Invite Alex and Morgan/);
   assert.deepEqual(request.priorTurns, f.source.priorTurns);
   assert.deepEqual(request.attachments, f.source.attachments);
-  assert.equal(request.liveActor, true);
-  assert.equal(request.origin?.kind, "human");
-  assert.equal(request.triggerDestination, undefined);
+  assert.deepEqual(request.origin, { kind: "human" });
   assert.equal(request.deliveryCandidates, undefined);
 });
 
@@ -280,9 +289,9 @@ test("handoff fails closed on revoked identity, wrong workspace, and missing DM"
 });
 
 test("delivery recovery routes private result only through its originating account", async () => {
+  const namespace = externalSlackNamespace("TPARTNER", policy);
   const posts: unknown[] = [];
   const acks: string[] = [];
-  let pending = true;
   const client = {
     conversations: { history: async () => ({ messages: [] }) },
     chat: {
@@ -293,78 +302,58 @@ test("delivery recovery routes private result only through its originating accou
     },
   };
   const core = {
-    holdDeliveryDispatch: (fn: (lost: Promise<void>) => Promise<unknown>) => fn(new Promise<void>(() => {})),
-    claimDeliveries: async (type: string) => {
-      if (type !== "slack" || !pending) return [];
-      pending = false;
-      return [
-        {
-          id: "delivery",
-          idempotencyKey: "run:dm-run",
-          text: "Synthetic private result",
-          createdAt: Date.now() - 30_000,
-          destination: {
-            type: "slack",
-            target: "DPRIVATE",
-            slackAccountId: "partner",
-            slackPolicyNamespace: externalSlackNamespace("TPARTNER", policy),
-          },
-        },
-      ];
-    },
     ackDelivery: async (id: string) => {
       acks.push(id);
     },
   };
-  const poller = createDeliveryPoller({
+  const deliverer = createSlackDeliverer({
     core: core as never,
     flow: { inFlightRuns: new Set() } as never,
     threads: { mark: () => {} } as never,
     clientForIdentity: () => {
       throw new Error("wrong identity route");
     },
-    clientForAccount: (id) => {
+    clientForAccount: (id: string) => {
       assert.equal(id, "partner");
       return client;
     },
     externalNamespace: () => externalSlackNamespace("TPARTNER", policy),
   });
-  await poller.pollDeliveries({
-    chat: {
-      postMessage: () => {
-        throw new Error("default account used");
+  await deliverer.deliver(
+    {
+      chat: {
+        postMessage: () => {
+          throw new Error("default account used");
+        },
       },
     },
-  });
+    {
+      id: "delivery",
+      idempotencyKey: "run:dm-run",
+      text: "Synthetic private result",
+      createdAt: Date.now() - 30_000,
+      deliveredAt: null,
+      destination: {
+        type: "slack",
+        target: "DPRIVATE",
+        account: { id: "partner", policyNamespace: namespace },
+      },
+    } as never,
+  );
   assert.equal(posts.length, 1);
   assert.equal((posts[0] as { channel: string }).channel, "DPRIVATE");
   assert.deepEqual(acks, ["delivery"]);
 });
 
 test("external account poller neither claims default identity nor releases pre-policy answers", async () => {
-  for (const [hasDefault, target, slackPolicyNamespace] of [
+  for (const [hasDefault, target, policyNamespace] of [
     [false, "CSHARED", undefined],
     [true, "CSHARED", undefined],
     [true, "DPRIVATE", undefined],
     [true, "DPRIVATE", externalSlackNamespace("TPARTNER", { ...policy, companyTeamIds: ["TOTHER"] })],
   ] as const) {
-    let pending = true;
     const acks: string[] = [];
     const core = {
-      holdDeliveryDispatch: (fn: (lost: Promise<void>) => Promise<unknown>) => fn(new Promise<void>(() => {})),
-      claimDeliveries: async (type: string) => {
-        if (type !== "slack" || !pending) return [];
-        pending = false;
-        return [
-          {
-            id: "legacy",
-            idempotencyKey: "run:legacy",
-            text: "Synthetic pre-policy private answer",
-            createdAt: 1,
-            destination: { type: "slack", target, slackPolicyNamespace },
-          },
-        ];
-      },
       ackDelivery: async (id: string) => {
         acks.push(id);
       },
@@ -376,31 +365,47 @@ test("external account poller neither claims default identity nor releases pre-p
         },
       },
     };
-    const poller = createDeliveryPoller({
+    const deliverer = createSlackDeliverer({
       core: core as never,
       flow: { inFlightRuns: new Set() } as never,
       threads: {} as never,
       clientForIdentity: () => client,
-      clientForAccount: (id) => {
+      clientForAccount: (id: string) => {
         assert.equal(id, "default");
         return hasDefault ? client : undefined;
       },
       externalNamespace: () => externalSlackNamespace("TPARTNER", policy),
     });
-    await poller.pollDeliveries(client);
+    await deliverer.deliver(client, {
+      id: "legacy",
+      idempotencyKey: "run:legacy",
+      text: "Synthetic pre-policy private answer",
+      createdAt: 1,
+      deliveredAt: null,
+      destination: {
+        type: "slack",
+        target,
+        ...(policyNamespace ? { account: { id: "default", policyNamespace } } : {}),
+      },
+    });
     assert.deepEqual(acks, hasDefault ? ["legacy"] : []);
   }
 });
 
 test("delegated human-origin runs cannot restart themselves as a person's private continuation", async () => {
-  const { runs } = createMemoryRunStore();
+  const { runs } = createPostgresRunStore(testDatabaseUrl());
   const client = createSlackCoreClient({ runs } as SlackCoreClientDeps);
   const request = {
     surface: "slack",
     actor: { id: "employee", type: "internal" as const },
     conversation: { kind: "dm" as const, threadRef: "external:dm", audience: [] },
     origin: { kind: "human" as const },
-    externalSlack: { accountId: "partner", teamId: "TPARTNER", userId: "UEMPLOYEE", ...policy },
+    surfaceOrigin: slackSurfaceOrigin({
+      accountId: "partner",
+      teamId: "TPARTNER",
+      userId: "UEMPLOYEE",
+      external: policy,
+    }),
     text: "continue privately",
   };
   const direct = await runs.enqueue({ sessionId: request.conversation.threadRef, request });

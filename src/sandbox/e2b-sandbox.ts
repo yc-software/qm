@@ -1,15 +1,11 @@
 import { cleanupFailedProvision } from "./sandbox.ts";
-import { randomUUID } from "node:crypto";
-import type { WorkspaceLayer } from "../types.ts";
-import type { WorkspaceStore } from "../workspace/workspace-store.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createKeyedQueue } from "../util/async.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
-import { nonInteractiveShellPrefix, DROPPED_PROXY_ENV, forceThroughProxyEnv } from "./sandbox-env.ts";
+import { commandScript, turnEnv, WORKSPACE_BASENAME } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
-import { materializeRoLayers } from "./ro-layers.ts";
 import { createLayerToolInstaller } from "./layer-tool-install.ts";
 import type { LayerInstallFile } from "../deployment/load-layer.ts";
 import {
@@ -24,7 +20,7 @@ import {
   ephemeralCredLinkPaths,
   type CredentialPathSpec,
 } from "../credentials/resident-paths.ts";
-import { killableScript, killScript } from "./exec-kill.ts";
+import { runAbortable } from "./exec-kill.ts";
 import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import { sandboxScopeName } from "./exec-sandbox-base.ts";
 import {
@@ -36,11 +32,14 @@ import {
   runE2bScript,
 } from "./e2b-client.ts";
 import {
+  attemptSnapshot,
   createHomeSnapshotOps,
   HOME_SNAPSHOT_PRUNE,
+  homeRestoreFor,
   isJobComputerScope,
   snapshotDue,
   type HomeSnapshotStore,
+  type SnapshotBookkeeping,
 } from "./home-snapshot.ts";
 import type {
   AgentComputerProfile,
@@ -51,33 +50,31 @@ import type {
   Sandbox,
   SandboxHandle,
   TeardownOptions,
+  ImageFor,
 } from "./sandbox.ts";
 
 const HOME_DIR = "/home/user";
-const WORKSPACE_BASENAME = "workspace";
-const RO_LAYERS_TAR = ".ro-layers.tar";
-const RO_LAYERS_MANIFEST = ".ro-layers.manifest";
 const HOME_TAR = `${HOME_DIR}/.qm-home.tar`;
 
 const SNAPSHOT_PRUNE = HOME_SNAPSHOT_PRUNE;
 const DEFAULT_KEEP_WARM_SEC = 3600;
 const DEFAULT_NATIVE_SNAPSHOT_INTERVAL_MS = 5 * 60_000;
 
-export interface StoredE2bSandbox {
+export interface StoredE2bSandbox extends SnapshotBookkeeping {
   sandboxId: string;
+  hydrationPending?: boolean;
   nativePause?: boolean;
   preservationState?: "running" | "paused" | "pause_failed";
   preservationError?: string;
   recoverySnapshotId?: string;
   recoveryError?: string;
   createdAtMs: number;
-  lastSnapshotMs?: number;
-  homeDirty?: boolean;
 }
 
-export const E2B_TEMPLATE_TOOLS = ["wget", "unzip", "gh", "aws", "x-api"];
+export const E2B_TEMPLATE_TOOLS = ["wget", "unzip", "gh", "aws", "x-api", "postgres", "chromium"];
 
 export interface E2bSandboxOptions extends BlobStagingOptions {
+  imageFor?: ImageFor;
   advisoryLock: AdvisoryLock;
   client: E2bClient;
   namePrefix?: string;
@@ -95,7 +92,7 @@ export interface E2bSandboxOptions extends BlobStagingOptions {
   onError?: (e: { category: string; code: string; message: string; scopeLabel?: string }) => void;
 }
 
-export function createE2bSandbox(workspace: WorkspaceStore, opts: E2bSandboxOptions): Sandbox {
+export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
   const client = opts.client;
   const prefix = opts.namePrefix ?? "qm";
   const defaultTimeoutSec = opts.defaultTimeoutSec ?? 600;
@@ -115,6 +112,7 @@ export function createE2bSandbox(workspace: WorkspaceStore, opts: E2bSandboxOpti
     localQueue(scope, () => advisoryLock.withLock(`e2b-provision:${scope}`, action));
 
   const sessionByName = new Map<string, E2bSession>();
+  const pauseFailed = new Set<string>();
   const scopeByName = new Map<string, string>();
   const scratchKeyByName = new Map<string, string>();
   const activeScratch = new Map<string, number>();
@@ -128,6 +126,7 @@ export function createE2bSandbox(workspace: WorkspaceStore, opts: E2bSandboxOpti
         label: "e2b",
         homeDir: HOME_DIR,
         homeTarPath: HOME_TAR,
+        network: opts,
         prunePaths: [
           ...SNAPSHOT_PRUNE,
           ...ephemeralCredLinkPaths(opts.credentialPaths ?? []).map(({ rel }) => `./${rel}`),
@@ -147,52 +146,44 @@ export function createE2bSandbox(workspace: WorkspaceStore, opts: E2bSandboxOpti
     await store.merge(scope, { lastSnapshotMs: Date.now(), homeDirty: false });
   }
 
-  const hydrateHome = async (scope: string, session: E2bSession): Promise<boolean> =>
-    homeSnapshots ? homeSnapshots.hydrateHome(scope, session) : false;
-
   async function ensureSession(
     scope: string,
     name: string,
     onStatus?: (text: string) => void,
   ): Promise<{ session: E2bSession; coldStart: boolean }> {
     return provisionQueue(scope, async () => {
-      const cached = sessionByName.get(name);
-      if (cached) return { session: cached, coldStart: false };
-
-      const adopt = (session: E2bSession): { session: E2bSession; coldStart: boolean } => {
+      const adopt = async (session: E2bSession, patch: Partial<StoredE2bSandbox>) => {
+        await store.merge(scope, { ...patch, preservationState: "running", preservationError: undefined });
         sessionByName.set(name, session);
         return { session, coldStart: false };
       };
 
+      const cached = sessionByName.get(name);
+      if (cached) return pauseFailed.delete(name) ? adopt(cached, {}) : { session: cached, coldStart: false };
+
       const stored = await store.get(scope);
-      if (stored) {
+      const restore = homeRestoreFor(scope, homeSnapshots, stored?.hydrationPending);
+      if (stored?.hydrationPending) {
+        await client.kill(stored.sandboxId);
+      } else if (stored) {
         try {
           const session = await client.connect(stored.sandboxId);
           const info = await client.info?.(session.sandboxId);
           noteInfo(info);
-          await store.merge(scope, {
-            preservationState: "running",
-            ...(info ? { nativePause: info.onTimeout === "pause" } : {}),
-          });
-          return adopt(session);
+          return await adopt(session, info ? { nativePause: info.onTimeout === "pause" } : {});
         } catch (err) {
           if (!(err instanceof E2bSandboxGoneError)) throw err;
         }
       }
 
-      const listed = await client.list({ name });
+      const listed = stored?.hydrationPending ? [] : await client.list({ name });
       for (const summary of listed) {
         try {
           const session = await client.connect(summary.sandboxId);
           const info = await client.info?.(session.sandboxId);
           noteInfo(info);
-          await store.put(scope, {
-            ...stored,
-            sandboxId: session.sandboxId,
-            createdAtMs: Date.now(),
-            nativePause: info?.onTimeout === "pause",
-          });
-          return adopt(session);
+          await store.put(scope, { ...stored, sandboxId: session.sandboxId, createdAtMs: Date.now() });
+          return await adopt(session, { nativePause: info?.onTimeout === "pause" });
         } catch (err) {
           if (!(err instanceof E2bSandboxGoneError)) throw err;
         }
@@ -216,37 +207,34 @@ export function createE2bSandbox(workspace: WorkspaceStore, opts: E2bSandboxOpti
             cause: e,
           });
         }
-        await store.merge(scope, {
-          sandboxId: session.sandboxId,
-          createdAtMs: Date.now(),
-          preservationState: "running",
-          preservationError: undefined,
-          recoveryError: undefined,
-        });
-        return adopt(session);
+        return adopt(session, { sandboxId: session.sandboxId, createdAtMs: Date.now(), recoveryError: undefined });
       }
       onStatus?.("Creating the sandbox…");
-      const session = await client.create({ metadata: { name }, autoPause: true });
-      sessionByName.set(name, session);
+      const template = await opts.imageFor?.(scope);
+      const session = await client.create({ metadata: { name }, autoPause: true, ...(template ? { template } : {}) });
       await store.put(scope, {
         sandboxId: session.sandboxId,
         createdAtMs: Date.now(),
+        ...(restore ? { hydrationPending: true } : {}),
         nativePause: false,
         preservationState: "running",
       });
       let hydrated: boolean;
       try {
-        hydrated = await hydrateHome(scope, session);
+        hydrated = restore ? await restore(session) : false;
       } catch (e) {
         reportError("sandbox_hydrate", "hydrate_failed", errMessage(e), scope);
         sessionByName.delete(name);
-        await client.kill(session.sandboxId).catch(() => undefined);
+        await client
+          .kill(session.sandboxId)
+          .catch((err: unknown) => reportError("sandbox_hydrate", "orphan_kill_failed", errMessage(err), scope));
         throw new Error(`e2b provision: home hydration failed (${errMessage(e)}); not risking the stored snapshot`, {
           cause: e,
         });
       }
-      await store.merge(scope, { nativePause: client.nativePause });
-      noteInfo(await client.info?.(session.sandboxId).catch(() => undefined));
+      await store.merge(scope, { nativePause: client.nativePause, hydrationPending: undefined });
+      sessionByName.set(name, session);
+      noteInfo(await client.info?.(session.sandboxId).catch(swallowAs("e2b-sandbox: read sandbox info", undefined)));
       return { session, coldStart: !hydrated };
     });
   }
@@ -390,8 +378,10 @@ export function createE2bSandbox(workspace: WorkspaceStore, opts: E2bSandboxOpti
       });
       if (previous !== snapshotId) await forgetSnapshot(previous);
     } catch (e) {
-      await store.merge(scope, { recoveryError: errMessage(e) });
-      reportError("sandbox_snapshot", "recovery_snapshot_failed", errMessage(e), scope);
+      await store
+        .merge(scope, { recoveryError: errMessage(e) })
+        .catch(swallowAs("e2b-sandbox: record recovery error", undefined));
+      throw e;
     }
   }
 
@@ -409,10 +399,8 @@ export function createE2bSandbox(workspace: WorkspaceStore, opts: E2bSandboxOpti
     ...execFileOps,
     ...blobStaging,
 
-    async provision(layers: WorkspaceLayer[], provOpts?: ProvisionOptions): Promise<SandboxHandle> {
+    async provision(scope: string, provOpts?: ProvisionOptions): Promise<SandboxHandle> {
       const scratch = provOpts?.scratch;
-      const writable = layers.find((l) => l.mode === "rw") ?? layers[0];
-      const scope = writable?.scopeId ?? "default";
       let name: string;
       let coldStart: boolean;
       if (scratch) {
@@ -423,11 +411,7 @@ export function createE2bSandbox(workspace: WorkspaceStore, opts: E2bSandboxOpti
         ({ coldStart } = await ensureSession(scope, name, provOpts?.onStatus));
       }
 
-      const forceEgress = !!opts.egressProxyUrl && !!provOpts?.egressToken;
-      const turnEnv = Object.fromEntries(
-        Object.entries(provOpts?.env ?? {}).filter(([k]) => !DROPPED_PROXY_ENV.has(k)),
-      );
-      const env = forceEgress ? forceThroughProxyEnv(opts.egressProxyUrl!, provOpts!.egressToken!, turnEnv) : turnEnv;
+      const env = turnEnv(opts.egressProxyUrl, provOpts);
       const handle: SandboxHandle = {
         id: name,
         rootDir: workspaceDir,
@@ -440,20 +424,8 @@ export function createE2bSandbox(workspace: WorkspaceStore, opts: E2bSandboxOpti
       try {
         const credLinks = scratch ? "" : ` && ${ephemeralCredLinkScript(HOME_DIR, opts.credentialPaths ?? [])}`;
         const prep = await execRaw(name, `mkdir -p ${shq(workspaceDir)}${credLinks}`, 60);
-        if (prep.code !== 0)
-          throw new Error(`e2b provision prep failed: ${(prep.stderr || prep.stdout).slice(0, 200)}`);
+        if (prep.code !== 0) throw new Error(`e2b provision prep failed: ${prep.stderr || prep.stdout}`);
 
-        await materializeRoLayers(
-          workspace,
-          layers,
-          handle,
-          {
-            readFile: (h, rel) => sandbox.readFile(h, rel),
-            writeFileBytes: (h, rel, data) => sandbox.writeFileBytes(h, rel, data),
-            exec: (script, t) => execRaw(name, script, t),
-          },
-          { manifest: RO_LAYERS_MANIFEST, tar: RO_LAYERS_TAR, label: "e2b" },
-        );
         await installLayerTools?.({
           exec: (script, t) => execRaw(name, script, t),
           writeAbs: (abs, data) => writeAbsBytes(name, abs, data),
@@ -468,24 +440,14 @@ export function createE2bSandbox(workspace: WorkspaceStore, opts: E2bSandboxOpti
 
     async run(handle, command, execOpts?: ExecOptions): Promise<ExecResult> {
       const timeoutSec = execOpts?.timeoutMs ? Math.ceil(execOpts.timeoutMs / 1000) : defaultTimeoutSec;
-      const exports = Object.entries(handle.env ?? {})
-        .map(([k, v]) => `export ${k}=${shq(v)}`)
-        .join("; ");
-      const script = `${nonInteractiveShellPrefix()}${exports ? exports + "; " : ""}cd ${handle.rootDir} 2>/dev/null; ${command}`;
-      const signal = execOpts?.signal;
-      if (!signal) return execRaw(handle.id, script, timeoutSec);
-      const killUid = randomUUID();
-      const fireKill = () => {
-        execRaw(handle.id, killScript(killUid), 15).catch(swallowAs("e2b-sandbox: kill in-flight exec", undefined));
-      };
-      signal.throwIfAborted();
-      const onAbort = () => fireKill();
-      signal.addEventListener("abort", onAbort, { once: true });
-      try {
-        return await execRaw(handle.id, killableScript(script, killUid), timeoutSec);
-      } finally {
-        signal.removeEventListener("abort", onAbort);
-      }
+      const script = commandScript(handle, command);
+      return runAbortable(
+        execOpts?.signal,
+        script,
+        (s) => execRaw(handle.id, s, timeoutSec),
+        (s) => execRaw(handle.id, s, 15),
+        "e2b-sandbox",
+      );
     },
 
     async writeFileBytes(handle, relPath, data): Promise<void> {
@@ -545,11 +507,7 @@ export function createE2bSandbox(workspace: WorkspaceStore, opts: E2bSandboxOpti
             };
         }
         scopeByName.set(name, scopeId);
-        let session = sessionByName.get(name);
-        if (!session) {
-          session = await client.connect(stored.sandboxId);
-          sessionByName.set(name, session);
-        }
+        const session = sessionByName.get(name) ?? (await client.connect(stored.sandboxId));
         const r = await session.runCommand("echo responsive", { timeoutMs: 30_000 });
         const metrics = await session.metrics().catch(swallowAs("e2b-sandbox: metrics", null));
         if (metrics?.diskTotalBytes) observed.diskGb = Math.round(metrics.diskTotalBytes / 2 ** 30);
@@ -559,22 +517,11 @@ export function createE2bSandbox(workspace: WorkspaceStore, opts: E2bSandboxOpti
           recovery,
           provisioned: true,
           guestResponsive: r.exitCode === 0 && /responsive/.test(r.stdout),
-          ...(metrics
-            ? {
-                resources: {
-                  cpuUsedPct: metrics.cpuUsedPct,
-                  memUsedMb: Math.round(metrics.memUsedBytes / 2 ** 20),
-                  memTotalMb: Math.round(metrics.memTotalBytes / 2 ** 20),
-                  diskUsedGb: Math.round((metrics.diskUsedBytes / 2 ** 30) * 10) / 10,
-                  diskTotalGb: Math.round((metrics.diskTotalBytes / 2 ** 30) * 10) / 10,
-                },
-              }
-            : {}),
         };
       } catch (e) {
         return {
           recovery,
-          machine: `${machine} (${errMessage(e).slice(0, 120)})`,
+          machine: `${machine} (${errMessage(e)})`,
           provisioned: !(e instanceof E2bSandboxGoneError),
           guestResponsive: false,
         };
@@ -613,13 +560,14 @@ export function createE2bSandbox(workspace: WorkspaceStore, opts: E2bSandboxOpti
 
     const stored = await store.get(scope);
     if (!tdOpts?.homeUnchanged) await store.merge(scope, { homeDirty: true });
-    if (!stored?.nativePause && snapshotDue(stored, tdOpts, snapshotIntervalMs)) {
-      try {
-        await snapshotHome(scope, session);
-      } catch (e) {
-        reportError("sandbox_snapshot", "teardown_snapshot_failed", errMessage(e), scope);
-      }
-    }
+    const recordAttempt = (patch: SnapshotBookkeeping) => store.merge(scope, patch);
+    if (homeSnapshots && !stored?.nativePause && snapshotDue(stored, tdOpts, snapshotIntervalMs))
+      await attemptSnapshot(
+        stored,
+        recordAttempt,
+        () => snapshotHome(scope, session),
+        (message) => reportError("sandbox_snapshot", "teardown_snapshot_failed", message, scope),
+      );
     if (tdOpts?.keepWarm) {
       try {
         await session.keepAlive(keepWarmMs);
@@ -629,12 +577,19 @@ export function createE2bSandbox(workspace: WorkspaceStore, opts: E2bSandboxOpti
       return;
     }
     if (stored?.nativePause && snapshotDue(stored, tdOpts, nativeSnapshotIntervalMs))
-      await captureRecoverySnapshot(scope, session, stored.recoverySnapshotId);
+      await attemptSnapshot(
+        stored,
+        recordAttempt,
+        () => captureRecoverySnapshot(scope, session, stored.recoverySnapshotId),
+        (message) => reportError("sandbox_snapshot", "recovery_snapshot_failed", message, scope),
+      );
     try {
       await session.pause();
       await store.merge(scope, { preservationState: "paused", preservationError: undefined });
       sessionByName.delete(handle.id);
+      pauseFailed.delete(handle.id);
     } catch (error) {
+      pauseFailed.add(handle.id);
       await store.merge(scope, { preservationState: "pause_failed", preservationError: errMessage(error) });
       reportError("sandbox_preservation", "pause_failed", errMessage(error), scope);
       throw error;

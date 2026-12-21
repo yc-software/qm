@@ -1,16 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { renderComputerBlock } from "../src/core/environment-facts.ts";
-import { renderGatewayContext } from "../src/core/gateway-context.ts";
-import { sharedManifest } from "../src/core/attachments.ts";
+import {
+  renderGatewayContext,
+  renderSandboxProviders,
+  sharedFilesSystemSection,
+} from "../src/core/orchestrator/prompt-blocks.ts";
 import {
   deliveryMenu,
   renderConversationRoster,
-  renderReachRoster,
   renderStandingObligations,
 } from "../src/core/orchestrator/prompt-blocks.ts";
-import type { Cron, Webhook, Monitor, GrantedHandle, CandidateDestination } from "../src/types.ts";
-import type { DirectoryMember, DirectoryChannel } from "../src/directory/directory-store.ts";
+import type { GrantedHandle, CandidateDestination } from "../src/types.ts";
+import type { Cron, Webhook, Monitor } from "../src/triggers/types.ts";
+import type { DirectoryMember } from "../src/directory/directory-store.ts";
+import { personalScope } from "../src/types.ts";
 
 function checkOrder<T>(items: T[], render: (items: T[]) => string | null): void {
   const before = structuredClone(items);
@@ -26,26 +29,23 @@ test("prompt inventories keep identical bytes across permutations, including cap
     ids.map((id) => ({ principalId: id, displayName: "Same name", type: "internal" })),
     renderConversationRoster,
   );
-  checkOrder<DirectoryChannel>(
-    ids.map((id) => ({ channelId: id, name: id })),
-    (items) => renderReachRoster(items, "Alex"),
-  );
   checkOrder<CandidateDestination>(
     ids.map((id) => ({ key: id, label: id, type: "slack", target: id })),
     (items) => deliveryMenu(items, ids[5]),
   );
   checkOrder<GrantedHandle>(
     ids.map((id) => ({
+      source: "acl_grant" as const,
       handlePath: `shared/${id}`,
-      ownerScopeId: "personal:U1",
+      ownerScopeId: personalScope("U1"),
       fileId: id,
       permission: "read",
     })),
-    sharedManifest,
+    sharedFilesSystemSection,
   );
   const base = ids.map((id) => ({
     id,
-    ownerScopeId: "personal:U1" as const,
+    ownerScopeId: personalScope("U1"),
     owner: "U1",
     createdBy: "U1",
     createdAt: 1,
@@ -67,12 +67,7 @@ test("prompt inventories keep identical bytes across permutations, including cap
 });
 
 test("environment and location facts are independent of discovery order", () => {
-  checkOrder(["python", "node", "ruby", "bash"], (items) =>
-    renderComputerBlock(
-      { os: "Linux", runtimes: items, tools: items, notInstalled: items },
-      { hasGlobal: false, teamCount: 0 },
-    ),
-  );
+  checkOrder(["sprites", "e2b", "modal", "smolmachines"], (items) => renderSandboxProviders(items, "modal"));
   checkOrder(
     [
       ["thread", "t"],

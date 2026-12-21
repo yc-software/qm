@@ -11,13 +11,17 @@ import { createInsecureTestServer } from "../src/api/server.ts";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
-import { createDirectoryStore } from "../src/directory/directory-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
-import { createMemorySessionStore } from "../src/sessions/memory-session-store.ts";
 import { scopeId } from "../src/types.ts";
 import type { FeatureFlagStore } from "../src/feature-flags.ts";
 import type { AppPageView, AppPageViewLog } from "../src/deploy/page-views.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
+import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
+import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
+import { testDatabaseUrl, testDeployBackings, testMap } from "./support/test-database.ts";
+import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
+import { orgId } from "../src/config.ts";
+import { testCore } from "./support/build-app.ts";
 
 const SESSION_SECRET = "portal-session-secret";
 const LOGIN_URL = "https://portal.example.com";
@@ -28,7 +32,7 @@ function session(sub: string, appOnly?: true): string {
   const key = createHmac("sha256", SESSION_SECRET).update("portal.session.v1").digest();
   const now = Math.floor(Date.now() / 1000);
   const body = Buffer.from(
-    JSON.stringify({ k: "session", sub, org: "acme", iat: now, exp: now + 3600, ...(appOnly ? { appOnly } : {}) }),
+    JSON.stringify({ k: "session", sub, org: orgId(), iat: now, exp: now + 3600, ...(appOnly ? { appOnly } : {}) }),
   ).toString("base64url");
   return `portal_session=${body}.${createHmac("sha256", key).update(body).digest("base64url")}`;
 }
@@ -48,18 +52,19 @@ function get(port: number, path: string, headers: Record<string, string>): Promi
   });
 }
 
-async function harness(log: AppPageViewLog) {
+async function agent(log: Pick<AppPageViewLog, "record">) {
   const upstream = createHttpServer((_req, res) => {
     res.writeHead(200, { "content-type": "text/html" });
     res.end("UPSTREAM OK");
   });
   upstream.listen(0);
   const upstreamPort = (upstream.address() as AddressInfo).port;
-  const acl = createAclStore();
+  const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
+  const backings = testDeployBackings();
   const deploy = createDeployService({
     ...singleProcessDeps(),
     externalSharingAllowed: async () => true,
-    deployStore: createDeployStore(),
+    deployStore: createDeployStore(backings),
     provider: {
       profile: { managedScaleToZero: false },
       apply: async () => ({ host: "127.0.0.1", port: upstreamPort }),
@@ -72,9 +77,9 @@ async function harness(log: AppPageViewLog) {
   const app = createApp({
     deploy,
     acl,
-    directory: createDirectoryStore(),
-    sessions: createMemorySessionStore(),
-    identity: createIdentityService(),
+    directory: createPostgresDirectoryStore(testDatabaseUrl()),
+    sessions: createPostgresSessionStore(backings.databaseUrl),
+    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
   } as unknown as Parameters<typeof createApp>[0]);
   const deployed = await app.deploy({
     ownerScopeId: scopeId("personal", "alice@example.com"),
@@ -84,12 +89,13 @@ async function harness(log: AppPageViewLog) {
     name: "mysite",
   });
   const server = createInsecureTestServer(app, {
+    ...testCore(),
     featureFlags: { enabled: async () => true } as unknown as FeatureFlagStore,
     deployAppsDomain: "apps.example.com",
     deployGateSecret: "gate-secret",
     deployAppsSessionSecret: SESSION_SECRET,
     deployAppsLoginUrl: LOGIN_URL,
-    appPageViews: log,
+    appPageViews: { ...log, lastViews: async () => new Map() },
   });
   server.listen(0);
   return {
@@ -107,7 +113,7 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 test("page loads of a published app are recorded with viewer, auth mode and request basics", async () => {
   const views: AppPageView[] = [];
-  const h = await harness({ record: async (view) => void views.push(view) });
+  const h = await agent({ record: async (view) => void views.push(view) });
   try {
     const owner = await get(h.port, "/reports?token=secret", {
       Accept: "text/html",
@@ -146,7 +152,7 @@ test("page loads of a published app are recorded with viewer, auth mode and requ
     await settle();
     assert.equal(views.length, 1, "denied and signed-out requests that never reach the app are not recorded");
 
-    await h.app.setDeploymentPublic("mysite", true, { createdBy: "alice@example.com" });
+    await h.app.setAppPublic("mysite", true, { createdBy: "alice@example.com", signOff: async () => true });
     await get(h.port, "/", { Accept: "text/html", "x-qm-client-ip": "198.51.100.9" });
     await get(h.port, "/", { Accept: "text/html", Cookie: session("mallory@example.com") });
     await get(h.port, "/", { Accept: "text/html", Cookie: session("guest@example.org", true) });
@@ -167,7 +173,7 @@ test("page loads of a published app are recorded with viewer, auth mode and requ
 
 test("the owner's framed shell counts once, not again for the inner app frame", async () => {
   const views: AppPageView[] = [];
-  const h = await harness({ record: async (view) => void views.push(view) });
+  const h = await agent({ record: async (view) => void views.push(view) });
   try {
     const shell = await get(h.port, "/", {
       Accept: "text/html",
@@ -190,11 +196,10 @@ test("the owner's framed shell counts once, not again for the inner app frame", 
   }
 });
 
-test("a failing page-view log never blocks the page and is reported", async () => {
+test("a failing page-view log never blocks the page and is reported", async (t) => {
   const errors: string[] = [];
-  const original = console.error;
-  console.error = (...args: unknown[]) => void errors.push(args.map(String).join(" "));
-  const h = await harness({ record: async () => Promise.reject(new Error("db down")) });
+  t.mock.method(console, "error", (...args: unknown[]) => void errors.push(args.map(String).join(" ")));
+  const h = await agent({ record: async () => Promise.reject(new Error("db down")) });
   try {
     const page = await get(h.port, "/", { Accept: "text/html", Cookie: session("alice@example.com") });
     assert.equal(page.status, 200);
@@ -202,7 +207,6 @@ test("a failing page-view log never blocks the page and is reported", async () =
     await settle();
     assert.ok(errors.some((line) => line.includes("app page view log") && line.includes("db down")));
   } finally {
-    console.error = original;
     await h.close();
   }
 });

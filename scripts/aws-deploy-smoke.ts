@@ -2,25 +2,31 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { createAwsDeployProvider, type StoredDeployBody } from "../src/deploy/aws-deploy-provider.ts";
+import {
+  AGENT_PORT_DEFAULT,
+  APP_PORT_DEFAULT,
+  createAwsDeployProvider,
+  type StoredDeployBody,
+} from "../src/deploy/aws-deploy-provider.ts";
 import { createMicrovmApi, vmFetch } from "../src/sandbox/aws-microvm-api.ts";
-import { createMemoryMap } from "../src/persistence/durable-map.ts";
-import type { Deployment, DeploymentVersion } from "../src/deploy/deploy-store.ts";
+import { smokeMap } from "./smoke-map.ts";
+import type { PublishedApp, AppVersion } from "../src/deploy/deploy-store.ts";
 import { swallow } from "../src/util/errors.ts";
+import { sleep } from "../src/util/async.ts";
 import { scopeId } from "../src/types.ts";
 import { loadConfig } from "../src/config.ts";
 import { createNoopAdvisoryLock } from "../src/persistence/advisory-lock.ts";
 
 const { awsDeploy } = loadConfig();
 const region = awsDeploy.region;
-const agentPort = awsDeploy.agentPort ?? 8080;
-const appPort = awsDeploy.appPort ?? 8081;
+const agentPort = awsDeploy.agentPort ?? AGENT_PORT_DEFAULT;
+const appPort = awsDeploy.appPort ?? APP_PORT_DEFAULT;
 
 const api = createMicrovmApi({ region, ...(awsDeploy.profile ? { profile: awsDeploy.profile } : {}) });
-const store = createMemoryMap<StoredDeployBody>();
+const store = smokeMap<StoredDeployBody>("aws_deploy");
 const provider = createAwsDeployProvider({ advisoryLock: createNoopAdvisoryLock(), ...awsDeploy, store });
 
-function makeVersion(v: number): DeploymentVersion {
+function makeVersion(v: number): AppVersion {
   const snapshotDir = mkdtempSync(join(tmpdir(), `aws-deploy-app-v${v}-`));
   writeFileSync(
     join(snapshotDir, "server.js"),
@@ -35,7 +41,7 @@ function makeVersion(v: number): DeploymentVersion {
   return { version: v, createdAt: 0, entrypoint: "node server.js", snapshotDir, homeDir, env: { SMOKE: "1" } };
 }
 
-const d: Deployment = {
+const d: PublishedApp = {
   id: randomUUID(),
   ownerScopeId: scopeId("personal", `smoke-${randomUUID().slice(0, 8)}`),
   createdBy: "smoke",
@@ -99,7 +105,7 @@ async function main(): Promise<void> {
   for (let i = 0; i < 15 && !terminal; i++) {
     const g = await api.tryGetMicrovm(finalId);
     terminal = !g || g.state === "TERMINATED" || g.state === "TERMINATING";
-    if (!terminal) await new Promise((r) => setTimeout(r, 2000));
+    if (!terminal) await sleep(2000);
   }
   if (!terminal) throw new Error("body did not begin terminating after destroy");
 

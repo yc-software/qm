@@ -4,20 +4,21 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { adminLoginUrl } from "../../cli/src/commands/admin-login.ts";
-import { deriveKey, openSession, seal } from "../../plugins/portal/src/session.ts";
+import { seal } from "../../plugins/chassis/src/sealed.ts";
+import { deriveKey, openSession } from "../../plugins/portal/src/session.ts";
 
 const envPath = process.env.QM_ADMIN_LOGIN_ENV_FILE;
 const env = envPath ? (JSON.parse(readFileSync(envPath, "utf8")) as Record<string, string>) : null;
 const root = fileURLToPath(new URL("../../", import.meta.url));
 
 test(
-  "operator login against real QM core, Postgres, admin, portal, and email broker",
+  "operator login against real QM core, Postgres, web-ui, portal, and email broker",
   {
     skip: !env && "Set QM_ADMIN_LOGIN_ENV_FILE to the isolated live deployment environment JSON",
   },
   async (t) => {
     assert.ok(env);
-    const publicUrl = env.PORTAL_PUBLIC_URL!;
+    const publicUrl = env.PUBLIC_WEB_URL!;
     const secret = env.PORTAL_SESSION_SECRET!;
     const configuredAdmin = env.ADMIN_GRANTS!.split(":")[0]!.toLowerCase();
     const cli = () => {
@@ -60,7 +61,7 @@ test(
     await t.test("all services start without email, and email sign-in reports its unavailable state", async () => {
       assert.equal(env.RESEND_API_KEY ?? "", "");
       assert.equal(env.AUTH_EMAIL_FROM ?? "", "");
-      for (const base of [env.CORE_API_URL!, env.ADMIN_UPSTREAM!, env.AUTH_BROKER_UPSTREAM!, publicUrl]) {
+      for (const base of [env.CORE_API_URL!, env.AUTH_BROKER_UPSTREAM!, publicUrl]) {
         assert.equal((await fetch(`${base}/healthz`)).status, 200, base);
       }
       const redirect = await fetch(`${publicUrl}/auth/login`, { redirect: "manual" });
@@ -80,7 +81,7 @@ test(
       assert.match(await confirmation.text(), /Only continue if you generated this link/);
       const res = await post(tokenOf(url));
       assert.equal(res.status, 303);
-      assert.equal(res.headers.get("location"), "/admin/");
+      assert.equal(res.headers.get("location"), "/settings/history");
       const cookie = cookieOf(res);
       const claims = openSession(
         decodeURIComponent(cookie.slice("portal_session=".length)),
@@ -90,7 +91,7 @@ test(
       );
       assert.equal(claims?.sub, configuredAdmin);
       assert.ok(res.headers.getSetCookie().some((value) => value.startsWith("portal_impersonate=;")));
-      const whoami = await fetch(`${publicUrl}/admin/api/whoami`, { headers: { cookie } });
+      const whoami = await fetch(`${publicUrl}/api/admin/whoami`, { headers: { cookie } });
       assert.equal(whoami.status, 200);
       assert.equal(((await whoami.json()) as { isAdmin: boolean }).isAdmin, true);
       assert.equal((await post(tokenOf(url))).status, 400);
