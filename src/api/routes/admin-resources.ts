@@ -29,7 +29,7 @@ import {
   isValidCredentialSlug,
   isValidServiceCredentialEnvKey,
   sameServiceCredentialDestination,
-  SERVICE_CREDENTIAL_SECRET_REQUIRED,
+  serviceCredentialSecretError,
   isValidBrokerHost,
   isValidBrokerMethod,
   isValidBrokerPathPrefix,
@@ -1056,7 +1056,9 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       const injectionError = credentialInjectionError(b.injection);
       if (injectionError) return { error: injectionError };
       const injection = b.injection as CredentialInjection | undefined;
-      const effectiveInjection = b.injection === undefined ? existing?.injection : injection;
+      const priorEnv = existing?.delivery === "env" ? existing : undefined;
+      const brokerInjection = injection ?? existing?.injection;
+      const effectiveInjection = delivery === "env" ? priorEnv?.injection : brokerInjection;
       let brokerMethods: { allowedMethods?: string[] } = {};
       if (methods) brokerMethods = { allowedMethods: methods };
       else if (existing?.allowedMethods) brokerMethods = { allowedMethods: existing.allowedMethods };
@@ -1068,11 +1070,9 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         name,
         delivery,
         ...(delivery === "env" ? { envKey } : {}),
-        host: delivery === "env" ? "" : host,
+        host: delivery === "env" ? (priorEnv?.host ?? "") : host,
         ...(secret ? { secret } : {}),
-        ...(delivery === "broker" && effectiveInjection && Object.keys(effectiveInjection).length
-          ? { injection: effectiveInjection }
-          : {}),
+        ...(effectiveInjection && Object.keys(effectiveInjection).length ? { injection: effectiveInjection } : {}),
         ...(delivery === "broker" ? brokerMethods : {}),
         ...(delivery === "broker" ? brokerPaths : {}),
         deployments: typeof b.deployments === "boolean" ? b.deployments : (existing?.deployments ?? true),
@@ -1080,9 +1080,8 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         updatedBy: actor.id,
       };
       if (existing) {
-        if (existing.hasSecret && !secret && !sameServiceCredentialDestination(existing, input)) {
-          return { error: SERVICE_CREDENTIAL_SECRET_REQUIRED };
-        }
+        const error = serviceCredentialSecretError(existing, input, !!secret);
+        if (error) return { error };
         mutationVersion = await deps.serviceCreds.setServiceCredentialIfCurrent(scope, input, existing.updatedAt);
         if (mutationVersion === null) return conflict();
       } else {

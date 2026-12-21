@@ -180,8 +180,16 @@ export interface ServiceCredentialInput {
   updatedBy?: string;
 }
 
-export const SERVICE_CREDENTIAL_SECRET_REQUIRED =
-  "Enter the secret again to change the host, delivery mode, environment variable, authentication header or scheme.";
+export function serviceCredentialSecretError(
+  prior: PublicServiceCredential,
+  next: ServiceCredentialInput,
+  replacing: boolean,
+): string | undefined {
+  if (prior.hasSecret && !replacing && !sameServiceCredentialDestination(prior, next)) {
+    return "Enter the secret again to change the host, delivery mode, environment variable, authentication header or scheme.";
+  }
+  return undefined;
+}
 
 export function sameServiceCredentialDestination(
   prior: PublicServiceCredential,
@@ -806,12 +814,10 @@ export function createKeychain(deps: {
   ): KeychainCredential {
     checkServiceCredentialInput(input);
     const trimmedSecret = input.secret?.trim();
-    if (
-      prior?.secretEnc &&
-      !(trimmedSecret && sealedSecret) &&
-      !sameServiceCredentialDestination(brokerToPublic(prior), input)
-    ) {
-      throw new Error(SERVICE_CREDENTIAL_SECRET_REQUIRED);
+    const replacement = trimmedSecret && sealedSecret;
+    if (prior) {
+      const error = serviceCredentialSecretError(brokerToPublic(prior), input, !!replacement);
+      if (error) throw new Error(error);
     }
     const t = Math.max(now(), (prior?.updatedAt ?? 0) + 1);
     const delivery = input.delivery ?? "broker";
@@ -832,7 +838,7 @@ export function createKeychain(deps: {
         enabled: input.enabled !== false,
         ...(input.updatedBy ? { updatedBy: input.updatedBy } : {}),
       },
-      secretEnc: trimmedSecret && sealedSecret ? sealedSecret : (prior?.secretEnc ?? ""),
+      secretEnc: replacement || prior?.secretEnc || "",
       fingerprint: trimmedSecret ? fingerprintOf(trimmedSecret) : (prior?.fingerprint ?? ""),
       createdAt: prior?.createdAt ?? t,
       updatedAt: t,
