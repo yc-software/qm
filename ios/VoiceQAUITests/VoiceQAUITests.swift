@@ -74,12 +74,12 @@ final class VoiceQAUITests: XCTestCase {
       let inApp = app.buttons.matching(openButton).firstMatch
       let deadline = Date().addingTimeInterval(40)
       while Date() < deadline {
-        if open.exists && open.isHittable {
-          open.tap()
+        if open.exists {
+          open.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
           break
         }
-        if inApp.exists && inApp.isHittable {
-          inApp.tap()
+        if inApp.exists {
+          inApp.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
           break
         }
         Thread.sleep(forTimeInterval: 0.5)
@@ -132,6 +132,15 @@ final class VoiceQAUITests: XCTestCase {
         shot("03-question-answered-by-voice")
       }
       if replay == "done" || replay == "aborted" { break }
+      if sent == 0 && labelled("Conversation ended").exists {
+        shot("02-call-ended-before-connecting", tree: true)
+        break
+      }
+      if app.state != .runningForeground {
+        mark("QM left the foreground (state \(app.state.rawValue)); bringing it back")
+        shot("02-foreground-lost")
+        app.activate()
+      }
       if labelled("Voice did not connect").exists || labelled("Voice connection").exists
         || labelled("could not start").exists
       {

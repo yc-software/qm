@@ -102,6 +102,21 @@ targets:
       base:
         TEST_TARGET_NAME: QM
         GENERATE_INFOPLIST_FILE: YES
+  VoiceQAInCallStandIn:
+    type: application
+    platform: iOS
+    sources: [VoiceQAInCallStandIn]
+    info:
+      path: VoiceQAInCallStandIn/Info.plist
+      properties:
+        UILaunchScreen: {}
+        CFBundleURLTypes:
+          - CFBundleURLName: org.qm.voiceqa.incall
+            CFBundleURLSchemes: [facetime, facetime-audio]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.qm.voiceqa.incall
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
   QM:
     build:
@@ -114,5 +129,6 @@ schemes:
       targets:
         QM: all
         VoiceQAUITests: [test]
+        VoiceQAInCallStandIn: all
     test:
       targets: [VoiceQAUITests]
