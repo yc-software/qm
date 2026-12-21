@@ -236,19 +236,15 @@ export function personaSlackSection(
         </div>
       </div>`;
     }
-    if (status?.inactive && !current.showSetup)
-      return html`<div class="hint">
-          ${
-            status.workspaceRequired
-              ? "Connect the organization's Slack workspace first."
-              : canAdd
-                ? "Reconnect this app in your organization's Slack workspace."
-                : "Ask an org admin to reconnect this Slack app."
-          }
-        </div>
+    if (status?.inactive && !current.showSetup) {
+      const reconnect = canAdd
+        ? "Reconnect this app in your organization's Slack workspace."
+        : "Ask an org admin to reconnect this Slack app.";
+      return html`<div class="hint">${status.workspaceRequired ? "Connect the organization's Slack workspace first." : reconnect}</div>
         <button class="btn small" type="button" ?disabled=${current.busy} @click=${() => void disconnect(false)}>
           Disconnect
         </button>`;
+    }
     if (!current.showSetup || !status)
       return html`<div class="hint">Give this bot its own Slack bot user and @handle.</div>`;
     if (current.showManual)
