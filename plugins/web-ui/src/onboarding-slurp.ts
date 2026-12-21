@@ -2,12 +2,16 @@ import { LitElement, html, nothing, type TemplateResult } from "lit";
 import {
   Box,
   Check,
+  ClipboardCheck,
   Download,
   Files,
   FolderGit2,
   KeyRound,
   Laptop,
+  Lightbulb,
   LogIn,
+  Share2,
+  ShieldCheck,
   Sparkles,
   SquareTerminal,
   type IconNode,
@@ -20,41 +24,89 @@ import { icon } from "./icons";
 import { brandName, sheenLabel, workingWave } from "./ui";
 import "./onboarding-slurp.css";
 
-type Group = SlurpItem["group"];
+type Group = Exclude<SlurpItem["group"], "share">;
+type Step = Group | "review";
+interface Kind {
+  title: string;
+  glyph: IconNode;
+  found: string;
+  keep: string;
+  never: string;
+  next: string;
+}
 
-const GROUPS: Record<Group, { title: string; glyph: IconNode; does: string }> = {
+const kinds = (name: string): Record<Group, Kind> => ({
   agents: {
     title: "AI tools",
     glyph: Sparkles,
-    does: "Saved as memory and skills. Past sessions are summarized, never copied.",
+    found: "Memory, commands and past sessions from your coding agents, by name and count. None of it has been opened.",
+    keep: `Copied as written into one archive in your Files, marked “From this Mac, not ${name}”. ${name} can search and cite it, and will suggest a few memories from it for you to approve.`,
+    never: `It does not become ${name} memory or ${name} sessions, and no one else can see it.`,
+    next: `kept as a reference archive, not as ${name} memory`,
   },
   skills: {
     title: "Skills",
     glyph: Box,
-    does: "Saved as your skills. A pack's skills come over together, and a skill in several tools comes over once.",
+    found: "Skills from your coding agents, by name. A pack of skills is one row.",
+    keep: `Saved as your skills in ${name}. A pack comes over together, and a skill that sits in several tools comes over once.`,
+    never: "Passwords and keys inside a skill are not saved.",
+    next: "saved as your skills",
   },
   repos: {
-    title: "Repos",
+    title: "Projects",
     glyph: FolderGit2,
-    does: "Notes what each repo is for, from its README. No code is copied.",
+    found: "Your git projects, each with the opening line of its README and the agent rules files it has.",
+    keep: `That one-line note is saved to memory, so ${name} knows what you work on.`,
+    never: "No code is copied or uploaded.",
+    next: "a one-line note on each, saved to memory",
   },
-  shell: { title: "Shell history", glyph: SquareTerminal, does: "Counts the tools you run most. No command is saved." },
+  shell: {
+    title: "Tools you use",
+    glyph: SquareTerminal,
+    found: "The tools you run most, counted on this Mac from your shell history.",
+    keep: "The tool’s name is saved to memory.",
+    never: "No command you typed left this Mac, and none is saved.",
+    next: "names saved to memory",
+  },
   env: {
-    title: "Keys and env files",
+    title: "Services",
     glyph: KeyRound,
-    does: "Reads names only, to see which services you use. No value is read or uploaded.",
+    found: "Services your projects use, worked out on this Mac from the names of variables in env files.",
+    keep: `The service’s name is saved to memory. Ones ${name} can connect are also offered under App sign-ins.`,
+    never: "No key or value left this Mac, and none is saved.",
+    next: "names saved to memory",
   },
   files: {
     title: "Files",
     glyph: Files,
-    does: "Uploads a copy to your Files. Anything named like a key or password is left out.",
+    found:
+      "Documents on your Desktop and in Documents, by name. Ones that match your company start checked, and the rest start unchecked.",
+    keep: "A copy is uploaded to your Files. They are private to you and shared with no one.",
+    never: "Nothing unchecked is uploaded, and files named like a key or password are not offered.",
+    next: "uploaded to your Files, private to you",
   },
-  apps: { title: "App sign-ins", glyph: LogIn, does: "Opens each sign-in page. You sign in; no password is read." },
-};
+  apps: {
+    title: "App sign-ins",
+    glyph: LogIn,
+    found: "Apps you seem to use, each with the reason it is suggested.",
+    keep: `${name} opens the app’s own sign-in page in your browser, one at a time. If you are already signed in there, it is one click on Allow.`,
+    never: `Your passwords stay with you. ${name} never sees, reads or types one.`,
+    next: "sign-in pages open in your browser",
+  },
+  memories: {
+    title: "Suggested memories",
+    glyph: Lightbulb,
+    found: "A few things worth remembering, drawn from the archive of your AI tools on this Mac.",
+    keep: "Saved to your memory, noted as coming from this Mac.",
+    never: "A tossed suggestion is not saved. The archive still holds the original.",
+    next: "saved to your memory",
+  },
+});
 
 const count = (n: number): string => `${n} ${n === 1 ? "item" : "items"}`;
-const unchecked = new Map<string, Set<string>>();
+const kept = new Map<string, Set<string>>();
 const unfolded = new Map<string, Set<Group>>();
+const stepAt = new Map<string, number>();
 const FOLD = 6;
 const tile = (glyph: IconNode): TemplateResult => html`<span class="connector-logo">${icon(glyph, 18)}</span>`;
 
@@ -120,25 +172,38 @@ export class OnboardingSlurpOffer extends LitElement {
           <div class="slurp-title">
             <strong>Set up from this Mac</strong>
             <small
-              >${name} finds the AI tools, repos, files and apps you already use, and brings over the ones you
-              pick.</small
+              >${name} looks at what is on this Mac, shows you exactly what it found, and sets up only what you
+              keep.</small
             >
           </div>
         </header>
         <ol class="slurp-steps">
           <li>
-            <span><b>It looks.</b> Lists what’s on this Mac by name. Nothing is opened.</span>
-          </li>
-          <li>
-            <span><b>You choose.</b> Uncheck anything on the checklist to leave it alone.</span>
+            <span
+              ><b>It looks.</b> Lists your AI tools, projects, documents and apps by name. On this Mac it also works out
+              three short summaries: the tools you run most, what each project is, and which services your projects
+              use.</span
+            >
           </li>
           <li>
             <span
-              ><b>It sets up.</b> Opens each app’s sign-in page and imports what stayed checked: memory and skills
-              without passwords or keys, files as they are. Then it says how it can help.</span
+              ><b>You go through it.</b> One step at a time, each saying what was found and what keeping it does. Toss
+              anything.</span
+            >
+          </li>
+          <li>
+            <span
+              ><b>It sets up what you kept.</b> App sign-ins open in your browser. AI tool history is kept as a
+              reference marked “From this Mac, not ${name}”. Only documents you check are uploaded, and they stay
+              private to you.</span
             >
           </li>
         </ol>
+        <p class="slurp-never">
+          ${icon(ShieldCheck, 15)}<span
+            >It never reads a password or a key, never copies code, and never shares anything with anyone else.</span
+          >
+        </p>
         <footer class="slurp-foot">${this.action(here)}</footer>
       </section>
       <small class="slurp-or">Or connect things one at a time</small>`;
@@ -173,25 +238,49 @@ export class OnboardingSlurp extends LitElement {
   protected createRenderRoot(): HTMLElement {
     return this;
   }
+  private kept(): Set<string> {
+    const known = kept.get(this.card);
+    if (known) return known;
+    const fresh = new Set(this.items.filter((item) => !item.off).map((item) => item.id));
+    kept.set(this.card, fresh);
+    return fresh;
+  }
   private checked(): string[] {
-    const skipped = unchecked.get(this.card);
-    return this.items.filter((item) => !skipped?.has(item.id)).map((item) => item.id);
+    const on = this.kept();
+    return this.items.filter((item) => on.has(item.id)).map((item) => item.id);
   }
   private set(ids: string[], on: boolean): void {
-    const skipped = unchecked.get(this.card) ?? new Set<string>();
+    const now = this.kept();
     for (const id of ids) {
-      if (on) skipped.delete(id);
-      else skipped.add(id);
+      if (on) now.add(id);
+      else now.delete(id);
     }
-    unchecked.set(this.card, skipped);
     this.requestUpdate();
+  }
+  private steps(): Step[] {
+    const groups = SLURP_GROUPS.filter(
+      (group): group is Group => group !== "share" && this.items.some((item) => item.group === group),
+    );
+    return groups.length === 1 && !this.of("share").length ? groups : [...groups, "review"];
+  }
+  private of(group: SlurpItem["group"]): SlurpItem[] {
+    return this.items.filter((item) => item.group === group);
+  }
+  private async go(to: number): Promise<void> {
+    stepAt.set(this.card, to);
+    this.requestUpdate();
+    await this.updateComplete;
+    const body = this.querySelector<HTMLElement>(".slurp-body");
+    if (!body) return;
+    body.scrollTop = 0;
+    body.focus({ preventScroll: true });
+    this.scrollIntoView({ block: "nearest" });
   }
   private async unfold(group: Group): Promise<void> {
     unfolded.set(this.card, new Set(unfolded.get(this.card)).add(group));
     this.requestUpdate();
     await this.updateComplete;
-    const rows = this.querySelectorAll<HTMLInputElement>(`[aria-label="${GROUPS[group].title}"] input`);
-    rows[FOLD]?.focus({ preventScroll: true });
+    this.querySelectorAll<HTMLInputElement>(".slurp-row input")[FOLD - 1]?.focus({ preventScroll: true });
   }
   private async confirm(): Promise<void> {
     if (this.sending || !this.ready) return;
@@ -202,79 +291,143 @@ export class OnboardingSlurp extends LitElement {
       this.sending = false;
     }
   }
-  private group(group: Group, checked: Set<string>): TemplateResult | typeof nothing {
-    const items = this.items.filter((item) => item.group === group);
-    if (!items.length) return nothing;
-    const on = items.filter((item) => checked.has(item.id)).length;
-    const { title, glyph, does } = GROUPS[group];
+  private toggle(ids: string[]) {
+    return (event: Event) => this.set(ids, (event.target as HTMLInputElement).checked);
+  }
+  private row(item: SlurpItem, on: Set<string>): TemplateResult {
+    return html`<label class="slurp-row">
+      <input type="checkbox" .checked=${on.has(item.id)} @change=${this.toggle([item.id])} />
+      ${item.group === "apps" ? connectorLogo(item.label.toLowerCase().replaceAll(" ", "")) : nothing}
+      <span class="slurp-text"
+        ><span>${item.label}</span>${item.detail ? html`<small>${item.detail}</small>` : nothing}</span
+      >
+    </label>`;
+  }
+  private list(group: Group, items: SlurpItem[], on: Set<string>): TemplateResult {
+    if (group === "shell")
+      return html`<div class="slurp-chips">
+        ${items.map(
+          (item) =>
+            html`<label class="slurp-chip">
+              <input type="checkbox" .checked=${on.has(item.id)} @change=${this.toggle([item.id])} />
+              <span>${item.label}</span>${item.detail ? html`<small>${item.detail}</small>` : nothing}
+            </label>`,
+        )}
+      </div>`;
+    const ordered = [...items.filter((item) => !item.off), ...items.filter((item) => item.off)];
     const open = unfolded.get(this.card)?.has(group) ?? false;
-    const shown = items.length > FOLD && !open ? items.slice(0, FOLD - 1) : items;
-    const toggle = (ids: string[]) => (event: Event) => this.set(ids, (event.target as HTMLInputElement).checked);
-    return html`<div class="slurp-group" role="group" aria-label=${title}>
-      <label class="slurp-row slurp-group-row">
-        <input
-          type="checkbox"
-          .checked=${on === items.length}
-          .indeterminate=${on > 0 && on < items.length}
-          @change=${toggle(items.map((item) => item.id))}
-        />
-        ${icon(glyph, 15)}
-        <span class="slurp-text"><strong>${title}</strong><small>${does}</small></span>
-        <small class="slurp-count">${on} of ${items.length}</small>
-      </label>
-      ${shown.map(
-        (item) =>
-          html`<label class="slurp-row">
-            <input type="checkbox" .checked=${checked.has(item.id)} @change=${toggle([item.id])} />
-            ${group === "apps" ? connectorLogo(item.label.toLowerCase().replaceAll(" ", "")) : nothing}
+    const shown = ordered.length > FOLD && !open ? ordered.slice(0, FOLD - 1) : ordered;
+    const split = ordered.some((item) => item.off) && ordered.some((item) => !item.off);
+    return html`${shown.map(
+      (item, at) =>
+        html`${
+          split && (at === 0 || (item.off && !shown[at - 1]!.off))
+            ? html`<small class="slurp-caption">${item.off ? "Not suggested" : "Suggested"}</small>`
+            : nothing
+        }${this.row(item, on)}`,
+    )}
+    ${
+      shown.length < ordered.length
+        ? html`<button type="button" class="kc-text-action slurp-more" @click=${() => void this.unfold(group)}>
+            Show all ${ordered.length}
+          </button>`
+        : nothing
+    }`;
+  }
+  private step(group: Group, kind: Kind, on: Set<string>, single: boolean): TemplateResult {
+    const items = this.of(group);
+    const ids = items.map((item) => item.id);
+    const n = items.filter((item) => on.has(item.id)).length;
+    return html`<div class="slurp-step-head">
+        ${single ? nothing : html`<strong>${kind.title}</strong>`}
+        <small class="slurp-count">${n} of ${items.length} kept</small>
+        <button type="button" class="kc-text-action" @click=${() => this.set(ids, n === 0)}>
+          ${n ? "Toss all" : "Keep all"}
+        </button>
+      </div>
+      <dl class="slurp-facts">
+        <div>
+          <dt>Found</dt>
+          <dd>${kind.found}</dd>
+        </div>
+        <div>
+          <dt>Keep</dt>
+          <dd>${kind.keep}</dd>
+        </div>
+        <div>
+          <dt>Never</dt>
+          <dd>${kind.never}</dd>
+        </div>
+      </dl>
+      ${this.list(group, items, on)}`;
+  }
+  private review(steps: Step[], all: Record<Group, Kind>, on: Set<string>): TemplateResult {
+    const offers = this.of("share");
+    return html`<div class="slurp-step-head">
+        <strong>Review</strong>
+        <small>This is what happens when you confirm.</small>
+      </div>
+      <ul class="slurp-review">
+        ${steps.map((step, at) => {
+          if (step === "review") return nothing;
+          const n = this.of(step).filter((item) => on.has(item.id)).length;
+          return html`<li class=${n ? "" : "slurp-none"}>
+            ${icon(all[step].glyph, 15)}
             <span class="slurp-text"
-              ><span>${item.label}</span>${
-                item.detail ? html`<small title=${item.detail}>${item.detail}</small>` : nothing
-              }</span
+              ><span
+                ><b>${all[step].title}</b> ·
+                ${n ? `${n} kept` : "none kept"}${n ? html`<small> · ${all[step].next}</small>` : nothing}</span
+              ></span
             >
-          </label>`,
-      )}
+            <button type="button" class="kc-text-action" @click=${() => void this.go(at)}>Change</button>
+          </li>`;
+        })}
+      </ul>
       ${
-        shown.length < items.length
-          ? html`<button type="button" class="kc-text-action slurp-more" @click=${() => void this.unfold(group)}>
-              Show all ${items.length}
-            </button>`
+        offers.length
+          ? html`<div class="slurp-optin" role="group" aria-label="Optional sharing">
+              <small class="slurp-caption"
+                >${icon(Share2, 13)}Optional. Separate from everything above, and off unless you check it.</small
+              >
+              ${offers.map((item) => this.row(item, on))}
+            </div>`
           : nothing
-      }
-    </div>`;
+      }`;
   }
   private status(chosen: Set<string>): TemplateResult {
     const left = this.items.length - chosen.size;
     const busy = this.working || this.sending;
     if (!chosen.size)
       return html`<p class="connector-widget slurp-card slurp-status" role="status">
-        <span class="slurp-status-line"><strong>Nothing set up</strong><small>This Mac was left alone.</small></span>
+        <span class="slurp-status-line"
+          ><strong>Nothing kept</strong><small>Nothing was saved, uploaded or signed in to.</small></span
+        >
       </p>`;
+    const all = kinds(brandName());
     const signIns = this.items.some((item) => item.group === "apps" && chosen.has(item.id));
     return html`<div class="connector-widget slurp-card slurp-status" role="status">
       <span class="slurp-status-line"
         >${
           busy
             ? html`${workingWave()}${sheenLabel(`Setting up ${count(chosen.size)}`, true)}`
-            : html`${icon(Check, 15)}<strong>${count(chosen.size)} chosen</strong>`
-        }${left ? html`<small>${left} left alone</small>` : nothing}</span
+            : html`${icon(Check, 15)}<strong>${count(chosen.size)} kept</strong>`
+        }${left ? html`<small>${left} tossed</small>` : nothing}</span
       >
       ${
         busy
           ? html`<small
-              >${
-                signIns
-                  ? "Sign-in pages open in your browser one at a time. Finish each one; the import follows."
-                  : "The import is running."
-              }
-              One summary comes at the end.</small
+              >${signIns ? "Sign-in pages open in your browser one at a time. Finish each one. " : ""}One summary comes
+              at the end.</small
             >`
           : nothing
       }
       <ul class="slurp-chosen">
         ${SLURP_GROUPS.map((group) => {
-          const n = this.items.filter((item) => item.group === group && chosen.has(item.id)).length;
-          return n ? html`<li>${icon(GROUPS[group].glyph, 13)}${GROUPS[group].title}<b>${n}</b></li>` : nothing;
+          const n = this.of(group).filter((item) => chosen.has(item.id)).length;
+          if (!n) return nothing;
+          return group === "share"
+            ? html`<li>${icon(Share2, 13)}Sharing<b>on</b></li>`
+            : html`<li>${icon(all[group].glyph, 13)}${all[group].title}<b>${n}</b></li>`;
         })}
       </ul>
     </div>`;
@@ -283,36 +436,75 @@ export class OnboardingSlurp extends LitElement {
     const checked = this.checked();
     if (this.chosen || this.sending) return this.status(new Set(this.chosen ?? checked));
     const on = new Set(checked);
-    const all = this.items.map((item) => item.id);
-    const left = all.length - checked.length;
-    return html`<section class="connector-widget slurp-card" aria-label="Found on this Mac">
+    const all = kinds(brandName());
+    const steps = this.steps();
+    const at = Math.min(stepAt.get(this.card) ?? 0, steps.length - 1);
+    const step = steps[at]!;
+    const single = steps.length === 1;
+    const last = at === steps.length - 1;
+    const next = steps[at + 1];
+    const title = single && step !== "review" ? all[step].title : "Found on this Mac";
+    const unsaved = checked.length
+      ? "Nothing is saved, uploaded or signed in to until you press this."
+      : "Nothing will be saved, uploaded or signed in to.";
+    return html`<section class="connector-widget slurp-card" aria-label=${title}>
       <header class="slurp-head">
-        ${tile(Laptop)}
+        ${tile(single && step !== "review" ? all[step].glyph : Laptop)}
         <div class="slurp-title">
-          <strong>Found on this Mac</strong>
-          <small>Nothing has been opened yet. Uncheck anything ${brandName()} should leave alone.</small>
+          <strong>${title}</strong>
+          <small
+            >${
+              single
+                ? "Keep or toss each one. Nothing is saved until you confirm."
+                : "One step at a time. Nothing is saved until you confirm at the end."
+            }</small
+          >
         </div>
-        <button type="button" class="kc-text-action" @click=${() => this.set(all, left > 0)}>
-          ${left ? "Check all" : "Uncheck all"}
-        </button>
       </header>
-      <div class="slurp-groups">${SLURP_GROUPS.map((group) => this.group(group, on))}</div>
+      ${
+        single
+          ? nothing
+          : html`<nav class="slurp-rail" aria-label="Steps">
+              ${steps.map((entry, index) => {
+                const name = entry === "review" ? "Review" : all[entry].title;
+                return html`<button
+                  type="button"
+                  title=${name}
+                  aria-label="Step ${index + 1} of ${steps.length}: ${name}"
+                  aria-current=${index === at ? "step" : "false"}
+                  @click=${() => void this.go(index)}
+                >
+                  ${icon(entry === "review" ? ClipboardCheck : all[entry].glyph, 14)}
+                </button>`;
+              })}
+              <small>${at + 1} of ${steps.length}</small>
+            </nav>`
+      }
+      <div
+        class="slurp-body ${single ? "slurp-single" : ""}"
+        tabindex="-1"
+        role="group"
+        aria-label=${step === "review" ? "Review" : all[step].title}
+      >
+        ${step === "review" ? this.review(steps, all, on) : this.step(step, all[step], on, single)}
+      </div>
       <footer class="slurp-foot">
-        <button
-          type="button"
-          class="btn ${checked.length ? "primary" : ""}"
-          ?disabled=${!this.ready}
-          @click=${() => void this.confirm()}
-        >
-          ${checked.length ? `Set up ${count(checked.length)}` : "Skip setup"}
-        </button>
-        <small
-          >${
-            checked.length
-              ? `${left ? `${left} left alone. ` : ""}Nothing is read or imported until you confirm.`
-              : "Nothing on this Mac will be read or imported."
-          }</small
-        >
+        ${at > 0 ? html`<button type="button" class="btn" @click=${() => void this.go(at - 1)}>Back</button>` : nothing}
+        ${
+          last
+            ? html`<button
+                type="button"
+                class="btn ${checked.length ? "primary" : ""}"
+                ?disabled=${!this.ready}
+                @click=${() => void this.confirm()}
+              >
+                ${checked.length ? `${single ? "Keep" : "Set up"} ${count(checked.length)}` : "Keep nothing"}
+              </button>`
+            : html`<button type="button" class="btn primary" @click=${() => void this.go(at + 1)}>
+                Next: ${next === "review" ? "Review" : all[next!].title}
+              </button>`
+        }
+        <small>${last ? unsaved : `${on.size} kept so far. You confirm on the last step.`}</small>
       </footer>
     </section>`;
   }

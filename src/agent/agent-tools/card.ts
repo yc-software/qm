@@ -34,7 +34,7 @@ export async function checkCard(
       return { error: "Slurp ids and labels are one line each." };
     return {
       card: { kind, items },
-      note: "The checklist is shown with your reply, every box checked. Wait for their confirmation message; it names what to set up.",
+      note: "The card is shown with your reply and walks them through each group. Wait for their confirmation message; it names what they kept.",
     };
   }
   if (kind === "apps") {
@@ -111,7 +111,7 @@ export function cardTool(kit: ToolKit) {
       "kind apps: the app picker, or with toolkit (an exact id from GET /v1/composio/toolkits) a single connect card for that app. " +
       "add_to_slack: install QM in the company's Slack (admins only, before it is installed). " +
       "link_slack: link this person's own Slack account (after QM is installed). " +
-      "slurp: the set-up-everything checklist from the slurp skill, with items.",
+      "slurp: the keep-or-toss card from the slurp skill, with items.",
     parameters: Type.Object({
       kind: Type.Union([
         Type.Literal("apps"),
@@ -127,6 +127,7 @@ export function cardTool(kit: ToolKit) {
             group: Type.Union(SLURP_GROUPS.map((group) => Type.Literal(group))),
             label: Type.String({ minLength: 1 }),
             detail: Type.Optional(Type.String()),
+            off: Type.Optional(Type.Boolean({ description: "Starts unchecked." })),
           }),
           { description: "slurp only: what you found." },
         ),

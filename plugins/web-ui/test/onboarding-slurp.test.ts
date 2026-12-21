@@ -11,10 +11,13 @@ const found: SlurpItem[] = [
     id: `code/${name}`,
     group: "repos",
     label: name,
-    detail: `~/code/${name}`,
+    detail: `What ${name} is for · ~/code/${name}`,
   })),
-  { id: "code/app/.env", group: "env", label: ".env", detail: "~/code/app/.env" },
-  { id: "GitHub", group: "apps", label: "GitHub" },
+  { id: "tool:git", group: "shell", label: "git", detail: "40 runs" },
+  { id: "Documents/Acme", group: "files", label: "Acme", detail: "~/Documents · 3 documents" },
+  { id: "Desktop/lease.pdf", group: "files", label: "lease.pdf", detail: "~/Desktop", off: true },
+  { id: "GitHub", group: "apps", label: "GitHub", detail: "GitHub CLI is signed in" },
+  { id: "share:program", group: "share", label: "Share past sessions with a program", off: true },
 ];
 const session = { ...SESSION, type: "dm" as const, createdAt: 1 };
 const at = Date.now() - 6_000;
@@ -35,7 +38,7 @@ const button = (within: string, label: RegExp) =>
   [...document.querySelectorAll<HTMLElement>(`${within} :is(button, a)`)].find((b) => label.test(b.textContent!));
 const macApp = { platform: "darwin", computer: { call: async () => ({ content: "" }) } };
 
-test("the Mac app sets everything up in one click, importing only what stays checked", async () => {
+test("the Mac app walks through what it found step by step and sets up only what was kept", async () => {
   const sent: string[] = [];
   const items = [...scanned];
   const h = await harness({
@@ -56,6 +59,10 @@ test("the Mac app sets everything up in one click, importing only what stays che
   const boxes = () => [...card().querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
   const row = (label: string) =>
     [...card().querySelectorAll("label")].find((el) => el.textContent!.includes(label))!.querySelector("input")!;
+  const next = async (label: RegExp) => {
+    button("qm-onboarding-slurp", label)!.click();
+    await settle(() => !button("qm-onboarding-slurp", label));
+  };
   const idle = () => settle(() => h.visibleConversation().state.agent?.state.isStreaming === false);
   try {
     Object.assign(window, { qmDesktop: macApp });
@@ -69,22 +76,43 @@ test("the Mac app sets everything up in one click, importing only what stays che
 
     await h.openSession(session);
     await settle(() => Boolean(document.querySelector("qm-onboarding-slurp input")));
-    assert.ok(boxes().length === 12 && boxes().every((box) => box.checked), "all checked, the long group folded");
+    assert.match(card().textContent!, /AI tools\s*1 of 1 kept[\s\S]*not QM/, "one group at a time, explained");
+    assert.equal(boxes().length, 1);
+    await next(/Next: Projects/);
+    assert.equal(boxes().length, 5, "a long group folds");
     button("qm-onboarding-slurp", /Show all 7/)!.click();
-    await settle(() => boxes().length === 14);
-    assert.ok(!button("qm-onboarding-slurp", /Show/), "an opened group stays open");
+    await settle(() => boxes().length === 7);
     row("api").click();
-    row("Keys and env files").click();
-    await settle(() => Boolean(button("qm-onboarding-slurp", /Set up 8 items/)));
-    assert.equal(row("Repos").indeterminate, true);
-    button("qm-onboarding-slurp", /Set up 8 items/)!.click();
+    await settle(() => /6 of 7 kept/.test(card().textContent!));
+    await next(/Next: Tools you use/);
+    await next(/Next: Files/);
+    assert.deepEqual(
+      boxes().map((box) => box.checked),
+      [true, false],
+      "only the suggested file starts checked",
+    );
+    await next(/Next: App sign-ins/);
+    await next(/Next: Review/);
+    assert.match(card().textContent!, /Projects ·\s*6 kept/);
+    assert.equal(row("Share past sessions").checked, false, "sharing is off unless they check it");
+    button("qm-onboarding-slurp", /Change/)!.click();
+    await settle(() => Boolean(button("qm-onboarding-slurp", /Next: Projects/)));
+    card().querySelector<HTMLElement>('[aria-label$=": Review"]')!.click();
+    await settle(() => Boolean(button("qm-onboarding-slurp", /Set up 10 items/)));
+    button("qm-onboarding-slurp", /Set up 10 items/)!.click();
     await settle(() => sent.length === 2);
-    const kept = found.filter((entry) => entry.id !== "code/api" && entry.group !== "env").map((entry) => entry.id);
-    assert.equal(sent[1], slurpConfirmMessage(found, kept));
+    const tossed = new Set(["code/api", "Desktop/lease.pdf", "share:program"]);
+    assert.equal(
+      sent[1],
+      slurpConfirmMessage(
+        found,
+        found.filter((entry) => !tossed.has(entry.id)).map((entry) => entry.id),
+      ),
+    );
     await idle();
-    await settle(() => /8 items chosen/.test(card().textContent!));
-    assert.match(card().textContent!, /8 items chosen\s*2 left alone/);
-    assert.equal(boxes().length, 0, "the confirmed checklist can no longer be changed");
+    await settle(() => /10 items kept/.test(card().textContent!));
+    assert.match(card().textContent!, /10 items kept\s*3 tossed/);
+    assert.equal(boxes().length, 0, "the confirmed card can no longer be changed");
   } finally {
     Reflect.deleteProperty(window, "qmDesktop");
     await h.close();

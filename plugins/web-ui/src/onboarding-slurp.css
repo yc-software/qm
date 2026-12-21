@@ -38,16 +38,12 @@ qm-onboarding-slurp-offer .slurp-card {
   gap: 2px;
   min-width: 0;
 }
-.slurp-head .kc-text-action {
-  flex: none;
-  align-self: flex-start;
-}
 
 .slurp-steps {
   display: grid;
   gap: 10px;
   margin: 0;
-  padding: 0 18px 16px;
+  padding: 0 18px 14px;
   list-style: none;
   counter-reset: slurp-step;
   color: var(--muted-foreground);
@@ -74,6 +70,19 @@ qm-onboarding-slurp-offer .slurp-card {
 .slurp-steps b {
   color: var(--foreground);
 }
+.slurp-never {
+  display: flex;
+  gap: 10px;
+  margin: 0 18px 16px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--secondary);
+}
+.slurp-never > .icon {
+  flex: none;
+  margin-top: 0.2em;
+  color: var(--success);
+}
 qm-onboarding-slurp-offer .slurp-or {
   display: block;
   margin: 20px 0 12px;
@@ -84,42 +93,103 @@ qm-onboarding-slurp-offer .slurp-or {
   text-align: center;
 }
 
-.slurp-groups {
-  border-top: 1px solid var(--border);
-}
-.slurp-group {
-  padding-bottom: 6px;
-}
-.slurp-group + .slurp-group {
-  border-top: 1px solid var(--border);
-}
-.slurp-row {
+.slurp-rail {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  min-height: 32px;
-  padding: 2px 18px 2px 44px;
+  gap: 4px;
+  padding: 0 18px 12px;
+}
+.slurp-rail button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted-foreground);
   cursor: pointer;
 }
-.slurp-row:not(.slurp-group-row):hover {
+.slurp-rail button:hover {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+.slurp-rail button[aria-current="step"] {
+  border-color: var(--border);
+  background: var(--background);
+  color: var(--foreground);
+}
+.slurp-rail small {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.slurp-body {
+  height: min(400px, 50vh);
+  padding: 14px 0 10px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+  outline: none;
+}
+.slurp-body.slurp-single {
+  height: auto;
+}
+.slurp-step-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 0 18px 8px;
+}
+.slurp-step-head strong {
+  font-size: 1.05em;
+}
+.slurp-step-head .kc-text-action {
+  flex: none;
+  margin-left: auto;
+}
+.slurp-count {
+  font-variant-numeric: tabular-nums;
+}
+.slurp-facts {
+  display: grid;
+  gap: 5px;
+  margin: 0 18px 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--background);
+}
+.slurp-facts div {
+  display: grid;
+  grid-template-columns: 46px 1fr;
+  gap: 10px;
+}
+.slurp-facts dt {
+  color: var(--muted-foreground);
+  font-size: 0.9em;
+  line-height: 1.67;
+}
+.slurp-facts dd {
+  margin: 0;
+}
+
+.slurp-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 5px 18px;
+  cursor: pointer;
+}
+.slurp-row:hover {
   background: var(--secondary);
 }
-.slurp-group-row {
-  align-items: flex-start;
-  padding: 10px 18px 8px;
-}
-.slurp-group-row > :is(input, .icon) {
-  margin-top: 0.2em;
-}
-.slurp-group-row > .icon {
-  flex: none;
-  color: var(--muted-foreground);
-}
-.slurp-row input {
+:is(.slurp-row, .slurp-chip) input {
   flex: none;
   width: 15px;
   height: 15px;
-  margin: 0;
+  margin: 0.2em 0 0;
   accent-color: var(--foreground);
   cursor: inherit;
 }
@@ -137,43 +207,74 @@ qm-onboarding-slurp-offer .slurp-or {
 .slurp-text {
   display: flex;
   flex: 1;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 14px;
-  min-width: 0;
-}
-.slurp-text > span {
-  flex: none;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.slurp-text small {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.slurp-group-row .slurp-text {
   flex-direction: column;
-  align-items: stretch;
-  gap: 1px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
-.slurp-group-row .slurp-text small {
-  white-space: normal;
+:is(.slurp-row, .slurp-chip):has(input:not(:checked)) > :not(input),
+.slurp-none .slurp-text {
+  opacity: 0.6;
 }
-.slurp-row:not(.slurp-group-row):has(input:not(:checked)) .slurp-text {
-  opacity: 0.5;
+.slurp-optin .slurp-row > :not(input) {
+  opacity: 1;
 }
-.slurp-count {
-  flex: none;
-  font-variant-numeric: tabular-nums;
+.slurp-caption {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 18px 2px;
 }
 .slurp-more {
   display: block;
-  margin: 2px 18px 6px 67px;
+  margin: 2px 18px 6px 43px;
 }
+.slurp-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 18px 6px;
+}
+.slurp-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 3px 11px 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--background);
+  cursor: pointer;
+}
+.slurp-chip input {
+  align-self: center;
+  margin: 0;
+}
+
+.slurp-review {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.slurp-review li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 3px 18px;
+}
+.slurp-review li > .icon {
+  flex: none;
+  margin-top: 0.25em;
+  color: var(--muted-foreground);
+}
+.slurp-optin {
+  margin: 10px 18px 4px;
+  padding: 4px 0 6px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+}
+.slurp-optin :is(.slurp-row, .slurp-caption) {
+  padding-inline: 12px;
+}
+
 .slurp-foot {
   display: flex;
   flex-wrap: wrap;
@@ -182,12 +283,6 @@ qm-onboarding-slurp-offer .slurp-or {
   padding: 12px 18px 14px;
   border-top: 1px solid var(--border);
   border-radius: 0 0 13px 13px;
-}
-qm-onboarding-slurp .slurp-foot {
-  position: sticky;
-  bottom: calc(-1 * var(--chat-edge-space));
-  z-index: 1;
-  background: inherit;
 }
 .slurp-foot .btn {
   flex: none;
