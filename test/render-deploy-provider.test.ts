@@ -13,7 +13,9 @@ import { createRenderDeployProvider, type StoredRenderDeploy } from "../src/depl
 import { createSdkRenderClient, type RenderClient } from "../src/sandbox/render-client.ts";
 import { parseTar } from "../src/sandbox/tar.ts";
 import { createFakeRender, fakeApp, serveFakeRenderApi } from "./support/fake-render.ts";
-import { testDatabaseUrl, testMap } from "./support/test-database.ts";
+import { createPostgresMap } from "../src/persistence/durable-map.ts";
+import { ambientTenant } from "../src/tenants/context.ts";
+import { testDatabaseUrl, testPgPool } from "./support/test-database.ts";
 
 test("Render deploys published apps in sandboxes with shared /data filesystems and retains live routes across failures", async (t) => {
   const fake = createFakeRender();
@@ -25,6 +27,7 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
   let denySharedFilesystems = false;
   let ingressWakes = true;
   let missProbe = false;
+  let ingressDown = false;
   let interruptCreate: false | "afterOnCreated" | "beforeOnCreated" = "afterOnCreated";
   const startupLog = `first startup line\n${"x".repeat(4500)}\nfailed candidate: source-token\n`;
   let onStart = async () => {};
@@ -86,6 +89,7 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
         return { exitCode: 0, stdout: "", stderr: "" };
       }
       const host = `${id}--80.example`;
+      if (command.startsWith("curl ")) return { exitCode: live.has(host) ? 0 : 7, stdout: "", stderr: "" };
       if (command.includes("start.mjs reload")) {
         await onStart();
         if (gatewayUnavailable) return { exitCode: 75, stdout: "", stderr: "connect ENOENT control.sock\n" };
@@ -112,14 +116,15 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
         if (candidate) live.set(host, candidate);
         return { exitCode: 0, stdout: "", stderr: "" };
       }
-      if (command.includes("slots/a.log") || command.startsWith("tail "))
+      if (command.includes("slots/a.log") || command.includes("current.log"))
         return fake.client.runScript(id, command.replaceAll("/opt/qm-preview/", "/root/"), 30);
       return { exitCode: 0, stdout: "", stderr: "" };
     },
   };
-  const store = testMap<StoredRenderDeploy>();
+  const store = createPostgresMap<StoredRenderDeploy>(testPgPool(), "render_deploy_bodies");
   let updatedHost: string | undefined;
   const platform = {
+    tenant: ambientTenant,
     appEnv: async () => ({ CONNECTION_TOKEN: "injected" }),
     setEndpoint: async (_id: string, endpoint: { host: string }) => {
       updatedHost = endpoint.host;
@@ -148,7 +153,7 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
     fetchImpl: async (input) => {
       const url = new URL(String(input));
       assert.equal(url.pathname, "/__qm_ready");
-      if (missProbe) {
+      if (missProbe || ingressDown) {
         missProbe = false;
         return new Response(null, { status: 503 });
       }
@@ -219,10 +224,18 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
     sharedFilesystems: [{ name: `qm-app-${app.id}`, mountPath: "/data" }],
   });
   const id = (await store.get(app.id))!.sandboxId!;
+  ingressDown = true;
+  await assert.rejects(provider.apply(app, v1), /HTTP 503/);
+  assert.equal((await fake.client.get(id))?.status, "running");
+  ingressDown = false;
   missProbe = true;
   assert.equal((await provider.apply(app, v1)).host, original.host);
   assert.equal((await store.get(app.id))!.sandboxId, id);
   await fake.client.writeFileBytes(id, "/data/persisted.txt", Buffer.from("shared-data"));
+  await fake.client.writeFileBytes(id, "/root/current.log", Buffer.alloc(2 * 1024 * 1024, 120));
+  const oversized = await provider.logs!(app, { tailLines: 1 });
+  assert.match(oversized!, /^\[Earlier output omitted: MAX_LOG_BYTES=/);
+  assert.ok(oversized!.length < 2 * 1024 * 1024);
   await fake.client.writeFileBytes(id, "/root/current.log", Buffer.from("v1 live output"));
   const v2 = { ...v1, version: 2, commit: "b".repeat(40), env: { APP_VALUE: "retained" } };
   app.versions.push(v2);

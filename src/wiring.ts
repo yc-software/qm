@@ -1737,12 +1737,12 @@ export function buildApp(
   });
   const deployGitSecret = config.signingSecret;
   const deployGitBase = config.apiBaseUrl;
+  const deployContext = () => ({ tenant: ambientTenant(), orgScope: scopeId("org", config.orgId) });
   const deployAppEnv =
     deployGitSecret && deployGitBase
       ? {
           appEnv: async (publishedApp: PublishedApp): Promise<Record<string, string>> => {
-            const orgScope = scopeId("org", config.orgId);
-            const tenant = ambientTenant();
+            const { tenant, orgScope } = deployContext();
             const credentials = appCredentialSlugs(
               await serviceCreds.listServiceCredentials(orgScope),
               await appCredentialGrants(publishedApp, {
@@ -1797,6 +1797,7 @@ export function buildApp(
       ...render,
       ...(sharedClient ? { sandboxClient: sharedClient } : {}),
       store: renderDeployBodies,
+      tenant: () => deployContext().tenant,
       ...deployAppEnv,
       setEndpoint: deployStore.setEndpoint,
       artifacts: renderArtifacts,

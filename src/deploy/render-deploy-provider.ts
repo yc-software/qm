@@ -2,6 +2,8 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import { LRUCache } from "lru-cache";
 import { ClientError, SandboxEndedError, SandboxNotFoundError } from "@renderinc/sdk";
 import type { DurableMap } from "../persistence/durable-map.ts";
+import { tenantKeyed } from "../tenants/cache.ts";
+import type { Tenant } from "../tenants/context.ts";
 import { createNoopAdvisoryLock, type AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createSdkRenderClient, type RenderClient } from "../sandbox/render-client.ts";
 import { makeTar } from "../sandbox/tar.ts";
@@ -26,7 +28,7 @@ const GATEWAY_TOKEN_STEP_MS = 10 * 60_000;
 const STARTUP_LOG_BYTES = 4_000;
 const CLEANUP_TIMEOUT_MS = 30_000;
 const FAST_PROBE_TIMEOUT_MS = 3_000;
-const RUNNING_PROBE_GRACE_MS = 15_000;
+const MAX_LOG_BYTES = 1024 * 1024;
 const RESOLVE_CACHE_MS_DEFAULT = 15_000;
 const RESOLVE_CACHE_MAX = 500;
 const MAX_POLL_INTERVAL_MS = 2_000;
@@ -80,6 +82,7 @@ export interface RenderDeployProviderOptions {
   apiKey: string;
   workspaceId: string;
   store: DurableMap<StoredRenderDeploy>;
+  tenant: () => Tenant;
   appEnv?: (app: PublishedApp) => Promise<Record<string, string>>;
   setEndpoint: (id: string, endpoint: DeployEndpoint) => Promise<void>;
   artifacts: RenderDeployArtifacts;
@@ -129,13 +132,26 @@ function parseReloadFailure(stdout: string, stderr: string, exitCode: number): {
 export function createRenderDeployProvider(opts: RenderDeployProviderOptions): DeployProvider {
   const client = opts.sandboxClient ?? createSdkRenderClient(opts);
   const runner = createRenderRunnerBuilder(client);
+  const migration = tenantKeyed<{ check?: Promise<void> }>(() => ({}));
   async function load(id: string) {
-    const record = await opts.store.get(id);
-    if (record && ("serviceId" in record || "environmentId" in record))
-      throw new Error(
-        `Stop core and run scripts/render-migrate-apps.ts --apply before upgrading legacy Render app ${id}`,
-      );
-    return record;
+    const tenant = opts.tenant();
+    const state = migration(tenant);
+    await (state.check ??= opts.store
+      .transaction(tenant, async (db) => {
+        const legacy = await db.query(
+          `SELECT id FROM render_deploy_bodies WHERE tenant_id = $1 AND json ?| ARRAY['serviceId', 'environmentId'] LIMIT 1`,
+          [tenant.id],
+        );
+        if (legacy.rows.length)
+          throw new Error(
+            "Stop core and run scripts/render-migrate-apps.ts --apply before upgrading legacy Render apps",
+          );
+      })
+      .catch((error: unknown) => {
+        state.check = undefined;
+        throw error;
+      }));
+    return opts.store.get(id);
   }
   const save = (record: StoredRenderDeploy) => opts.store.put(record.deploymentId, record);
   const wakeTimeout = opts.deployTimeoutMs ?? 90_000;
@@ -213,32 +229,26 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
     }
   }
 
-  async function ensureRunning(sandboxId: string, deadline: number): Promise<boolean> {
+  async function settled(sandboxId: string, deadline: number) {
     for (let waitMs = pause; ; waitMs = nextDelay(waitMs)) {
       const sandbox = await client.get(sandboxId);
-      if (!sandbox || sandbox.status === "terminated" || sandbox.status === "errored") {
-        reportFailure(
-          "Render app sandbox unavailable before update",
-          new Error(`Sandbox ${sandboxId} is ${sandbox?.status ?? "missing"}`),
-          sandboxId,
-        );
-        return false;
-      }
-      if (sandbox.status === "running") return true;
-      if (sandbox.status === "suspended") {
-        try {
-          await wake(sandboxId, deadline);
-          return true;
-        } catch (error) {
-          if (missing(error)) {
-            reportFailure("Render app sandbox disappeared during wake", error, sandboxId);
-            return false;
-          }
-          throw error;
-        }
-      }
+      if (!sandbox || sandbox.status === "terminated" || sandbox.status === "errored") return null;
+      if (sandbox.status === "running" || sandbox.status === "suspended") return sandbox.status;
       if (Date.now() >= deadline) throw new Error(`Render app ${sandboxId} is still ${sandbox.status}`);
       await sleep(Math.min(waitMs, Math.max(1, deadline - Date.now())));
+    }
+  }
+
+  async function ensureRunning(sandboxId: string, deadline: number): Promise<boolean> {
+    const status = await settled(sandboxId, deadline);
+    if (status !== "suspended") return status === "running";
+    try {
+      await wake(sandboxId, deadline);
+      return true;
+    } catch (error) {
+      if (!missing(error)) throw error;
+      reportFailure("Render app sandbox disappeared during wake", error, sandboxId);
+      return false;
     }
   }
 
@@ -250,42 +260,37 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
     const address = renderAppEndpoint(host, record.token);
     const readinessFailure = await probe(address, nonce);
     if (!readinessFailure) return address;
-    for (let waitMs = pause; ; waitMs = nextDelay(waitMs)) {
-      const sandbox = await client.get(sandboxId);
-      if (!sandbox || sandbox.status === "terminated" || sandbox.status === "errored") {
-        reportFailure(
-          "Replace unavailable Render app",
-          new Error(`Sandbox ${sandboxId} is ${sandbox?.status ?? "missing"}`, { cause: readinessFailure }),
-          app.id,
-        );
+    if (!(await ensureRunning(sandboxId, deadline))) {
+      reportFailure("Replace unavailable Render app", readinessFailure, app.id);
+      return null;
+    }
+    try {
+      await waitReady(address, nonce, deadline);
+      return address;
+    } catch (error) {
+      const local = await client
+        .execCommand(
+          sandboxId,
+          `curl -sS -o /dev/null http://127.0.0.1:${APP_PORT}/__qm_ready`,
+          AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
+        )
+        .catch((localError: unknown) => {
+          if (missing(localError)) return null;
+          throw new AggregateError([error, localError], "Render app ingress and sandbox check failed", {
+            cause: error,
+          });
+        });
+      if (!local || local.exitCode === 7) {
+        reportFailure("Replace unreachable Render app gateway", error, app.id);
         return null;
       }
-      if (sandbox.status === "suspended") {
-        try {
-          await wake(sandboxId, deadline);
-        } catch (error) {
-          if (!missing(error)) throw error;
-          reportFailure("Replace unavailable Render app", error, app.id);
-          return null;
-        }
-        await waitReady(address, nonce, deadline);
-        return address;
-      }
-      if (sandbox.status === "running") {
-        try {
-          await waitReady(address, nonce, Math.min(deadline, Date.now() + RUNNING_PROBE_GRACE_MS));
-          return address;
-        } catch (error) {
-          reportFailure(
-            "Replace unresponsive Render app",
-            new Error(`Sandbox ${sandboxId} is running but failed readiness`, { cause: error }),
-            app.id,
-          );
-          return null;
-        }
-      }
-      if (Date.now() >= deadline) throw new Error(`Render app ${sandboxId} is still ${sandbox.status}`);
-      await sleep(Math.min(waitMs, Math.max(1, deadline - Date.now())));
+      if (local.exitCode !== 0)
+        throw new AggregateError(
+          [error, execFailure("Check local gateway", { ...local, code: local.exitCode })],
+          "Render app ingress and local probe failed",
+          { cause: error },
+        );
+      throw error;
     }
   }
 
@@ -538,20 +543,17 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
       const id = record.sandboxId;
       if (!Number.isSafeInteger(tailLines) || tailLines < 1) throw new Error("Invalid Render app log line count");
       const deadline = Date.now() + wakeTimeout;
-      for (let waitMs = pause; ; waitMs = nextDelay(waitMs)) {
-        const sandbox = await client.get(id);
-        if (!sandbox || sandbox.status === "terminated" || sandbox.status === "errored") return null;
-        if (sandbox.status === "running" || sandbox.status === "suspended") break;
-        if (Date.now() >= deadline) throw new Error(`Render app ${id} is still ${sandbox.status}`);
-        await sleep(Math.min(waitMs, Math.max(1, deadline - Date.now())));
-      }
+      if (!(await settled(id, deadline))) return null;
       try {
-        return await run(
+        const output = await run(
           id,
-          `tail -n ${tailLines} ${RENDER_RUNNER_ROOT}/current.log`,
+          `bash -o pipefail -c 'tail -c ${MAX_LOG_BYTES + 1} ${RENDER_RUNNER_ROOT}/current.log | tail -n ${tailLines}'`,
           "Read Render app log",
           remainingSignal(deadline),
         );
+        return Buffer.byteLength(output) > MAX_LOG_BYTES
+          ? `[Earlier output omitted: MAX_LOG_BYTES=${MAX_LOG_BYTES}]\n${Buffer.from(output).subarray(-MAX_LOG_BYTES).toString()}`
+          : output;
       } catch (error) {
         if (missing(error)) return null;
         throw error;

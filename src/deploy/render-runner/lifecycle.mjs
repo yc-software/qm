@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { chmod, lchown, lstat, mkdir, open, rename, rm, symlink, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, get } from "node:http";
 import { connect } from "node:net";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -50,6 +50,17 @@ function tcpListening(appPort, timeoutMs) {
     socket.setTimeout(timeoutMs, () => finish(false));
     socket.once("connect", () => finish(true));
     socket.once("error", () => finish(false));
+  });
+}
+
+function startupStatus(port, deadline) {
+  return new Promise((settle) => {
+    const signal = AbortSignal.timeout(Math.max(1, Math.min(5_000, deadline - Date.now())));
+    const req = get({ hostname: "127.0.0.1", port, agent: false, signal }, (res) => {
+      res.destroy();
+      settle(res.statusCode);
+    });
+    req.on("error", () => settle(undefined));
   });
 }
 
@@ -177,13 +188,18 @@ async function startAppSlot({
   spawnApp();
   try {
     const deadline = Date.now() + effectiveStartupTimeoutMs;
+    let lastStatus;
     while (true) {
       if (spawnError) throw new Error(`Render app could not start: ${spawnError.message}`);
       if (child.exitCode !== null || child.signalCode !== null)
         throw new Error(`Render app exited before it was ready (${child.signalCode ?? child.exitCode})`);
-      if (await tcpListening(appPort, 1_000)) break;
+      const status = await startupStatus(appPort, deadline);
+      if (status && status < 500) break;
+      if (status) lastStatus = status;
       if (Date.now() >= deadline)
-        throw new Error(`Render app did not become ready within ${effectiveStartupTimeoutMs}ms`);
+        throw new Error(
+          `Render app did not become ready within ${effectiveStartupTimeoutMs}ms${lastStatus ? ` (HTTP ${lastStatus})` : ""}`,
+        );
       await delay(200);
     }
     ready = !stopping;

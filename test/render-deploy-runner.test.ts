@@ -403,6 +403,16 @@ require("node:http").createServer((_req, res) => res.end("v2:" + process.env.POR
       entrypoint: "node app.cjs",
       files: [{ path: "app.cjs", data: 'console.error("broken-v3-output"); process.exit(1);' }],
     });
+    const v4Bad = await f.deployStore.addVersion(f.d.id, {
+      snapshotDir: "/unused",
+      entrypoint: "node app.cjs",
+      files: [
+        {
+          path: "app.cjs",
+          data: 'require("node:http").createServer((req, res) => res.writeHead(500).end()).listen(+process.env.PORT, "127.0.0.1");',
+        },
+      ],
+    });
     const slotRoot = join(f.root, "runner-root");
     const dataDir = join(f.root, "data");
     await cp(new URL("../src/deploy/render-runner", import.meta.url).pathname, slotRoot, { recursive: true });
@@ -496,6 +506,18 @@ require("node:http").createServer((_req, res) => res.end("v2:" + process.env.POR
     const failureBody = JSON.parse(failed.stdout) as { error: string; logExcerpt: string };
     assert.match(failureBody.error, /exited before it was ready/);
     assert.match(failureBody.logExcerpt, /broken-v3-output/);
+    await writeFile(
+      m3,
+      JSON.stringify({
+        ...(await f.artifacts.prepare(appLatest, v4Bad)),
+        readinessNonce: "4".repeat(43),
+        gatewayToken: token,
+        startupTimeoutMs: 1500,
+      }),
+    );
+    const unhealthy = await runCmd(["reload", m3, linkedRoot]);
+    assert.equal(unhealthy.code, 1);
+    assert.match(unhealthy.stdout, /HTTP 500/);
     assert.equal(
       await (await fetch(`http://127.0.0.1:${gatewayPort}/`, { headers })).text(),
       `v2:${appPortB}:${dataDir}`,
@@ -600,7 +622,7 @@ test("Render private gateway rejects peer requests and removes its credential be
 });
 
 test(
-  "Render runner readiness follows the app listener and sends the app no requests",
+  "Render runner checks HTTP once at launch and tracks the listener without ongoing requests",
   { timeout: 45_000 },
   async (t) => {
     const app = await startApp(
@@ -622,7 +644,7 @@ server.listen(Number(process.env.PORT), "127.0.0.1");`,
       { readinessSweepMs: 100 },
     );
     await delay(500);
-    assert.deepEqual(JSON.parse(await (await app.request("/seen")).text()), ["/seen"]);
+    assert.deepEqual(JSON.parse(await (await app.request("/seen")).text()), ["/", "/seen"]);
     const hanging = app.request("/hang").catch(() => null);
     await delay(500);
     const hung = await app.request("/__qm_ready");
@@ -641,6 +663,7 @@ server.listen(Number(process.env.PORT), "127.0.0.1");`,
     assert.equal(recovered.status, 204);
     assert.equal(recovered.headers.get("x-qm-render-app-ready"), "n".repeat(43));
     assert.deepEqual(JSON.parse(await (await app.request("/seen")).text()), [
+      "/",
       "/seen",
       "/hang",
       "/refuse",

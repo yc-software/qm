@@ -258,36 +258,6 @@ async function checkWorkspaceAccess(request: RenderRequest, workspaceId: string)
   }
 }
 
-async function warnActiveSandboxes(request: RenderRequest, workspaceId: string): Promise<void> {
-  try {
-    const ownerQuery = new URLSearchParams({ ownerId: workspaceId });
-    const groups = await list<{ id: string; name?: string; isDefault?: boolean }>(
-      request,
-      `/sandbox-groups?${ownerQuery}`,
-      "sandboxGroup",
-    );
-    const defaultGroup = groups.find((group) => group.isDefault);
-    if (!defaultGroup) return;
-    const query = new URLSearchParams({ ownerId: workspaceId, sandboxGroupId: defaultGroup.id });
-    for (const status of ["creating", "running", "resuming"]) query.append("status", status);
-    const active = await list<{ id: string; name?: string }>(request, `/sandboxes?${query}`, "sandbox");
-    if (!active.length) return;
-    const sample = active
-      .slice(0, 5)
-      .map((item) => item.id)
-      .join(", ");
-    const plural = active.length !== 1;
-    note(
-      `${active.length} active Render sandbox${plural ? "es" : ""} remain${plural ? "" : "s"} running in the workspace default sandbox group (${sample}${active.length > 5 ? ", ..." : ""}) and continue${plural ? "" : "s"} incurring compute charges until suspended or terminated`,
-    );
-  } catch (error) {
-    if (error instanceof RenderApiError && (error.status === 403 || error.status === 404)) {
-      note(`Could not check active Render sandboxes (${error.message})`);
-      return;
-    }
-    throw error;
-  }
-}
 async function assertAvailable(
   request: RenderRequest,
   path: string,
@@ -1011,12 +981,10 @@ export function createRenderBackend(ctx: DeployContext): Backend {
             environmentId: state.environmentId,
             services: {},
           });
-          await warnActiveSandboxes(request, state.workspaceId);
           note(
-            "QM services, Postgres, and the MinIO disk are deleted. The project, production environment, workspace sandboxes, and shared filesystems are retained",
+            "QM services, Postgres, and the MinIO disk are deleted. The project, production environment, workspace sandboxes, and shared filesystems are retained. Storage and any running sandbox compute charges continue",
           );
         } else {
-          await warnActiveSandboxes(request, state.workspaceId);
           note(
             "Postgres, persistent disks, stored objects, and workspace sandboxes are retained. Storage and any running sandbox compute charges continue",
           );
