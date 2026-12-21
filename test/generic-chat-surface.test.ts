@@ -6,7 +6,6 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { mkdtempSync } from "node:fs";
-import { createHmac } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Check } from "typebox/value";
@@ -25,7 +24,7 @@ import { NON_WEB_PATHS } from "../src/surfaces/contract.ts";
 import { createGenericChatApprovals, genericChatCard } from "../src/surfaces/generic-chat/approvals.ts";
 import type { KeychainApprovalView } from "../src/credentials/keychain-approval.ts";
 import { setGenericChatReaction } from "../src/surfaces/generic-chat/reactions.ts";
-import { genericChatAccount, signGenericChat, signGenericChatRequest } from "../src/surfaces/generic-chat/protocol.ts";
+import { genericChatAccount, signGenericChatRequest } from "../src/surfaces/generic-chat/protocol.ts";
 import { createDeliveryRelay } from "../src/delivery/relay.ts";
 import type { DeliveryStore } from "../src/delivery/delivery-store.ts";
 import { buildApp } from "./support/build-app.ts";
@@ -46,6 +45,7 @@ import { startMcpTestServer } from "./support/mcp-test-server.ts";
 
 import { createServer as createApiServer } from "../src/api/server.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
+import { signRequest } from "../plugins/chassis/src/source-auth-sign.ts";
 
 const SECRET = "generic-chat-test-secret-0123456789abcdef";
 const ISSUER = "https://idp.example";
@@ -162,7 +162,7 @@ function event(
 function signed(payload: unknown, at = Math.floor(Date.now() / 1000)) {
   const raw = JSON.stringify(payload);
   const ts = String(at);
-  return [ts, signGenericChat(SECRET, ts, raw), raw] as const;
+  return [ts, signRequest(SECRET, ts, raw), raw] as const;
 }
 
 async function genericChatApp(webContinuation = false) {
@@ -195,7 +195,7 @@ test("generic-chat events are rejected unless signed with the shared secret insi
   try {
     const [ts, , raw] = signed(event());
     assert.equal((await built.genericChatEvents!(ts, "v1=00", raw)).status, 401);
-    assert.equal((await built.genericChatEvents!(ts, signGenericChat("other-secret", ts, raw), raw)).status, 401);
+    assert.equal((await built.genericChatEvents!(ts, signRequest("other-secret", ts, raw), raw)).status, 401);
     assert.equal((await deliver(event(), Math.floor(Date.now() / 1000) - 301)).status, 401);
     assert.equal((await deliver({ event_id: "x" })).status, 400);
     assert.deepEqual(await deliver(event()), { status: 200, body: { ok: true } });
@@ -1107,11 +1107,9 @@ test("a thread under one of the agent's older posts is still recognised as engag
 });
 
 test("generic-chat event and post signatures follow the agent-app scheme", () => {
-  const hmac = (data: string) => createHmac("sha256", SECRET).update(data).digest("hex");
-  assert.equal(signGenericChat(SECRET, "1793649600", "{}"), `v0=${hmac("v0:1793649600:{}")}`);
   assert.equal(
     signGenericChatRequest(SECRET, "1793649600", "7001", "/agent_app/messages", "{}"),
-    `v0=${hmac("v0:1793649600:7001:/agent_app/messages:{}")}`,
+    signRequest(SECRET, "1793649600", "7001:/agent_app/messages:{}"),
   );
 });
 

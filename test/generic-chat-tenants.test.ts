@@ -4,10 +4,11 @@ import type { App } from "../src/api/app-types.ts";
 import { createGenericChatInbound, signedGenericChatHandler } from "../src/surfaces/generic-chat/inbound.ts";
 import { createGenericChatClient } from "../src/surfaces/generic-chat/client.ts";
 import { genericChatSender } from "../src/surfaces/generic-chat/outbound.ts";
-import { genericChatAccount, signGenericChat } from "../src/surfaces/generic-chat/protocol.ts";
+import { genericChatAccount } from "../src/surfaces/generic-chat/protocol.ts";
 import { boundTenant, withTenant } from "../src/tenants/context.ts";
 import { tenantLookup } from "../src/tenants/lookup.ts";
 import { describeTwoTenants } from "./support/two-tenants.ts";
+import { signRequest } from "../plugins/chassis/src/source-auth-sign.ts";
 
 const secret = "generic-chat-shared-secret-0123456789abcdef";
 const issuer = "https://idp.example";
@@ -66,7 +67,7 @@ describeTwoTenants("generic chat on a shared host", (db) => {
     const message = { id: "1001", user: { id: "5" }, body: "hello there", created_at: "2026-11-02T20:00:00Z" };
     const raw = JSON.stringify({ event_id: "ev-1", type: "message.created", account, origin, chat, message });
     const ts = String(Math.floor(Date.now() / 1000));
-    return (await signedGenericChatHandler(secret, inbound.dispatch)(ts, signGenericChat(secret, ts, raw), raw)).status;
+    return (await signedGenericChatHandler(secret, inbound.dispatch)(ts, signRequest(secret, ts, raw), raw)).status;
   }
 
   function post(account: string) {

@@ -1,12 +1,10 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import bolt from "@slack/bolt";
 import type { Receiver, ReceiverEvent, App as BoltApp } from "@slack/bolt";
 import { createDeferredEnvelopeAck, describeEnvelope, envelopeStageFor, isGatedEnvelope } from "./deferred-ack.ts";
 import type { EnvelopeStaging } from "./envelope-staging.ts";
 import { errMessage } from "../util/errors.ts";
 import { PayloadTooLargeError, readBody } from "../../plugins/chassis/src/http.ts";
-
-const { isValidSlackRequest } = bolt;
+import { validSlackSignature } from "./signature.ts";
 
 export const SLACK_EVENTS_PATH = "/slack/events";
 const MAX_BODY_BYTES = 5_000_000;
@@ -47,20 +45,8 @@ export function createHttpEventsReceiver(opts: HttpEventsReceiverOptions): Recei
       const large = error instanceof PayloadTooLargeError;
       return respond(res, large ? 413 : 400, { error: large ? "body_too_large" : "invalid_body" });
     }
-    const signature = header(req, "x-slack-signature");
-    const timestamp = Number(header(req, "x-slack-request-timestamp"));
-    if (
-      !signature ||
-      !Number.isFinite(timestamp) ||
-      Math.abs(Date.now() / 1000 - timestamp) > 5 * 60 ||
-      !isValidSlackRequest({
-        signingSecret: opts.signingSecret,
-        body: raw,
-        headers: { "x-slack-signature": signature, "x-slack-request-timestamp": timestamp },
-      })
-    ) {
+    if (!validSlackSignature(opts.signingSecret, req.headers, raw))
       return respond(res, 401, { error: "invalid_signature" });
-    }
     let body: Record<string, unknown>;
     try {
       const form = raw.startsWith("payload=") ? new URLSearchParams(raw).get("payload") : null;
