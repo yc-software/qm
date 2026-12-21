@@ -609,9 +609,9 @@ const SYSTEM_CONTEXT_ORDER = [
   "Model access",
   "Crons scheduled here",
   "Personas",
-  "Bot pages",
   "Credentials",
   "Skills",
+  "Bot pages",
 ] as const;
 
 export type SystemContextBlocks = Partial<Record<(typeof SYSTEM_CONTEXT_ORDER)[number], string>>;

@@ -10,7 +10,6 @@ import { errMessage, swallowAs } from "../util/errors.ts";
 import { isUuid } from "../../plugins/chassis/src/uuid.ts";
 import type { Tenant } from "../tenants/context.ts";
 
-export const REQUEST_BOT_ACCESS = "request_bot_access";
 const ACTIONS = ["deploy_access_approve", "deploy_access_decline"] as const;
 type Request = NonNullable<Destination["deploymentAccess"]>;
 
@@ -95,35 +94,25 @@ export async function decideAppAccess(
 
 export function registerDeployAccessActions(
   app: { action(pattern: RegExp, handler: (args: any) => Promise<void>): void },
-  deps: { core: SlackCoreClient; directory: Directory; personaId?: string },
+  deps: { core: SlackCoreClient; directory: Directory },
 ): void {
-  app.action(/^(?:deploy_access_|request_bot_access$)/, async ({ ack, body, action, client }) => {
+  app.action(/^deploy_access_/, async ({ ack, body, action, client }) => {
     await ack();
-    const parsed = parseBlockAction(action, [...ACTIONS, REQUEST_BOT_ACCESS]);
+    const parsed = parseBlockAction(action, ACTIONS);
     const { clickerId, channel, messageTs } = parseInteractionBody(body);
     if (!parsed || !clickerId || !channel || !messageTs) return;
     try {
-      const request = parsed.actionId === REQUEST_BOT_ACCESS;
-      const bot = deps.personaId;
-      if (request && (!bot || !channel.startsWith("D") || parsed.value !== `${bot}:${clickerId}`)) return;
       const actor = await deps.directory.classifyActor(client, clickerId);
-      const text =
-        request && bot
-          ? ((await deps.core.personaAccess(bot, actor, "request")) ?? "I can’t request access to this bot anymore.")
-          : await deps.core.decideAppAccess(parsed.value, actor, parsed.actionId === ACTIONS[0]);
+      const text = await deps.core.decideAppAccess(parsed.value, actor, parsed.actionId === ACTIONS[0]);
       await updateSlackMessage(client, channel, messageTs, text, [
         { type: "section", text: { type: "plain_text", text } },
       ]);
     } catch (error) {
-      console.error("[slack] access action failed:", errMessage(error));
       await client.chat
         .postEphemeral({
           channel,
           user: clickerId,
-          text:
-            parsed.actionId === REQUEST_BOT_ACCESS
-              ? "I couldn’t confirm that request. Try the button again."
-              : `Couldn't complete that: ${errMessage(error)} You can try the button again.`,
+          text: `Couldn't complete that: ${errMessage(error)} You can try the button again.`,
         })
         .catch(swallowAs("slack: app access decision failure", undefined));
     }

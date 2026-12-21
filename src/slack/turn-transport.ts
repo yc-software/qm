@@ -17,7 +17,7 @@ import {
 } from "./lib.ts";
 import { applyAndLogReactions, cleanAgentReplyForSlack, updateSlackMessage } from "./messaging.ts";
 import { escapeSlackText } from "./mrkdwn.ts";
-import { REQUEST_BOT_ACCESS } from "./deploy-access.ts";
+import { REQUEST_BOT_ACCESS } from "./bot-access.ts";
 import type { SlackStatusCard } from "./session-status.ts";
 
 const noticeBlocks = (text: string): Array<Record<string, unknown>> => [

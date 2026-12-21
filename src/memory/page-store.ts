@@ -12,6 +12,7 @@ import {
   pageLinks,
   pageSlug,
   type MemoryPage,
+  type PageHeading,
   type PageDraft,
   type PageOp,
   type PageRevision,
@@ -29,6 +30,7 @@ export interface PageNotebook {
   store: PageStore;
   scope: ScopeId;
   writable: boolean;
+  recheck(): Promise<{ writable: boolean } | undefined>;
   actorId: string;
   sessionId?: string;
   seen: Map<string, number>;
@@ -52,7 +54,8 @@ export interface PageStores {
 }
 
 export interface PageStore {
-  list(scope: ScopeId): Promise<MemoryPage[]>;
+  headings(scope: ScopeId): Promise<PageHeading[]>;
+  list(scope: ScopeId, slugs?: string[]): Promise<MemoryPage[]>;
   get(scope: ScopeId, slug: string, version?: number): Promise<MemoryPage | undefined>;
   revisions(scope: ScopeId, slug: string): Promise<PageRevision[]>;
   changedSince(scope: ScopeId, since: number): Promise<PageChange[]>;
@@ -63,8 +66,19 @@ export interface PageStore {
     draft: Partial<PageDraft>,
     by: PageWriter & { ifVersion?: number },
   ): Promise<MemoryPage>;
+  merge(into: MemoryPage, from: readonly MemoryPage[], draft: PageDraft, by: PageWriter): Promise<void>;
   remove(scope: ScopeId, slug: string, by: PageWriter & { ifVersion?: number }): Promise<number>;
-  scrub(scope: ScopeId): Promise<void>;
+  commitEdit(
+    scope: ScopeId,
+    input: {
+      text: string;
+      authorId: string;
+      pages: MemoryPage[];
+      edits: StandingEdit[];
+      forget: boolean;
+      changes: ({ op: "delete"; slug: string } | { op: "create" | "edit"; slug: string; draft: PageDraft })[];
+    },
+  ): Promise<{ edit: StandingEdit; changes: { slug: string; name: string; op: PageOp; version: number }[] }>;
   edits(scope: ScopeId): Promise<StandingEdit[]>;
   addEdit(scope: ScopeId, text: string, authorId: string): Promise<StandingEdit>;
   removeEdit(scope: ScopeId, id: string, by: string): Promise<boolean>;
@@ -191,12 +205,48 @@ function tenantPages(pg: ReturnType<typeof createPgPool>, token: Tenant): PageSt
     return page;
   };
 
+  const remove = async (db: Db, page: MemoryPage, by: PageWriter) => {
+    const { scope, slug } = page;
+    const at = Date.now();
+    const version = page.version + 1;
+    await db.query(
+      `UPDATE memory_pages SET description = '', body = '', version = $4, updated_at = $5, updated_by = $6, deleted_at = $5
+        WHERE tenant_id = $1 AND scope_id = $2 AND slug = $3`,
+      [tenant, scope, slug, version, at, by.actorId],
+    );
+    await record({ db, tenant, scope, slug }, { ...page, description: "", body: "" }, version, "delete", at, by);
+    return version;
+  };
+  const addEdit = async (db: Db, scope: ScopeId, text: string, authorId: string) => {
+    const { rows } = await db.query(
+      `INSERT INTO memory_edits(tenant_id, scope_id, id, text, author_id, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, text, author_id, created_at`,
+      [tenant, scope, randomUUID(), text, authorId, Date.now()],
+    );
+    return editFromRow(rows[0]);
+  };
+  const editSql = `SELECT id, text, author_id, created_at FROM memory_edits
+            WHERE tenant_id = $1 AND scope_id = $2 AND removed_at IS NULL ORDER BY created_at, id`;
   return {
-    async list(scope) {
+    async headings(scope) {
       return (
         await tdb.q(
-          `SELECT ${PAGE_COLUMNS} FROM memory_pages WHERE tenant_id = $1 AND scope_id = $2 AND deleted_at IS NULL ORDER BY slug`,
+          `SELECT slug, name, description, updated_at, version FROM memory_pages WHERE tenant_id = $1 AND scope_id = $2 AND deleted_at IS NULL`,
           [tenant, scope],
+        )
+      ).map((row) => ({
+        slug: String(row.slug),
+        name: String(row.name),
+        description: String(row.description),
+        updatedAt: Number(row.updated_at),
+        version: Number(row.version),
+      }));
+    },
+    async list(scope, slugs) {
+      return (
+        await tdb.q(
+          `SELECT ${PAGE_COLUMNS} FROM memory_pages WHERE tenant_id = $1 AND scope_id = $2 AND deleted_at IS NULL AND ($3::text[] IS NULL OR slug = ANY($3)) ORDER BY slug`,
+          [tenant, scope, slugs ?? null],
         )
       ).map((row) => pageFromRow(scope, row));
     },
@@ -263,67 +313,98 @@ function tenantPages(pg: ReturnType<typeof createPgPool>, token: Tenant): PageSt
     },
     write(scope, slug, input, by) {
       const draft = checkedDraft(input);
-      if (!isPageSlug(slug))
-        throw new PageInvalid(`${slug} isn't a page slug: use lowercase letters, digits and dashes.`);
+      if (!isPageSlug(slug)) throw new PageInvalid("Invalid page slug: use lowercase letters, digits and dashes.");
       return locked(scope, async (db) => {
         const page = await current(db, scope, slug, by.ifVersion);
         return put({ db, tenant, scope, slug }, draft, page.version + 1, "edit", by);
       });
     },
-    remove(scope, slug, by) {
+    merge({ scope, slug, version }, from, input, by) {
+      const draft = checkedDraft(input);
       return locked(scope, async (db) => {
-        const page = await current(db, scope, slug, by.ifVersion);
-        const at = Date.now();
-        const version = page.version + 1;
-        await db.query(
-          `UPDATE memory_pages SET description = '', body = '', version = $4, updated_at = $5, updated_by = $6, deleted_at = $5
-            WHERE tenant_id = $1 AND scope_id = $2 AND slug = $3`,
-          [tenant, scope, slug, version, at, by.actorId],
-        );
-        await record({ db, tenant, scope, slug }, { ...page, description: "", body: "" }, version, "delete", at, by);
-        return version;
+        await current(db, scope, slug, version);
+        for (const source of from) {
+          if (source.scope !== scope || source.slug === slug) throw new PageInvalid("Invalid merge source.");
+          await remove(db, await current(db, scope, source.slug, source.version), by);
+        }
+        await put({ db, tenant, scope, slug }, draft, version + 1, "edit", by);
       });
     },
-    async scrub(scope) {
-      await locked(scope, async (db) => {
-        await db.query(
-          `UPDATE memory_page_revisions r SET name = r.slug, description = '', body = ''
+    remove(scope, slug, by) {
+      return locked(scope, async (db) => remove(db, await current(db, scope, slug, by.ifVersion), by));
+    },
+    commitEdit(scope, input) {
+      return locked(scope, async (db) => {
+        const known = await versions(db, scope);
+        const edits = (await db.query(editSql, [tenant, scope])).rows;
+        const live = new Map(input.pages.map((page) => [page.slug, page]));
+        if (
+          edits.length !== input.edits.length ||
+          edits.some((row, i) => row.id !== input.edits[i]?.id) ||
+          [...known.values()].filter((p) => p.live).length !== live.size ||
+          input.pages.some(
+            (p) => p.scope !== scope || !known.get(p.slug)?.live || known.get(p.slug)?.version !== p.version,
+          )
+        )
+          throw new PageChanged("The notebook changed during the edit. Retry with the latest pages.");
+        const by: PageWriter = { actorId: input.authorId, source: "edit" };
+        const changes = [];
+        const targets = new Set<string>();
+        for (const change of input.changes) {
+          const { slug, op } = change;
+          const page = live.get(slug);
+          if (targets.has(slug) || (op === "create" ? page || input.forget : !page))
+            throw new PageInvalid("Invalid or repeated edit target.");
+          targets.add(slug);
+          if (op === "delete") {
+            const version = await remove(db, page!, by);
+            changes.push({ slug, name: page!.name, op, version });
+          } else {
+            if (
+              input.forget &&
+              page &&
+              page.name === change.draft.name &&
+              page.description === change.draft.description &&
+              page.body === change.draft.body
+            )
+              throw new PageInvalid("The forget edit left a target unchanged.");
+            const version = (known.get(slug)?.version ?? 0) + 1;
+            const saved = await put({ db, tenant, scope, slug }, change.draft, version, op, by);
+            changes.push({ slug, name: saved.name, op, version });
+          }
+        }
+        if (input.forget && targets.size) {
+          await db.query(
+            `UPDATE memory_page_revisions r SET name = r.slug, description = '', body = ''
              FROM memory_pages p
-            WHERE r.tenant_id = $1 AND r.scope_id = $2
+            WHERE r.tenant_id = $1 AND r.scope_id = $2 AND r.slug = ANY($3)
               AND p.tenant_id = r.tenant_id AND p.scope_id = r.scope_id AND p.slug = r.slug
               AND (p.deleted_at IS NOT NULL OR r.version < p.version) AND (r.body <> '' OR r.name <> r.slug)`,
-          [tenant, scope],
-        );
-        await db.query(
-          `UPDATE memory_pages SET name = slug WHERE tenant_id = $1 AND scope_id = $2 AND deleted_at IS NOT NULL`,
-          [tenant, scope],
-        );
+            [tenant, scope, [...targets]],
+          );
+          await db.query(
+            `UPDATE memory_pages SET name = slug WHERE tenant_id = $1 AND scope_id = $2 AND slug = ANY($3) AND deleted_at IS NOT NULL`,
+            [tenant, scope, [...targets]],
+          );
+        }
+        return { edit: await addEdit(db, scope, input.text, input.authorId), changes };
       });
     },
     async edits(scope) {
-      return (
-        await tdb.q(
-          `SELECT id, text, author_id, created_at FROM memory_edits
-            WHERE tenant_id = $1 AND scope_id = $2 AND removed_at IS NULL ORDER BY created_at, id`,
-          [tenant, scope],
-        )
-      ).map(editFromRow);
+      return (await tdb.q(editSql, [tenant, scope])).map(editFromRow);
     },
-    async addEdit(scope, text, authorId) {
-      const [row] = await tdb.q(
-        `INSERT INTO memory_edits(tenant_id, scope_id, id, text, author_id, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, text, author_id, created_at`,
-        [tenant, scope, randomUUID(), text, authorId, Date.now()],
-      );
-      return editFromRow(row!);
+    addEdit(scope, text, authorId) {
+      return locked(scope, (db) => addEdit(db, scope, text, authorId));
     },
-    async removeEdit(scope, id, by) {
-      const rows = await tdb.q(
-        `UPDATE memory_edits SET removed_at = $4, removed_by = $5
+    removeEdit(scope, id, by) {
+      return locked(scope, async (db) => {
+        const { rows } = await db.query(
+          `UPDATE memory_edits SET removed_at = $4, removed_by = $5
           WHERE tenant_id = $1 AND scope_id = $2 AND id = $3 AND removed_at IS NULL RETURNING id`,
-        [tenant, scope, id, Date.now(), by],
-      );
-      return rows.length > 0;
+          [tenant, scope, id, Date.now(), by],
+        );
+        return rows.length > 0;
+      });
     },
   };
 }

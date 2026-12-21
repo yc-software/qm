@@ -6,20 +6,12 @@ import { scopeId } from "../types.ts";
 import { botPageRole } from "./bot-memory.ts";
 import type { PersonaService } from "./persona-service.ts";
 
-const BOT_REPLY_CHARS = 280;
-
 export interface Exchange {
   seq: number;
   at: number;
   speakerId: string | null;
   speaker: string;
   text: string;
-}
-
-export interface ExchangeWindow {
-  exchanges: Exchange[];
-  throughSeq: number;
-  complete: boolean;
 }
 
 export interface ExchangeDeps {
@@ -76,7 +68,7 @@ async function conversation(
         at: item.createdAt,
         speakerId: null,
         speaker: "Bot",
-        text: item.text!.length > BOT_REPLY_CHARS ? `${item.text!.slice(0, BOT_REPLY_CHARS)}…` : item.text!,
+        text: item.text!,
       });
   }
   return kept;
@@ -94,17 +86,9 @@ export async function exchangeWindow(
   deps: ExchangeDeps,
   personaId: string,
   session: BotSession,
-  read: Pick<GetItemsOptions, "sinceSeq" | "limit">,
-  budgetChars: number,
-): Promise<ExchangeWindow> {
-  const fresh = await deps.sessions.getItems(session.id, { ...read, messagesOnly: "chat" });
-  const taken: Item[] = [];
-  let used = 0;
-  for (const item of fresh) {
-    used += (item.text ?? "").length;
-    if (taken.length && used > budgetChars) break;
-    taken.push(item);
-  }
+  read: Pick<GetItemsOptions, "sinceSeq">,
+): Promise<Exchange[][]> {
+  const taken = await deps.sessions.getItems(session.id, { ...read, messagesOnly: "chat" });
   const said = taken.filter(isUserItem).map((item) => item.seq);
   const revisions = said.length ? await deps.sessions.getItems(session.id, { targetSeqs: said }) : [];
   const deleted = new Set<number>();
@@ -115,11 +99,12 @@ export async function exchangeWindow(
     else if (revision.text) edited.set(revision.targetSeq, revision.text);
   }
   const live = taken.map((item) => (edited.has(item.seq) ? ({ ...item, text: edited.get(item.seq)! } as Item) : item));
-  return {
-    exchanges: await conversation(deps, personaId, session, live, deleted),
-    throughSeq: taken.at(-1)?.seq ?? 0,
-    complete: taken.length === fresh.length,
-  };
+  const turns: Exchange[][] = [];
+  for (const ex of await conversation(deps, personaId, session, live, deleted)) {
+    if (ex.speakerId !== null) turns.push([ex]);
+    else turns.at(-1)?.push(ex);
+  }
+  return turns;
 }
 
 const minuteStr = (at: number) => `${dateStr(at)} ${new Date(at).toISOString().slice(11, 16)} UTC`;
@@ -130,5 +115,3 @@ function line(ex: Exchange): string {
 }
 
 export const renderExchanges = (exchanges: readonly Exchange[]) => exchanges.map(line).join("\n\n");
-
-export const personTurns = (exchanges: readonly Exchange[]) => exchanges.filter((ex) => ex.speakerId !== null);

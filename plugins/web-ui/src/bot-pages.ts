@@ -3,6 +3,7 @@ import { live } from "lit/directives/live.js";
 import { ArrowLeft, ArrowUp, X } from "lucide";
 import "./bot-pages.css";
 import { errMessage } from "../../chassis/src/errors";
+import { wikiLinks } from "../../chassis/src/markdown";
 import { stopWatchingBots } from "./bot-watch";
 import { api } from "./core-fetch";
 import { isPlainLeftClick } from "./deep-link";
@@ -89,38 +90,6 @@ const editsPath = (botId: string, id = ""): string =>
 
 const linkText = (text: string): string =>
   [...text].map((char) => ("\\`*_[]<>&~|".includes(char) ? `\\${char}` : char)).join("");
-
-function wikiLinked(prose: string, link: (slug: string, label: string) => string | null): string {
-  let out = "";
-  let from = 0;
-  for (let at = prose.indexOf("[["); at >= 0; at = prose.indexOf("[[", from)) {
-    const end = prose.indexOf("]]", at + 2);
-    if (end < 0) break;
-    const [target = "", label = ""] = prose.slice(at + 2, end).split("|");
-    const slug = target.trim();
-    const made = link(slug.endsWith(".md") ? slug.slice(0, -3) : slug, label.trim());
-    out += prose.slice(from, at) + (made ?? prose.slice(at, end + 2));
-    from = end + 2;
-  }
-  return out + prose.slice(from);
-}
-
-function outsideCode(body: string, rewrite: (prose: string) => string): string {
-  let fenced = false;
-  return body
-    .split("\n")
-    .map((line) => {
-      const start = line.trimStart();
-      const fence = start.startsWith("```") || start.startsWith("~~~");
-      if (fence) fenced = !fenced;
-      if (fence || fenced) return line;
-      return line
-        .split("`")
-        .map((part, i) => (i % 2 ? part : rewrite(part)))
-        .join("`");
-    })
-    .join("\n");
-}
 
 function who(id: string | null): string {
   const scope = personalScopeOf(id);
@@ -280,13 +249,17 @@ export function showBotPages(
     draw();
   };
 
-  const linked = (body: string): string =>
-    outsideCode(body, (prose) =>
-      wikiLinked(prose, (slug, label) => {
-        const page = named(slug);
-        return page ? `[${linkText(label || page.name)}](<${href(page.slug)}>)` : null;
-      }),
-    );
+  const linked = (body: string): string => {
+    let out = "";
+    let from = 0;
+    for (const link of wikiLinks(body)) {
+      const page = named(link.target);
+      if (!page) continue;
+      out += `${body.slice(from, link.start)}[${linkText(link.label || page.name)}](<${href(page.slug)}>)`;
+      from = link.end;
+    }
+    return out + body.slice(from);
+  };
 
   const pageLinks = (slugs: string[]): TemplateResult[] =>
     slugs.flatMap((slug) => {
@@ -502,8 +475,8 @@ export function showBotPages(
   };
 
   const editsTpl = (edits: StandingEdit[]): TemplateResult =>
-    html`<aside class="bot-pages-edits" aria-label="Standing edits">
-      <h2>Standing edits</h2>
+    html`<aside class="bot-pages-edits skill-fact" aria-label="Standing edits">
+      <h3>Standing edits</h3>
       ${
         edits.length
           ? html`<ul>

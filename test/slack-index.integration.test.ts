@@ -241,6 +241,10 @@ class FakeCore implements SlackCoreClient {
   invitedExternal = () => false;
   readonly turns: any[] = [];
   readonly ingests: any[][] = [];
+  memoryEnabled = false;
+  async botMemoryEnabled() {
+    return this.memoryEnabled;
+  }
   readonly shares: string[][] = [];
   async shareChannel(_tenant: unknown, ...args: string[]) {
     this.shares.push(args);
@@ -706,6 +710,9 @@ test("a persona's own Slack app replies as itself and joins channels without the
     const [reply] = f.client.posts;
     assert.deepEqual([reply?.username, reply?.icon_emoji, reply?.blocks], [undefined, undefined, undefined]);
     f.core.headerPinScopes.add("channel:C1");
+    await f.app.emitEvent("member_joined_channel", { user: "UBOT", channel: "C1", inviter: "U1", event_ts: "400.0" });
+    assert.deepEqual(f.core.shares, []);
+    f.core.memoryEnabled = true;
     for (const [channel, inviter, event_ts] of [
       ["C1", undefined, "400.1"],
       ["CX", "U1", "400.2"],
@@ -713,7 +720,10 @@ test("a persona's own Slack app replies as itself and joins channels without the
       ["C1", "U1", "400.4"],
     ])
       await f.app.emitEvent("member_joined_channel", { user: "UBOT", channel, inviter, event_ts });
-    assert.deepEqual(f.core.shares, [["U1", "p1", "C1"]]);
+    assert.deepEqual(f.core.shares, [
+      ["U1", "p1", "CX"],
+      ["U1", "p1", "C1"],
+    ]);
     const member = () => withTenant(TENANT, () => personaChannelMember("p1", ["C1"], "U2"));
     assert.equal(await member(), true);
     f.client.membersByChannel.set("C1", ["U1", "UBOT"]);

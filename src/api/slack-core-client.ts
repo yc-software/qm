@@ -97,6 +97,7 @@ export interface SlackCoreClient {
   ackEmojiOverride(): Promise<string[] | null>;
   publishEmojiCatalog(emoji: Record<string, string>): Promise<void>;
   surfaceHeaderFacts(scope: ScopeId): Promise<{ agentLabel?: string; modelName: string }>;
+  botMemoryEnabled?(personaId: string): Promise<boolean>;
   shareChannel?(tenant: Tenant, principalId: string, personaId: string, channel: string): Promise<void>;
   channelHeaderPinEnabled(scope: ScopeId): Promise<boolean>;
   onScopeModelChanged(listener: (scope: ScopeId) => void): void;
@@ -261,6 +262,9 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       };
     },
 
+    async botMemoryEnabled(id) {
+      return (await deps.featureFlags?.enabled("bot_memory", scopeId("persona", id))) ?? false;
+    },
     async shareChannel(tenant, principalId, personaId, channel) {
       await deps.app.personas?.shareChannel(tenant, principalId, personaId, channel);
     },

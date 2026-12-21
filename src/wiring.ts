@@ -1911,12 +1911,13 @@ export function buildApp(
     channelSharing: {
       flags: featureFlags,
       lock: advisoryLock,
-      async slackMember(principalId, personaId, channels) {
-        if (overrides.botRoster) return overrides.botRoster(principalId, personaId, channels);
+      async slackMemberFor(principalId) {
+        const { botRoster } = overrides;
+        if (botRoster) return (id, channels) => botRoster(principalId, id, channels);
         const slackId = directorySlackId((await directory.get(principalId)) ?? undefined);
-        if (!slackId) return false;
+        if (!slackId) return async () => false;
         const { personaChannelMember } = await import("./slack/index.ts");
-        return personaChannelMember(personaId, channels, slackId);
+        return (id, channels) => personaChannelMember(id, channels, slackId);
       },
     },
     config: configStore,
@@ -3100,7 +3101,6 @@ export function buildApp(
         { label: "llm-capture-retention" },
       )
     : null;
-  const botMemorySweeper = createSweeper(() => botMemoryJobs.sweep(), 30_000, { label: "bot memory jobs" });
   const personaOwnerSweeper = createSweeper(
     () =>
       leaderLease.hold("personas:owner-handover", async () => {
@@ -3221,7 +3221,7 @@ export function buildApp(
     processReaper,
     monitorRetentionSweeper,
     personaOwnerSweeper,
-    botMemorySweeper,
+    botMemoryJobs,
     spendSweeper,
     ephemeralSessionSweeper,
     llmCaptureSweeper,

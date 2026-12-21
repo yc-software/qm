@@ -1,18 +1,18 @@
+import { HISTORY_BUDGET_DEFAULT_TOKENS } from "../model/pi-models.ts";
+import { countTokensUntilOverBudget } from "../util/tokens.ts";
 import type { StandingEdit } from "../memory/page-store.ts";
+import { checkedDraft, pageSlug } from "../memory/pages.ts";
 import type { ScopeId } from "../types.ts";
 import { untrustedText } from "../util/text.ts";
 import {
-  applyChanges,
+  draftOf,
+  str,
   askModel,
   changesOf,
   notebookInput,
-  shownPages,
   type AppliedChange,
   type PageModelDeps,
 } from "./bot-page-changes.ts";
-
-const EDIT_TEXT_CHARS = 2_000;
-const EDIT_PAGE_CHARS = 60_000;
 
 const EDIT_PROMPT = `An editor of a Bot's memory notebook typed an instruction about what the notebook should say. Apply it to the pages now. You see the index, the pages in full, the standing edits already in force, and the new instruction.
 Output ONLY JSON: {"forget": true|false, "changes": [...]} with entries:
@@ -37,26 +37,39 @@ export async function applyMemoryEdit(
 ): Promise<{ edit: StandingEdit; changes: AppliedChange[] }> {
   const instruction = text.trim();
   if (!instruction) throw new EditInvalid("An edit needs some text.");
-  if (instruction.length > EDIT_TEXT_CHARS) throw new EditInvalid(`An edit is at most ${EDIT_TEXT_CHARS} characters.`);
   const [pages, edits] = await Promise.all([deps.pages.list(scope), deps.pages.edits(scope)]);
-  const shown = shownPages(pages, new Set(), EDIT_PAGE_CHARS);
-  const json = await askModel(deps, EDIT_PROMPT, [
-    ...notebookInput(pages, shown, edits),
+  const input = [
+    ...notebookInput(pages, pages, edits),
     `Today: ${new Date().toISOString().slice(0, 10)}`,
     `New instruction:\n${untrustedText(instruction)}`,
-  ]);
-  const edit = await deps.pages.addEdit(scope, instruction, authorId);
-  try {
-    const changes = await applyChanges(
-      deps.pages,
-      scope,
-      changesOf(json),
-      { all: new Map(pages.map((page) => [page.slug, page])), shown: new Set(shown.map((page) => page.slug)) },
-      { actorId: authorId, source: "edit" },
-      {},
-    );
-    return { edit, changes };
-  } finally {
-    if (json.forget === true) await deps.pages.scrub(scope);
-  }
+  ];
+  const budget = deps.agent.contextTokenBudget?.() ?? HISTORY_BUDGET_DEFAULT_TOKENS;
+  if (countTokensUntilOverBudget([EDIT_PROMPT, ...input].join("\n\n"), budget) > budget)
+    throw new EditInvalid("This notebook is too large to edit safely in one pass.");
+  const json = await askModel(deps, EDIT_PROMPT, input);
+  const proposed = changesOf(json);
+  if (
+    typeof json.forget !== "boolean" ||
+    !Array.isArray(json.changes) ||
+    proposed.length !== json.changes.length ||
+    (json.forget && pages.length && !proposed.length)
+  )
+    throw new EditInvalid("The model returned an incomplete edit. Please retry.");
+  return deps.pages.commitEdit(scope, {
+    text: instruction,
+    authorId,
+    pages,
+    edits,
+    forget: json.forget,
+    changes: proposed.map((change) => {
+      const slug = str(change.slug);
+      if (change.op === "delete" && slug) return { op: "delete", slug };
+      const fields = draftOf(change);
+      if (!fields.type) throw new EditInvalid("The model omitted a valid page type.");
+      const draft = checkedDraft(fields);
+      if (change.op === "create") return { op: "create", slug: pageSlug(draft.name), draft };
+      if (change.op === "update" && slug) return { op: "edit", slug, draft };
+      throw new EditInvalid("The model returned an invalid page operation.");
+    }),
+  });
 }

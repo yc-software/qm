@@ -2,8 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { startBotPageRecall } from "../src/personas/bot-recall.ts";
 import { botPagesBlock } from "../src/personas/bot-memory.ts";
-import type { PageStore } from "../src/memory/page-store.ts";
-import type { MemoryPage } from "../src/memory/pages.ts";
+import { renderPageIndex, type MemoryPage } from "../src/memory/pages.ts";
 import type { Item } from "../src/sessions/items.ts";
 import { scopeId } from "../src/types.ts";
 
@@ -33,7 +32,9 @@ function recall(
   const store = new Map(pages.map((p) => [p.slug, p]));
   const prompts: string[] = [];
   const handle = startBotPageRecall({
-    store: { list: async () => [...store.values()], get: async (_scope, slug) => store.get(slug) },
+    headings: pages,
+    index: renderPageIndex(pages),
+    store: { list: async (_scope, slugs) => slugs!.flatMap((slug) => store.get(slug) ?? []) },
     agent: {
       pickPages: async (_system, prompt) => {
         prompts.push(prompt);
@@ -53,11 +54,7 @@ function recall(
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 test("the turn's page index stops at 200 lines or 25KB and says how many pages it left out", async () => {
-  const block = (pages: MemoryPage[]) =>
-    botPagesBlock(
-      { scope: bot, writable: false, store: { list: async () => pages } as unknown as PageStore },
-      "Onboarder",
-    );
+  const block = (pages: MemoryPage[]) => botPagesBlock(renderPageIndex(pages), "Onboarder");
   const many = await block(Array.from({ length: 205 }, (_, i) => page(`p${i}`, { updatedAt: i })));
   assert.match(many, /- \[p204\]\(p204\.md\) — about p204/);
   assert.doesNotMatch(many, /\(p4\.md\)/);

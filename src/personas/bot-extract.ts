@@ -1,23 +1,16 @@
 import { type ScopeId } from "../types.ts";
-import { untrustedText } from "../util/text.ts";
-import { exchangeWindow, personTurns, renderExchanges, type BotSession, type ExchangeDeps } from "./bot-exchanges.ts";
+import { exchangeWindow, type BotSession, type ExchangeDeps } from "./bot-exchanges.ts";
 import type { BotMemoryCursor } from "./bot-memory-job-store.ts";
 import {
   applyChanges,
-  askModel,
   bump,
   editsMoved,
   changesOf,
-  notebookInput,
-  shownPages,
+  reviewNotebook,
   STANDING_EDITS_RULE,
   type Counts,
   type PageModelDeps,
 } from "./bot-page-changes.ts";
-
-const EXTRACT_INPUT_CHARS = 24_000;
-const SHOWN_PAGE_CHARS = 32_000;
-const EXTRACT_PASSES = 2;
 
 export interface MemoryJobDeps extends ExchangeDeps, PageModelDeps {}
 
@@ -49,49 +42,43 @@ export async function extractSession(
   cursor: BotMemoryCursor,
   counts: Counts,
 ): Promise<number> {
-  const window = await exchangeWindow(
-    deps,
-    personaId,
-    session,
-    { sinceSeq: cursor.reviewedSeq + 1 },
-    EXTRACT_INPUT_CHARS,
-  );
-  const throughSeq = window.complete ? Math.max(window.throughSeq, cursor.notedSeq) : window.throughSeq;
-  if (!personTurns(window.exchanges).length) return (bump(counts, "windowsWithoutEligibleMessages"), throughSeq);
+  const turns = await exchangeWindow(deps, personaId, session, { sinceSeq: cursor.reviewedSeq + 1 });
+  if (!turns.length) return (bump(counts, "windowsWithoutEligibleMessages"), cursor.notedSeq);
   bump(counts, "windows");
-  bump(counts, "exchanges", window.exchanges.length);
-  const since = Math.min(...window.exchanges.map((ex) => ex.at));
-  for (let pass = 0; pass < EXTRACT_PASSES; pass++) {
-    const [list, edits, changed] = await Promise.all([
-      deps.pages.list(scope),
-      deps.pages.edits(scope),
-      deps.pages.changedSince(scope, since),
-    ]);
-    const touched = new Set(
-      changed.flatMap((c) =>
-        c.sessionId === session.id || c.source === "tool" || c.source === "edit" ? [c.slug] : [],
-      ),
-    );
-    const shown = shownPages(list, touched, SHOWN_PAGE_CHARS);
-    const json = await askModel(deps, EXTRACT_PROMPT, [
-      ...notebookInput(list, shown, edits),
-      touched.size ? `Already changed during this conversation:\n${[...touched].join(", ")}` : "",
-      `New conversation to review:\n${untrustedText(renderExchanges(window.exchanges))}`,
-    ]);
-    if (await editsMoved(deps.pages, scope, edits)) {
-      bump(counts, "editsMoved");
-      continue;
-    }
-    const stale = counts.stale ?? 0;
-    await applyChanges(
-      deps.pages,
-      scope,
-      changesOf(json),
-      { all: new Map(list.map((page) => [page.slug, page])), shown: new Set(shown.map((page) => page.slug)) },
-      { actorId: null, source: "extract", sessionId: session.id },
-      counts,
-    );
-    if ((counts.stale ?? 0) === stale) return throughSeq;
+  const since = turns[0]![0]!.at;
+  const [list, edits, changed] = await Promise.all([
+    deps.pages.list(scope),
+    deps.pages.edits(scope),
+    deps.pages.changedSince(scope, since),
+  ]);
+  const touched = new Set(
+    changed.flatMap((c) => (c.sessionId === session.id || c.source === "tool" || c.source === "edit" ? [c.slug] : [])),
+  );
+  const { json, shown, reviewedTurns } = await reviewNotebook(
+    deps,
+    EXTRACT_PROMPT,
+    list,
+    touched,
+    edits,
+    turns,
+    counts,
+    "extract",
+  );
+  if (await editsMoved(deps.pages, scope, edits)) {
+    bump(counts, "editsMoved");
+    throw new NotebookMoved(`bot memory: ${scope} standing edits changed during extraction`);
   }
-  throw new NotebookMoved(`bot memory: ${scope} changed under extraction twice`);
+  const stale = counts.stale ?? 0;
+  await applyChanges(
+    deps.pages,
+    scope,
+    changesOf(json),
+    { all: new Map(list.map((page) => [page.slug, page])), shown: new Set(shown.map((page) => page.slug)) },
+    { actorId: null, source: "extract", sessionId: session.id },
+    counts,
+  );
+  if ((counts.stale ?? 0) !== stale) throw new NotebookMoved(`bot memory: ${scope} changed during extraction`);
+  return turns[reviewedTurns]
+    ? turns[reviewedTurns]![0]!.seq - 1
+    : Math.max(cursor.notedSeq, turns.at(-1)!.at(-1)!.seq);
 }

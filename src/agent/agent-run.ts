@@ -49,7 +49,6 @@ import { asError, reportFailure, swallow, swallowAs } from "../util/errors.ts";
 import { startPhase } from "../../plugins/chassis/src/error-reporting.ts";
 import {
   defaultInteractiveThinkingLevel,
-  selectableBaseModels,
   resolveModel,
   contextTokenBudgetForModel,
   modelHasPrices,
@@ -59,7 +58,13 @@ import {
   type ModelGatewayTransportConfig,
   type ModelRequestPurpose,
 } from "../model/provider-endpoints.ts";
-import { createModelRoutes, routeLabel, type ModelRoute, type ModelRoutes } from "../model/model-route.ts";
+import {
+  createModelRoutes,
+  pageSelectorRoute,
+  routeLabel,
+  type ModelRoute,
+  type ModelRoutes,
+} from "../model/model-route.ts";
 import {
   type Agent,
   type CompactInput,
@@ -140,12 +145,11 @@ import {
 } from "./turn-wall-clock.ts";
 
 import { createFloorCapPolicy, createGrindMeter, enforceGoal, goalFloorUnmet, type GovernorVerdict } from "./goal.ts";
-import { steeringCheckpoints } from "../decisions/steer.ts";
+import { steeringCheckpoints } from "./steering.ts";
 
 export interface AgentOptions {
   routes?: ModelRoutes;
   titleModelId?: string;
-  pageSelectorModelId?: string;
   tempDirPrefix?: string;
   captureRequests?: boolean;
   controlTools?: boolean;
@@ -162,7 +166,6 @@ export interface AgentOptions {
 export function agentConfigOptions(config: Config): AgentOptions {
   return {
     ...(config.titleModelId ? { titleModelId: config.titleModelId } : {}),
-    ...(config.pageSelectorModelId ? { pageSelectorModelId: config.pageSelectorModelId } : {}),
     captureRequests: config.captureLlmRequests,
     ...coreToolOptions(config),
     turnWallClockMs: config.turnWallClockMs,
@@ -361,20 +364,6 @@ export function createAgent(opts?: AgentOptions): Agent {
   const utilityRoute = (modelId?: string) => routes.utility(modelId, currentModelRequestContext().personalKeys);
   const builtInUtilityRoute = (modelId: string) =>
     routes.builtInUtility(modelId, currentModelRequestContext().personalKeys);
-  const pageSelectorRoute = async () => {
-    const override = opts?.pageSelectorModelId;
-    if (override && override !== "sonnet") return (await utilityRoute(override)) ?? utilityRoute();
-    const modelName = (id: string) => id.slice(id.lastIndexOf("/") + 1);
-    const candidates = selectableBaseModels()
-      .map(({ id }) => id)
-      .filter((id) => /^(?:gateway\/)?claude-sonnet-\d+(?:-\d+)?$/.test(id))
-      .sort((a, b) => modelName(b).localeCompare(modelName(a), "en", { numeric: true }));
-    for (const id of candidates) {
-      const route = await utilityRoute(id);
-      if (route) return route;
-    }
-    return utilityRoute();
-  };
   const fallbackRoute = routes.fallback;
   const tempDirPrefix = opts?.tempDirPrefix ?? "pi";
   const captureRequests = opts?.captureRequests ?? true;
@@ -605,12 +594,12 @@ export function createAgent(opts?: AgentOptions): Agent {
         entry.ref.emit = steps.emit;
         const steering =
           turn.steer || turn.pendingMemory
-            ? steeringCheckpoints(turn.steer, () => entry.agentSession.messages, undefined, turn.pendingMemory)
+            ? steeringCheckpoints(turn.steer, () => entry.agentSession.messages, turn.pendingMemory)
             : undefined;
         entry.ref.steering = steering;
         entry.ref.beforeModelCall = turn.pendingMemory
           ? async (messages) => {
-              const recalled = await steering?.take("model");
+              const recalled = await steering?.takeMemory();
               if (!recalled) return;
               const message = {
                 role: "user" as const,
@@ -624,7 +613,7 @@ export function createAgent(opts?: AgentOptions): Agent {
                 turn.emit({
                   kind: "Wake",
                   wakeCause: "system",
-                  body: { text: recalled.text, memoryPages: recalled.memoryPages },
+                  body: { text: recalled.text, ...recalled.body },
                 }),
               );
               await thinkTail;
@@ -1255,7 +1244,7 @@ export function createAgent(opts?: AgentOptions): Agent {
     },
 
     async pickPages(systemPrompt: string, prompt: string, signal?: AbortSignal) {
-      const route = await pageSelectorRoute();
+      const route = await pageSelectorRoute(routes, currentModelRequestContext().personalKeys);
       if (!route) return undefined;
       const reply = await oneShot("pi-memory-pages", route.model, route.keys, systemPrompt, prompt, {
         modelGateway: route.gateway,

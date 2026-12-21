@@ -399,14 +399,12 @@ CREATE FUNCTION public.claim_do_managed_agents_sandbox_bodies_tenants() RETURNS 
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'do_managed_agents_sandbox_bodies'::text FROM do_managed_agents_sandbox_bodies WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
-CREATE FUNCTION public.claim_due_bot_memory_jobs(now bigint) RETURNS TABLE(tenant_id uuid, id text)
+CREATE FUNCTION public.claim_due_bot_memory_jobs(now bigint, pass text) RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT tenant_id, scope_id FROM bot_memory_jobs
-           WHERE (extract_due_at <= now OR dream_due_at <= now)
-             AND (lease_until IS NULL OR lease_until <= now)
-             AND tenant_id IN (SELECT qm_serving_tenants())
-           ORDER BY tenant_id, scope_id $$;
+           WHERE (CASE pass WHEN 'extract' THEN extract_due_at WHEN 'dream' THEN dream_due_at END) <= now
+             AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
 CREATE FUNCTION public.claim_e2b_sandbox_bodies() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
@@ -2326,12 +2324,8 @@ CREATE TABLE public.bot_memory_jobs (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     scope_id text NOT NULL,
     extract_due_at bigint,
-    extract_attempts integer DEFAULT 0 NOT NULL,
     dream_due_at bigint NOT NULL,
     dreamed_at bigint,
-    dream_attempts integer DEFAULT 0 NOT NULL,
-    lease_token text,
-    lease_until bigint,
     last_extract jsonb,
     last_dream jsonb,
     CONSTRAINT bot_memory_jobs_scope_id_check CHECK (starts_with(scope_id, 'persona:'::text))
@@ -3200,9 +3194,14 @@ CREATE TABLE public.persona_access (
     granted_at timestamp with time zone DEFAULT now() NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     pinned boolean DEFAULT false NOT NULL,
-    roster_bound boolean DEFAULT false NOT NULL,
     CONSTRAINT persona_access_grantee_scope_id_check CHECK ((split_part(grantee_scope_id, ':'::text, 1) = ANY (ARRAY['personal'::text, 'team'::text, 'org'::text, 'channel'::text, 'group'::text, 'persona'::text]))),
     CONSTRAINT persona_access_role_check CHECK ((role = ANY (ARRAY['owner'::text, 'write'::text, 'read'::text])))
+);
+
+CREATE TABLE public.persona_roster_shares (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    persona_id text NOT NULL,
+    channel_id text NOT NULL
 );
 
 CREATE TABLE public.persona_versions (
@@ -4158,6 +4157,9 @@ ALTER TABLE ONLY public.participants
 
 ALTER TABLE ONLY public.persona_access
     ADD CONSTRAINT persona_access_pkey PRIMARY KEY (tenant_id, persona_id, grantee_scope_id);
+
+ALTER TABLE ONLY public.persona_roster_shares
+    ADD CONSTRAINT persona_roster_shares_pkey PRIMARY KEY (tenant_id, persona_id, channel_id);
 
 ALTER TABLE ONLY public.persona_versions
     ADD CONSTRAINT persona_versions_pkey PRIMARY KEY (tenant_id, persona_id, version);
@@ -5140,6 +5142,12 @@ ALTER TABLE ONLY public.persona_access
 ALTER TABLE ONLY public.persona_access
     ADD CONSTRAINT persona_access_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.persona_roster_shares
+    ADD CONSTRAINT persona_roster_shares_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.persona_roster_shares
+    ADD CONSTRAINT persona_roster_shares_tenant_id_persona_id_fkey FOREIGN KEY (tenant_id, persona_id) REFERENCES public.personas(tenant_id, id) ON DELETE CASCADE;
+
 ALTER TABLE ONLY public.persona_versions
     ADD CONSTRAINT persona_versions_edited_by_fkey FOREIGN KEY (tenant_id, edited_by) REFERENCES public.users(tenant_id, id);
 
@@ -5571,6 +5579,8 @@ ALTER TABLE public.participants ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.persona_access ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.persona_roster_shares ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.persona_versions ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.personas ENABLE ROW LEVEL SECURITY;
@@ -5889,6 +5899,8 @@ CREATE POLICY tenant_isolation ON public.participants USING ((tenant_id = public
 
 CREATE POLICY tenant_isolation ON public.persona_access USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.persona_roster_shares USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.persona_versions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.personas USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -6104,5 +6116,5 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0061-t
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0062-claim-pending-reports', 'e8b670c3216c1be84605cb65eecab8a757f5d52f8e41e9d41e52eca5eb5535ff');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0063-run-pending-reports-index', 'e82612378799481bd2367c4ab2bb61af75b1c7f7e6a6765bc6c78ca8720bbc9d');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0064-fold-soul-history', '807b5334f7014449c5a306fc462ef3055efa6a3ae5956bd1e72cf4275f580cbe');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0065-bot-memory-pages', '6eadcfad24e58c57867a5e8899e9ff214e8289b0728bafc4211768d751355742');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0066-persona-roster-shares', '9c30d7eb82df81a85a445539431992bf075805d534d435cb654f5466288615b7');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0065-bot-memory-pages', '196575b00c8c4b5ef32e90915092c582e93466284ac1b25e2078304098fc4dc3');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0066-persona-roster-shares', '9f83b13df3ebf3cc2fa718c41db81b0745cd0e1aab754593f0e059edef436427');

@@ -129,15 +129,6 @@
 .bot-pages-edits {
   font-size: var(--font-13-5);
 }
-.bot-pages-edits h2 {
-  margin: 0 0 10px;
-  color: var(--muted-foreground);
-  font-size: 11.5px;
-  font-weight: 600;
-  line-height: 1.2;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
 .bot-pages-edits ul {
   display: flex;
   flex-direction: column;

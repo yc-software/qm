@@ -1,8 +1,8 @@
 import type { ModelUtilities } from "../agent/agent.ts";
-import { steeringCheckpoint } from "../decisions/steer.ts";
+import { steeringCheckpoint } from "../agent/steering.ts";
 import { dateStr } from "../memory/facts.ts";
 import type { PageStore } from "../memory/page-store.ts";
-import { renderPageIndex, type MemoryPage } from "../memory/pages.ts";
+import { type PageIndex, type PageHeading, type MemoryPage } from "../memory/pages.ts";
 import type { Item } from "../sessions/items.ts";
 import type { ScopeId } from "../types.ts";
 import { errMessage, swallow } from "../util/errors.ts";
@@ -43,7 +43,7 @@ function seenPages(scope: ScopeId, history: readonly Item[]): Set<string> {
   return seen;
 }
 
-function parseSelection(reply: string | undefined, candidates: ReadonlyMap<string, MemoryPage>): MemoryPage[] {
+function parseSelection(reply: string | undefined, candidates: ReadonlyMap<string, PageHeading>): PageHeading[] {
   const json = outermostJsonObject(reply ?? "");
   let parsed: unknown;
   try {
@@ -71,7 +71,9 @@ function pageBlock(page: MemoryPage): string {
 }
 
 export function startBotPageRecall(opts: {
-  store: Pick<PageStore, "list" | "get">;
+  store: Pick<PageStore, "list">;
+  headings: readonly PageHeading[];
+  index: PageIndex;
   agent: Pick<ModelUtilities, "pickPages">;
   scope: ScopeId;
   label: string;
@@ -84,16 +86,16 @@ export function startBotPageRecall(opts: {
   const startedAt = Date.now();
   const record: BotPageRecallRecord = { indexed: 0, omitted: 0, outcome: "running" };
   const shown = new Set<string>();
-  const unseen = (page: MemoryPage) =>
+  const unseen = (page: PageHeading) =>
     !shown.has(seenKey(page.slug, page.version)) && opts.seen?.get(page.slug) !== page.version;
   const skip = (reason: string) => {
     Object.assign(record, { outcome: "skipped", reason, ms: Date.now() - startedAt });
     return undefined;
   };
   const select = async () => {
-    const [pages, history, query] = await Promise.all([opts.store.list(opts.scope), opts.history, opts.query]);
+    const [history, query] = await Promise.all([opts.history, opts.query]);
+    const { headings: pages, index } = opts;
     for (const key of seenPages(opts.scope, history)) shown.add(key);
-    const index = renderPageIndex(pages);
     Object.assign(record, { indexed: index.lines.length, omitted: index.omitted });
     const bySlug = new Map(pages.map((page) => [page.slug, page]));
     const candidates = new Map(
@@ -142,7 +144,10 @@ export function startBotPageRecall(opts: {
       record.attached = [];
       const [allowed, current] = await Promise.all([
         opts.stillAllowed(),
-        Promise.all(picked.map((page) => opts.store.get(opts.scope, page.slug))),
+        opts.store.list(
+          opts.scope,
+          picked.map((page) => page.slug),
+        ),
       ]).catch((error: unknown) => {
         record.reason = `delivery failed: ${errMessage(error)}`;
         throw error;
@@ -151,7 +156,8 @@ export function startBotPageRecall(opts: {
         record.reason = "access_revoked";
         return undefined;
       }
-      const pages = current.filter((page): page is MemoryPage => !!page && unseen(page));
+      const bySlug = new Map(current.map((page) => [page.slug, page]));
+      const pages = picked.flatMap(({ slug }) => bySlug.get(slug) ?? []).filter(unseen);
       record.attached = pages.map((page) => fileName(page.slug));
       if (!pages.length) return undefined;
       for (const page of pages) {

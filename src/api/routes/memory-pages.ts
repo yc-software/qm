@@ -1,7 +1,7 @@
 import { sendJson } from "../http.ts";
-import { renderPageIndex, type MemoryPage } from "../../memory/pages.ts";
+import { PageChanged, renderPageIndex, type MemoryPage } from "../../memory/pages.ts";
 import { EditInvalid } from "../../personas/bot-memory-edit.ts";
-import { atLeast } from "../../personas/persona-schema.ts";
+import { botPageAccess } from "../../personas/bot-memory.ts";
 import { parseScopeId, type ScopeId } from "../../types.ts";
 import { errMessage, reportFailure } from "../../util/errors.ts";
 import { isObj } from "../../util/objects.ts";
@@ -20,12 +20,15 @@ async function access(ctx: ApiCtx) {
   }
   const scope = (url.searchParams.get("scope") ?? "") as ScopeId;
   const { kind, ref } = parseScopeId(scope);
-  const role = kind === "persona" && ref ? await ctx.app.personas?.role(principalId, ref) : null;
-  if (!role || !(await deps.featureFlags.enabled("bot_memory", scope))) {
+  const grant =
+    kind === "persona" && ref && ctx.app.personas
+      ? await botPageAccess(deps.featureFlags, ctx.app.personas, principalId, ref)
+      : null;
+  if (!grant || scope !== grant.scope) {
     sendJson(res, 404, { error: "not_found", message: "This Bot has no memory pages." });
     return undefined;
   }
-  const writable = atLeast(role, "write");
+  const { writable } = grant;
   if (method !== "GET" && !writable) {
     sendJson(res, 403, { error: "forbidden", message: "Only this Bot's owners and editors can change its memory." });
     return undefined;
@@ -93,6 +96,7 @@ async function createEdit(ctx: ApiCtx): Promise<void> {
   try {
     sendJson(ctx.res, 201, await ctx.deps.botMemoryJobs.edit(tenantOf(ctx), who.scope, text, who.principalId));
   } catch (e) {
+    if (e instanceof PageChanged) return sendJson(ctx.res, 409, { error: "conflict", message: e.message });
     if (e instanceof EditInvalid) return sendJson(ctx.res, 400, { error: "bad_request", message: e.message });
     reportFailure(`bot memory: edit ${who.scope}`, e);
     sendJson(ctx.res, 502, { error: "edit_failed", message: `The edit couldn't be applied: ${errMessage(e)}` });

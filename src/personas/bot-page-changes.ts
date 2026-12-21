@@ -11,11 +11,14 @@ import {
   type PageDraft,
   type PageOp,
 } from "../memory/pages.ts";
+import { HISTORY_BUDGET_DEFAULT_TOKENS } from "../model/pi-models.ts";
+import { countTokensUntilOverBudget } from "../util/tokens.ts";
+import { renderExchanges, type Exchange } from "./bot-exchanges.ts";
 import { fencedCodeBlocks } from "../util/markdown.ts";
 import { outermostJsonObject, untrustedText } from "../util/text.ts";
 
 export interface PageModelDeps {
-  agent: Pick<ModelUtilities, "oneShot">;
+  agent: Pick<ModelUtilities, "oneShot" | "contextTokenBudget">;
   pages: PageStore;
 }
 
@@ -53,24 +56,28 @@ export function draftOf(change: Record<string, unknown>): Partial<PageDraft> {
 }
 
 const pageInFull = (page: MemoryPage) =>
-  `<page slug="${page.slug}" version="${page.version}" type="${page.type}" updated="${dateStr(page.updatedAt)}">\n# ${page.name}\n${page.description}\n\n${page.body}\n</page>`;
+  JSON.stringify({
+    slug: page.slug,
+    version: page.version,
+    type: page.type,
+    updated: dateStr(page.updatedAt),
+    name: page.name,
+    description: page.description,
+    body: page.body,
+  });
 
 const indexOf = (pages: readonly MemoryPage[]) =>
   pages.map((page) => `${pageIndexLine(page)} (slug ${page.slug}, version ${page.version})`).join("\n");
 
-export function shownPages(pages: readonly MemoryPage[], first: ReadonlySet<string>, budget: number): MemoryPage[] {
+function shownPages(
+  pages: readonly MemoryPage[],
+  first: ReadonlySet<string>,
+  reserve: (text: string) => boolean,
+): MemoryPage[] {
   const ordered = [...pages].sort(
     (a, b) => Number(first.has(b.slug)) - Number(first.has(a.slug)) || b.updatedAt - a.updatedAt,
   );
-  const shown: MemoryPage[] = [];
-  let room = budget;
-  for (const page of ordered) {
-    const size = pageInFull(page).length;
-    if (size > room) continue;
-    room -= size;
-    shown.push(page);
-  }
-  return shown;
+  return ordered.filter((page) => reserve(pageInFull(page)));
 }
 
 export const STANDING_EDITS_RULE =
@@ -90,6 +97,75 @@ export function notebookInput(
   ];
 }
 
+class NotebookContextExceeded extends Error {}
+
+export async function reviewNotebook(
+  deps: PageModelDeps,
+  system: string,
+  pages: readonly MemoryPage[],
+  first: ReadonlySet<string>,
+  edits: readonly StandingEdit[],
+  turns: readonly Exchange[][],
+  counts: Counts,
+  pass: "extract" | "dream",
+) {
+  const budget = deps.agent.contextTokenBudget?.() ?? HISTORY_BUDGET_DEFAULT_TOKENS;
+  counts.contextTokenBudget = budget;
+  const extracting = pass === "extract";
+  const changed = extracting && first.size ? `Already changed during this conversation:\n${[...first].join(", ")}` : "";
+  const heading = extracting ? "New conversation to review:" : "Recent conversation:";
+  const tokens = (text: string) => countTokensUntilOverBudget(text, budget);
+  let room =
+    budget - tokens([system, ...notebookInput(pages, [], edits), changed, heading, "Pages in full:\n"].join("\n\n"));
+  if (room < 0) throw new NotebookContextExceeded(`Index and standing edits exceed contextTokenBudget=${budget}`);
+  const reserve = (text: string) => {
+    const size = tokens(`\n\n${untrustedText(text)}`);
+    if (size > room) return false;
+    room -= size;
+    return true;
+  };
+  const selected: Exchange[][] = [];
+  const takeTurns = () => {
+    for (const turn of turns) {
+      if (!reserve(renderExchanges(turn))) break;
+      selected.push(turn);
+    }
+    if (selected.length < turns.length)
+      bump(counts, extracting ? "turnsDeferred" : "evidenceTurnsOmitted", turns.length - selected.length);
+    if (extracting && !selected.length)
+      throw new NotebookContextExceeded(`First turn does not fit contextTokenBudget=${budget} (${room} tokens free)`);
+  };
+  if (extracting) takeTurns();
+  const shown = shownPages(pages, first, reserve);
+  bump(counts, "pages", pages.length);
+  bump(counts, "pagesShown", shown.length);
+  if (shown.length < pages.length) bump(counts, "pagesIndexOnly", pages.length - shown.length);
+  if (!extracting) {
+    if (!shown.length)
+      throw new NotebookContextExceeded(`No page fits contextTokenBudget=${budget} (${room} tokens free)`);
+    takeTurns();
+    selected.reverse();
+  }
+  const exchanges = selected.flat();
+  bump(counts, extracting ? "exchanges" : "evidenceExchanges", exchanges.length);
+  const json = await askModel(deps, system, [
+    ...notebookInput(pages, shown, edits),
+    changed,
+    exchanges.length ? `${heading}\n${untrustedText(renderExchanges(exchanges))}` : "",
+  ]);
+  return { json, shown, reviewedTurns: selected.length };
+}
+
+export function rejectedChange(counts: Counts, e: unknown): void {
+  if (e instanceof PageInvalid) {
+    bump(counts, "invalid");
+    bump(counts, `invalid: ${e.message}`);
+  } else if (e instanceof PageChanged) {
+    bump(counts, "stale");
+    bump(counts, "versionConflict");
+  } else throw e;
+}
+
 export interface AppliedChange {
   slug: string;
   name: string;
@@ -106,16 +182,19 @@ export async function applyChanges(
   counts: Counts,
 ): Promise<AppliedChange[]> {
   const applied: AppliedChange[] = [];
-  for (const proposed of changes) {
-    const named = proposed.op === "create" ? str(proposed.name) : undefined;
-    const same = named ? known.all.get(pageSlug(named)) : undefined;
-    const change: Record<string, unknown> = same ? { op: "append", slug: same.slug, text: proposed.body } : proposed;
+  const existing = new Set(known.all.keys());
+  for (const change of changes) {
     const slug = str(change.slug);
     const page = slug ? known.all.get(slug) : undefined;
     const draft = draftOf(change);
     try {
-      if (change.op === "create" && draft.name) {
+      if (change.op === "create") {
+        if (draft.name && existing.has(pageSlug(draft.name))) {
+          bump(counts, "duplicateCreateRejected");
+          continue;
+        }
         const saved = await pages.create(scope, draft, by);
+        existing.add(saved.slug);
         applied.push({ slug: saved.slug, name: saved.name, op: "create", version: saved.version });
         bump(counts, "created");
       } else if (change.op === "update" && page && known.shown.has(page.slug)) {
@@ -136,9 +215,7 @@ export async function applyChanges(
         bump(counts, "deleted");
       } else bump(counts, "ignored");
     } catch (e) {
-      if (e instanceof PageInvalid) bump(counts, "invalid");
-      else if (e instanceof PageChanged) bump(counts, "stale");
-      else throw e;
+      rejectedChange(counts, e);
     }
   }
   return applied;

@@ -1,4 +1,6 @@
-import { test } from "node:test";
+import { after, test } from "node:test";
+import { installCronQueue } from "../src/cron/job-queue.ts";
+import { settle } from "./support/settle.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createPostgresPageStore } from "../src/memory/page-store.ts";
@@ -24,9 +26,11 @@ async function bot(reply: (system: string, prompt: string) => string | Promise<s
   ]);
   const prompts: string[] = [];
   let offset = 0;
-  const flags = { on: true };
-  const jobs = createBotMemoryJobs({
-    store: createPostgresBotMemoryJobStore(url),
+  const flags = { on: true, budget: undefined as number | undefined };
+  await installCronQueue(url);
+  const store = createPostgresBotMemoryJobStore(url);
+  const service = createBotMemoryJobs({
+    store,
     pages: stores,
     sessions,
     personas: {
@@ -35,6 +39,7 @@ async function bot(reply: (system: string, prompt: string) => string | Promise<s
     },
     flags: { enabled: async () => flags.on },
     agent: {
+      contextTokenBudget: () => flags.budget,
       oneShot: async (system: string, prompt: string) => {
         prompts.push(prompt);
         return reply(system, prompt);
@@ -42,6 +47,19 @@ async function bot(reply: (system: string, prompt: string) => string | Promise<s
     },
     now: () => Date.now() + offset,
   });
+  after(() => service.stop());
+  const sql = (text: string) => store.boss.getDb().executeSql(text);
+  const jobs = {
+    ...service,
+    async sweep() {
+      await service.sweep();
+      await settle(async () => {
+        const busy = await sql(`SELECT 1 FROM pgboss.job WHERE name = 'bot-memory'
+          AND (state IN ('created', 'active') OR (state = 'retry' AND start_after <= now()))`);
+        return !busy.rows.length;
+      });
+    },
+  };
   const session = channel
     ? await sessions.getOrCreateByThread(`channel:C_TEST:${randomUUID()}`, "channel", scopeId("channel", "C_TEST"))
     : await sessions.getOrCreateByThread(`web:${randomUUID()}`, "dm", scopeId("personal", "U-owner"));
@@ -63,8 +81,11 @@ async function bot(reply: (system: string, prompt: string) => string | Promise<s
     return item;
   };
   const later = (ms: number) => (offset += ms);
-  const status = () => jobs.status(ambientTenant(), scope);
-  return { sessions, pages, jobs, scope, session, say, later, prompts, flags, roles, status };
+  const status = async () => ({
+    job: await store.get(ambientTenant(), scope),
+    pendingSessions: (await store.cursors(ambientTenant(), scope)).filter((c) => c.notedSeq > c.reviewedSeq).length,
+  });
+  return { sessions, pages, jobs, scope, session, say, later, prompts, flags, roles, status, sql };
 }
 
 test("extraction reviews the editors' turns together, skipping readers, earlier messages, deletions and tool output", async () => {
@@ -126,13 +147,80 @@ test("a shared channel contributes only turns addressed to this Bot, including d
   await t.say("U-owner", "Lunch is in room 4");
   t.later(EXTRACT_IDLE_MS + 1);
   await t.jobs.sweep();
-  await t.jobs.request(ambientTenant(), t.scope, "dream");
+  t.later(24 * 60 * 60_000);
   await t.jobs.sweep();
   assert.equal(t.prompts.length, 2);
   for (const prompt of t.prompts) {
     assert.match(prompt, /Lunch is at noon/);
     assert.doesNotMatch(prompt, /unrelated aside/);
   }
+});
+
+test("a model-sized extract defers whole turns and retries without advancing past an oversized turn", async () => {
+  const t = await bot(() => '{"changes":[]}');
+  t.flags.budget = 2000;
+  await t.say("U-owner", "first");
+  const long = " blue".repeat(900) + " end";
+  await t.say("U-owner", long);
+  t.later(EXTRACT_IDLE_MS + 1);
+  await t.jobs.sweep();
+  assert.equal((await t.status()).job?.lastExtract?.counts?.turnsDeferred, 1);
+  assert.doesNotMatch(t.prompts[0]!, /blue/);
+  await t.jobs.sweep();
+  assert.equal((await t.status()).job?.lastExtract?.error, "NotebookContextExceeded");
+  assert.equal((await t.status()).pendingSessions, 1);
+  t.flags.budget = 4000;
+  await t.sql(`UPDATE pgboss.job SET start_after = now() WHERE name = 'bot-memory' AND state = 'retry'`);
+  await t.jobs.sweep();
+  assert.ok(t.prompts[1]!.includes(`ack ${long}`));
+  assert.equal((await t.status()).pendingSessions, 0);
+});
+
+test("dream reviews full turns and pages beyond the old windows and records why writes were rejected", async () => {
+  const t = await bot((system) =>
+    system.startsWith("You consolidate")
+      ? '{"changes":[]}'
+      : JSON.stringify({
+          changes: [
+            { op: "create", ...draft("Private", "not an append") },
+            { op: "create", name: "Secret", body: "Private" },
+            { op: "create", ...draft("New", "once") },
+            { op: "create", ...draft("New", "twice") },
+          ],
+        }),
+  );
+  for (const name of ["Private", "Second", "Third"])
+    await t.pages.create(t.scope, draft(name, " text".repeat(4200)), { actorId: "U-owner", source: "tool" });
+  for (let i = 0; i < 22; i++) await t.say("U-owner", `${i} ${" text".repeat(150)} tail`);
+  t.later(EXTRACT_IDLE_MS + 1);
+  await t.jobs.sweep();
+  const counts = (await t.status()).job!.lastExtract!.counts!;
+  assert.equal(counts.duplicateCreateRejected, 2);
+  assert.equal(counts["invalid: A page needs a one-line description."], 1);
+  assert.doesNotMatch(JSON.stringify(counts), /Secret|Private/);
+  assert.equal((await t.pages.get(t.scope, "private"))?.version, 1);
+  t.later(24 * 60 * 60_000);
+  await t.jobs.sweep();
+  const dream = (await t.status()).job!.lastDream!.counts!;
+  assert.equal(dream.pagesShown, 4);
+  assert.equal(dream.evidenceExchanges, 44);
+  assert.equal(t.prompts.at(-1)!.match(/ tail/g)?.length, 44);
+});
+
+test("dream reports index-only pages and omitted evidence when the model cannot fit both", async () => {
+  const t = await bot(() => '{"changes":[]}');
+  t.flags.budget = 2000;
+  for (const name of ["One", "Two"])
+    await t.pages.create(t.scope, draft(name, " text".repeat(1000)), { actorId: "U-owner", source: "tool" });
+  await t.say("U-owner", " older".repeat(500));
+  await t.say("U-owner", "latest");
+  await t.sql(`UPDATE bot_memory_jobs SET dream_due_at = 0 WHERE scope_id = '${t.scope}'`);
+  await t.jobs.sweep();
+  const counts = (await t.status()).job!.lastDream!.counts!;
+  assert.equal(counts.pagesIndexOnly, 1);
+  assert.equal(counts.evidenceTurnsOmitted, 1);
+  assert.match(t.prompts[0]!, /ack latest/);
+  assert.doesNotMatch(t.prompts[0]!, / older/);
 });
 
 test("a failed pass retries with backoff, and standing edits ride with every later pass", async () => {
@@ -148,13 +236,15 @@ test("a failed pass retries with backoff, and standing edits ride with every lat
   await t.jobs.sweep();
   let job = (await t.status()).job!;
   assert.equal(job.lastExtract?.outcome, "failed");
-  assert.equal(job.extractAttempts, 1);
-  assert.ok(job.extractDueAt! > Date.now());
+  const retry = await t.sql(
+    `SELECT 1 FROM pgboss.job WHERE name = 'bot-memory' AND state = 'retry' AND start_after > now()`,
+  );
+  assert.equal(retry.rows.length, 1);
   assert.equal((await t.status()).pendingSessions, 1);
 
   fail = false;
   await t.jobs.edit(ambientTenant(), t.scope, "Never record anyone's salary", "U-owner");
-  t.later(2 * 60_000 + 1);
+  await t.sql(`UPDATE pgboss.job SET start_after = now() WHERE name = 'bot-memory' AND state = 'retry'`);
   await t.jobs.sweep();
   job = (await t.status()).job!;
   assert.equal(job.lastExtract?.outcome, "ok");
@@ -163,6 +253,53 @@ test("a failed pass retries with backoff, and standing edits ride with every lat
     (await t.pages.list(t.scope)).map((page) => page.slug),
     ["lockers"],
   );
+});
+
+test("a dream cannot partially merge stale pages or drop a source without a merged body", async () => {
+  const by = { actorId: "U-owner", source: "tool" as const };
+  const t = await bot(async () => {
+    await t.pages.write(t.scope, "day", draft("Day", "Friday"), by);
+    return JSON.stringify({
+      changes: [
+        { op: "merge", into: "event", from: ["room", "day"], body: "Monday in Pier" },
+        { op: "merge", into: "day", from: ["room"], body: "Monday in Pier" },
+        { op: "merge", into: "event", from: ["room"] },
+      ],
+    });
+  });
+  for (const page of [draft("Day", "Monday"), draft("Room", "Pier"), draft("Event", "Dinner")])
+    await t.pages.create(t.scope, page, by);
+  await t.say("U-owner", "Check dinner details");
+  await t.sql(`UPDATE bot_memory_jobs SET dream_due_at = 0 WHERE scope_id = '${t.scope}'`);
+  await t.jobs.sweep();
+  assert.equal((await t.status()).job?.lastDream?.counts?.stale, 2);
+  assert.equal((await t.status()).job?.lastDream?.counts?.versionConflict, 2);
+  assert.deepEqual(
+    (await t.pages.list(t.scope)).map((p) => [p.slug, p.body, p.version]),
+    [
+      ["day", "Friday", 2],
+      ["event", "Dinner", 1],
+      ["room", "Pier", 1],
+    ],
+  );
+});
+
+test("a queued retry waits through a tenant pause without losing the pending session", async () => {
+  const t = await bot(() => {
+    throw new Error("unavailable");
+  });
+  await t.say("U-owner", "Remember orientation");
+  t.later(EXTRACT_IDLE_MS + 1);
+  await t.jobs.sweep();
+  await t.sql(`INSERT INTO tenants DEFAULT VALUES`);
+  await t.sql(`UPDATE tenants SET settings = '{"serving":false}' WHERE id = qm_bound_tenant()`);
+  await t.sql(`UPDATE pgboss.job SET start_after = now() WHERE name = 'bot-memory' AND state = 'retry'`);
+  await t.jobs.sweep();
+  assert.equal(t.prompts.length, 1);
+  await t.sql(`UPDATE tenants SET settings = '{}' WHERE id = qm_bound_tenant()`);
+  assert.equal((await t.status()).pendingSessions, 1);
+  await t.jobs.sweep();
+  assert.equal(t.prompts.length, 2);
 });
 
 test("a scheduled dream merges duplicates, repairs links, sees standing edits, and skips an unchanged notebook", async () => {
@@ -179,17 +316,17 @@ test("a scheduled dream merges duplicates, repairs links, sees standing edits, a
   const by = { actorId: "U-owner", source: "tool" as const };
   await t.pages.create(t.scope, draft("Orientation", "Monday at 10"), by);
   await t.pages.create(t.scope, draft("Orientation day", "Tuesday"), by);
-  await t.pages.create(t.scope, draft("Buddies", "Ask about [[orientation-day]] first"), by);
+  await t.pages.create(t.scope, draft("Buddies", "Ask about [[orientation-day]] first, not `[[orientation-day]]`"), by);
   await t.pages.addEdit(t.scope, "Orientation is always in the Pier room", "U-owner");
   await t.say("U-owner", "Orientation is on Tuesday now");
 
-  assert.equal(await t.jobs.request(ambientTenant(), t.scope, "dream"), true);
+  t.later(25 * 60 * 60_000);
   await t.jobs.sweep();
 
   const live = new Map((await t.pages.list(t.scope)).map((page) => [page.slug, page]));
   assert.deepEqual([...live.keys()].sort(), ["buddies", "orientation"]);
   assert.equal(live.get("orientation")!.body, "Tuesday at 10");
-  assert.equal(live.get("buddies")!.body, "Ask about [[orientation]] first");
+  assert.equal(live.get("buddies")!.body, "Ask about [[orientation]] first, not `[[orientation-day]]`");
   const dreamt = (await t.status()).job!;
   assert.equal(dreamt.lastDream?.outcome, "ok");
   assert.equal(dreamt.lastDream?.counts?.linksRepaired, 1);
@@ -201,7 +338,7 @@ test("a scheduled dream merges duplicates, repairs links, sees standing edits, a
   assert.equal((await t.status()).job!.lastDream?.reason, "unchanged since last dream");
 
   t.flags.on = false;
-  await t.jobs.request(ambientTenant(), t.scope, "dream");
+  t.later(25 * 60 * 60_000);
   await t.jobs.sweep();
-  assert.equal((await t.status()).job, null);
+  assert.equal((await t.status()).job, undefined);
 });

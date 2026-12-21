@@ -1,27 +1,22 @@
-import { isPageSlug, PageChanged, PageInvalid, type MemoryPage } from "../memory/pages.ts";
+import { wikiLinks } from "../../plugins/chassis/src/markdown.ts";
+import { isPageSlug, type MemoryPage } from "../memory/pages.ts";
 import type { PageWriter } from "../memory/page-store.ts";
 import type { ScopeId } from "../types.ts";
-import { untrustedText } from "../util/text.ts";
-import { botSession, exchangeWindow, renderExchanges, type Exchange } from "./bot-exchanges.ts";
+import { botSession, exchangeWindow, type Exchange } from "./bot-exchanges.ts";
 import type { MemoryJobDeps } from "./bot-extract.ts";
 import type { BotMemoryCursor } from "./bot-memory-job-store.ts";
 import {
   applyChanges,
-  askModel,
   bump,
   editsMoved,
   changesOf,
   draftOf,
-  notebookInput,
-  shownPages,
+  rejectedChange,
+  reviewNotebook,
   STANDING_EDITS_RULE,
   str,
   type Counts,
 } from "./bot-page-changes.ts";
-
-const DREAM_PAGE_CHARS = 60_000;
-const DREAM_EVIDENCE_CHARS = 16_000;
-const DREAM_EVIDENCE_ITEMS = 40;
 
 const DREAM_PROMPT = `You consolidate the memory notebook of a Bot, shared by everyone who works with it. This is maintenance of the notes, not a conversation. You see the index, the pages in full you may change, standing edits, and recent conversation as evidence.
 Output ONLY JSON: {"changes": [...]} with entries:
@@ -42,20 +37,13 @@ If nothing needs changing, output {"changes": []}.`;
 function repairLinks(body: string, live: ReadonlySet<string>, mergedInto: ReadonlyMap<string, string>): string {
   let out = "";
   let at = 0;
-  for (let open = body.indexOf("[[", at); open >= 0; open = body.indexOf("[[", at)) {
-    const close = body.indexOf("]]", open + 2);
-    if (close < 0) break;
-    const inner = body.slice(open + 2, close);
-    const bar = inner.indexOf("|");
-    const target = (bar < 0 ? inner : inner.slice(0, bar)).trim();
-    const slug = target.endsWith(".md") ? target.slice(0, -3) : target;
-    let survivor = slug;
+  for (const link of wikiLinks(body)) {
+    if (!isPageSlug(link.target) || live.has(link.target)) continue;
+    let survivor = link.target;
     while (!live.has(survivor) && mergedInto.has(survivor)) survivor = mergedInto.get(survivor)!;
-    out += body.slice(at, open);
-    if (!isPageSlug(slug) || live.has(slug)) out += body.slice(open, close + 2);
-    else if (live.has(survivor)) out += `[[${survivor}${bar < 0 ? "" : inner.slice(bar)}]]`;
-    else out += bar < 0 ? target : inner.slice(bar + 1).trim();
-    at = close + 2;
+    out += body.slice(at, link.start);
+    out += live.has(survivor) ? `[[${survivor}${link.label && `|${link.label}`}]]` : link.label || link.target;
+    at = link.end;
   }
   return out + body.slice(at);
 }
@@ -65,24 +53,19 @@ async function evidence(
   personaId: string,
   cursors: readonly BotMemoryCursor[],
   sinceAt: number,
-): Promise<Exchange[]> {
-  const found: Exchange[] = [];
-  let room = DREAM_EVIDENCE_CHARS;
-  for (const cursor of [...cursors].sort((a, b) => b.notedAt - a.notedAt)) {
-    if (room <= 0 || cursor.notedAt < sinceAt) continue;
+): Promise<Exchange[][]> {
+  const found: Exchange[][] = [];
+  for (const cursor of cursors) {
+    if (cursor.notedAt < sinceAt) continue;
     const session = await botSession(deps.sessions, cursor.sessionId);
     if (!session) continue;
-    const window = await exchangeWindow(deps, personaId, session, { limit: DREAM_EVIDENCE_ITEMS }, room);
-    const recent = window.exchanges.filter((ex) => ex.at >= sinceAt);
-    room -= recent.reduce((sum, ex) => sum + ex.text.length, 0);
-    found.push(...recent);
+    for (const turn of await exchangeWindow(deps, personaId, session, {})) if (turn[0]!.at >= sinceAt) found.push(turn);
   }
-  return found.sort((a, b) => a.at - b.at);
+  return found.sort((a, b) => b[0]!.at - a[0]!.at || b[0]!.seq - a[0]!.seq);
 }
 
 async function merge(
   deps: MemoryJobDeps,
-  scope: ScopeId,
   change: Record<string, unknown>,
   editable: ReadonlyMap<string, MemoryPage>,
   mergedInto: Map<string, string>,
@@ -93,19 +76,16 @@ async function merge(
   const from = [...new Set((Array.isArray(change.from) ? change.from : []).map(String))]
     .filter((slug) => slug !== into?.slug)
     .map((slug) => editable.get(slug));
-  if (!into || !from.length || from.some((page) => !page)) return bump(counts, "ignored");
+  if (!into || !from.length || !from.every((page) => page !== undefined)) return bump(counts, "ignored");
+  const draft = draftOf(change);
+  if (!draft.body) return bump(counts, "invalid");
   try {
-    await deps.pages.write(scope, into.slug, { ...into, ...draftOf(change) }, { ...by, ifVersion: into.version });
-    for (const page of from) {
-      await deps.pages.remove(scope, page!.slug, { ...by, ifVersion: page!.version });
-      mergedInto.set(page!.slug, into.slug);
-      bump(counts, "mergedAway");
-    }
+    await deps.pages.merge(into, from, { ...into, ...draft }, by);
+    for (const page of from) mergedInto.set(page.slug, into.slug);
+    bump(counts, "mergedAway", from.length);
     bump(counts, "merges");
   } catch (e) {
-    if (e instanceof PageChanged) return bump(counts, "stale");
-    if (e instanceof PageInvalid) return bump(counts, "invalid");
-    throw e;
+    rejectedChange(counts, e);
   }
 }
 
@@ -127,25 +107,24 @@ export async function dreamNotebook(
     deps.pages.edits(scope),
     evidence(deps, personaId, cursors, dreamedAt ?? 0),
   ]);
-  const shown = shownPages(pages, new Set(changed.map((c) => c.slug)), DREAM_PAGE_CHARS);
-  bump(counts, "pages", pages.length);
-  bump(counts, "pagesShown", shown.length);
-  bump(counts, "evidenceExchanges", recent.length);
-  const json = await askModel(deps, DREAM_PROMPT, [
-    ...notebookInput(pages, shown, edits),
-    recent.length ? `Recent conversation:\n${untrustedText(renderExchanges(recent))}` : "",
-  ]);
+  const { json, shown } = await reviewNotebook(
+    deps,
+    DREAM_PROMPT,
+    pages,
+    new Set(changed.map((c) => c.slug)),
+    edits,
+    recent,
+    counts,
+    "dream",
+  );
   if (await editsMoved(deps.pages, scope, edits)) return "an edit landed during the dream";
   const by: PageWriter = { actorId: null, source: "dream" };
   const editable = new Map(shown.map((page) => [page.slug, page]));
   const mergedInto = new Map<string, string>();
   const plain = changesOf(json).filter((change) => change.op === "update" || change.op === "delete");
   await applyChanges(deps.pages, scope, plain, { all: editable, shown: new Set(editable.keys()) }, by, counts);
-  const current = new Map(
-    (await deps.pages.list(scope)).flatMap((page) => (editable.has(page.slug) ? [[page.slug, page] as const] : [])),
-  );
   for (const change of changesOf(json))
-    if (change.op === "merge") await merge(deps, scope, change, current, mergedInto, by, counts);
+    if (change.op === "merge") await merge(deps, change, editable, mergedInto, by, counts);
   await relink(deps, scope, mergedInto, by, counts);
   return undefined;
 }
@@ -167,8 +146,7 @@ async function relink(
       await deps.pages.write(scope, page.slug, { ...page, body }, { ...by, ifVersion: page.version });
       bump(counts, "linksRepaired");
     } catch (e) {
-      if (!(e instanceof PageChanged || e instanceof PageInvalid)) throw e;
-      bump(counts, "stale");
+      rejectedChange(counts, e);
     }
   }
 }

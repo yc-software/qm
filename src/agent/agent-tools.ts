@@ -37,7 +37,7 @@ import {
 } from "./agent-tools/wrappers.ts";
 import type { SurfaceToolPrompt } from "../surfaces/registry.ts";
 import type { TurnClock } from "./turn-wall-clock.ts";
-import type { steeringCheckpoints } from "../decisions/steer.ts";
+import type { steeringCheckpoints } from "./steering.ts";
 
 export interface ToolContextRef {
   documents?: DocumentInput[];

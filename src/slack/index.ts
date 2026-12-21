@@ -3,6 +3,7 @@ import { type Tenant, withTenant } from "../tenants/context.ts";
 import { perTenant } from "../tenants/cache.ts";
 import { externalSlackNamespace, type ExternalSlackAccess } from "./external-access.ts";
 import { registerKeychainApprovalActions } from "./keychain-approvals.ts";
+import { registerBotAccessAction } from "./bot-access.ts";
 import { registerDeployAccessActions } from "./deploy-access.ts";
 import { SlackPluginStartCleanupError } from "../surfaces/slack-runtime.ts";
 import { createSlackRateLimitNotice } from "./rate-limit-notice.ts";
@@ -70,10 +71,10 @@ const slackAccountClients = perTenant(
 export async function personaChannelMember(personaId: string, channels: string[], user: string): Promise<boolean> {
   const account = slackAccountClients().get(personaSlackAccount(personaId));
   if (!account?.hasMember) return false;
-  for (const channel of channels) {
-    if (await account.hasMember(channel, user).catch(swallowAs("slack: persona roster lookup", false))) return true;
-  }
-  return false;
+  const checks = channels.map((channel) =>
+    account.hasMember!(channel, user).catch(swallowAs("slack: persona roster lookup", false)),
+  );
+  return (await Promise.all(checks)).some(Boolean);
 }
 
 export async function startSlackPlugin(
@@ -319,7 +320,8 @@ export async function startSlackPlugin(
     ...(cfg.chatWebUrl ? { chatWebUrl: cfg.chatWebUrl } : {}),
   });
   registerKeychainApprovalActions(app, { core, directory, chatWebUrl: cfg.chatWebUrl });
-  registerDeployAccessActions(app, { core, directory, ...(cfg.personaId ? { personaId: cfg.personaId } : {}) });
+  registerDeployAccessActions(app, { core, directory });
+  if (cfg.personaId) registerBotAccessAction(app, { core, directory, personaId: cfg.personaId });
   const ensureHeader = createSurfaceHeaderEnsurer({
     appPersonaId: cfg.personaId,
     headerFacts: (scope) => core.surfaceHeaderFacts(scope),
@@ -469,10 +471,10 @@ export async function startSlackPlugin(
     ...(cfg.personaId && !cfg.externalAccess
       ? {
           async onPersonaInvite(channel: string, inviter: string) {
+            if (!(await core.botMemoryEnabled?.(cfg.personaId!))) return;
             const { actor, ok } = await directory.classifyUserCached(app.client, inviter);
             if (!ok || actor.isBot || actor.isExternalGuest || (allowActor && !allowActor(actor))) return;
-            if (await hasMember(channel, inviter))
-              await core.shareChannel?.(tenant, actor.externalId, cfg.personaId!, channel);
+            await core.shareChannel?.(tenant, actor.externalId, cfg.personaId!, channel);
           },
         }
       : {}),

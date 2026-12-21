@@ -73,6 +73,8 @@ test("the index keeps the newest pages within its line and byte limits", () => {
 test("a forget edit rewrites pages now, scrubs their history, and stays in force until removed", async () => {
   const store = createPostgresPageStore(testDatabaseUrl()).forTenant(testTenant);
   const bot = scopeId("persona", randomUUID());
+  const old = await store.create(bot, draft("Parking", "Lot A"), by);
+  await store.remove(bot, old.slug, by);
   const leave = await store.create(bot, draft("Leave", "Sam is on medical leave until March"), by);
   const team = await store.create(bot, draft("Team", "Sam runs onboarding; Sam is on leave"), by);
   await store.write(bot, team.slug, draft("Team", "Sam runs onboarding; Sam is on medical leave"), {
@@ -111,6 +113,7 @@ test("a forget edit rewrites pages now, scrubs their history, and stays in force
   );
   for (const version of [1, 2]) assert.equal(await store.get(bot, team.slug, version), undefined);
   assert.equal(await store.get(bot, leave.slug, 1), undefined);
+  assert.equal((await store.get(bot, old.slug, 1))?.body, "Lot A");
   assert.deepEqual(
     (await store.revisions(bot, team.slug)).map((r) => [r.version, r.source, r.by, r.forgotten]),
     [
@@ -150,11 +153,50 @@ test("a forget edit rewrites pages now, scrubs their history, and stays in force
   assert.equal((await store.edits(bot)).length, 1, "an edit the model couldn't apply isn't stored");
 });
 
+test("forget commits nothing on a bad target, concurrent addition, or incomplete notebook", async () => {
+  const pages = createPostgresPageStore(testDatabaseUrl()).forTenant(testTenant);
+  const bot = scopeId("persona", randomUUID());
+  const first = await pages.create(bot, draft("Team", "Sam is on leave"), by);
+  const remove = { op: "delete", slug: first.slug };
+  const forget = (oneShot: () => Promise<string>) =>
+    applyMemoryEdit(
+      { pages, agent: { oneShot, contextTokenBudget: () => 4000 } },
+      bot,
+      "Forget Sam's leave",
+      "U-owner",
+    );
+  await assert.rejects(
+    forget(async () => JSON.stringify({ forget: true, changes: [remove, { op: "delete", slug: "missing" }] })),
+  );
+  await assert.rejects(
+    forget(async () => {
+      await pages.create(bot, draft("Roster", "Sam is on leave"), by);
+      return JSON.stringify({ forget: true, changes: [remove] });
+    }),
+    PageChanged,
+  );
+  await assert.rejects(
+    forget(async () => JSON.stringify({ forget: true, changes: [{ op: "update", ...first }] })),
+    /unchanged/,
+  );
+  for (let i = 0; i < 3; i++) await pages.create(bot, draft(`Notes ${i}`, " text".repeat(2100)), by);
+  await assert.rejects(
+    forget(async () => JSON.stringify({ forget: true, changes: [remove] })),
+    /too large/,
+  );
+  assert.deepEqual(await pages.edits(bot), []);
+  assert.deepEqual(await pages.get(bot, first.slug), first);
+  assert.equal((await pages.get(bot, first.slug, 1))?.body, first.body);
+});
+
 test("memory_pages sits beside the memory tool, writes only pages it has read, and only for editors", async () => {
   const store = createPostgresPageStore(testDatabaseUrl()).forTenant(testTenant);
   const bot = scopeId("persona", randomUUID());
+  let access: { writable: boolean } | undefined = { writable: true };
   const pagesTool = (writable: boolean) => {
-    const memoryPages = { store, scope: bot, writable, actorId: "U1", seen: new Map<string, number>(), agent: {} };
+    const recheck = async () => access;
+    const seen = new Map<string, number>();
+    const memoryPages = { store, scope: bot, writable, recheck, actorId: "U1", seen, agent: {} };
     const tools = createAgentTools({
       current: { memoryPages } as unknown as ToolContext,
       scopeLabel: bot,
@@ -172,12 +214,21 @@ test("memory_pages sits beside the memory tool, writes only pages it has read, a
   const ada = pagesTool(true);
   const page = await store.create(bot, draft("Laptops", "Pick up from Priya."), { ...by, actorId: "U2" });
   const replace = { action: "write", slug: page.slug, name: "Laptops", description: "d", body: "From Omar." };
+  const remove = { action: "delete", slug: page.slug };
+  assert.match(await ada(remove), /Read laptops before/);
   assert.match(await ada(replace), /Read laptops before/);
   assert.match(await ada({ action: "read", slug: "laptops.md" }), /Pick up from Priya/);
   await store.write(bot, page.slug, draft("Laptops", "Pick up from Priya on Monday."), { ...by, ifVersion: 1 });
   assert.match(await ada(replace), /changed since version 1/);
+  assert.match(await ada(remove), /changed since version 1/);
   await ada({ action: "read", slug: page.slug });
   assert.match(await ada(replace), /version 3/);
   assert.match(await pagesTool(false)({ action: "edit", instruction: "Forget laptops" }), /can't change/);
   assert.match(await pagesTool(false)({ action: "list" }), /Laptops/);
+  access = { writable: false };
+  assert.match(await ada(remove), /can't change/);
+  access = undefined;
+  assert.match(await ada({ action: "list" }), /aren't available/);
+  access = { writable: true };
+  assert.match(await ada(remove), /Deleted laptops/);
 });

@@ -192,7 +192,7 @@ test("a Bot's memory pages are read by its members and changed by its editors on
     );
 
     assert.equal((await edit("U_READER", "Forget orientation")).status, 403);
-    assert.equal((await json(await edit("U_OWNER", "x".repeat(2_001)))).error, "bad_request");
+    assert.equal((await json(await edit("U_OWNER", "   "))).error, "bad_request");
     const failed = await edit("U_OWNER", "Forget orientation");
     assert.deepEqual([failed.status, (await json(failed)).error], [502, "edit_failed"]);
     const stored = await pages.addEdit(bot, "Orientation is always on Tuesday", "U_OWNER");

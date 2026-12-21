@@ -52,12 +52,8 @@ CREATE TABLE public.bot_memory_jobs (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL REFERENCES public.tenants(id),
     scope_id text NOT NULL CHECK (starts_with(scope_id, 'persona:')),
     extract_due_at bigint,
-    extract_attempts integer DEFAULT 0 NOT NULL,
     dream_due_at bigint NOT NULL,
     dreamed_at bigint,
-    dream_attempts integer DEFAULT 0 NOT NULL,
-    lease_token text,
-    lease_until bigint,
     last_extract jsonb,
     last_dream jsonb,
     PRIMARY KEY (tenant_id, scope_id)
@@ -88,11 +84,9 @@ CREATE POLICY tenant_isolation ON public.memory_edits USING ((tenant_id = public
 CREATE POLICY tenant_isolation ON public.bot_memory_jobs USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 CREATE POLICY tenant_isolation ON public.bot_memory_cursors USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
-CREATE FUNCTION public.claim_due_bot_memory_jobs(now bigint) RETURNS TABLE(tenant_id uuid, id text)
+CREATE FUNCTION public.claim_due_bot_memory_jobs(now bigint, pass text) RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT tenant_id, scope_id FROM bot_memory_jobs
-           WHERE (extract_due_at <= now OR dream_due_at <= now)
-             AND (lease_until IS NULL OR lease_until <= now)
-             AND tenant_id IN (SELECT qm_serving_tenants())
-           ORDER BY tenant_id, scope_id $$;
+           WHERE (CASE pass WHEN 'extract' THEN extract_due_at WHEN 'dream' THEN dream_due_at END) <= now
+             AND tenant_id IN (SELECT qm_serving_tenants()) $$;

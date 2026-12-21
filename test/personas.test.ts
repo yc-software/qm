@@ -11,11 +11,13 @@ import {
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
+import pg from "pg";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { registerDeployAccessActions } from "../src/slack/deploy-access.ts";
+import { registerBotAccessAction } from "../src/slack/bot-access.ts";
+import { createPostgresBotMemoryJobStore } from "../src/personas/bot-memory-job-store.ts";
 import { botPageRole } from "../src/personas/bot-memory.ts";
 import { createSlackTurnTransport } from "../src/slack/turn-transport.ts";
 import { createTurnFlow } from "../src/surfaces/turn-flow.ts";
@@ -55,8 +57,10 @@ const BOB = "U_BOB";
 const CAROL = "U_CAROL";
 
 function setup(overrides: Parameters<typeof buildApp>[1] = {}, maxAttempts?: number) {
+  const databaseUrl = testMigratedDatabaseUrl();
   const built = buildApp(
     testConfig({
+      databaseUrl,
       dataDir: mkdtempSync(join(tmpdir(), "personas-")),
       signingSecret: "test-secret",
       ...(maxAttempts ? { maxAttempts } : {}),
@@ -79,7 +83,7 @@ function setup(overrides: Parameters<typeof buildApp>[1] = {}, maxAttempts?: num
   };
   const say = async (who: string, conversation: TurnRequest["conversation"], text: string) =>
     (await built.app.turn({ surface: "test", actor: { externalId: who }, conversation, text })).reply ?? "";
-  return { built, personas, sysprompt, say };
+  return { built, personas, sysprompt, say, databaseUrl };
 }
 
 function ok<T>(result: PersonaResult<T>): T {
@@ -347,7 +351,7 @@ test("credentials attached by an owner reach every turn that uses the persona, a
 });
 
 test("with bot_memory, a Bot's DMs keep the speaker's memory and add the Bot's pages, changed only by its editors", async () => {
-  const { built, personas, sysprompt, say } = setup();
+  const { built, personas, sysprompt, say, databaseUrl } = setup();
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   const reader = { scopeId: scopeId("personal", BOB), role: "read" as const };
   ok(await personas.setAccess(ALICE, ada.id, [{ scopeId: scopeId("personal", ALICE), role: "owner" }, reader]));
@@ -381,17 +385,18 @@ test("with bot_memory, a Bot's DMs keep the speaker's memory and add the Bot's p
     });
     await settle(async () => mockHeldTurns.get(who) !== undefined);
     const { tools } = mockHeldTurns.get(who)!;
+    await built.featureFlags.setEnabled("bot_memory", bot, false, ALICE);
+    assert.equal(await tools.memoryPages!.recheck(), undefined);
+    await built.featureFlags.setEnabled("bot_memory", bot, true, ALICE);
     mockHeldTurns.release(who);
     await held;
     return [tools.memoryPages?.scope, tools.memoryPages?.writable, typeof tools.memoryAdd];
   };
   assert.deepEqual(await toolsIn(ALICE, alice), [bot, true, "function"]);
   assert.deepEqual(await toolsIn(BOB, bob), [bot, false, "function"]);
-  assert.equal(
-    (await built.botMemoryJobs.status(testTenant, bot)).pendingSessions,
-    1,
-    "only the editor's DM is queued",
-  );
+  const jobs = createPostgresBotMemoryJobStore(databaseUrl);
+  const pending = async () => (await jobs.cursors(testTenant, bot)).filter((c) => c.notedSeq > c.reviewedSeq).length;
+  assert.equal(await pending(), 1, "only the editor's DM is queued");
   const channel = { kind: "channel" as const, channelRef: "C_PAGES", threadRef: "channel:C_PAGES:1" };
   const owner = { scopeId: scopeId("personal", ALICE), role: "owner" as const };
   const share = { scopeId: scopeId("channel", "C_PAGES"), role: "read" as const, pinned: true };
@@ -399,7 +404,7 @@ test("with bot_memory, a Bot's DMs keep the speaker's memory and add the Bot's p
   const shared = await sysprompt(CAROL, channel);
   assert.match(shared.reply, /orientation\.md/);
   assert.doesNotMatch(shared.reply, /dentist/);
-  assert.equal((await built.botMemoryJobs.status(testTenant, bot)).pendingSessions, 1);
+  assert.equal(await pending(), 1);
   await built.app.turn({
     surface: "test",
     actor: { externalId: ALICE },
@@ -409,7 +414,7 @@ test("with bot_memory, a Bot's DMs keep the speaker's memory and add the Bot's p
   });
   const history = await built.sessions.getItems(shared.sessionId);
   assert.equal(history.find((i) => i.body.speakerId === ALICE)?.body.botMemoryScope, bot);
-  assert.equal((await built.botMemoryJobs.status(testTenant, bot)).pendingSessions, 2);
+  assert.equal(await pending(), 2);
   ok(await personas.setAccess(ALICE, ada.id, [owner, reader]));
   const unshared = await built.app.turn({
     surface: "test",
@@ -420,6 +425,9 @@ test("with bot_memory, a Bot's DMs keep the speaker's memory and add the Bot's p
   });
   assert.doesNotMatch(unshared.reply ?? "", /orientation\.md/);
   assert.match((await sysprompt(BOB, bob)).reply, /orientation\.md/);
+  ok(await personas.setAccess(ALICE, ada.id, [owner, { scopeId: scopeId("org", orgId()), role: "read" }]));
+  assert.equal(await botPageRole(personas, ALICE, ada.id, share.scopeId), null);
+  assert.equal(await botPageRole(personas, ALICE, ada.id, share.scopeId, true), "owner");
 });
 
 test("a consulted bot can use its own credential grant until it is revoked", async () => {
@@ -1054,8 +1062,12 @@ test("one turn_start call routes a DM to the persona it is addressed to, alongsi
 
 test("an owner adding a memory bot shares it with the people on the bot's roster there, only while they are", async () => {
   const roster = new Map<string, string[]>();
+  let lookups = 0;
   const { built, personas, sysprompt } = setup({
-    botRoster: async (who, _id, channels) => channels.some((c) => roster.get(c)?.includes(who) === true),
+    botRoster: async (who, _id, channels) => {
+      lookups++;
+      return channels.some((c) => roster.get(c)?.includes(who) === true);
+    },
   });
   const ada = ok(
     await personas.create(ALICE, { name: "Ada", access: [{ scopeId: scopeId("personal", BOB), role: "write" }] }),
@@ -1071,11 +1083,13 @@ test("an owner adding a memory bot shares it with the people on the bot's roster
   await directoryHas([CAROL]);
   roster.set("C_BOT", [ALICE, BOB, CAROL]);
   await built.slackCore.shareChannel!(testTenant, ALICE, ada.id, "C_BOT");
+  assert.equal(lookups, 0);
   await built.featureFlags.setEnabled("bot_memory", scopeId("persona", ada.id), true, ALICE);
   await personas.adopt(session, ada.id);
   await built.slackCore.shareChannel!(testTenant, BOB, ada.id, "C_BOT");
   ok(await personas.assign(BOB, session, ada.id, undefined, testTenant));
-  roster.set("C_BOT", []);
+  roster.set("C_BOT", [CAROL]);
+  await built.slackCore.shareChannel!(testTenant, ALICE, ada.id, "C_BOT");
   ok(await personas.assign(ALICE, session, ada.id, undefined, testTenant));
   roster.set("C_BOT", [ALICE, BOB, CAROL]);
   assert.equal(await personas.role(CAROL, ada.id), null);
@@ -1101,11 +1115,53 @@ test("an owner adding a memory bot shares it with the people on the bot's roster
   assert.doesNotMatch((await sysprompt(CAROL, room)).reply, /orientation\.md/);
   roster.set("C_BOT", [ALICE, BOB, CAROL]);
   const access = ok(await personas.detail(ALICE, ada.id)).access.map(({ scopeId, role }) => ({ scopeId, role }));
+  assert.ok(!access.some((a) => a.scopeId === here), "automatic grants never enter the explicit ACL");
+  lookups = 0;
+  await built.featureFlags.setEnabled("bot_memory", scopeId("persona", ada.id), false, ALICE);
+  assert.equal(await personas.role(CAROL, ada.id, here), null);
+  assert.deepEqual(ok(await personas.list(CAROL)), []);
+  assert.equal(await personas.role(BOB, ada.id), "write");
   ok(await personas.setAccess(ALICE, ada.id, [...access, { scopeId: "channel:C_OPS", role: "read" }]));
+  assert.equal(await personas.role(CAROL, ada.id), "read");
+  assert.equal(lookups, 0);
   roster.delete("C_BOT");
+  await built.featureFlags.setEnabled("bot_memory", scopeId("persona", ada.id), true, ALICE);
   assert.equal(await personas.role(CAROL, ada.id), "read", "an explicit share outlives the bot's removal");
   await directoryHas([]);
   assert.equal(await personas.role(CAROL, ada.id), null, "removing the bot ends the automatic share");
+});
+
+test("roster members see every shared bot without per-bot database queries", async (t) => {
+  const { built, personas } = setup({ botRoster: async () => true });
+  const share = async (name: string) => {
+    const { id } = ok(await personas.create(ALICE, { name }));
+    await built.featureFlags.setEnabled("bot_memory", scopeId("persona", id), true, ALICE);
+    await built.slackCore.shareChannel!(testTenant, ALICE, id, "C_LAB");
+  };
+  await share("Ada");
+  const { mock } = t.mock.method(pg.Client.prototype, "query");
+  const queries = async (names: string[]) => {
+    mock.resetCalls();
+    assert.deepEqual(
+      ok(await personas.list(CAROL)).map((p) => p.name),
+      names,
+    );
+    assert.deepEqual(
+      (await personas.summaries(testTenant, CAROL)).map((p) => p.name),
+      names,
+    );
+    const reads = mock.calls.filter(({ arguments: [query] }) => {
+      const sql = typeof query === "string" ? query : (query as { text?: string }).text;
+      return sql?.includes("persona_") || sql?.includes("FROM personas") || sql?.includes("feature_flags");
+    });
+    assert.ok(reads.length > 0);
+    return reads.length;
+  };
+  await queries(["Ada"]);
+  const one = await queries(["Ada"]);
+  await share("Bea");
+  await queries(["Ada", "Bea"]);
+  assert.equal(await queries(["Ada", "Bea"]), one);
 });
 
 test("an unshared bot DM only notifies an owner after the sender requests access", async () => {
@@ -1154,7 +1210,7 @@ test("an unshared bot DM only notifies an owner after the sender requests access
   const action = post.blocks[1].elements[0];
   let handler!: (args: any) => Promise<void>;
   const directory = { classifyActor: async () => actor } as never;
-  registerDeployAccessActions({ action: (_, fn) => (handler = fn) }, { core, directory, personaId: id });
+  registerBotAccessAction({ action: (_, fn) => (handler = fn) }, { core, directory, personaId: id });
   const click = (user: string) =>
     handler({
       ack: async () => {},
@@ -2145,16 +2201,6 @@ test("persona HTTP routes scope room-bound capabilities and keep management in p
     );
     const sPath = `/v1/sessions/${rTurn.sessionId}/persona`;
     const rPath = `/v1/personas/${roomB.id}`;
-    const jobs = `/v1/personas/${priv.id}/memory/jobs`;
-    await check(dmCap, [["GET", jobs, undefined, 404]]);
-    await built.featureFlags.setEnabled("bot_memory", scopeId("persona", priv.id), true, ALICE);
-    await check(dmCap, [["GET", jobs, undefined, 200]]);
-    for (const token of [roomCap, botCap]) {
-      await check(token, [
-        ["GET", jobs, undefined, 403],
-        ["POST", jobs, { run: "extract" }, 403],
-      ]);
-    }
     await check(roomCap, [
       ["GET", rPath, undefined, 200],
       ["GET", `/v1/personas/${priv.id}`, undefined, 404],

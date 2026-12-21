@@ -1,8 +1,7 @@
 import { approvalMemory } from "../auto-pilot/approval-policy.ts";
 import { messageSource } from "../../plugins/chassis/src/client-surface.ts";
 import { personaPrompt, routedPersonaTurn, threadPersona } from "../personas/persona-service.ts";
-import { botPagesBlock, botPagesFor } from "../personas/bot-memory.ts";
-import { startBotPageRecall } from "../personas/bot-recall.ts";
+import { botMemoryTurn } from "../personas/bot-memory.ts";
 import { personLabel } from "../identity/person-names.ts";
 import {
   isAgentReply,
@@ -1048,13 +1047,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const persona = personaTurn && typeof personaTurn === "object" ? personaTurn : null;
       const botPages =
         useMemory && !notebookOnly
-          ? await botPagesFor(
-              { flags: deps.featureFlags, personas: deps.personas, pages: deps.memoryPages },
-              tenant,
-              actor.id,
-              persona,
-              scopeId,
-            )
+          ? await botMemoryTurn(deps, tenant, actor.id, persona, scopeId, internalAudience)
           : undefined;
       if (persona && !notebookOnly) {
         resolution.readOnlyScopeIds.push(persona.scope);
@@ -1341,7 +1334,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         reviewGate,
       );
       turnContextBlocks["Skills"] = skillsIndex(nativeSkills);
-      if (botPages) turnContextBlocks["Bot pages"] = await botPagesBlock(botPages, botName);
+      if (botPages) turnContextBlocks["Bot pages"] = botPages.block(botName);
       const transferId = turnFileId(input.runId, input.attempt);
       const turnSessionKey = hashId([conversation.threadRef], 24);
 
@@ -1505,29 +1498,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ? undefined
           : contextWindow.then((window) => recallFor(filterHistory(forModelContext(window.items))));
       void earlyRecall?.catch(() => undefined);
-      const botPagesSeen = new Map<string, number>();
       const botRecall =
         botPages && memoryPolicy.recall !== "off" && memberText && !input.approval && !appEdit
-          ? startBotPageRecall({
-              store: botPages.store,
-              agent: deps.agent,
-              scope: botPages.scope,
-              label: botName,
-              query: contextWindow.then((window) =>
+          ? botPages.recall(
+              botName,
+              contextWindow.then((window) =>
                 memoryRecallQuery(input.text, filterHistory(forModelContext(window.items))),
               ),
-              history: contextWindow.then((window) => forModelContext(window.items)),
-              stillAllowed: async () =>
-                !!(await botPagesFor(
-                  { flags: deps.featureFlags, personas: deps.personas, pages: deps.memoryPages },
-                  tenant,
-                  actor.id,
-                  persona,
-                  scopeId,
-                )),
-              seen: botPagesSeen,
-              signal: AbortSignal.any([input.cancel, input.shutdown].filter((signal) => !!signal)),
-            })
+              contextWindow.then((window) => forModelContext(window.items)),
+              AbortSignal.any([input.cancel, input.shutdown].filter((signal) => !!signal)),
+            )
           : undefined;
 
       audit({
@@ -2207,17 +2187,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           memoryScopeId: notebookScopeId,
           ...(memoryAccess ? { memoryAccess } : {}),
           ...(connectorAccess ? { mcp: deps.mcp, actAsActor, mcpSource } : {}),
-          ...(botPages
-            ? {
-                memoryPages: {
-                  ...botPages,
-                  actorId: actor.id,
-                  sessionId: session.id,
-                  seen: botPagesSeen,
-                  agent: deps.agent,
-                },
-              }
-            : {}),
+          ...(botPages ? { memoryPages: botPages.notebook(session.id) } : {}),
           ...(input.origin.kind !== "automation" && input.origin.id ? { messageId: input.origin.id } : {}),
           ...(turnMcpTools ? { mcpTools: () => context.mcpTools(personAuthority, listConnectorTools()) } : {}),
           ...(audienceScopeId ? { audienceScopeId } : {}),
@@ -2890,7 +2860,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               Object.assign(body, swarmEntryProvenance);
               if (!steered) delete body.speakerId;
               if (personSpoke && !syntheticPrompt && !continuation && !steered && !overheard) body.speakerId = actor.id;
-              if (botPages?.writable && body.speakerId && !overheard) body.botMemoryScope = botPages.scope;
+              if (botPages?.captureScope && body.speakerId && !overheard) body.botMemoryScope = botPages.captureScope;
               const mentions =
                 session.surface === "web" && typeof body.speakerId === "string"
                   ? mentionedPeople(entry.text ?? "", body.speakerId)
@@ -3302,10 +3272,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         if (input.runId && !pausing && reply && reply.trim()) deps.turnStream.markReplyDone(input.runId);
         const turnUserSeq = partial?.userSeq ?? emittedEntries.find(isUserItem)?.seq;
         const onTurnEnd = ephemeral ? undefined : memoryStrategy.onTurnEnd?.bind(memoryStrategy);
-        if (botPages?.writable && !ephemeral && turnUserSeq !== undefined)
-          await deps.botMemoryJobs
-            ?.noteTurn(tenant, botPages.scope, session.id, turnUserSeq)
-            .catch((e: unknown) => reportFailure(`bot memory: note turn ${botPages.scope}`, e));
+        if (botPages && !ephemeral && turnUserSeq !== undefined) await botPages.noteTurn(session.id, turnUserSeq);
         startMemoryCapture({
           tenant,
           deps,
