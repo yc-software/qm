@@ -20,7 +20,7 @@ const nonSecret = (key: string, value: string) =>
   NON_SECRET_ENV_KEYS.has(key) || Object.entries(REVIEW_GATE_ENV).some(([k, v]) => k === key && v === value);
 
 const MIN_MASKABLE_LENGTH = 8;
-const BASE64_LINE = 76;
+const BASE64_RUN = /[\w+/-]{8,}(?:\r?\n[\w+/-]+)*=*/g;
 
 type SecretField = { key: string; value: string; secret?: boolean };
 
@@ -31,22 +31,26 @@ export function createSecretValueMasker(
 ): (text: string) => string {
   const explicit = new Set(fields.filter((f) => f.secret !== false && env?.[f.key] === f.value).map((f) => f.key));
   const labels = new Map<string, string>();
+  const decodable: Array<[string, string]> = [];
   for (const [key, value] of Object.entries(executionSecretEnv(env, fields))) {
     const short = value.length < MIN_MASKABLE_LENGTH;
     const name = label ?? key;
     if (!value || (short && !explicit.has(key))) continue;
     labels.set(value, name);
     if (short) continue;
+    decodable.push([value, name]);
     labels.set(encodeURIComponent(value), name);
+    labels.set(Buffer.from(value, "utf8").toString("base64").replace(/=+$/, ""), name);
     labels.set(Buffer.from(value, "utf8").toString("base64url"), name);
-    for (const text of [value, `${value}\n`]) {
-      const encoded = Buffer.from(text, "utf8").toString("base64").replace(/=+$/, "");
-      labels.set(encoded, name);
-      const lines = Array.from({ length: Math.ceil(encoded.length / BASE64_LINE) }, (_, i) => i * BASE64_LINE);
-      labels.set(lines.map((start) => encoded.slice(start, start + BASE64_LINE)).join("\n"), name);
-    }
   }
-  return replaceSecrets(labels);
+  const replace = replaceSecrets(labels);
+  if (!decodable.length) return replace;
+  const decoded = (run: string) => {
+    const text = Buffer.from(run, "base64").toString("utf8");
+    const hit = decodable.find(([value]) => text.includes(value));
+    return hit ? `<redacted:${hit[1]}>` : run;
+  };
+  return (text) => replace(text.replace(BASE64_RUN, decoded));
 }
 
 function replaceSecrets(labels: Map<string, string>): (text: string) => string {
