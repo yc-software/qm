@@ -2,7 +2,8 @@ import type { FeatureFlagStore } from "../feature-flags.ts";
 import { inTenant } from "../tenants/claim.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { parseScopeId, type ScopeId } from "../types.ts";
-import { errMessage, reportFailure } from "../util/errors.ts";
+import { reportFailure } from "../util/errors.ts";
+import { errDetail } from "../../plugins/chassis/src/errors.ts";
 import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 import { createSweeper } from "../util/sweeper.ts";
 import { botSessions } from "./bot-exchanges.ts";
@@ -93,7 +94,7 @@ export function createBotMemoryJobs(deps: BotMemoryJobsDeps) {
       }
     } catch (e) {
       result.outcome = "failed";
-      result.error = redactSecrets(`${e instanceof Error ? e.constructor.name : typeof e}: ${errMessage(e)}`);
+      result.error = redactSecrets(`${e instanceof Error ? e.constructor.name : typeof e}: ${errDetail(e)}`);
       reportFailure(`bot memory: ${pass} ${scope}`, e);
     }
     result.ms = now() - at;

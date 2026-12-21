@@ -702,6 +702,29 @@ test("a DM reply wearing a persona posts under its name and icon", async () => {
   }
 });
 
+test("roster checks reuse each channel listing within an account but never trust another app's membership", async () => {
+  const a = await fixture({ personaApp: "p1", coreSingleton: false, extraChannels: 8 });
+  const b = await fixture({ personaApp: "p2", coreSingleton: false });
+  try {
+    const check = (id: string, channels: string[]) =>
+      withTenant(TENANT, () => personaChannelMember(id, channels, "U2"));
+    b.client.channelsById.set("C1", { ...b.client.channelsById.get("C1"), is_member: false });
+    assert.equal(await check("p1", ["C1"]), true);
+    assert.equal(await check("p2", ["C1"]), false);
+    assert.equal(a.client.membershipListings.get("C1"), 1);
+    const channels = ["C1", ...Array.from({ length: 8 }, (_, i) => `CE${i}`)];
+    assert.deepEqual(await Promise.all([check("p1", channels), check("p1", channels)]), [true, true]);
+    assert.deepEqual(
+      channels.map((c) => a.client.membershipListings.get(c)),
+      channels.map(() => 1),
+    );
+    assert.equal(b.client.membershipListings.has("C1"), false);
+  } finally {
+    await b.stop();
+    await a.stop();
+  }
+});
+
 test("a persona's own Slack app replies as itself and joins channels without the workspace welcome", async () => {
   const f = await fixture({ personaApp: "p1", coreSingleton: false, webUiPublicUrl: "https://claw.example.dev" });
   try {

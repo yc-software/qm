@@ -337,7 +337,8 @@ export function showBotPages(
       </div>
     </article>`;
 
-  const sheet = (body: string): TemplateResult => html`<div class="skill-sheet assistant-body">${markdown(body)}</div>`;
+  const sheet = (body: string): TemplateResult =>
+    html`<div class="skill-sheet assistant-body">${markdown(body, false, "", { media: false })}</div>`;
 
   const doc = (r: Reading): TemplateResult => {
     const shown = r.past ?? r.page;

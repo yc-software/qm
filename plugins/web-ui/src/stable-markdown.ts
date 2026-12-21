@@ -7,18 +7,27 @@ import { ReactiveElement, render, type PropertyValues } from "lit";
 import morphdom from "morphdom";
 import { marked, type Tokens } from "marked";
 
+let linkingImages = false;
+marked.use({
+  walkTokens(token) {
+    if (linkingImages && token.type === "image") Object.assign(token, { type: "link" });
+  },
+});
+
 export class StableMarkdown extends ReactiveElement {
   static properties = {
     content: {},
     isThinking: { type: Boolean },
     isStreaming: { type: Boolean },
     streamingBaseline: {},
+    media: { type: Boolean },
   };
 
   declare content: string;
   declare isThinking: boolean;
   declare isStreaming: boolean;
   declare streamingBaseline: string;
+  declare media: boolean;
   private baselineText = "";
   private renderedText = "";
   private readonly fades = new Map<HTMLElement, ReturnType<typeof setTimeout>>();
@@ -31,6 +40,7 @@ export class StableMarkdown extends ReactiveElement {
     this.isThinking = false;
     this.isStreaming = false;
     this.streamingBaseline = "";
+    this.media = true;
     this.renderer.escapeHtml = false;
   }
 
@@ -147,6 +157,7 @@ export class StableMarkdown extends ReactiveElement {
     const completion = Promise.withResolvers<void>();
     this.dispatchEvent(new window.CustomEvent("qm-content-updating", { bubbles: true, detail: completion.promise }));
     try {
+      linkingImages = !this.media;
       if (changed.has("streamingBaseline")) {
         const baseline = document.createElement("div");
         this.renderer.content = this.streamingContent(this.streamingBaseline);
@@ -172,7 +183,7 @@ export class StableMarkdown extends ReactiveElement {
           code.replaceWith(card);
           continue;
         }
-        if (language !== "mermaid") continue;
+        if (language !== "mermaid" || !this.media) continue;
         const diagram = document.createElement("qm-mermaid");
         diagram.setAttribute(
           "code",
@@ -243,6 +254,8 @@ export class StableMarkdown extends ReactiveElement {
     } catch (error) {
       completion.resolve();
       throw error;
+    } finally {
+      linkingImages = false;
     }
   }
 }

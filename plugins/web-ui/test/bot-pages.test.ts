@@ -121,7 +121,7 @@ after(close);
 beforeEach(() => {
   const pages = [
     page("scheduling-rules", "Scheduling rules", "When calls may be booked", RULES, ["badges", "nope"]),
-    page("badges", "Badges", "Where to get one", "Front desk, **floor 1**."),
+    page("badges", "Badges", "Where to get one", "Front desk, **floor 1**. ![map](https://example.com/map.png)"),
   ];
   const faq = page("faq", "FAQ [v2](https://example.com)", "Ask at https://example.com/a_b", "Soon.");
   books = {
@@ -199,6 +199,7 @@ test("a Bot's pages open from its page: the index, each page as Markdown with it
   assert.equal(location.search, "?page=badges");
   assert.deepEqual(texts(main, ".skill-fact h3"), ["Type", "Linked from", "History"]);
   assert.deepEqual(texts(main, ".skill-fact a"), ["Scheduling rules"]);
+  assert.deepEqual(texts(main, ".skill-sheet :is(a, img)"), ["map"]);
 
   history.back();
   await settle();
