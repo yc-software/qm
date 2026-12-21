@@ -105,8 +105,25 @@ test("a later message in the original session holds a scheduled submission even 
     actor,
   );
   assert.ok(made.ok, JSON.stringify(made));
-  const allowed = (number = 42, cron = made.cron) =>
-    watchSubmissionHold(cron, built.sessions, actor, {
+  const current = async (surface: string) => {
+    const activeThread = `cron:${made.cron.id}:fire:${surface}`;
+    const { run } = await built.runs.enqueue({
+      sessionId: activeThread,
+      request: {
+        actor: { id: "U1", type: "internal" },
+        conversation: { kind: "dm", threadRef: activeThread, audience: [] },
+        surface,
+        origin: { kind: "automation", fire: true },
+        text: "check CI",
+      },
+    });
+    const active = await built.runs.claimById(run.id, "worker", 60000);
+    assert.ok(active?.leaseToken);
+    return { ...actor, threadRef: activeThread, runId: run.id, runLeaseToken: active.leaseToken };
+  };
+  const submitting = await current("cron");
+  const allowed = (number = 42, cron = made.cron, caller = submitting) =>
+    watchSubmissionHold(testTenant, cron, built, caller, {
       owner: "Example",
       repo: "app",
       number,
@@ -114,6 +131,8 @@ test("a later message in the original session holds a scheduled submission even 
     });
   assert.equal(await allowed(), true);
   assert.match(String(await allowed(42, { ...made.cron, directMergeClaimed: true })), /already attempted/);
+  assert.match(String(await allowed(42, made.cron, await current("webhook"))), /not a scheduled watch fire/);
+  assert.match(String(await allowed(42, { ...made.cron, createdAt: 0 })), /predates retained/);
   const interval = { ...made.cron, schedule: { everyMs: 60_000, until: Date.now() - 1 } };
   assert.match(String(await allowed(42, interval)), /expired/);
   assert.match(String(await allowed(43)), /different pull request/);
@@ -125,6 +144,51 @@ test("a later message in the original session holds a scheduled submission even 
   assert.match(String(await allowed(42, { ...made.cron, nextFireAt: undefined })), /stopped/);
   const { watchKey: _key, ...unkeyed } = made.cron;
   assert.match(String(await allowed(42, unkeyed)), /Only a PR watch/);
+  const { run: fire } = await built.runs.enqueue({
+    sessionId: threadRef,
+    request: {
+      actor: { id: "U1", type: "internal" },
+      conversation: { kind: "dm", threadRef, audience: [] },
+      surface: "cron",
+      origin: { kind: "automation", fire: true },
+      text: "check CI",
+    },
+  });
+  assert.equal(await allowed(), true);
+  const claimed = await built.runs.claimById(fire.id, "worker", 60_000);
+  assert.ok(claimed?.leaseToken);
+  await built.runs.complete(fire.id, claimed.leaseToken, { status: "ok", reply: "done" });
+  assert.equal(await allowed(), true);
+  const earlier = "cron:earlier";
+  const { run } = await built.runs.enqueue({
+    sessionId: earlier,
+    request: {
+      ...fire.request,
+      surface: "webhook",
+      clientSurface: undefined,
+      conversation: { ...fire.request.conversation, threadRef: earlier },
+      text: "hold",
+    },
+  });
+  assert.equal(await allowed(), true);
+  await built.crons.beginFire(made.cron.id, {
+    fireKey: "prior",
+    threadRef: earlier,
+    firedAt: Date.now(),
+    status: "running",
+  });
+  assert.equal(await allowed(), "the watch conversation has pending input");
+  const { run: human } = await built.runs.enqueue({
+    sessionId: threadRef,
+    request: { ...fire.request, surface: "web", origin: { kind: "human" }, text: "hold" },
+  });
+  assert.equal(await allowed(), "the watch conversation has pending input");
+  for (const target of [human, run]) {
+    const running = await built.runs.claimById(target.id, "worker", 60_000);
+    assert.ok(running?.leaseToken);
+    await built.runs.complete(target.id, running.leaseToken, { status: "ok", reply: "done" });
+  }
+  assert.match(String(await allowed()), /new instructions/);
   await say("cancel that merge");
   assert.match(String(await allowed()), /new instructions/);
 });

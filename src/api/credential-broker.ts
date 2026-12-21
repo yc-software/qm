@@ -31,6 +31,7 @@ import {
 import { enqueuePull, markReady, type GitHubRequest } from "../auto-pilot/github-merge.ts";
 import { type ConsentCheck, describeMerge } from "../auto-pilot/merge-consent.ts";
 import type { ReviewStore } from "../auto-pilot/review.ts";
+import type { WatchOrigin } from "../auto-pilot/watch-submission.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
 
 export interface BrokerFetchResponse {
@@ -82,6 +83,7 @@ export interface BrokerResult {
   json: unknown;
   mergeContext?: ReviewedTarget;
   mergeConsent?: ReviewedTarget;
+  watchOrigin?: WatchOrigin;
   changesAt?: ChangesAt;
   mergeQuestion?: ReviewedTarget;
 }
@@ -364,7 +366,13 @@ export async function admitBrokerDailyCall(
 
 export async function brokerCredentialCall(opts: {
   tenant: Tenant;
-  scheduledSubmission?: (id: string, target: ReviewedTarget, mode: WatchWrite) => Promise<true | string>;
+  scheduledSubmission?: (
+    id: string,
+    target: ReviewedTarget,
+    mode: WatchWrite,
+    origin?: WatchOrigin,
+  ) => Promise<true | string>;
+  scheduledOrigin?: (id: string, target: ReviewedTarget) => Promise<WatchOrigin | string | true>;
   claims: CapabilityClaims;
   body: BrokerRequest;
   orgScopeId: ScopeId;
@@ -416,13 +424,14 @@ export async function brokerCredentialCall(opts: {
   }
   const policyDenial = brokerRequestDenial(rec, method, parsed, body.headers);
   if (policyDenial) return deny(policyDenial.status, policyDenial.code, policyDenial.message, policyDenial.host);
+  let watchOrigin: WatchOrigin | undefined;
   let scheduledWrite: { id: string; target: ReviewedTarget; mode: WatchWrite } | undefined;
   const request = async (url: URL, init: Parameters<BrokerFetch>[1]): Promise<BrokerResult> => {
     const capDenial = await admitBrokerDailyCall(tenant, slug, rec, opts.usage);
     if (capDenial) return deny(capDenial.status, capDenial.code, capDenial.message, capDenial.host);
     if (scheduledWrite) {
       const { id, target, mode } = scheduledWrite;
-      const decision = await opts.scheduledSubmission?.(id, target, mode);
+      const decision = await opts.scheduledSubmission?.(id, target, mode, watchOrigin);
       if (decision !== true)
         return deny(403, "auto_pilot_merge_held", decision ?? "Could not verify the PR watch.", rec.host);
     }
@@ -534,22 +543,34 @@ export async function brokerCredentialCall(opts: {
   if (typeof merge === "string") return deny(403, "auto_pilot_merge_held", merge, rec.host);
   if (!merge && opts.approvedMerge)
     return deny(403, "auto_pilot_merge_held", "Only a reviewed GitHub pull request can use consent.", rec.host);
+  const cronId = cronIdOf(claims.threadRef);
+  if (merge?.needsConsent && cronId) {
+    const decision = await opts.scheduledOrigin?.(cronId, merge.target);
+    if (typeof decision !== "object" || !decision)
+      return deny(
+        403,
+        "auto_pilot_merge_held",
+        typeof decision === "string" ? decision : "Could not verify the PR watch.",
+        rec.host,
+      );
+    watchOrigin = decision;
+  }
   if (merge?.needsConsent && !opts.approvedMerge) {
     const reason = `auto-pilot holds this merge: commit ${merge.target.sha} needs a person to approve this merge.`;
     return {
       ...deny(403, "auto_pilot_merge_held", reason, rec.host),
       mergeConsent: merge.target,
+      ...(watchOrigin ? { watchOrigin } : {}),
       ...(merge.changesAt ? { changesAt: merge.changesAt } : {}),
     };
   }
   if (opts.approvedMerge && merge) {
-    const current = await opts.approvedMerge(merge.target);
+    const current = await opts.approvedMerge(merge.target, watchOrigin);
     if (current !== true) {
       const { error, message } = current.refusal;
       return { ...deny(error === "consent_used" ? 409 : 403, error, message, rec.host), json: current.refusal };
     }
   }
-  const cronId = cronIdOf(claims.threadRef);
   if (merge && cronId) {
     let mode: WatchWrite = "direct";
     if (merge.readyPullId) mode = "ready";

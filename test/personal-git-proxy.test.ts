@@ -4,6 +4,7 @@ import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { installPrincipalLinks } from "../src/directory/person.ts";
+import { runResultDelivery } from "../src/delivery/run-result-delivery.ts";
 import { chatBefore } from "../src/auto-pilot/merge-chat.ts";
 import { PARENT_INTERRUPT, USER_STOP } from "../src/sessions/session-syscalls.ts";
 import assert from "node:assert/strict";
@@ -13,6 +14,7 @@ import { buildApp, signedConfig } from "./support/orchestrator-app.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import { testCore } from "./support/build-app.ts";
+import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { testPgPool } from "./support/test-database.ts";
 import { createMergeQuestionStore, mergeClaimKey } from "../src/auto-pilot/merge-questions.ts";
 import { testTenant } from "./support/test-tenant.ts";
@@ -83,14 +85,6 @@ async function call(path: string, claims: CapabilityClaims, deps: ServerDeps) {
   } as unknown as BaseCtx);
   await finished(res);
   return { status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") };
-}
-
-async function mergeSession() {
-  const built = buildApp(signedConfig());
-  const threadRef = randomUUID();
-  const scope = scopeId("personal", "U1");
-  const { id: sessionId } = await built.sessions.getOrCreateByThread(threadRef, "dm", scope, undefined, "web");
-  return { built, sessionId, threadRef };
 }
 
 test("a trusted worker's reviewed PR read grounds one explicit approval after handback", async () => {
@@ -496,13 +490,15 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   assert.equal((await jobs()).length, 4);
 });
 
-test("a submission claim checks the transcript, queue, lease and question in the same statement", async () => {
-  const { built, sessionId, threadRef } = await mergeSession();
-  const { runs, signals, sessions, mergeQuestions: questions } = built;
-  assert.ok(questions);
+async function mergeSession(surface = "web") {
+  const config = signedConfig();
+  const built = buildApp(config);
+  const threadRef = randomUUID();
+  const scope = scopeId("personal", "U1");
+  const { id: sessionId } = await built.sessions.getOrCreateByThread(threadRef, "dm", scope, undefined, surface);
   const actor = { id: "U1", type: "internal" as const };
-  const q = {
-    key: `chat-pr-question:${randomUUID()}`,
+  const question = (runId: string) => ({
+    key: `chat-pr-question:${runId}`,
     actorId: actor.id,
     threadRef,
     owner: "example",
@@ -510,26 +506,166 @@ test("a submission claim checks the transcript, queue, lease and question in the
     number: 1,
     from: "b".repeat(40),
     sha: "a".repeat(40),
-  };
-  assert.ok(await questions.record(testTenant, q));
-  const { run } = await runs.enqueue({
-    sessionId: threadRef,
-    request: {
-      actor,
-      origin: { kind: "human" },
-      conversation: { kind: "dm", threadRef, audience: [actor] },
-      text: "yes",
-    },
   });
-  const live = await runs.claimById(run.id, "worker", 60000);
-  assert.ok(live?.leaseToken);
-  const read = () => signals.chatSignals(testTenant, [run.id], [threadRef]);
-  const before = await read();
+  const makeWatch = (number: number) =>
+    built.crons.create({
+      owner: actor.id,
+      ownerScopeId: scopeId("personal", actor.id),
+      createdBy: actor.id,
+      sessionRef: threadRef,
+      watchKey: `github.com/example/app#${number}`,
+      watchSubmitSha: "a".repeat(40),
+      action: "check CI",
+      schedule: { firstFireAt: Date.now() + 60000 },
+    });
+  const enqueue = (text: string, deliveryTarget?: string, sessionId = threadRef) =>
+    built.runs.enqueue({
+      sessionId,
+      request: {
+        actor,
+        surface,
+        ...(deliveryTarget ? { deliveryTarget } : {}),
+        origin: { kind: "human" },
+        conversation: { kind: "dm", threadRef, audience: [actor] },
+        text,
+      },
+    });
+  const finish = async (id: string, seq: number) => {
+    const { runs } = built;
+    const active = await runs.claimById(id, "worker", 60000);
+    await runs.noteTurnUserSeq(id, seq);
+    await runs.complete(
+      id,
+      active!.leaseToken!,
+      surface === "web" ? { status: "ok", reply: "done" } : { status: "silent", sessionId },
+    );
+    const fire = await enqueue("check", undefined, randomUUID());
+    const live = await runs.claimById(fire.run.id, "worker", 60000);
+    assert.ok(live?.leaseToken);
+    return { live, original: (await runs.get(id))! };
+  };
+  return { built, sessionId, threadRef, config, actor, question, makeWatch, enqueue, finish };
+}
+
+const fileMeta = { name: "note", mimetype: "text/plain", sizeBytes: 1 };
+const attachments = [{ ...fileMeta, blobId: "blob" }];
+const cards = ["deploymentAccess", "commandApprovalId", "keychainAskId"];
+
+test("a submission claim checks the transcript, queue, lease and question in the same statement", async () => {
+  const { built, config, sessionId, threadRef, actor, question, makeWatch, enqueue, finish } = await mergeSession();
+  const { runs, signals, sessions, mergeQuestions: questions } = built;
+  assert.ok(questions);
+  const first = await makeWatch(1);
+  const { run: prior } = await enqueue("hold", threadRef);
+  const processing = await runs.claimById(prior.id, "worker", 60000);
+  assert.ok(processing?.leaseToken);
+  const q = question(prior.id);
+  assert.ok(await questions.record(testTenant, q));
+  const post = await sessions.append(
+    { sessionId, turnId: prior.id },
+    { kind: "AgentMessage", text: "Merge it?", body: {} },
+  );
+  await runs.complete(prior.id, processing.leaseToken, {
+    status: "ok",
+    reply: "Merge it?",
+    sessionId,
+    sourceAssistantEntrySeq: post.seq,
+  });
+  const mirror = runResultDelivery((await runs.get(prior.id))!);
+  assert.ok(mirror);
+  await built.deliveries.enqueue(mirror);
+  const away = await built.deliveries.enqueue({
+    destination: { type: "slack", target: "C2" },
+    attachments,
+    text: "Notice",
+    idempotencyKey: randomUUID(),
+    provenance: mirror.provenance,
+  });
+  await sessions.appendMany({ sessionId, turnId: prior.id }, [
+    { kind: "ToolCall", callId: "away", body: { action: "reach", channel: "elsewhere", bytes: 6, files: 1 } },
+    { kind: "ToolResult", callId: "away", body: { action: "reach", ok: true, deliveryId: away.id, files: [fileMeta] } },
+  ]);
+  const ackAt = Date.now();
+  const { run } = await enqueue("yes");
+
   const append = (turnId: string, text: string) =>
     sessions.append({ sessionId, turnId }, { kind: "UserMessage", text, body: { speakerId: actor.id } });
   const last = await append(run.id, "yes");
-  const recorded = await questions.matches(testTenant, q, run.createdAt);
-  assert.ok(recorded && typeof recorded !== "string");
+  const { live, original } = await finish(run.id, last.seq);
+  const read = () => signals.chatSignals(testTenant, [run.id, live.id], [threadRef, live.sessionId]);
+  const before = await read();
+  const pendingQuestion = await questions.matches(testTenant, q, run.createdAt);
+  assert.ok(pendingQuestion && typeof pendingQuestion !== "string");
+  const bind = (text: string, request = run.request) =>
+    questions.bindPost(testTenant, pendingQuestion, sessionId, { ...run, request, turnUserSeq: last.seq }, [text]);
+  assert.equal(await bind("Merge it?"), "there is no unique verified delivery for this question");
+  await built.deliveries.ack(away.id, ackAt, 1, "1.9");
+  assert.equal(await bind("Changed?"), "the question text differs from the delivered post");
+  assert.equal(
+    await bind("Merge it?", { ...run.request, clientSurface: undefined, surface: "other" }),
+    "the reply is not from web or Slack",
+  );
+  const web = await bind("Merge it?");
+  assert.ok(typeof web !== "string");
+  const recorded = web.question;
+  const scheduled = (cron: typeof first, since = cron.createdAt) =>
+    questions.claim(testTenant, recorded, live, original, before, last, { kind: "watch", cron, since });
+  const pool = createPgPool(config.databaseUrl!);
+  const db = pool.forTenant(testTenant);
+  for (const key of cards) {
+    const destination = { type: "principal", target: actor.id, [key]: randomUUID() };
+    const standalone = await built.deliveries.enqueue({ destination, text: "card", idempotencyKey: randomUUID() });
+    await db.q(
+      `UPDATE deliveries SET created_at=$3,delivered_at=$3,recipient_thread_ref='dm:D2' WHERE tenant_id=$1 AND id=$2`,
+      [testTenant.id, standalone.id, ackAt],
+    );
+    assert.equal(typeof (await bind("Merge it?")), "string");
+    assert.deepEqual(await scheduled(first), { hold: "the delivered question changed or is no longer verifiable" });
+    await db.q("DELETE FROM deliveries WHERE tenant_id=$1 AND id=$2", [testTenant.id, standalone.id]);
+  }
+  const result = (await runs.get(prior.id))!.result;
+  for (const extra of [
+    { stopped: true },
+    { pendingApprovals: [{}] },
+    { reply: undefined },
+    { reply: "Different" },
+    { attachments: [{ name: "notice" }] },
+    { retracted: ["notice"] },
+    { sessionId: randomUUID() },
+    null,
+  ]) {
+    const params = [testTenant.id, prior.id, JSON.stringify({ ...result, ...extra })];
+    await pool.forTenant(testTenant).q("UPDATE runs SET result=$3 WHERE tenant_id=$1 AND id=$2", params);
+    if (!extra) break;
+    assert.equal(
+      await questions.bindPost(testTenant, recorded, sessionId, { ...run, turnUserSeq: last.seq }, ["Merge it?"]),
+      "there is no unique verified delivery for this question",
+    );
+    assert.deepEqual(await scheduled(first), { hold: "the delivered question changed or is no longer verifiable" });
+  }
+  await pool.close();
+  assert.equal(await scheduled(first), "changed");
+  const next = await makeWatch(2);
+  const steerId = await signals.send(prior.id, { kind: "steer", text: "stop", ts: "stop" });
+  assert.ok(steerId);
+  await signals.acknowledge(prior.id, steerId);
+  assert.equal(await scheduled(next), "changed");
+  const replacement = await makeWatch(3);
+  assert.equal(await scheduled(replacement, run.createdAt), "changed");
+  assert.deepEqual(await scheduled(replacement, 0), { hold: "the watch or retention window expired" });
+  await built.crons.setEnabled(next.id, false);
+  assert.deepEqual(await scheduled(next), { hold: "the watch changed or stopped" });
+  const notice = await built.deliveries.enqueue({
+    destination: { type: "web", target: threadRef },
+    text: "Other report",
+    idempotencyKey: randomUUID(),
+  });
+  await built.deliveries.ack(notice.id, run.createdAt);
+  assert.deepEqual(await scheduled(replacement), { hold: "the delivered question changed or is no longer verifiable" });
+  assert.equal(
+    await questions.bindPost(testTenant, recorded, sessionId, { ...run, turnUserSeq: last.seq }, ["Merge it?"]),
+    "there is no unique verified delivery for this question",
+  );
   const claim = (snapshot: typeof before, lease = live) =>
     questions.claim(testTenant, recorded, lease, run, snapshot, last);
   await signals.send(run.id, { kind: "steer", text: "yes", ts: "repeat" });
@@ -541,11 +677,350 @@ test("a submission claim checks the transcript, queue, lease and question in the
   assert.equal(await claim(fresh), "changed");
   await questions.record(testTenant, { ...q, number: 2 });
   assert.equal(await claim(fresh), "expired");
-  await runs.noteTurnUserSeq(run.id, last.seq);
-  await runs.complete(run.id, live.leaseToken, { status: "ok", reply: "done" });
-  const completed = (seq: number) => signals.chatSignals(testTenant, [], [threadRef], { [run.id]: seq });
+  const completed = (seq: number) =>
+    signals.chatSignals(testTenant, [], [threadRef], { kind: "live", completed: { [run.id]: seq } });
   assert.equal((await completed(last.seq)).at(-1)?.kind, "done");
   assert.deepEqual(await completed(last.seq + 1), []);
+});
+
+for (const kind of ["files", "post", "reach", "actionless", "failure"] as const)
+  test(`an intervening ${kind} without delivery proof blocks web binding`, async () => {
+    const { built, sessionId, question, enqueue } = await mergeSession();
+    const { run } = await enqueue("check");
+    const live = await built.runs.claimById(run.id, "worker", 60000);
+    assert.ok(live?.leaseToken);
+    const store = built.mergeQuestions!;
+    const q = question(run.id);
+    assert.ok(await store.record(testTenant, q));
+    const turn = { sessionId, turnId: run.id };
+    const post = await built.sessions.append(turn, { kind: "AgentMessage", text: "Merge?", body: {} });
+    if (kind === "failure")
+      await built.sessions.append(turn, { kind: "Error", errorCode: "turn_failure", text: "Failed" });
+    else if (kind === "files")
+      await built.sessions.append(turn, {
+        kind: "AgentMessage",
+        variant: "files_delivered",
+        body: { files: [{ artifactId: "file" }] },
+      });
+    else
+      await built.sessions.append(turn, {
+        kind: "ToolResult",
+        callId: "orphan",
+        body: kind === "actionless" ? { deliveryId: randomUUID(), ok: true } : { action: kind, ok: true },
+      });
+    await built.runs.complete(run.id, live.leaseToken, {
+      status: "ok",
+      sessionId,
+      reply: "Merge?",
+      sourceAssistantEntrySeq: post.seq,
+    });
+    const { run: reply } = await enqueue("yes");
+    const last = await built.sessions.append(
+      { sessionId, turnId: reply.id },
+      { kind: "UserMessage", text: "yes", body: { speakerId: "U1" } },
+    );
+    const registered = await store.matches(testTenant, q, reply.createdAt);
+    assert.ok(registered && typeof registered !== "string");
+    assert.equal(
+      await store.bindPost(testTenant, registered, sessionId, { ...reply, turnUserSeq: last.seq }, ["Merge?"]),
+      "there is no unique verified delivery for this question",
+    );
+  });
+
+test("scheduled Slack questions require the original delivery through the claim", async () => {
+  const { built, threadRef, sessionId, config, actor, question, makeWatch, enqueue, finish } =
+    await mergeSession("slack");
+  assert.ok(config.databaseUrl);
+  const pool = createPgPool(config.databaseUrl);
+  const { runs, sessions, deliveries, mergeQuestions: questions } = built;
+  assert.ok(questions);
+  const target = "D1:1.2",
+    text = "Merge after CI?",
+    scope = scopeId("personal", actor.id);
+  const { run } = await enqueue("Check CI", target);
+  const processing = await runs.claimById(run.id, "worker", 60000);
+  assert.ok(processing?.leaseToken);
+  const q = question(run.id);
+  assert.ok(await questions.record(testTenant, q));
+  const delivery = await deliveries.enqueue({
+    destination: { type: "slack", target },
+    text,
+    idempotencyKey: run.id,
+    provenance: {
+      trigger: "conversation",
+      surface: "slack",
+      fireKey: run.id,
+      sourceScopeId: scope,
+      sourceThreadRef: threadRef,
+      sourceSessionId: sessionId,
+      sourceRunId: run.id,
+    },
+  });
+  const away = await deliveries.enqueue({
+    destination: { type: "slack", target: "D1:1.8" },
+    text: "Other thread",
+    idempotencyKey: randomUUID(),
+    provenance: delivery.provenance,
+  });
+  const otherTurn = randomUUID();
+  const reach = await deliveries.enqueue({
+    destination: { type: "group", target: "G2" },
+    attachments,
+    text: "Notice",
+    idempotencyKey: randomUUID(),
+    provenance: { ...delivery.provenance!, sourceRunId: otherTurn, fireKey: otherTurn },
+  });
+  const dm = await deliveries.enqueue({
+    destination: { type: "principal", target: "alias" },
+    text: "Notice",
+    idempotencyKey: randomUUID(),
+    provenance: reach.provenance,
+  });
+  const at = Date.now();
+  await sessions.appendMany({ sessionId, turnId: otherTurn }, [
+    { kind: "ToolCall", callId: "dm", body: { action: "reach", recipient: "alias", bytes: 6 } },
+    { kind: "ToolResult", callId: "dm", body: { action: "reach", ok: true, deliveryId: dm.id } },
+    { kind: "ToolCall", callId: "reach", body: { action: "reach", participants: ["a", "b"], bytes: 6, files: 1 } },
+    { kind: "ToolResult", callId: "reach", body: { ok: true, deliveryId: reach.id, files: [fileMeta] } },
+  ]);
+  await sessions.appendMany({ sessionId, turnId: run.id }, [
+    { kind: "ToolResult", callId: "invalid", isError: true, body: { action: "post", error: "post_cannot_address" } },
+    { kind: "ToolCall", callId: "q", body: { action: "post", text } },
+    { kind: "ToolResult", callId: "q", body: { ok: true, deliveryId: delivery.id } },
+    { kind: "AgentMessage", text: "Suppressed", body: {} },
+    { kind: "ToolCall", callId: "edit", body: { action: "edit", ref: "1.4" } },
+    { kind: "ToolCall", callId: "delete", body: { action: "delete", ref: "1.6" } },
+    { kind: "ToolCall", callId: "away", body: { action: "post", text: away.text } },
+    { kind: "ToolResult", callId: "away", body: { ok: true, deliveryId: away.id } },
+  ]);
+  await runs.complete(run.id, processing.leaseToken, { status: "silent", sessionId });
+  const card = { type: "principal", target: actor.id, keychainAskId: randomUUID() };
+  const pending = await deliveries.enqueue({
+    destination: dm.destination,
+    text: "Notice",
+    idempotencyKey: randomUUID(),
+  });
+  const { run: reply } = await enqueue("yes, once green", target);
+  const last = await sessions.append(
+    { sessionId, turnId: reply.id },
+    { kind: "UserMessage", text: reply.request.text, body: { speakerId: actor.id } },
+  );
+  const { live, original } = await finish(reply.id, last.seq);
+  const db = pool.forTenant(testTenant);
+  assert.equal(await questions.registeredTurn(testTenant, sessionId, last.seq), run.id);
+  const registered = await questions.matches(testTenant, q, reply.createdAt);
+  assert.ok(registered && typeof registered !== "string");
+  const bind = (q = registered, turnUserSeq = last.seq) =>
+    questions.bindPost(testTenant, q, sessionId, { ...reply, turnUserSeq }, [text, away.text]);
+  assert.equal(
+    await questions.bindPost(testTenant, registered, sessionId, { ...reply, turnUserSeq: last.seq }, [
+      "Details. ".repeat(600) + text,
+    ]),
+    "the Slack question cannot be verified as a single post",
+  );
+  const missing = "there is no unique verified delivery for this question";
+  assert.equal(await bind(), missing);
+  await deliveries.ack(delivery.id, at, 1, "1.3");
+  assert.equal(await bind(), missing);
+  await deliveries.ack(away.id, at, 1, "1.9");
+  await deliveries.ack(reach.id, at, 1, "1.7");
+  await deliveries.ack(dm.id, at);
+  await deliveries.recordRecipientThread(dm.id, "dm:D2", at);
+  assert.equal(await bind(), missing);
+  await deliveries.ack(pending.id, reply.createdAt);
+  assert.equal(await bind(), missing);
+  await deliveries.recordRecipientThread(pending.id, "dm:D1:1.8", at);
+  const [old] = await db.q("UPDATE idempotency SET json=json-'boundary' WHERE tenant_id=$1 AND id=$2 RETURNING json", [
+    testTenant.id,
+    q.key,
+  ]);
+  assert.ok(old);
+  const unbound = await questions.matches(testTenant, q, reply.createdAt);
+  assert.ok(unbound && typeof unbound !== "string");
+  assert.equal(await bind(unbound), "the registration predates question receipts");
+  await db.q("UPDATE idempotency SET json=$3::jsonb WHERE tenant_id=$1 AND id=$2", [
+    testTenant.id,
+    q.key,
+    JSON.stringify(registered),
+  ]);
+  const created = (at: number) =>
+    db.q("UPDATE deliveries SET created_at=$3 WHERE tenant_id=$1 AND id=$2", [testTenant.id, delivery.id, at]);
+  const ack = (id: string, time: number | null) =>
+    db.q("UPDATE deliveries SET delivered_at=$3 WHERE tenant_id=$1 AND id=$2", [testTenant.id, id, time]);
+  for (const { id } of [reach, away]) {
+    await ack(id, null);
+    assert.equal(await bind(), missing);
+    await ack(id, at);
+  }
+  await created(registered.at - 1);
+  assert.equal(await bind(), missing);
+  await created(delivery.createdAt);
+  for (const ts of ["1.4", "1.6", "1.3"]) {
+    await db.q("UPDATE deliveries SET message_ts=$3 WHERE tenant_id=$1 AND id=$2", [testTenant.id, delivery.id, ts]);
+    if (ts !== "1.3") assert.equal(await bind(), missing);
+  }
+  const slack = await bind();
+  assert.ok(typeof slack !== "string");
+  assert.equal(slack.text, text);
+  const bound = slack.question;
+  assert.deepEqual(await bind(bound), slack);
+  const cron = await makeWatch(1);
+  const claim = () =>
+    questions.claim(testTenant, bound, live, original, [], last, { kind: "watch", cron, since: reply.createdAt });
+  const set = async (ts: string, body: string) =>
+    db.q("UPDATE deliveries SET message_ts=$3,text=$4 WHERE tenant_id=$1 AND id=$2 RETURNING id", [
+      testTenant.id,
+      delivery.id,
+      ts,
+      body,
+    ]);
+  assert.equal((await set("1.4", text)).length, 1);
+  const hold = { hold: "the delivered question changed or is no longer verifiable" };
+  assert.deepEqual(await claim(), hold);
+  await set("1.3", "Changed");
+  assert.deepEqual(await claim(), hold);
+  await set("1.3", text);
+  for (const { id } of [reach, away]) {
+    await ack(id, null);
+    assert.deepEqual(await claim(), hold);
+    await ack(id, at);
+  }
+  const route = (ref: string | null) =>
+    db.q("UPDATE deliveries SET recipient_thread_ref=$3 WHERE tenant_id=$1 AND id=$2", [testTenant.id, dm.id, ref]);
+  for (const ref of [null, "dm:D1:1.2"]) {
+    await route(ref);
+    assert.equal(await bind(bound), missing);
+    assert.deepEqual(await claim(), hold);
+  }
+  await route("dm:D2");
+  const destinationSql = "UPDATE deliveries SET destination=$3 WHERE tenant_id=$1 AND id=$2";
+  const filesSql = "UPDATE deliveries SET attachments=$3 WHERE tenant_id=$1 AND id=$2";
+  for (const files of [
+    null,
+    JSON.stringify([...attachments, ...attachments]),
+    JSON.stringify([{ ...attachments[0], name: "other" }]),
+  ]) {
+    await db.q(filesSql, [testTenant.id, reach.id, files]);
+    assert.equal(await bind(bound), missing);
+    assert.deepEqual(await claim(), hold);
+  }
+  await db.q(filesSql, [testTenant.id, reach.id, JSON.stringify(attachments)]);
+  for (const row of [dm, pending]) {
+    for (const key of cards) {
+      const dest = { ...row.destination, [key]: randomUUID() };
+      await db.q(destinationSql, [testTenant.id, row.id, JSON.stringify(dest)]);
+      assert.equal(await bind(bound), missing);
+      assert.deepEqual(await claim(), hold);
+    }
+    await db.q(destinationSql, [testTenant.id, row.id, JSON.stringify(row.destination)]);
+  }
+  await db.q(
+    `UPDATE deliveries SET destination='{"type":"principal","target":"alias"}',recipient_thread_ref='dm:D1:other' WHERE tenant_id=$1 AND id=$2`,
+    [testTenant.id, pending.id],
+  );
+  assert.equal(await bind(bound), missing);
+  assert.deepEqual(await claim(), hold);
+  const unresolved = {
+    type: "web",
+    target: "different",
+    webTranscript: { kind: "slack_reply", sessionId, ts: "1.6", name: "A", speakerId: actor.id },
+  };
+  for (const destination of [unresolved, { type: "web", target: threadRef }, { type: "slack", target: "C9" }]) {
+    const params = [testTenant.id, pending.id, JSON.stringify(destination)];
+    await db.q(
+      `UPDATE deliveries SET destination=$3,delivered_at=NULL,recipient_thread_ref=NULL,
+      provenance=NULL WHERE tenant_id=$1 AND id=$2`,
+      params,
+    );
+    assert.equal(await bind(bound), missing);
+    assert.deepEqual(await claim(), hold);
+  }
+  await db.q("DELETE FROM deliveries WHERE tenant_id=$1 AND id=$2", [testTenant.id, pending.id]);
+  for (const state of [{ stopped: true }, { pendingApprovals: [{}] }, { status: "pending_approval" }, null]) {
+    const params = [testTenant.id, reply.id, JSON.stringify({ ...original.result, ...state })];
+    await db.q("UPDATE runs SET result=$3 WHERE tenant_id=$1 AND id=$2", params);
+    if (state) assert.deepEqual(await claim(), { hold: "the original reply changed or did not finish normally" });
+  }
+  assert.equal(await questions.consumed(testTenant, reply.id, bound), false);
+  assert.equal(await claim(), "claimed");
+  assert.equal(await questions.consumed(testTenant, reply.id, bound), true);
+  assert.equal(await claim(), "used");
+  const ref = { messageTs: "1.3" };
+  for (const destination of [
+    { type: "slack", target: "D1", edit: ref },
+    { type: "slack", target: "D1", delete: ref },
+    { type: "principal", target: actor.id, delete: ref },
+    { ...card, threadTs: "1.4" },
+    card,
+    { type: "principal", target: "alias@example.test", commandApprovalId: randomUUID() },
+    { type: "principal", target: "other-alias", commandApprovalId: randomUUID() },
+    { type: "group", target: "D1", edit: ref },
+    { type: "group", target: "D1", delete: ref },
+    { type: "slack", target },
+    { type: "slack", target: "D1" },
+    { type: "group", target: "D1:ambiguous" },
+  ]) {
+    const mutation = await deliveries.enqueue({
+      destination,
+      text: "CI status",
+      idempotencyKey: destination === card ? `ask:${card.keychainAskId}:notice` : randomUUID(),
+    });
+    await deliveries.ack(mutation.id, !("edit" in destination || "delete" in destination) ? at : Date.now());
+    assert.equal(await bind(bound), missing);
+    assert.deepEqual(await claim(), hold);
+    await db.q("DELETE FROM deliveries WHERE tenant_id=$1 AND id=$2", [testTenant.id, mutation.id]);
+  }
+  const sync = await deliveries.enqueue({
+    destination: card,
+    text: "Resolved",
+    idempotencyKey: `ask:${card.keychainAskId}:resolved`,
+  });
+  await deliveries.ack(sync.id, at);
+  assert.equal(await claim(), "used");
+  for (const destination of [
+    { type: "slack", target, delete: { messageTs: "1.5" } },
+    { type: "slack", target, edit: { messageTs: "1.5" } },
+    { type: "principal", target: actor.id, delete: { messageTs: "1.5" } },
+  ]) {
+    const other = await deliveries.enqueue({ destination, text: "", idempotencyKey: randomUUID() });
+    await deliveries.ack(other.id, at);
+    assert.equal(await claim(), "used");
+  }
+  const fireRef = randomUUID();
+  const fire = await sessions.getOrCreateByThread(fireRef, "dm", scope, undefined, "slack");
+  await built.crons.recordFire(cron.id, {
+    fireKey: "earlier",
+    threadRef: fireRef,
+    firedAt: Date.now(),
+    endedAt: Date.now(),
+    status: "ok",
+  });
+  assert.equal(await claim(), "used");
+  const stop = await deliveries.enqueue({
+    destination: {
+      type: "web",
+      target: fireRef,
+      webTranscript: { kind: "slack_reply", sessionId: fire.id, ts: "2.1", name: "A", speakerId: actor.id },
+    },
+    text: "stop",
+    idempotencyKey: randomUUID(),
+  });
+  assert.equal(await claim(), "changed");
+  await deliveries.ack(stop.id, Date.now());
+  assert.equal(await claim(), "changed");
+  await db.q("DELETE FROM deliveries WHERE tenant_id=$1 AND id=$2", [testTenant.id, stop.id]);
+  assert.equal((await sessions.getItems(fire.id, { messagesOnly: "user" })).at(-1)?.text, "stop");
+  assert.equal(await claim(), "changed");
+  await pool.close();
+  await sessions.append(
+    { sessionId, turnId: run.id },
+    { kind: "ToolCall", callId: "status", body: { action: "post", text: "CI update" } },
+  );
+  const again = await sessions.append(
+    { sessionId, turnId: reply.id },
+    { kind: "UserMessage", text: "yes", body: { speakerId: actor.id } },
+  );
+  assert.equal(await bind(bound, again.seq), missing);
 });
 
 test("reassess a shared instruction once per age and ask when the PR set changes", async () => {
@@ -644,6 +1119,9 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   let questionRun = "question";
   let beforeStatus = false;
   let capabilityReply = "";
+  let scheduledReply = "watch-reply";
+  let removeQuestionAfterJudgment = false;
+  let visibleQuestion = true;
   let pending = "";
   let controlSignals: object[] = [];
   let queued = "";
@@ -656,6 +1134,11 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   let replaceDuringJudgment = false;
   let deliverDuringJudgment = false;
   let revision = "";
+  const armedAt = Date.now();
+  const fire = "cron:check:fire:1";
+  let latestSeq = 10;
+  let scheduledAnswer = "";
+  let mixedFire = false;
   const upstream: BrokerFetch = async (url, init) => {
     assert.equal(init.headers.Authorization, "Bearer ghp-owner-token");
     if (url.endsWith("/graphql") && JSON.parse(init.body!).query.startsWith("query")) {
@@ -714,6 +1197,15 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     idempotency: built.idempotency,
     mergeQuestions: {
       ...createMergeQuestionStore(testPgPool()),
+      registeredTurn: async () => questionRun,
+      consumed: (_: unknown, id: string, q: Parameters<typeof mergeClaimKey>[1]) =>
+        built.idempotency.committed(mergeClaimKey(id, q)),
+      bindPost: async (_: unknown, question: unknown, _session: string, _reply: unknown, posts: string[]) => ({
+        question,
+        text: posts.at(-1),
+        seq: 7,
+        boundary: 5,
+      }),
       claim: async (_t: unknown, q: Parameters<typeof mergeClaimKey>[1], _run: unknown, reply: { id: string }) =>
         (await built.idempotency.once(mergeClaimKey(reply.id, q), async () => {})) ? "claimed" : "used",
     },
@@ -755,12 +1247,20 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
         sessionId: id.startsWith("delegated") ? "child" : "dm:U1:git",
         ...(id === worker ? { sessionId: worker } : {}),
         turnUserSeq: 10,
-        status: "running",
+        status: id === scheduledReply ? "done" : "running",
+        result: id === scheduledReply ? { status: "silent" } : null,
+        ...(id === "scheduled" ? { sessionId: fire } : {}),
         leaseToken: superseded ? "reclaimed" : "lease",
         leaseExpiresAt: Date.now() + 10_000,
         createdAt: replyTime,
         request: {
           ...request,
+          ...(id === "scheduled"
+            ? {
+                surface: "cron",
+                origin: { kind: "automation", fire: true, ...(mixedFire ? { mixedAmbientBatch: true } : {}) },
+              }
+            : {}),
           ...(id.endsWith("continuation") ? { text: "yes", approval: { requestId: "log-card", approved: true } } : {}),
           actor: { ...request.actor, id: id === "other-reply" ? "other" : actorId, type: "internal" },
           ...(id === worker
@@ -782,6 +1282,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     },
     config: { resolveSharingPostureDurable: async () => "closed" },
     sessions: {
+      getForParticipant: async () => true,
       get: async (id: string) =>
         id === "s1"
           ? { id, threadRef: claims.threadRef, scopeId: claims.scopeId }
@@ -801,21 +1302,42 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           text: edited ? "wait" : request.text,
           body: { speakerId: speaker },
         };
+        if (!opts.turnId && !opts.beforeSeq && !opts.sinceSeq && !opts.resultsFor)
+          return [{ ...original, seq: latestSeq, createdAt: armedAt + latestSeq - 11 }];
         if (opts.turnId) {
           assert.deepEqual(opts.seqs, [10]);
           return [original];
         }
         if (opts.resultsFor)
           return [
+            ...(questionRun === "status-only"
+              ? [{ kind: "ToolResult", seq: 2, turnId: "question", callId: "earlier", body: { ok: true } }]
+              : []),
             { kind: "ToolResult", seq: 6, turnId: questionRun, callId: "p", body: { ok: true } },
-            { kind: "ToolResult", seq: 8, turnId: questionRun, callId: "c", body: { ok: true } },
+            { kind: "ToolResult", seq: 8, turnId: questionRun, callId: "c", body: { ok: visibleQuestion } },
           ];
         if (opts.sinceSeq && !opts.beforeSeq) {
           if (withdrawOnRead && --withdrawOnRead === 0) queued = "wait";
           return [original, ...later.filter((item) => item.seq > opts.sinceSeq!)];
         }
         return [
-          { kind: "UserMessage", seq: 3, text: "fix the flaky test", body: {} },
+          ...(questionRun === "status-only"
+            ? [
+                {
+                  kind: "ToolCall",
+                  seq: 1,
+                  callId: "earlier",
+                  body: { action: "post", text: "Merge acme/repo#1 after CI?" },
+                },
+                {
+                  kind: "UserMessage",
+                  seq: 3,
+                  turnId: "previous",
+                  text: "yes, merge when green",
+                  body: { speakerId: speaker },
+                },
+              ]
+            : [{ kind: "UserMessage", seq: 3, text: "fix the flaky test", body: {} }]),
           { kind: "UserMessage", seq: 4, text: "A delegated task finished.", hidden: true, body: {} },
           {
             kind: "ToolCall",
@@ -846,6 +1368,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     },
     autoPilotAsk: async (_system: string, prompt: string) => {
       judged.push(prompt);
+      if (removeQuestionAfterJudgment) visibleQuestion = false;
       if (prompt.includes("resolve the list"))
         return { answer: JSON.stringify({ consent: "maybe", reason: "private sample" }), model: "m" };
       if (prompt.includes("get these green and merged") && !prompt.includes("<pending>")) {
@@ -883,6 +1406,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
         return { answer: JSON.stringify({ consent: "ask", reason: "missing disclosure" }), model: "m" };
       if (prompt.includes("only that revision"))
         return { answer: JSON.stringify({ consent: "ask", reason: "revision changed" }), model: "m" };
+      if (scheduledAnswer) return { answer: scheduledAnswer, model: "m" };
       const consent =
         prompt.includes("<merge>acme/repo#1 ") && /<reply>\n(ship it|yes)/.test(prompt) && !prompt.includes("wait");
       return { answer: JSON.stringify({ consent, reason: consent ? "agreed" : "no approval" }), model: "m" };
@@ -904,12 +1428,28 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
       method: "POST",
       url: new URL("https://core.test/v1/credentials/broker"),
       body,
+      deps: {
+        ...deps,
+        crons: {
+          admitWatchWrite: async () => true,
+          get: async () => ({
+            owner: actorId,
+            ownerScopeId: claims.scopeId,
+            sessionRef: claims.threadRef,
+            watchKey: "github.com/acme/repo#1",
+            watchSubmitSha: sha,
+            enabled: true,
+            schedule: { firstFireAt: 15 },
+            createdAt: armedAt,
+            nextFireAt: 15,
+          }),
+        },
+      },
       capability: {
         ...capability,
         runId: capability.runId ?? `r${turn}`,
         ...(capability.chatReplyRunId ? { chatReplyRunId: replyRun ?? `r${turn}` } : {}),
       },
-      deps,
       tenant: testTenant,
       req: { headers: {} },
       res,
@@ -971,6 +1511,69 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   assert.equal((await run()).status, 403);
   assert.equal(writes.length, 0);
   currentBase = reviewedBase;
+  const scheduled = () => run(input, { ...unspoken, runId: "scheduled", threadRef: fire }, scheduledReply);
+  request.text = "yes, merge when green";
+  assert.equal((await scheduled()).status, 403);
+  const delayed = { consent: "delayed", reason: "explicitly after CI" };
+  scheduledAnswer = JSON.stringify({ consent: false, reason: "live only" });
+  assert.equal(
+    ((await scheduled()).response as { reason: string }).reason,
+    "No explicit delayed authorization: live only",
+  );
+  for (scheduledAnswer of [
+    "null",
+    ["```json", JSON.stringify(delayed), "```"].join("\n"),
+    `wait ${JSON.stringify(delayed)}`,
+    JSON.stringify({ ...delayed, hold: true }),
+    JSON.stringify({ ...delayed, reason: "" }),
+  ])
+    assert.equal((await scheduled()).status, 403);
+  assert.equal(writes.length, 0);
+  scheduledAnswer = JSON.stringify(delayed);
+  speaker = "another-participant";
+  const priorCalls = judged.length;
+  assert.equal((await scheduled()).status, 403);
+  assert.equal(judged.length, priorCalls);
+  speaker = actorId;
+  reviewedBase = currentBase = "d".repeat(40);
+  const moved = await scheduled();
+  assert.equal(moved.status, 403);
+  assert.match(JSON.stringify(moved.response), /reviewed revision changed/);
+  assert.equal(judged.length, priorCalls);
+  reviewedBase = currentBase = "a".repeat(40);
+  removeQuestionAfterJudgment = true;
+  const lostQuestion = await scheduled();
+  assert.equal(lostQuestion.status, 403);
+  assert.match((lostQuestion.response as { reason: string }).reason, /visible question or reply changed/);
+  removeQuestionAfterJudgment = false;
+  visibleQuestion = true;
+  mixedFire = true;
+  assert.equal((await scheduled()).status, 403);
+  mixedFire = false;
+  questionRun = "status-only";
+  const repeated = await scheduled();
+  assert.equal(repeated.status, 403);
+  assert.match((repeated.response as { reason: string }).reason, /Ask a fresh merge question/);
+  assert.equal(writes.length, 0);
+  questionRun = "question";
+  for (scheduledReply of ["other-reply", "delegated-other-thread"]) assert.equal((await scheduled()).status, 403);
+  scheduledReply = "watch-reply";
+  latestSeq = 11;
+  assert.equal((await scheduled()).status, 403);
+  latestSeq = 10;
+  queued = request.text;
+  assert.equal((await scheduled()).status, 403);
+  queued = "";
+  controlSignals = [{ ...receipt("approval"), kind: "pending", isApproval: true }];
+  assert.equal((await scheduled()).status, 403);
+  controlSignals = [];
+  assert.equal((await scheduled()).status, 200);
+  assert.deepEqual(writes.pop(), { url: input.url, body: input.body });
+  const beforeReplay = judged.length;
+  assert.equal((await scheduled()).status, 409);
+  assert.equal(judged.length, beforeReplay);
+  scheduledAnswer = "";
+  request.text = "ship it";
   const continuation = { ...claims, runId: "continuation" };
   later = [
     { kind: "UserMessage", seq: 10, text: "A delegated task finished.", hidden: true, body: {} },
@@ -1297,6 +1900,10 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   assert.match(JSON.stringify(waiting.response), /status smoke is PENDING/);
   assert.equal(writes.length, 6);
   smoke = "SUCCESS";
+  scheduledReply = `r${turn}`;
+  const fromStatus = await scheduled();
+  assert.equal(fromStatus.status, 403);
+  assert.equal((fromStatus.response as { reason: string }).reason, (repeated.response as { reason: string }).reason);
   assert.equal((await resume()).status, 200);
   assert.equal((await run(input, handback, `r${turn}`)).status, 409);
   assert.equal((await run(second)).status, 403);

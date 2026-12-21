@@ -44,7 +44,7 @@ import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { Delivery } from "../types.ts";
 import type { DeliveryHead } from "../delivery/delivery-store.ts";
 import { liveRunHoldsDelivery, runDeliveryId, type TurnFlow } from "../surfaces/turn-flow.ts";
-import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
+import { cleanAgentReplyForSlack, slackPostText } from "./messaging.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
 import { slackErrorCode } from "./payloads.ts";
 import { SLACK_DELIVERY_CLAIM_MS } from "./delivery-jobs.ts";
@@ -261,7 +261,7 @@ export function createSlackDeliverer(deps: {
           }
           if (d.destination.delete) return deleteOwnMessage(client, d, channel, d.destination.delete.messageTs);
           if (d.destination.edit) {
-            const text = toSlackMrkdwn(stripSlackDirectives(d.text));
+            const text = slackPostText(d.text);
             if (!text.trim()) {
               console.error(`[slack-plugin] delivery ${d.id} edit skipped: no text left to write`);
               return undefined;
@@ -304,7 +304,7 @@ export function createSlackDeliverer(deps: {
               editRef = placeholder.ts;
             }
           }
-          let text = toSlackMrkdwn(runId ? cleanAgentReplyForSlack(d.text).text : stripSlackDirectives(d.text));
+          let text = runId ? toSlackMrkdwn(cleanAgentReplyForSlack(d.text).text) : slackPostText(d.text);
           const replayAttachments = async (root?: string): Promise<void> => {
             if (!d.attachments?.length) return;
             try {

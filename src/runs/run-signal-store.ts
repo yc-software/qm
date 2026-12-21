@@ -2,6 +2,12 @@ import type { ClientToolResult, StopScope, TurnRequest, TurnResult } from "../ty
 import { swallowAs } from "../util/errors.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { ClaimedRow } from "../tenants/claim.ts";
+import type { Cron } from "../triggers/types.ts";
+
+export type ChatInputSelector =
+  { kind: "live"; completed: Record<string, number> } | { kind: "watch"; cron: Cron; since: number };
+
+export const SIGNAL_RETENTION_MS = 7 * 24 * 60 * 60_000;
 
 type RunSignalKind = "abort" | "steer" | "client_result";
 
@@ -76,7 +82,7 @@ export interface RunSignalStore {
     tenant: Tenant,
     runIds: string[],
     threadRefs: string[],
-    completed?: Record<string, number>,
+    selector?: ChatInputSelector,
   ): Promise<ChatInput[]>;
   pendingRuns(): Promise<ClaimedRow[]>;
   prune(olderThanMs: number): Promise<void>;

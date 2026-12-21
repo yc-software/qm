@@ -1,3 +1,4 @@
+import { toSlackMrkdwn } from "./mrkdwn.ts";
 import { extractPrivateContinuation } from "./external-access.ts";
 import {
   type ReactionDirective,
@@ -34,7 +35,11 @@ export function cleanAgentReplyForSlack(text: string): { text: string; reactions
   return { text: extractPrivateContinuation(extracted.text).text, reactions: extracted.reactions };
 }
 
-export function stripSlackDirectives(text: string): string {
+export function slackPostText(text: string) {
+  return toSlackMrkdwn(stripSlackDirectives(text));
+}
+
+function stripSlackDirectives(text: string): string {
   return extractPrivateContinuation(stripReactionDirectives(text)).text;
 }
 

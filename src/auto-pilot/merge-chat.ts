@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { answersPersonInChat, isSessionTurn, runStarter } from "../core/turn-origin.ts";
 import { samePerson } from "../directory/person.ts";
-import type { ChatInput, RunSignalStore } from "../runs/run-signal-store.ts";
+import type { ChatInput, ChatInputSelector, RunSignalStore } from "../runs/run-signal-store.ts";
 import type { Run } from "../runs/run-store.ts";
 import { isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
 import { visibleMessages } from "../sessions/session-share.ts";
@@ -15,6 +15,8 @@ const spoke = (item: Item): boolean => isUserItem(item) && !isHidden(item) && !i
 export async function chatBefore(
   sessions: Pick<SessionStore, "getByThread" | "getItems">,
   { sessionId, id, turnUserSeq }: Pick<Run, "sessionId" | "id" | "turnUserSeq">,
+  renderPost: (text: string) => string = (text) => text,
+  registeredTurn?: string,
 ) {
   if (turnUserSeq == null) return { why: "the reply has no recorded turn boundary" } as const;
   const session = await sessions.getByThread(sessionId);
@@ -36,7 +38,9 @@ export async function chatBefore(
     const page = await sessions.getItems(session.id, { sinceSeq, beforeSeq, limit: CHAT_PAGE, messagesOnly: "chat" });
     const startSeq = page.length === CHAT_PAGE ? page[0]!.seq : sinceSeq;
     let shown = await include(page);
-    const questionRunId = shown.findLast((message) => message.role === "assistant")?.turnId;
+    const questionRunId = shown.findLast(
+      (message) => message.role === "assistant" && (!registeredTurn || message.turnId === registeredTurn),
+    )?.turnId;
     if (questionRunId) {
       if (startSeq > 0) {
         const earlier = await sessions.getItems(session.id, {
@@ -49,11 +53,14 @@ export async function chatBefore(
       const start = shown.findIndex((message) => message.turnId === questionRunId && message.role === "assistant");
       if (start < 0) return { why: "the question disappeared when reading the full turn" } as const;
       const context = shown.slice(start);
-      const text = context
-        .map((message) => `${message.role === "assistant" ? "QM" : "Person"}: ${message.text}`)
-        .join("\n\n");
+      const lines = context.map((message) => ({
+        seq: message.seq,
+        role: message.role,
+        text: message.role === "assistant" ? `QM: ${renderPost(message.text)}` : `Person: ${message.text}`,
+      }));
       return {
-        text,
+        lines,
+        text: lines.map((line) => line.text).join("\n\n"),
         questionRunId,
         posts: context
           .slice(context.findLastIndex((m) => m.role === "user") + 1)
@@ -62,7 +69,8 @@ export async function chatBefore(
         reply,
       };
     }
-    if (!startSeq) return { why: "no visible merge question or status precedes the reply" } as const;
+    if (!startSeq || (registeredTurn && page.some(isUserItem)))
+      return { why: "no visible merge question or status precedes the reply" } as const;
     beforeSeq = startSeq;
     if (!page.length) span *= 2;
   }
@@ -94,9 +102,17 @@ export async function followUps(
   { sessionId, reply }: { sessionId: string; reply: Item },
   run: Run,
   replied: Run,
-  signal?: AbortSignal,
+  {
+    signal,
+    phase,
+    watch,
+  }: {
+    signal?: AbortSignal;
+    phase?: "judge" | "claim";
+    watch?: Extract<ChatInputSelector, { kind: "watch" }> | undefined;
+  } = {},
 ): Promise<
-  | { evidence: Reply[]; inputs: ChatInput[]; lastUserItem: Item; completed: Record<string, number> }
+  | { evidence: Reply[]; inputs: ChatInput[]; lastUserItem: Item; selector: ChatInputSelector }
   | { why: string; stopped?: true }
 > {
   const { actor, conversation, text } = replied.request;
@@ -133,12 +149,29 @@ export async function followUps(
     return { why: "the recorded reply does not match the person's original message" };
   const runIds = [replied.id, run.id],
     threadRefs = [replied.sessionId, run.sessionId];
+  if (watch) {
+    if (later.length || lastUserItem?.seq !== original.seq) return { why: "the original reply has follow-ups" };
+    const selector = { ...watch, since: Math.min(watch.since, replied.createdAt) };
+    const inputs = phase === "claim" ? [] : await signals.chatSignals(tenant, runIds, threadRefs, selector);
+    const interruption = inputs[0];
+    if (interruption)
+      return {
+        why: `the watch conversation was interrupted by ${interruption.kind} input at ${interruption.createdAt}`,
+      };
+    return {
+      evidence: [{ id: original.turnId, text: original.text, confirmed: true }],
+      inputs,
+      lastUserItem: original,
+      selector,
+    };
+  }
   const recorded = later.filter((item) => item.kind === "SteeringMessage");
   const turns = later.filter((item) => item.kind === "UserMessage");
   const byTurn = new Map(turns.map((item) => [item.turnId, item]));
   if (byTurn.has(null) || byTurn.size !== turns.length) return { why: "a later turn has ambiguous messages" };
   const completed = Object.fromEntries(turns.map((item) => [item.turnId, item.seq]));
-  const inputs = await signals.chatSignals(tenant, runIds, threadRefs, completed);
+  const selector: ChatInputSelector = { kind: "live", completed };
+  const inputs = await signals.chatSignals(tenant, runIds, threadRefs, selector);
   const replies: (Reply & { at: number; queue: bigint | null })[] = [];
   let index = 0;
   let lastRecordedAt = 0;
@@ -237,5 +270,5 @@ export async function followUps(
   );
   replies.unshift({ id: original.turnId, text: original.text, at: replied.createdAt, confirmed: true, queue: null });
   const evidence = replies.map(({ id, text, confirmed }) => ({ id, text, confirmed }));
-  return { evidence, inputs, lastUserItem: lastUserItem!, completed };
+  return { evidence, inputs, lastUserItem: lastUserItem!, selector };
 }
