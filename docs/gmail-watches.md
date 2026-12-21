@@ -13,7 +13,9 @@ Apply the database migration and deploy core, the portal and workers before rout
 
 ## Failed checks
 
-A successful check clears `lastError`. The [watch checker](../src/triggers/gmail.ts) keeps the redacted diagnostic in the owner's error log. It uses `MAX_PROVIDER_ERROR_BODY_CHARS` (4,000) to keep a 200-row page of repeated failures manageable. In a test with a synthetic 503 and 62,899 bytes of diagnostic data, the page went from 12.2 MiB to 0.8 MiB. The log marks how much it cut. When external error reporting is enabled, it also receives the original exception.
+A successful check clears `lastError`. The [watch checker](../src/triggers/gmail.ts) still keeps a redacted copy in the owner's error log. It reuses the provider library's `MAX_PROVIDER_ERROR_BODY_CHARS` (4,000) to limit how much one recurring failure can add to an error page. Truncation is marked with the number of omitted characters.
+
+Sizing test, not a typical response: with external reporting off, we serialized 200 copies of the same error row as JSON. For a synthetic 503 with 62,899 bytes of diagnostic data, the page was 12,769,012 bytes without the limit and 839,212 bytes with it.
 
 ## Agent API
 
