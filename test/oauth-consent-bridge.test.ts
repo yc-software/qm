@@ -417,6 +417,8 @@ test("persona credential cards cover the audience at approval and replay", async
         replay: () => sendApproved(built.inProcessApi, cap, action, signOff.approve(run, action)),
       };
     };
+    const expired = await built.keychain!.save({ ownerId: actorId, service: "expired", secret: "test", expiresAt: 1 });
+    assert.equal((await send("POST", "credentials", { credentialId: expired.id })).status, 410);
     const attach = () => send("POST", "credentials", { credentialId: cred.id }).then(card);
     const pending = await attach();
     assert.match(pending.summary, /Anyone .*#consent.*github.*Ops/);

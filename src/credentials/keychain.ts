@@ -422,6 +422,7 @@ export interface Keychain extends ServiceCredentialStore, ConnectorTokenStore {
   readOwnSecret(ownerId: string, credentialId: string): Promise<string | null>;
   remove(ownerId: string, id: string): Promise<boolean>;
 
+  grantableCredential(ownerId: string, credentialId: string): Promise<KeychainCredentialMeta>;
   createGrant(input: CreateGrantInput): Promise<KeychainGrant>;
   grantConnectorToScope(input: {
     host: string;
@@ -1185,22 +1186,27 @@ export function createKeychain(deps: {
     };
   }
 
-  async function mintGrant(input: CreateGrantInput): Promise<KeychainGrant> {
-    const cred = await deps.creds.get(input.credentialId);
+  async function grantableCredential(ownerId: string, credentialId: string): Promise<KeychainCredentialMeta> {
+    const cred = await deps.creds.get(credentialId);
     if (!cred) throw new KeychainError(404, "unknown credential");
     if (cred.kind === "broker") {
       throw new KeychainError(400, "broker credentials are org-owned and used via the credential broker, not grants");
     }
-    if (!samePerson(cred.ownerId, input.ownerId)) {
+    if (!samePerson(cred.ownerId, ownerId)) {
       throw new KeychainError(
         403,
         "only the credential's owner can grant it — and only on a turn the owner themself sent",
       );
     }
+    if (!cred.managed && credExpired(cred, now())) throw new KeychainError(410, "credential is expired");
+    return toMeta(cred);
+  }
+
+  async function mintGrant(input: CreateGrantInput): Promise<KeychainGrant> {
+    const cred = await grantableCredential(input.ownerId, input.credentialId);
     const purpose = input.purpose.trim();
     if (!purpose) throw new KeychainError(400, "purpose required — record the owner's approval verbatim");
     const t = now();
-    if (!cred.managed && credExpired(cred, t)) throw new KeychainError(410, "credential is expired");
     const grant: KeychainGrant = {
       id: input.askId
         ? hashId([cred.id, "ask", input.askId])
@@ -1375,6 +1381,7 @@ export function createKeychain(deps: {
       return true;
     },
 
+    grantableCredential,
     createGrant: mintGrant,
 
     async grantConnectorToScope({ host, principalId, accountType, audienceScopeId, purpose }) {

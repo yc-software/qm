@@ -2,7 +2,6 @@ import { sendJson } from "../http.ts";
 import { errMessage } from "../../util/errors.ts";
 import { audit, isObj, isOrgAdmin, orgScope, requirePersonAuthority } from "./shared.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
-import { samePerson } from "../../directory/person.ts";
 import { selfReadAudience } from "../../auth/self-read-audience.ts";
 import { ownPersonaId, type PersonaResult } from "../../personas/persona-service.ts";
 import { emojiImageUrl, type Icon } from "../../util/icon.ts";
@@ -450,9 +449,7 @@ async function attachCredential(ctx: ApiCtx): Promise<void> {
       if (current.status !== "ok") return respond(ctx, current, "credential");
       const { name, access } = current.value;
       if (!ctx.deps.keychain) return respond(ctx, { status: "invalid", message: "keychain unavailable" }, "credential");
-      const cred = await ctx.deps.keychain.getCredential(credentialId);
-      if (!cred) return respond(ctx, { status: "not_found" }, "credential");
-      if (!samePerson(cred.ownerId, principalId)) return respond(ctx, { status: "forbidden" }, "credential");
+      const cred = await ctx.deps.keychain.grantableCredential(principalId, credentialId);
       if (!(await approveCredentialExposure(ctx, principalId, name, access, [cred]))) return;
     }
     const result = await personas.attachCredential(principalId, id, credentialId);
