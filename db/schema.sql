@@ -1383,7 +1383,7 @@ CREATE FUNCTION public.claim_watchers(route text, after_tenant uuid, after_id te
     AS $$ SELECT tenant_id, id FROM watchers WHERE json->>'enabled' = 'true'
         AND tenant_id IN (SELECT qm_serving_tenants())
         AND CASE WHEN route IS NULL THEN (json->>'nextCheckAt')::bigint <= extract(epoch FROM now()) * 1000
-                 ELSE lower(json->>'route') = lower(route) AND json->>'route' = route END
+                 ELSE json->>'route' = route END
         AND (after_tenant IS NULL OR (tenant_id, id) > (after_tenant, after_id))
         ORDER BY tenant_id, id LIMIT page_size $$;
 
@@ -4714,7 +4714,7 @@ CREATE INDEX watchers_due ON public.watchers USING btree ((((json ->> 'nextCheck
 
 CREATE INDEX watchers_owner ON public.watchers USING btree (tenant_id, lower((json ->> 'ownerScopeId'::text)));
 
-CREATE INDEX watchers_route ON public.watchers USING btree (lower((json ->> 'route'::text)), tenant_id);
+CREATE INDEX watchers_route ON public.watchers USING btree (((json ->> 'route'::text)), tenant_id, id) WHERE ((json ->> 'enabled'::text) = 'true'::text);
 
 CREATE INDEX webhooks_inbound_id ON public.webhooks USING btree (id);
 
@@ -6094,4 +6094,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0066-b
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0067-participants-tenant-principal', 'b5e93bdf96326931ea29a2fa203a824f51baf11276e3eb44601b101444177bfa');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0068-session-counts', '26f8b75e1792e2a6e0505e6d88492f2b250a115fd2f95d4a62a7d7d8e9b4cbcd');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0069-backfill-session-counts', 'c3f7a184315d39ffe29a8a7913685735cd66815739052c4c2a93666aca2d0329');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0070-watchers', '1f9b86f7b1d7513f4c1905475eb63cf26cb76b47d4446c05b82c21f398c94be1');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0070-watchers', '54708f4d4337d1611c604f3bd2e9ad866a69074f65a1998b8134b2896c39423d');

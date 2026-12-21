@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import { WEBHOOK_PUSH } from "../../../plugins/chassis/src/push-routes.ts";
 import type { Webhook } from "../../triggers/types.ts";
 import { WEBHOOK_SCHEMES } from "../../webhooks/verifiers.ts";
 import type { CreateWebhookInput, WebhookPatch } from "../../webhooks/webhook-store.ts";
@@ -232,7 +231,8 @@ const enableWebhook = (ctx: ApiCtx): Promise<void> => setWebhookEnabled(ctx, tru
 
 export const webhookRawRoutes: ReadonlyArray<Route<BaseCtx>> = [
   {
-    ...WEBHOOK_PUSH,
+    method: "POST",
+    path: "/v1/webhooks/incoming/:id",
     auth: "public",
     tenant: { by: "webhook", key: (params) => params.id },
     handle: incomingWebhook,

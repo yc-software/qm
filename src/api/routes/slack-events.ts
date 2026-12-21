@@ -1,5 +1,4 @@
 import { request } from "node:http";
-import { SLACK_PUSH, SLACK_APP_PUSH } from "../../../plugins/chassis/src/push-routes.ts";
 import { sendJson } from "../http.ts";
 import { relayStream } from "../../../plugins/chassis/src/http.ts";
 import { proxyHeaders } from "../../util/http-proxy.ts";
@@ -61,6 +60,6 @@ async function handleSlackAppEvents(ctx: BaseCtx): Promise<void> {
 }
 
 export const slackEventRawRoutes: ReadonlyArray<Route<BaseCtx>> = [
-  { ...SLACK_PUSH, auth: "public", handle: proxySlackEvents },
-  { ...SLACK_APP_PUSH, auth: "public", handle: handleSlackAppEvents },
+  { method: "POST", path: "/slack/events", auth: "public", handle: proxySlackEvents },
+  { method: "POST", path: "/slack/events/app/:target", auth: "public", handle: handleSlackAppEvents },
 ];

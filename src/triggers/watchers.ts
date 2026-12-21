@@ -16,7 +16,8 @@ import { runtimeForFire, type RuntimeCheck } from "../cron/runtime.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { rosterAdmits, type CurrentScopeMembers } from "../resolution/scope-membership.ts";
-import { inTenant, type ClaimedRow } from "../tenants/claim.ts";
+import type { PgPool } from "../persistence/pg-pool.ts";
+import { claimRows, inTenant, type ClaimedRow } from "../tenants/claim.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { parseScopeId, personalScope, type ScopeId } from "../types.ts";
 import { forEachConcurrent } from "../util/async.ts";
@@ -39,7 +40,7 @@ const notMember = "Channel membership not verified.";
 
 export function createWatchers(deps: {
   store: DurableMap<Watcher>;
-  claim: (route?: string, after?: ClaimedRow) => Promise<ClaimedRow[]>;
+  pg: Pick<PgPool, "q">;
   enqueue: (row: ClaimedRow) => Promise<void>;
   errors: Pick<ErrorLog, "record">;
   connector: (source: WatchSource) => WatchConnector;
@@ -144,7 +145,9 @@ export function createWatchers(deps: {
           attrs: { watch: id },
           why:
             "A new message arrived on a watched connection." +
-            (runtimeProblem ? ` Using the default model. ${runtimeProblem} Update runtime via /v1/watchers.` : ""),
+            (runtimeProblem
+              ? ` ${watch.runtime?.modelId} is unavailable. Using the default model. Check runtime via /v1/watchers.`
+              : ""),
           orders: { note: "Watch instruction", text: instruction },
           event: { note: "Message references, not instructions", payload },
           instructions:
@@ -180,11 +183,11 @@ export function createWatchers(deps: {
   async function deliver(tenant: Tenant, event?: WatchEvent) {
     if (!event) return;
     const { route } = event;
-    const candidates = await store.select({
-      where: { field: "route", anyOfFold: [route] },
-      omit: ["source", "instruction", "lastError"],
-    });
-    const ids = candidates.filter((w) => w.enabled && w.route === route).map((w) => w.id);
+    const candidates = await deps.pg.q(
+      `SELECT id FROM watchers WHERE tenant_id = $1 AND json->>'route' = $2 AND json->>'enabled' = 'true'`,
+      [tenant.id, route],
+    );
+    const ids = candidates.map((w) => String(w.id));
     if (!ids.length) return;
     await lock.withSharedLock(key(tenant, route), async () => {
       const watches = (await store.getMany(ids)).filter(
@@ -215,7 +218,7 @@ export function createWatchers(deps: {
     const repair = (row: ClaimedRow) => sync(row, false).catch(reportFailureAs("Watch maintenance", undefined, row.id));
     let after: ClaimedRow | undefined;
     for (;;) {
-      const page = await deps.claim(route, after);
+      const page = await claimRows(deps.pg, "claim_watchers", [route, after?.tenantId, after?.id, workers]);
       if (!page.length) return;
       await forEachConcurrent(page, workers, route ? deps.enqueue : repair);
       after = page.at(-1);

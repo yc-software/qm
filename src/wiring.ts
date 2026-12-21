@@ -370,7 +370,7 @@ import {
 import { createControlService } from "./api/control-service.ts";
 import { createPostgresRunStore } from "./runs/postgres-run-store.ts";
 import { ambientTenant, boundTenant, type Tenant, withTenant } from "./tenants/context.ts";
-import { claimRows, claimThenBind } from "./tenants/claim.ts";
+import { claimThenBind } from "./tenants/claim.ts";
 import { expireStaleApprovals } from "./core/approval-requester.ts";
 import type { RunSignalStore } from "./runs/run-signal-store.ts";
 import { createPostgresRunSignalStore } from "./runs/postgres-run-signal-store.ts";
@@ -2601,9 +2601,8 @@ export function buildApp(
   });
   const watchers = createWatchers({
     workers: config.workers,
-    store: artifactMap<Watcher>("watchers", ["route"]),
-    claim: (route, after) =>
-      claimRows(pgArtifactMap.pool, "claim_watchers", [route, after?.tenantId, after?.id, config.workers]),
+    store: artifactMap<Watcher>("watchers"),
+    pg: pgArtifactMap.pool,
     enqueue: jobQueue.enqueueCheck,
     errors,
     completeMembers,
