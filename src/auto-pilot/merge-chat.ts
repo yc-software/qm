@@ -16,7 +16,7 @@ export async function chatBefore(
   sessions: Pick<SessionStore, "getByThread" | "getItems">,
   { sessionId, id, turnUserSeq }: Pick<Run, "sessionId" | "id" | "turnUserSeq">,
   renderPost: (text: string) => string = (text) => text,
-  registeredTurn?: string,
+  registeredTurn?: { id: string; start: number },
 ) {
   if (turnUserSeq == null) return { why: "the reply has no recorded turn boundary" } as const;
   const session = await sessions.getByThread(sessionId);
@@ -25,7 +25,7 @@ export async function chatBefore(
   if (!reply || !spoke(reply)) return { why: "the original reply is not a visible personal message" } as const;
   const items: Item[] = [];
   const include = async (page: Item[]) => {
-    const resultsFor = page.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : []));
+    const resultsFor = [...new Set(page.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : [])))];
     const results = resultsFor.length
       ? await sessions.getItems(session.id, { resultsFor, sinceSeq: page[0]!.seq, beforeSeq: reply.seq })
       : [];
@@ -34,15 +34,20 @@ export async function chatBefore(
     return visibleMessages(items);
   };
   for (let beforeSeq = reply.seq, span = CHAT_PAGE; ;) {
-    const sinceSeq = Math.max(0, beforeSeq - span);
-    const page = await sessions.getItems(session.id, { sinceSeq, beforeSeq, limit: CHAT_PAGE, messagesOnly: "chat" });
+    const sinceSeq = registeredTurn?.start ?? Math.max(0, beforeSeq - span);
+    const page = await sessions.getItems(session.id, {
+      sinceSeq,
+      beforeSeq,
+      ...(registeredTurn ? {} : { limit: CHAT_PAGE }),
+      messagesOnly: "chat",
+    });
     const startSeq = page.length === CHAT_PAGE ? page[0]!.seq : sinceSeq;
     let shown = await include(page);
     const questionRunId = shown.findLast(
-      (message) => message.role === "assistant" && (!registeredTurn || message.turnId === registeredTurn),
+      (message) => message.role === "assistant" && (!registeredTurn || message.turnId === registeredTurn.id),
     )?.turnId;
     if (questionRunId) {
-      if (startSeq > 0) {
+      if (!registeredTurn && startSeq > 0) {
         const earlier = await sessions.getItems(session.id, {
           turnId: questionRunId,
           beforeSeq: startSeq,
@@ -69,8 +74,7 @@ export async function chatBefore(
         reply,
       };
     }
-    if (!startSeq || (registeredTurn && page.some(isUserItem)))
-      return { why: "no visible merge question or status precedes the reply" } as const;
+    if (!startSeq || registeredTurn) return { why: "no visible merge question or status precedes the reply" } as const;
     beforeSeq = startSeq;
     if (!page.length) span *= 2;
   }

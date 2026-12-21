@@ -62,6 +62,11 @@ async function judgeMergeConsent(
           context.scheduled
             ? scheduledConsent.targetRule
             : "Resolve “it” from the last unambiguous PR or commit QM mentioned in that turn, including a separate post before the question.",
+        ).replace(
+          "{permissionRule}",
+          context.scheduled
+            ? "Require explicit authorization for a later submission of the exact reviewed revision. Refuse live-only approval, permission limited to another revision, or any uncertainty."
+            : `Approve now when QM's last message asked about merging that PR, nothing since withdrew it, and the reply agrees in any wording: "yes", "approve it", "ship it", "lgtm, go ahead", a thumbs-up. When the reply is short or loose, make the call from the context as a careful colleague would. Approval covers routine reviewed revisions of this PR unless the question or person limits it. An independent comparison checks the patches; decide only what the person authorized. If the head changed, ask again for commit-specific approval or uncertain scope. A head named for context alone isn't a restriction.`,
         ) +
         (context.scheduled
           ? scheduledConsent.prompt

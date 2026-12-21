@@ -619,10 +619,26 @@ test("a submission claim checks the transcript, queue, lease and question in the
       `UPDATE deliveries SET created_at=$3,delivered_at=$3,recipient_thread_ref='dm:D2' WHERE tenant_id=$1 AND id=$2`,
       [testTenant.id, standalone.id, ackAt],
     );
-    assert.equal(typeof (await bind("Merge it?")), "string");
+    assert.equal(
+      await questions.bindPost(testTenant, recorded, sessionId, { ...run, turnUserSeq: last.seq }, ["Merge it?"]),
+      "there is no unique verified delivery for this question",
+    );
     assert.deepEqual(await scheduled(first), { hold: "the delivered question changed or is no longer verifiable" });
     await db.q("DELETE FROM deliveries WHERE tenant_id=$1 AND id=$2", [testTenant.id, standalone.id]);
   }
+  const unrelated = "other-person@example.test";
+  for (const id of [unrelated, actor.id]) await built.users.record({ id, source: "turn", at: Date.now() });
+  const otherCard = await built.deliveries.enqueue({
+    destination: { type: "principal", target: unrelated, commandApprovalId: randomUUID() },
+    text: "card",
+    idempotencyKey: randomUUID(),
+  });
+  await db.q("UPDATE deliveries SET created_at=$3 WHERE tenant_id=$1 AND id=$2", [testTenant.id, otherCard.id, ackAt]);
+  assert.deepEqual(
+    await questions.bindPost(testTenant, recorded, sessionId, { ...run, turnUserSeq: last.seq }, ["Merge it?"]),
+    web,
+  );
+  await db.q("DELETE FROM deliveries WHERE tenant_id=$1 AND id=$2", [testTenant.id, otherCard.id]);
   const result = (await runs.get(prior.id))!.result;
   for (const extra of [
     { stopped: true },
@@ -781,17 +797,21 @@ test("scheduled Slack questions require the original delivery through the claim"
     { kind: "ToolCall", callId: "dm", body: { action: "reach", recipient: "alias", bytes: 6 } },
     { kind: "ToolResult", callId: "dm", body: { action: "reach", ok: true, deliveryId: dm.id } },
     { kind: "ToolCall", callId: "reach", body: { action: "reach", participants: ["a", "b"], bytes: 6, files: 1 } },
-    { kind: "ToolResult", callId: "reach", body: { ok: true, deliveryId: reach.id, files: [fileMeta] } },
+    {
+      kind: "ToolResult",
+      callId: "reach",
+      body: { action: "reach", ok: true, deliveryId: reach.id, files: [fileMeta] },
+    },
   ]);
   await sessions.appendMany({ sessionId, turnId: run.id }, [
     { kind: "ToolResult", callId: "invalid", isError: true, body: { action: "post", error: "post_cannot_address" } },
     { kind: "ToolCall", callId: "q", body: { action: "post", text } },
-    { kind: "ToolResult", callId: "q", body: { ok: true, deliveryId: delivery.id } },
+    { kind: "ToolResult", callId: "q", body: { action: "post", ok: true, deliveryId: delivery.id } },
     { kind: "AgentMessage", text: "Suppressed", body: {} },
     { kind: "ToolCall", callId: "edit", body: { action: "edit", ref: "1.4" } },
     { kind: "ToolCall", callId: "delete", body: { action: "delete", ref: "1.6" } },
     { kind: "ToolCall", callId: "away", body: { action: "post", text: away.text } },
-    { kind: "ToolResult", callId: "away", body: { ok: true, deliveryId: away.id } },
+    { kind: "ToolResult", callId: "away", body: { action: "post", ok: true, deliveryId: away.id } },
   ]);
   await runs.complete(run.id, processing.leaseToken, { status: "silent", sessionId });
   const card = { type: "principal", target: actor.id, keychainAskId: randomUUID() };
@@ -807,7 +827,9 @@ test("scheduled Slack questions require the original delivery through the claim"
   );
   const { live, original } = await finish(reply.id, last.seq);
   const db = pool.forTenant(testTenant);
-  assert.equal(await questions.registeredTurn(testTenant, sessionId, last.seq), run.id);
+  const registration = await questions.registeredTurn(testTenant, sessionId, last.seq);
+  assert.equal(registration?.id, run.id);
+  assert.ok(registration.start < last.seq);
   const registered = await questions.matches(testTenant, q, reply.createdAt);
   assert.ok(registered && typeof registered !== "string");
   const bind = (q = registered, turnUserSeq = last.seq) =>
@@ -1046,7 +1068,7 @@ test("reassess a shared instruction once per age and ask when the PR set changes
   assert.equal(calls, 3);
 });
 
-test("a split merge question keeps the scope stated before a long tool run", async () => {
+test("a split merge question keeps the scope stated before a long tool run", async (t) => {
   const {
     built: { sessions },
     sessionId,
@@ -1067,6 +1089,13 @@ test("a split merge question keeps the scope stated before a long tool run", asy
   const reply = await sessions.append({ sessionId, turnId: id }, { kind: "UserMessage", text: "yes", body: {} });
   const chat = await chatBefore(sessions, { id, sessionId: thread, turnUserSeq: reply.seq });
   assert.equal(chat?.text, "QM: Only this revision.\n\nPerson: Understood.\n\nQM: Merge it?");
+  const queries = t.mock.method(sessions, "getItems");
+  const registered = await chatBefore(sessions, { id, sessionId: thread, turnUserSeq: reply.seq }, undefined, {
+    id: turnId,
+    start: 0,
+  });
+  assert.deepEqual(registered, chat);
+  assert.equal(queries.mock.callCount(), 3);
 });
 
 test("chat consent follows one PR through reviewed fixes, using the approver's own credential", async () => {
@@ -1197,7 +1226,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     idempotency: built.idempotency,
     mergeQuestions: {
       ...createMergeQuestionStore(testPgPool()),
-      registeredTurn: async () => questionRun,
+      registeredTurn: async () => ({ id: questionRun, start: 0 }),
       consumed: (_: unknown, id: string, q: Parameters<typeof mergeClaimKey>[1]) =>
         built.idempotency.committed(mergeClaimKey(id, q)),
       bindPost: async (_: unknown, question: unknown, _session: string, _reply: unknown, posts: string[]) => ({

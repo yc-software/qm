@@ -1,4 +1,4 @@
-import { chatInputs } from "../runs/postgres-run-signal-store.ts";
+import { chatInputs } from "./chat-inputs.ts";
 import { questionReceipt, singleSlackPost } from "./question-receipt.ts";
 import { completedWatchReply, watchDeadline } from "./watch-submission.ts";
 import type { ChatInput, ChatInputSelector } from "../runs/run-signal-store.ts";
@@ -60,7 +60,7 @@ export function createMergeQuestionStore(pg: PgPool) {
     matches,
     async registeredTurn(tenant: Tenant, session: string, replySeq: number) {
       const [row] = await pg.forTenant(tenant).q(
-        `SELECT i.turn_id FROM items i
+        `SELECT i.turn_id, (SELECT min(first.seq)::float8 FROM items first WHERE first.tenant_id=$1 AND first.session_id=$2 AND first.turn_id=i.turn_id) AS start FROM items i
         JOIN idempotency q ON q.tenant_id=i.tenant_id AND q.id='chat-pr-question:'||i.turn_id::text
         WHERE i.tenant_id=$1 AND i.session_id=$2 AND i.seq<$3
           AND i.seq>COALESCE((SELECT MAX(seq) FROM items WHERE tenant_id=$1 AND session_id=$2 AND seq<$3 AND kind IN ${USER_KINDS}),-1)
@@ -68,7 +68,9 @@ export function createMergeQuestionStore(pg: PgPool) {
         ORDER BY i.seq DESC LIMIT 1`,
         [tenant.id, session, replySeq],
       );
-      return typeof row?.turn_id === "string" ? row.turn_id : undefined;
+      return typeof row?.turn_id === "string" && typeof row.start === "number" && Number.isSafeInteger(row.start)
+        ? { id: row.turn_id, start: row.start }
+        : undefined;
     },
     async consumed(tenant: Tenant, replyId: string, question: MergeQuestion) {
       const rows = await pg

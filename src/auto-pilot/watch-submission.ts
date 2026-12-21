@@ -6,7 +6,7 @@ import { samePerson } from "../directory/person.ts";
 import { typedBy } from "../sessions/items.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Cron } from "../triggers/types.ts";
-import { SIGNAL_RETENTION_MS, type ChatInput } from "../runs/run-signal-store.ts";
+import { SIGNAL_RETENTION_MS } from "../runs/run-signal-store.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import { liveBrokerRun } from "./broker-chat-run.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -75,13 +75,6 @@ export function watchReplyHold(watch: WatchOrigin, live: Run, original: Run) {
   if (original.turnUserSeq !== watch.latestSeq) return "the latest message is not the original reply";
 }
 
-function inputHold(inputs: ChatInput[], since: number) {
-  for (const input of inputs) {
-    if (input.pending) return "the watch conversation has pending input";
-    if (input.createdAt >= since) return "The original conversation has new instructions. Reassess in live chat.";
-  }
-}
-
 export function watchDeadline(cron: Cron, since: number) {
   return Math.min(since + SIGNAL_RETENTION_MS, cron.schedule.until ?? Infinity);
 }
@@ -119,12 +112,15 @@ export async function watchSubmissionHold(
   if (!(latest.createdAt < cron.createdAt))
     return "The original conversation has new instructions. Reassess in live chat.";
   if (!needsConsent) {
-    const inputs = await signals.chatSignals(tenant, [live.id], [cron.sessionRef, actor.threadRef], {
+    const [input] = await signals.chatSignals(tenant, [live.id], [cron.sessionRef, actor.threadRef], {
       kind: "watch",
       cron,
       since: cron.createdAt,
     });
-    return inputHold(inputs, cron.createdAt) ?? true;
+    if (!input) return true;
+    return input.pending
+      ? "the watch conversation has pending input"
+      : "The original conversation has new instructions. Reassess in live chat.";
   }
   if (!actor.personAuthority || actor.botActor || actor.externalSlack || actor.chatReplyRunId)
     return "Only the owner's scheduled check can recheck a personal reply.";

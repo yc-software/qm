@@ -45,7 +45,7 @@ export const questionReceipt = `(
     JOIN unique_calls u ON u.call_id=p.call_id
     WHERE t.is_error IS NOT TRUE
       AND t.body @> '{"ok":true}' AND NOT (t.body ? 'interrupted')
-      AND (NOT (t.body ? 'action') OR t.body->>'action'=p.body->>'action')
+      AND t.body->>'action'=p.body->>'action'
       AND (d.text=p.text OR p.body->>'action'='reach')
       AND ((d.attachments IS NULL AND NOT (p.body ? 'files') AND NOT (t.body ? 'files')) OR
         (p.body->>'action'='reach' AND NOT (d.destination @> '{"broadcast":true}')
@@ -81,8 +81,7 @@ export const questionReceipt = `(
         AND NOT (t.is_error IS TRUE AND t.body IN (SELECT value FROM jsonb_array_elements('${JSON.stringify(rejectedBeforeSend).replaceAll("'", "''")}'::jsonb)))
         AND NOT EXISTS (SELECT 1 FROM transcript a JOIN unique_calls u ON u.call_id=a.call_id
           WHERE a.kind='ToolCall' AND a.turn_id=t.turn_id AND a.call_id=t.call_id AND a.seq<t.seq
-            AND (a.body->>'action'=t.body->>'action' OR (NOT (t.body ? 'action') AND EXISTS (
-              SELECT 1 FROM confirmed c WHERE c.seq=a.seq AND c.result=t.seq))))
+            AND a.body->>'action'=t.body->>'action')
     )
     AND NOT EXISTS (
       SELECT 1 FROM deliveries x WHERE x.tenant_id=$1 AND x.destination->>'type'='web'
@@ -101,7 +100,11 @@ export const questionReceipt = `(
         AND x.idempotency_key IS DISTINCT FROM 'ask:'||(x.destination->>'keychainAskId')||':resolved'
         AND LEAST(x.created_at,x.delivered_at)<=b.replied
         AND (x.delivered_at IS NULL OR x.delivered_at>=(q.json->>'at')::bigint)
-        AND (x.destination->>'type'='principal' OR x.recipient_thread_ref=r.session_id
+        AND ((x.destination->>'type'='principal' AND NOT EXISTS (
+          SELECT 1 FROM user_links recipient JOIN user_links owner ON owner.tenant_id=recipient.tenant_id
+          WHERE recipient.tenant_id=$1 AND recipient.alias_id=x.destination->>'target'
+            AND owner.alias_id=q.json->>'actorId' AND recipient.user_id<>owner.user_id
+        )) OR x.recipient_thread_ref=r.session_id
           OR x.destination->>'target'=r.session_id OR x.provenance->>'sourceSessionId'=b.session)
     )
     AND q.id='chat-pr-question:'||r.id AND r.session_id=q.json->>'threadRef' AND r.status='done'
@@ -115,7 +118,7 @@ export const questionReceipt = `(
           other.body->>'action'='reach' AND c.id IS NOT NULL
           AND c.recipient_thread_ref IS DISTINCT FROM r.session_id AND c.route ~ '^[CDG][A-Z0-9]+(:[0-9]+[.][0-9]+)?$'
           AND EXISTS (SELECT 1 FROM sessions s WHERE s.tenant_id=$1 AND s.id=b.session AND s.surface='web'
-            AND s.thread_ref=r.session_id AND s.thread_ref !~ '^(dm|ch|grp|external-slack):')
+            AND s.thread_ref=r.session_id)
         ) IS NOT TRUE
       )
       AND r.result::jsonb->'reply'=to_jsonb(p.text)
