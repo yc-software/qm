@@ -144,6 +144,35 @@ test("a watch cannot be granted or moved outside its session even by its owner",
   }
 });
 
+test("an admin capability can pause another person's cron but cannot change its instructions or trial a script", async (t) => {
+  const { built, control } = setup();
+  const made = await control.createCron({ schedule: { everyMs: 60_000 }, action: "digest" }, claims("U1"));
+  assert.ok(made.ok);
+  const admin = claims("admin-alice", personalScope("admin-alice"), { personAuthority: true });
+  const patch = control.patchCron.bind(control, made.cron.id);
+  assert.ok((await patch({ enabled: false }, admin)).ok);
+  const trial = t.mock.method(built.scheduler, "trialScript", async () => ({ status: "failed" }));
+  for (const edit of [{ script: { command: "true" } }, { action: "summary" }, { text: "done" }, { script: null }]) {
+    const result = await patch(edit, admin);
+    assert.equal(result.ok ? "saved" : result.code, "forbidden");
+  }
+  assert.equal(trial.mock.callCount(), 0);
+  assert.deepEqual(await built.app.getCron(made.cron.id), { ...made.cron, enabled: false });
+});
+
+test("an owner's private chat does not receive a channel script's trial output", async (t) => {
+  const { built, control } = setup();
+  await joinC9(built, "U1");
+  const made = await control.createCron({ schedule: { everyMs: 60_000 }, action: "digest" }, chanClaims("U1"));
+  assert.ok(made.ok);
+  t.mock.method(built.scheduler, "trialScript", async () => ({ status: "failed", reply: "room output" }));
+  const patch = (actor: CapabilityClaims) => control.patchCron(made.cron.id, { script: { command: "false" } }, actor);
+  const dm = await patch(claims("U1"));
+  const room = await patch(chanClaims("U1"));
+  assert.ok(!dm.ok && !room.ok);
+  assert.equal(room.message, `${dm.message}. Output:\nroom output`);
+});
+
 test("a write grantee who rewrites a shared cron's task becomes its owner, and the previous owner hears about it", async () => {
   const { built, control } = setup();
   await seedMembers(built.app, [testMember("U1", "Una"), testMember("U2", "Mia")]);
