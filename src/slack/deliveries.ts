@@ -10,7 +10,6 @@ import {
   approvalOriginUrl,
   storedApprovalCalls,
   withOrigin,
-  type ApprovalRequester,
 } from "./approval-cards.ts";
 import { deliverKeychainCard } from "./keychain-approvals.ts";
 import { errMessage, errText, swallow, swallowAs } from "../util/errors.ts";
@@ -432,7 +431,7 @@ export function createSlackDeliverer(deps: {
           const commandApproval = d.destination.commandApprovalId
             ? await core.getApproval(d.destination.commandApprovalId)
             : null;
-          const requester = approvalDeliveryRecipient(commandApproval?.request as ApprovalRequester | undefined);
+          const requester = approvalDeliveryRecipient(commandApproval?.request);
           if (
             d.destination.commandApprovalId &&
             (!commandApproval ||

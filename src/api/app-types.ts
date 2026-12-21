@@ -26,6 +26,7 @@ import type {
   Principal,
   ScopeId,
   Session,
+  StoredApproval,
   TurnRequest,
   TurnResult,
   TurnRuntime,
@@ -346,20 +347,7 @@ export interface App {
   personas?: PersonaService;
   personaHandover?: PersonaHandover;
   turn(req: TurnRequest, replay?: { signalDedupKey: string }, queue?: RunStore["enqueue"]): Promise<TurnResult>;
-  getApproval(
-    requestId: string,
-    viewer?: string,
-  ): Promise<
-    | (Omit<PendingApprovalRecord, "call" | "classifiedAttachments" | "allowedInputBy" | "cardBatch"> & {
-        batch?: PendingApproval[];
-        requestId: string;
-        grantCovers?: string;
-        grantCaution?: string;
-        executesOnApprove?: boolean;
-        call?: PendingApproval["call"];
-      })
-    | null
-  >;
+  getApproval(requestId: string, viewer?: string): Promise<StoredApproval | null>;
   subscribeSessionStates(cb: (event: SessionStateEvent) => void | Promise<void>, opts?: SubscribeOptions): () => void;
   subscribeLedgerEvents(cb: (event: OwnedLedgerEvent) => void | Promise<void>, opts?: SubscribeOptions): () => void;
   listSessionApprovals(tenant: Tenant, sessionId: string, viewer: string): Promise<PendingApproval[]>;

@@ -81,12 +81,6 @@ export function approvalView(requestId: string, record: PendingApprovalRecord): 
     sessionId: record.sessionId,
     ...(record.approvalKey ? { approvalKey: record.approvalKey } : {}),
     ...(record.kind ? { kind: record.kind } : {}),
-    ...approvalDetails(record),
-  };
-}
-
-export function approvalDetails(record: PendingApprovalRecord) {
-  return {
     ...(record.completeText ? { completeText: record.completeText } : {}),
     ...(record.strictToolGrant ? { strictToolGrant: record.strictToolGrant } : {}),
     reason: record.reason ?? "requires approval",
@@ -96,7 +90,7 @@ export function approvalDetails(record: PendingApprovalRecord) {
     ...(record.summaryDetail ? { summaryDetail: record.summaryDetail } : {}),
     ...(record.grant ? { grantCovers: record.grant.covers } : {}),
     ...(record.grant?.caution ? { grantCaution: record.grant.caution } : {}),
-    ...executesOnApprove(record),
+    ...(record.call ? { executesOnApprove: true } : {}),
     ...visibleApproval(record),
   };
 }
@@ -135,10 +129,6 @@ export async function decisionDelivery(
 }
 
 export const APPROVAL_DECISION_SIGNAL_TEXT = "[approval decision]";
-
-export function executesOnApprove(record: Pick<PendingApprovalRecord, "call">): { executesOnApprove?: true } {
-  return record.call ? { executesOnApprove: true } : {};
-}
 
 export function releasesQuarantinedContent(record: Pick<PendingApprovalRecord, "kind" | "approvalKey">): boolean {
   return record.kind === "input" || record.approvalKey?.startsWith(SCREEN_RELEASE_PREFIX) === true;

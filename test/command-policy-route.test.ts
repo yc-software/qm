@@ -7,18 +7,20 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
+import { z } from "zod";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import { type Core } from "../src/wiring.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { configureCommandRules } from "./support/command-rules.ts";
 import { personalScope } from "../src/types.ts";
+import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
 
 const ADMIN = { "content-type": "application/json", "x-admin-actor": "admin-alice@default-org" };
 
-function start(): { base: string; built: Core; close: () => Promise<void> } {
+function start(options: Partial<Core> = {}): { base: string; built: Core; close: () => Promise<void> } {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "policy-route-")) }));
-  const server = createInsecureTestServer(built.app, testCore(built));
+  const server = createInsecureTestServer(built.app, { ...testCore(built), ...options });
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
   return { base, built, close: () => new Promise<void>((r) => server.close(() => r())) };
@@ -50,13 +52,14 @@ test("a pending approval survives a surface restart: GET /v1/approvals/:id retur
       conversation: { kind: "dm", threadRef: "dm:U1:t-approval-recovery" },
       text: `!run ${command}`,
     };
-    const first = await postTurn(srv.base, turn);
+    const first = await postTurn(srv.base, { ...turn, idempotencyKey: "first-ask" });
     const firstBody = (await first.json()) as {
       status: string;
       pendingApprovals?: { requestId: string; command: string }[];
     };
     assert.equal(firstBody.status, "pending_approval");
-    const requestId = firstBody.pendingApprovals?.[0]?.requestId;
+    const raised = firstBody.pendingApprovals?.[0];
+    const requestId = raised?.requestId;
     assert.ok(requestId);
 
     const pendingByThread = await fetch(
@@ -67,7 +70,7 @@ test("a pending approval survives a surface restart: GET /v1/approvals/:id retur
       pending?: { status?: string; pendingApprovals?: { requestId?: string }[] } | null;
     };
     assert.equal(pendingBody.pending?.status, "pending_approval");
-    assert.equal(pendingBody.pending?.pendingApprovals?.[0]?.requestId, requestId);
+    assert.deepEqual(pendingBody.pending?.pendingApprovals, [raised], "listed exactly as it was raised");
 
     const fetched = await fetch(`${srv.base}/v1/approvals/${requestId}`);
     assert.equal(fetched.status, 200);
@@ -75,20 +78,25 @@ test("a pending approval survives a surface restart: GET /v1/approvals/:id retur
       requestId: string;
       command: string;
       reason?: string;
+      createdAt?: number;
       request?: {
         actor: { externalId: string };
         conversation: { threadRef: string };
         text: string;
         approval?: unknown;
+        idempotencyKey?: unknown;
       };
     };
-    assert.equal(record.requestId, requestId);
+    const { request: _request, createdAt, ...view } = record;
+    assert.deepEqual(view, raised, "fetched as the same view, plus when it was raised and the request to replay");
+    assert.equal(typeof createdAt, "number");
     assert.equal(record.command, command);
     assert.ok(record.reason);
     assert.equal(record.request?.actor.externalId, "U1");
     assert.equal(record.request?.conversation.threadRef, "dm:U1:t-approval-recovery");
     assert.equal(record.request?.text, `!run ${command}`);
     assert.equal(record.request?.approval, undefined);
+    assert.equal(record.request?.idempotencyKey, undefined, "replays as stored, without the first send's key");
 
     const approved = await postTurn(srv.base, { ...record.request, approval: { requestId, approved: true } });
     const approvedBody = (await approved.json()) as { status: string };
@@ -100,6 +108,48 @@ test("a pending approval survives a surface restart: GET /v1/approvals/:id retur
       `${srv.base}/v1/approvals/pending?threadRef=${encodeURIComponent(turn.conversation.threadRef)}`,
     );
     assert.equal(((await pendingGone.json()) as { pending?: unknown }).pending, null);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("POST /v1/web/approvals/:id replays the stored request for the asker and for nobody else", async () => {
+  const portalIdentitySecret = "portal-identity-secret".repeat(2);
+  const srv = start({ portalIdentitySecret });
+  try {
+    await configureCommandRules(srv.built.config);
+    await selectDefaultSandbox(srv.built, "U1", personalScope("U1"));
+    const threadRef = "web:U1:t-web-approval";
+    const asked = await postTurn(srv.base, {
+      surface: "web",
+      actor: { externalId: "U1", displayName: "Alice" },
+      conversation: { kind: "dm", threadRef },
+      text: "!run git push --force origin main",
+      idempotencyKey: "first-ask",
+    });
+    const {
+      pendingApprovals: [{ requestId }],
+    } = z.object({ pendingApprovals: z.tuple([z.object({ requestId: z.string() })]) }).parse(await asked.json());
+    const answer = async (person: string) =>
+      fetch(`${srv.base}/v1/web/approvals/${requestId}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          [PORTAL_IDENTITY_HEADER]: await mintPortalIdentity(
+            { p: person, exp: Date.now() + 60_000 },
+            portalIdentitySecret,
+          ),
+        },
+        body: JSON.stringify({ approved: true }),
+      });
+    assert.equal((await answer("U2")).status, 404);
+    const answered = await answer("U1");
+    assert.equal(answered.status, 202);
+    const { runId } = z.object({ runId: z.string() }).parse(await answered.json());
+    const replayed = (await srv.built.runs.get(runId))?.request;
+    assert.deepEqual(replayed?.approval, { requestId, approved: true });
+    assert.equal(replayed?.conversation.threadRef, threadRef);
+    assert.equal(replayed?.idempotencyKey, undefined);
   } finally {
     await srv.close();
   }

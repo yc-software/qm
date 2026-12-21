@@ -26,7 +26,6 @@ const stored: TurnRequest = {
   text: "run the flagged command",
   clientSurface: "desktop",
   attachments: [{ name: "notes.txt", mimetype: "text/plain", sizeBytes: 4, blobId: "blob-original" }],
-  idempotencyKey: "web:alice:original-send",
 };
 const storedRow = (request: object): TurnRequest => JSON.parse(JSON.stringify(request));
 const swarm = storedRow({ ...stored, surface: "swarm", conversation: { kind: "dm", threadRef: "swarm:root:worker" } });
