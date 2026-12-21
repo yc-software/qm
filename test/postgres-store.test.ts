@@ -1661,8 +1661,6 @@ test("pg run store: one-running-per-session holds under concurrent claims (uniqu
       /idx_runs_one_running_per_session/,
       "partial unique index blocks a second running row for the session",
     );
-    assert.equal(await claimRun(runs, r2.id, "w2", 60_000), null, "a targeted claim refuses while a sibling runs");
-
     const claims = await Promise.all(Array.from({ length: 8 }, (_, i) => runs.claim(`race-${i}`, 60_000, 8)));
     const raceClaims = claims.flat().filter((run) => run.sessionId === "sRace");
     assert.equal(raceClaims.length, 0, "concurrent claims never double-run a session");

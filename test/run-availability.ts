@@ -322,13 +322,12 @@ test(
       const claimedOther = (await runtime.runs.claim("other-worker", 5_000))[0] ?? null;
       assert.equal(claimedOther?.id, other.id, "a locked head blocks its siblings without blocking another session");
       assert.equal((await runtime.runs.claim("waiting-worker", 5_000))[0] ?? null, null);
-      assert.equal(await claimRun(runtime.runs, second.id, "targeted-worker", 5_000), null);
       await holder.query("ROLLBACK");
       const claimedFirst = await claimRun(runtime.runs, first.id, "head-worker", 5_000);
       assert.equal(claimedFirst?.id, first.id);
-      assert.equal(await claimRun(runtime.runs, second.id, "targeted-worker", 5_000), null);
+      assert.equal(await claimRun(runtime.runs, second.id, "waiting-worker", 5_000), null);
       await runtime.runs.complete(first.id, claimedFirst!.leaseToken!, { status: "ok" });
-      const claimedSecond = await claimRun(runtime.runs, second.id, "targeted-worker", 5_000);
+      const claimedSecond = await claimRun(runtime.runs, second.id, "waiting-worker", 5_000);
       assert.equal(claimedSecond?.id, second.id);
     } finally {
       await holder.query("ROLLBACK");

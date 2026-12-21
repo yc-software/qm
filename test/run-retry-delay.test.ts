@@ -145,6 +145,28 @@ test(
   },
 );
 
+test(
+  "postgres: the claim rule is planned as part of the query that asks it",
+  { skip: !process.env.DATABASE_URL },
+  async () => {
+    const pg = (await import("pg")).default;
+    const url = testDatabaseUrl();
+    const runtime = createPostgresRunStore(url);
+    const pool = new pg.Pool({ connectionString: url });
+    try {
+      await runtime.runs.list({ limit: 1 });
+      const plan = await pool.query(
+        `EXPLAIN (FORMAT JSON) SELECT candidate.id FROM runs candidate, run_claimable(candidate.tenant_id, candidate.session_id,
+         candidate.status, candidate.retry_after, candidate.claim_priority, candidate.last_stop, candidate.created_at, candidate.seq, 0, false)`,
+      );
+      assert.equal(plan.rows[0]["QUERY PLAN"][0].Plan.Alias, "candidate");
+    } finally {
+      await runtime.close();
+      await pool.end();
+    }
+  },
+);
+
 test("memory: one claim uses one clock snapshot across the retry boundary", async (t) => {
   const { runs } = createPostgresRunStore(testDatabaseUrl());
   const first = (await runs.enqueue({ sessionId: "same", request })).run;
