@@ -28,6 +28,8 @@ const EXPORT_HEADERS = ["authorization", "accept"] as const;
 const WEBHOOK_HEADERS = [...FORWARD_WEBHOOK_HEADERS, "authorization"] as const;
 
 export function matchPublicPassthrough(method: string, pathname: string): PublicPassthroughMatch | null {
+  if (method === INBOX_PUSH.method && pathname === INBOX_PUSH.path)
+    return { headers: WEBHOOK_HEADERS, forwardSearch: false };
   if (
     (pathname === "/v1/slack/managed/installation" && (method === "POST" || method === "DELETE")) ||
     (pathname === "/v1/slack/managed/events" && method === "POST")
@@ -45,9 +47,6 @@ export function matchPublicPassthrough(method: string, pathname: string): Public
   }
   if (method === "GET" && (pathname === "/v1/spend/export" || pathname === "/v1/apps/export")) {
     return { headers: EXPORT_HEADERS, forwardSearch: true };
-  }
-  if (method === INBOX_PUSH.method && pathname === INBOX_PUSH.path) {
-    return { headers: WEBHOOK_HEADERS, forwardSearch: false };
   }
   if (
     method === "POST" &&
