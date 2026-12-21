@@ -73,7 +73,6 @@ import type {
   DeliveryProvenance,
   ScopeId,
   Session,
-  SessionType,
   TurnResult,
   TurnRuntime,
   ApprovalGrantOffer,
@@ -740,16 +739,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         if (!participantIds?.length) return;
         const desired = new Set(participantIds);
         const existing = await deps.sessions.participantsOf(sessionId);
-        await Promise.all(
-          existing
-            .filter((principalId) => !desired.has(principalId))
-            .map((principalId) => deps.sessions.removeParticipant(sessionId, principalId)),
-        );
-        await Promise.all(
-          participantIds
-            .filter((principalId) => !existing.includes(principalId))
-            .map((principalId) => deps.sessions.addParticipant(sessionId, principalId)),
-        );
+        const stale = existing.filter((id) => !desired.has(id));
+        const missing = participantIds.filter((id) => !existing.includes(id));
+        await deps.sessions.removeParticipants([sessionId], stale);
+        await deps.sessions.addParticipants([sessionId], missing);
       };
       const securityPolicy = resolution.securityPolicy;
       const enforceScreen = securityPolicy.screening === "enforce";
@@ -899,12 +892,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         flagged: { reason: string; sources: string[]; onceOnly: boolean; classifiedAttachments?: string[] },
         heldNames: readonly string[],
       ): Promise<TurnResult> => {
-        let type: SessionType = "channel";
-        if (conversation.kind === "dm") type = "dm";
-        else if (conversation.kind === "group") type = "group";
         const session = await deps.sessions.getOrCreateByThread(
           conversation.threadRef,
-          type,
+          conversation.kind,
           scopeId,
           conversation.channelName,
           input.surface,
@@ -998,7 +988,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const connectorAccess = !external || mcpSource !== undefined;
       const connectorTurn = connectorAccess && !appEdit;
       const listConnectorTools = () =>
-        connectorTurn && deps.mcp
+        connectorTurn
           ? deps.mcp.toolDefsFor(actor.id, audienceScopeId, { actAsActor, botActor: input.botActor, source: mcpSource })
           : undefined;
       const mcpToolsReady = listConnectorTools();
@@ -1280,7 +1270,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         persona,
       });
 
-      await deps.skillsReady?.();
+      await deps.skillsReady();
       const skillSources = tracePhase("turn.skills", () => context.listSkills([scopeId, resolution.orgScopeId]), {
         attributes: countSkills,
       });
@@ -1291,7 +1281,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               swallowAs("orchestrator: configured connector providers", []),
             )
           : [],
-        deps.autoPilot && deps.signingSecret && deps.apiBaseUrl && deps.featureFlags
+        deps.signingSecret && deps.apiBaseUrl && deps.featureFlags
           ? deps.featureFlags.enabled("auto_pilot", personalScope(actor.id))
           : false,
       ]);
@@ -1342,7 +1332,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const transferId = turnFileId(input.runId, input.attempt);
       const turnSessionKey = hashId([conversation.threadRef], 24);
 
-      if (!external && deps.deploymentLayer?.hints.length) {
+      if (!external && deps.deploymentLayer.hints.length) {
         systemPrompt += `\n\n## Deployment tool hints\n${deps.deploymentLayer.hints.map((hint) => `- ${hint}`).join("\n")}`;
       }
       const gatewayBlock = renderGatewayContext(
@@ -1363,12 +1353,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         ? "## Ideas conversation\nThe user chose to explore ideas in this conversation. Skip the onboarding skill and setup flow for this entire conversation, including follow-ups. Do not mark onboarding completed or dismissed in memory. Use available authorized company context and answer their request directly."
         : "";
 
-      let type: SessionType = "channel";
-      if (conversation.kind === "dm") type = "dm";
-      else if (conversation.kind === "group") type = "group";
       const threadSession = await deps.sessions.getOrCreateByThread(
         conversation.threadRef,
-        type,
+        conversation.kind,
         scopeId,
         conversation.channelName,
         conversationSurface,
@@ -1450,9 +1437,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         if (!input.runId) return null;
         const seq = (await deps.runs.get(input.runId))?.turnUserSeq;
         if (seq == null) return null;
-        const items = await deps.sessions.getItems(session.id);
-        if (!items.some((item) => item.seq === seq)) return null;
-        const turnItems = items.filter((item) => item.seq >= seq);
+        const turnItems = await deps.sessions.getItems(session.id, { sinceSeq: seq });
+        if (turnItems[0]?.seq !== seq) return null;
         return { turn: turnAtSeq(turnItems, seq), items: turnItems };
       };
       const recorded = isRetry ? await recordedTurnForRun() : null;
@@ -1653,7 +1639,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       registerBrokeredTools(credentialCatalog);
       let toolCalls = 0;
       const commandPolicy = resolution.commandPolicy;
-      const layerCommandRules = [...(deps.deploymentLayer?.commandRules ?? [])];
+      const layerCommandRules = [...deps.deploymentLayer.commandRules];
       const turnSandboxResources = external
         ? deps.sandboxResources?.forTurn({
             actorId: actor.id,
@@ -1823,12 +1809,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const { manifestEntries } = await addConversationBlocks({
           deps,
           actor,
-          conversation,
-          scopeId,
           external,
           turnContextBlocks,
           credentialDescriptions,
-          openOwnerKeychain,
           scopeKeychainGrants,
           rosterMembers,
           keychain: keychainView,
@@ -2075,7 +2058,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const turnMcpTools = connectorTurn ? context.mcpTools(personAuthority, mcpToolsReady) : undefined;
         const baseTools = createToolContext({
           tenant,
-          ...(reviewGate && deps.autoPilot ? { autoPilot: deps.autoPilot } : {}),
+          ...(reviewGate ? { autoPilot: deps.autoPilot } : {}),
           desktopCall: mayDriveDesktop(input)
             ? desktopCallFor(
                 {
@@ -2186,19 +2169,15 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           memory: context.memory,
           memoryScopeId: notebookScopeId,
           ...(memoryAccess ? { memoryAccess } : {}),
-          ...(connectorAccess && deps.mcp ? { mcp: deps.mcp, actAsActor, mcpSource } : {}),
+          ...(connectorAccess ? { mcp: deps.mcp, actAsActor, mcpSource } : {}),
           ...(input.origin.kind !== "automation" && input.origin.id ? { messageId: input.origin.id } : {}),
           ...(turnMcpTools ? { mcpTools: () => context.mcpTools(personAuthority, listConnectorTools()) } : {}),
           ...(audienceScopeId ? { audienceScopeId } : {}),
           ...(surface?.capabilities.nativeActor ? { actingSlackUserId: actor.id } : {}),
-          ...(deps.deploymentLayer
-            ? {
-                layerAuth: {
-                  credentialPaths: deps.deploymentLayer.credentialPaths,
-                  splitEnvTemplates: deps.deploymentLayer.splitEnvTemplates,
-                },
-              }
-            : {}),
+          layerAuth: {
+            credentialPaths: deps.deploymentLayer.credentialPaths,
+            splitEnvTemplates: deps.deploymentLayer.splitEnvTemplates,
+          },
           sessionHistory: (() => {
             const historyView = async () => filterHistory(forSearchView(await deps.sessions.getItems(session.id)));
             return {
@@ -2546,7 +2525,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           });
           const { posts, enqueues, settled } = await resolveRunPosts({
             deliveries: deps.deliveries,
-            runPosts: runDeliveries.filter((d) => postKeys.isFinalPostKey(d.idempotencyKey)),
+            runPosts: runDeliveries.filter((d) => postKeys.postSlot(d.idempotencyKey) !== undefined),
             turnItems,
             sinceSeq: partial.userSeq,
             surfaceName,
@@ -2557,11 +2536,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           spine.occupiedPostKeys = new Set(posts.map((d) => d.idempotencyKey));
           spine.reusablePosts = posts
             .filter((d) => !d.failedReason && !settledIds.has(d.id))
-            .sort(
-              (a, b) =>
-                Number(a.idempotencyKey.slice(a.idempotencyKey.lastIndexOf(":") + 1)) -
-                Number(b.idempotencyKey.slice(b.idempotencyKey.lastIndexOf(":") + 1)),
-            );
+            .sort((a, b) => (postKeys.postSlot(a.idempotencyKey) ?? 0) - (postKeys.postSlot(b.idempotencyKey) ?? 0));
           if (!recordedTurn?.answer?.surfaceReplyPending) spine.surfaceOutboundCount += succeeded || (settled ? 1 : 0);
         }
         if (partial) {
@@ -2663,7 +2638,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const runtimeDefaults = requestedRuntime;
         const restoredRuntime =
           input.runId && isRetry
-            ? recoveredRuntime(filterHistory(await deps.sessions.getItems(session.id)), input.runId, actor.id)
+            ? recoveredRuntime(
+                filterHistory(recorded?.items ?? (await deps.sessions.getItems(session.id))),
+                input.runId,
+                actor.id,
+              )
             : undefined;
         const checkRuntimeAuth = async (choice: RuntimeChoice): Promise<string | null> => {
           try {

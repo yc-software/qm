@@ -13,7 +13,7 @@ import { listOrder, pageOf, previewText } from "./listing.ts";
 const WEBHOOK_ACTION_PREVIEW_CHARS = 2000;
 
 export function controlPlaneTools(kit: ToolKit) {
-  const { ref, recordCall, recordResult, unavailable, isUnavailable, resourceTool } = kit;
+  const { ref, recordCall, recordResult, unavailable, isUnavailable, settled, resourceTool } = kit;
   const webhook = defineTool({
     name: "webhook",
     label: "webhook",
@@ -73,6 +73,14 @@ export function controlPlaneTools(kit: ToolKit) {
       const tc = ref.current;
       if (!tc) return text("[error] no active tool context");
       await recordCall(callId, { tool: "webhook", action: params.action, ...(params.id ? { id: params.id } : {}) });
+      const id = params.id ?? "";
+      if (!id && (params.action === "disable" || params.action === "update"))
+        return recordResult(
+          callId,
+          { tool: "webhook", error: "id required" },
+          text(`[error] webhook ${params.action} requires \`id\`.`),
+          true,
+        );
       switch (params.action) {
         case "create": {
           if (!params.verification || typeof params.task !== "string") {
@@ -85,20 +93,20 @@ export function controlPlaneTools(kit: ToolKit) {
               true,
             );
           }
-          const r = await tc
-            .webhookCreate({
-              ...(params.title !== undefined ? { title: params.title } : {}),
+          let r;
+          try {
+            r = await tc.webhookCreate({
+              title: params.title,
               action: params.task,
               verification: params.verification,
               ...(params.filters?.length ? { filters: params.filters } : {}),
-              ...(params.destinationKey !== undefined ? { destinationKey: params.destinationKey } : {}),
-              ...(params.persona !== undefined ? { persona: params.persona } : {}),
-            })
-            .catch((e: unknown) => {
-              if (e instanceof NeedsApproval) return e;
-              throw e;
+              destinationKey: params.destinationKey,
+              persona: params.persona,
             });
-          if (r instanceof NeedsApproval) return kit.blockOnApproval(callId, r, undefined, { tool: "webhook" });
+          } catch (e) {
+            if (e instanceof NeedsApproval) return kit.blockOnApproval(callId, e, undefined, { tool: "webhook" });
+            throw e;
+          }
           if (isUnavailable(r)) return unavailable(callId, "webhook");
           if (!r.ok)
             return recordResult(callId, { tool: "webhook", error: r.code }, text(`[error] ${r.message}`), true);
@@ -132,42 +140,22 @@ export function controlPlaneTools(kit: ToolKit) {
             text([...lines, ...(note ? [`(${note})`] : [])].join("\n")),
           );
         }
-        case "disable": {
-          const id = typeof params.id === "string" && params.id ? params.id : null;
-          if (!id)
-            return recordResult(
-              callId,
-              { tool: "webhook", error: "id required" },
-              text("[error] webhook disable requires `id`."),
-              true,
-            );
-          const r = await tc.webhookDisable(id);
-          if (isUnavailable(r)) return unavailable(callId, "webhook");
-          if (!r.ok)
-            return recordResult(callId, { tool: "webhook", error: r.code }, text(`[error] ${r.message}`), true);
-          return recordResult(callId, { tool: "webhook", id, enabled: false }, text(`Disabled webhook ${id}.`));
-        }
+        case "disable":
+          return settled(callId, "webhook", await tc.webhookDisable(id), () =>
+            recordResult(callId, { tool: "webhook", id, enabled: false }, text(`Disabled webhook ${id}.`)),
+          );
         case "update": {
-          const id = typeof params.id === "string" && params.id ? params.id : null;
-          if (!id)
-            return recordResult(
-              callId,
-              { tool: "webhook", error: "id required" },
-              text("[error] webhook update requires `id` and a new `title`, `task` and/or `filters`."),
-              true,
-            );
           const r = await tc.webhookUpdate(id, {
             ...(params.title !== undefined ? { title: params.title } : {}),
             ...(params.task !== undefined ? { action: params.task } : {}),
             ...(params.filters !== undefined ? { filters: params.filters } : {}),
           });
-          if (isUnavailable(r)) return unavailable(callId, "webhook");
-          if (!r.ok)
-            return recordResult(callId, { tool: "webhook", error: r.code }, text(`[error] ${r.message}`), true);
-          return recordResult(
-            callId,
-            { tool: "webhook", id, updated: true },
-            text(`Updated webhook ${id}. The next delivery uses the change; URL and secret are unchanged.`),
+          return settled(callId, "webhook", r, () =>
+            recordResult(
+              callId,
+              { tool: "webhook", id, updated: true },
+              text(`Updated webhook ${id}. The next delivery uses the change; URL and secret are unchanged.`),
+            ),
           );
         }
       }
@@ -362,22 +350,16 @@ export function controlPlaneTools(kit: ToolKit) {
     if (type === "deploy")
       description =
         "Change access to an app you manage: `public` (owner only), or toScope/email for signed-in access (external emails view-only).";
+    const toScope = Type.String({
+      description: '"org", channel:<id>, team:<id>, personal:<id>, persona:<id>, or a teammate name.',
+    });
     return defineTool({
       name: "share",
       label: "share",
       description,
       parameters: Type.Object({
         id: Type.String({ description: ARTIFACT_ID_DESCRIPTIONS[type] }),
-        toScope:
-          type === "deploy"
-            ? Type.Optional(
-                Type.String({
-                  description: '"org", channel:<id>, team:<id>, personal:<id>, persona:<id>, or a teammate name.',
-                }),
-              )
-            : Type.String({
-                description: '"org", channel:<id>, team:<id>, personal:<id>, persona:<id>, or a teammate name.',
-              }),
+        toScope: type === "deploy" ? Type.Optional(toScope) : toScope,
         ...(type === "deploy"
           ? {
               email: Type.Optional(

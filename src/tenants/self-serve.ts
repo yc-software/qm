@@ -17,38 +17,9 @@ export const externalOrgSchema = z
 
 type ExternalOrg = z.infer<typeof externalOrgSchema>;
 
-interface ExternalOrgTenant {
-  tenant: string;
-  created: boolean;
-  provisioned: boolean;
-  serving: boolean;
-}
-
 const PROVISION_TIMEOUT_MS = 30_000;
 const PROVISION_REPLY_BYTES_MAX = 65_536;
-
-async function selfServeTenant(
-  pg: Pick<PgPool, "q">,
-  issuer: string,
-  org: ExternalOrg,
-): Promise<ExternalOrgTenant | undefined> {
-  const rows = await pg.q(
-    "SELECT tenant::text AS tenant, created, provisioned, serving FROM qm_self_serve_tenant($1, $2, $3)",
-    [issuer, org.id, org.name],
-  );
-  const row = rows[0];
-  if (row === undefined) return undefined;
-  return {
-    tenant: String(row.tenant),
-    created: row.created === true,
-    provisioned: row.provisioned === true,
-    serving: row.serving === true,
-  };
-}
-
-async function markSelfServeProvisioned(pg: Pick<PgPool, "q">, tenant: string, modelGatewayKey: string): Promise<void> {
-  await pg.q("SELECT qm_self_serve_provisioned($1, $2)", [tenant, modelGatewayKey]);
-}
+const MULTITENANT_ONLY = "self-serve workspaces need a multitenant deployment";
 
 const provisionedSettings = z.object({
   settings: tenantSettingsSchema.pick({ modelGatewayKey: true }).required(),
@@ -105,25 +76,26 @@ export function createSelfServe(
 ): SelfServe {
   return {
     async workspace(issuer, subject, org) {
-      if (bootTenant() !== undefined) throw new AdminError(403, "self-serve workspaces need a multitenant deployment");
+      if (bootTenant() !== undefined) throw new AdminError(403, MULTITENANT_ONLY);
       trustedSubjectPrincipal(issuer, subject);
-      const workspace = await selfServeTenant(pg, issuer, org);
-      if (!workspace) throw new AdminError(403, "self-serve workspaces need a multitenant deployment");
-      if (workspace.provisioned && !workspace.serving) throw new AdminError(503, "this workspace is switched off");
-      if (!workspace.provisioned) {
-        const request = {
-          tenant: workspace.tenant,
-          brandName: org.name,
-          issuer,
-          externalOrg: org,
-        };
-        const key = await provision(request).catch((error: unknown) => {
-          reportFailure("self-serve workspace provisioning", error, workspace.tenant);
-          throw new AdminError(502, "the new workspace could not be set up; try signing in again", { cause: error });
-        });
-        await markSelfServeProvisioned(pg, workspace.tenant, key);
+      const [workspace] = await pg.q(
+        "SELECT tenant::text AS tenant, created, provisioned, serving FROM qm_self_serve_tenant($1, $2, $3)",
+        [issuer, org.id, org.name],
+      );
+      if (!workspace) throw new AdminError(403, MULTITENANT_ONLY);
+      const tenant = String(workspace.tenant);
+      if (workspace.provisioned === true && workspace.serving !== true)
+        throw new AdminError(503, "this workspace is switched off");
+      if (workspace.provisioned !== true) {
+        const key = await provision({ tenant, brandName: org.name, issuer, externalOrg: org }).catch(
+          (error: unknown) => {
+            reportFailure("self-serve workspace provisioning", error, tenant);
+            throw new AdminError(502, "the new workspace could not be set up; try signing in again", { cause: error });
+          },
+        );
+        await pg.q("SELECT qm_self_serve_provisioned($1, $2)", [tenant, key]);
       }
-      return { tenant: workspace.tenant, created: workspace.created };
+      return { tenant, created: workspace.created === true };
     },
   };
 }
