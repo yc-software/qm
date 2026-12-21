@@ -13,7 +13,7 @@ import { createDeployService } from "../src/deploy/deploy-service.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { createCanReadScope, createCanWriteAnyScope } from "../src/resolution/scope-membership.ts";
-import { createHmac } from "node:crypto";
+import { deriveKey, seal } from "../plugins/portal/src/session.ts";
 import { scopeId, personalScope } from "../src/types.ts";
 
 import { createFeatureFlagStore, type FeatureFlagRecord } from "../src/feature-flags.ts";
@@ -118,12 +118,9 @@ async function widgetFixture(upstreamHandler?: Parameters<typeof createHttpServe
 
 const HOST = "mysite.apps.example.com";
 function mintPortalSession(sub: string, expiresInSeconds = 3600): string {
-  const key = createHmac("sha256", "portal-session-secret").update("portal.session.v1").digest();
   const now = Math.floor(Date.now() / 1000);
-  const body = Buffer.from(
-    JSON.stringify({ k: "session", sub, org: orgId(), iat: now, exp: now + expiresInSeconds }),
-  ).toString("base64url");
-  return `${body}.${createHmac("sha256", key).update(body).digest("base64url")}`;
+  const session = { k: "session", sub, org: orgId(), iat: now, exp: now + expiresInSeconds };
+  return seal(session, deriveKey("portal-session-secret", "portal.session.v1"));
 }
 const viewerCookie = () => `portal_session=${mintPortalSession("U-viewer")}`;
 test("app shell: a normal signed-in manager gets the shell without an edit link", async () => {

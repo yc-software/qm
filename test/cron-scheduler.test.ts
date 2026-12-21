@@ -286,22 +286,8 @@ test("a one-shot cron is auto-disabled after it fires", async () => {
 });
 
 test("only the leader instance fires due crons on tick (non-leader skips)", async () => {
-  const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const deliveries = createDeliveryStore();
-  const idempotency = createIdempotencyStore(testMap());
-  const identity = createIdentityService(testMap(), { externalMembers: testMap() });
-  const calls: TurnRequest[] = [];
-  const run = async (req: TurnRequest): Promise<TurnResult> => {
-    calls.push(req);
-    return { status: "ok", reply: "OUT" };
-  };
   let leader = false;
-  const scheduler = schedulerWith({
-    crons,
-    deliveries,
-    idempotency,
-    identity,
-    run,
+  const { crons, calls, scheduler } = agent(undefined, undefined, undefined, undefined, {
     leaderLease: fakeLease(() => leader),
   });
   const cron = await crons.create({

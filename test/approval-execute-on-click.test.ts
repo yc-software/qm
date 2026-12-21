@@ -15,7 +15,7 @@ import type { ScopeId, TurnRequest } from "../src/types.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { testDatabaseUrl, createTestMapTables } from "./support/test-database.ts";
 import { personalScope } from "../src/types.ts";
-import { gatedSse, sse, textReplyEvents } from "./support/anthropic-sse.ts";
+import { gatedSse, sse, textReplyEvents } from "./support/gateway-stream.ts";
 
 type Sink = Item[];
 type ProviderMessage = { role: string; content: Array<Record<string, unknown>> | string };
