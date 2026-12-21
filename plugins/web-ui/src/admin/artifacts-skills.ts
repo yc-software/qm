@@ -243,10 +243,14 @@ function packCard(page: AdminPage, packs: Row[], reload: () => void, paint: () =
       {
         node: html`<button type="button" class="btn compact rowbtn" @click=${() => browse(page, p, reload, paint)}>
             Browse skills…</button
-          ><button type="button" class="btn compact rowbtn" @click=${() => act(p, "sync")}>Sync now</button
-          ><button type="button" class="btn compact rowbtn" @click=${() => act(p, "track")}>
-            ${p.syncMode === "tracked" ? "Turn off auto-sync" : "Turn on auto-sync"}</button
-          ><button type="button" class="btn compact rowbtn danger" @click=${() => act(p, "remove")}>
+          >${
+            p.kind === "upload"
+              ? nothing
+              : html`<button type="button" class="btn compact rowbtn" @click=${() => act(p, "sync")}>Sync now</button
+                  ><button type="button" class="btn compact rowbtn" @click=${() => act(p, "track")}>
+                    ${p.syncMode === "tracked" ? "Turn off auto-sync" : "Turn on auto-sync"}
+                  </button>`
+          }<button type="button" class="btn compact rowbtn danger" @click=${() => act(p, "remove")}>
             Remove pack
           </button>`,
         cls: "num",

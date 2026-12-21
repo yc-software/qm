@@ -4,7 +4,7 @@ import type { DurableMap } from "../persistence/durable-map.ts";
 import type { PackConfig } from "./normalize.ts";
 import type { ClaimedRow } from "../tenants/claim.ts";
 
-export type PackKind = "git" | "mcp";
+export type PackKind = "git" | "mcp" | "upload";
 type SyncMode = "pinned" | "tracked";
 type TrustTier = "internal" | "third-party";
 

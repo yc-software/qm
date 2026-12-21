@@ -1,6 +1,6 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { MemoryFactsMissing, MemoryForgetRefused } from "../../memory/facts.ts";
+import { MemoryFactChanged, MemoryFactsMissing, MemoryForgetRefused } from "../../memory/facts.ts";
 import { MemoryDisclosureDenied } from "../../memory/disclosure.ts";
 import { MAX_FACTS_PER_WRITE, problemLine } from "../../memory/provider-outcome.ts";
 import { quotedData } from "../../util/text.ts";
@@ -195,6 +195,10 @@ export function recallTools(kit: ToolKit) {
       } catch (e) {
         if (e instanceof MemoryFactsMissing || e instanceof MemoryDisclosureDenied || e instanceof MemoryForgetRefused)
           return fail(e.message);
+        if (e instanceof MemoryFactChanged)
+          return fail(
+            `${e.message} Someone else saved to it after you read it. Search for it again and apply your change to its current text.`,
+          );
         if (e instanceof NeedsApproval) return kit.blockOnApproval(callId, e, undefined, { tool: "memory" });
         throw e;
       }

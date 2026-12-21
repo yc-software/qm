@@ -1,9 +1,9 @@
 import { sendJson } from "../http.ts";
-import { withAdmin, type ApiCtx, type Route } from "./route.ts";
+import { tenantOf, withAdmin, type ApiCtx, type Route } from "./route.ts";
 import { audit, authorizeAdmin, orgScope } from "./shared.ts";
 import type { NewSkillPack, SkillPack } from "../../skills/skill-pack-store.ts";
 import type { PackConfig } from "../../skills/normalize.ts";
-import { parseScopeId, type ScopeId } from "../../types.ts";
+import { parseScopeId, personalScope, type ScopeId } from "../../types.ts";
 
 function asSubset(v: unknown): "all" | string[] | undefined {
   if (v === "all" || v === undefined) return "all";
@@ -34,6 +34,12 @@ function asConfig(v: unknown): PackConfig | undefined {
   if (o.fieldOverrides && typeof o.fieldOverrides === "object")
     cfg.fieldOverrides = o.fieldOverrides as Record<string, string>;
   return cfg;
+}
+
+async function unreadableUpload(ctx: ApiCtx, actorId: string, fileId: string): Promise<boolean> {
+  if (await ctx.app.fileForViewer(tenantOf(ctx), fileId, actorId, false, ctx.capability)) return false;
+  sendJson(ctx.res, 400, { error: "bad_request", message: "url must be the id of a file you can read" });
+  return true;
 }
 
 async function listPacks(ctx: ApiCtx): Promise<void> {
@@ -68,21 +74,26 @@ async function registerPack(ctx: ApiCtx): Promise<void> {
   const subset = asSubset(b.subset);
   if (subset === undefined)
     return sendJson(ctx.res, 400, { error: "bad_request", message: "subset must be 'all' or string[]" });
-  if (b.kind !== undefined && b.kind !== "git" && b.kind !== "mcp")
-    return sendJson(ctx.res, 400, { error: "bad_request", message: "kind must be 'git' or 'mcp'" });
+  if (b.kind !== undefined && b.kind !== "git" && b.kind !== "mcp" && b.kind !== "upload")
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "kind must be 'git', 'mcp' or 'upload'" });
   if (b.kind === "mcp" && (b.ref !== undefined || b.authCredentialSlug !== undefined))
     return sendJson(ctx.res, 400, {
       error: "bad_request",
       message: "an mcp pack takes its credentials from its MCP server and has no ref",
     });
+  if (b.kind === "upload") {
+    if (b.ref !== undefined || b.authCredentialSlug !== undefined)
+      return sendJson(ctx.res, 400, { error: "bad_request", message: "an upload pack has no ref or credential" });
+    if (await unreadableUpload(ctx, actor.id, b.url.trim())) return;
+  }
   const input: NewSkillPack = {
-    kind: b.kind === "mcp" ? "mcp" : "git",
+    kind: b.kind === "mcp" || b.kind === "upload" ? b.kind : "git",
     url: b.url.trim(),
     ref: typeof b.ref === "string" ? b.ref.trim() : "",
 
     syncMode: "pinned",
     trustTier: b.trustTier === "internal" ? "internal" : "third-party",
-    targetScopeId: orgScope(ctx.deps),
+    targetScopeId: b.kind === "upload" ? personalScope(actor.id) : orgScope(ctx.deps),
     subset,
     createdBy: actor.id,
     ...(asConfig(b.config) ? { config: asConfig(b.config) } : {}),
@@ -154,13 +165,19 @@ async function patchPack(ctx: ApiCtx): Promise<void> {
   if (!actor) return;
   const b = (ctx.body ?? {}) as Record<string, unknown>;
   const patch: Partial<Omit<SkillPack, "id" | "createdAt">> = {};
+  const kind = (await ctx.app.getSkillPack(ctx.params.id!))?.kind;
   if (typeof b.ref === "string" && b.ref.trim()) {
-    if ((await ctx.app.getSkillPack(ctx.params.id!))?.kind === "mcp")
-      return sendJson(ctx.res, 400, { error: "bad_request", message: "an mcp pack has no ref" });
+    if (kind === "mcp" || kind === "upload")
+      return sendJson(ctx.res, 400, { error: "bad_request", message: `an ${kind} pack has no ref` });
     patch.ref = b.ref.trim();
   }
-  if (typeof b.url === "string" && b.url.trim()) patch.url = b.url.trim();
+  if (typeof b.url === "string" && b.url.trim()) {
+    if (kind === "upload" && (await unreadableUpload(ctx, actor.id, b.url.trim()))) return;
+    patch.url = b.url.trim();
+  }
   if (b.trustTier === "internal" || b.trustTier === "third-party") patch.trustTier = b.trustTier;
+  if (b.syncMode === "tracked" && kind === "upload")
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "an upload pack has nothing to sync" });
   if (b.syncMode === "pinned" || b.syncMode === "tracked") patch.syncMode = b.syncMode;
   if (b.subset !== undefined) {
     const subset = asSubset(b.subset);

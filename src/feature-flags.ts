@@ -24,6 +24,10 @@ export const FEATURES = {
     hint: "Shows the selected people's agent the auto-pilot skill and holds their code on the agent's computers until it is reviewed: a git push or an app publish from one is refused until a review of that exact content is recorded. With a steer decision rule saved, it also adds the guardrails that fit their current work to their agent's tool results. Applies on their next turn. Temporary, for rollout: by 2026-12-16 the flag is deleted and the hold applies to everyone.",
   },
   team_scopes: { label: "Team scopes", orgOnly: true },
+  bot_memory: {
+    label: "One Bot, one memory (trial)",
+    hint: "Target a Bot's persona scope. Every DM that Bot is in reads and writes only the Bot's own notebook: it starts from an index of the Bot's topics plus up to five relevant topics in full, durable facts and corrections its owners and editors state are saved to it automatically and are visible to every member, so editors' messages in those DMs are not private from the Bot's other users (readers' messages are never saved), and it recalls none of the speaker's personal memory, rooms or brains. The speaker's own conversation history and Files stay reachable, so an editor's turn can still copy personal content into the notebook; subagents and other Bots' turns in those DMs get no memory. The speaker's own keychain and connected apps are withheld; the Bot's granted credentials stay. Turning it off returns those DMs to the speaker's memory on their next turn.",
+  },
   ui_canvas: {
     label: "UI canvas and UI state (agent code runs in the page)",
     personalOnly: true,

@@ -6,6 +6,7 @@ import type { ScopeId } from "../types.ts";
 import { flatText } from "../util/text.ts";
 import type { MemoryDisclosure } from "./disclosure.ts";
 import {
+  MemoryFactChanged,
   MemoryFactsMissing,
   captureProvenance,
   factCandidate,
@@ -73,6 +74,7 @@ export interface MemoryForgetContext extends MemoryOutcomeSink {
 export interface MemoryEdit {
   id: string;
   text: string;
+  ifUpdatedAt?: number;
 }
 
 export interface RoomNotesInput {
@@ -329,6 +331,11 @@ export function createNotebookMemory(store: FactStore): MemoryService {
           await tx.list(),
           edits.map((edit) => edit.id),
         );
+        for (const [index, fact] of targets.entries()) {
+          const expected = edits[index]!.ifUpdatedAt;
+          if (expected !== undefined && fact.updatedAt !== expected)
+            throw new MemoryFactChanged(`Fact #${fact.id} changed since it was read. Nothing was changed.`);
+        }
         for (const [index, fact] of targets.entries()) {
           const text = editedText(edits[index]!.text);
           const exposure = context ? captureProvenance(scopeId, context, index) : undefined;

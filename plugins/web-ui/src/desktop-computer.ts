@@ -31,8 +31,16 @@ function desktop(): Desk | undefined {
     : undefined;
 }
 
+export function onMacDesktop(): boolean {
+  return Boolean(desktop());
+}
+
 export function inDesktopApp(): boolean {
   return Boolean((globalThis as { window?: { qmDesktop?: unknown } }).window?.qmDesktop);
+}
+
+export function onMacBrowser(): boolean {
+  return !inDesktopApp() && navigator.platform.startsWith("Mac") && !(navigator.maxTouchPoints > 1);
 }
 
 export function webClientSurface(): "desktop" | "browser" {

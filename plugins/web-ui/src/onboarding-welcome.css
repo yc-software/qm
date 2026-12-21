@@ -17,8 +17,8 @@ qm-onboarding-welcome {
 qm-onboarding-welcome.inline-setup > .welcome-content {
   padding-block: 0;
 }
-:is(.streaming-text, .inline-setup) + qm-onboarding-welcome.inline-setup,
-qm-onboarding-welcome.inline-setup + .streaming-text {
+:is(.streaming-text, .inline-setup) + :is(qm-onboarding-welcome.inline-setup, qm-onboarding-slurp),
+:is(qm-onboarding-welcome.inline-setup, qm-onboarding-slurp) + .streaming-text {
   margin-top: 1rem;
 }
 .inline-setup :is(.welcome-slack, .slack-account .connection-connected) {

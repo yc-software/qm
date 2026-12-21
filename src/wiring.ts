@@ -227,6 +227,7 @@ import { createMcpServerStore, type McpServer } from "./mcp/mcp-server-store.ts"
 import { createMcpToolService, mcpServerAuth } from "./mcp/mcp-tool-service.ts";
 import { createMcpClient } from "./mcp/mcp-client.ts";
 import { createMcpPackFetcher } from "./skills/mcp-pack-fetcher.ts";
+import { createUploadPackFetcher } from "./skills/upload-pack-fetcher.ts";
 import {
   createLocalBlobTransferStore,
   createS3BlobTransferStore,
@@ -2524,6 +2525,7 @@ export function buildApp(
       clientFor: (server) =>
         createMcpClient({ url: server.url, auth: mcpServerAuth(server), maxResponseBytes: PACK_LIMITS.maxTotalBytes }),
     }),
+    upload: createUploadPackFetcher({ get: (fileId) => files.get(fileId), open: (fileId) => files.open(fileId) }),
   });
   const reaper: Reaper = createReaper(runs, {
     intervalMs: config.reaperIntervalMs,

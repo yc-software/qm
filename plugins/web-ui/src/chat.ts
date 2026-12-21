@@ -10,8 +10,10 @@ import { appEditSlug } from "../../chassis/src/app-edit";
 import { clearsChat } from "../../chassis/src/main-chat";
 import { isConnectionReturn } from "./connection-return";
 import "./onboarding-welcome";
+import "./onboarding-slurp";
+import { SLURP_START_PROMPT, slurpConfirmMessage } from "../../chassis/src/slurp";
 import { MODEL_BUDGET_SPENT } from "./model-connect";
-import { setupCardsIn, type SetupCard } from "./setup-cards";
+import { setupCardsIn, slurpChoice, type SetupCard } from "./setup-cards";
 import { welcomeLayout } from "./welcome-session";
 import { connectorCard } from "./connector-widget";
 import {
@@ -1586,6 +1588,8 @@ export function createChatSurface(
             .me=${appState.me}
             .animateWelcome=${animate}
             .onIdea=${(prompt: string) => chatState.agent && ctx.composer.fillSuggestedPrompt(prompt, chatState.agent)}
+            .onSetup=${() => sendSetupText(SLURP_START_PROMPT)}
+            .setupReady=${ctx.composer.readyToSend()}
             .base=${withBase("")}
           ></qm-onboarding-welcome>
         </div>
@@ -2146,7 +2150,10 @@ export function createChatSurface(
       !(message as { subagentMail?: SubagentMailRef }).subagentMail &&
       !versions.earlier.has(message) &&
       !activityItems(work?.activity ?? []).some(
-        (item) => item.kind === "SteeringMessage" || ["session", "sessions", "subagents"].includes(item.tool ?? ""),
+        (item) =>
+          item.kind === "SteeringMessage" ||
+          ["session", "sessions", "subagents"].includes(item.tool ?? "") ||
+          (item.tool === "card" && (item.body.display as { kind?: unknown } | undefined)?.kind === "slurp"),
       ) &&
       (!work || ((work.status === "complete" || work.status === "failed") && !work.pendingApprovals?.length));
     if (!cacheable) return chatMessage(message, index, isStreaming);
@@ -2545,6 +2552,10 @@ export function createChatSurface(
     await ctx.composer.sendSuggestedPrompt(`I connected ${name}. Please continue.`, agent);
   }
 
+  async function sendSetupText(text: string): Promise<void> {
+    if (chatState.agent) await ctx.composer.sendText(text, chatState.agent);
+  }
+
   function connectorWidget(link: ConnectorLink): TemplateResult {
     if (link.provider === "slack-bot") return html`<qm-slack-setup></qm-slack-setup>`;
     return connectorCard(link, connectedConnectors.has(link.provider), withReturnTo);
@@ -2638,6 +2649,26 @@ export function createChatSurface(
   }
 
   function setupCard(card: SetupCard): TemplateResult {
+    if (card.kind === "slurp") {
+      const slurp = card.slurp!;
+      const agent = chatState.agent;
+      const said = (agent ? visibleMessages(agent) : []).filter(
+        (message) =>
+          (message.role === "user" || message.role === "user-with-attachments") &&
+          !hiddenMessage(message) &&
+          !(message as { subagentMail?: SubagentMailRef }).subagentMail,
+      );
+      const choice = slurpChoice(slurp, said, messageText);
+      const streaming = Boolean(agent?.state.isStreaming);
+      return html`<qm-onboarding-slurp
+        .card=${card.callId}
+        .items=${slurp.items}
+        .chosen=${choice?.chosen}
+        .working=${Boolean(choice?.latest) && streaming}
+        .ready=${!streaming && ctx.composer.readyToSend()}
+        .onConfirm=${(checked: string[]) => sendSetupText(slurpConfirmMessage(slurp.items, checked))}
+      ></qm-onboarding-slurp>`;
+    }
     return html`<qm-onboarding-welcome
       class="inline-setup"
       .me=${appState.me}

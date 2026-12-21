@@ -54,6 +54,8 @@ export class OnboardingWelcome extends LitElement {
   static properties = {
     me: { attribute: false },
     onIdea: { attribute: false },
+    onSetup: { attribute: false },
+    setupReady: { type: Boolean },
     animateWelcome: { type: Boolean },
     setupOnly: { type: Boolean },
     widget: {},
@@ -74,6 +76,8 @@ export class OnboardingWelcome extends LitElement {
   };
   declare me: Me | null;
   declare onIdea: ((prompt: string) => void) | undefined;
+  declare onSetup: (() => Promise<void>) | undefined;
+  declare setupReady: boolean;
   declare animateWelcome: boolean;
   declare setupOnly: boolean;
   declare widget: "all" | "apps" | "slack" | "slack-account";
@@ -667,6 +671,16 @@ export class OnboardingWelcome extends LitElement {
     return html`<section class="welcome-content ${seeds ? "welcome-seeded" : ""}">
       ${this.preview ? html`<div class="connection-preview-label">Connection preview · No accounts are linked <button @click=${() => resetPreview(this.previewUser())}>Reset</button></div>` : nothing}
       ${this.setupOnly ? nothing : this.intro(name ? `Hi ${name}!` : "", connected)}
+      ${
+        this.onSetup
+          ? html`<qm-onboarding-slurp-offer
+              class="welcome-beat"
+              style="--welcome-delay:800ms"
+              .onSetup=${this.onSetup}
+              .ready=${this.setupReady}
+            ></qm-onboarding-slurp-offer>`
+          : nothing
+      }
       ${
         !["apps", "slack-account"].includes(this.widget) &&
         (this.me?.permissions?.includes("admin") || this.me?.permissions?.includes("owner"))
