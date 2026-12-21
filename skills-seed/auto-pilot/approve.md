@@ -2,7 +2,7 @@
 
 Run this when opening, fixing or resuming a PR for this conversation's own reviewed change. Merge by default when step 2 holds. Respect a narrower request, including draft or PR-only work. If a person is needed, say why and ask for the specific decision.
 
-For a stack, check each PR as it opens. Treat a child targeting its parent branch as a hold: verify and disable its automatic submission watch immediately, preserving requested read-only checks. Finish opening the stack before asking for merge consent or submitting the first PR.
+For a stack, check each PR as it opens. Treat a child targeting its parent branch as a hold: verify and disable its automatic submission watch immediately, preserving requested read-only checks. Finish opening the stack before asking for merge consent or submitting the first PR. On a parent watch fire, link the first PR's plan and `stack.md` in the watch note or final handoff so live chat can continue after merge. Never submit a child from its parent's watch.
 
 ## 1. Read the tier from QM's review
 
