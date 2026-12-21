@@ -790,8 +790,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               input.personaId ?? thread.kept,
               actor.id,
               scopeId,
-              via && { tenant, via, scopes: await consultationScopes() },
-              tenant,
+              via ? { tenant, via, scopes: await consultationScopes() } : { tenant },
             );
       const [rosterMembers, rosterItem, screeningState, keychainView, boundPersona] = await Promise.all([
         hasRoster

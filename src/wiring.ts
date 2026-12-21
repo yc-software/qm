@@ -639,6 +639,7 @@ export function buildApp(
     modelVerificationProbe?: typeof probeModel;
     agent?: Agent;
     canClaimRuns?: () => boolean;
+    slackEnvTenant?: () => string | undefined;
   } = {},
 ): Core {
   const admittedWork = createAdmittedWork();
@@ -1832,10 +1833,9 @@ export function buildApp(
       "[wiring] aws deploy: no data bucket resolved (AWS_DEPLOY_DATA_BUCKET unset, sandbox is not aws) — deployed apps have NO durable /data",
     );
   }
-  const environmentTenant = () => bootTenant();
   const adminGrantStore = createAdminGrantStore(createPostgresAdminGrantStore(databaseUrl), {
     seed: parseAdminGrants(config.adminGrants, config.orgId) ?? [],
-    seedsTenant: (tenant) => tenant.id === environmentTenant(),
+    seedsTenant: (tenant) => tenant.id === bootTenant(),
     beforeSeed: (grants) =>
       Promise.all(grants.map((g) => users.record({ id: g.principalId, source: "admin", at: Date.now() }))),
   });
@@ -1920,7 +1920,7 @@ export function buildApp(
         personaId,
         tenant &&
           slackWorkspaceSource(
-            { slackEnvTenant: environmentTenant(), slackEnvBotToken: config.slack?.botToken },
+            { slackEnvTenant: overrides.slackEnvTenant?.(), slackEnvBotToken: config.slack?.botToken },
             tenant,
           ),
       ),

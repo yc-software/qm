@@ -133,8 +133,7 @@ export interface PersonaService {
     personaId: string | undefined,
     actorId: string,
     contextScope: ScopeId,
-    consultation?: { tenant: Tenant; via: readonly string[]; scopes: readonly ScopeId[] },
-    tenant?: Tenant,
+    context?: { tenant: Tenant } | { tenant: Tenant; via: readonly string[]; scopes: readonly ScopeId[] },
   ): Promise<PersonaForTurn | string | null>;
 }
 
@@ -522,7 +521,8 @@ export function createPersonaService(deps: {
     startOnDefaultModel,
     adopt,
     pinnedIn: (scopes) => store.pinnedIn(scopes),
-    async forTurn(personaId, actorId, contextScope, consultation, tenant) {
+    async forTurn(personaId, actorId, contextScope, context) {
+      const consultation = context && "via" in context ? context : undefined;
       if (consultation) {
         if (!personaId) return "This consultation no longer has a target bot.";
         let sources = consultation.scopes;
@@ -543,9 +543,7 @@ export function createPersonaService(deps: {
       if (!persona) return "This conversation's persona was deleted, so this turn runs without one.";
       if (!consultation && !own && !(await role(actorId, personaId, contextScope)))
         return `This conversation uses the persona "${persona.name}", but the person who sent this message has no access to it, so this turn runs without it.`;
-      const app = (await deps.hasApp?.(personaId, consultation?.tenant ?? tenant))
-        ? personaSlackAccount(personaId)
-        : undefined;
+      const app = (await deps.hasApp?.(personaId, context?.tenant)) ? personaSlackAccount(personaId) : undefined;
       return { persona, scope: personaScope(personaId), ...(app ? { app } : {}), ...(pinned ? { pinned: true } : {}) };
     },
   };
@@ -615,7 +613,7 @@ export async function routedPersonaTurn(
       turn: current,
       note: `The decision rule ${routed.ruleId} picked the persona ${routed.persona} for this message, but this conversation already wears ${current.persona.name}${current.pinned ? ", pinned here," : ""} which takes precedence. PUT /v1/sessions/:id/persona switches to another persona.`,
     };
-  const picked = await personas.forTurn(routed.persona, actorId, contextScope, undefined, tenant);
+  const picked = await personas.forTurn(routed.persona, actorId, contextScope, tenant && { tenant });
   if (picked && typeof picked === "object")
     return {
       turn: { ...picked, routedBy: routed.ruleId },

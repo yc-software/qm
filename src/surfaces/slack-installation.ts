@@ -777,7 +777,7 @@ export function createSlackInstallationStore(
 
     async appStatus(personaId, displayName, source) {
       if (!personaId) return toProvisionStatus(await map.get(orgId), displayName);
-      const { record, inactive, workspace } = await personaRecord(personaId, source, true);
+      const { record, inactive, workspace } = await personaRecord(personaId, source, "status");
       const status = await toProvisionStatus(record, displayName);
       if (record) return status;
       return {
@@ -1079,7 +1079,7 @@ export function createSlackInstallationStore(
           active.lastRejection = error;
           return sendJson(res, status, { error });
         };
-        const { record, reason } = await personaRecord(target, source);
+        const { record, reason } = await personaRecord(target, source, "event");
         if (!isActiveConnected(record)) return reject(reason ?? "unbound_persona");
         const error = workspaceEventError(record, active.version, payload);
         if (error) return reject(error, error === "stale_receiver" ? 503 : 403);

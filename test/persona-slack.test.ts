@@ -103,7 +103,7 @@ describe("unified slackInstallationStore provisioning", () => {
   });
 
   it("provisions both base org app and persona app through one config token, OAuth callback, and HTTP Events receiver", () =>
-    withTenant("00000000-0000-0000-0000-000000000001", async () => {
+    withTenant("00000000-0000-0000-0000-000000000001", async (tenant) => {
       const map = tenantMap<StoredSlackInstallation>();
       const calls: Array<{ url: string; body?: string }> = [];
       let nextAppNum = 1;
@@ -229,9 +229,13 @@ describe("unified slackInstallationStore provisioning", () => {
       const send = async (body: string, type = "application/json") => {
         const result = mockRes();
         const headers = { ...signedHeaders("sign-2", body), "content-type": type };
-        await store.handleHttpEvent("p-1", mockReq({ headers, body }), result.res);
+        await store.handleHttpEvent("p-1", mockReq({ headers, body }), result.res, { tenant });
         return result.status;
       };
+      const before = calls.length;
+      assert.equal(await send(eventBody), 403);
+      assert.equal(calls.length, before);
+      await store.listPersonaApps({ tenant });
       assert.equal(await send(eventBody.replace("T0TEAM", "T2")), 403);
       assert.equal(receivedEvent, undefined);
       const badRes = mockRes();

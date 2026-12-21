@@ -109,7 +109,7 @@ export async function startQm(
   config: Config,
   { env = {}, ...overrides }: Parameters<typeof buildApp>[1] & { env?: NodeJS.ProcessEnv } = {},
 ) {
-  const built = buildApp(config, overrides);
+  const built = buildApp(config, { ...overrides, slackEnvTenant: () => tenant });
   if (config.databaseUrl) await migrateDatabase(config.databaseUrl);
   if (config.databaseUrl)
     await installCronQueue(config.databaseUrl).catch((error: unknown) => {
