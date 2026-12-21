@@ -108,9 +108,17 @@ export interface AdminServiceOptions {
   users: UserStore;
 }
 
+function validTrustedSubject(subject: string): boolean {
+  return Boolean(subject) && subject.length <= 255 && Buffer.from(subject).toString("utf8") === subject;
+}
+
+export function isTrustedPrincipalForIssuer(issuer: string, principal: string): boolean {
+  const subject = Buffer.from(principal.slice(principal.lastIndexOf(":") + 1), "base64url").toString("utf8");
+  return validTrustedSubject(subject) && trustedSubjectPrincipal(issuer, subject) === principal;
+}
+
 export function trustedSubjectPrincipal(issuer: string, subject: string): string {
-  if (!subject || subject.length > 255 || Buffer.from(subject).toString("utf8") !== subject)
-    throw new AdminError(400, "invalid trusted subject");
+  if (!validTrustedSubject(subject)) throw new AdminError(400, "invalid trusted subject");
   return `${TRUSTED_SUBJECT_PREFIX}${createHash("sha256").update(issuer).digest("hex")}:${Buffer.from(subject).toString("base64url")}`;
 }
 

@@ -23,6 +23,7 @@ export interface VerifiedSignIn {
 
 export interface TrustedSignIn {
   sub: string;
+  email?: string | null;
   name: string;
   freshAuth?: boolean;
 }
@@ -390,7 +391,12 @@ export function createTenantChoice(deps: TenantChoiceDeps) {
       email: identity.email,
       principal: identity.sub,
     });
-    const who = { sub: identity.sub, name: identity.name, ...(identity.freshAuth ? { freshAuth: true } : {}) };
+    const who = {
+      sub: identity.sub,
+      name: identity.name,
+      email: identity.email,
+      ...(identity.freshAuth ? { freshAuth: true } : {}),
+    };
     if (identity.company !== undefined) {
       const tenant = await companyWorkspace(identity.company, identity, found.selfServe === true);
       return tenant

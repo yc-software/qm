@@ -62,9 +62,13 @@ function trustedOrgs(...sources: Record<string, unknown>[]): ExternalOrg[] {
   return [...orgs.values()];
 }
 
+export function trustedPrincipalPrefix(issuer: string): string {
+  return `oidc:${createHash("sha256").update(issuer).digest("hex")}:`;
+}
+
 export function trustedPrincipal(issuer: string, sub: string): string {
   if (!sub || sub.length > 255) throw new Error("Invalid trusted subject");
-  return `oidc:${createHash("sha256").update(issuer).digest("hex")}:${Buffer.from(sub).toString("base64url")}`;
+  return `${trustedPrincipalPrefix(issuer)}${Buffer.from(sub).toString("base64url")}`;
 }
 
 export function createTrustedEntry(
