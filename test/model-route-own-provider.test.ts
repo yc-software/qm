@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createModelRoutes } from "../src/model/model-route.ts";
 import { moveGatewayDefaultsToProvider } from "../src/model/own-provider-defaults.ts";
-import { defaultModelForProvider } from "../src/model/pi-models.ts";
+import { defaultModelForProvider, getRequiredModel } from "../src/model/pi-models.ts";
 import type { ScopedConfigStore } from "../src/resolution/config-store.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { TEST_TENANT } from "./support/test-tenant.ts";
@@ -16,20 +16,21 @@ const routes = (own: string[]) =>
       url: "http://gateway.invalid",
       apiKey: "k",
       apiKeyHeader: "x-api-key",
-      models: { [claude]: claude },
+      models: { [getRequiredModel(claude).id]: getRequiredModel(claude).id },
     },
     resolveProviderKeys: async () => Object.fromEntries(own.map((p) => [p, `${p}-key`])),
     ownProviders: async () => new Set(own),
   });
-const summary = (r: { modelId: string; billing: string }) => [r.modelId, r.billing];
+const summary = (r: { model: { id: string }; billing: string }) => [r.model.id, r.billing];
 
 test("a plain model id uses the organization's own key for its provider; other gateway models stay on the gateway", () =>
   withTenant(TEST_TENANT, async () => {
-    assert.deepEqual(summary(await routes([]).route(claude)), [claude, "model_gateway"]);
-    assert.deepEqual(summary(await routes(["anthropic"]).route(claude)), [claude, "org_key"]);
-    assert.deepEqual(summary(await routes(["openai"]).route(claude)), [claude, "model_gateway"]);
+    const newest = getRequiredModel(claude).id;
+    assert.deepEqual(summary(await routes([]).route(claude)), [newest, "model_gateway"]);
+    assert.deepEqual(summary(await routes(["anthropic"]).route(claude)), [newest, "org_key"]);
+    assert.deepEqual(summary(await routes(["openai"]).route(claude)), [newest, "model_gateway"]);
     assert.deepEqual(summary(await routes(["openai"]).route(claude, { anthropic: "mine" })), [
-      claude,
+      newest,
       "personal_account",
     ]);
   }));

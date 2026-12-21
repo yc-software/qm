@@ -9,25 +9,23 @@ export interface LoadoutEntry {
   fast: boolean;
 }
 
-const ULTRAFAST_BASE_MODELS = new Map([
-  ["gpt-6-astra-ultrafast", "gpt-6-astra"],
-  ["gpt-6.1-sol-ultrafast", "gpt-6.1-sol"],
-  ["gpt-6.2-sol-ultrafast", "gpt-6.2-sol"],
-  ["gpt-6.2-astra-ultrafast", "gpt-6.2-astra"],
-]);
+function ultrafastBase(modelId: string): string | undefined {
+  const parts = modelId.split("-");
+  return parts.includes("ultrafast") ? parts.filter((part) => part !== "ultrafast").join("-") : undefined;
+}
 
 export function isUltrafastModel(modelId: string): boolean {
-  return ULTRAFAST_BASE_MODELS.has(modelId);
+  return ultrafastBase(modelId) !== undefined;
 }
 
 export function presetModelId(value: string): string {
-  return ULTRAFAST_BASE_MODELS.get(value) ?? value;
+  return ultrafastBase(value) ?? value;
 }
 
 export function ultrafastChoice(options: readonly ModelOption[], selected: ModelOption): ModelOption | undefined {
   const id = selected.model.id;
-  const target = ULTRAFAST_BASE_MODELS.get(id) ?? [...ULTRAFAST_BASE_MODELS].find(([, base]) => base === id)?.[0];
-  return options.find((option) => option.model.id === target);
+  const base = ultrafastBase(id);
+  return options.find((option) => (base ? option.model.id === base : ultrafastBase(option.model.id) === id));
 }
 
 function uniqueLoadout(entries: readonly LoadoutEntry[]): LoadoutEntry[] {
@@ -170,7 +168,10 @@ export function groupModelsByProvider(options: readonly ModelOption[]): ModelPro
       const families = new Set<string>();
       const [latest, older] = [[], []] as [ModelOption[], ModelOption[]];
       for (const { option, family } of options
-        .map((option) => ({ option, ...labelRelease(option.label) }))
+        .map((option) => {
+          const release = labelRelease(option.label);
+          return { option, ...release, version: option.modelClass ? [Infinity] : release.version };
+        })
         .sort((x, y) => newestFirst(x.version, y.version))) {
         (families.has(family) ? older : latest).push(option);
         families.add(family);

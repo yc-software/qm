@@ -771,7 +771,7 @@ test("an OpenAI-only deployment judges with an OpenAI auxiliary model, not Haiku
     await pollDeliveries(built.deliveries);
     const rows = await judged(built.ambientJudgments!, container);
     assert.equal(rows.length, 1, "one row for the judged batch");
-    assert.equal(rows[0]!.model, "gpt-5.6-luna", "the auxiliary follows the configured base model's provider");
+    assert.equal(rows[0]!.model, "gpt-6-luna", "the auxiliary follows the configured base model's provider");
   } finally {
     await built.runtime.stop();
   }
@@ -790,7 +790,7 @@ test("an admin-set org base model drives the auxiliary, not just the PI_MODEL en
     assert.equal(rows.length, 1, "one row for the judged batch");
     assert.equal(
       rows[0]!.model,
-      "gpt-5.6-luna",
+      "gpt-6-luna",
       "onboarding through the admin UI, not PI_MODEL, still moves the auxiliary",
     );
   } finally {

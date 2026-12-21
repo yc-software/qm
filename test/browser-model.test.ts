@@ -150,6 +150,7 @@ test("company browser inference runs on the session route through the gateway", 
 
 test("gateway deployment provisions a browser token without exposing the company model key", async () => {
   const config = testConfig({
+    modelId: model,
     signingSecret: "ingress-secret".repeat(3),
     apiBaseUrl: "https://core.example.test",
     modelGateway: {
@@ -233,6 +234,7 @@ test("company browsing without a gateway uses current deployment credentials and
   await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise<void>((resolve) => upstream.close(() => resolve())));
   const config = testConfig({
+    modelId: model,
     signingSecret: "ingress-secret".repeat(3),
     apiBaseUrl: "https://core.example.test",
     anthropicApiKey: "deployment-key",

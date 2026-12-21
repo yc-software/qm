@@ -49,7 +49,7 @@ export function runtimeFallback(ctx: { deps: RuntimeDeps }): RuntimeChoice {
   return { modelId: ctx.deps.baseModelDefault ?? defaultModel(undefined, providers) };
 }
 
-export const APP_EDIT_DEFAULT_RUNTIME: RuntimeChoice = { modelId: "gpt-6.1-sol-ultrafast" };
+export const APP_EDIT_DEFAULT_RUNTIME: RuntimeChoice = { modelId: "gpt-sol-ultrafast-latest" };
 const reportedAppEditFallbacks = new Set<string>();
 
 export async function withAppEditRuntime<T extends { models: string[] }>(

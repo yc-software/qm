@@ -1,6 +1,8 @@
 import { MODEL_PROVIDERS, setProviderBaseUrls } from "../src/model/provider-endpoints.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { MODEL_REGISTRY } from "../src/model/model-registry.ts";
+import { MODEL_CLASSES, modelClassMembers } from "../src/model/model-classes.ts";
 import {
   auxiliaryModelFor,
   auxiliaryModelForProvider,
@@ -16,12 +18,13 @@ import {
   codexSubscriptionModelId,
   modelSupportsFastMode,
   fastModeModelIds,
+  modelDisplayName,
 } from "../src/model/pi-models.ts";
 
 test("every selectable base model resolves against the pi-ai registry", () => {
   for (const m of SELECTABLE_BASE_MODELS) {
     const model = getRequiredModel(m.id);
-    assert.equal(model.id, m.id);
+    assert.equal(model.id, modelClassMembers(m.id)?.[0] ?? m.id);
     assert.ok(
       Object.values(model.cost).every((rate) => typeof rate !== "number" || rate >= 0),
       m.id,
@@ -67,16 +70,16 @@ test("the default base model follows the providers a deployment can actually bil
     );
   }
   assert.equal(defaultModel(undefined, onlyProvider("openrouter")), "openrouter/auto");
-  assert.equal(defaultModel(undefined, onlyProvider("openai")), "gpt-6.1-sol");
+  assert.equal(defaultModel(undefined, onlyProvider("openai")), "gpt-sol-latest");
   assert.equal(
     defaultModel(undefined, { anthropic: false, openai: false, openrouter: false, codexOAuth: true }),
-    "gpt-6.1-sol",
+    "gpt-sol-latest",
   );
 });
 
 test("provider-blind callers and explicit pins keep the shipped default", () => {
-  assert.equal(defaultModel(), "claude-opus-5");
-  assert.equal(defaultModel(undefined, onlyProvider("anthropic")), "claude-opus-5");
+  assert.equal(defaultModel(), "claude-opus-latest");
+  assert.equal(defaultModel(undefined, onlyProvider("anthropic")), "claude-opus-latest");
   assert.equal(
     defaultModel("claude-sonnet-5", onlyProvider("openrouter")),
     "claude-sonnet-5",
@@ -84,20 +87,30 @@ test("provider-blind callers and explicit pins keep the shipped default", () => 
   );
   assert.equal(
     defaultModel(undefined, { anthropic: false, openai: false, openrouter: false }),
-    "claude-opus-5",
+    "claude-opus-latest",
     "with no provider at all the shipped default stands rather than an arbitrary pick",
   );
 });
 
 test("each provider has a default model", () => {
   assert.equal(defaultModelForProvider("openrouter"), "openrouter/auto");
-  assert.equal(defaultModelForProvider("anthropic"), "claude-opus-5");
+  assert.equal(defaultModelForProvider("anthropic"), "claude-opus-latest");
 });
 
 test("the curated catalog contains only current model families", () => {
   assert.deepEqual(
     SELECTABLE_BASE_MODELS.map((model) => model.id),
     [
+      "claude-opus-latest",
+      "claude-fable-latest",
+      "claude-sonnet-latest",
+      "claude-haiku-latest",
+      "gpt-sol-latest",
+      "gpt-terra-latest",
+      "gpt-luna-latest",
+      "gpt-sol-ultrafast-latest",
+      "gpt-astra-latest",
+      "gpt-astra-ultrafast-latest",
       "claude-opus-5-5",
       "claude-fable-5-2",
       "claude-fable-5-1",
@@ -183,27 +196,57 @@ test("the curated catalog contains only current model families", () => {
   });
 });
 
+test("every versioned registry model belongs to exactly one class, newest first", () => {
+  const members = [...MODEL_CLASSES.values()].flat();
+  assert.equal(new Set(members).size, members.length);
+  for (const { id } of MODEL_REGISTRY.filter((m) => m.id !== "openrouter/auto"))
+    assert.ok(members.includes(id), `${id} has no class`);
+  assert.deepEqual(MODEL_CLASSES.get("claude-opus-latest"), [
+    "claude-opus-5-5",
+    "claude-opus-5",
+    "claude-opus-4-8",
+    "claude-opus-4-7",
+    "claude-opus-4-6",
+  ]);
+  assert.deepEqual(MODEL_CLASSES.get("gpt-sol-latest"), ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol", "gpt-5.6-sol"]);
+  assert.equal(modelDisplayName("gpt-sol-ultrafast-latest"), "GPT Sol · Ultrafast (6× cost)");
+  assert.equal(modelDisplayName("claude-fable-latest"), "Claude Fable");
+});
+
+test("a class resolves to its newest member, including through a ChatGPT subscription", () => {
+  assert.equal(getRequiredModel("claude-opus-latest").id, "claude-opus-5-5");
+  assert.equal(getRequiredModel("codex/gpt-sol-latest").id, "codex/gpt-6.2-sol");
+  assert.equal(modelClassMembers("codex/gpt-luna-latest")?.[0], "codex/gpt-6-luna");
+  assert.equal(modelSupportsFastMode("gpt-sol-latest"), true);
+  assert.ok(fastModeModelIds().includes("gpt-sol-latest"));
+  assert.equal(modelServiceable("gpt-luna-latest", onlyProvider("anthropic")), false);
+  assert.equal(
+    modelServiceable("gpt-luna-latest", { ...onlyProvider("anthropic"), modelIds: new Set(["gpt-5.6-luna"]) }),
+    true,
+  );
+});
+
 test("auxiliary models come from the configured base model's own provider", () => {
   assert.equal(
-    auxiliaryModelFor("claude-opus-5"),
-    "claude-haiku-5-5",
+    auxiliaryModelFor("claude-opus-latest"),
+    "claude-haiku-latest",
     "the deployment default resolves an Anthropic auxiliary",
   );
-  assert.equal(auxiliaryModelFor("claude-opus-5-5"), "claude-haiku-5-5");
-  assert.equal(auxiliaryModelFor("claude-opus-4-8"), "claude-haiku-5-5");
-  assert.equal(auxiliaryModelFor("claude-fable-5-1"), "claude-haiku-5-5");
-  assert.equal(auxiliaryModelFor("claude-fable-5"), "claude-haiku-5-5");
+  assert.equal(auxiliaryModelFor("claude-opus-5-5"), "claude-haiku-latest");
+  assert.equal(auxiliaryModelFor("claude-opus-4-8"), "claude-haiku-latest");
+  assert.equal(auxiliaryModelFor("claude-fable-5-1"), "claude-haiku-latest");
+  assert.equal(auxiliaryModelFor("claude-fable-5"), "claude-haiku-latest");
   assert.equal(
     auxiliaryModelFor("gpt-5.6-sol"),
-    "gpt-5.6-luna",
+    "gpt-luna-latest",
     "an OpenAI deployment gets an OpenAI auxiliary, never Haiku",
   );
-  assert.equal(auxiliaryModelFor("gpt-5.6-terra"), "gpt-5.6-luna");
+  assert.equal(auxiliaryModelFor("gpt-5.6-terra"), "gpt-luna-latest");
 });
 
 test("the Anthropic auxiliary is resolvable by provider, so Anthropic-only surfaces keep working", () => {
-  assert.equal(auxiliaryModelForProvider("anthropic"), "claude-haiku-5-5");
-  assert.equal(auxiliaryModelForProvider("openai"), "gpt-5.6-luna");
+  assert.equal(auxiliaryModelForProvider("anthropic"), "claude-haiku-latest");
+  assert.equal(auxiliaryModelForProvider("openai"), "gpt-luna-latest");
   assert.equal(auxiliaryModelForProvider("nope"), undefined);
 });
 

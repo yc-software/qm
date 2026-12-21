@@ -249,7 +249,7 @@ test("a company ChatGPT login feeds pi's subscription provider while personal Ch
     const finished = await built.runs.waitFor(submitted.runId!, 5_000);
     assert.equal(finished.status, "done", JSON.stringify(finished.result));
     assert.deepEqual(turns[0]!.providerKeys, { "openai-codex": "personal-oauth" });
-    assert.equal(turns[0]!.runtime!.modelId, "codex/gpt-6.1-sol");
+    assert.equal(turns[0]!.runtime!.modelId, "codex/gpt-sol-latest");
   } finally {
     await built.runtime.stop();
   }

@@ -364,7 +364,7 @@ test("helper calls run on the org's utility model and titles on Sonnet, not the 
       await agent.generateTitle!("a transcript").catch(() => undefined);
       assert.deepEqual(
         calls.map((call) => call.model),
-        ["gpt-5.6-luna", "claude-sonnet-5-5"],
+        ["gpt-6-luna", "claude-sonnet-5-5"],
       );
     },
   );
@@ -437,7 +437,7 @@ test("titles fall back to the utility model when Sonnet is not servable", async 
       await agent.generateTitle!("User:\nPlan the offsite").catch(() => undefined);
       assert.deepEqual(
         calls.map((call) => call.model),
-        [auxiliaryModelFor("gpt-6-astra")],
+        ["gpt-6-luna"],
       );
     },
   );

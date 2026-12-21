@@ -10,6 +10,7 @@ import {
   defaultModel,
   defaultModelForProvider,
   getRequiredModel,
+  classMember,
   modelDisplayName,
   personalModelId,
   resolveModel,
@@ -96,6 +97,10 @@ export interface ModelRoutes {
   ): Promise<(ModelRoute & { runtime: RuntimeChoice }) | undefined>;
 }
 
+export function gatewayMember(gateway: ModelGatewayTransportConfig | undefined, id: string): string {
+  return classMember(id, (member) => !!gateway?.models[member]);
+}
+
 export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
   const baseModelId = () => resolveConfiguredModelId(opts.resolveBaseModelId?.() ?? opts.modelId, opts.defaultModelId);
   const staticKeys: ProviderKeys = opts.resolveProviderKeys
@@ -127,22 +132,25 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
         : {}),
     };
   };
+  const servable = (r: ModelRoute): ModelRoute | undefined =>
+    r.billing === "model_gateway" || r.keys[String(r.model.provider)] ? r : undefined;
   const route = async (requestedId: string, personalKeys?: ProviderKeys): Promise<ModelRoute> => {
-    const modelId = personalKeys ? personalModelId(requestedId, personalKeys) : requestedId;
-    const model = getRequiredModel(personalKeys ? modelId : companyServedId(modelId), !personalKeys);
     const [keys, gateway] = personalKeys
       ? [personalKeys, undefined]
       : await Promise.all([companyKeys(), companyGateway()]);
-    return {
-      modelId,
-      model,
-      keys,
-      ...(gateway ? { gateway } : {}),
-      billing: modelBilling(!!modelGatewayRequest(gateway, model), !!personalKeys),
+    const toRoute = (id: string): ModelRoute => {
+      const served = servedId(id, personalKeys);
+      const model = getRequiredModel(served, !personalKeys);
+      return {
+        modelId: personalKeys ? served : id,
+        model,
+        keys,
+        ...(gateway ? { gateway } : {}),
+        billing: modelBilling(!!modelGatewayRequest(gateway, model), !!personalKeys),
+      };
     };
+    return toRoute(classMember(requestedId, (member) => !!servable(toRoute(member))));
   };
-  const servable = (r: ModelRoute): ModelRoute | undefined =>
-    r.billing === "model_gateway" || r.keys[String(r.model.provider)] ? r : undefined;
   const utilityModelId = (override?: string) => override ?? auxiliaryModelFor(baseModelId());
   const personalUtility = async (override: string | undefined, keys: ProviderKeys) => {
     const provider = keys[CODEX_SUBSCRIPTION_PROVIDER] ? "openai" : Object.keys(keys).find((name) => keys[name]);
@@ -184,7 +192,8 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
         const served = servedId(id, providerKeys);
         if (fromModelIds.has(id) || fromModelIds.has(served) || !resolveModel(served, !providerKeys)) continue;
         const r = servable(await route(id, providerKeys));
-        if (!r || (failureCode === "model_budget" && r.billing === "model_gateway")) continue;
+        if (!r || fromModelIds.has(r.model.id) || (failureCode === "model_budget" && r.billing === "model_gateway"))
+          continue;
         if (id === runtime?.modelId) return { ...r, runtime };
         if (r.billing === "org_key") return { ...r, runtime: { modelId: id } };
       }

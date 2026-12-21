@@ -98,7 +98,7 @@ test("ack emoji runs on the org's utility model, not a fixed provider", async ()
     await assert.rejects(async () => agent.pickAckEmoji?.("ship it", ["eyes", "rocket"]), /stop here/);
     assert.equal(calls.length, 1);
     assert.match(calls[0]!.url, /openai/);
-    assert.equal(calls[0]!.model, "gpt-5.6-luna");
+    assert.equal(calls[0]!.model, "gpt-6-luna");
   } finally {
     globalThis.fetch = realFetch;
   }

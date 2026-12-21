@@ -23,7 +23,7 @@ export const TITLE_GENERATION_PROMPT = [
   "If the conversation has no discernible topic, output exactly: NONE",
 ].join("\n");
 
-export const TITLE_MODEL_ID = "claude-sonnet-5-5";
+export const TITLE_MODEL_ID = "claude-sonnet-latest";
 
 export function titleUserPrompt(transcript: string): string {
   return [

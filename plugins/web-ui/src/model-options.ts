@@ -18,6 +18,7 @@ export interface ModelOption {
   buttonLabel: string;
   groupLabel: string;
   displayProvider?: string;
+  modelClass?: boolean;
 }
 
 const PROVIDER_LABELS: Record<string, string> = {
@@ -76,6 +77,7 @@ function buildOption(id: string, catalog: Readonly<Record<string, ModelMetadata>
       value: id,
       model,
       ...meta,
+      ...(dynamic?.modelClass ? { modelClass: true } : {}),
       ...(presentation
         ? {
             label: [id, id.slice("gateway/".length)].includes(meta.label) ? presentation.label : meta.label,
