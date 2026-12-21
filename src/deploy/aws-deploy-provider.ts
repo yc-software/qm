@@ -4,6 +4,7 @@ import { AssumeRoleCommand, STSClient } from "@aws-sdk/client-sts";
 import type { PublishedApp, AppVersion } from "./deploy-store.ts";
 import type { DeployEndpoint, DeployProvider } from "./deploy-provider.ts";
 import { bytes, normalizeRelPath, posixJoin, readTree } from "./deploy-fs.ts";
+import { deployCommitRef } from "./deploy-git-store.ts";
 import { AwsApiError, createMicrovmApi, createMicrovmClient, type AwsMicrovmApi } from "../sandbox/aws-microvm-api.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
@@ -170,7 +171,7 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
     }
   }
 
-  const { tokenFor, daemon, execRaw, writeAbs, waitDaemon, ensureRunning, evict } = createMicrovmClient(api, {
+  const { tokenFor, execRaw, writeAbs, readAbs, waitDaemon, ensureRunning, evict } = createMicrovmClient(api, {
     agentPort,
     tokenTtlMinutes,
     ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
@@ -185,14 +186,6 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
     const img = await api.findImage(opts.imageIdentifier);
     if (!img) throw new Error(`AWS deploy image not found: ${opts.imageIdentifier}`);
     return (resolvedImageArn = img.imageArn);
-  }
-
-  async function readAbsBytes(id: string, endpoint: string, absPath: string): Promise<Uint8Array | null> {
-    const res = await daemon(id, endpoint, "/read", { path: absPath });
-    if (res.status === 404) return null;
-    if (res.status !== 200)
-      throw new Error(`microVM read ${absPath} failed (${res.status}): ${res.text.slice(0, 200)}`);
-    return Buffer.from((JSON.parse(res.text) as { b64: string }).b64, "base64");
   }
 
   async function mintDataCreds(
@@ -292,7 +285,7 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
       return false;
     }
     if (made.code !== 0) throw new Error(`data snapshot tar failed (code ${made.code}): ${made.stderr.slice(0, 200)}`);
-    const tar = await readAbsBytes(id, endpoint, tarPath);
+    const tar = await readAbs(id, endpoint, tarPath);
     await execRaw(id, endpoint, `rm -f ${shq(tarPath)}`, 30).catch(
       swallowAs("aws-deploy: remove data snapshot tar", undefined),
     );
@@ -438,7 +431,7 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
 
   async function checkoutBundle(id: string, endpoint: string, bundle: Uint8Array, commit: string): Promise<void> {
     const bundlePath = `/tmp/qm-deploy-${commit.slice(0, 12)}.bundle`;
-    const ref = `refs/deploy-commits/${commit}`;
+    const ref = deployCommitRef(commit);
     await writeAbs(id, endpoint, bundlePath, bundle);
     const script = [
       `trap ${shq(`rm -f ${bundlePath}`)} EXIT`,

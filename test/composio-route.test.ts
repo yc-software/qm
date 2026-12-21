@@ -1,6 +1,6 @@
 import { storeMembers } from "./support/directory-fixtures.ts";
 import { Readable } from "node:stream";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import type { CapabilityClaims } from "../src/auth/capability-token.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -52,7 +52,7 @@ function fixture() {
     approvals: testMap<PendingApprovalRecord>(),
     sessions: signOff.sessions as unknown as ServerDeps["sessions"],
     keychain,
-    deliveries: createDeliveryStore(),
+    deliveries: createMemoryDeliveryStore(),
     serviceCreds: keychain,
     acl,
     config: { resolveSharingPostureDurable: async () => undefined } as unknown as ServerDeps["config"],

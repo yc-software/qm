@@ -11,6 +11,7 @@ import { isManageableCreationScope, parseScopeId, scopeId, personalScope } from 
 import type { AclStore } from "../acl/acl-store.ts";
 import { deployRef, encodeRef } from "../acl/resource-ref.ts";
 import { bytes, normalizeRelPath } from "./deploy-fs.ts";
+import { deployCurrentGitRef } from "./deploy-git-store.ts";
 import { samePerson } from "../directory/person.ts";
 import type { Icon } from "../util/icon.ts";
 import { asOrgAdmin, personOrOwningBot, type CapabilityClaims } from "../auth/capability-token.ts";
@@ -19,7 +20,6 @@ import { recordAuditInBinding, type AuditEvent, type AuditLog } from "../audit/a
 import {
   appUrlOf,
   currentVersionOf,
-  deployCurrentGitRef,
   inPublisherLibrary,
   isPersonalOwnerScope,
   isPublicApp,

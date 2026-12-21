@@ -12,7 +12,7 @@ import { createDockerDeployProvider } from "../src/deploy/docker-deploy-provider
 import { createDeployService } from "../src/deploy/deploy-service.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import type { Agent } from "../src/agent/agent.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import type { DeliveryStore } from "../src/delivery/delivery-store.ts";
 import type { Principal } from "../src/types.ts";
 import type { NewItem } from "../src/sessions/items.ts";
@@ -66,7 +66,7 @@ function buildOrchestrator(
 
 async function resume(input: Partial<OrchestratorInput>, seed: NewItem[], emits: NewItem[]) {
   const sessions = createPostgresSessionStore(testDatabaseUrl());
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const agent: Agent = {
     ...createMockAgent(),
     runTurn: async (turn) => {

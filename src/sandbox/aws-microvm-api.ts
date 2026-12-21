@@ -68,20 +68,6 @@ export interface AwsMicrovmApiOptions {
 export interface AwsMicrovmApi {
   listImages(nameFilter?: string): Promise<MicrovmImageSummary[]>;
   findImage(name: string): Promise<MicrovmImageSummary | null>;
-  createImage(input: {
-    name: string;
-    s3Uri: string;
-    baseImageArn: string;
-    buildRoleArn: string;
-    clientToken?: string;
-  }): Promise<MicrovmImageSummary>;
-  updateImage(input: {
-    imageIdentifier: string;
-    s3Uri: string;
-    baseImageArn: string;
-    buildRoleArn: string;
-    clientToken?: string;
-  }): Promise<MicrovmImageSummary>;
   runMicrovm(input: RunMicrovmInput): Promise<MicrovmDescription>;
   getMicrovm(id: string): Promise<MicrovmDescription>;
   tryGetMicrovm(id: string): Promise<MicrovmDescription | null>;
@@ -169,29 +155,6 @@ export function createMicrovmApi(opts: AwsMicrovmApiOptions): AwsMicrovmApi {
     },
     async findImage(name) {
       return (await api.listImages(name)).find((i) => i.name === name) ?? null;
-    },
-    async createImage({ name, s3Uri, baseImageArn, buildRoleArn, clientToken }) {
-      const { json } = await call<MicrovmImageSummary>("POST", `${API}/microvm-images`, {
-        name,
-        codeArtifact: { uri: s3Uri },
-        baseImageArn,
-        buildRoleArn,
-        ...(clientToken ? { clientToken } : {}),
-      });
-      return json;
-    },
-    async updateImage({ imageIdentifier, s3Uri, baseImageArn, buildRoleArn, clientToken }) {
-      const { json } = await call<MicrovmImageSummary>(
-        "PUT",
-        `${API}/microvm-images/${encodeURIComponent(imageIdentifier)}`,
-        {
-          codeArtifact: { uri: s3Uri },
-          baseImageArn,
-          buildRoleArn,
-          ...(clientToken ? { clientToken } : {}),
-        },
-      );
-      return json;
     },
     async runMicrovm(input) {
       const { json } = await call<MicrovmDescription>("POST", `${API}/microvms`, {
@@ -308,15 +271,9 @@ interface MicrovmExecResult {
 
 export interface MicrovmClient {
   tokenFor(id: string): Promise<string>;
-  daemon(
-    id: string,
-    endpoint: string,
-    path: string,
-    body?: unknown,
-    timeoutMs?: number,
-  ): Promise<{ status: number; text: string }>;
   execRaw(id: string, endpoint: string, cmd: string, timeoutSec: number): Promise<MicrovmExecResult>;
   writeAbs(id: string, endpoint: string, absPath: string, data: Uint8Array): Promise<void>;
+  readAbs(id: string, endpoint: string, absPath: string): Promise<Uint8Array | null>;
   waitDaemon(id: string, endpoint: string): Promise<void>;
   ensureRunning(id: string, endpoint: string, observed?: MicrovmDescription): Promise<void>;
   evict(id: string): void;
@@ -415,6 +372,14 @@ export function createMicrovmClient(api: AwsMicrovmApi, opts: MicrovmClientOptio
     }
   }
 
+  async function readAbs(id: string, endpoint: string, absPath: string): Promise<Uint8Array | null> {
+    const res = await daemon(id, endpoint, "/read", { path: absPath });
+    if (res.status === 404) return null;
+    if (res.status !== 200)
+      throw new Error(`microVM read ${absPath} failed (${res.status}): ${res.text.slice(0, 200)}`);
+    return Buffer.from((JSON.parse(res.text) as { b64: string }).b64, "base64");
+  }
+
   async function waitDaemon(id: string, endpoint: string, resumeError?: unknown): Promise<void> {
     const started = Date.now();
     const deadline = started + 60_000;
@@ -457,5 +422,5 @@ export function createMicrovmClient(api: AwsMicrovmApi, opts: MicrovmClientOptio
     await waitDaemon(id, endpoint, resumeError);
   }
 
-  return { tokenFor, daemon, execRaw, writeAbs, waitDaemon, ensureRunning, evict: (id) => void tokenById.delete(id) };
+  return { tokenFor, execRaw, writeAbs, readAbs, waitDaemon, ensureRunning, evict: (id) => void tokenById.delete(id) };
 }

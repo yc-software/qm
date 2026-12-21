@@ -6,12 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   createDeployStore,
-  deployCurrentGitRef,
   deployTouchDebounceMs,
   publicUrlOf,
   type PublishedApp,
 } from "../src/deploy/deploy-store.ts";
-import type { DeployGitArchive } from "../src/deploy/deploy-git-store.ts";
+import { deployCurrentGitRef, type DeployGitArchive } from "../src/deploy/deploy-git-store.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import { scopeId } from "../src/types.ts";
 import { testMap, testDeployBackings } from "./support/test-database.ts";

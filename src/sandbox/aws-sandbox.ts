@@ -9,7 +9,7 @@ import { createKeyedQueue } from "../util/async.ts";
 import { scopeStorageKey } from "../../cli/src/scope-storage-key.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
-import { commandScript, turnEnv } from "./sandbox-env.ts";
+import { commandScript, turnEnv, WORKSPACE_BASENAME } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import {
   createBackendBlobStaging,
@@ -50,7 +50,6 @@ import { trimTrailingSlashes } from "../util/text.ts";
 import { TenantKeyedMap } from "./tenant-sandbox-shape.ts";
 
 const HOME_DIR = "/root";
-const WORKSPACE_BASENAME = "workspace";
 const WORKSPACE_DIR = `${HOME_DIR}/${WORKSPACE_BASENAME}`;
 const PREP_TIMEOUT_SEC = 30;
 const HOME_TAR = "/tmp/agent-home.tar";
@@ -179,10 +178,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
   }
 
   async function readAbsBytes(id: string, absPath: string): Promise<Uint8Array | null> {
-    const res = await client.daemon(id, await resolveEndpoint(id), "/read", { path: absPath });
-    if (res.status === 404) return null;
-    if (res.status !== 200) throw new Error(`microVM read ${absPath} failed (${res.status}): ${res.text}`);
-    return Buffer.from((JSON.parse(res.text) as { b64: string }).b64, "base64");
+    return client.readAbs(id, await resolveEndpoint(id), absPath);
   }
 
   async function ensureRunning(id: string, observed?: Awaited<ReturnType<AwsMicrovmApi["getMicrovm"]>>): Promise<void> {
