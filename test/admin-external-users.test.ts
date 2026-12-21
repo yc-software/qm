@@ -692,14 +692,13 @@ test("mailbox invitation links are single use, scoped, and revocable", async () 
     const data: any = await r.json();
     assert.equal(data.emailSent, true);
     assert.equal(data.signInUrl, undefined);
-    const url = new URL(
-      sent
-        .pop()!
-        .text.split(" ")
-        .find((word) => word.startsWith(PORTAL))!
-        .split("\n")[0]!,
-    );
-    assert.equal(url.pathname, "/auth/invite");
+    const url = sent
+      .pop()!
+      .text.replaceAll("\n", " ")
+      .split(" ")
+      .map((word) => URL.parse(word))
+      .find((link) => link?.origin === PORTAL && link.pathname === "/auth/invite");
+    assert.ok(url);
     return new URLSearchParams(url.hash.slice(1)).get("token")!;
   };
   try {

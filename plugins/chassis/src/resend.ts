@@ -9,23 +9,47 @@ export interface Mailer {
   send(message: OutgoingEmail): Promise<string>;
 }
 
-class ResendError extends Error {
-  readonly summary: string;
+class ResendError extends Error {}
 
-  constructor(status: number, body: { message?: string; name?: string }) {
-    super(`Resend rejected the message: HTTP ${status} ${body.message ?? body.name ?? ""}`.trim());
-    const category = ["validation_error", "invalid_api_key", "rate_limit_exceeded", "missing_required_field"].find(
-      (name) => name === body.name,
-    );
-    this.summary = category ? `HTTP ${status} (${category})` : `HTTP ${status}`;
-  }
-}
+const RESEND_ERRORS = [
+  "validation_error",
+  "missing_api_key",
+  "restricted_api_key",
+  "suspended_api_key",
+  "invalid_permission",
+  "daily_quota_exceeded",
+  "monthly_quota_exceeded",
+  "rate_limit_exceeded",
+  "service_unavailable",
+  "application_error",
+];
+const NETWORK_ERRORS = [
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_SOCKET",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "CERT_HAS_EXPIRED",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+];
 
 export function mailDeliveryFailure(error: unknown): string {
-  if (error instanceof ResendError) return error.summary;
-  if (error instanceof Error && ["TimeoutError", "AbortError", "TypeError", "SyntaxError"].includes(error.name))
-    return error.name;
-  return "send failed";
+  if (error instanceof ResendError) return error.message;
+  if (!(error instanceof Error)) return "send failed";
+  const cause = error.cause;
+  if (cause && typeof cause === "object" && "code" in cause) {
+    const code = NETWORK_ERRORS.find((value) => value === cause.code);
+    if (code) return code;
+  }
+  return (
+    ["TimeoutError", "AbortError", "TypeError", "SyntaxError"].find((name) => name === error.name) ?? "send failed"
+  );
 }
 
 const RESEND_ENDPOINT = "https://api.resend.com/emails";
@@ -34,20 +58,29 @@ const RESEND_TIMEOUT_MS = 15_000;
 export function resendMailer(apiKey: string, from: string, fetchImpl: typeof fetch = fetch): Mailer {
   return {
     async send(message) {
-      const r = await fetchImpl(RESEND_ENDPOINT, {
-        method: "POST",
-        headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
-        body: JSON.stringify({
-          from,
-          to: [message.to],
-          subject: message.subject,
-          text: message.text,
-          html: message.html,
-        }),
-        signal: AbortSignal.timeout(RESEND_TIMEOUT_MS),
-      });
-      const body = (await r.json().catch(() => ({}))) as { id?: string; message?: string; name?: string };
-      if (!r.ok) throw new ResendError(r.status, body);
+      let r: Response;
+      try {
+        r = await fetchImpl(RESEND_ENDPOINT, {
+          method: "POST",
+          headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
+          body: JSON.stringify({
+            from,
+            to: [message.to],
+            subject: message.subject,
+            text: message.text,
+            html: message.html,
+          }),
+          signal: AbortSignal.timeout(RESEND_TIMEOUT_MS),
+        });
+      } catch (error) {
+        throw new ResendError(mailDeliveryFailure(error));
+      }
+      const body = (await r.json().catch(() => ({}))) as { id?: string; name?: string } | null;
+      if (!r.ok) {
+        const category = RESEND_ERRORS.find((name) => name === body?.name);
+        throw new ResendError(category ? `HTTP ${r.status} (${category})` : `HTTP ${r.status}`);
+      }
+      if (body === null) throw new ResendError("Invalid Resend response");
       return body.id ?? "accepted";
     },
   };

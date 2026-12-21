@@ -77,13 +77,19 @@ test("the Resend transport reports the provider's message id and surfaces refusa
     cfg.resendApiKey,
     cfg.emailFrom,
     (async () =>
-      new Response(JSON.stringify({ message: "domain not verified" }), {
+      new Response(JSON.stringify({ name: "validation_error", message: "domain not verified" }), {
         status: 403,
         headers: { "content-type": "application/json" },
       })) as unknown as typeof fetch,
   );
-  await assert.rejects(
-    () => refused.send({ to: "a@b.test", subject: "s", text: "t", html: "h" }),
-    /domain not verified/,
+  const message = { to: "a@b.test", subject: "s", text: "t", html: "h" };
+  await assert.rejects(refused.send(message), { message: "HTTP 403 (validation_error)" });
+  const limited = resendMailer(cfg.resendApiKey, cfg.emailFrom, async () =>
+    Response.json({ name: "rate_limit_exceeded", message: message.to }, { status: 429 }),
   );
+  await assert.rejects(limited.send(message), { message: "HTTP 429 (rate_limit_exceeded)" });
+  const offline = resendMailer(cfg.resendApiKey, cfg.emailFrom, async () => {
+    throw new TypeError(message.text, { cause: { code: "ECONNRESET" } });
+  });
+  await assert.rejects(offline.send(message), { message: "ECONNRESET" });
 });
