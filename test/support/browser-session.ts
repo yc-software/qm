@@ -1,4 +1,5 @@
-import { deriveKey, seal } from "../../plugins/portal/src/session.ts";
+import { seal } from "../../plugins/chassis/src/sealed.ts";
+import { deriveKey } from "../../plugins/portal/src/session.ts";
 import { signedHeaders } from "../../plugins/chassis/src/core-client.ts";
 import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../plugins/chassis/src/portal-identity.ts";
 

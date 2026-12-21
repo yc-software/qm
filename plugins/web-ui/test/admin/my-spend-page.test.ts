@@ -94,7 +94,7 @@ test("my spend: custom windows stay within the 93 days core serves", async () =>
 
 test("my spend: a failed load says so instead of showing numbers", async () => {
   const page = await mountPage("/settings/my-spend", {
-    "GET /api/spend": { status: 503, body: { error: "spend_unavailable" } },
+    "GET /api/spend": Response.json({ error: "spend_unavailable" }, { status: 503 }),
     "GET /api/contexts": { contexts: [] },
   });
   await page.settle();

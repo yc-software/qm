@@ -15,7 +15,7 @@ import {
 import { deleteApprovalCards } from "../surfaces/approval-store.ts";
 import type { ExpiredApprovalWake } from "../triggers/approval-continuation.ts";
 import { reportFailure, swallowAs } from "../util/errors.ts";
-import { redactCommandSecrets } from "../sandbox/exec-process-session.ts";
+import { redactCommand } from "../sandbox/exec-process-session.ts";
 import { isSensitiveKey, redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 
 export const BOT_REQUESTER_APPROVAL_NOTE =
@@ -61,7 +61,7 @@ const stepOf = (record: PendingApprovalRecord): string =>
   record.screenedOutput ? record.command : (record.summary ?? record.command);
 
 function redactedValue(value: unknown): unknown {
-  if (typeof value === "string") return redactCommandSecrets(redactSecrets(value));
+  if (typeof value === "string") return redactCommand(redactSecrets(value));
   if (Array.isArray(value)) return value.map(redactedValue);
   if (value && typeof value === "object")
     return Object.fromEntries(

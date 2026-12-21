@@ -315,8 +315,7 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
       try {
         const credLinks = scratch ? "" : ` && ${ephemeralCredLinkScript(homeDir, opts.credentialPaths ?? [])}`;
         const prep = await execRaw(name, `mkdir -p ${shq(workspaceDir)}${credLinks}`, 60);
-        if (prep.code !== 0)
-          throw new Error(`porter provision prep failed: ${(prep.stderr || prep.stdout).slice(0, 200)}`);
+        if (prep.code !== 0) throw new Error(`porter provision prep failed: ${prep.stderr || prep.stdout}`);
 
         return handle;
       } catch (err) {

@@ -13,7 +13,8 @@ import { createDeployService } from "../src/deploy/deploy-service.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { createCanReadScope, createCanWriteAnyScope } from "../src/resolution/scope-membership.ts";
-import { deriveKey, seal } from "../plugins/portal/src/session.ts";
+import { seal } from "../plugins/chassis/src/sealed.ts";
+import { deriveKey } from "../plugins/portal/src/session.ts";
 import { scopeId, personalScope } from "../src/types.ts";
 
 import { createFeatureFlagStore, type FeatureFlagRecord } from "../src/feature-flags.ts";

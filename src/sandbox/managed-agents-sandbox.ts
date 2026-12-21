@@ -520,8 +520,7 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
           `mkdir -p ${shq(workspaceDir)}${credLinks}${forward}${LINK_DEV_FD_IF_MISSING}`,
           60,
         );
-        if (prep.code !== 0)
-          throw new Error(`do-managed-agents provision prep failed: ${(prep.stderr || prep.stdout).slice(0, 200)}`);
+        if (prep.code !== 0) throw new Error(`do-managed-agents provision prep failed: ${prep.stderr || prep.stdout}`);
 
         await installLayerTools?.({
           exec: (script, t) => execRaw(name, script, t),
@@ -668,7 +667,7 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
       } catch (e) {
         return {
           recovery,
-          machine: `${machine} (${errMessage(e).slice(0, 120)})`,
+          machine: `${machine} (${errMessage(e)})`,
           provisioned: !(e instanceof ManagedAgentsSandboxGoneError),
           guestResponsive: false,
         };

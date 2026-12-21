@@ -8,13 +8,11 @@ import type { Orchestrator } from "../core/orchestrator.ts";
 import {
   HeldTurnError,
   isNonRetryable,
-  NonRetryableTurnError,
   ProviderTurnError,
   turnErrorCode,
   turnFailureMessage,
 } from "../core/turn-error.ts";
 import {
-  countedClaims,
   CRASHED,
   errorParks,
   handbackStop,
@@ -138,7 +136,6 @@ async function attemptRun(
   };
   try {
     if (opts?.shutdown?.aborted) return { status: "queued", sessionId: run.sessionId, runId: run.id };
-    if (run.request.swarm && countedClaims(run) > 3) throw new NonRetryableTurnError("swarm claim budget exhausted");
     started = true;
     const turn = deps.orchestrator.handleTurn({
       ...run.request,

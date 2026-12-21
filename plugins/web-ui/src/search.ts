@@ -12,7 +12,14 @@ import { slackWireToPlain, stripSlackDirectives } from "./slack-text";
 import { openSessionAtMessage } from "./open-message";
 import { destinations } from "./browse";
 import { UI_BASE } from "./deep-link";
-import { resourceResults, matchResources, type ResourceHit, type ResourceSearchResponse } from "./search-resources";
+import {
+  matchBots,
+  matchResources,
+  resourceResults,
+  type ResourceHit,
+  type ResourceSearchResponse,
+} from "./search-resources";
+import { personasState } from "./shell-state";
 import { icon } from "./icons";
 import { isMac, modKey } from "./composer-input";
 import { swallow, swallowAs } from "../../chassis/src/errors.ts";
@@ -52,6 +59,7 @@ type Row =
   | { kind: "chat"; key: string; chat: ChatEntry }
   | { kind: "hit"; key: string; chat: ChatEntry; hit: ChatSearchHit }
   | { kind: "more"; key: string; chat: ChatEntry; count: number }
+  | { kind: "page"; key: string }
   | { kind: "resource"; key: string; hit: ResourceHit }
   | { kind: "ask"; key: string };
 
@@ -59,6 +67,7 @@ const MIN_SERVER_QUERY = 2;
 const DEBOUNCE_MS = 150;
 const RESOURCES_PER_GROUP = 3;
 const HITS_PER_CHAT = 1;
+const PAGE_SIZE = 40;
 const HIT_LEAD_CHARS = 24;
 
 const searchState = {
@@ -71,6 +80,7 @@ const searchState = {
   resourcesLimited: false,
   failed: false,
   loading: false,
+  morePages: false,
   selKey: "",
   selChat: "",
   selectionMoved: false,
@@ -103,6 +113,7 @@ function clearResults(): void {
   searchState.resourcesLoading = false;
   searchState.loading = false;
   searchState.failed = false;
+  searchState.morePages = false;
   searchState.selKey = "";
   searchState.selChat = "";
   searchState.selectionMoved = false;
@@ -160,7 +171,7 @@ function draw(): void {
   } else if (focused) host?.querySelector<HTMLElement>(".chat-search-palette")?.focus();
 }
 
-function allResourceHits(): ResourceHit[] {
+function allResourceHits(bots = matchBots(personasState.list, searchState.query, UI_BASE).hits): ResourceHit[] {
   const shortcuts = destinations().map((d) => ({
     title: d.label,
     description: d.blurb,
@@ -168,12 +179,12 @@ function allResourceHits(): ResourceHit[] {
     glyph: d.glyph,
     href: d.href,
   }));
-  return [...matchResources(shortcuts, searchState.query), ...searchState.resources];
+  return [...matchResources(shortcuts, searchState.query), ...bots, ...searchState.resources];
 }
 
-function resourceHits(): ResourceHit[] {
+function resourceHits(bots?: ResourceHit[]): ResourceHit[] {
   const perGroup = new Map<string, number>();
-  return allResourceHits().filter((hit) => {
+  return allResourceHits(bots).filter((hit) => {
     const n = (perGroup.get(hit.group) ?? 0) + 1;
     perGroup.set(hit.group, n);
     return n <= RESOURCES_PER_GROUP;
@@ -252,9 +263,13 @@ function buildRows(): Row[] {
       ...(folded ? [{ kind: "more", key: `more:${chat.id}`, chat, count: folded } satisfies Row] : []),
     ];
   });
-  const resources = resourceHits().map((hit): Row => ({ kind: "resource", key: `resource:${hit.href}`, hit }));
+  const page: Row[] = searchState.morePages ? [{ kind: "page", key: "page" }] : [];
+  const bots = matchBots(personasState.list, searchState.query, UI_BASE);
+  const resources = resourceHits(bots.hits).map((hit): Row => ({ kind: "resource", key: `resource:${hit.href}`, hit }));
   const ask: Row[] = searchState.query.trim() ? [{ kind: "ask", key: "ask" }] : [];
-  return [...chats, ...resources, ...ask];
+  if (!bots.named) return [...chats, ...page, ...resources, ...ask];
+  const isBot = (row: Row) => row.kind === "resource" && bots.hits.includes(row.hit);
+  return [...resources.filter(isBot), ...chats, ...page, ...resources.filter((row) => !isBot(row)), ...ask];
 }
 
 function selIndex(): number {
@@ -310,22 +325,32 @@ function onQueryInput(e: InputEvent): void {
   settlePreview();
 }
 
+function searchPath(q: string, limit = PAGE_SIZE): string {
+  return `/api/search?q=${encodeURIComponent(q)}&limit=${limit}`;
+}
+
 async function runSearch(q: string): Promise<void> {
   inflight?.abort();
   const ctl = new AbortController();
   inflight = ctl;
   const seq = ++fetchSeq;
-  const path = `/api/search?q=${encodeURIComponent(q)}`;
   void runResourceSearch(q, ctl, seq);
-  void runChatSearch(`${path}&titles=1`, ctl, seq, false);
-  await runChatSearch(path, ctl, seq, true);
+  void runChatSearch(`${searchPath(q)}&titles=1`, ctl, seq, false);
+  await runChatSearch(searchPath(q), ctl, seq, true);
 }
 
-async function runChatSearch(path: string, ctl: AbortController, seq: number, complete: boolean): Promise<void> {
+async function runChatSearch(
+  path: string,
+  ctl: AbortController,
+  seq: number,
+  complete: boolean,
+  limit = PAGE_SIZE,
+): Promise<void> {
   try {
     const r = await api<{ hits: ChatSearchHit[] }>(path, { signal: ctl.signal });
     if (seq !== fetchSeq || !searchState.open || (!complete && !searchState.loading)) return;
     searchState.hits = r.hits ?? [];
+    if (complete) searchState.morePages = searchState.hits.length >= limit;
     searchState.failed = false;
   } catch (e) {
     if (seq !== fetchSeq || ctl.signal.aborted) return;
@@ -335,6 +360,15 @@ async function runChatSearch(path: string, ctl: AbortController, seq: number, co
   if (complete) searchState.loading = false;
   draw();
   settlePreview();
+}
+
+function loadNextPage(): void {
+  const ctl = new AbortController();
+  inflight = ctl;
+  searchState.morePages = false;
+  draw();
+  const limit = searchState.hits.length + PAGE_SIZE;
+  void runChatSearch(searchPath(searchState.query.trim(), limit), ctl, fetchSeq, true, limit);
 }
 
 async function runResourceSearch(q: string, ctl: AbortController, seq: number): Promise<void> {
@@ -397,13 +431,14 @@ function matchedSeq(row: Row): number | null {
 }
 
 function enterHint(row: Row | undefined): string {
-  if (row?.kind === "more") return "show more";
+  if (row?.kind === "more" || row?.kind === "page") return "show more";
   if (row?.kind === "ask") return "ask in a new chat";
   return row && matchedSeq(row) !== null ? "open at message" : "open";
 }
 
 function activate(row: Row): void {
   if (row.kind === "ask") return askQm();
+  if (row.kind === "page") return loadNextPage();
   if (row.kind === "more") {
     searchState.unfolded.add(row.chat.id);
     rows = buildRows();
@@ -513,6 +548,8 @@ function rowTpl(row: Row, i: number): TemplateResult {
       html`<span class="chat-search-who"></span>${row.count} more ${row.count === 1 ? "match" : "matches"} in this chat
         ${icon(ChevronDown, 12)}`,
     );
+  if (row.kind === "page")
+    return rowButton(i, "hit more", html`<span class="chat-search-who"></span>More results ${icon(ChevronDown, 12)}`);
   if (row.kind === "resource") {
     const { hit } = row;
     return rowButton(
@@ -579,7 +616,7 @@ function previewTpl(): TemplateResult | typeof nothing {
       <div class="peek-meta">
         Starts a new chat where ${brandName()} looks for the matching chat, skill, cron or app and links it.
       </div>`;
-  if (row.kind === "more") return nothing;
+  if (row.kind === "more" || row.kind === "page") return nothing;
   if (row.kind === "resource")
     return html`<div class="peek-title">${row.hit.title}</div>
       <div class="peek-meta">${row.hit.group}</div>

@@ -290,7 +290,13 @@ export function createSdkE2bClient(opts: SdkE2bClientOptions): E2bClient {
           throw err;
         }
         try {
-          return commandResultFrom(await handle.wait()) ?? { stdout: "", stderr: "", exitCode: -1 };
+          const done = await handle.wait();
+          const result = commandResultFrom(done);
+          if (!result)
+            throw new Error(
+              `e2b command returned no exit code: got ${done && typeof done === "object" ? `{${Object.keys(done).join(", ")}}` : typeof done}`,
+            );
+          return result;
         } catch (err) {
           const asResult = commandResultFrom(err);
           if (asResult) return asResult;

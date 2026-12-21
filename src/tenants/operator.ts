@@ -17,12 +17,15 @@ const TENANT_USAGE = `usage:
 
 export class TenantCommandError extends Error {}
 
-async function createTenant(db: Db, settings: TenantSettings = {}): Promise<string> {
+function validSettings(settings: unknown, invalid: string): TenantSettings {
   const parsed = tenantSettingsSchema.safeParse(settings);
-  if (!parsed.success)
-    throw new TenantCommandError(`invalid settings: ${parsed.error.issues[0]?.message ?? "rejected"}`);
+  if (!parsed.success) throw new TenantCommandError(`${invalid}: ${parsed.error.issues[0]?.message ?? "rejected"}`);
+  return parsed.data;
+}
+
+async function createTenant(db: Db, settings: TenantSettings = {}): Promise<string> {
   const rows = await db.q("INSERT INTO tenants (settings) VALUES ($1::jsonb) RETURNING id::text AS id", [
-    JSON.stringify(parsed.data),
+    JSON.stringify(validSettings(settings, "invalid settings")),
   ]);
   return rows[0]!.id as string;
 }
@@ -48,9 +51,7 @@ function settingValue(key: string, json: string): unknown {
     throw new TenantCommandError(`the value for ${key} is not valid JSON`);
   }
   if (value === null) return null;
-  const parsed = tenantSettingsSchema.safeParse({ [key]: value });
-  if (!parsed.success) throw new TenantCommandError(`invalid ${key}: ${parsed.error.issues[0]?.message ?? "rejected"}`);
-  return parsed.data[key as keyof TenantSettings];
+  return validSettings({ [key]: value }, `invalid ${key}`)[key as keyof TenantSettings];
 }
 
 function tenantArg(tenant: string | undefined): string {

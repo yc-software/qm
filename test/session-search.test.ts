@@ -5,7 +5,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildApp } from "./support/build-app.ts";
+import type { AddressInfo } from "node:net";
+import { createInsecureTestServer } from "../src/api/server.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import type { SessionStore } from "../src/sessions/session-store.ts";
 import { scopeId } from "../src/types.ts";
@@ -25,20 +27,21 @@ async function seed(sessions: SessionStore, threadRef: string, principal: string
   return s.id;
 }
 
-test("session store: searchEntries matches user and assistant text, newest first", async () => {
+test("session store: searchEntries matches user and assistant text, exact phrases first", async () => {
   const store = createPostgresSessionStore(testDatabaseUrl());
   const id = await seed(store, "web:U1:a", "U1", [
     "can you refresh the memo board?",
     "Done — the memo board refresh is pushed.",
+    "the board read every memo twice",
     "unrelated chatter",
   ]);
 
   const hits = await store.searchEntries("U1", "memo board");
-  assert.equal(hits.length, 2);
-  assert.equal(hits[0]!.sessionId, id);
-  assert.equal(hits[0]!.type, "assistant", "assistant reply is found too");
-  assert.equal(hits[1]!.author, "josh", "user hits carry the author");
-  assert.ok(hits[0]!.createdAt >= hits[1]!.createdAt, "newest first");
+  assert.equal(hits.length, 3);
+  assert.ok(hits.every((h) => h.sessionId === id && h.chatMatches === 3));
+  assert.deepEqual(hits.map((h) => h.type).sort(), ["assistant", "user", "user"], "assistant reply is found too");
+  assert.equal(hits[2]!.text, "the board read every memo twice", "the exact phrase outranks scattered words");
+  assert.equal(hits.find((h) => h.type === "user")!.author, "josh", "user hits carry the author");
 
   assert.deepEqual(await store.searchEntries("U1", "memo missing"), [], "every term must match");
   assert.deepEqual(await store.searchEntries("U1", "  "), [], "blank query matches nothing");
@@ -105,7 +108,7 @@ test("app.searchSessions decorates hits with session metadata and enforces visib
   assert.equal(hits[0]!.title, "Trip planning");
   assert.equal(typeof hits[0]!.seq, "number");
   assert.ok(hits[0]!.snippet.toLowerCase().includes("zanzibar"));
-  assert.equal(hits[1]!.author, "josh");
+  assert.equal(hits.find((h) => h.entryType === "user")!.author, "josh");
 
   assert.deepEqual(await app.searchSessions({ actorId: "U1" }, ""), [], "empty query is empty, not an error");
 });
@@ -143,6 +146,7 @@ test("app.searchSessions ranks title-matching chats first by recency, then messa
       [message, "user"],
     ],
   );
+  assert.equal((await app.searchSessions({ actorId: "U1" }, "lighthouse", { limit: 2 })).length, 2);
   const titles = await app.searchSessions({ actorId: "U1" }, "lighthouse", { titlesOnly: true });
   assert.deepEqual(
     titles.map((h) => h.sessionId),
@@ -162,4 +166,30 @@ test("session store: message search still reaches chats beyond the recent window
     hits.map((h) => h.sessionId),
     [old],
   );
+});
+
+test("a search the browser abandons is cancelled on the server", async () => {
+  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "search-")) }));
+  const signals: AbortSignal[] = [];
+  built.sessions.searchEntries = (...args) =>
+    new Promise((_, reject) => {
+      const signal = args[6]!;
+      signals.push(signal);
+      signal.addEventListener("abort", () => reject(signal.reason as Error));
+    });
+  const server = createInsecureTestServer(built.app, testCore(built));
+  server.listen(0);
+  const client = new AbortController();
+  const port = (server.address() as AddressInfo).port;
+  const request = fetch(`http://localhost:${port}/v1/sessions/search?principalId=U1&q=zanzibar`, {
+    signal: client.signal,
+  });
+  try {
+    while (!signals.length) await new Promise((resolve) => setTimeout(resolve, 5));
+    client.abort();
+    await assert.rejects(request);
+    while (!signals[0]!.aborted) await new Promise((resolve) => setTimeout(resolve, 5));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

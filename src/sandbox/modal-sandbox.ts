@@ -904,7 +904,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
         return {
           expiresAtMs: stored.expiresAtMs,
           recovery,
-          machine: `${machine} (${errMessage(e).slice(0, 120)})`,
+          machine: `${machine} (${errMessage(e)})`,
           provisioned: !(e instanceof ModalSandboxGoneError),
           guestResponsive: false,
         };
