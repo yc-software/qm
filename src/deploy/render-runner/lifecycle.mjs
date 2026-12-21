@@ -10,6 +10,7 @@ import { APP_UID, APP_GID, chownTree, checkout, readManifest, reportError } from
 
 const SHUTDOWN_GRACE_MS = 20_000;
 const READINESS_SWEEP_MS = 5_000;
+const SHARED_APP_HTTP_PROBE_MS = 2_000;
 const READINESS_MISSES = 3;
 const STARTUP_TIMEOUT_MS = 90_000;
 const STARTUP_LOG_BYTES = 4_000;
@@ -189,11 +190,11 @@ async function startAppSlot({
   try {
     const deadline = Date.now() + effectiveStartupTimeoutMs;
     let lastFailure;
-    for (let waitMs = 200; Date.now() < deadline; waitMs = Math.min(readinessSweepMs, waitMs * 2)) {
+    while (Date.now() < deadline) {
       if (spawnError) throw new Error(`Render app could not start: ${spawnError.message}`);
       if (child.exitCode !== null || child.signalCode !== null)
         throw new Error(`Render app exited before it was ready (${child.signalCode ?? child.exitCode})`);
-      const status = await startupStatus(appPort, Math.min(READINESS_SWEEP_MS, deadline - Date.now()));
+      const status = await startupStatus(appPort, Math.min(SHARED_APP_HTTP_PROBE_MS, deadline - Date.now()));
       if (typeof status === "number" && status < 500) {
         ready = !stopping;
         break;
@@ -201,7 +202,10 @@ async function startAppSlot({
       const remaining = deadline - Date.now();
       if (!lastFailure || remaining > 0 || typeof status === "number")
         lastFailure = status instanceof Error ? status : new Error(`HTTP ${status}`);
-      if (remaining > 0) await delay(Math.min(waitMs, Math.max(1, Math.floor(remaining / 2))));
+      if (remaining > 0) {
+        const waitMs = typeof status === "number" ? readinessSweepMs : 200;
+        await delay(Math.min(waitMs, Math.max(1, Math.floor(remaining / 2))));
+      }
     }
     if (!ready)
       throw new Error(

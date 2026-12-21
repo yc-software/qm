@@ -171,9 +171,10 @@ restore. SQLite at `$DATA_DIR/app.db` works normally with `PRAGMA busy_timeout =
 QM applies its normal app sharing rules. An authorized request wakes a natively
 suspended sandbox on ingress while QM lists the app as running. An update starts
 a candidate process behind the gateway and switches traffic after it passes
-readiness. A missing sandbox is replaced automatically. As on the shared app
-runner, a startup probe requests `/` and allows up to five seconds for the app
-to respond below HTTP 500. A stalled probe can retry during the startup window.
+readiness. A missing sandbox is replaced automatically. Each startup probe
+requests `/` and allows up to two seconds for a response below HTTP 500.
+This matches the HTTP client deadline in `shared-deploy-provider.ts` so one
+stalled request cannot consume the entire startup window.
 
 Standard WebSocket connections are proxied through the app gateway; client code
 should reconnect after idle suspension or slot updates.
