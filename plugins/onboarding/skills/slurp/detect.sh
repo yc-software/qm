@@ -8,6 +8,43 @@ trap 'rm -rf "$work"' EXIT
 : >"$work/queue"
 : >"$work/found"
 
+keyrules='
+  BEGIN {
+    split("api_key apikey accesskey privatekey password passwd credential _secret_ _secrets_ _token_ _tokens_", words, " ")
+  }
+  function suffix(file,   parts, n) {
+    n = split(tolower(file), parts, ".")
+    return n > 1 ? parts[n] : ""
+  }
+  function ends(text, tail) {
+    return substr(text, length(text) - length(tail) + 1) == tail
+  }
+  function envish(lower,   i, c, word) {
+    for (i = 1; i <= length(lower) + 1; i++) {
+      c = substr(lower, i, 1)
+      if (c != "" && index("abcdefghijklmnopqrstuvwxyz0123456789", c)) {
+        word = word c
+        continue
+      }
+      if (ends(word, "env") || (length(word) > 3 && index(word, "env") == 1 && index("0123456789", substr(word, 4, 1)))) return 1
+      word = ""
+    }
+    return 0
+  }
+  function holds_key(file,   lower, tail, i) {
+    lower = tolower(file)
+    if (suffix(file) == "example" || suffix(file) == "sample" || suffix(file) == "template") return 0
+    if (index(lower, ".env") == 1 || index(lower, ".env.") || suffix(file) == "env") return 1
+    if (envish(lower)) return 1
+    tail = suffix(file) == "" ? "_" : "_" suffix(file) "_"
+    lower = "_" lower "_"
+    gsub(/[-. ]/, "_", lower)
+    if (ends(lower, "_key" tail) || ends(lower, "_keys" tail)) return 1
+    for (i in words) if (index(lower, words[i])) return 1
+    return 0
+  }
+'
+
 row() {
   printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4"
 }
@@ -63,38 +100,65 @@ pack() {
 }
 
 checkout() {
-  root=$1
-  while [ -n "$root" ] && [ "$root" != / ] && [ ! -e "$root/.git" ]; do root=${root%/*}; done
-  [ -e "$root/.git" ] && [ "$root" != "$base" ] || { root="" && return 1; }
-  for top in $tops; do case $top in "$root" | "$root"/*) root="" && return 1 ;; esac done
-  [ "$mode" = pack ] || return 1
-  remote=$(git -C "$root" remote get-url origin 2>/dev/null) || return 1
+  while IFS="$tab" read -r name file; do
+    root=$(real "${file%/SKILL.md}")
+    [ -e "$root/.git" ] && [ "$root" != "$base" ] && echo "$root" && return
+  done <"$work/members"
+}
+
+pushed() {
+  remote=$(git -C "$1" remote get-url origin 2>/dev/null)
   case $remote in
-    https://*@*) return 1 ;;
+    https://*@*) remote="" ;;
     https://*) ;;
     ssh://git@*) remote=${remote#ssh://git@} && remote=https://$remote ;;
     git@*:*) remote=${remote#git@} && remote=https://${remote%%:*}/${remote#*:} ;;
-    *) return 1 ;;
+    *) remote="" ;;
   esac
-  head=$(git -C "$root" rev-parse HEAD 2>/dev/null) || return 1
-  [ -n "$(git -C "$root" branch -r --contains "$head" 2>/dev/null)" ] || return 1
+  [ -n "$remote" ] || { echo "$2: ${1##*/} has no https or ssh origin QM can read, so it is uploaded" >&2 && return 1; }
+  head=$(git -C "$1" rev-parse HEAD 2>/dev/null) || return 1
+  [ -n "$(git -C "$1" branch -r --contains "$head" 2>/dev/null)" ] || {
+    echo "$2: ${1##*/} has commits not on its remote, so it is uploaded" >&2 && return 1
+  }
   printf 'pack\t%s\tgit\t%s\t%s\n' "$2" "$remote" "$head"
 }
 
+keep() {
+  awk -v id="$1" -v under="$2" "$keyrules"'
+    {
+      if (substr($0, 1, 2) != "./") $0 = "./" $0
+      n = split($0, parts, "/")
+      if (parts[2] == ".git" || index($0, "/node_modules/")) next
+      if (holds_key(parts[n])) print id ": left out " under substr($0, 3) ", named like a key or password" > "/dev/stderr"
+      else print
+    }
+  '
+}
+
 bundle() {
-  stage="$work/stage"
-  rm -rf "$stage" && mkdir "$stage"
-  if [ -n "$root" ]; then
-    printf '%s\t%s/SKILL.md\n' "${root##*/}" "$root" >"$work/members"
-  fi
-  while IFS="$tab" read -r name file; do
-    mkdir "$stage/$name"
-    (cd -P "$(real "${file%/SKILL.md}")" && tar -cf - --exclude .git --exclude node_modules --exclude '.env*' \
-      --exclude '*.env' --exclude '*.pem' --exclude '*.key' --exclude '*.p12' --exclude 'id_rsa*' \
-      --exclude '*secret*' --exclude '*password*' --exclude '*credential*' .) | (cd "$stage/$name" && tar -xf -)
-  done <"$work/members"
   out="${TMPDIR:-/tmp}/slurp-${1#pack:}.tar"
-  (cd "$stage" && COPYFILE_DISABLE=1 tar -cf "$out" ./*) || return
+  COPYFILE_DISABLE=1
+  export COPYFILE_DISABLE
+  rm -rf "$work/stage" "$out" && mkdir "$work/stage"
+  if [ -n "$2" ]; then
+    (cd "$2" && git -c core.quotePath=false ls-files | keep "$1" >"$work/list" && tar -cf "$out" --no-recursion -T "$work/list") ||
+      { echo "$1: could not read ${2##*/}" >&2 && return 1; }
+  else
+    while IFS="$tab" read -r name file; do
+      dir=$(real "${file%/SKILL.md}")
+      mkdir "$work/stage/$name"
+      (cd "$dir" && find . -type f | keep "$1" "$name/" >"$work/list" && tar -cf "$work/part.tar" --no-recursion -T "$work/list") &&
+        (cd "$work/stage/$name" && tar -xf "$work/part.tar") || { echo "$1: could not read $dir" >&2 && return 1; }
+    done <"$work/members"
+    (cd "$work/stage" && tar -cf "$out" ./*) || { echo "$1: could not write $out" >&2 && return 1; }
+  fi
+  files=$(tar -tf "$out" | grep -cv '/$')
+  bytes=$(wc -c <"$out" | tr -d ' ')
+  if [ "$files" -gt 5000 ] || [ "$bytes" -gt 33554432 ]; then
+    rm -f "$out"
+    echo "$1: $files files in $bytes bytes, over the skill pack limit of 5000 files and 32 MiB" >&2
+    return 1
+  fi
   printf 'pack\t%s\tupload\t' "$1"
   printf '%s\n' "$out" | sized
 }
@@ -266,12 +330,11 @@ look() {
   shift
   timed "$work/found" "$@" || echo "stopped after $limit seconds to fit one desktop call, nearest folders first, so the lists are partial" >&2
   [ -e "$work/next" ] || : >"$work/next"
-  awk -v list="$list" -v base="$(pwd -P)" '
+  awk -v list="$list" -v base="$(pwd -P)" "$keyrules"'
     BEGIN {
       FS = OFS = "\t"
       split("md txt pdf docx pages pptx xlsx csv", types, " ")
       for (i in types) document[types[i]] = 1
-      split("api_key apikey accesskey privatekey password passwd credential _secret_ _secrets_ _token_ _tokens_", words, " ")
     }
     function name(path,   parts, n) {
       n = split(path, parts, "/")
@@ -286,13 +349,6 @@ look() {
     }
     function some(n, thing) {
       return n " " thing (n == 1 ? "" : "s")
-    }
-    function suffix(file,   parts, n) {
-      n = split(tolower(file), parts, ".")
-      return n > 1 ? parts[n] : ""
-    }
-    function ends(text, tail) {
-      return substr(text, length(text) - length(tail) + 1) == tail
     }
     function trim(text) {
       while (text != "" && index(" \t\r", substr(text, 1, 1))) text = substr(text, 2)
@@ -329,30 +385,6 @@ look() {
       close(main "/.git/config")
       if (url != "") return tolower(url)
       return substr(main, 1, 1) == "/" ? main : base "/" main
-    }
-    function envish(lower,   i, c, word) {
-      for (i = 1; i <= length(lower) + 1; i++) {
-        c = substr(lower, i, 1)
-        if (c != "" && index("abcdefghijklmnopqrstuvwxyz0123456789", c)) {
-          word = word c
-          continue
-        }
-        if (ends(word, "env") || (length(word) > 3 && index(word, "env") == 1 && index("0123456789", substr(word, 4, 1)))) return 1
-        word = ""
-      }
-      return 0
-    }
-    function holds_key(file,   lower, tail, i) {
-      lower = tolower(file)
-      if (suffix(file) == "example" || suffix(file) == "sample" || suffix(file) == "template") return 0
-      if (index(lower, ".env") == 1 || index(lower, ".env.") || suffix(file) == "env") return 1
-      if (envish(lower)) return 1
-      tail = suffix(file) == "" ? "_" : "_" suffix(file) "_"
-      lower = "_" lower "_"
-      gsub(/[-. ]/, "_", lower)
-      if (ends(lower, "_key" tail) || ends(lower, "_keys" tail)) return 1
-      for (i in words) if (index(lower, words[i])) return 1
-      return 0
     }
     unreached {
       split($2, parts, "/")
@@ -467,12 +499,14 @@ case $1 in
   pack | bundle)
     mode=$1
     shift
+    deadline=$(($(date +%s) + 3600))
     for id in "$@"; do
       case $id in pack:?*) ;; *) echo "$id: not a pack row" >&2 && continue ;; esac
       census "$tab$id$tab" >"$work/members"
       [ -s "$work/members" ] || { echo "$id: no skills in this pack" >&2 && continue; }
-      checkout "$(real "$(head -1 "$work/members" | cut -f2 | sed 's|/SKILL.md$||')")" "$id" && continue
-      bundle "$id"
+      root=$(checkout)
+      [ "$mode" = pack ] && [ -n "$root" ] && pushed "$root" "$id" && continue
+      bundle "$id" "$root"
     done
     exit 0
     ;;

@@ -2525,7 +2525,7 @@ export function buildApp(
       clientFor: (server) =>
         createMcpClient({ url: server.url, auth: mcpServerAuth(server), maxResponseBytes: PACK_LIMITS.maxTotalBytes }),
     }),
-    upload: createUploadPackFetcher({ open: (fileId) => files.open(fileId) }),
+    upload: createUploadPackFetcher({ get: (fileId) => files.get(fileId), open: (fileId) => files.open(fileId) }),
   });
   const reaper: Reaper = createReaper(runs, {
     intervalMs: config.reaperIntervalMs,

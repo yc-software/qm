@@ -1060,13 +1060,14 @@ test("an uploaded tar of skill folders registers and imports as an upload pack",
     assert.equal((await register({ kind: "upload", url: "pack-tar", ref: "main" })).status, 400);
     const reg = await json(await register({ kind: "upload", url: "pack-tar" }));
     assert.equal(reg.pack.kind, "upload");
+    assert.equal(reg.pack.targetScopeId, personalScope("admin-alice"));
     assert.equal(reg.pack.available, 2);
     const mine = personalScope("admin-alice");
     const imp = await json(
       await fetch(`${s.base}/v1/admin/skill-packs/${reg.pack.id}/import`, {
         method: "POST",
         headers: ADMIN,
-        body: JSON.stringify({ selected: "all", scopeIds: [mine] }),
+        body: JSON.stringify({ selected: "all" }),
       }),
     );
     assert.deepEqual(imp.imported.sort(), ["up-alpha", "up-beta"]);

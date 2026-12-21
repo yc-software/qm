@@ -3,7 +3,7 @@ import { tenantOf, withAdmin, type ApiCtx, type Route } from "./route.ts";
 import { audit, authorizeAdmin, orgScope } from "./shared.ts";
 import type { NewSkillPack, SkillPack } from "../../skills/skill-pack-store.ts";
 import type { PackConfig } from "../../skills/normalize.ts";
-import { parseScopeId, type ScopeId } from "../../types.ts";
+import { parseScopeId, personalScope, type ScopeId } from "../../types.ts";
 
 function asSubset(v: unknown): "all" | string[] | undefined {
   if (v === "all" || v === undefined) return "all";
@@ -34,6 +34,12 @@ function asConfig(v: unknown): PackConfig | undefined {
   if (o.fieldOverrides && typeof o.fieldOverrides === "object")
     cfg.fieldOverrides = o.fieldOverrides as Record<string, string>;
   return cfg;
+}
+
+async function unreadableUpload(ctx: ApiCtx, actorId: string, fileId: string): Promise<boolean> {
+  if (await ctx.app.fileForViewer(tenantOf(ctx), fileId, actorId, false, ctx.capability)) return false;
+  sendJson(ctx.res, 400, { error: "bad_request", message: "url must be the id of a file you can read" });
+  return true;
 }
 
 async function listPacks(ctx: ApiCtx): Promise<void> {
@@ -78,8 +84,7 @@ async function registerPack(ctx: ApiCtx): Promise<void> {
   if (b.kind === "upload") {
     if (b.ref !== undefined || b.authCredentialSlug !== undefined)
       return sendJson(ctx.res, 400, { error: "bad_request", message: "an upload pack has no ref or credential" });
-    if (!(await ctx.app.fileForViewer(tenantOf(ctx), b.url.trim(), actor.id, false, ctx.capability)))
-      return sendJson(ctx.res, 400, { error: "bad_request", message: "url must be the id of a file you can read" });
+    if (await unreadableUpload(ctx, actor.id, b.url.trim())) return;
   }
   const input: NewSkillPack = {
     kind: b.kind === "mcp" || b.kind === "upload" ? b.kind : "git",
@@ -88,7 +93,7 @@ async function registerPack(ctx: ApiCtx): Promise<void> {
 
     syncMode: "pinned",
     trustTier: b.trustTier === "internal" ? "internal" : "third-party",
-    targetScopeId: orgScope(ctx.deps),
+    targetScopeId: b.kind === "upload" ? personalScope(actor.id) : orgScope(ctx.deps),
     subset,
     createdBy: actor.id,
     ...(asConfig(b.config) ? { config: asConfig(b.config) } : {}),
