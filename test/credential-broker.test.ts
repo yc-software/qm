@@ -485,6 +485,15 @@ test("an actor-attested credential answers only to its person in their own priva
   );
   assert.equal(app.status, 200, "a published app's token attests its publisher");
   assert.equal(appCalls.calls[0]!.headers["x-qm-actor"], "publisher");
+  const bot = await brokerCredentialCall(
+    base({
+      claims: { ...published, botActor: true },
+      reader: reader({ slug: "x-firehose", injection: { actor: true } }),
+      fetchImpl: appCalls.fetch,
+    }),
+  );
+  assert.equal(bot.status, 403);
+  assert.equal(appCalls.calls.length, 1);
   const unaddressed = claims(["x-firehose"]);
   delete unaddressed.audienceScopeId;
   const silent = captureFetch();
@@ -684,6 +693,10 @@ test("realBrokerFetch uses publicFetch and refuses private addresses before conn
       id: "d1",
       createdBy: "U1",
       ownerScopeId: personalScope("U1"),
+      currentVersion: 1,
+      versions: [],
+      endpoint: null,
+      status: "running",
       connectors: ["localhost"],
     }),
     tokens: { connectorAccessToken: async () => "tok" } as never,
@@ -729,6 +742,10 @@ test("realBrokerFetch uses publicFetch and refuses private addresses before conn
       id: "d1",
       createdBy: "U1",
       ownerScopeId: personalScope("U1"),
+      currentVersion: 1,
+      versions: [],
+      endpoint: null,
+      status: "running",
       connectors: ["api.example.com"],
     }),
     tokens: { connectorAccessToken: async () => "conn-part1\nconn-part2\n" } as never,

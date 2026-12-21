@@ -497,6 +497,7 @@ test("room/shared-chat Git URLs enforce live roomAudience, shared-chat scopeVers
       await get<{ url: string }>(`/v1/apps/${d1.id}/git-url`, await capFor("U1", chatScope, { scopeVersion: v1 }))
     ).body.url;
     assert.equal((await verifyDeployGitAccess(SECRET, new URL(chatUrl).password))?.scopeVersion, v1);
+    await f.deploy.setAppConnectors(d1.id, ["slack.com"], { createdBy: "U1", signOff: async () => true });
     const work = mkdtempSync(join(tmpdir(), "git-chat-push-"));
     await execFileP("git", ["clone", "--quiet", chatUrl, work], { env: GIT_ENV });
     await writeFile(join(work, "server.js"), "v2");
@@ -506,6 +507,7 @@ test("room/shared-chat Git URLs enforce live roomAudience, shared-chat scopeVers
       ["push", "origin", "HEAD:current"],
     ])
       await execFileP("git", args, { cwd: work, env: GIT_ENV });
+    assert.equal((await f.app.getApp(d1.id))?.connectors, undefined);
     await f.sessions.addParticipant(chat.id, "U2");
     assert.deepEqual([await refsStatus(chatUrl), await pushStatus(chatUrl)], [403, 403]);
     await f.sessions.addParticipant(chat.id, "U3");

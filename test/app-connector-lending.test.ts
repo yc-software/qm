@@ -320,7 +320,7 @@ test("a guest in the room blocks a public-link change before it is stored", asyn
 test("a new running version from anyone but the publisher withdraws the loan", async (t) => {
   const h = await agent(t);
   await h.lend(PUBLISHER, ["slack.com"]);
-  await h.app.redeploy(h.d.id, { entrypoint: "x", files: [], actor: PUBLISHER });
+  await h.app.redeploy(h.d.id, { entrypoint: "x", files: [], actor: PUBLISHER, publisherAuthority: true });
   assert.equal((await h.broker(get("slack.com"))).status, 200, "the publisher's own publish keeps it");
 
   await h.app.redeploy(h.d.id, { entrypoint: "x", files: [], actor: CO_MANAGER });
@@ -330,6 +330,67 @@ test("a new running version from anyone but the publisher withdraws the loan", a
   await h.lend(PUBLISHER, ["slack.com"]);
   await h.app.rollbackApp(h.d.id, 1, CO_MANAGER);
   assert.equal((await h.broker(get("slack.com"))).json.error, "connector_not_lent", "a rollback counts too");
+});
+
+test("publisher identity alone does not preserve a loan or authorize bot management", async (t) => {
+  const h = await agent(t);
+  const { id, ownerScopeId, name } = h.d;
+  const input = {
+    ownerScopeId,
+    name,
+    createdBy: PUBLISHER,
+    entrypoint: "x",
+    files: [{ path: "index.js", data: "v2" }],
+    expected: { id, version: 1 },
+  };
+  await h.lend(PUBLISHER, ["slack.com"]);
+  const bot = { actorId: PUBLISHER, botActor: true };
+  assert.equal(await h.deploy.canManageApp(id, bot), false);
+  assert.equal(await h.app.appGitPermissionFor(id, bot), "read");
+  await assert.rejects(h.deploy.deployOrUpdate({ ...input, botActor: true }), /not authorized/);
+  await assert.rejects(
+    h.deploy.setAppPublic(id, false, { ...input, botActor: true, signOff: async () => true }),
+    /only the owner/,
+  );
+  await assert.rejects(
+    h.deploy.shareApp(id, personalScope(CO_MANAGER), "read", { ...input, botActor: true }),
+    /not authorized/,
+  );
+  await assert.rejects(
+    h.deploy.editSource(id, PUBLISHER, async () => ({ files: [], deletedPaths: [] }), bot),
+    /not authorized/,
+  );
+  await h.deploy.deployOrUpdate(input);
+  assert.equal((await h.broker(get("slack.com"))).json.error, "connector_not_lent");
+  assert.ok(h.audits.some((e) => e.action === "deploy_connectors" && e.detail?.includes("withdrawn")));
+  await h.lend(PUBLISHER, ["slack.com"]);
+  await h.deploy.rollbackApp(id, 1, { actor: PUBLISHER });
+  assert.equal((await h.broker(get("slack.com"))).json.error, "connector_not_lent");
+});
+
+test("bot-created apps need a publisher replacement before borrowing connectors", async (t) => {
+  const h = await agent(t);
+  const input = {
+    ownerScopeId: personalScope(PUBLISHER),
+    createdBy: PUBLISHER,
+    name: "worker",
+    entrypoint: "x",
+    files: [{ path: "x", data: "v1" }],
+  };
+  const { id } = await h.deploy.deployOrUpdate({ ...input, botActor: true });
+  const lend = () => h.deploy.setAppConnectors(id, ["slack.com"], { createdBy: PUBLISHER, signOff: async () => true });
+  assert.equal(await h.deploy.canManageApp(id, { actorId: PUBLISHER, botActor: true }), true);
+  await assert.rejects(lend(), /publisher/);
+  await h.deploy.deployOrUpdate({
+    ...input,
+    expected: { id, version: 1 },
+    publisherAuthority: true,
+    files: [{ path: "x", data: "v2" }],
+  });
+  assert.deepEqual((await lend()).connectors, ["slack.com"]);
+  const changed = await h.deploy.deployOrUpdate({ ...input, expected: { id, version: 2 }, botActor: true });
+  assert.equal(changed.connectors, undefined);
+  await assert.rejects(lend(), /publisher/);
 });
 
 test("moving the app out of its publisher's library withdraws the loan", async (t) => {

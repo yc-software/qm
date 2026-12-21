@@ -5,6 +5,7 @@ import { errMessage } from "../util/errors.ts";
 import { DeployAccessError, type Reach } from "../deploy/deploy-service.ts";
 import { mintDeployGitAccess, RENDER_DEPLOY_PRINCIPAL_PREFIX, type DeployGitAccess } from "../deploy/access-token.ts";
 import { ensureSeededApp } from "../deploy/seeded-apps.ts";
+import { publisherAuthority } from "./artifact-share.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
 import {
   hydrateCapabilityMembers,
@@ -76,7 +77,10 @@ export function createAppMethods(
     principalGitPermission,
     appPermissions,
   } = h;
-  type AppGitTokenBinding = Pick<DeployGitAccess, "scopeId" | "scopeVersion" | "botActor" | "attestedRoomActor">;
+  type AppGitTokenBinding = Pick<
+    DeployGitAccess,
+    "scopeId" | "scopeVersion" | "botActor" | "attestedRoomActor" | "publisherAuthority"
+  >;
   async function forCaller(
     d: PublishedApp,
     caller: Pick<CapabilityClaims, "actorId" | "botActor" | "ephemeral">,
@@ -107,12 +111,12 @@ export function createAppMethods(
     await deps.identity.refresh?.(true);
     if (!("scopeId" in caller)) {
       if (!deps.identity.isInternal(deps.identity.classify(caller.actorId))) return { ok: false };
-      return { ok: true, binding: botActor };
+      return { ok: true, binding: caller.signedIn && !caller.botActor ? { publisherAuthority: true } : botActor };
     }
     const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(caller, caller.actorId);
     if (inOwnPrivate) {
       return (await authorizesCapabilityScope(scopeAuthorizationClaims(caller)))
-        ? { ok: true, binding: botActor }
+        ? { ok: true, binding: publisherAuthority(caller) ? { publisherAuthority: true } : botActor }
         : { ok: false };
     }
     if (!internalRoom || !roomScope || caller.scopeId !== roomScope) return { ok: false };
@@ -247,8 +251,8 @@ export function createAppMethods(
     appGitPermissionsFor(tenant, publishedApps, viewer) {
       return callerGitPermissions(tenant, publishedApps, viewer);
     },
-    rollbackApp(id, version, actor) {
-      return deps.deploy.rollbackApp(id, version, actor ? { actor } : undefined);
+    rollbackApp(id, version, actor, change) {
+      return deps.deploy.rollbackApp(id, version, { actor, ...change });
     },
     canManageApp(idOrName, caller, actingScopeId) {
       return deps.deploy.canManageApp(idOrName, caller, actingScopeId);
@@ -329,7 +333,7 @@ export function createAppMethods(
     async runAppGitPush(id, actor, runReceivePack, scope) {
       const parsed = scope?.scopeId ? parseScopeId(scope.scopeId) : null;
       const groupRef = parsed?.kind === "group" && deps.managedGroups.recognizes(parsed.ref) ? parsed.ref : null;
-      if (!groupRef) return deps.deploy.pushGit(id, runReceivePack, actor);
+      if (!groupRef) return deps.deploy.pushGit(id, runReceivePack, actor, scope);
       return deps.deploy.pushGit(
         id,
         async () => {
@@ -337,6 +341,7 @@ export function createAppMethods(
           return fenced ?? { result: null as Awaited<ReturnType<typeof runReceivePack>>["result"], ok: false };
         },
         actor,
+        scope,
       );
     },
     async appGitUrlFor(idOrName, caller, opts) {

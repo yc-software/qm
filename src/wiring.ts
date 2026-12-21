@@ -178,6 +178,7 @@ import { createConnectionWake, type ConnectionWake } from "./connectors/connecti
 import { createWebhookReceiver, type WebhookReceiver } from "./webhooks/webhook-receiver.ts";
 import {
   createDeployStore,
+  currentVersionOf,
   deployTouchDebounceMs,
   type PublishedApp,
   type AppDraft,
@@ -1993,6 +1994,7 @@ export function buildApp(
               AGENT_CREDENTIAL_TOKEN: await mintCapabilityToken(
                 {
                   actorId: publishedApp.createdBy,
+                  ...(currentVersionOf(publishedApp)?.botActor ? { botActor: true } : {}),
                   scopeId: personalScope(publishedApp.createdBy),
                   aud: CREDENTIAL_BROKER_AUD,
                   credentials,

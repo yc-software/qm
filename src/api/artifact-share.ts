@@ -1,3 +1,5 @@
+import type { CapabilityClaims } from "../auth/capability-token.ts";
+import { selfReadAudience } from "../auth/self-read-audience.ts";
 import type { DeployAccessErrorCode } from "../deploy/deploy-service.ts";
 import type { AppInvitation } from "../deploy/email-access.ts";
 import { validEmail } from "../identity/external-members.ts";
@@ -48,6 +50,16 @@ export function sharedSkillRefused(homeScope: ScopeId, editor: SkillEditor | und
 
 export function carriesPersonAuthority(c: { personAuthority?: boolean; botActor?: boolean } | undefined): boolean {
   return c?.botActor !== true && c?.personAuthority === true;
+}
+
+export function publisherAuthority(claims: CapabilityClaims | undefined): boolean {
+  return (
+    !!claims &&
+    carriesPersonAuthority(claims) &&
+    !claims.ephemeral &&
+    !claims.deployment &&
+    selfReadAudience(claims, claims.actorId).inOwnPrivate
+  );
 }
 
 export const ARTIFACT_TYPES = ["file", "skill", "deploy", "cron", "meeting"] as const;

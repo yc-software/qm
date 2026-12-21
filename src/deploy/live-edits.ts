@@ -156,10 +156,11 @@ export function createLiveEdits(deps: LiveEditDeps) {
     before: PublishedApp,
     actor: string,
     source: SavedSource | SourceChange,
+    botActor: boolean,
   ): Promise<LiveEditSaved | null> {
     const current = currentVersionOf(before);
     const liveEdit = deps.provider.liveEdit;
-    if (!liveEdit || before.status !== "running" || !current?.commit) return null;
+    if (!liveEdit || before.status !== "running" || !current?.commit || botActor !== !!current.botActor) return null;
     const base = "next" in source ? source.saved : await savedOf(before);
     if (!base) return null;
     const change = "next" in source ? source : await changeOf(before.id, base, source);

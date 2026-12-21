@@ -109,6 +109,7 @@ import type {
   DeployService,
   DeployInput,
   RedeployInput,
+  AppChange,
   Reach,
   ReachOptions,
   AppGrantee,
@@ -253,7 +254,8 @@ export interface AppGitUrl {
   permission: "read" | "write";
 }
 
-export type AppGitCaller = Pick<CapabilityClaims, "actorId" | "botActor" | "ephemeral"> | CapabilityClaims;
+export type AppGitCaller =
+  (Pick<CapabilityClaims, "actorId" | "botActor" | "ephemeral"> & { signedIn?: boolean }) | CapabilityClaims;
 
 export interface AppGitUrlOptions {
   secret: string;
@@ -262,6 +264,7 @@ export interface AppGitUrlOptions {
 }
 
 interface AppGitAccessScope {
+  publisherAuthority?: true;
   scopeId?: ScopeId;
   scopeVersion?: string;
   botActor?: true;
@@ -870,7 +873,7 @@ export interface App {
   deleteOwnedSkill(
     input: SkillEditor & { principalId: string; id: string },
   ): Promise<"missing" | "forbidden" | "authority_required" | "deleted">;
-  rollbackApp(id: string, version: number, actor?: string): Promise<void>;
+  rollbackApp(id: string, version: number, actor?: string, change?: AppChange): Promise<void>;
   archiveApp(id: string): Promise<void>;
   restoreApp(id: string, actorId?: string): Promise<PublishedApp>;
   canManageApp(
@@ -925,7 +928,7 @@ export interface App {
     id: string,
     actor: string | undefined,
     runReceivePack: () => Promise<{ result: T; ok: boolean }>,
-    scope?: Pick<AppGitAccessScope, "scopeId" | "scopeVersion">,
+    scope?: AppGitAccessScope,
   ): Promise<T | null>;
   appGitUrlFor(idOrName: string, caller: AppGitCaller, opts: AppGitUrlOptions): Promise<AppGitUrl | null>;
   authorizesAppGitAccess(

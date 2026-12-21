@@ -44,7 +44,7 @@ import { isRecallRoom, parseScopeId, scopeId } from "../types.ts";
 import { type PublishAudienceKind } from "../resolution/publish-audience.ts";
 import type { TriggerBot } from "../surface-cache/channel-policy-store.ts";
 import type { SessionSyscalls } from "../sessions/session-syscalls.ts";
-import { carriesPersonAuthority } from "../api/artifact-share.ts";
+import { carriesPersonAuthority, publisherAuthority } from "../api/artifact-share.ts";
 import { evaluateCommandWithLayer } from "../policy/command-policy.ts";
 import { waitForClientResult, type RunSignalStore } from "../runs/run-signal-store.ts";
 import type {
@@ -833,6 +833,13 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
   const stageCredentials = (...args: Parameters<typeof materializeCredentials>) =>
     tracePhase("exec.credentials", () => materializeCredentials(...args));
 
+  const appChange = {
+    botActor: deps.botActor || deps.controlClaims?.botActor,
+    publisherAuthority:
+      deps.humanTurn === true &&
+      deps.controlClaims?.actorId === deps.createdBy &&
+      publisherAuthority(deps.controlClaims),
+  };
   const context: ToolContext = {
     scratchAvailable: Boolean(deps.provisionScratch),
     ...(deps.admin ? { admin: deps.admin } : {}),
@@ -844,7 +851,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
             deploy: deps.deploy,
             app: deps.editingApp,
             actorId: deps.createdBy,
-            botActor: deps.botActor,
+            ...appChange,
             actingScopeId: writableScopeId,
           }),
         }
@@ -1220,7 +1227,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         ...(input.expected ? { expected: input.expected } : {}),
         ownerScopeId: owner,
         createdBy: deps.createdBy,
-        botActor: deps.botActor,
+        ...appChange,
         createdInScope,
         files,
         ...(input.entrypoint ? { entrypoint: input.entrypoint } : {}),
