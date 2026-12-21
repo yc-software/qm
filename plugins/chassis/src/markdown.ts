@@ -1,8 +1,3 @@
-export function pageLinkTarget(name: string) {
-  const target = name.trim();
-  return target.endsWith(".md") ? target.slice(0, -3) : target;
-}
-
 export interface FencedCodeBlock {
   start: number;
   end: number;
@@ -85,7 +80,7 @@ export function wikiLinks(text: string): WikiLink[] {
       links.push({
         start: from + open,
         end: from + close + 2,
-        target: pageLinkTarget(target),
+        target,
         label: bar === -1 ? "" : inner.slice(bar + 1).trim(),
       });
       open = prose.indexOf("[[", close + 2);

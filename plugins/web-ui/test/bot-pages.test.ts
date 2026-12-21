@@ -123,7 +123,7 @@ beforeEach(() => {
     page("scheduling-rules", "Scheduling rules", "When calls may be booked", RULES, ["badges", "nope"]),
     page("badges", "Badges", "Where to get one", "Front desk, **floor 1**."),
   ];
-  const faq = page("faq", "FAQ [v2](https://example.com)", "Common answers", "Soon.");
+  const faq = page("faq", "FAQ [v2](https://example.com)", "Ask at https://example.com/a_b", "Soon.");
   books = {
     "persona:p-ada": { writable: true, pages, edits: [edit("e1", "Forget the old vendor", "ana@example.com")] },
     "persona:p-bo": { writable: false, omitted: 1, pages: [faq, pages[1]!], edits: [] },
@@ -252,7 +252,8 @@ test("a member who can't edit reads the pages, with no standing edits and nothin
   assert.deepEqual(texts(main, ".list-row-title"), ["Index", "FAQ [v2](https://example.com)", "Badges"]);
   assert.equal(main.querySelector("textarea, .bot-pages-edits"), null);
   await click(main, ".list-row", "Index");
-  assert.deepEqual(texts(main, ".skill-sheet li"), ["FAQ [v2](https://example.com) — Common answers"]);
+  assert.deepEqual(texts(main, ".skill-sheet li"), ["FAQ [v2](https://example.com) — Ask at https://example.com/a_b"]);
+  assert.deepEqual(texts(main, ".skill-sheet a"), ["FAQ [v2](https://example.com)"]);
   assert.deepEqual(texts(main, ".skill-fact-body"), ["1 of 2 pages", "The oldest 1. Bo can still look them up."]);
 });
 

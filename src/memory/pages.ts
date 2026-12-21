@@ -87,7 +87,7 @@ export function checkedDraft(draft: Partial<PageDraft>): PageDraft {
 }
 
 export function pageIndexLine(page: Pick<MemoryPage, "slug" | "name" | "description">): string {
-  return `- [${page.name}](${page.slug}.md) — ${page.description}`;
+  return `- [${page.name}](${page.slug}) — ${page.description}`;
 }
 
 export interface PageIndex {

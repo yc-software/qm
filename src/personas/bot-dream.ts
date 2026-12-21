@@ -2,9 +2,9 @@ import { wikiLinks } from "../../plugins/chassis/src/markdown.ts";
 import { isPageSlug, type MemoryPage } from "../memory/pages.ts";
 import type { PageWriter } from "../memory/page-store.ts";
 import type { ScopeId } from "../types.ts";
-import { botSession, exchangeWindow, type Exchange } from "./bot-exchanges.ts";
+import { botSessions, exchangeWindow, type Exchange } from "./bot-exchanges.ts";
 import type { MemoryJobDeps } from "./bot-extract.ts";
-import type { BotMemoryCursor } from "./bot-memory-job-store.ts";
+import type { DreamCursor } from "./bot-memory-job-store.ts";
 import {
   applyChanges,
   bump,
@@ -51,15 +51,20 @@ function repairLinks(body: string, live: ReadonlySet<string>, mergedInto: Readon
 async function evidence(
   deps: MemoryJobDeps,
   personaId: string,
-  cursors: readonly BotMemoryCursor[],
+  cursors: readonly DreamCursor[],
   sinceAt: number,
 ): Promise<Exchange[][]> {
   const found: Exchange[][] = [];
-  for (const cursor of cursors) {
-    if (cursor.notedAt < sinceAt) continue;
-    const session = await botSession(deps.sessions, cursor.sessionId);
-    if (!session) continue;
-    for (const turn of await exchangeWindow(deps, personaId, session, {})) if (turn[0]!.at >= sinceAt) found.push(turn);
+  const roles = new Map<string, Promise<boolean>>();
+  const sessions = await botSessions(
+    deps.sessions,
+    cursors.flatMap((c) => (c.sinceSeq === null ? [] : [c.sessionId])),
+  );
+  for (const { sessionId, sinceSeq } of cursors) {
+    const session = sessions.get(sessionId);
+    if (!session || sinceSeq === null) continue;
+    for (const turn of await exchangeWindow(deps, personaId, session, sinceSeq, roles))
+      if (turn[0]!.at >= sinceAt) found.push(turn);
   }
   return found.sort((a, b) => b[0]!.at - a[0]!.at || b[0]!.seq - a[0]!.seq);
 }
@@ -93,7 +98,7 @@ export async function dreamNotebook(
   deps: MemoryJobDeps,
   scope: ScopeId,
   personaId: string,
-  cursors: readonly BotMemoryCursor[],
+  cursors: readonly DreamCursor[],
   dreamedAt: number | null,
   counts: Counts,
 ): Promise<string | undefined> {

@@ -2,9 +2,10 @@ import type { FeatureFlagStore } from "../feature-flags.ts";
 import { inTenant } from "../tenants/claim.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { parseScopeId, type ScopeId } from "../types.ts";
-import { reportFailure } from "../util/errors.ts";
+import { errMessage, reportFailure } from "../util/errors.ts";
+import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 import { createSweeper } from "../util/sweeper.ts";
-import { botSession } from "./bot-exchanges.ts";
+import { botSessions } from "./bot-exchanges.ts";
 import { dreamNotebook } from "./bot-dream.ts";
 import { applyMemoryEdit } from "./bot-memory-edit.ts";
 import { extractSession, type MemoryJobDeps } from "./bot-extract.ts";
@@ -35,9 +36,13 @@ async function extract(
   counts: Counts,
 ) {
   let failure: Error | undefined;
-  for (const cursor of await store.cursors(tenant, scope)) {
-    if (cursor.notedSeq <= cursor.reviewedSeq) continue;
-    const session = await botSession(deps.sessions, cursor.sessionId);
+  const cursors = await store.pending(tenant, scope);
+  const sessions = await botSessions(
+    deps.sessions,
+    cursors.map((c) => c.sessionId),
+  );
+  for (const cursor of cursors) {
+    const session = sessions.get(cursor.sessionId);
     if (!session) {
       await store.drop(tenant, scope, cursor.sessionId);
       counts.sessionsDropped = (counts.sessionsDropped ?? 0) + 1;
@@ -80,7 +85,7 @@ export function createBotMemoryJobs(deps: BotMemoryJobsDeps) {
           forTenant(tenant),
           scope,
           personaId,
-          await store.cursors(tenant, scope),
+          await store.dreamCursors(tenant, scope, job.dreamedAt ?? 0),
           job.dreamedAt,
           counts,
         );
@@ -88,7 +93,7 @@ export function createBotMemoryJobs(deps: BotMemoryJobsDeps) {
       }
     } catch (e) {
       result.outcome = "failed";
-      result.error = e instanceof Error ? e.constructor.name : typeof e;
+      result.error = redactSecrets(`${e instanceof Error ? e.constructor.name : typeof e}: ${errMessage(e)}`);
       reportFailure(`bot memory: ${pass} ${scope}`, e);
     }
     result.ms = now() - at;

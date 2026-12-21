@@ -256,7 +256,7 @@ test("memory_pages sits beside the memory tool, writes only pages it has read, a
   const remove = { action: "delete", slug: page.slug };
   assert.match(await ada(remove), /Read laptops before/);
   assert.match(await ada(replace), /Read laptops before/);
-  assert.match(await ada({ action: "read", slug: "laptops.md" }), /Pick up from Priya/);
+  assert.match(await ada({ action: "read", slug: "laptops" }), /Pick up from Priya/);
   await store.write(bot, page.slug, draft("Laptops", "Pick up from Priya on Monday."), { ...by, ifVersion: 1 });
   assert.match(await ada(replace), /changed since version 1/);
   assert.match(await ada(remove), /changed since version 1/);

@@ -42,7 +42,7 @@ export async function extractSession(
   cursor: BotMemoryCursor,
   counts: Counts,
 ): Promise<number> {
-  const turns = await exchangeWindow(deps, personaId, session, { sinceSeq: cursor.reviewedSeq + 1 });
+  const turns = await exchangeWindow(deps, personaId, session, cursor.reviewedSeq + 1);
   if (!turns.length) return (bump(counts, "windowsWithoutEligibleMessages"), cursor.notedSeq);
   bump(counts, "windows");
   const since = turns[0]![0]!.at;

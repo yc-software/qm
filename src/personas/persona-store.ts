@@ -80,7 +80,7 @@ export interface PersonaStore {
   remove(tenant: Tenant, id: string): Promise<boolean>;
   access(id: string): Promise<PersonaAccess[]>;
   addChatAccess(tenant: Tenant, id: string, recipient: ScopeId, by: string): Promise<boolean>;
-  shareRoster(tenant: Tenant, id: string, channel: string): Promise<void>;
+  shareRoster(tenant: Tenant, id: string, channel: string, sessionId?: string): Promise<void>;
   replaceAccess(id: string, access: ReadonlyArray<PersonaAccessEntry>, by: string): Promise<void>;
   pinnedIn(scopes: readonly ScopeId[]): Promise<Map<ScopeId, string>>;
   sharedGrantees(tenant: Tenant, id?: string): Promise<{ scopes: ScopeId[]; roster: Map<string, string[]> }>;
@@ -309,12 +309,13 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
         ...(r.pinned ? { pinned: true } : {}),
       }));
     },
-    async shareRoster(tenant, id, channel) {
+    async shareRoster(tenant, id, channel, sessionId) {
       await pg.forTenant(tenant).q(
-        `INSERT INTO persona_roster_shares (tenant_id, persona_id, channel_id)
-         SELECT tenant_id, id, $3 FROM personas WHERE tenant_id = $1 AND id = $2
+        `INSERT INTO persona_roster_shares (tenant_id, persona_id, channel_id, assignment_session_id)
+         SELECT tenant_id, id, $3, $4 FROM personas WHERE tenant_id = $1 AND id = $2
+           AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM sessions WHERE tenant_id = $1 AND id = $4 AND persona_id = $2 AND scope_id = 'channel:' || $3 FOR SHARE))
          ON CONFLICT DO NOTHING`,
-        [tenant.id, id, channel],
+        [tenant.id, id, channel, sessionId ?? null],
       );
     },
     async addChatAccess(tenant, id, recipient, by) {
@@ -361,7 +362,7 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
           WHERE tenant_id = $1 AND ($2::text IS NULL OR persona_id = $2) AND ${USE_ROLES}
             AND (starts_with(grantee_scope_id, 'channel:') OR starts_with(grantee_scope_id, 'group:'))
          UNION ALL
-         SELECT NULL, persona_id, array_agg(channel_id) FROM persona_roster_shares
+         SELECT NULL, persona_id, array_agg(DISTINCT channel_id) FROM persona_roster_shares
           WHERE tenant_id = $1 AND ($2 IS NULL OR persona_id = $2) GROUP BY persona_id`,
         [tenant.id, id ?? null],
       );

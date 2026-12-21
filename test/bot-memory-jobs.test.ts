@@ -15,7 +15,9 @@ const draft = (name: string, body: string) => ({ name, description: `About ${nam
 
 async function bot(reply: (system: string, prompt: string) => string | Promise<string>, channel = false) {
   const url = testDatabaseUrl();
-  const sessions = createPostgresSessionStore(url);
+  let offset = 0;
+  const now = () => Date.now() + offset;
+  const sessions = createPostgresSessionStore(url, { now });
   const stores = createPostgresPageStore(url);
   const pages = stores.forTenant(ambientTenant());
   const personaId = randomUUID();
@@ -25,7 +27,6 @@ async function bot(reply: (system: string, prompt: string) => string | Promise<s
     ["U-reader", "read"],
   ]);
   const prompts: string[] = [];
-  let offset = 0;
   const flags = { on: true, budget: undefined as number | undefined };
   await installCronQueue(url);
   const store = createPostgresBotMemoryJobStore(url);
@@ -45,7 +46,7 @@ async function bot(reply: (system: string, prompt: string) => string | Promise<s
         return reply(system, prompt);
       },
     },
-    now: () => Date.now() + offset,
+    now,
   });
   after(() => service.stop());
   const sql = (text: string) => store.boss.getDb().executeSql(text);
@@ -83,7 +84,7 @@ async function bot(reply: (system: string, prompt: string) => string | Promise<s
   const later = (ms: number) => (offset += ms);
   const status = async () => ({
     job: await store.get(ambientTenant(), scope),
-    pendingSessions: (await store.cursors(ambientTenant(), scope)).filter((c) => c.notedSeq > c.reviewedSeq).length,
+    pendingSessions: (await store.pending(ambientTenant(), scope)).length,
   });
   return { sessions, pages, jobs, scope, session, say, later, prompts, flags, roles, status, sql };
 }
@@ -167,7 +168,7 @@ test("a model-sized extract defers whole turns and retries without advancing pas
   assert.equal((await t.status()).job?.lastExtract?.counts?.turnsDeferred, 1);
   assert.doesNotMatch(t.prompts[0]!, /blue/);
   await t.jobs.sweep();
-  assert.equal((await t.status()).job?.lastExtract?.error, "NotebookContextExceeded");
+  assert.match((await t.status()).job?.lastExtract?.error ?? "", /^NotebookContextExceeded: .*contextTokenBudget=/);
   assert.equal((await t.status()).pendingSessions, 1);
   t.flags.budget = 4000;
   await t.sql(`UPDATE pgboss.job SET start_after = now() WHERE name = 'bot-memory' AND state = 'retry'`);
@@ -205,6 +206,23 @@ test("dream reviews full turns and pages beyond the old windows and records why 
   assert.equal(dream.pagesShown, 4);
   assert.equal(dream.evidenceExchanges, 44);
   assert.equal(t.prompts.at(-1)!.match(/ tail/g)?.length, 44);
+});
+
+test("dream reads from the first new Bot turn, including the boundary, without replaying older messages", async (ctx) => {
+  const t = await bot(() => '{"changes":[]}');
+  await t.pages.create(t.scope, draft("Plans", "Friday"), { actorId: "U-owner", source: "tool" });
+  await t.say("U-owner", "old plan");
+  t.later(1);
+  const fresh = await t.say("U-owner", "new plan");
+  await t.sql(
+    `UPDATE bot_memory_jobs SET dreamed_at = ${fresh.createdAt}, dream_due_at = 0 WHERE scope_id = '${t.scope}'`,
+  );
+  await t.sql(`UPDATE bot_memory_cursors SET noted_at = ${fresh.createdAt + 1} WHERE scope_id = '${t.scope}'`);
+  const reads = ctx.mock.method(t.sessions, "getItems");
+  await t.jobs.sweep();
+  assert.equal(reads.mock.calls[0]?.arguments[1]?.sinceSeq, fresh.seq);
+  assert.match(t.prompts[0]!, /ack new plan/);
+  assert.doesNotMatch(t.prompts[0]!, /old plan/);
 });
 
 test("dream reports index-only pages and omitted evidence when the model cannot fit both", async () => {

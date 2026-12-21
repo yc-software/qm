@@ -1,4 +1,3 @@
-import { pageLinkTarget } from "../../plugins/chassis/src/markdown.ts";
 import type { ModelUtilities } from "../agent/agent.ts";
 import { steeringCheckpoint } from "../agent/steering.ts";
 import { dateStr, RECALL_MAX_CHARS } from "../memory/facts.ts";
@@ -10,7 +9,7 @@ import { errMessage, swallow } from "../util/errors.ts";
 import { isObj } from "../util/objects.ts";
 import { flatText, outermostJsonObject, quotedData, untrustedText } from "../util/text.ts";
 
-const BOT_PAGE_SELECTOR_PROMPT = `You choose which of a Bot's memory pages it should read before answering. You see each page's file name and one-line description, not its contents, then the conversation ending with the current message. Return ONLY {"selected_memories":["<file name>", ...]} with the useful file names, most useful first. Select a page only when its description makes it clearly useful for what the current message is about; match the subject, not a shared keyword or who is speaking. Be conservative with broad overview pages and leave out pages you are unsure about. If none clearly helps, return {"selected_memories":[]}.`;
+const BOT_PAGE_SELECTOR_PROMPT = `You choose which of a Bot's memory pages it should read before answering. You see each page's slug and one-line description, not its contents, then the conversation ending with the current message. Return ONLY {"selected_memories":["<slug>", ...]} with the useful slugs, most useful first. Select a page only when its description makes it clearly useful for what the current message is about; match the subject, not a shared keyword or who is speaking. Be conservative with broad overview pages and leave out pages you are unsure about. If none clearly helps, return {"selected_memories":[]}.`;
 
 interface BotPageRecallRecord {
   indexed: number;
@@ -24,8 +23,6 @@ interface BotPageRecallRecord {
 }
 
 const seenKey = (slug: string, version: number) => JSON.stringify([slug, version]);
-
-const fileName = (slug: string) => `${slug}.md`;
 
 function seenPages(scope: ScopeId, history: readonly Item[]): Set<string> {
   const seen = new Set<string>();
@@ -52,17 +49,17 @@ function parseSelection(reply: string | undefined, candidates: ReadonlyMap<strin
   const picked = isObj(parsed) ? parsed.selected_memories : undefined;
   if (!Array.isArray(picked))
     throw new Error(`the selector did not return selected_memories: ${JSON.stringify(reply)}`);
-  const slugs = picked.map((name) => pageLinkTarget(String(name)));
+  const slugs = picked.map((name) => String(name).trim());
   return [...new Set(slugs)].flatMap((slug) => candidates.get(slug) ?? []);
 }
 
 const pageText = (page: MemoryPage) => `${flatText(page.description)}\n\n${page.body}`;
 
 function pageBlock(page: MemoryPage, budget: number): string {
-  const heading = `### ${flatText(page.name)} (${fileName(page.slug)}, version ${page.version}, updated ${dateStr(page.updatedAt)})`;
+  const heading = `### ${flatText(page.name)} (${page.slug}, version ${page.version}, updated ${dateStr(page.updatedAt)})`;
   const body = pageText(page);
   if (body.length <= budget) return `${heading}\n${quotedData(body)}`;
-  return `${heading}\n${quotedData(`${body.slice(0, budget - 1)}…`)}\n${fileName(page.slug)} continues; read it with memory_pages for the rest.`;
+  return `${heading}\n${quotedData(`${body.slice(0, budget - 1)}…`)}\n${page.slug} continues; read it with memory_pages for the rest.`;
 }
 
 export function startBotPageRecall(opts: {
@@ -102,9 +99,7 @@ export function startBotPageRecall(opts: {
     if (!candidates.size) return skip("no_pages");
     if (!query.trim()) return skip("no_query");
     if (!opts.agent.pickPages) return skip("no_model");
-    const list = [...candidates.values()]
-      .map((page) => `${fileName(page.slug)}: ${flatText(page.description)}`)
-      .join("\n");
+    const list = [...candidates.values()].map((page) => `${page.slug}: ${flatText(page.description)}`).join("\n");
     const answer = await opts.agent.pickPages(
       BOT_PAGE_SELECTOR_PROMPT,
       `Memory pages:\n${untrustedText(list)}\n\nConversation:\n${untrustedText(query)}`,
@@ -116,7 +111,7 @@ export function startBotPageRecall(opts: {
       outcome: "selected",
       model: answer.modelId,
       ms: Date.now() - startedAt,
-      selected: picked.map((page) => fileName(page.slug)),
+      selected: picked.map((page) => page.slug),
     });
     return picked;
   };
@@ -164,11 +159,11 @@ export function startBotPageRecall(opts: {
         remaining -= pageText(page).length;
       }
       const attached = pages.slice(0, blocks.length);
-      record.attached = attached.map((page) => fileName(page.slug));
+      record.attached = attached.map((page) => page.slug);
       if (remaining < 0 || attached.length < pages.length) {
         record.reason = `Recall budget (${RECALL_MAX_CHARS} characters) reached. Read the rest with memory_pages: ${pages
           .slice(attached.length - Number(remaining < 0))
-          .map((p) => fileName(p.slug))
+          .map((p) => p.slug)
           .join(", ")}`;
         blocks.push(record.reason);
       }

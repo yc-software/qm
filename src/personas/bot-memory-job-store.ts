@@ -1,5 +1,6 @@
 import { poolBoss } from "../cron/job-queue.ts";
 import { createPgPool } from "../persistence/pg-pool.ts";
+import { tsOf, USER_KINDS } from "../sessions/items.ts";
 import { claimRows } from "../tenants/claim.ts";
 import type { ScopeId } from "../types.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -28,7 +29,12 @@ export interface BotMemoryCursor {
   sessionId: string;
   reviewedSeq: number;
   notedSeq: number;
+}
+
+export interface DreamCursor {
+  sessionId: string;
   notedAt: number;
+  sinceSeq: number | null;
 }
 
 export type Pass = "extract" | "dream";
@@ -107,19 +113,35 @@ export function createPostgresBotMemoryJobStore(connectionString: string) {
       };
     },
 
-    async cursors(tenant: Tenant, scope: ScopeId): Promise<BotMemoryCursor[]> {
+    async pending(tenant: Tenant, scope: ScopeId): Promise<BotMemoryCursor[]> {
       return (
         await q(
           tenant,
-          `SELECT session_id, reviewed_seq, noted_seq, noted_at FROM bot_memory_cursors
-            WHERE tenant_id = $1 AND scope_id = $2 ORDER BY noted_at`,
+          `SELECT session_id, reviewed_seq, noted_seq FROM bot_memory_cursors
+            WHERE tenant_id = $1 AND scope_id = $2 AND noted_seq > reviewed_seq ORDER BY noted_at`,
           [scope],
         )
       ).map((row) => ({
         sessionId: String(row.session_id),
         reviewedSeq: Number(row.reviewed_seq),
         notedSeq: Number(row.noted_seq),
+      }));
+    },
+
+    async dreamCursors(tenant: Tenant, scope: ScopeId, sinceAt: number): Promise<DreamCursor[]> {
+      const rows = await q(
+        tenant,
+        `SELECT c.session_id, c.noted_at, min(i.seq) AS since_seq FROM bot_memory_cursors c
+          LEFT JOIN items i ON i.tenant_id = c.tenant_id AND i.session_id = c.session_id
+            AND i.kind IN ${USER_KINDS} AND i.created_at >= ${tsOf("$3::bigint")} AND i.body->>'botMemoryScope' = c.scope_id
+          WHERE c.tenant_id = $1 AND c.scope_id = $2 AND c.noted_at >= $3
+          GROUP BY c.session_id, c.noted_at ORDER BY c.noted_at`,
+        [scope, sinceAt],
+      );
+      return rows.map((row) => ({
+        sessionId: String(row.session_id),
         notedAt: Number(row.noted_at),
+        sinceSeq: row.since_seq === null ? null : Number(row.since_seq),
       }));
     },
 

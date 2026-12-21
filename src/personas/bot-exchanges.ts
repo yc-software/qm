@@ -1,7 +1,7 @@
 import { dateStr } from "../memory/facts.ts";
 import { isHidden, isOverheard, isShownReply, isUserItem, typedBy, type Item } from "../sessions/items.ts";
 import { messageRevision } from "../sessions/message-revisions.ts";
-import type { GetItemsOptions, SessionStore } from "../sessions/session-store.ts";
+import type { SessionStore } from "../sessions/session-store.ts";
 import { scopeId } from "../types.ts";
 import { botPageRole } from "./bot-memory.ts";
 import type { PersonaService } from "./persona-service.ts";
@@ -15,7 +15,7 @@ export interface Exchange {
 }
 
 export interface ExchangeDeps {
-  sessions: Pick<SessionStore, "get" | "getItems">;
+  sessions: Pick<SessionStore, "getMany" | "getItems">;
   personas: Pick<PersonaService, "role">;
 }
 
@@ -30,15 +30,16 @@ async function conversation(
   session: BotSession,
   items: readonly Item[],
   deleted: ReadonlySet<number>,
+  roles: Map<string, Promise<boolean>>,
 ): Promise<Exchange[]> {
-  const roles = new Map<string, Promise<boolean>>();
   const editor = (speakerId: string) => {
-    let held = roles.get(speakerId);
+    const key = JSON.stringify([session.scopeId, speakerId]);
+    let held = roles.get(key);
     if (!held) {
       held = botPageRole(deps.personas, speakerId, personaId, session.scopeId).then(
         (role) => role === "owner" || role === "write",
       );
-      roles.set(speakerId, held);
+      roles.set(key, held);
     }
     return held;
   };
@@ -74,21 +75,19 @@ async function conversation(
   return kept;
 }
 
-export async function botSession(
-  sessions: ExchangeDeps["sessions"],
-  sessionId: string,
-): Promise<BotSession | undefined> {
-  const session = await sessions.get(sessionId);
-  return session && !session.ephemeral && !session.parentSessionId ? session : undefined;
+export async function botSessions(sessions: ExchangeDeps["sessions"], ids: string[]) {
+  const rows = await sessions.getMany({ ids, threadRefs: [] });
+  return new Map(rows.filter((s) => !s.ephemeral && !s.parentSessionId).map((s) => [s.id, s]));
 }
 
 export async function exchangeWindow(
   deps: ExchangeDeps,
   personaId: string,
   session: BotSession,
-  read: Pick<GetItemsOptions, "sinceSeq">,
+  sinceSeq: number,
+  roles = new Map<string, Promise<boolean>>(),
 ): Promise<Exchange[][]> {
-  const taken = await deps.sessions.getItems(session.id, { ...read, messagesOnly: "chat" });
+  const taken = await deps.sessions.getItems(session.id, { sinceSeq, messagesOnly: "chat" });
   const said = taken.filter(isUserItem).map((item) => item.seq);
   const revisions = said.length ? await deps.sessions.getItems(session.id, { targetSeqs: said }) : [];
   const deleted = new Set<number>();
@@ -100,7 +99,7 @@ export async function exchangeWindow(
   }
   const live = taken.map((item) => (edited.has(item.seq) ? ({ ...item, text: edited.get(item.seq)! } as Item) : item));
   const turns: Exchange[][] = [];
-  for (const ex of await conversation(deps, personaId, session, live, deleted)) {
+  for (const ex of await conversation(deps, personaId, session, live, deleted, roles)) {
     if (ex.speakerId !== null) turns.push([ex]);
     else turns.at(-1)?.push(ex);
   }

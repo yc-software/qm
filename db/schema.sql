@@ -2049,6 +2049,15 @@ BEGIN
 END;
 $$;
 
+CREATE FUNCTION public.revoke_replaced_persona_share() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    DELETE FROM public.persona_roster_shares WHERE tenant_id = OLD.tenant_id AND assignment_session_id = OLD.id;
+    RETURN NEW;
+END
+$$;
+
 CREATE FUNCTION public.session_bot_work(spawn_meta text) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE
     AS $$
@@ -3201,7 +3210,8 @@ CREATE TABLE public.persona_access (
 CREATE TABLE public.persona_roster_shares (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     persona_id text NOT NULL,
-    channel_id text NOT NULL
+    channel_id text NOT NULL,
+    assignment_session_id text
 );
 
 CREATE TABLE public.persona_versions (
@@ -4159,7 +4169,7 @@ ALTER TABLE ONLY public.persona_access
     ADD CONSTRAINT persona_access_pkey PRIMARY KEY (tenant_id, persona_id, grantee_scope_id);
 
 ALTER TABLE ONLY public.persona_roster_shares
-    ADD CONSTRAINT persona_roster_shares_pkey PRIMARY KEY (tenant_id, persona_id, channel_id);
+    ADD CONSTRAINT persona_roster_shares_tenant_id_persona_id_channel_id_assig_key UNIQUE NULLS NOT DISTINCT (tenant_id, persona_id, channel_id, assignment_session_id);
 
 ALTER TABLE ONLY public.persona_versions
     ADD CONSTRAINT persona_versions_pkey PRIMARY KEY (tenant_id, persona_id, version);
@@ -4643,6 +4653,8 @@ CREATE INDEX persona_access_grantee ON public.persona_access USING btree (grante
 
 CREATE UNIQUE INDEX persona_access_one_pin ON public.persona_access USING btree (tenant_id, grantee_scope_id) WHERE pinned;
 
+CREATE INDEX persona_roster_shares_by_assignment ON public.persona_roster_shares USING btree (tenant_id, assignment_session_id) WHERE (assignment_session_id IS NOT NULL);
+
 CREATE INDEX pinned_sessions_by_scope_pinned_at ON public.pinned_sessions USING btree (tenant_id, scope_id, pinned_at DESC, session_id DESC);
 
 CREATE INDEX pinned_sessions_by_session ON public.pinned_sessions USING btree (tenant_id, session_id);
@@ -4786,6 +4798,8 @@ CREATE TRIGGER items_no_truncate BEFORE TRUNCATE ON public.items FOR EACH STATEM
 CREATE TRIGGER memory_facts_text_hash BEFORE INSERT OR UPDATE OF text ON public.memory_facts FOR EACH ROW EXECUTE FUNCTION public.memory_facts_text_hash();
 
 CREATE TRIGGER projects_read_only BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON public.projects FOR EACH STATEMENT EXECUTE FUNCTION public.qm_refuse_project_write();
+
+CREATE TRIGGER revoke_replaced_persona_share AFTER UPDATE OF persona_id ON public.sessions FOR EACH ROW WHEN (((old.persona_id IS NOT NULL) AND (old.persona_id IS DISTINCT FROM new.persona_id))) EXECUTE FUNCTION public.revoke_replaced_persona_share();
 
 CREATE TRIGGER session_llm_requests_spend_dirty AFTER INSERT OR DELETE OR UPDATE OF created_at, session_id, model, usage_json ON public.session_llm_requests FOR EACH ROW EXECUTE FUNCTION public.invalidate_request_spend();
 
@@ -5141,6 +5155,9 @@ ALTER TABLE ONLY public.persona_access
 
 ALTER TABLE ONLY public.persona_access
     ADD CONSTRAINT persona_access_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.persona_roster_shares
+    ADD CONSTRAINT persona_roster_shares_tenant_id_assignment_session_id_fkey FOREIGN KEY (tenant_id, assignment_session_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.persona_roster_shares
     ADD CONSTRAINT persona_roster_shares_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -6117,4 +6134,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0062-c
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0063-run-pending-reports-index', 'e82612378799481bd2367c4ab2bb61af75b1c7f7e6a6765bc6c78ca8720bbc9d');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0064-fold-soul-history', '807b5334f7014449c5a306fc462ef3055efa6a3ae5956bd1e72cf4275f580cbe');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0065-bot-memory-pages', '196575b00c8c4b5ef32e90915092c582e93466284ac1b25e2078304098fc4dc3');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0066-persona-roster-shares', '9f83b13df3ebf3cc2fa718c41db81b0745cd0e1aab754593f0e059edef436427');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0066-persona-roster-shares', 'a85cc6599efcd3903e8cc59419e3ec921857b2c609bd6e3f2384280803ada773');

@@ -374,7 +374,7 @@ test("with bot_memory, a Bot's DMs keep the speaker's memory and add the Bot's p
     );
   assert.match(await say(ALICE, alice, "!memorysearch dentist"), /Friday/);
   const shown = (await sysprompt(BOB, bob)).reply;
-  assert.ok(shown.includes("- [Orientation](orientation.md) — When orientation runs") && !shown.includes("Pier room"));
+  assert.ok(shown.includes("- [Orientation](orientation) — When orientation runs") && !shown.includes("Pier room"));
   assert.ok(shown.includes("Memories recalled for a message arrive under"));
   const toolsIn = async (who: string, dm: typeof alice) => {
     const held = built.app.turn({
@@ -396,14 +396,14 @@ test("with bot_memory, a Bot's DMs keep the speaker's memory and add the Bot's p
   assert.deepEqual(await toolsIn(ALICE, alice), [bot, true, "function"]);
   assert.deepEqual(await toolsIn(BOB, bob), [bot, false, "function"]);
   const jobs = createPostgresBotMemoryJobStore(databaseUrl);
-  const pending = async () => (await jobs.cursors(testTenant, bot)).filter((c) => c.notedSeq > c.reviewedSeq).length;
+  const pending = async () => (await jobs.pending(testTenant, bot)).length;
   assert.equal(await pending(), 1, "only the editor's DM is queued");
   const channel = { kind: "channel" as const, channelRef: "C_PAGES", threadRef: "channel:C_PAGES:1" };
   const owner = { scopeId: scopeId("personal", ALICE), role: "owner" as const };
   const share = { scopeId: scopeId("channel", "C_PAGES"), role: "read" as const, pinned: true };
   ok(await personas.setAccess(ALICE, ada.id, [owner, reader, share]));
   const shared = await sysprompt(CAROL, channel);
-  assert.match(shared.reply, /orientation\.md/);
+  assert.match(shared.reply, /\(orientation\)/);
   assert.doesNotMatch(shared.reply, /dentist/);
   assert.equal(await pending(), 1);
   await built.app.turn({
@@ -424,8 +424,8 @@ test("with bot_memory, a Bot's DMs keep the speaker's memory and add the Bot's p
     personaId: ada.id,
     text: "!sysprompt",
   });
-  assert.doesNotMatch(unshared.reply ?? "", /orientation\.md/);
-  assert.match((await sysprompt(BOB, bob)).reply, /orientation\.md/);
+  assert.doesNotMatch(unshared.reply ?? "", /\(orientation\)/);
+  assert.match((await sysprompt(BOB, bob)).reply, /\(orientation\)/);
   ok(await personas.setAccess(ALICE, ada.id, [owner, { scopeId: scopeId("org", orgId()), role: "read" }]));
   assert.equal(await botPageRole(personas, ALICE, ada.id, share.scopeId), null);
   assert.equal(await botPageRole(personas, ALICE, ada.id, share.scopeId, true), "owner");
@@ -1109,11 +1109,11 @@ test("an owner adding a memory bot shares it with the people on the bot's roster
       { name: "Orientation", description: "When orientation runs", type: "project", body: "Tuesdays" },
       { actorId: ALICE, source: "tool" },
     );
-  assert.match((await sysprompt(CAROL, room)).reply, /orientation\.md/);
+  assert.match((await sysprompt(CAROL, room)).reply, /\(orientation\)/);
   roster.set("C_BOT", [ALICE, BOB]);
   assert.equal(await personas.role(CAROL, ada.id), null, "leaving the channel ends access");
   assert.equal(await botPageRole(personas, CAROL, ada.id, here), null);
-  assert.doesNotMatch((await sysprompt(CAROL, room)).reply, /orientation\.md/);
+  assert.doesNotMatch((await sysprompt(CAROL, room)).reply, /\(orientation\)/);
   roster.set("C_BOT", [ALICE, BOB, CAROL]);
   const access = ok(await personas.detail(ALICE, ada.id)).access.map(({ scopeId, role }) => ({ scopeId, role }));
   assert.ok(!access.some((a) => a.scopeId === here), "automatic grants never enter the explicit ACL");
@@ -1144,6 +1144,27 @@ test("an owner adding a memory bot shares it with the people on the bot's roster
   assert.equal(await personas.role(CAROL, ada.id), "read", "an explicit share outlives the bot's removal");
   await directoryHas([]);
   assert.equal(await personas.role(CAROL, ada.id), null, "removing the bot ends the automatic share");
+});
+
+test("clearing or replacing a channel assignment ends only the share made by that assignment", async () => {
+  const { built, personas, sysprompt } = setup({ botRoster: async () => true });
+  const ada = ok(await personas.create(ALICE, { name: "Ada" }));
+  const bea = ok(await personas.create(ALICE, { name: "Bea" }));
+  await built.featureFlags.setEnabled("bot_memory", scopeId("persona", ada.id), true, ALICE);
+  const room = { kind: "channel" as const, channelRef: "C_BOT", threadRef: "channel:C_BOT:1" };
+  const session = (await built.sessions.get((await sysprompt(ALICE, room)).sessionId))!;
+  const assign = async (id: string | null) => ok(await personas.assign(ALICE, session, id, undefined, testTenant));
+  await assign(ada.id);
+  assert.equal(await personas.role(CAROL, ada.id), "read");
+  await assign(null);
+  assert.equal(await personas.role(CAROL, ada.id), null);
+  await assign(ada.id);
+  await assign(bea.id);
+  assert.equal(await personas.role(CAROL, ada.id), null);
+  await assign(ada.id);
+  await built.slackCore.shareChannel!(testTenant, ALICE, ada.id, "C_BOT");
+  await assign(null);
+  assert.equal(await personas.role(CAROL, ada.id), "read");
 });
 
 test("roster members see every shared bot without per-bot database queries", async (t) => {

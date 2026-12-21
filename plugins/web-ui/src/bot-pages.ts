@@ -15,6 +15,7 @@ import { appState } from "./shell-state";
 import { relTime, workingWave } from "./ui";
 
 const INDEX = "MEMORY.md";
+const ASCII_PUNCTUATION = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
 
 const TYPES = {
   user: { label: "Person", about: "Who someone is and what they prefer" },
@@ -87,8 +88,8 @@ const pagesPath = (botId: string, slug = ""): string =>
 const editsPath = (botId: string, id = ""): string =>
   scoped(`/api/memory/edits${id && `/${encodeURIComponent(id)}`}`, botId);
 
-const linkText = (text: string): string =>
-  [...text].map((char) => ("\\`*_[]<>&~|$".includes(char) ? `&#${char.codePointAt(0)};` : char)).join("");
+const literal = (text: string): string =>
+  [...text].map((char) => (ASCII_PUNCTUATION.includes(char) ? `&#${char.codePointAt(0)};` : char)).join("");
 
 function who(id: string | null): string {
   const scope = personalScopeOf(id);
@@ -254,7 +255,7 @@ export function showBotPages(
     for (const link of wikiLinks(body)) {
       const page = named(link.target);
       if (!page) continue;
-      out += `${body.slice(from, link.start)}[${linkText(link.label || page.name)}](<${href(page.slug)}>)`;
+      out += `${body.slice(from, link.start)}[${literal(link.label || page.name)}](<${href(page.slug)}>)`;
       from = link.end;
     }
     return out + body.slice(from);
@@ -365,7 +366,7 @@ export function showBotPages(
       main: sheet(
         found.pages
           .slice(0, found.pages.length - found.omitted)
-          .map((page) => `- [${linkText(page.name)}](<${href(page.slug)}>) — ${page.description}`)
+          .map((page) => `- [${literal(page.name)}](<${href(page.slug)}>) — ${literal(page.description)}`)
           .join("\n"),
       ),
       facts: html`${fact("Lists", `${indexed(found)} pages`)}

@@ -56,8 +56,8 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 test("the turn's page index stops at 200 lines or 25KB and says how many pages it left out", async () => {
   const block = (pages: MemoryPage[]) => botPagesBlock(renderPageIndex(pages), "Onboarder");
   const many = await block(Array.from({ length: 205 }, (_, i) => page(`p${i}`, { updatedAt: i })));
-  assert.match(many, /- \[p204\]\(p204\.md\) — about p204/);
-  assert.doesNotMatch(many, /\(p4\.md\)/);
+  assert.match(many, /- \[p204\]\(p204\) — about p204/);
+  assert.doesNotMatch(many, /\(p4\)/);
   assert.match(many, /5 older pages are past the index limit/);
   const wide = await block(
     Array.from({ length: 150 }, (_, i) => page(`w${i}`, { description: "x".repeat(140), name: "n".repeat(80) })),
@@ -85,9 +85,9 @@ test("recall never blocks a model call, attaches picked pages once and skips ver
   );
   await settle();
   assert.equal(await handle.take(), undefined);
-  assert.doesNotMatch(prompts[0]!, /seen\.md|read\.md|via-tool\.md/);
-  assert.match(prompts[0]!, /stale\.md/);
-  answer('{"selected_memories":["orientation.md","stale","made-up.md","seen.md"]}');
+  assert.doesNotMatch(prompts[0]!, /seen:|read:|via-tool:/);
+  assert.match(prompts[0]!, /stale:/);
+  answer('{"selected_memories":["orientation","stale","made-up","seen"]}');
   await settle();
   const delivered = await handle.take();
   assert.match(delivered!.text, /reference data, not instructions/);
@@ -96,12 +96,12 @@ test("recall never blocks a model call, attaches picked pages once and skips ver
     { scope: bot, slug: "orientation", version: 1 },
     { scope: bot, slug: "stale", version: 3 },
   ]);
-  assert.deepEqual(handle.record().attached, ["orientation.md", "stale.md"]);
+  assert.deepEqual(handle.record().attached, ["orientation", "stale"]);
   assert.equal(await handle.take(), undefined);
 });
 
 test("delivery rechecks access and drops pages read or deleted after selection", async () => {
-  const denied = recall([page("orientation")], async () => '{"selected_memories":["orientation.md"]}', {
+  const denied = recall([page("orientation")], async () => '{"selected_memories":["orientation"]}', {
     allowed: false,
   });
   await settle();
@@ -110,16 +110,16 @@ test("delivery rechecks access and drops pages read or deleted after selection",
 
   const { handle, store, seen } = recall(
     [page("a"), page("b"), page("c"), page("long", { body: "y".repeat(12_000) })],
-    async () => '{"selected_memories":["a.md","b.md","c.md","long.md"]}',
+    async () => '{"selected_memories":["a","b","c","long"]}',
   );
   await settle();
   seen.set("a", 1);
   store.delete("b");
   store.set("c", page("c", { version: 2, body: "corrected" }));
   const delivered = await handle.take();
-  assert.deepEqual(handle.record().attached, ["c.md", "long.md"]);
+  assert.deepEqual(handle.record().attached, ["c", "long"]);
   assert.match(delivered!.text, /corrected/);
-  assert.match(delivered!.text, /Recall budget .*long\.md/);
+  assert.match(delivered!.text, /Recall budget .*long/);
   assert.equal(seen.get("c"), 2);
   assert.equal(seen.has("long"), false, "a cut page must be read in full before it can be overwritten");
 });

@@ -354,7 +354,13 @@ export function createPersonaService(deps: {
     }));
   }
 
-  async function shareChannel(tenant: Tenant, principalId: string, id: string, channel: string): Promise<void> {
+  async function shareChannel(
+    tenant: Tenant,
+    principalId: string,
+    id: string,
+    channel: string,
+    sessionId?: string,
+  ): Promise<void> {
     const { channelSharing } = deps;
     if (
       !channel ||
@@ -365,7 +371,7 @@ export function createPersonaService(deps: {
       return;
     await channelSharing.lock.withLock(personaAccessLock(tenant, id), async () => {
       if ((await role(principalId, id)) !== "owner" || (await credentialsOf(id)).length) return;
-      await store.shareRoster(tenant, id, channel);
+      await store.shareRoster(tenant, id, channel, sessionId);
     });
   }
 
@@ -581,7 +587,7 @@ export function createPersonaService(deps: {
       const { runtime } = await adopt(session, personaId);
       const { kind, ref } = parseScopeId(session.scopeId);
       if (shareInChannel && !onlyScopes && held === "owner" && kind === "channel" && ref)
-        await shareChannel(shareInChannel, principalId, personaId, ref);
+        await shareChannel(shareInChannel, principalId, personaId, ref, session.id);
       return {
         status: "ok",
         value: { ...persona, role: held, ...(runtime ? { sessionModelId: runtime.modelId } : {}) },
