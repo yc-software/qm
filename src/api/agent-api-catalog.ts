@@ -150,7 +150,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "GET",
         path: "/v1/personas/:id/slack",
         summary:
-          "dedicated Slack app status (org admin or persona owner): unconnected|pending_install|connected, hasOrgConfigToken, publicUrlConfigured, manifestCreateUrl, oauthAuthorizeUrl",
+          "dedicated Slack app status (org admin or persona owner): unconnected|pending_install|connected, inactive if reconnection is needed, hasOrgConfigToken, publicUrlConfigured, manifestCreateUrl, oauthAuthorizeUrl",
       },
       {
         method: "POST",

@@ -254,9 +254,12 @@ describe("unified slackInstallationStore provisioning", () => {
       assert.equal(receivedEvent, undefined);
       await recv.stop();
 
-      await store.deleteApp({ personaId: "p-1", updatedBy: "owner-1", deleteRemote: true });
-      assert.equal((await store.listPersonaApps()).length, 0);
-      assert.ok(calls.some((c) => c.url.endsWith("/apps.manifest.delete")));
+      assert.equal((await store.appStatus("p-1")).inactive, true);
+      assert.equal(await setIcon("bosun"), null);
+      await assert.rejects(store.deleteApp({ personaId: "p-1", updatedBy: "owner-1", deleteRemote: true }), /inactive/);
+      assert.ok(!calls.some((c) => c.url.endsWith("/apps.manifest.delete")));
+      await store.deleteApp({ personaId: "p-1", updatedBy: "owner-1" });
+      assert.equal((await store.appStatus("p-1")).inactive, undefined);
     }));
 
   it("only accepts manual apps in the approved workspace and rechecks stored bindings on base rotation", () =>

@@ -4,6 +4,7 @@ import { errMessage } from "../../chassis/src/errors";
 import { can } from "./shell-state";
 
 interface PersonaSlackStatus {
+  inactive?: true;
   status: "unconnected" | "pending_install" | "connected";
   appId?: string;
   botUserId?: string;
@@ -183,7 +184,8 @@ export function personaSlackSection(
 
   const status = current.status;
   const canAdd = isOrgAdmin || (status?.hasOrgConfigToken && status.publicUrlConfigured);
-  if (status?.status === "unconnected" && !canAdd && !current.notice && !current.error) return nothing;
+  if (status?.status === "unconnected" && !status.inactive && !canAdd && !current.notice && !current.error)
+    return nothing;
 
   const bodyTpl = (): TemplateResult => {
     if (current.loading) return html`<div class="hint">Loading…</div>`;
@@ -232,6 +234,13 @@ export function personaSlackSection(
         </div>
       </div>`;
     }
+    if (status?.inactive && !current.showSetup)
+      return html`<div class="hint">
+          ${canAdd ? "Reconnect this app in your organization's Slack workspace." : "Ask an org admin to reconnect this Slack app."}
+        </div>
+        <button class="btn small" type="button" ?disabled=${current.busy} @click=${() => void disconnect(false)}>
+          Disconnect
+        </button>`;
     if (!current.showSetup || !status)
       return html`<div class="hint">Give this bot its own Slack bot user and @handle.</div>`;
     if (current.showManual)

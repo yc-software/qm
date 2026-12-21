@@ -387,7 +387,12 @@ async function syncPersonaSlackIcon(
 ): Promise<string | undefined> {
   const iconUrl = await resolvePersonaIconUrl(ctx, icon);
   if (!iconUrl) return undefined;
-  const outcome = await ctx.deps.slackInstallation?.setAppIcon({ personaId, iconUrl, updatedBy });
+  const outcome = await ctx.deps.slackInstallation?.setAppIcon({
+    personaId,
+    iconUrl,
+    updatedBy,
+    workspace: slackWorkspaceSource(ctx.deps, tenantOf(ctx)),
+  });
   return outcome && !outcome.ok ? outcome.error : undefined;
 }
 
@@ -704,6 +709,7 @@ async function deletePersonaSlack(ctx: ApiCtx): Promise<void> {
   try {
     await ctx.deps.slackInstallation.deleteApp({
       personaId: persona.id,
+      workspace: slackWorkspaceSource(ctx.deps, tenantOf(ctx)),
       updatedBy: principalId,
       deleteRemote,
     });

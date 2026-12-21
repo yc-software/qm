@@ -116,6 +116,7 @@ interface SlackConfigTokenStatus {
 }
 
 interface SlackAppProvisionStatus {
+  inactive?: true;
   status: "unconnected" | "pending_install" | "connected";
   appId?: string;
   teamId?: string;
@@ -176,6 +177,7 @@ export interface SlackInstallationStore {
     updatedBy: string;
   }): Promise<{ status: SlackAppProvisionStatus; oauthAuthorizeUrl: string; appId: string; iconWarning?: string }>;
   setAppIcon(input: {
+    workspace?: SlackWorkspaceSource;
     personaId?: string;
     iconUrl: string;
     updatedBy: string;
@@ -193,6 +195,7 @@ export interface SlackInstallationStore {
     updatedBy: string;
   }): Promise<SlackAppProvisionStatus>;
   deleteApp(input: {
+    workspace?: SlackWorkspaceSource;
     personaId?: string;
     updatedBy: string;
     deleteRemote?: boolean;
@@ -307,7 +310,13 @@ export function createSlackInstallationStore(
   };
 
   const pendingVerifications = new Set<string>();
-  type ActiveReceiver = { app: BoltApp; signingSecret: string; staging?: EnvelopeStaging; version?: string };
+  type ActiveReceiver = {
+    app: BoltApp;
+    signingSecret: string;
+    staging?: EnvelopeStaging;
+    version?: string;
+    lastRejection?: string;
+  };
   const activeReceivers = new Map<string, ActiveReceiver>();
 
   const callSlack = async (
@@ -348,10 +357,11 @@ export function createSlackInstallationStore(
   const personaRecord = async (personaId: string, source?: SlackWorkspaceSource) => {
     const rows = await map.getMany([orgId, keyFor(personaId)]);
     const record = rows.find((item) => isInstallationRecord(item) && item.personaId === personaId);
-    if (!isInstallationRecord(record) || record.disabled || !record.personaWorkspace) return null;
+    if (!isInstallationRecord(record) || record.disabled) return { record: null };
     const base = rows.find((item) => isInstallationRecord(item) && !item.personaId);
-    const workspace = await approvedWorkspace(source, base ?? null);
-    return personaBindingError(record, workspace) ? null : record;
+    const workspace = record.personaWorkspace ? await approvedWorkspace(source, base ?? null) : undefined;
+    const reason = personaBindingError(record, workspace);
+    return reason ? { record: null, reason, inactive: record } : { record };
   };
   const requireWorkspace = async (source?: SlackWorkspaceSource) => {
     const workspace = await approvedWorkspace(source);
@@ -792,7 +802,10 @@ export function createSlackInstallationStore(
     },
 
     async appStatus(personaId, displayName, source) {
-      return toProvisionStatus(personaId ? await personaRecord(personaId, source) : await map.get(orgId), displayName);
+      if (!personaId) return toProvisionStatus(await map.get(orgId), displayName);
+      const { record, inactive } = await personaRecord(personaId, source);
+      const status = await toProvisionStatus(record, displayName);
+      return inactive ? { ...status, inactive: true as const } : status;
     },
 
     async createApp(input) {
@@ -861,7 +874,9 @@ export function createSlackInstallationStore(
     },
 
     async setAppIcon(input) {
-      const rec = await map.get(keyFor(input.personaId));
+      const rec = input.personaId
+        ? (await personaRecord(input.personaId, input.workspace)).record
+        : await map.get(orgId);
       if (!isInstallationRecord(rec) || rec.disabled || !rec.appId) return null;
       if (!(await getStoredConfigToken())) return null;
       const accessToken = resolveConfigAccessToken(undefined, false, input.updatedBy);
@@ -986,7 +1001,12 @@ export function createSlackInstallationStore(
 
     async deleteApp(input) {
       const storageKey = keyFor(input.personaId);
-      const rec = await map.get(storageKey);
+      const { record: rec, reason } =
+        input.personaId && input.deleteRemote
+          ? await personaRecord(input.personaId, input.workspace)
+          : { record: await map.get(storageKey) };
+      if (reason)
+        throw new Error(`Cannot delete an inactive Slack app remotely (${reason}). Disconnect it locally instead.`);
       if (input.deleteRemote && isInstallationRecord(rec) && !rec.disabled && rec.appId) {
         const accessToken = await resolveConfigAccessToken(input.configToken, false, input.updatedBy);
         await callSlack("apps.manifest.delete", accessToken, { app_id: rec.appId });
@@ -1024,7 +1044,7 @@ export function createSlackInstallationStore(
     },
 
     async hasPersonaApp(personaId, source) {
-      return isActiveConnected(await personaRecord(personaId, source));
+      return isActiveConnected((await personaRecord(personaId, source)).record);
     },
 
     receiver(target, signingSecret, staging, version) {
@@ -1092,9 +1112,14 @@ export function createSlackInstallationStore(
       }
       if (!active) return sendJson(res, 503, { error: "slack_app_not_ready" });
       if (target !== BASE_TARGET) {
-        const record = await personaRecord(target, source);
-        if (!isActiveConnected(record)) return sendJson(res, 403, { error: "unbound_persona" });
-        if (record.version !== active.version) return sendJson(res, 503, { error: "stale_receiver" });
+        const reject = (error: string, status = 403) => {
+          if (active.lastRejection !== error) console.warn(`[slack] persona=${target} rejected event: ${error}`);
+          active.lastRejection = error;
+          return sendJson(res, status, { error });
+        };
+        const { record, reason } = await personaRecord(target, source);
+        if (!isActiveConnected(record)) return reject(reason ?? "unbound_persona");
+        if (record.version !== active.version) return reject("stale_receiver", 503);
         const envelope = payload as { team?: { id?: string }; enterprise?: { id?: string } };
         if (
           !matchesWorkspace(
@@ -1103,7 +1128,8 @@ export function createSlackInstallationStore(
             payload.enterprise_id ?? envelope.enterprise?.id,
           )
         )
-          return sendJson(res, 403, { error: "invalid_workspace" });
+          return reject("invalid_workspace");
+        delete active.lastRejection;
       }
       const retryNumHeader = req.headers["x-slack-retry-num"];
       const retryNum = typeof retryNumHeader === "string" && retryNumHeader !== "" ? Number(retryNumHeader) : undefined;

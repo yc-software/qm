@@ -448,6 +448,7 @@ import { createPostgresErrorLog } from "./admin/postgres-error-log.ts";
 import { errMessage, reportFailure, reportFailureAs, swallowAs } from "./util/errors.ts";
 import { sleep, withTimeout } from "./util/async.ts";
 import { createSlackInstallationStore, type SlackInstallationStore } from "./surfaces/slack-installation.ts";
+import { slackWorkspaceSource } from "./slack/web-client.ts";
 import { createSurfaceRegistry } from "./surfaces/registry.ts";
 import { createSlackSurface } from "./surfaces/slack/adapter.ts";
 import { createGenericChatSurface } from "./surfaces/generic-chat/adapter.ts";
@@ -1831,10 +1832,15 @@ export function buildApp(
       "[wiring] aws deploy: no data bucket resolved (AWS_DEPLOY_DATA_BUCKET unset, sandbox is not aws) — deployed apps have NO durable /data",
     );
   }
-  const isBootTenant = (tenant: Tenant) => tenant.id === bootTenant();
+  const deploymentDefaults = {
+    get tenantId() {
+      return bootTenant();
+    },
+    slackEnvBotToken: config.slack?.botToken,
+  };
   const adminGrantStore = createAdminGrantStore(createPostgresAdminGrantStore(databaseUrl), {
     seed: parseAdminGrants(config.adminGrants, config.orgId) ?? [],
-    seedsTenant: isBootTenant,
+    seedsTenant: (tenant) => tenant.id === deploymentDefaults.tenantId,
     beforeSeed: (grants) =>
       Promise.all(grants.map((g) => users.record({ id: g.principalId, source: "admin", at: Date.now() }))),
   });
@@ -1917,7 +1923,15 @@ export function buildApp(
     hasApp: (personaId, tenant) =>
       slackInstallation.hasPersonaApp(
         personaId,
-        tenant && { tenant, ...(isBootTenant(tenant) && config.slack ? { envBotToken: config.slack.botToken } : {}) },
+        tenant &&
+          slackWorkspaceSource(
+            {
+              slackInstallation,
+              slackEnvTenant: deploymentDefaults.tenantId,
+              slackEnvBotToken: deploymentDefaults.slackEnvBotToken,
+            },
+            tenant,
+          ),
       ),
   });
   const personaHandover = createPersonaHandover({
