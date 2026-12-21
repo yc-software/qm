@@ -13,7 +13,6 @@ import {
 import {
   envCredentialId,
   isPersonalCredentialEnvKey,
-  KeychainError,
   type GrantMode,
 } from "../../credentials/keychain.ts";
 import { SECRET_DROP_TTL_MS, type SecretDropField, type SecretDropRecord } from "../../credentials/secret-drop.ts";
