@@ -1,3 +1,4 @@
+import { errDetail } from "../../plugins/chassis/src/errors.ts";
 import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 import type { ErrorLog } from "../admin/error-log.ts";
 import type { App } from "../api/app.ts";
@@ -125,18 +126,17 @@ export function createGmailWatches(deps: {
         };
       } catch (error) {
         reportFailure("Gmail watch check", error, id);
-        const lastError = redactSecrets(errMessage(error));
         deps.errors.record(
           tenant,
           {
             category: "gmail",
             code: "watch_check",
             scopeLabel: personalScope(current.owner),
-            message: `${id}: ${lastError}`,
+            message: `${id}: ${redactSecrets(errDetail(error))}`,
           },
           error,
         );
-        result = { lastError };
+        result = { lastError: redactSecrets(errMessage(error)) };
       }
       await store.merge(id, result);
     });

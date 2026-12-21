@@ -193,7 +193,10 @@ test("an empty intermediate page cannot advance past undelivered history during 
       return Response.json({ historyId: "20", history: [], nextPageToken: "last" });
     if (url.searchParams.get("pageToken") === "last") {
       attempts++;
-      return new Response("upstream unavailable", { status: 503 });
+      return new Response("upstream unavailable Bearer test-private-value", {
+        status: 503,
+        headers: { "retry-after": "30" },
+      });
     }
     return Response.json({
       historyId: "20",
@@ -227,7 +230,10 @@ test("an empty intermediate page cannot advance past undelivered history during 
   await b.errors.flush();
   const failures = await b.errors.list(testTenant, { scopeId: personalScope(owner) });
   assert.equal(failures.length, 1);
-  assert.match(failures[0]!.message, /503.*upstream unavailable/);
+  const detail = failures[0]!.message;
+  assert.match(detail, /503.*upstream unavailable/);
+  assert.ok(detail.includes("retryAfterSeconds=30") && detail.includes("stack:"));
+  assert.ok(!detail.includes("test-private-value"));
   assert.deepEqual(
     (await b.runs.list({ limit: 10 })).map((r) => r.dedupKey).sort(),
     ["m1", "m2"].map((id) => `webhook:gmail-${w.id}:${id}`),
