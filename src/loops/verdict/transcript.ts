@@ -17,7 +17,7 @@ export interface Participant {
   avatarUrl?: string;
 }
 
-export interface Conversation {
+export interface VerdictTranscript {
   source: "slack" | "gmail";
   label: string;
   externalUrl?: string;
@@ -32,11 +32,11 @@ export interface Conversation {
 export const TRANSCRIPT_TAIL = 30;
 const MESSAGE_CHARS = 3000;
 
-export function newestTs(conversation: Pick<Conversation, "messages">): string | undefined {
+export function newestTs(conversation: Pick<VerdictTranscript, "messages">): string | undefined {
   return conversation.messages.at(-1)?.ts;
 }
 
-export function transcriptWindow(conversation: Conversation, tail = TRANSCRIPT_TAIL): TranscriptMessage[] {
+export function transcriptWindow(conversation: VerdictTranscript, tail = TRANSCRIPT_TAIL): TranscriptMessage[] {
   const { messages, rootTs } = conversation;
   const ownerLast = messages.findLastIndex((message) => message.owner);
   const sinceOwner = ownerLast >= 0 ? messages.length - ownerLast : 0;

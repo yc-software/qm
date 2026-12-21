@@ -311,7 +311,7 @@ interface SessionStartInput {
 type SessionStartResult =
   { ok: true; sessionId: string; title: string; refused?: string } | { ok: false; message: string };
 
-interface SessionSummary {
+interface SessionListEntry {
   sessionId: string;
   title: string;
   status: SessionStatus;
@@ -319,7 +319,7 @@ interface SessionSummary {
   pinned?: boolean;
 }
 
-type SessionListResult = { ok: true; sessions: SessionSummary[]; omitted?: number } | { ok: false; message: string };
+type SessionListResult = { ok: true; sessions: SessionListEntry[]; omitted?: number } | { ok: false; message: string };
 
 type SessionPinActionResult =
   { ok: true; scopeId: ScopeId; sessionId: string; pinned: boolean } | { ok: false; message: string };
@@ -465,7 +465,7 @@ function autoTitle(task: string): string {
   return line.length <= 60 ? line : `${line.slice(0, 57).trimEnd()}…`;
 }
 
-function itemText(item: Item): string | undefined {
+function replyText(item: Item): string | undefined {
   const text = proseText(item);
   if (text?.trim()) return text;
   return item.tool === null ? undefined : `[${item.tool}]`;
@@ -476,12 +476,12 @@ function lastAssistantText(items: readonly Item[]): string | undefined {
     const e = items[i]!;
     if (e.kind === "Stop") {
       const before = items[i - 1];
-      const partial = before && isAgentReply(before) ? itemText(before) : "";
+      const partial = before && isAgentReply(before) ? replyText(before) : "";
       const reason = e.body.reason;
       return partial || `[system] Subagent stopped${typeof reason === "string" ? ` ${reason}` : ""}. No reply.`;
     }
     if (e.kind !== "AgentMessage" || e.variant === "files_delivered") continue;
-    const text = itemText(e);
+    const text = replyText(e);
     if (text) return text;
   }
   return undefined;
@@ -1461,7 +1461,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           const items = await deps.sessions.visibleItems(target.id, binding.request.actor.id, { limit });
           const lines: string[] = [];
           for (const item of items) {
-            const text = itemText(item);
+            const text = replyText(item);
             if (!text) continue;
             lines.push(`${item.kind}#${item.seq} ${snippet(text, 300)}`);
           }
@@ -1577,7 +1577,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             .sort((a, b) => (b.lastActivityAt ?? b.createdAt) - (a.lastActivityAt ?? a.createdAt))
             .slice(0, SESSION_LIST_LIMIT);
           const active = await deps.runs.activeForThreads(recent.map((session) => session.threadRef));
-          const sessions: SessionSummary[] = recent.map((session) => ({
+          const sessions: SessionListEntry[] = recent.map((session) => ({
             sessionId: session.id,
             title: session.title?.trim() || "Untitled",
             status: runState(active.get(session.threadRef)),

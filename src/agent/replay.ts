@@ -23,19 +23,21 @@ import {
 import { deliveryNote } from "../core/attachments.ts";
 import { goalCancelledNote } from "./goal.ts";
 import { messageRevision, renderMessageRevision } from "../sessions/message-revisions.ts";
-import { contextSummaryHeader, INTERRUPTED_TOOL_RESULT, unrecordedToolResult } from "./context-compaction.ts";
+import {
+  contextSummaryHeader,
+  INTERRUPTED_TOOL_RESULT,
+  stoppedToolResult,
+  unrecordedToolResult,
+} from "./context-compaction.ts";
 import { contextSummary } from "../sessions/session-store.ts";
 import { isoFromTs, messageTag, speakerAttrs } from "../util/message-tag.ts";
+import { flatText } from "../util/text.ts";
 import { isObj } from "../util/objects.ts";
 import { DEFAULT_CRON_TIMEZONE } from "../cron/schedule.ts";
 import { zeroUsage } from "../model/model-runtime.ts";
 
 function turnStoppedNote(reason: string): string {
   return `[system] Turn stopped ${reason}.`;
-}
-
-function stoppedToolResult(reason: string): string {
-  return `[system] Turn stopped ${reason} while this call was running; its outcome wasn't recorded. Check what happened before retrying.`;
 }
 
 function cutOffByStop(result: Item | undefined): boolean {
@@ -60,8 +62,6 @@ function stoppedToolCalls(
   }
   return { reasons, folded };
 }
-
-export { INTERRUPTED_TOOL_RESULT };
 
 export interface SeededMessage {
   role: "user" | "assistant";
@@ -212,10 +212,6 @@ export function userPromptText(payload: {
   return [payload.goalNote, payload.text, payload.environment]
     .filter((s): s is string => typeof s === "string" && !!s.trim())
     .join("\n\n");
-}
-
-function itemText(e: Item): string {
-  return (e.text ?? "").trim();
 }
 
 function itemStep(e: Item): ReplayStep | null {
@@ -411,12 +407,12 @@ export function reconstructMessagesFromHistory(
           });
       }
     } else if (isAgentReply(e)) {
-      const t = itemText(e);
+      const t = (e.text ?? "").trim();
       const via = typeof e.body.via === "string" ? e.body.via : undefined;
       if (t && via) raw.push(userMsg(messageTag({ from: "agent", via }, t), e.createdAt));
       else if (t) raw.push(legacyAssistant([{ type: "text", text: t }], e.createdAt));
     } else if (e.kind === "AgentMessage" && e.variant === "files_delivered") {
-      const t = itemText(e);
+      const t = (e.text ?? "").trim();
       if (t) raw.push(userMsg(deliveryNote(t), e.createdAt));
     } else if (e.kind === "Retraction") {
       const revision = messageRevision(e);
@@ -479,20 +475,16 @@ export function reconstructMessagesFromHistory(
   return out;
 }
 
-function normalizeForDedup(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
-}
-
 export function seedPriorTurns(
   turns: readonly ConversationTurn[],
   existingTexts: readonly string[] = [],
 ): SeededMessage[] {
-  const seen = new Set(existingTexts.map(normalizeForDedup).filter(Boolean));
+  const seen = new Set(existingTexts.map(flatText).filter(Boolean));
   const reconciled: SeededMessage[] = [];
   for (const t of turns) {
     const text = String(t.text ?? "").trim();
     if (!text) continue;
-    if (seen.has(normalizeForDedup(text))) continue;
+    if (seen.has(flatText(text))) continue;
     let from: "agent" | "bot" | "human" = "human";
     if (t.role === "assistant") from = "agent";
     else if (t.role === "bot") from = "bot";

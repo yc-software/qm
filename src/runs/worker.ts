@@ -24,8 +24,7 @@ import {
   type RunStore,
 } from "./run-store.ts";
 import { errMessage, errorAlreadyReported, reportFailure, swallow, swallowAs } from "../util/errors.ts";
-import { sleep } from "../util/async.ts";
-import { retryDelay } from "./retry-delay.ts";
+import { jitteredBackoffMs, sleep } from "../util/async.ts";
 import { FLUSH_MS, traceQueued } from "../../plugins/chassis/src/error-reporting.ts";
 import { type Tenant, withTenant } from "../tenants/context.ts";
 
@@ -42,6 +41,7 @@ export const LEASE_LOST_CONSECUTIVE = 3;
 export const SHUTDOWN_SETTLE_MS = 5_000;
 
 const SHUTDOWN_HANDBACK_MS = 3_000;
+const RUN_RETRY_BACKOFF = { baseDelayMs: 15_000, maxDelayMs: 60_000 };
 
 export const SHUTDOWN_RELEASE_MS = SHUTDOWN_SETTLE_MS + SHUTDOWN_HANDBACK_MS;
 
@@ -184,7 +184,7 @@ async function attemptRun(
       );
     await deps.runs.fail(run.id, token, turnFailureMessage(err), {
       retry: !isNonRetryable(err),
-      retryAfterMs: retryDelay(run.errorAttempts),
+      retryAfterMs: jitteredBackoffMs(run.errorAttempts + 1, RUN_RETRY_BACKOFF),
       stop: runStopFor(err),
     });
     throw err;

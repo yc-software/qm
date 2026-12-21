@@ -1,7 +1,14 @@
 import { clip, inlineCode } from "./util.ts";
 import { safeChunks } from "./safe-cut.ts";
 import { escapeSlackText, plainContext, slackSectionBlocks } from "./mrkdwn.ts";
-import { isSystemActor, wornOn, type Destination, type Session, type TurnRequest } from "../types.ts";
+import {
+  isSystemActor,
+  wornOn,
+  type Destination,
+  type PendingApproval,
+  type Session,
+  type TurnRequest,
+} from "../types.ts";
 import { automationDestination } from "../core/turn-origin.ts";
 import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 import { swallowAs } from "../util/errors.ts";
@@ -14,7 +21,6 @@ import { turnSurface } from "../surfaces/turn-flow.ts";
 import {
   type ApprovalDecisionRecord,
   type CardButton,
-  type PendingApproval,
   type ToolCallView,
   approvalCardValue,
   replayableTurn,

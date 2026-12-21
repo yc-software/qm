@@ -25,6 +25,7 @@ import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import { approvalCardId, approvedCallId, isToolGrantKey } from "../approval-id.ts";
 import { approvalStepBody, visibleCall } from "../approval-requester.ts";
 import { canonicalJson } from "../../../cli/src/canonical-json.ts";
+import { SCREEN_RELEASE_PREFIX, screenReleaseKey } from "../../security/security-posture.ts";
 
 function grantModesWithin(
   allowed: ApprovalGrantModes,
@@ -103,7 +104,7 @@ export function executesOnApprove(record: Pick<PendingApprovalRecord, "call">): 
 }
 
 export function releasesQuarantinedContent(record: Pick<PendingApprovalRecord, "kind" | "approvalKey">): boolean {
-  return record.kind === "input" || record.approvalKey?.startsWith("security-screen-release:") === true;
+  return record.kind === "input" || record.approvalKey?.startsWith(SCREEN_RELEASE_PREFIX) === true;
 }
 
 type ApprovalRefusal = "expired" | "foreign_session" | "not_requester";
@@ -308,7 +309,7 @@ export const quarantineFullText = (payload: string): string => {
   return cleaned.length > 16_000 ? `${cleaned.slice(0, 16_000)}…` : cleaned;
 };
 
-type QuarantineReleaseApproval = {
+export type QuarantineReleaseApproval = {
   command: string;
   reason: string;
   purpose: string;
@@ -591,7 +592,7 @@ async function decideApproval(
     };
   }
   if (!approval.approved) {
-    const messagePrefix = "security-screen-release:session_message_";
+    const messagePrefix = screenReleaseKey("session_message_");
     if (p.approvalKey?.startsWith(messagePrefix))
       await deps.sessionSyscalls.rejectMessage?.(session.id, p.approvalKey.slice(messagePrefix.length));
     if (!(await recordApprovalDecision(approval.requestId, p, { approved: false }, actor.id)))
@@ -632,8 +633,7 @@ async function approveDecision(
   const { recordApprovalDecision, alreadyDecided } = decisions;
   const approvalGrants = deps.approvalGrants;
   const scope = approval.scope ?? "once";
-  const quarantineRelease =
-    p.approvalKey?.startsWith("security-screen-release:") === true || p.approvalKey?.startsWith("quarantine:") === true;
+  const quarantineRelease = p.approvalKey?.startsWith(SCREEN_RELEASE_PREFIX) === true;
   const recordDisallowsScope = scope !== "once" && (quarantineRelease || !p.grant || p.grantModes?.[scope] === false);
   if (scope !== "once" && (!resolution.approvalGrantModes[scope] || recordDisallowsScope)) {
     let reason = `the "${scope}" approval option is disabled by an admin here — approve once or decline`;

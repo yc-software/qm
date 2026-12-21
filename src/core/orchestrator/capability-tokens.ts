@@ -15,16 +15,14 @@ import {
 } from "../../auth/capability-token.ts";
 import type { AdminRole } from "../../admin/admin-grant-store.ts";
 import type { MemoryPolicy } from "../../memory/policy.ts";
-import type { resolveTurnContext } from "../../resolution/turn-context.ts";
+import type { TurnContext } from "../../resolution/turn-context.ts";
 import type { EgressPolicy, ScopeId, Session } from "../../types.ts";
 import { ambientTenant } from "../../tenants/context.ts";
 import { swallow } from "../../util/errors.ts";
 import { trimTrailingSlashes } from "../../util/text.ts";
 import type { SystemContextBlocks } from "./prompt-blocks.ts";
-import { egressClaimAllowingControlPlane, type deliveryCandidatesFor } from "./turn-helpers.ts";
+import { egressClaimAllowingControlPlane, type candidateDestinationsFor } from "./turn-helpers.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
-
-type TurnContext = Awaited<ReturnType<typeof resolveTurnContext>>;
 
 const REQUEST_HEAD_ALLOWANCE = 1024;
 
@@ -59,7 +57,7 @@ export interface CapabilityTurn {
   ownCredentialsAllowed: boolean;
   personaScope?: ScopeId;
   turnTimezone: string | undefined;
-  delivery: ReturnType<typeof deliveryCandidatesFor>;
+  delivery: ReturnType<typeof candidateDestinationsFor>;
   defaultDestination: CapabilityClaims["destination"];
   origin: CapabilityClaims["origin"];
   browserModel: string | undefined;

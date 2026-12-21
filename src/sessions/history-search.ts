@@ -4,7 +4,7 @@ import { headSlice, tailSlice } from "../util/text.ts";
 
 const MAX_HIT_CHARS = 500;
 
-function itemText(item: Item): string {
+function searchableText(item: Item): string {
   const text = proseText(item);
   return text?.trim() ? text : JSON.stringify(itemFields(item));
 }
@@ -25,7 +25,7 @@ function itemLabel(item: Item): string {
 export function openSessionItem(items: Item[], seq: number): string | null {
   const item = items.find((e) => e.seq === seq);
   if (!item) return null;
-  const text = itemText(item).trim();
+  const text = searchableText(item).trim();
   const body =
     text.length <= MAX_OPEN_CHARS
       ? text
@@ -39,7 +39,7 @@ export function searchSessionItems(items: Item[], query: string, limit = 20): st
   const hits: string[] = [];
   for (let i = items.length - 1; i >= 0 && hits.length < limit; i--) {
     const item = items[i]!;
-    const text = itemText(item).trim();
+    const text = searchableText(item).trim();
     const author = itemSearchAuthor(item);
     if (!matchesSearchTerms(`${author ?? ""} ${text}`, terms)) continue;
     hits.push(`${itemLabel(item)} ${searchSnippet(text, terms, MAX_HIT_CHARS)}`);

@@ -1,7 +1,7 @@
 import type { LoopVerdictState } from "../types.ts";
 import { outermostJsonObject, quotedData } from "../../util/text.ts";
 import { fencedCodeBlocks } from "../../util/markdown.ts";
-import { clipMarked, renderTranscript, transcriptWindow, type Conversation } from "./transcript.ts";
+import { clipMarked, renderTranscript, transcriptWindow, type VerdictTranscript } from "./transcript.ts";
 
 export interface VerdictModel {
   verdict(systemPrompt: string, prompt: string): Promise<string | undefined>;
@@ -10,7 +10,7 @@ export interface VerdictModel {
 
 export interface VerdictInput {
   owner: { id: string; name?: string };
-  conversation: Conversation;
+  conversation: VerdictTranscript;
   previousDraft?: string;
   voiceProfile?: string;
   now?: number;
@@ -56,7 +56,7 @@ function describe(input: VerdictInput): string[] {
   ];
 }
 
-function transcriptBlock(conversation: Conversation): string[] {
+function transcriptBlock(conversation: VerdictTranscript): string[] {
   return [
     'Transcript, oldest first. Messages marked "owner" are the owner\'s own. The root of a thread is listed first.',
     quotedData(renderTranscript(transcriptWindow(conversation))),

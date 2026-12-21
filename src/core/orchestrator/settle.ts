@@ -11,10 +11,8 @@ import { hashId } from "../../util/crypto.ts";
 import { errMessage, swallowAs } from "../../util/errors.ts";
 import { commandApprovalId } from "../approval-id.ts";
 import { approvalBlocksInput, type deriveTurnOutcome, heldReplyResult } from "../turn-outcome.ts";
-import type { createApprovalLedger } from "./approvals.ts";
+import type { QuarantineReleaseApproval } from "./approvals.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
-
-type QuarantineReleaseApproval = Awaited<ReturnType<typeof createApprovalLedger>>["quarantineReleaseApprovals"][number];
 
 function humanOverheard(overheard: readonly OverheardEntryPayload[] | undefined): MemoryChannelMessage[] {
   if (!overheard?.length) return [];

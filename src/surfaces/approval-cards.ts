@@ -1,6 +1,6 @@
 import { hashId } from "../util/crypto.ts";
 import { isObj } from "../util/objects.ts";
-import { parseScopeId, type PendingApprovalRecord } from "../types.ts";
+import { parseScopeId, type PendingApproval, type PendingApprovalRecord } from "../types.ts";
 import type { KeychainApprovalView } from "../credentials/keychain-approval.ts";
 
 export const APPROVAL_ACTION_IDS = ["hilo_allow_once", "hilo_allow_session", "hilo_allow_always", "hilo_deny"] as const;
@@ -13,19 +13,6 @@ export type KeychainActionId = (typeof KEYCHAIN_ACTION_IDS)[number];
 
 export const APPROVAL_REQUESTER_ONLY = "Only the person who requested this command can approve or deny it.";
 export const AWAITING_APPROVAL = "This conversation is waiting on a pending approval.";
-
-export interface PendingApproval {
-  requestId: string;
-  command: string;
-  reason: string;
-  purpose?: string;
-  summary?: string;
-  kind?: "approval" | "input";
-  grantModes?: { session: boolean; always: boolean };
-  grantCovers?: string;
-  grantCaution?: string;
-  call?: { tool: string; input: Record<string, unknown> };
-}
 
 export interface CardButton {
   actionId: string;

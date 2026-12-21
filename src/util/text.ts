@@ -108,6 +108,23 @@ export function trimTrailing(s: string, strip: (char: string) => boolean): strin
   return s.slice(0, end);
 }
 
+export function safeRelativePath(
+  path: string,
+  label: string,
+  rejectPart: (part: string) => boolean = () => false,
+): string {
+  const p = trimTrailingSlashes(path.replace(/\\/g, "/").replace(/^\.\/+/, ""));
+  const parts = p.split("/").filter(Boolean);
+  if (
+    !parts.length ||
+    path.startsWith("/") ||
+    parts.some((part) => part === "." || part === ".." || part.includes("\0") || rejectPart(part))
+  ) {
+    throw new Error(`invalid ${label}: ${path}`);
+  }
+  return parts.join("/");
+}
+
 export function trimTrailingSlashes(s: string): string {
   return trimTrailing(s, (char) => char === "/");
 }
