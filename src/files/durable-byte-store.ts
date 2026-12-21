@@ -229,7 +229,7 @@ export function createLocalDurableByteStore(dir: string, keys: KeyFamily = FILE_
         await rename(partPath, pathOf(blobKey));
         return { blobKey, sizeBytes, sha256 };
       } finally {
-        await rm(partPath, { force: true });
+        await rm(partPath, { force: true }).catch(swallowAs("byte store: partial-file cleanup", undefined));
       }
     },
 
