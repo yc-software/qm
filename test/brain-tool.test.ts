@@ -512,7 +512,7 @@ test("the same member recalls only the room and company sources in an internal c
   const attachmentOnly = await turn([], {
     conversation: { ...room, threadRef: "wrapped-empty" },
     text: "",
-    attachments: [{ name: "notes.txt", mimetype: "text/plain", blobId: blob.blobId, sizeBytes: blob.sizeBytes }],
+    attachments: [{ name: "notes.txt", mimetype: "text/plain", blobId: blob.blobKey, sizeBytes: blob.sizeBytes }],
   });
   assert.ok(attachmentOnly);
   assert.equal(beta.calls.length, before);

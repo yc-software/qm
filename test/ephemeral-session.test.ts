@@ -6,7 +6,7 @@ import { createAgentTools } from "../src/agent/agent-tools.ts";
 import { createApp } from "../src/api/app.ts";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import { CONTROL_PLANE_AUD, mintCapabilityToken } from "../src/auth/capability-token.ts";
-import { createMemoryBlobTransferStore } from "../src/persistence/blob-transfer.ts";
+import { TRANSFER_KEYS, createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import { createPostgresRunActivityStore } from "../src/runs/postgres-run-activity-store.ts";
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
@@ -111,7 +111,7 @@ test("ephemeral sessions stay out of listings/search and hard-delete on clear an
         getSpendLimitDurable: async () => null,
         getSecurityPostureDurable: async () => "standard",
       } as never,
-      blobTransfer: createMemoryBlobTransferStore(),
+      blobTransfer: createMemoryDurableByteStore(TRANSFER_KEYS),
     } as never);
 
     assert.deepEqual(await app.deleteEphemeralSession(ambientTenant(), threadRef, user), { deleted: true });

@@ -67,7 +67,7 @@ test("an attachment's name stays out of the screen's source labels", async () =>
   const blob = await blobTransfer.put(Buffer.from("quarterly numbers"));
   await app.turn(
     dm("summarize", {
-      attachments: [{ name: "notes.txt", mimetype: "text/plain", sizeBytes: blob.sizeBytes, blobId: blob.blobId }],
+      attachments: [{ name: "notes.txt", mimetype: "text/plain", sizeBytes: blob.sizeBytes, blobId: blob.blobKey }],
     }),
   );
   assert.equal(parts.find((part) => part.content === "quarterly numbers")?.source, "attachment");
@@ -80,7 +80,7 @@ test("an attachment name over the file name limit is saved at 255 bytes and the 
     name: `${"a".repeat(300)}.txt`,
     mimetype: "text/plain",
     sizeBytes: blob.sizeBytes,
-    blobId: blob.blobId,
+    blobId: blob.blobKey,
   };
   const reply = (await app.turn(dm("read these", { attachments: [file, file] }))).reply ?? "";
   const note = "saved under a shortened name to fit the 255-byte file name limit (the shared name was 304 bytes).";
@@ -144,7 +144,7 @@ test("an inbound file reaches the agent from Files even when the default compute
   const blob = await blobTransfer.put(Buffer.from("alpha"));
   const result = await app.turn(
     dm("read this", {
-      attachments: [{ name: "report.txt", mimetype: "text/plain", sizeBytes: blob.sizeBytes, blobId: blob.blobId }],
+      attachments: [{ name: "report.txt", mimetype: "text/plain", sizeBytes: blob.sizeBytes, blobId: blob.blobKey }],
     }),
   );
   assert.equal(result.status, "ok", result.reason);

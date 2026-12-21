@@ -24,7 +24,7 @@ test("an earlier turn's document is not re-sent on later turns and stays saved i
   const first = await built.app.turn({
     ...request,
     text: "summarize",
-    attachments: [{ name: "notes.txt", mimetype: "text/plain", sizeBytes: blob.sizeBytes, blobId: blob.blobId }],
+    attachments: [{ name: "notes.txt", mimetype: "text/plain", sizeBytes: blob.sizeBytes, blobId: blob.blobKey }],
   });
   assert.equal(first.status, "ok");
   const followup = await built.app.turn({ ...request, text: "what was the verification code?" });
@@ -79,7 +79,7 @@ for (const [file, extension] of [
               ? "application/pdf"
               : "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
           sizeBytes: blob.sizeBytes,
-          blobId: blob.blobId,
+          blobId: blob.blobKey,
         },
       ],
     });

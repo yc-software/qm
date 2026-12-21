@@ -71,7 +71,7 @@ test("a fire whose first message the security screen holds still creates a fire-
     deliveryTarget: threadRef,
     origin: { kind: "human" },
     text: "summarize this",
-    attachments: [{ name: "note.txt", mimetype: "text/plain", sizeBytes: note.sizeBytes, blobId: note.blobId }],
+    attachments: [{ name: "note.txt", mimetype: "text/plain", sizeBytes: note.sizeBytes, blobId: note.blobKey }],
     fireAndForget: true,
   });
   assert.equal(held.pendingApprovals?.[0]?.kind, "input");

@@ -8,7 +8,7 @@ import { proxyExportPrefix, WORKSPACE_BASENAME } from "./sandbox-env.ts";
 import { BLOB_TRANSFER_AUD, mintCapabilityToken } from "../auth/capability-token.ts";
 import { CAPABILITY_HEADER } from "../api/contract.ts";
 
-import type { BlobTransferStore } from "../persistence/blob-transfer.ts";
+import type { DurableByteStore } from "../files/durable-byte-store.ts";
 import {
   hasParentPathSegment,
   type AgentComputerExportArea,
@@ -302,7 +302,7 @@ interface ExecBlobStaging {
 }
 
 export interface BlobStagingOptions extends TransferNetwork {
-  blobTransfer?: BlobTransferStore;
+  blobTransfer?: DurableByteStore;
   apiBaseUrl?: string;
 }
 

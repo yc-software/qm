@@ -5,8 +5,7 @@ import { defaultPublishAudience } from "../src/resolution/publish-audience.ts";
 import { createApp, type AppDeps } from "../src/api/app.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { type FileArtifactStore } from "../src/files/file-artifact-store.ts";
-import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
-import { createMemoryBlobTransferStore } from "../src/persistence/blob-transfer.ts";
+import { createMemoryDurableByteStore, TRANSFER_KEYS } from "../src/files/durable-byte-store.ts";
 import { scopeId } from "../src/types.ts";
 import type { Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
@@ -85,7 +84,7 @@ test("a file delivered in a PUBLIC channel is auto-shared (read) with the org â€
     memSandbox({ "flag.png": PNG }),
     HANDLE,
     ["flag.png"],
-    createMemoryBlobTransferStore(),
+    createMemoryDurableByteStore(TRANSFER_KEYS),
     registration(files, acl, false, "channel"),
   );
 
@@ -110,7 +109,7 @@ test("a file delivered in a DM stays owner-only â€” no auto-share", async () => 
     memSandbox({ "note.txt": Buffer.from("private") }),
     HANDLE,
     ["note.txt"],
-    createMemoryBlobTransferStore(),
+    createMemoryDurableByteStore(TRANSFER_KEYS),
     registration(files, acl, undefined, "dm"),
   );
 

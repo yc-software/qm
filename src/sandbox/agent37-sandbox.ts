@@ -20,7 +20,7 @@ import {
   type CredentialPathSpec,
 } from "../credentials/resident-paths.ts";
 import { turnEnv } from "./sandbox-env.ts";
-import type { BlobTransferStore } from "../persistence/blob-transfer.ts";
+import type { DurableByteStore } from "../files/durable-byte-store.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { runAbortable } from "./exec-kill.ts";
 import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
@@ -111,7 +111,7 @@ export interface Agent37SandboxOptions {
   diskGb?: number;
   defaultTimeoutSec?: number;
   egressProxyUrl?: string;
-  blobTransfer?: BlobTransferStore;
+  blobTransfer?: DurableByteStore;
   signingSecret?: string;
   capabilitySecret?: string;
   apiBaseUrl?: string;

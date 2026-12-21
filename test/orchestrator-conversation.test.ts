@@ -513,7 +513,7 @@ test("turn file context leads the environment block before the conversation head
   const res = await app.turn(
     channel("what should I do with this?", {
       conversationHeader: "You are in #eng. You are replying to a top-level message.",
-      attachments: [{ name: "notes.txt", mimetype: "text/plain", sizeBytes: blob.sizeBytes, blobId: blob.blobId }],
+      attachments: [{ name: "notes.txt", mimetype: "text/plain", sizeBytes: blob.sizeBytes, blobId: blob.blobKey }],
     }),
   );
 

@@ -135,7 +135,7 @@ export async function uploadAdminFile(ctx: ApiCtx): Promise<void> {
   const streamed = usesBrowserSession(ctx.req, { browser: "self" });
   const staged = streamed ? await stageBrowserUpload(ctx) : null;
   if (streamed && !staged) return;
-  const b = (staged ? { blobId: staged.blobId, ...browserUploadFields(ctx) } : body) as {
+  const b = (staged ? { blobId: staged.blobKey, ...browserUploadFields(ctx) } : body) as {
     blobId?: unknown;
     name?: unknown;
     mimetype?: unknown;

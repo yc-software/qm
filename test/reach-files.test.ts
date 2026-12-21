@@ -161,7 +161,7 @@ describe("POST /v1/reach with files", () => {
 
   it("rolls back a staged stored file when a later workspace path in the batch is missing", async () => {
     const id = await storeFile("U-carol", "staged.txt", "staged\n");
-    await built.blobTransfer.sweep(0);
+    await built.blobTransfer.sweep?.(0);
     const before = (await built.files.listOwnedByScopes([scopeId("personal", "U-carol")])).files.length;
     const res = await post(
       base,
@@ -171,7 +171,7 @@ describe("POST /v1/reach with files", () => {
     );
     assert.equal(res.status, 400);
     assert.match(((await res.json()) as any).message, /reports\/absent\.md \(not found\)/);
-    assert.equal(await built.blobTransfer.sweep(0), 0, "no orphaned transfer blob");
+    assert.equal(await built.blobTransfer.sweep?.(0), 0, "no orphaned transfer blob");
     assert.equal(
       (await built.files.listOwnedByScopes([scopeId("personal", "U-carol")])).files.length,
       before,
@@ -371,7 +371,7 @@ describe("POST /v1/reach with files", () => {
 
   it("rolls back the good file's staging when a mixed list fails — no orphaned blob or artifact behind the 400", async () => {
     await seedFile("U-carol", "reports/kept.md", "the good file\n");
-    await built.blobTransfer.sweep(0);
+    await built.blobTransfer.sweep?.(0);
     const res = await post(
       base,
       "/v1/reach",
@@ -382,7 +382,7 @@ describe("POST /v1/reach with files", () => {
     const body = (await res.json()) as any;
     assert.equal(body.error, "attach_failed");
     assert.match(body.message, /reports\/gone\.md \(not found\)/);
-    assert.equal(await built.blobTransfer.sweep(0), 0, "no orphaned transfer blob for the good file");
+    assert.equal(await built.blobTransfer.sweep?.(0), 0, "no orphaned transfer blob for the good file");
     const owned = await built.files.listOwnedByScopes([scopeId("personal", "U-carol")]);
     assert.ok(!owned.files.some((f) => f.name === "kept.md"), "no orphaned artifact for the good file");
     await seedFile("U-carol", "reports/kept2.md", "also good\n");
@@ -393,7 +393,7 @@ describe("POST /v1/reach with files", () => {
       { "x-agent-capability": await capDm("U-carol") },
     );
     assert.equal(res2.status, 400);
-    assert.equal(await built.blobTransfer.sweep(0), 0, "no orphaned transfer blob when the bad path comes first");
+    assert.equal(await built.blobTransfer.sweep?.(0), 0, "no orphaned transfer blob when the bad path comes first");
     const owned2 = await built.files.listOwnedByScopes([scopeId("personal", "U-carol")]);
     assert.ok(!owned2.files.some((f) => f.name === "kept2.md"), "no orphaned artifact when the bad path comes first");
   });

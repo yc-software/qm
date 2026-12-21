@@ -67,7 +67,7 @@ import type { MemoryStrategy } from "../../memory/strategy.ts";
 import type { MemoryPolicy } from "../../memory/policy.ts";
 import type { DurableMap } from "../../persistence/durable-map.ts";
 import type { PromptSnapshot } from "./prompt-snapshot.ts";
-import type { BlobTransferStore } from "../../persistence/blob-transfer.ts";
+import type { DurableByteStore } from "../../files/durable-byte-store.ts";
 import type { SkillStore } from "../../skills/skill-store.ts";
 import type { OAuthClientResolver } from "../../connectors/oauth.ts";
 import type { SkillBundleStore } from "../../skills/skill-bundle-store.ts";
@@ -180,7 +180,7 @@ export interface OrchestratorDeps {
   turnStream: TurnStream;
   runActivity: RunActivityStore;
   runs: RunStore;
-  blobTransfer: BlobTransferStore;
+  blobTransfer: DurableByteStore;
   processes?: ProcessRegistry;
   harness?: Pick<HarnessSessions, "list">;
   monitors?: MonitorStore;

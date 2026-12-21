@@ -1,6 +1,6 @@
 import type { OutgoingAttachment } from "../../types.ts";
 import { type Sandbox, type SandboxHandle } from "../../sandbox/sandbox.ts";
-import type { BlobTransferStore } from "../../persistence/blob-transfer.ts";
+import type { DurableByteStore } from "../../files/durable-byte-store.ts";
 import type { AttachFiles, AttachResult } from "../../tools/primitives.ts";
 import {
   collectNamedOutbound,
@@ -18,7 +18,7 @@ export const NO_FILES =
 export interface AttachToolsContext {
   sandbox: Sandbox;
   provision: (sandboxId?: string) => Promise<SandboxHandle>;
-  blobTransfer: BlobTransferStore;
+  blobTransfer: DurableByteStore;
   fileRegistration: ArtifactRegistration;
   openStored?: OpenStoredFile;
   textOnly?: boolean;

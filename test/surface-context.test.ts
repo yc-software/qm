@@ -542,7 +542,7 @@ describe("surface-context pulls", async () => {
 
   it("re-checks live room audience before minting and redeeming cross-room surface blob grants", async () => {
     const { Readable } = await import("node:stream");
-    const stage = async (text: string) => (await built.blobTransfer.put(Readable.from([Buffer.from(text)]))).blobId;
+    const stage = async (text: string) => (await built.blobTransfer.put(Readable.from([Buffer.from(text)]))).blobKey;
     const [bCross, bWait, bSame] = await Promise.all([stage("cross"), stage("wait"), stage("same")]);
     const room = scopeId("channel", "C-BLOB");
     const setMembers = async (ids: string[]) => {

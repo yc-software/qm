@@ -8,7 +8,7 @@ import { sandboxScopeName } from "../src/sandbox/exec-sandbox-base.ts";
 import { execFailureDetail, supportsProcessSessions, supportsBlobStaging } from "../src/sandbox/sandbox.ts";
 import { testSnapshotStore } from "./support/snapshot-stores.ts";
 import { sleep } from "../src/util/async.ts";
-import { createMemoryBlobTransferStore } from "../src/persistence/blob-transfer.ts";
+import { TRANSFER_KEYS, createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import { scopeId, personalScope } from "../src/types.ts";
 import { mintCapabilityToken, EGRESS_PROXY_AUD } from "../src/auth/capability-token.ts";
 import { installFakeSprites, FAKE_SPRITES_TOKEN, type FakeSprites } from "./support/fake-sprites.ts";
@@ -593,7 +593,7 @@ test("blob staging is advertised only when the channel is actually wired", async
     "without blobTransfer/secret/apiBaseUrl the capability must not be claimed — copyHome probes for it",
   );
   const wired = make({
-    blobTransfer: createMemoryBlobTransferStore(),
+    blobTransfer: createMemoryDurableByteStore(TRANSFER_KEYS),
     capabilitySecret: "blob-secret",
     apiBaseUrl: "http://core.internal:8080",
   });
@@ -602,7 +602,7 @@ test("blob staging is advertised only when the channel is actually wired", async
 
 test("stageOut posts to core's blob endpoint by streaming, never by buffering in the guest", async () => {
   const sb = make({
-    blobTransfer: createMemoryBlobTransferStore(),
+    blobTransfer: createMemoryDurableByteStore(TRANSFER_KEYS),
     capabilitySecret: "blob-secret",
     apiBaseUrl: "http://core.internal:8080",
   });
@@ -619,7 +619,7 @@ test("stageOut posts to core's blob endpoint by streaming, never by buffering in
 
 test("stageIn pulls a blob into the guest atomically (temp then mv)", async () => {
   const sb = make({
-    blobTransfer: createMemoryBlobTransferStore(),
+    blobTransfer: createMemoryDurableByteStore(TRANSFER_KEYS),
     capabilitySecret: "blob-secret",
     apiBaseUrl: "http://core.internal:8080",
   });
