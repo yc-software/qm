@@ -4,7 +4,7 @@ import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
 import { appState, replacePanePreservingFocus } from "./shell";
-import { parseDeepLink, UI_BASE } from "./deep-link";
+import { deepLinkPath, parseDeepLink, UI_BASE } from "./deep-link";
 import { tip } from "./tooltip";
 
 interface Fact {
@@ -130,6 +130,7 @@ function drawMemory(loading = false): void {
             .value=${search}
             @input=${(e: Event) => {
               search = (e.target as HTMLInputElement).value;
+              if (linkedMemoryFact()) history.replaceState(null, "", deepLinkPath(UI_BASE, "memory", null));
               drawMemory();
             }}
         /></label>

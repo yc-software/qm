@@ -319,7 +319,11 @@ export function sessionTools(kit: ToolKit) {
         }),
       ),
       limit: Type.Optional(Type.Integer({ description: "read: default 30. search: default 20, max 100." })),
-      offset: Type.Optional(Type.Integer({ description: "search: hits to skip, for the next page." })),
+      offset: Type.Optional(
+        Type.Integer({
+          description: "search: hits to skip, for the next page; conversations page through their best 100.",
+        }),
+      ),
     }),
     async execute(callId, params) {
       const syscalls = ref.current?.sessionSyscalls;

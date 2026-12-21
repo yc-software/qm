@@ -366,7 +366,6 @@ function loadNextPage(): void {
   const ctl = new AbortController();
   inflight = ctl;
   searchState.morePages = false;
-  searchState.loading = true;
   draw();
   const limit = searchState.hits.length + PAGE_SIZE;
   void runChatSearch(searchPath(searchState.query.trim(), limit), ctl, fetchSeq, true, limit);

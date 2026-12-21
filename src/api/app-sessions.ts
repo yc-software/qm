@@ -1211,7 +1211,9 @@ export function createSessionMethods(
         ];
       });
       const bySession = Map.groupBy(entryHits, (hit) => hit.sessionId);
-      const ranked = titleHits.flatMap((hit) => bySession.get(hit.sessionId) ?? [hit]);
+      const ranked = titleHits.flatMap(
+        (hit) => bySession.get(hit.sessionId) ?? [{ ...hit, score: hits[0]?.score ?? 0 }],
+      );
       const rest = entryHits.filter((hit) => !titleHits.some((t) => t.sessionId === hit.sessionId));
       return [...ranked, ...rest].slice(0, capped);
     },

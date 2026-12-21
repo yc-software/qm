@@ -67,7 +67,7 @@ export function createCoreSearch(
         return { hits: [], failedBackends: [] };
       const { offset: rawOffset, ...request } = input;
       const offset = Math.max(0, Math.floor(rawOffset ?? 0)) || 0;
-      const limit = offset + searchLimit(input.limit);
+      const limit = Math.min(offset + searchLimit(input.limit), SEARCH_MAX_LIMIT);
       const settled = await Promise.allSettled(
         backends.map((backend) => backend.search({ ...request, query, principals, limit })),
       );
