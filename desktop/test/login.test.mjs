@@ -27,7 +27,7 @@ test("browser login names the company the install was for, through the trusted s
 
 test("only a callback for the current unexpired attempt is accepted", () => {
   const pending = createLogin("https://qm.example.com", 1000);
-  const callback = `qm-desktop://auth/callback?state=${pending.state}&code=signed-code`;
+  const callback = `qm-desktop://auth/callback?state=${pending.state}&code=signed-code&iss=${pending.instance}`;
   assert.equal(loginCallback(callback, pending, 2000), "signed-code");
   assert.equal(loginCallback(callback, pending, pending.expiresAt), null);
   assert.equal(loginCallback(callback, undefined, 2000), null);
@@ -38,6 +38,9 @@ test("only a callback for the current unexpired attempt is accepted", () => {
     callback.replace("/callback?", "/elsewhere?"),
     `${callback}&state=${pending.state}`,
     `${callback}&code=another`,
+    `${callback}&iss=${pending.instance}`,
+    callback.split("&iss=")[0],
+    `${callback}:8443`,
     `${callback}#fragment`,
     callback.replace("signed-code", ""),
   ])

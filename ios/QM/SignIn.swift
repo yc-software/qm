@@ -38,6 +38,8 @@ final class SignIn {
     guard attemptID == attempt, client.generation == generation else { throw CancellationError() }
     guard callback.scheme == "qm-desktop", callback.host == "auth", callback.path == "/callback",
       let query = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems,
+      query.filter({ $0.name == "iss" }).count == 1,
+      query.first(where: { $0.name == "iss" })?.value == client.origin,
       query.filter({ $0.name == "state" }).count == 1,
       query.first(where: { $0.name == "state" })?.value == state,
       query.filter({ $0.name == "code" }).count == 1,

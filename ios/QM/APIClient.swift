@@ -34,6 +34,10 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     session = URLSession(configuration: config)
   }
 
+  var origin: String {
+    baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+  }
+
   var hasSession: Bool { token != nil }
 
   func saveSession(_ value: String) throws {
@@ -73,9 +77,7 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     var request = URLRequest(url: url(path, query: query))
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     request.setValue("ios", forHTTPHeaderField: "X-QM-Client")
-    request.setValue(
-      baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
-      forHTTPHeaderField: "Origin")
+    request.setValue(origin, forHTTPHeaderField: "Origin")
     if let token { request.setValue("portal_session=\(token)", forHTTPHeaderField: "Cookie") }
     if let body {
       request.httpMethod = "POST"

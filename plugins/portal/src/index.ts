@@ -1366,6 +1366,7 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
   const callback = new URL("qm-desktop://auth/callback");
   callback.searchParams.set("code", mintDesktopLogin(session, SESSION_SECRET, ORIGIN, challenge, state));
   callback.searchParams.set("state", state);
+  callback.searchParams.set("iss", ORIGIN);
   return sendHtml(
     res,
     200,
