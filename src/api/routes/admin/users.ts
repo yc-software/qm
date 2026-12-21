@@ -11,7 +11,7 @@ import { computeUsers } from "../../../admin/users.ts";
 import { INVITE_EMAIL_NOT_CONFIGURED, renderInviteEmail } from "../../../admin/invite-email.ts";
 import { externalMemberActive, validEmail, type ExternalMember } from "../../../identity/external-members.ts";
 import { resolveBranding } from "../../../resolution/branding.ts";
-import { errMessage } from "../../../util/errors.ts";
+import { mailDeliveryFailure } from "../../../../plugins/chassis/src/resend.ts";
 import { normalizeInboundExpiresAt } from "../../expiry.ts";
 import { detectOnboardingStatus, setOnboardingStatus, type OnboardingStatus } from "../../../onboarding/onboarding.ts";
 import { sendJson } from "../../http.ts";
@@ -249,27 +249,26 @@ async function inviteUser(ctx: ApiCtx, teammate: boolean): Promise<void> {
     resource: email,
     scopeLabel: scope,
   });
-  const signInUrl = `${trimTrailingSlashes(deps.portalUrl)}/auth/invite#token=${encodeURIComponent(
-    await mintSignedPayload(
-      {
-        purpose: "invite",
-        inviteId: member.inviteId,
-        email,
-        org: scope,
-        t: tenantOf(ctx).id,
-        aud: trimTrailingSlashes(deps.portalUrl),
-        iat: now,
-        exp: now + 24 * 60 * 60 * 1000,
-        jti: randomUUID(),
-      },
-      deps.portalIdentitySecret,
-    ),
-  )}`;
   let emailSent = false;
   let emailProblem: string | undefined;
   if (sendInvite) {
     if (!deps.inviteMailer) emailProblem = INVITE_EMAIL_NOT_CONFIGURED;
     else {
+      const token = await mintSignedPayload(
+        {
+          purpose: "email-invite",
+          inviteId: member.inviteId,
+          email,
+          org: scope,
+          t: tenantOf(ctx).id,
+          aud: trimTrailingSlashes(deps.portalUrl),
+          iat: now,
+          exp: now + 24 * 60 * 60 * 1000,
+          jti: randomUUID(),
+        },
+        deps.portalIdentitySecret,
+      );
+      const signInUrl = `${trimTrailingSlashes(deps.portalUrl)}/auth/invite#token=${encodeURIComponent(token)}`;
       const branding = await resolveBranding(deps.config, scope, deps.brandingDefault);
       try {
         await deps.inviteMailer.send({
@@ -285,7 +284,8 @@ async function inviteUser(ctx: ApiCtx, teammate: boolean): Promise<void> {
         });
         emailSent = true;
       } catch (e) {
-        emailProblem = errMessage(e);
+        emailProblem = `Invitation email delivery failed: ${mailDeliveryFailure(e)}`;
+        console.warn(`[invite] ${emailProblem}`);
       }
     }
   }
@@ -295,7 +295,7 @@ async function inviteUser(ctx: ApiCtx, teammate: boolean): Promise<void> {
     created,
     emailSent,
     ...(emailProblem ? { emailProblem } : {}),
-    ...(emailSent ? {} : { signInUrl: ctx.capability ? signInUrlOf(deps) : signInUrl }),
+    ...(emailSent ? {} : { signInUrl: signInUrlOf(deps) }),
   });
 }
 
