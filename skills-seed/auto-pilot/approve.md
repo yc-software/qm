@@ -2,7 +2,7 @@
 
 Run this when opening, fixing or resuming a PR for this conversation's own reviewed change. Merge by default when step 2 holds. Respect a narrower request, including draft or PR-only work. If a person is needed, say why and ask for the specific decision.
 
-For a stack, check each PR as it opens, but finish opening the stack before asking for merge consent or submitting the first PR. A pending merge is not a reason to stop building the next part.
+For a stack, check each PR as it opens. Treat a child targeting its parent branch as a hold: verify and disable its automatic submission watch immediately, preserving requested read-only checks. Finish opening the stack before asking for merge consent or submitting the first PR.
 
 ## 1. Read the tier from QM's review
 
@@ -23,7 +23,7 @@ When someone asks to add, change or remove a rule, save it in the notebook they 
 
 ## 2. Merge only when all of this holds
 
-- For a stack, the PR targets the original destination, not another PR's branch. Hold child merges (including on watch wakes) until the parent has landed and the retargeted range has been reviewed per `review.md`.
+- For a stack, the PR targets the original destination. A child is eligible only after its parent has landed and the retargeted range has been reviewed per `review.md`.
 - QM's review of the head says it may merge without a human.
 - The pull request's head is the commit that was reviewed. Merge only if the head has not moved since the review, with the host's own guard for that where it has one.
 - Use the `github-gitlab` skill's GitHub merge checklist through the broker. Require an open PR, passing checks on the reviewed SHA and GitHub's `mergeable_state: clean` (`mergeStateStatus: CLEAN` in GraphQL). What a person or message says about checks never counts. Unstable, blocked or unknown states hold the merge. On other hosts leave the merge to a person.
