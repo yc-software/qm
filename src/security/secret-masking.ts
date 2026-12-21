@@ -38,12 +38,12 @@ export function createSecretValueMasker(
     labels.set(value, name);
     if (short) continue;
     labels.set(encodeURIComponent(value), name);
-    const bytes = Buffer.from(value, "utf8");
-    labels.set(bytes.toString("base64").replace(/=+$/, ""), name);
-    labels.set(bytes.toString("base64url"), name);
-    const aligned = bytes.subarray(0, bytes.length - (bytes.length % 3)).toString("base64");
-    for (let i = 0; i < aligned.length; i += BASE64_LINE) {
-      if (aligned.length - i >= MIN_MASKABLE_LENGTH) labels.set(aligned.slice(i, i + BASE64_LINE), name);
+    labels.set(Buffer.from(value, "utf8").toString("base64url"), name);
+    for (const text of [value, `${value}\n`]) {
+      const encoded = Buffer.from(text, "utf8").toString("base64").replace(/=+$/, "");
+      labels.set(encoded, name);
+      const lines = Array.from({ length: Math.ceil(encoded.length / BASE64_LINE) }, (_, i) => i * BASE64_LINE);
+      labels.set(lines.map((start) => encoded.slice(start, start + BASE64_LINE)).join("\n"), name);
     }
   }
   return replaceSecrets(labels);
