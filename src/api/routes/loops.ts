@@ -1,14 +1,8 @@
-import { canAdministerLoop } from "../loop-administration.ts";
 import { personaOwner } from "../../personas/persona-owner.ts";
 import { LOOP_ICON_ERROR, validLoopIcon } from "../../loops/loop-store.ts";
-import { boundLoopCron } from "../../loops/authority.ts";
-import { actionApproved } from "../action-approval.ts";
-import { carriesPersonAuthority } from "../artifact-share.ts";
 import type { AdvisoryLock } from "../../persistence/advisory-lock.ts";
 import type { Loop, LoopState, LoopTriageConfig } from "../../loops/types.ts";
-import { ownPrivateConversation } from "../../directory/person.ts";
-import { parseScopeId, scopeId, type ScopeId } from "../../types.ts";
-import { asOrgAdmin, type CapabilityClaims } from "../../auth/capability-token.ts";
+import { scopeId, type ScopeId } from "../../types.ts";
 import type { LoopStore, CreateLoopInput, LoopPatch } from "../../loops/loop-store.ts";
 import { DECISION_LEASE_MS, type LoopItemLedger } from "../../loops/item-ledger.ts";
 import type { LoopOutputStore } from "../../loops/output-store.ts";
@@ -22,7 +16,16 @@ import type { CronStore } from "../../cron/cron-store.ts";
 import { DEFAULT_CRON_TIMEZONE, userScheduleFromBody, validateUserSchedule } from "../../cron/schedule.ts";
 import type { ScopedConfigStore } from "../../resolution/config-store.ts";
 import { errMessage, reportFailure, swallow } from "../../util/errors.ts";
-import { refuseImpersonated, refuseWithoutPerson, sendJson } from "../http.ts";
+import { refuseImpersonated, sendJson } from "../http.ts";
+import {
+  actingPrincipal,
+  loadAdministrable,
+  loadOwnedLoop,
+  loadLoopForWork,
+  readableItems,
+  requireLoopAuthority,
+  requireSignOff,
+} from "./loop-access.ts";
 import { isObj, resolveCapabilityDestination } from "./shared.ts";
 import { withActor, withInternalAudience, type ApiCtx, type Route } from "./route.ts";
 
@@ -35,12 +38,6 @@ export interface LoopServiceDeps {
   fire: LoopFireService;
   crons: CronStore;
   config: ScopedConfigStore;
-}
-
-interface ActingPrincipal {
-  actorId: string;
-  scopeId?: ScopeId;
-  capability?: CapabilityClaims;
 }
 
 export async function inboxPreviewEnabled(deps: ApiCtx["deps"], principalId: string): Promise<boolean> {
@@ -57,93 +54,6 @@ export function forInboxLoopsPeople(routes: Route<ApiCtx>[]): Route<ApiCtx>[] {
       return route.handle(ctx);
     },
   }));
-}
-
-export function actingPrincipal(ctx: ApiCtx): ActingPrincipal | null {
-  if (ctx.capability)
-    return { actorId: ctx.capability.actorId, scopeId: ctx.capability.scopeId as ScopeId, capability: ctx.capability };
-  if (ctx.actor?.p) return { actorId: ctx.actor.p };
-  const principalId = (ctx.url.searchParams.get("principalId") ?? "").trim();
-  if (principalId) return { actorId: principalId };
-  sendJson(ctx.res, 403, { error: "forbidden", message: "loops need an agent capability or a principalId" });
-  return null;
-}
-
-export async function requireSignOff(ctx: ApiCtx, summary: string, personMay = false): Promise<boolean> {
-  if (ctx.actor?.imp) {
-    refuseImpersonated(ctx.res);
-    return false;
-  }
-  if (ctx.capability) return (personMay && carriesPersonAuthority(ctx.capability)) || actionApproved(ctx, { summary });
-  if (ctx.actor?.p) return true;
-  sendJson(ctx.res, 403, {
-    error: "approval_unavailable",
-    message: "This step needs a signed-in person or an agent run.",
-  });
-  return false;
-}
-
-export async function loadAdministrable(
-  ctx: ApiCtx,
-): Promise<{ deps: LoopServiceDeps; loop: Loop; acting: ActingPrincipal } | null> {
-  const deps = ctx.deps.loops;
-  const acting = actingPrincipal(ctx);
-  if (!acting) return null;
-  const loop = await deps.store.get(ctx.params.id ?? "");
-  if (!loop) {
-    sendJson(ctx.res, 404, { error: "not_found", message: "no such loop" });
-    return null;
-  }
-  if (
-    !(await canAdministerLoop(ctx.app, loop, acting.capability ?? acting)) &&
-    !(await asOrgAdmin(ctx.app, acting.capability ?? { actorId: acting.actorId }))
-  ) {
-    sendJson(ctx.res, 403, { error: "forbidden", message: "you may not administer this loop" });
-    return null;
-  }
-  return { deps, loop, acting };
-}
-
-export function readableItems(ctx: ApiCtx, loop: Loop): boolean {
-  if (!ctx.capability || parseScopeId(loop.ownerScopeId).kind !== "personal") return true;
-  const { actorId, scopeId, audienceScopeId } = ctx.capability;
-  if (loop.ownerScopeId === scopeId && ownPrivateConversation(actorId, scopeId, audienceScopeId)) return true;
-  sendJson(ctx.res, 403, {
-    error: "forbidden",
-    message: "Personal loop items require the owner's private conversation.",
-  });
-  return false;
-}
-
-export async function loadOwnedLoop(ctx: ApiCtx, approval?: string) {
-  const loaded = await loadAdministrable(ctx);
-  if (!loaded) return null;
-  if (ctx.actor?.imp) {
-    refuseImpersonated(ctx.res);
-    return null;
-  }
-  if (!(await ctx.app.samePerson(loaded.loop.owner, loaded.acting.actorId))) {
-    sendJson(ctx.res, 403, { error: "forbidden", message: "Only the loop owner can direct its work." });
-    return null;
-  }
-  if (ctx.capability && !ctx.capability.botActor && !carriesPersonAuthority(ctx.capability)) {
-    if (!approval) {
-      refuseWithoutPerson(ctx.res);
-      return null;
-    }
-    if (!(await requireSignOff(ctx, approval))) return null;
-  }
-  return loaded;
-}
-
-export async function requireLoopAuthority(ctx: ApiCtx, deps: LoopServiceDeps, loop: Loop): Promise<boolean> {
-  try {
-    await boundLoopCron(loop, deps.crons);
-  } catch (e) {
-    sendJson(ctx.res, 409, { error: "authority_mismatch", message: errMessage(e) });
-    return false;
-  }
-  return true;
 }
 
 const GATES = new Set(["auto", "hold"]);
@@ -389,8 +299,15 @@ const STATES = new Set<LoopState>(["enabled", "paused", "quarantined", "archived
 async function patchLoop(ctx: ApiCtx): Promise<void> {
   const b = isObj(ctx.body) ? ctx.body : {};
   const stopping = Object.keys(b).length === 1 && (b.state === "paused" || b.state === "archived");
-  const loaded = stopping ? await loadAdministrable(ctx) : await loadOwnedLoop(ctx, "Change a loop definition");
+  const loaded = stopping ? await loadAdministrable(ctx) : await loadOwnedLoop(ctx);
   if (!loaded) return;
+  if (
+    !stopping &&
+    ctx.capability &&
+    !ctx.capability.botActor &&
+    !(await requireSignOff(ctx, "Change a loop definition", true))
+  )
+    return;
   const { deps, loop, acting } = loaded;
   if (!(await requireLoopAuthority(ctx, deps, loop))) return;
   if (b.icon !== undefined && !validLoopIcon(b.icon))
@@ -545,7 +462,7 @@ async function previewLoopTriage(ctx: ApiCtx): Promise<void> {
 }
 
 async function fireLoopNow(ctx: ApiCtx): Promise<void> {
-  const loaded = await loadOwnedLoop(ctx);
+  const loaded = await loadLoopForWork(ctx);
   if (!loaded) return;
   const { deps, loop } = loaded;
   if (!(await requireLoopAuthority(ctx, deps, loop))) return;
@@ -633,7 +550,7 @@ async function graduateShipAction(ctx: ApiCtx): Promise<void> {
 }
 
 async function setAutopilot(ctx: ApiCtx): Promise<void> {
-  const loaded = await loadOwnedLoop(ctx);
+  const loaded = await loadLoopForWork(ctx);
   if (!loaded) return;
   const { deps, loop, acting } = loaded;
   if (!(await requireLoopAuthority(ctx, deps, loop))) return;

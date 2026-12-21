@@ -445,7 +445,8 @@ test("a Slack bot's turn raises approval cards at its loop's ship gates", async 
   const id = (created.body as { loop: { id: string } }).loop.id;
   const grant = await bot("POST", `/v1/loops/${id}/grants`, { shipAction: "open_pr" });
   const autopilot = await bot("POST", `/v1/loops/${id}/autopilot`, { enabled: true });
-  for (const out of [autoGate, grant, autopilot]) cardRaised(out);
+  const decision = await bot("POST", `/v1/loops/${id}/outputs/o1/decide`, { decision: "ship" });
+  for (const out of [autoGate, grant, autopilot, decision]) cardRaised(out);
   assert.deepEqual(await deps.grants.byLoop(id), []);
 });
 
@@ -467,6 +468,10 @@ test("decisions and grants raise approval cards", async () => {
     await call(deps, "POST", `/v1/loops/${id}/outputs/o1/decide`, { decision: "ship" }, "josh", "capability", unsigned),
   );
   assert.deepEqual(await deps.grants.byLoop(id), []);
+  const path = `/v1/loops/${id}/outputs/o1/decide`;
+  cardRaised(
+    await call(deps, "POST", path, { decision: "ship" }, "josh", "capability", { ...unsigned, noAuthority: true }),
+  );
   assert.deepEqual(shipped, []);
   assert.equal((await call(deps, "POST", `/v1/loops/${id}/grants`, { shipAction: "open_pr" })).status, 200);
   assert.equal((await deps.grants.byLoop(id)).length, 1);

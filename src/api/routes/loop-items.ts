@@ -12,14 +12,11 @@ import { withActor, withInternalAudience, type ApiCtx, type Route } from "./rout
 import {
   requireLoopAuthority,
   loadAdministrable,
-  loadOwnedLoop,
+  loadLoopForWork,
   readableItems,
   actingPrincipal,
-  forInboxLoopsPeople,
-  inboxPreviewEnabled,
-  underLoopLifecycleLock,
-  type LoopServiceDeps,
-} from "./loops.ts";
+} from "./loop-access.ts";
+import { forInboxLoopsPeople, inboxPreviewEnabled, underLoopLifecycleLock, type LoopServiceDeps } from "./loops.ts";
 import { isLedgerState, ledgerItemView, ledgerState, sortLedgerItems } from "../../loops/ledger-view.ts";
 import { loopItemId, type IngestEntryInput } from "../../loops/item-ledger.ts";
 import { LOOP_ITEM_PRIORITIES, removeFromGroup, settleGroup } from "../../loops/triage.ts";
@@ -115,7 +112,7 @@ async function listItems(ctx: ApiCtx): Promise<void> {
 }
 
 async function ingestItems(ctx: ApiCtx): Promise<void> {
-  const loaded = await loadOwnedLoop(ctx);
+  const loaded = await loadLoopForWork(ctx);
   if (!loaded) return;
   const { deps, loop } = loaded;
   if (!ctx.capability) {
@@ -149,7 +146,7 @@ async function loadItem(ctx: ApiCtx): Promise<{
   item: LoopItem;
   actorId: string;
 } | null> {
-  const loaded = await loadOwnedLoop(ctx);
+  const loaded = await loadLoopForWork(ctx);
   if (!loaded) return null;
   if (!readableItems(ctx, loaded.loop)) return null;
   const item = await loaded.deps.items.get(ctx.params.itemId ?? "");

@@ -1,5 +1,6 @@
 import { sendJson, readRawBody } from "../http.ts";
-import { forInboxLoopsPeople, inboxPreviewEnabled, loadAdministrable, loadOwnedLoop, requireSignOff } from "./loops.ts";
+import { forInboxLoopsPeople, inboxPreviewEnabled } from "./loops.ts";
+import { loadAdministrable, loadOwnedLoop, requireSignOff } from "./loop-access.ts";
 import { isObj } from "./shared.ts";
 import { withActor, type ApiCtx, type BaseCtx, type Route } from "./route.ts";
 import type { LoopIngress, IngressSetup } from "../../loops/ingress.ts";
