@@ -464,6 +464,8 @@ tools() {
         shown[names[best]] = 1
         print names[best] "\t" runs[names[best]]
       }
+      for (i = 1; i <= t; i++) if (!(names[i] in shown) && runs[names[i]] > 1) rest++
+      if (rest) print "tools: the 20 most run are listed; " rest " more ran more than once" > "/dev/stderr"
     }
   ' "$@"
 }

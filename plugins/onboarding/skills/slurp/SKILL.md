@@ -156,8 +156,8 @@ makes sense with the secret, drop the passage.
 ## 5. Suggest memories
 
 When they kept an `agents` row holding memory, rules or notes, read those files on their Mac
-(not session transcripts) and pick the few things worth remembering about how they work,
-seven at most: the ones that would change what you do for them. Call `card` with kind `slurp`
+(not session transcripts) and pick a short list of things worth remembering about how they
+work: only the ones that would change what you do for them. Call `card` with kind `slurp`
 again, one item each in group `memories`: ids `m1`, `m2` and so on, the label the memory as
 one plain sentence, the detail the file it came from. Reply with one short line. Their next
 message lists the ones they kept: save each with `memory` add, saying it came from their
