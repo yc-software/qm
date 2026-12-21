@@ -36,7 +36,13 @@ export async function gmailReplacementFailure(
       method: "GET",
       endpoint,
     });
-    return { status: result.status, data: result.data as Record<string, unknown> | undefined };
+    const data = result.data as Record<string, unknown> | undefined;
+    const details = (data?.error as { details?: unknown } | undefined)?.details;
+    const insufficient =
+      result.status === 403 &&
+      Array.isArray(details) &&
+      details.some((detail) => detail?.reason === "ACCESS_TOKEN_SCOPE_INSUFFICIENT");
+    return { status: result.status, data, insufficient };
   };
   const profile = "https://www.googleapis.com/oauth2/v2/userinfo?fields=id";
   const [before, after] = await Promise.all([read(original, profile), read(replacement.account, profile)]);
@@ -44,7 +50,7 @@ export async function gmailReplacementFailure(
   const newId = after.data?.id;
   const originalKnown = before.status === 200 && typeof originalId === "string" && originalId.trim();
   if (!originalKnown || after.status !== 200 || typeof newId !== "string" || !newId.trim()) {
-    const reconnect = Boolean(originalKnown) && (after.status === 401 || after.status === 403);
+    const reconnect = Boolean(originalKnown) && (after.status === 401 || after.insufficient);
     let message = "Could not verify the new Google account. Both connections were kept. Try again.";
     if (!originalKnown)
       message =
@@ -69,16 +75,11 @@ export async function gmailReplacementFailure(
     "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=1&q=in%3Ainbox&fields=resultSizeEstimate",
   );
   if (inbox.status !== 200) {
-    const details = (inbox.data?.error as { details?: unknown } | undefined)?.details;
-    const insufficient =
-      inbox.status === 403 &&
-      Array.isArray(details) &&
-      details.some((detail) => detail?.reason === "ACCESS_TOKEN_SCOPE_INSUFFICIENT");
     return {
       reason: "inbox_unavailable",
       status: Number(inbox.status),
-      reconnect: insufficient,
-      message: insufficient
+      reconnect: inbox.insufficient,
+      message: inbox.insufficient
         ? "Both connections were kept. Reconnect and allow Gmail inbox access."
         : "Could not check the new Gmail inbox. Both connections were kept. Try again.",
     };

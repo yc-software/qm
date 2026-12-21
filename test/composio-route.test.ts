@@ -1733,7 +1733,13 @@ test("Gmail reconnects verify identity and inbox access before approval and remo
   const unavailable = await disconnect(retire);
   assert.equal(unavailable.data.reason, "identity_unavailable");
   assert.equal(unavailable.data.reconnect, false);
+  const insufficientScope = {
+    status: 403,
+    data: { error: { details: [{ reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT" }] } },
+  };
   f.replies.push(old, current, identity, { status: 403 });
+  assert.equal((await disconnect(retire)).data.reconnect, false);
+  f.replies.push(old, current, identity, insufficientScope);
   assert.equal((await disconnect(retire)).data.reconnect, true);
   f.replies.push(old, current, identity, identity, { status: 403 });
   assert.equal((await disconnect(retire)).status, 409);
@@ -1759,10 +1765,7 @@ test("Gmail reconnects verify identity and inbox access before approval and remo
   assert.equal(denied.data.status, 403);
   assert.equal(denied.data.reconnect, false);
   assert.ok(denied.data.message.includes("Try again"));
-  f.replies.push(old, current, identity, identity, {
-    status: 403,
-    data: { error: { details: [{ reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT" }] } },
-  });
+  f.replies.push(old, current, identity, identity, insufficientScope);
   const insufficient = await f.invoke(path, retire);
   assert.equal(insufficient.data.reconnect, true);
   assert.ok(insufficient.data.message.includes("allow Gmail inbox access"));
