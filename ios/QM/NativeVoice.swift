@@ -580,7 +580,7 @@ final class NativeVoiceModel: NSObject {
       do {
         let history: Transcript = try await client.fetch(
           "api/sessions/\(conversation.id.apiComponent)",
-          query: [.transcriptPage])
+          query: [.init(name: "tailTurns", value: "25")])
         messages = chatMessages(history.items).filter {
           $0.role == "user" || $0.role == "assistant"
         }.map { (user: $0.role == "user", text: $0.text) }

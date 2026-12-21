@@ -418,7 +418,7 @@ struct NativeConversationDestination: View {
       do {
         let generation = client.generation
         let transcript: Transcript = try await client.fetch(
-          "api/sessions/\(sessionID)", query: [.transcriptPage])
+          "api/sessions/\(sessionID)", query: [.init(name: "tailTurns", value: "25")])
         try Task.checkCancellation()
         guard client.generation == generation else { return }
         guard let found = transcript.session else {
