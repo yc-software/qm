@@ -599,7 +599,7 @@ test("twelve independent connector sends in one model message all wait together 
   };
   const tools = createAgentTools(ref, { mcpTools: [connectorTool("send", "Send", { needsApproval: true })] });
   const modelRuntime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: null });
-  await modelRuntime.setRuntimeApiKey("anthropic", "test-key", { allowNetwork: false });
+  await modelRuntime.setRuntimeApiKey("anthropic", "test-key");
   const { session } = await createAgentSession({
     model: getRequiredModel("claude-opus-4-5", false),
     modelRuntime,

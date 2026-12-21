@@ -15,6 +15,8 @@ import { forModelContext } from "../src/agent/context-compaction.ts";
 import { personalScope } from "../src/types.ts";
 import { gatedSse, sse, textReplyEvents, toolUseEvents, withoutCacheControl } from "./support/gateway-stream.ts";
 
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
 type Sink = {
   entries: Item[];
 };
@@ -132,7 +134,7 @@ for (const variant of ["text", "images", "documents", "finished during preparati
           : { name: "steered.pdf", mimeType: "application/pdf", dataBase64: documentBase64 };
       return {
         text: `${text}\nFile available in inbox/photo.png`,
-        images: [{ mimeType: "image/png", dataBase64: "YWJj", artifactId: "steered-photo" }],
+        images: [{ mimeType: "image/png", dataBase64: PNG, artifactId: "steered-photo" }],
         ...(variant === "documents" ? { documents: [doc] } : {}),
       };
     };
@@ -151,7 +153,7 @@ for (const variant of ["text", "images", "documents", "finished during preparati
     );
     assert.equal(sink.entries.filter(isAgentReply).at(-1)?.text, result.reply);
 
-    if (withImages) assert.ok(JSON.stringify(requestMessages[1]).includes("YWJj"));
+    if (withImages) assert.ok(JSON.stringify(requestMessages[1]).includes(PNG));
     if (variant === "documents") {
       assert.ok(!JSON.stringify(requestMessages[0]).includes(documentBase64));
       assert.ok(JSON.stringify(requestMessages[1]![2]).includes(documentBase64));

@@ -3,13 +3,8 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
-import {
-  createAgent,
-  oneShot,
-  agentConfigOptions,
-  seedRawMessagesIntoSession,
-  toPiMessage,
-} from "../src/agent/agent-run.ts";
+import { createAgent, oneShot, agentConfigOptions } from "../src/agent/agent-run.ts";
+import { seedRawMessagesIntoSession, toPiMessage } from "../src/agent/pi-context.ts";
 import { configRouteOptions, createModelRoutes } from "../src/model/model-route.ts";
 import { auxiliaryModelFor, getRequiredModel } from "../src/model/pi-models.ts";
 import { modelGatewayRequest } from "../src/model/provider-endpoints.ts";
@@ -264,7 +259,7 @@ test("oneShot removes its temp dirs even when the session call throws", async ()
   assert.equal(after, before, "oneShot must leave no agent dirs behind");
 });
 
-test("oneShot completes an authenticated Pi 0.82 turn", async (t) => {
+test("oneShot completes an authenticated Pi turn", async (t) => {
   let apiKey: string | undefined;
   let requestBody = "";
   const url = await fakeAnthropic(t, (body, request, response) => {

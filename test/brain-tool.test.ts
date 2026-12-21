@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { zeroUsage } from "../src/model/model-runtime.ts";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { ToolCall } from "@earendil-works/pi-ai";
 import type { Agent, AgentTurnInput } from "../src/agent/agent.ts";
 import { createAgentTools } from "../src/agent/agent-tools.ts";
 import { openTurnPrompt, turnToolRef } from "../src/agent/turn-open.ts";
@@ -188,7 +189,7 @@ async function brainApp(t: { after(fn: () => Promise<void>): void }, config = te
         if ("memory" in step || "call" in step)
           recorder.assistant({
             role: "assistant",
-            content: [{ type: "toolCall", id, name: tool.name, arguments: params }],
+            content: [{ type: "toolCall", id, name: tool.name, arguments: params as ToolCall["arguments"] }],
             api: "anthropic-messages",
             model: "test",
             provider: "anthropic",
