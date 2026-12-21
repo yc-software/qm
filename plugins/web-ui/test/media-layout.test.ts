@@ -1,6 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatDuration, justifyRows, mediaKind } from "../src/media-layout.ts";
+import { attachmentBlob, formatDuration, justifyRows, mediaKind } from "../src/media-layout.ts";
+
+test("local attachments retain passive previews but not markup types", async () => {
+  for (const mime of [
+    "application/xhtml+xml",
+    "text/xml",
+    "application/xml",
+    "image/svg+xml",
+    "text/html",
+    "video/custom+xml",
+  ]) {
+    const blob = attachmentBlob("data:text/html;base64,NDI=", mime);
+    assert.equal(blob.type, "application/octet-stream");
+    assert.equal(await blob.text(), "42");
+  }
+  for (const mime of ["image/png", "video/mp4", "audio/mpeg", "application/pdf", "text/plain"]) {
+    assert.equal(attachmentBlob("NDI=", `${mime}; charset=utf-8`).type, mime);
+  }
+});
 
 test("attachments are classified by MIME type, falling back to the extension only for untyped files", () => {
   assert.equal(mediaKind("photo.jpg", "image/jpeg"), "image");

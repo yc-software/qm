@@ -1,10 +1,19 @@
 import { createHash } from "node:crypto";
+import { MIMEType } from "node:util";
 import type { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import type { ScopeId } from "../types.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { ByteRange, ByteSource } from "./durable-byte-store.ts";
 import { swallow } from "../util/errors.ts";
+
+export function fileMimeType(mimetype: string): MIMEType {
+  try {
+    return new MIMEType(mimetype);
+  } catch {
+    return new MIMEType("application/octet-stream");
+  }
+}
 
 export type FileDirection = "in" | "out";
 export type FileSource = "live" | "backfill";

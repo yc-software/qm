@@ -1,3 +1,5 @@
+import { base64ToBytes } from "./paste-text.ts";
+
 export type MediaKind = "image" | "video" | "audio";
 
 export interface MediaItem {
@@ -38,6 +40,32 @@ export function dataUrl(content: string, mimeType = "application/octet-stream"):
 
 export function browserRenderableImage(mimeType?: string): boolean {
   return RENDERABLE_IMAGE_TYPES.has(baseMime(mimeType));
+}
+
+const PASSIVE_BLOB_TYPES = new Set([
+  "text/plain",
+  "application/pdf",
+  "video/mp4",
+  "video/x-m4v",
+  "video/quicktime",
+  "video/webm",
+  "video/ogg",
+  "audio/mpeg",
+  "audio/mp4",
+  "audio/x-m4a",
+  "audio/aac",
+  "audio/wav",
+  "audio/x-wav",
+  "audio/ogg",
+  "audio/opus",
+  "audio/flac",
+  "audio/webm",
+]);
+
+export function attachmentBlob(content: string, mimeType?: string): Blob {
+  const mime = baseMime(mimeType);
+  const type = browserRenderableImage(mime) || PASSIVE_BLOB_TYPES.has(mime) ? mime : "application/octet-stream";
+  return new Blob([base64ToBytes(content)], { type });
 }
 
 const VIDEO_EXTENSIONS = new Set(["mp4", "m4v", "mov", "webm", "ogv"]);
