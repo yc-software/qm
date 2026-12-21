@@ -48,7 +48,7 @@ function harness(opts: { liveEdits?: boolean } = {}) {
     apply: async () => {
       throw new Error("git-backed versions are reconciled");
     },
-    reconcile: async (_d, version) => {
+    applyBundle: async (_d, version) => {
       placed.push(version.commit);
       return ENDPOINT;
     },

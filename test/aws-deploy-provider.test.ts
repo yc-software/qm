@@ -57,11 +57,11 @@ test("apply: env framework keys are authoritative — PORT/HOME are set by the r
   assert.ok(start.includes("export API_KEY='secret'"), "published env still applies");
 });
 
-test("reconcile (git bundle): checks the commit out via git, writes home, no file-by-file app writes", async () => {
+test("applyBundle: checks the commit out via git, writes home, no file-by-file app writes", async () => {
   const { api } = fakeApi();
   const { fetchImpl, execs, writes } = fakeDaemon();
   const d = publishedApp(ID, "mysite");
-  const endpoint = await provider(api, fetchImpl).reconcile!(
+  const endpoint = await provider(api, fetchImpl).applyBundle!(
     d,
     version(localSnapshot(".aws/credentials", "[default]"), {
       commit: "a".repeat(40),
@@ -78,7 +78,7 @@ test("reconcile (git bundle): checks the commit out via git, writes home, no fil
   assert.equal(endpoint.publicUrl, "https://mysite.apps.example.com/", "the URL carries no capability token");
 });
 
-test("reconcile (relaunch): a missing ephemeral snapshot/home dir is tolerated — app restored from the git bundle, no ENOENT", async () => {
+test("applyBundle (relaunch): a missing ephemeral snapshot/home dir is tolerated — app restored from the git bundle, no ENOENT", async () => {
   const { api } = fakeApi();
   const { fetchImpl, execs } = fakeDaemon();
   const d = publishedApp(ID);
@@ -86,7 +86,7 @@ test("reconcile (relaunch): a missing ephemeral snapshot/home dir is tolerated �
     commit: "a".repeat(40),
     homeDir: "/data/deployments/also-gone",
   });
-  const endpoint = await provider(api, fetchImpl).reconcile!(d, ver, Buffer.from("bundle"));
+  const endpoint = await provider(api, fetchImpl).applyBundle!(d, ver, Buffer.from("bundle"));
   assert.equal(endpoint.tls, true, "endpoint returned despite the missing local dirs");
   assert.ok(
     execs.some((c) => c.includes("git fetch --force")),
@@ -468,7 +468,7 @@ test("apply: a port still held by a process the PID file lost fails the deploy �
   );
 });
 
-test("reconcile: a reused body whose port stays held fails the deploy — it never lands on stale code", async () => {
+test("applyBundle: a reused body whose port stays held fails the deploy — it never lands on stale code", async () => {
   const { api } = fakeApi();
   let wedged = false;
   const { fetchImpl } = fakeDaemon({

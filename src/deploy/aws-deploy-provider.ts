@@ -660,7 +660,7 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
       return !!stored && rotationDue(stored);
     },
 
-    reconcile: (d, version, gitBundle) => place(d, version, gitBundle),
+    applyBundle: (d, version, gitBundle) => place(d, version, gitBundle),
 
     async liveEdit(d, version, edit): Promise<boolean> {
       ensureConfigured();

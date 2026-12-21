@@ -350,8 +350,8 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     const d = alwaysOn === undefined ? stored : { ...stored, alwaysOn };
     version = await withAppEnv(d, version);
     let endpoint: DeployEndpoint;
-    if (deps.provider.reconcile && version.commit) {
-      endpoint = await deps.provider.reconcile(d, version, await deps.deployStore.bundleOf(id, version.commit));
+    if (deps.provider.applyBundle && version.commit) {
+      endpoint = await deps.provider.applyBundle(d, version, await deps.deployStore.bundleOf(id, version.commit));
     } else {
       let materialized = version;
       if (version.commit) {
