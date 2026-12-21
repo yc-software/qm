@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import { Language, Parser, type Node, type Tree } from "web-tree-sitter";
 import type { CommandDecision, CommandPolicy, CommandRule } from "../types.ts";
 import { errMessage } from "../util/errors.ts";
+import { SHELL_ARG_MAX_BYTES } from "../util/shell.ts";
 import { compileSafeRegex } from "../util/safe-regex.ts";
 
 export function defaultOrgPolicy(): CommandPolicy {
@@ -55,8 +56,7 @@ const parser = new Parser();
 parser.setLanguage(await Language.load(require.resolve("tree-sitter-bash/tree-sitter-bash.wasm")));
 
 const MAX_DEPTH = 8;
-const MAX_DERIVED_SCRIPTS = MAX_DEPTH * MAX_DEPTH;
-const SHELL_ARG_MAX_BYTES = 128 * 1024;
+const MAX_DERIVED_SCRIPTS = 64;
 const SHELLS = new Set(["bash", "sh", "dash", "zsh", "ksh"]);
 const SHELL_VALUE_OPTIONS = ["-O", "-o", "--rcfile", "--init-file"];
 const SCRIPT_INTERPRETERS = new Set(["node", "perl", "ruby"]);
