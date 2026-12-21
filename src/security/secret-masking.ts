@@ -20,7 +20,7 @@ const nonSecret = (key: string, value: string) =>
   NON_SECRET_ENV_KEYS.has(key) || Object.entries(REVIEW_GATE_ENV).some(([k, v]) => k === key && v === value);
 
 const MIN_MASKABLE_LENGTH = 8;
-const BASE64_RUN = /[\w+/-]{8,}(?:\r?\n[\w+/-]+)*=*/g;
+const BASE64_RUN = /(?:[\w+/-]{76}\r?\n|[\w+/-]{64}\r?\n)*[\w+/-]{8,}=*/g;
 
 type SecretField = { key: string; value: string; secret?: boolean };
 
