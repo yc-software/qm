@@ -257,39 +257,51 @@ look() {
     function ends(text, tail) {
       return substr(text, length(text) - length(tail) + 1) == tail
     }
-    function origin(repo, linked,   line, main, at, inside, url, s, n, host) {
+    function trim(text) {
+      while (text != "" && index(" \t\r", substr(text, 1, 1))) text = substr(text, 2)
+      while (text != "" && index(" \t\r", substr(text, length(text), 1))) text = substr(text, 1, length(text) - 1)
+      return text
+    }
+    function origin(repo, linked,   line, main, at, inside, url, s, n, host, eq) {
       main = repo
       leads = !linked
       if (linked && (getline line <(repo "/.git")) > 0 && index(line, "gitdir:") == 1) {
-        sub(/^gitdir:[ \t]*/, "", line)
+        line = trim(substr(line, 8))
         if (substr(line, 1, 1) != "/") line = repo "/" line
         at = index(line, "/.git/worktrees/")
         if (at) main = substr(line, 1, at - 1)
       }
       close(repo "/.git")
       while ((getline line <(main "/.git/config")) > 0) {
-        if (line ~ /^[ \t]*\[/) inside = line ~ /^[ \t]*\[remote "origin"\]/
-        else if (inside && url == "" && line ~ /^[ \t]*url[ \t]*=/) {
-          sub(/^[^=]*=[ \t]*/, "", line)
-          sub(/[ \t\r]+$/, "", line)
-          sub(/^[A-Za-z+]+:\/\//, "", line)
-          s = index(line, "/")
-          n = split(s ? substr(line, 1, s - 1) : line, host, "@")
-          url = host[n] (s ? substr(line, s) : "")
-          if (match(url, /^[^\/]*:/)) url = substr(url, 1, RLENGTH - 1) "/" substr(url, RLENGTH + 1)
-          sub(/\/+$/, "", url)
-          sub(/\.git$/, "", url)
+        line = trim(line)
+        eq = index(line, "=")
+        if (substr(line, 1, 1) == "[") inside = line == "[remote \"origin\"]"
+        else if (inside && url == "" && eq > 3 && trim(substr(line, 1, eq - 1)) == "url") {
+          url = trim(substr(line, eq + 1))
+          if ((at = index(url, "://"))) url = substr(url, at + 3)
+          s = index(url, "/")
+          n = split(s ? substr(url, 1, s - 1) : url, host, "@")
+          url = host[n] (s ? substr(url, s) : "")
+          at = index(url, ":")
+          s = index(url, "/")
+          if (at && (!s || at < s)) url = substr(url, 1, at - 1) "/" substr(url, at + 1)
+          while (ends(url, "/")) url = substr(url, 1, length(url) - 1)
+          if (ends(url, ".git")) url = substr(url, 1, length(url) - 4)
         }
       }
       close(main "/.git/config")
       if (url != "") return tolower(url)
       return substr(main, 1, 1) == "/" ? main : base "/" main
     }
-    function envish(lower,   tokens, n, i, next_char) {
-      n = split(lower, tokens, /[^a-z0-9]+/)
-      for (i = 1; i <= n; i++) {
-        next_char = substr(tokens[i], 4, 1)
-        if (ends(tokens[i], "env") || (index(tokens[i], "env") == 1 && next_char != "" && index("0123456789", next_char))) return 1
+    function envish(lower,   i, c, word) {
+      for (i = 1; i <= length(lower) + 1; i++) {
+        c = substr(lower, i, 1)
+        if (c != "" && index("abcdefghijklmnopqrstuvwxyz0123456789", c)) {
+          word = word c
+          continue
+        }
+        if (ends(word, "env") || (length(word) > 3 && index(word, "env") == 1 && index("0123456789", substr(word, 4, 1)))) return 1
+        word = ""
       }
       return 0
     }
