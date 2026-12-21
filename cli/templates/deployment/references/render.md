@@ -171,7 +171,9 @@ restore. SQLite at `$DATA_DIR/app.db` works normally with `PRAGMA busy_timeout =
 QM applies its normal app sharing rules. An authorized request wakes a natively
 suspended sandbox on ingress while QM lists the app as running. An update starts
 a candidate process behind the gateway and switches traffic after it passes
-readiness. A missing sandbox is replaced automatically.
+readiness. A missing sandbox is replaced automatically. As on the shared app
+runner, a startup probe requests `/` and allows up to five seconds for the app
+to respond below HTTP 500. A stalled probe can retry during the startup window.
 
 Standard WebSocket connections are proxied through the app gateway; client code
 should reconnect after idle suspension or slot updates.
@@ -204,10 +206,9 @@ back up any other files stored under `/data` manually before running `--apply`.
 service if no Litestream replica is found unless `--allow-empty` is passed for
 apps that never created `/data/app.db`. The script verifies the restored file
 before deleting the old service. If a previous attempt left a different file,
-inspect and back up both copies before retrying. `qm up` refuses to upgrade a
-project with dedicated app services, even suspended ones. For a manual upgrade,
-run the migration first and verify a second dry run finds no legacy rows before
-starting core. Skipping this step can overwrite the old app routing records.
+inspect and back up both copies before retrying. Verify a second dry run finds
+no legacy rows before starting core. The provider refuses to serve, replace or
+delete an unmigrated app, without blocking any other app or tenant.
 Refresh `sandbox/skills/render-platform/SKILL.md` in the deployment directory.
 After migration, rolling back to a pre-Sandbox release is not supported.
 Remove `render.appRegion` from existing config before running the new CLI.

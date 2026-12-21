@@ -175,6 +175,12 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
     env: { APP_VALUE: "retained" },
   };
   const app = fakeApp([v1]);
+  const legacy = { deploymentId: app.id, token: "legacy", suspended: false, serviceId: "srv-old" };
+  await store.put(app.id, legacy);
+  await assert.rejects(provider.apply(app, v1), /render-migrate-apps/);
+  await assert.rejects(provider.destroy(app), /render-migrate-apps/);
+  assert.deepEqual(await store.get(app.id), legacy);
+  await store.delete(app.id);
   denySharedFilesystems = true;
   await assert.rejects(provider.apply(app, v1), /Sandboxes and Shared Filesystems read\/write permissions/);
   denySharedFilesystems = false;

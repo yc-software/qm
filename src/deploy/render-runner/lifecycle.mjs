@@ -189,17 +189,15 @@ async function startAppSlot({
   try {
     const deadline = Date.now() + effectiveStartupTimeoutMs;
     let lastFailure;
-    let probeMs = readinessSweepMs;
     for (let waitMs = 200; Date.now() < deadline; waitMs = Math.min(readinessSweepMs, waitMs * 2)) {
       if (spawnError) throw new Error(`Render app could not start: ${spawnError.message}`);
       if (child.exitCode !== null || child.signalCode !== null)
         throw new Error(`Render app exited before it was ready (${child.signalCode ?? child.exitCode})`);
-      const status = await startupStatus(appPort, Math.min(probeMs, deadline - Date.now()));
+      const status = await startupStatus(appPort, Math.min(READINESS_SWEEP_MS, deadline - Date.now()));
       if (typeof status === "number" && status < 500) {
         ready = !stopping;
         break;
       }
-      if (status?.name === "AbortError") probeMs *= 2;
       const remaining = deadline - Date.now();
       if (!lastFailure || remaining > 0 || typeof status === "number")
         lastFailure = status instanceof Error ? status : new Error(`HTTP ${status}`);

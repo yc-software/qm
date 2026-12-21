@@ -129,7 +129,12 @@ function parseReloadFailure(stdout: string, stderr: string, exitCode: number): {
 export function createRenderDeployProvider(opts: RenderDeployProviderOptions): DeployProvider {
   const client = opts.sandboxClient ?? createSdkRenderClient(opts);
   const runner = createRenderRunnerBuilder(client);
-  const load = (id: string) => opts.store.get(id);
+  async function load(id: string) {
+    const record = await opts.store.get(id);
+    if (record && ("serviceId" in record || "environmentId" in record))
+      throw new Error(`Stop core and run scripts/render-migrate-apps.ts before replacing legacy Render app ${id}`);
+    return record;
+  }
   const save = (record: StoredRenderDeploy) => opts.store.put(record.deploymentId, record);
   const wakeTimeout = opts.deployTimeoutMs ?? 90_000;
   const deployTimeout = opts.deployTimeoutMs ?? 240_000;

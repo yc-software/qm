@@ -59,9 +59,6 @@ test("Render protects published apps in owner environments before shutdown or pu
     }
   }
   app.suspended = "suspended";
-  const mark = c.calls.length;
-  await assert.rejects(d.backend.up({ dryRun: false }), /render-migrate-apps/);
-  assert.deepEqual(writes(c.calls.slice(mark)), []);
   await assert.rejects(async () => d.backend.down({ purge: true }), /Published apps still use this deployment/);
   await d.backend.down({});
   assert.ok(c.database);
