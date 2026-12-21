@@ -360,7 +360,8 @@ test("a desktop folder grant covers later calls with any code for the same folde
     [
       {
         key: 'tool-grant:desktop:folder:["/repo","npm test"]:m2',
-        covers: "Sandboxed `npm test` commands that change files in /repo and reach the network on Studio",
+        covers:
+          'Sandboxed commands starting with "npm test" that change files in /repo and reach the network on Studio',
       },
       { session: true, always: true },
       'tool-grant:desktop:folder:"/repo":m2',

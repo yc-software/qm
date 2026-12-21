@@ -67,7 +67,7 @@ function grantedAccess(unsandboxed: unknown, folder: unknown, commandPrefix: unk
     };
   return {
     unit: `desktop:folder:${JSON.stringify([folder, commandPrefix])}`,
-    covers: `Sandboxed \`${String(commandPrefix)}\` commands that change files in ${String(folder)} and reach the network`,
+    covers: `Sandboxed commands starting with "${String(commandPrefix)}" that change files in ${String(folder)} and reach the network`,
   };
 }
 
