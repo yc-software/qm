@@ -1619,6 +1619,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         allInternal,
         internalAudience,
         personAuthorityTurn,
+        humanInput,
         actAsActor,
         useMemory,
         memoryPolicy,
@@ -2014,6 +2015,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           sessionId: session.id,
           ...(defaultDestination ? { destination: defaultDestination } : {}),
           exp: Date.now() + CAPABILITY_TTL_MS,
+          ...(personAuthorityTurn && humanInput ? { humanTurn: true } : {}),
           ...(personAuthorityTurn ? { personAuthority: true } : {}),
         };
         const inInternalRoom = deps.control ? () => deps.control!.inInternalRoom(runtimeClaims) : undefined;

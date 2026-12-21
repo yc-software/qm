@@ -147,6 +147,7 @@ export interface CapabilityClaims {
   memory?: { write?: ScopeId; orgWrite?: ScopeId; read: ScopeId[]; notebookOnly?: true };
   internalAudience?: boolean;
   personAuthority?: boolean;
+  humanTurn?: true;
   chatReplyRunId?: string;
   ephemeral?: true;
   runId?: string;
@@ -251,6 +252,7 @@ export async function verifyCapabilityToken(
   if (claims.personaScope !== undefined && typeof claims.personaScope !== "string") return null;
   if (claims.memory !== undefined && !Array.isArray(claims.memory?.read)) return null;
   if (claims.internalAudience !== undefined && typeof claims.internalAudience !== "boolean") return null;
+  if (claims.humanTurn !== undefined && claims.humanTurn !== true) return null;
   if (claims.personAuthority !== undefined && typeof claims.personAuthority !== "boolean") return null;
   if (claims.liveReplies !== undefined && typeof claims.liveReplies !== "boolean") return null;
   if (claims.autoPilot !== undefined && claims.autoPilot !== true) return null;

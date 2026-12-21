@@ -25,6 +25,7 @@ test("only the publisher's private person-authority turn retains a loan through 
     audienceScopeId: home,
     internalAudience: true,
     personAuthority: true,
+    humanTurn: true as true | undefined,
     exp: Date.now() + 60000,
   };
   const rollback = async (claims: typeof dm) => {
@@ -34,6 +35,7 @@ test("only the publisher's private person-authority turn retains a loan through 
   };
   assert.deepEqual(await rollback(dm), ["slack.com"]);
   assert.equal(await rollback({ ...dm, personAuthority: false }), undefined);
+  assert.equal(await rollback({ ...dm, humanTurn: undefined }), undefined);
   for (const scopeId of ["channel:C1", "group:G1"])
     assert.equal(await rollback({ ...dm, scopeId, audienceScopeId: scopeId }), undefined);
   await assert.rejects(

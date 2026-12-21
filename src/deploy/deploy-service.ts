@@ -361,8 +361,11 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       target?.botActor ||
       (currentVersionOf(d)?.botActor && !(publisher && replacement))
     );
-    if (!publisher || botActor) await withdrawLoan(d, actor, "withdrawn: version changed without publisher authority");
-    return botActor;
+    const beforeApply = async () => {
+      if (!publisher || botActor)
+        await withdrawLoan(d, actor, "withdrawn: version changed without publisher authority");
+    };
+    return { botActor, beforeApply };
   }
 
   const eachRunning = (work: (d: PublishedApp) => Promise<void>) =>
@@ -426,9 +429,10 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     before: PublishedApp,
     commit: string,
     audit: { principalId: string; action: "deploy_git_push" | "deploy_version" },
-    botActor: boolean,
+    version: Awaited<ReturnType<typeof prepareVersion>>,
   ): Promise<AppVersion | null> => {
-    const v = await deps.deployStore.addVersionFromCommit(before.id, commit, botActor);
+    await version.beforeApply();
+    const v = await deps.deployStore.addVersionFromCommit(before.id, commit, version.botActor);
     if (!v) return null;
     await deps.deployStore.deleteDraft(before.id);
     const endpoint = await applyVersion(before.id, v);
@@ -593,9 +597,9 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
 
   async function redeployLocked(before: PublishedApp, input: RedeployInput): Promise<PublishedAppWithLiveEdit> {
     const { id } = before;
-    const botActor = await prepareVersion(before, input.actor, input, true);
     const current = currentVersionOf(before);
     assertAppSize(fileSizes(input.files), deps.provider.profile.maxAppBytes);
+    const change = await prepareVersion(before, input.actor, input, true);
     const inherited = input.env ?? current?.env;
     const env = input.stampEnv ? { ...inherited, ...input.stampEnv } : inherited;
     if (
@@ -605,15 +609,16 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       (input.alwaysOn === undefined || input.alwaysOn === !!before.alwaysOn) &&
       envKey(env) === envKey(current.env)
     ) {
-      const liveEdit = await liveEdits.save(before, input.actor ?? before.createdBy, { files: input.files }, botActor);
+      const liveEdit = await liveEdits.save(before, input.actor ?? before.createdBy, { files: input.files }, change);
       if (liveEdit) return { ...(await deps.deployStore.get(id))!, liveEdit };
     }
+    await change.beforeApply();
     await deps.deployStore.deleteDraft(id);
     const snapshotDir = await snapshotFiles(deps.deployDir, input.files);
     let homeDir = input.homeFiles === undefined ? current?.homeDir : undefined;
     if (input.homeFiles?.length) homeDir = await snapshotFiles(deps.deployDir, input.homeFiles);
     const v = await deps.deployStore.addVersion(id, {
-      botActor,
+      botActor: change.botActor,
       entrypoint: input.entrypoint,
       snapshotDir,
       files: input.files,
@@ -647,7 +652,8 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     const { id } = d;
     const { version } = target;
     const { alwaysOn } = change;
-    const botActor = await prepareVersion(d, actor, change, false, target);
+    const { botActor, beforeApply } = await prepareVersion(d, actor, change, false, target);
+    await beforeApply();
     await deps.deployStore.deleteDraft(id);
     await deps.deployStore.setCurrentVersion(id, version, botActor);
     const endpoint = await applyVersion(id, target, alwaysOn);
@@ -1001,14 +1007,14 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         try {
           const pushed = await deps.deployStore.refOf(id, deployCurrentGitRef);
           if (!pushed || pushed === (await liveEdits.savedHeadOf(before))?.commit) return result;
-          const botActor = await prepareVersion(before, actor, change);
           const tree = await deps.deployStore.commitTreeOf(id, pushed);
           assertAppSize(
             tree.map((f) => f.size),
             deps.provider.profile.maxAppBytes,
           );
-          if (await liveEdits.save(before, actor ?? before.createdBy, { commit: pushed }, botActor)) return result;
-          await publishCommit(before, pushed, { principalId: before.createdBy, action: "deploy_git_push" }, botActor);
+          const version = await prepareVersion(before, actor, change);
+          if (await liveEdits.save(before, actor ?? before.createdBy, { commit: pushed }, version)) return result;
+          await publishCommit(before, pushed, { principalId: before.createdBy, action: "deploy_git_push" }, version);
         } catch (e) {
           reportFailure("deploy: register pushed version", e, `deployment=${id}`);
           recordAudit({
@@ -1056,15 +1062,15 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           ],
           deps.provider.profile.maxAppBytes,
         );
-        const botActor = await prepareVersion(before, actor, authority);
-        const liveEdit = await liveEdits.save(before, actor, change, botActor);
+        const version = await prepareVersion(before, actor, authority);
+        const liveEdit = await liveEdits.save(before, actor, change, version);
         if (liveEdit) return { ...done, liveEdit };
         const commit = await change.next.commit();
         const published = await publishCommit(
           before,
           commit,
           { principalId: actor, action: "deploy_version" },
-          botActor,
+          version,
         );
         return { ...done, version: published?.version ?? before.currentVersion };
       });

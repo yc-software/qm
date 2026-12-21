@@ -835,10 +835,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
 
   const appChange = {
     botActor: deps.botActor || deps.controlClaims?.botActor,
-    publisherAuthority:
-      deps.humanTurn === true &&
-      deps.controlClaims?.actorId === deps.createdBy &&
-      publisherAuthority(deps.controlClaims),
+    publisherAuthority: deps.controlClaims?.actorId === deps.createdBy && publisherAuthority(deps.controlClaims),
   };
   const context: ToolContext = {
     scratchAvailable: Boolean(deps.provisionScratch),
