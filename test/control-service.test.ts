@@ -17,7 +17,8 @@ import { join } from "node:path";
 import { type Core } from "../src/wiring.ts";
 import { buildApp } from "./support/build-app.ts";
 import { createControlService } from "../src/api/control-service.ts";
-import { scopeId, type ScopeId, personalScope } from "../src/types.ts";
+import { scopeActor, scopeId, type ScopeId, personalScope } from "../src/types.ts";
+import { cronTrialAudience } from "../src/api/cron-administration.ts";
 import { CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability-token.ts";
 import { watchSubmissionHold } from "../src/auto-pilot/watch-submission.ts";
 import { testConfig } from "./support/test-config.ts";
@@ -158,6 +159,13 @@ test("an admin capability can pause another person's cron but cannot change its 
   }
   assert.equal(trial.mock.callCount(), 0);
   assert.deepEqual(await built.app.getCron(made.cron.id), { ...made.cron, enabled: false });
+});
+
+test("a persona-owned script can be tried in its home but not in the manager's private chat", () => {
+  const home = scopeId("persona", "p1");
+  const cron = { ownerScopeId: home, owner: scopeActor(home) };
+  assert.equal(cronTrialAudience(cron, claims("U1", home)), "show");
+  assert.equal(cronTrialAudience(cron, claims("U1")), "wrong_room");
 });
 
 test("an owner's private chat does not receive a channel script's trial output", async (t) => {

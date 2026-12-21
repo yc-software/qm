@@ -3,9 +3,13 @@ import {
   asOrgAdmin,
   personOrOwningBot,
   scopeAuthorizationClaims,
+  type ActingClaims,
   type CapabilityClaims,
 } from "../auth/capability-token.ts";
-import { actsAsScope, parseScopeId, type Grant, type Permission, type ScopeId } from "../types.ts";
+import { actsAsScope, isRecallRoom, parseScopeId, type Grant, type Permission, type ScopeId } from "../types.ts";
+import { selfReadAudience } from "../auth/self-read-audience.ts";
+import type { CronPatch } from "../cron/cron-store.ts";
+import type { ScriptTrialCron } from "../cron/scheduler.ts";
 import { samePersonInDirectory } from "../directory/person.ts";
 import { cronRef, encodeRef } from "../acl/resource-ref.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -42,6 +46,25 @@ export async function ownsCron(
       : app.isCurrentSharedScopeMember(actorId, cron.ownerScopeId);
   if (!(await (isActor ? isActor(cron.owner) : app.samePerson(cron.owner, actorId)))) return false;
   return !(await app.membershipControlsScope(cron.ownerScopeId)) || app.managesScope(actorId, cron.ownerScopeId);
+}
+
+export async function cronTaskRewrite(
+  app: Parameters<typeof ownsCron>[0] & Pick<App, "isOrgAdmin">,
+  cron: Cron,
+  editor: ActingClaims,
+): Promise<Pick<CronPatch, "owner" | "script" | "expectedAuthority">> {
+  const expectedAuthority = { owner: cron.owner, ownerScopeId: cron.ownerScopeId };
+  if (actsAsScope(cron.owner, cron.ownerScopeId) || (await ownsCron(app, cron, editor.actorId)))
+    return { expectedAuthority };
+  if (editor.scopeId === undefined && (await asOrgAdmin(app, editor))) return { expectedAuthority };
+  return { expectedAuthority, owner: editor.actorId, script: null };
+}
+
+export function cronTrialAudience(cron: ScriptTrialCron, capability: CapabilityClaims) {
+  const { inOwnPrivate, internalRoom } = selfReadAudience(capability, capability.actorId);
+  const inHome = capability.audienceScopeId === cron.ownerScopeId && (inOwnPrivate || internalRoom);
+  if (actsAsScope(cron.owner, cron.ownerScopeId) && (!isRecallRoom(cron.ownerScopeId) || !inHome)) return "wrong_room";
+  return inHome ? "show" : "redact";
 }
 
 export async function canAdministerCron(
