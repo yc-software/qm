@@ -225,22 +225,22 @@ export interface ControlService {
   listWebhooks(viewer: SessionViewer): Promise<Webhook[]>;
   listWebhookEvents(
     id: string,
-    claims: CapabilityClaims,
+    viewer: SessionViewer,
   ): Promise<ControlOk<{ events: WebhookEvent[] }> | ControlErr<"not_found" | "forbidden">>;
   setWebhookEnabled(
     id: string,
     enabled: boolean,
-    claims: CapabilityClaims,
-  ): Promise<ControlOk<Record<never, never>> | ControlErr<"not_found" | "forbidden">>;
-  disableWebhook(
-    id: string,
-    claims: CapabilityClaims,
-  ): Promise<ControlOk<Record<never, never>> | ControlErr<"not_found" | "forbidden">>;
+    viewer: SessionViewer,
+    signOff?: SignOff,
+  ): Promise<ControlOk<Record<never, never>> | ControlErr<"not_found" | "forbidden" | "approval_required">>;
   updateWebhook(
     id: string,
     patch: WebhookPatch,
-    claims: CapabilityClaims,
-  ): Promise<ControlOk<{ webhook: Webhook }> | ControlErr<"not_found" | "forbidden" | "bad_request">>;
+    viewer: SessionViewer,
+    signOff?: SignOff,
+  ): Promise<
+    ControlOk<{ webhook: Webhook }> | ControlErr<"not_found" | "forbidden" | "bad_request" | "approval_required">
+  >;
   readSoul(claims: CapabilityClaims): { effectiveSoul: string; soul: string | null; soulVersion: number };
   writeSoul(
     content: string,
@@ -300,17 +300,6 @@ async function canShareArtifact(
   );
 }
 
-export async function administersWebhook(
-  app: Parameters<typeof canAdministerWebhook>[0] & Pick<App, "isOrgAdmin">,
-  webhook: Webhook,
-  actor: Pick<CapabilityClaims, "actorId" | "botActor">,
-): Promise<boolean> {
-  return (await canAdministerWebhook(app, webhook, actor)) || asOrgAdmin(app, actor);
-}
-
-const WEBHOOK_OWNER_ONLY =
-  "only the webhook's owner can edit it — its fires run as them. Create your own webhook to run a different task as yourself.";
-
 function validateWebhookPatch(patch: WebhookPatch): ControlErr<"bad_request"> | null {
   if (patch.action === undefined && patch.title === undefined && patch.filters === undefined)
     return { ok: false, code: "bad_request", message: "expected a new task, title and/or filters" };
@@ -321,35 +310,6 @@ function validateWebhookPatch(patch: WebhookPatch): ControlErr<"bad_request"> | 
   if (invalidWebhookFilters(patch.filters))
     return { ok: false, code: "bad_request", message: "every filter requires a path and at least one value" };
   return null;
-}
-
-async function applyWebhookEdit(
-  app: App,
-  webhook: Webhook,
-  patch: WebhookPatch,
-  editor: ActingClaims,
-): Promise<ControlOk<{ webhook: Webhook }> | ControlErr<"not_found" | "forbidden" | "bad_request">> {
-  if (!(await app.samePerson(webhook.owner, editor.actorId)) && !(await asOrgAdmin(app, editor)))
-    return { ok: false, code: "forbidden", message: WEBHOOK_OWNER_ONLY };
-  const updated = await app.updateWebhook(webhook.id, patch);
-  return updated
-    ? { ok: true, webhook: updated }
-    : { ok: false, code: "not_found", message: `no webhook ${webhook.id}` };
-}
-
-export async function editWebhook(
-  app: App,
-  id: string,
-  patch: WebhookPatch,
-  editor: ActingClaims,
-): Promise<ControlOk<{ webhook: Webhook }> | ControlErr<"not_found" | "forbidden" | "bad_request">> {
-  const invalid = validateWebhookPatch(patch);
-  if (invalid) return invalid;
-  const webhook = await app.getWebhook(id);
-  if (!webhook) return { ok: false, code: "not_found", message: `no webhook ${id}` };
-  if (!(await administersWebhook(app, webhook, editor)))
-    return { ok: false, code: "forbidden", message: "not your webhook" };
-  return applyWebhookEdit(app, webhook, patch, editor);
 }
 
 export async function canAdministerWebhook(
@@ -526,14 +486,38 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
   }
   async function authorizedWebhook(
     id: string,
-    capability: CapabilityClaims,
-  ): Promise<ControlOk<{ webhook: Webhook }> | ControlErr<"not_found" | "forbidden">> {
-    if (!(await inInternalRoom(capability))) return { ok: false, code: "not_found", message: `no webhook ${id}` };
+    viewer: SessionViewer,
+    operation: "history" | "update" | "enable" | "disable",
+  ): Promise<ControlOk<{ webhook: Webhook; owner: boolean }> | ControlErr<"not_found" | "forbidden">> {
+    const capability = "scopeId" in viewer ? viewer : undefined;
+    if (capability && (!carriesPersonAuthority(capability) || !(await inInternalRoom(capability))))
+      return {
+        ok: false,
+        code: "forbidden",
+        message: "webhook access needs a person's authority in an internal conversation",
+      };
     const webhook = await app.getWebhook(id);
     if (!webhook) return { ok: false, code: "not_found", message: `no webhook ${id}` };
-    if (!(await administersWebhook(app, webhook, capability)))
+    const { inOwnPrivate, internalRoom, roomScope } = selfReadAudience(capability, viewer.actorId);
+    if (
+      !inOwnPrivate &&
+      !(internalRoom && capability?.scopeId === webhook.ownerScopeId && roomScope === webhook.ownerScopeId)
+    )
+      return {
+        ok: false,
+        code: "forbidden",
+        message: "use the webhook's own conversation or your private conversation",
+      };
+    const owner = await app.samePerson(webhook.owner, viewer.actorId);
+    if (!(await canAdministerWebhook(app, webhook, viewer, async () => owner)))
       return { ok: false, code: "forbidden", message: "not your webhook" };
-    return { ok: true, webhook };
+    if (!owner && operation !== "disable")
+      return {
+        ok: false,
+        code: "forbidden",
+        message: "only the webhook's owner can edit or enable it or read its events",
+      };
+    return { ok: true, webhook, owner };
   }
   return {
     inInternalRoom,
@@ -967,29 +951,36 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       return all.filter((_webhook, index) => allowed[index]);
     },
 
-    async listWebhookEvents(id, capability) {
-      const auth = await authorizedWebhook(id, capability);
+    async listWebhookEvents(id, viewer) {
+      const auth = await authorizedWebhook(id, viewer, "history");
       if (!auth.ok) return auth;
-      return { ok: true, events: await app.listWebhookEvents(auth.webhook.id, capability.actorId) };
+      return { ok: true, events: await app.listWebhookEvents(auth.webhook.id, viewer.actorId) };
     },
 
-    async setWebhookEnabled(id, enabled, capability) {
-      const auth = await authorizedWebhook(id, capability);
+    async setWebhookEnabled(id, enabled, viewer, signOff = unsigned) {
+      const auth = await authorizedWebhook(id, viewer, enabled ? "enable" : "disable");
       if (!auth.ok) return auth;
-      await app.setWebhookEnabled(id, enabled);
+      const summary = `${enabled ? "Enable" : "Disable"} webhook ${id}`;
+      if (!(await signOff({ summary, key: summary })))
+        return { ok: false, code: "approval_required", message: SIGN_OFF_PENDING };
+      await app.setWebhookEnabled(
+        id,
+        enabled,
+        auth.owner ? undefined : { webhook: auth.webhook, editorId: viewer.actorId },
+      );
       return { ok: true };
     },
 
-    async disableWebhook(id, capability) {
-      return this.setWebhookEnabled(id, false, capability);
-    },
-
-    async updateWebhook(id, patch, capability) {
+    async updateWebhook(id, patch, viewer, signOff = unsigned) {
       const invalid = validateWebhookPatch(patch);
       if (invalid) return invalid;
-      const auth = await authorizedWebhook(id, capability);
+      const auth = await authorizedWebhook(id, viewer, "update");
       if (!auth.ok) return auth;
-      return applyWebhookEdit(app, auth.webhook, patch, capability);
+      const summary = `Update webhook ${id}`;
+      if (!(await signOff({ summary, key: `${summary}:${JSON.stringify(patch)}`, shown: patch })))
+        return { ok: false, code: "approval_required", message: SIGN_OFF_PENDING };
+      const webhook = await app.updateWebhook(id, patch);
+      return webhook ? { ok: true, webhook } : { ok: false, code: "not_found", message: `no webhook ${id}` };
     },
 
     readSoul(capability) {
