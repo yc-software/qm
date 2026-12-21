@@ -67,7 +67,7 @@ export function createGenericChatInbound(deps: {
   storageFetch?: AddressFetch;
   app: InboundApp;
   surfaceCache: Pick<SurfaceCache, "readMessages">;
-  isInternalEmail: (email: string, vouchedByHost: boolean) => Promise<boolean>;
+  isInternalEmail: (email: string) => Promise<boolean>;
   unansweredReply: (result: TurnResult, destination: Destination, idempotencyKey: string) => Promise<void>;
   guestReply: (destination: Destination, idempotencyKey: string) => Promise<void>;
   turns: Pick<GenericChatTurns, "start">;
@@ -158,7 +158,7 @@ export function createGenericChatInbound(deps: {
     return genericChatPrincipal(
       surface,
       user,
-      await deps.isInternalEmail(normEmail(user.email) ?? "", user.member === true),
+      user.member === true && (await deps.isInternalEmail(normEmail(user.email) ?? "")),
     );
   }
 
@@ -183,6 +183,7 @@ export function createGenericChatInbound(deps: {
     const actorConflict = Boolean(
       listed &&
       ((actorEmail && actorEmail !== listedEmail) ||
+        (actorUser.member === false && listed.member === true) ||
         (actorUser.bot !== undefined && Boolean(listed.bot) !== actorUser.bot)),
     );
     let humans: ActorAssertion[];

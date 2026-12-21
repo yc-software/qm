@@ -20,7 +20,7 @@ const APP = "3d9b1f27-8e4c-4a6b-b5d2-7c1e9f0a4b63";
 const SERVICE_URL = "https://smba.trafficmanager.net/amer/";
 const CHANNEL = "19:abc@thread.tacv2";
 const ada = { id: "29:ada", name: "Ada", email: "ada@contoso.com", tenantId: TID, userRole: "user" };
-const guest = { id: "29:gus", name: "Gus", email: "gus@other.dev", tenantId: "other", userRole: "guest" };
+const guest = { ...ada, id: "29:gus", name: "Gus", userRole: "guest" };
 
 function activity(overrides: Record<string, unknown> = {}) {
   return {
@@ -47,10 +47,10 @@ describeTwoTenants("Microsoft Teams as a generic chat host", (db) => {
   const app = {
     tenantFor: (...key: Parameters<App["tenantFor"]>) => tenantLookup(db.app).tenantFor(...key),
   } as unknown as App;
-  const bind = (tenant: string) =>
+  const bind = (tenant: string, orgAdminVerified?: true) =>
     db.owner.q("UPDATE tenants SET settings = $2 WHERE id = $1", [
       tenant,
-      { teams: { tenantId: TID, appId: APP, appSecret: "bot-secret" } },
+      { teams: { tenantId: TID, appId: APP, appSecret: "bot-secret", orgAdminVerified } },
     ]);
 
   it("turns a signed activity into a generic chat event from the bound workspace, and refuses other tokens", async () => {
@@ -70,10 +70,25 @@ describeTwoTenants("Microsoft Teams as a generic chat host", (db) => {
     const lookups: string[] = [];
     const inbound = createTeamsInbound({
       client: {
-        members: async () => (lookups.push("roster"), [ada, guest]),
+        members: async () => {
+          lookups.push("roster");
+          return [
+            ada,
+            guest,
+            { ...ada, id: "29:other", tenantId: "other" },
+            { id: "29:anon", name: "Anon", tenantId: TID, userRole: "anonymous", userPrincipalName: ada.email },
+            { ...ada, id: "29:outside", email: "outside@elsewhere.test" },
+            { ...ada, id: "29:admin", name: "Admin", email: "admin@contoso.com" },
+            { id: "29:unknown", name: "Unknown", tenantId: TID, email: ada.email },
+          ];
+        },
         member: async (_chat, id) => (lookups.push(id), { ...ada, id, name: "Newcomer" }),
       },
       app,
+      workspaceMembers: async (emails) => new Set(emails.filter((email) => email.endsWith("@contoso.com"))),
+      admin: {
+        listGrants: async () => [{ principalId: "admin@contoso.com", scopeId: "org:test", role: "org_admin" }],
+      },
       keys,
       dispatch: async (event) => (dispatched.push(event as Json), { status: 200, body: { ok: true } }),
     });
@@ -87,6 +102,7 @@ describeTwoTenants("Microsoft Teams as a generic chat host", (db) => {
     );
     assert.equal(await send(await token(APP), activity({ from: { id: "29:new", name: "Newcomer" } })), 200);
     assert.deepEqual(lookups, ["roster", "29:new"]);
+    assert.equal(dispatched.at(-1)!.message.user.email, ada.email);
     assert.equal(await send(await token("someone-else"), activity()), 401);
     assert.equal(
       await send(
@@ -109,17 +125,28 @@ describeTwoTenants("Microsoft Teams as a generic chat host", (db) => {
       { body: "what is Gus working on?", mentions: true, author: encodeTeamsUser(ada.id) },
     );
     assert.deepEqual(
-      message.chat.members.map((m: Record<string, unknown>) => [m.name, m.member ?? null, m.bot ?? false]),
+      message.chat.members.map((m: Json) => [m.name, m.member, m.bot, m.email]),
       [
-        ["Ada", true, false],
-        ["Gus", false, false],
-        ["QM", null, true],
+        ["Ada", true, undefined, ada.email],
+        ["Gus", false, undefined, undefined],
+        ["Ada", false, undefined, undefined],
+        ["Anon", false, undefined, undefined],
+        ["Ada", false, undefined, undefined],
+        ["Admin", false, undefined, undefined],
+        ["Unknown", false, undefined, undefined],
+        ["QM", undefined, true, undefined],
       ],
     );
     assert.deepEqual(
       { type: click.type, id: click.action.id, on: click.message.id, by: click.action.user.id },
       { type: "action.invoked", id: "approve:a1", on: "1700000000050", by: encodeTeamsUser(ada.id) },
     );
+    await bind(db.tenants[0], true);
+    await inTenant(db.tenants[0], () => loadTenantSettings(db.app));
+    assert.equal(await send(await token(APP), activity({ from: { id: "29:admin" } })), 200);
+    const author = dispatched.at(-1)!.message.user;
+    assert.equal(author.member, true);
+    assert.equal(author.email, "admin@contoso.com");
   });
 
   it("posts, threads, targets and decorates messages through the Bot Connector with the workspace's bot", async () => {

@@ -5,6 +5,8 @@ import { textField } from "./setting-controls.ts";
 
 interface TeamsStatus {
   configured?: boolean;
+  canConnect?: boolean;
+  needsAdminVerification?: boolean;
   tenantId?: string;
   appId?: string;
   endpoint?: string;
@@ -42,13 +44,15 @@ async function load() {
   if (!page.current()) return;
   if (!result.ok) return say(result.data?.message || "Failed to load Microsoft Teams status.", "err");
   data = result.data;
-  editing = !data.configured;
+  editing = !!data.canConnect && !data.configured;
   draft = { tenantId: data.tenantId || "", appId: data.appId || "", appSecret: "" };
   draw();
 }
 
 export async function mount(next: AdminPage) {
   page = next;
+  data = {};
+  editing = false;
   message = "";
   draw();
   await load();
@@ -67,10 +71,14 @@ async function save() {
   try {
     const result = await page.api<TeamsStatus>("PUT", "/teams", body);
     if (!result.ok) return say(result.data?.message || "Microsoft Teams validation failed.", "err");
+    const verified = data.configured && data.appId === body.appId && data.tenantId === body.tenantId;
     data = result.data;
     editing = false;
     draft.appSecret = "";
-    say("Connected. Download the Teams app below and add it to Teams.", "ok");
+    say(
+      verified ? "Existing Teams bot verified." : "Connected. Download the Teams app below and add it to Teams.",
+      "ok",
+    );
   } finally {
     busy = "";
     draw();
@@ -118,6 +126,9 @@ function link(href: string, label: string) {
 }
 
 function connection() {
+  const setup = data.canConnect ? "Follow the steps below to give this workspace its own Teams bot." : null;
+  const readOnly =
+    data.canConnect === false ? html`<p class="hint">Ask a higher-ranked admin to change this connection.</p>` : null;
   return html`<div class="app-connection">
     <div class="app-connection-info">
       <h3 id="teams-state">${data.configured ? "Connected" : "Not connected"}</h3>
@@ -125,30 +136,37 @@ function connection() {
         ${
           data.configured
             ? html`Bot <code>${data.appId}</code> in Microsoft organization <code>${data.tenantId}</code>.`
-            : "Follow the steps below to give this workspace its own Teams bot."
+            : setup
         }
       </p>
+      ${data.needsAdminVerification ? html`<p class="hint">Check both IDs before verifying this bot to enable Teams for org admins.</p>` : null}
     </div>
-    <div class="app-connection-actions">
-      <button
-        class=${classMap({ btn: true, hidden: !data.configured || editing })}
-        id="teams-edit"
-        @click=${() => {
-          editing = true;
-          draw();
-        }}
-      >
-        Change bot
-      </button>
-      <button
-        class=${classMap({ btn: true, danger: true, hidden: !data.configured })}
-        id="teams-delete"
-        ?disabled=${!!busy}
-        @click=${remove}
-      >
-        Disconnect
-      </button>
-    </div>
+    ${
+      data.canConnect
+        ? html`<div class="app-connection-actions">
+            ${data.needsAdminVerification && !editing ? html`<button class="btn primary" id="teams-verify" ?disabled=${!!busy} @click=${save}>Verify existing bot</button>` : null}
+            <button
+              class=${classMap({ btn: true, hidden: !data.configured || editing })}
+              id="teams-edit"
+              ?disabled=${!!busy}
+              @click=${() => {
+                editing = true;
+                draw();
+              }}
+            >
+              Change bot
+            </button>
+            <button
+              class=${classMap({ btn: true, danger: true, hidden: !data.configured })}
+              id="teams-delete"
+              ?disabled=${!!busy}
+              @click=${remove}
+            >
+              Disconnect
+            </button>
+          </div>`
+        : readOnly
+    }
   </div>`;
 }
 
@@ -177,9 +195,8 @@ function editor() {
   </div>`;
 }
 
-function steps() {
-  return html`<ol id="teams-steps">
-    <li>
+function setupSteps() {
+  return html` <li>
       <strong>Create your bot.</strong> Sign in to the ${link(PORTALS.bots, "Teams Developer Portal")} as an admin of
       your Microsoft organization, open <strong>Bot management</strong> and choose <strong>New bot</strong>. Name it
       after your agent.
@@ -198,7 +215,12 @@ function steps() {
     <li>
       <strong>Connect the bot to this workspace.</strong> Paste the three values below and choose
       <strong>Verify and connect</strong>. QM checks them with Microsoft before saving. ${editor()}
-    </li>
+    </li>`;
+}
+
+function steps() {
+  return html`<ol id="teams-steps">
+    ${data.canConnect ? setupSteps() : null}
     <li>
       <strong>Add the app to Teams.</strong> Download the app below once the bot is connected. It already carries your
       bot, your branding and the permission to read messages in the teams and chats it is added to, so QM can follow
@@ -251,7 +273,7 @@ function template() {
         <div class="head"><h2>Your Teams bot</h2></div>
         <div class="body">
           ${connection()}
-          <details id="teams-guide" class="app-guide" .open=${editing || !data.configured}>
+          <details id="teams-guide" class="app-guide" ?hidden=${!data.canConnect && !data.configured} .open=${editing}>
             <summary>
               <span>${data.configured ? "Setup steps" : "Set up Microsoft Teams"}</span>
               <span class="app-guide-arrow" aria-hidden="true">›</span>

@@ -82,9 +82,11 @@ Like every personal connector, the token reaches the agent only in that person's
 
 ## Identity
 
-A Teams person is the email or user principal name on their Teams account. People in the bound tenant count
-as members of the workspace unless QM has them deactivated; B2B guests and people from other tenants get the
-external guest treatment that generic chat gives any unvouched participant.
+QM recognizes a Teams user only when the roster identifies them as a user of the bound tenant and their
+email or user principal name is active and covered by the workspace's directory, sign-in allowlist or email
+domain. An org admin can use that identity only if an org admin saved the Teams connection. For an older
+connection, an org admin must save it again. Everyone else, including B2B guests and people from other
+tenants, gets a Teams-specific guest ID.
 
 ## Current limits
 
