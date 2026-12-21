@@ -6,7 +6,7 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
   const saved: Array<{ key: string; value: unknown }> = [];
   const stored = new Map<string, unknown>();
   let holdReads: Promise<void> = Promise.resolve();
-  const { vite, close } = await browserEnv({
+  const { dom, vite, close } = await browserEnv({
     dom: { url: "http://localhost/settings" },
     html: '<!doctype html><div id="app"></div>',
     fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
