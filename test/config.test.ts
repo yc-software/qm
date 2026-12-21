@@ -886,11 +886,13 @@ test("Render app region defaults to the core region and accepts a separate creat
   assert.equal(config.renderDeploy.appRegion, "virginia");
 });
 
-test("Render app publishing needs a complete source, project, and environment", () => {
+test("Render app publishing needs only workspace credentials and validates supplied service settings", () => {
+  const credentials = { DEPLOY_PROVIDER: "render", RENDER_API_KEY: "rnd_key", RENDER_WORKSPACE_ID: "tea-test" };
+  assert.equal(loadConfig(credentials).renderDeploy.workspaceId, "tea-test");
+  assert.throws(() => loadConfig({ ...credentials, RENDER_API_KEY: "" }), /requires RENDER_API_KEY/);
+  assert.throws(() => loadConfig({ ...credentials, RENDER_WORKSPACE_ID: "" }), /require.*RENDER_WORKSPACE_ID/);
   const env = {
-    DEPLOY_PROVIDER: "render",
-    RENDER_API_KEY: "rnd_key",
-    RENDER_WORKSPACE_ID: "tea-test",
+    ...credentials,
     RENDER_DEPLOY_REPO: "https://github.com/acme/qm.git",
     RENDER_DEPLOY_BRANCH: "main",
     RENDER_MINIO_SERVICE_ID: "srv-minio",
@@ -900,11 +902,8 @@ test("Render app publishing needs a complete source, project, and environment", 
   };
   const source = loadConfig(env).renderDeploy.source;
   assert.deepEqual(source, { repo: "https://github.com/acme/qm", branch: "main", commit: "a".repeat(40) });
-  assert.throws(
-    () => loadConfig({ ...env, GIT_SHA: "main" }),
-    /requires RENDER_DEPLOY_REPO, RENDER_DEPLOY_BRANCH, and GIT_SHA/,
-  );
-  assert.throws(() => loadConfig({ ...env, RENDER_ENVIRONMENT_ID: "" }), /requires RENDER_ENVIRONMENT_ID/);
+  assert.throws(() => loadConfig({ ...env, GIT_SHA: "main" }), /GIT_SHA/);
+  assert.throws(() => loadConfig({ ...env, RENDER_ENVIRONMENT_ID: "bad" }), /RENDER_ENVIRONMENT_ID/);
 });
 
 test("SANDBOX_IMAGES maps image names to each provider's image reference and refuses what cannot boot", () => {

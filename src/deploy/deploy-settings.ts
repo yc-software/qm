@@ -42,18 +42,16 @@ function renderDeployEnv(env: NodeJS.ProcessEnv): RenderDeployEnv {
   if (rawRepo && !repo)
     throw new Error("RENDER_DEPLOY_REPO must be an HTTPS GitHub repository URL without credentials");
   if (branch && !isGitBranchName(branch)) throw new Error("RENDER_DEPLOY_BRANCH must be a valid Git branch name");
-  if (env.DEPLOY_PROVIDER === "render" && (!repo || !branch || !isCommit(commit)))
-    throw new Error("DEPLOY_PROVIDER=render requires RENDER_DEPLOY_REPO, RENDER_DEPLOY_BRANCH, and GIT_SHA");
-  if (env.DEPLOY_PROVIDER === "render" && !/^srv-[a-z0-9]+$/.test(minioServiceId))
-    throw new Error("DEPLOY_PROVIDER=render requires RENDER_MINIO_SERVICE_ID");
+  if (env.DEPLOY_PROVIDER === "render") {
+    if (!env.RENDER_API_KEY?.trim()) throw new Error("DEPLOY_PROVIDER=render requires RENDER_API_KEY");
+    if (repo && !isCommit(commit)) throw new Error("RENDER_DEPLOY_REPO requires a commit in GIT_SHA");
+    if (minioServiceId && !/^srv-[a-z0-9]+$/.test(minioServiceId))
+      throw new Error("RENDER_MINIO_SERVICE_ID must be a service ID (srv-...)");
+  }
   const projectId = env.RENDER_PROJECT_ID?.trim() || "";
-  if (env.DEPLOY_PROVIDER === "render" && !projectId)
-    throw new Error("DEPLOY_PROVIDER=render requires RENDER_PROJECT_ID");
   if (projectId && !/^prj-[a-z0-9]+$/.test(projectId))
     throw new Error("RENDER_PROJECT_ID must be a project ID (prj-...)");
   const environmentId = env.RENDER_ENVIRONMENT_ID?.trim();
-  if (env.DEPLOY_PROVIDER === "render" && !environmentId)
-    throw new Error("DEPLOY_PROVIDER=render requires RENDER_ENVIRONMENT_ID");
   if (environmentId && !/^evm-[a-z0-9]+$/.test(environmentId))
     throw new Error("RENDER_ENVIRONMENT_ID must be an environment ID (evm-...)");
   const region = renderRegion(env);
