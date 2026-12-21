@@ -30,7 +30,7 @@ export interface Subscription {
   start(cursor?: string): Promise<Partial<WatchState> & { route?: string }>;
   sync(
     state: WatchState,
-    emit: (messages: Pick<WatchEvent, "id" | "refs">[]) => Promise<void>,
+    emit: (messages: Pick<WatchEvent, "id" | "refs">[]) => Promise<unknown>,
     save: (patch: Partial<WatchState>) => Promise<unknown>,
   ): Promise<Partial<WatchState>>;
 }

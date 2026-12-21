@@ -1065,7 +1065,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       )
         return {
           status: "refused",
-          reason: "The watched connection, membership or standing grant is no longer available here.",
+          reason: "Could not verify access to the watched connection or its standing grant.",
         };
       const preScreenedAskNotice =
         storedSession && securityPolicy.screening !== "off" && keychainView

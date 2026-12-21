@@ -2,7 +2,7 @@ import type { WatchEvent } from "../connectors/watch-sources.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { hashId } from "../util/crypto.ts";
-import { MAX_SCREEN_CHARS } from "../security/security-posture.ts";
+import { fittingEntryCount, MAX_SCREEN_CHARS } from "../security/security-posture.ts";
 
 export function watchBatches(pg: Pick<PgPool, "forTenant">, tenant: Tenant) {
   const { q } = pg.forTenant(tenant);
@@ -24,21 +24,20 @@ export function watchBatches(pg: Pick<PgPool, "forTenant">, tenant: Tenant) {
     discard: (id: string) =>
       q(`DELETE FROM watch_messages WHERE tenant_id=$1 AND watch_id=$2 AND run_key IS NULL`, [tenant.id, id]),
     async drain(id: string, context: object, wake: (key: string, payload: string) => Promise<void>) {
-      const budget = MAX_SCREEN_CHARS - JSON.stringify({ ...context, messages: [] }).length;
+      const envelope = JSON.stringify({ ...context, messages: [] }).length;
       for (;;) {
         const rows = await q(
           `SELECT id,refs,claimed FROM watch_messages WHERE tenant_id=$1 AND watch_id=$2 AND run_key IS NULL ORDER BY claimed DESC,id LIMIT $3`,
           [tenant.id, id, MAX_SCREEN_CHARS],
         );
+        const sizes = rows.map((row) => JSON.stringify(row.refs).length + 1);
         for (let i = 0; i < rows.length;) {
-          const start = i;
-          let size = 0;
-          while (i < rows.length && rows[i]!.claimed === rows[start]!.claimed) {
-            size += JSON.stringify(rows[i]!.refs).length + 1;
-            if (!rows[i]!.claimed && size > budget && i > start) break;
-            i++;
-          }
-          const batch = rows.slice(start, i);
+          const count = rows[i]!.claimed
+            ? rows.filter((row) => row.claimed).length
+            : fittingEntryCount(sizes.slice(i), envelope);
+          if (!count) throw new Error("Message reference exceeds the turn input budget");
+          const batch = rows.slice(i, i + count);
+          i += count;
           const ids = batch.map((row) => String(row.id));
           const key = `webhook:watch-${id}:${hashId(ids, 32)}`;
           if (!batch[0]!.claimed)

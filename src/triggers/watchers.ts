@@ -43,7 +43,7 @@ const notMember = "Channel membership not verified.";
 export function createWatchers(deps: {
   store: DurableMap<Watcher>;
   pg: Pick<PgPool, "q" | "forTenant">;
-  enqueue: (row: ClaimedRow) => Promise<void>;
+  enqueue: (rows: ClaimedRow[]) => Promise<void>;
   errors: Pick<ErrorLog, "record">;
   connector: (source: WatchSource) => WatchConnector;
   completeMembers: CurrentScopeMembers;
@@ -175,15 +175,13 @@ export function createWatchers(deps: {
         if (result.status === "refused" || result.status === "failed")
           throw new Error(`Watch wake ${result.status}`, { cause: new Error(result.reason ?? result.errorCode) });
       }
-      await drain();
+      if (subscription && watch.lastError) await drain();
       const progress = await subscription?.sync(
         watch,
-        async (messages) => {
-          await batches.add(watch.route, messages, id);
-          await drain();
-        },
+        (messages) => batches.add(watch.route, messages, id),
         (patch) => store.merge(id, patch),
       );
+      await drain();
       await store.merge(id, { ...progress, ...receipt, lastCheckedAt: now, lastError: undefined });
     } catch (error) {
       const message = `${id}: ${redactSecrets(errDetail(error))}`;
@@ -199,7 +197,7 @@ export function createWatchers(deps: {
   async function deliver(tenant: Tenant, events: WatchEvent[]) {
     const batches = watchBatches(deps.pg, tenant);
     for (const [route, group] of Map.groupBy(events, (e) => e.route))
-      await forEachConcurrent(await batches.add(route, group), workers, deps.enqueue);
+      await deps.enqueue(await batches.add(route, group));
   }
   const sync = ({ tenantId, id }: ClaimedRow, received: boolean) =>
     inTenant(tenantId, (tenant) =>
@@ -214,7 +212,8 @@ export function createWatchers(deps: {
     for (;;) {
       const page = await claimRows(deps.pg, "claim_watchers", [route, after?.tenantId, after?.id, workers]);
       if (!page.length) return;
-      await forEachConcurrent(page, workers, route ? deps.enqueue : repair);
+      if (route) await deps.enqueue(page);
+      else await forEachConcurrent(page, workers, repair);
       after = page.at(-1);
     }
   }

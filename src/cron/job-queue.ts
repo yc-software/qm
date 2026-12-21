@@ -76,7 +76,7 @@ export function createPgBossCronQueue(
   schema: string = "pgboss",
   fireConcurrency: number = 1,
   periodic?: { name: string; cron: string; run: (target: ClaimedRow | null) => Promise<void> },
-): CronJobQueue & { enqueueCheck(target: ClaimedRow): Promise<void> } {
+): CronJobQueue & { enqueueCheck(targets: ClaimedRow[]): Promise<void> } {
   let pg: PgPool | null = null;
   const boss = poolBoss(
     () => {
@@ -146,10 +146,16 @@ export function createPgBossCronQueue(
       started = true;
       lastErrorAt = 0;
     },
-    async enqueueCheck(target) {
+    async enqueueCheck(targets) {
+      if (!targets.length) return;
       if (!started || !periodic) throw new Error("Check worker unavailable");
-      const id = `${target.tenantId}:${target.id}`;
-      await boss.send(periodic.name, target, { singletonKey: id, group: { id } });
+      await boss.insert(
+        periodic.name,
+        targets.map((data) => {
+          const id = `${data.tenantId}:${data.id}`;
+          return { data, singletonKey: id, group: { id } };
+        }),
+      );
     },
     async enqueueFire(job) {
       if (!started) return;

@@ -21,7 +21,7 @@ Both push paths request a history check. An expired cursor triggers an Inbox sca
 
 ## Batches
 
-Mail and channels use the same pg-boss `watch-check` queue. A check collects pending channel posts or one page of inbox changes. A single post doesn't wait for a timer. Larger batches split at the security screen's payload budget. The worker checks the original source and access again before running the model.
+Mail and channels use the same pg-boss `watch-check` queue. A check collects pending channel posts or inbox changes across history pages. A single post doesn't wait for a timer. Larger batches split at the same input budget as ambient turns. The normal security screen handles chunking. The worker checks the original source and access again before running the model.
 
 The queue deduplicates pending checks, not individual messages. An inbox scan can return A and B after a turn already handled A. The `watch_messages` primary key admits only B in that case. The `claimed` bit freezes the set for the run key if a process dies between enqueue and checkpoint. It isn't a lease. Once queued, the row drops the references and links to the run. Deleting the run or watch removes its receipts.
 
