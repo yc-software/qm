@@ -99,6 +99,7 @@ function once(key: string, action: () => void): void {
 }
 
 export function captureMessage(runId: string, firstMessage: boolean): void {
+  if (!hook) return;
   once(runId, () => {
     track("message_sent", `${runId}:message_sent`);
     if (firstMessage) track("session_started", `${runId}:session_started`);
