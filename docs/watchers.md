@@ -4,7 +4,7 @@ Ask in a private chat, for example “Watch my work inbox for invoices” or “
 
 ## Slack channels
 
-Use an installed workspace where both you and QM are channel members. The existing Slack receiver supplies new human channel messages and thread replies. The workspace and channel must match. QM checks your membership against the synchronized directory at setup and before each wake. No second bot, signing secret, message subscription or per-channel polling job is needed.
+Choose an internal channel in the installed workspace where both you and QM are members. The existing Slack receiver supplies new human channel messages and thread replies. The workspace and channel must match. QM checks your membership against the synchronized directory at setup and before each wake. No second bot, signing secret, message subscription or per-channel polling job is needed.
 
 Watches cover messages the app can mirror, not DMs, bot messages, edits, deletions or history imports. They start with new events when enabled. A message timestamp identifies a single post within the channel, not its whole thread. Replaying the same event doesn't start another turn.
 
@@ -15,7 +15,7 @@ Create a wrapped push subscription to `https://QM_HOST/v1/gmail/push`. Set `GMAI
 - **Existing feed:** Add a separate subscription on the publisher's topic. It must already cover this inbox. Omit `source.topic`. QM won't register, change, renew or stop the upstream watch, even if the server also supports registration.
 - **New feed:** Give `gmail-api-push@system.gserviceaccount.com` publish permission. Set `GMAIL_PUBSUB_TOPIC` to `projects/PROJECT/topics/TOPIC` in the OAuth client's project. Include that exact `source.topic` to register Inbox and Sent and renew before expiry. Registration may replace an existing watch. An app connection whose OAuth client belongs to a different project needs a compatible feed or OAuth client. See [Gmail push prerequisites](https://developers.google.com/workspace/gmail/api/guides/push).
 
-A notification prompts a history read, not a turn by itself. The latest received cursor is separate from the processed cursor. Each new incoming message queues a private turn with account, mailbox, thread and message IDs. A ten-minute history check covers missed notifications. If the cursor expires, QM checks the Inbox since the last successful check or watch creation and queues missed messages through the same deduplication path.
+A notification prompts a history read, not a turn by itself. The latest received cursor is separate from the processed cursor. Each new incoming message queues a private turn with account, mailbox, thread and message IDs. Every ten minutes QM checks inboxes due for recovery or renewal. It skips inboxes already checked since the prior scheduled minute unless they failed or need renewal. If the cursor expires, QM checks the Inbox since the last successful check or watch creation and queues missed messages through the same deduplication path.
 
 ## Agent API
 

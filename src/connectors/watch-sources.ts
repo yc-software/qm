@@ -43,6 +43,12 @@ export function mailboxNotice({ email, historyId }: { email: string; historyId: 
   };
 }
 
+export function watchRefs(source: WatchSource) {
+  if (source.kind !== "gmail") return source;
+  const { topic: _topic, ...refs } = source;
+  return refs;
+}
+
 export function watchRoute(source: WatchSource) {
   return source.kind === "gmail" ? mailboxRoute(source.email) : `slack:${source.teamId}:${source.channelId}`;
 }
@@ -67,19 +73,24 @@ export function slackWatchEvent(event: IngestEvent) {
 
 type Checkpoint = { cursor: string; expiresAt?: number };
 
+export const renewBefore = (now: number) => now + 86_400_000;
+
 export const feedAvailable = (config: GmailPushConfig | undefined, topic?: string) =>
   Boolean(config && (!topic || topic === config.topic));
 
 export function watchConnections(
-  directory: Pick<DirectoryStore, "channelMemberIds">,
+  directory: Pick<DirectoryStore, "channelRosters">,
   accounts: ReturnType<typeof gmailAccounts>,
   config?: GmailPushConfig,
 ) {
-  return (tenant: Tenant, source: WatchSource) => {
+  return (tenant: Tenant, source: WatchSource, owners?: string[]) => {
     if (source.kind === "slack") {
       let roster: Promise<Set<string> | undefined> | undefined;
       return async (owner: string) => {
-        roster ??= directory.channelMemberIds(source.channelId).then((ids) => ids && new Set(ids));
+        roster ??= directory.channelRosters?.(tenant, [source.channelId], owners ?? [owner]).then((rows) => {
+          const ids = rows.get(source.channelId);
+          return ids && new Set(ids);
+        });
         const members = await roster;
         if (!members) throw new Error("Slack channel roster unavailable");
         if (!rosterIds(owner).some((id) => members.has(id)))
@@ -104,7 +115,7 @@ export function watchConnections(
           emit: (event: WatchEvent) => Promise<void>,
           save: (patch: Partial<Checkpoint>) => Promise<unknown>,
         ) {
-          if (topic && (state.expiresAt ?? 0) <= Date.now() + 86_400_000) {
+          if (topic && (state.expiresAt ?? 0) <= renewBefore(Date.now())) {
             const { expiresAt } = await registerGmailWatch(request, topic);
             await save({ expiresAt });
           }

@@ -5,6 +5,7 @@ import type { App } from "../api/app.ts";
 import {
   WatchAccessDenied,
   watchRoute,
+  watchRefs,
   type WatchEvent,
   type WatchSource,
   type watchConnections,
@@ -45,7 +46,7 @@ export interface Watcher extends TriggerBase, Setup {
 
 export function createWatchers(deps: {
   store: DurableMap<Watcher>;
-  claimPage: (after?: ClaimedRow) => Promise<ClaimedRow[]>;
+  claimPage: (now: number, after?: ClaimedRow) => Promise<ClaimedRow[]>;
   errors: Pick<ErrorLog, "record">;
   connect: ReturnType<typeof watchConnections>;
   lock: AdvisoryLock;
@@ -62,7 +63,7 @@ export function createWatchers(deps: {
     store.select({ where: { field: "route", anyOfFold: [route] }, omit: ["tasks", "source", "lastError"] });
 
   async function wake({ id, owner, source, tasks }: Watcher, event: WatchEvent) {
-    const payload = JSON.stringify({ ...source, ...event.refs });
+    const payload = JSON.stringify({ ...watchRefs(source), ...event.refs });
     const key = `webhook:watch-${id}:${event.id}`;
     const result = await deps.app.turn({
       actor: { externalId: owner },
@@ -173,7 +174,11 @@ export function createWatchers(deps: {
       await deps.lock.withSharedLock(lockKey(tenant, route), async () => {
         const targets = (await store.getMany(ids)).filter((w) => w.enabled && w.route === route);
         if (!targets.length) return;
-        const open = deps.connect(tenant, targets[0]!.source);
+        const open = deps.connect(
+          tenant,
+          targets[0]!.source,
+          targets.map((w) => w.owner),
+        );
         await forEachConcurrent(targets, deps.workers, (watch) => check(tenant, watch, open, event));
       });
     },
@@ -203,9 +208,10 @@ export function createWatchers(deps: {
       );
     },
     async maintain() {
+      const now = Date.now();
       let after: ClaimedRow | undefined;
       for (;;) {
-        const page = await deps.claimPage(after);
+        const page = await deps.claimPage(now, after);
         if (!page.length) return;
         await forEachConcurrent(page, deps.workers, ({ id, tenantId }) =>
           inTenant(tenantId, (tenant) => sync(tenant, id)).catch(reportFailureAs("Watch maintenance", undefined, id)),

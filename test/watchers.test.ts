@@ -120,7 +120,8 @@ test("an installed workspace wakes only the approving channel member, once per n
     await send(other);
   await b.slackCore.ingestSurfaceEvents([event], { tenant: testTenant, partial: true });
   assert.equal((await fires()).length, 0);
-  const gap = t.mock.method(b.directory, "channelMemberIds", async () => undefined);
+  const directory = b.directory as Required<Pick<typeof b.directory, "channelRosters">>;
+  const gap = t.mock.method(directory, "channelRosters", async () => new Map());
   await assert.rejects(send(), /roster unavailable/);
   gap.mock.restore();
   await Promise.all([send(), send()]);
@@ -134,7 +135,7 @@ test("an installed workspace wakes only the approving channel member, once per n
   assert.match((await b.watchers.get(owner, watch.id))?.lastError ?? "", /membership/);
   await roster([owner, "bob"]);
   await b.watchers.create(testTenant, "bob", body);
-  const membership = t.mock.method(b.directory, "channelMemberIds");
+  const membership = t.mock.method(directory, "channelRosters");
   await send({ ts: event.ts.replace(".000123", ".000678") });
   assert.equal(membership.mock.callCount(), 1);
   assert.deepEqual((await fires()).map((r) => r.request.actor.id).sort(), [owner, owner, "bob"]);
@@ -191,7 +192,10 @@ test("a private inbox wake needs approval, not a Loop, and only queues new inbou
     JSON.stringify({
       message: { data: Buffer.from(JSON.stringify({ emailAddress: source.email, historyId })).toString("base64") },
     });
-  assert.throws(() => gmailNotification(envelope("1e3")));
+  for (const invalid of ["1e3", "+12", "-1", "0x10", " 1", ""])
+    assert.throws(() => gmailNotification(envelope(invalid)));
+  const numeric = Buffer.from(`{"emailAddress":"alice@example.test","historyId":9007199254740993}`).toString("base64");
+  assert.equal(gmailNotification(JSON.stringify({ message: { data: numeric } })).historyId, "9007199254740993");
   const event = mailboxNotice(gmailNotification(envelope(12)));
   await watches.notify(event);
   await watches.disable(testTenant, owner, watch.id);

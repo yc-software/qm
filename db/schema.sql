@@ -1377,11 +1377,13 @@ CREATE FUNCTION public.claim_waiting_runs(created_before bigint, now bigint) RET
   ) AND candidate.tenant_id IN (SELECT qm_serving_tenants())
          AND candidate.claim_priority=0 AND candidate.created_at <= $1 LIMIT 1 $_$;
 
-CREATE FUNCTION public.claim_watchers(after_tenant uuid, after_id text, page_size integer) RETURNS TABLE(tenant_id uuid, id text)
+CREATE FUNCTION public.claim_watchers(after_tenant uuid, after_id text, page_size integer, checked_before bigint, renew_before bigint) RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT tenant_id, id FROM watchers WHERE json->>'enabled' = 'true' AND json ? 'cursor'
         AND tenant_id IN (SELECT qm_serving_tenants())
+        AND (COALESCE((json->>'lastCheckedAt')::bigint, 0) < checked_before
+          OR (json->>'expiresAt')::bigint <= renew_before OR json ? 'lastError')
         AND (after_tenant IS NULL OR (tenant_id, id) > (after_tenant, after_id))
         ORDER BY tenant_id, id LIMIT page_size $$;
 
@@ -6093,7 +6095,7 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0062-c
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0063-run-pending-reports-index', 'e82612378799481bd2367c4ab2bb61af75b1c7f7e6a6765bc6c78ca8720bbc9d');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0064-fold-soul-history', '807b5334f7014449c5a306fc462ef3055efa6a3ae5956bd1e72cf4275f580cbe');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0065-daily-user-turns', 'a4c44c79b3271cb79b8484360b2f289b23c5868f3f84525b2f02595daf4190d6');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0065-watchers', '748ae31d81ea630930e5e8be57332ddff9178d36fdd75f911a353135dff1a2d2');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0065-watchers', '69960a9c5f7e10ae4fe3fcace3d8323d3fc319e611280008291cbf3de969b648');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0066-backfill-daily-user-turns', 'f9b1eaadd5c5e873afb6420d6a85c4bdee128aa9ff2c5f69d0c70855a5622621');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0067-participants-tenant-principal', 'b5e93bdf96326931ea29a2fa203a824f51baf11276e3eb44601b101444177bfa');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0068-session-counts', '26f8b75e1792e2a6e0505e6d88492f2b250a115fd2f95d4a62a7d7d8e9b4cbcd');

@@ -11,11 +11,13 @@ CREATE POLICY tenant_isolation ON public.watchers USING (tenant_id = public.qm_b
 CREATE INDEX watchers_route ON public.watchers (lower(json->>'route'), tenant_id);
 CREATE INDEX watchers_owner ON public.watchers (tenant_id, lower(json->>'ownerScopeId'));
 
-CREATE FUNCTION public.claim_watchers(after_tenant uuid, after_id text, page_size integer) RETURNS TABLE(tenant_id uuid, id text)
+CREATE FUNCTION public.claim_watchers(after_tenant uuid, after_id text, page_size integer, checked_before bigint, renew_before bigint) RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT tenant_id, id FROM watchers WHERE json->>'enabled' = 'true' AND json ? 'cursor'
         AND tenant_id IN (SELECT qm_serving_tenants())
+        AND (COALESCE((json->>'lastCheckedAt')::bigint, 0) < checked_before
+          OR (json->>'expiresAt')::bigint <= renew_before OR json ? 'lastError')
         AND (after_tenant IS NULL OR (tenant_id, id) > (after_tenant, after_id))
         ORDER BY tenant_id, id LIMIT page_size $$;
 

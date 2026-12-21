@@ -27,7 +27,7 @@ export async function verifyGmailPush(
 
 export function historyCursor(value: unknown): string {
   const id = typeof value === "number" && Number.isSafeInteger(value) ? String(value) : value;
-  if (typeof id !== "string" || !id || [...id].some((c) => c < "0" || c > "9"))
+  if (typeof id !== "string" || !id || id.startsWith("-") || BigInt(id).toString().padStart(id.length, "0") !== id)
     throw new Error("Gmail returned an invalid history cursor");
   return id;
 }
@@ -35,7 +35,11 @@ export function historyCursor(value: unknown): string {
 export function gmailNotification(body: string) {
   const data = JSON.parse(body).message?.data;
   if (typeof data !== "string") throw new Error("Missing data");
-  const { emailAddress, historyId } = JSON.parse(Buffer.from(data, "base64").toString());
+  const { emailAddress, historyId } = JSON.parse(
+    Buffer.from(data, "base64").toString(),
+    (key: string, value: unknown, context?: { source?: string }) =>
+      key === "historyId" && typeof value === "number" && !Number.isSafeInteger(value) ? context?.source : value,
+  );
   if (typeof emailAddress !== "string" || !emailAddress) throw new Error("Invalid address");
   return { email: emailAddress.toLowerCase(), historyId: historyCursor(historyId) };
 }

@@ -56,7 +56,7 @@ import { createGmailPushClient } from "./loops/gmail-push.ts";
 import { gmailAccounts } from "./connectors/gmail-accounts.ts";
 import { ownerAppConnections } from "./connectors/app-proxy.ts";
 import { createWatchers, type Watcher } from "./triggers/watchers.ts";
-import { watchConnections } from "./connectors/watch-sources.ts";
+import { renewBefore, watchConnections } from "./connectors/watch-sources.ts";
 import { activePrincipal } from "./api/routes/shared.ts";
 import { createGatewayCatalog } from "./model/gateway-catalog.ts";
 import { createSuggestedActivityService, type SuggestedActivityProfile } from "./suggestions/activities.ts";
@@ -2596,10 +2596,20 @@ export function buildApp(
     resume: (ask, grant) => askResolution(ask, grant),
   });
   const mailboxes = gmailAccounts(keychain, ownerAppConnections({ keychain, identity, acl, serviceCreds, auditLog }));
+  const watchIntervalMinutes = 10;
   const watchers = createWatchers({
     workers: config.workers,
     store: artifactMap<Watcher>("watchers", ["route"]),
-    claimPage: (after) => claimRows(pgArtifactMap.pool, "claim_watchers", [after?.tenantId, after?.id, config.workers]),
+    claimPage: (now, after) => {
+      const checkedBefore = (Math.floor(now / 60_000) + 1 - watchIntervalMinutes) * 60_000;
+      return claimRows(pgArtifactMap.pool, "claim_watchers", [
+        after?.tenantId,
+        after?.id,
+        config.workers,
+        checkedBefore,
+        renewBefore(now),
+      ]);
+    },
     errors,
     connect: watchConnections(directory, mailboxes, config.gmailPubSub),
     active: (owner) => activePrincipal({ identity }, owner),
@@ -2954,7 +2964,7 @@ export function buildApp(
       loopFire.fire(loopId, fireKey, cronId, onClaimed ? { onClaimed } : undefined),
     jobQueue: createPgBossCronQueue(databaseUrl, undefined, config.cronFireConcurrency, {
       name: "watch-reconcile",
-      cron: "*/10 * * * *",
+      cron: `*/${watchIntervalMinutes} * * * *`,
       run: config.gmailPubSub && (() => admittedWork.run(watchers.maintain)),
     }),
     sweepAsks: async (now) => {
