@@ -74,7 +74,7 @@ export function autoPilotTools(kit: ToolKit) {
       } catch (error) {
         const recovery =
           error instanceof ReviewTooLarge && "base" in request && request.base
-            ? " Continue with smaller stacked PRs per auto-pilot/review.md. Review each against its parent; more commits on one branch won't shrink the diff."
+            ? " For PR work, read auto-pilot's stack.md and continue with smaller stacked PRs. Review each against its parent; more commits on one branch won't shrink the diff."
             : "";
         return recordResult(
           callId,

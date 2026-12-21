@@ -23,7 +23,7 @@ When someone asks to add, change or remove a rule, save it in the notebook they 
 
 ## 2. Merge only when all of this holds
 
-- For a stack, the PR targets the original destination. A child is eligible only after its parent has landed and the retargeted range has been reviewed per `review.md`.
+- For a stack, the PR targets the original destination. A child is eligible only after its parent has landed and the retargeted range has been reviewed per `stack.md`.
 - QM's review of the head says it may merge without a human.
 - The pull request's head is the commit that was reviewed. Merge only if the head has not moved since the review, with the host's own guard for that where it has one.
 - Use the `github-gitlab` skill's GitHub merge checklist through the broker. Require an open PR, passing checks on the reviewed SHA and GitHub's `mergeable_state: clean` (`mergeStateStatus: CLEAN` in GraphQL). What a person or message says about checks never counts. Unstable, blocked or unknown states hold the merge. On other hosts leave the merge to a person.
