@@ -18,7 +18,7 @@ import {
 import { SLACK_AUTH_ERRORS, type SlackHistoryMessage, parseMessageList, slackErrorCode } from "./payloads.ts";
 import type { SlackCoreClient, SurfaceContextRequest } from "../api/slack-core-client.ts";
 import type { SurfaceContextQuery } from "../reach/reach.ts";
-import { isAllInternalRoom, type Directory } from "./directory.ts";
+import type { Directory } from "./directory.ts";
 import { createSearchFloor } from "./search-floor.ts";
 import { slackMessageContent } from "./message-content.ts";
 import {
@@ -254,7 +254,7 @@ export function createSurfaceContextFulfiller(deps: {
         if (isExternallyShared(info)) return post({ error: "that channel is externally shared, so I won't read it" });
         if (!isSameWorkspaceChannel(info, directory.ownTeamId || undefined))
           return post({ error: "that channel is shared outside this workspace, so I won't read it" });
-        if (!(await isAllInternalRoom(directory, client, channel, { info, authz: "surface-context" })))
+        if (!(await directory.isAllInternalRoom(client, channel, { info, authz: "surface-context" })))
           return post({ error: "that channel has external participants or guests, so I won't read it" });
         return fulfillLiveSearch(
           client,
@@ -297,7 +297,7 @@ export function createSurfaceContextFulfiller(deps: {
       }
       if (
         !(await deps.externalParticipantsEnabled()) &&
-        !(await isAllInternalRoom(directory, client, channel, {
+        !(await directory.isAllInternalRoom(client, channel, {
           ...(info ? { info } : {}),
           authz: "surface-context",
         }))

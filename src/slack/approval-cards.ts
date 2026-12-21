@@ -38,7 +38,9 @@ const SLACK_VIEW_MAX_BLOCKS = 100;
 const SLACK_VIEW_MAX_BYTES = 250_000;
 
 export function slackLink(url: string | undefined, words: string): string {
-  return url && /^https?:\/\//.test(url) ? `<${url.replaceAll("|", "%7C").replaceAll(">", "%3E")}|${words}>` : words;
+  const parsed = url ? URL.parse(url) : null;
+  if (parsed?.protocol !== "http:" && parsed?.protocol !== "https:") return words;
+  return `<${parsed.href.replaceAll("|", "%7C").replaceAll(">", "%3E")}|${words}>`;
 }
 
 export function slackButton(b: CardButton): Record<string, unknown> {

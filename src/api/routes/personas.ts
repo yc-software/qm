@@ -2,7 +2,6 @@ import { sendJson } from "../http.ts";
 import { errMessage, swallowAs } from "../../util/errors.ts";
 import { audit, isObj, isOrgAdmin, orgScope, requirePersonAuthority } from "./shared.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
-import { KeychainError } from "../../credentials/keychain.ts";
 import { samePerson } from "../../directory/person.ts";
 import { selfReadAudience } from "../../auth/self-read-audience.ts";
 import { ownPersonaId, type PersonaResult } from "../../personas/persona-service.ts";
@@ -519,15 +518,6 @@ async function setPersonaAccess(ctx: ApiCtx): Promise<void> {
   });
 }
 
-async function keychainResult<T>(ctx: ApiCtx, fn: () => Promise<PersonaResult<T>>, key: string): Promise<void> {
-  try {
-    respond(ctx, await fn(), key);
-  } catch (e) {
-    if (e instanceof KeychainError) return sendJson(ctx.res, e.status, { error: "keychain", message: e.message });
-    throw e;
-  }
-}
-
 async function attachCredential(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);
   const principalId = personas && principalOf(ctx, "body");
@@ -554,16 +544,9 @@ async function attachCredential(ctx: ApiCtx): Promise<void> {
         }
       }
     }
-    await keychainResult(
-      ctx,
-      async () => {
-        const result = await personas.attachCredential(principalId, id, credentialId);
-        if (result.status === "ok")
-          auditPersona(ctx, principalId, id, "persona.credential.attach", result.value.grantId);
-        return result;
-      },
-      "credential",
-    );
+    const result = await personas.attachCredential(principalId, id, credentialId);
+    if (result.status === "ok") auditPersona(ctx, principalId, id, "persona.credential.attach", result.value.grantId);
+    respond(ctx, result, "credential");
   });
 }
 
@@ -572,17 +555,11 @@ async function detachCredential(ctx: ApiCtx): Promise<void> {
   const principalId = personas && principalOf(ctx, "body");
   if (!personas || !principalId || !requirePersonaManagement(ctx, principalId)) return;
   const [id, grantId] = [ctx.params.id!, ctx.params.grantId!];
-  await keychainResult(
-    ctx,
-    async () => {
-      const result = await personas.detachCredential(principalId, id, grantId, (revoked) =>
-        auditPersona(ctx, principalId, id, "keychain.revoke", revoked),
-      );
-      if (result.status === "ok") auditPersona(ctx, principalId, id, "persona.credential.detach", grantId);
-      return result;
-    },
-    "detached",
+  const result = await personas.detachCredential(principalId, id, grantId, (revoked) =>
+    auditPersona(ctx, principalId, id, "keychain.revoke", revoked),
   );
+  if (result.status === "ok") auditPersona(ctx, principalId, id, "persona.credential.detach", grantId);
+  respond(ctx, result, "detached");
 }
 
 async function setSessionPersona(ctx: ApiCtx): Promise<void> {
