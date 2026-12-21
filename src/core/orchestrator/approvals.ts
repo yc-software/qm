@@ -25,6 +25,7 @@ import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import { approvalCardId, approvedCallId, isToolGrantKey } from "../approval-id.ts";
 import { approvalStepBody, visibleCall } from "../approval-requester.ts";
 import { approvedWake, approverName, declinedApprovalWake, declinedNote } from "./approval-wakes.ts";
+import { approvedCallsOnEarlierAttempt, approvedRequestsStarted, type EarlierApprovals } from "./earlier-approvals.ts";
 import { canonicalJson } from "../../../cli/src/canonical-json.ts";
 import { SCREEN_RELEASE_PREFIX, screenReleaseKey } from "../../security/security-posture.ts";
 
@@ -271,69 +272,6 @@ export async function supersedeEarlierApprovals(
   for (const [id] of earlier.toSorted((a, b) => filedUnder(a) - filedUnder(b))) await pending.take(id);
 }
 
-export interface EarlierApprovals {
-  decided: Set<string>;
-  unstarted: Array<{ call: ApprovedToolCall; approvalKey: string }>;
-  declined: Map<string, string>;
-}
-
-function approvedRequestsStarted(items: readonly Item[]): Set<string> {
-  return new Set(
-    items.flatMap((item) =>
-      item.kind === "ToolCall" && typeof item.body.approvedRequestId === "string" ? [item.body.approvedRequestId] : [],
-    ),
-  );
-}
-
-function approvedDecisions(
-  items: readonly Item[],
-  actorId: string,
-): Map<string, { call: ApprovedToolCall; approvalKey: string }> {
-  const decisions = new Map<string, { call: ApprovedToolCall; approvalKey: string }>();
-  for (const item of items) {
-    if (item.kind !== "ElicitationResponse" || item.approved !== true) continue;
-    if (!samePerson(item.author ?? undefined, actorId)) continue;
-    const call = item.body.call as ApprovedToolCall | undefined;
-    const approvalKey = item.body.approvalKey;
-    if (!call || call.requestId !== item.elicitId || typeof approvalKey !== "string") continue;
-    if (!decisions.has(call.requestId)) decisions.set(call.requestId, { call, approvalKey });
-  }
-  return decisions;
-}
-
-export function approvedCallsOnEarlierAttempt(items: readonly Item[], actorId: string): EarlierApprovals {
-  const started = approvedRequestsStarted(items);
-  const decisions = approvedDecisions(items, actorId);
-  return {
-    decided: new Set(decisions.keys()),
-    unstarted: [...decisions.values()].filter(({ call }) => !started.has(call.requestId)),
-    declined: new Map(
-      items.flatMap((item) =>
-        item.kind === "ElicitationResponse" &&
-        item.approved === false &&
-        typeof item.body.summary === "string" &&
-        samePerson(item.author ?? undefined, actorId)
-          ? [[item.elicitId, item.body.summary] as const]
-          : [],
-      ),
-    ),
-  };
-}
-
-export function approvedCallRunning(
-  items: readonly Item[],
-  requestId: string,
-  actorId: string,
-): ApprovedToolCall | undefined {
-  const started = items.find((item) => item.kind === "ToolCall" && item.body.approvedRequestId === requestId);
-  if (
-    started?.kind !== "ToolCall" ||
-    items.some((item) => item.kind === "ToolResult" && item.callId === started.callId)
-  )
-    return undefined;
-  return approvedDecisions(items, actorId).get(requestId)?.call;
-}
-
 export const quarantinePreview = (payload: string): string => {
   const cleaned = payload
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " ")
@@ -472,6 +410,7 @@ export function createApprovalDecisions(turn: ApprovalDecisionTurn) {
     decided: { approved: boolean; scope?: "once" | "session" | "always" },
     author: string,
     call?: ApprovedToolCall,
+    allowsKey?: string,
   ): Promise<boolean> => {
     const claimed = await pending.take(requestId);
     if (!claimed) return false;
@@ -486,6 +425,7 @@ export function createApprovalDecisions(turn: ApprovalDecisionTurn) {
           ...(decided.scope ? { scope: decided.scope } : {}),
           ...(record.grant && decided.scope && decided.scope !== "once" ? { grantCovers: record.grant.covers } : {}),
           ...(call && record.approvalKey ? { call, approvalKey: record.approvalKey } : {}),
+          ...(allowsKey ? { approvalKey: allowsKey } : {}),
         },
       }),
     ).catch(async (error: unknown) => {
@@ -564,11 +504,18 @@ export async function applyTurnApprovals(
   }
   const asked = input.approval ? [input.approval.requestId, ...(input.approval.also ?? [])] : [];
   const declined = turn.declineWakes ? asked.flatMap((requestId) => earlier?.declined.get(requestId) ?? []) : undefined;
+  const allowed = new Map<string, string>();
+  for (const requestId of asked) {
+    const recovered = earlier?.allowed.get(requestId);
+    if (!recovered) continue;
+    grantOnce(recovered.approvalKey);
+    allowed.set(requestId, recovered.operation);
+  }
   const undecided = asked.filter(
-    (requestId) => !earlier?.decided.has(requestId) && !(declined && earlier?.declined.has(requestId)),
+    (requestId) =>
+      !earlier?.decided.has(requestId) && !allowed.has(requestId) && !(declined && earlier?.declined.has(requestId)),
   );
   const settled: string[] = [];
-  const allowed = new Map<string, string>();
   let refusal: TurnResult | undefined;
   for (const requestId of undecided) {
     const outcome = await decideApproval(turn, decisions, { ...input.approval!, requestId }, { declined, allowed });
@@ -738,9 +685,11 @@ async function approveDecision(
       );
   }
   const call = quarantineRelease ? undefined : approvedToolCall(approval.requestId, p);
-  if (!(await recordApprovalDecision(approval.requestId, p, { approved: true, scope }, actor.id, call)))
-    return alreadyDecided(approval.requestId);
   const useKey = p.approvalKey ?? p.command;
+  const allows = !call && !!allowed && !quarantineRelease && p.kind !== "input";
+  const decided = { approved: true, scope };
+  if (!(await recordApprovalDecision(approval.requestId, p, decided, actor.id, call, allows ? useKey : undefined)))
+    return alreadyDecided(approval.requestId);
   if (p.screenedOutput && quarantineRelease) {
     setReleasedToolOutput(p.screenedOutput);
     audit({
@@ -775,7 +724,7 @@ async function approveDecision(
     status: "ok",
   });
   if (call) approvedCalls.push(call);
-  else if (allowed && !quarantineRelease && p.kind !== "input") allowed.set(approval.requestId, p.command);
+  else if (allowed && allows) allowed.set(approval.requestId, p.command);
   else
     turnEvents.push(
       releasesQuarantinedContent(p)

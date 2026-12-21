@@ -1,5 +1,6 @@
 import { canonicalJson } from "../../cli/src/canonical-json.ts";
-import { approvedCallRunning, newApprovalRecord } from "../core/orchestrator/approvals.ts";
+import { newApprovalRecord } from "../core/orchestrator/approvals.ts";
+import { approvedCallRunning } from "../core/orchestrator/earlier-approvals.ts";
 import { approvalCardId, commandApprovalId, toolCallApprovalKey } from "../core/approval-id.ts";
 import { approvalCallText } from "../agent/agent-tools/wrappers.ts";
 import { carriesPersonAuthority } from "./artifact-share.ts";
