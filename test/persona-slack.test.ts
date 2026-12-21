@@ -226,9 +226,10 @@ describe("unified slackInstallationStore provisioning", () => {
         team_id: "T0TEAM",
         event: { type: "app_mention", user: "U2", text: "hi" },
       });
-      const send = async (body: string) => {
+      const send = async (body: string, type = "application/json") => {
         const result = mockRes();
-        await store.handleHttpEvent("p-1", mockReq({ headers: signedHeaders("sign-2", body), body }), result.res);
+        const headers = { ...signedHeaders("sign-2", body), "content-type": type };
+        await store.handleHttpEvent("p-1", mockReq({ headers, body }), result.res);
         return result.status;
       };
       assert.equal(await send(eventBody.replace("T0TEAM", "T2")), 403);
@@ -243,6 +244,21 @@ describe("unified slackInstallationStore provisioning", () => {
 
       assert.equal(await send(eventBody), 200);
       assert.equal((receivedEvent as Record<string, unknown> | undefined)?.type, "event_callback");
+      const form = "application/x-www-form-urlencoded";
+      const action = (team: string, enterprise?: string) =>
+        new URLSearchParams({
+          payload: JSON.stringify({
+            type: "block_actions",
+            team: { id: team },
+            enterprise: enterprise ? { id: enterprise } : null,
+          }),
+        }).toString();
+      assert.equal(await send(action("T0TEAM"), form), 200);
+      assert.equal(await send(action("T2"), form), 403);
+      assert.equal(await send(action("T0TEAM", "E1"), form), 403);
+      assert.equal(await send("command=%2Ftest&team_id=T0TEAM", form), 200);
+      assert.equal(await send("command=%2Ftest&team_id=T0TEAM&enterprise_id=E1", form), 403);
+      assert.equal(await send("command=%2Ftest", form), 403);
       receivedEvent = undefined;
       const legacy = await map.get(key);
       assert.ok(legacy && legacy.kind !== "config-token" && !legacy.disabled);
@@ -265,10 +281,12 @@ describe("unified slackInstallationStore provisioning", () => {
   it("only accepts manual apps in the approved workspace and rechecks stored bindings on base rotation", () =>
     withTenant("00000000-0000-0000-0000-000000000001", async (tenant) => {
       const workspace = { tenant, envBotToken: "xoxb-base" };
+      let baseLookups = 0;
       const store = createSlackInstallationStore("org-1", tenantMap<StoredSlackInstallation>(), "test-key", {
         publicUrl: "https://qm.example.com",
         fetchImpl: async (_, init) => {
           const token = new Headers(init?.headers).get("authorization");
+          if (token === "Bearer xoxb-base" && ++baseLookups === 1) throw new Error("unavailable");
           return Response.json({
             ok: true,
             team_id: token === "Bearer xoxb-other" ? "T2" : "T0BYO",
@@ -280,6 +298,12 @@ describe("unified slackInstallationStore provisioning", () => {
       });
       const manual = { personaId: "p-2", botToken: "xoxb-manual", signingSecret: "sec-manual", updatedBy: "admin" };
       await assert.rejects(store.attachHttpApp(manual), /workspace/);
+      const statusFor = () => store.appStatus(manual.personaId, undefined, workspace);
+      assert.equal((await store.appStatus(manual.personaId)).workspaceRequired, true);
+      await assert.rejects(statusFor(), /unavailable/);
+      const statuses = await Promise.all([statusFor(), statusFor(), statusFor()]);
+      assert.ok(statuses.every((s) => !s.workspaceRequired));
+      assert.equal(baseLookups, 2);
       await store.attachHttpApp({ ...manual, workspace });
       assert.equal(await store.hasPersonaApp(manual.personaId, workspace), true);
       await store.set({ botToken: "xoxb-other", teamId: "T2", updatedBy: "admin" });

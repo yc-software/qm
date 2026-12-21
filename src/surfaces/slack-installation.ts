@@ -6,6 +6,7 @@ import {
   createWorkspaceResolver,
   matchesWorkspace,
   personaBindingError,
+  workspaceEventError,
   type SlackWorkspace,
 } from "./slack-workspace.ts";
 import type { SlackWorkspaceSource } from "../slack/web-client.ts";
@@ -116,6 +117,7 @@ interface SlackConfigTokenStatus {
 }
 
 interface SlackAppProvisionStatus {
+  workspaceRequired?: true;
   inactive?: true;
   status: "unconnected" | "pending_install" | "connected";
   appId?: string;
@@ -805,7 +807,12 @@ export function createSlackInstallationStore(
       if (!personaId) return toProvisionStatus(await map.get(orgId), displayName);
       const { record, inactive } = await personaRecord(personaId, source);
       const status = await toProvisionStatus(record, displayName);
-      return inactive ? { ...status, inactive: true as const } : status;
+      if (record) return status;
+      return {
+        ...status,
+        ...(inactive ? { inactive: true as const } : {}),
+        ...((await approvedWorkspace(source)) ? {} : { workspaceRequired: true as const }),
+      };
     },
 
     async createApp(input) {
@@ -1119,16 +1126,8 @@ export function createSlackInstallationStore(
         };
         const { record, reason } = await personaRecord(target, source);
         if (!isActiveConnected(record)) return reject(reason ?? "unbound_persona");
-        if (record.version !== active.version) return reject("stale_receiver", 503);
-        const envelope = payload as { team?: { id?: string }; enterprise?: { id?: string } };
-        if (
-          !matchesWorkspace(
-            record.personaWorkspace,
-            payload.team_id ?? envelope.team?.id,
-            payload.enterprise_id ?? envelope.enterprise?.id,
-          )
-        )
-          return reject("invalid_workspace");
+        const error = workspaceEventError(record, active.version, payload);
+        if (error) return reject(error, error === "stale_receiver" ? 503 : 403);
         delete active.lastRejection;
       }
       const retryNumHeader = req.headers["x-slack-retry-num"];

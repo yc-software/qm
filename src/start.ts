@@ -69,7 +69,7 @@ export function apiServerDeps(
   tenant: string | undefined,
   reconcile?: () => Promise<void>,
 ) {
-  const slackConfig = slackPluginConfigFromEnv(env);
+  const slackConfig = config.slack;
   const slackApiUrl = env.SLACK_API_URL?.trim() ? normalizeSlackApiUrl(env.SLACK_API_URL.trim()) : undefined;
   let slackEnvironmentState: "absent" | "configured" | "partial" =
     env.SLACK_BOT_TOKEN || env.SLACK_APP_TOKEN ? "partial" : "absent";
@@ -125,7 +125,7 @@ export async function startQm(
     config.backgroundWorkEnabled ? () => slackRuntime.reconcile() : undefined,
   );
   const { managedSlack } = serverDeps;
-  const slackConfig = slackPluginConfigFromEnv(env);
+  const slackConfig = config.slack;
   const draining = new AbortController();
   const web =
     config.publicPort === undefined

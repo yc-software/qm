@@ -4,6 +4,7 @@ import { errMessage } from "../../chassis/src/errors";
 import { can } from "./shell-state";
 
 interface PersonaSlackStatus {
+  workspaceRequired?: true;
   inactive?: true;
   status: "unconnected" | "pending_install" | "connected";
   appId?: string;
@@ -183,7 +184,8 @@ export function personaSlackSection(
   };
 
   const status = current.status;
-  const canAdd = isOrgAdmin || (status?.hasOrgConfigToken && status.publicUrlConfigured);
+  const canAdd =
+    !status?.workspaceRequired && (isOrgAdmin || (status?.hasOrgConfigToken && status.publicUrlConfigured));
   if (status?.status === "unconnected" && !status.inactive && !canAdd && !current.notice && !current.error)
     return nothing;
 
@@ -236,7 +238,13 @@ export function personaSlackSection(
     }
     if (status?.inactive && !current.showSetup)
       return html`<div class="hint">
-          ${canAdd ? "Reconnect this app in your organization's Slack workspace." : "Ask an org admin to reconnect this Slack app."}
+          ${
+            status.workspaceRequired
+              ? "Connect the organization's Slack workspace first."
+              : canAdd
+                ? "Reconnect this app in your organization's Slack workspace."
+                : "Ask an org admin to reconnect this Slack app."
+          }
         </div>
         <button class="btn small" type="button" ?disabled=${current.busy} @click=${() => void disconnect(false)}>
           Disconnect
