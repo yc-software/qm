@@ -73,23 +73,37 @@ test("the Resend transport reports the provider's message id and surfaces refusa
     html: "<p>h</p>",
   });
 
-  const refused = resendMailer(
-    cfg.resendApiKey,
-    cfg.emailFrom,
-    (async () =>
-      new Response(JSON.stringify({ name: "validation_error", message: "domain not verified" }), {
-        status: 403,
-        headers: { "content-type": "application/json" },
-      })) as unknown as typeof fetch,
-  );
   const message = { to: "a@b.test", subject: "s", text: "t", html: "h" };
-  await assert.rejects(refused.send(message), { message: "HTTP 403 (validation_error)" });
-  const limited = resendMailer(cfg.resendApiKey, cfg.emailFrom, async () =>
-    Response.json({ name: "rate_limit_exceeded", message: message.to }, { status: 429 }),
-  );
-  await assert.rejects(limited.send(message), { message: "HTTP 429 (rate_limit_exceeded)" });
-  const offline = resendMailer(cfg.resendApiKey, cfg.emailFrom, async () => {
-    throw new TypeError(message.text, { cause: { code: "ECONNRESET" } });
-  });
-  await assert.rejects(offline.send(message), { message: "ECONNRESET" });
+  for (const [reason, category] of [
+    ["The example.test domain is not verified.", "domain_not_verified"],
+    [`You can only send testing emails to your own email address (${message.to}).`, "testing_only"],
+    ["You have reached the inboxes included in your plan.", "inbox_limit"],
+    ["Your team has 52,310 contacts, above your plan's limit of 50,000.", "contact_limit"],
+    ["The example.test domain has been registered already.", "domain_already_registered"],
+    ["API key is invalid", "invalid_api_key"],
+    [message.to, "validation_error"],
+  ] as const) {
+    const status = category === "invalid_api_key" ? 401 : 403;
+    const refused = resendMailer(cfg.resendApiKey, cfg.emailFrom, async () =>
+      Response.json({ name: "validation_error", message: reason }, { status }),
+    );
+    await assert.rejects(refused.send(message), { message: `HTTP ${status} (${category})` });
+  }
+  for (const [name, status] of [
+    ["rate_limit_exceeded", 429],
+    ["email_above_quota", 403],
+    ["invalid_parameter", 422],
+    ["dns_lookup_failed", 503],
+  ] as const) {
+    const failed = resendMailer(cfg.resendApiKey, cfg.emailFrom, async () =>
+      Response.json({ name, message: message.to }, { status }),
+    );
+    await assert.rejects(failed.send(message), { message: `HTTP ${status} (${name})` });
+  }
+  for (const code of ["ECONNRESET", "ERR_TLS_CERT_ALTNAME_INVALID", message.to]) {
+    const offline = resendMailer(cfg.resendApiKey, cfg.emailFrom, async () => {
+      throw new TypeError(message.text, { cause: { code } });
+    });
+    await assert.rejects(offline.send(message), { message: code === message.to ? "TypeError" : code });
+  }
 });
