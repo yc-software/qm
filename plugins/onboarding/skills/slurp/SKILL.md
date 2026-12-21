@@ -31,30 +31,35 @@ Next find the name of their company or organization: call `memory` with action `
 look through the whole notebook (a search can miss it), then their profile. Only when neither
 names one, take it from the domain of their work email, never from a public mail provider.
 
-Then make one `desktop` call with `unsandboxed: true`, with that first line in its `purpose`,
-as a question, because that is what its approval card shows. When the card offers it, they
-can allow it for the whole conversation; the later sign-in and upload steps then need no more
-cards.
-
-Save `detect.sh` from this skill's directory on their Mac and run it, both in that one call
-on that one approval card. The call takes a script this size: never split it across calls or
-approvals. The script is longer than one command's output shows, so read it whole with `code`
-read, and pass it exactly as written, never compressed or encoded, because the approval card
-shows them what will run:
+Save `detect.sh` from this skill's directory on their Mac in a plain `desktop` call, without
+`unsandboxed`: writing to the temporary folder needs no approval. An approval card cannot
+show a script this long, so never put the script in a call that needs approval, and never
+split, compress or encode it. It is longer than one command's output shows: read it whole
+with `code` read, and pass it exactly as written:
 
 ```js
 const script = String.raw`<the file>`;
-await computer.run(
-  "cat > \"$TMPDIR/slurp-detect.sh\" <<'SLURP'\n" +
-    script +
-    "\nSLURP\nsh \"$TMPDIR/slurp-detect.sh\" for 'Harbor Line' harborline",
-);
+await computer.run("cat > \"$TMPDIR/slurp-detect.sh\" <<'SLURP'\n" + script.trimEnd() + "\nSLURP");
 ```
 
 Inside that template, and nowhere else, write each `${` of the file as `${"$"}{` and each
-backtick as ``${"`"}``; change nothing more. Later steps reuse the saved file. After `for`,
-pass the company names you found; with none, leave `for` out. It prints one tab-separated row
-per thing: group, id, label, detail, and `off` as a fifth field when the row starts unchecked.
+backtick as ``${"`"}``; change nothing more.
+
+Then make one `desktop` call with `unsandboxed: true`, with that first line in its `purpose`,
+as a question, because that is what its approval card shows. It runs the saved copy only when
+it matches the skill's file, by the checksum `sha256sum detect.sh` gives on your computer:
+
+```js
+await computer.run(
+  "cd \"$TMPDIR\" && echo '<sha256>  slurp-detect.sh' | shasum -a 256 -c - >/dev/null && sh slurp-detect.sh for 'Harbor Line' harborline",
+);
+```
+
+When the check fails, your copy has a mistake: save it again. When the card offers it, they
+can allow it for the whole conversation; the later sign-in and upload steps then need no more
+cards, and they reuse the saved file as `sh "$TMPDIR/slurp-detect.sh"`. After `for`, pass the
+company names you found; with none, leave `for` out. It prints one tab-separated row per
+thing: group, id, label, detail, and `off` as a fifth field when the row starts unchecked.
 
 - `agents`: coding-agent memory, commands, rules and past sessions, by name and count, unopened.
   Past sessions carry their size and are `off`; a set too large to copy in one call is not
