@@ -49,7 +49,7 @@ test("files attached to a chat message reach the turn as staged attachments, and
       turn: async (request: TurnRequest) => (turns.push(request), { runId: "r1" }),
     } as unknown as App,
     surfaceCache: { readMessages: async () => [] },
-    isInternalEmail: async () => true,
+    memberCheck: async () => () => true,
     unansweredReply: async () => {},
     guestReply: async () => {},
     turns: { start: async (turn) => void turns.push(turn.body as TurnRequest) },

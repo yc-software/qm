@@ -67,7 +67,7 @@ export function createGenericChatInbound(deps: {
   storageFetch?: AddressFetch;
   app: InboundApp;
   surfaceCache: Pick<SurfaceCache, "readMessages">;
-  isInternalEmail: (email: string) => Promise<boolean>;
+  memberCheck: () => Promise<(email: string) => boolean>;
   unansweredReply: (result: TurnResult, destination: Destination, idempotencyKey: string) => Promise<void>;
   guestReply: (destination: Destination, idempotencyKey: string) => Promise<void>;
   turns: Pick<GenericChatTurns, "start">;
@@ -154,14 +154,6 @@ export function createGenericChatInbound(deps: {
 
   const normEmail = (email: string | undefined) => email?.trim().toLowerCase();
 
-  async function classifyHuman(user: GenericChatUser) {
-    return genericChatPrincipal(
-      surface,
-      user,
-      user.member === true && (await deps.isInternalEmail(normEmail(user.email) ?? "")),
-    );
-  }
-
   async function participants(
     tenant: Tenant,
     event: Pick<GenericChatEvent, "account" | "chat" | "protocol">,
@@ -189,8 +181,11 @@ export function createGenericChatInbound(deps: {
     let humans: ActorAssertion[];
     let unlistedGuest = false;
     try {
-      humans = await Promise.all(members.map(classifyHuman));
-      if (!listed && !actorUser.bot) unlistedGuest = (await classifyHuman(actorUser)).isExternalGuest === true;
+      const isInternalEmail = await deps.memberCheck();
+      const classifyHuman = (user: GenericChatUser) =>
+        genericChatPrincipal(surface, user, user.member === true && isInternalEmail(normEmail(user.email) ?? ""));
+      humans = members.map(classifyHuman);
+      if (!listed && !actorUser.bot) unlistedGuest = classifyHuman(actorUser).isExternalGuest === true;
     } catch (error) {
       if (chat.kind === "group")
         await deps

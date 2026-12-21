@@ -11,7 +11,8 @@ environment variables.
 
 ## Connect a workspace
 
-An org admin connects Teams from **Settings → Microsoft Teams** (also linked from **Settings → Onboarding**).
+An org admin or an owner with no higher-ranked active admin connects Teams from **Settings → Microsoft Teams**
+(also linked from **Settings → Onboarding**). Teams and Slack installation changes require the portal, not an agent turn.
 The page walks through each step with this deployment's own values to copy:
 
 1. Create a bot in the [Teams Developer Portal](https://dev.teams.microsoft.com/tools/bots), point its HTTPS
@@ -87,6 +88,12 @@ email or user principal name is active and covered by the workspace's directory,
 domain. An org admin can use that identity only if an org admin saved the Teams connection. For an older
 connection, an org admin must save it again. Everyone else, including B2B guests and people from other
 tenants, gets a Teams-specific guest ID.
+
+The shared chat protocol requires `member: true` on each trusted roster entry. An email alone is not proof of
+membership. Teams supplies this flag after the checks above, Ando for workspace teammates and Discord for
+linked current members. Partner hosts on both protocol versions must send the flag for verified members
+before upgrading QM. An omitted or false flag means guest, even when the email matches the directory.
+Only protocol 2 groups allow guests in the audience; guests cannot start turns or act on cards.
 
 ## Current limits
 

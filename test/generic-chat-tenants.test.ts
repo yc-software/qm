@@ -25,7 +25,6 @@ describeTwoTenants("generic chat on a shared host", (db) => {
     onContextRequestCreated: () => () => {},
   } as unknown as App;
   const surfaceCache = { readMessages: async () => [] };
-  const isInternalEmail = async () => true;
   const unansweredReply = async () => {};
   const client = createGenericChatClient({
     url: "https://chat.example",
@@ -52,7 +51,7 @@ describeTwoTenants("generic chat on a shared host", (db) => {
     turns: { start: async () => {} },
     app,
     surfaceCache,
-    isInternalEmail,
+    memberCheck: async () => () => true,
     unansweredReply,
     guestReply: unansweredReply,
     onAction: async () => {},

@@ -2691,10 +2691,9 @@ export function buildApp(
       stageBlob: slackCore.stageBlob,
       app,
       surfaceCache,
-      isInternalEmail: async (email) => {
-        if (!email.includes("@")) return false;
+      memberCheck: async () => {
         await identity.refresh();
-        return identity.isInternal(identity.classify(email, false, true));
+        return (email) => email.includes("@") && identity.isInternal(identity.classify(email, false, true));
       },
       unansweredReply: genericChatNotices.unanswered,
       guestReply: genericChatNotices.guest,
