@@ -467,7 +467,7 @@ test("a resolved command approval wakes the model with the approved command, not
     });
     assert.equal(approved.status, "ok");
     assert.match(turns.at(-1)!.input, /^<wake reason="approval"[^>]*status="approved"/);
-    assert.match(turns.at(-1)!.input, /has not run: printf approval-isolation/);
+    assert.match(turns.at(-1)!.input, /has not run: [^\n]*printf approval-isolation/);
     assert.doesNotMatch(turns.at(-1)!.input, /!run/);
     const count = turns.length;
     const stale = await built.app.turn({

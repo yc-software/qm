@@ -27,7 +27,7 @@ function allowedSaid(operations: readonly string[], approver: string): { why: st
   const one = operations.length < 2;
   return {
     why: `${approver} approved ${one ? "the pending operation" : `${operations.length} pending operations`}, which ${one ? "has" : "have"} not run: ${operations.join("; ")}\nThe approval covers making ${one ? "it" : "them"} now.`,
-    make: `make ${one ? "it" : "them"} now, exactly as approved, without asking for the same approval again`,
+    make: `make ${one ? "it" : "them"} now, exactly as you requested ${one ? "it" : "them"} when the approval was asked, without asking for the same approval again`,
   };
 }
 

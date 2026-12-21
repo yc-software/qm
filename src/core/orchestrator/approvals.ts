@@ -724,7 +724,7 @@ async function approveDecision(
     status: "ok",
   });
   if (call) approvedCalls.push(call);
-  else if (allowed && allows) allowed.set(approval.requestId, p.command);
+  else if (allowed && allows) allowed.set(approval.requestId, p.summary ?? p.command);
   else
     turnEvents.push(
       releasesQuarantinedContent(p)

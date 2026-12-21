@@ -243,6 +243,8 @@ test("a retried turn only finishes approved calls the same person decided", () =
     [...approvedCallsOnEarlierAttempt([allowed], "U1").allowed],
     [["req3", { operation: "rm -r x", approvalKey: "rule:rm" }]],
   );
+  const ranAfter = { ...decided, seq: 2, kind: "ToolCall", body: {} } as unknown as Item;
+  assert.equal(approvedCallsOnEarlierAttempt([allowed, ranAfter], "U1").allowed.size, 0);
   const wakes = (parentSessionId: string | undefined, typed: boolean) =>
     declineWakesSubagent({ requestId: "req3", approved: false }, { parentSessionId }, typed, null, earlier);
   assert.deepEqual([wakes("parent", false), wakes("parent", true), wakes(undefined, false)], [true, false, false]);
