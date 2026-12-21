@@ -5961,3 +5961,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0060-t
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0061-title-main-chats', 'aaf12c6d5a500cf4915a12e59780b09bdb38cc98302e623b4ddb3a47171de0b4');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0062-claim-pending-reports', 'e8b670c3216c1be84605cb65eecab8a757f5d52f8e41e9d41e52eca5eb5535ff');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0063-run-pending-reports-index', 'e82612378799481bd2367c4ab2bb61af75b1c7f7e6a6765bc6c78ca8720bbc9d');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0064-fold-soul-history', '807b5334f7014449c5a306fc462ef3055efa6a3ae5956bd1e72cf4275f580cbe');
