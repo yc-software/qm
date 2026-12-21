@@ -517,3 +517,22 @@ for (const [path, view, pathname] of [
       await h.close();
     }
   });
+
+test("/memory/:fact filters to the linked fact and keeps the link across a reload", async () => {
+  const facts = [
+    { id: "7", text: "Prefers oolong tea", createdAt: 1 },
+    { id: "8", text: "Works in ET", createdAt: 1 },
+  ];
+  const h = await harness({
+    path: "/memory/7",
+    api: (path) => (path === "/api/memory" ? Response.json({ facts }) : undefined),
+  });
+  try {
+    await h.boot();
+    await settle(() => document.querySelectorAll(".memory-fact").length === 1);
+    assert.match(h.mainText(), /Prefers oolong tea/);
+    assert.equal(location.pathname, "/memory/7");
+  } finally {
+    await h.close();
+  }
+});

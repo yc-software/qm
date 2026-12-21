@@ -2046,7 +2046,7 @@ test("pg search: globally limits indexed hits across sessions", { skip }, async 
       expected.push({ sessionId: session.id, seq: entry.seq });
     }
   }
-  expected.sort((a, b) => a.sessionId.localeCompare(b.sessionId) || b.seq - a.seq);
+  expected.sort((a, b) => b.seq - a.seq || a.sessionId.localeCompare(b.sessionId));
   for (const limit of [1, 5, 12, 20]) {
     const hits = await store.searchEntries("ULIMITSEARCH", "doc lim", limit);
     assert.deepEqual(
@@ -2054,6 +2054,17 @@ test("pg search: globally limits indexed hits across sessions", { skip }, async 
       expected.slice(0, limit),
     );
   }
+  await assert.rejects(
+    store.searchEntries("ULIMITSEARCH", "doc lim", 5, undefined, undefined, false, AbortSignal.abort()),
+    { name: "AbortError" },
+    "a superseded search stops instead of finishing on the server",
+  );
+  await raw.query("ANALYZE items");
+  assert.deepEqual(
+    (await store.searchEntries("ULIMITSEARCH", "doc lim", 20)).map(({ sessionId, seq }) => ({ sessionId, seq })),
+    expected,
+    "once the words are known to be common, the planner's walk ranks the same rows",
+  );
 });
 
 test(

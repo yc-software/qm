@@ -46,6 +46,8 @@ import {
 } from "../../model/pi-models.ts";
 import { builtInModelCatalog, selectableCatalog, selectableModelCatalog } from "../../model/model-catalog.ts";
 import { errMessage, reportFailureAs } from "../../util/errors.ts";
+import { matchesSearchTerms, searchTerms } from "../../sessions/entry-search.ts";
+import { resourceHit } from "../../search/resource-search.ts";
 import { isSafeSkillName, SKILL_NAME_RULE } from "../../skills/skill-name.ts";
 import { SideChatAnchorError, SoulUpdateDeniedError, type SessionPageStatus } from "../app-types.ts";
 import { renderAgentApis } from "../agent-api-catalog.ts";
@@ -711,7 +713,26 @@ async function searchResources(ctx: ApiCtx): Promise<void> {
   const principalId = ctx.actor?.p ?? ctx.url.searchParams.get("principalId");
   if (!principalId) return sendJson(ctx.res, 400, { error: "bad_request" });
   const query = (ctx.url.searchParams.get("q") ?? "").slice(0, 500);
-  return sendJson(ctx.res, 200, await ctx.app.searchResources(tenantOf(ctx), principalId, query));
+  const [result, facts] = await Promise.all([
+    ctx.app.searchResources(tenantOf(ctx), principalId, query),
+    searchOwnFacts(ctx, principalId, query).catch(reportFailureAs("resource search: memory", null)),
+  ]);
+  return sendJson(ctx.res, 200, {
+    ...result,
+    hits: [...result.hits, ...(facts ?? [])],
+    failed: facts ? result.failed : [...result.failed, "memory"],
+  });
+}
+
+async function searchOwnFacts(ctx: ApiCtx, principalId: string, query: string) {
+  const terms = searchTerms(query);
+  const memory =
+    query.trim().length >= 2 && terms.length ? await memoryForRequest(ctx, "read", principalId) : undefined;
+  if (!memory) return [];
+  return (await memoryFacts(memory, personalScope(principalId)))
+    .filter((fact) => matchesSearchTerms(fact.text, terms))
+    .slice(0, 8)
+    .map((fact) => resourceHit("memory", { id: fact.id, title: fact.text, description: "" }, query));
 }
 
 async function searchSessions(ctx: ApiCtx): Promise<void> {
@@ -721,7 +742,19 @@ async function searchSessions(ctx: ApiCtx): Promise<void> {
   const query = url.searchParams.get("q") ?? "";
   const limit = Math.max(0, Number(url.searchParams.get("limit"))) || undefined;
   const titlesOnly = url.searchParams.get("titles") === "1";
-  return sendJson(res, 200, { hits: await app.searchSessions({ actorId: principalId }, query, { limit, titlesOnly }) });
+  const gone = new AbortController();
+  const disconnect = () => {
+    if (!res.writableEnded) gone.abort();
+  };
+  res.once("close", disconnect);
+  try {
+    const hits = await app.searchSessions({ actorId: principalId }, query, { limit, titlesOnly, signal: gone.signal });
+    return sendJson(res, 200, { hits });
+  } catch (error) {
+    if (!gone.signal.aborted) throw error;
+  } finally {
+    res.off("close", disconnect);
+  }
 }
 
 async function listContexts(ctx: ApiCtx): Promise<void> {
