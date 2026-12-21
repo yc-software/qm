@@ -96,10 +96,11 @@ test("an installed workspace wakes only the approving channel member, once per n
   assert.deepEqual(await b.watchers.list("bob"), []);
   await assert.rejects(b.watchers.create(testTenant, "bob", body), /membership/);
   await b.watchers.create(testTenant, owner, { source: channel, tasks: ["Flag blockers", "Check open issues"] });
+  const timestamp = (suffix: string) => `${Math.ceil(Date.now() / 1000)}.${suffix}`;
   const event = {
     kind: "channel" as const,
     container: channelId,
-    ts: `${Math.ceil(Date.now() / 1000)}.000123`,
+    ts: timestamp("000123"),
     authorId: "U2",
     text: "private content 43425",
     sub: "100.000001",
@@ -131,16 +132,16 @@ test("an installed workspace wakes only the approving channel member, once per n
   for (const ref of [channelId, event.ts, event.sub, "Check open issues"]) assert.ok(fire.request.text.includes(ref));
   assert.ok(!fire.request.text.includes(event.text));
   await roster([]);
-  await send({ ts: event.ts.replace(".000123", ".000456") });
+  await send({ ts: timestamp("000456") });
   assert.match((await b.watchers.get(owner, watch.id))?.lastError ?? "", /membership/);
   await roster([owner, "bob"]);
   await b.watchers.create(testTenant, "bob", body);
   const membership = t.mock.method(directory, "channelRosters");
-  await send({ ts: event.ts.replace(".000123", ".000678") });
+  await send({ ts: timestamp("000678") });
   assert.equal(membership.mock.callCount(), 1);
   assert.deepEqual((await fires()).map((r) => r.request.actor.id).sort(), [owner, owner, "bob"]);
   await b.watchers.disable(testTenant, owner, watch.id);
-  await send({ ts: event.ts.replace(".000123", ".000789") });
+  await send({ ts: timestamp("000789") });
   assert.deepEqual((await fires()).map((r) => r.request.actor.id).sort(), [owner, owner, "bob", "bob"]);
 });
 
