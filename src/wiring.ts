@@ -54,7 +54,7 @@ import type { TaskAckState } from "./slack/task-ack.ts";
 import { createLoopIngress, type LoopIngressService, type LoopIngress, type IngressDelivery } from "./loops/ingress.ts";
 import { createGmailPushClient } from "./loops/gmail-push.ts";
 import { createWatchers, type Watcher } from "./triggers/watchers.ts";
-import { checkMinutes, inboxConnection } from "./connectors/watch-sources.ts";
+import { channelMembers, checkMinutes, inboxConnection } from "./connectors/watch-sources.ts";
 import { activePrincipal } from "./api/routes/shared.ts";
 import { createGatewayCatalog } from "./model/gateway-catalog.ts";
 import { createSuggestedActivityService, type SuggestedActivityProfile } from "./suggestions/activities.ts";
@@ -2604,7 +2604,7 @@ export function buildApp(
       claimRows(pgArtifactMap.pool, "claim_watchers", [route, after?.tenantId, after?.id, config.workers]),
     enqueue: jobQueue.enqueueCheck,
     errors,
-    directory,
+    members: channelMembers(directory),
     inbox: inboxConnection({ keychain, identity, acl, serviceCreds, auditLog }, config.gmailPubSub),
     active: (owner) => activePrincipal({ identity }, owner),
     lock: advisoryLock,

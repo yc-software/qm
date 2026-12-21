@@ -2,7 +2,7 @@ import { z } from "zod";
 import { INBOX_PUSH } from "../../../plugins/chassis/src/inbox-push.ts";
 import { canManageWatchers } from "../../auth/self-read-audience.ts";
 import { gmailNotification, verifyGmailPush } from "../../connectors/gmail-push.ts";
-import { mailboxRoute, watchRoute, watchSource } from "../../connectors/watch-sources.ts";
+import { feedAvailable, mailboxRoute, watchRoute, watchSource } from "../../connectors/watch-sources.ts";
 import { errMessage, reportFailure } from "../../util/errors.ts";
 import { actionApproved } from "../action-approval.ts";
 import { PayloadTooLargeError, readRawBody, sendJson } from "../http.ts";
@@ -30,8 +30,7 @@ async function manage(ctx: ApiCtx) {
     const { source, instruction } = parsed.data;
     let action = instruction ? "Watch" : "Disable";
     if (instruction && source.kind === "gmail") {
-      if (!gmailPubSub || (source.topic && source.topic !== gmailPubSub.topic))
-        return sendJson(res, 409, { error: "gmail_push_unavailable" });
+      if (!feedAvailable(gmailPubSub, source.topic)) return sendJson(res, 409, { error: "gmail_push_unavailable" });
       if (source.topic) action = "Allow registration and renewal (may replace an existing feed) for";
     }
     if (instruction && source.kind === "slack" && source.teamId !== (await workspaceTeamId(ctx)))
@@ -56,13 +55,14 @@ export const gmailPushRoute: Route<BaseCtx> = {
   tenant: "none",
   async handle({ deps, req, res }) {
     const config = deps.gmailPubSub;
-    if (!config || !(await verifyGmailPush(req.headers.authorization, config, ["exp"])))
+    if (!config || !(await verifyGmailPush(req.headers.authorization, config)))
       return sendJson(res, 401, { error: "unauthorized" });
     let event;
     try {
       event = gmailNotification(await readRawBody(req));
     } catch (error) {
       if (error instanceof PayloadTooLargeError) return sendJson(res, 413, { error: "payload_too_large" });
+      reportFailure("Invalid Gmail notification", error);
       return sendJson(res, 400, { error: "invalid_notification" });
     }
     await deps.watchers.notify(mailboxRoute(event.email));

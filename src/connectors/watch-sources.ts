@@ -1,5 +1,8 @@
 import { z } from "zod";
 import type { Tenant } from "../tenants/context.ts";
+import type { DirectoryStore } from "../directory/directory-store.ts";
+import { rosterIds } from "../directory/person.ts";
+import type { IngestEvent } from "../surface-cache/types.ts";
 import { appConnection } from "../api/routes/composio-proxy.ts";
 import { ACCOUNT_ID, type ConnectionContext } from "../api/routes/composio.ts";
 import { gmailApi, gmailProfile, gmailMessage, type GmailMessage } from "./gmail-api.ts";
@@ -17,9 +20,25 @@ export const watchSource = z.discriminatedUnion("kind", [
 ]);
 export type WatchSource = z.infer<typeof watchSource>;
 export const mailboxRoute = (email: string) => `gmail:${email}`;
-export const channelRoute = (team: string, channel: string) => `slack:${team}:${channel}`;
+const channelRoute = (team: string, channel: string) => `slack:${team}:${channel}`;
 export const watchRoute = (source: WatchSource) =>
   source.kind === "gmail" ? mailboxRoute(source.email) : channelRoute(source.teamId, source.channelId);
+
+export function channelEvent(event: IngestEvent) {
+  if (event.kind !== "channel" || !event.source || !event.authorId) return;
+  if (event.deleted || event.editedAt || event.bot || event.self || event.handled) return;
+  return channelRoute(event.source.workspace, event.container);
+}
+
+export const notMember = "Channel membership not verified.";
+export function channelMembers(directory: Pick<DirectoryStore, "channelRosters">) {
+  return async (tenant: Tenant, channel: string, owners: string[]) => {
+    const roster = (await directory.channelRosters?.(tenant, [channel], owners))?.get(channel);
+    if (!roster) throw new Error("Slack channel roster unavailable");
+    const ids = new Set(roster);
+    return (owner: string) => rosterIds(owner).some((id) => ids.has(id));
+  };
+}
 
 export interface InboxState {
   cursor?: string;
@@ -31,9 +50,12 @@ export interface InboxState {
 export const checkMinutes = 10;
 const renewAhead = 86_400_000;
 
+export const feedAvailable = (config: GmailPushConfig | undefined, topic?: string) =>
+  Boolean(config && (!topic || config.topic === topic));
+
 export function inboxConnection(deps: ConnectionContext["deps"], config?: GmailPushConfig) {
   return async (tenant: Tenant, owner: string, { accountId, email, topic }: z.infer<typeof mailbox>) => {
-    if (!config || (topic && config.topic !== topic)) throw new Error("Gmail push is not configured for this feed.");
+    if (!feedAvailable(config, topic)) throw new Error("Gmail push is not configured for this feed.");
     const access =
       accountId === "default" || accountId === "personal"
         ? await deps.keychain?.connectorAccessToken("gmail.googleapis.com", owner, accountId)

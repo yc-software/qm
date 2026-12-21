@@ -3,14 +3,14 @@ import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 import type { ErrorLog } from "../admin/error-log.ts";
 import type { App } from "../api/app.ts";
 import {
-  channelRoute,
+  channelEvent,
+  notMember,
+  type channelMembers,
   watchRoute,
   type inboxConnection,
   type InboxState,
   type WatchSource,
 } from "../connectors/watch-sources.ts";
-import type { DirectoryStore } from "../directory/directory-store.ts";
-import { rosterIds } from "../directory/person.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { IngestEvent } from "../surface-cache/types.ts";
@@ -39,20 +39,14 @@ export function createWatchers(deps: {
   enqueue: (row: ClaimedRow) => Promise<void>;
   errors: Pick<ErrorLog, "record">;
   inbox: ReturnType<typeof inboxConnection>;
-  directory: Pick<DirectoryStore, "channelRosters">;
+  members: ReturnType<typeof channelMembers>;
   lock: AdvisoryLock;
   workers: number;
   active: (owner: string) => Promise<boolean>;
   app: Pick<App, "turn">;
 }) {
-  const { store, lock, workers } = deps;
+  const { store, lock, workers, members } = deps;
   const key = (tenant: Tenant, id: string) => `watch:${tenant.id}:${id}`;
-  async function members(tenant: Tenant, channel: string, owners: string[]) {
-    const roster = (await deps.directory.channelRosters?.(tenant, [channel], owners))?.get(channel);
-    if (!roster) throw new Error("Slack channel roster unavailable");
-    const ids = new Set(roster);
-    return (owner: string) => rosterIds(owner).some((id) => ids.has(id));
-  }
   async function save(
     tenant: Tenant,
     owner: string,
@@ -68,7 +62,7 @@ export function createWatchers(deps: {
       if (instruction === null) return store.merge(id, { enabled: false });
       if (!(await deps.active(owner))) throw new Error("Inactive connection owner");
       if (source.kind === "slack" && !(await members(tenant, source.channelId, [owner]))(owner))
-        throw new Error("Channel membership not verified.");
+        throw new Error(notMember);
       const inbox = source.kind === "gmail" && (await deps.inbox(tenant, owner, source));
       if (previous?.enabled) return store.merge(id, { instruction });
       const home = { owner, createdBy: owner, ownerScopeId: personalScope(owner) };
@@ -129,9 +123,8 @@ export function createWatchers(deps: {
     }
   }
   async function deliver(tenant: Tenant, event: IngestEvent) {
-    if (event.kind !== "channel" || !event.source || !event.authorId) return;
-    if (event.deleted || event.editedAt || event.bot || event.self || event.handled) return;
-    const route = channelRoute(event.source.workspace, event.container);
+    const route = channelEvent(event);
+    if (!route) return;
     const candidates = await store.select({
       where: { field: "route", anyOfFold: [route] },
       omit: ["source", "instruction", "lastError"],
@@ -145,10 +138,10 @@ export function createWatchers(deps: {
       if (!watches.length) return;
       const owners = watches.map((w) => w.owner);
       const allowed = await members(tenant, event.container, owners);
-      await forEachConcurrent(watches, workers, async (w) => {
-        if (allowed(w.owner)) await check(tenant, w, event);
-        else await store.merge(w.id, { lastError: "Channel membership not verified." });
-      });
+      const denied = watches.filter((w) => !allowed(w.owner) && w.lastError !== notMember);
+      await store.mutateMany(denied.map(({ id }) => ({ id, apply: (w) => w && { ...w, lastError: notMember } })));
+      const targets = watches.filter((w) => allowed(w.owner));
+      await forEachConcurrent(targets, workers, (w) => check(tenant, w, event));
     });
   }
   const sync = ({ tenantId, id }: ClaimedRow, received: boolean) =>
