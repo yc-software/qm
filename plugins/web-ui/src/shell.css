@@ -5327,7 +5327,7 @@ a.connector-widget:focus-visible {
     display: none;
   }
   :where(html:not(.desktop-embed)) .message-stack {
-    gap: 6px;
+    padding-top: 6px;
   }
   :where(html:not(.desktop-embed)) .pane {
     padding: calc(50px + var(--surface-safe-top)) max(14px, env(safe-area-inset-right))
@@ -10358,6 +10358,8 @@ h3.ambient-field-label {
   }
 
   :where(html:not(.desktop-embed)) .chat-scroll {
+    --chat-edge-space: 8px;
+    --composer-inset: 0px;
     -webkit-overflow-scrolling: touch;
     overscroll-behavior-y: contain;
     padding-right: max(var(--chat-pad), env(safe-area-inset-right));
@@ -10382,7 +10384,8 @@ h3.ambient-field-label {
     overscroll-behavior-x: contain;
   }
   :where(html:not(.desktop-embed)) .message-bubble {
-    max-width: 86%;
+    max-width: 92%;
+    padding: 8px 10px;
   }
 
   :where(html:not(.desktop-embed)) .composer-wrap {
@@ -10392,10 +10395,10 @@ h3.ambient-field-label {
     align-items: center;
     gap: 6px;
     width: calc(100% - 16px);
-    margin: 0 auto calc(8px + env(safe-area-inset-bottom));
-    --composer-pad-block: 8px;
-    --composer-pad-inline: 10px;
-    --composer-pad-end: 8px;
+    margin: 0 auto max(4px, calc(env(safe-area-inset-bottom) - 100lvh + var(--vvh, 100lvh)));
+    --composer-pad-block: 4px;
+    --composer-pad-inline: 6px;
+    --composer-pad-end: 4px;
     padding: var(--composer-pad-block) var(--composer-pad-end) var(--composer-pad-block) var(--composer-pad-inline);
     border-radius: 20px;
   }
@@ -10408,7 +10411,10 @@ h3.ambient-field-label {
     line-height: 1.4;
     min-height: 40px;
     max-height: 32vh;
-    padding: 12px 10px 6px;
+    padding: 9px 4px;
+  }
+  :where(html:not(.desktop-embed)) .composer-wrap:has(.composer-input:not(:placeholder-shown)) .composer-input {
+    grid-column: 1 / -1;
   }
   :where(html:not(.desktop-embed)) .composer-input::placeholder {
     white-space: nowrap;
