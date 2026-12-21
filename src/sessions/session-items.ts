@@ -633,7 +633,7 @@ export function createSessionItems(deps: {
 
     visibleItems: (sessionId, principalId, opts) => readItems(sessionId, opts, principalId),
 
-    async visibleItemsMany(sessionIds, principalId, limit) {
+    async visibleItemsMany(sessionIds, principalId, limit, opts) {
       const bySession = new Map<string, Item[]>();
       const uniqueIds = [...new Set(sessionIds)];
       if (!uniqueIds.length || limit <= 0) return bySession;
@@ -649,6 +649,7 @@ export function createSessionItems(deps: {
            CROSS JOIN LATERAL (
              SELECT * FROM items item
               WHERE item.tenant_id = ${TENANT} AND item.session_id = allowed.id
+                ${opts?.transcript ? `AND ${transcriptItemPredicate("item")}` : ""}
               ORDER BY item.seq DESC
               LIMIT $3
            ) i
