@@ -208,8 +208,14 @@ inspect and back up both copies before retrying. The provider refuses to serve,
 replace or delete unmigrated legacy apps. Other providers can still start.
 Refresh `sandbox/skills/render-platform/SKILL.md` in the deployment directory.
 After migration, rolling back to a pre-Sandbox release is not supported.
-The CLI still accepts `render.appRegion` for compatibility; sandbox placement
-follows the workspace sandbox group, not this legacy Web Service setting.
+Remove `render.appRegion` from existing config before running the new CLI.
+The workspace sandbox group determines app placement.
+
+Failed starts report the last 4,000 bytes of output with secrets masked, the
+same diagnostic budget as other app providers. This is an excerpt, not an
+archive. Sending an entire app-controlled log through the error reporter can
+exhaust the redactor's stack (reproduced with a 16 MiB line). Send logs to a
+separate sink if you need the full history after a sandbox is removed.
 
 Routine operations:
 

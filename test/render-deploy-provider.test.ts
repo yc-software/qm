@@ -24,6 +24,7 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
   let gatewayUnavailable = false;
   let denySharedFilesystems = false;
   let ingressWakes = true;
+  let missProbe = false;
   let interruptCreate: false | "afterOnCreated" | "beforeOnCreated" = "afterOnCreated";
   const startupLog = `first startup line\n${"x".repeat(4500)}\nfailed candidate: source-token\n`;
   let onStart = async () => {};
@@ -147,6 +148,10 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
     fetchImpl: async (input) => {
       const url = new URL(String(input));
       assert.equal(url.pathname, "/__qm_ready");
+      if (missProbe) {
+        missProbe = false;
+        return new Response(null, { status: 503 });
+      }
       const entry = live.get(url.hostname);
       const box = entry ? fake.sandboxes.get(entry.id) : undefined;
       if (entry && box?.status === "suspended" && ingressWakes) box.status = "running";
@@ -214,6 +219,9 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
     sharedFilesystems: [{ name: `qm-app-${app.id}`, mountPath: "/data" }],
   });
   const id = (await store.get(app.id))!.sandboxId!;
+  missProbe = true;
+  assert.equal((await provider.apply(app, v1)).host, original.host);
+  assert.equal((await store.get(app.id))!.sandboxId, id);
   await fake.client.writeFileBytes(id, "/data/persisted.txt", Buffer.from("shared-data"));
   await fake.client.writeFileBytes(id, "/root/current.log", Buffer.from("v1 live output"));
   const v2 = { ...v1, version: 2, commit: "b".repeat(40), env: { APP_VALUE: "retained" } };

@@ -544,9 +544,6 @@ function serviceEnv(
     {
       ...connections,
       coreUrl: core ? renderInternalUrl(core) : "http://127.0.0.1:8080",
-      projectId: state.projectId,
-      environmentId: state.environmentId,
-      minioServiceId: state.services.minio?.id,
     },
     workload.plugin,
   );
@@ -671,17 +668,8 @@ export function renderConfigErrors(
   for (const key of [...Object.keys(managed), ...derived]) {
     if (config.secretEnv?.core?.[key]) add(`Render derives core ${key}; remove its secretEnv entry`);
   }
-  for (const key of [
-    "RENDER_DEPLOY_REPO",
-    "RENDER_DEPLOY_BRANCH",
-    "GIT_SHA",
-    "RENDER_PROJECT_ID",
-    "RENDER_ENVIRONMENT_ID",
-    "RENDER_MINIO_SERVICE_ID",
-  ]) {
-    if (config.env.core?.[key] !== undefined || config.secretEnv?.core?.[key] !== undefined)
-      add(`Render derives core ${key}; remove its env or secretEnv entry`);
-  }
+  if (config.env.core?.GIT_SHA !== undefined || config.secretEnv?.core?.GIT_SHA !== undefined)
+    add("Render derives core GIT_SHA; remove its env or secretEnv entry");
   for (const key of [...Object.keys(renderStorageEnv()), ...renderMinioSecretNames]) {
     if (config.env.core?.[key] !== undefined || config.secretEnv?.core?.[key] !== undefined)
       add(`Render manages core ${key}; remove its env or secretEnv entry`);

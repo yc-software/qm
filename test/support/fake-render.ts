@@ -338,13 +338,11 @@ export function createFakeRender() {
       }
       return { ...snapshot };
     },
-    async findSnapshot(name) {
-      const match = [...snapshots.values()]
-        .filter((snapshot) => snapshot.status === "available" && snapshotSources.get(snapshot.id)?.name === name)
-        .sort(
-          (a, b) => (snapshotSources.get(b.id)?.requestedAtMs ?? 0) - (snapshotSources.get(a.id)?.requestedAtMs ?? 0),
-        )[0];
-      return match ? { ...match } : null;
+    async listSnapshots(prefix) {
+      return [...snapshots.values()].flatMap((snapshot) => {
+        const name = snapshotSources.get(snapshot.id)?.name;
+        return snapshot.status === "available" && name?.startsWith(prefix) ? [{ ...snapshot, name }] : [];
+      });
     },
     async getSnapshot(snapshot) {
       const value = snapshots.get(snapshot.id);

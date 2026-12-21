@@ -25,7 +25,6 @@ const GATEWAY_TOKEN_TTL_MS = 30 * 60_000;
 const GATEWAY_TOKEN_STEP_MS = 10 * 60_000;
 const STARTUP_LOG_BYTES = 4_000;
 const CLEANUP_TIMEOUT_MS = 30_000;
-const INGRESS_WAKE_PROBE_MS = 60_000;
 const FAST_PROBE_TIMEOUT_MS = 3_000;
 const RUNNING_PROBE_GRACE_MS = 15_000;
 const RESOLVE_CACHE_MS_DEFAULT = 15_000;
@@ -110,8 +109,6 @@ const PERMISSION_MESSAGE =
 const permissionFailure = (error: unknown) =>
   forbidden(error) ? new Error(`${PERMISSION_MESSAGE} (${errMessage(error)})`, { cause: error }) : error;
 const remainingSignal = (deadline: number) => AbortSignal.timeout(Math.max(1, deadline - Date.now()));
-const wakeProbeSignal = (deadline: number) =>
-  AbortSignal.timeout(Math.max(1, Math.min(INGRESS_WAKE_PROBE_MS, deadline - Date.now())));
 const nextDelay = (current: number) => Math.min(MAX_POLL_INTERVAL_MS, Math.max(1, current * 2));
 
 function parseReloadFailure(stdout: string, stderr: string, exitCode: number): { error: string; logExcerpt?: string } {
@@ -245,19 +242,16 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
     }
   }
 
-  async function resolveAfterProbe(
-    app: PublishedApp,
-    sandboxId: string,
-    address: DeployEndpoint,
-    nonce: string,
-    readinessFailure: Error,
-    deadline: number,
-    initialSandbox?: Awaited<ReturnType<RenderClient["get"]>>,
-  ): Promise<DeployEndpoint | null> {
-    let prefetched = initialSandbox;
+  async function resolve(app: PublishedApp, record: StoredRenderDeploy): Promise<DeployEndpoint | null> {
+    const { sandboxId, host, runtime } = record;
+    if (!sandboxId || !host || !runtime) return null;
+    const { nonce } = runtime;
+    const deadline = Date.now() + wakeTimeout;
+    const address = renderAppEndpoint(host, record.token);
+    const readinessFailure = await probe(address, nonce);
+    if (!readinessFailure) return address;
     for (let waitMs = pause; ; waitMs = nextDelay(waitMs)) {
-      const sandbox = prefetched !== undefined ? prefetched : await client.get(sandboxId);
-      prefetched = undefined;
+      const sandbox = await client.get(sandboxId);
       if (!sandbox || sandbox.status === "terminated" || sandbox.status === "errored") {
         reportFailure(
           "Replace unavailable Render app",
@@ -293,19 +287,6 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
       if (Date.now() >= deadline) throw new Error(`Render app ${sandboxId} is still ${sandbox.status}`);
       await sleep(Math.min(waitMs, Math.max(1, deadline - Date.now())));
     }
-  }
-
-  async function resolve(
-    app: PublishedApp,
-    record: StoredRenderDeploy,
-    deadline = Date.now() + wakeTimeout,
-  ): Promise<DeployEndpoint | null> {
-    const { sandboxId, host, runtime } = record;
-    if (!sandboxId || !host || !runtime) return null;
-    const address = renderAppEndpoint(host, record.token);
-    const readinessFailure = await probe(address, runtime.nonce, wakeProbeSignal(deadline));
-    if (!readinessFailure) return address;
-    return resolveAfterProbe(app, sandboxId, address, runtime.nonce, readinessFailure, deadline);
   }
 
   function inactiveRecord(appId: string, previous: StoredRenderDeploy | null, suspended = true): StoredRenderDeploy {
@@ -351,40 +332,11 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
       record.runtime?.digest === digest &&
       record.runtime.envDigest === envDigest
     ) {
-      const currentAddress = renderAppEndpoint(record.host, record.token);
-      const deadline = Date.now() + wakeTimeout;
-      const probeFailure = await probe(currentAddress, record.runtime.nonce, wakeProbeSignal(deadline));
-      if (!probeFailure) {
+      const currentAddress = await resolve(app, record);
+      if (currentAddress) {
         if (resolveCacheMs > 0) readyCache.set(record.runtime.nonce, true);
         return currentAddress;
       }
-      const sandbox = await client.get(record.sandboxId);
-      if (
-        sandbox &&
-        (sandbox.status === "suspended" ||
-          sandbox.status === "suspending" ||
-          sandbox.status === "resuming" ||
-          sandbox.status === "creating")
-      ) {
-        const woke = await resolveAfterProbe(
-          app,
-          record.sandboxId,
-          currentAddress,
-          record.runtime.nonce,
-          probeFailure,
-          deadline,
-          sandbox,
-        );
-        if (woke) {
-          if (resolveCacheMs > 0) readyCache.set(record.runtime.nonce, true);
-          return woke;
-        }
-      }
-      reportFailure(
-        "Replace unhealthy Render app",
-        new Error(`Sandbox ${record.sandboxId} is ${sandbox?.status ?? "missing"}`, { cause: probeFailure }),
-        app.id,
-      );
       unhealthySandbox = true;
     }
     const artifact = await opts.artifacts.prepare(app, version);

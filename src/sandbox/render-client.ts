@@ -113,8 +113,7 @@ export interface RenderClient {
   writeFileBytes(sandboxId: string, absPath: string, data: Uint8Array): Promise<void>;
   writeTarBytes(sandboxId: string, absDir: string, archive: Uint8Array, signal?: AbortSignal): Promise<void>;
   createSnapshot(sandboxId: string, name: string, kind: SandboxSnapshotKind): Promise<RenderSnapshot>;
-  findSnapshot(name: string): Promise<RenderSnapshot | null>;
-  listSnapshots?(namePrefix?: string): Promise<Array<RenderSnapshot & { name: string }>>;
+  listSnapshots(namePrefix: string): Promise<Array<RenderSnapshot & { name: string }>>;
   getSnapshot(snapshot: RenderSnapshot): Promise<RenderSnapshot>;
   waitSnapshot(snapshot: RenderSnapshot): Promise<RenderSnapshot>;
   deleteSnapshot(snapshot: RenderSnapshot): Promise<void>;
@@ -149,7 +148,6 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
   });
   const listAll = async <T extends { cursor: string }>(
     page: (after: { cursor?: string }) => Promise<T[]>,
-    stop?: (entries: T[]) => boolean,
   ): Promise<T[]> => {
     const listed: T[] = [];
     for (let cursor: string | undefined; ;) {
@@ -159,7 +157,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
         timeoutMs: CONTROL_TIMEOUT_MS,
       });
       listed.push(...entries);
-      if (entries.length < LIST_PAGE_SIZE || stop?.(entries)) return listed;
+      if (entries.length < LIST_PAGE_SIZE) return listed;
       cursor = entries.at(-1)!.cursor;
     }
   };
@@ -452,15 +450,6 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
         ),
       );
     },
-    async findSnapshot(name) {
-      const sandboxGroupId = await defaultGroupId();
-      const entries = await listAll(
-        (after) => api.snapshots.list({ sandboxGroupId, status: ["available"], limit: LIST_PAGE_SIZE, ...after }),
-        (page) => page.some((entry) => entry.snapshot.name === name),
-      );
-      const match = entries.find((entry) => entry.snapshot.name === name)?.snapshot;
-      return match ? normalizeSnapshot(match) : null;
-    },
     async listSnapshots(namePrefix) {
       const sandboxGroupId = await defaultGroupId();
       const snapshots = await listAll((after) =>
@@ -475,7 +464,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
         .map((entry) => entry.snapshot)
         .filter(
           (snapshot): snapshot is typeof snapshot & { name: string } =>
-            typeof snapshot.name === "string" && (!namePrefix || snapshot.name.startsWith(namePrefix)),
+            typeof snapshot.name === "string" && snapshot.name.startsWith(namePrefix),
         )
         .map((snapshot) => ({ ...normalizeSnapshot(snapshot), name: snapshot.name }));
     },

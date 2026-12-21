@@ -21,6 +21,9 @@ async function readRenderRunnerAssets() {
   const parsedImage = parseRenderSandboxImage(RENDER_RUNNER_BASE_IMAGE);
   const assets = [
     new URL("./render-runner/start.mjs", import.meta.url),
+    new URL("./render-runner/gateway.mjs", import.meta.url),
+    new URL("./render-runner/source.mjs", import.meta.url),
+    new URL("./render-runner/lifecycle.mjs", import.meta.url),
     new URL("./render-runner/prepare.sh", import.meta.url),
   ];
   const root = new URL("./render-runner/", import.meta.url);
@@ -64,7 +67,10 @@ export function createRenderRunnerBuilder(client: RenderClient) {
     }));
   }
 
-  function buildSnapshot(assets: RenderRunnerAssets): Promise<string> {
+  function buildSnapshot(
+    assets: RenderRunnerAssets,
+    superseded: Awaited<ReturnType<RenderClient["listSnapshots"]>>,
+  ): Promise<string> {
     const existing = runnerBuilds.get(assets.snapshotName);
     if (existing) return existing;
     const task = (async () => {
@@ -94,7 +100,17 @@ export function createRenderRunnerBuilder(client: RenderClient) {
         const snapshot = await client.createSnapshot(builder.id, assets.snapshotName, "runtime");
         const ready = await client.waitSnapshot(snapshot);
         cachedSnapshots.set(assets.snapshotName, ready.id);
-        await pruneSupersededSnapshots(assets.snapshotName);
+        for (const snapshot of superseded) {
+          await client
+            .deleteSnapshot(snapshot)
+            .catch(
+              reportFailureAs(
+                "Delete superseded Render runner snapshot",
+                undefined,
+                `${snapshot.name} (${snapshot.id})`,
+              ),
+            );
+        }
         return ready.id;
       } finally {
         await client
@@ -106,30 +122,6 @@ export function createRenderRunnerBuilder(client: RenderClient) {
     });
     runnerBuilds.set(assets.snapshotName, task);
     return task;
-  }
-
-  async function pruneSupersededSnapshots(keepName: string): Promise<void> {
-    if (!client.listSnapshots) return;
-    const existing = await client.listSnapshots(RUNNER_SNAPSHOT_PREFIX).catch(
-      reportFailureAs(
-        "List superseded Render runner snapshots",
-        [] as Array<{
-          id: string;
-          sandboxGroupId: string;
-          status: "creating" | "available" | "failed";
-          name: string;
-        }>,
-        keepName,
-      ),
-    );
-    for (const snapshot of existing) {
-      if (snapshot.name === keepName) continue;
-      await client
-        .deleteSnapshot(snapshot)
-        .catch(
-          reportFailureAs("Delete superseded Render runner snapshot", undefined, `${snapshot.name} (${snapshot.id})`),
-        );
-    }
   }
 
   function assets(): Promise<RenderRunnerAssets> {
@@ -146,12 +138,13 @@ export function createRenderRunnerBuilder(client: RenderClient) {
     return locks.withLock(`render-runner:${current.snapshotName}`, async () => {
       const cached = cachedSnapshots.get(current.snapshotName);
       if (cached) return cached;
-      const existing = await client.findSnapshot(current.snapshotName);
+      const snapshots = await client.listSnapshots(RUNNER_SNAPSHOT_PREFIX);
+      const existing = snapshots.find((snapshot) => snapshot.name === current.snapshotName);
       if (existing) {
         cachedSnapshots.set(current.snapshotName, existing.id);
         return existing.id;
       }
-      return buildSnapshot(current);
+      return buildSnapshot(current, snapshots);
     });
   }
 
