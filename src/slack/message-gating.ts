@@ -76,8 +76,13 @@ export function threadHasBotStake(
   );
 }
 
-export function isBotAuthored(m: { bot_id?: string; bot_profile?: unknown; subtype?: string }): boolean {
-  return Boolean(m.bot_id || m.bot_profile || m.subtype === "bot_message");
+export function isBotAuthored(m: {
+  app_id?: string;
+  bot_id?: string;
+  bot_profile?: unknown;
+  subtype?: string;
+}): boolean {
+  return Boolean(m.app_id || m.bot_id || m.bot_profile || m.subtype === "bot_message");
 }
 
 export function shouldProcessMessage(
