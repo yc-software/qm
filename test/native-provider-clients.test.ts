@@ -314,7 +314,7 @@ test("Modal creates sandboxes with a real reservation, an idle backstop, tags an
   assert.deepEqual(modalCreateParams[1], {
     timeoutMs: 24 * 3600_000,
     idleTimeoutMs: 6 * 3600_000 + 1000,
-    cpu: 1,
+    cpu: 2,
     memoryMiB: 8192,
     regions: ["us-west-2"],
     outboundDomainAllowlist: ["egress.example.com"],
