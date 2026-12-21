@@ -130,6 +130,7 @@ final class VoiceQAUITests: XCTestCase {
       if !shotQuestion && sent >= 15 {
         shotQuestion = true
         shot("03-question-answered-by-voice")
+        _ = control("burst/03-handoff-during-call/24")
       }
       if replay == "done" || replay == "aborted" { break }
       if sent == 0 && labelled("Conversation ended").exists {
@@ -170,9 +171,16 @@ final class VoiceQAUITests: XCTestCase {
     Thread.sleep(forTimeInterval: 2)
     shot("05-conversation-list", tree: true)
     let row = labelled("Canberra fun fact")
+    _ = control("burst/06-opening-conversation/8")
     let opened = tapWhenReady(row, 30)
     check("opened the voice conversation", opened)
-    Thread.sleep(forTimeInterval: 4)
+    let opening = Date().addingTimeInterval(8)
+    var sample = 0
+    while Date() < opening {
+      report("opening-\(sample)", texts([question, request]))
+      sample += 1
+      Thread.sleep(forTimeInterval: 0.5)
+    }
     shot("06-conversation", tree: true)
     let bubble = labelled("Thanks. Now ask QM")
     check("conversation shows the hand-off", bubble.waitForExistence(timeout: 20), bubble.label)
@@ -180,6 +188,255 @@ final class VoiceQAUITests: XCTestCase {
       print("VOICE_QA_BUBBLE_LABEL_BEGIN\n\(bubble.label)\nVOICE_QA_BUBBLE_LABEL_END")
     }
     Thread.sleep(forTimeInterval: 2)
-    shot("07-conversation-final")
+    shot("07-conversation-final", tree: true)
+    checkSpoken(expect)
+    checkEcho(expect)
+    checkTyped()
+  }
+
+  let question = "What's the capital of Australia?"
+  let request = "Thanks. Now ask QM to draft a fun fact about Canberra"
+  let echoWords = ["Echo check, first thing said.", "Echo check, second thing said."]
+  let typedWords = ["Typed check, first paragraph.", "Typed check, second paragraph."]
+
+  struct Seen: Codable {
+    let label: String
+    let identifier: String
+    let x: Double
+    let y: Double
+    let width: Double
+    let height: Double
+  }
+
+  struct Layout: Codable {
+    var elements: [Seen] = []
+    var shape = "absent"
+    var gapPoints: Double?
+    var pageRunPoints: Double?
+    var bubbleColor: [Int]?
+    var pageColor: [Int]?
+    var gapColors: [[Int]]?
+    var note = ""
+  }
+
+  func texts(_ needles: [String]) -> [Seen] {
+    guard let root = try? app.snapshot() else { return [] }
+    var found: [Seen] = []
+    var stack: [any XCUIElementSnapshot] = [root]
+    while let node = stack.popLast() {
+      if node.elementType == .staticText, needles.contains(where: { node.label.contains($0) }) {
+        let f = node.frame
+        found.append(
+          Seen(
+            label: node.label, identifier: node.identifier, x: f.minX, y: f.minY, width: f.width,
+            height: f.height))
+      }
+      stack.append(contentsOf: node.children)
+    }
+    return found.sorted { $0.y < $1.y }
+  }
+
+  func rgb(_ image: CGImage, _ x: Double, _ y: Double, _ scale: Double) -> [Int] {
+    let px = Int((x * scale).rounded())
+    let py = Int((y * scale).rounded())
+    guard px >= 0, py >= 0, px < image.width, py < image.height,
+      let one = image.cropping(to: CGRect(x: px, y: py, width: 1, height: 1))
+    else { return [-1, -1, -1] }
+    var data = [UInt8](repeating: 0, count: 4)
+    let drawn = data.withUnsafeMutableBytes { buffer -> Bool in
+      guard
+        let context = CGContext(
+          data: buffer.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+          space: CGColorSpaceCreateDeviceRGB(),
+          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+      else { return false }
+      context.draw(one, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+      return true
+    }
+    return drawn ? [Int(data[0]), Int(data[1]), Int(data[2])] : [-1, -1, -1]
+  }
+
+  func distance(_ a: [Int], _ b: [Int]) -> Int {
+    zip(a, b).map { abs($0 - $1) }.reduce(0, +)
+  }
+
+  func layout(_ words: [String]) -> Layout {
+    var result = Layout()
+    let seen = texts(words)
+    result.elements = seen
+    let first = seen.first { $0.label.contains(words[0]) }
+    let second = seen.last { $0.label.contains(words[1]) }
+    guard let first, let second else {
+      result.shape = seen.isEmpty ? "absent" : "partial"
+      return result
+    }
+    if first.label.contains(words[1]) && seen.count == 1 {
+      result.shape = first.label.contains("\n") ? "one element, line break in label" : "one element"
+      return result
+    }
+    guard let image = XCUIScreen.main.screenshot().image.cgImage else {
+      result.shape = "two elements, no screenshot"
+      return result
+    }
+    let width = Double((try? app.snapshot().frame.width) ?? 0)
+    let scale = width > 0 ? Double(image.width) / width : 3
+    let top = first.y + first.height
+    let bottom = second.y
+    let column = max(first.x, second.x) + 4
+    let page = rgb(image, 6, (top + bottom) / 2, scale)
+    let bubble = rgb(image, first.x - 7, first.y + first.height / 2, scale)
+    var colors: [[Int]] = []
+    var run = 0
+    var longest = 0
+    var y = top
+    while y < bottom {
+      let color = rgb(image, column, y, scale)
+      colors.append(color)
+      if distance(color, page) < distance(color, bubble) {
+        run += 1
+        longest = max(longest, run)
+      } else {
+        run = 0
+      }
+      y += 1 / scale
+    }
+    result.gapPoints = bottom - top
+    result.pageRunPoints = Double(longest) / scale
+    result.bubbleColor = bubble
+    result.pageColor = page
+    result.gapColors = colors.count > 90 ? Array(colors.prefix(90)) : colors
+    if distance(page, bubble) < 6 {
+      result.shape = "two elements, bubble and page colours too close to tell"
+    } else if Double(longest) / scale >= 3 {
+      result.shape = "two bubbles"
+    } else {
+      result.shape = "one bubble, two paragraphs"
+    }
+    return result
+  }
+
+  @discardableResult
+  func report(_ name: String, _ words: [String]) -> Layout {
+    let found = layout(words)
+    let data = (try? JSONEncoder().encode(found)) ?? Data()
+    print(
+      "VOICE_QA_LAYOUT \(Date().timeIntervalSince1970) \(name) \(String(decoding: data, as: UTF8.self))"
+    )
+    return found
+  }
+
+  func report(_ name: String, _ seen: [Seen]) {
+    let data = (try? JSONEncoder().encode(seen)) ?? Data()
+    print(
+      "VOICE_QA_ELEMENTS \(Date().timeIntervalSince1970) \(name) \(String(decoding: data, as: UTF8.self))"
+    )
+  }
+
+  var expect: [String: String] {
+    (try? JSONSerialization.jsonObject(with: Data(control("expect").utf8))) as? [String: String]
+      ?? [:]
+  }
+
+  func checkSpoken(_ expect: [String: String]) {
+    let found = report("spoken-request", [question, request])
+    if expect["app"] == "pr" && expect["fixture"] == "recorded" {
+      check(
+        "spoken request: two elements, one per utterance",
+        found.elements.count == 2 && found.elements[0].label == question
+          && found.elements[1].label == request, "\(found.elements.map(\.label))")
+      check(
+        "spoken request: drawn as two bubbles (pixels between them are page)",
+        found.shape == "two bubbles", found.shape)
+    } else {
+      check(
+        "spoken request: one element holding both on one line",
+        found.shape == "one element", "\(found.shape) \(found.elements.map(\.label))")
+    }
+  }
+
+  func checkEcho(_ expect: [String: String]) {
+    _ = control("slow/40/10")
+    _ = control("hold/6/12")
+    _ = control("burst/08-echo/14")
+    mark("inject spoken turn")
+    let injected = control("inject")
+    check(
+      "echo: injected spoken turn accepted", injected.contains("runId"),
+      String(injected.prefix(300)))
+    var shapes: [String] = []
+    var appeared = false
+    let live = Date().addingTimeInterval(10)
+    var n = 0
+    while Date() < live {
+      let found = report("echo-live-\(n)", echoWords)
+      shapes.append(found.shape)
+      appeared = appeared || found.shape != "absent"
+      n += 1
+      Thread.sleep(forTimeInterval: 0.3)
+    }
+    mark("echo: reopen the conversation")
+    _ = control("hold/6/10")
+    _ = tapWhenReady(app.buttons["New chat"].firstMatch, 10)
+    Thread.sleep(forTimeInterval: 1.5)
+    _ = control("burst/09-echo-reopen/14")
+    _ = tapWhenReady(app.buttons["Conversations"].firstMatch, 10)
+    Thread.sleep(forTimeInterval: 1)
+    _ = tapWhenReady(labelled("Canberra fun fact"), 20)
+    let reopen = Date().addingTimeInterval(14)
+    n = 0
+    while Date() < reopen {
+      let found = report("echo-reopen-\(n)", echoWords)
+      shapes.append(found.shape)
+      appeared = appeared || found.shape != "absent"
+      n += 1
+      Thread.sleep(forTimeInterval: 0.3)
+    }
+    shot("10-echo-after", tree: true)
+    let final = report("echo-final", echoWords)
+    print("VOICE_QA_ECHO_SHAPES \(shapes)")
+    check("echo: injected words appeared", appeared, "\(Set(shapes))")
+    if expect["app"] == "pr" {
+      check("echo: final shape is two bubbles", final.shape == "two bubbles", final.shape)
+      check(
+        "echo: never one bubble with two paragraphs",
+        !shapes.contains("one bubble, two paragraphs"), "\(Set(shapes))")
+    } else {
+      check(
+        "echo: final shape is one bubble, two paragraphs",
+        final.shape == "one bubble, two paragraphs", final.shape)
+    }
+  }
+
+  func checkTyped() {
+    let quiet = Date().addingTimeInterval(60)
+    while Date() < quiet, (status()["runs_done"] as? Int ?? 0) < 2 {
+      Thread.sleep(forTimeInterval: 1)
+    }
+    Thread.sleep(forTimeInterval: 2)
+    let placeholder = app.staticTexts["Message QM"].firstMatch
+    let field = app.textViews.allElementsBoundByIndex.last
+    if placeholder.exists {
+      placeholder.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    } else {
+      field?.tap()
+    }
+    Thread.sleep(forTimeInterval: 1)
+    app.typeText(typedWords.joined(separator: "\n\n"))
+    shot("11-typed-draft")
+    let send = app.buttons["Send message"].firstMatch
+    let sent = tapWhenReady(send, 10)
+    check("typed: sent from the composer", sent)
+    let typedSeen = Date().addingTimeInterval(20)
+    var found = Layout()
+    while Date() < typedSeen {
+      found = layout(typedWords)
+      if found.shape != "absent" && found.shape != "partial" { break }
+      Thread.sleep(forTimeInterval: 0.5)
+    }
+    Thread.sleep(forTimeInterval: 3)
+    found = report("typed", typedWords)
+    shot("12-typed", tree: true)
+    check(
+      "typed: one bubble, two paragraphs", found.shape == "one bubble, two paragraphs", found.shape)
   }
 }

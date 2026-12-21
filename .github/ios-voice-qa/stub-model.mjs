@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 
 const PORT = Number(process.env.STUB_PORT || 8951);
 const LOG = process.env.STUB_LOG || "/tmp/stub-model.log";
@@ -7,6 +7,15 @@ const REPLY =
   "Fun fact: Canberra was designed by Walter Burley Griffin and Marion Mahony Griffin after an international competition.";
 const log = (...a) => appendFileSync(LOG, new Date().toISOString() + " " + a.join(" ") + "\n");
 let n = 0;
+const SLOW_FILE = "/tmp/voiceqa-slow";
+function slowMs() {
+  try {
+    const [until, seconds] = readFileSync(SLOW_FILE, "utf8").trim().split(/\s+/).map(Number);
+    return Date.now() / 1000 < until ? seconds * 1000 : 0;
+  } catch {
+    return 0;
+  }
+}
 
 const frame = (e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`;
 function stream(text) {
@@ -81,7 +90,11 @@ createServer((req, res) => {
         }),
       );
     }
-    res.writeHead(200, { "content-type": "text/event-stream" });
-    res.end(stream(text));
+    const delay = tools ? slowMs() : 0;
+    if (delay) log("holding the reply", delay, "ms");
+    setTimeout(() => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(stream(text));
+    }, delay);
   });
 }).listen(PORT, "127.0.0.1", () => log("stub listening", PORT));

@@ -4,9 +4,32 @@ import sys
 import time
 
 LISTEN, TARGET, LOG = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
-WATCH = ("/api/turn", "/api/voice")
+WATCH = ("/api/turn", "/api/voice", "/api/runs", "/api/sessions/")
 OUT = open(LOG, "a", buffering=1)
+HOLD_FILE = "/tmp/voiceqa-hold"
 count = 0
+
+
+def transcript_fetch(data):
+    line = data.split(b"\r\n", 1)[0]
+    parts = line.split(b" ")
+    if len(parts) < 2 or parts[0] != b"GET":
+        return None
+    path = parts[1].decode("latin-1")
+    segments = path.split("?")[0].split("/")
+    if len(segments) == 4 and segments[1:3] == ["api", "sessions"] and len(segments[3]) == 36:
+        return path
+    return None
+
+
+def hold_for(path):
+    try:
+        until, seconds = open(HOLD_FILE).read().split()
+    except (OSError, ValueError):
+        return 0
+    if time.time() > float(until):
+        return 0
+    return float(seconds)
 
 
 def record(conn, head, body):
@@ -32,6 +55,12 @@ async def pipe(reader, writer, conn=None):
             data = await reader.read(65536)
             if not data:
                 break
+            held = transcript_fetch(data) if parsing else None
+            if held and hold_for(held):
+                seconds = hold_for(held)
+                OUT.write(json.dumps(dict(t=round(time.time(), 3), conn=conn, held=held, seconds=seconds)) + "\n")
+                await asyncio.sleep(seconds)
+                OUT.write(json.dumps(dict(t=round(time.time(), 3), conn=conn, released=held)) + "\n")
             writer.write(data)
             await writer.drain()
             if not parsing:

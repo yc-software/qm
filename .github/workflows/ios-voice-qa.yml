@@ -27,6 +27,7 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Tree before the run
         run: |
           mkdir -p "$RUNNER_TEMP/qa"
@@ -50,14 +51,15 @@ jobs:
           QA_PYTHON: ${{ runner.temp }}/venv/bin/python
         run: |
           xcodebuild -version
-          python3 .github/ios-voice-qa/run.py "$RUNNER_TEMP/qa" "${{ matrix.app }}" "${{ matrix.fixture }}" || true
-          cat "$RUNNER_TEMP/qa/run.log" || true
-          cat "$RUNNER_TEMP/qa/checks.json" || true
-          cat "$RUNNER_TEMP/qa/api-turn-requests.json" || true
-          cat "$RUNNER_TEMP/qa/db.txt" || true
-          grep -hE "error:|Test Case .*(passed|failed)|\*\* TEST" "$RUNNER_TEMP"/qa/uitest.log | head -40 || true
-          grep -hE "error:" "$RUNNER_TEMP"/qa/build.log | head -40 || true
-          ls -la "$RUNNER_TEMP/qa" "$RUNNER_TEMP/qa/shots" || true
+          python3 .github/ios-voice-qa/run.py "$RUNNER_TEMP/qa" "${{ matrix.app }}" "${{ matrix.fixture }}"
+      - name: Evidence summary
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/qa"
+          for f in verdict.json checks.json api-turn-requests.json db.txt tree-app-build.json injected-turn.json core-log-failure-kinds.json; do echo "== $f"; cat "$f" 2>/dev/null || echo "(missing)"; echo; done
+          grep -hE "error:|Test Case .*(passed|failed)|\*\* TEST" uitest.log 2>/dev/null | head -40 || true
+          grep -hE "error:" build.log 2>/dev/null | head -60 || true
+          cat run.log 2>/dev/null || true
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
