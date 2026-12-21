@@ -1,3 +1,4 @@
+import { channelPair, publicRoom, seedMembers, storeChannels, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -23,6 +24,7 @@ import {
   setMemberBrains,
 } from "../src/memory/registry.ts";
 import type { DropResolution } from "../src/triggers/keychain-ask.ts";
+import { sharedChatScope } from "../src/sessions/shared-chat.ts";
 import { scopeId, personalScope } from "../src/types.ts";
 import { signedRequestHeaders } from "../plugins/chassis/src/source-auth-sign.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
@@ -168,28 +170,46 @@ async function setup(
   return { base, built, change, mint, self, browserMint, servedSecret };
 }
 
-test("an org admin's brain link saves the client secret core-only, from a project whose members change and from a DM", async (t) => {
+test("an org admin's brain link saves the client secret core-only, from a shared chat whose members change and from a DM", async (t) => {
   const { built, mint, servedSecret } = await setup(t);
-  await built.app.upsertDirectory([
-    { principalId: "admin-alice", displayName: "Alice", type: "internal" },
-    { principalId: "member-bob", displayName: "Bob", type: "internal" },
+  await seedMembers(built.app, [
+    testMember("admin-alice", "Alice"),
+    testMember("member-bob", "Bob"),
+    testMember("member-carol", "Carol"),
   ]);
-  const project = await built.app.createProject("admin-alice", "Brain setup");
-  assert.ok(project);
-  const scopeVersion = await built.projects.version(project.scopeId.slice("group:".length));
-  const fromProject = await mint(
+  const spawned = await built.app.spawnSession("admin-alice", { scopeId: personalScope("admin-alice") });
+  assert.ok(spawned);
+  assert.equal(
+    (await built.app.addSessionParticipants(tenant, spawned.session.id, "admin-alice", ["member-bob"], ["member-bob"]))
+      .status,
+    "ok",
+  );
+  const chatScope = sharedChatScope(spawned.session.threadRef);
+  const scopeVersion = await built.sharedChats.directory.version(spawned.session.threadRef);
+  const fromShared = await mint(
     "admin-alice",
     { memoryBrain: "acme-personal", purpose: "connect Acme personal memory" },
-    project.scopeId,
+    chatScope,
     scopeVersion ? { scopeVersion } : {},
   );
-  assert.equal(fromProject.status, 200);
-  const form = await fromProject.form();
+  assert.equal(fromShared.status, 200);
+  const form = await fromShared.form();
   assert.equal(form.status, 200);
   assert.match(form.text, /Acme personal memory at https:\/\/brain\.acme\.example\/mcp<\/strong>/);
   assert.match(form.text, /every member&#39;s personal memory/);
-  assert.equal((await built.app.addProjectMember(project.id, "admin-alice", "member-bob")).status, "ok");
-  const saved = await fromProject.redeem("brain-secret-one");
+  assert.equal(
+    (
+      await built.app.addSessionParticipants(
+        tenant,
+        spawned.session.id,
+        "admin-alice",
+        ["member-carol"],
+        ["member-carol"],
+      )
+    ).status,
+    "ok",
+  );
+  const saved = await fromShared.redeem("brain-secret-one");
   assert.equal(saved.status, 200);
   assert.deepEqual(JSON.parse(saved.text), { ok: true, brain: "acme-personal" });
   assert.equal(await servedSecret(), "brain-secret-one");
@@ -210,7 +230,7 @@ test("an org admin's brain link saves the client secret core-only, from a projec
 
 test("a brain link has its own link audience, so a core without brain links refuses it instead of saving the secret into a keychain", async (t) => {
   const { built, mint, servedSecret } = await setup(t);
-  await built.app.upsertDirectory([{ principalId: "admin-alice", displayName: "Alice", type: "internal" }]);
+  await seedMembers(built.app, [testMember("admin-alice", "Alice")]);
   const link = await mint("admin-alice", { memoryBrain: "acme-personal", purpose: "connect Acme personal memory" });
   assert.equal(link.status, 200);
   const claims = await verifyCapabilityToken(link.token, SECRET);
@@ -288,10 +308,7 @@ test("an unfilled brain link is never a pending sibling of a keychain drop in th
       fired?.();
     },
   });
-  await built.directory.replaceChannels(
-    [{ channelId: "C1", name: "drops", isPrivate: false }],
-    [{ channelId: "C1", principalId: "admin-alice" }],
-  );
+  await storeChannels(built.directory, [publicRoom("C1", "drops")], [channelPair("C1", "admin-alice")]);
   const channel = scopeId("channel", "C1");
   const brainLink = await mint("admin-alice", { memoryBrain: "acme-personal", purpose: "p" }, channel);
   assert.equal(brainLink.status, 200);

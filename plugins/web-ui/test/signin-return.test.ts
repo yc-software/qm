@@ -3,7 +3,7 @@ import { afterEach, test } from "node:test";
 import { JSDOM } from "jsdom";
 import { getClient } from "@sentry/browser";
 import { initializeBrowserErrors, stopBrowserErrors } from "../src/browser-errors.ts";
-import { webFetch } from "../src/core-bridge.ts";
+import { webFetch } from "../src/core-fetch.ts";
 import { currentInAppLocation, SIGNIN_REQUIRED_EVENT, signinRedirect } from "../src/signin-return.ts";
 
 const location = {

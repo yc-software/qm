@@ -48,6 +48,7 @@ export function createAppMethods(
   | "setAppEmbedAncestors"
   | "setAppThumbnail"
   | "appThumbnail"
+  | "canSetAppPublic"
   | "setAppPublic"
   | "setAppConnectors"
   | "ensureSeededApp"
@@ -169,7 +170,6 @@ export function createAppMethods(
       const grantee = await appShareScope(personalScope(email), "read");
       const publishedApp = await deps.deploy.getApp(idOrName);
       if (!publishedApp) throw new DeployAccessError("not_found", `no such app: ${idOrName}`);
-      await deps.deploy.assertAppOwner(publishedApp, actor);
       return invitationLock.withLock(`deployment-invite:${publishedApp.id}:${email}`, async () => {
         const previous = await deps.deploy.appGrantees(publishedApp.id);
         const alreadyShared = previous.some((g) => g.scope === grantee);
@@ -280,6 +280,9 @@ export function createAppMethods(
     appThumbnail(id) {
       return deps.deploy.appThumbnail(id);
     },
+    canSetAppPublic(idOrName, actor) {
+      return deps.deploy.canSetAppPublic(idOrName, actor);
+    },
     setAppPublic(idOrName, isPublic, actor) {
       return deps.deploy.setAppPublic(idOrName, isPublic, actor);
     },
@@ -325,12 +328,12 @@ export function createAppMethods(
     },
     async runAppGitPush(id, actor, runReceivePack, scope) {
       const parsed = scope?.scopeId ? parseScopeId(scope.scopeId) : null;
-      const projectRef = parsed?.kind === "group" && deps.projects?.recognizes(parsed.ref) ? parsed.ref : null;
-      if (!projectRef) return deps.deploy.pushGit(id, runReceivePack, actor);
+      const groupRef = parsed?.kind === "group" && deps.managedGroups.recognizes(parsed.ref) ? parsed.ref : null;
+      if (!groupRef) return deps.deploy.pushGit(id, runReceivePack, actor);
       return deps.deploy.pushGit(
         id,
         async () => {
-          const fenced = await deps.projects!.withVersion(projectRef, scope!.scopeVersion, runReceivePack);
+          const fenced = await deps.managedGroups.withVersion(groupRef, scope!.scopeVersion, runReceivePack);
           return fenced ?? { result: null as Awaited<ReturnType<typeof runReceivePack>>["result"], ok: false };
         },
         actor,
@@ -379,12 +382,11 @@ export function createAppMethods(
     async listEnvironments() {
       if (!deps.environments) return [];
       const envs = await deps.environments.list();
-      return Promise.all(
-        envs.map(async (environment) => ({
-          environment,
-          attachments: await deps.environments!.attachmentsFor(environment.id),
-        })),
-      );
+      const attachments = await deps.environments.attachmentsOf(envs.map((e) => e.id));
+      return envs.map((environment) => ({
+        environment,
+        attachments: attachments.filter((a) => a.environmentId === environment.id),
+      }));
     },
     async createEnvironment(input) {
       if (!deps.environments) throw new Error("environments not wired");
@@ -404,7 +406,7 @@ export function createAppMethods(
     },
     resolveEnvironmentByName(name) {
       if (!deps.environments) return Promise.resolve(null);
-      return deps.environments.list().then((envs) => envs.find((e) => e.name === name) ?? null);
+      return deps.environments.list(name).then((envs) => envs[0] ?? null);
     },
     async attachScope(input) {
       if (!deps.environments) throw new Error("environments not wired");

@@ -1,3 +1,13 @@
+import {
+  channelPair,
+  groupPair,
+  privateRoom,
+  publicRoom,
+  seedChannels,
+  seedGroups,
+  seedMembers,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../plugins/chassis/src/portal-identity.ts";
 import "./support/auto-fake-sprites.ts";
 
@@ -11,13 +21,18 @@ import { createServer } from "../src/api/server.ts";
 import { buildApp, testCore, takeSignals } from "./support/build-app.ts";
 import { signedHeaders } from "../plugins/chassis/src/core-client.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
-import type { Principal, TurnRequest, TurnResult } from "../src/types.ts";
-import { scopeId } from "../src/types.ts";
+import type { PendingApprovalRecord, Principal, TurnRequest, TurnRequestFields, TurnResult } from "../src/types.ts";
+import { slackSurfaceOrigin } from "../src/surfaces/slack/adapter.ts";
+import { personalScope, scopeId } from "../src/types.ts";
+import { sharedChatScope } from "../src/sessions/shared-chat.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { testConfig } from "./support/test-config.ts";
 import { configureCommandRules } from "./support/command-rules.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
+import { VOICE_PROMPTS as P } from "../plugins/chassis/src/voice-prompts.ts";
+import type { InputExtra, NonWebInput, NonWebTurn } from "./support/turn-extra.ts";
 
 const SECRET = "core-signing-secret".repeat(3);
 
@@ -40,7 +55,7 @@ after(async () => {
 });
 
 const actor: Principal = { id: "internal:U1", type: "internal" };
-function request(text: string, threadRef = "t-signal"): OrchestratorInput {
+function request(text: string, threadRef = "t-signal"): NonWebInput {
   return {
     modelAccount: "company",
     actor,
@@ -82,7 +97,7 @@ test("core route: signals for a pending run are accepted (abort, steer)", async 
   }
 });
 
-function steererRequest(externalId: string, threadRef: string, text: string, displayName?: string): TurnRequest {
+function steererRequest(externalId: string, threadRef: string, text: string, displayName?: string): NonWebTurn {
   return {
     surface: "web",
     actor: { externalId, ...(displayName ? { displayName } : {}) },
@@ -150,14 +165,12 @@ test("core route: a bare steer without a ts gets one minted so agents persist it
 });
 
 test("signalRun carries a bare steer from a shared-scope viewer who is not the run's owner as theirs", async () => {
-  await built.app.upsertChannels(
-    [{ channelId: "C-STEER", name: "steer-room", isPrivate: true }],
-    [
-      { channelId: "C-STEER", principalId: "steer-owner" },
-      { channelId: "C-STEER", principalId: "steer-member" },
-    ],
+  await seedChannels(
+    built.app,
+    [privateRoom("C-STEER", "steer-room")],
+    [channelPair("C-STEER", "steer-owner"), channelPair("C-STEER", "steer-member")],
   );
-  await built.app.upsertDirectory([{ principalId: "steer-member", displayName: "Steer Member", type: "internal" }]);
+  await seedMembers(built.app, [testMember("steer-member", "Steer Member")]);
   const threadRef = "shared-steer:C-STEER";
   const owner = { id: "steer-owner", type: "internal" as const };
   const { run } = await built.runs.enqueue({
@@ -177,7 +190,7 @@ test("signalRun carries a bare steer from a shared-scope viewer who is not the r
   });
   const session = await built.sessions.getOrCreateByThread(threadRef, "channel", "channel:C-STEER", "C-STEER", "web");
   await built.sessions.addParticipant(session.id, "steer-member");
-  const outcome = await built.app.signalRun(run.id, { kind: "steer", text: "try harder" }, "steer-member");
+  const outcome = await built.app.signalRun(testTenant, run.id, { kind: "steer", text: "try harder" }, "steer-member");
   assert.equal(outcome.accepted, true);
   const [signal] = await takeSignals(built.signals, run.id);
   assert.equal(signal?.text, "try harder");
@@ -192,7 +205,7 @@ test("signalRun carries a bare steer from a shared-scope viewer who is not the r
   );
   assert.deepEqual(await built.signals.steerAuthors(run.id), ["steer-member"]);
   assert.ok(signal?.ts);
-  await built.app.signalRun(run.id, { kind: "steer", text: "owner steer" }, "steer-owner");
+  await built.app.signalRun(testTenant, run.id, { kind: "steer", text: "owner steer" }, "steer-owner");
   const [ownerSig] = await takeSignals(built.signals, run.id);
   assert.deepEqual(
     [ownerSig?.request?.actor.externalId, ownerSig?.request?.personaId, ownerSig?.request?.readOnly],
@@ -301,7 +314,7 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
   };
   const replay = (id: string) => built.app.replayOrphanedRunSignals(id);
   const pend = (id: string) => built.signals.pending(id);
-  const enq = (sessionId: string, extra?: Partial<OrchestratorInput>) =>
+  const enq = (sessionId: string, extra?: InputExtra) =>
     built.runs.enqueue({ sessionId, request: { ...request("o", sessionId), ...extra } });
   const steer = (id: string, threadRef: string, text: string) =>
     send(id, { kind: "steer", text, ts: text, request: steererRequest("web-eve", threadRef, text) });
@@ -403,10 +416,8 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
     surface,
     conversation: convOf(sid),
   });
-  let seq = 10;
-  const setMembers = (all: boolean) =>
-    built.app.upsertChannels(ch, all ? both : [both[0]!], Date.now() + (seq += 10), [cid]);
-  const live = async (sid: string, extra?: Partial<OrchestratorInput>) => {
+  const setMembers = async (all: boolean) => await seedChannels(built.app, ch, all ? both : [both[0]!]);
+  const live = async (sid: string, extra?: InputExtra) => {
     const { run } = await enq(sid, extra);
     return { run, token: (await built.runs.claimById(run.id, "test-worker", 5_000))!.leaseToken! };
   };
@@ -437,9 +448,9 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
         return inserted;
       }
       if (mode !== "replayed") await setMembers(false);
-      await done(race, "owner secret");
       if (mode.startsWith("occ-"))
         built.app.turn = async () => ({ status: "refused", reason: "occ", refusalKind: "project_version_changed" });
+      await done(race, "owner secret");
       await replay(raceRun.id);
       return inserted;
     };
@@ -468,7 +479,10 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
         "occ-sig": { accepted: false, reason: "terminal", replayed: true },
         "sig-refused": { accepted: false, reason: "terminal" },
       } as const;
-      assert.deepEqual(await built.app.signalRun(raceRun.id, { kind: "steer", text: mode }, "web-eve"), wants[mode]);
+      assert.deepEqual(
+        await built.app.signalRun(testTenant, raceRun.id, { kind: "steer", text: mode }, "web-eve"),
+        wants[mode],
+      );
     }
     built.app.turn = turn;
     assert.equal(sends, 1, mode);
@@ -498,8 +512,8 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
     const inserted = await send(id, sig);
     if (id === apprLive.id) {
       apprSends++;
-      await done(appr);
       built.app.turn = async () => ({ status: "pending_approval", sessionId: apprSession.id });
+      await done(appr);
       await replay(apprLive.id);
       built.app.turn = turn;
     }
@@ -514,7 +528,7 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
 
   built.signals.send = send;
   const origThread = `slack:${cid}:${crypto.randomUUID()}`;
-  await built.app.upsertChannels(ch, both, Date.now() + 30, [cid]);
+  await setMembers(true);
   const { run: origRun } = await enq(origThread, {
     actor: { id: "U1", type: "internal" },
     surface: "slack",
@@ -528,8 +542,8 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
     surfaceTools: true,
     conversation: { ...convOf(origThread), audience: [actor] },
   });
-  await built.app.signalRun(origRun.id, { kind: "steer", text: "from bob" }, "web-eve");
-  await built.app.signalRun(origRun.id, { kind: "steer", text: "from alice" }, "U1");
+  await built.app.signalRun(testTenant, origRun.id, { kind: "steer", text: "from bob" }, "web-eve");
+  await built.app.signalRun(testTenant, origRun.id, { kind: "steer", text: "from alice" }, "U1");
   assert.deepEqual(
     (await pend(origRun.id)).map((r) => [
       r.signal.request?.surfaceOrigin?.author.id,
@@ -554,7 +568,7 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
       conversation: convOf(origThread),
     },
   });
-  await built.app.upsertChannels(ch, [both[0]!], Date.now() + 40, [cid]);
+  await setMembers(false);
   await completeRun(origRun.id, { status: "ok", reply: "private secret" });
   await replay(origRun.id);
   const replayedOrig = await built.runs.inFlightForThread(origThread);
@@ -569,23 +583,33 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
     live(sid, { actor: who, surface, conversation: { ...convOf(sid), audience: [actor] } });
   const qThread = `web:web-eve:${crypto.randomUUID()}`;
   const qLive = await live(qThread, { actor: eve, surface: "web" });
+  for (const source of [{ sessionSenderId: "worker" }, { delegatingRunId: qLive.run.id }, { botActor: true }]) {
+    const { run } = await enq(qThread, { actor: eve, surface: "web", origin: { kind: "human" }, ...source });
+    const move = { kind: "steer" as const, queuedRunId: run.id, request: steererRequest("web-eve", qThread, "o") };
+    assert.equal((await built.app.signalRun(testTenant, qLive.run.id, move, "web-eve")).accepted, false);
+    assert.equal((await built.runs.get(run.id))?.status, "pending");
+    await built.runs.withdraw(run.id);
+  }
   const { run: qPend } = await enq(qThread, { actor: eve, surface: "web", text: "queued retry" });
   const qReq = {
     kind: "steer" as const,
     queuedRunId: qPend.id,
     request: steererRequest("web-eve", qThread, "queued retry"),
   };
-  assert.deepEqual(await built.app.signalRun(qLive.run.id, qReq, "web-eve"), { accepted: true });
+  assert.deepEqual(await built.app.signalRun(testTenant, qLive.run.id, qReq, "web-eve"), { accepted: true });
   await done(qLive);
-  assert.deepEqual(await built.app.signalRun(qLive.run.id, qReq, "web-eve"), {
+  assert.deepEqual(await built.app.signalRun(testTenant, qLive.run.id, qReq, "web-eve"), {
     accepted: false,
     reason: "terminal",
     replayed: true,
   });
-  assert.deepEqual(await built.app.signalRun(qLive.run.id, { kind: "abort", queuedRunId: qPend.id }, "web-eve"), {
-    accepted: false,
-    reason: "terminal",
-  });
+  assert.deepEqual(
+    await built.app.signalRun(testTenant, qLive.run.id, { kind: "abort", queuedRunId: qPend.id }, "web-eve"),
+    {
+      accepted: false,
+      reason: "terminal",
+    },
+  );
 
   await setMembers(true);
   const redelivThread = `slack:${cid}:${crypto.randomUUID()}`;
@@ -779,6 +803,26 @@ test("web: a steer carries a server-built ts and TurnRequest for the signed-in u
   assert.ok(stored?.kind === "human" && /^[0-9a-f]{16}$/.test(stored.id ?? ""), "the steer is stored with its id");
 });
 
+test("web: spoken words reach the model in the voice wrapper and are shown alone", async () => {
+  const threadRef = `web:alice:${crypto.randomUUID()}`;
+  const post = (path: string, body: Record<string, unknown>) =>
+    fetch(`${coreBase}${path}`, asUser("alice", { method: "POST", body: JSON.stringify({ threadRef, ...body }) }));
+  const heard = "Delete my old bots";
+  const { runId } = (await (await post("/api/turn", { text: heard, spoken: true })).json()) as { runId: string };
+  const turn = (await built.runs.get(runId))!.request;
+  assert.deepEqual([turn.text, turn.displayText], [P.request + heard + P.spokenNote, heard]);
+
+  const signalPath = `/api/runs/${encodeURIComponent(runId)}/signal`;
+  await post(signalPath, { kind: "steer", text: "also the tests", spoken: true, remark: true });
+  await post(signalPath, { kind: "steer", text: "typed", remark: true });
+  const [remark, typed] = await takeSignals(built.signals, runId);
+  assert.deepEqual(
+    [remark?.text, remark?.request?.text, remark?.request?.displayText],
+    [P.remark + "also the tests", P.remark + "also the tests", "also the tests"],
+  );
+  assert.deepEqual([typed?.text, typed?.request?.displayText], ["typed", undefined]);
+});
+
 test("web: inbox steering cannot omit or disguise its context to bypass rollout gates", async () => {
   const threadRef = "web:alice:inbox";
   const { run } = await built.runs.enqueue({
@@ -871,26 +915,29 @@ test("web: a steer claiming another user's thread is refused", async () => {
   assert.deepEqual(await built.signals.pending(submit.runId!), []);
 });
 
-test("web: Project roster revisions revoke pending run status, signals, and events", async () => {
-  await built.app.upsertDirectory([
-    { principalId: "project-owner", displayName: "Project Owner", type: "internal" },
-    { principalId: "project-member", displayName: "Project Member", type: "internal" },
-    { principalId: "project-late-member", displayName: "Late Member", type: "internal" },
+test("web: shared-chat roster revisions revoke pending run status, signals, and events", async () => {
+  await seedMembers(built.app, [
+    testMember("chat-owner", "Chat Owner"),
+    testMember("chat-member", "Chat Member"),
+    testMember("chat-late-member", "Late Member"),
   ]);
-  const project = await built.app.createProject("project-owner", "Run access");
-  assert.ok(project);
-  assert.equal((await built.app.addProjectMember(project.id, "project-owner", "project-member")).status, "ok");
+  const chat = (await built.app.spawnSession("chat-owner", { scopeId: personalScope("chat-owner") }))!.session;
+  assert.equal(
+    (await built.app.addSessionParticipants(testTenant, chat.id, "chat-owner", ["chat-member"], ["chat-member"]))
+      .status,
+    "ok",
+  );
 
-  const threadRef = `web:project-owner:${crypto.randomUUID()}`;
+  const threadRef = chat.threadRef;
+  const chatScope = sharedChatScope(threadRef);
   const submitted = await fetch(
     `${coreBase}/api/turn`,
-    asUser("project-owner", {
+    asUser("chat-owner", {
       method: "POST",
       body: JSON.stringify({
-        text: "queued project work",
+        text: "queued shared-chat work",
         threadRef,
-        scopeId: project.scopeId,
-        channelName: project.name,
+        scopeId: chatScope,
       }),
     }),
   );
@@ -900,7 +947,7 @@ test("web: Project roster revisions revoke pending run status, signals, and even
   assert.equal(queued.runToken, undefined);
 
   const discovered = (await (
-    await fetch(`${coreBase}/api/runs/active?threadRef=${encodeURIComponent(threadRef)}`, asUser("project-member"))
+    await fetch(`${coreBase}/api/runs/active?threadRef=${encodeURIComponent(threadRef)}`, asUser("chat-member"))
   ).json()) as { runId?: string | null; runToken?: string };
   assert.equal(
     discovered.runId,
@@ -909,15 +956,26 @@ test("web: Project roster revisions revoke pending run status, signals, and even
   );
   assert.equal(discovered.runToken, undefined);
 
-  assert.equal((await built.app.addProjectMember(project.id, "project-owner", "project-late-member")).status, "ok");
+  assert.equal(
+    (
+      await built.app.addSessionParticipants(
+        testTenant,
+        chat.id,
+        "chat-owner",
+        ["chat-late-member"],
+        ["chat-late-member"],
+      )
+    ).status,
+    "ok",
+  );
   const lateMember = (await (
-    await fetch(`${coreBase}/api/runs/active?threadRef=${encodeURIComponent(threadRef)}`, asUser("project-late-member"))
+    await fetch(`${coreBase}/api/runs/active?threadRef=${encodeURIComponent(threadRef)}`, asUser("chat-late-member"))
   ).json()) as { runId?: string | null };
-  assert.equal(lateMember.runId, null, "joining a Project does not reveal a turn from the prior roster");
+  assert.equal(lateMember.runId, null, "joining a shared chat does not reveal a turn from the prior roster");
   assert.equal(
     (
       (await (
-        await fetch(`${coreBase}/api/runs/active?threadRef=${encodeURIComponent(threadRef)}`, asUser("project-member"))
+        await fetch(`${coreBase}/api/runs/active?threadRef=${encodeURIComponent(threadRef)}`, asUser("chat-member"))
       ).json()) as { runId?: string | null }
     ).runId,
     null,
@@ -925,20 +983,25 @@ test("web: Project roster revisions revoke pending run status, signals, and even
   );
 
   const outsider = (await (
-    await fetch(`${coreBase}/api/runs/active?threadRef=${encodeURIComponent(threadRef)}`, asUser("project-outsider"))
+    await fetch(`${coreBase}/api/runs/active?threadRef=${encodeURIComponent(threadRef)}`, asUser("chat-outsider"))
   ).json()) as { runId?: string | null };
   assert.equal(outsider.runId, null, "core's viewer gate hides the run from non-members");
 
-  const currentThreadRef = `web:project-owner:${crypto.randomUUID()}`;
+  const currentChat = (await built.app.spawnSession("chat-owner", { scopeId: personalScope("chat-owner") }))!.session;
+  assert.equal(
+    (await built.app.addSessionParticipants(testTenant, currentChat.id, "chat-owner", ["chat-member"], ["chat-member"]))
+      .status,
+    "ok",
+  );
+  const currentThreadRef = currentChat.threadRef;
   const currentSubmit = await fetch(
     `${coreBase}/api/turn`,
-    asUser("project-owner", {
+    asUser("chat-owner", {
       method: "POST",
       body: JSON.stringify({
-        text: "current project work",
+        text: "current shared-chat work",
         threadRef: currentThreadRef,
-        scopeId: project.scopeId,
-        channelName: project.name,
+        scopeId: sharedChatScope(currentThreadRef),
       }),
     }),
   );
@@ -946,31 +1009,27 @@ test("web: Project roster revisions revoke pending run status, signals, and even
   const current = (await currentSubmit.json()) as { runId?: string };
   assert.ok(current.runId);
   const currentDiscovery = (await (
-    await fetch(
-      `${coreBase}/api/runs/active?threadRef=${encodeURIComponent(currentThreadRef)}`,
-      asUser("project-member"),
-    )
+    await fetch(`${coreBase}/api/runs/active?threadRef=${encodeURIComponent(currentThreadRef)}`, asUser("chat-member"))
   ).json()) as { runId?: string | null; runToken?: string };
   assert.equal(currentDiscovery.runId, current.runId);
   assert.equal(currentDiscovery.runToken, undefined);
 
   const statusPath = `/api/runs/${encodeURIComponent(current.runId!)}`;
-  assert.equal((await fetch(`${coreBase}${statusPath}`, asUser("project-member"))).status, 200);
+  assert.equal((await fetch(`${coreBase}${statusPath}`, asUser("chat-member"))).status, 200);
 
-  assert.equal((await built.app.removeProjectMember(project.id, "project-owner", "project-member")).status, "ok");
-  assert.equal((await built.app.addProjectMember(project.id, "project-owner", "project-member")).status, "ok");
+  assert.equal(
+    (await built.app.removeSessionParticipant(testTenant, currentChat.id, "chat-owner", "chat-member")).status,
+    "ok",
+  );
   const active = (await (
-    await fetch(
-      `${coreBase}/api/runs/active?threadRef=${encodeURIComponent(currentThreadRef)}`,
-      asUser("project-member"),
-    )
+    await fetch(`${coreBase}/api/runs/active?threadRef=${encodeURIComponent(currentThreadRef)}`, asUser("chat-member"))
   ).json()) as { runId?: string | null };
   assert.equal(active.runId, null);
-  assert.equal((await fetch(`${coreBase}${statusPath}`, asUser("project-member"))).status, 404);
+  assert.equal((await fetch(`${coreBase}${statusPath}`, asUser("chat-member"))).status, 404);
 
   const signal = await fetch(
     `${coreBase}/api/runs/${encodeURIComponent(current.runId!)}/signal`,
-    asUser("project-member", {
+    asUser("chat-member", {
       method: "POST",
       body: JSON.stringify({ kind: "abort" }),
     }),
@@ -979,23 +1038,32 @@ test("web: Project roster revisions revoke pending run status, signals, and even
 
   const events = await fetch(
     `${coreBase}/api/runs/${encodeURIComponent(current.runId!)}/events`,
-    asUser("project-member"),
+    asUser("chat-member"),
   );
   assert.equal(events.status, 404);
 });
 
-test("web: a Project member can resolve their own approval in another member's thread", async () => {
-  await built.app.upsertDirectory([
-    { principalId: "approval-owner", displayName: "Approval Owner", type: "internal" },
-    { principalId: "approval-member", displayName: "Approval Member", type: "internal" },
+test("web: a shared-chat member can resolve their own approval in another member's thread", async () => {
+  await seedMembers(built.app, [
+    testMember("approval-owner", "Approval Owner"),
+    testMember("approval-member", "Approval Member"),
   ]);
-  const project = await built.app.createProject("approval-owner", "Shared approvals");
-  assert.ok(project);
-  await configureCommandRules(built.config, project.scopeId);
-  assert.equal((await built.app.addProjectMember(project.id, "approval-owner", "approval-member")).status, "ok");
-  const threadRef = `web:approval-owner:${crypto.randomUUID()}`;
-  const channelRef = project.scopeId.slice("group:".length);
-  const conversation = { kind: "group" as const, channelRef, channelName: project.name, threadRef, audience: [] };
+  const chat = (await built.app.spawnSession("approval-owner", { scopeId: personalScope("approval-owner") }))!.session;
+  assert.equal(
+    (
+      await built.app.addSessionParticipants(
+        testTenant,
+        chat.id,
+        "approval-owner",
+        ["approval-member"],
+        ["approval-member"],
+      )
+    ).status,
+    "ok",
+  );
+  await configureCommandRules(built.config, sharedChatScope(chat.threadRef));
+  const threadRef = chat.threadRef;
+  const conversation = { kind: "group" as const, channelRef: threadRef, threadRef, audience: [] };
 
   assert.equal(
     (await built.app.turn({ surface: "web", actor: { externalId: "approval-owner" }, conversation, text: "start" }))
@@ -1020,21 +1088,27 @@ test("web: a Project member can resolve their own approval in another member's t
   assert.ok(((await approved.json()) as { runId?: string }).runId);
 });
 
+test("web: approving a Slack card resumes it with the card's Slack source", async () => {
+  const surfaceOrigin = slackSurfaceOrigin({ accountId: "default", teamId: "T1", userId: "U1" });
+  const conversation = { kind: "dm" as const, threadRef: "D1:slack-card", audience: [] };
+  const actor = { externalId: "slack-approver" };
+  const request = { surface: "slack", actor, surfaceOrigin, conversation, text: "go" };
+  assert.equal((await built.app.turn(request)).status, "ok");
+  const sessionId = (await built.sessions.getByThread(conversation.threadRef))!.id;
+  const record = { sessionId, cardTo: "slack-approver", command: "publish", createdAt: Date.now(), request };
+  await built.approvals.put("slack-card", record as PendingApprovalRecord);
+  const init = asUser("slack-approver", { method: "POST", body: JSON.stringify({ approved: true }) });
+  const { runId } = (await (await fetch(`${coreBase}/api/approvals/slack-card`, init)).json()) as { runId: string };
+  assert.deepEqual((await built.runs.get(runId))?.request.surfaceOrigin, surfaceOrigin);
+});
+
 test("run control follows current shared membership while public history requires an active principal", async () => {
-  await built.app.upsertChannels(
-    [
-      { channelId: "C-RUN", name: "run-room", isPrivate: true },
-      { channelId: "C-PUBLIC-RUN", name: "public-run", isPrivate: false },
-    ],
-    [
-      { channelId: "C-RUN", principalId: "shared-owner" },
-      { channelId: "C-RUN", principalId: "shared-member" },
-    ],
+  await seedChannels(
+    built.app,
+    [privateRoom("C-RUN", "run-room"), publicRoom("C-PUBLIC-RUN", "public-run")],
+    [channelPair("C-RUN", "shared-owner"), channelPair("C-RUN", "shared-member")],
   );
-  await built.app.upsertGroups([
-    { groupId: "G-RUN", principalId: "shared-owner" },
-    { groupId: "G-RUN", principalId: "shared-member" },
-  ]);
+  await seedGroups(built.app, [groupPair("G-RUN", "shared-owner"), groupPair("G-RUN", "shared-member")]);
 
   for (const shared of [
     { kind: "channel" as const, ref: "C-RUN", scope: "channel:C-RUN" as const },
@@ -1056,22 +1130,20 @@ test("run control follows current shared membership while public history require
     await built.sessions.addParticipant(session.id, "shared-member");
     assert.ok(await built.app.getRun(run.id, "shared-member"));
     if (shared.kind === "channel") {
-      await built.app.upsertChannels(
-        [
-          { channelId: "C-RUN", name: "run-room", isPrivate: true },
-          { channelId: "C-PUBLIC-RUN", name: "public-run", isPrivate: false },
-        ],
-        [{ channelId: "C-RUN", principalId: "shared-owner" }],
+      await seedChannels(
+        built.app,
+        [privateRoom("C-RUN", "run-room"), publicRoom("C-PUBLIC-RUN", "public-run")],
+        [channelPair("C-RUN", "shared-owner")],
       );
     } else {
-      await built.app.upsertGroups([{ groupId: "G-RUN", principalId: "shared-owner" }]);
+      await seedGroups(built.app, [groupPair("G-RUN", "shared-owner")]);
     }
     assert.ok(
       await built.app.getSessionForViewer(session.id, { actorId: "shared-member" }),
       "history remains readable to a current participant",
     );
     assert.equal(await built.app.getRun(run.id, "shared-member"), null);
-    assert.deepEqual(await built.app.signalRun(run.id, { kind: "abort" }, "shared-member"), {
+    assert.deepEqual(await built.app.signalRun(testTenant, run.id, { kind: "abort" }, "shared-member"), {
       accepted: false,
       reason: "not_found",
     });
@@ -1249,7 +1321,7 @@ test("core route: valid clientTools reach the queued run, stripped to the declar
   ]);
 });
 
-const surfaceTurn = (surfaceBriefing: unknown, extra: Partial<TurnRequest> = {}): TurnRequest => ({
+const surfaceTurn = (surfaceBriefing: unknown, extra: Partial<TurnRequestFields> = {}): TurnRequest => ({
   ...turnWithTools(undefined),
   ...extra,
   surfaceBriefing: surfaceBriefing as TurnRequest["surfaceBriefing"],
@@ -1336,6 +1408,7 @@ test("core route: a client_result is refused for a run that declared no client t
 test("signalRun refuses a client_result from anyone but the run's own actor", async () => {
   const { run } = await built.runs.enqueue({ sessionId: "t-client-other", request: withPageTools("t-client-other") });
   const outcome = await built.app.signalRun(
+    testTenant,
     run.id,
     { kind: "client_result", callId: "c1", result: { content: "x" } },
     "web-eve",

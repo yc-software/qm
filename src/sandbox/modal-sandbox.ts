@@ -5,7 +5,7 @@ import { orgId as configOrgId } from "../config.ts";
 import { createKeyedQueue } from "../util/async.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
-import { commandScript, DROPPED_PROXY_ENV, forceThroughProxyEnv } from "./sandbox-env.ts";
+import { commandScript, turnEnv } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import { withConnectorSdk, type ConnectorSdkBundle } from "./connector-sdk.ts";
 import { createLayerToolInstaller } from "./layer-tool-install.ts";
@@ -36,6 +36,7 @@ import {
   attemptSnapshot,
   createHomeSnapshotOps,
   HOME_SNAPSHOT_PRUNE,
+  ROTATION_HOLD_MS,
   isJobComputerScope,
   snapshotDue,
   type HomeSnapshotStore,
@@ -96,7 +97,6 @@ export interface ModalSandboxOptions extends BlobStagingOptions {
   credentialPaths?: CredentialPathSpec[];
   connectorSdk?: () => Promise<ConnectorSdkBundle>;
   layerToolFiles?: () => readonly LayerInstallFile[];
-  fileChunkBytes?: number;
   rotationHoldMs?: number;
   lifetimeMarginMs?: number;
   checkpointRenewMarginMs?: number;
@@ -114,8 +114,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
   const snapshotIntervalMs = opts.nativeSnapshotIntervalMs ?? 5 * 60_000;
   const rotateAfterMs = opts.rotateAfterMs ?? 20 * 3600_000;
   const reapIdleMs = opts.reapIdleMs ?? 6 * 3600_000;
-  const fileChunkBytes = opts.fileChunkBytes ?? 64 * 1024 * 1024;
-  const rotationHoldMs = opts.rotationHoldMs ?? 10 * 60_000;
+  const rotationHoldMs = opts.rotationHoldMs ?? ROTATION_HOLD_MS;
   const lifetimeMarginMs = opts.lifetimeMarginMs ?? 30 * 60_000;
   const checkpointRenewMarginMs = opts.checkpointRenewMarginMs ?? 7 * 24 * 3600_000;
   const orphanGraceMs = opts.orphanGraceMs ?? 10 * 60_000;
@@ -152,6 +151,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
         label: "modal",
         homeDir: HOME_DIR,
         homeTarPath: HOME_TAR,
+        network: opts,
         prunePaths: [
           ...SNAPSHOT_PRUNE,
           ...ephemeralCredLinkPaths(opts.credentialPaths ?? []).map(({ rel }) => `./${rel}`),
@@ -162,7 +162,6 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
           readFileBytes: (session, abs) => session.readFileBytes(abs),
           writeFileBytes: (session, abs, data) => session.writeFileBytes(abs, data),
         },
-        partBytes: fileChunkBytes,
       })
     : undefined;
 
@@ -761,11 +760,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
         ({ coldStart } = await ensureSession(scope, name, provOpts?.onStatus));
       }
 
-      const forceEgress = !!opts.egressProxyUrl && !!provOpts?.egressToken;
-      const turnEnv = Object.fromEntries(
-        Object.entries(provOpts?.env ?? {}).filter(([k]) => !DROPPED_PROXY_ENV.has(k)),
-      );
-      const env = forceEgress ? forceThroughProxyEnv(opts.egressProxyUrl!, provOpts!.egressToken!, turnEnv) : turnEnv;
+      const env = turnEnv(opts.egressProxyUrl, provOpts);
       const handle: SandboxHandle = {
         id: name,
         rootDir: workspaceDir,

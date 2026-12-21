@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { ApnsClient, ApnsError, Errors, Host, Notification } from "apns2";
 import { canonicalPerson, foldPrincipalId } from "../directory/person.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
@@ -33,10 +34,11 @@ export interface ApnsPush {
   unregister(principalId: string, token: string): Promise<void>;
   markWebActive(principalId: string): Promise<void>;
   send(notices: readonly AddressedReplyNotice[]): Promise<void>;
+  releaseDue(): Promise<void>;
 }
 
 const APNS_PAYLOAD_LIMIT_BYTES = 4096;
-export const WEB_ACTIVE_QUIET_MS = 2 * 60_000;
+export const WEB_ACTIVE_QUIET_MS = 10 * 60_000;
 const DEAD_TOKEN_REASONS = new Set<string>([Errors.badDeviceToken, Errors.deviceTokenNotForTopic, Errors.unregistered]);
 
 const personKey = (principalId: string): string => foldPrincipalId(canonicalPerson(principalId));
@@ -59,6 +61,8 @@ function apnsNotification(device: ApnsDeviceRecord, threadRef: string, notice: R
 export function createApnsPush(deps: {
   devices: DurableMap<ApnsDeviceRecord>;
   activity: DurableMap<WebActivityRecord>;
+  held: DurableMap<AddressedReplyNotice>;
+  unread: (pairs: readonly { principalId: string; sessionId: string }[]) => Promise<boolean[]>;
   key: ApnsKey;
   senders?: Record<ApnsEnvironment, ApnsSender>;
   now?: () => number;
@@ -90,6 +94,39 @@ export function createApnsPush(deps: {
       );
     }
   };
+  const activeSince = async (principalIds: readonly string[], since: number): Promise<Set<string>> =>
+    new Set(
+      (await deps.activity.getMany([...new Set(principalIds.map(personKey))]))
+        .filter((active) => active.at > since)
+        .map((active) => personKey(active.principalId)),
+    );
+  const devicesOf = (notices: readonly AddressedReplyNotice[]): Promise<ApnsDeviceRecord[]> =>
+    deps.devices.select({
+      where: {
+        field: "principalId",
+        anyOfFold: [...new Set(notices.map(({ principalId }) => personKey(principalId)))],
+      },
+    });
+  const deliverAll = async (
+    notices: readonly AddressedReplyNotice[],
+    known?: readonly ApnsDeviceRecord[],
+  ): Promise<void> => {
+    if (!notices.length) return;
+    const devices = known ?? (await devicesOf(notices));
+    const sends = devices.flatMap((device) =>
+      notices
+        .filter(({ principalId }) => personKey(principalId) === personKey(device.principalId))
+        .map(({ threadRef, notice }) => deliver(device, threadRef, notice)),
+    );
+    const failures = (await Promise.allSettled(sends)).flatMap((r) =>
+      r.status === "rejected" ? [r.reason as unknown] : [],
+    );
+    if (failures.length)
+      throw new AggregateError(
+        failures,
+        `APNs failed for ${failures.length} of ${sends.length} deliveries; first: ${errMessage(failures[0])}`,
+      );
+  };
   return {
     async register(principalId, { token, topic, environment }) {
       await deps.devices.put(token, {
@@ -108,29 +145,42 @@ export function createApnsPush(deps: {
       await deps.activity.put(personKey(principalId), { principalId: canonicalPerson(principalId), at: now() });
     },
     async send(notices) {
-      const byPerson = new Map<string, { threadRef: string; notice: ReplyNotice }[]>();
-      for (const { principalId, threadRef, notice } of notices) {
-        const owner = personKey(principalId);
-        byPerson.set(owner, [...(byPerson.get(owner) ?? []), { threadRef, notice }]);
+      if (!notices.length) return;
+      const devices = await devicesOf(notices);
+      const owners = new Set(devices.map((device) => personKey(device.principalId)));
+      const reachable = notices.filter(({ principalId }) => owners.has(personKey(principalId)));
+      if (!reachable.length) return;
+      const active = await activeSince(
+        reachable.map(({ principalId }) => principalId),
+        now() - WEB_ACTIVE_QUIET_MS,
+      );
+      await deps.held.mutateMany(
+        reachable
+          .filter((n) => n.highSignal && active.has(personKey(n.principalId)))
+          .map((n) => ({ id: randomUUID(), apply: () => ({ ...n, principalId: canonicalPerson(n.principalId) }) })),
+      );
+      await deliverAll(
+        reachable.filter(({ principalId }) => !active.has(personKey(principalId))),
+        devices,
+      );
+    },
+    async releaseDue() {
+      const waiting = await deps.held.entries();
+      if (!waiting.length) return;
+      const active = await activeSince(
+        waiting.map(([, held]) => held.principalId),
+        now() - WEB_ACTIVE_QUIET_MS,
+      );
+      const due = waiting.filter(([, held]) => !active.has(personKey(held.principalId)));
+      if (!due.length) return;
+      const unread = await deps.unread(
+        due.map(([, { principalId, notice }]) => ({ principalId, sessionId: notice.sessionId })),
+      );
+      try {
+        await deliverAll(due.flatMap(([, held], i) => (unread[i] ? [held] : [])));
+      } finally {
+        await deps.held.deleteMany(due.map(([id]) => id));
       }
-      const quietSince = now() - WEB_ACTIVE_QUIET_MS;
-      for (const active of await deps.activity.getMany([...byPerson.keys()]))
-        if (active.at > quietSince) byPerson.delete(personKey(active.principalId));
-      if (!byPerson.size) return;
-      const devices = await deps.devices.select({ where: { field: "principalId", anyOfFold: [...byPerson.keys()] } });
-      const sends = devices.flatMap((device) =>
-        (byPerson.get(personKey(device.principalId)) ?? []).map(({ threadRef, notice }) =>
-          deliver(device, threadRef, notice),
-        ),
-      );
-      const failures = (await Promise.allSettled(sends)).flatMap((r) =>
-        r.status === "rejected" ? [r.reason as unknown] : [],
-      );
-      if (failures.length)
-        throw new AggregateError(
-          failures,
-          `APNs failed for ${failures.length} of ${sends.length} deliveries; first: ${errMessage(failures[0])}`,
-        );
     },
   };
 }

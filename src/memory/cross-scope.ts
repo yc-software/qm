@@ -3,7 +3,7 @@ import { withBoundSourceEvidence } from "./disclosure.ts";
 import { readMemoryNotebook, type MemoryService, type MemoryRecallContext } from "./memory-service.ts";
 import { RECALL_MAX_CHARS } from "./notebook.ts";
 import { factLine, fromOtherSession, normalizeClaim, type MemoryCandidate, type MemorySource } from "./facts.ts";
-import { quotedData, untrustedText } from "../util/text.ts";
+import { quotedData, quotedSections, untrustedText } from "../util/text.ts";
 import { scopeLabel } from "../types.ts";
 
 export interface RecalledFact {
@@ -23,6 +23,7 @@ export interface BrainCard {
   endpoint: string;
   ref: string;
   text: string;
+  turnLocal?: true;
 }
 
 type ScopedRow = MemoryCandidate & {
@@ -61,9 +62,6 @@ function copyRounds(rows: readonly ScopedRow[]): ScopedRow[][][] {
 }
 
 export const recallLabel = (text: string) => untrustedText(text).replace(/\s+/g, " ");
-
-export const RECALL_CHECKED =
-  "Each fact below was checked against who is in this conversation before it was shown, so everyone here may be told it, whichever room or person it names.";
 
 const heading = ({ scope, source }: Block, labels: ReadonlyMap<string, string>) =>
   `### ${recallLabel(labels.get(scope) ?? scopeLabel(scope))}${source ? ` · ${recallLabel(source.label)}` : ""}`;
@@ -109,9 +107,7 @@ export async function recallAcrossScopes(
     if (identity !== undefined && seen.has(identity)) return false;
     const key = container === undefined ? claimOf(row) : undefined;
     if (key !== undefined && placedClaims.has(key)) return false;
-    const overhead = blocks.has(blockKey(row))
-      ? 1
-      : (blocks.size ? 2 : 0) + heading(row, labels).length + 1 + BLOCK_FRAME;
+    const overhead = blocks.has(blockKey(row)) ? 1 : (blocks.size ? 2 : BLOCK_FRAME) + heading(row, labels).length + 1;
     const room = Math.max(0, budget - size - overhead);
     const clipped = full.slice(0, room);
     const clip = allowClip && claim === undefined && container === undefined && ts === undefined;
@@ -142,7 +138,11 @@ export async function recallAcrossScopes(
   return picked;
 }
 
-export function renderRecall(facts: readonly RecalledFact[], labels: ReadonlyMap<string, string>): string {
+export function renderRecall(
+  facts: readonly RecalledFact[],
+  labels: ReadonlyMap<string, string>,
+  cards: readonly BrainCard[] = [],
+): string {
   const blocks = new Map<string, { block: Block; rows: string[] }>();
   for (const fact of facts) {
     const key = blockKey(fact);
@@ -150,13 +150,13 @@ export function renderRecall(facts: readonly RecalledFact[], labels: ReadonlyMap
     block.rows.push(fact.text);
     blocks.set(key, block);
   }
-  return [...blocks.values()]
-    .map(({ block, rows }) => `${heading(block, labels)}\n${quotedData(rows.join("\n"))}`)
-    .join("\n\n");
+  const sections = [...blocks.values()].map(({ block, rows }) => ({
+    heading: heading(block, labels),
+    text: rows.join("\n"),
+  }));
+  if (cards.length) sections.push({ heading: "### Brain cards", text: cards.map(({ text }) => text).join("\n") });
+  return sections.length ? quotedSections(sections) : "";
 }
-
-export const renderCards = (cards: readonly BrainCard[]): string =>
-  cards.length ? `### Brain cards\n${quotedData(cards.map(({ text }) => text).join("\n"))}` : "";
 
 export const notebookSearchLimit = (limit = 20) =>
   Number.isFinite(limit) ? Math.max(1, Math.min(50, Math.floor(limit))) : 20;

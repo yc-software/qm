@@ -1,7 +1,7 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hostScript, runOnHost } from "./host-shell.ts";
 
 export interface Agent37Call {
   method: string;
@@ -86,31 +86,13 @@ export function installFakeAgent37(): FakeAgent37 {
     return m;
   };
 
-  const remap = (m: FakeInstance, script: string): string => {
-    const homeRe = m.home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const remapPath = new RegExp(`${homeRe}/tmp/|${homeRe}(?![A-Za-z0-9._-])|/tmp/`, "g");
-    return (
-      `export HOME=${JSON.stringify(m.home)}; ` +
-      script
-        .replace(/\btimeout (?:-k \d+ )?\d+ /g, "")
-        .replace(/\/home\/node/g, m.home)
-        .replace(remapPath, (mm) => (mm.startsWith(m.home) ? mm : `${m.home}/tmp/`))
-    );
-  };
-
   const runExec = (m: FakeInstance, script: string): Response => {
     execScripts.push(script);
-    mkdirSync(join(m.home, "tmp"), { recursive: true });
-    const r = spawnSync("sh", ["-c", remap(m, script)], {
-      encoding: "buffer",
-      maxBuffer: 128 * 1024 * 1024,
-      env: { ...process.env, COPYFILE_DISABLE: "1" },
-    });
-    const code = r.status ?? (r.signal ? 137 : -1);
-    const stdout = (r.stdout ?? Buffer.alloc(0)).toString("utf8");
-    const stderr = (r.stderr ?? Buffer.alloc(0)).toString("utf8");
+    const r = runOnHost(m.home, hostScript(script, m.home, /\/home\/node/g));
+    const stdout = r.stdout.toString("utf8");
+    const stderr = r.stderr.toString("utf8");
     return Response.json({
-      exit_code: code,
+      exit_code: r.exitCode,
       stdout: stdout.slice(0, OUTPUT_CAP),
       stderr: stderr.slice(0, OUTPUT_CAP),
       truncated: stdout.length > OUTPUT_CAP || stderr.length > OUTPUT_CAP,

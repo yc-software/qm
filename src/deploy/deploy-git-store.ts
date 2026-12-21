@@ -42,7 +42,6 @@ export interface DeployGitStore {
   setRef(appId: string, ref: string, sha: string): Promise<void>;
   deleteRef(appId: string, ref: string): Promise<void>;
   refOf(appId: string, ref: string): Promise<string | null>;
-  blob(appId: string, sha: string): Promise<Uint8Array | null>;
   repoUrl(appId: string): Promise<string>;
 }
 
@@ -244,15 +243,6 @@ export function createDeployGitStore(opts: DeployGitStoreOptions = {}): DeployGi
       .sort(byPath);
   }
 
-  async function blob(appId: string, sha: string): Promise<Uint8Array | null> {
-    const repo = await ensureRepo(appId);
-    try {
-      return await git(["--git-dir", repo, "cat-file", "-p", sha]);
-    } catch {
-      return null;
-    }
-  }
-
   async function filesIn(appId: string, entries: readonly DeployGitBlobRef[]): Promise<DeployGitInputFile[]> {
     if (entries.length === 0) return [];
     const repo = await ensureRepo(appId);
@@ -349,13 +339,11 @@ export function createDeployGitStore(opts: DeployGitStoreOptions = {}): DeployGi
     },
     async refOf(appId, ref) {
       const repo = await ensureRepo(appId);
-      try {
-        return (await git(["--git-dir", repo, "rev-parse", "--verify", ref])).toString("utf8").trim();
-      } catch {
-        return null;
-      }
+      const { code, stdout } = await gitResult(["--git-dir", repo, "rev-parse", "--verify", "--quiet", ref], {
+        okExitCodes: [0, 1],
+      });
+      return code === 0 ? stdout.toString("utf8").trim() : null;
     },
-    blob,
     repoUrl: ensureRepo,
   };
 }

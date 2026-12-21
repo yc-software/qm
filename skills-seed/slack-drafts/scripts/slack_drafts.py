@@ -11,6 +11,8 @@ Only drafts.create accepts an OAuth user token; drafts cannot be listed, edited,
 or deleted through this API — the person manages the draft in their Slack client.
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import os

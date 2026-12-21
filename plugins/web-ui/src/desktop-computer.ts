@@ -1,9 +1,6 @@
 import { errMessage } from "../../chassis/src/errors.ts";
 import { reportHandledError } from "./browser-errors.ts";
 
-export const QM_MAC_DOWNLOAD_URL =
-  "https://github.com/yc-software/qm/releases/download/desktop-v0.1.0/QM-mac-arm64.zip";
-
 type Result = {
   content: string;
   isError?: boolean;
@@ -13,6 +10,7 @@ export type Desk = {
   call(args: unknown, clientId: string, deadline: number): Promise<Result>;
   stop?(clientId: string): Promise<unknown>;
   name?(): Promise<string>;
+  prove?(route: string): Promise<string>;
 };
 type Claim = { runId: string; args: unknown; deadline: number };
 type Post = (path: string, body: unknown) => Promise<unknown>;
@@ -45,11 +43,51 @@ export function desktopTurnId(): string | undefined {
   return desktop() ? windowId : undefined;
 }
 
+let machineName: string | undefined;
+let asking: Promise<void> | undefined;
+
+export function primeDesktopName(desk = desktop()): Promise<void> {
+  if (!desk?.name || machineName) return Promise.resolve();
+  asking ??= desk
+    .name()
+    .then(
+      (name) => {
+        machineName = name || undefined;
+      },
+      (error: unknown) => reportHandledError("desktop-computer", error),
+    )
+    .finally(() => {
+      asking = undefined;
+    });
+  return asking;
+}
+
+export function desktopTurnName(desk = desktop()): string | undefined {
+  if (!machineName) void primeDesktopName(desk);
+  return machineName;
+}
+
+export async function desktopProof(route: string, desk = desktop()): Promise<{ desktopInstallationProof?: string }> {
+  const proof = await desk?.prove?.(route).catch((error: unknown) => reportHandledError("desktop-computer", error));
+  return proof ? { desktopInstallationProof: proof } : {};
+}
+
+async function claimBody(route: string, desk: Desk) {
+  await primeDesktopName(desk);
+  return {
+    desktopClientId: windowId,
+    ...(machineName ? { name: machineName } : {}),
+    ...(await desktopProof(route, desk)),
+  };
+}
+
+void primeDesktopName();
+
 export async function answerDesktopCall(callId: string, post: Post, desk = desktop()): Promise<void> {
   if (!desk || claiming.has(callId) || running.has(callId)) return;
   const path = `/api/desktop/calls/${encodeURIComponent(callId)}`;
   claiming.add(callId);
-  const claim = (await post(`${path}/claim`, { desktopClientId: windowId })
+  const claim = (await post(`${path}/claim`, await claimBody(`${path}/claim`, desk))
     .catch(unlessGone)
     .finally(() => claiming.delete(callId))) as Claim | null;
   const stop = stopped.delete(callId);
@@ -86,14 +124,8 @@ export function stopDesktopCall(callId: string, desk = desktop()): void {
 
 export async function reportDesktopMachine(callId: string, post: Post, desk = desktop()): Promise<void> {
   if (!desk) return;
-  const name = await desk.name?.().catch((error: unknown) => {
-    reportHandledError("desktop-computer", error);
-    return undefined;
-  });
-  await post(`/api/desktop/calls/${encodeURIComponent(callId)}/claim`, {
-    desktopClientId: windowId,
-    ...(name ? { name } : {}),
-  }).catch(unlessGone);
+  const route = `/api/desktop/calls/${encodeURIComponent(callId)}/claim`;
+  await post(route, await claimBody(route, desk)).catch(unlessGone);
 }
 
 export function handleDesktopSignal(ui: { callId?: string; stop?: boolean; list?: boolean }, post: Post): void {

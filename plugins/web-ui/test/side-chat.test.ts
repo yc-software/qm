@@ -3,14 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { harness } from "./deep-link-boot-fixture.ts";
 import type { CoreSession } from "../src/core-bridge.ts";
-
-async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 300; i++) {
-    if (check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  assert.fail("Side chat did not reach the expected state");
-}
+import { until } from "./until.ts";
 
 test("select a passage, discuss beside the source, reopen, and expand the same session", async () => {
   const source: CoreSession = {
@@ -36,7 +29,7 @@ test("select a passage, discuss beside the source, reopen, and expand the same s
     releaseOpen = resolve;
   });
   let releaseFork!: () => void;
-  let forkReady = new Promise<void>((resolve) => {
+  const forkReady = new Promise<void>((resolve) => {
     releaseFork = resolve;
   });
   const h = await harness({
@@ -177,43 +170,36 @@ test("select a passage, discuss beside the source, reopen, and expand the same s
     const pendingInput = document.querySelector<HTMLTextAreaElement>(".side-chat-draft textarea")!;
     pendingInput.value = "Explain this";
     pendingInput.dispatchEvent(new window.Event("input", { bubbles: true }));
-    assert.equal(document.querySelector<HTMLButtonElement>(".side-chat-draft .send-btn")!.disabled, true);
+    assert.equal(document.querySelector<HTMLButtonElement>(".side-chat-draft .send-btn")!.disabled, false);
     assert.equal(document.querySelector(".side-chat-marker"), null);
+    assert.equal(forkBody, undefined, "nothing is created before the question is sent");
+    for (const options of [{ shiftKey: true }, { isComposing: true }, { keyCode: 229 }, {}]) {
+      const key = new window.KeyboardEvent("keydown", { key: "Enter", ...options, bubbles: true, cancelable: true });
+      pendingInput.dispatchEvent(key);
+      assert.equal(key.defaultPrevented, !Object.keys(options).length);
+    }
     await until(() => Boolean(forkBody));
     assert.ok(document.querySelector(".side-chat-panel"));
     assert.equal(document.querySelector<HTMLTextAreaElement>(".side-chat-draft textarea")!.value, "Explain this");
     releaseFork();
-    const retry = () =>
-      [...document.querySelectorAll<HTMLButtonElement>(".side-chat-error button")].find(
-        (button) => button.textContent === "Retry",
-      );
-    await until(() => Boolean(retry() && !retry()!.disabled));
-    assert.equal(document.querySelector<HTMLTextAreaElement>(".side-chat-draft textarea")!.value, "Explain this");
-    retry()!.dispatchEvent(new window.Event("pointerdown", { bubbles: true, composed: true }));
-    retry()!.click();
-    document.querySelector<HTMLTextAreaElement>(".side-chat-draft textarea")!.setSelectionRange(3, 3);
+    const draft = () => document.querySelector<HTMLTextAreaElement>(".side-chat-draft textarea")!;
+    const failed = () => Boolean(document.querySelector(".side-chat-error")) && !draft().readOnly;
+    await until(failed);
+    assert.equal(draft().value, "Explain this");
+    document.querySelector<HTMLButtonElement>(".side-chat-draft .send-btn")!.click();
+    draft().setSelectionRange(3, 3);
     await until(() => openingSide);
-    const loadingInput = document.querySelector<HTMLTextAreaElement>(".side-chat-draft textarea")!;
+    const loadingInput = draft();
     assert.equal(document.activeElement, loadingInput);
     assert.equal(loadingInput.selectionStart, 3);
     assert.equal(loadingInput.selectionEnd, 3);
-    loadingInput.value = "Explain this while loading";
-    loadingInput.dispatchEvent(new window.Event("input", { bubbles: true }));
     releaseOpen();
-    await until(() => Boolean(retry() && !retry()!.disabled));
-    assert.equal(
-      document.querySelector<HTMLTextAreaElement>(".side-chat-draft textarea")!.value,
-      "Explain this while loading",
-    );
+    await until(failed);
+    assert.equal(draft().value, "Explain this");
+    draft().value = "Explain this again";
+    draft().dispatchEvent(new window.Event("input", { bubbles: true }));
     const forkRequests = h.requests.filter((path) => path === "/api/sessions/source/fork").length;
-    retry()!.dispatchEvent(new window.Event("pointerdown", { bubbles: true, composed: true }));
-    retry()!.click();
-    const queuedInput = document.querySelector<HTMLTextAreaElement>(".side-chat-draft textarea")!;
-    for (const options of [{ shiftKey: true }, { isComposing: true }, { keyCode: 229 }, {}]) {
-      const key = new window.KeyboardEvent("keydown", { key: "Enter", ...options, bubbles: true, cancelable: true });
-      queuedInput.dispatchEvent(key);
-      assert.equal(key.defaultPrevented, !Object.keys(options).length);
-    }
+    draft().dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     await until(() => Boolean(document.querySelector(".side-chat-conversation textarea")));
     assert.equal(h.requests.filter((path) => path === "/api/sessions/source/fork").length, forkRequests);
     assert.equal(document.querySelector(".side-chat-panel .fork-origin-badge"), null);
@@ -225,7 +211,7 @@ test("select a passage, discuss beside the source, reopen, and expand the same s
     );
     await until(() => Boolean(turnBody));
     assert.equal(turnBody!.threadRef, "web:tester:side");
-    assert.match(turnBody!.text!, /durable[\s\S]*Explain this while loading$/);
+    assert.match(turnBody!.text!, /durable[\s\S]*Explain this again$/);
     assert.equal(document.querySelector<HTMLTextAreaElement>(".side-chat-conversation textarea")!.value, "");
     document.querySelector<HTMLButtonElement>('.side-chat-panel [aria-label="Expand side chat"]')!.click();
     document.querySelector<HTMLButtonElement>('.side-chat-panel [aria-label="Remove excerpt"]')!.click();
@@ -292,9 +278,6 @@ test("select a passage, discuss beside the source, reopen, and expand the same s
     assert.match(document.querySelector(".message-stack")!.textContent!, /Use durable, then durable shared queue/);
     assert.equal(h.requests.filter((path) => path === "/api/sessions/source/fork").length, 2);
     await h.openSession(source);
-    forkReady = new Promise<void>((resolve) => {
-      releaseFork = resolve;
-    });
     const again = document.querySelector(".message-row p")!;
     const selection = document.createRange();
     selection.setStart(again.firstChild!, 0);
@@ -306,9 +289,8 @@ test("select a passage, discuss beside the source, reopen, and expand the same s
     document.querySelector<HTMLButtonElement>(".side-chat-discuss")!.click();
     assert.ok(document.querySelector(".side-chat-panel"));
     document.querySelector<HTMLButtonElement>('[aria-label="Collapse conversation"]')!.click();
-    releaseFork();
-    await new Promise((resolve) => setTimeout(resolve, 100));
     assert.equal(document.querySelector(".side-chat-panel"), null);
+    assert.equal(h.requests.filter((path) => path === "/api/sessions/source/fork").length, 2);
   } finally {
     releaseOpen();
     releaseFork();

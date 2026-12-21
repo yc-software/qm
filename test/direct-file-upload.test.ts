@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createDirectFileUploads, multipartChecksum, FILE_UPLOAD_PART_SIZE } from "../src/files/direct-file-upload.ts";
 import { FileUploadError, type FileUpload, type FileUploadStore } from "../src/files/file-upload-store.ts";
-import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
+import { createMemoryDurableByteStore, uploadBlobKey } from "../src/files/durable-byte-store.ts";
 import { scopeId } from "../src/types.ts";
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
-import { TEST_TENANT } from "./support/test-tenant.ts";
+import { TEST_TENANT, testTenant } from "./support/test-tenant.ts";
 
 const checksum = (text: string) => createHash("sha256").update(text).digest("base64");
 function fixture() {
@@ -68,7 +68,7 @@ function fixture() {
         case "ListPartsCommand":
           return { Parts: parts };
         case "CompleteMultipartUploadCommand": {
-          const row = [...rows.values()].find((r) => command.input.Key.endsWith(r.id))!;
+          const row = [...rows.values()].find((r) => command.input.Key.endsWith(`/${r.id}`))!;
           head = {
             ContentLength: row.sizeBytes,
             ChecksumSHA256: multipartChecksum(row.checksums),
@@ -138,16 +138,16 @@ function fixture() {
 test("idle uploads keep their slot until the 24h cap; signing records last activity", async () => {
   const hour = 60 * 60 * 1000;
   const f = fixture();
-  const row = await f.service.begin(f.input);
+  const row = await f.service.begin(testTenant, f.input);
   f.advance(23 * hour);
-  await f.service.sign(row.id, 1);
+  await f.service.sign(testTenant, row.id, 1);
   assert.equal((await f.store.get(row.id))!.lastActivityAt, row.createdAt + 23 * hour);
   assert.deepEqual(
     (await f.service.list("U1")).map((r) => r.id),
     [row.id],
   );
   f.advance(hour);
-  await assert.rejects(f.service.sign(row.id, 1), /expired/);
+  await assert.rejects(f.service.sign(testTenant, row.id, 1), /expired/);
   assert.deepEqual(await f.service.list("U1"), []);
   await f.service.sweep();
   assert.equal((await f.store.get(row.id))!.state, "aborted");
@@ -155,113 +155,114 @@ test("idle uploads keep their slot until the 24h cap; signing records last activ
 
 test("signed parts bind the exact size, checksum, upload and number; unpublished parts are invisible", async () => {
   const f = fixture();
-  const row = await f.service.begin(f.input);
-  const signed = await f.service.sign(row.id, 1);
+  const row = await f.service.begin(testTenant, f.input);
+  const signed = await f.service.sign(testTenant, row.id, 1);
   assert.equal(signed.headers["content-length"], "3");
   assert.equal(signed.headers["x-amz-checksum-sha256"], checksum("abc"));
   assert.equal(f.calls.at(-1)!.input.UploadId, "s3-upload");
   assert.equal(f.calls.at(-1)!.input.PartNumber, 1);
   assert.equal(await f.files.get(row.id), null);
-  await assert.rejects(f.service.sign(row.id, Number.NaN));
-  await assert.rejects(f.service.sign(row.id, 0));
-  await assert.rejects(f.service.sign(row.id, 2));
+  await assert.rejects(f.service.sign(testTenant, row.id, Number.NaN));
+  await assert.rejects(f.service.sign(testTenant, row.id, 0));
+  await assert.rejects(f.service.sign(testTenant, row.id, 2));
 });
 
 test("begin retries use one durable session and reject reuse with a different manifest", async () => {
   const f = fixture();
   const input = { ...f.input, requestId: "a".repeat(32) };
-  const a = await f.service.begin(input);
-  assert.deepEqual(await f.service.begin(input), a);
+  const a = await f.service.begin(testTenant, input);
+  assert.deepEqual(await f.service.begin(testTenant, input), a);
   assert.equal(f.calls.filter((c) => c.name === "CreateMultipartUploadCommand").length, 1);
-  await assert.rejects(f.service.begin({ ...input, actorId: "U2" }), /already used/);
+  await assert.rejects(f.service.begin(testTenant, { ...input, actorId: "U2" }), /already used/);
 });
 
 test("missing parts remain resumable and never publish", async () => {
   const f = fixture();
-  const row = await f.service.begin(f.input);
-  await assert.rejects(f.service.complete(row.id), /incomplete/);
+  const row = await f.service.begin(testTenant, f.input);
+  await assert.rejects(f.service.complete(testTenant, row.id), /incomplete/);
   assert.equal((await f.store.get(row.id))!.state, "pending");
-  await f.service.sign(row.id, 1);
+  await f.service.sign(testTenant, row.id, 1);
   assert.equal(await f.files.get(row.id), null);
 });
 
 test("completion recovers a lost S3 response and is idempotent", async () => {
   const f = fixture();
-  const row = await f.service.begin(f.input);
+  const row = await f.service.begin(testTenant, f.input);
   f.uploadParts(row);
   f.loseResponse();
-  const file = await f.service.complete(row.id);
+  const file = await f.service.complete(testTenant, row.id);
   assert.equal(file.sizeBytes, 3);
   assert.equal(file.sha256, null);
+  assert.equal(row.blobKey, `files/uploads/${row.id}`);
   assert.equal(file.blobKey, `files/uploads/${row.id}`);
-  assert.equal((await f.service.complete(row.id)).id, file.id);
+  assert.equal((await f.service.complete(testTenant, row.id)).id, file.id);
   assert.equal(f.calls.filter((c) => c.name === "CompleteMultipartUploadCommand").length, 1);
-  await assert.rejects(f.service.abort(row.id), /completion/);
+  await assert.rejects(f.service.abort(testTenant, row.id), /completion/);
 });
 
 test("a new core recovers after S3 completion but before metadata publication", async () => {
   const f = fixture();
-  const row = await f.service.begin(f.input);
+  const row = await f.service.begin(testTenant, f.input);
   f.uploadParts(row);
   const publish = f.files.publish.bind(f.files);
   f.files.publish = async () => {
     throw new Error("database disconnected");
   };
-  await assert.rejects(f.service.complete(row.id), /database/);
+  await assert.rejects(f.service.complete(testTenant, row.id), /database/);
   assert.equal((await f.store.get(row.id))!.state, "completing");
   f.files.publish = publish;
   const restarted = createDirectFileUploads(f.options);
-  assert.equal((await restarted.complete(row.id)).id, row.id);
+  assert.equal((await restarted.complete(testTenant, row.id)).id, row.id);
   assert.equal(f.calls.filter((c) => c.name === "CompleteMultipartUploadCommand").length, 1);
 });
 
 test("wrong completed-object integrity cannot produce a file", async () => {
   const f = fixture();
-  const row = await f.service.begin(f.input);
+  const row = await f.service.begin(testTenant, f.input);
   await f.store.transition(row.id, ["pending"], "completing");
   f.setHead({ ContentLength: 3, ChecksumSHA256: checksum("abc"), Metadata: { "qm-upload": row.id } });
-  await assert.rejects(f.service.complete(row.id), /integrity/);
+  await assert.rejects(f.service.complete(testTenant, row.id), /integrity/);
   assert.equal(await f.files.get(row.id), null);
 });
 
 test("expiry prevents signing and sweeper aborts without publishing", async () => {
   const f = fixture();
-  const row = await f.service.begin(f.input);
+  const row = await f.service.begin(testTenant, f.input);
   f.advance();
-  await assert.rejects(f.service.sign(row.id, 1), /expired/);
-  await assert.rejects(f.service.complete(row.id), /expired/);
+  await assert.rejects(f.service.sign(testTenant, row.id, 1), /expired/);
+  await assert.rejects(f.service.complete(testTenant, row.id), /expired/);
   await f.service.sweep();
   assert.equal((await f.store.get(row.id))!.state, "aborted");
   assert.equal(await f.files.get(row.id), null);
-  await f.service.abort(row.id);
+  await f.service.abort(testTenant, row.id);
 });
 
 test("abort wins the CAS before completion and prevents publication", async () => {
   const f = fixture();
-  const row = await f.service.begin(f.input);
+  const row = await f.service.begin(testTenant, f.input);
   f.uploadParts(row);
   const transition = f.store.transition.bind(f.store);
   f.store.transition = async (id, from, to) => {
     if (to === "completing") await transition(id, ["pending"], "aborted");
     return transition(id, from, to);
   };
-  await assert.rejects(f.service.complete(row.id), /aborted/);
+  await assert.rejects(f.service.complete(testTenant, row.id), /aborted/);
   assert.equal(await f.files.get(row.id), null);
   assert.equal(f.calls.filter((c) => c.name === "CompleteMultipartUploadCommand").length, 0);
 });
 
 test("empty files and multi-part manifests use correctly sized signed requests", async () => {
   const f = fixture();
-  const empty = await f.service.begin({ ...f.input, sizeBytes: 0, checksums: [checksum("")] });
-  assert.equal((await f.service.sign(empty.id, 1)).headers["content-length"], "0");
+  const empty = await f.service.begin(testTenant, { ...f.input, sizeBytes: 0, checksums: [checksum("")] });
+  assert.equal((await f.service.sign(testTenant, empty.id, 1)).headers["content-length"], "0");
   f.uploadParts(empty);
-  assert.equal((await f.service.complete(empty.id)).sizeBytes, 0);
-  const next = await f.service.begin({
+  assert.equal((await f.service.complete(testTenant, empty.id)).sizeBytes, 0);
+  const next = await f.service.begin(testTenant, {
     ...f.input,
     sizeBytes: FILE_UPLOAD_PART_SIZE + 3,
     checksums: [checksum("first"), checksum("abc")],
   });
-  assert.equal((await f.service.sign(next.id, 2)).headers["content-length"], "3");
+  assert.equal((await f.service.sign(testTenant, next.id, 2)).headers["content-length"], "3");
 });
 
 test("invalid size, count and checksum rejected before allocating S3", async () => {
@@ -273,7 +274,7 @@ test("invalid size, count and checksum rejected before allocating S3", async () 
     { checksums: ["not-base64"] },
     { checksums: ["Z".repeat(43) + "="] },
   ])
-    await assert.rejects(f.service.begin({ ...f.input, ...update }));
+    await assert.rejects(f.service.begin(testTenant, { ...f.input, ...update }));
   assert.equal(f.calls.length, 0);
 });
 
@@ -290,40 +291,40 @@ test("an upload cannot reuse an unrelated artifact ID", async () => {
     data: Buffer.from("private"),
     direction: "out",
   });
-  await assert.rejects(f.service.begin({ ...f.input, requestId: id }), /already used/);
+  await assert.rejects(f.service.begin(testTenant, { ...f.input, requestId: id }), /already used/);
   assert.equal(f.calls.length, 0);
 });
 
 test("recovery cannot resurrect a deleted file when the upload state update failed", async () => {
   const f = fixture();
-  const row = await f.service.begin(f.input);
+  const row = await f.service.begin(testTenant, f.input);
   f.uploadParts(row);
   const transition = f.store.transition.bind(f.store);
   f.store.transition = async (id, from, to) => {
     if (to === "complete") throw new Error("database acknowledgement lost");
     return transition(id, from, to);
   };
-  await assert.rejects(f.service.complete(row.id), /acknowledgement lost/);
+  await assert.rejects(f.service.complete(testTenant, row.id), /acknowledgement lost/);
   assert.ok(await f.files.get(row.id));
   assert.equal((await f.store.get(row.id))!.state, "completing");
   await f.files.delete(row.id);
   f.store.transition = transition;
   const restarted = createDirectFileUploads(f.options);
   await assert.rejects(
-    restarted.complete(row.id),
+    restarted.complete(testTenant, row.id),
     (error: unknown) => error instanceof FileUploadError && error.status === 410 && /deleted/.test(error.message),
   );
   assert.equal(await f.files.get(row.id, { includeDisabled: true }), null);
   assert.equal((await f.store.get(row.id))!.state, "complete");
   await assert.rejects(
-    restarted.complete(row.id),
+    restarted.complete(testTenant, row.id),
     (error: unknown) => error instanceof FileUploadError && error.status === 410 && /deleted/.test(error.message),
   );
 });
 
 test("missing multipart upload and object become terminal instead of retrying forever", async () => {
   const f = fixture();
-  const row = await f.service.begin(f.input);
+  const row = await f.service.begin(testTenant, f.input);
   await f.store.transition(row.id, ["pending"], "completing");
   const send = f.options.client.send;
   f.options.client.send = async (command: any) => {
@@ -336,6 +337,42 @@ test("missing multipart upload and object become terminal instead of retrying fo
   assert.equal((await f.store.get(row.id))!.state, "failed");
   assert.equal((await f.store.claimExpired(Date.now())).length, 0);
   assert.equal(await f.files.get(row.id), null);
-  await f.service.abort(row.id);
-  await assert.rejects(f.service.complete(row.id), /no longer available/);
+  await f.service.abort(testTenant, row.id);
+  await assert.rejects(f.service.complete(testTenant, row.id), /no longer available/);
+});
+
+test("missing blobKey resumes on the legacy layout; saved tenant-scoped keys work and reject mismatches", async () => {
+  for (const [id, blobKey] of [
+    ["c".repeat(32), undefined],
+    ["d".repeat(32), uploadBlobKey(TEST_TENANT, "d".repeat(32))],
+  ] as const) {
+    const f = fixture();
+    const row: FileUpload = {
+      ...f.input,
+      id,
+      partSize: FILE_UPLOAD_PART_SIZE,
+      uploadId: `up-${id}`,
+      ...(blobKey ? { blobKey } : {}),
+      state: "pending",
+      createdAt: 1_000,
+      lastActivityAt: 1_000,
+      expiresAt: 86_401_000,
+    };
+    const expected = blobKey ?? `files/uploads/${id}`;
+    await f.store.insert(row);
+    await f.service.sign(testTenant, id, 1);
+    f.uploadParts(row);
+    assert.equal((await f.service.complete(testTenant, id)).blobKey, expected);
+    assert.deepEqual([...new Set(f.calls.map((c) => c.input.Key).filter(Boolean))], [expected]);
+    if (!blobKey) {
+      const bad = "e".repeat(32);
+      await f.store.insert({ ...row, id: bad, blobKey: uploadBlobKey("22222222-2222-4222-8222-222222222222", bad) });
+      for (const op of [
+        () => f.service.sign(testTenant, bad, 1),
+        () => f.service.complete(testTenant, bad),
+        () => f.service.abort(testTenant, bad),
+      ])
+        await assert.rejects(op, /invalid upload storage key/);
+    }
+  }
 });

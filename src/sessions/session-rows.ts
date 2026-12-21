@@ -2,6 +2,7 @@ import type { ScopeId, Session, SessionType } from "../types.ts";
 import type { SessionOrigin } from "./session-store.ts";
 import { isWebThread } from "./session-store.ts";
 import { UNLISTED_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
+import { readMessageSource } from "../../plugins/chassis/src/client-surface.ts";
 
 const MEETING_ID =
   "(SELECT m.id FROM meetings m WHERE m.tenant_id = s.tenant_id AND m.session_id = s.id) AS meeting_id";
@@ -35,12 +36,14 @@ export function sessionVisibleTo(viewer: { botActor?: boolean }, session: Pick<S
 }
 
 export function rowToSession(r: Record<string, unknown>): Session {
+  const firstUserSource = readMessageSource(r.first_user_source);
   return {
     id: r.id as string,
     type: r.type as SessionType,
     scopeId: r.scope_id as ScopeId,
     threadRef: r.thread_ref as string,
     ...(r.surface != null ? { surface: r.surface as string } : {}),
+    ...(firstUserSource ? { firstUserSource } : {}),
     createdAt: Number(r.created_at),
     ...(r.title != null ? { title: r.title as string } : {}),
     ...(r.channel_name != null ? { channelName: r.channel_name as string } : {}),
@@ -77,6 +80,10 @@ export function rowToParticipantSession(r: Record<string, unknown>): Session {
   if (r.p_color != null) s.color = r.p_color as string;
   if (r.agent_last_reply != null && Number(r.agent_last_reply) > Number(r.p_read_at ?? 0) && isWebThread(s.threadRef))
     s.unread = true;
+  if (Number(r.p_mentions ?? 0) > 0) {
+    s.mentions = Number(r.p_mentions);
+    s.unread = true;
+  }
   if (r.user_last_activity != null) s.lastActivityAt = Number(r.user_last_activity);
   if (r.has_entries != null) s.hasEntries = Boolean(r.has_entries);
   return s;

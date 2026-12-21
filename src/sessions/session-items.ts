@@ -1,10 +1,19 @@
+import { readMessageSource } from "../../plugins/chassis/src/client-surface.ts";
 import { rosterIds } from "../directory/person.ts";
 import { type PgPool, type PoolClient, withPgTransaction } from "../persistence/pg-pool.ts";
 import { jsonbStringify, pgTextSafe } from "../util/text.ts";
 import type { GoalRecord } from "../agent/goal.ts";
-import { isSharedScope } from "../types.ts";
-import type { GetItemsOptions, SessionStore, SessionWriter } from "./session-store.ts";
+import { isRecallRoom } from "../types.ts";
+import type {
+  GetItemsOptions,
+  ScreenedLabels,
+  SessionScreeningState,
+  SessionStore,
+  SessionWriter,
+  TranscriptItem,
+} from "./session-store.ts";
 import { DuplicateCallError, userMessagePreview } from "./session-store.ts";
+import { CLEARED } from "../../plugins/chassis/src/main-chat.ts";
 import {
   authoredUserTurn,
   ITEM_COLUMNS,
@@ -16,6 +25,7 @@ import {
   ROOM_SOURCES_FIELD,
   storedItem,
   TENANT,
+  typedBy,
   USER_KINDS,
   userTurn,
 } from "./items.ts";
@@ -57,6 +67,8 @@ const ITEM_FROM = "items i";
 const RETAINED_FROM = `coalesce((SELECT c.through_seq + 1 FROM items c
   WHERE c.tenant_id = ${TENANT} AND c.session_id = $1 AND c.kind = 'ContextCompaction'
     AND c.through_seq IS NOT NULL AND c.text IS NOT NULL ORDER BY c.seq DESC LIMIT 1), 0)`;
+const LAST_CLEAR = `SELECT MAX(c.seq) FROM items c WHERE c.tenant_id = ${TENANT} AND c.session_id = $1
+  AND c.kind = 'ContextCompaction' AND c.body @> '${JSON.stringify(CLEARED)}'`;
 const tsOf = (ms: string): string => `to_timestamp((${ms})::double precision / 1000)`;
 
 const LAST_ACTIVITY_DEBOUNCE_MS = 60_000;
@@ -67,8 +79,9 @@ const storedPreview = (item: Item, maxLen: number): string => pgTextSafe(userMes
 export const lockSession = (client: PoolClient, sessionId: string) =>
   client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [sessionId]);
 
+const receipt = (item: string): string => `COALESCE(${item}.body @> '{"slackReplyReceipt":true}'::jsonb, false)`;
+
 function transcriptItemPredicate(alias: string): string {
-  const receipt = (item: string): string => `COALESCE(${item}.body @> '{"slackReplyReceipt":true}'::jsonb, false)`;
   return `NOT (
     ${alias}.kind = 'UserMessage' AND ${receipt(alias)}
     AND (
@@ -88,9 +101,12 @@ export function createSessionItems(deps: {
   SessionStore,
   | "append"
   | "appendMany"
+  | "appendEdit"
+  | "appendCopies"
   | "countItemsBefore"
   | "latestToolSteps"
   | "latestItemSeq"
+  | "appendClear"
   | "goals"
   | "setGoal"
   | "appendDelivery"
@@ -99,6 +115,7 @@ export function createSessionItems(deps: {
   | "userItemSeqs"
   | "getContextWindow"
   | "latestRosterItem"
+  | "screeningState"
   | "getItem"
   | "visibleItems"
   | "visibleItemsMany"
@@ -108,20 +125,42 @@ export function createSessionItems(deps: {
   const { db, now } = deps;
   const { pool, q } = db;
 
-  const readItems = async (sessionId: string, opts?: GetItemsOptions, principalId?: string): Promise<Item[]> => {
+  const readItems = async (
+    sessionId: string,
+    opts?: GetItemsOptions & { receiptsFor?: readonly string[] },
+    principalId?: string,
+  ): Promise<TranscriptItem[]> => {
     const params: unknown[] = [sessionId, opts?.sinceSeq ?? 0];
     let sql = `SELECT ${ITEM_FIELDS} FROM ${ITEM_FROM} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
     if (principalId !== undefined) {
       params.push(rosterIds(principalId));
       sql += ` AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = i.session_id AND p.principal_id = ANY($${params.length}::text[]))`;
     }
+    if (opts?.sinceClear) sql += ` AND i.seq >= COALESCE((${LAST_CLEAR}), 0)`;
     if (opts?.seqs) {
       if (!opts.seqs.length) return [];
       params.push(opts.seqs);
       sql += ` AND i.seq = ANY($${params.length}::bigint[])`;
     }
-    if (opts?.messagesOnly)
+    if (opts?.targetSeqs) {
+      if (!opts.targetSeqs.length) return [];
+      params.push(opts.targetSeqs);
+      sql += ` AND i.target_seq = ANY($${params.length}::bigint[])`;
+    }
+    if (opts?.receiptsFor) {
+      params.push(opts.receiptsFor);
+      sql += ` AND i.external_id = ANY($${params.length}::text[]) AND i.kind = 'UserMessage' AND ${receipt("i")}`;
+    }
+    if (opts?.messagesOnly === "user") sql += ` AND i.kind IN ${USER_KINDS} AND i.variant IS NULL`;
+    else if (opts?.messagesOnly === "chat")
+      sql += ` AND (i.kind IN ${USER_KINDS} OR i.kind='AgentMessage' OR (i.kind='ToolCall' AND i.body->>'action'='post'))`;
+    else if (opts?.messagesOnly)
       sql += " AND i.kind IN ('UserMessage', 'SteeringMessage', 'AgentMessage') AND i.variant IS NULL";
+    if (opts?.resultsFor) {
+      if (!opts.resultsFor.length) return [];
+      params.push(opts.resultsFor);
+      sql += ` AND i.kind='ToolResult' AND i.call_id=ANY($${params.length}::text[])`;
+    }
     if (opts?.transcript) sql += ` AND ${transcriptItemPredicate("i")}`;
     if (opts?.beforeSeq !== undefined) {
       params.push(opts.beforeSeq);
@@ -136,11 +175,24 @@ export function createSessionItems(deps: {
       params.push(opts.limit);
       sql += ` LIMIT $${params.length}`;
     }
-    return (await q(sql, params)).map(rowToItem).reverse();
+    const items = (await q(sql, params)).map(rowToItem).reverse();
+    const delivered =
+      opts?.transcript && opts.sinceSeq !== undefined ? items.flatMap((item) => item.externalId ?? []) : [];
+    if (!delivered.length) return items;
+    const receipts = await readItems(sessionId, { receiptsFor: delivered, beforeSeq: opts!.sinceSeq });
+    const replaced = new Map(receipts.map((receipt) => [receipt.externalId, receipt.seq]));
+    return items.map((item) => {
+      const replacesSeq = replaced.get(item.externalId);
+      return replacesSeq === undefined ? item : { ...item, replacesSeq };
+    });
   };
 
-  const withSessionLock = async <T>(writer: SessionWriter, fn: (client: PoolClient) => Promise<T>): Promise<T> =>
-    withPgTransaction(await pool(), async (client) => {
+  const withSessionLock = async <T>(
+    writer: SessionWriter,
+    fn: (client: PoolClient) => Promise<T>,
+    joined?: PoolClient,
+  ): Promise<T> => {
+    const locked = async (client: PoolClient) => {
       await lockSession(client, writer.sessionId);
       if (writer.turnId && writer.runLeaseToken) {
         const held = await client.query(
@@ -150,7 +202,19 @@ export function createSessionItems(deps: {
         if (!held.rowCount) throw new Error(`run ${writer.turnId} no longer holds its claim; write refused`);
       }
       return fn(client);
-    });
+    };
+    return joined ? locked(joined) : withPgTransaction(await pool(), locked);
+  };
+
+  const nextSeq = async (client: PoolClient, sessionId: string): Promise<number> => {
+    const max = await client.query(
+      `SELECT GREATEST(
+         COALESCE((SELECT MAX(seq) FROM items WHERE tenant_id = ${TENANT} AND session_id = $1), -1) + 1,
+         COALESCE((SELECT messages FROM sessions WHERE id = $1), 0)) AS n`,
+      [sessionId],
+    );
+    return Number(max.rows[0]!.n);
+  };
 
   const insertItems = async (
     client: PoolClient,
@@ -159,13 +223,7 @@ export function createSessionItems(deps: {
     turnId?: string,
   ): Promise<Item[]> => {
     if (!entries.length) return [];
-    const max = await client.query(
-      `SELECT GREATEST(
-         COALESCE((SELECT MAX(seq) FROM items WHERE tenant_id = ${TENANT} AND session_id = $1), -1) + 1,
-         COALESCE((SELECT messages FROM sessions WHERE id = $1), 0)) AS n`,
-      [sessionId],
-    );
-    const startSeq = Number(max.rows[0]!.n);
+    const startSeq = await nextSeq(client, sessionId);
     const createdAt = now();
     const items = entries.map((entry, index) =>
       storedItem(JSON.parse(jsonbStringify(entry)) as NewItem, { sessionId, seq: startSeq + index, createdAt, turnId }),
@@ -190,6 +248,7 @@ export function createSessionItems(deps: {
                              ELSE turns + $4 END,
                 first_user_preview = CASE WHEN first_user_preview IS NULL AND turns = 0 AND messages = $5
                                           THEN $6 ELSE first_user_preview END,
+                first_user_source = COALESCE(first_user_source, $10::jsonb),
                 last_user_preview = COALESCE($7, last_user_preview),
                 last_user_activity = CASE WHEN $8::boolean THEN GREATEST(COALESCE(last_user_activity, 0), $2::bigint)
                                           ELSE last_user_activity END
@@ -204,6 +263,8 @@ export function createSessionItems(deps: {
           lastUser ? storedPreview(lastUser, LAST_PREVIEW_LEN) : null,
           items.some(isUserItem),
           jsonbStringify(items),
+          jsonbStringify(readMessageSource(userTurns.find((item) => typedBy(item) && item.body.source)?.body.source)) ??
+            null,
         ],
       )
       .catch((err: unknown) => {
@@ -219,12 +280,68 @@ export function createSessionItems(deps: {
   };
 
   return {
-    async append(writer: SessionWriter, item: NewItem): Promise<Item> {
-      return (await this.appendMany(writer, [item]))[0]!;
+    async append(writer: SessionWriter, item: NewItem, client?: PoolClient): Promise<Item> {
+      if (!client) return (await this.appendMany(writer, [item]))[0]!;
+      return (
+        await withSessionLock(writer, (tx) => insertItems(tx, writer.sessionId, [item], writer.turnId), client)
+      )[0]!;
     },
 
     async appendMany(writer: SessionWriter, items: readonly NewItem[]): Promise<Item[]> {
       return withSessionLock(writer, (client) => insertItems(client, writer.sessionId, items, writer.turnId));
+    },
+
+    async appendCopies(writer, items) {
+      return withSessionLock(writer, async (client) => {
+        const sources = new Set(items.map((item) => item.seq));
+        const kept = items.filter((item) => item.targetSeq === null || sources.has(item.targetSeq));
+        const start = await nextSeq(client, writer.sessionId);
+        const seqs = new Map(kept.map((item, index) => [item.seq, start + index]));
+        const copies = kept.map(({ sessionId: _sessionId, seq: _seq, createdAt: _createdAt, ...item }) => ({
+          ...item,
+          targetSeq: item.targetSeq === null ? null : seqs.get(item.targetSeq)!,
+        }));
+        return insertItems(client, writer.sessionId, copies, writer.turnId);
+      });
+    },
+
+    async appendClear(tenant, writer, clear) {
+      const SEQS = `SELECT (SELECT MAX(seq) FROM items WHERE tenant_id = ${TENANT} AND session_id = $1) AS last, (${LAST_CLEAR}) AS cleared`;
+      for (;;) {
+        const [busy, seqs, carry] = await Promise.all([
+          clear.busy(),
+          db.forTenant(tenant).q(SEQS, [writer.sessionId]),
+          clear.carry(),
+        ]);
+        if (busy) return "busy";
+        const { last, cleared } = seqs[0] ?? {};
+        if (last == null || last === cleared) return "cleared";
+        const written = await withSessionLock(writer, async (client) => {
+          const now = (await client.query(SEQS, [writer.sessionId])).rows[0] ?? {};
+          if (now.last === now.cleared) return true;
+          if (now.last !== last) return false;
+          await insertItems(
+            client,
+            writer.sessionId,
+            [{ kind: "ContextCompaction", text: clear.text, throughSeq: Number(last), body: { ...CLEARED, ...carry } }],
+            writer.turnId,
+          );
+          return true;
+        });
+        if (written) return "cleared";
+      }
+    },
+
+    async appendEdit(writer, edit, replaces) {
+      return withSessionLock(writer, async (client) => {
+        const { rows } = await client.query(
+          `SELECT COALESCE(MAX(seq), $2) AS latest FROM items
+            WHERE tenant_id = ${TENANT} AND session_id = $1 AND target_seq = $2`,
+          [writer.sessionId, edit.targetSeq],
+        );
+        if (Number(rows[0]!.latest) !== replaces) return null;
+        return (await insertItems(client, writer.sessionId, [edit], writer.turnId))[0]!;
+      });
     },
 
     async countItemsBefore(sessionId, beforeSeq, principalId) {
@@ -363,7 +480,7 @@ export function createSessionItems(deps: {
         ...new Set(
           rows.flatMap(({ sources }) =>
             Array.isArray(sources)
-              ? sources.filter((source): source is string => typeof source === "string" && isSharedScope(source))
+              ? sources.filter((source): source is string => typeof source === "string" && isRecallRoom(source))
               : [],
           ),
         ),
@@ -391,6 +508,103 @@ export function createSessionItems(deps: {
         [sessionId],
       );
       return row ? rowToItem(row) : undefined;
+    },
+
+    async screeningState(tenant, sessionId, includeSpeakers): Promise<SessionScreeningState> {
+      const speakerExpr =
+        "NULLIF(BTRIM(COALESCE(NULLIF(BTRIM(u.body ->> 'speakerId'), ''), CASE WHEN u.hidden IS DISTINCT FROM true OR NULLIF(BTRIM(u.body ->> 'name'), '') IS NOT NULL THEN u.author END)), '')";
+      const latestCompaction = `SELECT c.seq, c.through_seq, c.kind, c.created_at, c.author, c.hidden, c.body
+        FROM items c
+        WHERE c.tenant_id = $1 AND c.session_id = $2
+          AND c.kind = 'ContextCompaction'
+          AND c.through_seq IS NOT NULL AND c.text IS NOT NULL
+        ORDER BY c.seq DESC LIMIT 1`;
+      const [screenedRows, labelRows] = await Promise.all([
+        db.forTenant(tenant).q(
+          `SELECT i.body -> 'screenedLabels' AS screened_labels
+           FROM items i
+           WHERE i.tenant_id = $1 AND i.session_id = $2
+             AND (
+               ${userTurn("i")}
+               OR i.kind = 'AgentMessage'
+             )
+             AND i.body ? 'screenedLabels'
+           ORDER BY i.seq DESC LIMIT 1`,
+          [tenant.id, sessionId],
+        ),
+        db.forTenant(tenant).q(
+          `WITH compaction AS (${latestCompaction}),
+           window_items AS (
+             SELECT i.kind, i.created_at, i.author, i.hidden, i.body
+             FROM items i
+             WHERE i.tenant_id = $1 AND i.session_id = $2
+               AND i.seq >= COALESCE((SELECT through_seq + 1 FROM compaction), 0)
+               AND ${userTurn("i")}
+               AND NOT (i.body @> '{"slackReplyReceipt":true}')
+             UNION ALL
+             SELECT c.kind, c.created_at, c.author, c.hidden, c.body
+             FROM compaction c
+           )
+           SELECT DISTINCT 'speaker'::text AS kind, speaker_id AS id, NULL::text AS owner_id, name AS label, NULL::double precision AS last_user_at
+           FROM (
+             SELECT ${speakerExpr} AS speaker_id, NULLIF(BTRIM(u.body ->> 'name'), '') AS name
+             FROM window_items u
+             WHERE $3::boolean AND u.kind <> 'ContextCompaction'
+             UNION ALL
+             SELECT NULLIF(BTRIM(s ->> 'id'), ''), NULLIF(BTRIM(s ->> 'name'), '')
+             FROM window_items u,
+               LATERAL jsonb_array_elements(
+                 CASE WHEN jsonb_typeof(u.body -> 'environmentLabels' -> 'speakers') = 'array'
+                   THEN u.body -> 'environmentLabels' -> 'speakers'
+                   ELSE '[]'::jsonb
+                 END
+               ) AS s
+           ) speakers
+           WHERE speaker_id IS NOT NULL AND name IS NOT NULL
+           UNION ALL
+           SELECT DISTINCT 'credential'::text AS kind,
+             NULLIF(BTRIM(c ->> 'id'), '') AS id,
+             NULLIF(BTRIM(c ->> 'ownerId'), '') AS owner_id,
+             NULLIF(BTRIM(c ->> 'label'), '') AS label,
+             NULL::double precision AS last_user_at
+           FROM window_items u,
+             LATERAL jsonb_array_elements(
+               CASE WHEN jsonb_typeof(u.body -> 'environmentLabels' -> 'credentials') = 'array'
+                 THEN u.body -> 'environmentLabels' -> 'credentials'
+                 ELSE '[]'::jsonb
+               END
+             ) AS c
+           WHERE NULLIF(BTRIM(c ->> 'id'), '') IS NOT NULL
+             AND NULLIF(BTRIM(c ->> 'ownerId'), '') IS NOT NULL
+             AND NULLIF(BTRIM(c ->> 'label'), '') IS NOT NULL
+           UNION ALL
+           SELECT 'meta'::text AS kind, NULL::text, NULL::text, NULL::text,
+             MAX(
+               CASE
+                 WHEN u.kind <> 'ContextCompaction' THEN ${msOf("u.created_at")}
+                 WHEN jsonb_typeof(u.body -> 'lastUserAt') = 'number' THEN (u.body ->> 'lastUserAt')::double precision
+               END
+             ) AS last_user_at
+           FROM window_items u`,
+          [tenant.id, sessionId, includeSpeakers],
+        ),
+      ]);
+      const speakers: Array<{ id: string; name: string }> = [];
+      const credentials: Array<{ id: string; ownerId: string; label: string }> = [];
+      let lastUserAt: number | undefined;
+      for (const row of labelRows) {
+        if (row.kind === "speaker") speakers.push({ id: row.id as string, name: row.label as string });
+        else if (row.kind === "credential")
+          credentials.push({ id: row.id as string, ownerId: row.owner_id as string, label: row.label as string });
+        else if (row.kind === "meta" && row.last_user_at != null) lastUserAt = Number(row.last_user_at);
+      }
+      const raw = screenedRows[0]?.screened_labels;
+      return {
+        speakers,
+        credentials,
+        ...(raw && typeof raw === "object" ? { screened: raw as ScreenedLabels } : {}),
+        ...(lastUserAt !== undefined ? { lastUserAt } : {}),
+      };
     },
 
     async getItem(sessionId, seq): Promise<Item | undefined> {

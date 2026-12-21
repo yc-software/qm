@@ -1,8 +1,9 @@
 import { grantStanding, type AdminGrant } from "../../../admin/admin-grant-store.ts";
 import { AdminError, trustedSubjectPrincipal } from "../../../admin/admin-service.ts";
 import { inTenant } from "../../../tenants/claim.ts";
+import { isTenantId } from "../../../tenants/context.ts";
 import type { DirectoryMember } from "../../../directory/directory-store.ts";
-import { personKey, samePerson, samePersonMatcher } from "../../../directory/person.ts";
+import { personKey, samePersonMatcher } from "../../../directory/person.ts";
 import { parseScopeId, scopeId as makeScopeId, type ScopeId } from "../../../types.ts";
 import { errMessage } from "../../../util/errors.ts";
 import { sendJson } from "../../http.ts";
@@ -195,9 +196,7 @@ export async function offboardUser(ctx: ApiCtx): Promise<void> {
   )
     return sendJson(res, 400, { error: "bad_request", message: "body is { apply?: boolean }; omit apply to preview" });
   const { principalId, user: resolvedUser, member } = await resolveAdminUser(deps, params.principalId!);
-  const isThem = deps.directory
-    ? await samePersonMatcher(deps.directory, principalId)
-    : async (id: string) => samePerson(id, principalId);
+  const isThem = await samePersonMatcher(deps.directory, principalId);
   if (await isThem(actor.id))
     return sendJson(res, 400, { error: "bad_request", message: "you cannot offboard yourself" });
   const governance = await targetGovernance(ctx, principalId, resolvedUser?.aliases ?? [], member);
@@ -264,13 +263,15 @@ export async function offboardTrustedSubject(ctx: ApiCtx): Promise<void> {
   const input = isObj(body) ? body : null;
   if (
     !input ||
-    Object.keys(input).some((k) => k !== "subject" && k !== "apply") ||
+    Object.keys(input).some((k) => k !== "subject" && k !== "apply" && k !== "tenant") ||
     typeof input.subject !== "string" ||
-    !["boolean", "undefined"].includes(typeof input.apply)
+    !["boolean", "undefined"].includes(typeof input.apply) ||
+    (input.tenant !== undefined && !isTenantId(input.tenant))
   )
     return sendJson(res, 400, {
       error: "bad_request",
-      message: "body is { subject: string, apply?: boolean }; omit apply to preview",
+      message:
+        "body is { subject: string, apply?: boolean, tenant?: string }; omit apply to preview, omit tenant for every workspace",
     });
   let principalId: string;
   try {
@@ -281,15 +282,15 @@ export async function offboardTrustedSubject(ctx: ApiCtx): Promise<void> {
   }
   const apply = input.apply === true;
   const workspaces = [];
-  for (const { id, brandName } of await tenantsFor(principalId)) {
+  for (const { id, brandName } of (await tenantsFor(principalId)).filter(
+    ({ id }) => input.tenant === undefined || id === input.tenant,
+  )) {
     const workspace = { tenant: id, ...(brandName ? { name: brandName } : {}) };
     try {
       const result = await inTenant(id, async (tenant) => {
         const bound = { ...ctx, tenant };
         const { user, member } = await resolveAdminUser(deps, principalId);
-        const isThem = deps.directory
-          ? await samePersonMatcher(deps.directory, principalId)
-          : async (other: string) => samePerson(other, principalId);
+        const isThem = await samePersonMatcher(deps.directory, principalId);
         const governance = await targetGovernance(bound, principalId, user?.aliases ?? [], member);
         const emails = [principalId, ...(user?.aliases ?? [])];
         return applyOffboard(bound, TRUSTED_SYSTEM_ACTOR, principalId, emails, isThem, governance, apply);

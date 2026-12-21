@@ -82,10 +82,10 @@ function fixture() {
           threadRef === "ch:C1:1.0" ? ({ id: "canonical-uuid", scopeId: "channel:C1" } as Session) : null,
         childrenOf: async (id) => children.filter((child) => child.parentSessionId === id),
         descendantsOf: async (rootIds) => {
-          const found: Array<{ id: string; rootId: string; threadRef: string }> = [];
+          const found: Array<{ id: string; rootId: string; threadRef: string; parentId: string }> = [];
           const walk = (rootId: string, parentId: string) => {
             for (const child of children.filter((c) => c.parentSessionId === parentId)) {
-              found.push({ id: child.id, rootId, threadRef: child.threadRef });
+              found.push({ id: child.id, rootId, threadRef: child.threadRef, parentId });
               walk(rootId, child.id);
             }
           };
@@ -103,10 +103,10 @@ function fixture() {
     },
     () => at,
   );
-  const manager = (rows = store, publicWebUrl = "https://qm.example.test/web-ui/") =>
+  const manager = (rows = store, chatWebUrl = "https://qm.example.test/web-ui/") =>
     createSlackSessionStatus(rows, createNoopLeaderLease(), runs, () => at, {
       work,
-      publicWebUrl,
+      chatWebUrl,
       persona: () => persona,
     });
   const status = manager();
@@ -244,7 +244,7 @@ test("restart preserves card identity and pending or expired-lease work is waiti
   run.status = "running";
   run.leaseExpiresAt = Number.MAX_SAFE_INTEGER;
   await restarted.reconcile(f.client, "T1:B1");
-  assert.equal(f.card()[0]?.title, "Still working: thinking it through");
+  assert.equal(f.card()[0]?.title, "Thinking it through");
   assert.ok(f.cards.slice(1).every((call) => call.args.ts === "card.1"));
 });
 
@@ -265,7 +265,7 @@ test("background lifecycle survives restart, links to the web conversation from 
   f.advance(290_000);
   const wake = f.add("wake");
   await f.reconcile();
-  assert.equal(f.card()[0]?.title, "Still working: thinking it through");
+  assert.equal(f.card()[0]?.title, "Thinking it through");
   assert.equal((await f.store.all())[0]?.startedAt, 1_000);
   wake.status = "done";
   job.status = "exited";
@@ -288,12 +288,12 @@ test("the card shows the latest step without an emoji and vanishes once the repl
   assert.deepEqual(f.cards, []);
   f.advance(30_000);
   await f.reconcile();
-  assert.equal(f.card()[0]?.title, "Still working: thinking it through");
+  assert.equal(f.card()[0]?.title, "Thinking it through");
   assert.deepEqual(line(f.card()[0]), [OPEN]);
   f.purposes.set("r1", "Reading status implementation");
   f.advance(51_000);
   await f.reconcile();
-  assert.equal(f.card()[0]?.title, "Still working: reading status implementation");
+  assert.equal(f.card()[0]?.title, "Reading status implementation");
   assert.deepEqual(line(f.card()[0]), [OPEN, { type: "text", text: " · 1m" }]);
   const posts = f.cards.length;
   await f.reconcile();
@@ -421,21 +421,21 @@ test("running subagents keep one flat card titled with their latest step", async
   await f.reconcile();
   assert.equal(f.card().length, 1);
   assert.equal(f.card()[0]?.type, "task_card");
-  assert.equal(f.card()[0]?.title, "Still working: reading Slack docs");
+  assert.equal(f.card()[0]?.title, "Reading Slack docs");
   assert.deepEqual(line(f.card()[0]), [OPEN]);
   f.purposes.set(child.id, "PR checks for the card");
   await f.reconcile();
-  assert.equal(f.card()[0]?.title, "Still working: PR checks for the card");
+  assert.equal(f.card()[0]?.title, "PR checks for the card");
   child.status = "done";
   const job = f.background("sub:c1");
   job.purpose = "Waiting on CI";
   await f.reconcile();
-  assert.equal(f.card()[0]?.title, "Still working: waiting on CI");
+  assert.equal(f.card()[0]?.title, "Waiting on CI");
   const watch = f.watch("sub:c1");
   watch.purpose = "Watching the deploy";
   job.status = "exited";
   await f.reconcile();
-  assert.equal(f.card()[0]?.title, "Still working: watching the deploy");
+  assert.equal(f.card()[0]?.title, "Watching the deploy");
   watch.enabled = false;
   await f.reconcile();
   assert.deepEqual(f.deleted, ["card.1"]);
@@ -450,7 +450,7 @@ test("a turn that hands work to a subagent and finishes before the card starts s
   const job = f.background("sub:c1");
   job.purpose = "Waiting on CI";
   await f.start(run.id);
-  assert.equal(f.card()[0]?.title, "Still working: waiting on CI");
+  assert.equal(f.card()[0]?.title, "Waiting on CI");
   job.status = "exited";
   await f.reconcile();
   assert.deepEqual(f.deleted, ["card.1"]);
@@ -469,7 +469,7 @@ test("a finished subagent whose result has not reached the parent yet keeps the 
   f.unreturned.add(child.id);
   run.status = "done";
   await f.reconcile();
-  assert.equal(f.card()[0]?.title, "Still working: wrapping up");
+  assert.equal(f.card()[0]?.title, "Wrapping up");
   assert.equal(f.card()[0]?.status, "in_progress");
   f.unreturned.delete(child.id);
   await f.reconcile();
@@ -487,7 +487,7 @@ test("a busy grandchild's step titles the card", async () => {
   run.status = "done";
   await f.reconcile();
   assert.equal(f.card().length, 1);
-  assert.equal(f.card()[0]?.title, "Still working: running the test suite");
+  assert.equal(f.card()[0]?.title, "Running the test suite");
 });
 
 test("an unchanged live card costs no store writes or Slack calls per sweep", async () => {
@@ -510,7 +510,7 @@ test("an unchanged live card costs no store writes or Slack calls per sweep", as
   assert.equal(f.cards.length, calls);
   f.purposes.set("r1", "Reading files");
   await f.reconcile();
-  assert.equal(f.card()[0]?.title, "Still working: reading files");
+  assert.equal(f.card()[0]?.title, "Reading files");
 });
 
 test("unrelated, expired, disabled and private work never keeps a card active", async () => {
@@ -624,7 +624,7 @@ for (const method of ["chat.postMessage", "chat.update"]) {
     await pending;
     await f.reconcile();
     assert.equal(f.cards.filter((call) => call.method === "chat.postMessage").length, 1);
-    if (method === "chat.update") assert.equal(f.card()[0]?.title, "Still working: thinking it through");
+    if (method === "chat.update") assert.equal(f.card()[0]?.title, "Thinking it through");
     else assert.deepEqual(f.deleted, ["card.1"]);
   });
 }

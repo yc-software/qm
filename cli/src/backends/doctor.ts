@@ -1,47 +1,24 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { parse } from "yaml";
 import {
   MODEL_PROVIDER_KEYS,
   effectiveModelProvider,
   localSandboxActive,
+  validEmailAddress,
   validatePortalTrust,
   type ModelProvider,
   type QmConfig,
 } from "../config.ts";
 import { CliError, errMessage, step, warn } from "../log.ts";
 import { capture, deploymentSecretValue, flyBin, readEnvFile, trimTrailingSlashes, which } from "../util.ts";
-import { serviceSecretValue } from "../secrets.ts";
+import { serviceSecretLookup } from "../secrets.ts";
 import { emailTransportConfigured, smtpTlsMode, smtpTransport } from "../preflight.ts";
 
 export function slackManifestBotScopes(manifest: string): string[] {
-  try {
-    const parsed = JSON.parse(manifest) as { oauth_config?: { scopes?: { bot?: string[] } } };
-    return parsed.oauth_config?.scopes?.bot ?? [];
-  } catch {
-    const clean = (item: string): string =>
-      item
-        .split(/\s+#/)[0]!
-        .trim()
-        .replace(/^["']|["']$/g, "")
-        .trim();
-    const lines = manifest.split("\n");
-    const inline = lines.map((line) => line.match(/^\s*bot:\s*\[(.*)\]\s*(?:#.*)?$/)).find(Boolean);
-    if (inline) return inline[1]!.split(",").map(clean).filter(Boolean);
-    const start = lines.findIndex((line) => /^\s*bot:\s*(?:#.*)?$/.test(line));
-    if (start === -1) return [];
-    const indent = lines[start]!.match(/^\s*/)![0].length;
-    const scopes: string[] = [];
-    for (const line of lines.slice(start + 1)) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) continue;
-      if (line.match(/^\s*/)![0].length <= indent) break;
-      const item = trimmed.match(/^-\s*(.+)$/);
-      if (!item) break;
-      const scope = clean(item[1]!);
-      if (scope) scopes.push(scope);
-    }
-    return scopes;
-  }
+  const parsed = parse(manifest) as { oauth_config?: { scopes?: { bot?: unknown } } } | null;
+  const bot = parsed?.oauth_config?.scopes?.bot;
+  return Array.isArray(bot) ? bot.filter((scope): scope is string => typeof scope === "string") : [];
 }
 
 export function requiredSlackScopes(configDir?: string): string[] {
@@ -50,7 +27,12 @@ export function requiredSlackScopes(configDir?: string): string[] {
   const packagedTemplate = new URL("../../../templates/slack-manifest.json", import.meta.url);
   const templatePath = existsSync(sourceTemplate) ? sourceTemplate : packagedTemplate;
   const path = local && existsSync(local) ? local : templatePath;
-  const scopes = slackManifestBotScopes(readFileSync(path, "utf8"));
+  let scopes: string[];
+  try {
+    scopes = slackManifestBotScopes(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new CliError(`${path} is not a valid Slack manifest: ${errMessage(error)}`, { cause: error });
+  }
   if (scopes.length === 0) {
     throw new CliError(
       `no bot scopes parse from ${path} — fix oauth_config.scopes.bot in the manifest (doctor cannot verify Slack scopes against an empty list)`,
@@ -68,16 +50,34 @@ export function requiredSlackScopes(configDir?: string): string[] {
   return scopes;
 }
 
+async function reach(
+  target: string,
+  url: string,
+  init: { method?: string; headers: Record<string, string> },
+): Promise<Response> {
+  try {
+    return await fetch(url, { ...init, signal: AbortSignal.timeout(10_000) });
+  } catch (e) {
+    throw new CliError(`could not reach ${target}: ${errMessage(e)} — check network access (and any proxy) and retry`);
+  }
+}
+
+async function probeApi(
+  service: string,
+  url: string,
+  headers: Record<string, string>,
+  rejected: string,
+): Promise<void> {
+  const res = await reach(`the ${service} API`, url, { headers });
+  if (res.status === 401 || res.status === 403) throw new CliError(rejected);
+  if (!res.ok) throw new CliError(`the ${service} API returned HTTP ${res.status}; retry when it recovers`);
+}
+
 async function slackApi(
   url: string,
   init: { method?: string; headers: Record<string, string> },
 ): Promise<{ res: Response; body: { ok?: boolean; error?: string } }> {
-  let res: Response;
-  try {
-    res = await fetch(url, { ...init, signal: AbortSignal.timeout(10_000) });
-  } catch (e) {
-    throw new CliError(`could not reach ${url}: ${errMessage(e)} — check network access (and any proxy) and retry`);
-  }
+  const res = await reach(url, url, init);
   try {
     return { res, body: (await res.json()) as { ok?: boolean; error?: string } };
   } catch {
@@ -201,7 +201,13 @@ async function baseModelCheck(config: QmConfig, secrets: Map<string, string>): P
     warn(`${name} is not available locally — skipping the live ${provider} check`);
     return;
   }
-  await modelProviderCheck(provider, key);
+  const probe = MODEL_PROVIDER_PROBES[provider];
+  await probeApi(
+    provider,
+    probe.url,
+    probe.headers(key),
+    `${provider} rejected ${name} — the deployment would start but could not serve a single agent turn`,
+  );
   step(`base model provider ${provider}: ${name} accepted`);
 }
 
@@ -216,52 +222,17 @@ const MODEL_PROVIDER_PROBES: Readonly<
   openrouter: { url: "https://openrouter.ai/api/v1/key", headers: (key) => ({ authorization: `Bearer ${key}` }) },
 };
 
-async function modelProviderCheck(provider: ModelProvider, apiKey: string): Promise<void> {
-  const probe = MODEL_PROVIDER_PROBES[provider];
-  let res: Response;
-  try {
-    res = await fetch(probe.url, { headers: probe.headers(apiKey), signal: AbortSignal.timeout(10_000) });
-  } catch (e) {
-    throw new CliError(
-      `could not reach the ${provider} API: ${errMessage(e)} — check network access (and any proxy) and retry`,
-    );
-  }
-  if (res.status === 401 || res.status === 403) {
-    throw new CliError(
-      `${provider} rejected ${MODEL_PROVIDER_KEYS[provider]} — the deployment would start but could not serve a single agent turn`,
-    );
-  }
-  if (!res.ok) throw new CliError(`the ${provider} API returned HTTP ${res.status}; retry when it recovers`);
-}
-
-async function resendCheck(apiKey: string): Promise<void> {
-  let res: Response;
-  try {
-    res = await fetch("https://api.resend.com/domains", {
-      headers: { authorization: `Bearer ${apiKey}` },
-      signal: AbortSignal.timeout(10_000),
-    });
-  } catch (e) {
-    throw new CliError(
-      `could not reach the Resend API: ${errMessage(e)} — check network access (and any proxy) and retry`,
-    );
-  }
-  if (res.status === 401 || res.status === 403)
-    throw new CliError("Resend rejected RESEND_API_KEY — mint a key with send access at https://resend.com/api-keys");
-  if (!res.ok) throw new CliError(`the Resend API returned HTTP ${res.status}; retry when it recovers`);
-}
-
 async function authBrokerCheck(config: QmConfig, secrets: Map<string, string>, haveValues: boolean): Promise<void> {
   if (haveValues && !emailTransportConfigured(config, secrets)) {
     step("sign-in email: disabled; use qm admin-login for administrator access");
     return;
   }
   const transport = config.env.auth?.AUTH_EMAIL_TRANSPORT?.trim() === "smtp" ? "smtp" : "resend";
-  const value = (name: string): string | undefined => serviceSecretValue(config, "auth", name, secrets);
+  const value = serviceSecretLookup(config, "auth", secrets);
   const sender = value("AUTH_EMAIL_FROM");
   if (haveValues) {
     const address = (/<([^>]+)>\s*$/.exec((sender ?? "").trim())?.[1] ?? sender ?? "").trim();
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address)) {
+    if (!validEmailAddress(address)) {
       throw new CliError(
         `AUTH_EMAIL_FROM must be a verified sender address, optionally as "Name <sender@example.com>" (got ${JSON.stringify(sender ?? "")})`,
       );
@@ -274,7 +245,12 @@ async function authBrokerCheck(config: QmConfig, secrets: Map<string, string>, h
       warn("RESEND_API_KEY is not available locally — skipping the live Resend check");
       return;
     }
-    await resendCheck(key);
+    await probeApi(
+      "Resend",
+      "https://api.resend.com/domains",
+      { authorization: `Bearer ${key}` },
+      "Resend rejected RESEND_API_KEY — mint a key with send access at https://resend.com/api-keys",
+    );
     step("Resend API key: ok (verify the sending domain under https://resend.com/domains)");
     return;
   }

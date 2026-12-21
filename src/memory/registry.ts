@@ -92,9 +92,13 @@ function bindingOptions(
     if (
       scope !== "org" &&
       scope !== orgScope() &&
-      !((kind === "channel" || kind === "group" || kind === "team") && ref.trim() && !ref.includes("*"))
+      !(
+        (kind === "channel" || kind === "group" || kind === "team" || kind === "persona") &&
+        ref.trim() &&
+        !ref.includes("*")
+      )
     )
-      throw invalid("a scope brain serves the org or one concrete channel, group or team scope");
+      throw invalid("a scope brain serves the org or one concrete channel, group, team or persona scope");
     if (capture !== "off") throw invalid('a scope brain requires capture "off"');
     if (typeof sourceId !== "string" || sourceId.length > 32 || !isDnsLabel(sourceId))
       throw invalid("sourceId must be 1–32 lowercase letters or digits with optional interior hyphens");

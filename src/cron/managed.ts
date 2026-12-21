@@ -12,13 +12,31 @@ export interface ManagedCronClaim {
   arming?: boolean;
 }
 
+export async function managedProfile<T extends ManagedCronClaim>(
+  store: Pick<DurableMap<T>, "get">,
+  cron: Pick<Cron, "id" | "watchKey">,
+  key: string,
+): Promise<T | undefined> {
+  if (cron.watchKey !== undefined) return undefined;
+  const profile = await store.get(key);
+  return profile?.cronId === cron.id ? profile : undefined;
+}
+
+export async function personalManagedProfile<T extends ManagedCronClaim>(
+  store: Pick<DurableMap<T>, "get">,
+  cron: Pick<Cron, "id" | "owner" | "ownerScopeId" | "watchKey">,
+): Promise<T | undefined> {
+  if (!cron.ownerScopeId.startsWith("personal:")) return undefined;
+  return managedProfile(store, cron, cron.owner);
+}
+
 type ManagedCronDeps<T> = { store: DurableMap<T>; crons: CronStore; scheduler: Pick<Scheduler, "notifyChanged"> };
 
 export async function claimManagedCron<T extends ManagedCronClaim>(
   deps: ManagedCronDeps<T>,
   key: string,
   initial: T,
-  input: CreateCronInput,
+  input: Omit<CreateCronInput, "watchKey" | "watchSubmitSha" | "watchedHeadSha" | "watchCreatedAt">,
   fields: (cron: Cron) => Partial<T> = () => ({}),
 ): Promise<T> {
   const existing = await deps.store.get(key);

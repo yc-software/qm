@@ -31,7 +31,7 @@ export function appAccess(opts: {
   orgName?: string | undefined;
 }): AppAccess {
   const { canEdit } = opts;
-  const general = generalAccessOf(opts);
+  const general = generalAccessOf({ ...opts, owners: [opts.ownerScopeId] });
   if (general === "public") return { level: "public", label: "Public", detail: PUBLIC_ACCESS_NOTE, canEdit };
   if (general === "org") {
     return { level: "org", label: orgDisplayName(opts.orgName), detail: orgAccessNote(opts.orgName), canEdit };

@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { liveEnvPath } from "./pool.ts";
+import { localPostgresConfig } from "./postgres.ts";
 import { readEnvFile } from "../../../cli/src/util.ts";
 import { bestEffort, sha256Hex } from "./util.ts";
 import { run } from "./proc.ts";
@@ -133,13 +134,11 @@ export async function assembleEnv(opts: {
     );
   }
 
-  for (const key of DEV_SECURITY_SECRET_KEYS) {
+  for (const key of [...DEV_SECURITY_SECRET_KEYS, "SURFACE_DEBUG_FOOTER", "DATABASE_URL"]) {
     if (!env[key] && wtEnv[key]) env[key] = wtEnv[key];
   }
-  for (const k of ["SURFACE_DEBUG_FOOTER"]) {
-    if (!env[k] && wtEnv[k]) env[k] = wtEnv[k];
-  }
 
+  completeDevSecuritySecrets(env, env.DATABASE_URL || localPostgresConfig(opts.worktree).url);
   return { env, anthropicKeySource, openaiKeySource, liveEnvFile, warnings };
 }
 
@@ -147,10 +146,11 @@ export function envFileGet(path: string, key: string): string {
   return readEnvFile(path).get(key) ?? "";
 }
 
-export function callerEnvSnapshot(): Record<string, string> {
+export function callerEnvSnapshot(orgId: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (typeof v === "string") out[k] = v;
   }
+  out.DEV_INSTANCE_ORG_ID = orgId;
   return out;
 }

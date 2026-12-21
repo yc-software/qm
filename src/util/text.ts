@@ -66,17 +66,39 @@ export function tryDecodeUtf8(bytes: Uint8Array): string | null {
   }
 }
 
+export function singleLine(value: string): string {
+  return value
+    .replaceAll("\r\n", " ")
+    .replaceAll("\r", " ")
+    .replaceAll("\n", " ")
+    .replaceAll("\u0085", " ")
+    .replaceAll("\u2028", " ")
+    .replaceAll("\u2029", " ")
+    .trim();
+}
+
 export function flatText(value: string): string {
   return value.replace(/[\s\u0085]+/g, " ").trim();
 }
 
-export function quotedData(value: string): string {
-  const lines = untrustedText(value)
+const quotedLines = (value: string): string[] =>
+  untrustedText(value)
     .split("\n")
     .map((line) => {
       const text = line.trimStart();
       return text.startsWith("#") && "# \t".includes(text[1] ?? " ") ? `\\${line}` : line;
     });
+
+export function quotedData(value: string): string {
+  return quotedSections([{ heading: "", text: value }]);
+}
+
+export function quotedSections(sections: readonly { heading: string; text: string }[]): string {
+  const lines = sections.flatMap(({ heading, text }, i) => [
+    ...(i ? [""] : []),
+    ...(heading ? [heading] : []),
+    ...quotedLines(text),
+  ]);
   return ["```untrusted-data", ...lines, "```"].join("\n");
 }
 
@@ -88,4 +110,15 @@ export function trimTrailing(s: string, strip: (char: string) => boolean): strin
 
 export function trimTrailingSlashes(s: string): string {
   return trimTrailing(s, (char) => char === "/");
+}
+
+export function replaceUnique(
+  text: string,
+  old: string,
+  next: string,
+): { ok: true; at: number; text: string } | { ok: false; reason: "missing" | "repeated" } {
+  const at = old ? text.indexOf(old) : -1;
+  if (at < 0) return { ok: false, reason: "missing" };
+  if (text.indexOf(old, at + 1) >= 0) return { ok: false, reason: "repeated" };
+  return { ok: true, at, text: text.slice(0, at) + next + text.slice(at + old.length) };
 }

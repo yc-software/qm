@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHmac, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { request as httpRequest, createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createApp } from "../src/api/app.ts";
@@ -26,18 +26,16 @@ import { loadTenantSettings } from "../src/tenants/settings.ts";
 import { ownerUrl, TEST_TENANT } from "./support/test-tenant.ts";
 import { orgId } from "../src/config.ts";
 import { testCore } from "./support/build-app.ts";
+import { deriveKey, seal } from "../plugins/portal/src/session.ts";
 
 const SESSION_SECRET = "portal-session-secret";
 const LOGIN_URL = "https://portal.example.com";
 const auditLog = { record() {}, events: async () => [], tail: async () => [] };
 
 function portalSession(claims: { t?: string }): string {
-  const key = createHmac("sha256", SESSION_SECRET).update("portal.session.v1").digest();
   const now = Math.floor(Date.now() / 1000);
-  const body = Buffer.from(
-    JSON.stringify({ k: "session", sub: "alice@example.com", org: orgId(), iat: now, exp: now + 3600, ...claims }),
-  ).toString("base64url");
-  return `portal_session=${body}.${createHmac("sha256", key).update(body).digest("base64url")}`;
+  const session = { k: "session", sub: "alice@example.com", org: orgId(), iat: now, exp: now + 3600, ...claims };
+  return `portal_session=${seal(session, deriveKey(SESSION_SECRET, "portal.session.v1"))}`;
 }
 
 function get(port: number, host: string, path: string, cookie?: string) {
@@ -57,17 +55,17 @@ function get(port: number, host: string, path: string, cookie?: string) {
   });
 }
 
-test("a <handle>-<app> host serves the handle's own app, refuses other companies' sessions, and signs in through a handoff", async () => {
+async function hostFixture() {
   const upstream = createHttpServer((_req, res) => res.end("UPSTREAM OK"));
   upstream.listen(0);
   const upstreamPort = (upstream.address() as AddressInfo).port;
-  const handle = `gw${randomUUID().replace(/-/g, "")}${randomUUID().replace(/-/g, "").slice(0, 16)}`;
   const backings = testDeployBackings();
   const owner = createPgPool(ownerUrl(backings.databaseUrl).toString());
   const appPool = createPgPool(backings.databaseUrl);
   const stopLoad = onTenantLoad(() => loadTenantSettings(appPool));
-  const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
   const deployStore = createDeployStore(backings);
+  const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
+  const directory = createPostgresDirectoryStore(backings.databaseUrl);
   const deploy = createDeployService({
     ...singleProcessDeps(),
     externalSharingAllowed: async () => true,
@@ -79,12 +77,12 @@ test("a <handle>-<app> host serves the handle's own app, refuses other companies
     },
     auditLog,
     acl,
-    deployDir: mkdtempSync(join(tmpdir(), "handles-")),
+    deployDir: mkdtempSync(join(tmpdir(), "app-hosts-")),
   });
   const app = createApp({
     deploy,
     acl,
-    directory: createPostgresDirectoryStore(testDatabaseUrl()),
+    directory,
     sessions: createPostgresSessionStore(backings.databaseUrl),
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
   } as unknown as Parameters<typeof createApp>[0]);
@@ -96,6 +94,19 @@ test("a <handle>-<app> host serves the handle's own app, refuses other companies
     deployAppsSessionSecret: SESSION_SECRET,
     deployAppsLoginUrl: LOGIN_URL,
   });
+  const close = async () => {
+    server.close();
+    upstream.close();
+    stopLoad();
+    await owner.close();
+    await appPool.close();
+  };
+  return { owner, deployStore, directory, app, server, close };
+}
+
+test("a <handle>-<app> host serves the handle's own app, refuses other companies' sessions, and signs in through a handoff", async () => {
+  const handle = `gw${randomUUID().replace(/-/g, "")}${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  const { owner, deployStore, app, server, close } = await hostFixture();
   try {
     await owner.q(`UPDATE tenants SET settings = settings || jsonb_build_object('handle', $2::text) WHERE id = $1`, [
       TEST_TENANT,
@@ -149,54 +160,13 @@ test("a <handle>-<app> host serves the handle's own app, refuses other companies
     await deployStore.setPublic(deployed.id, true);
     assert.equal((await get(port, host, "/reports", portalSession({ t: randomUUID() }))).status, 200);
   } finally {
-    server.close();
-    upstream.close();
-    stopLoad();
     await owner.q(`UPDATE tenants SET settings = settings - 'handle' WHERE id = $1`, [TEST_TENANT]);
-    await owner.close();
-    await appPool.close();
+    await close();
   }
 });
 
 test("app hosts resolve by their full label, so a hyphenated company handle works and an address another company holds is refused", async () => {
-  const upstream = createHttpServer((_req, res) => res.end("UPSTREAM OK"));
-  upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-  const backings = testDeployBackings();
-  const owner = createPgPool(ownerUrl(backings.databaseUrl).toString());
-  const appPool = createPgPool(backings.databaseUrl);
-  const stopLoad = onTenantLoad(() => loadTenantSettings(appPool));
-  const deployStore = createDeployStore(backings);
-  const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
-  const directory = createPostgresDirectoryStore(backings.databaseUrl);
-  const deploy = createDeployService({
-    ...singleProcessDeps(),
-    externalSharingAllowed: async () => true,
-    deployStore,
-    provider: {
-      profile: { managedScaleToZero: false },
-      apply: async () => ({ host: "127.0.0.1", port: upstreamPort }),
-      destroy: async () => {},
-    },
-    auditLog,
-    acl,
-    deployDir: mkdtempSync(join(tmpdir(), "app-hosts-")),
-  });
-  const app = createApp({
-    deploy,
-    acl,
-    directory,
-    sessions: createPostgresSessionStore(backings.databaseUrl),
-    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
-  } as unknown as Parameters<typeof createApp>[0]);
-  const server = createInsecureTestServer(app, {
-    ...testCore(),
-    featureFlags: { enabled: async () => true } as unknown as FeatureFlagStore,
-    deployAppsDomain: "apps.example.com",
-    deployGateSecret: "gate-secret",
-    deployAppsSessionSecret: SESSION_SECRET,
-    deployAppsLoginUrl: LOGIN_URL,
-  });
+  const { owner, deployStore, directory, app, server, close } = await hostFixture();
   const other = randomUUID();
   const suffix = randomUUID().replace(/-/g, "").slice(0, 8);
   const mine = "acme";
@@ -250,13 +220,9 @@ test("app hosts resolve by their full label, so a hyphenated company handle work
     assert.equal(await hostTenant(`${theirs}-crm`), TEST_TENANT);
     assert.equal(await hostTenant(`${mine}-${suffix}-crm`), null);
   } finally {
-    server.close();
-    upstream.close();
-    stopLoad();
     await owner.q(`UPDATE tenants SET settings = settings - 'handle' WHERE id = $1`, [TEST_TENANT]);
     await owner.q(`DELETE FROM deployments WHERE tenant_id = $1`, [other]);
     await owner.q(`DELETE FROM tenants WHERE id = $1`, [other]);
-    await owner.close();
-    await appPool.close();
+    await close();
   }
 });

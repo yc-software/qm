@@ -185,7 +185,7 @@ test("without an embedding model, prompt recall takes the newest facts across no
   );
   assert.ok(out.length <= 6000);
   assert.match(out, /NEWEST_LOCAL/);
-  assert.match(out, /### channel:b\n```untrusted-data\n- \(2026-09-01\) NEW_ROOM/);
+  assert.match(out, /### channel:b\n- \(2026-09-01\) NEW_ROOM/);
   assert.doesNotMatch(out, /old 0 /);
 });
 

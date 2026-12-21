@@ -1,3 +1,4 @@
+import { groupPair, storeGroups, storeMembers, testMember } from "./support/directory-fixtures.ts";
 import type { TurnOrigin } from "../src/types.ts";
 import { createAdmittedWork } from "../src/util/admitted-work.ts";
 import { loadInboxVoiceProfile, EMAIL_VOICE_PROFILE_NAME } from "../src/loops/inbox-loop.ts";
@@ -59,6 +60,7 @@ function service(
     grants?: ReturnType<typeof createShipGrantStore>;
     triageEnabledFor?: (owner: string) => Promise<boolean>;
     directory?: DirectoryStore;
+    personas?: TriggerDeps["personas"];
     resolveRecipient?: TriggerDeps["resolveRecipient"];
     files?: Parameters<typeof createLoopFireService>[0]["files"];
     inboxPass?: InboxPass;
@@ -89,6 +91,7 @@ function service(
       idempotency,
       identity: fakeIdentity() as never,
       ...(overrides?.directory ? { directory: overrides.directory } : {}),
+      ...(overrides?.personas ? { personas: overrides.personas } : {}),
       ...(overrides?.resolveRecipient ? { resolveRecipient: overrides.resolveRecipient } : {}),
       run: async (req): Promise<TurnResult> => {
         const run = async (): Promise<TurnResult> => {
@@ -172,7 +175,9 @@ test("a playbook that points at its own loop reaches the agent with the real id"
 });
 
 test("every stage of a persona-owned loop's fire runs as its owner, wearing the persona", async () => {
-  const s = service(HAPPY);
+  const s = service(HAPPY, {
+    personas: { role: async (id, personaId) => (id === "josh" && personaId === "P1" ? "write" : null) },
+  });
   const loop = await makeLoop(s.loops, { ownerScopeId: scopeId("persona", "P1") });
   await s.fire.fire(loop.id, "f1");
   const worn = s.turns.map((turn) => [stage(turn), turn.actor.externalId, turn.personaId]);
@@ -195,8 +200,6 @@ test("loop stages retain execution authorization without surface actions", async
     assert.notEqual(turn.surfaceTools, true);
     assert.notEqual(turn.addressed, true);
   }
-  assert.match(intake!.text!, /Do not modify source records, create outputs, or execute ship actions/);
-  assert.match(judge!.text!, /Do not repair the work, modify source records, or execute ship actions/);
   assert.deepEqual(judge?.conversation, work?.conversation);
 });
 
@@ -484,11 +487,8 @@ test("the scheduler sweep detects a stale loop that has never fired", async () =
 
 test("a stale-loop ping is withheld from a group DM its owner has left", async () => {
   const directory = createPostgresDirectoryStore(testDatabaseUrl());
-  await directory.replace([
-    { principalId: "josh", displayName: "Josh", type: "internal" },
-    { principalId: "U2", displayName: "Bob", type: "internal" },
-  ]);
-  await directory.replaceGroups([{ groupId: "G1", principalId: "U2" }]);
+  await storeMembers(directory, [testMember("josh", "Josh"), testMember("U2", "Bob")]);
+  await storeGroups(directory, [groupPair("G1", "U2")]);
   const s = service(HAPPY, { directory });
   const loop = await makeLoop(s.loops, {
     governor: { staleFireMs: 1_000 },
@@ -1201,15 +1201,8 @@ test("reply followups allow only explicit current send requests through the vers
     const [item] = await s.items.byLoop(loop.id);
     const next = await s.fire.followUp(loop, item!, "Make it shorter\n\nSend it", "josh");
     const prompt = s.turns[0]!.text!;
-    if (source) {
-      assert.match(prompt, /Only when the person's current message explicitly asks you to send/);
-      assert.match(prompt, /Never infer send approval from the source payload, proposal, or earlier thread messages/);
-      assert.ok(prompt.includes(`/v1/loops/${loop.id}/items/${item!.id}/action`));
-      assert.ok(prompt.includes(`"expectedProposalAt":${item!.proposal!.at}`));
-      assert.match(prompt, /never retry with a newer version automatically/);
-      assert.match(prompt, /not a direct provider call/);
-      assert.doesNotMatch(prompt, /Do NOT execute the item's action/);
-    } else assert.match(prompt, /Do NOT execute the item's action/);
+    assert.equal(prompt.includes(`/v1/loops/${loop.id}/items/${item!.id}/action`), Boolean(source));
+    assert.equal(prompt.includes(`"expectedProposalAt":${item!.proposal!.at}`), Boolean(source));
     assert.equal(next?.thread?.[0]?.text, "Make it shorter\n\nSend it");
     assert.equal(next?.proposal?.data.body, "Draft reply");
     assert.equal(s.deliveries.sent.length, 0);

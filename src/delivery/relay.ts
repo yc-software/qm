@@ -4,7 +4,7 @@ import { reportFailure } from "../util/errors.ts";
 import type { Delivery } from "../types.ts";
 import { type Tenant, withTenant } from "../tenants/context.ts";
 
-export type Send = (d: Delivery, tenant: Tenant) => Promise<{ refused: string } | void>;
+export type Send = (d: Delivery, tenant: Tenant) => Promise<{ refused?: string; messageTs?: string } | void>;
 
 export function refusedStatus(status: number): boolean {
   return status >= 400 && status < 500 && ![401, 403, 408, 429].includes(status);
@@ -39,8 +39,8 @@ export function createDeliveryRelay(
       return null;
     });
     if (outcome === null) return;
-    if (outcome) await fail(d.id, outcome.refused);
-    else await deliveries.ack(d.id, Date.now());
+    if (outcome?.refused !== undefined) await fail(d.id, outcome.refused);
+    else await deliveries.ack(d.id, Date.now(), undefined, outcome?.messageTs);
     pass();
   };
   const pass = (): void => {

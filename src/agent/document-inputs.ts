@@ -84,19 +84,15 @@ export async function documentBlocks(
       });
     } else if (format === "anthropic") {
       if (isTextDocument(document)) {
-        try {
-          blocks.push({
-            type: "document",
-            title: document.name,
-            source: {
-              type: "text",
-              media_type: "text/plain",
-              data: fitText((await documentText(document, signal)).text),
-            },
-          });
-        } catch {
-          blocks.push({ type: "text", text: fitText(await documentFallbackText(document, signal)) });
-        }
+        blocks.push({
+          type: "document",
+          title: document.name,
+          source: {
+            type: "text",
+            media_type: "text/plain",
+            data: fitText((await documentText(document, signal)).text),
+          },
+        });
       } else {
         blocks.push({
           type: "document",

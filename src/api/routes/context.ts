@@ -317,7 +317,7 @@ function awaitFileFulfillment(
     SURFACE_FILE_WAIT_MS,
     { requiresInternalRoom, channelId, channelName },
     async (result) => {
-      const { res, capability, secret } = ctx;
+      const { res, capability } = ctx;
       const cap = capability!;
       const file = result.attachments?.[0];
       if (!file) {
@@ -337,7 +337,7 @@ function awaitFileFulfillment(
           blob: { dir: "read", id: file.blobId },
           exp: Date.now() + FILE_DOWNLOAD_TTL_MS,
         },
-        (ctx.deps.capabilitySecret ?? secret)!,
+        ctx.capabilityKeys![0]!,
         ctx.deps.capabilityTokenCompression,
       );
       const { blobId, name, sizeBytes, mimetype, author } = file;

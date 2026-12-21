@@ -47,7 +47,7 @@ function describeLiveEdit(r: { name?: string; id: string; version: number; url: 
 }
 
 export function workspaceTools(kit: ToolKit) {
-  const { ref, opts, recordCall, recordResult } = kit;
+  const { ref, recordCall, recordResult } = kit;
   const discoverSkills = (search: boolean) =>
     defineTool({
       name: search ? "search_skills" : "list_skills",
@@ -97,11 +97,7 @@ export function workspaceTools(kit: ToolKit) {
       name: Type.String({ description: "Skill name from the skills index, list, or search." }),
       source: Type.Optional(Type.String({ description: "Source from the list/search call that found it." })),
       path: Type.Optional(Type.String({ description: "Relative file to return instead of SKILL.md." })),
-      ...(opts?.sandboxResources
-        ? {
-            sandbox_id: Type.Optional(Type.String({ description: "Sandbox to sync into; omit for the default." })),
-          }
-        : {}),
+      sandbox_id: Type.Optional(Type.String({ description: "Sandbox to sync into; omit for the default." })),
     }),
     async execute(callId, params) {
       const tc = ref.current;
@@ -264,6 +260,8 @@ export function workspaceTools(kit: ToolKit) {
         sourceScopeId,
         shared,
         outsideWorkspace: outside,
+        error,
+        errorCode,
       } = await tc.read(params.path, signal, params.sandbox_id);
       signal?.throwIfAborted();
       return recordResult(
@@ -274,11 +272,12 @@ export function workspaceTools(kit: ToolKit) {
           path: params.path,
           found: content !== null,
           ...(content !== null ? { bytes: content.length, sourceScopeId } : {}),
+          ...(errorCode ? { errorCode } : {}),
         },
-        text(content ?? (outside ? outsideWorkspace(params.path) : `[no such file: ${params.path}]`)),
+        text(content ?? error ?? (outside ? outsideWorkspace(params.path) : `[no such file: ${params.path}]`)),
         content === null,
         sourceScopeId,
-        false,
+        errorCode !== undefined,
         shared ? { provenance: "external", source: "shared file" } : undefined,
       );
     },
@@ -348,6 +347,19 @@ export function workspaceTools(kit: ToolKit) {
         Type.String({
           description: "Unique handle (lowercase letters/digits/hyphens) → /d/<name>/.",
         }),
+      ),
+      expected: Type.Optional(
+        Type.Object(
+          {
+            id: Type.String({ minLength: 1 }),
+            version: Type.Integer({ minimum: 1 }),
+            draftCommit: Type.Optional(Type.String({ minLength: 1 })),
+          },
+          {
+            description:
+              "Required for updates. From the original GET /v1/apps/:id: id, currentVersion and savedEdits.commit if present.",
+          },
+        ),
       ),
       renameFrom: Type.Optional(Type.String({ description: "Existing app name to rename to `name`." })),
       env: Type.Optional(

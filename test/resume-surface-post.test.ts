@@ -14,8 +14,9 @@ import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts
 import type { Agent } from "../src/agent/agent.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import type { DeliveryStore } from "../src/delivery/delivery-store.ts";
-import type { Sandbox } from "../src/sandbox/sandbox.ts";
-import type { Conversation, Principal } from "../src/types.ts";
+import type { Principal } from "../src/types.ts";
+import type { NewItem } from "../src/sessions/items.ts";
+import { fakeSandbox } from "./support/context-compaction.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { orchestratorTestDeps } from "./support/orchestrator-deps.ts";
 import { createPostgresAuditLog } from "../src/admin/postgres-audit-log.ts";
@@ -28,28 +29,6 @@ import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 
 const ORG = "default-org";
 const actor: Principal = { id: "U1", type: "internal" };
-
-function fakeSandbox(): Sandbox {
-  const unreached = () => {
-    throw new Error("fakeSandbox: a resumed reply must not touch the sandbox");
-  };
-  return {
-    profile: {
-      backend: "fake",
-      writablePersistence: "snapshot_to_workspace",
-      processSessions: false,
-    },
-    provision: unreached as never,
-    run: unreached as never,
-    readFile: unreached as never,
-    writeFile: unreached as never,
-    writeFileBytes: unreached as never,
-    readFileBytes: unreached as never,
-    listDir: unreached as never,
-    removeDir: unreached as never,
-    teardown: unreached as never,
-  };
-}
 
 function buildOrchestrator(
   agent: Agent,
@@ -85,38 +64,52 @@ function buildOrchestrator(
   });
 }
 
-test("a resumed turn whose dead attempt already posted does not post its closing text again", async () => {
+async function resume(input: Partial<OrchestratorInput>, seed: NewItem[], emits: NewItem[]) {
   const sessions = createPostgresSessionStore(testDatabaseUrl());
   const deliveries = createDeliveryStore();
-  const base = createMockAgent();
   const agent: Agent = {
-    ...base,
+    ...createMockAgent(),
     runTurn: async (turn) => {
-      await turn.emit({ kind: "AgentMessage", text: "Done, it printed ok." });
-      return { reply: "Done, it printed ok." };
+      for (const entry of emits) await turn.emit(entry);
+      return { reply: emits.at(-1)!.text! };
     },
   };
-  const threadRef = "ch:C1:100.1";
-  const session = await sessions.getOrCreateByThread(threadRef, "channel", "channel:C1");
+  const { kind, threadRef } = input.conversation!;
+  const session = await sessions.getOrCreateByThread(threadRef, kind, kind === "dm" ? "personal:U1" : "channel:C1");
   const runId = randomUUID();
-  await sessions.appendMany({ sessionId: session.id, turnId: runId }, [
-    { kind: "UserMessage", text: "run it and tell me the output" },
-    { kind: "ToolCall", tool: "slack", callId: "p1", body: { action: "post", text: "Output: ok" } },
-    { kind: "ToolResult", tool: "slack", callId: "p1", text: "[sent]", body: { action: "post", ok: true } },
-  ]);
-  const orch = buildOrchestrator(agent, sessions, deliveries);
-  const result = await orch.handleTurn({
-    surface: "slack",
-    actor,
-    conversation: { kind: "channel", threadRef, channelRef: "C1", audience: [actor] } as Conversation,
-    deliveryTarget: "slack:C1:100.1",
-    origin: { kind: "direct" },
-    text: "run it and tell me the output",
-    surfaceTools: true,
-    addressed: true,
-    attempt: 2,
-    runId,
-  } as OrchestratorInput);
+  const seeded = await sessions.appendMany({ sessionId: session.id, turnId: runId }, seed);
+  const turn = { actor, origin: { kind: "direct" }, text: seed[0]!.text, attempt: 2, runId, ...input };
+  const result = await buildOrchestrator(agent, sessions, deliveries).handleTurn(turn as OrchestratorInput);
+  return { result, deliveries, seeded, items: await sessions.getItems(session.id) };
+}
+
+test("a resumed turn whose dead attempt already posted does not post its closing text again", async () => {
+  const conversation = { kind: "channel" as const, threadRef: "ch:C1:100.1", channelRef: "C1", audience: [actor] };
+  const { result, deliveries } = await resume(
+    { surface: "slack", conversation, deliveryTarget: "slack:C1:100.1", surfaceTools: true, addressed: true },
+    [
+      { kind: "UserMessage", text: "run it and tell me the output" },
+      { kind: "ToolCall", tool: "slack", callId: "p1", body: { action: "post", text: "Output: ok" } },
+      { kind: "ToolResult", tool: "slack", callId: "p1", text: "[sent]", body: { action: "post", ok: true } },
+    ],
+    [{ kind: "AgentMessage", text: "Done, it printed ok." }],
+  );
   assert.notEqual(result.status, "error");
   assert.deepEqual(await deliveries.pending("slack"), []);
+});
+
+test("a resumed web turn's reply replaces the progress notes its dead attempt posted", async () => {
+  const threadRef = `web:U1:${randomUUID()}`;
+  const { seeded, items } = await resume(
+    { surface: "web", conversation: { kind: "dm", threadRef, audience: [actor] }, origin: { kind: "human" } },
+    [
+      { kind: "UserMessage", text: "build it", body: { speakerId: "U1" } },
+      { kind: "AgentMessage", variant: "narration", text: "Mapping the code first." },
+    ],
+    [
+      { kind: "AgentMessage", variant: "narration", text: "Now writing the tests." },
+      { kind: "AgentMessage", text: "All done." },
+    ],
+  );
+  assert.deepEqual(items.at(-1)!.body.supersedes, [seeded[1]!.seq, items.at(-2)!.seq]);
 });

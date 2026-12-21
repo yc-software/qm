@@ -26,8 +26,8 @@ import {
 } from "./shared-deploy-provider.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
 
-const AGENT_PORT_DEFAULT = 8080;
-const APP_PORT_DEFAULT = 8081;
+export const AGENT_PORT_DEFAULT = 8080;
+export const APP_PORT_DEFAULT = 8081;
 const APP_DIR = "/app";
 const HOME_DIR = "/root";
 const DATA_DIR = "/data";
@@ -660,7 +660,7 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
       return !!stored && rotationDue(stored);
     },
 
-    reconcile: (d, version, gitBundle) => place(d, version, gitBundle),
+    applyBundle: (d, version, gitBundle) => place(d, version, gitBundle),
 
     async liveEdit(d, version, edit): Promise<boolean> {
       ensureConfigured();

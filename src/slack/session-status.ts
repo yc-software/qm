@@ -1,4 +1,4 @@
-import { stillWorking, THINKING_STEP } from "../../plugins/chassis/src/still-working.ts";
+import { THINKING_STEP } from "../../plugins/chassis/src/still-working.ts";
 import { SLACK_STATUS_TASK_PREFIX } from "./message-gating.ts";
 import { botIdentityArgs } from "./delivery.ts";
 import { slackSectionBlocks } from "./mrkdwn.ts";
@@ -39,7 +39,7 @@ interface StatusClient {
 
 export interface SlackStatusActivity {
   work?: Pick<SessionWorkReader, "of">;
-  publicWebUrl?: string;
+  chatWebUrl?: string;
   persona?(runId: string): WornPersona | null;
 }
 
@@ -86,7 +86,7 @@ export function createSlackSessionStatus(
           const startedAt = current.startedAt ?? now();
           const cardId = current.cardId ?? randomUUID();
           const elapsed = now() - startedAt;
-          const followUrl = work?.sessionId ? conversationWebUrl(activity.publicWebUrl, work.sessionId) : undefined;
+          const followUrl = work?.sessionId ? conversationWebUrl(activity.chatWebUrl, work.sessionId) : undefined;
           const card = renderCard(work, { cardId, elapsed, followUrl });
           const blocks = current.host ? [...hostBlocks(current.host), ...card.blocks] : card.blocks;
           const quiet = now() - (current.host?.at ?? startedAt);
@@ -211,15 +211,12 @@ async function erase(client: StatusClient, row: SlackSessionStatusState) {
 }
 
 function headlineOf(work: SessionWork | undefined): [string, string] {
-  if (work?.running) return [stillWorking(work.running.purpose ?? THINKING_STEP), "Working on it"];
+  if (work?.running) return [work.running.purpose ?? THINKING_STEP, "Working on it"];
   if (work?.queued) return [work.queued.purpose ?? "Queued", "Picking back up shortly"];
   const branch = work?.branches.find((b) => b.step) ?? work?.branches[0];
   if (branch)
-    return [
-      stillWorking(branch.step ?? (branch.background ? BACKGROUND_STEP[branch.background] : THINKING_STEP)),
-      "Working on it",
-    ];
-  if (work?.returning) return [stillWorking("Wrapping up"), "Working on it"];
+    return [branch.step ?? (branch.background ? BACKGROUND_STEP[branch.background] : THINKING_STEP), "Working on it"];
+  if (work?.returning) return ["Wrapping up", "Working on it"];
   if (work?.background?.kind === "watch") return [work.background.purpose ?? BACKGROUND_STEP.watch, "Keeping watch"];
   if (work?.background) return [work.background.purpose ?? BACKGROUND_STEP.job, "Running in the background"];
   return ["", ""];

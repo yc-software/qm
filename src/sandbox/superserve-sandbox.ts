@@ -6,12 +6,7 @@ import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createKeyedQueue } from "../util/async.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
-import {
-  nonInteractiveShellPrefix,
-  inPreferredShell,
-  DROPPED_PROXY_ENV,
-  LINK_DEV_FD_IF_MISSING,
-} from "./sandbox-env.ts";
+import { nonInteractiveShellPrefix, inPreferredShell, turnEnv, LINK_DEV_FD_IF_MISSING } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import { createLayerToolInstaller } from "./layer-tool-install.ts";
 import type { LayerInstallFile } from "../deployment/load-layer.ts";
@@ -570,9 +565,7 @@ export function createSuperserveSandbox(opts: SuperserveSandboxOptions): Sandbox
           const homeDir = configuredHome;
           const workspaceDir = workspaceDirOf(homeDir);
           const providerSandboxId = liveByName.get(name)?.session.id;
-          const env = Object.fromEntries(
-            Object.entries(provOpts?.env ?? {}).filter(([k]) => !DROPPED_PROXY_ENV.has(k)),
-          );
+          const env = turnEnv(undefined, provOpts);
           const handle: SandboxHandle = {
             id: name,
             rootDir: workspaceDir,

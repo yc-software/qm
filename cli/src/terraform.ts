@@ -3,7 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { awsWorkloadArchitecture, type QmConfig } from "./config.ts";
-import { CliError, ok } from "./log.ts";
+import { CliError, errMessage, ok } from "./log.ts";
 import { computedSecrets } from "./secrets.ts";
 import { isServiceName, PUBLIC_PORT, serviceDef } from "./services.ts";
 import { canonicalJson } from "./canonical-json.ts";
@@ -81,8 +81,8 @@ function hclJson(source: string, name: string): unknown {
   const raw = assignment?.slice(assignment.indexOf("=") + 1).trim();
   try {
     return raw === undefined ? undefined : JSON.parse(raw);
-  } catch {
-    return undefined;
+  } catch (error) {
+    throw new CliError(`infra Terraform value ${name} is not valid JSON: ${errMessage(error)}`);
   }
 }
 

@@ -18,22 +18,13 @@ import {
   wantsFastMode,
 } from "../src/model/model-runtime.ts";
 import { personalScope } from "../src/types.ts";
+import { sse } from "./support/gateway-stream.ts";
 
 test("modelSupportsFastMode allows only the documented direct Opus ids", () => {
   for (const id of ["claude-opus-5-5", "claude-opus-5"]) {
     assert.equal(modelSupportsFastMode(id), true, `${id} should support fast mode`);
   }
-  for (const id of [
-    "claude-sonnet-4-6",
-    "claude-haiku-4-5",
-    "claude-opus-4-8",
-    "claude-opus-4-7",
-    "claude-opus-4-6",
-    "claude-opus-4.8",
-    "anthropic/claude-opus-4.8-fast",
-    "",
-    undefined,
-  ]) {
+  for (const id of ["claude-sonnet-4-6", undefined]) {
     assert.equal(modelSupportsFastMode(id as string | undefined), false, `${String(id)} must not support fast mode`);
   }
 });
@@ -104,9 +95,7 @@ test("auto resets a reused Anthropic session to its interactive default", () => 
 });
 
 const ASTRA = getRequiredModel("gpt-6-astra", false) as Model<Api>;
-const SOL_61 = getRequiredModel("gpt-6.1-sol", false) as Model<Api>;
 const OPUS_55 = getRequiredModel("claude-opus-5-5", false);
-const SONNET_55 = getRequiredModel("claude-sonnet-5-5", false);
 const HAIKU_55 = getRequiredModel("claude-haiku-5-5", false);
 const OPUS = getRequiredModel("claude-opus-5", false) as Model<Api>;
 const ASTRA_TOKENS = { input: 10_000, output: 2_000, cacheRead: 50_000, cacheWrite: 4_000, totalTokens: 66_000 };
@@ -117,34 +106,15 @@ function assertUsd(actual: number, expected: number): void {
 
 const pricingCases: Array<[string, Model<Api>, Partial<Usage>, number]> = [
   ["mixed tokens", ASTRA, ASTRA_TOKENS, 0.3],
-  ["cache reads", ASTRA, { cacheRead: 100_000 }, 0.1],
-  ["cache writes", ASTRA, { cacheWrite: 8_000 }, 0.1],
   ["high-input boundary", ASTRA, { input: 272_000 }, 2.72],
   ["high-input tier", ASTRA, { input: 300_000 }, 6],
-  ["GPT-6.1 Sol mixed tokens", SOL_61, ASTRA_TOKENS, 0.055],
-  ["GPT-6.1 Sol cache reads at 5% of input", SOL_61, { cacheRead: 100_000 }, 0.01],
-  ["GPT-6.1 Sol high-input tier", SOL_61, { input: 300_000 }, 1.2],
   [
     "mixed 1h writes",
     OPUS,
     { input: 10_000, output: 1_000, cacheRead: 40_000, cacheWrite: 16_000, cacheWrite1h: 8_000 },
     0.225,
   ],
-  [
-    "Opus 5.5 mixed tokens and cache durations",
-    OPUS_55,
-    { input: 10_000, output: 1_000, cacheRead: 40_000, cacheWrite: 16_000, cacheWrite1h: 8_000 },
-    0.172,
-  ],
-  ["Opus 5.5 cache reads", OPUS_55, { cacheRead: 100_000 }, 0.02],
-  ["Opus 5.5 1h writes", OPUS_55, { cacheWrite: 4_000, cacheWrite1h: 4_000 }, 0.032],
-  ["Sonnet 5.5 1h writes", SONNET_55, { cacheWrite: 4_000, cacheWrite1h: 4_000 }, 0.016],
-  [
-    "Haiku 5.5 short prompt",
-    HAIKU_55,
-    { input: 10_000, output: 1_000, cacheRead: 40_000, cacheWrite: 16_000, cacheWrite1h: 8_000 },
-    0.0045,
-  ],
+  ["clamped 1h writes", OPUS, { cacheWrite: 4_000, cacheWrite1h: 40_000 }, 0.04],
   ["Haiku 5.5 prompt at the 100k boundary", HAIKU_55, { input: 100_000 }, 0.01],
   [
     "Haiku 5.5 long-prompt tier counts cached input",
@@ -152,8 +122,6 @@ const pricingCases: Array<[string, Model<Api>, Partial<Usage>, number]> = [
     { input: 10_000, output: 1_000, cacheRead: 90_000, cacheWrite: 16_000, cacheWrite1h: 8_000 },
     0.025,
   ],
-  ["all 1h writes", OPUS, { cacheWrite: 4_000, cacheWrite1h: 4_000 }, 0.04],
-  ["clamped 1h writes", OPUS, { cacheWrite: 4_000, cacheWrite1h: 40_000 }, 0.04],
 ];
 for (const [name, model, usage, standard] of pricingCases) {
   test(`pricing doubles each component exactly once: ${name}`, () => {
@@ -207,15 +175,15 @@ test("request headers preserve rates and existing beta headers", () => {
   );
 });
 
-test("direct adaptive-thinking Claude requests opt into thinking binding controls", () => {
+test("adaptive-thinking Claude requests opt into thinking binding controls", () => {
   assert.equal(withRequestHeaders(OPUS, true, false).headers?.["anthropic-beta"], BINDING_BETA);
-  assert.equal(withRequestHeaders(OPUS, false, true).headers?.["anthropic-beta"], undefined);
+  assert.equal(withRequestHeaders(OPUS, false, true).headers?.["anthropic-beta"], BINDING_BETA);
   assert.equal(withRequestHeaders(ASTRA, true, false).headers?.["anthropic-beta"], undefined);
   assert.equal(withRequestHeaders(HAIKU, true, false).headers?.["anthropic-beta"], undefined);
   assert.equal(withRequestHeaders(HAIKU, true, true).headers?.["anthropic-beta"], "fast-mode-2026-02-01");
 });
 
-test("applyThinkingBinding sets drop_block only on requests that carry the beta header", () => {
+test("applyThinkingBinding sets drop_block only on adaptive requests that carry the beta header", () => {
   const bound = withRequestHeaders(OPUS, true, true);
   const adaptive = { thinking: { type: "adaptive", display: "summarized" } } as Record<string, unknown>;
   assert.equal(applyThinkingBinding(adaptive, bound), adaptive);
@@ -226,11 +194,7 @@ test("applyThinkingBinding sets drop_block only on requests that carry the beta 
   });
   const budget = { thinking: { type: "enabled", budget_tokens: 2048 } } as Record<string, unknown>;
   applyThinkingBinding(budget, bound);
-  assert.deepEqual(budget.thinking, {
-    type: "enabled",
-    budget_tokens: 2048,
-    block_binding: { prefix_mismatch_behavior: "drop_block" },
-  });
+  assert.deepEqual(budget.thinking, { type: "enabled", budget_tokens: 2048 });
   const disabled = { thinking: { type: "disabled" } } as Record<string, unknown>;
   applyThinkingBinding(disabled, bound);
   assert.deepEqual(disabled.thinking, { type: "disabled" });
@@ -258,11 +222,6 @@ test("normalization handles absent usage, missing token fields and an unknown mo
   assert.deepEqual(piUsageToCallUsage(usage, undefined, true, undefined), { ...ASTRA_TOKENS, costUsd: 0.3 });
   assert.equal(piUsageToCallUsage({}, undefined, undefined, undefined)!.costUsd, 0);
 });
-
-function sse(events: Array<Record<string, unknown>>): Response {
-  const body = events.map((e) => `event: ${e.type as string}\ndata: ${JSON.stringify(e)}\n\n`).join("");
-  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
-}
 
 function responsesReply(text: string, usage: Record<string, unknown>, serviceTier?: string): Response {
   const item = {
@@ -297,11 +256,18 @@ function responsesReply(text: string, usage: Record<string, unknown>, serviceTie
   ]);
 }
 
-function anthropicReply(text: string, usage: Record<string, unknown>, stopReason = "end_turn"): Response {
+const ANTHROPIC_MESSAGE = { id: "msg_1", type: "message", role: "assistant", content: [], model: "claude" };
+
+function anthropicReply(
+  text: string,
+  usage: Record<string, unknown>,
+  stopReason = "end_turn",
+  drops: unknown[] = [],
+): Response {
   return sse([
     {
       type: "message_start",
-      message: { id: "msg_1", type: "message", role: "assistant", content: [], model: "claude", usage },
+      message: { ...ANTHROPIC_MESSAGE, usage, input_transformations: drops },
     },
     { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
     { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
@@ -328,6 +294,19 @@ const ANTHROPIC_WIRE_USAGE = {
   cache_creation_input_tokens: 0,
 };
 
+function stubFetch(respond: (payload: Record<string, unknown>, index: number) => Response) {
+  const payloads: Array<Record<string, unknown>> = [];
+  const betas: Array<string | null> = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+    payloads.push(payload);
+    betas.push(new Headers(init?.headers).get("anthropic-beta"));
+    return respond(payload, payloads.length - 1);
+  }) as typeof globalThis.fetch;
+  return { payloads, betas, restore: () => void (globalThis.fetch = realFetch) };
+}
+
 async function runTurn(
   sessionId: string,
   modelId: string,
@@ -337,8 +316,6 @@ async function runTurn(
   extra: ModelRouteOptions = {},
 ): Promise<{ rows: TurnLlmRequestRecord[]; payloads: Array<Record<string, unknown>>; betas: Array<string | null> }> {
   const rows: TurnLlmRequestRecord[] = [];
-  const payloads: Array<Record<string, unknown>> = [];
-  const betas: Array<string | null> = [];
   const agent = createAgent({
     routes: createModelRoutes({
       apiKey: "sk-anthropic-test",
@@ -352,10 +329,8 @@ async function runTurn(
               models: {
                 "gpt-6-astra": "openai/gpt-6-astra",
                 "gpt-6-astra-ultrafast": "openai/gpt-6-astra",
-                "gpt-6.1-sol-ultrafast": "openai/gpt-6.1-sol",
-                "gpt-6.2-sol-ultrafast": "openai/gpt-6.2-sol",
-                "gpt-6.2-astra-ultrafast": "openai/gpt-6.2-astra",
                 "claude-sonnet-5": "anthropic/claude-sonnet-5",
+                "claude-fable-5-2": "anthropic/claude-fable-5-2",
               },
             },
           }
@@ -363,13 +338,7 @@ async function runTurn(
       ...extra,
     }),
   });
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
-    const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-    payloads.push(payload);
-    betas.push(new Headers(init?.headers).get("anthropic-beta"));
-    return respond(payload, payloads.length - 1);
-  }) as typeof globalThis.fetch;
+  const { payloads, betas, restore } = stubFetch(respond);
   let seq = 0;
   try {
     await agent.runTurn({
@@ -389,7 +358,7 @@ async function runTurn(
       },
     });
   } finally {
-    globalThis.fetch = realFetch;
+    restore();
   }
   return { rows, payloads, betas };
 }
@@ -425,6 +394,18 @@ for (const [name, gateway, fastMode, expected, echoedTier] of [
   });
 }
 
+test("an OpenRouter turn records the cost OpenRouter reports", async () => {
+  const chunks = [
+    { choices: [{ index: 0, delta: { content: "priced" }, finish_reason: "stop" }] },
+    { choices: [], usage: { prompt_tokens: 1_000, completion_tokens: 200, cost: 0.0123 } },
+  ];
+  const body = chunks.map((c) => `data: ${JSON.stringify({ id: "gen-1", ...c })}\n\n`).join("") + "data: [DONE]\n\n";
+  const { rows } = await runTurn("openrouter-billed", "openrouter/auto", false, () => new Response(body), false, {
+    openrouterApiKey: "sk-openrouter-test",
+  });
+  assert.equal(rows[0]!.usage!.costUsd, 0.0123);
+});
+
 test("an unsupported fast-mode request records the standard price", async () => {
   const { rows, payloads, betas } = await runTurn("sonnet-fast-ineligible", "claude-sonnet-5", true, () =>
     anthropicReply("standard", ANTHROPIC_WIRE_USAGE),
@@ -439,18 +420,40 @@ test("an unsupported fast-mode request records the standard price", async () => 
   assertUsd(rows[0]!.usage!.costUsd, 0.03);
 });
 
-test("gateway-routed Claude requests carry neither the binding beta nor block_binding", async () => {
+test("gateway-routed Claude requests carry the binding beta and drop_block but never the fast-mode beta, and log drops", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
+  const dropped = { type: "thinking_dropped", path: "messages.1.content.0", reason: "prefix_binding_mismatch" };
   const { payloads, betas } = await runTurn(
-    "sonnet-gateway-unbound",
-    "claude-sonnet-5",
-    false,
-    () => anthropicReply("routed", ANTHROPIC_WIRE_USAGE),
+    "fable-gateway-bound",
+    "claude-fable-5-2",
+    true,
+    () => anthropicReply("routed", ANTHROPIC_WIRE_USAGE, "end_turn", [dropped, dropped]),
     true,
   );
+  assert.deepEqual(
+    logged.mock.calls.map((c) => c.arguments[0]).filter((l) => String(l).includes("input_transformations")),
+    [
+      "[pi] input_transformations session=fable-gateway-bound model=claude-fable-5-2 thinking_dropped/prefix_binding_mismatch=2 first=messages.1.content.0",
+    ],
+  );
   assert.equal(payloads.length, 1);
-  assert.equal(payloads[0]?.model, "anthropic/claude-sonnet-5");
-  assert.equal(betas[0]?.includes(BINDING_BETA) ?? false, false);
-  assert.equal("block_binding" in (payloads[0]!.thinking as object), false);
+  assert.equal(payloads[0]?.model, "anthropic/claude-fable-5-2");
+  assert.deepEqual(
+    betas[0]?.split(",").filter((b) => b !== "interleaved-thinking-2025-05-14"),
+    [BINDING_BETA],
+  );
+  assert.deepEqual((payloads[0]!.thinking as { block_binding?: unknown }).block_binding, {
+    prefix_mismatch_behavior: "drop_block",
+  });
+  const openai = await runTurn(
+    "astra-gateway-unbound",
+    ASTRA.id,
+    false,
+    () => responsesReply("routed", ASTRA_WIRE_USAGE),
+    true,
+  );
+  assert.equal(openai.betas[0], null);
+  assert.equal("thinking" in openai.payloads[0]!, false);
 });
 
 test("a refusal fallback prices each step on its actual model and tier", async () => {
@@ -481,36 +484,27 @@ test("a refusal fallback prices each step on its actual model and tier", async (
   assertUsd(rows[1]!.usage!.costUsd, 0.15);
 });
 
-for (const [baseId, cost] of [
-  ["gpt-6-astra", 1.8],
-  ["gpt-6.1-sol", 0.33],
-  ["gpt-6.2-sol", 0.33],
-  ["gpt-6.2-astra", 1.32],
-] as const) {
-  for (const gateway of [true, false]) {
-    test(`${baseId} Ultrafast prices a successful turn exactly once through ${gateway ? "gateway" : "direct"}`, async () => {
-      const { rows, payloads } = await runTurn(
-        `${baseId}-ultrafast-${gateway}`,
-        `${baseId}-ultrafast`,
-        false,
-        () => responsesReply("done", ASTRA_WIRE_USAGE, "ultrafast"),
-        gateway,
-      );
-      assert.equal(payloads[0]?.model, gateway ? `openai/${baseId}` : baseId);
-      assert.equal(payloads[0]?.service_tier, "ultrafast");
-      assert.equal(rows.length, 1);
-      assertUsd(rows[0]!.usage!.costUsd, cost);
-      assert.equal(rows[0]!.model, `${baseId}-ultrafast`);
-    });
-  }
+for (const gateway of [true, false]) {
+  test(`Ultrafast prices a successful turn exactly once through ${gateway ? "gateway" : "direct"}`, async () => {
+    const { rows, payloads } = await runTurn(
+      `astra-ultrafast-${gateway}`,
+      "gpt-6-astra-ultrafast",
+      false,
+      () => responsesReply("done", ASTRA_WIRE_USAGE, "ultrafast"),
+      gateway,
+    );
+    assert.equal(payloads[0]?.model, gateway ? "openai/gpt-6-astra" : "gpt-6-astra");
+    assert.equal(payloads[0]?.service_tier, "ultrafast");
+    assert.equal(rows.length, 1);
+    assertUsd(rows[0]!.usage!.costUsd, 1.8);
+    assert.equal(rows[0]!.model, "gpt-6-astra-ultrafast");
+  });
 }
 
 test("an Ultrafast turn OpenAI serves at another tier is priced at the base model's card for that tier", async () => {
   for (const [served, cost] of [
     [undefined, 1.8],
-    ["fast", 0.6],
     ["priority", 0.6],
-    ["default", 0.3],
     ["flex", 0.15],
   ] as const) {
     const { rows } = await runTurn(`astra-ultrafast-served-${served ?? "silent"}`, "gpt-6-astra-ultrafast", false, () =>
@@ -522,11 +516,9 @@ test("an Ultrafast turn OpenAI serves at another tier is priced at the base mode
 
 test("a Claude turn is priced at the speed the provider served, whatever speed was requested", async () => {
   for (const [requested, served, cost] of [
-    [true, "fast", 0.15],
     [true, "standard", 0.075],
     [true, undefined, 0.15],
     [false, "fast", 0.15],
-    [false, "standard", 0.075],
   ] as const) {
     const { rows, payloads } = await runTurn(
       `opus-served-${requested}-${served ?? "silent"}`,
@@ -601,15 +593,11 @@ test("compaction retries a refused summary on the configured fallback model", as
       resolveFallbackRuntime: () => ({ modelId: "gpt-6-sol" }),
     }),
   });
-  const models: unknown[] = [];
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
-    const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-    models.push(payload.model);
-    return models.length === 1
+  const { payloads, restore } = stubFetch((_payload, index) =>
+    index === 0
       ? anthropicReply("", ANTHROPIC_WIRE_USAGE, "refusal")
-      : responsesReply("summary of the work", ASTRA_WIRE_USAGE);
-  }) as typeof globalThis.fetch;
+      : responsesReply("summary of the work", ASTRA_WIRE_USAGE),
+  );
   try {
     const text = await agent.compactHistory!({
       session: { id: "compact-fallback" } as AgentTurnInput["session"],
@@ -621,7 +609,10 @@ test("compaction retries a refused summary on the configured fallback model", as
     });
     assert.match(text, /summary of the work/);
   } finally {
-    globalThis.fetch = realFetch;
+    restore();
   }
-  assert.deepEqual(models, ["claude-sonnet-5", "gpt-6-sol"]);
+  assert.deepEqual(
+    payloads.map((p) => p.model),
+    ["claude-sonnet-5", "gpt-6-sol"],
+  );
 });

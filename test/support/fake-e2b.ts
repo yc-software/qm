@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { hostScript, runOnHost } from "./host-shell.ts";
 import {
   E2bCommandLostError,
   E2bSandboxGoneError,
@@ -104,18 +105,6 @@ export function installFakeE2b(fakeOpts: { info?: boolean } = {}): FakeE2b {
     return all.find((r) => !r.expired) ?? all[0];
   };
 
-  const remap = (r: FakeRecord, script: string): string => {
-    const homeRe = r.home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const remapPath = new RegExp(`${homeRe}/tmp/|${homeRe}(?![A-Za-z0-9._-])|/tmp/`, "g");
-    return (
-      `export HOME=${JSON.stringify(r.home)}; ` +
-      script
-        .replace(/\btimeout \d+ /g, "")
-        .replace(/\/home\/user/g, r.home)
-        .replace(remapPath, (mm) => (mm.startsWith(r.home) ? mm : `${r.home}/tmp/`))
-    );
-  };
-
   const alive = (r: FakeRecord): void => {
     if (r.expired) throw new E2bSandboxGoneError(r.sandboxId, "sandbox was not found");
 
@@ -183,17 +172,10 @@ export function installFakeE2b(fakeOpts: { info?: boolean } = {}): FakeE2b {
         throw new E2bCommandLostError(r.sandboxId, "sandbox timeout");
       }
       execScripts.push(command);
-      mkdirSync(join(r.home, "tmp"), { recursive: true });
-      const spawned = spawnSync("sh", ["-c", remap(r, command)], {
-        encoding: "buffer",
-        maxBuffer: 128 * 1024 * 1024,
-        env: { ...process.env, COPYFILE_DISABLE: "1", [OWNER_ENV]: `${root}/${r.sandboxId}` },
+      const run = runOnHost(r.home, hostScript(command, r.home, /\/home\/user/g), {
+        env: { [OWNER_ENV]: `${root}/${r.sandboxId}` },
       });
-      return {
-        stdout: (spawned.stdout ?? Buffer.alloc(0)).toString("utf8"),
-        stderr: (spawned.stderr ?? Buffer.alloc(0)).toString("utf8"),
-        exitCode: spawned.status ?? (spawned.signal ? 137 : -1),
-      };
+      return { stdout: run.stdout.toString("utf8"), stderr: run.stderr.toString("utf8"), exitCode: run.exitCode };
     },
     async readFileBytes(absPath): Promise<Uint8Array | null> {
       alive(r);

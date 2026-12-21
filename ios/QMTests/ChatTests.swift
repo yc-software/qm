@@ -134,8 +134,8 @@ final class ChatTests: XCTestCase {
     XCTAssertEqual(
       chat.messages.map(\.text),
       [
-        "<@U1|ada> and <!here>: see <https://docs.example/plan|the plan> in <#C1|launch> &lt;today&gt; &amp; reply",
-        "Return Result<T, E> &amp; ping <@U1|ada>",
+        "[@ada](qm-mention:U1) and <!here>: see <https://docs.example/plan|the plan> in <#C1|launch> &lt;today&gt; &amp; reply",
+        "Return Result<T, E> &amp; ping [@ada](qm-mention:U1)",
       ])
     chat.conversation.surface = "slack"
     XCTAssertEqual(
@@ -147,6 +147,9 @@ final class ChatTests: XCTestCase {
     XCTAssertEqual(
       SlackText.plain("<@U1|ada> see <https://docs.example/plan|the plan> &lt;3 <not a token"),
       "@ada see the plan <3 <not a token")
+    XCTAssertEqual(
+      SlackText.mentionLinks("hi <@carol@example.com|Carol [CD]> and <@U1> `x` <@ x>"),
+      #"hi [@Carol \[CD\]](qm-mention:carol%40example%2Ecom) and [@U1](qm-mention:U1) `x` <@ x>"#)
     XCTAssertEqual(
       SlackText.markdown("&gt; *Our plan:* ship it, 2*3*4 and `*code*` stay\n# _it_ ~st~ a_b_c"),
       "> **Our plan:** ship it, 2\\*3\\*4 and `*code*` stay\n\\# _it_ ~~st~~ a\\_b\\_c")
@@ -349,16 +352,12 @@ final class ChatTests: XCTestCase {
       chat.client.signOut()
     }
     await chat.resume()
-    for _ in 0..<100 {
-      if chat.activeRunID == nil && chat.messages.last?.text == "Keep the answer" { break }
-      try await Task.sleep(for: .milliseconds(20))
+    try await eventually {
+      chat.activeRunID == nil && chat.messages.last?.text == "Keep the answer"
     }
     await chat.reconcileActivity(QueuedInputsResponse(runId: "next", queued: []))
-    for _ in 0..<100 {
-      if chat.activeRunID == nil && chat.messages.last?.text == "Queued successor completed" {
-        break
-      }
-      try await Task.sleep(for: .milliseconds(20))
+    try await eventually {
+      chat.activeRunID == nil && chat.messages.last?.text == "Queued successor completed"
     }
     XCTAssertNil(chat.activeRunID)
     XCTAssertEqual(chat.messages.map(\.text), ["Keep the answer", "Queued successor completed"])
@@ -396,13 +395,8 @@ final class ChatTests: XCTestCase {
     let chat = model()
     await chat.resume()
     defer { chat.pause() }
-    for _ in 0..<100 {
-      if chat.activeRunID == nil && chat.messages.last?.text == "Keep the answer"
-        && chat.reconnecting
-      {
-        break
-      }
-      try await Task.sleep(for: .milliseconds(20))
+    try await eventually {
+      chat.activeRunID == nil && chat.messages.last?.text == "Keep the answer" && chat.reconnecting
     }
     XCTAssertNil(chat.activeRunID)
     XCTAssertEqual(chat.messages.last?.text, "Keep the answer")

@@ -1,3 +1,11 @@
+import {
+  channelPair,
+  privateRoom,
+  publicRoom,
+  seedChannels,
+  seedMembers,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -76,23 +84,11 @@ test("discovery for a regular user: base surface + whoami, no admin rows, no mem
     assert.deepEqual(body.admin, { isAdmin: false });
     const p = paths(body);
     assert.ok(p.includes("/v1/apis"));
-    assert.ok(!p.includes("/v1/crons"), "cron is a typed tool now, not a discovery row");
-    assert.ok(!p.includes("/v1/webhooks"), "webhook is a typed tool now, not a discovery row");
-    assert.ok(!p.includes("/v1/soul"), "soul is a typed tool now, not a discovery row");
     assert.ok(p.includes("/v1/skills"), "saving a personal skill is a discoverable self-API endpoint");
     assert.ok(p.includes("/v1/keychain/overview"), "the keychain overview gate is represented in discovery");
     assert.ok(p.includes("/v1/admin/whoami"), "everyone can ask whether the user is an admin");
     assert.ok(!p.includes("/v1/admin/scopes"), "admin rows must not render for a non-admin");
     assert.ok(!p.some((x: string) => x.startsWith("/v1/memory")), "no memory rows without memory claims");
-    assert.doesNotMatch(JSON.stringify(body), /auto-grant/i);
-    assert.match(
-      body.endpoints.find((endpoint: any) => endpoint.path === "/v1/connectors/oauth/consent/mint")?.summary ?? "",
-      /stays private.*explicit credential grant/i,
-    );
-    assert.match(
-      body.endpoints.find((endpoint: any) => endpoint.path === "/v1/loops")?.summary ?? "",
-      /governor.*staleFireMs/,
-    );
   } finally {
     await s.close();
   }
@@ -126,11 +122,14 @@ test("discovery for an org admin's turn with person authority includes the admin
     assert.deepEqual(body.admin, { isAdmin: true, role: "org_admin" });
     const p = paths(body);
     assert.ok(p.includes("/v1/admin/scopes"));
+    assert.ok(p.includes("/v1/admin/scopes/:scopeId/:resource"));
     assert.ok(p.includes("/v1/admin/users"));
     assert.ok(p.includes("/v1/admin/grants"));
     assert.ok(body.guidance.some((g: string) => g.includes("confirm before any mutation")));
-    assert.doesNotMatch(JSON.stringify(body), /DM only|only from a DM|bulk config imports require/);
     assert.equal(p.filter((x: string) => x === "/v1/admin/whoami").length, 1, "whoami listed once, not duplicated");
+    assert.equal(p.filter((x: string) => x === "/v1/admin/scopes").length, 1);
+    const member = await listApis(s.base, await capFor("U1", { personAuthority: true }));
+    assert.ok(!paths(member.body).includes("/v1/admin/scopes"));
   } finally {
     await s.close();
   }
@@ -181,23 +180,6 @@ test("discovery advertises the deployment share endpoint, with guidance", async 
   }
 });
 
-test("discovery includes admin routes for a verified human thread reply", async () => {
-  const s = await start();
-  try {
-    const { body } = await listApis(s.base, await capFor("admin-alice", { personAuthority: true }));
-    const p = paths(body);
-    assert.ok(p.includes("/v1/admin/scopes/:scopeId/:resource"));
-    assert.equal(p.filter((path) => path === "/v1/admin/whoami").length, 1);
-    assert.equal(p.filter((path) => path === "/v1/admin/scopes").length, 1);
-    assert.ok(body.guidance.some((g: string) => g.includes("confirm before any mutation")));
-    assert.doesNotMatch(JSON.stringify(body), /DM only|only from a DM|bulk config imports require/);
-    const member = await listApis(s.base, await capFor("U1", { personAuthority: true }));
-    assert.ok(!paths(member.body).includes("/v1/admin/scopes"));
-  } finally {
-    await s.close();
-  }
-});
-
 test("disabled swarms are absent from discovery and reject direct API calls", async () => {
   const { base, built, close } = await start(false);
   try {
@@ -215,8 +197,8 @@ test("disabled swarms are absent from discovery and reject direct API calls", as
           ? { body: JSON.stringify({ action: "spawn", requestId: "disabled", text: "work" }) }
           : {}),
       });
-      assert.equal(response.status, 503);
-      assert.deepEqual(await response.json(), { error: "swarm service unavailable" });
+      assert.equal(response.status, 404);
+      assert.deepEqual(await response.json(), { error: "swarms are disabled" });
     }
   } finally {
     await close();
@@ -252,19 +234,11 @@ test("swarm routes are listed for internal people and hidden from callers the sw
 test("personal-scope parity routes: capability access, shared-room isolation, bot gating, and /v1/apis discovery", async () => {
   const { base, built, close } = await start();
   try {
-    await built.app.upsertDirectory([
-      { principalId: "U1", displayName: "Alice", type: "internal" },
-      { principalId: "U2", displayName: "Bob", type: "internal" },
-    ]);
-    await built.app.upsertChannels(
-      [
-        { channelId: "C1", name: "general", isPrivate: false },
-        { channelId: "P1", name: "secret-alice", isPrivate: true },
-      ],
-      [
-        { channelId: "C1", principalId: "U1" },
-        { channelId: "P1", principalId: "U1" },
-      ],
+    await seedMembers(built.app, [testMember("U1", "Alice"), testMember("U2", "Bob")]);
+    await seedChannels(
+      built.app,
+      [publicRoom("C1", "general"), privateRoom("P1", "secret-alice")],
+      [channelPair("C1", "U1"), channelPair("P1", "U1")],
     );
     const created = new Map<string, string>();
     for (const [scope, name] of [

@@ -9,30 +9,38 @@ struct NativeDictationComposer: View {
 
   var body: some View {
     VStack(spacing: 8) {
-      VStack(spacing: 8) {
-        NativeDictationWaveform(model: model)
-          .frame(
-            height: verticalSizeClass == .compact || dynamicTypeSize.isAccessibilitySize ? 36 : 48
-          )
-          .padding(.horizontal, 2)
-          .padding(.top, 6)
-          .padding(.bottom, 8)
-          .scaleEffect(x: 1, y: appeared || reduceMotion ? 1 : 0.1)
-          .opacity(appeared || reduceMotion ? 1 : 0)
-          .animation(
-            reduceMotion ? nil : .spring(duration: 0.5, bounce: 0.28).delay(0.04), value: appeared)
-
-        status
-          .entrance(appeared, delay: 0.14, reduceMotion: reduceMotion)
-      }
-      .contentShape(Rectangle())
-      .onTapGesture { if model.canFinish { model.finish() } }
-      .accessibilityElement(children: .ignore)
-      .accessibilityLabel(label)
-      .accessibilityHint(
-        model.canFinish ? "Stops recording and puts the text in the message field" : ""
-      )
-      .accessibilityAddTraits(model.canFinish ? .isButton : [])
+      NativeDictationWaveform(model: model)
+        .frame(
+          height: verticalSizeClass == .compact || dynamicTypeSize.isAccessibilitySize ? 36 : 48
+        )
+        .padding(.horizontal, 2)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .scaleEffect(x: 1, y: appeared || reduceMotion ? 1 : 0.1)
+        .opacity(appeared || reduceMotion ? 1 : 0)
+        .animation(
+          reduceMotion ? nil : .spring(duration: 0.5, bounce: 0.28).delay(0.04), value: appeared
+        )
+        .overlay {
+          if !status.isEmpty {
+            Text(status)
+              .font(.callout)
+              .foregroundStyle(QMTheme.ink.opacity(0.7))
+              .padding(.horizontal, 10)
+              .padding(.vertical, 4)
+              .background(QMTheme.surface, in: Capsule())
+              .transition(.opacity)
+          }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: status)
+        .contentShape(Rectangle())
+        .onTapGesture { if model.canFinish { model.finish() } }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(status.isEmpty ? spokenStatus : status)
+        .accessibilityHint(
+          model.canFinish ? "Stops recording and puts the text in the message field" : ""
+        )
+        .accessibilityAddTraits(model.canFinish ? .isButton : [])
 
       if let error = model.error {
         NativeAudioPermissionNotice(message: error, permission: model.permissionError)
@@ -52,36 +60,89 @@ struct NativeDictationComposer: View {
       }
       return new == .retry ? .warning : nil
     }
-  }
-
-  private var status: some View {
-    HStack(spacing: 8) {
-      Text(label)
-      if let startedAt = model.startedAt {
-        Text(
-          timerInterval: startedAt...Date.distantFuture, pauseTime: model.stoppedAt,
-          countsDown: false, showsHours: false
-        )
-        .monospacedDigit()
-        .opacity(0.7)
-      }
+    .sensoryFeedback(trigger: model.hold) { _, hold in
+      if hold == .send { return .impact(weight: .medium, intensity: 0.8) }
+      return hold == .cancel ? .impact(flexibility: .soft, intensity: 0.6) : nil
     }
-    .font(.callout)
-    .foregroundStyle(QMTheme.ink.opacity(0.58))
-    .frame(maxWidth: .infinity)
   }
 
-  private var label: String {
+  private var status: String {
+    switch model.hold {
+    case .send: return "Release to send"
+    case .cancel: return "Release to cancel"
+    case nil: break
+    }
     switch model.state {
-    case .idle: ""
-    case .preparing: "Preparing microphone…"
-    case .recording: "Listening…"
-    case .ready: "Recording stopped"
-    case .transcribing: "Transcribing…"
-    case .retry: model.retryRecordsAgain ? "Nothing was heard" : "Recording saved for retry"
+    case .idle, .preparing, .recording: return ""
+    case .ready: return "Recording stopped"
+    case .transcribing: return "Transcribing…"
+    case .retry: return model.retryRecordsAgain ? "Nothing was heard" : "Recording saved for retry"
     }
   }
 
+  private var spokenStatus: String {
+    model.state == .preparing ? "Preparing microphone…" : "Listening…"
+  }
+}
+
+struct NativeDictationMicButton: View {
+  let model: NativeDictationModel
+  @Binding var pressed: Bool
+  let begin: () -> Void
+  @State private var press: UUID?
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private static let holdDelay = 0.3
+  private static let cancelDistance = 80.0
+
+  var body: some View {
+    Image(systemName: model.hold == nil ? "mic" : "mic.fill")
+      .font(.system(size: 18))
+      .frame(width: 44, height: 44)
+      .foregroundStyle(model.hold == .cancel ? QMTheme.ink.opacity(0.4) : QMTheme.ink)
+      .scaleEffect(model.hold == .send ? 1.3 : 1)
+      .animation(reduceMotion ? nil : .spring(duration: 0.25, bounce: 0.3), value: model.hold)
+      .contentShape(Rectangle())
+      .gesture(
+        DragGesture(minimumDistance: 0)
+          .onChanged { value in
+            guard press != nil else { return begin(press: UUID()) }
+            guard model.hold != nil else { return }
+            model.hold = Self.cancels(value.translation) ? .cancel : .send
+          }
+          .onEnded { value in
+            let held = model.hold != nil
+            press = nil
+            pressed = false
+            model.hold = nil
+            guard held else { return }
+            if Self.cancels(value.translation) {
+              model.cancel()
+            } else {
+              model.finish(sending: true)
+            }
+          }
+      )
+      .accessibilityElement()
+      .accessibilityLabel("Dictate message")
+      .accessibilityHint("Touch and hold to dictate, then release to send")
+      .accessibilityAddTraits(.isButton)
+      .accessibilityAction { begin() }
+  }
+
+  private func begin(press current: UUID) {
+    press = current
+    pressed = true
+    begin()
+    Task {
+      try? await Task.sleep(for: .seconds(Self.holdDelay))
+      if press == current, model.busy { model.hold = .send }
+    }
+  }
+
+  private static func cancels(_ translation: CGSize) -> Bool {
+    hypot(translation.width, translation.height) > cancelDistance
+  }
 }
 
 /// The dictation panel's discard button, shown in the composer row where the plus sits.
@@ -130,15 +191,6 @@ struct NativeDictationSendButton: View {
       .disabled(!model.canFinish)
       .accessibilityLabel(model.state == .transcribing ? "Sending dictation" : "Send dictation")
     }
-  }
-}
-
-extension View {
-  /// Fades and lifts a dictation row in after the panel opens, staggered by `delay`.
-  fileprivate func entrance(_ appeared: Bool, delay: Double, reduceMotion: Bool) -> some View {
-    opacity(appeared || reduceMotion ? 1 : 0)
-      .offset(y: appeared || reduceMotion ? 0 : 6)
-      .animation(reduceMotion ? nil : .easeOut(duration: 0.28).delay(delay), value: appeared)
   }
 }
 
@@ -222,7 +274,7 @@ private struct NativeDictationWaveform: View {
         with: .color(color.opacity(opacity)))
       index -= 1
     }
-    guard recording else { return }
+    guard recording || state == .preparing else { return }
     let live = size(newest - 1) + (size(newest) - size(newest - 1)) * (playhead - Double(newest))
     let breath = reduceMotion ? 0.5 : 0.5 + 0.5 * sin(time * 2 * .pi * 0.8)
     let tall = max(Self.headRest + 2 * breath, Self.head + (height - Self.head) * live)
@@ -235,16 +287,27 @@ private struct NativeDictationWaveform: View {
   }
 }
 
-private final class NativeWaveformScroll {
-  private var playhead = 0.0
+final class NativeWaveformScroll {
+  private static let lag = 2.5
+  private static let resync = 8.0
+  private var playhead: Double?
+  private var drift = 0.0
   private var last: Double?
 
   func advance(to count: Int, at time: Double) -> Double {
     let elapsed = last.map { min(max(time - $0, 0), 0.1) } ?? 0
     last = time
     let count = Double(count)
-    playhead = min(count, max(playhead + elapsed * DictationLevel.barsPerSecond, count - 3))
-    return playhead
+    let target = max(0, count - Self.lag)
+    guard let playhead, abs(target - playhead) < Self.resync else {
+      playhead = target
+      return target
+    }
+    drift += (target - playhead - drift) * (1 - exp(-elapsed / 0.5))
+    let pace = min(1.5, max(0.5, 1 + 0.3 * drift))
+    let next = min(count, playhead + elapsed * DictationLevel.barsPerSecond * pace)
+    self.playhead = next
+    return next
   }
 }
 
@@ -291,7 +354,7 @@ struct NativeDictationGlow: View {
 
   var body: some View {
     let active = model.state == .recording
-    TimelineView(.animation(minimumInterval: reduceMotion ? 0.1 : 1.0 / 60, paused: !active)) {
+    TimelineView(.animation(minimumInterval: reduceMotion ? 0.1 : nil, paused: !active)) {
       timeline in
       let time = timeline.date.timeIntervalSinceReferenceDate
       let level = 0.6 * smoother.step(toward: active ? model.level : 0, at: time)
@@ -308,10 +371,11 @@ struct NativeDictationGlow: View {
             AngularGradient(colors: band.colors, center: .center, angle: .degrees(angle)),
             lineWidth: 3 + 6 * level * flicker
           )
-          .blur(radius: 4 + 4 * level)
           .opacity(0.5 * presence * flicker)
         }
       }
+      .blur(radius: 6)
+      .drawingGroup()
       .clipShape(shape)
     }
     .opacity(active ? 1 : 0)

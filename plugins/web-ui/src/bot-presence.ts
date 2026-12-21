@@ -4,7 +4,7 @@ import { cronNextFire, formatCronDateTime } from "./cron-format";
 import type { CronView } from "./crons";
 import { projectIconTpl, projectIconUrl } from "./project-icon";
 import { activityOf } from "./session-list";
-import { relTime, sheenLabel, workingWave } from "./ui";
+import { hashOf, relTime, sheenLabel, workingWave } from "./ui";
 
 export type BotCron = Pick<
   CronView,
@@ -41,6 +41,12 @@ export const BOT_STATE_LABELS: Record<BotState, string> = {
   resting: "Idle",
 };
 
+export function botState(working: boolean, waiting: boolean, scheduled: boolean): BotState {
+  if (working) return "working";
+  if (waiting) return "waiting";
+  return scheduled ? "scheduled" : "resting";
+}
+
 export function botStatus(
   personaId: string,
   sessions: readonly CoreSession[],
@@ -61,10 +67,7 @@ export function botStatus(
       .flatMap((cron) => (cron.lastFireNote?.text.trim() ? [{ ...cron.lastFireNote, cron }] : []))
       .sort((a, b) => b.at - a.at)[0] ?? null;
   const last = Math.max(0, ...mine.map(activityOf), ...crons.map((cron) => cron.lastFiredAt ?? 0));
-  let state: BotState = "resting";
-  if (working.length) state = "working";
-  else if (waiting.length) state = "waiting";
-  else if (upcoming.length) state = "scheduled";
+  const state = botState(working.length > 0, waiting.length > 0, upcoming.length > 0);
   return { state, working, waiting, recent, upcoming, note, lastActiveAt: last || null };
 }
 
@@ -138,12 +141,6 @@ export function botStatusTpl(text: BotStatusText, state: BotState, open: (() => 
   return open
     ? html`<button class="bot-status" type="button" data-state=${state} @click=${open}>${body}</button>`
     : html`<span class="bot-status" data-state=${state}>${body}</span>`;
-}
-
-function hashOf(key: string): number {
-  let hash = 2166136261;
-  for (let i = 0; i < key.length; i++) hash = Math.imul(hash ^ key.charCodeAt(i), 16777619);
-  return hash >>> 0;
 }
 
 const FALLBACK_HUES = [8, 28, 46, 96, 150, 174, 198, 220, 248, 272, 306, 338];

@@ -5,16 +5,29 @@ import type { CommandApprovalGrant, PendingApprovalRecord } from "../../src/type
 import type { PromptSnapshot } from "../../src/core/orchestrator/prompt-snapshot.ts";
 import { testMap, testUsers } from "./test-database.ts";
 import { createDeliveryStore } from "../../src/delivery/delivery-store.ts";
+import { createApprovalStore } from "../../src/surfaces/approval-store.ts";
 import { createSurfaceRegistry } from "../../src/surfaces/registry.ts";
 import { createSlackSurface } from "../../src/surfaces/slack/adapter.ts";
 
+export const noCachedMessages = { readMessages: async () => [] };
+
 export const testSurfaces = () =>
-  createSurfaceRegistry({ surfaces: [createSlackSurface({ deliveries: createDeliveryStore() })] });
+  createSurfaceRegistry({
+    surfaces: [createSlackSurface({ deliveries: createDeliveryStore(), surfaceCache: noCachedMessages })],
+  });
 
 export const singleProcessDeps = () => ({
   advisoryLock: createNoopAdvisoryLock(),
   leaderLease: createNoopLeaderLease(),
-  approvals: testMap<PendingApprovalRecord>(),
+  approvals: createApprovalStore(
+    testMap<PendingApprovalRecord>(),
+    createDeliveryStore(),
+    {},
+    {
+      get: async () => null,
+      updateParticipantView: async () => {},
+    },
+  ),
   approvalGrants: testMap<CommandApprovalGrant>(),
   promptSnapshots: testMap<PromptSnapshot>(),
   blobTransfer: createMemoryBlobTransferStore(),

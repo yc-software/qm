@@ -64,3 +64,11 @@ test("the web bundle's prebuilt emoji table resolves every shortcode exactly as 
 test("composer suggestions read a query the way picker search does", () => {
   for (const query of [":tada:", " +1 "]) assert.equal(emojiMatches(query, 1)[0], filterEmoji(EMOJI_ROWS, query)[0]);
 });
+
+test("composer suggestions rank an exact name, then a name's start, then a match inside it, custom emoji included", () => {
+  const custom = ["zpg", "pgsmile", "pg"].map((n) => ({ n, c: "", a: [], g: "Custom", url: n }));
+  assert.deepEqual(
+    emojiMatches(":pg", 8, custom).map((r) => r.n),
+    ["pg", "pgsmile", "flag-pg", "zpg"],
+  );
+});

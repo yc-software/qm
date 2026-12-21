@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -9,6 +8,10 @@ import {
   type ModalCommandResult,
   type ModalSession,
 } from "../../src/sandbox/modal-client.ts";
+import { hostScript, runOnHost } from "./host-shell.ts";
+
+const GUEST_HOME = /\/root(?![A-Za-z0-9_-])/g;
+const hostPath = (home: string, absPath: string) => absPath.replace(/^\/root(?![A-Za-z0-9_-])/, home);
 
 interface FakeRecord {
   sandboxId: string;
@@ -48,18 +51,6 @@ export function installFakeModal(): FakeModal {
     return all.find((r) => r.state === "running") ?? all[0];
   };
 
-  const remap = (r: FakeRecord, script: string): string => {
-    const homeRe = r.home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const remapPath = new RegExp(`${homeRe}/tmp/|${homeRe}(?![A-Za-z0-9._-])|/tmp/`, "g");
-    return (
-      `export HOME=${JSON.stringify(r.home)}; ` +
-      script
-        .replace(/\btimeout \d+ /g, "")
-        .replace(/\/root(?![A-Za-z0-9_-])/g, r.home)
-        .replace(remapPath, (mm) => (mm.startsWith(r.home) ? mm : `${r.home}/tmp/`))
-    );
-  };
-
   const alive = (r: FakeRecord): void => {
     if (r.state === "terminated") throw new ModalSandboxGoneError(r.sandboxId, "sandbox has been terminated");
   };
@@ -84,29 +75,20 @@ export function installFakeModal(): FakeModal {
     async runCommand(command, runOpts): Promise<ModalCommandResult> {
       alive(r);
       execScripts.push(command);
-      mkdirSync(join(r.home, "tmp"), { recursive: true });
-      const spawned = spawnSync("sh", ["-c", remap(r, command)], {
-        encoding: "buffer",
-        maxBuffer: 128 * 1024 * 1024,
-        env: { ...process.env, ...runOpts?.env, COPYFILE_DISABLE: "1" },
-      });
-      return {
-        stdout: (spawned.stdout ?? Buffer.alloc(0)).toString("utf8"),
-        stderr: (spawned.stderr ?? Buffer.alloc(0)).toString("utf8"),
-        exitCode: spawned.status ?? (spawned.signal ? 137 : -1),
-      };
+      const run = runOnHost(r.home, hostScript(command, r.home, GUEST_HOME), { env: runOpts?.env });
+      return { stdout: run.stdout.toString("utf8"), stderr: run.stderr.toString("utf8"), exitCode: run.exitCode };
     },
     async readFileBytes(absPath): Promise<Uint8Array | null> {
       alive(r);
-      const hostPath = absPath.replace(/^\/root(?![A-Za-z0-9_-])/, r.home);
-      if (!existsSync(hostPath)) return null;
-      return new Uint8Array(readFileSync(hostPath));
+      const path = hostPath(r.home, absPath);
+      if (!existsSync(path)) return null;
+      return new Uint8Array(readFileSync(path));
     },
     async writeFileBytes(absPath, data): Promise<void> {
       alive(r);
-      const hostPath = absPath.replace(/^\/root(?![A-Za-z0-9_-])/, r.home);
-      mkdirSync(dirname(hostPath), { recursive: true });
-      writeFileSync(hostPath, Buffer.from(data));
+      const path = hostPath(r.home, absPath);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, Buffer.from(data));
     },
     async terminate(): Promise<void> {
       if (terminateFailures > 0) {

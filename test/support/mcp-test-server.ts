@@ -21,6 +21,8 @@ interface McpRequest {
   actor?: string;
   aliases?: string;
   approval?: string;
+  messageId?: string;
+  source?: string;
 }
 
 export interface McpTestServer {
@@ -161,6 +163,10 @@ export async function startMcpTestServer(
       aliases: req.headers["x-qm-actor-aliases"] as string | undefined,
       ...(typeof req.headers["x-qm-actor"] === "string" ? { actor: req.headers["x-qm-actor"] } : {}),
       ...(typeof req.headers["x-qm-approval"] === "string" ? { approval: req.headers["x-qm-approval"] } : {}),
+      ...(typeof req.headers["x-qm-message-id"] === "string" ? { messageId: req.headers["x-qm-message-id"] } : {}),
+      ...(req.headers["x-qm-source-chat"]
+        ? { source: ["account", "chat", "message"].map((part) => req.headers[`x-qm-source-${part}`]).join("/") }
+        : {}),
     });
     if (!authorized(authorization)) {
       return json(res, 401, { error: "unauthorized" }, { "www-authenticate": 'Bearer error="invalid_token"' });

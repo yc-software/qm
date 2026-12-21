@@ -1,4 +1,4 @@
-import { test, after, beforeEach } from "node:test";
+import { test, after, beforeEach, type TestContext } from "node:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import assert from "node:assert/strict";
@@ -20,7 +20,7 @@ import { scopeId } from "../src/types.ts";
 import { prepareExecutionFiles } from "../src/credentials/execute-files.ts";
 import { installFakeManagedAgents, type FakeManagedAgents } from "./support/fake-managed-agents.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
-import { createMemorySnapshotStore } from "../src/sandbox/home-snapshot.ts";
+import { assertJobResume, instrumentedSnapshotStore, testSnapshotStore } from "./support/snapshot-stores.ts";
 import { testMap } from "./support/test-database.ts";
 
 let fake: FakeManagedAgents;
@@ -30,7 +30,7 @@ const scopeName = (): string => sandboxScopeName("qmt", scope);
 
 function make(extra: Record<string, unknown> = {}): Sandbox {
   return createManagedAgentsSandbox({
-    snapshots: createMemorySnapshotStore(),
+    snapshots: testSnapshotStore(),
     store: testMap(),
     client: fake.client,
     namePrefix: "qmt",
@@ -246,12 +246,39 @@ test("with a home backup store, restart backs up the home and replaces the sessi
   assert.equal((await sandbox.run(again, "cat ~/kept.txt")).stdout.trim(), "after");
 });
 
+test("an interrupted job creation resumes without replacing the computer", () =>
+  assertJobResume(testMap<StoredManagedAgentsSandbox>(), make));
+
+test("a surviving partial restore is discarded without saving before provisioning retries", async () => {
+  const store = testMap<StoredManagedAgentsSandbox>();
+  const flaky = instrumentedSnapshotStore();
+  const options = {
+    store,
+    snapshots: flaky.store,
+    client: {
+      ...fake.client,
+      kill: async () => {
+        throw new Error("cleanup failed");
+      },
+    },
+  };
+  flaky.failReads(true);
+  await assert.rejects(make(options).provision(scope), /hydration failed/);
+  flaky.failReads(false);
+  const restarted = make(options);
+  await assert.rejects(restarted.provision(scope), /cleanup failed/);
+  await assert.rejects(restarted.persistHomeSnapshot!(scope), /cleanup failed/);
+  const retry = make({ store, snapshots: flaky.store });
+  assert.equal((await retry.provision(scope)).coldStart, true);
+  assert.equal((await store.get(scope))?.hydrationPending, undefined);
+  assert.equal(flaky.puts(), 0);
+});
+
 test("a failed home snapshot is reported once and waits out the interval before it retries", async () => {
   const uploads: number[] = [];
   const failures: string[] = [];
   const snapshots: HomeSnapshotStore = {
     open: async () => null,
-    put: async () => undefined,
     createUpload: async () => {
       uploads.push(1);
       throw new Error("snapshot upload failed");
@@ -427,7 +454,7 @@ test("without an egress proxy the session keeps its own network and no forwarder
   assert.ok(fake.execScripts().every((script) => !script.includes("forward.mjs")));
 });
 
-test("with an egress proxy, commands reach it through the forwarder and the session's own proxy", async (t) => {
+async function proxyFor(t: TestContext) {
   const proxy = spawn(
     process.execPath,
     [
@@ -439,7 +466,11 @@ test("with an egress proxy, commands reach it through the forwarder and the sess
     { stdio: ["ignore", "pipe", "inherit"] },
   );
   t.after(() => proxy.kill());
-  const proxyUrl = `http://127.0.0.1:${String((await once(proxy.stdout!, "data"))[0]).trim()}`;
+  return `http://127.0.0.1:${String((await once(proxy.stdout!, "data"))[0]).trim()}`;
+}
+
+test("with an egress proxy, commands reach it through the forwarder and the session's own proxy", async (t) => {
+  const proxyUrl = await proxyFor(t);
   sandbox = make({ egressProxyUrl: proxyUrl });
   assert.equal(sandbox.profile.egressEnforcement, "domain");
   const h = await sandbox.provision(scope, { egressToken: "tok" });
@@ -454,6 +485,40 @@ test("with an egress proxy, commands reach it through the forwarder and the sess
   const r = await sandbox.run(h, "curl -sS -m 10 http://destination.test/path");
   assert.equal(r.code, 0, r.stderr);
   assert.equal(r.stdout, `GET http://destination.test/path Basic ${Buffer.from("x:tok").toString("base64")}`);
+});
+
+test("portable homes start the proxy forwarder on both save and fresh hydrate before the first command", async (t) => {
+  process.env.HTTPS_PROXY = await proxyFor(t);
+  t.after(() => {
+    delete process.env.HTTPS_PROXY;
+  });
+  const snapshots = testSnapshotStore();
+  const upload = await snapshots.createUpload(scope, AbortSignal.timeout(5000));
+  const egressProxyUrl = new URL(await upload.sign(1, 60, 1)).origin;
+  await upload.abort();
+  const options = {
+    snapshots,
+    egressProxyUrl,
+    capabilitySecret: crypto.randomUUID(),
+    snapshotEgress: async () => ({ owner: scope, policy: { allowedHosts: [] } }),
+  };
+  const first = make(options);
+  const h = await first.provision(scope);
+  await first.writeFile(h, "saved", "from original");
+  try {
+    await first.persistHomeSnapshot!(scope);
+  } finally {
+    await first.run(h, "kill $(cat /workspace/.qm-egress/pid)");
+  }
+  fake.destroy(scopeName());
+  const second = make(options);
+  const fresh = await second.provision(scope);
+  try {
+    assert.equal(fresh.coldStart, false);
+    assert.equal(await second.readFile(fresh, "saved"), "from original");
+  } finally {
+    await second.run(fresh, "kill $(cat /workspace/.qm-egress/pid)");
+  }
 });
 
 test("session status wire values map onto backend states", () => {

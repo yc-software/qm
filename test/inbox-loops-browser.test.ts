@@ -47,7 +47,7 @@ async function firstInboxLoop(user: string): Promise<string> {
 
 const inboxLoopsAliases = [...API_ALIASES.keys()]
   .map((key) => key.split(" ", 2) as [string, string])
-  .filter(([, path]) => path.startsWith("/api/inbox") || path.startsWith("/api/loops"));
+  .filter(([, path]) => ["/api/inbox", "/api/loops", "/api/todos"].some((prefix) => path.startsWith(prefix)));
 
 test("every inbox and loops page route refuses a signed-in person without the inbox_loops flag", async () => {
   assert.ok(inboxLoopsAliases.length > 0);
@@ -60,6 +60,22 @@ test("every inbox and loops page route refuses a signed-in person without the in
       `${method} ${path}`,
     );
   }
+});
+
+test("a person without the flag gets no default app pins", async () => {
+  const response = await browser("dana", "GET", "/api/app-pins");
+  assert.deepEqual([response.status, ((await response.json()) as { pins: unknown[] }).pins], [200, []]);
+});
+
+test("a person reorders their default pins and the order survives a reload", async () => {
+  await flag("gus", true);
+  const ids = async (response: Response) =>
+    ((await response.json()) as { pins: { id: string }[] }).pins.map((p) => p.id);
+  assert.deepEqual(await ids(await browser("gus", "GET", "/api/app-pins")), ["seed:todos", "seed:calendar"]);
+  assert.equal((await browser("gus", "PUT", "/api/app-pins", { order: "seed:calendar" })).status, 400);
+  const moved = await browser("gus", "PUT", "/api/app-pins", { order: ["seed:calendar"] });
+  assert.deepEqual(await ids(moved), ["seed:calendar", "seed:todos"]);
+  assert.deepEqual(await ids(await browser("gus", "GET", "/api/app-pins")), ["seed:calendar", "seed:todos"]);
 });
 
 test("the flag alone opens inbox and loops to a person", async () => {

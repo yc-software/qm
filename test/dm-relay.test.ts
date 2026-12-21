@@ -1,3 +1,14 @@
+import {
+  channelPair,
+  groupPair,
+  privateRoom,
+  seedChannels,
+  seedGroups,
+  seedMembers,
+  storeMembers,
+  testChannel,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
@@ -10,6 +21,7 @@ import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
 import { createApp, type AppDeps } from "../src/api/app.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createSlackCoreClient, type SlackCoreClientDeps } from "../src/api/slack-core-client.ts";
 import { scopeId, personalScope } from "../src/types.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS } from "../src/auth/capability-token.ts";
 import { testConfig } from "./support/test-config.ts";
@@ -48,29 +60,27 @@ describe("agent → teammate DM: the cron recipient route (§10)", () => {
         signingSecret: SECRET,
       }),
     );
-    await built.app.upsertDirectory([
-      { principalId: "U-alice", displayName: "Alice", type: "internal" },
-      { principalId: "U-carol", displayName: "Carol", type: "internal" },
-      { principalId: "U-sam1", displayName: "Sam Lee", type: "internal" },
-      { principalId: "U-sam2", displayName: "Sam Park", type: "internal" },
+    await seedMembers(built.app, [
+      testMember("U-alice", "Alice"),
+      testMember("U-carol", "Carol"),
+      testMember("U-sam1", "Sam Lee"),
+      testMember("U-sam2", "Sam Park"),
     ]);
-    await built.app.upsertChannels(
+    await seedChannels(
+      built.app,
       [
-        { channelId: "C", name: "current" },
-        { channelId: "C-eng", name: "eng" },
-        { channelId: "C-d1", name: "design-frontend" },
-        { channelId: "C-d2", name: "design-backend" },
-        { channelId: "C-secret", name: "secret", isPrivate: true },
+        testChannel("C", "current"),
+        testChannel("C-eng", "eng"),
+        testChannel("C-d1", "design-frontend"),
+        testChannel("C-d2", "design-backend"),
+        privateRoom("C-secret", "secret"),
       ],
-      [
-        { channelId: "C", principalId: "U-carol" },
-        { channelId: "C-secret", principalId: "U-carol" },
-      ],
+      [channelPair("C", "U-carol"), channelPair("C-secret", "U-carol")],
     );
-    await built.app.upsertGroups([
-      { groupId: "G-jrs", principalId: "U-carol" },
-      { groupId: "G-jrs", principalId: "U-alice" },
-      { groupId: "G-jrs", principalId: "U-sam1" },
+    await seedGroups(built.app, [
+      groupPair("G-jrs", "U-carol"),
+      groupPair("G-jrs", "U-alice"),
+      groupPair("G-jrs", "U-sam1"),
     ]);
     server = createServer(built.app, {
       ...testCore(built),
@@ -402,7 +412,7 @@ describe("agent → teammate DM: delivery events in the recipient's session (ant
     const deliveries = createDeliveryStore();
     const sessions = createPostgresSessionStore(testDatabaseUrl());
     const directory = createPostgresDirectoryStore(testDatabaseUrl());
-    await directory.replace([{ principalId: "U-carol", displayName: "Carol", type: "internal" }]);
+    await storeMembers(directory, [testMember("U-carol", "Carol")]);
     const app = createApp({ deliveries, sessions, directory } as unknown as AppDeps);
 
     const d = await deliveries.enqueue({
@@ -459,5 +469,20 @@ describe("agent → teammate DM: delivery events in the recipient's session (ant
     });
     await app.recordPrincipalDelivery(d.id, "dm:D-alice");
     assert.equal(await sessions.getByThread("dm:D-alice"), null);
+  });
+
+  it("keeps the posted message ts when a DM delivery is acked with its thread", async () => {
+    const deliveries = createDeliveryStore();
+    const sessions = createPostgresSessionStore(testDatabaseUrl());
+    const directory = createPostgresDirectoryStore(testDatabaseUrl());
+    const app = createApp({ deliveries, sessions, directory } as unknown as AppDeps);
+    const core = createSlackCoreClient({ app } as unknown as SlackCoreClientDeps);
+    const d = await deliveries.enqueue({
+      destination: { type: "principal", target: "U-alice", audienceScopeId: scopeId("personal", "U-alice") },
+      text: "approval card",
+      idempotencyKey: "k3",
+    });
+    await core.ackDelivery(d.id, { recipientThreadRef: "dm:D-alice-card", messageTs: "1796792513.871979" });
+    assert.equal((await deliveries.get(d.id))?.messageTs, "1796792513.871979");
   });
 });

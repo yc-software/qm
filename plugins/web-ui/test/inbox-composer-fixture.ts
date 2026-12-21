@@ -15,14 +15,6 @@ export const inboxRuntime = {
   scopeOverride: null,
 };
 
-export async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 200; i++) {
-    if (check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  throw new Error("composer did not settle");
-}
-
 export async function createInboxFixture(options: { dom?: ConstructorOptions; plugins?: PluginOption[] } = {}) {
   const env = await browserEnv({ dom: { pretendToBeVisual: false, ...options.dom }, plugins: options.plugins });
   const host = env.dom.window.document.getElementById("main")!;

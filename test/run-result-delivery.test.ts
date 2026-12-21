@@ -10,7 +10,6 @@ import {
   type TurnFailureSessions,
 } from "../src/delivery/run-result-delivery.ts";
 import type { Run } from "../src/runs/run-store.ts";
-import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import type { Principal, TurnResult } from "../src/types.ts";
 import { SECURITY_QUARANTINE_REFUSAL_TEXT } from "../plugins/chassis/src/security-quarantine.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
@@ -19,9 +18,10 @@ import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { holdThread, testRuns } from "./support/live-run.ts";
 import { TEST_TENANT } from "./support/test-tenant.ts";
 import { personalScope } from "../src/types.ts";
+import type { NonWebInput } from "./support/turn-extra.ts";
 
 const actor: Principal = { id: "internal:U1", type: "internal" };
-const turn = (text: string, deliveryTarget?: string): OrchestratorInput => ({
+const turn = (text: string, deliveryTarget?: string): NonWebInput => ({
   surface: "slack",
   ...(deliveryTarget ? { deliveryTarget } : {}),
   actor,

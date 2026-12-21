@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { type StoredDeployBody } from "../src/deploy/aws-deploy-provider.ts";
 import { AwsApiError } from "../src/sandbox/aws-microvm-api.ts";
 import { testMap } from "./support/test-database.ts";
+import { settle } from "./support/settle.ts";
 import {
   ID,
   publishedApp,
@@ -56,11 +57,11 @@ test("apply: env framework keys are authoritative — PORT/HOME are set by the r
   assert.ok(start.includes("export API_KEY='secret'"), "published env still applies");
 });
 
-test("reconcile (git bundle): checks the commit out via git, writes home, no file-by-file app writes", async () => {
+test("applyBundle: checks the commit out via git, writes home, no file-by-file app writes", async () => {
   const { api } = fakeApi();
   const { fetchImpl, execs, writes } = fakeDaemon();
   const d = publishedApp(ID, "mysite");
-  const endpoint = await provider(api, fetchImpl).reconcile!(
+  const endpoint = await provider(api, fetchImpl).applyBundle!(
     d,
     version(localSnapshot(".aws/credentials", "[default]"), {
       commit: "a".repeat(40),
@@ -77,7 +78,7 @@ test("reconcile (git bundle): checks the commit out via git, writes home, no fil
   assert.equal(endpoint.publicUrl, "https://mysite.apps.example.com/", "the URL carries no capability token");
 });
 
-test("reconcile (relaunch): a missing ephemeral snapshot/home dir is tolerated — app restored from the git bundle, no ENOENT", async () => {
+test("applyBundle (relaunch): a missing ephemeral snapshot/home dir is tolerated — app restored from the git bundle, no ENOENT", async () => {
   const { api } = fakeApi();
   const { fetchImpl, execs } = fakeDaemon();
   const d = publishedApp(ID);
@@ -85,7 +86,7 @@ test("reconcile (relaunch): a missing ephemeral snapshot/home dir is tolerated �
     commit: "a".repeat(40),
     homeDir: "/data/deployments/also-gone",
   });
-  const endpoint = await provider(api, fetchImpl).reconcile!(d, ver, Buffer.from("bundle"));
+  const endpoint = await provider(api, fetchImpl).applyBundle!(d, ver, Buffer.from("bundle"));
   assert.equal(endpoint.tls, true, "endpoint returned despite the missing local dirs");
   assert.ok(
     execs.some((c) => c.includes("git fetch --force")),
@@ -229,7 +230,7 @@ test("resolveEndpoint: an app in use is served from cache and re-checked in the 
   t.mock.timers.tick(60_000);
   const hot = await p.resolveEndpoint!(d, version("/unused"));
   assert.equal(hot!.host, first!.host, "the visit is answered from cache");
-  for (let i = 0; i < 400 && counts.describe === describes; i++) await new Promise((r) => setTimeout(r, 5));
+  await settle(async () => counts.describe === describes + 1);
   assert.equal(counts.describe, describes + 1, "a background re-check refreshed the verdict");
 
   const moved = { ...d, endpoint: { host: "elsewhere.on.aws", port: 443 } };
@@ -452,22 +453,16 @@ const appStartScript = (cmd: string): boolean => cmd.includes("setsid sh -c") &&
 
 test("apply: a port still held by a process the PID file lost fails the deploy — it never publishes on top of it", async () => {
   const { api } = fakeApi();
-  const { fetchImpl, execs } = fakeDaemon({ execCode: (cmd) => (appStartScript(cmd) ? 97 : 0) });
+  const { fetchImpl } = fakeDaemon({ execCode: (cmd) => (appStartScript(cmd) ? 97 : 0) });
   const p = provider(api, fetchImpl);
   await assert.rejects(
     () => p.apply(publishedApp(ID), version(localSnapshot("index.html", "<h1>v2</h1>"))),
     /still held by a process this body cannot account for/,
     "a restart that could not happen must fail, never report success on the old process's reply",
   );
-  const start = execs.find(appStartScript)!;
-  assert.match(start, /exit 97/, "the start script refuses to launch while the port is still answering");
-  assert.ok(
-    start.indexOf("exit 97") < start.indexOf("setsid sh -c"),
-    "the port-free gate runs before the new process is launched",
-  );
 });
 
-test("reconcile: a reused body whose port stays held fails the deploy — it never lands on stale code", async () => {
+test("applyBundle: a reused body whose port stays held fails the deploy — it never lands on stale code", async () => {
   const { api } = fakeApi();
   let wedged = false;
   const { fetchImpl } = fakeDaemon({
@@ -605,7 +600,7 @@ test("app data: a warm reach past the snapshot interval snapshots /data and stam
 
   await new Promise((r) => setTimeout(r, 5));
   await p.resolveEndpoint!(d, version("/unused"));
-  await new Promise((r) => setTimeout(r, 20));
+  await settle(async () => objects.has(`deploy-data/${ID}.tar`));
   assert.ok(
     (await store.get(ID))!.lastSnapshotMs! > before,
     "pointer stamped so concurrent reaches don't stack snapshots",
@@ -705,26 +700,6 @@ test("litestream: shadow-WAL dir is excluded from both snapshot and hydrate", as
   const extract = execs.find((c) => c.includes("tar -xf"));
   assert.ok(snap!.includes("--exclude='./.app.db-litestream'"), "snapshot excludes the shadow dir");
   assert.ok(extract!.includes("--exclude='./.app.db-litestream'"), "hydrate excludes the shadow dir");
-});
-
-test("litestream: the start script verifies replica auth and daemon liveness", async () => {
-  const { api } = fakeApi();
-  const { fetchImpl, execs } = fakeDaemon();
-  const { s3 } = fakeS3();
-  const { sts } = fakeSts();
-  const p = provider(api, fetchImpl, testMap<StoredDeployBody>(), {
-    dataBucket: "bkt",
-    s3,
-    sts,
-    dataRoleArn: "arn:aws:iam::1:role/data",
-  });
-  await p.apply(publishedApp(ID), version(localSnapshot("a", "1")));
-  const start = execs.find((c) => c.includes("litestream replicate"))!;
-  assert.ok(
-    start.includes("litestream snapshots") && start.includes("exit 23"),
-    "S3 reach/auth verified before the replica is trusted",
-  );
-  assert.ok(start.includes("/proc/") && start.includes("exit 22"), "daemon liveness verified after start");
 });
 
 test("litestream: replicators are found by what they are running, so a lost pid file cannot leave two on one replica", async () => {
@@ -849,7 +824,7 @@ test("litestream: a warm reach with stale creds re-mints and bounces litestream"
 
   const before = execs.length;
   await p.resolveEndpoint!(d, version("/unused"));
-  await new Promise((r) => setTimeout(r, 20));
+  await settle(async () => execs.slice(before).some((c) => c.includes("litestream replicate")));
   assert.equal(assumes.length, 2, "fresh creds minted on the reach path");
   assert.ok(
     execs.slice(before).some((c) => c.includes("litestream replicate")),

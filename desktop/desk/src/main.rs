@@ -22,6 +22,8 @@ mod tree;
 mod capture;
 #[cfg(target_os = "macos")]
 mod pasteboard;
+#[cfg(target_os = "macos")]
+mod skylight;
 mod whisper;
 
 #[cfg(target_os = "macos")]
@@ -52,7 +54,7 @@ use protocol::*;
 use std::io::{BufRead, Write};
 
 const USAGE: &str = "usage:
-  desk permissions [--prompt]
+  desk permissions [--prompt] [--only accessibility|screen_recording|input_monitoring]
   desk apps
   desk windows <app>
   desk menus <app>
@@ -79,7 +81,13 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("serve") => return serve(&mut desk),
         Some("microphone") => return microphone::watch(),
         Some("whisper") => return whisper::serve(&arg(1)?, &arg(2)?),
-        Some("permissions") => Command::Permissions { prompt: args.iter().any(|a| a == "--prompt") },
+        Some("permissions") => Command::Permissions {
+            prompt: args.iter().any(|a| a == "--prompt"),
+            only: match args.iter().position(|a| a == "--only").map(|i| arg(i + 1)).transpose()? {
+                Some(name) => Some(serde_json::from_value(serde_json::Value::String(name)).map_err(|e| format!("bad permission: {e}"))?),
+                None => None,
+            },
+        },
         Some("apps") => Command::Apps,
         Some("windows") => Command::Windows { app: arg(1)? },
         Some("menus") => Command::MenuBar { app: arg(1)? },

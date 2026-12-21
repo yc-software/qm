@@ -1,6 +1,6 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { Users, ChevronRight } from "lucide";
-import { api } from "./core-bridge.ts";
+import { api } from "./core-fetch.ts";
 import { icon } from "./icons.ts";
 
 interface SwarmPeer {

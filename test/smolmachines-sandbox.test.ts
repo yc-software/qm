@@ -11,8 +11,7 @@ import {
   FAKE_SMOLMACHINES_TOKEN,
   type FakeSmolmachines,
 } from "./support/fake-smolmachines.ts";
-import { instrumentedSnapshotStore } from "./support/snapshot-stores.ts";
-import { createMemorySnapshotStore } from "../src/sandbox/home-snapshot.ts";
+import { instrumentedSnapshotStore, testSnapshotStore } from "./support/snapshot-stores.ts";
 import type { StoredSmolmachinesSandbox } from "../src/sandbox/smolmachines-sandbox.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import { testAdvisoryLock, testMap } from "./support/test-database.ts";
@@ -328,12 +327,12 @@ test("exec requests carry no stdin field", async () => {
 });
 
 test("teardown snapshots the home to the configured store and a lost machine is rehydrated from it", async () => {
-  const snapshots = createMemorySnapshotStore();
+  const snapshots = testSnapshotStore();
   const s = make({ snapshots });
   const a = await s.provision(scope);
   await s.writeFile(a, "notes.txt", "keep me\n");
   await s.teardown(a);
-  assert.ok(await snapshots.open(scope), "teardown stored a home snapshot");
+  assert.ok(await snapshots.open(scope, AbortSignal.timeout(5000)), "teardown stored a home snapshot");
   const status = await s.computerStatus!(scope);
   assert.equal(status.recovery?.strategy, "workspace_snapshot");
   assert.ok(status.recovery?.checkpointAtMs);
@@ -387,12 +386,12 @@ test("a failing snapshot store is recorded in status and a failed hydration neve
 test("persistHomeSnapshot exists only with a snapshot store and stores the home on demand", async () => {
   assert.equal(sandbox.persistHomeSnapshot, undefined);
   assert.equal((await sandbox.computerStatus!(scope)).recovery, undefined);
-  const snapshots = createMemorySnapshotStore();
+  const snapshots = testSnapshotStore();
   const s = make({ snapshots });
   const h = await s.provision(scope);
   await s.writeFile(h, "explicit.txt", "saved\n");
   await s.persistHomeSnapshot!(scope);
-  assert.ok(await snapshots.open(scope));
+  assert.ok(await snapshots.open(scope, AbortSignal.timeout(5000)));
 });
 
 test("computerStatus reports a stopped machine as paused without waking it", async () => {
@@ -450,9 +449,39 @@ test("exec is never retried and its failure names the request id", async () => {
   assert.equal(fake.calls.filter((c) => c.path.endsWith("/exec")).length, before + 1);
 });
 
+for (const target of [scope, "job-1234", "no-storage"]) {
+  test(`pending creation without portable restore keeps the existing machine for ${target}`, async () => {
+    const h = await sandbox.provision(target);
+    await sandbox.writeFile(h, "ledger", "resident");
+    const store = testMap<StoredSmolmachinesSandbox>();
+    await store.put(target, {
+      initializationPending: true,
+      ...(target === "job-1234" ? {} : { hydrationPending: false }),
+    });
+    const next = make({ store, snapshots: target === "no-storage" ? undefined : testSnapshotStore() });
+    assert.equal(await next.readFile(await next.provision(target), "ledger"), "resident");
+    assert.equal((await store.get(target))?.initializationPending, undefined);
+  });
+}
+
+test("an ambiguous pending machine is preserved, but a missing one restores the saved home", async () => {
+  const store = testMap<StoredSmolmachinesSandbox>();
+  const s = make({ store, snapshots: testSnapshotStore() });
+  const h = await s.provision(scope);
+  await s.writeFile(h, "ledger", "saved");
+  await s.persistHomeSnapshot!(scope);
+  await s.writeFile(h, "ledger", "resident");
+  await store.put(scope, { initializationPending: true });
+  await assert.rejects(s.provision(scope), /restore intent is unknown/);
+  assert.equal(await s.readFile(h, "ledger"), "resident");
+  fake.deleteBehindCore(h.id);
+  await store.put(scope, { initializationPending: true, hydrationPending: false });
+  assert.equal(await s.readFile(await s.provision(scope), "ledger"), "saved");
+});
+
 for (const lostResponse of ["disconnect", "503"] as const) {
   test(`accepted replacement create with ${lostResponse} restores the home on the next core`, async () => {
-    const snapshots = createMemorySnapshotStore();
+    const snapshots = testSnapshotStore();
     const store = testMap<StoredSmolmachinesSandbox>();
     const advisoryLock = testAdvisoryLock();
     const first = make({ snapshots, store, advisoryLock });
@@ -473,8 +502,15 @@ for (const lostResponse of ["disconnect", "503"] as const) {
     const replacing = make({ snapshots, store, advisoryLock, fetchImpl });
     await assert.rejects(replacing.provision(scope), /response lost after create/);
     assert.equal((await store.get(scope))?.initializationPending, true);
+    await assert.rejects(make({ store, advisoryLock }).provision(scope), /restore.*unavailable/);
     const next = make({ snapshots, store, advisoryLock });
+    assert.ok(fake.machine(original.id));
+    const pendingHome = fake.homeDir(original.id);
+    fake.failNext(403, { match: (call) => call.method === "DELETE" });
+    await assert.rejects(next.provision(scope), /smolmachines delete .*403/);
+    assert.equal((await store.get(scope))?.initializationPending, true);
     const restored = await next.provision(scope);
+    assert.notEqual(fake.homeDir(restored.id), pendingHome);
     assert.equal(await next.readFile(restored, "notes.txt"), "preserve me");
     assert.equal((await store.get(scope))?.initializationPending, undefined);
     assert.equal(fake.names().length, 1);

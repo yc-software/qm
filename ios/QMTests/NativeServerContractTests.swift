@@ -84,7 +84,6 @@ final class NativeServerContractTests: XCTestCase {
   func testAgentBehaviorIsOfferedOnlyForChannelAndGroupScopes() throws {
     let client = server.client([:])
     XCTAssertNil(ChannelPolicyModel(client: client, scopeId: "personal:alice"))
-    XCTAssertNil(ChannelPolicyModel(client: client, scopeId: "project:p1"))
     XCTAssertNil(ChannelPolicyModel(client: client, scopeId: "unscoped"))
     let channel = try XCTUnwrap(ChannelPolicyModel(client: client, scopeId: "channel:C1"))
     XCTAssertTrue(channel.supportsHeaderPin)
@@ -129,10 +128,7 @@ final class NativeServerContractTests: XCTestCase {
     func pinLoads() -> Int {
       server.calls.filter { $0.route == "GET \(Self.pinRoute)" }.count
     }
-    let deadline = ContinuousClock.now + .seconds(2)
-    while pinLoads() < 2, ContinuousClock.now < deadline {
-      try await Task.sleep(for: .milliseconds(10))
-    }
+    try await eventually { pinLoads() >= 2 }
     XCTAssertEqual(pinLoads(), 2)
     server.release(route)
     await reload.value

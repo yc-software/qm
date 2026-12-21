@@ -4,8 +4,9 @@ import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
 import { createNotebookMemory, type FactStoreTx, type MemoryService } from "./memory-service.ts";
 import { factFromRow, queryRoomNotes } from "./room-notes-sql.ts";
 
-const LIVE = `SELECT id, text, sensitivity, sources, source_unknown, author, session_id, created_at, updated_at
-  FROM memory_facts WHERE scope_id = $1 AND deleted_at IS NULL ORDER BY id`;
+const FACTS = `SELECT id, text, sensitivity, sources, source_unknown, author, session_id, created_at, updated_at
+  FROM memory_facts WHERE scope_id = $1 AND deleted_at IS NULL`;
+const LIVE = `${FACTS} ORDER BY id`;
 
 export function createPostgresMemoryService(connectionString: string): MemoryService {
   const pg = createPgPool(connectionString);
@@ -13,6 +14,7 @@ export function createPostgresMemoryService(connectionString: string): MemorySer
 
   function tx(client: PoolClient, scopeId: ScopeId): FactStoreTx {
     return {
+      client,
       list: async () => (await client.query(LIVE, [scopeId])).rows.map(factFromRow),
       async insert(f) {
         await client.query(
@@ -58,7 +60,16 @@ export function createPostgresMemoryService(connectionString: string): MemorySer
 
   return {
     ...createNotebookMemory({
-      list: async (scopeId) => (await q(LIVE, [scopeId])).map(factFromRow),
+      async list(scopeId, hint) {
+        if (!hint) return (await q(LIVE, [scopeId])).map(factFromRow);
+        const rows = await pg.forTenant(hint.tenant).q(
+          `${FACTS} AND tenant_id = $2 AND EXISTS (
+            SELECT FROM unnest($3::text[]) AS part WHERE strpos(lower(text COLLATE "C"),part) > 0
+          ) ORDER BY id`,
+          [scopeId, hint.tenant.id, hint.containsAny],
+        );
+        return rows.map(factFromRow);
+      },
       transact: async (scopeId, fn) =>
         withPgTransaction(await pool(), async (client) => {
           await client.query("SELECT pg_advisory_xact_lock(hashtext('memory'), hashtext($1))", [scopeId]);

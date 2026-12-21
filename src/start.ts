@@ -8,18 +8,26 @@ import { createServer } from "./api/server.ts";
 import { dockerDaemonFailure } from "./deploy/docker-deploy-provider.ts";
 import { errMessage, reportFailureAs, swallowAs } from "./util/errors.ts";
 import { sleep } from "./util/async.ts";
-import { slackAccountConfigsFromEnv, slackPluginConfigFromEnv, startSlackPlugin } from "./slack/index.ts";
+import {
+  normalizeSlackApiUrl,
+  slackAccountConfigsFromEnv,
+  slackPluginConfigFromEnv,
+  startSlackPlugin,
+} from "./slack/index.ts";
+import { slackWebClientFactory } from "./slack/web-client.ts";
 import { createSlackRuntimeReconciler } from "./surfaces/slack-runtime.ts";
 import { createTenantSlackRuntimes } from "./surfaces/slack-tenants.ts";
 import type { SlackPluginConfig } from "./slack/config.ts";
 import { personaSlackAccount } from "./types.ts";
 import { cronQueueMisconfigured, installCronQueue } from "./cron/job-queue.ts";
 import { migrateDatabase } from "./persistence/pg-pool.ts";
+import type { Tenant } from "./tenants/context.ts";
 import { bindBootTenant, inBootTenant, readBootTenant } from "./tenants/boot.ts";
 import { loadTenant, perTenant } from "./tenants/cache.ts";
 import { sessionLifetime } from "../plugins/portal/src/session.ts";
 import { startFrontDoor } from "./web/front-door.ts";
 import { sweepDictationSpool } from "./api/routes/voice.ts";
+import { openaiFederatedCredential } from "./voice/openai-credential.ts";
 import { parseAllowedOrigins } from "../plugins/portal/src/cors.ts";
 import { createWebEvents } from "./api/routes/web-events.ts";
 import { webMeConfig } from "./api/routes/web-me.ts";
@@ -35,8 +43,8 @@ function tenantBranding(load: () => Promise<OrgBranding>): () => Promise<OrgBran
 
 function envSlackAccountRuntimes(
   env: NodeJS.ProcessEnv,
-  tenant: string | undefined,
-  startPlugin: (config: SlackPluginConfig, tenant: string) => Promise<{ stop(): Promise<void> }>,
+  tenant: Tenant | undefined,
+  startPlugin: (config: SlackPluginConfig, tenant: Tenant) => Promise<{ stop(): Promise<void> }>,
 ) {
   const accounts = slackAccountConfigsFromEnv(env);
   if (!tenant) {
@@ -54,6 +62,49 @@ function envSlackAccountRuntimes(
   );
 }
 
+export function apiServerDeps(
+  config: Config,
+  env: NodeJS.ProcessEnv,
+  built: ReturnType<typeof buildApp>,
+  tenant: string | undefined,
+  reconcile?: () => Promise<void>,
+) {
+  const slackConfig = slackPluginConfigFromEnv(env);
+  const slackApiUrl = env.SLACK_API_URL?.trim() ? normalizeSlackApiUrl(env.SLACK_API_URL.trim()) : undefined;
+  let slackEnvironmentState: "absent" | "configured" | "partial" =
+    env.SLACK_BOT_TOKEN || env.SLACK_APP_TOKEN ? "partial" : "absent";
+  if (slackConfig) slackEnvironmentState = "configured";
+  return {
+    ...built,
+    slackEnvironmentState: tenant ? slackEnvironmentState : "absent",
+    slackEnvBotToken: tenant ? slackConfig?.botToken : undefined,
+    ...(tenant ? { slackEnvTenant: tenant } : {}),
+    ...(slackApiUrl ? { slackWebClient: slackWebClientFactory(slackApiUrl) } : {}),
+    managedSlack: env.QM_SLACK_SERVICE_URL
+      ? createManagedSlack({
+          serviceUrl: env.QM_SLACK_SERVICE_URL,
+          ...(env.QM_SLACK_SERVICE_TOKEN ? { token: env.QM_SLACK_SERVICE_TOKEN } : {}),
+          appId: env.QM_SLACK_APP_ID ?? "",
+          store: built.slackInstallation,
+          reconcile,
+        })
+      : undefined,
+    openaiApiKey: config.openaiApiKey,
+    ...(config.openaiFederation
+      ? { openaiFederatedCredential: openaiFederatedCredential(config.openaiFederation) }
+      : {}),
+    ...(env.PORTAL_SESSION_SECRET
+      ? {
+          portalSession: {
+            secret: env.PORTAL_SESSION_SECRET,
+            maxAgeSeconds: sessionLifetime(env).max,
+            apiOrigins: parseAllowedOrigins(env.PORTAL_API_ALLOWED_ORIGINS).origins,
+          },
+        }
+      : {}),
+  };
+}
+
 export async function startQm(
   config: Config,
   { env = {}, ...overrides }: Parameters<typeof buildApp>[1] & { env?: NodeJS.ProcessEnv } = {},
@@ -66,19 +117,15 @@ export async function startQm(
       console.error(`[scheduler] misconfiguration: could not install the cron job queue: ${errMessage(error)}`);
     });
   const tenant = await bindBootTenant(() => readBootTenant(config.databaseUrl!));
+  const serverDeps = apiServerDeps(
+    config,
+    env,
+    built,
+    tenant,
+    config.backgroundWorkEnabled ? () => slackRuntime.reconcile() : undefined,
+  );
+  const { managedSlack } = serverDeps;
   const slackConfig = slackPluginConfigFromEnv(env);
-  let slackEnvironmentState: "absent" | "configured" | "partial" =
-    env.SLACK_BOT_TOKEN || env.SLACK_APP_TOKEN ? "partial" : "absent";
-  if (slackConfig) slackEnvironmentState = "configured";
-  const managedSlack = env.QM_SLACK_SERVICE_URL
-    ? createManagedSlack({
-        serviceUrl: env.QM_SLACK_SERVICE_URL,
-        ...(env.QM_SLACK_SERVICE_TOKEN ? { token: env.QM_SLACK_SERVICE_TOKEN } : {}),
-        appId: env.QM_SLACK_APP_ID ?? "",
-        store: built.slackInstallation,
-        reconcile: config.backgroundWorkEnabled ? () => slackRuntime.reconcile() : undefined,
-      })
-    : undefined;
   const draining = new AbortController();
   const web =
     config.publicPort === undefined
@@ -90,23 +137,11 @@ export async function startQm(
             { ...config, publicPort: config.publicPort },
             env,
             tenantBranding(() => resolveBranding(built.config, orgScope(), config.brandingDefault)),
+            built.directory.tenantForAppHost,
           ),
         };
   const server = createServer(built.app, {
-    ...built,
-    slackEnvironmentState,
-    slackEnvBotToken: slackConfig?.botToken,
-    managedSlack,
-    openaiApiKey: config.openaiApiKey,
-    ...(env.PORTAL_SESSION_SECRET
-      ? {
-          portalSession: {
-            secret: env.PORTAL_SESSION_SECRET,
-            maxAgeSeconds: sessionLifetime(env).max,
-            apiOrigins: parseAllowedOrigins(env.PORTAL_API_ALLOWED_ORIGINS).origins,
-          },
-        }
-      : {}),
+    ...serverDeps,
     ...(web ? { web } : {}),
     draining: draining.signal,
   });
@@ -156,7 +191,12 @@ export async function startQm(
   if (!config.backgroundWorkEnabled)
     console.log("[qm] background work disabled; scheduler and runtime loops will not start");
 
-  const slackRuntimeFor = (slackTenant: string) => {
+  const startSlack = (account: SlackPluginConfig, slackTenant: Tenant) => {
+    const desired = { ...account, ...(config.chatWebUrl ? { chatWebUrl: config.chatWebUrl } : {}) };
+    return startSlackPlugin(desired, built.slackCore, slackTenant);
+  };
+
+  const slackRuntimeFor = (slackTenant: Tenant) => {
     const base = createSlackRuntimeReconciler({
       startPaused: true,
       load: async () => {
@@ -185,11 +225,11 @@ export async function startQm(
           return dynamic ? { version: stored.version, config: dynamic } : null;
         }
         if (status.managed) return null;
-        if (slackConfig && slackTenant === tenant) return { version: "environment", config: slackConfig };
+        if (slackConfig && slackTenant.id === tenant) return { version: "environment", config: slackConfig };
         return null;
       },
-      startPlugin: (desired) => startSlackPlugin(desired, built.slackCore, slackTenant),
-      onError: reportFailureAs("slack plugin reconciliation", undefined, `tenant=${slackTenant}`),
+      startPlugin: (desired) => startSlack(desired, slackTenant),
+      onError: reportFailureAs("slack plugin reconciliation", undefined, `tenant=${slackTenant.id}`),
     });
 
     const personas = new Map<string, { version: string; stop(): Promise<void> }>();
@@ -208,7 +248,7 @@ export async function startQm(
       }
       for (const [personaId, app] of desired) {
         if (!running || personas.has(personaId)) continue;
-        const plugin = await startSlackPlugin(
+        const plugin = await startSlack(
           {
             botToken: app.botToken,
             accountId: personaSlackAccount(personaId),
@@ -217,7 +257,6 @@ export async function startQm(
             ...(env.PUBLIC_WEB_URL ? { webUiPublicUrl: env.PUBLIC_WEB_URL } : {}),
             receiverFactory: (staging) => built.slackInstallation.receiver(personaId, app.signingSecret!, staging),
           },
-          built.slackCore,
           slackTenant,
         );
         if (!running) {
@@ -231,7 +270,7 @@ export async function startQm(
       if (!running) return Promise.resolve();
       if (inFlight) return inFlight;
       inFlight = reconcilePersonas()
-        .catch(reportFailureAs("persona slack reconciliation", undefined, `tenant=${slackTenant}`))
+        .catch(reportFailureAs("persona slack reconciliation", undefined, `tenant=${slackTenant.id}`))
         .finally(() => {
           inFlight = null;
         });
@@ -264,9 +303,7 @@ export async function startQm(
     () => void slackRuntime.reconcile().catch(reportFailureAs("slack install start", undefined)),
   );
 
-  const slackAccountRuntimes = envSlackAccountRuntimes(env, tenant, (desired, accountTenant) =>
-    startSlackPlugin(desired, built.slackCore, accountTenant),
-  );
+  const slackAccountRuntimes = inBootTenant(tenant, (token) => envSlackAccountRuntimes(env, token, startSlack));
 
   const slackRuntimes = [slackRuntime, ...slackAccountRuntimes];
   inBootTenant(tenant, () =>

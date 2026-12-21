@@ -1,6 +1,7 @@
 import type { DeliveryStore } from "../../delivery/delivery-store.ts";
 import { reachEnqueue, withThread } from "../../reach/reach.ts";
 import { classifyUser, slackUserTimezone, type SlackIdentityMode, type SlackUser } from "../../slack/identity.ts";
+import type { SurfaceCache } from "../../surface-cache/types.ts";
 import type { Destination } from "../../types.ts";
 import type { ExternalAudienceAccess, Surface, SurfaceUser, TurnSurfaceOrigin } from "../contract.ts";
 import { SLACK } from "../registry.ts";
@@ -15,7 +16,7 @@ interface SlackNative {
 const SLACK_PROMPT_HINTS = {
   mentionSyntax:
     "To @-mention on Slack, use `<@U…>` for a person or `<!subteam^S…>` for a user group (ids appear in the conversation roster and in read / search results). A typed `@name` is plain text and pings no one; @here/@channel/@everyone never ping.",
-  linkSyntax: "Use Markdown text; Slack-style links are also supported: `<https://example.com|label>`.",
+  linkSyntax: "Use Markdown text, with Markdown links: `[label](https://example.com)`.",
   autonomousStyle:
     "You're on Slack: keep each posted message to at most two sentences unless asked for more. You see only a recent window here; use the `slack` tool's read actions (or `POST $AGENT_API_URL/v1/surface-context`) to reach further back and into other channels.",
   conversationStyle:
@@ -48,7 +49,11 @@ export function slackSurfaceOrigin(source: {
   };
 }
 
-export function createSlackSurface(deps: { deliveries: DeliveryStore }): Surface<SlackNative> {
+export function createSlackSurface(deps: {
+  deliveries: DeliveryStore;
+  surfaceCache: Pick<SurfaceCache, "readMessages">;
+}): Surface<SlackNative> {
+  const containerOf = (target: string) => target.split(":")[0]!;
   const slack: SlackNative = {
     userFrom(user, account) {
       const timezone = slackUserTimezone(user);
@@ -93,7 +98,17 @@ export function createSlackSurface(deps: { deliveries: DeliveryStore }): Surface
         provenance: message.provenance,
       });
     },
-    containerOf: (target) => target.split(":")[0]!,
+    async threadTarget(target, threadTs) {
+      const container = containerOf(target);
+      const [message] = await deps.surfaceCache.readMessages(container, {
+        timestamps: [threadTs],
+        limit: 1,
+        includeDeleted: true,
+        noFallback: true,
+      });
+      return `${container}:${message?.sub ?? threadTs}`;
+    },
+    containerOf,
     principalFor: (user) => user.principal,
     mention: (user) => `<@${user.id}>`,
     native: (kind) => (kind === "slack" ? slack : null),
