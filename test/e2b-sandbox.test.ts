@@ -770,6 +770,22 @@ test("released scratch handles cannot recreate a persistent sandbox", async () =
   await assert.rejects(sandbox.run(handle, "true"), /handle has been released/);
 });
 
+test("a failed scratch create does not reopen a released handle for the same key", async () => {
+  let refusing = false;
+  const box = make({
+    client: {
+      ...fake.client,
+      create: (opts: Parameters<typeof fake.client.create>[0]) =>
+        refusing ? Promise.reject(new Error("create refused")) : fake.client.create(opts),
+    },
+  });
+  const released = await box.provision(scope, { scratch: { key: "refused" } });
+  await box.teardown(released, { destroy: true });
+  refusing = true;
+  await assert.rejects(box.provision(scope, { scratch: { key: "refused" } }), /create refused/);
+  await assert.rejects(box.run(released, "true"), /handle has been released/);
+});
+
 test("failed scratch preparation retains the live session when rollback fails", async () => {
   let kills = 0;
   const box = make({

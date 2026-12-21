@@ -25,6 +25,7 @@ import {
 import { runAbortable } from "./exec-kill.ts";
 import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import { sandboxScopeName } from "./exec-sandbox-base.ts";
+import { createScratchLeases } from "./scratch-leases.ts";
 import {
   DEFAULT_MEMORY_MB,
   ModalNameConflictError,
@@ -141,8 +142,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
   const sessionByName = new TenantKeyedMap<ModalSession>();
   const scopeByName = new TenantKeyedMap<string>();
   const sizeByScope = new TenantKeyedMap<number>();
-  const scratchKeyByName = new TenantKeyedMap<string>();
-  const activeScratch = new TenantKeyedMap<number>();
+  const scratchLeases = createScratchLeases(provisionQueue, "modal-sandbox: scratch terminate", TenantKeyedMap);
   const cachedFor = (name: string, sandboxId: string | undefined): ModalSession | undefined => {
     const session = sessionByName.get(name);
     return session && session.sandboxId === sandboxId ? session : undefined;
@@ -380,31 +380,26 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
     });
   }
 
+  async function createScratch(name: string): Promise<ModalSession> {
+    const session = await client.create({ tags: tags("scratch") });
+    sessionByName.set(name, session);
+    return session;
+  }
+
   async function ensureScratch(key: string): Promise<{ name: string; coldStart: boolean }> {
     const name = sandboxScopeName(`${await namePrefix()}-scratch`, key);
-    return provisionQueue(`scratch:${key}`, async () => {
-      scratchKeyByName.set(name, key);
-      const active = activeScratch.get(name) ?? 0;
-      if (active === 0 && !sessionByName.has(name)) {
-        const session = await client.create({ tags: tags("scratch") });
-        sessionByName.set(name, session);
-      }
-      activeScratch.set(name, active + 1);
-      return { name, coldStart: active === 0 };
+    return scratchLeases.acquire(key, async (first) => {
+      if (first && !sessionByName.has(name)) await createScratch(name);
+      return name;
     });
   }
 
   async function withSessionUnlocked<T>(name: string, action: (session: ModalSession) => Promise<T>): Promise<T> {
-    const scratchKey = scratchKeyByName.get(name);
+    const scratchKey = scratchLeases.keyOf(name);
     if (scratchKey === undefined && !scopeByName.has(name)) throw new Error("sandbox handle has been released");
-    const reviveScratch = async (): Promise<ModalSession> => {
-      const session = await client.create({ tags: tags("scratch") });
-      sessionByName.set(name, session);
-      return session;
-    };
     const first =
       scratchKey !== undefined
-        ? { session: sessionByName.get(name) ?? (await reviveScratch()) }
+        ? { session: sessionByName.get(name) ?? (await createScratch(name)) }
         : {
             session:
               cachedFor(name, (await store.get(scopeByName.get(name) ?? "default"))?.sandboxId) ??
@@ -417,14 +412,14 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
       sessionByName.delete(name);
       const second =
         scratchKey !== undefined
-          ? { session: await reviveScratch() }
+          ? { session: await createScratch(name) }
           : await ensureSession(scopeByName.get(name) ?? "default", name, undefined, false);
       return action(second.session);
     }
   }
 
   async function withSession<T>(name: string, action: (session: ModalSession) => Promise<T>): Promise<T> {
-    if (scratchKeyByName.has(name)) return withSessionUnlocked(name, action);
+    if (scratchLeases.keyOf(name) !== undefined) return withSessionUnlocked(name, action);
     await touchActivity(name);
     const heartbeat = setInterval(() => void touchActivity(name), ACTIVITY_TOUCH_INTERVAL_MS / 2);
     heartbeat.unref();
@@ -438,7 +433,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
   const lastTouchMs = new Map<string, number>();
   async function touchActivity(name: string): Promise<void> {
     const scope = scopeByName.get(name);
-    if (!scope || scratchKeyByName.has(name)) return;
+    if (!scope || scratchLeases.keyOf(name) !== undefined) return;
     const now = Date.now();
     if (now - (lastTouchMs.get(scope) ?? 0) < ACTIVITY_TOUCH_INTERVAL_MS) return;
     lastTouchMs.set(scope, now);
@@ -876,24 +871,12 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
     },
 
     async teardown(handle, tdOpts?: TeardownOptions): Promise<void> {
-      if (handle.scratch) {
-        const key = scratchKeyByName.get(handle.id);
-        return provisionQueue(key ? `scratch:${key}` : handle.id, async () => {
-          const remaining = (activeScratch.get(handle.id) ?? 1) - 1;
-          if (remaining > 0) {
-            activeScratch.set(handle.id, remaining);
-            return;
-          }
-          activeScratch.delete(handle.id);
+      if (handle.scratch)
+        return scratchLeases.release(handle, tdOpts, async (settle) => {
           const session = sessionByName.get(handle.id);
-          if (session) {
-            if (tdOpts?.destroy) await session.terminate();
-            else await session.terminate().catch(swallowAs("modal-sandbox: scratch terminate", undefined));
-          }
+          if (session) await settle(session.terminate());
           sessionByName.delete(handle.id);
-          scratchKeyByName.delete(handle.id);
         });
-      }
       if (tdOpts?.destroy && !scopeByName.has(handle.id)) return;
       const scope = scopeByName.get(handle.id) ?? "default";
       return provisionQueue(scope, async () => {

@@ -1,6 +1,6 @@
 import { cleanupFailedProvision } from "./sandbox.ts";
 import { createKeyedQueue } from "../util/async.ts";
-import { swallowAs, errMessage } from "../util/errors.ts";
+import { errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
 import { shortHash } from "../util/crypto.ts";
 import { forcesEgress, turnEnv, commandScript, WORKSPACE_BASENAME } from "./sandbox-env.ts";
@@ -9,6 +9,7 @@ import { posixJoin } from "./exec-file-ops.ts";
 import { ephemeralCredLinkScript, type CredentialPathSpec } from "../credentials/resident-paths.ts";
 import { runAbortable } from "./exec-kill.ts";
 import { execFailureDetail } from "./sandbox.ts";
+import { createScratchLeases } from "./scratch-leases.ts";
 import { TenantKeyedMap } from "./tenant-sandbox-shape.ts";
 import type { ExecOptions, ExecResult, ProvisionOptions, SandboxHandle, TeardownOptions } from "./sandbox.ts";
 
@@ -75,30 +76,24 @@ export function createExecSandboxBase(deps: ExecSandboxBaseDeps): ExecSandboxBas
   const workspaceDir = `${homeDir}/${WORKSPACE_BASENAME}`;
   const provisionQueue = createKeyedQueue<string>();
   const scopeByName = new TenantKeyedMap<string>();
-  const scratchKeyByName = new TenantKeyedMap<string>();
-  const activeScratch = new TenantKeyedMap<number>();
+  const scratchLeases = createScratchLeases(provisionQueue, `${label}-sandbox: scratch delete`, TenantKeyedMap);
 
-  async function ensureScratch(key: string): Promise<{ name: string; coldStart: boolean }> {
+  function ensureScratch(key: string): Promise<{ name: string; coldStart: boolean }> {
     const name = sandboxScopeName(`${prefix}-scratch`, key);
-    return provisionQueue(`scratch:${key}`, async () => {
-      scratchKeyByName.set(name, key);
-      const active = activeScratch.get(name) ?? 0;
-      if (active === 0 && !deps.isProvisioned(name)) {
-        try {
-          await deps.recreateScratch(name);
-        } catch (error) {
-          deps.forgetInstance?.(name);
-          await cleanupFailedProvision(
-            { teardown: () => deps.deleteInstance(name) },
-            { id: name, rootDir: workspaceDir, scratch: true, backend: label },
-            error,
-          );
-          scratchKeyByName.delete(name);
-          throw error;
-        }
+    return scratchLeases.acquire(key, async (first) => {
+      if (!first || deps.isProvisioned(name)) return name;
+      try {
+        await deps.recreateScratch(name);
+      } catch (error) {
+        deps.forgetInstance?.(name);
+        await cleanupFailedProvision(
+          { teardown: () => deps.deleteInstance(name) },
+          { id: name, rootDir: workspaceDir, scratch: true, backend: label },
+          error,
+        );
+        throw error;
       }
-      activeScratch.set(name, active + 1);
-      return { name, coldStart: active === 0 };
+      return name;
     });
   }
 
@@ -120,21 +115,11 @@ export function createExecSandboxBase(deps: ExecSandboxBaseDeps): ExecSandboxBas
   }
 
   async function teardown(handle: SandboxHandle, tdOpts?: TeardownOptions): Promise<void> {
-    if (handle.scratch) {
-      const key = scratchKeyByName.get(handle.id);
-      return provisionQueue(key ? `scratch:${key}` : handle.id, async () => {
-        const remaining = (activeScratch.get(handle.id) ?? 1) - 1;
-        if (remaining > 0) {
-          activeScratch.set(handle.id, remaining);
-          return;
-        }
-        activeScratch.delete(handle.id);
+    if (handle.scratch)
+      return scratchLeases.release(handle, tdOpts, (settle) => {
         deps.forgetInstance?.(handle.id);
-        if (tdOpts?.destroy) await deps.deleteInstance(handle.id);
-        else await deps.deleteInstance(handle.id).catch(swallowAs(`${label}-sandbox: scratch delete`, undefined));
-        scratchKeyByName.delete(handle.id);
+        return settle(deps.deleteInstance(handle.id));
       });
-    }
     if (!tdOpts?.destroy) return;
     deps.forgetInstance?.(handle.id);
     await deps.deleteInstance(handle.id).catch((e) => {
