@@ -38,6 +38,12 @@ jobs:
         with:
           python-version: "3.12"
       - run: brew install xcodegen ffmpeg
+      - name: Give the runner an audio device
+        run: |
+          brew install --cask blackhole-2ch || true
+          sudo killall coreaudiod || true
+          sleep 5
+          system_profiler SPAudioDataType | grep -E "^\s+[A-Za-z].*:$|Input Channels|Output Channels|Default" | tee "$RUNNER_TEMP/qa/audio-devices.txt" || true
       - run: python -m venv "$RUNNER_TEMP/venv" && "$RUNNER_TEMP/venv/bin/pip" install -q aiortc aiohttp cryptography
       - name: Voice call against a local QM server
         env:

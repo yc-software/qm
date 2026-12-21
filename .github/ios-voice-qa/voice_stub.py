@@ -1,4 +1,5 @@
 import asyncio
+import ipaddress
 import json
 import ssl
 import sys
@@ -13,6 +14,23 @@ EVENTS = json.load(open(FIXTURE))
 OUT = open(LOG, "a", buffering=1)
 STATE = {"negotiations": 0, "channel": None, "replay": "waiting", "sent": 0, "client_events": 0, "ice": None}
 PEERS = set()
+
+
+def candidates(sdp):
+    out = []
+    for line in sdp.splitlines():
+        if not line.startswith("a=candidate:"):
+            continue
+        parts = line.split()
+        address = parts[4]
+        try:
+            ip = ipaddress.ip_address(address)
+            kind = "loopback" if ip.is_loopback else "link-local" if ip.is_link_local else "private" if ip.is_private else "public"
+            family = "ipv%d" % ip.version
+        except ValueError:
+            kind, family = ("mdns" if address.endswith(".local") else "name"), "?"
+        out.append("%s %s %s typ %s" % (parts[2].lower(), family, kind, parts[7] if len(parts) > 7 else "?"))
+    return out
 
 
 def log(kind, **fields):
@@ -49,7 +67,7 @@ async def sessions(request):
         session_keys=sorted(session), model=session.get("model"), voice=((session.get("audio") or {}).get("output") or {}).get("voice"),
         delegation=session.get("delegation"), transport_type=(body.get("transport") or {}).get("type"),
         offer_media=[line.split(" ")[0] for line in offer.splitlines() if line.startswith("m=")],
-        offer_candidates=sum(1 for line in offer.splitlines() if line.startswith("a=candidate:")))
+        offer_candidates=candidates(offer))
     peer = RTCPeerConnection(RTCConfiguration(iceServers=[]))
     PEERS.add(peer)
 
@@ -87,7 +105,7 @@ async def sessions(request):
     await peer.setLocalDescription(answer)
     sdp = peer.localDescription.sdp
     log("answer", media=[line.split(" ")[0] for line in sdp.splitlines() if line.startswith("m=")],
-        candidates=sum(1 for line in sdp.splitlines() if line.startswith("a=candidate:")))
+        candidates=candidates(sdp))
     return web.json_response({"session": {"id": "sess_qa_stub_%d" % STATE["negotiations"], "object": "live.session"},
                               "transport": {"type": "webrtc", "sdp": sdp}})
 

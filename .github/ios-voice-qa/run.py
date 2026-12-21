@@ -101,8 +101,11 @@ def backend(fixture_path):
     run("printf '127.0.0.1 api.openai.com\\n::1 api.openai.com\\n' | sudo tee -a /etc/hosts && sudo dscacheutil -flushcache && sudo killall -HUP mDNSResponder")
     spawn([VENV_PY, str(HERE / "voice_stub.py"), str(fixture_path), str(tls / "leaf.pem"), str(tls / "leaf.key"),
            str(W / "voice-stub.jsonl"), str(STUB_STATUS)], W / "voice-stub.out")
-    time.sleep(3)
     stub_log = W / "voice-stub.jsonl"
+    for _ in range(40):
+        if stub_log.exists() and "listening" in stub_log.read_text(errors="ignore"):
+            break
+        time.sleep(0.5)
     if not stub_log.exists() or "listening" not in stub_log.read_text(errors="ignore"):
         say("voice stub did not bind 443 as the runner user; retrying with sudo")
         PROCS[-1].kill()
@@ -287,7 +290,8 @@ def main():
              "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(W / "call.mp4")])
         raw.unlink()
     frames(started)
-    run("xcrun simctl spawn %s log show --last 15m --style compact --predicate 'process == \"QM\"' > %s" % (U, W / "app-oslog.txt"), timeout=300)
+    run("xcrun simctl spawn %s log show --last 15m --style compact --predicate 'process == \"QM\" AND NOT subsystem == \"com.apple.dt.xctest\"' > %s" % (U, W / "app-oslog.txt"), timeout=300)
+    run("xcrun simctl spawn %s log show --last 15m --style compact --predicate 'subsystem BEGINSWITH \"com.apple.calls\" OR process == \"callservicesd\" OR process == \"mediaserverd\" OR process == \"audiomxd\" OR subsystem == \"com.apple.coreaudio\"' > %s" % (U, W / "calls-audio-oslog.txt"), timeout=300)
     evidence()
     put("status.json", dict(phase="done", secs=int(time.time() - t0)))
 
