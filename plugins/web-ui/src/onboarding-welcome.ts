@@ -310,18 +310,20 @@ export class OnboardingWelcome extends LitElement {
         }),
       });
       if (replacementId && response.status === 409) {
-        const failure = await response.json().catch(() => null);
+        const failure = await response.json();
         if (failure?.error === "gmail_replacement_unverified") {
           this.connectionError = failure.message ?? "Could not verify the switch. Both connections are still listed.";
           if (failure.reconnect) return "restart";
           return "unverified";
         }
       }
-      if (!response.ok && response.status !== 404) throw new Error(`Could not disconnect ${name}. Please try again.`);
+      if (!response.ok && response.status !== 404)
+        throw new Error(`Could not disconnect ${name} (HTTP ${response.status}). Please try again.`);
       this.connections = this.connections.filter((candidate) => candidate.id !== account.id);
       return true;
     } catch (error) {
       if (replacementId && account.toolkit === "gmail") {
+        reportHandledError("gmail_reconnect", error);
         this.connectionError = "Could not confirm the Gmail switch. Check both connections and try again.";
         return "unverified";
       }

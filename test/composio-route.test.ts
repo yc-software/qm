@@ -1730,7 +1730,9 @@ test("Gmail reconnects verify identity and inbox access before approval and remo
   assert.equal((await disconnect({ ...retire, replacementId: "ca_unrelated" })).data.reconnect, true);
   assert.equal((await disconnect(retire)).status, 409);
   f.replies.push(old, current, identity, { status: 200, data: {} });
-  assert.equal((await disconnect(retire)).data.reason, "identity_unavailable");
+  const unavailable = await disconnect(retire);
+  assert.equal(unavailable.data.reason, "identity_unavailable");
+  assert.equal(unavailable.data.reconnect, true);
   f.replies.push(old, current, identity, identity, { status: 403 });
   assert.equal((await disconnect(retire)).status, 409);
   f.replies.push(old, current, identity, identity, read);

@@ -44,6 +44,7 @@ export async function gmailReplacementFailure(
   if (!originalKnown || after.status !== 200 || typeof newId !== "string" || !newId.trim())
     return {
       reason: "identity_unavailable",
+      reconnect: Boolean(originalKnown),
       originalStatus: Number(before.status),
       replacementStatus: Number(after.status),
       message: !originalKnown
