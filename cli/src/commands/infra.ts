@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deflateRawSync } from "node:zlib";
+import { crc32, deflateRawSync } from "node:zlib";
 import { withAwsLease } from "../aws-lease.ts";
 import { updateConfigStrings, type QmConfig } from "../config.ts";
 import { CliError, ok, step } from "../log.ts";
@@ -47,16 +47,30 @@ interface ImageOperation extends ImageSummary {
   imageVersion?: string;
 }
 
-const crcTable = Array.from({ length: 256 }, (_, n) => {
-  let value = n;
-  for (let bit = 0; bit < 8; bit++) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
-  return value >>> 0;
-});
+const ecsDeleteTaskDefinitionsLimit = 10;
+const s3DeleteObjectsLimit = 1000;
 
-function crc32(body: Buffer): number {
-  let value = 0xffffffff;
-  for (const byte of body) value = crcTable[(value ^ byte) & 0xff]! ^ (value >>> 8);
-  return (value ^ 0xffffffff) >>> 0;
+function awsCli(awsBin: string, region: string, args: string[]): string {
+  return capture(awsBin, [...args, "--region", region, "--output", "json", "--no-cli-pager"]);
+}
+
+function awsJson<T>(awsBin: string, region: string, args: string[]): T {
+  return JSON.parse(awsCli(awsBin, region, args)) as T;
+}
+
+async function poll<T>(
+  options: InfraWaitOptions,
+  timeoutMessage: string,
+  attempt: () => T | undefined | Promise<T | undefined>,
+): Promise<T> {
+  const now = options.now ?? Date.now;
+  const deadline = now() + (options.timeoutMs ?? 15 * 60_000);
+  for (;;) {
+    const result = await attempt();
+    if (result !== undefined) return result;
+    if (now() >= deadline) throw new CliError(timeoutMessage);
+    await (options.sleep ?? sleep)(options.intervalMs ?? 10_000);
+  }
 }
 
 function zipFiles(files: Array<{ name: string; body: Buffer }>): Buffer {
@@ -114,20 +128,13 @@ export function microvmBuildArchive(): Buffer {
   ]);
 }
 
-function imageList(awsBin: string, region: string, name: string): ImageSummary[] {
-  const raw = capture(awsBin, [
+function findImage(awsBin: string, region: string, imageName: string): ImageSummary | undefined {
+  return awsJson<{ items?: ImageSummary[] }>(awsBin, region, [
     "lambda-microvms",
     "list-microvm-images",
     "--name-filter",
-    name,
-    "--region",
-    region,
-    "--output",
-    "json",
-    "--no-cli-pager",
-  ]);
-  const parsed = JSON.parse(raw) as { items?: ImageSummary[] };
-  return parsed.items ?? [];
+    imageName,
+  ]).items?.find((image) => image.name === imageName);
 }
 
 function configuredAws(
@@ -141,22 +148,7 @@ function configuredAws(
   if (!config.aws || config.target !== "aws") throw new CliError(`${operation} is only available for target aws`);
   const imageName = config.env.core?.AWS_DEPLOY_IMAGE;
   if (!imageName) throw new CliError("env.core.AWS_DEPLOY_IMAGE is required");
-  const awsBin = process.env.AWS_BIN ?? "aws";
-  const account = capture(awsBin, [
-    "sts",
-    "get-caller-identity",
-    "--query",
-    "Account",
-    "--output",
-    "text",
-    "--region",
-    config.aws.region,
-    "--no-cli-pager",
-  ]).trim();
-  if (account !== config.aws.accountId) {
-    throw new CliError(`AWS account mismatch: config=${config.aws.accountId}, credentials=${account}`);
-  }
-  return { aws: config.aws, awsBin, imageName };
+  return { ...configuredAwsAccount(config, operation), imageName };
 }
 
 function configuredAwsAccount(
@@ -193,38 +185,24 @@ function taskDefinitionFamily(arn: string): string | undefined {
 }
 
 function listTaskDefinitions(awsBin: string, region: string, family: string, status: "ACTIVE" | "INACTIVE"): string[] {
-  const parsed = JSON.parse(
-    capture(awsBin, [
-      "ecs",
-      "list-task-definitions",
-      "--family-prefix",
-      family,
-      "--status",
-      status,
-      "--region",
-      region,
-      "--output",
-      "json",
-      "--no-cli-pager",
-    ]),
-  ) as { taskDefinitionArns?: string[] };
+  const parsed = awsJson<{ taskDefinitionArns?: string[] }>(awsBin, region, [
+    "ecs",
+    "list-task-definitions",
+    "--family-prefix",
+    family,
+    "--status",
+    status,
+  ]);
   return (parsed.taskDefinitionArns ?? []).filter((arn) => taskDefinitionFamily(arn) === family);
 }
 
 function assertTaskDefinitionOwnership(config: QmConfig, awsBin: string, arn: string): void {
-  const parsed = JSON.parse(
-    capture(awsBin, [
-      "ecs",
-      "list-tags-for-resource",
-      "--resource-arn",
-      arn,
-      "--region",
-      config.aws!.region,
-      "--output",
-      "json",
-      "--no-cli-pager",
-    ]),
-  ) as { tags?: Array<{ key?: string; value?: string }> };
+  const parsed = awsJson<{ tags?: Array<{ key?: string; value?: string }> }>(awsBin, config.aws!.region, [
+    "ecs",
+    "list-tags-for-resource",
+    "--resource-arn",
+    arn,
+  ]);
   const tags = Object.fromEntries(
     (parsed.tags ?? []).flatMap((tag) => (tag.key && tag.value ? [[tag.key, tag.value] as const] : [])),
   );
@@ -244,32 +222,19 @@ export async function deleteAwsTaskDefinitions(config: QmConfig): Promise<void> 
       const revisions = [...new Set([...active, ...inactive])];
       for (const arn of revisions) assertTaskDefinitionOwnership(config, awsBin, arn);
       for (const arn of active) {
-        capture(awsBin, [
-          "ecs",
-          "deregister-task-definition",
-          "--task-definition",
-          arn,
-          "--region",
-          aws.region,
-          "--output",
-          "json",
-          "--no-cli-pager",
-        ]);
+        awsCli(awsBin, aws.region, ["ecs", "deregister-task-definition", "--task-definition", arn]);
       }
-      for (let index = 0; index < revisions.length; index += 10) {
-        const deleted = JSON.parse(
-          capture(awsBin, [
+      for (let index = 0; index < revisions.length; index += ecsDeleteTaskDefinitionsLimit) {
+        const deleted = awsJson<{ failures?: Array<{ arn?: string; reason?: string; detail?: string }> }>(
+          awsBin,
+          aws.region,
+          [
             "ecs",
             "delete-task-definitions",
             "--task-definitions",
-            ...revisions.slice(index, index + 10),
-            "--region",
-            aws.region,
-            "--output",
-            "json",
-            "--no-cli-pager",
-          ]),
-        ) as { failures?: Array<{ arn?: string; reason?: string; detail?: string }> };
+            ...revisions.slice(index, index + ecsDeleteTaskDefinitionsLimit),
+          ],
+        );
         if (deleted.failures?.length) {
           throw new CliError(
             `failed to delete task definitions: ${deleted.failures.map((failure) => `${failure.arn ?? "unknown"} (${failure.reason ?? failure.detail ?? "unknown"})`).join(", ")}`,
@@ -281,25 +246,11 @@ export async function deleteAwsTaskDefinitions(config: QmConfig): Promise<void> 
   });
 }
 
-function findImage(awsBin: string, region: string, imageName: string): ImageSummary | undefined {
-  return imageList(awsBin, region, imageName).find((image) => image.name === imageName);
-}
-
 function imageTags(awsBin: string, region: string, imageArn: string): Record<string, string> {
-  const parsed = JSON.parse(
-    capture(awsBin, [
-      "lambda-microvms",
-      "list-tags",
-      "--resource",
-      imageArn,
-      "--region",
-      region,
-      "--output",
-      "json",
-      "--no-cli-pager",
-    ]),
-  ) as { Tags?: Record<string, string> };
-  return parsed.Tags ?? {};
+  return (
+    awsJson<{ Tags?: Record<string, string> }>(awsBin, region, ["lambda-microvms", "list-tags", "--resource", imageArn])
+      .Tags ?? {}
+  );
 }
 
 function assertImageIdentity(config: QmConfig, awsBin: string, image: ImageSummary): ImageSummary {
@@ -317,39 +268,17 @@ function assertImageIdentity(config: QmConfig, awsBin: string, image: ImageSumma
   return { ...image, tags };
 }
 
-async function waitForSettledImage(
+async function settledImage(
+  config: QmConfig,
   awsBin: string,
-  region: string,
   imageName: string,
   options: InfraWaitOptions,
 ): Promise<ImageSummary | undefined> {
-  const now = options.now ?? Date.now;
-  const wait = options.sleep ?? sleep;
-  const deadline = now() + (options.timeoutMs ?? 15 * 60_000);
-  for (;;) {
-    const image = findImage(awsBin, region, imageName);
-    if (!image || !["CREATING", "UPDATING", "DELETING"].includes(image.state)) return image;
-    if (now() >= deadline) throw new CliError(`timed out waiting for MicroVM image ${imageName}`);
-    await wait(options.intervalMs ?? 10_000);
-  }
-}
-
-function getImageVersion(awsBin: string, region: string, imageArn: string, imageVersion: string): ImageVersionSummary {
-  return JSON.parse(
-    capture(awsBin, [
-      "lambda-microvms",
-      "get-microvm-image-version",
-      "--image-identifier",
-      imageArn,
-      "--image-version",
-      imageVersion,
-      "--region",
-      region,
-      "--output",
-      "json",
-      "--no-cli-pager",
-    ]),
-  ) as ImageVersionSummary;
+  const { image } = await poll(options, `timed out waiting for MicroVM image ${imageName}`, () => {
+    const image = findImage(awsBin, config.aws!.region, imageName);
+    return image && ["CREATING", "UPDATING", "DELETING"].includes(image.state) ? undefined : { image };
+  });
+  return image && image.state !== "DELETED" ? assertImageIdentity(config, awsBin, image) : undefined;
 }
 
 async function waitForImageVersion(
@@ -359,15 +288,19 @@ async function waitForImageVersion(
   imageVersion: string,
   options: InfraWaitOptions,
 ): Promise<void> {
-  const now = options.now ?? Date.now;
-  const wait = options.sleep ?? sleep;
-  const deadline = now() + (options.timeoutMs ?? 15 * 60_000);
-  for (;;) {
-    const version = getImageVersion(awsBin, region, imageArn, imageVersion);
+  await poll(options, `timed out waiting for MicroVM image version ${imageVersion}`, () => {
+    const version = awsJson<ImageVersionSummary>(awsBin, region, [
+      "lambda-microvms",
+      "get-microvm-image-version",
+      "--image-identifier",
+      imageArn,
+      "--image-version",
+      imageVersion,
+    ]);
     if (version.imageVersion !== imageVersion) {
       throw new CliError(`MicroVM image version response changed from ${imageVersion} to ${version.imageVersion}`);
     }
-    if (version.state === "SUCCESSFUL" && version.status === "ACTIVE") return;
+    if (version.state === "SUCCESSFUL" && version.status === "ACTIVE") return true;
     if (version.state === "FAILED") {
       throw new CliError(
         `MicroVM image version ${imageVersion} failed${version.stateReason ? `: ${version.stateReason}` : ""}`,
@@ -376,9 +309,8 @@ async function waitForImageVersion(
     if (["DELETING", "DELETED", "DELETE_FAILED"].includes(version.state)) {
       throw new CliError(`MicroVM image version ${imageVersion} entered unexpected state ${version.state}`);
     }
-    if (now() >= deadline) throw new CliError(`timed out waiting for MicroVM image version ${imageVersion}`);
-    await wait(options.intervalMs ?? 10_000);
-  }
+    return undefined;
+  });
 }
 
 function recordImagePin(
@@ -434,12 +366,9 @@ async function buildAwsMicrovmImageLocked(
   if (existing && existing.state !== "DELETED") existing = assertImageIdentity(config, awsBin, existing);
   if (existing && ["CREATING", "UPDATING"].includes(existing.state)) {
     step(`waiting for the in-progress ${imageName} image build before starting this build`);
-    existing = await waitForSettledImage(awsBin, aws.region, imageName, options);
-    if (existing && existing.state !== "DELETED") existing = assertImageIdentity(config, awsBin, existing);
   }
-  if (existing?.state === "DELETING") {
-    existing = await waitForSettledImage(awsBin, aws.region, imageName, options);
-    if (existing && existing.state !== "DELETED") existing = assertImageIdentity(config, awsBin, existing);
+  if (existing && ["CREATING", "UPDATING", "DELETING"].includes(existing.state)) {
+    existing = await settledImage(config, awsBin, imageName, options);
   }
   if (existing?.state === "DELETE_FAILED") throw new CliError(`MicroVM image ${imageName} is in state DELETE_FAILED`);
   if (existing?.state === "DELETED") existing = undefined;
@@ -448,63 +377,39 @@ async function buildAwsMicrovmImageLocked(
   let operation: ImageOperation | undefined;
   try {
     writeFileSync(archivePath, archive);
-    capture(awsBin, [
-      "s3api",
-      "put-object",
-      "--bucket",
-      bucket,
-      "--key",
-      key,
-      "--body",
-      archivePath,
-      "--region",
-      aws.region,
-      "--output",
-      "json",
-      "--no-cli-pager",
-    ]);
+    awsCli(awsBin, aws.region, ["s3api", "put-object", "--bucket", bucket, "--key", key, "--body", archivePath]);
     step(`uploaded ${uri}`);
-    const now = options.now ?? Date.now;
-    const wait = options.sleep ?? sleep;
-    const deadline = now() + (options.timeoutMs ?? 15 * 60_000);
-    for (;;) {
-      const command = existing ? "update-microvm-image" : "create-microvm-image";
+    let retrying = false;
+    operation = await poll(options, `timed out waiting to start MicroVM image build ${imageName}`, async () => {
+      if (retrying) {
+        step(`another ${imageName} image operation started; waiting for it before retrying this build`);
+        existing = await settledImage(config, awsBin, imageName, options);
+      }
       const identityArgs = existing
         ? ["--image-identifier", existing.imageArn]
         : ["--name", imageName, "--tags", JSON.stringify({ ManagedBy: "qm-cli", Deployment: config.orgId })];
       try {
-        operation = JSON.parse(
-          capture(awsBin, [
-            "lambda-microvms",
-            command,
-            ...identityArgs,
-            "--code-artifact",
-            `uri=${uri}`,
-            "--base-image-arn",
-            baseImageArn,
-            "--build-role-arn",
-            buildRoleArn,
-            "--client-token",
-            `${digest}-${randomUUID()}`,
-            "--region",
-            aws.region,
-            "--output",
-            "json",
-            "--no-cli-pager",
-          ]),
-        ) as ImageOperation;
+        const started = awsJson<ImageOperation>(awsBin, aws.region, [
+          "lambda-microvms",
+          existing ? "update-microvm-image" : "create-microvm-image",
+          ...identityArgs,
+          "--code-artifact",
+          `uri=${uri}`,
+          "--base-image-arn",
+          baseImageArn,
+          "--build-role-arn",
+          buildRoleArn,
+          "--client-token",
+          `${digest}-${randomUUID()}`,
+        ]);
         step(`${existing ? "updating" : "creating"} ${imageName}`);
-        break;
+        return started;
       } catch (error) {
         if (!/ConflictException|conflict/i.test(error instanceof Error ? error.message : String(error))) throw error;
-        if (now() >= deadline) throw new CliError(`timed out waiting to start MicroVM image build ${imageName}`);
-        step(`another ${imageName} image operation started; waiting for it before retrying this build`);
-        await wait(options.intervalMs ?? 10_000);
-        existing = await waitForSettledImage(awsBin, aws.region, imageName, options);
-        if (existing && existing.state !== "DELETED") existing = assertImageIdentity(config, awsBin, existing);
-        else existing = undefined;
+        retrying = true;
+        return undefined;
       }
-    }
+    });
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
@@ -516,60 +421,28 @@ async function buildAwsMicrovmImageLocked(
   return recordImagePin(configPath, operation, operation.imageVersion, executionRoleArn);
 }
 
-function listMicrovms(awsBin: string, region: string, imageArn: string): MicrovmSummary[] {
-  const parsed = JSON.parse(
-    capture(awsBin, [
-      "lambda-microvms",
-      "list-microvms",
-      "--image-identifier",
-      imageArn,
-      "--region",
-      region,
-      "--output",
-      "json",
-      "--no-cli-pager",
-    ]),
-  ) as { items?: MicrovmSummary[] };
-  return parsed.items ?? [];
-}
-
 function deleteMicrovmBuildArtifacts(config: QmConfig, awsBin: string): void {
   const aws = config.aws!;
   const bucket = awsObjectStoreBucket(config);
   const prefix = "deployment/microvm-images/";
-  const raw = capture(awsBin, [
-    "s3api",
-    "list-object-versions",
-    "--bucket",
-    bucket,
-    "--prefix",
-    prefix,
-    "--region",
-    aws.region,
-    "--output",
-    "json",
-    "--no-cli-pager",
-  ]);
+  const raw = awsCli(awsBin, aws.region, ["s3api", "list-object-versions", "--bucket", bucket, "--prefix", prefix]);
   const parsed = (raw.trim() ? JSON.parse(raw) : {}) as { Versions?: ObjectVersion[]; DeleteMarkers?: ObjectVersion[] };
   const objects = [...(parsed.Versions ?? []), ...(parsed.DeleteMarkers ?? [])]
     .filter((object) => object.Key.startsWith(prefix))
     .map((object) => ({ Key: object.Key, VersionId: object.VersionId }));
-  for (let index = 0; index < objects.length; index += 1000) {
-    const deleted = JSON.parse(
-      capture(awsBin, [
+  for (let index = 0; index < objects.length; index += s3DeleteObjectsLimit) {
+    const deleted = awsJson<{ Errors?: Array<{ Key?: string; VersionId?: string; Code?: string }> }>(
+      awsBin,
+      aws.region,
+      [
         "s3api",
         "delete-objects",
         "--bucket",
         bucket,
         "--delete",
-        JSON.stringify({ Objects: objects.slice(index, index + 1000), Quiet: true }),
-        "--region",
-        aws.region,
-        "--output",
-        "json",
-        "--no-cli-pager",
-      ]),
-    ) as { Errors?: Array<{ Key?: string; VersionId?: string; Code?: string }> };
+        JSON.stringify({ Objects: objects.slice(index, index + s3DeleteObjectsLimit), Quiet: true }),
+      ],
+    );
     if (deleted.Errors?.length) {
       throw new CliError(
         `failed to delete MicroVM build artifacts: ${deleted.Errors.map((error) => `${error.Key ?? "unknown"}@${error.VersionId ?? "unknown"} (${error.Code ?? "unknown"})`).join(", ")}`,
@@ -593,7 +466,7 @@ async function deleteAwsMicrovmImageLocked(
 ): Promise<void> {
   const { aws, awsBin, imageName } = configured;
   const expectedArn = `arn:aws:lambda:${aws.region}:${aws.accountId}:microvm-image:${imageName}`;
-  let image = findImage(awsBin, aws.region, imageName);
+  const image = findImage(awsBin, aws.region, imageName);
   if (!image || image.state === "DELETED") {
     ok(`MicroVM image ${imageName} is already deleted`);
     deleteMicrovmBuildArtifacts(config, awsBin);
@@ -602,62 +475,37 @@ async function deleteAwsMicrovmImageLocked(
   assertImageIdentity(config, awsBin, image);
   if (["CREATING", "UPDATING", "DELETING"].includes(image.state)) {
     step(`waiting for ${imageName} to leave state ${image.state}`);
-    image = await waitForSettledImage(awsBin, aws.region, imageName, options);
-    if (!image || image.state === "DELETED") {
+    if (!(await settledImage(config, awsBin, imageName, options))) {
       ok(`MicroVM image ${imageName} is deleted`);
       deleteMicrovmBuildArtifacts(config, awsBin);
       return;
     }
-    assertImageIdentity(config, awsBin, image);
   }
 
-  const now = options.now ?? Date.now;
-  const wait = options.sleep ?? sleep;
-  let deadline = now() + (options.timeoutMs ?? 15 * 60_000);
-  for (;;) {
-    const active = listMicrovms(awsBin, aws.region, expectedArn).filter((microvm) => microvm.state !== "TERMINATED");
+  await poll(options, `timed out terminating MicroVMs for image ${imageName}`, () => {
+    const active = (
+      awsJson<{ items?: MicrovmSummary[] }>(awsBin, aws.region, [
+        "lambda-microvms",
+        "list-microvms",
+        "--image-identifier",
+        expectedArn,
+      ]).items ?? []
+    ).filter((microvm) => microvm.state !== "TERMINATED");
     for (const microvm of active) {
       if (microvm.state === "TERMINATING") continue;
-      capture(awsBin, [
-        "lambda-microvms",
-        "terminate-microvm",
-        "--microvm-identifier",
-        microvm.microvmId,
-        "--region",
-        aws.region,
-        "--output",
-        "json",
-        "--no-cli-pager",
-      ]);
+      awsCli(awsBin, aws.region, ["lambda-microvms", "terminate-microvm", "--microvm-identifier", microvm.microvmId]);
       step(`terminating MicroVM ${microvm.microvmId}`);
     }
-    if (active.length === 0) break;
-    if (now() >= deadline) throw new CliError(`timed out terminating MicroVMs for image ${imageName}`);
-    await wait(options.intervalMs ?? 10_000);
-  }
+    return active.length === 0 ? true : undefined;
+  });
 
-  capture(awsBin, [
-    "lambda-microvms",
-    "delete-microvm-image",
-    "--image-identifier",
-    expectedArn,
-    "--region",
-    aws.region,
-    "--output",
-    "json",
-    "--no-cli-pager",
-  ]);
+  awsCli(awsBin, aws.region, ["lambda-microvms", "delete-microvm-image", "--image-identifier", expectedArn]);
   step(`deleting MicroVM image ${imageName}`);
-  deadline = now() + (options.timeoutMs ?? 15 * 60_000);
-  for (;;) {
-    image = findImage(awsBin, aws.region, imageName);
-    if (!image || image.state === "DELETED") {
-      ok(`deleted MicroVM image ${imageName}`);
-      deleteMicrovmBuildArtifacts(config, awsBin);
-      return;
-    }
-    if (image.state === "DELETE_FAILED") throw new CliError(`MicroVM image ${imageName} failed to delete`);
-    if (now() >= deadline) throw new CliError(`timed out deleting MicroVM image ${imageName}`);
-    await wait(options.intervalMs ?? 10_000);
-  }
+  await poll(options, `timed out deleting MicroVM image ${imageName}`, () => {
+    const image = findImage(awsBin, aws.region, imageName);
+    if (image?.state === "DELETE_FAILED") throw new CliError(`MicroVM image ${imageName} failed to delete`);
+    return !image || image.state === "DELETED" ? true : undefined;
+  });
+  ok(`deleted MicroVM image ${imageName}`);
+  deleteMicrovmBuildArtifacts(config, awsBin);
 }
