@@ -106,8 +106,8 @@ export function captureMessage(runId: string, firstMessage: boolean): void {
   });
 }
 
-export function captureWelcomeShown(threadRef: string, variant: "seeded" | "generic"): void {
-  once(`welcome_shown:${threadRef}`, () => track("welcome_shown", crypto.randomUUID(), { variant }));
+export function captureWelcomeShown(variant: "seeded" | "generic"): void {
+  once("welcome_shown", () => track("welcome_shown", crypto.randomUUID(), { variant }));
 }
 
 export function captureWelcomeIdea(index: number, source: "seed" | "app"): void {

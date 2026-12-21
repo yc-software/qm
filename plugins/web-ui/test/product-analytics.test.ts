@@ -18,8 +18,8 @@ test("welcome and connection events wait for the analytics module and carry only
     await loaded;
     return { createAnalytics: () => ({ track: (event, properties) => tracked.push([event, properties]) }) };
   });
-  captureWelcomeShown("web:alex:welcome:1", "seeded");
-  captureWelcomeShown("web:alex:welcome:1", "seeded");
+  captureWelcomeShown("seeded");
+  captureWelcomeShown("seeded");
   resolve();
   await ready;
   captureWelcomeIdea(2, "app");

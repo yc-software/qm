@@ -1817,7 +1817,7 @@ export function createChatSurface(
       draft: Boolean(ctx.composer.state.draft),
     });
     const showWelcome = !chatState.ephemeral && !ctx.inbox && !editingApp && welcome.show;
-    if (showWelcome) captureWelcomeShown(chatState.threadRef ?? "", welcome.variant);
+    if (showWelcome) captureWelcomeShown(welcome.variant);
     let messageContent: Array<TemplateResult | typeof nothing> | TemplateResult | typeof nothing = nothing;
     const inheritedOffset = chatState.inheritedExpanded ? chatState.inheritedMessages.length : 0;
     if (messages.length) {
