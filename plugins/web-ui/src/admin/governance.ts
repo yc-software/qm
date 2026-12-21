@@ -7,6 +7,7 @@ import { putSetting } from "./setting-state.ts";
 import { pageHeader, skeletonCards } from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
 import { errMessage } from "../../../chassis/src/errors.ts";
+import { brandName } from "../ui.ts";
 
 const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
   "security-posture": (s) =>
@@ -154,7 +155,7 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
             [
               "open",
               "Open",
-              "QM can use your saved memories, files, and skills across conversations when you ask it for help. In a group conversation, this could risk revealing private information to others.",
+              `${brandName()} can use your saved memories, files, and skills across conversations when you ask it for help. In a group conversation, this could risk revealing private information to others.`,
             ],
           ],
         )}
@@ -320,11 +321,7 @@ function ruleTemplate(s: GovernanceState, r: GovernanceState["rules"][number], i
   };
   return html`<div class=${classMap({ "policy-rule": true, hidden: !s.expanded && index >= 3 })}>
     <select class=${"policy-effect effect-control effect-" + r.decision} @change=${(e: Event) => change("decision", e)}>
-      ${[
-        ["allow", "Allow"],
-        ["deny", "Deny"],
-        ["require_approval", "Require approval"],
-      ].map(([value, label]) => html`<option value=${value} ?selected=${value === r.decision}>${label}</option>`)}
+      ${Object.entries(EFFECT_LABELS).map(([value, label]) => html`<option value=${value} ?selected=${value === r.decision}>${label}</option>`)}
     </select>
     <input
       class="policy-pattern"
@@ -409,9 +406,12 @@ function egressExplanation(s: GovernanceState) {
   const enforcement = s.context.egressEnforcement || { backend: "unknown" };
   if (enforcement.reason === "control_plane_unconfigured")
     return "Egress enforcement has not been activated for agent computers.";
-  const backend = String(enforcement.backend).replace(/(^|[-_ ])\w/g, (value) =>
-    value.replace(/[-_]/, " ").toUpperCase(),
-  );
+  const backend = String(enforcement.backend)
+    .replaceAll("-", " ")
+    .replaceAll("_", " ")
+    .split(" ")
+    .map(titleCase)
+    .join(" ");
   return (
     "Agent computers use " +
     backend +
@@ -419,7 +419,7 @@ function egressExplanation(s: GovernanceState) {
   );
 }
 
-const titleCase = (value: string) => value[0]!.toUpperCase() + value.slice(1);
+const titleCase = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
 const EFFECT_LABELS: Record<string, string> = { allow: "Allow", deny: "Deny", require_approval: "Require approval" };
 const ORDER = ["security-posture", "sharing-posture", "org-ambient", "ambient-policy", "command-policy", "egress"];
 const shown = () => ORDER.filter((key) => states.get(key)!.available);

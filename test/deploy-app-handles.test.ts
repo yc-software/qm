@@ -26,7 +26,8 @@ import { loadTenantSettings } from "../src/tenants/settings.ts";
 import { ownerUrl, TEST_TENANT } from "./support/test-tenant.ts";
 import { orgId } from "../src/config.ts";
 import { testCore } from "./support/build-app.ts";
-import { deriveKey, seal } from "../plugins/portal/src/session.ts";
+import { seal } from "../plugins/chassis/src/sealed.ts";
+import { deriveKey } from "../plugins/portal/src/session.ts";
 
 const SESSION_SECRET = "portal-session-secret";
 const LOGIN_URL = "https://portal.example.com";

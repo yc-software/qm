@@ -107,6 +107,7 @@ mock.module("modal", {
 const e2bCalls: unknown[][] = [];
 let pauseError: Error | undefined;
 let startError: Error | undefined;
+let waitValue: unknown;
 let onDispatch: ((command: string) => void) | undefined;
 let waitError: Error | undefined;
 class FakeSandboxError extends Error {}
@@ -143,7 +144,7 @@ const fakeE2bSandbox = (sandboxId: string) => ({
         pid: 7,
         async wait() {
           if (waitError) throw waitError;
-          return { exitCode: 0, stdout: "ran", stderr: "" };
+          return waitValue ?? { exitCode: 0, stdout: "ran", stderr: "" };
         },
       };
     },
@@ -468,6 +469,9 @@ test("E2B refuses to re-run a command lost mid-flight and classifies gone sandbo
   waitError = new FakeCommandExitError(3, "out", "err");
   assert.deepEqual(await session.runCommand("exit 3"), { stdout: "out", stderr: "err", exitCode: 3 });
   waitError = undefined;
+  waitValue = { pid: 7, stdout: "partial" };
+  await assert.rejects(session.runCommand("echo"), /no exit code: got \{pid, stdout\}/);
+  waitValue = undefined;
   assert.deepEqual(await session.runCommand("echo"), { stdout: "ran", stderr: "", exitCode: 0 });
   assert.equal(await session.readFileBytes("/home/user/missing"), null, "a missing file is null, not a gone sandbox");
 });

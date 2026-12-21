@@ -12,7 +12,8 @@ import {
   openDesktopInstall,
   openDesktopLogin,
 } from "../src/desktop-login.ts";
-import { deriveKey, openSession, seal, type SessionClaims } from "../src/session.ts";
+import { seal } from "../../chassis/src/sealed.ts";
+import { deriveKey, openSession, type SessionClaims } from "../src/session.ts";
 
 const secret = "desktop-login-test-session-secret-long-enough";
 const origin = "http://127.0.0.1:19997";

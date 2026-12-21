@@ -52,7 +52,7 @@ export async function mount(page: AdminPage) {
     const response = await page.api("DELETE", `/api/skills/${enc(s.id)}?scope=${enc(s.ownerScopeId || page.scope)}`);
     pending.delete(s.id);
     if (response.ok) return reload();
-    alert(response.status ? response.data?.message || "1 scope(s) could not be removed." : "Could not remove skill.");
+    alert(response.data?.message || `Could not remove skill (${response.status}).`);
     paint();
   };
   const open = async (s: Row) => {
@@ -63,7 +63,7 @@ export async function mount(page: AdminPage) {
     detail =
       response.ok && response.data
         ? skillCard(response.data, group, remove)
-        : empty(response.status === 403 ? "You don't administer this skill's scope." : "Couldn't load this skill.");
+        : empty(response.data?.message || `Couldn't load this skill (${response.status}).`);
     paint();
   };
   const createdBy = (s: Row) =>

@@ -113,8 +113,11 @@ test("combined preparation still runs with no deployment tools", async () => {
 
 test("failed preparation cannot be mistaken for an outdated tool", async () => {
   const io = fakeIo({ probe: 0 });
-  io.exec = async () => ({ code: 125, stdout: "", stderr: "permission denied" });
-  await assert.rejects(createLayerToolInstaller(() => FILES)(io, "false"), /provision prep failed.*permission denied/);
+  io.exec = async () => ({ code: 125, stdout: "", stderr: `${"x".repeat(300)} permission denied` });
+  await assert.rejects(
+    createLayerToolInstaller(() => FILES)(io, "false"),
+    /provision prep failed.*x{300} permission denied/,
+  );
   assert.equal(io.writes.length, 0);
 });
 
