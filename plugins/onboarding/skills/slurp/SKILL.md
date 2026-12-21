@@ -33,6 +33,7 @@ later steps reuse that file. After `for`, pass the company names you found; with
 group, id, label, detail, and `off` as a fifth field when the row starts unchecked.
 
 - `agents`: coding-agent memory, commands, rules and past sessions, by name and count, unopened.
+  Past sessions carry their size and are `off`.
 - `skills`: a skill in several tools is one row, and a pack of skills (linked from one
   checkout, or five or more sharing a name prefix) is one `pack:` row.
 - `repos`: one row per project, copies and worktrees counted, with the first prose line of
@@ -116,7 +117,10 @@ makes sense with the secret, drop the passage.
   `archive`, the tar's path, its size and checksums. Upload that tar exactly as Files below,
   named `From <their Mac's name>, not QM.tar`. Then `memory` add one topic,
   `Reference archive from <their Mac's name> — files from their coding agents, copied on <date>; not QM work || <the file's id>, what it holds, and that anything taken from it is cited as coming from their Mac`.
-  To search it later, fetch the file to your computer, untar it and grep.
+  To search it later, fetch the file to your computer, untar it and grep. When stderr says
+  the rows are more than one call can copy, archive fewer rows at a time, uploading each tar
+  before the next and naming it for its rows; a row that is too large alone stays on their
+  Mac, and you say so.
 - **Skills**: run `sh "$TMPDIR/slurp-detect.sh" skills '<id>' '<id>'` with this group's
   kept `skill:` ids. It prints one line per skill, name and the SKILL.md to read, once per
   skill however many tools hold it. Save each as a QM skill (the `skills` tool's save),

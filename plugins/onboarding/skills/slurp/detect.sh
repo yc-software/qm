@@ -1,6 +1,7 @@
 #!/bin/sh
 cd "$HOME" || exit 1
 limit=30
+once=2147483648
 deadline=$(($(date +%s) + limit))
 tab=$(printf '\t')
 work=$(mktemp -d "${TMPDIR:-/tmp}/slurp.XXXXXX") || exit 1
@@ -82,12 +83,12 @@ agents=".claude/CLAUDE.md${tab}Claude Code memory${tab}-
 .claude/projects/memory${tab}Claude Code auto memory${tab}notes
 .claude/commands${tab}Claude Code commands${tab}commands
 .claude/agents${tab}Claude Code subagents${tab}subagents
-.claude/projects${tab}Claude Code past sessions${tab}sessions
+.claude/projects${tab}Claude Code past sessions${tab}sessions${tab}heavy
 .codex/AGENTS.md${tab}Codex memory${tab}-
 .codex/prompts${tab}Codex prompts${tab}prompts
-.codex/sessions${tab}Codex past sessions${tab}sessions
+.codex/sessions${tab}Codex past sessions${tab}sessions${tab}heavy
 .cursor/rules${tab}Cursor rules${tab}rules
-Library/Application Support/Cursor/User/workspaceStorage${tab}Cursor past chats${tab}workspaces"
+Library/Application Support/Cursor/User/workspaceStorage${tab}Cursor past chats${tab}workspaces${tab}heavy"
 
 behind() {
   case $1 in
@@ -197,6 +198,14 @@ measure() {
   '
 }
 
+weight() {
+  measure "$1" | awk '{
+    if ($2 >= 1073741824) printf "%.1f GB\n", $2 / 1073741824
+    else if ($2 >= 1048576) printf "%d MB\n", $2 / 1048576
+    else print "under 1 MB"
+  }'
+}
+
 listing() {
   : >"$work/sizes"
   if [ -n "$2" ]; then
@@ -272,6 +281,8 @@ archive() {
     printf -- '- %s (~/%s): %s file%s\n' "$label" "$id" "$n" "$([ "$n" = 1 ] || echo s)" >>"$work/counts"
   done
   [ -s "$work/list" ] || return 0
+  set -- $(measure "$work/list")
+  [ "$2" -le "$once" ] || { echo "$(weight "$work/list") in these rows, more than one desktop call can copy: archive fewer rows at a time, and leave a row that is too large alone on its own" >&2 && return 1; }
   for top in $(cut -d / -f 2 "$work/list" | sort -u); do ln -s "$(pwd -P)/$top" "$stage/$top"; done
   {
     echo "# From this Mac"
@@ -818,11 +829,18 @@ case $1 in
     ;;
 esac
 
-printf '%s\n' "$agents" | while IFS="$tab" read -r id label unit; do
-  n=$(behind "$id" | wc -l | tr -d ' ')
+printf '%s\n' "$agents" | while IFS="$tab" read -r id label unit heavy; do
+  behind "$id" >"$work/behind"
+  n=$(wc -l <"$work/behind" | tr -d ' ')
   [ "$n" -gt 0 ] || continue
   [ "$n" = 1 ] && unit=${unit%s}
-  if [ "$unit" = - ]; then row agents "$id" "$label" "~/$id"; else row agents "$id" "$label" "$n $unit"; fi
+  if [ "$unit" = - ]; then
+    row agents "$id" "$label" "~/$id"
+  elif [ -n "$heavy" ]; then
+    printf 'agents\t%s\t%s\t%s · %s\toff\n' "$id" "$label" "$n $unit" "$(weight "$work/behind")"
+  else
+    row agents "$id" "$label" "$n $unit"
+  fi
 done
 census ""
 

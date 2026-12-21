@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -263,6 +263,10 @@ test("a pack is its pushed checkout's remote, or else one tar of its checkout or
   assert.equal(over.stdout, "");
   assert.match(over.stderr, /pack:mono: 5002 files in 1 bytes, over the skill pack limit of 5000 files and 32 MiB/);
 
+  assert.match(
+    run(home, []).stdout,
+    /^agents\t\.claude\/projects\tClaude Code past sessions\t2 sessions · under 1 MB\toff$/m,
+  );
   const archive = run(home, ["archive", ".claude/projects", ".claude/CLAUDE.md", ".claude/skills"]);
   const tar = path.join(temp, "slurp-from-this-mac.tar");
   assert.match(archive.stdout, new RegExp(`^archive\t${tar}\t\\d+\t\\S+\n$`));
@@ -281,4 +285,8 @@ test("a pack is its pushed checkout's remote, or else one tar of its checkout or
     readme,
     /- Claude Code past sessions \(~\/\.claude\/projects\): 1 file\n- Claude Code memory \(~\/\.claude\/CLAUDE\.md\): 1 file\n$/,
   );
+  truncateSync(path.join(home, ".claude/projects/p/s.jsonl"), 3 * 2 ** 30);
+  const huge = run(home, ["archive", ".claude/projects"]);
+  assert.equal(huge.stdout, "");
+  assert.match(huge.stderr, /3\.0 GB in these rows, more than one desktop call can copy/);
 });
