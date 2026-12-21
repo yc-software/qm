@@ -53,6 +53,10 @@ import { createSessionMailbox, type SessionMessage } from "./sessions/session-ma
 import type { TaskAckState } from "./slack/task-ack.ts";
 import { createLoopIngress, type LoopIngressService, type LoopIngress, type IngressDelivery } from "./loops/ingress.ts";
 import { createGmailPushClient } from "./loops/gmail-push.ts";
+import { gmailAccounts } from "./connectors/gmail-accounts.ts";
+import { ownerAppConnections } from "./connectors/app-proxy.ts";
+import { createGmailWatches, type GmailWatch } from "./triggers/gmail.ts";
+import { activePrincipal } from "./api/routes/shared.ts";
 import { createGatewayCatalog } from "./model/gateway-catalog.ts";
 import { createSuggestedActivityService, type SuggestedActivityProfile } from "./suggestions/activities.ts";
 import { createTodoService, type TodoProfile } from "./suggestions/todos.ts";
@@ -541,6 +545,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   baseModelDefault: string;
   connectionWake: ConnectionWake;
   loopIngress: LoopIngressService;
+  gmailWatches: ReturnType<typeof createGmailWatches>;
   budget: BudgetTracker | undefined;
   credentialUsage: CredentialUsageSink;
   idempotency: IdempotencyStore;
@@ -2883,7 +2888,7 @@ export function buildApp(
     fire: loopFire,
     lock: advisoryLock,
     tenants: sessions.tenantLookup,
-    ...(config.gmailPubSub
+    ...(config.gmailPubSub?.topic
       ? { gmailConfig: config.gmailPubSub, gmailClient: createGmailPushClient(keychain, config.gmailPubSub) }
       : {}),
   });
@@ -2931,7 +2936,11 @@ export function buildApp(
     leaderLease,
     fireLoop: (loopId, fireKey, cronId, onClaimed) =>
       loopFire.fire(loopId, fireKey, cronId, onClaimed ? { onClaimed } : undefined),
-    jobQueue: createPgBossCronQueue(databaseUrl, undefined, config.cronFireConcurrency),
+    jobQueue: createPgBossCronQueue(databaseUrl, undefined, config.cronFireConcurrency, {
+      name: "gmail-reconcile",
+      cron: "*/10 * * * *",
+      run: config.gmailPubSub && (() => admittedWork.run(gmailWatches.maintain)),
+    }),
     sweepAsks: async (now) => {
       if (!ingressMaintenance)
         ingressMaintenance = admittedWork
@@ -2977,6 +2986,16 @@ export function buildApp(
     leaderLease,
   });
   const connectionWake = createConnectionWake(triggerDeps);
+  const gmailWatches = createGmailWatches({
+    config: config.gmailPubSub,
+    workers: config.workers,
+    store: artifactMap<GmailWatch>("gmail_watches", ["email"]),
+    accounts: gmailAccounts(keychain, ownerAppConnections({ keychain, identity, acl, serviceCreds, auditLog })),
+    active: (owner) => activePrincipal({ identity }, owner),
+    lock: advisoryLock,
+    work: admittedWork,
+    app,
+  });
   const webhookReceiver = createWebhookReceiver({
     webhooks,
     ...triggerDeps,
@@ -3367,6 +3386,7 @@ export function buildApp(
     andoEvents: andoInbound.handle,
     teamsActivities: teamsInbound.handle,
     loopIngress,
+    gmailWatches,
     credentialUsage,
     egressAudit,
     principalLinks,

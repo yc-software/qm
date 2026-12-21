@@ -6,10 +6,10 @@ import {
   ComposioHttpError,
   composioUserIds,
   hasAccountOwner,
-  credential,
   nullIfNotFound,
   request as composioRequest,
-} from "./composio.ts";
+} from "../../connectors/composio.ts";
+import { credential } from "./composio.ts";
 import type { ApiCtx } from "./route.ts";
 
 export async function hasSlackAccount(ctx: ApiCtx, principal = ctx.actor!.p): Promise<boolean> {

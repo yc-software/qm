@@ -74,6 +74,7 @@ export function createPgBossCronQueue(
   databaseUrl: string,
   schema: string = "pgboss",
   fireConcurrency: number = 1,
+  periodic?: { name: string; cron: string; run?: () => Promise<void> },
 ): CronJobQueue {
   let pg: PgPool | null = null;
   const boss = poolBoss(
@@ -83,6 +84,14 @@ export function createPgBossCronQueue(
     },
     { schema, migrate: false },
   );
+  async function stopWorkers() {
+    const results = await Promise.allSettled([
+      boss.offWork(FIRE_QUEUE, { wait: false }),
+      periodic?.run && boss.offWork(periodic.name, { wait: false }),
+    ]);
+    const errors = results.flatMap((r) => (r.status === "rejected" ? [r.reason] : []));
+    if (errors.length) throw new AggregateError(errors, "Stopping queue workers failed");
+  }
   async function closePool() {
     const previous = pg;
     pg = null;
@@ -105,6 +114,11 @@ export function createPgBossCronQueue(
           await boss.start();
           initialized = true;
         }
+        if (periodic?.run) {
+          await boss.createQueue(periodic.name, { policy: "exclusive" });
+          await boss.schedule(periodic.name, periodic.cron);
+          await boss.work(periodic.name, periodic.run);
+        } else if (periodic) await boss.unschedule(periodic.name);
         await boss.createQueue(FIRE_QUEUE, FIRE_QUEUE_OPTIONS);
         const localConcurrency = Math.min(32, Math.max(1, Math.trunc(fireConcurrency)));
         await boss.work<CronFireJob>(
@@ -116,9 +130,7 @@ export function createPgBossCronQueue(
         );
       } catch (e) {
         if (initialized) {
-          await boss
-            .offWork(FIRE_QUEUE, { wait: false })
-            .catch(swallowAs("cron queue: stop worker after failed start", undefined));
+          await stopWorkers().catch(swallowAs("cron queue: stop worker after failed start", undefined));
         } else {
           await boss
             .stop({ close: true, graceful: false })
@@ -148,7 +160,7 @@ export function createPgBossCronQueue(
     },
     async stopClaims() {
       started = false;
-      await boss.offWork(FIRE_QUEUE, { wait: false });
+      await stopWorkers();
     },
     async stop() {
       started = false;

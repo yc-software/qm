@@ -1,3 +1,4 @@
+import { INBOX_PUSH } from "../../chassis/src/inbox-push.ts";
 import { FORWARD_OAUTH_HEADERS, FORWARD_WEBHOOK_HEADERS } from "./proxy.ts";
 
 export interface PublicPassthroughMatch {
@@ -44,6 +45,9 @@ export function matchPublicPassthrough(method: string, pathname: string): Public
   }
   if (method === "GET" && (pathname === "/v1/spend/export" || pathname === "/v1/apps/export")) {
     return { headers: EXPORT_HEADERS, forwardSearch: true };
+  }
+  if (method === INBOX_PUSH.method && pathname === INBOX_PUSH.path) {
+    return { headers: WEBHOOK_HEADERS, forwardSearch: false };
   }
   if (
     method === "POST" &&

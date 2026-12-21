@@ -1,25 +1,19 @@
 import {
   ACCOUNT_ID,
-  accountLabel,
-  type ComposioAccountRecord,
   EXECUTE_TIMEOUT_MS,
-  composioUserIds,
-  credential,
+  accountLabel,
   activeOwnedAccount,
-  type OwnedAccount,
-  request,
-  sendExecutionFailure,
-  usableAccount,
-} from "./composio.ts";
+  maskedError,
+} from "../../connectors/composio.ts";
+import { credential, sendExecutionFailure } from "./composio.ts";
+import { matchingAccounts, executeProxy, proxyUrl, toolkitsFor, type ProxyInput } from "../../connectors/app-proxy.ts";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { sendJson } from "../http.ts";
 import { APP_CONNECTION_ROUTES } from "../../connectors/app-connection-routes.ts";
-import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { createExactSecretValueMasker } from "../../security/secret-masking.ts";
-import { errMessage, reportFailure } from "../../util/errors.ts";
-import { audit } from "./shared.ts";
+import { reportFailure } from "../../util/errors.ts";
 import type { ApiCtx, Route } from "./route.ts";
 
 const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
@@ -36,27 +30,10 @@ const BLOCKED_HEADERS = new Set([
 const PASSED_HEADERS = ["location", "retry-after", "etag", "content-disposition", "dropbox-api-result"];
 const COMPOSIO_REQUEST_LIMIT_BYTES = 4_500_000;
 
-function toolkitsFor(url: URL): string[] {
-  return Object.entries(APP_CONNECTION_ROUTES)
-    .filter(([, routes]) =>
-      routes.some(([host, prefix]) => url.hostname === host && url.pathname.startsWith(prefix ?? "/")),
-    )
-    .map(([toolkit]) => toolkit);
-}
-
 function allowedSummary(): string {
   return Object.entries(APP_CONNECTION_ROUTES)
     .map(([toolkit, routes]) => `${toolkit}: ${routes.map(([host, prefix]) => `${host}${prefix ?? ""}`).join(", ")}`)
     .join("; ");
-}
-
-interface ProxyInput {
-  url: URL;
-  method: string;
-  headers: Array<{ name: string; value: string }>;
-  body: unknown;
-  bodyBase64: string | undefined;
-  accountId: string | undefined;
 }
 
 const INPUT_KEYS = ["url", "method", "query", "headers", "body", "bodyBase64", "accountId"];
@@ -70,14 +47,8 @@ function parse(raw: unknown): ProxyInput | string {
     Object.keys(body).some((k) => !INPUT_KEYS.includes(k))
   )
     return `Supply only ${INPUT_KEYS.join(", ")}.`;
-  let url: URL | null = null;
-  try {
-    if (typeof body.url === "string") url = new URL(body.url);
-  } catch {
-    url = null;
-  }
-  if (!url || url.protocol !== "https:" || url.username || url.password || url.port || url.hash)
-    return "url must be an absolute https URL without credentials, port or fragment.";
+  const url = proxyUrl(body.url);
+  if (!url) return "url must be an absolute https URL without credentials, port or fragment.";
   const method = body.method ?? "GET";
   if (typeof method !== "string" || !METHODS.has(method)) return `method must be one of ${[...METHODS].join(", ")}.`;
   if (body.query !== undefined) {
@@ -142,18 +113,7 @@ async function pickAccount(
     }
     return owned.account;
   }
-  const userIds = composioUserIds(access.principal);
-  const query = new URLSearchParams({
-    user_ids: userIds.join(","),
-    toolkit_slugs: toolkits.join(","),
-    statuses: "ACTIVE",
-    limit: "100",
-  });
-  const data = await request(ctx, access.key, `/connected_accounts?${query}`);
-  if (!Array.isArray(data.items)) throw new Error("Invalid accounts");
-  const accounts = (data.items as Array<ComposioAccountRecord | null>)
-    .filter((item) => usableAccount(item, userIds))
-    .filter((item) => toolkits.includes(item.toolkit.slug));
+  const { accounts } = await matchingAccounts(ctx, access, toolkits);
   if (accounts.length === 1) return accounts[0]!;
   if (accounts.length === 0)
     sendJson(ctx.res, 409, {
@@ -230,58 +190,16 @@ async function proxy(ctx: ApiCtx): Promise<void> {
       error: "url_not_allowed",
       message: `Raw requests only reach a connected app's own API (${allowedSummary()}). For other apps use /v1/composio/execute.`,
     });
-  const mask = createExactSecretValueMasker([access.key]);
-  const resource = `${input.method} ${input.url.hostname}${input.url.pathname}`;
-  let account: OwnedAccount | null = null;
   try {
-    account = await pickAccount(ctx, access, input, toolkits);
-    if (!account) return;
-    const contentType = input.headers.find((h) => h.name.toLowerCase() === "content-type")?.value;
-    const binaryBody =
-      input.bodyBase64 ??
-      (typeof input.body === "string" ? Buffer.from(input.body, "utf8").toString("base64") : undefined);
-    let payload: Record<string, unknown> = {};
-    if (binaryBody !== undefined)
-      payload = { binary_body: { base64: binaryBody, ...(contentType ? { content_type: contentType } : {}) } };
-    else if (input.body !== undefined) payload = { body: input.body };
-    audit(ctx, {
-      principalId: access.principal,
-      action: "composio.proxy.started",
-      resource: `${account.id}/${resource}`,
-      scopeLabel: ctx.capability.scopeId,
-    });
-    const result = await request(
-      ctx,
-      access.key,
-      "/tools/execute/proxy",
-      {
-        connected_account_id: account.id,
-        user_id: account.user_id,
-        endpoint: input.url.href,
-        method: input.method,
-        ...(input.headers.length
-          ? { parameters: input.headers.map((h) => ({ name: h.name, value: h.value, type: "header" })) }
-          : {}),
-        ...payload,
-      },
-      EXECUTE_TIMEOUT_MS,
-    );
-    await relay(ctx, account.id, result);
-    audit(ctx, {
-      principalId: access.principal,
-      action: "composio.proxy.completed",
-      resource: `${account.id}/${resource}`,
-      scopeLabel: ctx.capability.scopeId,
-    });
+    const account = await pickAccount(ctx, access, input, toolkits);
+    if (account) await executeProxy(ctx, access, account, input, (result) => relay(ctx, account.id, result));
   } catch (error) {
-    if (account)
-      audit(ctx, {
-        principalId: access.principal,
-        action: "composio.proxy.failed",
-        resource: `${account.id}/${resource}`,
-        scopeLabel: ctx.capability.scopeId,
-      });
-    reportFailure("composio: proxy", new Error(mask(redactSecrets(errMessage(error)))), resource);
+    const mask = createExactSecretValueMasker([access.key]);
+    reportFailure(
+      "composio: proxy",
+      maskedError(access.key, error),
+      `${input.method} ${input.url.hostname}${input.url.pathname}`,
+    );
     if (ctx.res.headersSent) return void ctx.res.destroy();
     return sendExecutionFailure(ctx, error, mask, "composio_proxy_failed");
   }

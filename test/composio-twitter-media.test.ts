@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ServerResponse } from "node:http";
-import { composioUserId } from "../src/api/routes/composio.ts";
+import { composioUserId } from "../src/connectors/composio.ts";
 import { composioTwitterMediaRoutes } from "../src/api/routes/composio-twitter-media.ts";
 import { orgId } from "../src/config.ts";
 import { composioFixture, type ComposioCallOptions } from "./support/composio-fixture.ts";

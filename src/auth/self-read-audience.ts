@@ -16,6 +16,16 @@ function internalDeliveryAudience(capability: CapabilityClaims): boolean {
   );
 }
 
+export function canManageGmail(capability: CapabilityClaims): boolean {
+  return (
+    capability.personAuthority === true &&
+    capability.ownerConnections === true &&
+    !capability.botActor &&
+    !capability.deployment &&
+    selfReadAudience(capability, capability.actorId).inOwnPrivate
+  );
+}
+
 export function selfReadAudience(
   capability: CapabilityClaims | null | undefined,
   principalId: string,

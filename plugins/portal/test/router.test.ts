@@ -974,6 +974,15 @@ test("Loop ingress forwards signed events and Google identity without a portal s
   assert.equal(body.cookie, null);
   assert.equal(body.headers.authorization, "Bearer google-id-token");
   assert.equal(body.headers["x-slack-signature"], "v0=signature");
+  const push = await fetch(`${base}/v1/gmail/push`, {
+    method: "POST",
+    headers: { authorization: "Bearer signed", cookie: "session=private" },
+  });
+  assert.equal(push.status, 200);
+  const forwarded = (await push.json()) as typeof body;
+  assert.equal(forwarded.headers.authorization, "Bearer signed");
+  assert.equal(forwarded.cookie, null);
+  assert.equal((await fetch(`${base}/v1/gmail/push`)).status, 404);
   assert.equal((await fetch(`${base}/v1/loop-ingress/gmail`)).status, 404);
   assert.equal((await fetch(`${base}/v1/loop-ingress/gmail/extra`, { method: "POST" })).status, 404);
 });

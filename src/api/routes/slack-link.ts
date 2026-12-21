@@ -8,7 +8,7 @@ import { orgId } from "../../config.ts";
 import { externalOrgId } from "../../tenants/external-org.ts";
 import { activePrincipal, audit } from "./shared.ts";
 import { reportFailure } from "../../util/errors.ts";
-import { composioUserId, request } from "./composio.ts";
+import { composioUserId, request } from "../../connectors/composio.ts";
 import type { ApiCtx } from "./route.ts";
 
 export interface SlackAuthTest {

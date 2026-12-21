@@ -1,5 +1,5 @@
 import type { CapabilityClaims } from "../auth/capability-token.ts";
-import { selfReadAudience } from "../auth/self-read-audience.ts";
+import { canManageGmail, selfReadAudience } from "../auth/self-read-audience.ts";
 import { carriesPersonAuthority } from "./artifact-share.ts";
 import { matchesSearchTerms, searchTerms } from "../sessions/entry-search.ts";
 
@@ -41,6 +41,28 @@ const GRANT_ROUTES: AgentApiRoute[] = [
 ];
 
 const FAMILIES: AgentApiFamily[] = [
+  {
+    when: ({ claims }) => canManageGmail(claims),
+    routes: [
+      {
+        method: "GET",
+        path: "/v1/gmail/watches",
+        summary:
+          "Gmail push configuration, topic and your private watches, status, cursor and errors. Add ?accounts=1 to check existing mailbox connections.",
+      },
+      {
+        method: "POST",
+        path: "/v1/gmail/watches",
+        summary:
+          "Start or resume a private watch or replace its complete task list. {accountId,email,tasks:string[],topic?}. Omit topic for an existing feed, pass the configured topic for registration and renewal. Requires approval. See google-workspace.",
+      },
+      {
+        method: "POST",
+        path: "/v1/gmail/watches/:id/disable",
+        summary: "Disable a Gmail watch. Requires approval. Keeps its cursor and never stops an upstream feed.",
+      },
+    ],
+  },
   {
     guidance:
       "Use the composio skill for backend app access. Never load a Composio project key or call its SDK directly. Execution binds accounts to your identity and sharing permissions.",

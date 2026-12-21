@@ -3,9 +3,13 @@ import assert from "node:assert/strict";
 import type { ServerResponse } from "node:http";
 import { Writable } from "node:stream";
 import { finished } from "node:stream/promises";
-import { composioUserId } from "../src/api/routes/composio.ts";
+import { composioUserId } from "../src/connectors/composio.ts";
 import { composioProxyRoutes } from "../src/api/routes/composio-proxy.ts";
 import { orgId } from "../src/config.ts";
+import type { ServerDeps } from "../src/api/deps.ts";
+import { ownerAppConnections } from "../src/connectors/app-proxy.ts";
+import { gmailAccounts } from "../src/connectors/gmail-accounts.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { composioFixture, type ComposioCallOptions } from "./support/composio-fixture.ts";
 
 const alice = composioUserId(orgId(), "alice");
@@ -226,6 +230,43 @@ test("lookup ignores other owners' or inactive accounts and asks the agent to co
     { id: "ca_gmail2", toolkit: "gmail", displayName: "work@example.test" },
   ]);
   assert.equal(two.calls.length, 1);
+});
+
+test("a watch uses the selected active app account for history, never another connection", async () => {
+  const { calls, replies, audits, deps } = await composioFixture();
+  const apps = ownerAppConnections(deps as ServerDeps);
+  const client = gmailAccounts(undefined, apps);
+  const mailbox = { accountId: gmail.id, email: "alice@example.com" };
+  const profile = proxied({ emailAddress: mailbox.email, historyId: "101" });
+  const foreign = { ...gmail, user_id: composioUserId(orgId(), "bob") };
+  replies.push({ items: [foreign], next_cursor: "page2" }, accounts(gmail), profile);
+  assert.deepEqual(await client.list(testTenant, "alice"), { accounts: [mailbox], errors: [] });
+  assert.equal(calls.length, 3);
+  assert.deepEqual(audits, ["composio.proxy.started", "composio.proxy.completed"]);
+  replies.push(gmail, profile, proxied({ historyId: "102" }));
+  const sync = async () => (await client.open(testTenant, "alice", mailbox)).request("history?startHistoryId=101");
+  assert.deepEqual(await sync(), { historyId: "102" });
+  const packets = calls.flatMap(({ body }) => (body ? [body] : []));
+  assert.deepEqual(
+    packets.map((p) => new URL(String(p.endpoint)).pathname.split("/").pop()),
+    ["profile", "profile", "history"],
+  );
+  assert.ok(packets.every((p) => p.connected_account_id === gmail.id && p.user_id === alice));
+  for (const invalid of [foreign, { ...gmail, is_disabled: true }, { ...gmail, toolkit: calendar.toolkit }]) {
+    replies.push(invalid);
+    await assert.rejects(sync(), /Reconnect/);
+  }
+  const second = { accountId: "ca_second", email: "second@example.com" };
+  const start = calls.length;
+  replies.push(accounts(gmail, { ...gmail, id: second.accountId }), profile, proxied({ emailAddress: second.email }));
+  assert.deepEqual((await client.list(testTenant, "alice")).accounts, [mailbox, second]);
+  assert.equal(calls.length - start, 3);
+  replies.push(new Response("unavailable private-key", { status: 503 }));
+  const failed = await client.list(testTenant, "alice");
+  assert.deepEqual(failed.accounts, []);
+  assert.equal(failed.errors[0]?.status, 503);
+  assert.match(failed.errors[0]!.message, /unavailable/);
+  assert.doesNotMatch(failed.errors[0]!.message, /private-key/);
 });
 
 test("the agent cannot supply credentials or extra fields", async () => {
