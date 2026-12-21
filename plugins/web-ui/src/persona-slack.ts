@@ -240,7 +240,9 @@ export function personaSlackSection(
       const reconnect = canAdd
         ? "Reconnect this app in your organization's Slack workspace."
         : "Ask an org admin to reconnect this Slack app.";
-      return html`<div class="hint">${status.workspaceRequired ? "Connect the organization's Slack workspace first." : reconnect}</div>
+      return html`<div class="hint">
+          ${status.workspaceRequired ? "Connect the organization's Slack workspace first." : reconnect}
+        </div>
         <button class="btn small" type="button" ?disabled=${current.busy} @click=${() => void disconnect(false)}>
           Disconnect
         </button>`;
