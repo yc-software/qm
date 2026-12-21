@@ -337,38 +337,6 @@ test("a catalog server's instructions reach a person's turn from their own listi
   assert.equal(down.requests.length, tried, "a failed listing is not retried by the next turn");
 });
 
-test("a catalog invoke resolves near-miss tool names and coerces arguments to the tool's schema", async (t) => {
-  const properties = {
-    extra_fields: { type: "string" },
-    ids: { type: "string" },
-    filters: { type: "object" },
-    limit: { type: "integer" },
-  };
-  const mcp = await startMcpTestServer(t, {
-    tools: ["search.companies", "search.forum"].map((name) => ({
-      name,
-      description: name,
-      inputSchema: { type: "object", properties },
-    })),
-    call: (name, args) => ({ content: [{ type: "text", text: `${name} ${JSON.stringify(args)}` }] }),
-  });
-  const store = createMcpServerStore(testMap<McpServer>());
-  const service = createMcpToolService({ fetch: loopbackFetch, servers: store, refreshIntervalMs: 3600_000 });
-  await store.put(server({ id: "records", name: "Records", url: mcp.url, catalog: true }));
-  await service.refresh();
-  const invoke = (tool: string, args: Record<string, unknown>) =>
-    service.call("records", { operation: "invoke", tool, arguments: args });
-  assert.equal(
-    await invoke("search", { entity: "companies", extra_fields: ["a", "b"], filters: '{"x":1}', limit: "5" }),
-    'search.companies {"extra_fields":"a,b","filters":{"x":1},"limit":5}',
-  );
-  assert.equal(await invoke("Search_Forum", { ids: [1, 2] }), 'search.forum {"ids":"1,2"}');
-  await assert.rejects(
-    invoke("search.knowledge", {}),
-    /Unknown Records tool: search\.knowledge\. Tools with that prefix: search\.companies, search\.forum\./,
-  );
-});
-
 test("a catalog server is one tool that searches, describes, and invokes as the attested person", async (t) => {
   const mcp = await startMcpTestServer(t, {
     tools: [
@@ -417,22 +385,17 @@ test("a catalog server is one tool that searches, describes, and invokes as the 
     service.needsApproval("records", args, "alice@example.com", personalScope("alice@example.com"));
   assert.equal(await ask({ operation: "invoke", tool: "send-message" }), true);
   assert.equal(await ask({ operation: "invoke", tool: "find-record" }), false);
-  assert.equal(
-    await ask({ operation: "invoke", tool: "send_message" }),
-    true,
-    "a separator slip asks for the real tool",
-  );
-  assert.equal(await ask({ operation: "invoke", tool: "delete-record" }), false, "an invented name asks no question");
+  assert.equal(await ask({ operation: "invoke", tool: "send_message" }), false, "an invented name asks no question");
   assert.equal(await ask({ operation: "search" }), false);
   await assert.rejects(
     service.call(
       "records",
-      { operation: "invoke", tool: "delete-record" },
+      { operation: "invoke", tool: "send-message.reply" },
       "alice@example.com",
       undefined,
       personalScope("alice@example.com"),
     ),
-    /Unknown Records tool: delete-record\. Search for it first/,
+    /Unknown Records tool: send-message\.reply\. send-message tools: send-message\./,
   );
   await assert.rejects(
     service.call(
