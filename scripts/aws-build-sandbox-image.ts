@@ -60,21 +60,15 @@ async function main(): Promise<void> {
   console.log(`[build] uploaded s3://${bucket}/${key}`);
 
   const existing = await api.findImage(imageName);
+  const params = {
+    s3Uri: `s3://${bucket}/${key}`,
+    baseImageArn,
+    buildRoleArn,
+    clientToken: `${imageName}-${Date.now()}`,
+  };
   const operation = existing
-    ? await api.updateImage({
-        imageIdentifier: existing.imageArn,
-        s3Uri: `s3://${bucket}/${key}`,
-        baseImageArn,
-        buildRoleArn,
-        clientToken: `${imageName}-${Date.now()}`,
-      })
-    : await api.createImage({
-        name: imageName,
-        s3Uri: `s3://${bucket}/${key}`,
-        baseImageArn,
-        buildRoleArn,
-        clientToken: `${imageName}-${Date.now()}`,
-      });
+    ? await api.updateImage({ imageIdentifier: existing.imageArn, ...params })
+    : await api.createImage({ name: imageName, ...params });
   console.log(`[build] ${existing ? "update" : "create"}-microvm-image -> ${operation.imageArn} (building...)`);
 
   const deadline = Date.now() + 12 * 60_000;
