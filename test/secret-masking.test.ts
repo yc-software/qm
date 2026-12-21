@@ -85,7 +85,7 @@ test("explicit secret fields are masked at any length, environment values only f
 });
 
 test("a token piped through echo and a line-wrapping base64 is masked on every line", () => {
-  const value = `tok_${"abcdefghij".repeat(7)}`;
+  const value = `tok_${"abcdefghij".repeat(7)}abc`;
   const encoded = Buffer.from(`${value}\n`).toString("base64");
   const out = createSecretValueMasker({ TOKEN: value })(`${value}\n${encoded.slice(0, 76)}\n${encoded.slice(76)}`);
   assert.equal(out, "<redacted:TOKEN>\n<redacted:TOKEN>");
