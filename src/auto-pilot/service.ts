@@ -58,6 +58,8 @@ type ApprovalRules = ApprovalPolicy | { problem: string };
 const MEMORY_PAGE = 50;
 const ANSWER_ROOM_TOKENS = 16_000;
 
+export class ReviewTooLarge extends Error {}
+
 export function assertReviewFits(system: string, prompt: string, contextWindow: number | undefined): void {
   if (!contextWindow) return;
   const budget = contextWindow - ANSWER_ROOM_TOKENS;
@@ -65,8 +67,8 @@ export function assertReviewFits(system: string, prompt: string, contextWindow: 
   const remaining = budget - systemTokens;
   const measured = systemTokens + (remaining < 0 ? 0 : countTokensUntilOverBudget(prompt, remaining));
   if (measured > budget)
-    throw new Error(
-      `the change is too large to review: at least ${measured} tokens, and the reviewer reads at most ${Math.max(0, budget)}. Split it into smaller commits, or leave generated files out of the commit`,
+    throw new ReviewTooLarge(
+      `the change is too large to review: at least ${measured} tokens, and the reviewer reads at most ${Math.max(0, budget)}.`,
     );
 }
 
