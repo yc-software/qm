@@ -2,7 +2,7 @@ import type { ScopeId } from "../types.ts";
 import { parseScopeId, scopeId } from "../types.ts";
 import { orgId as orgIdOf } from "../config.ts";
 import { foreignSkillCollision, type SkillManifest } from "../skills/skill-store.ts";
-import type { SkillPack, SkillPackStore } from "../skills/skill-pack-store.ts";
+import { failedImport, type SkillPack, type SkillPackStore } from "../skills/skill-pack-store.ts";
 import type { SkillPackFetcher } from "../skills/pack-fetcher.ts";
 import { planIngest, importPack, collectSharedBundle, type ImportResult } from "../skills/ingest.ts";
 import { computeBundleHash } from "../skills/skill-bundle-store.ts";
@@ -159,12 +159,7 @@ async function reconcilePack(
     repo = await fetcher.fetch(pack);
   } catch (e) {
     console.error("%s", `[skills] pack ${id} import failed:`, errMessage(e));
-    await packs.recordImport(id, {
-      at: Date.now(),
-      commit: pack.ref,
-      status: "error",
-      error: errText(e),
-    });
+    await packs.recordImport(id, failedImport(pack, errText(e)));
     throw e;
   }
   const applyFetched = async (): Promise<ImportResult> => {
@@ -226,12 +221,7 @@ async function reconcilePack(
       return result;
     } catch (e) {
       console.error("%s", `[skills] pack ${id} import failed:`, errMessage(e));
-      await packs.recordImport(id, {
-        at: Date.now(),
-        commit: pack.ref,
-        status: "error",
-        error: errText(e),
-      });
+      await packs.recordImport(id, failedImport(pack, errText(e)));
       throw e;
     }
   };
@@ -361,12 +351,7 @@ export function createSkillMethods(
         return await packs.update(pack.id, { available: plan.counts.eligible });
       } catch (e) {
         console.error("%s", `[skills] pack ${pack.id} import failed:`, errMessage(e));
-        await packs.recordImport(pack.id, {
-          at: Date.now(),
-          commit: pack.ref,
-          status: "error",
-          error: errText(e),
-        });
+        await packs.recordImport(pack.id, failedImport(pack, errText(e)));
         return (await packs.get(pack.id)) ?? pack;
       }
     },
