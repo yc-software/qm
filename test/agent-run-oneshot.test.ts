@@ -4,11 +4,10 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { createAgent, oneShot, agentConfigOptions } from "../src/agent/agent-run.ts";
-import { seedRawMessagesIntoSession, toPiMessage } from "../src/agent/pi-context.ts";
+import { toPiMessage } from "../src/agent/pi-context.ts";
 import { configRouteOptions, createModelRoutes } from "../src/model/model-route.ts";
 import { auxiliaryModelFor, getRequiredModel } from "../src/model/pi-models.ts";
 import { modelGatewayRequest } from "../src/model/provider-endpoints.ts";
-import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
 import { storedItem } from "../src/sessions/items.ts";
 import type { DetectInput, TurnLlmRequestRecord } from "../src/agent/agent.ts";
 import { testConfig } from "./support/test-config.ts";
@@ -28,35 +27,6 @@ test("toPiMessage gives assistant seeds a usage block so Pi's pre-prompt compact
   assert.equal(asst.stopReason, "stop");
   assert.ok(asst.usage, "assistant seed has a usage block");
   assert.equal(asst.usage!.totalTokens, 0);
-});
-
-test("seedRawMessagesIntoSession pushes the reconstructed tool round (incl. toolResult) onto the live array + persists", () => {
-  const liveMessages: unknown[] = [];
-  const persisted: unknown[] = [];
-  const stubSession = {
-    agent: { state: { messages: liveMessages } },
-    sessionManager: { appendMessage: (m: unknown) => persisted.push(m) },
-  };
-  const at = { sessionId: "s", createdAt: 1 };
-  const history = [
-    storedItem({ kind: "UserMessage", text: "sign up" }, { ...at, seq: 1 }),
-    storedItem({ kind: "ToolCall", callId: "c1", tool: "execute", body: { command: "browse" } }, { ...at, seq: 2 }),
-    storedItem(
-      { kind: "ToolResult", callId: "c1", tool: "execute", text: "user: a / pass: b", isError: false },
-      { ...at, seq: 3 },
-    ),
-    storedItem({ kind: "AgentMessage", text: "done" }, { ...at, seq: 4 }),
-  ];
-  seedRawMessagesIntoSession(stubSession, reconstructMessagesFromHistory(history));
-
-  assert.deepEqual(
-    (liveMessages as Array<{ role: string }>).map((m) => m.role),
-    ["user", "assistant", "toolResult", "assistant"],
-  );
-  assert.deepEqual(persisted, liveMessages);
-  const toolResult = liveMessages[2] as { role: string; toolCallId: string; content: Array<{ text: string }> };
-  assert.equal(toolResult.toolCallId, "c1");
-  assert.match(toolResult.content[0]!.text, /pass: b/);
 });
 
 test("agentConfigOptions leaves controlTools off unless a self-API (signing secret + api base) is configured", () => {

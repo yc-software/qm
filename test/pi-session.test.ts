@@ -149,7 +149,6 @@ test("seeded history keeps the system prompt on top, and omitted messages are ab
     modelRuntime: await buildModelRuntime("sk-test"),
     resourceLoader,
     settingsManager,
-    noTools: "all",
     tools: [],
     sessionManager: SessionManager.inMemory(),
     cwd: dir,

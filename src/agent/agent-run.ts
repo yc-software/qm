@@ -178,6 +178,10 @@ interface IsolatedResources {
 const DOCUMENTS_DROPPED_RETRY_NOTE =
   "[system] The previous request failed while it carried inline attachments; they have been replaced with notes on how to read them from saved files. Continue with the request.";
 
+function runActive(session: AgentSession): boolean {
+  return session.isStreaming || session.agent.state.isStreaming;
+}
+
 export function stableCwd(prefix: string): string {
   return join(tmpdir(), `${prefix}-cwd`);
 }
@@ -249,7 +253,6 @@ export async function oneShot(
       resourceLoader,
       settingsManager,
       customTools: [],
-      noTools: "all",
       tools: [],
       sessionManager: SessionManager.inMemory(),
       ...(opts?.thinkingLevel ? { thinkingLevel: opts.thinkingLevel } : {}),
@@ -373,7 +376,6 @@ export function createAgent(opts?: AgentOptions): Agent {
         resourceLoader,
         settingsManager,
         customTools: tools,
-        noTools: "all",
         tools: tools.map((tool) => tool.name),
         sessionManager: SessionManager.inMemory(undefined, { id: sessionId }),
         cwd,
@@ -628,7 +630,7 @@ export function createAgent(opts?: AgentOptions): Agent {
                   onSteer: async (text, ts, request, acknowledge) => {
                     if (request?.approval) {
                       if (!turn.resolveSteeredApproval) return false;
-                      if (!entry.agentSession.isStreaming || toolAbort.signal.aborted) return false;
+                      if (!runActive(entry.agentSession) || toolAbort.signal.aborted) return false;
                       const decided = await turn.resolveSteeredApproval(request);
                       if (decided.kind === "ignored") return;
                       const settled = liveApprovalTail
@@ -643,7 +645,7 @@ export function createAgent(opts?: AgentOptions): Agent {
                             decided.kind === "run" && ran
                               ? approvedCallSteerNote(decided, ran, withResult)
                               : deniedCallSteerNote(decided);
-                          if (entry.agentSession.isStreaming) {
+                          if (runActive(entry.agentSession)) {
                             approvalSteers.set(note(true), note(false));
                             await entry.agentSession.steer(note(true));
                             steerWake.abort();
@@ -654,10 +656,10 @@ export function createAgent(opts?: AgentOptions): Agent {
                       return;
                     }
                     if (ts && steeredSeen.has(ts)) return;
-                    if (!entry.agentSession.isStreaming || toolAbort.signal.aborted) return false;
+                    if (!runActive(entry.agentSession) || toolAbort.signal.aborted) return false;
                     const prepared = await turn.prepareSteer?.(text, request);
                     const prompt = prepared?.text ?? text;
-                    if (!entry.agentSession.isStreaming || toolAbort.signal.aborted) return false;
+                    if (!runActive(entry.agentSession) || toolAbort.signal.aborted) return false;
                     const steer = {
                       text,
                       display: request?.displayText,
@@ -950,7 +952,7 @@ export function createAgent(opts?: AgentOptions): Agent {
               wallClock = await reprompt(prompt);
             } finally {
               if (verdict.action === "retry") {
-                const reminder = entry.agentSession.agent.state.messages[before];
+                const reminder = entry.agentSession.agent.state.messages.slice(before).find((m) => m.role === "user");
                 if (reminder) retractedMessages.add(reminder);
               }
             }

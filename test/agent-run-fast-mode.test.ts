@@ -397,7 +397,7 @@ for (const [name, gateway, fastMode, expected, echoedTier] of [
 test("an OpenRouter turn records the cost OpenRouter reports", async () => {
   const chunks = [
     { choices: [{ index: 0, delta: { content: "priced" }, finish_reason: "stop" }] },
-    { choices: [], usage: { prompt_tokens: 1_000, completion_tokens: 200, cost: 0.0123 } },
+    { choices: [], usage: { prompt_tokens: 1_000, completion_tokens: 200, cost: 0.0123, is_byok: false } },
   ];
   const body = chunks.map((c) => `data: ${JSON.stringify({ id: "gen-1", ...c })}\n\n`).join("") + "data: [DONE]\n\n";
   const { rows } = await runTurn("openrouter-billed", "openrouter/auto", false, () => new Response(body), false, {

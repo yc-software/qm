@@ -146,8 +146,7 @@ export function captureProviderResponse<T extends CaptureOptions | undefined>(
         const message: CapturedAssistantMessage = event.error;
         if (servedTier) message.serviceTier = servedTier;
         if (failure) message.providerError = failure;
-        if (options?.signal?.aborted) message.stopReason = "aborted";
-        out.push(options?.signal?.aborted ? { ...event, reason: "aborted" } : event);
+        out.push(event);
       }
       out.end();
     })();

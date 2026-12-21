@@ -1,6 +1,5 @@
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { legacyAssistant, type PiReplayMessage, type SeededMessage } from "./replay.ts";
-import { swallow } from "../util/errors.ts";
 
 export function continuableContext<M extends { role?: unknown }>(messages: readonly M[]): M[] | null {
   let end = messages.length;
@@ -9,12 +8,9 @@ export function continuableContext<M extends { role?: unknown }>(messages: reado
   return role === "user" || role === "toolResult" ? messages.slice(0, end) : null;
 }
 
-interface PiSeedTarget {
-  agent?: { state?: { messages?: unknown[] } };
-  sessionManager?: { appendMessage?: (message: unknown) => unknown };
-  getActiveToolNames?: () => string[];
-  _baseSystemPromptOptions?: object;
-  _preparePromptAndToolLoadout?: (options: object) => unknown;
+interface PiSystemPromptInternals {
+  _baseSystemPromptOptions: object;
+  _preparePromptAndToolLoadout(options: object): PiReplayMessage | undefined;
 }
 
 export function toPiMessage(m: SeededMessage): PiReplayMessage {
@@ -23,25 +19,16 @@ export function toPiMessage(m: SeededMessage): PiReplayMessage {
     : { role: "user", content: [{ type: "text", text: m.text }], timestamp: Date.now() };
 }
 
-export function seedRawMessagesIntoSession(session: unknown, messages: readonly PiReplayMessage[]): void {
+export function seedRawMessagesIntoSession(session: AgentSession, messages: readonly PiReplayMessage[]): void {
   if (!messages.length) return;
-  const target = session as PiSeedTarget;
-  const liveMessages = target.agent?.state?.messages;
-  const appendMessage = target.sessionManager?.appendMessage?.bind(target.sessionManager);
-  const system = target._preparePromptAndToolLoadout?.({
-    ...target._baseSystemPromptOptions,
-    selectedTools: target.getActiveToolNames?.() ?? [],
+  const internals = session as unknown as PiSystemPromptInternals;
+  const system = internals._preparePromptAndToolLoadout({
+    ...internals._baseSystemPromptOptions,
+    selectedTools: session.getActiveToolNames(),
   });
-  for (const message of system ? [system, ...messages] : messages) {
-    if (Array.isArray(liveMessages)) liveMessages.push(message);
-    if (appendMessage) {
-      try {
-        appendMessage(message);
-      } catch (e) {
-        swallow("pi: replay message append", e);
-      }
-    }
-  }
+  for (const message of system ? [system, ...messages] : messages)
+    session.sessionManager.appendMessage(message as Parameters<typeof session.sessionManager.appendMessage>[0]);
+  session.refreshContext();
 }
 
 export function omitFromModelContext(session: AgentSession, omitted: ReadonlySet<unknown>): void {
