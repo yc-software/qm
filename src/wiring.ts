@@ -13,6 +13,7 @@ import { createDecisionHooks, createReplyCheck, routeTurnRuntime } from "./decis
 import { createDecisionBackend } from "./decisions/providers.ts";
 import { builtInSteerRule, createSteering, STEER_GATEWAY_PROVIDER } from "./decisions/steer.ts";
 import { createPostgresDecisionStore, type DecisionStore } from "./decisions/store.ts";
+import { slackWorkspaceSource } from "./slack/web-client.ts";
 import type { SlackSessionStatusState } from "./slack/session-status.ts";
 import {
   availableRuntimeError,
@@ -1831,10 +1832,10 @@ export function buildApp(
       "[wiring] aws deploy: no data bucket resolved (AWS_DEPLOY_DATA_BUCKET unset, sandbox is not aws) — deployed apps have NO durable /data",
     );
   }
-  const isBootTenant = (tenant: Tenant) => tenant.id === bootTenant();
+  const environmentTenant = () => bootTenant();
   const adminGrantStore = createAdminGrantStore(createPostgresAdminGrantStore(databaseUrl), {
     seed: parseAdminGrants(config.adminGrants, config.orgId) ?? [],
-    seedsTenant: isBootTenant,
+    seedsTenant: (tenant) => tenant.id === environmentTenant(),
     beforeSeed: (grants) =>
       Promise.all(grants.map((g) => users.record({ id: g.principalId, source: "admin", at: Date.now() }))),
   });
@@ -1917,7 +1918,11 @@ export function buildApp(
     hasApp: (personaId, tenant) =>
       slackInstallation.hasPersonaApp(
         personaId,
-        tenant && { tenant, envBotToken: isBootTenant(tenant) ? config.slack?.botToken : undefined },
+        tenant &&
+          slackWorkspaceSource(
+            { slackEnvTenant: environmentTenant(), slackEnvBotToken: config.slack?.botToken },
+            tenant,
+          ),
       ),
   });
   const personaHandover = createPersonaHandover({

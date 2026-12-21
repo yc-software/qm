@@ -271,7 +271,7 @@ describe("unified slackInstallationStore provisioning", () => {
       await recv.stop();
 
       assert.equal((await store.appStatus("p-1")).inactive, true);
-      assert.equal(await setIcon("bosun"), null);
+      assert.deepEqual(await setIcon("bosun"), { ok: false, error: "missing_workspace_binding" });
       await assert.rejects(store.deleteApp({ personaId: "p-1", updatedBy: "owner-1", deleteRemote: true }), /inactive/);
       assert.ok(!calls.some((c) => c.url.endsWith("/apps.manifest.delete")));
       await store.deleteApp({ personaId: "p-1", updatedBy: "owner-1" });

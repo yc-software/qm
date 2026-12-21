@@ -62,7 +62,10 @@ export interface SlackWorkspaceSource {
   envBotToken?: string;
 }
 
-export function slackWorkspaceSource(deps: WorkspaceSlackDeps, tenant: Tenant): SlackWorkspaceSource {
+export function slackWorkspaceSource(
+  deps: Pick<WorkspaceSlackDeps, "slackEnvTenant" | "slackEnvBotToken">,
+  tenant: Tenant,
+): SlackWorkspaceSource {
   return {
     tenant,
     ...(envSlackEligible(deps, tenant) && deps.slackEnvBotToken ? { envBotToken: deps.slackEnvBotToken } : {}),

@@ -3,14 +3,14 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { App as BoltApp, Receiver } from "@slack/bolt";
 import { isValidSlackRequest } from "@slack/bolt";
 import {
-  createWorkspaceResolver,
+  createWorkspacePolicy,
+  isActiveConnected,
+  isInstallationRecord,
   matchesWorkspace,
-  personaBindingError,
   workspaceEventError,
   type SlackWorkspace,
 } from "./slack-workspace.ts";
 import type { SlackWorkspaceSource } from "../slack/web-client.ts";
-import { tenantKeyed } from "../tenants/cache.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { deriveConnectorKey } from "../connectors/connector-client-store.ts";
 import {
@@ -238,16 +238,6 @@ interface SlackApiResult {
   bot?: { app_id?: string };
 }
 
-function isInstallationRecord(
-  record: StoredSlackInstallation | null | undefined,
-): record is ActiveSlackInstallation | DisabledSlackInstallation {
-  return Boolean(record && record.kind !== "config-token");
-}
-
-function isActiveConnected(record: StoredSlackInstallation | null | undefined): record is ActiveSlackInstallation {
-  return isInstallationRecord(record) && !record.disabled && !record.pending && Boolean(record.botTokenEnc);
-}
-
 function formatSlackError(method: string, data: SlackApiResult): string {
   const details = data.errors
     ?.map((e) => (e.pointer ? `${e.pointer}: ${e.message ?? ""}` : (e.message ?? "")))
@@ -346,30 +336,12 @@ export function createSlackInstallationStore(
     return data;
   };
 
-  const inactivePersonas = tenantKeyed(() => new Map<string, string>());
-  const resolveWorkspace = createWorkspaceResolver(
+  const { approvedWorkspace, requireWorkspace, personaRecord, eligiblePersonas } = createWorkspacePolicy(
+    map,
+    keyFor,
     (key) => secrets.get(key),
     (token) => callSlack("auth.test", token),
   );
-  const approvedWorkspace = async (source?: SlackWorkspaceSource, base?: StoredSlackInstallation | null) => {
-    const record = base === undefined ? await map.get(orgId) : base;
-    if (record && !isActiveConnected(record)) return undefined;
-    return resolveWorkspace(source, record);
-  };
-  const personaRecord = async (personaId: string, source?: SlackWorkspaceSource) => {
-    const rows = await map.getMany([orgId, keyFor(personaId)]);
-    const record = rows.find((item) => isInstallationRecord(item) && item.personaId === personaId);
-    if (!isInstallationRecord(record) || record.disabled) return { record: null };
-    const base = rows.find((item) => isInstallationRecord(item) && !item.personaId);
-    const workspace = record.personaWorkspace ? await approvedWorkspace(source, base ?? null) : undefined;
-    const reason = personaBindingError(record, workspace);
-    return reason ? { record: null, reason, inactive: record } : { record };
-  };
-  const requireWorkspace = async (source?: SlackWorkspaceSource) => {
-    const workspace = await approvedWorkspace(source);
-    if (!workspace) throw new Error("Connect the organization's Slack workspace first.");
-    return workspace;
-  };
 
   const formCall = (method: string, token: string, formBody?: string) =>
     callSlack(method, token, formBody, formBody !== undefined);
@@ -881,9 +853,10 @@ export function createSlackInstallationStore(
     },
 
     async setAppIcon(input) {
-      const rec = input.personaId
-        ? (await personaRecord(input.personaId, input.workspace)).record
-        : await map.get(orgId);
+      const { record: rec, reason } = input.personaId
+        ? await personaRecord(input.personaId, input.workspace)
+        : { record: await map.get(orgId), reason: undefined };
+      if (reason) return { ok: false, error: reason };
       if (!isInstallationRecord(rec) || rec.disabled || !rec.appId) return null;
       if (!(await getStoredConfigToken())) return null;
       const accessToken = resolveConfigAccessToken(undefined, false, input.updatedBy);
@@ -1028,25 +1001,7 @@ export function createSlackInstallationStore(
     },
 
     async listPersonaApps(source) {
-      const entries = await map.entries();
-      const active = entries.flatMap(([key, rec]) =>
-        isActiveConnected(rec) && rec.personaId && key === keyFor(rec.personaId) ? [rec] : [],
-      );
-      const workspace = active.some((record) => record.personaWorkspace)
-        ? await approvedWorkspace(source, entries.find(([k]) => k === orgId)?.[1] ?? null)
-        : undefined;
-      const reported = source && inactivePersonas(source.tenant);
-      const inactive = new Map<string, string>();
-      const eligible = active.filter((record) => {
-        const reason = personaBindingError(record, workspace);
-        if (!reason) return true;
-        const id = record.personaId!;
-        if (reported?.get(id) !== reason) console.warn(`[slack] persona=${id} inactive: ${reason}`);
-        inactive.set(id, reason);
-        return false;
-      });
-      reported?.clear();
-      inactive.forEach((reason, id) => reported?.set(id, reason));
+      const eligible = await eligiblePersonas(source);
       return Promise.all(eligible.map(decryptInstallation));
     },
 
