@@ -21,7 +21,6 @@ import {
   unscreenedNotice,
   UNSCREENED_PREFIX,
   type ToolResultProvenance,
-  type ToolResultScreen,
 } from "../../security/security-posture.ts";
 import type { ToolContextRef } from "../agent-tools.ts";
 import type { RetryMark } from "./wrappers.ts";
@@ -124,7 +123,7 @@ export function createRecorder(ref: ToolContextRef) {
           provenance: "external",
           source: "session-delegation",
         })
-        .catch((): ToolResultScreen => ({ outcome: "unscreened" }));
+        .catch(swallowAs("agent tools: screen session message", { outcome: "unscreened" } as const));
       if (screen?.outcome === "quarantine") {
         quarantinedMessages.add(message.id);
         if (!ref.approvalUnavailable) {
@@ -209,7 +208,7 @@ export function createRecorder(ref: ToolContextRef) {
             ...(sourceScopeId ? { sourceScopeId } : {}),
             ...(screenAs?.source ? { source: screenAs.source } : {}),
           })
-          .catch((): ToolResultScreen => ({ outcome: "unscreened" }));
+          .catch(swallowAs("agent tools: screen tool result", { outcome: "unscreened" } as const));
         if (screen.outcome === "quarantine") {
           const releaseRequested = !turnLocal && !!ref.pendingApprovals && !ref.approvalUnavailable;
           const from = screenAs?.source ? ` (${screenAs.source})` : "";
