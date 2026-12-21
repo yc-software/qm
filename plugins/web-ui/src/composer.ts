@@ -750,9 +750,10 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const runtimePending = !slack && activeRuntimeConfig === null;
     const inputBlocked = runtimePending || ctx.chat.state.resolvingApprovals.size > 0;
     const attachingDisabled = inputBlocked;
-    let placeholder =
+    const label =
       options.placeholder ??
       (appEditSlug(ctx.chat.state.threadRef, appState.me?.user) ? "Describe a change…" : "Ask anything");
+    let placeholder = label;
     if (inputBlocked) placeholder = runtimePending ? "Loading runtime…" : "Sending your decision…";
     else if (declinedByReply(docked).length) placeholder = "Or say what to change";
     else if (agent.state.isStreaming) placeholder = workingPlaceholder(agent);
@@ -820,7 +821,13 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
           value: composerState.draft,
           placeholder,
           disabled: inputBlocked,
-          ...(slack ? slackInput(slack) : { mentions: mentionsOn() ? mentionAdds.source : undefined }),
+          ...(slack
+            ? slackInput(slack)
+            : {
+                label,
+                description: placeholder === label ? undefined : placeholder,
+                mentions: mentionsOn() ? mentionAdds.source : undefined,
+              }),
           onInput: (e) => onDraftInput(e, agent),
           onKeydown: (e) => onComposerKeydown(e, agent),
           onPaste: (e) => void onComposerPaste(e, agent),
