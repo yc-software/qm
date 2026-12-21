@@ -278,9 +278,8 @@ qm-onboarding-slurp-offer .slurp-or {
 
 .slurp-foot {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 10px 14px;
+  gap: 14px;
   padding: 12px 18px 14px;
   border-top: 1px solid var(--border);
   border-radius: 0 0 13px 13px;
@@ -290,7 +289,9 @@ qm-onboarding-slurp-offer .slurp-or {
   text-decoration: none;
 }
 .slurp-foot small {
-  flex: 1 1 200px;
+  flex: 1 1 0;
+  min-width: 0;
+  line-height: 1.25;
 }
 .slurp-foot small b {
   color: var(--foreground);

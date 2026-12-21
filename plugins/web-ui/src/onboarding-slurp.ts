@@ -506,7 +506,7 @@ export class OnboardingSlurp extends LitElement {
                 Next: ${next === "review" ? "Review" : all[next!].title}
               </button>`
         }
-        <small>${last ? unsaved : `${on.size} kept so far. You confirm on the last step.`}</small>
+        <small>${last ? unsaved : `${on.size} kept so far`}</small>
       </footer>
     </section>`;
   }

@@ -36,13 +36,25 @@ as a question, because that is what its approval card shows. When the card offer
 can allow it for the whole conversation; the later sign-in and upload steps then need no more
 cards.
 
-Save `detect.sh` from this skill's directory on their Mac once and run it from there
-(`computer.run("cat > \"$TMPDIR/slurp-detect.sh\" <<'SLURP'\n" + script + "\nSLURP\nsh \"$TMPDIR/slurp-detect.sh\" for 'Harbor Line' harborline")`);
-later steps reuse that file. The script is longer than one command's output shows, so read
-it whole with `code` read, and pass it exactly as written: never compressed or encoded,
-because the approval card shows them what will run. After `for`, pass the company names you
-found; with none, leave `for` out. It prints one tab-separated row per thing: group, id,
-label, detail, and `off` as a fifth field when the row starts unchecked.
+Save `detect.sh` from this skill's directory on their Mac and run it, both in that one call
+on that one approval card. The call takes a script this size: never split it across calls or
+approvals. The script is longer than one command's output shows, so read it whole with `code`
+read, and pass it exactly as written, never compressed or encoded, because the approval card
+shows them what will run:
+
+```js
+const script = String.raw`<the file>`;
+await computer.run(
+  "cat > \"$TMPDIR/slurp-detect.sh\" <<'SLURP'\n" +
+    script +
+    "\nSLURP\nsh \"$TMPDIR/slurp-detect.sh\" for 'Harbor Line' harborline",
+);
+```
+
+Inside that template, and nowhere else, write each `${` of the file as `${"$"}{` and each
+backtick as ``${"`"}``; change nothing more. Later steps reuse the saved file. After `for`,
+pass the company names you found; with none, leave `for` out. It prints one tab-separated row
+per thing: group, id, label, detail, and `off` as a fifth field when the row starts unchecked.
 
 - `agents`: coding-agent memory, commands, rules and past sessions, by name and count, unopened.
   Past sessions carry their size and are `off`; a set too large to copy in one call is not
@@ -103,11 +115,13 @@ provider `POST /v1/connectors/oauth/consent/mint {provider, wake: false}` with
 `$AGENT_OAUTH_CONSENT_TOKEN`. Open the returned `url` (or `connectUrl`) on their Mac with
 `open '<url>'` in an unsandboxed `desktop` call and say which app is waiting on them. Wait for
 it in one shell loop on your computer that polls `GET /v1/composio/connections` (or
-`GET /v1/connectors/oauth/status`) every few seconds and returns within your command timeout,
-so you see their messages between rounds; then move to the next. Never type, read
-or copy a password, cookie or token. If one doesn't appear and they move on, carry on and
-mention it at the end: a sign-in finished later starts no turn, so they tell you when it's
-done. Slack identity linking stays on its own `link_slack` card.
+`GET /v1/connectors/oauth/status`) every few seconds and returns when it connects or your
+command timeout is near; then move to the next. Never type, read or copy a password, cookie
+or token. Never end your turn to wait for a sign-in, and never ask them to tell you when they
+have clicked. When the loop ends with the app still not connected, they have stepped away:
+open no more sign-in pages, carry on with steps 4 and 5, and in the wrap-up name each app
+still to sign in to and offer to open them again. A sign-in finished later starts no turn.
+Slack identity linking stays on its own `link_slack` card.
 
 ## 4. Set up what they kept
 
