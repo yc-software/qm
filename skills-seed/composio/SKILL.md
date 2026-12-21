@@ -67,7 +67,7 @@ Each account in `connections` lists `missingScopes`: permissions the app's confi
 
 ### Other apps
 
-- In web chat, call `card` with kind `apps` and toolkit `twitter`. For a connected app it offers Reconnect and Disconnect, and removes the replaced account itself after a verified reconnect.
+- In web chat, call `card` with kind `apps` and the affected toolkit, such as `twitter` for X. For a connected app it offers Reconnect and Disconnect, and removes the replaced account itself after a verified reconnect.
 - Elsewhere, `authorize` a new link (step 3 below) with `replaces` set to the old account ID, so it isn't announced as an added account. Once the new account ID is listed in `connections`, remove the old one with `apps("disconnect", {accountId})`, never before.
 - When asked to remove or reset a connection, call `apps("disconnect", {accountId})`; it raises an approval card to the user, only removes their own connections and can't be undone.
 
