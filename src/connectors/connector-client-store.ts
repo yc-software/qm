@@ -68,6 +68,8 @@ export function deriveConnectorKey(material: Buffer | string, purpose = "connect
   return { current, legacy };
 }
 
+export const isEncryptedSecret = (value: string): boolean => value.startsWith("v2:") && value.split(":").length === 4;
+
 export function encryptSecret(plain: string, key: SecretKey): string {
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key.current, iv);
