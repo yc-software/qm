@@ -1,3 +1,4 @@
+import { dateStr } from "../memory/facts.ts";
 import { HISTORY_BUDGET_DEFAULT_TOKENS } from "../model/pi-models.ts";
 import { countTokensUntilOverBudget } from "../util/tokens.ts";
 import type { StandingEdit } from "../memory/page-store.ts";
@@ -25,7 +26,8 @@ Rules:
 - When removing information, remove it wholly: from bodies, names and descriptions, on every page that mentions it.
 - When stating something new, record it with "(editor instruction, YYYY-MM-DD)" as its source, using today's date.
 - Link related pages with [[slug]], only to pages that exist.
-If no page needs changing, output {"forget": false, "changes": []}.`;
+- The notebook may arrive in batches. Only update or delete pages shown in full. Only create pages in the first batch.
+If no page in this batch needs changing, output {"forget": false, "changes": []}.`;
 
 export class EditInvalid extends Error {}
 
@@ -38,29 +40,52 @@ export async function applyMemoryEdit(
   const instruction = text.trim();
   if (!instruction) throw new EditInvalid("An edit needs some text.");
   const [pages, edits] = await Promise.all([deps.pages.list(scope), deps.pages.edits(scope)]);
-  const input = [
-    ...notebookInput(pages, pages, edits),
-    `Today: ${new Date().toISOString().slice(0, 10)}`,
-    `New instruction:\n${untrustedText(instruction)}`,
-  ];
   const budget = deps.agent.contextTokenBudget?.() ?? HISTORY_BUDGET_DEFAULT_TOKENS;
-  if (countTokensUntilOverBudget([EDIT_PROMPT, ...input].join("\n\n"), budget) > budget)
-    throw new EditInvalid("This notebook is too large to edit safely in one pass.");
-  const json = await askModel(deps, EDIT_PROMPT, input);
-  const proposed = changesOf(json);
-  if (
-    typeof json.forget !== "boolean" ||
-    !Array.isArray(json.changes) ||
-    proposed.length !== json.changes.length ||
-    (json.forget && pages.length && !proposed.length)
-  )
-    throw new EditInvalid("The model returned an incomplete edit. Please retry.");
+  const today = dateStr(Date.now());
+  const batches: { shown: typeof pages; input: string[] }[] = [];
+  function split(shown: typeof pages, index = pages): void {
+    const input = [
+      ...notebookInput(index, shown, edits),
+      `Today: ${today}. Batch ${batches.length + 1}.`,
+      `New instruction:\n${untrustedText(instruction)}`,
+    ];
+    if (countTokensUntilOverBudget([EDIT_PROMPT, ...input].filter(Boolean).join("\n\n"), budget) <= budget) {
+      batches.push({ shown, input });
+      return;
+    }
+    if (shown.length === 1 && index !== shown) return split(shown, shown);
+    if (shown.length <= 1) throw new EditInvalid("The edit and its context are too large for one model call.");
+    const mid = Math.ceil(shown.length / 2);
+    split(shown.slice(0, mid));
+    split(shown.slice(mid));
+  }
+  split(pages);
+  const proposed = [];
+  let forget: boolean | undefined;
+  for (const batch of batches) {
+    const json = await askModel(deps, EDIT_PROMPT, batch.input);
+    const changes = changesOf(json);
+    if (
+      typeof json.forget !== "boolean" ||
+      !Array.isArray(json.changes) ||
+      changes.length !== json.changes.length ||
+      (changes.length && forget !== undefined && forget !== json.forget) ||
+      (json.forget && pages.length && !changes.length)
+    )
+      throw new EditInvalid("The model returned an incomplete edit. Please retry.");
+    for (const change of changes) {
+      if (change.op === "create" ? batch !== batches[0] : !batch.shown.some((p) => p.slug === str(change.slug)))
+        throw new EditInvalid("The model returned a change outside this batch.");
+      forget = json.forget;
+      proposed.push(change);
+    }
+  }
   return deps.pages.commitEdit(scope, {
     text: instruction,
     authorId,
     pages,
     edits,
-    forget: json.forget,
+    forget: forget ?? false,
     changes: proposed.map((change) => {
       const slug = str(change.slug);
       if (change.op === "delete" && slug) return { op: "delete", slug };

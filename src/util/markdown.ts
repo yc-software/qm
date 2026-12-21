@@ -1,7 +1,5 @@
 import { codeSpans, fencedCodeBlocks } from "../../plugins/chassis/src/markdown.ts";
 
-export { fencedCodeBlocks, type FencedCodeBlock } from "../../plugins/chassis/src/markdown.ts";
-
 const APP_LINK = /\[([^[\]\n]+)\]\((\/d\/[^\s)[]+)\)/g;
 
 export function codeFence(text: string): string {

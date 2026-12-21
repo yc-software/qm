@@ -1,3 +1,5 @@
+import { flatText } from "../util/text.ts";
+import { dateStr } from "./facts.ts";
 import { wikiLinks } from "../../plugins/chassis/src/markdown.ts";
 import type { ScopeId } from "../types.ts";
 
@@ -72,16 +74,14 @@ export function pageLinks(markdown: string): string[] {
   return [...new Set(wikiLinks(markdown).map((link) => link.target))].filter(isPageSlug);
 }
 
-const oneLine = (text: string) => text.split("\n").join(" ").trim();
-
 export function checkedDraft(draft: Partial<PageDraft>): PageDraft {
-  const name = oneLine(String(draft.name ?? ""));
-  const description = oneLine(String(draft.description ?? ""));
+  const name = flatText(String(draft.name ?? ""));
+  const description = flatText(String(draft.description ?? ""));
   const body = String(draft.body ?? "").trim();
-  const type = draft.type ?? "project";
+  const type = draft.type;
   if (!name) throw new PageInvalid("A page needs a name.");
   if (!description) throw new PageInvalid("A page needs a one-line description.");
-  if (!PAGE_TYPES.includes(type)) throw new PageInvalid(`A page type is one of ${PAGE_TYPES.join(", ")}.`);
+  if (!type || !PAGE_TYPES.includes(type)) throw new PageInvalid(`A page type is one of ${PAGE_TYPES.join(", ")}.`);
   if (!body) throw new PageInvalid("A page needs a body.");
   return { name, description, type, body };
 }
@@ -98,6 +98,8 @@ export interface PageIndex {
 
 export type PageHeading = Pick<MemoryPage, "slug" | "name" | "description" | "updatedAt" | "version">;
 
+export const pageOrder = (a: PageHeading, b: PageHeading) => b.updatedAt - a.updatedAt || a.slug.localeCompare(b.slug);
+
 export function renderPageIndex(
   pages: readonly PageHeading[],
   limits: { maxLines?: number; maxBytes?: number } = {},
@@ -106,7 +108,7 @@ export function renderPageIndex(
   const maxBytes = limits.maxBytes ?? PAGE_INDEX_BYTES;
   const lines: PageIndex["lines"] = [];
   let bytes = 0;
-  for (const page of [...pages].sort((a, b) => b.updatedAt - a.updatedAt || a.slug.localeCompare(b.slug))) {
+  for (const page of pages.toSorted(pageOrder)) {
     const line = pageIndexLine(page);
     const size = Buffer.byteLength(line) + 1;
     if (lines.length === maxLines || bytes + size > maxBytes) break;
@@ -125,7 +127,7 @@ export function pageMarkdown(
     `description: ${page.description}`,
     `type: ${page.type}`,
     `version: ${page.version}`,
-    `updated: ${new Date(page.updatedAt).toISOString().slice(0, 10)}`,
+    `updated: ${dateStr(page.updatedAt)}`,
     "---",
     "",
     page.body,

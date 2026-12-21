@@ -38,7 +38,12 @@ const page = (slug: string, name: string, description: string, body: string, lin
 const RULES =
   "## Why\n\nCalls ran late.\n\n- Offer mornings\n- Ask first\n\nSee [[badges]], [[badges|the desk]] and [[nope]]. Write `[[badges]]` to link.";
 const edit = (id: string, text: string, authorId: string) => ({ id, text, authorId, createdAt: NOW });
-type Book = { writable: boolean; pages: Array<ReturnType<typeof page>>; edits: Array<ReturnType<typeof edit>> };
+type Book = {
+  writable: boolean;
+  omitted?: number;
+  pages: Array<ReturnType<typeof page>>;
+  edits: Array<ReturnType<typeof edit>>;
+};
 let books: Record<string, Book> = {};
 let writes: Array<[string, string, unknown]> = [];
 let applying: Promise<void> = Promise.resolve();
@@ -92,10 +97,9 @@ const { vite, close } = await browserEnv({
     }
     if (!key)
       return json({
-        index: book.pages.map((each) => `- [${each.name}](${each.slug}.md) — ${each.description}`).join("\n"),
-        omitted: 0,
+        omitted: book.omitted ?? 0,
         writable: book.writable,
-        pages: book.pages.map(({ body: _body, ...summary }) => summary),
+        pages: book.pages.map(({ body: _body, links: _links, ...summary }) => summary),
         edits: book.edits,
       });
     const stored = book.pages.find((each) => each.slug === key);
@@ -119,9 +123,10 @@ beforeEach(() => {
     page("scheduling-rules", "Scheduling rules", "When calls may be booked", RULES, ["badges", "nope"]),
     page("badges", "Badges", "Where to get one", "Front desk, **floor 1**."),
   ];
+  const faq = page("faq", "FAQ [v2](https://example.com)", "Common answers", "Soon.");
   books = {
     "persona:p-ada": { writable: true, pages, edits: [edit("e1", "Forget the old vendor", "ana@example.com")] },
-    "persona:p-bo": { writable: false, pages: pages.slice(1), edits: [] },
+    "persona:p-bo": { writable: false, omitted: 1, pages: [faq, pages[1]!], edits: [] },
   };
   writes = [];
   applying = Promise.resolve();
@@ -244,8 +249,11 @@ test("an editor tells the Bot what to remember, sees which pages changed, and re
 
 test("a member who can't edit reads the pages, with no standing edits and nothing to type in", async () => {
   const main = await visit("/bots/p-bo/pages");
-  assert.deepEqual(texts(main, ".list-row-title"), ["Index", "Badges"]);
+  assert.deepEqual(texts(main, ".list-row-title"), ["Index", "FAQ [v2](https://example.com)", "Badges"]);
   assert.equal(main.querySelector("textarea, .bot-pages-edits"), null);
+  await click(main, ".list-row", "Index");
+  assert.deepEqual(texts(main, ".skill-sheet li"), ["FAQ [v2](https://example.com) — Common answers"]);
+  assert.deepEqual(texts(main, ".skill-fact-body"), ["1 of 2 pages", "The oldest 1. Bo can still look them up."]);
 });
 
 test("a Bot that keeps no pages offers none", async () => {

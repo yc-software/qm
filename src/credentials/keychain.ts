@@ -433,6 +433,7 @@ export interface Keychain extends ServiceCredentialStore, ConnectorTokenStore {
   getGrant(id: string): Promise<KeychainGrant | null>;
   listGrants(filter: GrantListFilter): Promise<KeychainGrant[]>;
   revokeGrant(ownerId: string, grantId: string): Promise<boolean>;
+  scopesWithActiveGrants(scopes: readonly ScopeId[]): Promise<Set<ScopeId>>;
   grantsForScope(
     scopeId: ScopeId,
     opts?: { includePersonGrants?: boolean },
@@ -1409,6 +1410,16 @@ export function createKeychain(deps: {
       if (!g || !samePerson(g.ownerId, ownerId)) return false;
       await revokeActiveGrant(grantId);
       return true;
+    },
+
+    async scopesWithActiveGrants(scopes) {
+      const grants = await deps.grants.select({ where: { field: "audienceScopeId", anyOfFold: [...scopes] } });
+      const at = now();
+      return new Set(
+        grants
+          .filter((g) => g.status === "active" && !grantRefusal(g, g.audienceScopeId, at))
+          .map((g) => g.audienceScopeId),
+      );
     },
 
     async grantsForScope(scopeId, opts) {

@@ -1,5 +1,5 @@
 import { sendJson } from "../http.ts";
-import { PageChanged, renderPageIndex, type MemoryPage } from "../../memory/pages.ts";
+import { PageChanged, renderPageIndex, pageOrder } from "../../memory/pages.ts";
 import { EditInvalid } from "../../personas/bot-memory-edit.ts";
 import { botPageAccess } from "../../personas/bot-memory.ts";
 import { parseScopeId, type ScopeId } from "../../types.ts";
@@ -7,8 +7,6 @@ import { errMessage, reportFailure } from "../../util/errors.ts";
 import { isObj } from "../../util/objects.ts";
 import { audit } from "./shared.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
-
-const summary = ({ body: _body, scope: _scope, ...page }: MemoryPage) => page;
 
 async function access(ctx: ApiCtx) {
   const { res, url, method, body, deps } = ctx;
@@ -45,14 +43,16 @@ async function access(ctx: ApiCtx) {
 async function listPages(ctx: ApiCtx): Promise<void> {
   const who = await access(ctx);
   if (!who) return;
-  const [pages, edits] = await Promise.all([who.store.list(who.scope), who.writable ? who.store.edits(who.scope) : []]);
+  const [pages, edits] = await Promise.all([
+    who.store.headings(who.scope),
+    who.writable ? who.store.edits(who.scope) : [],
+  ]);
   const index = renderPageIndex(pages);
   sendJson(ctx.res, 200, {
     scopeId: who.scope,
-    index: index.text,
     omitted: index.omitted,
     writable: who.writable,
-    pages: pages.toSorted((a, b) => b.updatedAt - a.updatedAt).map(summary),
+    pages: pages.toSorted(pageOrder),
     edits,
   });
 }
@@ -71,20 +71,15 @@ async function getPage(ctx: ApiCtx): Promise<void> {
       error: "not_found",
       message: version === undefined ? `There is no page ${slug}.` : "That version of this page is gone.",
     });
-  const [pages, revisions] = await Promise.all([who.store.list(who.scope), who.store.revisions(who.scope, slug)]);
+  const [pages, revisions] = await Promise.all([
+    who.store.backlinks(who.scope, slug),
+    who.store.revisions(who.scope, slug),
+  ]);
   sendJson(ctx.res, 200, {
     page,
-    linkedFrom: pages.filter((p) => p.links.includes(slug)).map((p) => p.slug),
+    linkedFrom: pages.map((p) => p.slug),
     revisions,
   });
-}
-
-async function listEdits(ctx: ApiCtx): Promise<void> {
-  const who = await access(ctx);
-  if (!who) return;
-  if (!who.writable)
-    return sendJson(ctx.res, 403, { error: "forbidden", message: "Only this Bot's owners and editors see its edits." });
-  sendJson(ctx.res, 200, { edits: await who.store.edits(who.scope) });
 }
 
 async function createEdit(ctx: ApiCtx): Promise<void> {
@@ -115,7 +110,6 @@ export const memoryPagesRoutes: Route<ApiCtx>[] = [
   ...withActor("query.principalId", [
     { method: "GET", path: "/v1/memory/pages", browser: true, auth: "source", handle: listPages },
     { method: "GET", path: "/v1/memory/pages/:slug", browser: true, auth: "source", handle: getPage },
-    { method: "GET", path: "/v1/memory/edits", browser: true, auth: "source", handle: listEdits },
   ]),
   ...withActor("body.principalId", [
     { method: "POST", path: "/v1/memory/edits", browser: true, auth: "source", handle: createEdit },

@@ -101,14 +101,12 @@ export function createBotMemoryJobs(deps: BotMemoryJobsDeps) {
     await boss.start();
     await boss.createQueue(QUEUE, {
       policy: "exclusive",
-      retryLimit: 12,
       retryDelay: 60,
       retryBackoff: true,
       retryDelayMax: 21600,
-      expireInSeconds: 3600,
       heartbeatSeconds: 60,
     });
-    await boss.work<Work>(QUEUE, { groupConcurrency: 1, pollingIntervalSeconds: 1 }, async ([job]) => {
+    await boss.work<Work>(QUEUE, { groupConcurrency: 1 }, async ([job]) => {
       const work = job!.data;
       await inTenant(work.tenantId, (tenant) => run(tenant, work));
     });

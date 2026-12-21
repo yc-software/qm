@@ -205,8 +205,8 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       if (!deps.identity.isInternal(actor)) return;
       const bot = await personas.get(id);
       if (!bot) return;
-      if (action === "request" && (await personas.role(actor.id, id)))
-        return "You already have access. Send your message again.";
+      if (await personas.role(actor.id, id))
+        return action === "request" ? "You already have access. Send your message again." : undefined;
       const owner =
         (await personas.accessOwner(id)) ??
         ((await personas.role(bot.createdBy, id)) === "owner" ? bot.createdBy : undefined);

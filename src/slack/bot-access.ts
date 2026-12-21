@@ -1,5 +1,5 @@
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
-import { errMessage, swallowAs } from "../util/errors.ts";
+import { reportFailure } from "../util/errors.ts";
 import type { Directory } from "./directory.ts";
 import { updateSlackMessage } from "./messaging.ts";
 import { parseBlockAction, parseInteractionBody } from "./payloads.ts";
@@ -23,10 +23,10 @@ export function registerBotAccessAction(
         { type: "section", text: { type: "plain_text", text } },
       ]);
     } catch (error) {
-      console.error("[slack] bot access request failed:", errMessage(error));
+      reportFailure("slack: bot access request", error);
       await client.chat
         .postEphemeral({ channel, user: clickerId, text: "I couldn’t confirm that request. Try the button again." })
-        .catch(swallowAs("slack: bot request failure", undefined));
+        .catch((e: unknown) => reportFailure("slack: bot request failure", e));
     }
   });
 }

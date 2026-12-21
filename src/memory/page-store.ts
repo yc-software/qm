@@ -54,7 +54,8 @@ export interface PageStores {
 }
 
 export interface PageStore {
-  headings(scope: ScopeId): Promise<PageHeading[]>;
+  headings(scope: ScopeId): Promise<(PageHeading & { type: PageType })[]>;
+  backlinks(scope: ScopeId, slug: string): Promise<PageHeading[]>;
   list(scope: ScopeId, slugs?: string[]): Promise<MemoryPage[]>;
   get(scope: ScopeId, slug: string, version?: number): Promise<MemoryPage | undefined>;
   revisions(scope: ScopeId, slug: string): Promise<PageRevision[]>;
@@ -80,7 +81,6 @@ export interface PageStore {
     },
   ): Promise<{ edit: StandingEdit; changes: { slug: string; name: string; op: PageOp; version: number }[] }>;
   edits(scope: ScopeId): Promise<StandingEdit[]>;
-  addEdit(scope: ScopeId, text: string, authorId: string): Promise<StandingEdit>;
   removeEdit(scope: ScopeId, id: string, by: string): Promise<boolean>;
 }
 
@@ -228,16 +228,24 @@ function tenantPages(pg: ReturnType<typeof createPgPool>, token: Tenant): PageSt
   const editSql = `SELECT id, text, author_id, created_at FROM memory_edits
             WHERE tenant_id = $1 AND scope_id = $2 AND removed_at IS NULL ORDER BY created_at, id`;
   return {
+    async backlinks(scope, slug) {
+      const rows = await tdb.q(
+        `SELECT ${PAGE_COLUMNS} FROM memory_pages WHERE tenant_id = $1 AND scope_id = $2 AND deleted_at IS NULL AND strpos(body, $3) > 0 AND strpos(body, '[[') > 0 ORDER BY slug`,
+        [tenant, scope, slug],
+      );
+      return rows.map((row) => pageFromRow(scope, row)).filter((page) => page.links.includes(slug));
+    },
     async headings(scope) {
       return (
         await tdb.q(
-          `SELECT slug, name, description, updated_at, version FROM memory_pages WHERE tenant_id = $1 AND scope_id = $2 AND deleted_at IS NULL`,
+          `SELECT slug, name, description, type, updated_at, version FROM memory_pages WHERE tenant_id = $1 AND scope_id = $2 AND deleted_at IS NULL`,
           [tenant, scope],
         )
       ).map((row) => ({
         slug: String(row.slug),
         name: String(row.name),
         description: String(row.description),
+        type: String(row.type) as PageType,
         updatedAt: Number(row.updated_at),
         version: Number(row.version),
       }));
@@ -392,9 +400,6 @@ function tenantPages(pg: ReturnType<typeof createPgPool>, token: Tenant): PageSt
     },
     async edits(scope) {
       return (await tdb.q(editSql, [tenant, scope])).map(editFromRow);
-    },
-    addEdit(scope, text, authorId) {
-      return locked(scope, (db) => addEdit(db, scope, text, authorId));
     },
     removeEdit(scope, id, by) {
       return locked(scope, async (db) => {

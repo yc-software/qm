@@ -226,13 +226,13 @@ export function createPersonaService(deps: {
   sessions: Pick<SessionStore, "setPersona" | "setRuntime">;
   isActive: (principalId: string) => boolean;
   memberOf: (principalId: string, scopes: readonly ScopeId[]) => Promise<readonly ScopeId[]>;
-  keychain?: Pick<Keychain, "grantsForScope" | "createGrant" | "revokeGrant">;
+  keychain?: Pick<Keychain, "scopesWithActiveGrants" | "grantsForScope" | "createGrant" | "revokeGrant">;
   config?: Pick<ScopedConfigStore, "getRuntimeSelectionDurable" | "getBrandingDurable">;
   settingModelId?: (scope: ScopeId) => Promise<string | undefined>;
   suggestModel?: SuggestModel;
   hasApp?: (personaId: string) => Promise<boolean>;
   channelSharing?: {
-    flags: Pick<FeatureFlagStore, "get">;
+    flags: Pick<FeatureFlagStore, "enabledScopes">;
     lock: AdvisoryLock;
     slackMemberFor(principalId: string): Promise<(personaId: string, channels: string[]) => Promise<boolean>>;
   };
@@ -282,12 +282,14 @@ export function createPersonaService(deps: {
   ): Promise<Set<string>> {
     const held = new Set<string>();
     if (!roster.size || !deps.channelSharing) return held;
-    const enabled = new Set((await deps.channelSharing.flags.get("bot_memory"))?.enabledScopes);
-    const candidates = [...roster].filter(([id]) => enabled.has(deps.orgScope) || enabled.has(personaScope(id)));
+    const enabled = await deps.channelSharing.flags.enabledScopes("bot_memory", [...roster.keys()].map(personaScope));
+    const candidates = [...roster].filter(([id]) => enabled.has(personaScope(id)));
     if (!candidates.length) return held;
+    const credentialed = await deps.keychain?.scopesWithActiveGrants(candidates.map(([id]) => personaScope(id)));
     const member = await deps.channelSharing.slackMemberFor(principalId);
     await Promise.all(
       candidates.map(async ([id, channels]) => {
+        if (credentialed?.has(personaScope(id))) return;
         const here = onlyScopes ? channels.filter((c) => onlyScopes.includes(scopeId("channel", c))) : channels;
         if (here.length && (await member(id, here))) held.add(id);
       }),
@@ -527,7 +529,7 @@ export function createPersonaService(deps: {
     grantChat(tenant, principalId, id, recipient) {
       return guarded<PersonaAccess[]>(principalId, id, "read", async () => {
         if (id === recipient || !(await role(principalId, recipient))) return { status: "forbidden" };
-        return (await store.addChatAccess(tenant, id, recipient, principalId))
+        return (await store.addChatAccess(tenant, id, personaScope(recipient), principalId))
           ? { status: "ok", value: await store.access(id) }
           : { status: "not_found" };
       });

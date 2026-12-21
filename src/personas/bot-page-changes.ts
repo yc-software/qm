@@ -14,7 +14,7 @@ import {
 import { HISTORY_BUDGET_DEFAULT_TOKENS } from "../model/pi-models.ts";
 import { countTokensUntilOverBudget } from "../util/tokens.ts";
 import { renderExchanges, type Exchange } from "./bot-exchanges.ts";
-import { fencedCodeBlocks } from "../util/markdown.ts";
+import { fencedCodeBlocks } from "../../plugins/chassis/src/markdown.ts";
 import { outermostJsonObject, untrustedText } from "../util/text.ts";
 
 export interface PageModelDeps {

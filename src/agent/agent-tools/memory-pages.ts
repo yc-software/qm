@@ -1,3 +1,4 @@
+import { pageLinkTarget } from "../../../plugins/chassis/src/markdown.ts";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
@@ -65,12 +66,11 @@ export function memoryPagesTool(kit: ToolKit) {
         source: "tool" as const,
         ...(notebook.sessionId ? { sessionId: notebook.sessionId } : {}),
       };
-      const named = params.slug?.trim();
-      const slug = named?.endsWith(".md") ? named.slice(0, -3) : named;
+      const slug = pageLinkTarget(params.slug ?? "");
       try {
         switch (action) {
           case "list": {
-            const pages = await store.list(scope);
+            const pages = await store.headings(scope);
             const offset = Math.max(0, params.offset ?? 0);
             const all = renderPageIndex(pages, { maxLines: pages.length, maxBytes: Number.MAX_SAFE_INTEGER }).lines;
             const shown = all.slice(offset, offset + PAGE_INDEX_LINES);
@@ -88,9 +88,7 @@ export function memoryPagesTool(kit: ToolKit) {
             const page = await store.get(scope, slug, params.version);
             if (!page) return fail(`There is no page ${slug}.`);
             const current = params.version === undefined;
-            const linkedFrom = current
-              ? (await store.list(scope)).filter((p) => p.links.includes(slug)).map(pageIndexLine)
-              : [];
+            const linkedFrom = current ? (await store.backlinks(scope, slug)).map(pageIndexLine) : [];
             return done(
               current ? saw(page) : { slug, version: page.version },
               [
@@ -134,10 +132,11 @@ export function memoryPagesTool(kit: ToolKit) {
               : fail(`There is no edit ${params.id} in force.`);
           }
           case "write": {
+            if (!params.type) return fail("memory_pages write requires `type`.");
             const draft = {
               name: params.name ?? "",
               description: params.description ?? "",
-              type: (params.type ?? "project") as PageType,
+              type: params.type as PageType,
               body: params.body ?? "",
             };
             if (slug && !notebook.seen.has(slug)) return fail(`Read ${slug} before replacing it.`);

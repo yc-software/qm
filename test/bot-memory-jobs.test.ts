@@ -317,7 +317,14 @@ test("a scheduled dream merges duplicates, repairs links, sees standing edits, a
   await t.pages.create(t.scope, draft("Orientation", "Monday at 10"), by);
   await t.pages.create(t.scope, draft("Orientation day", "Tuesday"), by);
   await t.pages.create(t.scope, draft("Buddies", "Ask about [[orientation-day]] first, not `[[orientation-day]]`"), by);
-  await t.pages.addEdit(t.scope, "Orientation is always in the Pier room", "U-owner");
+  await t.pages.commitEdit(t.scope, {
+    text: "Orientation is always in the Pier room",
+    authorId: "U-owner",
+    pages: await t.pages.list(t.scope),
+    edits: [],
+    changes: [],
+    forget: false,
+  });
   await t.say("U-owner", "Orientation is on Tuesday now");
 
   t.later(25 * 60 * 60_000);

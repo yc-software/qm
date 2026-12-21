@@ -79,7 +79,7 @@ export interface PersonaStore {
   version(id: string, version: number): Promise<PersonaVersion | null>;
   remove(tenant: Tenant, id: string): Promise<boolean>;
   access(id: string): Promise<PersonaAccess[]>;
-  addChatAccess(tenant: Tenant, id: string, recipient: string, by: string): Promise<boolean>;
+  addChatAccess(tenant: Tenant, id: string, recipient: ScopeId, by: string): Promise<boolean>;
   shareRoster(tenant: Tenant, id: string, channel: string): Promise<void>;
   replaceAccess(id: string, access: ReadonlyArray<PersonaAccessEntry>, by: string): Promise<void>;
   pinnedIn(scopes: readonly ScopeId[]): Promise<Map<ScopeId, string>>;
@@ -176,8 +176,7 @@ async function upsertAccessRows(
      SELECT $1, s, r, p, $5
      FROM UNNEST($2::text[], $3::text[], $4::boolean[]) AS t(s, r, p)
      ON CONFLICT (tenant_id, persona_id, grantee_scope_id) DO UPDATE
-       SET role = EXCLUDED.role, pinned = EXCLUDED.pinned, granted_by = EXCLUDED.granted_by,
-         granted_at = now()
+       SET role = EXCLUDED.role, pinned = EXCLUDED.pinned, granted_by = EXCLUDED.granted_by, granted_at = now()
        WHERE (persona_access.role, persona_access.pinned) IS DISTINCT FROM (EXCLUDED.role, EXCLUDED.pinned)`,
     [
       personaId,
@@ -322,11 +321,11 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
       return pg.forTenant(tenant).transaction(async (db) => {
         const user = await ensureUserIn(db, foldPrincipalId(by));
         const { rowCount } = await db.query(
-          `WITH required_bot AS (SELECT id FROM personas WHERE tenant_id = $4 AND id = $2 FOR KEY SHARE),
+          `WITH recipient AS (SELECT id FROM personas WHERE tenant_id = $4 AND id = $5 FOR KEY SHARE),
            grant_chat AS (INSERT INTO persona_access (persona_id, grantee_scope_id, role, granted_by)
-             SELECT $1, 'persona:' || id, 'read', $3 FROM required_bot ON CONFLICT DO NOTHING)
-           SELECT id FROM required_bot`,
-          [id, recipient, user, tenant.id],
+             SELECT $1, $2, 'read', $3 FROM recipient ON CONFLICT DO NOTHING)
+           SELECT id FROM recipient`,
+          [id, recipient, user, tenant.id, recipient.slice("persona:".length)],
         );
         return rowCount === 1;
       });

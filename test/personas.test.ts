@@ -381,6 +381,7 @@ test("with bot_memory, a Bot's DMs keep the speaker's memory and add the Bot's p
       surface: "test",
       actor: { externalId: who },
       conversation: dm,
+      origin: { kind: "human" },
       text: `!hold ${who}`,
     });
     await settle(async () => mockHeldTurns.get(who) !== undefined);
@@ -1116,6 +1117,20 @@ test("an owner adding a memory bot shares it with the people on the bot's roster
   roster.set("C_BOT", [ALICE, BOB, CAROL]);
   const access = ok(await personas.detail(ALICE, ada.id)).access.map(({ scopeId, role }) => ({ scopeId, role }));
   assert.ok(!access.some((a) => a.scopeId === here), "automatic grants never enter the explicit ACL");
+  const credential = await built.keychain!.save({
+    ownerId: ALICE,
+    service: "acme",
+    secret: "example",
+    envKey: "ACME_TOKEN",
+  });
+  const grant = ok(await personas.attachCredential(ALICE, ada.id, credential.id));
+  assert.equal(await personas.role(CAROL, ada.id), null);
+  assert.equal(await botPageRole(personas, CAROL, ada.id, here), null);
+  assert.deepEqual(ok(await personas.list(CAROL)), []);
+  assert.deepEqual(await personas.summaries(testTenant, CAROL), []);
+  assert.equal(await personas.role(BOB, ada.id), "write");
+  ok(await personas.detachCredential(ALICE, ada.id, grant.grantId, () => {}));
+  assert.equal(await personas.role(CAROL, ada.id), "read");
   lookups = 0;
   await built.featureFlags.setEnabled("bot_memory", scopeId("persona", ada.id), false, ALICE);
   assert.equal(await personas.role(CAROL, ada.id, here), null);

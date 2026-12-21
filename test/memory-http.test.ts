@@ -172,10 +172,18 @@ test("a Bot's memory pages are read by its members and changed by its editors on
     const pages = s.built.memoryPages.forTenant(testTenant);
     const by = { actorId: "U_OWNER", source: "tool" as const };
     await pages.create(bot, { name: "Orientation", description: "When it runs", type: "project", body: "Monday" }, by);
-    await pages.write(bot, "orientation", { name: "Orientation", description: "When it runs", body: "Tuesday" }, by);
+    await pages.write(
+      bot,
+      "orientation",
+      { name: "Orientation", description: "When it runs", type: "project", body: "Tuesday" },
+      by,
+    );
 
     const listed = await json(await list("U_READER"));
-    assert.equal(listed.index, "- [Orientation](orientation.md) — When it runs");
+    assert.deepEqual(
+      [listed.pages[0].slug, listed.pages[0].description, listed.omitted],
+      ["orientation", "When it runs", 0],
+    );
     assert.deepEqual([listed.writable, listed.pages[0].body, listed.edits], [false, undefined, []]);
     assert.equal((await json(await list("U_OWNER"))).writable, true);
     assert.equal((await list("U_STRANGER")).status, 404);
@@ -195,12 +203,17 @@ test("a Bot's memory pages are read by its members and changed by its editors on
     assert.equal((await json(await edit("U_OWNER", "   "))).error, "bad_request");
     const failed = await edit("U_OWNER", "Forget orientation");
     assert.deepEqual([failed.status, (await json(failed)).error], [502, "edit_failed"]);
-    const stored = await pages.addEdit(bot, "Orientation is always on Tuesday", "U_OWNER");
-    const edits = (who: string) => fetch(`${s.base}/v1/memory/edits?${q}&principalId=${who}`);
-    assert.equal((await edits("U_READER")).status, 403, "an edit can name what was forgotten");
+    const { edit: stored } = await pages.commitEdit(bot, {
+      text: "Orientation is always on Tuesday",
+      authorId: "U_OWNER",
+      pages: await pages.list(bot),
+      edits: [],
+      changes: [],
+      forget: false,
+    });
     assert.deepEqual((await json(await list("U_READER"))).edits, []);
     assert.deepEqual(
-      (await json(await edits("U_OWNER"))).edits.map((e: any) => e.text),
+      (await json(await list("U_OWNER"))).edits.map((e: any) => e.text),
       ["Orientation is always on Tuesday"],
     );
     const remove = (who: string) =>

@@ -32,11 +32,11 @@ interface Summary {
   type: keyof typeof TYPES;
   version: number;
   updatedAt: number;
-  links: string[];
 }
 
 interface Page extends Summary {
   body: string;
+  links: string[];
 }
 
 interface Revision {
@@ -62,7 +62,6 @@ interface Change {
 }
 
 interface Listing {
-  index: string;
   omitted: number;
   writable: boolean;
   pages: Summary[];
@@ -89,7 +88,7 @@ const editsPath = (botId: string, id = ""): string =>
   scoped(`/api/memory/edits${id && `/${encodeURIComponent(id)}`}`, botId);
 
 const linkText = (text: string): string =>
-  [...text].map((char) => ("\\`*_[]<>&~|".includes(char) ? `\\${char}` : char)).join("");
+  [...text].map((char) => ("\\`*_[]<>&~|$".includes(char) ? `&#${char.codePointAt(0)};` : char)).join("");
 
 function who(id: string | null): string {
   const scope = personalScopeOf(id);
@@ -358,16 +357,17 @@ export function showBotPages(
     });
   };
 
-  const indexDoc = (found: Listing): TemplateResult => {
-    const body = found.pages.reduce(
-      (text, page) => text.replaceAll(`](${page.slug}.md)`, `](<${href(page.slug)}>)`),
-      found.index,
-    );
-    return docTpl({
+  const indexDoc = (found: Listing): TemplateResult =>
+    docTpl({
       title: "Index",
       lede: `What ${bot.name} reads at the start of every conversation.`,
       label: "Index",
-      main: sheet(body),
+      main: sheet(
+        found.pages
+          .slice(0, found.pages.length - found.omitted)
+          .map((page) => `- [${linkText(page.name)}](<${href(page.slug)}>) — ${page.description}`)
+          .join("\n"),
+      ),
       facts: html`${fact("Lists", `${indexed(found)} pages`)}
       ${
         found.omitted
@@ -375,7 +375,6 @@ export function showBotPages(
           : nothing
       }`,
     });
-  };
 
   const row = (slug: string, title: string, about: string, meta: unknown): TemplateResult =>
     html`<a class="list-row bot-pages-row" href=${href(slug)} @click=${follow(slug)}>

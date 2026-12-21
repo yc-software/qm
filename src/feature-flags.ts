@@ -25,8 +25,8 @@ export const FEATURES = {
   },
   team_scopes: { label: "Team scopes", orgOnly: true },
   bot_memory: {
-    label: "Bot memory pages (trial)",
-    hint: "Target a Bot's persona scope. The Bot shares one set of memory pages across DMs and rooms it is shared with. Adding the Bot to a channel shares those pages with its members. What owners and editors tell the Bot in any of those conversations can appear in pages every member reads. Personal notebooks stay separate. Turning this off hides the pages on the next turn and stops background updates.",
+    label: "Shared Bot memory and channel access (trial)",
+    hint: "Target a Bot's persona scope. The Bot shares one set of memory pages across DMs and rooms it is shared with. When an owner adds the Bot to a channel, current members can use it and read its pages unless the Bot holds credentials. Others can ask its owner for access in a DM. What owners and editors tell the Bot in any of those conversations can appear in pages every member reads. Personal notebooks stay separate. Turning this off stops automatic sharing, access requests and background updates, and hides pages on the next turn. Explicit shares are unaffected.",
   },
   ui_canvas: {
     label: "UI canvas and UI state (agent code runs in the page)",
@@ -83,6 +83,7 @@ export interface FeatureFlagStore {
   list(): Promise<FeatureFlagRecord[]>;
   get(featureName: FeatureName): Promise<FeatureFlagRecord | null>;
   enabled(featureName: FeatureName, scope: ScopeId): Promise<boolean>;
+  enabledScopes(featureName: FeatureName, scopes: ScopeId[]): Promise<ReadonlySet<ScopeId>>;
   enabledFor(scope: ScopeId): Promise<ReadonlySet<FeatureName>>;
   setEnabled(featureName: FeatureName, scope: ScopeId, on: boolean, updatedBy: string): Promise<FeatureFlagRecord>;
 }
@@ -121,6 +122,13 @@ export function createFeatureFlagStore(
     async enabled(featureName, scope) {
       const row = await backing.get(key(featureName));
       return !!row && (await enabledForRows(scope, [row])).has(featureName);
+    },
+    async enabledScopes(featureName, scopes) {
+      const row = await backing.get(key(featureName));
+      const enabled = new Set<ScopeId>();
+      if (row)
+        for (const scope of scopes) if ((await enabledForRows(scope, [row])).has(featureName)) enabled.add(scope);
+      return enabled;
     },
     enabledFor: async (scope) => enabledForRows(scope, await list()),
     async setEnabled(featureName, scope, on, updatedBy) {

@@ -1,7 +1,7 @@
 import type { ModelUtilities } from "../agent/agent.ts";
 import type { MemoryService } from "./memory-service.ts";
 import { isMemorySensitivity, stricterSensitivity, type MemorySensitivity } from "./facts.ts";
-import { fencedCodeBlocks } from "../util/markdown.ts";
+import { fencedCodeBlocks } from "../../plugins/chassis/src/markdown.ts";
 import { swallow } from "../util/errors.ts";
 import { currentModelRequestContext, withModelRequestContext } from "../model/request-context.ts";
 

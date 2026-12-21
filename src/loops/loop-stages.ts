@@ -3,7 +3,7 @@ import { MAX_SCREEN_CHARS, fittingEntryCount } from "../security/security-postur
 import type { Loop, LoopItem, LoopOutput } from "./types.ts";
 import type { TriggerOutcome } from "../triggers/run-trigger.ts";
 import { hashId } from "../util/crypto.ts";
-import { fencedCodeBlocks, type FencedCodeBlock } from "../util/markdown.ts";
+import { fencedCodeBlocks, type FencedCodeBlock } from "../../plugins/chassis/src/markdown.ts";
 import { promptText } from "../util/text.ts";
 import type { CapturedArtifact, IntakeCandidate } from "./runner.ts";
 import { evaluateSuccess, type SuccessCheckResult, type SuccessVerdict } from "./success-evaluation.ts";

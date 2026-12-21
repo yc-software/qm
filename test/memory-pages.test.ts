@@ -179,7 +179,7 @@ test("forget commits nothing on a bad target, concurrent addition, or incomplete
     forget(async () => JSON.stringify({ forget: true, changes: [{ op: "update", ...first }] })),
     /unchanged/,
   );
-  for (let i = 0; i < 3; i++) await pages.create(bot, draft(`Notes ${i}`, " text".repeat(2100)), by);
+  await pages.create(bot, draft("Notes", " text".repeat(5000)), by);
   await assert.rejects(
     forget(async () => JSON.stringify({ forget: true, changes: [remove] })),
     /too large/,
@@ -187,6 +187,37 @@ test("forget commits nothing on a bad target, concurrent addition, or incomplete
   assert.deepEqual(await pages.edits(bot), []);
   assert.deepEqual(await pages.get(bot, first.slug), first);
   assert.equal((await pages.get(bot, first.slug, 1))?.body, first.body);
+});
+
+test("a large notebook applies one forget across batches or none if a later batch fails", async () => {
+  const pages = createPostgresPageStore(testDatabaseUrl()).forTenant(testTenant);
+  const bot = scopeId("persona", randomUUID());
+  for (const name of ["Team", "Roster", "Notes"])
+    await pages.create(bot, draft(name, `${name} records` + " text".repeat(2100)), by);
+  const forget = (fail: boolean) => {
+    let calls = 0;
+    const oneShot = async (_system: string, prompt: string) => {
+      if (++calls === 3 && fail) throw new Error("model offline");
+      const slug = ["Team", "Roster"].find((name) => prompt.includes(`${name} records`))?.toLowerCase();
+      return JSON.stringify({ forget: !!slug, changes: slug ? [{ op: "delete", slug }] : [] });
+    };
+    return applyMemoryEdit(
+      { pages, agent: { oneShot, contextTokenBudget: () => 4000 } },
+      bot,
+      "Forget team and roster",
+      "U1",
+    );
+  };
+  await assert.rejects(forget(true), /model offline/);
+  assert.equal((await pages.list(bot)).length, 3);
+  assert.deepEqual(await pages.edits(bot), []);
+  await forget(false);
+  assert.deepEqual(
+    (await pages.list(bot)).map((p) => p.slug),
+    ["notes"],
+  );
+  assert.equal((await pages.edits(bot)).length, 1);
+  for (const slug of ["team", "roster"]) assert.equal(await pages.get(bot, slug, 1), undefined);
 });
 
 test("memory_pages sits beside the memory tool, writes only pages it has read, and only for editors", async () => {
@@ -213,7 +244,15 @@ test("memory_pages sits beside the memory tool, writes only pages it has read, a
   };
   const ada = pagesTool(true);
   const page = await store.create(bot, draft("Laptops", "Pick up from Priya."), { ...by, actorId: "U2" });
-  const replace = { action: "write", slug: page.slug, name: "Laptops", description: "d", body: "From Omar." };
+  const replace = {
+    action: "write",
+    slug: page.slug,
+    name: "Laptops",
+    description: "d",
+    type: "reference",
+    body: "From Omar.",
+  };
+  assert.match(await ada({ ...replace, type: undefined }), /requires `type`/);
   const remove = { action: "delete", slug: page.slug };
   assert.match(await ada(remove), /Read laptops before/);
   assert.match(await ada(replace), /Read laptops before/);

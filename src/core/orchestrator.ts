@@ -1493,14 +1493,15 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         return { recalled, cards };
       };
       const importsOverheard = (!input.envelopeWrapped || humanInput) && !!input.overheard?.length;
-      const earlyRecall =
-        input.approval || importsOverheard || ambientTurn || input.cronScript
-          ? undefined
-          : contextWindow.then((window) => recallFor(filterHistory(forModelContext(window.items))));
+      const allowEarlyRecall = !input.approval && !importsOverheard && !ambientTurn && !input.cronScript;
+      const botExchange = allowEarlyRecall && personSpoke && !appEdit ? botPages : undefined;
+      const earlyRecall = allowEarlyRecall
+        ? contextWindow.then((window) => recallFor(filterHistory(forModelContext(window.items))))
+        : undefined;
       void earlyRecall?.catch(() => undefined);
       const botRecall =
-        botPages && memoryPolicy.recall !== "off" && memberText && !input.approval && !appEdit
-          ? botPages.recall(
+        botExchange && memoryPolicy.recall !== "off" && memberText
+          ? botExchange.recall(
               botName,
               contextWindow.then((window) =>
                 memoryRecallQuery(input.text, filterHistory(forModelContext(window.items))),
@@ -2860,7 +2861,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               Object.assign(body, swarmEntryProvenance);
               if (!steered) delete body.speakerId;
               if (personSpoke && !syntheticPrompt && !continuation && !steered && !overheard) body.speakerId = actor.id;
-              if (botPages?.captureScope && body.speakerId && !overheard) body.botMemoryScope = botPages.captureScope;
+              if (botExchange?.captureScope && body.speakerId && !overheard)
+                body.botMemoryScope = botExchange.captureScope;
               const mentions =
                 session.surface === "web" && typeof body.speakerId === "string"
                   ? mentionedPeople(entry.text ?? "", body.speakerId)
@@ -3272,7 +3274,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         if (input.runId && !pausing && reply && reply.trim()) deps.turnStream.markReplyDone(input.runId);
         const turnUserSeq = partial?.userSeq ?? emittedEntries.find(isUserItem)?.seq;
         const onTurnEnd = ephemeral ? undefined : memoryStrategy.onTurnEnd?.bind(memoryStrategy);
-        if (botPages && !ephemeral && turnUserSeq !== undefined) await botPages.noteTurn(session.id, turnUserSeq);
+        if (botExchange && !ephemeral && turnUserSeq !== undefined) await botExchange.noteTurn(session.id, turnUserSeq);
         startMemoryCapture({
           tenant,
           deps,
