@@ -1047,7 +1047,7 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
   let isInMergeQueue = false;
   let pending = false;
   let secondPage = false;
-  let queueAnswer: unknown = { data: { enqueuePullRequest: { mergeQueueEntry: { id: "entry" } } } };
+  let queueAnswer: unknown;
   const fetchImpl: BrokerFetch = async (target, init) => {
     const reply = (status: number, data: unknown) => ({ status, text: async () => JSON.stringify(data) });
     assert.equal(target, graphql);
@@ -1074,6 +1074,7 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
     writes.push(target);
     assert.ok(sent.query.includes("enqueuePullRequest(input: $input)"));
     assert.deepEqual(sent.variables, { input: { pullRequestId: "pr-from-github", expectedHeadOid: sha } });
+    if (!queueAnswer) throw new Error("timeout");
     return reply(200, queueAnswer);
   };
   const options = base({
@@ -1148,28 +1149,33 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
   });
   assert.equal((await brokerCredentialCall({ ...options, reader: restricted })).status, 403);
   assert.equal((await queue(false)).status, 403);
-  const scheduled = async (until: number) => {
-    const { store, watch } = await scheduledWatch(sha, { firstFireAt: Date.now(), everyMs: 60000, until });
-    const result = await brokerCredentialCall({
+  const arm = (ms: number) => scheduledWatch(sha, { everyMs: 60000, until: Date.now() + ms, firstFireAt: Date.now() });
+  const attempt = await arm(120000);
+  const scheduled = ({ store, watch } = attempt, body = options.body) =>
+    brokerCredentialCall({
       ...options,
+      body,
       claims: { ...options.claims, threadRef: `cron:${watch.id}:fire:123` },
       scheduledSubmission: async (_id, _target, mode) => (await store.admitWatchWrite(watch, mode)) || "held",
     });
-    assert.equal((await store.get(watch.id))?.directMergeClaimed, undefined);
-    return result;
-  };
-  assert.equal((await scheduled(Date.now() + 30000)).status, 403);
-  assert.deepEqual(writes, []);
-  assert.equal(((await scheduled(Date.now() + 120000)).json as { status: number }).status, 202);
-  assert.deepEqual(writes.splice(0), [graphql]);
-  assert.deepEqual(await upstream(), { status: 202, body: { merged: false, state: "queued", entryId: "entry" } });
   const status = async () => {
-    const result = await brokerCredentialCall({
-      ...options,
-      body: { credential: "github", method: "GET", url, mergeStatusFor: sha },
-    });
+    const result = await scheduled(attempt, { credential: "github", method: "GET", url, mergeStatusFor: sha });
     return JSON.parse((result.json as { body: string }).body);
   };
+  assert.equal((await scheduled(await arm(30000))).status, 403);
+  assert.deepEqual(writes, []);
+  const race = await Promise.all([scheduled(), scheduled()]);
+  assert.deepEqual(race.map((r) => r.status).sort(), [403, 502]);
+  assert.equal((await status()).state, "not_queued");
+  const watch = (await attempt.store.get(attempt.watch.id))!;
+  assert.equal((await scheduled({ ...attempt, watch })).status, 403);
+  assert.deepEqual(writes.splice(0), [graphql]);
+  assert.equal(watch.directMergeClaimed, undefined);
+  assert.equal(watch.watchedHeadSha, sha);
+  queueAnswer = { data: { enqueuePullRequest: { mergeQueueEntry: { id: "entry" } } } };
+  assert.equal(((await scheduled(await arm(120000))).json as { status: number }).status, 202);
+  assert.deepEqual(writes.splice(0), [graphql]);
+  assert.deepEqual(await upstream(), { status: 202, body: { merged: false, state: "queued", entryId: "entry" } });
   isInMergeQueue = true;
   assert.deepEqual(await status(), { merged: false, state: "queued", head: sha });
   isInMergeQueue = false;
