@@ -1,22 +1,18 @@
+import { storeChannels, storeMembers, testChannel } from "./support/directory-fixtures.ts";
 import { test } from "node:test";
+import { testTenant } from "./support/test-tenant.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { createInsecureTestServer } from "../src/api/server.ts";
-import { buildApp } from "./support/build-app.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 
 function start() {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "admin-mirror-")) }));
-  const server = createInsecureTestServer(built.app, {
-    admin: built.admin,
-    sessions: built.sessions,
-    auditLog: built.auditLog,
-    workspace: built.workspace,
-    directory: built.directory,
-  });
+  const server = createInsecureTestServer(built.app, testCore(built));
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
   return { base, built, close: () => new Promise<void>((r) => server.close(() => r())) };
@@ -91,7 +87,7 @@ test("the mirror index lists containers with name, members, watermark, and messa
     assert.equal(c1.messageCount, 3, "deleted tombstones don't count as mirrored");
     assert.equal(d.hasMore, false);
     assert.ok(
-      (await s.built.auditLog.events()).some((e) => e.action === "slack_mirror.read"),
+      (await s.built.auditLog.events(testTenant)).some((e) => e.action === "slack_mirror.read"),
       "read is audited",
     );
   } finally {
@@ -132,7 +128,9 @@ test("the timeline pages a container's messages oldest→newest and keeps delete
     assert.equal(older.hasMore, false);
 
     assert.ok(
-      (await s.built.auditLog.events()).some((e) => e.action === "slack_mirror.messages.read" && e.resource === "C1"),
+      (await s.built.auditLog.events(testTenant)).some(
+        (e) => e.action === "slack_mirror.messages.read" && e.resource === "C1",
+      ),
       "message read is audited per container",
     );
   } finally {
@@ -262,11 +260,11 @@ test("ambient rows with no stored name resolve U…/C… ids from the directory 
         createdAt: 9000,
       },
     ]);
-    await s.built.directory.replace([
+    await storeMembers(s.built.directory, [
       { principalId: "U9", displayName: "Taylor", type: "internal", slackId: "U9" },
       { principalId: "U8", displayName: "Ada", type: "internal", slackId: "U8" },
     ]);
-    await s.built.directory.replaceChannels([{ channelId: "C9", name: "watercooler" }]);
+    await storeChannels(s.built.directory, [testChannel("C9", "watercooler")]);
 
     const idx = await getJson(s.base, "/v1/admin/slack-mirror");
     const c9 = idx.containers.find((c: any) => c.container === "C9");

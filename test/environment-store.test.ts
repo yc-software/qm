@@ -1,13 +1,18 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createMemoryEnvironmentStore, resolveEnvironmentId } from "../src/environments/environment-store.ts";
+import {
+  createPostgresEnvironmentStore,
+  resolveEnvironmentId,
+  type EnvironmentStore,
+} from "../src/environments/environment-store.ts";
 import { sandboxScopeName } from "../src/sandbox/exec-sandbox-base.ts";
 import { scopeId } from "../src/types.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
 
 describe("environments (the computer a conversation points at)", () => {
   let t = 1_000;
   const now = (): number => ++t;
-  const store = (): ReturnType<typeof createMemoryEnvironmentStore> => createMemoryEnvironmentStore({ now });
+  const store = (): EnvironmentStore => createPostgresEnvironmentStore(testDatabaseUrl(), { now });
 
   it("an unattached scope resolves to its own default environment (id == scopeId)", async () => {
     const s = store();
@@ -72,5 +77,25 @@ describe("environments (the computer a conversation points at)", () => {
     await s.attach(scopeId("channel", "C-b"), env, "U-owner");
     const attached = (await s.attachmentsFor(env)).map((a) => a.scopeId).sort();
     assert.deepEqual(attached, [scopeId("channel", "C-a"), scopeId("channel", "C-b")].sort());
+  });
+
+  it("attachmentsOf reads several environments at once and list narrows to one name", async () => {
+    const s = store();
+    const prod = scopeId("personal", "U-prod");
+    const staging = scopeId("personal", "U-staging");
+    await s.create({ id: prod, name: "prod", ownerActorId: "U-prod" });
+    await s.create({ id: staging, name: "staging", ownerActorId: "U-staging" });
+    await s.attach(scopeId("channel", "C-a"), prod, "U-prod");
+    await s.attach(scopeId("channel", "C-b"), staging, "U-staging");
+    const attached = (await s.attachmentsOf([prod, staging])).map((a) => `${a.environmentId}>${a.scopeId}`).sort();
+    assert.deepEqual(
+      attached,
+      [`${prod}>${scopeId("channel", "C-a")}`, `${staging}>${scopeId("channel", "C-b")}`].sort(),
+    );
+    assert.deepEqual(
+      (await s.list("staging")).map((e) => e.id),
+      [staging],
+    );
+    assert.deepEqual(await s.list("missing"), []);
   });
 });

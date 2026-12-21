@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { initializeBrowserErrors, reportHandledError, stopBrowserErrors } from "../src/browser-errors.ts";
-import { browserErrorConfig } from "../server/browser-error-config.ts";
-import { ApiError } from "../src/core-bridge.ts";
+import { browserErrorConfig } from "../../chassis/src/browser-error-config.ts";
+import { ApiError } from "../src/core-fetch.ts";
 import type { Me } from "../src/shell-state.ts";
 
 const origin = "https://app.example.com";
@@ -49,6 +49,7 @@ test("browser errors keep HTTP failures and their context while dropping network
   try {
     await initializeBrowserErrors({
       user: "alice@example.com",
+      personalScope: "personal:alice@example.com",
       org: "acme",
       browserErrors: { dsn: "https://public@sentry.example.com/1" },
     });

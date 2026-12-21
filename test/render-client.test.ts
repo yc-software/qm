@@ -6,8 +6,16 @@ import { join } from "node:path";
 import { createSdkRenderClient, RENDER_SCRIPT_DIR } from "../src/sandbox/render-client.ts";
 import { createFakeRender, serveFakeRenderApi } from "./support/fake-render.ts";
 
-const SPOOLED = new RegExp(`^timeout (\\d+) sh '${RENDER_SCRIPT_DIR.replaceAll(".", "\\.")}/[0-9a-f-]{36}\\.sh'$`);
-const prelude = (path: string): string =>
+const literal = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const SPOOLED = new RegExp(
+  [
+    `^${literal("sh -c 's=$(date +%s); $(command -v setsid) timeout -k 5 ")}(\\d+)${literal(" sh '\\''")}`,
+    `(${literal(RENDER_SCRIPT_DIR)}/[0-9a-f-]{36}\\.sh)`,
+    literal("'\\'' & p=$!; wait $p; rc=$?; if [ $rc -eq 124 ] || [ $rc -eq 137 ]; then [ $(($(date +%s) - s)) -lt "),
+    `\\1${literal(" ] || kill -s KILL -- -$p 2>/dev/null; fi; exit $rc'")}$`,
+  ].join(""),
+);
+const cleanup = (path: string): string =>
   `rm -f '${path}'; find '${RENDER_SCRIPT_DIR}' -type f -mmin +5 -delete 2>/dev/null\n`;
 
 function fakeStream(t: import("node:test").TestContext, stream: string) {
@@ -46,7 +54,7 @@ const snapshot = {
   name: "qm-test",
   sandboxGroupId: "sbg-test",
   sourceSandboxId: "sbx-test",
-  kind: "filesystem",
+  kind: "runtime",
   status: "available",
   plan: "standard",
   requestedAt: "2026-09-12T00:00:00Z",
@@ -56,47 +64,143 @@ const snapshot = {
 
 test("Render SDK adapter maps sandbox and snapshot records and forwards the creation settings", async (t) => {
   const requests: Array<{ method: string; path: string; body?: unknown }> = [];
+  let timeoutSeconds = 86400;
   t.mock.method(globalThis, "fetch", async (input: Request | string | URL, init?: RequestInit) => {
     const request = new Request(input, init);
     assert.equal(request.headers.get("authorization"), "Bearer secret");
     const path = new URL(request.url).pathname;
-    requests.push({
-      method: request.method,
-      path,
-      ...(request.method === "POST" ? { body: await request.json() } : {}),
-    });
+    const body = request.method === "POST" ? ((await request.json()) as { timeoutSeconds?: number }) : undefined;
+    if (path === "/v1/sandboxes") timeoutSeconds = body?.timeoutSeconds ?? 86400;
+    requests.push({ method: request.method, path, ...(body ? { body } : {}) });
     if (request.method === "DELETE") return new Response(null, { status: 204 });
-    return Response.json(path.includes("/snapshots") ? snapshot : sandbox);
+    return Response.json(path.includes("/snapshots") ? snapshot : { ...sandbox, timeoutSeconds });
   });
   const client = createSdkRenderClient({
     apiKey: "secret",
     workspaceId: "tea-test",
   });
-  const info = await client.create("snp-base");
+  const heldAfter: number[] = [];
+  const info = await client.create({
+    snapshotId: "snp-base",
+    lifetimeSec: 2592000,
+    onCreated: async (id) => {
+      assert.equal(id, sandbox.id);
+      heldAfter.push(requests.length);
+    },
+  });
   assert.deepEqual(requests, [
     {
       method: "POST",
       path: "/v1/sandboxes",
-      body: { ownerId: "tea-test", timeoutSeconds: 86400, idleTimeoutSeconds: 0, snapshotId: "snp-base" },
+      body: {
+        ownerId: "tea-test",
+        plan: "2c-4g",
+        timeoutSeconds: 2592000,
+        idleTimeoutSeconds: 0,
+        networkPolicy: { type: "allow-all" },
+        snapshotId: "snp-base",
+      },
     },
     { method: "GET", path: "/v1/sandboxes/sbx-test" },
   ]);
+  assert.deepEqual(heldAfter, [1]);
   assert.equal(info.id, sandbox.id);
   assert.equal(info.status, "running");
-  assert.equal(info.expiresAtMs, Date.parse(sandbox.createdAt) + 86400_000);
-  const saved = await client.createSnapshot(info.id, "qm-test");
+  assert.equal(info.expiresAtMs, Date.parse(sandbox.createdAt) + 2592000_000);
+  const disposable = await client.create({ lifetimeSec: 86400 });
+  assert.deepEqual(requests[2], {
+    method: "POST",
+    path: "/v1/sandboxes",
+    body: {
+      ownerId: "tea-test",
+      plan: "2c-4g",
+      timeoutSeconds: 86400,
+      idleTimeoutSeconds: 0,
+      networkPolicy: { type: "allow-all" },
+    },
+  });
+  assert.equal(disposable.expiresAtMs, Date.parse(sandbox.createdAt) + 86400_000);
+  await client.create({ image: "sbb-0000000000000000000a", lifetimeSec: 3600 });
+  assert.deepEqual(requests[4], {
+    method: "POST",
+    path: "/v1/sandboxes",
+    body: {
+      ownerId: "tea-test",
+      plan: "2c-4g",
+      timeoutSeconds: 3600,
+      idleTimeoutSeconds: 0,
+      networkPolicy: { type: "allow-all" },
+      buildId: "sbb-0000000000000000000a",
+    },
+  });
+  requests.splice(0);
+  const saved = await client.createSnapshot(info.id, "qm-test", "runtime");
   assert.equal(saved.id, snapshot.id);
   assert.equal(saved.sandboxGroupId, snapshot.sandboxGroupId);
   assert.equal(saved.status, "available");
   assert.equal(saved.capturedAtMs, Date.parse(snapshot.capturedAt));
-  assert.equal(saved.expiresAtMs, Date.parse(snapshot.expiresAt));
   assert.deepEqual(await client.getSnapshot(saved), saved);
   await client.deleteSnapshot(saved);
-  assert.deepEqual(requests.slice(2), [
-    { method: "POST", path: "/v1/sandboxes/sbx-test/snapshots", body: { kind: "filesystem", name: "qm-test" } },
+  assert.deepEqual(requests[0]!.body, { kind: "runtime", name: "qm-test", ttlSeconds: 0 });
+  assert.deepEqual(requests.slice(1), [
     { method: "GET", path: "/v1/sandbox-groups/sbg-test/snapshots/snp-test" },
     { method: "DELETE", path: "/v1/sandbox-groups/sbg-test/snapshots/snp-test" },
   ]);
+});
+
+test("Render SDK adapter imports an image into the default group and starts a sandbox from it", async (t) => {
+  const fake = createFakeRender();
+  t.after(() => fake.cleanup());
+  const source = "ghcr.io/acme/base:0123456789abcdef0123456789abcdef01234567";
+  fake.publishImage(source, `sha256:${"b".repeat(64)}`);
+  let refused = false;
+  serveFakeRenderApi(t, fake, (request) => {
+    if (refused || !request.url.endsWith("/builds")) return undefined;
+    refused = true;
+    return Response.json({ message: "unavailable" }, { status: 503 });
+  });
+  const client = createSdkRenderClient({ apiKey: "secret", workspaceId: "tea-test" });
+  const ready = await client.importImage(source, "qm-sandbox-base-0123456");
+  assert.equal(ready.status, "succeeded");
+  assert.equal(ready.sourceDigest, `sha256:${"b".repeat(64)}`);
+  assert.deepEqual(fake.imports, [{ source, name: "qm-sandbox-base-0123456" }]);
+  const created = await client.create({ image: ready.id, lifetimeSec: 3600 });
+  assert.equal(
+    (await client.readFileBytes(created.id, "/root/.base-image"))?.toString().trim(),
+    `${source}@sha256:${"b".repeat(64)}`,
+  );
+  fake.failImport("manifest unknown");
+  const failed = await client.importImage(source, "qm-sandbox-base-other");
+  assert.deepEqual([failed.status, failed.failureReason], ["failed", "import failed"]);
+
+  fake.failImport();
+  await client.terminate(created.id);
+  fake.publishImage(source, `sha256:${"c".repeat(64)}`);
+  const newer = await client.importImage(source, "qm-sandbox-base-0123456");
+  await client.deleteImage("qm-sandbox-base-0123456", `sha256:${"b".repeat(64)}`);
+  assert.deepEqual([...fake.images.keys()], [failed.id, newer.id]);
+});
+
+test("Render SDK adapter creates the default sandbox group of a workspace that has none", async (t) => {
+  const fake = createFakeRender();
+  t.after(() => fake.cleanup());
+  const source = "ghcr.io/acme/base:0123456789abcdef0123456789abcdef01234567";
+  fake.publishImage(source, `sha256:${"b".repeat(64)}`);
+  const http = serveFakeRenderApi(t, fake);
+  http.removeSandboxGroups();
+  const client = createSdkRenderClient({ apiKey: "secret", workspaceId: "tea-test" });
+  assert.equal((await client.importImage(source, "qm-sandbox-base-0123456")).status, "succeeded");
+  assert.equal(http.sandboxGroupName(), "qm");
+  assert.equal((await client.importImage(source, "qm-sandbox-base-0123456")).status, "succeeded");
+
+  http.removeSandboxGroups();
+  http.createSandboxGroupDuringNextRequest("qm");
+  assert.equal((await client.importImage(source, "qm-sandbox-base-other")).status, "succeeded");
+
+  http.keepGroupWithoutDefault();
+  const creates = http.groupCreates();
+  await assert.rejects(client.importImage(source, "qm-sandbox-base-third"), /set one in the Render dashboard/);
+  assert.equal(http.groupCreates(), creates);
 });
 
 test("Render SDK adapter waits for a checkpoint and keeps the provider reason when it fails", async (t) => {
@@ -106,7 +210,7 @@ test("Render SDK adapter waits for a checkpoint and keeps the provider reason wh
     return Response.json({ ...snapshot, status, ...(status === "failed" ? { error: "Provider: no capacity" } : {}) });
   });
   const client = createSdkRenderClient({ apiKey: "secret", workspaceId: "tea-test" });
-  const pending = { id: "snp-test", sandboxGroupId: "sbg-test", status: "creating" as const, expiresAtMs: 0 };
+  const pending = { id: "snp-test", sandboxGroupId: "sbg-test", status: "creating" as const };
   assert.equal((await client.waitSnapshot(pending)).status, "available");
   await assert.rejects(client.waitSnapshot(pending), /Render checkpoint snp-test failed: Provider: no capacity/);
 });
@@ -128,8 +232,8 @@ test("Render SDK adapter keeps waiting through a transient API error while a san
       : Response.json({ ...sandbox, status: "running" });
   });
   const client = createSdkRenderClient({ apiKey: "secret", workspaceId: "tea-test" });
-  assert.equal((await client.create()).status, "running");
-  const pending = { id: "snp-test", sandboxGroupId: "sbg-test", status: "creating" as const, expiresAtMs: 0 };
+  assert.equal((await client.create({ lifetimeSec: 86400 })).status, "running");
+  const pending = { id: "snp-test", sandboxGroupId: "sbg-test", status: "creating" as const };
   assert.equal((await client.waitSnapshot(pending)).status, "available");
   assert.deepEqual([sandboxReads, snapshotReads], [2, 2]);
 });
@@ -156,7 +260,7 @@ for (const becomesReady of [true, false]) {
       });
     });
     const client = createSdkRenderClient({ apiKey: "secret", workspaceId: "tea-test" });
-    const outcome = client.create().then(
+    const outcome = client.create({ lifetimeSec: 86400 }).then(
       (value) => ({ value }),
       (error: unknown) => ({ error }),
     );
@@ -164,18 +268,18 @@ for (const becomesReady of [true, false]) {
     void outcome.then(() => (settled = true));
     while (!settled) {
       await new Promise((resolve) => setImmediate(resolve));
-      t.mock.timers.tick(250);
+      t.mock.timers.tick(100);
     }
     const result = await outcome;
     const elapsed = Date.now() - start;
     if (becomesReady) {
       assert.equal((result as { value: { status: string } }).value.status, "running");
       assert.ok(elapsed >= 60_000 && elapsed < 63_000, `${elapsed}ms`);
-      assert.ok(reads < 40, `${reads} startup requests in ${elapsed}ms`);
+      assert.ok(reads < 60, `${reads} startup requests in ${elapsed}ms`);
     } else {
       assert.equal((result as { error: Error }).error.name, "SandboxWaitTimeoutError");
       assert.ok(elapsed >= 180_000 && elapsed < 183_000, `${elapsed}ms`);
-      assert.ok(reads < 110, `${reads} startup requests in ${elapsed}ms`);
+      assert.ok(reads < 120, `${reads} startup requests in ${elapsed}ms`);
     }
     assert.equal(creates, 1);
     assert.equal(terminations, becomesReady ? 0 : 1);
@@ -187,7 +291,7 @@ test("Render SDK adapter uploads binary files to new directories without a comma
   t.after(() => fake.cleanup());
   const http = serveFakeRenderApi(t, fake);
   const client = createSdkRenderClient({ apiKey: "secret", workspaceId: "tea-test" });
-  const { id } = await client.create();
+  const { id } = await client.create({ lifetimeSec: 86400 });
   const path = "/root/new/nested/data.bin";
   for (const bytes of [Buffer.from([0, 255, 128, 10]), Buffer.from("replacement")]) {
     await client.writeFileBytes(id, path, bytes);
@@ -216,12 +320,12 @@ test("Render SDK adapter keeps stdout, stderr, and nonzero exit status of an upl
     sent.map((request) => request.path),
     ["/v1/sandboxes/sbx-test/files/upload/token", "/files", "/v1/sandboxes/sbx-test/runs/stream/token", "/stream"],
   );
-  const command = (JSON.parse(sent[2]!.body) as { command: string }).command;
+  const command = (JSON.parse(sent[3]!.body) as { command: string }).command;
   assert.match(command, SPOOLED);
   assert.equal(SPOOLED.exec(command)![1], "10");
-  assert.deepEqual(JSON.parse(sent[3]!.body), { command });
-  const path = command.slice(command.indexOf("'") + 1, -1);
-  assert.equal(sent[1]!.body, `${prelude(path)}example command`);
+  const path = SPOOLED.exec(command)![2]!;
+  assert.ok(sent[1]!.body.startsWith(cleanup(path)));
+  assert.ok(sent[1]!.body.endsWith("\nexample command"));
 });
 
 function scriptedApi(t: import("node:test").TestContext, failures: Map<string, number[]>) {
@@ -270,7 +374,7 @@ test("Render SDK adapter retries reads, deletes, and file transfers after a serv
   const client = createSdkRenderClient({ apiKey: "secret", workspaceId: "tea-test" });
   assert.equal((await client.get("sbx-test"))?.id, "sbx-test");
   await client.terminate("sbx-test");
-  const checkpoint = { id: "snp-test", sandboxGroupId: "sbg-test", status: "available" as const, expiresAtMs: 0 };
+  const checkpoint = { id: "snp-test", sandboxGroupId: "sbg-test", status: "available" as const };
   assert.equal((await client.getSnapshot(checkpoint)).id, "snp-test");
   await client.deleteSnapshot(checkpoint);
   await client.writeFileBytes("sbx-test", "/root/file", Buffer.from("data"));
@@ -293,14 +397,14 @@ test("Render SDK adapter retries sandbox and checkpoint creation only on 429", a
   ]);
   const attempts = scriptedApi(t, failures);
   const client = createSdkRenderClient({ apiKey: "secret", workspaceId: "tea-test" });
-  assert.equal((await client.create()).id, "sbx-test");
-  assert.equal((await client.createSnapshot("sbx-test", "qm-test")).id, "snp-test");
+  assert.equal((await client.create({ lifetimeSec: 86400 })).id, "sbx-test");
+  assert.equal((await client.createSnapshot("sbx-test", "qm-test", "runtime")).id, "snp-test");
   assert.equal(attempts("POST /v1/sandboxes"), 2);
   assert.equal(attempts("POST /v1/sandboxes/sbx-test/snapshots"), 2);
   failures.set("POST /v1/sandboxes", [503]);
   failures.set("POST /v1/sandboxes/sbx-test/snapshots", [503]);
-  await assert.rejects(client.create(), /injected 503/);
-  await assert.rejects(client.createSnapshot("sbx-test", "qm-test"), /injected 503/);
+  await assert.rejects(client.create({ lifetimeSec: 86400 }), /injected 503/);
+  await assert.rejects(client.createSnapshot("sbx-test", "qm-test", "runtime"), /injected 503/);
   assert.equal(attempts("POST /v1/sandboxes"), 3);
   assert.equal(attempts("POST /v1/sandboxes/sbx-test/snapshots"), 3);
 });
@@ -312,6 +416,7 @@ for (const { operation, status, cleanup } of [
 ]) {
   test(`Render SDK adapter handles ${operation} failure in a ${status} sandbox`, async (t) => {
     const commands: string[] = [];
+    let tokens = 0;
     t.mock.method(globalThis, "fetch", async (input: Request | string | URL, init?: RequestInit) => {
       const request = new Request(input, init);
       const path = new URL(request.url).pathname;
@@ -322,11 +427,12 @@ for (const { operation, status, cleanup } of [
           : Response.json({ uri: "https://sandbox.example/files", method: "PUT", token: "file-token" });
       if (path === "/files") return new Response(null, { status: 204 });
       if (path.endsWith("/runs/stream/token")) {
-        commands.push(((await request.json()) as { command: string }).command);
-        if (operation === "exec" && commands.length === 1)
+        tokens++;
+        if (operation === "exec" && tokens === 1)
           return Response.json({ message: "sandbox is not ready" }, { status: 404 });
         return Response.json({ uri: "https://sandbox.example/stream", method: "POST", token: "t", executionId: "exe" });
       }
+      if (path === "/stream") commands.push(((await request.json()) as { command: string }).command);
       return new Response('event: exit\ndata: {"exit_code":0}\n\n', {
         headers: { "content-type": "text/event-stream" },
       });
@@ -342,8 +448,9 @@ for (const { operation, status, cleanup } of [
       }
       return true;
     });
-    assert.equal(commands.length, Number(operation === "exec") + Number(cleanup));
-    if (cleanup) assert.match(commands.at(-1)!, /^rm -f '/);
+    assert.equal(tokens, Number(operation === "exec") + Number(cleanup));
+    assert.equal(commands.length, Number(cleanup));
+    if (cleanup) assert.match(commands[0]!, /^rm -f '/);
   });
 }
 
@@ -394,9 +501,9 @@ test(
       throw new Error(`Unexpected ${request.method} ${path}`);
     });
     const client = createSdkRenderClient({ apiKey: "secret", workspaceId: "tea-test" });
-    await assert.rejects(client.create(), { name: "TimeoutError" });
+    await assert.rejects(client.create({ lifetimeSec: 86400 }), { name: "TimeoutError" });
     await cleaned.sandbox.promise;
-    await assert.rejects(client.createSnapshot("sbx-test", "qm-test"), { name: "TimeoutError" });
+    await assert.rejects(client.createSnapshot("sbx-test", "qm-test", "runtime"), { name: "TimeoutError" });
     await cleaned.checkpoint.promise;
     assert.deepEqual(deletes, ["available"]);
   },
@@ -413,16 +520,31 @@ test("Render SDK adapter treats only HTTP 404 as a missing sandbox", async (t) =
   await assert.rejects(client.terminate("sbx-test"), /unavailable/);
 });
 
+test("Render SDK adapter aborts stalled sandbox and checkpoint reads on timeout", async (t) => {
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, "timeout", (ms: number) => timeout(ms === 30_000 ? 20 : ms));
+  const signals: AbortSignal[] = [];
+  t.mock.method(globalThis, "fetch", (input: Request | string | URL, init?: RequestInit) => {
+    signals.push(new Request(input, init).signal);
+    return new Promise<Response>(() => undefined);
+  });
+  const client = createSdkRenderClient({ apiKey: "secret", workspaceId: "tea-test" });
+  const ref = { id: "snp-test", sandboxGroupId: "sbg-test", status: "available" as const };
+  await assert.rejects(client.get("sbx-test"), { name: "TimeoutError" });
+  await assert.rejects(client.getSnapshot(ref), { name: "TimeoutError" });
+  assert.ok(signals.length === 2 && signals.every((s) => s.aborted));
+});
+
 test("Render SDK adapter rejects truncated streams and removes the uploaded script", async (t) => {
   const sent = fakeStream(t, 'event: output\ndata: {"stream":"stdout","data":"partial"}\n\n');
   const client = createSdkRenderClient({ apiKey: "secret", workspaceId: "tea-test" });
   await assert.rejects(client.runScript("sbx-test", "side effect", 10), /terminal event/);
   const commands = sent
-    .filter((request) => request.path.endsWith("/runs/stream/token"))
+    .filter((request) => request.path === "/stream")
     .map((request) => (JSON.parse(request.body) as { command: string }).command);
   assert.equal(commands.length, 2);
   assert.match(commands[0]!, SPOOLED);
-  assert.equal(commands[1], `rm -f ${commands[0]!.slice(commands[0]!.indexOf("'"))}`);
+  assert.equal(commands[1], `rm -f '${SPOOLED.exec(commands[0]!)![2]}'`);
 });
 
 test("Render SDK adapter keeps scripts and secrets out of run token requests and runs scripts past the argument limit", async (t) => {
@@ -430,7 +552,7 @@ test("Render SDK adapter keeps scripts and secrets out of run token requests and
   t.after(() => fake.cleanup());
   const http = serveFakeRenderApi(t, fake);
   const client = createSdkRenderClient({ apiKey: "secret", workspaceId: "tea-test" });
-  const { id } = await client.create();
+  const { id } = await client.create({ lifetimeSec: 86400 });
   const secret = "turn-secret-value-4711";
   const payload = "x".repeat(200 * 1024);
   const result = await client.runScript(
@@ -445,8 +567,8 @@ test("Render SDK adapter keeps scripts and secrets out of run token requests and
     assert.equal(request.body.includes(secret), false);
     assert.equal(request.body.includes(payload.slice(0, 64)), false);
   }
-  assert.match((JSON.parse(runs[0]!.body) as { command: string }).command, SPOOLED);
-  assert.ok(http.proxyCommands.every((command) => command.length < 200 && !command.includes(secret)));
+  assert.match(http.proxyCommands[0]!, SPOOLED);
+  assert.ok(http.proxyCommands.every((command) => command.length < 400 && !command.includes(secret)));
   assert.equal(http.uploads.length, 1);
   assert.ok(http.uploads[0]!.path.startsWith(`${RENDER_SCRIPT_DIR}/`));
   const spoolDir = join(fake.home(id), RENDER_SCRIPT_DIR);
@@ -458,7 +580,7 @@ test("Render SDK adapter removes scripts that an earlier run left behind", async
   t.after(() => fake.cleanup());
   serveFakeRenderApi(t, fake);
   const client = createSdkRenderClient({ apiKey: "secret", workspaceId: "tea-test" });
-  const { id } = await client.create();
+  const { id } = await client.create({ lifetimeSec: 86400 });
   const spoolDir = join(fake.home(id), RENDER_SCRIPT_DIR);
   mkdirSync(spoolDir, { recursive: true });
   const stale = join(spoolDir, "00000000-0000-0000-0000-000000000000.sh");
@@ -473,6 +595,7 @@ test("Render SDK adapter removes scripts that an earlier run left behind", async
 
 test("Render SDK adapter bounds a stalled run token request by the script deadline and a short cleanup", async (t) => {
   const commands: string[] = [];
+  let tokens = 0;
   t.mock.method(globalThis, "fetch", async (input: Request | string | URL, init?: RequestInit) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
@@ -480,19 +603,20 @@ test("Render SDK adapter bounds a stalled run token request by the script deadli
       return Response.json({ uri: "https://sandbox.example/files", method: "PUT", token: "file-token" });
     if (url.pathname === "/files") return new Response(null, { status: 204 });
     if (url.pathname.endsWith("/runs/stream/token")) {
-      commands.push(((await request.json()) as { command: string }).command);
-      if (commands.length === 1) return new Promise<Response>(() => undefined);
+      tokens++;
+      if (tokens === 1) return new Promise<Response>(() => undefined);
       return Response.json({ uri: "https://sandbox.example/stream", method: "POST", token: "t", executionId: "exe" });
     }
+    commands.push(((await request.json()) as { command: string }).command);
     return new Response('event: exit\ndata: {"exit_code":0}\n\n', { headers: { "content-type": "text/event-stream" } });
   });
   const client = createSdkRenderClient({ apiKey: "secret", workspaceId: "tea-test" });
   const started = Date.now();
   await assert.rejects(client.runScript("sbx-test", "sleep 60", 1));
-  assert.ok(Date.now() - started < 5_000);
-  assert.equal(commands.length, 2);
-  assert.match(commands[0]!, SPOOLED);
-  assert.match(commands[1]!, /^rm -f '/);
+  assert.ok(Date.now() - started < 15_000);
+  assert.equal(tokens, 2);
+  assert.equal(commands.length, 1);
+  assert.match(commands[0]!, /^rm -f '/);
 });
 
 test("Render SDK adapter removes an uploaded script when the run cannot start", async (t) => {
@@ -505,7 +629,7 @@ test("Render SDK adapter removes an uploaded script when the run cannot start", 
     return Response.json({ message: "unavailable" }, { status: 503 });
   });
   const client = createSdkRenderClient({ apiKey: "secret", workspaceId: "tea-test" });
-  const { id } = await client.create();
+  const { id } = await client.create({ lifetimeSec: 86400 });
   await assert.rejects(client.runScript(id, "export QM_TURN_TOKEN='never-run'; echo ran", 30), /unavailable/);
   assert.equal(http.uploads.length, 1);
   assert.deepEqual(http.proxyCommands, [`rm -f '${http.uploads[0]!.path}'`]);
@@ -522,7 +646,6 @@ test("Render SDK adapter preserves missing checkpoint details and accepts deleti
     id: "snp-gone",
     sandboxGroupId: "sbg-test",
     status: "available" as const,
-    expiresAtMs: Date.now(),
   };
   await assert.rejects(client.getSnapshot(checkpoint), (error: unknown) => {
     assert.ok(error instanceof SandboxSnapshotNotFoundError);

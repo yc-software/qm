@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runSandboxBuild, type SandboxBuildOpts } from "../src/commands/sandbox.ts";
 import type { QmConfig } from "../src/config.ts";
+import { captureOutput } from "./console-capture.ts";
 
 const CONFIG: QmConfig = {
   contract: 1,
@@ -37,18 +38,10 @@ function tool(sb: string, id: string, descriptor: object, withExe = true): void 
 }
 
 function dryRun(opts: Omit<SandboxBuildOpts, "dryRun" | "config"> & { config?: QmConfig }): string {
-  const lines: string[] = [];
-  const log = console.log,
-    warn = console.warn;
-  console.log = (...a: unknown[]): void => void lines.push(a.join(" "));
-  console.warn = (...a: unknown[]): void => void lines.push(a.join(" "));
-  try {
-    runSandboxBuild({ ...opts, config: opts.config ?? CONFIG, dryRun: true });
-  } finally {
-    console.log = log;
-    console.warn = warn;
-  }
-  return lines.join("\n").replace(/\x1b\[[0-9;]*m/g, "");
+  return captureOutput(() => runSandboxBuild({ ...opts, config: opts.config ?? CONFIG, dryRun: true })).replace(
+    /\x1b\[[0-9;]*m/g,
+    "",
+  );
 }
 
 test("generates a Dockerfile that COPYs each tool executable onto PATH + bakes the presence check", () => {

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { promisify } from "node:util";
 import assert from "node:assert/strict";
 import { chmod, chown, mkdtemp, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises";
@@ -8,18 +9,15 @@ import { connect, type AddressInfo } from "node:net";
 import { mock, test, type TestContext } from "node:test";
 import { createApp } from "../src/api/app.ts";
 import { createServer } from "../src/api/server.ts";
-import { createDeployStore, type Deployment } from "../src/deploy/deploy-store.ts";
+import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
 import {
   createRenderDeployArtifacts,
   type StoredRenderDeployCredential,
 } from "../src/deploy/render-deploy-artifacts.ts";
-import { createMemoryMap } from "../src/persistence/durable-map.ts";
 import type { DeployGitArchive } from "../src/deploy/deploy-git-store.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
-import { createDirectoryStore } from "../src/directory/directory-store.ts";
-import { createMemorySessionStore } from "../src/sessions/memory-session-store.ts";
 import { verifyDeployGitAccess } from "../src/deploy/access-token.ts";
 import { renderGatewayToken } from "../src/deploy/render-deploy-provider.ts";
 import { scopeId } from "../src/types.ts";
@@ -27,6 +25,12 @@ import { createServer as createHttpServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { Duplex } from "node:stream";
 import { singleProcessDeps } from "./support/single-process.ts";
+import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
+import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
+import { testDeployBackings, testMap, testDatabaseUrl } from "./support/test-database.ts";
+import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
+import { freePort } from "../scripts/dev/lib/proc.ts";
+import { testCore } from "./support/build-app.ts";
 
 const runner = new URL(process.env.QM_RENDER_RUNNER_MODULE ?? "../deploy/render-runner/start.mjs", import.meta.url);
 const sqliteBackupStop = mock.fn(async () => {});
@@ -42,11 +46,18 @@ const signingSecret = "render-runner-secret".repeat(3);
 async function fixture(t: TestContext, appSource?: string, entrypoint = "node app.cjs") {
   const root = await mkdtemp(join(tmpdir(), "qm-render-runner-"));
   await chmod(root, 0o755);
-  const deployments = createMemoryMap<Deployment>();
-  const archiveStore = createMemoryMap<DeployGitArchive>();
-  const credentials = createMemoryMap<StoredRenderDeployCredential>();
+  const backings = testDeployBackings();
+  const { deployments: publishedApps, drafts } = backings;
+  const archiveStore = testMap<DeployGitArchive>();
+  const credentials = testMap<StoredRenderDeployCredential>();
   const gitDir = join(root, "writer");
-  const deployStore = createDeployStore({ deployments, git: { repoRoot: gitDir, archiveStore } });
+  const deployStore = createDeployStore({
+    deployments: publishedApps,
+    drafts,
+    thumbnails: backings.thumbnails,
+    git: { repoRoot: gitDir, archiveStore },
+    pg: backings.pg,
+  });
   const d = await deployStore.create({
     ownerScopeId: scopeId("personal", "U1"),
     createdBy: "U1",
@@ -80,30 +91,41 @@ bypass.listen(Number(process.env.QM_QA_GATEWAY_PORT), "0.0.0.0");`,
     store: credentials,
     deployStore,
   });
-  const readerStore = createDeployStore({ deployments, git: { repoRoot: join(root, "reader"), archiveStore } });
-  const acl = createAclStore();
+  const readerStore = createDeployStore({
+    deployments: publishedApps,
+    drafts,
+    thumbnails: backings.thumbnails,
+    git: { repoRoot: join(root, "reader"), archiveStore },
+    pg: backings.pg,
+  });
+  const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
   const deploy = createDeployService({
     ...singleProcessDeps(),
     deployStore: readerStore,
     provider: {
       profile: { managedScaleToZero: false },
       apply: async () => ({ host: "unused", port: 8080 }),
-      destroy: async (deployment) => artifacts.revoke(deployment.id),
+      destroy: async (publishedApp) => artifacts.revoke(publishedApp.id),
     },
     deployDir: join(root, "deploy"),
     acl,
     auditLog: { record() {}, events: async () => [], tail: async () => [] },
   });
-  const identity = createIdentityService();
+  const identity = createIdentityService(testMap(), { externalMembers: testMap() });
   const app = createApp({
     deploy,
-    deploymentGitPrincipals: artifacts,
+    appGitPrincipals: artifacts,
     acl,
     identity,
-    directory: createDirectoryStore(),
-    sessions: createMemorySessionStore(),
+    directory: createPostgresDirectoryStore(testDatabaseUrl()),
+    sessions: createPostgresSessionStore(backings.databaseUrl),
   } as unknown as Parameters<typeof createApp>[0]);
-  const server = createServer(app, { signingSecret, identity });
+  const server = createServer(app, {
+    ...testCore(),
+    replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+    signingSecret,
+    identity,
+  });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", resolve);
@@ -114,14 +136,6 @@ bypass.listen(Number(process.env.QM_QA_GATEWAY_PORT), "0.0.0.0");`,
     await rm(root, { recursive: true, force: true });
   });
   return { root, base, d, deployStore, deploy, artifacts, credentials, gitDir, app };
-}
-
-async function port() {
-  const server = createHttpServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = (server.address() as AddressInfo).port;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
 }
 
 async function runUntilReadyThenExit(input: {
@@ -200,8 +214,8 @@ async function startApp(
   );
   await chmod(manifestPath, 0o600);
   await beforeStart?.(manifestPath);
-  const gatewayPort = await port();
-  const appPort = await port();
+  const gatewayPort = await freePort();
+  const appPort = await freePort();
   const running: Promise<number> = runRenderApp({
     manifestPath,
     appDir: join(f.root, "app"),
@@ -226,22 +240,15 @@ async function startApp(
       headers: { "x-qm-render-app-token": renderGatewayToken("a".repeat(43), Date.now() + 60_000) },
       signal: AbortSignal.timeout(5_000),
     });
-  await Promise.race([
-    running.then((code) => {
-      throw new Error(`Runner exited with ${code}`);
-    }),
-    (async () => {
-      const deadline = Date.now() + 30_000;
-      while (Date.now() < deadline) {
-        const response = await request("/__qm_ready").catch(() => null);
-        await response?.body?.cancel();
-        if (response?.status === 204) return;
-        await delay(25);
-      }
-      throw new Error("Runner did not become ready");
-    })(),
-  ]);
-  return { request, running, appPort, appDir: join(f.root, "app") };
+  const deadline = Date.now() + 30_000;
+  while (!finished && Date.now() < deadline) {
+    const response = await request("/__qm_ready").catch(() => null);
+    await response?.body?.cancel();
+    if (response?.status === 204) return { request, running, appPort, appDir: join(f.root, "app") };
+    await delay(25);
+  }
+  if (finished) throw new Error(`Runner exited with ${await running}`);
+  throw new Error("Runner did not become ready");
 }
 
 test(
@@ -253,8 +260,8 @@ test(
     const manifest = { ...(await f.artifacts.prepare(f.d, v1)), readinessNonce: "n".repeat(43) };
     const manifestPath = join(f.root, "artifact.json");
     const appDir = join(f.root, "app");
-    const gatewayPort = await port();
-    const appPort = await port();
+    const gatewayPort = await freePort();
+    const appPort = await freePort();
     await writeFile(manifestPath, JSON.stringify(manifest));
     await chmod(manifestPath, 0o600);
     await f.deployStore.addVersion(f.d.id, {
@@ -321,15 +328,15 @@ test("Render runner credentials deny forgery, cross-app fetches, and Git writes"
   assert.equal((await request(`${manifest.url}/git-receive-pack`, manifest.token, "POST")).status, 403);
   const access = await verifyDeployGitAccess(signingSecret, manifest.token, Date.now() + 10 * 365 * 24 * 60 * 60_000);
   assert.equal(access?.permission, "read");
-  assert.equal(await f.app.authorizesDeploymentGitAccess(f.d.id, access!.principalId!, "write"), false);
-  assert.equal(await f.app.authorizesDeploymentGitAccess(f.d.id, "render-deploy:forged", "read"), false);
+  assert.equal(await f.app.authorizesAppGitAccess(f.d.id, access!.principalId!, "write"), false);
+  assert.equal(await f.app.authorizesAppGitAccess(f.d.id, "render-deploy:forged", "read"), false);
 });
 
 test("Archiving revokes a runner credential and restoration creates a new one", async (t) => {
   const f = await fixture(t);
   const version = f.d.versions[0]!;
   const manifest = await f.artifacts.prepare(f.d, version);
-  await f.deploy.archiveDeployment(f.d.id);
+  await f.deploy.archiveApp(f.d.id);
   assert.equal((await f.deployStore.get(f.d.id))!.status, "archived");
   const url = `${manifest.url}/info/refs?service=git-upload-pack`;
   assert.equal((await fetch(url, { headers: { authorization: `Bearer ${manifest.token}` } })).status, 403);
@@ -379,8 +386,8 @@ test("Render runner reports both app startup and backup shutdown failures", asyn
     runRenderApp({
       manifestPath,
       appDir: join(f.root, "app"),
-      gatewayPort: await port(),
-      appPort: await port(),
+      gatewayPort: await freePort(),
+      appPort: await freePort(),
       env: { ...process.env, QM_RENDER_APP_TOKEN: "a".repeat(43) },
     }),
     (error: unknown) => {

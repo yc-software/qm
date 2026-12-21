@@ -1,29 +1,223 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ClientCredentialsProvider } from "@modelcontextprotocol/sdk/client/auth-extensions.js";
+import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { swallowAs } from "../util/errors.ts";
+import { OAuthError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { McpError, type CallToolResult, type Implementation } from "@modelcontextprotocol/sdk/types.js";
+import { LRUCache } from "lru-cache";
+import { z } from "zod";
+import { boundedResponse } from "../util/bytes.ts";
+import { reportFailure, swallowAs } from "../util/errors.ts";
+import { publicFetch, type AddressFetch } from "../util/network.ts";
+import { trimTrailingSlashes } from "../util/text.ts";
 
-const MAX_TOOLS = 64;
+const MAX_TOOLS = 5_000;
+const LISTING_TTL_MS = 60_000;
+const LISTING_CACHE_MAX = 1_000;
 const CALL_TIMEOUT_MS = 300_000;
+const OAUTH_DENIALS: ReadonlySet<string> = new Set([
+  "invalid_client",
+  "invalid_grant",
+  "unauthorized_client",
+  "invalid_token",
+  "insufficient_scope",
+  "access_denied",
+]);
+
+export class McpCallError extends Error {
+  readonly status: number | undefined;
+  readonly code: string | undefined;
+  readonly unsent: boolean;
+  readonly warnings: string[];
+  readonly result: CallToolResult | undefined;
+  constructor(
+    message: string,
+    detail: {
+      status?: number;
+      code?: string;
+      unsent?: boolean;
+      warnings?: string[];
+      result?: CallToolResult;
+      cause?: unknown;
+    },
+  ) {
+    super(message, { cause: detail.cause });
+    this.status = detail.status;
+    this.code = detail.code;
+    this.unsent = detail.unsent ?? false;
+    this.warnings = detail.warnings ?? [];
+    this.result = detail.result;
+  }
+}
 
 export function mcpResultText(result: CallToolResult): string {
-  return result.content
+  const text = result.content
     .flatMap((c) => (c.type === "text" ? [c.text] : []))
     .join("\n")
     .trim();
+  return text || (result.structuredContent == null ? "" : JSON.stringify(result.structuredContent));
 }
 
-interface McpRemoteTool {
+export function metaWarnings(result: CallToolResult): string[] {
+  const warnings: unknown[] = Array.isArray(result._meta?.warnings) ? result._meta.warnings : [];
+  return warnings.map((warning) => `warning: ${JSON.stringify(warning)}`);
+}
+
+export interface McpEnvelope {
+  code?: string;
+  status?: string;
+}
+
+export const providerCode = (value: unknown): string | undefined =>
+  typeof value === "string" && /^[\w.:-]{1,64}$/.test(value) ? value : undefined;
+
+function envelopeOf(value: unknown): McpEnvelope {
+  if (!value || typeof value !== "object") return {};
+  const { code, status, error } = value as { code?: unknown; status?: unknown; error?: { code?: unknown } };
+  const nested = error && typeof error === "object" ? error.code : undefined;
+  const found = providerCode(typeof code === "string" ? code : nested);
+  return {
+    ...(found ? { code: found } : {}),
+    ...(typeof status === "string" ? { status } : {}),
+  };
+}
+
+export const mcpEnvelope = (result: CallToolResult): McpEnvelope => envelopeOf(result.structuredContent);
+
+function jsonOf(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function errorCode(result: CallToolResult): string | undefined {
+  return [result.structuredContent, ...result.content.map((c) => (c.type === "text" ? jsonOf(c.text) : undefined))]
+    .map((value) => envelopeOf(value).code)
+    .find((code) => code !== undefined);
+}
+
+function httpStatus(error: unknown): number | undefined {
+  if (error instanceof StreamableHTTPError && (error.code ?? 0) > 0) return error.code;
+  if (error instanceof UnauthorizedError) return 401;
+  if (error instanceof OAuthError && OAUTH_DENIALS.has(error.errorCode)) return 401;
+  return undefined;
+}
+
+export interface McpRemoteTool {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
   annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
 }
 
-export interface McpListing {
-  tools: McpRemoteTool[];
+export interface McpServerText {
   about?: string;
+  instructions?: string;
+}
+
+export interface McpListing extends McpServerText {
+  tools: McpRemoteTool[];
+}
+
+function serverText(client: Client): McpServerText {
+  const about = client.getServerVersion()?.description?.trim();
+  const instructions = client.getInstructions()?.trim();
+  return { ...(about ? { about } : {}), ...(instructions ? { instructions } : {}) };
+}
+
+interface ToolListing<T> {
+  label: string;
+  list(): Promise<T>;
+}
+
+export type ToolListings<T extends object = McpRemoteTool[]> = LRUCache<string, T, ToolListing<T>>;
+
+export function failedListings(): LRUCache<string, true> {
+  return new LRUCache<string, true>({ max: LISTING_CACHE_MAX, ttl: LISTING_TTL_MS });
+}
+
+export function toolListings<T extends object = McpRemoteTool[]>(): ToolListings<T> {
+  return new LRUCache<string, T, ToolListing<T>>({
+    max: LISTING_CACHE_MAX,
+    ttl: LISTING_TTL_MS,
+    allowStale: true,
+    ignoreFetchAbort: true,
+    noDeleteOnFetchRejection: true,
+    fetchMethod: (_key, _stale, { context, options }) =>
+      context.list().catch((error: unknown) => {
+        if (options.allowStale) reportFailure(context.label, error);
+        throw error;
+      }),
+  });
+}
+
+const skillsPageSchema = z.object({
+  skills: z.array(
+    z.object({
+      uri: z.string(),
+      frontmatter: z.object({ name: z.string() }),
+      resources: z.union([
+        z.literal("dynamic"),
+        z.array(z.object({ uri: z.string(), digest: z.string(), size: z.number() })),
+      ]),
+    }),
+  ),
+  nextCursor: z.string().optional(),
+});
+
+export interface McpSkillEntry {
+  uri: string;
+  name: string;
+  digest: string;
+  size: number;
+}
+
+export interface McpSkill extends McpSkillEntry {
+  text: string;
+}
+
+interface McpSkillLimits {
+  maxFiles: number;
+  maxTotalBytes: number;
+}
+
+async function listSkillEntries(client: Client, limits: McpSkillLimits, signal: AbortSignal): Promise<McpSkillEntry[]> {
+  const entries: McpSkillEntry[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await client.request(
+      { method: "skills/list", params: cursor === undefined ? {} : { cursor } },
+      skillsPageSchema,
+      { signal },
+    );
+    for (const skill of page.skills) {
+      const file = Array.isArray(skill.resources) ? skill.resources.find((r) => r.uri === skill.uri) : undefined;
+      if (!file)
+        throw new Error(`mcp skills/list gave ${skill.uri} no digest for its SKILL.md, so it cannot be verified`);
+      entries.push({ uri: skill.uri, name: skill.frontmatter.name, digest: file.digest, size: file.size });
+    }
+    if (entries.length > limits.maxFiles) throw new Error(`mcp skills/list lists more than ${limits.maxFiles} skills`);
+    cursor = page.nextCursor;
+  } while (cursor);
+  const totalBytes = entries.reduce((sum, entry) => sum + entry.size, 0);
+  if (totalBytes > limits.maxTotalBytes)
+    throw new Error(`mcp skills/list lists ${totalBytes} bytes of skills, over ${limits.maxTotalBytes}`);
+  return entries;
+}
+
+async function readSkillEntries(client: Client, entries: McpSkillEntry[], signal: AbortSignal): Promise<McpSkill[]> {
+  const skills: McpSkill[] = [];
+  for (const entry of entries) {
+    const { contents } = await client.readResource({ uri: entry.uri }, { signal });
+    const file = contents.find((content) => content.uri === entry.uri && "text" in content);
+    if (!file || !("text" in file)) throw new Error(`mcp resources/read returned no text for ${entry.uri}`);
+    if (Buffer.byteLength(file.text, "utf8") !== entry.size)
+      throw new Error(`mcp resources/read returned ${entry.uri} at a size other than its listed ${entry.size} bytes`);
+    skills.push({ ...entry, text: file.text });
+  }
+  return skills;
 }
 
 export type McpAuth =
@@ -31,15 +225,49 @@ export type McpAuth =
   | { mode: "bearer"; token: string }
   | { mode: "client-credentials"; clientId: string; clientSecret: string };
 
+export type McpCallResult = CallToolResult & { toolsChanged?: true };
+
 export interface McpClient {
-  listTools(opts?: { headers?: Record<string, string>; maxTools?: number }): Promise<McpListing>;
-  callTool(name: string, args: Record<string, unknown>, headers?: Record<string, string>): Promise<CallToolResult>;
+  listTools(opts?: { headers?: Record<string, string>; signal?: AbortSignal }): Promise<McpListing>;
+  callTool(
+    name: string,
+    args: Record<string, unknown>,
+    headers?: Record<string, string>,
+    signal?: AbortSignal,
+  ): Promise<McpCallResult>;
 }
 
-export function createMcpClient(opts: { url: string; auth: McpAuth }): McpClient {
-  const trimmed = opts.url.replace(/\/+$/g, "");
+type McpToolCall = (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<CallToolResult>;
+
+export interface McpToolSession {
+  callTools<T>(work: (call: McpToolCall) => Promise<T>, signal?: AbortSignal): Promise<T>;
+}
+
+function toolError(name: string, result: CallToolResult): McpCallError {
+  const code = errorCode(result);
+  return new McpCallError(`mcp tool ${name} error: ${mcpResultText(result) || "(no detail)"}`, {
+    ...(code ? { code } : {}),
+    warnings: metaWarnings(result),
+    result,
+  });
+}
+
+export interface McpSkillClient {
+  listSkills(limits: McpSkillLimits): Promise<McpSkillEntry[]>;
+  readSkills(limits: McpSkillLimits): Promise<McpSkill[]>;
+}
+
+export function createMcpClient(opts: {
+  url: string;
+  auth: McpAuth;
+  fetch?: AddressFetch;
+  maxResponseBytes?: number;
+  checkServer?: (info?: Implementation) => void;
+}): McpClient & McpSkillClient & McpToolSession {
+  const trimmed = trimTrailingSlashes(opts.url);
   const endpoint = new URL(new URL(trimmed).pathname === "/" ? `${trimmed}/mcp` : trimmed);
-  const { auth } = opts;
+  const { auth, maxResponseBytes } = opts;
+  const fetchFn = opts.fetch ?? publicFetch;
   const authProvider =
     auth.mode === "client-credentials"
       ? new ClientCredentialsProvider({
@@ -51,25 +279,70 @@ export function createMcpClient(opts: { url: string; auth: McpAuth }): McpClient
 
   async function session<T>(
     op: string,
-    work: (client: Client) => Promise<T>,
+    work: (client: Client, signal: AbortSignal) => Promise<T>,
     extraHeaders: Record<string, string> = {},
+    signal?: AbortSignal,
+    onToolsChanged?: () => void,
   ): Promise<T> {
     const headers = { ...extraHeaders, ...(auth.mode === "bearer" ? { authorization: `Bearer ${auth.token}` } : {}) };
+    const overflow = new AbortController();
+    const stop = signal ? AbortSignal.any([signal, overflow.signal]) : overflow.signal;
+    let detached = false;
     const transport = new StreamableHTTPClientTransport(endpoint, {
       ...(authProvider ? { authProvider } : {}),
       ...(Object.keys(headers).length ? { requestInit: { headers } } : {}),
-      fetch: (url, init) => fetch(url, { ...init, redirect: "error" }),
+      fetch: async (url, init) => {
+        const target = new URL(url);
+        if (endpoint.protocol === "https:" && target.protocol !== "https:")
+          throw new Error(
+            `${endpoint.origin} sent QM to ${target.origin}, and an https server's requests stay on https`,
+          );
+        const response = await fetchFn(url, {
+          ...init,
+          redirect: "error",
+          signal: AbortSignal.any(
+            [init?.signal, detached ? AbortSignal.timeout(CALL_TIMEOUT_MS) : stop].filter((s): s is AbortSignal => !!s),
+          ),
+        });
+        if (maxResponseBytes === undefined) return response;
+        return boundedResponse(response, maxResponseBytes, () => {
+          const error = new Error(`${new URL(url).origin} sent a response larger than ${maxResponseBytes} bytes`);
+          overflow.abort(error);
+          return error;
+        });
+      },
     });
-    const client = new Client({ name: "qm", version: "1.0.0" });
+    const client = new Client(
+      { name: "qm", version: "1.0.0" },
+      onToolsChanged
+        ? { listChanged: { tools: { autoRefresh: false, debounceMs: 0, onChanged: onToolsChanged } } }
+        : undefined,
+    );
+    let opened = false;
     try {
-      await client.connect(transport);
-      return await work(client);
+      await client.connect(transport, { signal: stop });
+      opts.checkServer?.(client.getServerVersion());
+      opened = true;
+      return await work(client, stop);
     } catch (e) {
-      const status = e instanceof StreamableHTTPError && (e.code ?? 0) > 0 ? ` (HTTP ${e.code})` : "";
-      throw new Error(`mcp ${op} failed${status}`, { cause: e });
+      if (e instanceof McpCallError) throw e;
+      const status = httpStatus(e);
+      const rpcCode = e instanceof McpError ? envelopeOf(e.data).code : undefined;
+      throw new McpCallError(`mcp ${op} failed${status ? ` (HTTP ${status})` : ""}`, {
+        ...(status ? { status } : {}),
+        ...(e instanceof OAuthError ? { code: e.errorCode } : {}),
+        ...(rpcCode ? { code: rpcCode } : {}),
+        ...(opened ? {} : { unsent: true }),
+        cause: e,
+      });
     } finally {
-      await transport.terminateSession().catch(swallowAs("mcp: end session", undefined));
-      await client.close();
+      detached = stop.aborted;
+      const end = async () => {
+        await transport.terminateSession().catch(swallowAs("mcp: end session", undefined));
+        await client.close();
+      };
+      if (detached) void end().catch(swallowAs("mcp: close", undefined));
+      else await end();
     }
   }
 
@@ -77,36 +350,73 @@ export function createMcpClient(opts: { url: string; auth: McpAuth }): McpClient
     listTools: (opts) =>
       session(
         "tools/list",
-        async (client) => {
+        async (client, signal) => {
           const tools: McpRemoteTool[] = [];
+          const cursors = new Set<string>();
           let cursor: string | undefined;
+          let bytes = 0;
           do {
-            const page = await client.listTools(cursor === undefined ? undefined : { cursor });
-            for (const t of page.tools)
-              tools.push({
+            const page = await client.listTools(cursor === undefined ? undefined : { cursor }, { signal });
+            for (const t of page.tools) {
+              const tool = {
                 name: t.name,
                 description: t.description ?? "",
                 inputSchema: t.inputSchema,
                 ...(t.annotations ? { annotations: t.annotations } : {}),
-              });
+              };
+              bytes += Buffer.byteLength(JSON.stringify(tool));
+              tools.push(tool);
+            }
+            if (maxResponseBytes !== undefined && bytes > maxResponseBytes)
+              throw new Error(`${endpoint.origin} listed tools larger than ${maxResponseBytes} bytes in all`);
             cursor = page.nextCursor;
-          } while (cursor && tools.length < (opts?.maxTools ?? MAX_TOOLS));
-          const about = (client.getServerVersion()?.description || client.getInstructions() || "").trim();
-          return {
-            tools: tools.slice(0, opts?.maxTools ?? MAX_TOOLS),
-            ...(about ? { about } : {}),
-          };
+            if (cursor && cursors.has(cursor))
+              throw new Error(`${endpoint.origin} sent the same tool list cursor twice`);
+            if (cursor) cursors.add(cursor);
+          } while (cursor && tools.length < MAX_TOOLS);
+          if (cursor || tools.length > MAX_TOOLS)
+            console.warn(
+              `[mcp] ${endpoint.origin} lists more than ${MAX_TOOLS} tools; QM keeps the first ${MAX_TOOLS}`,
+            );
+          return { tools: tools.slice(0, MAX_TOOLS), ...serverText(client) };
         },
         opts?.headers,
+        opts?.signal,
       ),
-    async callTool(name, args, headers) {
+    listSkills: (limits) => session("skills/list", (client, signal) => listSkillEntries(client, limits, signal)),
+    readSkills: (limits) =>
+      session("skills/list", async (client, signal) =>
+        readSkillEntries(client, await listSkillEntries(client, limits, signal), signal),
+      ),
+    async callTool(name, args, headers, signal) {
+      let toolsChanged = false;
       const result = (await session(
         "tools/call",
-        (client) => client.callTool({ name, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS }),
+        (client, stop) =>
+          client.callTool({ name, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS, signal: stop }),
         headers,
+        signal,
+        () => {
+          toolsChanged = true;
+        },
       )) as CallToolResult;
-      if (result.isError) throw new Error(`mcp tool ${name} error: ${mcpResultText(result) || "(no detail)"}`);
-      return result;
+      if (result.isError) throw toolError(name, result);
+      return toolsChanged ? { ...result, toolsChanged: true } : result;
     },
+    callTools: (work, signal) =>
+      session(
+        "tools/call",
+        (client, stop) =>
+          work(async (name, args, callSignal) => {
+            const result = (await client.callTool({ name, arguments: args }, undefined, {
+              timeout: CALL_TIMEOUT_MS,
+              signal: callSignal ? AbortSignal.any([stop, callSignal]) : stop,
+            })) as CallToolResult;
+            if (result.isError) throw toolError(name, result);
+            return result;
+          }),
+        undefined,
+        signal,
+      ),
   };
 }

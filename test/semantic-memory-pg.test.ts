@@ -5,7 +5,9 @@ import pg from "pg";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
 import { createPostgresVectorStore, type MemoryVectorStore } from "../src/memory/postgres-vector-store.ts";
 import { createSemanticMemoryService } from "../src/memory/semantic-recall.ts";
-import { factHash, type MemoryFact } from "../src/memory/facts.ts";
+import type { MemoryFact } from "../src/memory/facts.ts";
+import { hashId } from "../src/util/crypto.ts";
+import { personalScope } from "../src/types.ts";
 
 const url = process.env.DATABASE_URL;
 const ids = (facts: readonly MemoryFact[]) => facts.map((fact) => fact.id);
@@ -16,7 +18,9 @@ const write = (
   model = "test-v1",
   vector: (fact: MemoryFact) => number[] = () => [1, 0],
 ) =>
-  store.put(facts.map((fact) => ({ scope, model, factId: fact.id, hash: factHash(fact.text), vector: vector(fact) })));
+  store.put(
+    facts.map((fact) => ({ scope, model, factId: fact.id, hash: hashId([fact.text], 64), vector: vector(fact) })),
+  );
 
 test(
   "Postgres native cosine persists across instances and treats edited/deleted facts as unindexed/gone",
@@ -29,7 +33,7 @@ test(
     await base.capture(scope, ["original browser preference"], Date.now());
     const facts = await base.facts!(scope);
     await write(index, scope, facts);
-    const search = () => index.search({ scope, model: "test-v1", vector: [1, 0], ids: ids(facts) });
+    const search = () => index.search({ scope, model: "test-v1", vector: [1, 0], ids: ids(facts), limit: 10 });
     assert.equal((await search())[0]!.factId, facts[0]!.id);
     const secondIndex = createPostgresVectorStore(url!);
     t.after(() => secondIndex.close());
@@ -62,6 +66,7 @@ test(
       model: "test-v1",
       vector: [1, 0],
       ids: ids(revised),
+      limit: 10,
       minSimilarity: 0.9,
     });
     assert.deepEqual(
@@ -70,10 +75,13 @@ test(
     );
     assert.ok(Math.abs(unindexed[0]!.score - 0.2) < 1e-9);
     await write(index, scope, revised);
-    assert.equal((await index.search({ scope, model: "test-v1", vector: [1, 0], ids: ids(revised) }))[0]!.score, 1);
+    assert.equal(
+      (await index.search({ scope, model: "test-v1", vector: [1, 0], ids: ids(revised), limit: 10 }))[0]!.score,
+      1,
+    );
     await base.delete!(scope, [facts[0]!.id]);
     assert.deepEqual(await search(), []);
-    assert.deepEqual(await index.search({ scope, model: "test-v1", vector: [1, 0], ids: ids(revised) }), []);
+    assert.deepEqual(await index.search({ scope, model: "test-v1", vector: [1, 0], ids: ids(revised), limit: 10 }), []);
     assert.deepEqual(await memory.recall(scope, { query: "verify" }), []);
     assert.ok(!(await index.missing("test-v1", 256)).some((row) => row.factId === facts[0]!.id));
   },
@@ -88,11 +96,11 @@ test("native cosine returns one stable ranking and excludes other scopes/models"
   const facts = await base.facts!(scope);
   await write(index, scope, facts, "rank-model", () => [3, 4]);
   await write(index, scope, facts, "other-model", () => [1, 0]);
-  await write(index, "personal:other", facts, "rank-model", () => [1, 0]);
-  const ranked = await index.search({ scope, model: "rank-model", vector: [2, 0], ids: ids(facts) });
+  await write(index, personalScope("other"), facts, "rank-model", () => [1, 0]);
+  const ranked = await index.search({ scope, model: "rank-model", vector: [2, 0], ids: ids(facts), limit: 10 });
   assert.ok(ranked.every((row) => Math.abs(row.score - 0.6) < 1e-6));
   assert.deepEqual(
-    await index.search({ scope, model: "rank-model", vector: [2, 0], ids: ids(facts), minSimilarity: 0.9 }),
+    await index.search({ scope, model: "rank-model", vector: [2, 0], ids: ids(facts), limit: 10, minSimilarity: 0.9 }),
     [],
   );
   assert.deepEqual(
@@ -111,7 +119,7 @@ test("model and dimension drift fall back until reindexed", { skip: !url }, asyn
   const wide = [1, 0, 0];
   await write(index, scope, facts, "wide-model", () => wide);
   const unindexedScore = async (model: string, vector: number[]) => {
-    const rows = await index.search({ scope, model, vector, ids: ids(facts) });
+    const rows = await index.search({ scope, model, vector, ids: ids(facts), limit: 10 });
     return rows.length === 1 && Math.abs(rows[0]!.score - 0.2) < 1e-9;
   };
   assert.ok(await unindexedScore("wide-model", [1, 0]));
@@ -125,9 +133,14 @@ test("model and dimension drift fall back until reindexed", { skip: !url }, asyn
     !(await index.missing("wide-model", 256, 2, undefined, facts[0]!.id)).some((row) => row.factId === facts[0]!.id),
   );
   await write(index, scope, facts, "wide-model", () => [1, 0]);
-  assert.equal((await index.search({ scope, model: "wide-model", vector: [1, 0], ids: ids(facts) }))[0]!.score, 1);
+  assert.equal(
+    (await index.search({ scope, model: "wide-model", vector: [1, 0], ids: ids(facts), limit: 10 }))[0]!.score,
+    1,
+  );
   await assert.rejects(
-    index.put([{ scope, model: "wide-model", factId: facts[0]!.id, hash: factHash(facts[0]!.text), vector: [0, 0] }]),
+    index.put([
+      { scope, model: "wide-model", factId: facts[0]!.id, hash: hashId([facts[0]!.text], 64), vector: [0, 0] },
+    ]),
     /Invalid memory embedding/,
   );
 });
@@ -172,7 +185,7 @@ test("put waits on in-flight edits and never writes stale or deleted fact vector
   await write(index, scope, [edited], model, () => [0, 1]);
   await write(index, scope, [alpha!], model, () => [1, 0]);
   const fresh = (await storedVectors(client, scope, model)).find((row) => row.fact_id === alpha!.id)!;
-  assert.equal(fresh.fact_hash, factHash("race alpha edited"));
+  assert.equal(fresh.fact_hash, hashId(["race alpha edited"], 64));
   assert.equal(fresh.embedding, "[0,1]");
   await base.delete!(scope, [beta!.id]);
   await write(index, scope, [beta!], model, () => [0, 1]);
@@ -223,7 +236,7 @@ test("prune deletes stale model, hash, deleted, and dimension rows in bounded ba
 });
 
 test(
-  "stored fact hashes match factHash and the ranked search covers only the requested facts",
+  "stored fact hashes match the full sha256 of the text and the ranked search covers only the requested facts",
   { skip: !url },
   async (t) => {
     const scope = `personal:hash-${randomUUID()}`;
@@ -244,11 +257,11 @@ test(
     ]);
     assert.deepEqual(
       stored.rows.map((row) => [String(row.id), row.text_hash]),
-      edited.map((fact) => [fact.id, factHash(fact.text)]),
+      edited.map((fact) => [fact.id, hashId([fact.text], 64)]),
     );
     await write(index, scope, edited, "hash-model", (fact) => (fact.text.startsWith("third") ? [1, 0] : [1, 1]));
     const search = (wanted: readonly MemoryFact[]) =>
-      index.search({ scope, model: "hash-model", vector: [1, 0], ids: ids(wanted) });
+      index.search({ scope, model: "hash-model", vector: [1, 0], ids: ids(wanted), limit: 10 });
     const ranked = await search(edited);
     assert.equal(ranked[0]!.factId, edited[2]!.id);
     assert.equal(ranked[0]!.updatedAt, edited[2]!.updatedAt);
@@ -262,3 +275,56 @@ test(
     );
   },
 );
+
+test("search returns the nearest facts within the limit and follows re-embedded vectors", { skip: !url }, async (t) => {
+  const scope = `personal:sketch-${randomUUID()}`;
+  const base = createPostgresMemoryService(url!);
+  const index = createPostgresVectorStore(url!);
+  t.after(() => index.close());
+  await base.capture(
+    scope,
+    Array.from({ length: 12 }, (_, i) => `sketch fact ${i}`),
+    1000,
+  );
+  const facts = await base.facts!(scope);
+  const target = facts.at(-1)!;
+  await write(index, scope, facts, "sketch-model", () => [0.5, 1, 1]);
+  const search = () => index.search({ scope, model: "sketch-model", vector: [1, 0, 0], ids: ids(facts), limit: 2 });
+  const before = await search();
+  assert.equal(before.length, 2);
+  assert.ok(before.every((row) => Math.abs(row.score - 1 / 3) < 1e-6));
+  await write(index, scope, [target], "sketch-model", () => [1, -0.1, -0.1]);
+  const after = await search();
+  assert.equal(after.length, 2);
+  assert.equal(after[0]!.factId, target.id);
+  assert.ok(after[0]!.score > 0.98);
+  assert.ok(Math.abs(after[1]!.score - 1 / 3) < 1e-6);
+});
+
+test("unindexed facts never crowd indexed matches out of the candidate pool", { skip: !url }, async (t) => {
+  const scope = `personal:unindexed-${randomUUID()}`;
+  const base = createPostgresMemoryService(url!);
+  const index = createPostgresVectorStore(url!);
+  t.after(() => index.close());
+  await base.capture(
+    scope,
+    Array.from({ length: 11 }, (_, i) => `pending fact ${i}`),
+    1000,
+  );
+  await base.capture(scope, ["newest pending fact"], 2000);
+  const facts = await base.facts!(scope);
+  await write(index, scope, [facts[0]!], "pending-model", () => [1, 0, 0]);
+  await write(index, scope, [facts[1]!], "pending-model", () => [0.5, 1, 1]);
+  const search = (minSimilarity?: number) =>
+    index.search({ scope, model: "pending-model", vector: [1, 0, 0], ids: ids(facts), limit: 2, minSimilarity });
+  assert.deepEqual(
+    (await search()).map((row) => row.factId),
+    [facts[0]!.id, facts[1]!.id],
+  );
+  const strict = await search(0.9);
+  assert.deepEqual(
+    strict.map((row) => row.factId),
+    [facts[0]!.id, facts[11]!.id],
+  );
+  assert.ok(Math.abs(strict[1]!.score - 0.2) < 1e-9);
+});

@@ -6,7 +6,6 @@ import {
   authAccountId,
   authTokens,
   chatgptAuthFromValue,
-  loadCodexAuthFile,
   type JsonObject,
 } from "./chatgpt-auth-file.ts";
 import { refreshChatGPTTokens } from "./subscription-oauth.ts";
@@ -93,28 +92,16 @@ function refreshingAuth(
   };
 }
 
-export function fileCompanyChatGPTAuth(path: string): CompanyChatGPTAuth {
-  return {
-    description: `auth file ${path}`,
-    async accessToken() {
-      const auth = loadCodexAuthFile(path);
-      const expiresAt = accessExpiresAt(auth);
-      if (expiresAt !== undefined && expiresAt <= Date.now())
-        throw new Error(`the ChatGPT login in ${path} has expired; run the Codex CLI to refresh it`);
-      return authTokens(auth)?.access;
-    },
-  };
-}
-
 function authFromFiles(files: CredentialFile[]): { path: string; auth: JsonObject } | null {
   for (const file of files) {
     const normalized = file.path.replace(/^\.\//, "");
     if (!AUTH_FILE_PATHS.includes(normalized) && !normalized.endsWith("/auth.json")) continue;
     try {
       const auth = chatgptAuthFromValue(JSON.parse(Buffer.from(file.contentBase64, "base64").toString("utf8")));
-      if (auth) return { path: file.path, auth };
-    } catch {
-      continue;
+      if (!auth) throw new Error("not a ChatGPT login with tokens and an account id");
+      return { path: file.path, auth };
+    } catch (error) {
+      swallow(`chatgpt: unusable auth file ${file.path}`, error);
     }
   }
   return null;

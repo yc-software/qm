@@ -1,9 +1,9 @@
-export { refusalDelivery, postThenAckRunDelivery, refusalNote } from "./refusals.ts";
-export { inlineCode, clip, sleep } from "./util.ts";
+export { refusalDelivery, postThenAckRunDelivery, refusalNote } from "../surfaces/refusals.ts";
 export { safeChunks } from "./safe-cut.ts";
+export type { ActorAssertion } from "../types.ts";
 export {
+  inlineCode,
   decodeSlackEntities,
-  resolveMentionsInText,
   neutralizeMassMentions,
   neutralizeMentions,
   wireMentionKeys,
@@ -11,9 +11,10 @@ export {
   setMentionIndex,
   isReservedMentionName,
   slackSectionBlocks,
+  plainContext,
+  blocksWithContext,
 } from "./mrkdwn.ts";
 export {
-  type ActorAssertion,
   type SlackUser,
   type SlackIdentityMode,
   type CachedUser,
@@ -26,10 +27,12 @@ export {
   isMpim,
   groupDmDisplayName,
   isExternallyShared,
+  isSameWorkspaceChannel,
+  isSameWorkspacePublicChannel,
   computeChannelAudience,
   computePublishMembers,
   allInternalChannelMembers,
-  internalChannelMembers,
+  directoryChannelMembers,
   resolveChannelMembership,
 } from "./identity.ts";
 export {
@@ -40,6 +43,7 @@ export {
   channelPrivacyChange,
   createRefreshCoalescer,
   hasContent,
+  slackFileName,
   isThreadReply,
   createThreadTracker,
   channelThreadRef,
@@ -47,56 +51,46 @@ export {
   dedupeKey,
   createDeduper,
   dedupedRun,
-  isBareStop,
-  createInFlightThreadMap,
-  maybeInterceptStop,
 } from "./message-gating.ts";
+export { isOversize, attachmentFromBytes, processInboundFiles } from "../surfaces/attachments.ts";
 export {
   type SlackFile,
-  hydrateSlackFiles,
-  MAX_ATTACHMENT_BYTES,
-  isOversize,
   isTrustedSlackHost,
-  attachmentFromBytes,
-  MAX_ATTACHMENTS_PER_TURN,
-  oversizeMsg,
   downloadSlackFile,
-  processInboundFiles,
+  stageSlackFiles,
   uploadAttachments,
   uploadFailureNote,
 } from "./attachments.ts";
 export {
-  type ApprovalActionId,
-  APPROVAL_ACTION_IDS,
-  approvalCardDestination,
   approvalMessage,
   approvalDecisionMessage,
-  type ApprovalDecisionRecord,
-  type StoredApproval,
   recoveredApprovalContext,
   createApprovalRegistry,
+  withOrigin,
 } from "./approval-cards.ts";
 export {
   encodeTs,
   decodeTs,
   REACTION_INSTRUCTION,
   REACTION_DETECT_GUIDANCE,
-  MAX_REACTIONS_PER_TURN,
   normalizeReaction,
   normalizeReactions,
   applyReactions,
+  type ReactionDirective,
+  resolveReactionTargets,
+} from "./reactions.ts";
+export {
+  MAX_REACTIONS_PER_TURN,
+  parseReactionGroup,
+  extractReactions,
+  stripReactionDirectives,
   type ReactionTally,
   summarizeReactions,
   shouldSurfaceReaction,
   buildReactionTurnText,
-  type ReactionDirective,
-  parseReactionGroup,
-  resolveReactionTargets,
-  extractReactions,
-  stripReactionDirectives,
-} from "./reactions.ts";
+} from "../surfaces/reactions.ts";
 export {
-  buildContextWindow,
+  buildSlackContextWindow,
   type RecentMessage,
   MAX_RECENT_MESSAGES,
   recentWindow,
@@ -111,6 +105,10 @@ export {
 export {
   botIdentityFromEnv,
   botIdentityArgs,
+  originContext,
+  personaContinues,
+  type SurfaceMessageReader,
+  slackPersonaReplyArgs,
   slackReplyArgs,
   channelSurfaceUrl,
   channelWelcomeMessage,
@@ -128,10 +126,10 @@ export {
   deliveryCandidatesFor,
   createDeliveryTracker,
   deliverWithRetry,
+  batchPostMessageArgs,
   postWithVerify,
   findPostedByKey,
   recoveryVerifyOldest,
-  statusPlaceholderKey,
   deliveryMetadata,
   type DeliveryMetadata,
   type PostedPart,
@@ -139,13 +137,12 @@ export {
   SLACK_POST_SPLIT_LIMIT,
   SLACK_TEXT_LIMIT,
 } from "./delivery.ts";
+export { statusPlaceholderKey } from "../surfaces/turn-driver.ts";
+export { DEFAULT_ACK_REACTIONS, CURATED_ACK_EMOJI } from "./ack-emoji.ts";
 export {
-  DEFAULT_ACK_REACTIONS,
-  CURATED_ACK_EMOJI,
-  stripAckPrefix,
   createAckPresenter,
   renderGoalNotice,
   type GoalNoticeView,
   type GoalNoticePresenter,
   createGoalNoticePresenter,
-} from "./presenters.ts";
+} from "../surfaces/turn-presenters.ts";

@@ -17,13 +17,13 @@ import {
   claimPortSlot,
   claimSlotPorts,
   heartbeatFresh,
+  bootingUnderLiveOwner,
   leaseReclaimReason,
   leaseStale,
   leaseStartedEpoch,
   listLeases,
   lockDir,
   myLease,
-  readMeta,
   readPidFile,
   releaseSlotLock,
   supervisorAlive,
@@ -42,7 +42,7 @@ import { sweepSlackTokenOrphans } from "./lib/orphans.ts";
 import { destroyLocalDevSandboxes } from "./lib/sandbox.ts";
 import { bestEffort, errMessage, formatAge, nowEpoch, sleep, swallowAs } from "./lib/util.ts";
 import { runDoctor } from "./commands/doctor.ts";
-import type { BootPhaseEvent, BootResult, DevSandboxChoice, LeaseInfo } from "./lib/types.ts";
+import { DEV_SANDBOX_CHOICES, type BootPhaseEvent, type BootResult, type LeaseInfo } from "./lib/types.ts";
 import { CHILD_ORDER, EXIT } from "./lib/types.ts";
 import { validOrgId } from "../../cli/src/config.ts";
 
@@ -86,7 +86,7 @@ const commandOptions: Record<string, readonly string[]> = {
   doctor: ["json", "fix", "no-slack"],
 };
 
-const devServiceNames = [...CHILD_ORDER, "web-ui"];
+const devServiceNames = [...CHILD_ORDER];
 
 const allowedOptions = commandOptions[command];
 if (allowedOptions) {
@@ -128,12 +128,16 @@ if (opts.surface && opts["no-slack"] && opts.surface !== "web") {
   console.error("dev: --no-slack conflicts with --surface " + opts.surface);
   process.exit(EXIT.usage);
 }
+const sandboxChoice = DEV_SANDBOX_CHOICES.find((choice) => choice === opts.sandbox);
+if (!sandboxChoice) {
+  console.error(`dev: --sandbox must be one of ${DEV_SANDBOX_CHOICES.join(", ")}`);
+  process.exit(EXIT.usage);
+}
 let withSlack = requestedSurface === "slack" || requestedSurface === "both";
 let withWeb = requestedSurface !== "slack";
-const devCallerEnv = (): Record<string, string> => ({ ...callerEnvSnapshot(), DEV_INSTANCE_ORG_ID: orgId });
 
 async function legacyTeardown(lease: LeaseInfo): Promise<void> {
-  for (const name of ["portal", "admin", "web", "web-build", "slack", "core", "tunnel", "supervisor"]) {
+  for (const name of ["portal", "web", "web-build", "slack", "core", "tunnel", "supervisor"]) {
     const pid = readPidFile(lease.lockDir, `${name}.pid`);
     if (pid) await killTree(pid, 5000);
   }
@@ -220,8 +224,6 @@ async function bootOnSlot(slot: string, worktree: string, branch: string): Promi
       `worktree=${worktree}`,
       `branch=${branch}`,
       `port=${ports.core}`,
-      `web_port=${ports.web}`,
-      `admin_port=${ports.admin}`,
       `portal_port=${ports.portal}`,
       `slack=${withSlack ? "1" : "0"}`,
       `web=${withWeb ? "1" : "0"}`,
@@ -240,7 +242,7 @@ async function bootOnSlot(slot: string, worktree: string, branch: string): Promi
     if (swept.swept.length) out(`swept ${swept.swept.length} orphaned process(es) holding ${slot}'s Slack app token`);
   }
 
-  const callerEnv = devCallerEnv();
+  const callerEnv = callerEnvSnapshot(orgId);
   const canaryChannel = (tokens?.canaryChannel ?? "") || callerEnv.DEV_INSTANCE_CANARY_CHANNEL || "";
   writeFileSync(
     join(lock, "boot-spec.json"),
@@ -251,7 +253,7 @@ async function bootOnSlot(slot: string, worktree: string, branch: string): Promi
         branch,
         callerEnv,
         watch: !opts["no-watch"] && callerEnv.DEV_INSTANCE_WATCH !== "0",
-        sandbox: opts.sandbox as DevSandboxChoice,
+        sandbox: sandboxChoice,
         canaryChannel,
         strict: opts.strict,
         slack: withSlack,
@@ -303,7 +305,6 @@ async function bootOnSlot(slot: string, worktree: string, branch: string): Promi
 function printSuccess(result: BootResult, branch: string): void {
   const ports = slotPorts(result.slot);
   const lock = lockDir(result.slot, store);
-  const meta = readMeta(lock);
   out("");
   const slackLive = result.slackEnabled !== false;
   out(
@@ -313,15 +314,12 @@ function printSuccess(result: BootResult, branch: string): void {
   );
   out(`   branch : ${branch}`);
   if (result.webEnabled !== false)
-    out(`   portal : http://localhost:${ports.portal}  -> prod-style front door: the assistant at / and /admin`);
-  out(
-    `   core   : http://localhost:${ports.core}  (org=${orgId}, session_store=${meta.session_store}, run_store=${meta.run_store})`,
-  );
+    out(
+      `   portal : http://localhost:${ports.portal}  -> prod-style front door: the assistant at / and settings at /settings`,
+    );
+  out(`   core   : http://localhost:${ports.core}  (org=${orgId})`);
   if (slackLive) out(`   slack  : @${result.handle}  -> mention it in example.slack.com to test`);
-  if (result.webEnabled !== false)
-    out(`   web    : http://localhost:${ports.portal}/  (direct: http://localhost:${ports.web})`);
-  if (result.webEnabled !== false)
-    out(`   admin  : http://localhost:${ports.portal}/admin/   (direct: http://localhost:${ports.web}/admin/)`);
+  if (result.webEnabled !== false) out(`   web    : http://localhost:${ports.portal}/`);
   out(`   logs   : ${lock}`);
   out(`   status : dev status   |   diagnose: dev doctor   |   apply env/code changes: dev up (reloads in place)`);
   out(`   down   : dev down   (auto-reaped if this worktree is removed)`);
@@ -354,7 +352,7 @@ async function cmdUp(): Promise<number> {
           sock,
           "POST",
           "/reload",
-          { callerEnv: devCallerEnv(), force: opts.force },
+          { callerEnv: callerEnvSnapshot(orgId), force: opts.force },
           300_000,
         );
         emitJson(res.body);
@@ -364,7 +362,7 @@ async function cmdUp(): Promise<number> {
         else out(`[fail] reload: ${res.body.reason}`);
         return res.body.ok ? EXIT.ok : EXIT.verificationFailed;
       }
-    } else if (mine.meta.booting === "1" && pidAlive(Number(mine.meta.owner_pid ?? 0))) {
+    } else if (bootingUnderLiveOwner(mine)) {
       out(`an 'up' is already in progress for this worktree (slot ${mine.slot}); not starting another.`);
       return EXIT.ok;
     } else {
@@ -568,7 +566,7 @@ async function cmdStatus(): Promise<number> {
       [
         String(r.slot).padEnd(7),
         state.padEnd(18),
-        (ports ? `${ports.core}/${ports.web}/${ports.admin}/${ports.portal}` : "-").padEnd(21),
+        (ports ? `${ports.core}/${ports.portal}` : "-").padEnd(21),
         age.padEnd(8),
         (r.mine ? "this" : "").padEnd(5),
         String(r.branch ?? "-").padEnd(28),
@@ -596,9 +594,7 @@ async function withMySupervisor<T>(fn: (sock: string, lease: LeaseInfo) => Promi
   return await fn(sock, mine);
 }
 
-const supervisorChildNames = (names: string[]): string[] => [
-  ...new Set(names.map((name) => (name === "web-ui" ? "web" : name))),
-];
+const supervisorChildNames = (names: string[]): string[] => [...new Set(names)];
 
 async function cmdRestart(): Promise<number> {
   const children = supervisorChildNames(positionals.slice(1));
@@ -673,7 +669,7 @@ async function main(): Promise<number> {
       });
     default:
       console.error(
-        "usage: dev [up|down|status|restart|canary|logs|doctor] [--json] [--force] [--rotate] [--strict] [--sandbox local|sprites|smolmachines|e2b|porter|agent37|superserve|do-managed-agents|auto] [--surface web|slack|both] [--no-slack] [--no-watch] [--org id] [--fix]",
+        `usage: dev [up|down|status|restart|canary|logs|doctor] [--json] [--force] [--rotate] [--strict] [--sandbox ${DEV_SANDBOX_CHOICES.join("|")}] [--surface web|slack|both] [--no-slack] [--no-watch] [--org id] [--fix]`,
       );
       return EXIT.usage;
   }

@@ -1,5 +1,6 @@
 import { marked } from "marked";
-import { escapeHtml } from "./html-escape.ts";
+import { escapeHtml } from "../../chassis/src/html-escape.ts";
+import { markLink } from "./link-marks.ts";
 import DOMPurify, { type Config } from "dompurify";
 
 export const MARKDOWN_SANITIZE_CONFIG: Config = {
@@ -40,6 +41,9 @@ let installed = false;
 export function installMarkdownSanitizer(options: { shared?: boolean } = {}): void {
   if (installed) return;
   installed = true;
+  DOMPurify.addHook("afterSanitizeAttributes", (node) => {
+    if (node.tagName === "A") markLink(node);
+  });
   marked.use({
     walkTokens(token) {
       if (token.type === "html") token.text = escapeHtml(token.text);

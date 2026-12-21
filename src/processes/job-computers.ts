@@ -1,5 +1,12 @@
 import type { ProcessSandbox, SandboxHandle } from "../sandbox/sandbox.ts";
-import type { SandboxResources } from "../sandbox/sandbox-resources.ts";
+import {
+  assertBotMayUseComputer,
+  botMayUseComputers,
+  SandboxAccessError,
+  type SandboxResources,
+} from "../sandbox/sandbox-resources.ts";
+import type { SwarmService } from "../swarms/swarm-service.ts";
+import { claimThenLoad, type ClaimedRow } from "../tenants/claim.ts";
 import type { ProcessRecord, ProcessRegistry } from "./process-registry.ts";
 import { reconcileProcesses } from "./reconcile.ts";
 
@@ -9,8 +16,55 @@ const RETRY_EVERY_MS = 5 * 60_000;
 
 const live = (job: ProcessRecord): boolean => job.status === "running" || Boolean(job.credentialsPending);
 
+export function claimBarredBotJobs(deps: {
+  processes: Pick<ProcessRegistry, "claimLiveBotJobs" | "getMany">;
+  resources: Pick<SandboxResources, "get" | "getMany" | "resolve">;
+  swarms: Pick<SwarmService, "botComputerRule"> | undefined;
+}): Promise<ClaimedRow[]> {
+  return claimThenLoad(deps.processes.claimLiveBotJobs, async (ids, tenant) => {
+    const reads = new Map<string, Promise<boolean>>();
+    const once = (key: unknown[], read: () => Promise<boolean>): Promise<boolean> => {
+      const id = JSON.stringify(key);
+      const known = reads.get(id) ?? read();
+      reads.set(id, known);
+      return known;
+    };
+    const jobs = (await deps.processes.getMany(tenant, ids)).filter(
+      (job): job is ProcessRecord & { botActor: string } => Boolean(job.botActor),
+    );
+    const sandboxIds = new Set(jobs.flatMap((job) => job.sandboxId ?? []));
+    const computers = new Map(
+      (await deps.resources.getMany([...sandboxIds])).map((computer) => [computer.id, computer]),
+    );
+    const swarmRule = await deps.swarms?.botComputerRule([
+      ...new Set([...computers.values()].flatMap((computer) => computer.swarmId ?? [])),
+    ]);
+    const resources = {
+      get: async (id: string) => computers.get(id) ?? deps.resources.get(id),
+      resolve: deps.resources.resolve,
+    };
+    const barred = (job: ProcessRecord & { botActor: string }): Promise<boolean> =>
+      once(["computer", job.scopeId, job.sandboxId, job.botActor], () =>
+        assertBotMayUseComputer(
+          resources,
+          job.scopeId,
+          job.sandboxId,
+          botMayUseComputers(swarmRule, { actorId: job.botActor, threadRef: "", sessionId: "" }),
+        ).then(
+          () => false,
+          (error: unknown) => {
+            if (error instanceof SandboxAccessError) return true;
+            throw error;
+          },
+        ),
+      );
+    const stops = await Promise.all(jobs.map(async (job) => ((await barred(job)) ? [{ id: job.processId }] : [])));
+    return stops.flat();
+  });
+}
+
 export function createJobComputerSweep(deps: {
-  resources: Pick<SandboxResources, "jobComputers" | "retireJobComputer">;
+  resources: Pick<SandboxResources, "eachJobComputer" | "retireJobComputer">;
   sandbox: ProcessSandbox;
   processes: ProcessRegistry;
   finish: (handle: SandboxHandle, processId: string) => Promise<void>;
@@ -22,7 +76,7 @@ export function createJobComputerSweep(deps: {
   const clock = deps.now ?? Date.now;
   return async () => {
     const now = clock();
-    for (const computer of await deps.resources.jobComputers()) {
+    await deps.resources.eachJobComputer(async (computer) => {
       try {
         const retire = async () => {
           await deps.resources.retireJobComputer(computer.id, computer.state);
@@ -31,16 +85,16 @@ export function createJobComputerSweep(deps: {
         };
         const throttled = now - (attemptedAt.get(computer.id) ?? 0) < RETRY_EVERY_MS;
         if (computer.state === "provisioning") {
-          if (now - Date.parse(computer.createdAt) < PROVISION_LIMIT_MS || throttled) continue;
+          if (now - Date.parse(computer.createdAt) < PROVISION_LIMIT_MS || throttled) return;
           attemptedAt.set(computer.id, now);
           await retire();
-          continue;
+          return;
         }
         if (computer.state === "retired" || computer.error) {
-          if (throttled) continue;
+          if (throttled) return;
           attemptedAt.set(computer.id, now);
           await retire();
-          continue;
+          return;
         }
         const jobs = async () =>
           (await deps.processes.listByScope(computer.ownerScopeId)).filter((job) => job.sandboxId === computer.id);
@@ -48,13 +102,13 @@ export function createJobComputerSweep(deps: {
         if (!current.length) {
           const since = emptySince.get(computer.id) ?? now;
           emptySince.set(computer.id, since);
-          if (now - since < STARTUP_GRACE_MS) continue;
+          if (now - since < STARTUP_GRACE_MS) return;
         }
         if (current.some(live)) {
           emptySince.delete(computer.id);
-          if (throttled) continue;
+          if (throttled) return;
           attemptedAt.set(computer.id, now);
-          const handle = await deps.sandbox.provision([{ scopeId: computer.ownerScopeId, mode: "rw", mountPath: "" }], {
+          const handle = await deps.sandbox.provision(computer.ownerScopeId, {
             sandboxId: computer.id,
           });
           try {
@@ -65,13 +119,13 @@ export function createJobComputerSweep(deps: {
               .catch((error: unknown) => deps.onError(error, computer.ownerScopeId));
           }
           current = await jobs();
-          if (current.some(live)) continue;
+          if (current.some(live)) return;
         }
         attemptedAt.set(computer.id, now);
         await retire();
       } catch (error) {
         deps.onError(error, computer.ownerScopeId);
       }
-    }
+    });
   };
 }

@@ -1,10 +1,11 @@
+import { randomBytes } from "node:crypto";
 import { SignatureV4 } from "@smithy/signature-v4";
 import { Sha256 } from "@aws-crypto/sha256-js";
 import { defaultProvider } from "@aws-sdk/credential-provider-node";
 import { fetchWithRetry, sleep } from "../util/async.ts";
 import { errMessage, execFailure, swallow, withRequestId } from "../util/errors.ts";
-import { randomBytes } from "node:crypto";
 import { shq } from "../util/shell.ts";
+import { tempPathBeside } from "./exec-file-ops.ts";
 
 type CredentialProvider = () => Promise<{
   accessKeyId: string;
@@ -67,20 +68,6 @@ export interface AwsMicrovmApiOptions {
 export interface AwsMicrovmApi {
   listImages(nameFilter?: string): Promise<MicrovmImageSummary[]>;
   findImage(name: string): Promise<MicrovmImageSummary | null>;
-  createImage(input: {
-    name: string;
-    s3Uri: string;
-    baseImageArn: string;
-    buildRoleArn: string;
-    clientToken?: string;
-  }): Promise<MicrovmImageSummary>;
-  updateImage(input: {
-    imageIdentifier: string;
-    s3Uri: string;
-    baseImageArn: string;
-    buildRoleArn: string;
-    clientToken?: string;
-  }): Promise<MicrovmImageSummary>;
   runMicrovm(input: RunMicrovmInput): Promise<MicrovmDescription>;
   getMicrovm(id: string): Promise<MicrovmDescription>;
   tryGetMicrovm(id: string): Promise<MicrovmDescription | null>;
@@ -169,29 +156,6 @@ export function createMicrovmApi(opts: AwsMicrovmApiOptions): AwsMicrovmApi {
     async findImage(name) {
       return (await api.listImages(name)).find((i) => i.name === name) ?? null;
     },
-    async createImage({ name, s3Uri, baseImageArn, buildRoleArn, clientToken }) {
-      const { json } = await call<MicrovmImageSummary>("POST", `${API}/microvm-images`, {
-        name,
-        codeArtifact: { uri: s3Uri },
-        baseImageArn,
-        buildRoleArn,
-        ...(clientToken ? { clientToken } : {}),
-      });
-      return json;
-    },
-    async updateImage({ imageIdentifier, s3Uri, baseImageArn, buildRoleArn, clientToken }) {
-      const { json } = await call<MicrovmImageSummary>(
-        "PUT",
-        `${API}/microvm-images/${encodeURIComponent(imageIdentifier)}`,
-        {
-          codeArtifact: { uri: s3Uri },
-          baseImageArn,
-          buildRoleArn,
-          ...(clientToken ? { clientToken } : {}),
-        },
-      );
-      return json;
-    },
     async runMicrovm(input) {
       const { json } = await call<MicrovmDescription>("POST", `${API}/microvms`, {
         imageIdentifier: input.imageIdentifier,
@@ -256,6 +220,7 @@ export function createMicrovmApi(opts: AwsMicrovmApiOptions): AwsMicrovmApi {
 }
 
 const FAST_POLL_MS = 200;
+const DAEMON_PING_MS = 8000;
 const FAST_POLL_WINDOW_MS = 15_000;
 const pollInterval = (startedMs: number, slowMs: number): number =>
   Date.now() - startedMs < FAST_POLL_WINDOW_MS ? FAST_POLL_MS : slowMs;
@@ -277,6 +242,7 @@ export async function vmFetch(
   const doFetch = opts.fetchImpl ?? fetch;
   const payload = opts.body === undefined ? undefined : JSON.stringify(opts.body);
   const res = await doFetch(`https://${endpoint}${path}`, {
+    redirect: "error",
     method: opts.method ?? "GET",
     headers: {
       "X-aws-proxy-auth": token,
@@ -305,15 +271,9 @@ interface MicrovmExecResult {
 
 export interface MicrovmClient {
   tokenFor(id: string): Promise<string>;
-  daemon(
-    id: string,
-    endpoint: string,
-    path: string,
-    body?: unknown,
-    timeoutMs?: number,
-  ): Promise<{ status: number; text: string }>;
   execRaw(id: string, endpoint: string, cmd: string, timeoutSec: number): Promise<MicrovmExecResult>;
   writeAbs(id: string, endpoint: string, absPath: string, data: Uint8Array): Promise<void>;
+  readAbs(id: string, endpoint: string, absPath: string): Promise<Uint8Array | null>;
   waitDaemon(id: string, endpoint: string): Promise<void>;
   ensureRunning(id: string, endpoint: string, observed?: MicrovmDescription): Promise<void>;
   evict(id: string): void;
@@ -357,21 +317,40 @@ export function createMicrovmClient(api: AwsMicrovmApi, opts: MicrovmClientOptio
   }
 
   async function execRaw(id: string, endpoint: string, cmd: string, timeoutSec: number): Promise<MicrovmExecResult> {
-    const res = await daemon(id, endpoint, "/exec", { cmd, timeoutSec }, (timeoutSec + 15) * 1000);
-    if (res.status !== 200) throw new Error(`microVM exec failed (${res.status}): ${res.text.slice(0, 300)}`);
+    const mark = `/tmp/.qm-exec-${randomBytes(8).toString("hex")}`;
+    const send = () =>
+      daemon(id, endpoint, "/exec", { cmd: `: > ${mark} || exit; ${cmd}`, timeoutSec }, (timeoutSec + 15) * 1000);
+    const started = Date.now();
+    let res = await send();
+    let note = "";
+    if (res.status === 502) {
+      const first = `a 502 at ${Date.now() - started}ms (${res.text})`;
+      const seen = await daemon(id, endpoint, "/read", { path: mark }, DAEMON_PING_MS).catch((e: unknown) => ({
+        status: 0,
+        text: errMessage(e),
+      }));
+      if (seen.status === 200) note = `, connection dropped after the command started (${first})`;
+      else if (seen.status !== 404)
+        note = `, could not check whether the command started (${seen.status} ${seen.text}) after ${first}`;
+      else {
+        note = `, sent again after ${first}`;
+        res = await send().catch((e: unknown) => ({ status: 0, text: errMessage(e) }));
+        if (res.status === 200) console.warn(`[aws-microvm] ${id}: exec never started, sent again after ${first}`);
+      }
+    }
+    if (res.status !== 200) throw new Error(`microVM exec failed (${res.status})${note}: ${res.text}`);
     const j = JSON.parse(res.text) as { stdout?: string; stderr?: string; code: number; timedOut?: boolean };
     return { stdout: j.stdout ?? "", stderr: j.stderr ?? "", code: j.code, timedOut: !!j.timedOut };
   }
 
   async function writeOnce(id: string, endpoint: string, absPath: string, data: Uint8Array): Promise<void> {
     const res = await daemon(id, endpoint, "/write", { path: absPath, b64: Buffer.from(data).toString("base64") });
-    if (res.status !== 200)
-      throw new Error(`microVM write ${absPath} failed (${res.status}): ${res.text.slice(0, 200)}`);
+    if (res.status !== 200) throw new Error(`microVM write ${absPath} failed (${res.status}): ${res.text}`);
   }
 
   async function writeAbs(id: string, endpoint: string, absPath: string, data: Uint8Array): Promise<void> {
     if (data.byteLength <= writeChunkBytes) return writeOnce(id, endpoint, absPath, data);
-    const stem = `${absPath}.qm-${randomBytes(6).toString("hex")}`;
+    const stem = tempPathBeside(absPath);
     const parts: string[] = [];
     try {
       for (let offset = 0; offset < data.byteLength; offset += writeChunkBytes) {
@@ -393,7 +372,15 @@ export function createMicrovmClient(api: AwsMicrovmApi, opts: MicrovmClientOptio
     }
   }
 
-  async function waitDaemon(id: string, endpoint: string): Promise<void> {
+  async function readAbs(id: string, endpoint: string, absPath: string): Promise<Uint8Array | null> {
+    const res = await daemon(id, endpoint, "/read", { path: absPath });
+    if (res.status === 404) return null;
+    if (res.status !== 200)
+      throw new Error(`microVM read ${absPath} failed (${res.status}): ${res.text.slice(0, 200)}`);
+    return Buffer.from((JSON.parse(res.text) as { b64: string }).b64, "base64");
+  }
+
+  async function waitDaemon(id: string, endpoint: string, resumeError?: unknown): Promise<void> {
     const started = Date.now();
     const deadline = started + 60_000;
     let lastErr = "";
@@ -403,7 +390,7 @@ export function createMicrovmClient(api: AwsMicrovmApi, opts: MicrovmClientOptio
         const res = await vmFetch(endpoint, await tokenFor(id), "/health", {
           method: "GET",
           port: agentPort,
-          timeoutMs: 8000,
+          timeoutMs: DAEMON_PING_MS,
           ...fetchOpt,
         });
         if (res.status === 200) return;
@@ -419,7 +406,8 @@ export function createMicrovmClient(api: AwsMicrovmApi, opts: MicrovmClientOptio
       }
       await sleep(pollInterval(started, 2000));
     }
-    throw new Error(`microVM ${id} exec daemon never became reachable: ${lastErr}`);
+    const resumed = resumeError === undefined ? "" : ` after resume failed: ${errMessage(resumeError)}`;
+    throw new Error(`microVM ${id} exec daemon never became reachable${resumed}: ${lastErr}`);
   }
 
   async function ensureRunning(id: string, endpoint: string, observed?: MicrovmDescription): Promise<void> {
@@ -428,9 +416,11 @@ export function createMicrovmClient(api: AwsMicrovmApi, opts: MicrovmClientOptio
     if (desc.state === "RUNNING") return;
     if (desc.state === "TERMINATED" || desc.state === "TERMINATING")
       throw new Error(`microVM ${id} is ${desc.state}, cannot run`);
-    if (desc.state === "SUSPENDED") await api.resume(id).catch((e) => swallow("aws-microvm: resume", e));
-    await waitDaemon(id, endpoint);
+    let resumeError: unknown;
+    if (desc.state === "SUSPENDED")
+      await api.resume(id).catch((e: unknown) => swallow("aws-microvm: resume", (resumeError = e)));
+    await waitDaemon(id, endpoint, resumeError);
   }
 
-  return { tokenFor, daemon, execRaw, writeAbs, waitDaemon, ensureRunning, evict: (id) => void tokenById.delete(id) };
+  return { tokenFor, execRaw, writeAbs, readAbs, waitDaemon, ensureRunning, evict: (id) => void tokenById.delete(id) };
 }

@@ -1,3 +1,4 @@
+import { testTenant } from "./support/test-tenant.ts";
 import "./support/auto-fake-sprites.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -5,20 +6,24 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
-import { createMemoryMap } from "../src/persistence/durable-map.ts";
-import { createMemoryConfigStore, type PersistedScopedFlag } from "../src/resolution/config-store.ts";
+import { type PersistedScopedFlag } from "../src/resolution/config-store.ts";
 import { createServer } from "../src/api/server.ts";
 import { mintPortalIdentity } from "../src/auth/portal-identity.ts";
 import { signRequest } from "../src/auth/source-auth.ts";
-import { buildApp } from "../src/wiring.ts";
+import { buildApp as buildProductionApp } from "../src/wiring.ts";
+import { stopAtEnd, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
+import { testConfigStore, testMap, testDatabaseUrl } from "./support/test-database.ts";
+import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
+
+const buildApp = (...args: Parameters<typeof buildProductionApp>) => stopAtEnd(buildProductionApp(...args));
 
 const SECRET = "personal-account-test-signing-secret";
 
 test("personal account choice persists across instances without changing anyone else's choice", async () => {
-  const individualModelAuth = createMemoryMap<PersistedScopedFlag>();
-  const first = createMemoryConfigStore("default-org", { individualModelAuth });
-  const second = createMemoryConfigStore("default-org", { individualModelAuth });
+  const individualModelAuth = testMap<PersistedScopedFlag>();
+  const first = testConfigStore("default-org", { individualModelAuth });
+  const second = testConfigStore("default-org", { individualModelAuth });
   assert.equal(await first.getIndividualModelAuthDurable("alice"), false);
   await first.setPersonalModelAuth("alice", true);
   assert.equal(await second.getIndividualModelAuthDurable("alice"), true);
@@ -30,22 +35,26 @@ test("personal account choice persists across instances without changing anyone 
   assert.equal(await second.getIndividualModelAuthDurable("alice"), true);
 });
 
-test("account API binds choice to the signed-in person, preserves connections, and fails closed after disconnect", async () => {
+test("account API binds choice to the signed-in person, preserves connections, fails closed after disconnect, and moves off a disconnected account", async () => {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "personal-account-")) }));
   const server = createServer(built.app, {
+    ...testCore(built),
+    replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
     signingSecret: SECRET,
     requireSignedPortalIdentity: true,
     capabilitySecret: SECRET + "capability",
     portalIdentitySecret: SECRET + "portal",
-    config: built.config,
-    userModelCredentials: built.userModelCredentials,
-    auditLog: built.auditLog,
   });
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  async function request(account: unknown, principalId = "alice@default-org", signedIn = "alice@default-org") {
-    const path = "/v1/user-model-auth/account";
-    const body = JSON.stringify({ account, principalId, nonce: crypto.randomUUID() });
+  async function request(
+    account: unknown,
+    principalId = "alice@default-org",
+    signedIn = "alice@default-org",
+    fields: Record<string, unknown> = {},
+    path = "/v1/user-model-auth/account",
+  ) {
+    const body = JSON.stringify({ account, ...fields, principalId, nonce: crypto.randomUUID() });
     const ts = Math.floor(Date.now() / 1000);
     return fetch(base + path, {
       method: "POST",
@@ -78,8 +87,22 @@ test("account API binds choice to the signed-in person, preserves connections, a
     await built.userModelCredentials.delete("alice@default-org", "anthropic");
     assert.equal(await built.config.getIndividualModelAuthDurable("alice@default-org"), true);
     assert.equal((await request("company")).status, 200);
+    const alice = "alice@default-org";
+    const disconnect = async (provider: string) =>
+      (await request(undefined, alice, alice, { provider }, "/v1/user-model-auth/disconnect")).json() as Promise<{
+        account: string;
+      }>;
+    await built.userModelCredentials.setApiKey(alice, "anthropic", "test-anthropic-key");
+    await built.userModelCredentials.setApiKey(alice, "openai", "test-openai-key");
+    assert.equal((await request("personal", alice, alice, { provider: "anthropic" })).status, 200);
+    assert.equal((await disconnect("openai")).account, "anthropic");
+    assert.equal((await disconnect("anthropic")).account, "company");
+    await built.userModelCredentials.setApiKey(alice, "anthropic", "test-anthropic-key");
+    await built.userModelCredentials.setApiKey(alice, "openai", "test-openai-key");
     await built.config.setIndividualModelAuth(true);
     assert.equal((await request("company")).status, 403);
+    assert.equal((await request("personal", alice, alice, { provider: "anthropic" })).status, 200);
+    assert.equal((await disconnect("anthropic")).account, "openai");
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -95,21 +118,19 @@ test("personal provider choice is durable and controls the submitted run indepen
     actor: { externalId: "U1" },
     conversation: { kind: "dm", threadRef: "personal-provider-choice" },
     text: "hello",
-    liveActor: true,
+    origin: { kind: "human" },
     async: true,
     model: "company-only-custom-model",
-    harness: "pi",
   });
   const run = await built.runs.get(submitted.runId!);
   assert.equal(run?.request.modelAccount, "openai");
   assert.equal(run?.request.model, undefined);
-  assert.equal(run?.request.harness, undefined);
   await built.config.setPersonalModelAuth("U1", false);
   assert.equal((await built.runs.get(submitted.runId!))?.request.modelAccount, "openai");
-  const steered = await built.app.signalRun(submitted.runId!, { kind: "steer", text: "more work" }, "U1");
-  assert.equal(steered.accepted, false);
-  assert.match(steered.reason ?? "", /account_changed/);
-  assert.equal((await built.app.signalRun(submitted.runId!, { kind: "abort" }, "U1")).accepted, true);
+  const steered = await built.app.signalRun(testTenant, submitted.runId!, { kind: "steer", text: "more work" }, "U1");
+  assert.equal(steered.accepted, true, "a steer on a different account runs as its own turn on that account");
+  assert.equal((await built.runs.get(steered.queuedRunId!))?.request.modelAccount, "company");
+  assert.equal((await built.app.signalRun(testTenant, submitted.runId!, { kind: "abort" }, "U1")).accepted, true);
 });
 
 test("shared chat messages queue instead of borrowing another person's account", async () => {
@@ -119,7 +140,7 @@ test("shared chat messages queue instead of borrowing another person's account",
     actor: { externalId: user },
     conversation: { kind: "channel" as const, threadRef: "account-steering", channelRef: "C1" },
     text: "hello",
-    liveActor: true,
+    origin: { kind: "human" as const },
     async: true,
   });
   await built.config.setPersonalModelAuth("U1", true, "anthropic");
@@ -128,5 +149,5 @@ test("shared chat messages queue instead of borrowing another person's account",
   assert.notEqual(first.runId, other.runId);
   assert.notEqual(other.steered, true);
   assert.equal((await built.runs.get(other.runId!))?.request.modelAccount, "company");
-  assert.equal((await built.signals.takePending(first.runId!)).length, 0);
+  assert.equal((await built.signals.pending(first.runId!)).length, 0);
 });

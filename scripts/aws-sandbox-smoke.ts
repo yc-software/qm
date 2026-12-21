@@ -1,15 +1,12 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { createAwsSandbox } from "../src/sandbox/aws-sandbox.ts";
 import { createMicrovmApi } from "../src/sandbox/aws-microvm-api.ts";
-import { createLocalWorkspaceStore } from "../src/workspace/workspace-store.ts";
 import { scopeId } from "../src/types.ts";
 import { scopeStorageKey } from "../cli/src/scope-storage-key.ts";
 import { createNoopAdvisoryLock } from "../src/persistence/advisory-lock.ts";
-import { createMemoryMap } from "../src/persistence/durable-map.ts";
+import { errMessage } from "../src/util/errors.ts";
+import { smokeMap } from "./smoke-map.ts";
 
 const region = process.env.AWS_SANDBOX_REGION ?? "us-west-2";
 const profile = process.env.AWS_SANDBOX_PROFILE ?? "dev";
@@ -21,9 +18,8 @@ const log = (...a: unknown[]) => console.log("[aws-smoke]", ...a);
 
 async function main(): Promise<void> {
   if (!s3Bucket) throw new Error("AWS_SANDBOX_S3_BUCKET is required");
-  const ws = createLocalWorkspaceStore(mkdtempSync(join(tmpdir(), "aws-smoke-ws-")));
-  const sandbox = createAwsSandbox(ws, {
-    store: createMemoryMap(),
+  const sandbox = createAwsSandbox({
+    store: smokeMap("aws_sandbox"),
     advisoryLock: createNoopAdvisoryLock(),
     region,
     profile,
@@ -35,12 +31,11 @@ async function main(): Promise<void> {
   });
   const api = createMicrovmApi({ region, profile });
   const scope = scopeId("personal", `smoke-${Date.now()}`);
-  const layers = [{ scopeId: scope, mountPath: "", mode: "rw" as const }];
   let bodyId = "";
 
   try {
     log("provision #1 (fresh launch)...");
-    const h1 = await sandbox.provision(layers);
+    const h1 = await sandbox.provision(scope);
     bodyId = h1.id;
     log("body", h1.id, "coldStart", h1.coldStart, "endpoint reachable");
     assert.equal(h1.coldStart, true, "first ever provision should be cold");
@@ -61,7 +56,7 @@ async function main(): Promise<void> {
     await sandbox.teardown(h1);
 
     log("provision #2 (should resume the same body, warm)...");
-    const h2 = await sandbox.provision(layers);
+    const h2 = await sandbox.provision(scope);
     assert.equal(h2.id, bodyId, "warm resume reuses the same body");
     assert.equal(h2.coldStart, false, "resumed body is not cold");
     assert.equal(await sandbox.readFile(h2, "notes/marker.txt"), marker, "file present after resume");
@@ -70,10 +65,12 @@ async function main(): Promise<void> {
 
     log("simulating the body dying (8h cap / external terminate)...");
     await api.terminate(bodyId);
-    await api.waitForState(bodyId, "TERMINATED", { timeoutMs: 60_000 }).catch(() => {});
+    await api
+      .waitForState(bodyId, "TERMINATED", { timeoutMs: 60_000 })
+      .catch((e) => log("wait for TERMINATED failed:", errMessage(e)));
 
     log("provision #3 (fresh body, rehydrate $HOME from S3)...");
-    const h3 = await sandbox.provision(layers);
+    const h3 = await sandbox.provision(scope);
     assert.notEqual(h3.id, bodyId, "a new body was launched");
     bodyId = h3.id;
     assert.equal(h3.coldStart, false, "rehydrated from S3, not cold");
@@ -83,11 +80,13 @@ async function main(): Promise<void> {
     log("\n=== ALL LIVE ASSERTIONS PASSED ===");
   } finally {
     log("cleanup: terminate body + delete S3 snapshot...");
-    if (bodyId) await api.terminate(bodyId).catch(() => {});
+    if (bodyId) await api.terminate(bodyId).catch((e) => log("terminate failed:", errMessage(e)));
     const { S3Client, DeleteObjectCommand } = await import("@aws-sdk/client-s3");
     const s3 = new S3Client({ region, profile });
     const key = `sandbox-smoke/${scopeStorageKey(scope)}.tar`;
-    await s3.send(new DeleteObjectCommand({ Bucket: s3Bucket, Key: key })).catch(() => {});
+    await s3
+      .send(new DeleteObjectCommand({ Bucket: s3Bucket, Key: key }))
+      .catch((e) => log("snapshot delete failed:", errMessage(e)));
     log("done");
   }
 }

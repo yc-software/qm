@@ -5,6 +5,7 @@ import {
   AUTH_BROKER_ENV_KEYS,
   SERVICE_NAMES,
   VIRTUAL_SERVICE_NAMES,
+  serviceHost,
   isDeclaredService,
   isServiceName,
   pluginNameError,
@@ -14,18 +15,19 @@ import {
   type ServiceName,
 } from "./services.ts";
 import {
+  type DeployableSandboxBackend,
   hostingProviderChoices,
-  isSandboxBackendId,
+  isDeployableSandboxBackend,
   isTarget,
-  type SandboxBackendId,
   type Target,
   SANDBOX_BACKEND_POLICY,
-  SANDBOX_BACKENDS,
+  sandboxBackendChoices,
   targetsAllowingSandboxBackend,
 } from "./providers.ts";
 import { githubRepoUrl, isGitBranchName } from "./render-source.ts";
-import { TARGET_ENV_DEFAULTS } from "./target-env-defaults.ts";
 import { envNum, isEnvVarName, isMissingOrPlaceholder } from "./util.ts";
+
+export const FARGATE_MAX_STOP_TIMEOUT_S = 120;
 
 export const CONFIG_FILENAME = "qm.config.jsonc";
 
@@ -51,7 +53,7 @@ export interface PluginEntry {
 }
 
 export interface SandboxConfig {
-  backend?: SandboxBackendId;
+  backend?: DeployableSandboxBackend;
   app?: string;
   image?: string;
   baseImage?: string;
@@ -140,12 +142,6 @@ export const MODEL_PROVIDER_KEYS: Readonly<Record<ModelProvider, string>> = {
   anthropic: "ANTHROPIC_API_KEY",
   openai: "OPENAI_API_KEY",
   openrouter: "OPENROUTER_API_KEY",
-};
-
-export const MODEL_PROVIDER_HARNESSES: Readonly<Record<ModelProvider, readonly string[]>> = {
-  anthropic: ["pi", "claude"],
-  openai: ["pi"],
-  openrouter: ["pi"],
 };
 
 export const isModelProvider = (value: unknown): value is ModelProvider =>
@@ -342,7 +338,7 @@ interface PropSpan {
   valueEnd: number;
 }
 
-function objectProps(s: string, objStart: number): { props: PropSpan[]; openBrace: number; closeBrace: number } {
+function objectProps(s: string, objStart: number): { props: PropSpan[]; openBrace: number } {
   let i = skipWs(s, objStart);
   if (s[i] !== "{") throw new CliError("config value is not an object");
   const openBrace = i;
@@ -351,7 +347,7 @@ function objectProps(s: string, objStart: number): { props: PropSpan[]; openBrac
   for (;;) {
     i = skipWs(s, i);
     if (i >= s.length) throw new CliError("config object is not closed");
-    if (s[i] === "}") return { props, openBrace, closeBrace: i };
+    if (s[i] === "}") return { props, openBrace };
     if (s[i] !== '"') throw new CliError("config object has a non-string key");
     const keyEnd = scanString(s, i);
     const key = JSON.parse(s.slice(i, keyEnd)) as string;
@@ -378,72 +374,42 @@ function applyEdits(raw: string, edits: ConfigEdit[]): string {
   return out;
 }
 
-function updateConfigStringMap(raw: string, key: string, updates: Record<string, string>): string {
+function insertProps(obj: { props: PropSpan[]; openBrace: number }, entries: Array<[string, string]>): ConfigEdit {
+  const body = entries.map(([key, text]) => `${JSON.stringify(key)}: ${text}`).join(", ");
+  return { start: obj.openBrace + 1, end: obj.openBrace + 1, text: obj.props.length ? ` ${body},` : ` ${body} ` };
+}
+
+export function updateConfigStrings(raw: string, path: string[], updates: Record<string, string>): string {
   const stripped = stripJsonComments(raw);
-  const root = objectProps(stripped, 0);
-  const edits: ConfigEdit[] = [];
-  const entry = ([k, v]: [string, string]): string => `${JSON.stringify(k)}: ${JSON.stringify(v)}`;
-  const property = root.props.find((p) => p.key === key);
-  if (property) {
-    const obj = objectProps(stripped, property.valueStart);
-    const missing: Array<[string, string]> = [];
-    for (const [k, v] of Object.entries(updates)) {
-      const prop = obj.props.find((p) => p.key === k);
-      if (prop) edits.push({ start: prop.valueStart, end: prop.valueEnd, text: JSON.stringify(v) });
-      else missing.push([k, v]);
-    }
-    if (missing.length) {
-      const body = missing.map(entry).join(", ");
-      const text = obj.props.length ? ` ${body},` : ` ${body} `;
-      edits.push({ start: obj.openBrace + 1, end: obj.openBrace + 1, text });
-    }
-  } else {
-    const body = Object.entries(updates).map(entry).join(", ");
-    const text = `${root.props.length ? "," : ""}\n  ${JSON.stringify(key)}: { ${body} }\n`;
-    edits.push({ start: root.closeBrace, end: root.closeBrace, text });
+  let obj = objectProps(stripped, 0);
+  for (const key of path) {
+    const prop = obj.props.find((p) => p.key === key);
+    if (!prop) return updateConfigStrings(applyEdits(raw, [insertProps(obj, [[key, "{}"]])]), path, updates);
+    obj = objectProps(stripped, prop.valueStart);
   }
+  const edits: ConfigEdit[] = [];
+  const missing: Array<[string, string]> = [];
+  for (const [key, value] of Object.entries(updates)) {
+    const prop = obj.props.find((p) => p.key === key);
+    if (prop) edits.push({ start: prop.valueStart, end: prop.valueEnd, text: JSON.stringify(value) });
+    else missing.push([key, JSON.stringify(value)]);
+  }
+  if (missing.length) edits.push(insertProps(obj, missing));
   return applyEdits(raw, edits);
 }
 
-export const updateConfigImageOverrides = (raw: string, updates: Record<string, string>): string =>
-  updateConfigStringMap(raw, "imageOverrides", updates);
-
-export function updateConfigCoreEnv(raw: string, updates: Record<string, string>): string {
-  const stripped = stripJsonComments(raw);
-  const root = objectProps(stripped, 0);
-  const edits: ConfigEdit[] = [];
-  const envProp = root.props.find((p) => p.key === "env");
-  if (!envProp) throw new CliError('config has no top-level "env" object');
-  const env = objectProps(stripped, envProp.valueStart);
-  const coreProp = env.props.find((p) => p.key === "core");
-  if (!coreProp) throw new CliError('config has no "env.core" object');
-  const core = objectProps(stripped, coreProp.valueStart);
-  const missing: Array<[string, string]> = [];
-  for (const [key, value] of Object.entries(updates)) {
-    const prop = core.props.find((p) => p.key === key);
-    if (prop) edits.push({ start: prop.valueStart, end: prop.valueEnd, text: JSON.stringify(value) });
-    else missing.push([key, value]);
+function readConfigJson(path: string): unknown {
+  try {
+    return parseConfigJson(readFileSync(path, "utf8"));
+  } catch (e) {
+    throw new CliError(`${path} is not valid JSON: ${errMessage(e)}`);
   }
-  if (missing.length) {
-    const body = missing.map(([key, value]) => `${JSON.stringify(key)}: ${JSON.stringify(value)}`).join(", ");
-    edits.push({
-      start: core.openBrace + 1,
-      end: core.openBrace + 1,
-      text: core.props.length ? ` ${body},` : ` ${body} `,
-    });
-  }
-  return applyEdits(raw, edits);
 }
 
 export function loadConfigAt(path: string, overrides?: { target?: Target }): { config: QmConfig; path: string } {
   const abs = resolve(path);
   if (!existsSync(abs)) throw new CliError(`config file not found: ${path}`);
-  let raw: unknown;
-  try {
-    raw = parseConfigJson(readFileSync(abs, "utf8"));
-  } catch (e) {
-    throw new CliError(`${abs} is not valid JSON: ${errMessage(e)}`);
-  }
+  let raw = readConfigJson(abs);
   if (overrides?.target !== undefined) {
     if (!isPlainObject(raw)) throw new CliError(`${abs}: expected a JSON object`);
     raw = { ...raw, target: overrides.target };
@@ -515,13 +481,9 @@ function validateSecurityScreen(raw: unknown, path: string): SecurityScreenConfi
 }
 
 export function readConfigOrgId(path: string): string | undefined {
-  try {
-    const raw = parseConfigJson(readFileSync(path, "utf8"));
-    const orgId = isPlainObject(raw) ? raw.orgId : undefined;
-    return typeof orgId === "string" && validOrgId(orgId) ? orgId : undefined;
-  } catch {
-    return undefined;
-  }
+  const raw = readConfigJson(path);
+  const orgId = isPlainObject(raw) ? raw.orgId : undefined;
+  return typeof orgId === "string" && validOrgId(orgId) ? orgId : undefined;
 }
 
 const VALID_TOP_LEVEL_KEYS: ReadonlySet<string> = new Set([
@@ -627,15 +589,7 @@ function validate(raw: unknown, path: string): QmConfig {
     if (!services.includes(s)) services.push(s);
   }
   if (!services.includes("core")) throw new CliError(`${path}: "services" must include "core"`);
-  if (services.includes("auth") && !services.includes("portal")) {
-    throw new CliError(
-      `${path}: the "auth" sign-in broker requires "portal" — the portal is the only service that publishes it`,
-    );
-  }
 
-  if (services.includes("admin") && !services.includes("portal") && target === "aws") {
-    throw new CliError(`${path}: admin requires the authenticated portal`);
-  }
   const plugins = validatePlugins(o["plugins"], path);
   const skills = validateStringArray(o["skills"], path, "skills");
   const env = validateServiceMap(o["env"], path, "env", (v, k) => validateStringMap(v, path, `env.${k}`));
@@ -686,32 +640,31 @@ function validate(raw: unknown, path: string): QmConfig {
   if (securityScreen?.classifier !== "proxy" && secretEnv.core?.SECURITY_SCREEN_PROXY_TOKEN !== undefined) {
     throw new CliError(`${path}: secretEnv.core.SECURITY_SCREEN_PROXY_TOKEN requires securityScreen classifier proxy`);
   }
-  for (const [service, values] of Object.entries(env)) {
-    if (!isServiceName(service)) continue;
-    const portEnv = serviceDef(service).docker.portEnv;
-    if (values?.[portEnv] !== undefined) {
-      throw new CliError(
-        `${path}: "env.${service}.${portEnv}" is managed by the deployment target and cannot be overridden`,
-      );
+  const managedPorts = (service: string): string[] => {
+    const host = serviceHost(service);
+    if (!isServiceName(host)) return [];
+    return [serviceDef(host).docker.portEnv, ...(host === "core" ? ["PUBLIC_PORT"] : [])];
+  };
+  for (const [field, map] of [
+    ["env", env],
+    ["secretEnv", secretEnv],
+  ] as const) {
+    for (const [service, values] of Object.entries(map)) {
+      const managed = managedPorts(service).find((name) => values?.[name] !== undefined);
+      if (managed)
+        throw new CliError(
+          `${path}: "${field}.${service}.${managed}" is managed by the deployment target and cannot be overridden`,
+        );
     }
   }
-  for (const [service, entries] of Object.entries(secretEnv)) {
-    if (!isServiceName(service)) continue;
-    const portEnv = serviceDef(service).docker.portEnv;
-    if (entries?.[portEnv] !== undefined) {
-      throw new CliError(
-        `${path}: "secretEnv.${service}.${portEnv}" is managed by the deployment target and cannot be overridden`,
-      );
-    }
-  }
-  const portalMountsAdmin = services.includes("portal") && services.includes("admin");
-  if (portalMountsAdmin && env.admin?.ADMIN_BASE_PATH !== undefined && env.admin.ADMIN_BASE_PATH !== "/admin") {
-    throw new CliError(`${path}: env.admin.ADMIN_BASE_PATH must be "/admin" when portal and admin are enabled`);
-  }
-  if (portalMountsAdmin && secretEnv.admin?.ADMIN_BASE_PATH !== undefined) {
-    throw new CliError(
-      `${path}: secretEnv.admin.ADMIN_BASE_PATH is managed by the deployment target and cannot be overridden`,
+  for (const service of VIRTUAL_SERVICE_NAMES) {
+    const conflict = Object.entries(env[service] ?? {}).find(
+      ([name, value]) => env.core?.[name] !== undefined && env.core[name] !== value,
     );
+    if (conflict)
+      throw new CliError(
+        `${path}: env.${service}.${conflict[0]} and env.core.${conflict[0]} set different values, but core receives both; keep one`,
+      );
   }
   for (const [i, plugin] of plugins.entries()) {
     if (plugin.env?.PORT !== undefined) {
@@ -843,24 +796,12 @@ function validate(raw: unknown, path: string): QmConfig {
   return out;
 }
 
-function configuredHarness(config: QmConfig): string {
-  return config.env.core?.HARNESS?.trim() || TARGET_ENV_DEFAULTS[config.target](config, "core", "HARNESS") || "pi";
-}
-
 export function effectiveModelProvider(config: QmConfig): ModelProvider | undefined {
   const override = config.env.core?.MODEL_PROVIDER?.trim();
   return isModelProvider(override) ? override : config.modelProvider;
 }
 
-const HARNESSES = ["pi", "claude"];
-
 function validateModelProvider(config: QmConfig, path: string): void {
-  const harness = configuredHarness(config);
-  if (!HARNESSES.includes(harness)) {
-    throw new CliError(
-      `${path}: env.core.HARNESS "${harness}" is not recognized — use ${HARNESSES.join(", ")}, or unset it.`,
-    );
-  }
   const override = config.env.core?.MODEL_PROVIDER?.trim();
   if (override === "") delete config.env.core!.MODEL_PROVIDER;
   if (override !== undefined && override !== "" && !isModelProvider(override)) {
@@ -868,14 +809,9 @@ function validateModelProvider(config: QmConfig, path: string): void {
       `${path}: env.core.MODEL_PROVIDER must be one of ${MODEL_PROVIDERS.join(", ")}, or unset to use "modelProvider"`,
     );
   }
-  const provider = effectiveModelProvider(config);
-  if (!provider) return;
-  if (!MODEL_PROVIDER_HARNESSES[provider].includes(harness)) {
-    throw new CliError(
-      `${path}: model provider "${provider}" cannot serve a base model on env.core.HARNESS "${harness}" — that harness runs no ${provider} model, so every agent turn would be refused. Use ${MODEL_PROVIDER_HARNESSES[provider].join(", ")}, or pick a provider that harness can bill.`,
-    );
-  }
 }
+
+export const validEmailAddress = (value: string): boolean => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value);
 
 const validEmailDomain = (value: string): boolean => {
   if (value.length > 253 || !value.includes(".")) return false;
@@ -889,21 +825,21 @@ const validEmailDomain = (value: string): boolean => {
 const DERIVED_AUTH_ENV_KEYS = ["AUTH_ISSUER", "AUTH_CLIENT_ID", "AUTH_REDIRECT_URI"] as const;
 
 function validateBrokerTrust(config: QmConfig, path: string, secrets?: ReadonlyMap<string, string>): void {
-  const portalEnv = config.env.portal ?? {};
+  const coreEnv = config.env.core ?? {};
   const authEnv = config.env.auth ?? {};
-  const overriddenPortal = AUTH_BROKER_ENV_KEYS.find((key) => portalEnv[key] !== undefined);
-  if (overriddenPortal) {
+  const overriddenCore = AUTH_BROKER_ENV_KEYS.find((key) => coreEnv[key] !== undefined);
+  if (overriddenCore) {
     throw new CliError(
-      `${path}: env.portal.${overriddenPortal} is derived from the built-in auth broker — remove it, or drop "auth" from "services" to use an external identity provider`,
+      `${path}: env.core.${overriddenCore} is derived from the built-in auth broker — remove it, or drop "auth" from "services" to use an external identity provider`,
     );
   }
   const overriddenAuth = DERIVED_AUTH_ENV_KEYS.find((key) => authEnv[key] !== undefined);
   if (overriddenAuth) {
     throw new CliError(`${path}: env.auth.${overriddenAuth} is derived from publicUrl and cannot be set`);
   }
-  if (portalEnv.PORTAL_EXPECTED_TEAM_ID !== undefined) {
+  if (coreEnv.PORTAL_EXPECTED_TEAM_ID !== undefined) {
     throw new CliError(
-      `${path}: env.portal.PORTAL_EXPECTED_TEAM_ID belongs to Slack sign-in and has no meaning with the built-in auth broker`,
+      `${path}: env.core.PORTAL_EXPECTED_TEAM_ID belongs to Slack sign-in and has no meaning with the built-in auth broker`,
     );
   }
   const transport = authEnv.AUTH_EMAIL_TRANSPORT?.trim();
@@ -926,10 +862,7 @@ function validateBrokerTrust(config: QmConfig, path: string, secrets?: ReadonlyM
     .split(",")
     .map((email) => email.trim())
     .filter(Boolean);
-  if (
-    !allowed.length ||
-    allowed.some((email) => isMissingOrPlaceholder(email) || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))
-  ) {
+  if (!allowed.length || allowed.some((email) => isMissingOrPlaceholder(email) || !validEmailAddress(email))) {
     throw new CliError(
       `${path}: the built-in auth broker requires env.auth.AUTH_ALLOWED_EMAIL_DOMAIN or a valid AUTH_ALLOWED_EMAILS in the target secret store — without one, anybody with an inbox could sign in`,
     );
@@ -946,27 +879,26 @@ function isSlackIssuer(issuer: string): boolean {
 }
 
 export function validatePortalTrust(config: QmConfig, path = "config", secrets?: ReadonlyMap<string, string>): void {
-  if (!config.services.includes("portal")) return;
   if (config.services.includes("auth")) return validateBrokerTrust(config, path, secrets);
-  const env = config.env.portal ?? {};
+  const env = config.env.core ?? {};
   const issuer = env.OIDC_ISSUER?.trim() || "https://slack.com";
   const jwksUri = env.OIDC_JWKS_URI?.trim();
   if (!isSlackIssuer(issuer) && isMissingOrPlaceholder(jwksUri)) {
-    throw new CliError(`${path}: portal requires env.portal.OIDC_JWKS_URI when using a non-Slack OIDC issuer`);
+    throw new CliError(`${path}: sign-in requires env.core.OIDC_JWKS_URI when using a non-Slack OIDC issuer`);
   }
   if (jwksUri !== undefined) {
     try {
       if (new URL(jwksUri).protocol !== "https:") throw new Error("protocol");
     } catch {
-      throw new CliError(`${path}: env.portal.OIDC_JWKS_URI must be a non-placeholder HTTPS URL`);
+      throw new CliError(`${path}: env.core.OIDC_JWKS_URI must be a non-placeholder HTTPS URL`);
     }
   }
   if (env.OIDC_CLIENT_ID !== undefined && isMissingOrPlaceholder(env.OIDC_CLIENT_ID)) {
-    throw new CliError(`${path}: env.portal.OIDC_CLIENT_ID may not be a placeholder when configured`);
+    throw new CliError(`${path}: env.core.OIDC_CLIENT_ID may not be a placeholder when configured`);
   }
   if (secrets && isMissingOrPlaceholder(env.OIDC_CLIENT_ID ?? secrets.get("OIDC_CLIENT_ID"))) {
     throw new CliError(
-      `${path}: portal requires a non-placeholder OIDC_CLIENT_ID in env.portal or the target secret store`,
+      `${path}: sign-in requires a non-placeholder OIDC_CLIENT_ID in env.core or the target secret store`,
     );
   }
   const domain = env.OIDC_ALLOWED_EMAIL_DOMAIN?.trim();
@@ -977,20 +909,20 @@ export function validatePortalTrust(config: QmConfig, path = "config", secrets?:
   const configuredTeam = env.PORTAL_EXPECTED_TEAM_ID?.trim();
   if (domain !== undefined && (isMissingOrPlaceholder(domain) || !validEmailDomain(domain))) {
     throw new CliError(
-      `${path}: env.portal.OIDC_ALLOWED_EMAIL_DOMAIN must be a valid, non-placeholder email domain when set`,
+      `${path}: env.core.OIDC_ALLOWED_EMAIL_DOMAIN must be a valid, non-placeholder email domain when set`,
     );
   }
-  if (allowedEmails.some((email) => isMissingOrPlaceholder(email) || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))) {
-    throw new CliError(`${path}: env.portal.OIDC_ALLOWED_EMAILS must contain valid, non-placeholder email addresses`);
+  if (allowedEmails.some((email) => isMissingOrPlaceholder(email) || !validEmailAddress(email))) {
+    throw new CliError(`${path}: env.core.OIDC_ALLOWED_EMAILS must contain valid, non-placeholder email addresses`);
   }
   if ((domain || allowedEmails.length) && (env.OIDC_PRINCIPAL_CLAIM ?? "email") !== "email") {
     throw new CliError(
-      `${path}: portal requires env.portal.OIDC_PRINCIPAL_CLAIM=email when using an email trust boundary`,
+      `${path}: sign-in requires env.core.OIDC_PRINCIPAL_CLAIM=email when using an email trust boundary`,
     );
   }
   if (env.PORTAL_EXPECTED_TEAM_ID !== undefined && isMissingOrPlaceholder(configuredTeam)) {
     throw new CliError(
-      `${path}: env.portal.PORTAL_EXPECTED_TEAM_ID is optional, but may not be a placeholder when configured`,
+      `${path}: env.core.PORTAL_EXPECTED_TEAM_ID is optional, but may not be a placeholder when configured`,
     );
   }
   if (
@@ -1000,7 +932,7 @@ export function validatePortalTrust(config: QmConfig, path = "config", secrets?:
     isMissingOrPlaceholder(configuredTeam ?? secrets.get("PORTAL_EXPECTED_TEAM_ID"))
   ) {
     throw new CliError(
-      `${path}: portal requires OIDC_ALLOWED_EMAILS, OIDC_ALLOWED_EMAIL_DOMAIN, or a non-placeholder PORTAL_EXPECTED_TEAM_ID in env.portal or the target secret store`,
+      `${path}: sign-in requires OIDC_ALLOWED_EMAILS, OIDC_ALLOWED_EMAIL_DOMAIN, or a non-placeholder PORTAL_EXPECTED_TEAM_ID in env.core or the target secret store`,
     );
   }
 }
@@ -1013,8 +945,6 @@ export function requiresAwsMicrovmImage(config: QmConfig): boolean {
 }
 
 function validateAwsFrontDoor(config: QmConfig, path: string): void {
-  const hasPortal = config.services.includes("portal");
-  const hasWebUi = config.services.includes("web-ui");
   const publicUrl = new URL(config.publicUrl);
   const protocol = publicUrl.protocol;
   if (publicUrl.pathname !== "/" || publicUrl.search || publicUrl.hash || publicUrl.username || publicUrl.password) {
@@ -1032,24 +962,9 @@ function validateAwsFrontDoor(config: QmConfig, path: string): void {
       `${path}: AWS requires env.core.AWS_DEPLOY_IMAGE to name a non-placeholder, stack-owned Lambda MicroVM image`,
     );
   }
-  if (hasWebUi && !hasPortal) {
-    throw new CliError(
-      `${path}: AWS web-ui requires the authenticated portal; a portal-free ALB must never expose the Web UI`,
-    );
-  }
-  if (config.services.includes("admin") && !hasPortal) {
-    throw new CliError(`${path}: AWS admin requires the authenticated portal`);
-  }
-  if (hasPortal && !hasWebUi) {
-    throw new CliError(`${path}: AWS portal requires web-ui`);
-  }
-  if (hasPortal && protocol !== "https:") {
-    throw new CliError(`${path}: AWS portal requires an HTTPS publicUrl and ACM certificate`);
-  }
-  const harness = configuredHarness(config);
   if (protocol !== "https:") {
     throw new CliError(
-      `${path}: AWS HARNESS=${harness} requires an HTTPS publicUrl so sandbox capabilities never cross the Internet in cleartext`,
+      `${path}: AWS requires an HTTPS publicUrl so sandbox capabilities never cross the Internet in cleartext`,
     );
   }
 }
@@ -1252,16 +1167,7 @@ function validateAws(
   let deployBranch: string | undefined;
   if (raw["deployBranch"] !== undefined) {
     deployBranch = requiredString(raw["deployBranch"], "deployBranch");
-    const segments = deployBranch.split("/");
-    if (
-      deployBranch.length > 255 ||
-      deployBranch.startsWith("refs/") ||
-      deployBranch.includes("..") ||
-      !/^[A-Za-z0-9._/-]+$/.test(deployBranch) ||
-      segments.some(
-        (segment) => !segment || segment.startsWith(".") || segment.endsWith(".") || segment.endsWith(".lock"),
-      )
-    ) {
+    if (deployBranch.startsWith("refs/") || !isGitBranchName(deployBranch)) {
       throw new CliError(`${path}: "aws.deployBranch" must be a valid git branch name (not a refs/* path)`);
     }
   }
@@ -1434,9 +1340,14 @@ function validateAws(
     }
     if (value["stopTimeout"] !== undefined) {
       const stopTimeout = value["stopTimeout"];
-      if (typeof stopTimeout !== "number" || !Number.isInteger(stopTimeout) || stopTimeout < 2 || stopTimeout > 120) {
+      if (
+        typeof stopTimeout !== "number" ||
+        !Number.isInteger(stopTimeout) ||
+        stopTimeout < 2 ||
+        stopTimeout > FARGATE_MAX_STOP_TIMEOUT_S
+      ) {
         throw new CliError(
-          `${path}: "aws.services.${name}.stopTimeout" must be an integer between 2 and 120 seconds (the Fargate limit)`,
+          `${path}: "aws.services.${name}.stopTimeout" must be an integer between 2 and ${FARGATE_MAX_STOP_TIMEOUT_S} seconds (the Fargate limit)`,
         );
       }
       service.stopTimeout = stopTimeout;
@@ -1607,22 +1518,6 @@ function validateRender(raw: unknown, path: string): RenderConfig {
   };
 }
 
-export function updateConfigUrls(raw: string, updates: { publicUrl: string; apiUrl: string }): string {
-  const root = objectProps(stripJsonComments(raw), 0);
-  const edits: ConfigEdit[] = [];
-  for (const [key, value] of Object.entries(updates)) {
-    const property = root.props.find((entry) => entry.key === key);
-    if (property) edits.push({ start: property.valueStart, end: property.valueEnd, text: JSON.stringify(value) });
-    else
-      edits.push({
-        start: root.openBrace + 1,
-        end: root.openBrace + 1,
-        text: `\n  ${JSON.stringify(key)}: ${JSON.stringify(value)},`,
-      });
-  }
-  return applyEdits(raw, edits);
-}
-
 function validateSandbox(raw: unknown, path: string, target: Target): SandboxConfig | undefined {
   if (raw === undefined) return undefined;
   if (!isPlainObject(raw)) {
@@ -1636,9 +1531,8 @@ function validateSandbox(raw: unknown, path: string, target: Target): SandboxCon
   };
   const out: SandboxConfig = target === "render" ? { backend: "render" } : {};
   if (o["backend"] !== undefined) {
-    if (!isSandboxBackendId(o["backend"])) {
-      const choices = Object.entries(SANDBOX_BACKENDS).map(([id, label]) => (label ? `"${id}" (${label})` : `"${id}"`));
-      throw new CliError(`${path}: "sandbox.backend" must be ${choices.slice(0, -1).join(", ")}, or ${choices.at(-1)}`);
+    if (!isDeployableSandboxBackend(o["backend"])) {
+      throw new CliError(`${path}: "sandbox.backend" must be ${sandboxBackendChoices()}`);
     }
     out.backend = o["backend"];
   }
@@ -1701,7 +1595,7 @@ function validateSandbox(raw: unknown, path: string, target: Target): SandboxCon
       );
     }
   }
-  if (out.backend === "agent37" || out.backend === "superserve" || out.backend === "e2b" || out.backend === "render") {
+  if (out.backend === "agent37" || out.backend === "superserve" || out.backend === "e2b") {
     const stray = (["app", "image", "baseImage", "env", "secretEnv"] as const).filter((key) => out[key] !== undefined);
     if (stray.length) {
       throw new CliError(

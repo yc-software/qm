@@ -4,17 +4,19 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { createMemoryAdvisoryLock, createPostgresAdvisoryLock } from "../src/persistence/advisory-lock.ts";
-import { createMemoryMap, createPostgresMapFactory } from "../src/persistence/durable-map.ts";
+import { createPostgresAdvisoryLock } from "../src/persistence/advisory-lock.ts";
+import { createPostgresMapFactory } from "../src/persistence/durable-map.ts";
 import {
   createRenderSandbox,
   type StoredRenderSandbox,
   type StoredRenderCleanup,
+  type StoredRenderNamespace,
   type StoredRenderScratch,
 } from "../src/sandbox/render-sandbox.ts";
 import { SandboxProvisionCleanupError, type SandboxHandle } from "../src/sandbox/sandbox.ts";
-import { createLocalWorkspaceStore } from "../src/workspace/workspace-store.ts";
 import { createFakeRender } from "./support/fake-render.ts";
+import { testMap, testAdvisoryLock, createTestMapTables } from "./support/test-database.ts";
+import { personalScope } from "../src/types.ts";
 
 function setup(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "render-scratch-"));
@@ -28,19 +30,23 @@ function setup(t: TestContext) {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-  const workspace = createLocalWorkspaceStore(dir);
-  const store = createMemoryMap<StoredRenderSandbox>();
-  const scratchStore = createMemoryMap<StoredRenderScratch>();
-  const cleanupStore = createMemoryMap<StoredRenderCleanup>();
-  const advisoryLock = createMemoryAdvisoryLock();
+  const store = testMap<StoredRenderSandbox>();
+  const scratchStore = testMap<StoredRenderScratch>();
+  const cleanupStore = testMap<StoredRenderCleanup>();
+  const namespaceStore = testMap<StoredRenderNamespace>();
+  const advisoryLock = testAdvisoryLock();
   const errors: string[] = [];
+  const ref = `ghcr.io/acme/sandbox-base:${"0".repeat(40)}@sha256:${"a".repeat(64)}`;
+  const golden = { ref, snapshotId: fake.seedGolden(ref) };
   const make = (backing = scratchStore, lock = advisoryLock) =>
-    createRenderSandbox(workspace, {
+    createRenderSandbox({
       client: fake.client,
+      base: { ready: async () => golden, prepare: async () => {} },
       store,
       scratchStore: backing,
       cleanupStore,
       advisoryLock: lock,
+      namespaceStore,
       onError: ({ code }) => errors.push(code),
     });
   return { make, fake, store, scratchStore, errors };
@@ -54,16 +60,26 @@ test("Render preserves an allocation error when no disposable sandbox was create
   t.mock.method(fake.client, "create", async () => {
     throw failure;
   });
-  await assert.rejects(make().provision([], options), (error) => error === failure);
+  await assert.rejects(make().provision(personalScope("scratch"), options), (error) => error === failure);
   assert.deepEqual(await scratchStore.entries(), []);
   assert.deepEqual(fake.terminated, []);
+});
+
+test("Render keeps the provider error when a disposable sandbox ends under a command", async (t) => {
+  const { make, fake, store } = setup(t);
+  const sandbox = make();
+  const handle = await sandbox.provision(personalScope("scratch"), options);
+  await fake.client.terminate(handle.providerSandboxId!);
+  await assert.rejects(sandbox.run(handle, "true"), /no longer running/);
+  assert.deepEqual(await store.entries(), []);
+  await sandbox.teardown(handle);
 });
 
 test("Render keeps a disposable sandbox until its last local handle is released", async (t) => {
   const { make, fake, scratchStore, store } = setup(t);
   const sandbox = make();
-  const a = await sandbox.provision([], options);
-  const b = await sandbox.provision([], options);
+  const a = await sandbox.provision(personalScope("scratch"), options);
+  const b = await sandbox.provision(personalScope("scratch"), options);
   assert.equal(a.providerSandboxId, "sbx-1");
   assert.equal(b.providerSandboxId, a.providerSandboxId);
   assert.equal(fake.sandboxes.size, 1);
@@ -78,7 +94,7 @@ test("Render keeps a disposable sandbox until its last local handle is released"
 
 test("Another Render core can execute and destroy a saved disposable handle", async (t) => {
   const { make, fake, scratchStore } = setup(t);
-  const handle = await make().provision([], options);
+  const handle = await make().provision(personalScope("scratch"), options);
   const other = make();
   assert.equal((await other.run(handle, "echo retained")).stdout, "retained\n");
   await other.teardown(handle, { destroy: true });
@@ -89,10 +105,14 @@ test("Another Render core can execute and destroy a saved disposable handle", as
 
 test("Another Render core cannot reuse an active disposable allocation", async (t) => {
   const { make, fake } = setup(t);
-  const [a, b] = await Promise.allSettled([make().provision([], options), make().provision([], options)]);
-  assert.equal(a.status, "fulfilled");
-  assert.equal(b.status, "rejected");
-  if (b.status === "rejected") assert.match(b.reason.message, /in use by another core/);
+  const results = await Promise.allSettled([
+    make().provision(personalScope("scratch"), options),
+    make().provision(personalScope("scratch"), options),
+  ]);
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+  const rejected = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
+  assert.equal(rejected.length, 1);
+  assert.match(rejected[0]!.reason.message, /in use by another core/);
   assert.equal(fake.sandboxes.size, 1);
   assert.deepEqual(fake.terminated, []);
 });
@@ -100,12 +120,12 @@ test("Another Render core cannot reuse an active disposable allocation", async (
 test("A Render core cannot reuse a replacement through its old local allocation", async (t) => {
   const { make, fake } = setup(t);
   const owner = make();
-  const old = await owner.provision([], options);
+  const old = await owner.provision(personalScope("scratch"), options);
   const other = make();
   await other.teardown(old, { destroy: true });
-  const current = await other.provision([], options);
+  const current = await other.provision(personalScope("scratch"), options);
   const before = fake.commands.length;
-  await assert.rejects(owner.provision([], options), /in use by another core/);
+  await assert.rejects(owner.provision(personalScope("scratch"), options), /in use by another core/);
   assert.equal(fake.commands.length, before);
   await owner.teardown(old, { destroy: true });
   assert.equal(fake.sandboxes.get(current.providerSandboxId!)?.status, "running");
@@ -114,7 +134,7 @@ test("A Render core cannot reuse a replacement through its old local allocation"
 test("Render removes a disposable allocation after preparation fails", async (t) => {
   const { make, fake, scratchStore } = setup(t);
   t.mock.method(fake.client, "runScript", async () => ({ stdout: "", stderr: "preparation refused", exitCode: 1 }));
-  await assert.rejects(make().provision([], options), /preparation refused/);
+  await assert.rejects(make().provision(personalScope("scratch"), options), /preparation refused/);
   assert.deepEqual(fake.terminated, ["sbx-1"]);
   assert.deepEqual(await scratchStore.entries(), []);
 });
@@ -124,7 +144,7 @@ test("Render retries failed preparation cleanup from another core", async (t) =>
   fake.failTerminate(new Error("termination refused"));
   t.mock.method(fake.client, "runScript", async () => ({ stdout: "", stderr: "preparation refused", exitCode: 1 }));
   let handle: SandboxHandle | undefined;
-  await assert.rejects(make().provision([], options), (error) => {
+  await assert.rejects(make().provision(personalScope("scratch"), options), (error) => {
     assert.ok(error instanceof SandboxProvisionCleanupError);
     handle = error.handle;
     return true;
@@ -143,7 +163,7 @@ test("Render retries failed preparation cleanup from another core", async (t) =>
 
 test("Render can retry disposable teardown with a saved handle", async (t) => {
   const { make, fake, scratchStore } = setup(t);
-  const handle = await make().provision([], options);
+  const handle = await make().provision(personalScope("scratch"), options);
   fake.failTerminate(new Error("termination refused"));
   await assert.rejects(make().teardown(handle, { destroy: true }), /termination refused/);
   assert.equal((await scratchStore.get(handle.id))?.cleanupPending, true);
@@ -165,7 +185,7 @@ test("Render deletes an allocation when its durable record cannot be saved", asy
     }
     await put(id, value);
   });
-  await assert.rejects(make().provision([], options), (error) => error === failure);
+  await assert.rejects(make().provision(personalScope("scratch"), options), (error) => error === failure);
   assert.deepEqual(fake.terminated, ["sbx-1"]);
   assert.deepEqual(await scratchStore.entries(), []);
 });
@@ -182,7 +202,7 @@ test("Render retains cleanup when both the initial record and termination fail",
     await put(id, value);
   });
   fake.failTerminate(new Error("termination refused"));
-  await assert.rejects(make().provision([], options), SandboxProvisionCleanupError);
+  await assert.rejects(make().provision(personalScope("scratch"), options), SandboxProvisionCleanupError);
   assert.equal((await scratchStore.entries())[0]?.[1].cleanupPending, true);
   fake.failTerminate();
   assert.deepEqual(await make().reapDeepIdle!(0), { reaped: 1 });
@@ -191,7 +211,7 @@ test("Render retains cleanup when both the initial record and termination fail",
 
 test("Render retries record removal after the native sandbox was terminated", async (t) => {
   const { make, fake, scratchStore } = setup(t);
-  const handle = await make().provision([], options);
+  const handle = await make().provision(personalScope("scratch"), options);
   const remove = scratchStore.delete;
   let refuse = true;
   t.mock.method(scratchStore, "delete", async (id: string) => {
@@ -211,8 +231,8 @@ test("Render retries record removal after the native sandbox was terminated", as
 test("Render sweeps expired disposable allocations and keeps active allocations", async (t) => {
   const { make, fake, scratchStore } = setup(t);
   const sandbox = make();
-  const expired = await sandbox.provision([], options);
-  const active = await sandbox.provision([], { scratch: { key: "active" } });
+  const expired = await sandbox.provision(personalScope("scratch"), options);
+  const active = await sandbox.provision(personalScope("scratch"), { scratch: { key: "active" } });
   await scratchStore.merge(expired.id, { expiresAtMs: Date.now() - 1 });
   assert.deepEqual(await make().reapDeepIdle!(0), { reaped: 1 });
   assert.equal(fake.sandboxes.get(expired.providerSandboxId!)?.status, "terminated");
@@ -223,9 +243,9 @@ test("Render sweeps expired disposable allocations and keeps active allocations"
 test("Render does not execute or delete a new allocation through an old handle", async (t) => {
   const { make, fake } = setup(t);
   const sandbox = make();
-  const old = await sandbox.provision([], options);
+  const old = await sandbox.provision(personalScope("scratch"), options);
   await sandbox.teardown(old, { destroy: true });
-  const current = await sandbox.provision([], options);
+  const current = await sandbox.provision(personalScope("scratch"), options);
   assert.notEqual(current.providerSandboxId, old.providerSandboxId);
   await assert.rejects(sandbox.run(old, "touch unexpected"), /has been released/);
   await sandbox.teardown(old, { destroy: true });
@@ -235,42 +255,42 @@ test("Render does not execute or delete a new allocation through an old handle",
 
 test("Render serializes disposable cleanup across cores", async (t) => {
   const { make, fake, scratchStore } = setup(t);
-  const handle = await make().provision([], options);
+  const handle = await make().provision(personalScope("scratch"), options);
   await Promise.all([make().teardown(handle, { destroy: true }), make().teardown(handle, { destroy: true })]);
   assert.deepEqual(fake.terminated, [handle.providerSandboxId]);
   assert.deepEqual(await scratchStore.entries(), []);
 });
 
 for (const cleanup of ["teardown", "expiry sweep"] as const) {
-  test(`Render completes a disposable file import before ${cleanup}`, { timeout: 10_000 }, async (t) => {
-    const { make, fake, scratchStore } = setup(t);
-    const sandbox = make();
-    const handle = await sandbox.provision([], options);
-    const uploading = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const write = fake.client.writeFileBytes;
-    t.mock.method(fake.client, "writeFileBytes", async (id: string, path: string, data: Uint8Array) => {
-      uploading.resolve();
-      await release.promise;
-      await write(id, path, data);
-    });
-    const pending = sandbox.importFiles!(handle, [{ path: "latest", data: Buffer.from("completed import") }]);
-    await uploading.promise;
-    if (cleanup === "expiry sweep") await scratchStore.merge(handle.id, { expiresAtMs: Date.now() - 1 });
-    const other = make();
-    const disposal = cleanup === "teardown" ? other.teardown(handle, { destroy: true }) : other.reapDeepIdle!(0);
-    try {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      assert.equal((await scratchStore.get(handle.id))?.cleanupPending, undefined);
-      assert.deepEqual(fake.terminated, []);
-    } finally {
-      release.resolve();
-      const results = await Promise.allSettled([pending, disposal]);
-      for (const result of results) assert.equal(result.status, "fulfilled");
-    }
-    assert.deepEqual(fake.terminated, [handle.providerSandboxId]);
-    assert.deepEqual(await scratchStore.entries(), []);
-  });
+  test(
+    `Render ${cleanup} does not queue behind a disposable file import, which fails`,
+    { timeout: 10_000 },
+    async (t) => {
+      const { make, fake, scratchStore } = setup(t);
+      const sandbox = make();
+      const handle = await sandbox.provision(personalScope("scratch"), options);
+      const uploading = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const write = fake.client.writeFileBytes;
+      t.mock.method(fake.client, "writeFileBytes", async (id: string, path: string, data: Uint8Array) => {
+        uploading.resolve();
+        await release.promise;
+        await write(id, path, data);
+      });
+      const pending = sandbox.importFiles!(handle, [{ path: "latest", data: Buffer.from("completed import") }]);
+      await uploading.promise;
+      if (cleanup === "expiry sweep") await scratchStore.merge(handle.id, { expiresAtMs: Date.now() - 1 });
+      const other = make();
+      try {
+        await (cleanup === "teardown" ? other.teardown(handle, { destroy: true }) : other.reapDeepIdle!(0));
+        assert.deepEqual(fake.terminated, [handle.providerSandboxId]);
+        assert.deepEqual(await scratchStore.entries(), []);
+      } finally {
+        release.resolve();
+      }
+      await assert.rejects(pending);
+    },
+  );
 }
 
 test("A failed Render initialization cannot later delete a replacement allocation", async (t) => {
@@ -283,7 +303,7 @@ test("A failed Render initialization cannot later delete a replacement allocatio
   );
   const sandbox = make();
   let old: SandboxHandle | undefined;
-  await assert.rejects(sandbox.provision([], options), (error) => {
+  await assert.rejects(sandbox.provision(personalScope("scratch"), options), (error) => {
     assert.ok(error instanceof SandboxProvisionCleanupError);
     old = error.handle;
     return true;
@@ -291,7 +311,7 @@ test("A failed Render initialization cannot later delete a replacement allocatio
   assert.equal(old!.providerSandboxId, "sbx-1");
   refuse = false;
   fake.failTerminate();
-  const current = await sandbox.provision([], options);
+  const current = await sandbox.provision(personalScope("scratch"), options);
   await make().teardown(old!, { destroy: true });
   assert.equal(fake.sandboxes.get(current.providerSandboxId!)?.status, "running");
 });
@@ -304,19 +324,16 @@ test(
     const first = createPostgresMapFactory(process.env.DATABASE_URL!);
     const second = createPostgresMapFactory(process.env.DATABASE_URL!);
     const table = `render_scratch_test_${randomUUID().replaceAll("-", "")}`;
+    await createTestMapTables(process.env.DATABASE_URL!, { [table]: [] });
     const initial = first.map<StoredRenderScratch>(table);
     const recovered = second.map<StoredRenderScratch>(table);
     fake.failTerminate(new Error("termination refused"));
     try {
       const owner = make(initial, createPostgresAdvisoryLock(first.pool));
-      const handle = await owner.provision([], options);
+      const handle = await owner.provision(personalScope("scratch"), options);
       await assert.rejects(owner.teardown(handle, { destroy: true }), /termination refused/);
       await first.pool.close();
       assert.equal((await recovered.get(handle.id))?.cleanupPending, true);
-      const applied = await second.pool.q("SELECT id FROM qm_schema_migrations WHERE id=$1", [
-        `durable-map/${table}/0001`,
-      ]);
-      assert.equal(applied.length, 1);
       fake.failTerminate();
       assert.deepEqual(await make(recovered, createPostgresAdvisoryLock(second.pool)).reapDeepIdle!(0), { reaped: 1 });
       assert.equal(fake.sandboxes.get(handle.providerSandboxId!)?.status, "terminated");
@@ -324,7 +341,6 @@ test(
     } finally {
       await second.pool.q(`DROP TABLE IF EXISTS ${table}`);
       await second.pool.q("DELETE FROM durable_map_versions WHERE tbl=$1", [table]);
-      await second.pool.q("DELETE FROM qm_schema_migrations WHERE id=$1", [`durable-map/${table}/0001`]);
       await Promise.all([first.pool.close(), second.pool.close()]);
     }
   },

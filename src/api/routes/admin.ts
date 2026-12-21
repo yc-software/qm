@@ -1,3 +1,4 @@
+import { getAdminCron, listAdminCrons } from "./admin/cron-reads.ts";
 import { modelRegistry, lookupRegistryModel, enableBuiltinModel } from "./admin/model-registry.ts";
 import { withAdmin, type ApiCtx, type Route } from "./route.ts";
 import {
@@ -9,14 +10,22 @@ import {
   retention,
   whoami,
 } from "./admin/scope-config.ts";
-import { testAutoFlagger } from "./admin/auto-flagger-test.ts";
-import { egress, listAdminAudit, listAdminErrors, listAdminRuns } from "./admin/observability.ts";
-import { getAdminSession, getAdminSessionLlm, listAdminSessions, listAdminShadowDeliveries } from "./admin/sessions.ts";
+import { egress, listAdminAudit, listAdminErrors } from "./admin/observability.ts";
+import {
+  getAdminSession,
+  getAdminSessionItem,
+  getAdminSessionLlm,
+  listAdminSessions,
+  listAdminShadowDeliveries,
+  putAdminSessionPersona,
+  unlockSessions,
+} from "./admin/sessions.ts";
 import { downloadAdminFile, listAdminFiles, readAdminFile, uploadAdminFile } from "./admin/files.ts";
 import {
   archiveAdminSkill,
   getAdminSkill,
-  listAdminArtifacts,
+  listAdminApps,
+  listAdminSkills,
   putAdminCronDestination,
   putAdminCronRuntime,
 } from "./admin/artifacts.ts";
@@ -27,7 +36,6 @@ import {
   getUserDetail,
   inviteExternalUser,
   inviteTeammate,
-  listKeychainStatus,
   listUsers,
   resetUserToBrandNew,
   revokeAdminGrant,
@@ -37,6 +45,7 @@ import {
   startImpersonation,
   stopImpersonation,
 } from "./admin/users.ts";
+import { createAdminKeychainGrant, listKeychainStatus } from "./admin/keychain.ts";
 import {
   listAckEmojiPicks,
   listAmbientJudgments,
@@ -45,19 +54,36 @@ import {
 } from "./admin/slack-mirror.ts";
 import {
   deleteSlackInstallation,
-  getSlackEmojiList,
+  getSlackConfigToken,
+  putSlackConfigToken,
+  deleteSlackConfigToken,
   getSlackInstallation,
   putSlackInstallation,
+  createSlackInstallation,
+  slackOAuthCallback,
   startSlackInstallation,
-  managedSlackRequest,
 } from "./admin/slack-installation.ts";
+import { getSlackEmojiList } from "./admin/slack-emoji.ts";
+import { managedSlackEvent, managedSlackRequest } from "./admin/slack-relay.ts";
 import { deleteModelProvider, getModelProviders, putModelProvider } from "./admin/model-providers.ts";
 import { deleteCustomProvider, getCustomProviders, putCustomProvider } from "./admin/custom-providers.ts";
 import { deleteMcpServer, getMcpServers, putMcpServer } from "./admin/mcp-servers.ts";
+import {
+  deleteMemoryBinding,
+  deleteMemoryBrain,
+  getMemoryBinding,
+  getMemoryBrain,
+  getMemoryRegistry,
+  putMemberBrains,
+  putMemoryBinding,
+  putMemoryBrain,
+} from "./admin/memory-registry.ts";
 import { listSecurityFlags } from "./admin/security.ts";
 import { spend } from "./admin/spend.ts";
-import { listUnattendedGrants } from "./admin/unattended-grants.ts";
+import { offboardUser, reactivateUser } from "./admin/offboard.ts";
 import { createPrincipalLink, deletePrincipalLink, listPrincipalLinks } from "./admin/principal-links.ts";
+import { deleteDiscordTenant, getDiscordTenant, putDiscordTenant } from "./admin/discord-tenant.ts";
+import { deleteTeams, getTeams, getTeamsAppPackage, putTeams } from "./admin/teams.ts";
 
 const timed =
   (handle: (ctx: ApiCtx) => void | Promise<void>) =>
@@ -76,49 +102,216 @@ const timed =
     }
   };
 
-const GRANTS = "admin grant changes (promote/revoke) are portal-only — the agent cannot manage who governs the org";
 const IMPERSONATE = "impersonating a user is portal-only — the agent cannot act as another person";
 const MCP_SERVERS =
   "registering or changing an MCP server is portal-only — the agent cannot change which tools it can call or which calls need approval";
-const LINKS = "identity links are portal-only — the agent cannot decide which sign-ins belong to one person";
+const CUSTOM_PROVIDERS =
+  "registering or changing a custom model provider is portal-only — the agent cannot change where model credentials and prompts are sent";
+const IDENTITY_LINKS = {
+  agent: { portalOnly: "identity links are portal-only — the agent cannot decide which sign-ins belong to one person" },
+};
+const MEMORY_REGISTRY_DELETE =
+  "deleting a memory brain or binding never goes through the agent — an org admin deletes it through the admin API outside chat";
 
 const routes: Route<ApiCtx>[] = [
-  { method: "POST", path: "/v1/slack/managed/installation", auth: "public", handle: managedSlackRequest },
-  { method: "DELETE", path: "/v1/slack/managed/installation", auth: "public", handle: managedSlackRequest },
-  { method: "POST", path: "/v1/slack/managed/events", auth: "public", handle: managedSlackRequest },
+  {
+    method: "POST",
+    path: "/v1/slack/managed/installation",
+    auth: "public",
+    tenant: "none",
+    handle: managedSlackRequest,
+  },
+  {
+    method: "DELETE",
+    path: "/v1/slack/managed/installation",
+    auth: "public",
+    tenant: "none",
+    handle: managedSlackRequest,
+  },
+  { method: "POST", path: "/v1/slack/managed/events", auth: "public", tenant: "none", handle: managedSlackEvent },
+  { method: "GET", path: "/v1/slack/oauth/callback", auth: "public", handle: slackOAuthCallback },
   ...withAdmin([
-    { method: "POST", path: "/v1/admin/slack-installation/start", auth: "either", handle: startSlackInstallation },
-    { method: "GET", path: "/v1/admin/slack-installation", auth: "either", handle: getSlackInstallation },
-    { method: "GET", path: "/v1/admin/slack-emoji", auth: "either", handle: getSlackEmojiList },
-    { method: "PUT", path: "/v1/admin/slack-installation", auth: "either", handle: putSlackInstallation },
-    { method: "DELETE", path: "/v1/admin/slack-installation", auth: "either", handle: deleteSlackInstallation },
-    { method: "GET", path: "/v1/admin/model-providers", auth: "either", handle: getModelProviders },
-    { method: "PUT", path: "/v1/admin/model-providers/:provider", auth: "either", handle: putModelProvider },
-    { method: "GET", path: "/v1/admin/mcp-servers", auth: "either", handle: getMcpServers },
+    {
+      method: "POST",
+      path: "/v1/admin/slack-installation/start",
+      auth: "either",
+      admin: { owner: true },
+      handle: startSlackInstallation,
+    },
+    {
+      method: "POST",
+      path: "/v1/admin/slack-installation/create",
+      auth: "either",
+      admin: { owner: true },
+      handle: createSlackInstallation,
+    },
+    {
+      method: "GET",
+      path: "/v1/admin/slack-installation",
+      auth: "either",
+      admin: { owner: true },
+      handle: getSlackInstallation,
+    },
+    { method: "GET", path: "/v1/admin/slack-emoji", auth: "either", admin: { owner: true }, handle: getSlackEmojiList },
+    {
+      method: "GET",
+      path: "/v1/admin/discord-tenant",
+      auth: "either",
+      admin: IDENTITY_LINKS,
+      handle: getDiscordTenant,
+    },
+    {
+      method: "PUT",
+      path: "/v1/admin/discord-tenant",
+      auth: "either",
+      admin: IDENTITY_LINKS,
+      handle: putDiscordTenant,
+    },
+    {
+      method: "DELETE",
+      path: "/v1/admin/discord-tenant",
+      auth: "either",
+      admin: IDENTITY_LINKS,
+      handle: deleteDiscordTenant,
+    },
+    { method: "GET", path: "/v1/admin/teams", auth: "either", admin: { owner: true }, handle: getTeams },
+    { method: "PUT", path: "/v1/admin/teams", auth: "either", admin: { owner: true }, handle: putTeams },
+    { method: "DELETE", path: "/v1/admin/teams", auth: "either", admin: { owner: true }, handle: deleteTeams },
+    {
+      method: "GET",
+      path: "/v1/admin/teams/app-package",
+      auth: "either",
+      admin: { owner: true },
+      handle: getTeamsAppPackage,
+    },
+    {
+      method: "PUT",
+      path: "/v1/admin/slack-installation",
+      auth: "either",
+      admin: { owner: true },
+      handle: putSlackInstallation,
+    },
+    {
+      method: "DELETE",
+      path: "/v1/admin/slack-installation",
+      auth: "either",
+      admin: { owner: true },
+      handle: deleteSlackInstallation,
+    },
+    {
+      method: "GET",
+      path: "/v1/admin/slack-config-token",
+      auth: "either",
+      admin: { owner: true },
+      handle: getSlackConfigToken,
+    },
+    {
+      method: "PUT",
+      path: "/v1/admin/slack-config-token",
+      auth: "either",
+      admin: { owner: true },
+      handle: putSlackConfigToken,
+    },
+    {
+      method: "DELETE",
+      path: "/v1/admin/slack-config-token",
+      auth: "either",
+      admin: { owner: true },
+      handle: deleteSlackConfigToken,
+    },
+    {
+      method: "GET",
+      path: "/v1/admin/model-providers",
+      auth: "either",
+      admin: { owner: true },
+      handle: getModelProviders,
+    },
+    {
+      method: "PUT",
+      path: "/v1/admin/model-providers/:provider",
+      auth: "either",
+      admin: { owner: true },
+      handle: putModelProvider,
+    },
+    { method: "GET", path: "/v1/admin/mcp-servers", auth: "either", admin: { owner: true }, handle: getMcpServers },
     {
       method: "PUT",
       path: "/v1/admin/mcp-servers/:id",
       auth: "either",
-      admin: { agent: { portalOnly: MCP_SERVERS } },
+      admin: { agent: { portalOnly: MCP_SERVERS }, owner: true },
       handle: putMcpServer,
     },
-    { method: "DELETE", path: "/v1/admin/mcp-servers/:id", auth: "either", handle: deleteMcpServer },
-    { method: "DELETE", path: "/v1/admin/model-providers/:provider", auth: "either", handle: deleteModelProvider },
-    { method: "POST", path: "/v1/admin/model-registry/lookup", auth: "either", handle: lookupRegistryModel },
-    { method: "POST", path: "/v1/admin/model-registry/:model/enable", auth: "either", handle: enableBuiltinModel },
-    { method: "GET", path: "/v1/admin/model-registry", auth: "either", handle: modelRegistry },
-    { method: "PUT", path: "/v1/admin/model-registry/:model", auth: "either", handle: modelRegistry },
-    { method: "DELETE", path: "/v1/admin/model-registry/:model", auth: "either", handle: modelRegistry },
-    { method: "GET", path: "/v1/admin/custom-providers", auth: "either", handle: getCustomProviders },
-    { method: "PUT", path: "/v1/admin/custom-providers/:provider", auth: "either", handle: putCustomProvider },
-    { method: "DELETE", path: "/v1/admin/custom-providers/:provider", auth: "either", handle: deleteCustomProvider },
+    {
+      method: "DELETE",
+      path: "/v1/admin/mcp-servers/:id",
+      auth: "either",
+      admin: { owner: true },
+      handle: deleteMcpServer,
+    },
+    {
+      method: "DELETE",
+      path: "/v1/admin/model-providers/:provider",
+      auth: "either",
+      admin: { owner: true },
+      handle: deleteModelProvider,
+    },
     {
       method: "POST",
-      path: "/v1/admin/scopes/:scope/auto-flagger/test",
+      path: "/v1/admin/model-registry/lookup",
       auth: "either",
-      handle: testAutoFlagger,
+      admin: { owner: true },
+      handle: lookupRegistryModel,
     },
-    { method: "PUT", path: "/v1/admin/scopes/:scope/:resource", auth: "either", handle: putScopeConfig },
+    {
+      method: "POST",
+      path: "/v1/admin/model-registry/:model/enable",
+      auth: "either",
+      admin: { owner: true },
+      handle: enableBuiltinModel,
+    },
+    { method: "GET", path: "/v1/admin/model-registry", auth: "either", admin: { owner: true }, handle: modelRegistry },
+    {
+      method: "PUT",
+      path: "/v1/admin/model-registry/:model",
+      auth: "either",
+      admin: { owner: true },
+      handle: modelRegistry,
+    },
+    {
+      method: "DELETE",
+      path: "/v1/admin/model-registry/:model",
+      auth: "either",
+      admin: { owner: true },
+      handle: modelRegistry,
+    },
+    {
+      method: "GET",
+      path: "/v1/admin/custom-providers",
+      auth: "either",
+      admin: { owner: true },
+      handle: getCustomProviders,
+    },
+    {
+      method: "PUT",
+      path: "/v1/admin/custom-providers/:provider",
+      auth: "either",
+      admin: { agent: { portalOnly: CUSTOM_PROVIDERS }, owner: true },
+      handle: putCustomProvider,
+    },
+    {
+      method: "DELETE",
+      path: "/v1/admin/custom-providers/:provider",
+      auth: "either",
+      admin: { owner: true },
+      handle: deleteCustomProvider,
+    },
+    {
+      method: "PUT",
+      path: "/v1/admin/scopes/:scope/:resource",
+      auth: "either",
+      admin: { owner: true },
+      handle: putScopeConfig,
+    },
     { method: "GET", path: "/v1/admin/whoami", auth: "either", admin: { agent: "anyone" }, handle: whoami },
     {
       method: "GET",
@@ -126,7 +319,6 @@ const routes: Route<ApiCtx>[] = [
       auth: "either",
       admin: {
         privateRead: "always",
-        unattended: { grant: "admin.sessions.read", summary: "list the scope directory" },
       },
       handle: listAdminScopes,
     },
@@ -134,29 +326,23 @@ const routes: Route<ApiCtx>[] = [
       method: "GET",
       path: "/v1/admin/scopes/:scope",
       auth: "either",
-      admin: { privateRead: "unless-org-scope" },
+      admin: { privateRead: "unless-org-scope", owner: true },
       handle: getScopeConfig,
     },
     {
       method: "GET",
       path: "/v1/admin/scopes/:scope/credential-usage",
       auth: "either",
-      admin: { privateRead: "unless-org-scope" },
+      admin: { privateRead: "unless-org-scope", owner: true },
       handle: getCredentialUsageSummary,
     },
-    { method: "GET", path: "/v1/admin/resources", auth: "either", handle: getAdminResources },
-    {
-      method: "GET",
-      path: "/v1/admin/unattended-grants",
-      auth: "either",
-      handle: (ctx) => listUnattendedGrants(ctx, routes),
-    },
-    { method: "GET", path: "/v1/admin/retention", auth: "either", handle: retention },
+    { method: "GET", path: "/v1/admin/resources", auth: "either", admin: { owner: true }, handle: getAdminResources },
+    { method: "GET", path: "/v1/admin/retention", auth: "either", admin: { owner: true }, handle: retention },
     {
       method: "GET",
       path: "/v1/admin/spend",
       auth: "either",
-      admin: { unattended: { grant: "admin.spend.read", summary: "read the org spend report" } },
+      admin: { owner: true },
       handle: spend,
     },
     {
@@ -165,7 +351,6 @@ const routes: Route<ApiCtx>[] = [
       auth: "either",
       admin: {
         privateRead: "always",
-        unattended: { grant: "admin.egress.read", summary: "read scope-labelled egress decisions" },
       },
       handle: egress,
     },
@@ -173,45 +358,36 @@ const routes: Route<ApiCtx>[] = [
       method: "GET",
       path: "/v1/admin/sessions",
       auth: "either",
-      admin: {
-        privateRead: "always",
-        unattended: { grant: "admin.sessions.read", summary: "list conversation metadata" },
-      },
+      admin: { privateRead: "always", unlock: true },
       handle: listAdminSessions,
     },
     {
       method: "GET",
       path: "/v1/admin/sessions/:id/llm",
       auth: "either",
-      admin: { privateRead: "always" },
+      admin: { privateRead: "always", unlock: true },
       handle: getAdminSessionLlm,
+    },
+    {
+      method: "GET",
+      path: "/v1/admin/sessions/:id/items/:seq",
+      auth: "either",
+      admin: { privateRead: "always", unlock: true },
+      handle: getAdminSessionItem,
     },
     {
       method: "GET",
       path: "/v1/admin/sessions/:id",
       auth: "either",
-      admin: {
-        privateRead: "always",
-        unattended: { grant: "admin.sessions.read", summary: "read a conversation transcript" },
-      },
+      admin: { privateRead: "always", unlock: true },
       handle: getAdminSession,
     },
+    { method: "POST", path: "/v1/admin/unlocks", auth: "either", handle: unlockSessions },
     {
-      method: "GET",
-      path: "/v1/admin/runs",
+      method: "PUT",
+      path: "/v1/admin/sessions/:id/persona",
       auth: "either",
-      admin: {
-        privateRead: "always",
-        unattended: { grant: "admin.sessions.read", summary: "read queued, in-flight, and recent runs" },
-      },
-      handle: listAdminRuns,
-    },
-    {
-      method: "GET",
-      path: "/v1/admin/deliveries/shadow",
-      auth: "either",
-      admin: { privateRead: "always" },
-      handle: listAdminShadowDeliveries,
+      handle: putAdminSessionPersona,
     },
     {
       method: "GET",
@@ -247,7 +423,6 @@ const routes: Route<ApiCtx>[] = [
       auth: "either",
       admin: {
         privateRead: "always",
-        unattended: { grant: "admin.files.read", summary: "read a stored file by ?id=" },
       },
       handle: readAdminFile,
     },
@@ -257,26 +432,24 @@ const routes: Route<ApiCtx>[] = [
       auth: "either",
       admin: {
         privateRead: "always",
-        unattended: { grant: "admin.files.read", summary: "download a stored file by ?id=" },
       },
       handle: downloadAdminFile,
     },
-    { method: "POST", path: "/v1/admin/files/upload", auth: "either", handle: uploadAdminFile },
     {
       method: "GET",
       path: "/v1/admin/files",
       auth: "either",
       admin: {
         privateRead: "always",
-        unattended: { grant: "admin.files.read", summary: "list a scope's document store" },
       },
       handle: listAdminFiles,
     },
+    { method: "POST", path: "/v1/admin/files/upload", auth: "either", streamBody: true, handle: uploadAdminFile },
     {
       method: "GET",
       path: "/v1/admin/errors",
       auth: "either",
-      admin: { privateRead: "always", unattended: { grant: "admin.sessions.read", summary: "read error telemetry" } },
+      admin: { privateRead: "always" },
       handle: listAdminErrors,
     },
     {
@@ -285,37 +458,36 @@ const routes: Route<ApiCtx>[] = [
       auth: "either",
       admin: {
         privateRead: "always",
-        unattended: { grant: "admin.audit.read", summary: "read security audit events" },
       },
       handle: listAdminAudit,
     },
     {
       method: "GET",
-      path: "/v1/admin/security/flags",
-      auth: "either",
-      admin: { privateRead: "always" },
-      handle: listSecurityFlags,
-    },
-    {
-      method: "GET",
       path: "/v1/admin/crons",
       auth: "either",
-      admin: { privateRead: "always", unattended: { grant: "admin.crons.read", summary: "list a scope's crons" } },
-      handle: listAdminArtifacts,
+      admin: { privateRead: "always" },
+      handle: listAdminCrons,
     },
     {
       method: "GET",
-      path: "/v1/admin/deployments",
+      path: "/v1/admin/apps",
       auth: "either",
       admin: { privateRead: "always" },
-      handle: listAdminArtifacts,
+      handle: listAdminApps,
     },
     {
       method: "GET",
       path: "/v1/admin/skills",
       auth: "either",
       admin: { privateRead: "always" },
-      handle: listAdminArtifacts,
+      handle: listAdminSkills,
+    },
+    {
+      method: "GET",
+      path: "/v1/admin/crons/:id",
+      auth: "either",
+      admin: { privateRead: "always" },
+      handle: getAdminCron,
     },
     { method: "PUT", path: "/v1/admin/crons/:id/runtime", auth: "either", handle: putAdminCronRuntime },
     { method: "PUT", path: "/v1/admin/crons/:id/destination", auth: "either", handle: putAdminCronDestination },
@@ -332,16 +504,70 @@ const routes: Route<ApiCtx>[] = [
       method: "GET",
       path: "/v1/admin/memory",
       auth: "either",
-      admin: { privateRead: "unless-org-scope" },
+      admin: { privateRead: "unless-org-scope", owner: true },
       handle: adminMemory,
     },
-    { method: "POST", path: "/v1/admin/memory", auth: "either", handle: adminMemory },
-    { method: "PATCH", path: "/v1/admin/memory", auth: "either", handle: adminMemory },
-    { method: "DELETE", path: "/v1/admin/memory", auth: "either", handle: adminMemory },
-    { method: "GET", path: "/v1/admin/sandboxes/:scopeId", auth: "either", handle: manageSandboxResources },
-    { method: "POST", path: "/v1/admin/sandboxes/:scopeId", auth: "either", handle: manageSandboxResources },
-    { method: "GET", path: "/v1/admin/users", auth: "either", handle: listUsers },
-    { method: "GET", path: "/v1/admin/directory", auth: "either", handle: searchDirectory },
+    {
+      method: "GET",
+      path: "/v1/admin/memory-registry",
+      auth: "either",
+      admin: { privateRead: "always", owner: true },
+      handle: getMemoryRegistry,
+    },
+    {
+      method: "GET",
+      path: "/v1/admin/memory-registry/brains/:id",
+      auth: "either",
+      admin: { privateRead: "always", owner: true },
+      handle: getMemoryBrain,
+    },
+    {
+      method: "PUT",
+      path: "/v1/admin/memory-registry/brains/:id",
+      auth: "either",
+      admin: { privateRead: "always", owner: true },
+      handle: putMemoryBrain,
+    },
+    {
+      method: "DELETE",
+      path: "/v1/admin/memory-registry/brains/:id",
+      auth: "either",
+      admin: { agent: { portalOnly: MEMORY_REGISTRY_DELETE }, owner: true },
+      handle: deleteMemoryBrain,
+    },
+    {
+      method: "GET",
+      path: "/v1/admin/memory-registry/bindings/:id",
+      auth: "either",
+      admin: { privateRead: "always", owner: true },
+      handle: getMemoryBinding,
+    },
+    {
+      method: "PUT",
+      path: "/v1/admin/memory-registry/bindings/:id",
+      auth: "either",
+      admin: { privateRead: "always", owner: true },
+      handle: putMemoryBinding,
+    },
+    {
+      method: "DELETE",
+      path: "/v1/admin/memory-registry/bindings/:id",
+      auth: "either",
+      admin: { agent: { portalOnly: MEMORY_REGISTRY_DELETE }, owner: true },
+      handle: deleteMemoryBinding,
+    },
+    {
+      method: "PUT",
+      path: "/v1/admin/memory-registry/member-brains",
+      auth: "either",
+      admin: { privateRead: "always", owner: true },
+      handle: putMemberBrains,
+    },
+    { method: "POST", path: "/v1/admin/memory", auth: "either", admin: { owner: true }, handle: adminMemory },
+    { method: "PATCH", path: "/v1/admin/memory", auth: "either", admin: { owner: true }, handle: adminMemory },
+    { method: "DELETE", path: "/v1/admin/memory", auth: "either", admin: { owner: true }, handle: adminMemory },
+    { method: "GET", path: "/v1/admin/users", auth: "either", admin: { owner: true }, handle: listUsers },
+    { method: "GET", path: "/v1/admin/directory", auth: "either", admin: { owner: true }, handle: searchDirectory },
     {
       method: "GET",
       path: "/v1/admin/keychain",
@@ -349,6 +575,7 @@ const routes: Route<ApiCtx>[] = [
       admin: { privateRead: "always" },
       handle: listKeychainStatus,
     },
+    { method: "POST", path: "/v1/admin/keychain/grants", auth: "either", handle: createAdminKeychainGrant },
     {
       method: "GET",
       path: "/v1/admin/users/:principalId",
@@ -359,43 +586,87 @@ const routes: Route<ApiCtx>[] = [
     { method: "PUT", path: "/v1/admin/users/:principalId/onboarding", auth: "either", handle: setUserOnboarding },
     { method: "POST", path: "/v1/admin/users/:principalId/reset", auth: "either", handle: resetUserToBrandNew },
     {
+      method: "POST",
+      path: "/v1/admin/users/:principalId/offboard",
+      auth: "either",
+      admin: { privateRead: "always", owner: true },
+      handle: offboardUser,
+    },
+    {
+      method: "POST",
+      path: "/v1/admin/users/:principalId/reactivate",
+      auth: "either",
+      admin: { owner: true },
+      handle: reactivateUser,
+    },
+    {
       method: "GET",
       path: "/v1/admin/principal-links",
       auth: "either",
-      admin: { agent: { portalOnly: LINKS } },
+      admin: IDENTITY_LINKS,
       handle: listPrincipalLinks,
     },
     {
       method: "POST",
       path: "/v1/admin/principal-links",
       auth: "either",
-      admin: { agent: { portalOnly: LINKS } },
+      admin: IDENTITY_LINKS,
       handle: createPrincipalLink,
     },
     {
       method: "DELETE",
       path: "/v1/admin/principal-links/:principalId",
       auth: "either",
-      admin: { agent: { portalOnly: LINKS } },
+      admin: IDENTITY_LINKS,
       handle: deletePrincipalLink,
     },
     {
       method: "POST",
       path: "/v1/admin/grants",
       auth: "either",
-      admin: { agent: { portalOnly: GRANTS } },
+      admin: { owner: true },
       handle: createAdminGrant,
     },
     {
       method: "DELETE",
       path: "/v1/admin/grants/:principalId",
       auth: "either",
-      admin: { agent: { portalOnly: GRANTS } },
+      admin: { owner: true },
       handle: revokeAdminGrant,
     },
-    { method: "POST", path: "/v1/admin/users/invite", auth: "either", handle: inviteTeammate },
-    { method: "POST", path: "/v1/admin/external-users", auth: "either", handle: inviteExternalUser },
-    { method: "DELETE", path: "/v1/admin/external-users/:email", auth: "either", handle: revokeExternalUser },
+    { method: "POST", path: "/v1/admin/users/invite", auth: "either", admin: { owner: true }, handle: inviteTeammate },
+    {
+      method: "POST",
+      path: "/v1/admin/external-users",
+      auth: "either",
+      admin: { owner: true },
+      handle: inviteExternalUser,
+    },
+    {
+      method: "DELETE",
+      path: "/v1/admin/external-users/:email",
+      auth: "either",
+      admin: { owner: true },
+      handle: revokeExternalUser,
+    },
+  ]).map((route) => ({ ...route, browser: "self" as const })),
+  ...withAdmin([
+    {
+      method: "GET",
+      path: "/v1/admin/deliveries/shadow",
+      auth: "either",
+      admin: { privateRead: "always" },
+      handle: listAdminShadowDeliveries,
+    },
+    {
+      method: "GET",
+      path: "/v1/admin/security/flags",
+      auth: "either",
+      admin: { privateRead: "always" },
+      handle: listSecurityFlags,
+    },
+    { method: "GET", path: "/v1/admin/sandboxes/:scopeId", auth: "either", handle: manageSandboxResources },
+    { method: "POST", path: "/v1/admin/sandboxes/:scopeId", auth: "either", handle: manageSandboxResources },
     {
       method: "POST",
       path: "/v1/admin/impersonate/stop",

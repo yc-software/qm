@@ -6,6 +6,9 @@ import { createServer } from "../src/api/server.ts";
 import type { App } from "../src/api/app.ts";
 import { CAPABILITY_TTL_MS, CONTROL_PLANE_AUD, mintCapabilityToken } from "../src/auth/capability-token.ts";
 import { scopeId } from "../src/types.ts";
+import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
+import { testCore } from "./support/build-app.ts";
 
 const SECRET = "deploy-always-on-route-secret".repeat(2);
 
@@ -19,6 +22,8 @@ describe("deployment always-on route", () => {
       {
         actorId,
         scopeId: scopeId("personal", actorId),
+        audienceScopeId: scopeId("personal", actorId),
+        internalAudience: true,
         aud: CONTROL_PLANE_AUD,
         exp: Date.now() + CAPABILITY_TTL_MS,
       },
@@ -33,7 +38,7 @@ describe("deployment always-on route", () => {
     });
 
   before(async () => {
-    const deployment = {
+    const publishedApp = {
       id: "dep-1",
       name: "warm-app",
       ownerScopeId: scopeId("personal", "U1"),
@@ -45,14 +50,19 @@ describe("deployment always-on route", () => {
     };
     const app = {
       authorizesCapabilityScope: async () => true,
-      listDeployments: async () => [deployment],
-      canManageDeployment: async (_id: string, principalId: string) => principalId === "U1",
-      setDeploymentAlwaysOn: async (_id: string, alwaysOn: boolean) => {
+      roomAudience: async () => ({ internalRoom: true, members: [], audienceSets: [] }),
+      getApp: async (id: string) => (id === publishedApp.id || id === publishedApp.name ? publishedApp : null),
+      canManageApp: async (_id: string, caller: { actorId: string }) => caller.actorId === "U1",
+      setAppAlwaysOn: async (_id: string, alwaysOn: boolean) => {
         flag = alwaysOn;
-        return { ...deployment, ...(alwaysOn ? { alwaysOn: true } : {}) };
+        return { ...publishedApp, ...(alwaysOn ? { alwaysOn: true } : {}) };
       },
     } as unknown as App;
-    server = createServer(app, { signingSecret: SECRET });
+    server = createServer(app, {
+      ...testCore(),
+      replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+      signingSecret: SECRET,
+    });
     await new Promise<void>((resolve) => server.listen(0, resolve));
     base = `http://localhost:${(server.address() as AddressInfo).port}`;
   });
@@ -62,22 +72,22 @@ describe("deployment always-on route", () => {
   });
 
   it("lets a manager turn always-on on, by name", async () => {
-    const response = await post("/v1/deployments/warm-app/always-on", { alwaysOn: true }, "U1");
+    const response = await post("/v1/apps/warm-app/always-on", { alwaysOn: true }, "U1");
     assert.equal(response.status, 200);
-    const body = (await response.json()) as { deployment: { alwaysOn?: boolean } };
-    assert.equal(body.deployment.alwaysOn, true);
+    const body = (await response.json()) as { app: { alwaysOn?: boolean } };
+    assert.equal(body.app.alwaysOn, true);
     assert.equal(flag, true);
   });
 
   it("rejects a caller who does not manage the app", async () => {
-    assert.equal((await post("/v1/deployments/warm-app/always-on", { alwaysOn: true }, "U2")).status, 403);
+    assert.equal((await post("/v1/apps/warm-app/always-on", { alwaysOn: true }, "U2")).status, 403);
   });
 
   it("requires a boolean alwaysOn", async () => {
-    assert.equal((await post("/v1/deployments/warm-app/always-on", { alwaysOn: "yes" }, "U1")).status, 400);
+    assert.equal((await post("/v1/apps/warm-app/always-on", { alwaysOn: "yes" }, "U1")).status, 400);
   });
 
-  it("404s an unknown deployment", async () => {
-    assert.equal((await post("/v1/deployments/nope/always-on", { alwaysOn: true }, "U1")).status, 404);
+  it("404s an unknown app", async () => {
+    assert.equal((await post("/v1/apps/nope/always-on", { alwaysOn: true }, "U1")).status, 404);
   });
 });

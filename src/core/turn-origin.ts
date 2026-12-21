@@ -1,135 +1,127 @@
-import type { TurnOrigin, TurnRequest } from "../types.ts";
+import { randomBytes } from "node:crypto";
+import {
+  personalScope,
+  type Conversation,
+  type Destination,
+  type ScopeId,
+  type TurnOrigin,
+  type TurnRequest,
+} from "../types.ts";
 export type { TurnOrigin } from "../types.ts";
-
-type LegacyTurnOrigin = Pick<
-  TurnRequest,
-  | "triggerTs"
-  | "entryTs"
-  | "triggered"
-  | "securityScreenData"
-  | "triggerDestination"
-  | "ownerKeychainUnion"
-  | "unprompted"
-  | "liveActor"
->;
-
-export function resolveTurnOrigin(input: Partial<LegacyTurnOrigin> & { origin?: TurnOrigin }): TurnOrigin {
-  const typed = input.origin;
-  const hasLegacy = input.triggered === true || input.unprompted === true || input.liveActor === true;
-  if (!typed) return normalizeTurnOrigin(input);
-  if (!hasLegacy) return typed;
-  const legacy = normalizeTurnOrigin(input);
-  const rank: Record<TurnOrigin["kind"], number> = { direct: 0, human: 1, ambient: 2, automation: 3 };
-  if (rank[typed.kind] !== rank[legacy.kind]) return rank[typed.kind] > rank[legacy.kind] ? typed : legacy;
-  if (typed.kind === "automation" && legacy.kind === "automation") {
-    let screenData = typed.screenData;
-    if (screenData === undefined) screenData = legacy.screenData;
-    else if (legacy.screenData !== undefined && screenData !== legacy.screenData) {
-      screenData = `Typed automation data:\n${screenData}\n\nLegacy automation data:\n${legacy.screenData}`;
-    }
-    return {
-      kind: "automation",
-      ...(screenData !== undefined ? { screenData } : {}),
-      ...((typed.destination ?? legacy.destination) ? { destination: typed.destination ?? legacy.destination! } : {}),
-      ...(typed.useOwnerKeychain || legacy.useOwnerKeychain ? { useOwnerKeychain: true } : {}),
-    };
-  }
-  if (typed.kind === "human" && legacy.kind === "human") {
-    return {
-      kind: "human",
-      ...((typed.messageTs ?? legacy.messageTs) ? { messageTs: typed.messageTs ?? legacy.messageTs! } : {}),
-      ...((typed.entryTs ?? legacy.entryTs) ? { entryTs: typed.entryTs ?? legacy.entryTs! } : {}),
-    };
-  }
-  if (typed.kind === "ambient" && legacy.kind === "ambient") {
-    return {
-      kind: "ambient",
-      ...((typed.entryTs ?? legacy.entryTs) ? { entryTs: typed.entryTs ?? legacy.entryTs! } : {}),
-      ...(typed.live === true || legacy.live === true ? { live: true } : {}),
-    };
-  }
-  return typed;
-}
-
-export function normalizeTurnOrigin(input: LegacyTurnOrigin): TurnOrigin {
-  if (input.triggered === true) {
-    return {
-      kind: "automation",
-      ...(input.securityScreenData !== undefined ? { screenData: input.securityScreenData } : {}),
-      ...(input.triggerDestination ? { destination: input.triggerDestination } : {}),
-      ...(input.ownerKeychainUnion === true ? { useOwnerKeychain: true } : {}),
-    };
-  }
-  if (input.unprompted === true) {
-    return {
-      kind: "ambient",
-      ...(typeof input.entryTs === "string" && input.entryTs ? { entryTs: input.entryTs } : {}),
-      ...(input.liveActor === true ? { live: true } : {}),
-    };
-  }
-  if (input.liveActor === true) {
-    return {
-      kind: "human",
-      ...(typeof input.triggerTs === "string" && input.triggerTs ? { messageTs: input.triggerTs } : {}),
-      ...(typeof input.entryTs === "string" && input.entryTs ? { entryTs: input.entryTs } : {}),
-    };
-  }
-  return { kind: "direct" };
-}
-
-export function turnOriginRequestFields(origin: TurnOrigin): Partial<LegacyTurnOrigin> {
-  switch (origin.kind) {
-    case "human":
-      return {
-        liveActor: true,
-        ...(origin.messageTs ? { triggerTs: origin.messageTs } : {}),
-        ...(origin.entryTs ? { entryTs: origin.entryTs } : {}),
-      };
-    case "ambient":
-      return {
-        unprompted: true,
-        ...(origin.entryTs ? { entryTs: origin.entryTs } : {}),
-        ...(origin.live === true ? { liveActor: true } : {}),
-      };
-    case "automation":
-      return {
-        triggered: true,
-        ...(origin.screenData !== undefined ? { securityScreenData: origin.screenData } : {}),
-        ...(origin.destination ? { triggerDestination: origin.destination } : {}),
-        ...(origin.useOwnerKeychain ? { ownerKeychainUnion: true } : {}),
-      };
-    case "direct":
-      return {};
-  }
-}
 
 export function isPersonAuthored(kind: TurnOrigin["kind"]): boolean {
   return kind === "human" || kind === "direct";
+}
+
+export function spokenByPerson(origin: TurnOrigin): boolean {
+  return origin.kind === "human" || (origin.kind === "ambient" && origin.live === true);
+}
+
+export function isOwnWork(turn: {
+  actorId: string;
+  scopeId: ScopeId;
+  typed: boolean;
+  botActor?: boolean;
+  personaId?: string;
+}): boolean {
+  return !turn.botActor && (turn.typed || (!turn.personaId && turn.scopeId === personalScope(turn.actorId)));
+}
+
+export function withMessageId(origin: TurnOrigin, sessionTurn: boolean, fresh = false): TurnOrigin {
+  if (origin.kind === "automation" || sessionTurn || (origin.id && !fresh)) return origin;
+  return { ...origin, id: randomBytes(8).toString("hex") };
+}
+
+export function personSpokeTurn(
+  input: { origin: TurnOrigin } & Pick<TurnRequest, "sessionSenderId" | "delegatingRunId">,
+  conversationKind: Conversation["kind"],
+): boolean {
+  const { origin } = input;
+  const heardLive = origin.kind === "ambient" && origin.live === true && conversationKind !== "dm";
+  return !isSessionTurn(input) && (origin.kind === "human" || heardLive);
+}
+
+export function answersPersonInChat(
+  input: { origin: TurnOrigin; surface?: string } & Pick<
+    TurnRequest,
+    "sessionSenderId" | "delegatingRunId" | "botActor" | "approval" | "proactiveOpener" | "envelopeWrapped"
+  >,
+  conversationKind: Conversation["kind"],
+): boolean {
+  return (
+    (input.surface === "web" || input.surface === "slack") &&
+    personSpokeTurn(input, conversationKind) &&
+    !input.botActor &&
+    !input.approval &&
+    !input.proactiveOpener &&
+    !input.envelopeWrapped
+  );
 }
 
 export function isSessionTurn(input: Pick<TurnRequest, "sessionSenderId" | "delegatingRunId">): boolean {
   return !!input.sessionSenderId || !!input.delegatingRunId;
 }
 
+export function runStarter(
+  input: Pick<TurnRequest, "origin" | "sessionSenderId" | "delegatingRunId">,
+  sentByParent: boolean,
+): "person" | "subagent" | "wake" | undefined {
+  if (sentByParent) return "subagent";
+  if (isSessionTurn(input)) return "wake";
+  return input.origin && (isPersonAuthored(input.origin.kind) || spokenByPerson(input.origin)) ? "person" : undefined;
+}
+
+export function midTurnSessionMessage(message: string, fromParent: boolean): string {
+  const sender = fromParent ? "your parent session" : "another session";
+  return `A message from ${sender} arrived while you were working. Address it as you continue this turn; it is not a new task.\n${message}`;
+}
+
 export function sessionTurnOrigin(origin: TurnOrigin | undefined, text: string): TurnOrigin {
-  if (!origin || origin.kind === "automation") return { ...origin, kind: "automation", screenData: text };
+  if (!origin) return { kind: "automation", screenData: text };
+  if (origin.kind === "automation") {
+    const { fire: _fire, ...relayed } = origin;
+    return { ...relayed, screenData: text };
+  }
   if (origin.kind === "human") return { kind: "human" };
   if (origin.kind === "ambient") return { kind: "ambient", ...(origin.live ? { live: true } : {}) };
-  return origin;
+  return { kind: "direct" };
+}
+
+export function mayDriveDesktop(
+  input: Pick<TurnRequest, "origin" | "botActor" | "proactiveOpener" | "surfaceOrigin">,
+): boolean {
+  return (
+    input.origin?.kind === "human" &&
+    !input.botActor &&
+    !input.proactiveOpener &&
+    input.surfaceOrigin?.audience !== "external"
+  );
 }
 
 export function desktopClientForTurn(
-  input: Partial<LegacyTurnOrigin> &
-    Partial<
-      Pick<TurnRequest, "origin" | "surface" | "desktopClientId" | "proactiveOpener" | "spawned" | "botActor">
-    > & { attempt?: number },
+  input: Partial<
+    Pick<
+      TurnRequest,
+      "origin" | "surface" | "desktopClientId" | "proactiveOpener" | "spawned" | "botActor" | "surfaceOrigin"
+    >
+  > & { attempt?: number },
 ): string | undefined {
-  return resolveTurnOrigin(input).kind === "human" &&
-    input.surface === "web" &&
-    !input.proactiveOpener &&
-    !input.spawned &&
-    !input.botActor &&
-    (input.attempt ?? 1) <= 1
+  return mayDriveDesktop(input) && input.surface === "web" && !input.spawned && (input.attempt ?? 1) <= 1
     ? input.desktopClientId
     : undefined;
+}
+
+export function introducesUser(
+  origin: TurnOrigin,
+  input: Pick<TurnRequest, "sessionSenderId" | "delegatingRunId" | "surfaceOrigin">,
+): boolean {
+  return (
+    (isPersonAuthored(origin.kind) || spokenByPerson(origin)) &&
+    !isSessionTurn(input) &&
+    input.surfaceOrigin?.audience !== "external"
+  );
+}
+
+export function automationDestination(request: Pick<TurnRequest, "origin" | "surfaceTools">): Destination | undefined {
+  return request.origin?.kind === "automation" && !request.surfaceTools ? request.origin.destination : undefined;
 }

@@ -37,6 +37,7 @@ export function toEvent(raw: unknown): IngestEvent | null {
     ...(typeof raw.authorId === "string" ? { authorId: raw.authorId } : {}),
     ...(typeof raw.authorName === "string" ? { authorName: raw.authorName } : {}),
     ...(typeof raw.text === "string" ? { text: raw.text } : {}),
+    ...(isObj(raw.raw) ? { raw: raw.raw } : {}),
     ...(isObj(raw.mentions) ? { mentions: strMap(raw.mentions) } : {}),
     ...(raw.self === true ? { self: true } : {}),
     ...(raw.bot === true ? { bot: true } : {}),
@@ -44,6 +45,7 @@ export function toEvent(raw: unknown): IngestEvent | null {
     ...(typeof raw.editedAt === "number" ? { editedAt: raw.editedAt } : {}),
     ...(raw.deleted === true ? { deleted: true } : {}),
     ...(raw.handled === true ? { handled: true } : {}),
+    ...(raw.ambientClaimed === true ? { ambientClaimed: true } : {}),
     ...(typeof raw.createdAt === "number" ? { createdAt: raw.createdAt } : {}),
     ...(files ? { files } : {}),
     ...(members ? { members } : {}),
@@ -67,7 +69,7 @@ async function ingestSurfaceEvents(ctx: ApiCtx): Promise<void> {
         }
       : undefined;
   const { upserted } = await app.ingestSurfaceEvents(events, surface, self);
-  audit(deps, {
+  audit(ctx, {
     principalId: `surface:${surface}`,
     action: "surface.ingest",
     resource: "surface_cache",
@@ -94,7 +96,7 @@ async function setChannelPolicy(ctx: ApiCtx): Promise<void> {
   const setBy = typeof b.setBy === "string" ? b.setBy : undefined;
   const policy = await app.setChannelPolicy(b.container, b.orders, setBy);
   if (!policy) return sendJson(res, 404, { error: "not_found", message: "surface cache not enabled" });
-  audit(deps, {
+  audit(ctx, {
     principalId: setBy ?? "system",
     action: "surface.policy.set",
     resource: b.container,

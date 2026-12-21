@@ -8,21 +8,20 @@ import {
   type RecentMessage,
   type SlackFile,
   MAX_RECENT_MESSAGES,
+  botIdentityArgs,
   decodeSlackEntities,
-  isOversize,
   recentWindow,
 } from "./lib.ts";
 import type { BotIdentity, Directory } from "./directory.ts";
-import type { SlackConversationKind } from "./messaging.ts";
-import { type SlackHistoryMessage } from "./payloads.ts";
-import { messageWithForwardedContent } from "./forwards.ts";
+import type { ConversationKind } from "../types.ts";
+import { slackBotName, slackCustomBotName, type SlackHistoryMessage } from "./payloads.ts";
+import { slackMessageContent } from "./message-content.ts";
+import { isBotAuthored, slackFileName, writtenByAny } from "./message-gating.ts";
+import { mentionedUserIds } from "./mrkdwn.ts";
 
-export const RECENT_HISTORY_LIMIT = 200;
 export const RECENT_THREAD_LIMIT = 200;
 export const MAX_NAME_LOOKUPS = 10;
 const RECENT_KEEP_SUBTYPES = new Set(["file_share", "bot_message", "thread_broadcast"]);
-
-export const slackFileName = (f: SlackFile): string => f.name || f.title || f.id || "file";
 
 export function reactionTallies(raw: unknown): ReactionTally[] {
   if (!Array.isArray(raw)) return [];
@@ -31,12 +30,17 @@ export function reactionTallies(raw: unknown): ReactionTally[] {
     .filter((r) => r.name && r.count > 0);
 }
 
+export interface SlackPeople {
+  names: Map<string, string>;
+  principals: Map<string, string>;
+}
+
 export interface ConversationSerializer {
   shapeRecentMessages(
     client: any,
     raw: SlackHistoryMessage[],
     triggerTs: string,
-    nameById: Map<string, string>,
+    people: SlackPeople,
   ): Promise<RecentMessage[]>;
   serializeSlackConversation(
     client: any,
@@ -51,17 +55,17 @@ export interface ConversationSerializer {
     },
     ctx: {
       audience: ActorAssertion[];
-      channelName?: string;
       isPrivate?: boolean;
-      kind?: SlackConversationKind;
+      kind?: ConversationKind;
       slackIdsByPrincipal?: ReadonlyMap<string, string>;
     },
-  ): Promise<{ view: ConversationView }>;
+  ): Promise<{ view: ConversationView; threadFiles?: SlackFile[] }>;
   recentMessageWindow: number;
 }
 
 export function createConversationSerializer(deps: {
   ids: BotIdentity;
+  siblings?(): BotIdentity[];
   directory: Directory;
   externalParticipantsEnabled(): Promise<boolean>;
   recentMessages?: number;
@@ -78,38 +82,40 @@ export function createConversationSerializer(deps: {
   }
 
   function isSelfMessage(m: SlackHistoryMessage): boolean {
-    return Boolean((m.user && m.user === ids.botUserId) || (ids.ownBotId && m.bot_id === ids.ownBotId));
+    return writtenByAny([ids, ...(deps.siblings?.() ?? [])], m);
   }
 
-  function messageAuthorName(
-    m: SlackHistoryMessage,
-    nameById: Map<string, string>,
-    botNameById: Map<string, string>,
-  ): string {
-    if (m.bot_profile?.name) return String(m.bot_profile.name);
-    if (m.username) return String(m.username);
-    if (m.user) return nameById.get(m.user) ?? m.user;
+  function messageAuthorName(m: SlackHistoryMessage, people: SlackPeople, botNameById: Map<string, string>): string {
+    if (m.user && people.principals.has(m.user)) return people.names.get(m.user) ?? m.user;
+    const botName = slackBotName(m);
+    if (botName) return botName;
+    if (m.user) return people.names.get(m.user) ?? m.user;
     if (m.bot_id) return botNameById.get(m.bot_id) ?? "someone";
     return "someone";
   }
 
-  async function resolveMissingAuthorNames(
+  async function resolveMissingPeople(
     client: any,
     messages: SlackHistoryMessage[],
-    nameById: Map<string, string>,
+    people: SlackPeople,
     botNameById: Map<string, string>,
   ): Promise<void> {
+    if (ids.botUserId && ids.botHandle && !people.names.has(ids.botUserId))
+      people.names.set(ids.botUserId, ids.botHandle);
     const needUsers = new Set<string>();
     const needBots = new Set<string>();
     for (const m of messages) {
-      if (m.bot_profile?.name || m.username) continue;
-      if (m.user && m.user !== ids.botUserId && !nameById.has(m.user)) needUsers.add(m.user);
-      else if (!m.user && m.bot_id && m.bot_id !== ids.ownBotId && !botNameById.has(m.bot_id)) needBots.add(m.bot_id);
+      if (isSelfMessage(m)) continue;
+      if (m.user && !people.principals.has(m.user)) needUsers.add(m.user);
+      else if (!m.user && m.bot_id && !botNameById.has(m.bot_id)) needBots.add(m.bot_id);
     }
+    for (const m of messages)
+      for (const id of mentionedUserIds(String(m.text ?? ""))) if (!people.names.has(id)) needUsers.add(id);
     await Promise.all([
-      ...[...needUsers].slice(0, MAX_NAME_LOOKUPS).map(async (id) => {
-        const dn = (await directory.classifyUserCached(client, id)).actor.displayName;
-        if (dn) nameById.set(id, dn);
+      ...[...needUsers].map(async (id) => {
+        const { actor, ok } = await directory.classifyUserCached(client, id);
+        if (actor.displayName && !people.names.has(id)) people.names.set(id, actor.displayName);
+        if (ok && !actor.isBot && actor.externalId) people.principals.set(id, actor.externalId);
       }),
       ...[...needBots].slice(0, MAX_NAME_LOOKUPS).map(async (id) => {
         try {
@@ -126,7 +132,7 @@ export function createConversationSerializer(deps: {
     client: any,
     raw: SlackHistoryMessage[],
     triggerTs: string,
-    nameById: Map<string, string>,
+    people: SlackPeople,
   ): Promise<RecentMessage[]> {
     const kept = raw.filter(isConversationMessage).sort((a, b) => {
       if (a.ts < b.ts) return -1;
@@ -134,22 +140,42 @@ export function createConversationSerializer(deps: {
       return 0;
     });
     const botNameById = new Map<string, string>();
-    await resolveMissingAuthorNames(client, kept, nameById, botNameById);
+    await resolveMissingPeople(client, kept, people, botNameById);
     return kept.map((m) => {
-      const content = messageWithForwardedContent(m);
+      const content = slackMessageContent(m);
+      const self = isSelfMessage(m);
+      const principalId = m.user ? people.principals.get(m.user) : undefined;
       return {
         ts: m.ts,
-        name: messageAuthorName(m, nameById, botNameById),
+        name: self
+          ? (slackCustomBotName(m, botIdentityArgs(undefined, undefined).username) ?? "")
+          : messageAuthorName(m, people, botNameById),
         ...(m.user || m.bot_id ? { authorId: String(m.user || m.bot_id) } : {}),
+        ...(principalId ? { principalId } : {}),
         text: decodeSlackEntities(content.text.trim()),
         ...(m.ts === triggerTs ? { isTrigger: true } : {}),
-        ...(m.bot_id ? { isBot: true } : {}),
-        ...(isSelfMessage(m) ? { isSelf: true } : {}),
+        ...(isBotAuthored(m) ? { isBot: true } : {}),
+        ...(self ? { isSelf: true } : {}),
         ...(m.thread_ts && String(m.thread_ts) !== m.ts ? { parentTs: String(m.thread_ts) } : {}),
         ...(reactionTallies(m.reactions).length ? { reactions: reactionTallies(m.reactions) } : {}),
         ...(content.files.length ? { files: content.files.map((f) => slackFileName(f)) } : {}),
       };
     });
+  }
+
+  function unansweredThreadFiles(
+    raw: SlackHistoryMessage[],
+    inc: { threadTs?: string; ts: string; userId?: string },
+  ): SlackFile[] {
+    if (!inc.threadTs) return [];
+    const thread = raw
+      .filter(isConversationMessage)
+      .filter((m) => m.ts < inc.ts && (m.ts === inc.threadTs || String(m.thread_ts ?? "") === inc.threadTs))
+      .sort((a, b) => a.ts.localeCompare(b.ts));
+    return thread
+      .slice(thread.findLastIndex(isSelfMessage) + 1)
+      .filter((m) => m.ts === inc.threadTs || (inc.userId && m.user === inc.userId))
+      .flatMap((m) => slackMessageContent(m).files.map((f) => (f.user || !m.user ? f : { ...f, user: m.user })));
   }
 
   async function serializeSlackConversation(
@@ -165,26 +191,25 @@ export function createConversationSerializer(deps: {
     },
     ctx: {
       audience: ActorAssertion[];
-      channelName?: string;
       isPrivate?: boolean;
-      kind?: SlackConversationKind;
+      kind?: ConversationKind;
       slackIdsByPrincipal?: ReadonlyMap<string, string>;
     },
-  ): Promise<{ view: ConversationView }> {
+  ): Promise<{ view: ConversationView; threadFiles?: SlackFile[] }> {
     const empty: ConversationView = {
       channel: { kind: ctx.kind ?? inc.kind },
       messages: [],
       here: inc.threadTs ? { kind: "thread", youOpenedIt: false } : { kind: "top-level" },
-      omittedFiles: [],
     };
     if (ctx.audience.some((a) => a.isExternalGuest) && !(await externalParticipantsEnabled())) return { view: empty };
 
-    const nameById = new Map<string, string>();
+    const people: SlackPeople = { names: new Map(), principals: new Map() };
     for (const a of ctx.audience) {
-      if (!a.displayName) continue;
-      nameById.set(a.externalId, a.displayName);
       const slackId = ctx.slackIdsByPrincipal?.get(a.externalId);
-      if (slackId) nameById.set(slackId, a.displayName);
+      if (slackId && !a.isBot) people.principals.set(slackId, a.externalId);
+      if (!a.displayName) continue;
+      people.names.set(a.externalId, a.displayName);
+      if (slackId) people.names.set(slackId, a.displayName);
     }
     const page = await deps.readHistory(client, inc.channel, inc.threadTs, undefined, true).catch((error) => {
       swallow("slack: conversation context", error);
@@ -199,42 +224,33 @@ export function createConversationSerializer(deps: {
     const raw = page.raw;
     if (inc.rawText !== undefined && !raw.some((m) => m.ts === inc.ts))
       raw.push({ ts: inc.ts, text: inc.rawText, user: inc.userId, thread_ts: inc.threadTs, files: inc.files });
-    const messages = recentWindow(await shapeRecentMessages(client, raw, inc.ts, nameById), RECENT_MESSAGE_WINDOW);
+    const messages = recentWindow(await shapeRecentMessages(client, raw, inc.ts, people), RECENT_MESSAGE_WINDOW);
 
     let here: ConversationView["here"];
     if (inc.threadTs) {
       const root = raw.find((m: any) => m.ts === inc.threadTs);
-      const youOpenedIt = Boolean(
-        root && ((root.user && root.user === ids.botUserId) || (ids.ownBotId !== "" && root.bot_id === ids.ownBotId)),
-      );
-      const starterName = root && !youOpenedIt ? messageAuthorName(root, nameById, new Map()) : undefined;
+      const youOpenedIt = Boolean(root && isSelfMessage(root));
       here = {
         kind: "thread",
         youOpenedIt,
-        ...(starterName ? { starterName } : {}),
         ...(youOpenedIt && root?.text ? { openerText: decodeSlackEntities(String(root.text).trim()) } : {}),
       };
     } else {
       here = { kind: "top-level" };
     }
 
-    const omittedFiles = inc.files
-      .filter((f) => isOversize(f))
-      .map((f) => ({ name: slackFileName(f), reason: "too-big" as const }));
-
     const view: ConversationView = {
       channel: {
-        ...(ctx.channelName ? { name: ctx.channelName } : {}),
         kind: ctx.kind ?? inc.kind,
         ...(ctx.isPrivate !== undefined ? { isPrivate: ctx.isPrivate } : {}),
       },
       messages,
       here,
-      omittedFiles,
-      nameById,
+      nameById: people.names,
       ...("note" in page && page.note ? { contextNote: page.note } : {}),
     };
-    return { view };
+    const threadFiles = unansweredThreadFiles(raw, inc);
+    return { view, ...(threadFiles.length ? { threadFiles } : {}) };
   }
 
   return { shapeRecentMessages, serializeSlackConversation, recentMessageWindow: RECENT_MESSAGE_WINDOW };

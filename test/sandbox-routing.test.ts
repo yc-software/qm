@@ -14,9 +14,11 @@ import type {
   AgentComputerProfile,
   ProvisionOptions,
 } from "../src/sandbox/sandbox.ts";
-import type { ScopeId, WorkspaceLayer } from "../src/types.ts";
+import type { ScopeId } from "../src/types.ts";
+import { probedCommand } from "./support/probed-command.ts";
+import { personalScope } from "../src/types.ts";
 
-type Fake = Sandbox & { calls: string[]; provisioned: Array<{ layers: WorkspaceLayer[]; opts?: ProvisionOptions }> };
+type Fake = Sandbox & { calls: string[]; provisioned: Array<{ owner: string; opts?: ProvisionOptions }> };
 
 function fakeBackend(name: string): Fake {
   const calls: string[] = [];
@@ -26,13 +28,13 @@ function fakeBackend(name: string): Fake {
     calls,
     provisioned,
     profile,
-    async provision(layers: WorkspaceLayer[], opts?: ProvisionOptions): Promise<SandboxHandle> {
-      provisioned.push({ layers, ...(opts ? { opts } : {}) });
-      calls.push(`provision:${layers[0]?.scopeId ?? "-"}`);
+    async provision(owner: string, opts?: ProvisionOptions): Promise<SandboxHandle> {
+      provisioned.push({ owner, ...(opts ? { opts } : {}) });
+      calls.push(`provision:${owner}`);
       return { id: `${name}-box`, rootDir: `/${name}/workspace` };
     },
     async run(_h, command): Promise<ExecResult> {
-      calls.push(`run:${command}`);
+      calls.push(`run:${probedCommand(command)}`);
       return { stdout: name, stderr: "", code: 0, timedOut: false };
     },
     async teardown() {
@@ -65,7 +67,7 @@ function fakeBackend(name: string): Fake {
   return s as Fake;
 }
 
-const resource = (id: string, backend: SandboxBackendName, ownerScopeId = "personal:a"): SandboxResource => ({
+const resource = (id: string, backend: SandboxBackendName, ownerScopeId = personalScope("a")): SandboxResource => ({
   id,
   backend,
   ownerScopeId: ownerScopeId as ScopeId,
@@ -80,19 +82,20 @@ const resource = (id: string, backend: SandboxBackendName, ownerScopeId = "perso
 function stubResources(defaults: Record<string, SandboxResource | null>, extra: SandboxResource[] = []) {
   const byId = new Map<string, SandboxResource>();
   for (const r of [...Object.values(defaults), ...extra]) if (r) byId.set(r.id, r);
-  const locks: Array<{ id: string; exclusive: boolean }> = [];
+  const locks: Array<{ id: string; lock?: "shared" | "exclusive" }> = [];
   let held = 0;
   const stub = {
     locks,
     isLocked: () => held > 0,
     resolve: async (scopeId: string) => defaults[scopeId] ?? null,
+    defaultBackend: async () => "aws" as const,
     get: async (id: string) => {
       const r = byId.get(id);
       if (!r) throw new Error(`sandbox ${id} not found`);
       return r;
     },
-    use: async <T>(id: string, action: () => Promise<T>, exclusive = false) => {
-      locks.push({ id, exclusive });
+    use: async <T>(id: string, action: () => Promise<T>, lock?: "shared" | "exclusive") => {
+      locks.push({ id, lock });
       held++;
       try {
         return await action();
@@ -103,10 +106,6 @@ function stubResources(defaults: Record<string, SandboxResource | null>, extra: 
   };
   return stub as typeof stub & SandboxResources;
 }
-
-const layersFor = (scopeId: string): WorkspaceLayer[] => [
-  { scopeId: scopeId as WorkspaceLayer["scopeId"], mountPath: "/", mode: "rw" },
-];
 
 function build(defaults: Record<string, SandboxResource | null>, extra: SandboxResource[] = []) {
   const aws = fakeBackend("aws");
@@ -124,21 +123,34 @@ function build(defaults: Record<string, SandboxResource | null>, extra: SandboxR
 
 test("provision uses the scope's default resource: backend, backing scope, lock, and handle tags", async () => {
   const r = resource("r1", "sprites");
-  const { router, aws, sprites, resources } = build({ "personal:a": r });
-  const h = await router.provision(layersFor("personal:a"));
+  const { router, aws, sprites, resources } = build({ [personalScope("a")]: r });
+  const h = await router.provision(personalScope("a"));
   assert.equal(h.backend, "sprites");
   assert.equal(h.resourceId, "r1");
-  assert.equal(h.scopeId, "personal:a");
-  assert.equal(sprites.provisioned[0]!.layers[0]!.scopeId, "sandbox:r1", "rw layer remapped to the backing scope");
-  assert.deepEqual(resources.locks, [{ id: "r1", exclusive: false }]);
+  assert.equal(h.scopeId, personalScope("a"));
+  assert.equal(sprites.provisioned[0]!.owner, "sandbox:r1", "owner remapped to the backing scope");
+  assert.deepEqual(resources.locks, [{ id: "r1", lock: undefined }]);
   assert.deepEqual(aws.calls, []);
+});
+
+test("a background job started for a run carries the run's tag beside its own env", async () => {
+  const { router, sprites } = build({ [personalScope("a")]: resource("r1", "sprites") });
+  const envs: Array<Record<string, string> | undefined> = [];
+  sprites.startProcess = async (_h, _c, o) => {
+    envs.push(o?.env);
+    return { processId: "p" };
+  };
+  const h = { ...(await router.provision(personalScope("a"))), runId: "run-1" };
+  await router.startProcess!(h, "sleep 9", { env: { A: "1" } });
+  await router.startRegisteredProcess!(h, "sleep 9", async () => {});
+  assert.deepEqual(envs, [{ A: "1", QM_RUN_ID: "run-1" }, { QM_RUN_ID: "run-1" }]);
 });
 
 test("an explicit sandboxId wins over the scope default", async () => {
   const def = resource("def", "aws");
   const pick = resource("pick", "sprites");
-  const { router, aws } = build({ "personal:a": def }, [pick]);
-  const h = await router.provision(layersFor("personal:a"), { sandboxId: "pick" });
+  const { router, aws } = build({ [personalScope("a")]: def }, [pick]);
+  const h = await router.provision(personalScope("a"), { sandboxId: "pick" });
   assert.equal(h.backend, "sprites");
   assert.equal(h.resourceId, "pick");
   assert.deepEqual(aws.calls, []);
@@ -146,7 +158,7 @@ test("an explicit sandboxId wins over the scope default", async () => {
 
 test("no default resource refuses provision with NoDefaultSandboxError and touches no backend", async () => {
   const { router, aws, sprites } = build({});
-  await assert.rejects(router.provision(layersFor("personal:none")), NoDefaultSandboxError);
+  await assert.rejects(router.provision(personalScope("none")), NoDefaultSandboxError);
   assert.deepEqual([...aws.calls, ...sprites.calls], []);
 });
 
@@ -155,62 +167,53 @@ test("an inventory read failure propagates instead of falling back to the defaul
   resources.resolve = async () => {
     throw new Error("db down");
   };
-  await assert.rejects(router.provision(layersFor("personal:x")), /db down/);
+  await assert.rejects(router.provision(personalScope("x")), /db down/);
   assert.deepEqual(aws.calls, []);
 });
 
-test("provision resolves by routeScopeId when the layers don't name the acting scope", async () => {
-  const { router, sprites } = build({ "personal:m": resource("m", "sprites") });
-  const h = await router.provision(layersFor("org:global"), { routeScopeId: "personal:m" });
-  assert.equal(h.backend, "sprites");
-  assert.equal(h.resourceId, "m");
-  assert.equal(sprites.provisioned.length, 1);
-});
-
 test("a resource on an unconstructed backend refuses to substitute", async () => {
-  const { router, aws } = build({ "personal:x": resource("x", "local") });
-  await assert.rejects(router.provision(layersFor("personal:x")), /unavailable: local/);
+  const { router, aws } = build({ [personalScope("x")]: resource("x", "local") });
+  await assert.rejects(router.provision(personalScope("x")), /unavailable: local/);
   assert.deepEqual(aws.calls, []);
 });
 
 test("scratch picks the default resource's backend but stays isolated from the persistent box", async () => {
-  const { router, sprites, resources } = build({ "personal:a": resource("r1", "sprites") });
-  const layers = layersFor("personal:a");
-  const scratch = { scratch: { key: "turn" }, routeScopeId: "personal:a" } as ProvisionOptions;
-  const h = await router.provision(layers, scratch);
+  const { router, sprites, resources } = build({ [personalScope("a")]: resource("r1", "sprites") });
+  const scratch = { scratch: { key: "turn" } } as ProvisionOptions;
+  const h = await router.provision(personalScope("a"), scratch);
   assert.equal(h.backend, "sprites");
-  assert.equal(h.scopeId, "personal:a");
+  assert.equal(h.scopeId, personalScope("a"));
   assert.equal(h.resourceId, undefined, "scratch must not claim the persistent resource");
   assert.deepEqual(resources.locks, [], "scratch must not take the resource lock");
-  assert.deepEqual(sprites.provisioned[0]!.layers, layers, "scratch keeps its original layers");
+  assert.equal(sprites.provisioned[0]!.owner, personalScope("a"), "scratch keeps its original owner");
   assert.equal(sprites.provisioned[0]!.opts, scratch);
 });
 
 test("scratch honours an explicit sandboxId for backend choice only", async () => {
-  const { router, aws, sprites, resources } = build({ "personal:a": resource("def", "aws") }, [
+  const { router, aws, sprites, resources } = build({ [personalScope("a")]: resource("def", "aws") }, [
     resource("pick", "sprites"),
   ]);
-  const h = await router.provision(layersFor("personal:a"), { scratch: { key: "t" }, sandboxId: "pick" });
+  const h = await router.provision(personalScope("a"), { scratch: { key: "t" }, sandboxId: "pick" });
   assert.equal(h.backend, "sprites");
   assert.equal(h.resourceId, undefined);
   assert.deepEqual(resources.locks, []);
-  assert.equal(sprites.provisioned[0]!.layers[0]!.scopeId, "personal:a");
+  assert.equal(sprites.provisioned[0]!.owner, personalScope("a"));
   assert.deepEqual(aws.calls, []);
 });
 
 test("scratch with no selected computer uses the installation provider without creating a default", async () => {
   const { router, aws, sprites, resources } = build({});
-  const handle = await router.provision([], { scratch: { key: "t" }, routeScopeId: "personal:none" });
+  const handle = await router.provision(personalScope("none"), { scratch: { key: "t" } });
   assert.equal(handle.backend, "aws");
   assert.equal(handle.resourceId, undefined);
   assert.equal(aws.provisioned.length, 1);
   assert.deepEqual(sprites.calls, []);
   assert.deepEqual(resources.locks, []);
-  assert.equal(await resources.resolve("personal:none"), null);
+  assert.equal(await resources.resolve(personalScope("none")), null);
 });
 
 test("failed scratch initialization keeps its selected backend for cleanup", async () => {
-  const { router, sprites } = build({ "personal:p": resource("p", "sprites") });
+  const { router, sprites } = build({ [personalScope("p")]: resource("p", "sprites") });
   sprites.provision = async () => {
     throw new SandboxProvisionCleanupError(
       { id: "partial", rootDir: "/workspace", scratch: true },
@@ -219,7 +222,7 @@ test("failed scratch initialization keeps its selected backend for cleanup", asy
     );
   };
   let pending: SandboxHandle | undefined;
-  await assert.rejects(router.provision([], { scratch: { key: "turn" }, routeScopeId: "personal:p" }), (e: Error) => {
+  await assert.rejects(router.provision(personalScope("p"), { scratch: { key: "turn" } }), (e: Error) => {
     assert.ok(e instanceof SandboxProvisionCleanupError);
     pending = e.handle;
     assert.equal(pending.backend, "sprites");
@@ -230,8 +233,8 @@ test("failed scratch initialization keeps its selected backend for cleanup", asy
 });
 
 test("a handle's later calls follow its backend under the resource lock", async () => {
-  const { router, aws, sprites, resources } = build({ "personal:m": resource("m", "sprites") });
-  const h = await router.provision(layersFor("personal:m"));
+  const { router, aws, sprites, resources } = build({ [personalScope("m")]: resource("m", "sprites") });
+  const h = await router.provision(personalScope("m"));
   resources.locks.length = 0;
   assert.equal((await router.run(h, "whoami")).stdout, "sprites");
   await router.teardown(h);
@@ -244,17 +247,17 @@ test("a handle's later calls follow its backend under the resource lock", async 
 });
 
 test("profileFor reports the resolved resource's provider, explicit id first", async () => {
-  const { router } = build({ "personal:m": resource("m", "sprites") }, [resource("x", "aws")]);
+  const { router } = build({ [personalScope("m")]: resource("m", "sprites") }, [resource("x", "aws")]);
   assert.ok(supportsScopeProfile(router));
   if (!supportsScopeProfile(router)) return;
-  assert.equal((await router.profileFor("personal:m")).backend, "sprites");
-  assert.equal((await router.profileFor("personal:m", "x")).backend, "aws");
+  assert.equal((await router.profileFor(personalScope("m"))).backend, "sprites");
+  assert.equal((await router.profileFor(personalScope("m"), "x")).backend, "aws");
 });
 
 test("profileFor with no default resource advertises the default backend for bootstrap", async () => {
   const { router } = build({});
   if (!supportsScopeProfile(router)) return assert.fail("router must expose profileFor");
-  assert.equal((await router.profileFor("personal:none")).backend, "aws");
+  assert.equal((await router.profileFor(personalScope("none"))).backend, "aws");
 });
 
 test("fleet sweeps are absent when no backend implements them", async () => {
@@ -284,8 +287,8 @@ function capabilitySplit(onError?: (e: { code: string; message: string; scopeLab
     backends: { aws, sprites },
     defaultBackend: "aws",
     resources: stubResources({
-      "personal:f": resource("f", "aws"),
-      "personal:s": resource("s", "sprites", "personal:s"),
+      [personalScope("f")]: resource("f", "aws"),
+      [personalScope("s")]: resource("s", "sprites", personalScope("s")),
     }),
     ...(onError ? { onError } : {}),
   });
@@ -295,8 +298,8 @@ function capabilitySplit(onError?: (e: { code: string; message: string; scopeLab
 test("a capability held by SOME backends stays exposed and dispatches per handle", async () => {
   const router = capabilitySplit();
   assert.equal(typeof router.exportFiles, "function");
-  assert.deepEqual(await router.exportFiles!(await router.provision(layersFor("personal:f"))), []);
-  const onSprites = await router.provision(layersFor("personal:s"));
+  assert.deepEqual(await router.exportFiles!(await router.provision(personalScope("f"))), []);
+  const onSprites = await router.provision(personalScope("s"));
   await assert.rejects(
     async () => router.exportFiles!(onSprites),
     (e: unknown) =>
@@ -307,11 +310,11 @@ test("a capability held by SOME backends stays exposed and dispatches per handle
 test("a capability refusal reaches the operator error stream, scope-labelled and de-duped", async () => {
   const errors: Array<{ code: string; message: string; scopeLabel?: string }> = [];
   const router = capabilitySplit((e) => errors.push(e));
-  const handle = await router.provision(layersFor("personal:s"));
+  const handle = await router.provision(personalScope("s"));
   for (let i = 0; i < 3; i++) await assert.rejects(async () => router.exportFiles!(handle));
   assert.equal(errors.length, 1);
   assert.equal(errors[0]!.code, "capability_unsupported");
-  assert.equal(errors[0]!.scopeLabel, "personal:s");
+  assert.equal(errors[0]!.scopeLabel, personalScope("s"));
   assert.match(errors[0]!.message, /sprites.*exportFiles/);
 });
 
@@ -319,7 +322,7 @@ test("a throwing error sink cannot replace the typed refusal callers catch", asy
   const router = capabilitySplit(() => {
     throw new Error("error store is down");
   });
-  const handle = await router.provision(layersFor("personal:s"));
+  const handle = await router.provision(personalScope("s"));
   await assert.rejects(
     async () => router.exportFiles!(handle),
     (e: unknown) => e instanceof CapabilityUnsupportedError,
@@ -340,30 +343,30 @@ function computerBackends() {
 }
 
 test("parking backends lock the computer exclusively only to park it, not to keep it warm", async () => {
-  const { router, sprites, resources } = build({ "personal:a": resource("r1", "sprites") });
+  const { router, sprites, resources } = build({ [personalScope("a")]: resource("r1", "sprites") });
   sprites.profile.parksOnTeardown = true;
-  const h = await router.provision(layersFor("personal:a"));
+  const h = await router.provision(personalScope("a"));
   await router.teardown(h, { keepWarm: true });
   await router.teardown(h);
   assert.deepEqual(resources.locks.slice(1), [
-    { id: "r1", exclusive: false },
-    { id: "r1", exclusive: true },
+    { id: "r1", lock: undefined },
+    { id: "r1", lock: "exclusive" },
   ]);
 });
 
 test("computer status/restart target the resource's backing scope under its lock", async () => {
   const { aws, sprites } = computerBackends();
-  const resources = stubResources({ "personal:s": resource("s", "sprites") });
+  const resources = stubResources({ [personalScope("s")]: resource("s", "sprites") });
   const router = createSandboxRouter({ backends: { aws, sprites }, defaultBackend: "aws", resources });
-  assert.deepEqual(await router.computerStatus!("personal:s"), { machine: "started", guestResponsive: true });
-  await router.restartComputer!("personal:s");
+  assert.deepEqual(await router.computerStatus!(personalScope("s")), { machine: "started", guestResponsive: true });
+  await router.restartComputer!(personalScope("s"));
   assert.deepEqual(
     sprites.calls.filter((c) => c.startsWith("computer") || c.startsWith("restart")),
     ["computerStatus:sandbox:s", "restartComputer:sandbox:s"],
   );
   assert.deepEqual(resources.locks, [
-    { id: "s", exclusive: false },
-    { id: "s", exclusive: true },
+    { id: "s", lock: undefined },
+    { id: "s", lock: "exclusive" },
   ]);
 });
 
@@ -374,8 +377,8 @@ test("computer status/restart with no default resource refuse with NoDefaultSand
     defaultBackend: "aws",
     resources: stubResources({}),
   });
-  await assert.rejects(async () => router.computerStatus!("personal:none"), NoDefaultSandboxError);
-  await assert.rejects(async () => router.restartComputer!("personal:none"), NoDefaultSandboxError);
+  await assert.rejects(async () => router.computerStatus!(personalScope("none")), NoDefaultSandboxError);
+  await assert.rejects(async () => router.restartComputer!(personalScope("none")), NoDefaultSandboxError);
   assert.deepEqual(sprites.calls, []);
 });
 
@@ -384,56 +387,8 @@ test("computer status/restart on a backend without them is a typed refusal", asy
   const router = createSandboxRouter({
     backends: { aws, sprites },
     defaultBackend: "sprites",
-    resources: stubResources({ "personal:a": resource("a", "aws") }),
+    resources: stubResources({ [personalScope("a")]: resource("a", "aws") }),
   });
-  await assert.rejects(async () => router.computerStatus!("personal:a"), CapabilityUnsupportedError);
-  await assert.rejects(async () => router.restartComputer!("personal:a"), CapabilityUnsupportedError);
-});
-
-for (const combined of [true, false]) {
-  test(`cleanup and listing share one resource lock (provider combined=${combined})`, async () => {
-    const backend = fakeBackend("sprites");
-    const resources = stubResources({});
-    const calls: string[] = [];
-    backend.removeDir = async (_h, path) => {
-      assert.ok(resources.isLocked());
-      calls.push(`remove:${path}`);
-    };
-    backend.listDir = async (_h, path) => {
-      assert.ok(resources.isLocked());
-      calls.push(`list:${path}`);
-      return ["keep/file"];
-    };
-    if (combined)
-      backend.removeDirAndList = async (_h, remove, list) => {
-        assert.ok(resources.isLocked());
-        calls.push(`combined:${remove}:${list}`);
-        return ["keep/file"];
-      };
-    const router = createSandboxRouter({ backends: { sprites: backend }, defaultBackend: "sprites", resources });
-    assert.deepEqual(
-      await router.removeDirAndList!(
-        { id: "box", rootDir: "/workspace", backend: "sprites", resourceId: "resource" },
-        "old",
-        "keep",
-      ),
-      ["keep/file"],
-    );
-    assert.equal(resources.locks.length, 1);
-    assert.deepEqual(calls, combined ? ["combined:old:keep"] : ["remove:old", "list:keep"]);
-  });
-}
-
-test("removeDirAndList keeps the removal strict but treats a failed listing as nothing to clean", async () => {
-  const r = resource("r1", "sprites");
-  const { router, sprites } = build({ "personal:a": r });
-  const h = await router.provision(layersFor("personal:a"));
-  sprites.listDir = async () => {
-    throw new Error("find: Permission denied");
-  };
-  assert.deepEqual(await router.removeDirAndList!(h, "turn/current", "turn"), []);
-  sprites.removeDir = async () => {
-    throw new Error("rm: read-only file system");
-  };
-  await assert.rejects(router.removeDirAndList!(h, "turn/current", "turn"), /read-only file system/);
+  await assert.rejects(async () => router.computerStatus!(personalScope("a")), CapabilityUnsupportedError);
+  await assert.rejects(async () => router.restartComputer!(personalScope("a")), CapabilityUnsupportedError);
 });

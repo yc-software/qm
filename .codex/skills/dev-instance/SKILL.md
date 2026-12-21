@@ -26,8 +26,7 @@ bash scripts/dev-instance.sh logs [child] [-f]
 ```
 
 `npm run dev-instance`, `npm run dev-instance:status`, `npm run dev-instance:down`, and
-`npm run dev-instance:doctor` are equivalent. The Codex-visible skill copy lives at
-`.codex/skills/dev-instance/SKILL.md`; keep the two skill descriptions equivalent.
+`npm run dev-instance:doctor` are equivalent.
 
 New instances default to web only. `npm run dev-instance:web`,
 `npm run dev-instance:slack`, and `npm run dev-instance:both` select a surface explicitly.
@@ -140,19 +139,16 @@ supervisor; extra connections on another host must be stopped on that host. `DEV
 
 The dev instance should exercise the real system:
 
-- real LLM: needs a model credential for the harness you run. Core supports
-  `HARNESS=pi|claude`; the launcher runs Pi when it finds an Anthropic key and honours an
-  explicit `HARNESS=claude`. Pi's GPT models can also use a ChatGPT subscription: set `CODEX_AUTH_FILE`
-  to a local Codex CLI `auth.json`. The auth-file path is for local dev instances; deployed
-  production processes use an API key or a keychain credential (`CODEX_AUTH_CREDENTIAL` /
+- real LLM: needs a model credential. An Anthropic key (or a Claude subscription token in
+  `ANTHROPIC_API_KEY`) serves Claude models and an OpenAI key serves GPT models; deployed
+  production processes may instead use a keychain credential (`CODEX_AUTH_CREDENTIAL` /
   `CLAUDE_AUTH_CREDENTIAL`), whose secret lives encrypted in its owner's keychain.
 - real durability: uses `DATABASE_URL` when supplied; otherwise starts/reuses a local
-  Docker Postgres container and runs core with `SESSION_STORE=postgres` and
-  `RUN_STORE=postgres`
+  Docker Postgres container
 - production data is never copied into a dev instance
 - captured model context: request capture is on unless overridden, so you can read back what the model was actually sent
-- fast local edits: runs Node surfaces with `--watch` and serves the web UI through
-  Vite HMR on the dev surface instead of a separate browser build loop
+- fast local edits: runs Node surfaces with `--watch`; the web UI bundle is built on
+  `up` and served as a release, so rebuild with `dev up` after front-end edits
 - stale pool recovery: `status` shows each deploy's start time and age; if all pool
   apps are taken, `up` reclaims a slot not started today or older than 4 hours
 - local admin seed: for a self-provisioned local DB, empty `admin_grants` are seeded
@@ -167,7 +163,6 @@ Only use escape hatches for deliberate wiring checks — this is how you ask for
 the full real stack when a test doesn't need it:
 
 ```bash
-DEV_INSTANCE_ALLOW_MEMORY=1 bash scripts/dev-instance.sh up
 DEV_INSTANCE_WATCH=0 bash scripts/dev-instance.sh up
 DEV_INSTANCE_RECLAIM_STALE=0 bash scripts/dev-instance.sh up
 ```
@@ -198,13 +193,12 @@ without a PR, tear down when QA is finished unless the user requested a running 
 
 ## Troubleshooting
 
-**Start with `dev doctor` (or `doctor --json`).** It runs the checks that used to take a
-debugging session by hand — socket exclusivity (`num_connections`), a live canary
-round trip, env/git drift since boot, per-child health and restart counts, stale leases,
-port squatters, machine-wide token orphans, Docker daemon — and prints a ranked diagnosis
-with a remedy per finding. `doctor --fix` applies the safe ones (child restarts).
+**Start with `dev doctor` (or `doctor --json`).** It checks socket exclusivity
+(`num_connections`), a live canary round trip, env/git drift since boot, per-child health
+and restart counts, stale leases, port squatters, machine-wide token orphans and the
+Docker daemon, and prints a ranked diagnosis with a remedy per finding. `doctor --fix` applies the safe ones (child restarts).
 
-**Bot never replies to a DM (silent bot).** The new `up` catches the two big causes at
+**Bot never replies to a DM (silent bot).** `up` catches the two big causes at
 boot: multiple reported connections to the same app (flags the slot and auto-rotates)
 and a Slack app whose events never arrive (canary fails → flags the slot and rotates).
 Check local processes and other deployments before attributing a connection count to

@@ -1,3 +1,4 @@
+import { recordErrorInBinding, type ErrorEvent } from "../admin/error-log.ts";
 import { isSessionTurn } from "../core/turn-origin.ts";
 import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import {
@@ -6,8 +7,7 @@ import {
   type SlackSessionStatus,
   type SlackSessionStatusState,
 } from "../slack/session-status.ts";
-import type { FeatureFlagStore } from "../feature-flags.ts";
-import { decideDeploymentAccess } from "../slack/deploy-access.ts";
+import { decideAppAccess } from "../slack/deploy-access.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import type { ActorAssertion } from "../types.ts";
 import type { KeychainApprovals } from "../credentials/keychain-approval.ts";
@@ -21,50 +21,52 @@ import { buffer } from "node:stream/consumers";
 import type { App } from "./app.ts";
 import type { ErrorLog } from "../admin/error-log.ts";
 import type { LeaderLease } from "../persistence/leader-lease.ts";
-import type {
-  Delivery,
-  PendingApproval,
-  ScopeId,
-  SurfaceContextRequest,
-  SurfaceContextResult,
-  TurnRequest,
-  TurnResult,
-} from "../types.ts";
-import { scopeId } from "../types.ts";
+import type { PendingApproval, ScopeId, TurnRequest, TurnResult } from "../types.ts";
+import type { CoreTurnBody } from "../surfaces/turn-flow.ts";
+import type { SurfaceContextRequest, SurfaceContextResult } from "../reach/reach.ts";
+import { scopeActor, scopeId } from "../types.ts";
 import type { MemoryService } from "../memory/memory-service.ts";
-import type { CachedMessage, ReadMessagesOpts, SurfaceCache, IngestEvent } from "../surface-cache/surface-cache.ts";
+import type {
+  CachedMessage,
+  ReadMessagesOpts,
+  SurfaceCache,
+  IngestEvent,
+  SurfaceSource,
+} from "../surface-cache/surface-cache.ts";
 import type { AckEmojiPickStore } from "../surface-cache/ack-emoji-pick-store.ts";
 import type { OrgBranding, ScopedConfigStore } from "../resolution/config-store.ts";
 import type { BlobTransferStore } from "../persistence/blob-transfer.ts";
 import { MAX_BLOB_BYTES } from "../persistence/blob-transfer.ts";
-import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import type { RunStore } from "../runs/run-store.ts";
-import { isTerminal } from "../runs/run-store.ts";
-import type { GoalView, TurnStream } from "../runs/turn-stream.ts";
+import type { TurnStream } from "../runs/turn-stream.ts";
+import { createRunWaiter } from "../surfaces/run-wait.ts";
+import { turnSurface, type RunHooks } from "../surfaces/turn-flow.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { swallowAs } from "../util/errors.ts";
-import { resolveRuntimeChoiceDurable } from "../harness/harness-router.ts";
-import type { RuntimeChoice } from "../harness/harness.ts";
+import { resolveRuntimeChoice } from "../agent/runtime-choice.ts";
+import type { RuntimeChoice } from "../agent/agent.ts";
 import { modelDisplayName } from "../model/pi-models.ts";
 import type { ConversationEvent } from "../loops/sources/adapter.ts";
 import { slackConversationRef } from "../loops/sources/slack.ts";
+import { ambientTenant, type Tenant } from "../tenants/context.ts";
+import type { DeliveryLane, SlackDeliveryJobs } from "../slack/delivery-jobs.ts";
 
-interface SlackRunHooks {
-  onReplying?(): void;
-  onFirstBlock?(text: string): void;
-  onSurfacePosted?(): void;
-  onGoal?(goal: GoalView): void | Promise<void>;
-}
-
-interface StoredApprovalView extends Omit<PendingApproval, "reason"> {
+export interface StoredApprovalView extends Omit<PendingApproval, "reason"> {
+  batch?: PendingApproval[];
   createdAt?: number;
   reason?: string;
-  sessionId?: string;
   request?: Record<string, unknown>;
 }
 
 interface DirectoryPush {
-  members?: Array<{ principalId: string; displayName: string; type: "internal"; slackId?: string; avatarUrl?: string }>;
+  members?: Array<{
+    principalId: string;
+    displayName: string;
+    type: "internal";
+    slackId?: string;
+    avatarUrl?: string;
+    isBot?: boolean;
+  }>;
   channels?: Array<{ channelId: string; name: string; isPrivate?: boolean; isExternal?: boolean }>;
   channelMembers?: Array<{ channelId: string; principalId: string }>;
   channelRosterIds?: string[];
@@ -72,7 +74,9 @@ interface DirectoryPush {
   groupMembers?: Array<{ groupId: string; principalId: string }>;
   groupIds?: string[];
   groupRosterIds?: string[];
+  groupObservedIds?: string[];
   workspaceUrl?: string;
+  appIconUrl?: string;
   membersSyncedAt?: number;
   channelsSyncedAt?: number;
   partialChannels?: boolean;
@@ -81,11 +85,12 @@ interface DirectoryPush {
 
 export interface SlackCoreClient {
   privateContinuationSource?(runId: string): Promise<TurnRequest | null>;
-  decideDeploymentAccess(value: string, actor: ActorAssertion, approve: boolean): Promise<string>;
+  decideAppAccess(value: string, actor: ActorAssertion, approve: boolean): Promise<string>;
   keychainApprovals?: KeychainApprovals;
   taskAcknowledgements?: TaskAcknowledgements;
   sessionStatus?: SlackSessionStatus;
   externalSlackParticipants(): Promise<boolean>;
+  invitedExternal(email: string): boolean;
   ackEmojiOverride(): Promise<string[] | null>;
   publishEmojiCatalog(emoji: Record<string, string>): Promise<void>;
   surfaceHeaderFacts(scope: ScopeId): Promise<{ agentLabel?: string; modelName: string }>;
@@ -99,25 +104,30 @@ export interface SlackCoreClient {
   noteSurfaceHistoryGap?(container: string, note: string): Promise<void>;
   readSurfaceMessages?(container: string, opts?: ReadMessagesOpts): Promise<CachedMessage[]>;
   ingestSurfaceEvents(events: IngestEvent[], self?: { name?: string; mentionId?: string }): Promise<void>;
-  submitTurn(body: Omit<TurnRequest, "surface">): Promise<TurnResult>;
-  waitRun(runId: string, hooks?: SlackRunHooks): Promise<TurnResult | null>;
-  activeRunForThread(threadRef: string): Promise<string | undefined>;
-  signalRunAbort(runId: string): Promise<void>;
-  stopConversation(threadRef: string): Promise<boolean>;
+  holdRoom?(container: string, source: SurfaceSource, left?: string): Promise<void>;
+  submitTurn(body: CoreTurnBody): Promise<TurnResult>;
+  waitRun(runId: string, hooks?: RunHooks): Promise<TurnResult | null>;
   ackRunDelivery(runId: string): Promise<void>;
   reportRunEditRef(runId: string, editRef: string): Promise<void>;
   getApproval(requestId: string): Promise<StoredApprovalView | null>;
-  pushDirectory(body: DirectoryPush): Promise<boolean>;
-  claimDeliveries(type: string, claimMs: number): Promise<Delivery[]>;
-  ackDelivery(id: string, body?: { recipientThreadRef?: string; slackApiMs?: number }): Promise<void>;
-  reportSlowDeliveryDrain?(info: { durationMs: number; rows: number }): Promise<void>;
+  pushDirectory(body: DirectoryPush, tenant: Tenant): Promise<boolean>;
+  registerGroupRoster(
+    tenant: Tenant,
+    groupId: string,
+    principalIds: readonly string[] | undefined,
+    observedAt: number,
+  ): Promise<boolean>;
+  ackDelivery(
+    id: string,
+    body?: { recipientThreadRef?: string; slackApiMs?: number; messageTs?: string },
+  ): Promise<void>;
   reportDeliveryUndeliverable?(id: string, reason: string): Promise<void>;
+  failDelivery(id: string, reason: string): Promise<void>;
 
-  holdDeliveryDispatch<T>(fn: (lost: Promise<void>) => Promise<T>): Promise<T | null>;
+  serveDeliveries(tenant: string, lane: DeliveryLane): () => void;
   holdEnvelopeReplay<T>(account: string, fn: (lost: Promise<void>) => Promise<T>): Promise<T | null>;
   stagedEnvelopes?: DurableMap<StagedEnvelope>;
-  holdDirectorySync<T>(fn: (lost: Promise<void>) => Promise<T>): Promise<T | null>;
-  onDeliveryEnqueued(listener: () => void): () => void;
+  holdDirectorySync<T>(account: string, fn: (lost: Promise<void>) => Promise<T>): Promise<T | null>;
   pendingContextRequests(): Promise<SurfaceContextRequest[]>;
   onContextRequest(listener: (request: SurfaceContextRequest) => void): () => void;
   fulfillContextRequest(id: string, outcome: { result?: SurfaceContextResult; error?: string }): Promise<void>;
@@ -147,17 +157,17 @@ type AckPickInput = {
 export type { SurfaceContextRequest };
 
 export interface SlackCoreClientDeps {
+  shutdown?: () => AbortSignal;
   identity: IdentityService;
   keychainApprovals?: KeychainApprovals;
   taskAcknowledgements?: DurableMap<TaskAckState>;
   sessionStatus?: DurableMap<SlackSessionStatusState>;
   statusActivity?: SlackStatusActivity;
-  featureFlags?: FeatureFlagStore;
   app: App;
   config: ScopedConfigStore;
   runtimeFallback: RuntimeChoice;
   blobTransfer: BlobTransferStore;
-  deliveries: DeliveryStore;
+  deliveryJobs: SlackDeliveryJobs;
   errors?: ErrorLog;
   runs: RunStore;
   turnStream: TurnStream;
@@ -172,34 +182,31 @@ export interface SlackCoreClientDeps {
   inboxEvent?(event: ConversationEvent): Promise<void>;
 }
 
-const RUN_FALLBACK_POLL_MS = 1_000;
-const RUN_STALL_BUDGET_MS = 300_000;
-
 export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClient {
+  const recordDeliveryError = (e: Omit<ErrorEvent, "ts">): void => recordErrorInBinding(deps.errors, e);
   const lease = deps.leaderLease;
   const orgScope: ScopeId = scopeId("org", configOrgId());
-  const terminalWaiters = new Map<string, Set<() => void>>();
-  deps.runs.onTerminal((run) => {
-    for (const wake of terminalWaiters.get(run.id) ?? []) wake();
-  });
 
   return {
-    decideDeploymentAccess: (value, actor, approve) =>
-      decideDeploymentAccess(deps.app, deps.identity, value, actor, approve),
+    invitedExternal: (email) =>
+      deps.identity.externalMember(email) !== undefined && deps.identity.classify(email).type === "internal",
+    decideAppAccess: (value, actor, approve) =>
+      decideAppAccess(ambientTenant(), deps.app, deps.identity, value, actor, approve),
     ...(deps.keychainApprovals ? { keychainApprovals: deps.keychainApprovals } : {}),
     ...(deps.taskAcknowledgements
-      ? { taskAcknowledgements: createTaskAcknowledgements(deps.taskAcknowledgements, lease, deps) }
-      : {}),
-    ...(deps.sessionStatus && deps.featureFlags
       ? {
-          sessionStatus: createSlackSessionStatus(
-            deps.sessionStatus,
-            lease,
-            deps.runs,
-            deps.featureFlags,
-            Date.now,
-            deps.statusActivity,
-          ),
+          taskAcknowledgements: createTaskAcknowledgements(deps.taskAcknowledgements, lease, {
+            runs: deps.runs,
+            ...(deps.statusActivity?.work ? { work: deps.statusActivity.work } : {}),
+          }),
+        }
+      : {}),
+    ...(deps.sessionStatus
+      ? {
+          sessionStatus: createSlackSessionStatus(deps.sessionStatus, lease, deps.runs, Date.now, {
+            ...deps.statusActivity,
+            persona: (runId) => deps.turnStream.persona(runId),
+          }),
         }
       : {}),
     async externalSlackParticipants() {
@@ -216,7 +223,7 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
 
     async surfaceHeaderFacts(scope) {
       const [choice, branding] = await Promise.all([
-        resolveRuntimeChoiceDurable(deps.config, orgScope, scope, deps.runtimeFallback),
+        resolveRuntimeChoice(deps.config, orgScope, scope, deps.runtimeFallback),
         resolveBranding(deps.config, orgScope, deps.brandingDefault),
       ]);
       return {
@@ -253,23 +260,28 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
     },
 
     async readFileArtifact(artifactId, viewerId) {
-      const opened = await deps.app.openFileForViewer(artifactId, viewerId);
+      const opened = await deps.app.openFileForViewer(ambientTenant(), artifactId, viewerId, false);
       if (!opened) throw new Error(`file artifact ${artifactId} not found (or not visible to ${viewerId})`);
       return buffer(opened.stream);
     },
 
     async rememberSurfaceHistory(events) {
-      await deps.surfaceCache?.ingest(events);
+      await deps.surfaceCache?.ingest(events, { backfill: true });
     },
 
     async noteSurfaceHistoryGap(container, note) {
       if (!deps.memory) return;
       const kind = (await deps.surfaceCache?.containerState(container))?.kind;
-      await deps.memory.capture(scopeId(kind === "group" ? "group" : "channel", container), [note], Date.now());
+      const scope = scopeId(kind === "group" ? "group" : "channel", container);
+      await deps.memory.capture(scope, [note], Date.now(), { actorId: scopeActor(scope), context: "maintenance" });
     },
 
     async readSurfaceMessages(container, opts) {
       return deps.app.readSurfaceMessages(container, { ...opts, noFallback: true });
+    },
+
+    async holdRoom(container, source, left) {
+      await deps.app.holdSurfaceRoom(container, source, left);
     },
 
     async ingestSurfaceEvents(events, self) {
@@ -280,7 +292,7 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
     async privateContinuationSource(runId) {
       const run = await deps.runs.get(runId);
       if (
-        !run?.request.externalSlack ||
+        run?.request.surfaceOrigin?.audience !== "external" ||
         run.request.origin.kind !== "human" ||
         isSessionTurn(run.request) ||
         run.request.actor.type !== "internal"
@@ -290,108 +302,15 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
     },
 
     submitTurn(body) {
-      return deps.app.turn({ ...body, surface: "slack" });
+      return deps.app.turn({ ...body, surface: turnSurface(body) });
     },
 
-    async waitRun(runId, hooks = {}) {
-      let replyingSignaled = false;
-      let firstBlockSignaled = false;
-      let surfaceSignaled = false;
-      const signalReplying = (durable = false): void => {
-        if (replyingSignaled || !(durable || deps.turnStream.replying(runId))) return;
-        replyingSignaled = true;
-        hooks.onReplying?.();
-      };
-      const signalFirstBlock = (text: string): void => {
-        if (firstBlockSignaled || !text.trim()) return;
-        firstBlockSignaled = true;
-        hooks.onFirstBlock?.(text);
-      };
-      const signalSurface = (): void => {
-        if (surfaceSignaled) return;
-        surfaceSignaled = true;
-        hooks.onSurfacePosted?.();
-      };
-      const waiters = terminalWaiters.get(runId) ?? new Set();
-      terminalWaiters.set(runId, waiters);
-      const unsubscribe = deps.turnStream.subscribe(runId, {
-        onFirstBlock: signalFirstBlock,
-        onSurfacePosted: signalSurface,
-      });
-      let lastProgressAt = Date.now();
-      let lastMark = "";
-      let goalSnapshot = "";
-      const emitGoal = async (): Promise<void> => {
-        if (!hooks.onGoal) return;
-        const goal = deps.turnStream.goal(runId);
-        if (!goal) return;
-        const next = JSON.stringify(goal);
-        if (next === goalSnapshot) return;
-        goalSnapshot = next;
-        await hooks.onGoal(goal);
-      };
-      try {
-        for (;;) {
-          let run;
-          try {
-            run = await deps.runs.get(runId);
-          } catch (err) {
-            if (Date.now() - lastProgressAt >= RUN_STALL_BUDGET_MS) throw err;
-            run = undefined;
-          }
-          if (run !== undefined) {
-            if (!run) throw new Error(`run ${runId} not found`);
-            if (deps.turnStream.surfacePosted(runId)) signalSurface();
-            if (isTerminal(run.status)) {
-              const view = await deps.app.getRun(runId);
-              await emitGoal().catch(swallowAs("slack-core-client: terminal goal refresh", undefined));
-              if (view?.surfacePosted) signalSurface();
-              return (view?.result as TurnResult | null | undefined) ?? null;
-            }
-            signalReplying(run.deliveryState?.replying === true);
-            await emitGoal().catch(swallowAs("slack-core-client: goal refresh", undefined));
-            const fb = deps.turnStream.firstBlock(runId);
-            if (fb?.closed) signalFirstBlock(fb.text);
-            const mark = `${run.status}:${run.attempts}:${run.leaseExpiresAt ?? ""}`;
-            if (mark !== lastMark) {
-              lastMark = mark;
-              lastProgressAt = Date.now();
-            }
-            if (Date.now() - lastProgressAt >= RUN_STALL_BUDGET_MS) {
-              throw Object.assign(
-                new Error(`run ${runId} made no progress for ${Math.round(RUN_STALL_BUDGET_MS / 1000)}s — giving up`),
-                { code: "run_stalled" },
-              );
-            }
-          }
-          await new Promise<void>((resolve) => {
-            const timer = setTimeout(done, RUN_FALLBACK_POLL_MS);
-            function done(): void {
-              clearTimeout(timer);
-              waiters.delete(done);
-              resolve();
-            }
-            waiters.add(done);
-          });
-        }
-      } finally {
-        unsubscribe();
-        if (waiters.size === 0) terminalWaiters.delete(runId);
-      }
-    },
-
-    async activeRunForThread(threadRef) {
-      return (await deps.app.activeRunForThread(threadRef))?.runId;
-    },
-
-    stopConversation(threadRef) {
-      return deps.app.stopConversation(threadRef);
-    },
-
-    async signalRunAbort(runId) {
-      const outcome = await deps.app.signalRun(runId, { kind: "abort" });
-      if (!outcome.accepted) throw new Error(`signal abort not accepted: ${outcome.reason ?? "unknown"}`);
-    },
+    waitRun: createRunWaiter({
+      runs: deps.runs,
+      turnStream: deps.turnStream,
+      getRun: (id) => deps.app.getRun(id),
+      shutdown: deps.shutdown,
+    }),
 
     async ackRunDelivery(runId) {
       await deps.app.ackDeliveryByKey(`run:${runId}`);
@@ -406,6 +325,7 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       const record = await deps.app.getApproval(requestId);
       if (!record) return null;
       return {
+        ...(record.batch ? { batch: record.batch } : {}),
         requestId: record.requestId,
         ...(record.createdAt !== undefined ? { createdAt: record.createdAt } : {}),
         command: record.command,
@@ -415,18 +335,27 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
         ...(record.summary !== undefined ? { summary: record.summary } : {}),
         ...(record.summaryDetail !== undefined ? { summaryDetail: record.summaryDetail } : {}),
         ...(record.grantModes !== undefined ? { grantModes: record.grantModes } : {}),
+        ...(record.grantCovers ? { grantCovers: record.grantCovers } : {}),
+        ...(record.grantCaution ? { grantCaution: record.grantCaution } : {}),
+        ...(record.call ? { call: record.call } : {}),
         ...(record.kind !== undefined ? { kind: record.kind } : {}),
         ...(record.request !== undefined ? { request: record.request as unknown as Record<string, unknown> } : {}),
       };
     },
 
-    async pushDirectory(body) {
-      if (body.workspaceUrl) await deps.app.setDirectoryWorkspaceUrl(body.workspaceUrl);
+    async pushDirectory(body, tenant) {
+      if (body.workspaceUrl)
+        await deps.app.setDirectoryWorkspace(tenant, {
+          workspaceUrl: body.workspaceUrl,
+          appIconUrl: body.appIconUrl ?? null,
+        });
       let applied = true;
-      if (body.members) applied = (await deps.app.upsertDirectory(body.members, body.membersSyncedAt)) && applied;
+      if (body.members)
+        applied = (await deps.app.upsertDirectory(tenant, body.members, body.membersSyncedAt)) && applied;
       if (body.channels) {
         applied =
           (await deps.app.upsertChannels(
+            tenant,
             body.channels,
             body.channelMembers,
             body.channelsSyncedAt,
@@ -437,20 +366,27 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       }
       if (body.groupMembers) {
         applied =
-          (await deps.app.upsertGroups(body.groupMembers, body.groupsSyncedAt, body.groupIds, body.groupRosterIds)) &&
-          applied;
+          (await deps.app.upsertGroups(
+            tenant,
+            body.groupMembers,
+            body.groupsSyncedAt,
+            body.groupIds,
+            body.groupRosterIds,
+            body.groupObservedIds,
+          )) && applied;
       }
       return applied;
     },
 
-    claimDeliveries(type, claimMs) {
-      return deps.app.pendingDeliveries(type, claimMs);
+    registerGroupRoster(tenant, groupId, principalIds, observedAt) {
+      return deps.app.registerGroupRoster(tenant, groupId, principalIds, observedAt);
     },
-    holdDeliveryDispatch(fn) {
-      return lease.hold("slack:delivery-dispatch", fn);
+
+    serveDeliveries(tenant, lane) {
+      return deps.deliveryJobs.serve(tenant, lane);
     },
-    holdDirectorySync(fn) {
-      return lease.hold("slack:directory-sync", fn);
+    holdDirectorySync(account, fn) {
+      return lease.hold(`slack:directory-sync:${account}`, fn);
     },
     holdEnvelopeReplay(account, fn) {
       return lease.hold(`slack:envelope-replay:${account}`, fn);
@@ -458,12 +394,12 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
     stagedEnvelopes: deps.stagedEnvelopes,
 
     async ackDelivery(id, body) {
+      await deps.app.ackDelivery(id, body?.slackApiMs, body?.messageTs);
       if (body?.recipientThreadRef) await deps.app.recordPrincipalDelivery(id, body.recipientThreadRef);
-      await deps.app.ackDelivery(id, body?.slackApiMs);
     },
 
     async reportDeliveryUndeliverable(id, reason) {
-      deps.errors?.record({
+      recordDeliveryError({
         category: "delivery",
         code: "delivery_undeliverable",
         message: `delivery ${id} cannot be delivered (${reason}) — retrying until the TTL expires it`,
@@ -471,17 +407,17 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       });
     },
 
-    async reportSlowDeliveryDrain(info) {
-      deps.errors?.record({
+    async failDelivery(id, reason) {
+      const failed = await deps.app.failDelivery(id, reason);
+      if (!failed) return;
+      recordDeliveryError({
         category: "delivery",
-        code: "delivery_drain_slow",
-        message: `drain cycle took ${Math.round(info.durationMs / 1000)}s for ${info.rows} rows`,
+        code: "delivery_failed",
+        message:
+          `delivery ${id} to ${failed.destination.type} ${failed.destination.target} was refused permanently (${reason}) — ` +
+          `dropped, not retried${failed.destination.commandApprovalId ? `; approval ${failed.destination.commandApprovalId} never reached its requester` : ""}`,
         scopeLabel: "slack:deliveries" as ScopeId,
       });
-    },
-
-    onDeliveryEnqueued(listener) {
-      return deps.deliveries.onEnqueue(listener);
     },
 
     pendingContextRequests() {

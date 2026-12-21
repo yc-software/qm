@@ -1,16 +1,12 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { spawnSync } from "node:child_process";
 import { killableScript, killScript, pgidMarkerPath } from "../src/sandbox/exec-kill.ts";
 import { createSpritesSandbox } from "../src/sandbox/sprites-sandbox.ts";
-import { createLocalWorkspaceStore } from "../src/workspace/workspace-store.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import { scopeId } from "../src/types.ts";
 import { installFakeSprites, type FakeSprites } from "./support/fake-sprites.ts";
-import { createMemoryMap } from "../src/persistence/durable-map.ts";
-import { createMemoryAdvisoryLock } from "../src/persistence/advisory-lock.ts";
+import { testAdvisoryLock, testMap } from "./support/test-database.ts";
 
 test("killableScript: records its PGID to the per-exec marker first, runs under setsid, preserves rc", () => {
   const s = killableScript("do_work", "abc");
@@ -19,6 +15,16 @@ test("killableScript: records its PGID to the per-exec marker first, runs under 
   assert.ok(s.includes("echo $$ >"), "the leader writes its own pid (== PGID under setsid)");
   assert.ok(s.includes("do_work"), "the inner command is preserved");
   assert.ok(s.includes("__pi_exec_rc=$?") && s.includes("exit $__pi_exec_rc"), "the inner exit code is preserved");
+});
+
+test("killableScript: a timeout's TERM stops the whole group and reports 124", () => {
+  const started = Date.now();
+  const r = spawnSync("timeout", ["1", "sh", "-c", killableScript("bash -c 'sleep 5'; echo after", "t124")], {
+    encoding: "utf8",
+  });
+  assert.equal(r.status, 124);
+  assert.equal(r.stdout, "");
+  assert.ok(Date.now() - started < 4000, "returns at the timeout, not when the orphaned sleep would end");
 });
 
 test("killScript: SIGKILLs the whole process group from the marker, retrying for the write race", () => {
@@ -36,19 +42,18 @@ before(() => {
 after(() => ff.cleanup());
 
 function sprites(): Sandbox {
-  const dir = mkdtempSync(join(tmpdir(), "sprites-kill-ws-"));
-  return createSpritesSandbox(createLocalWorkspaceStore(dir), {
-    initializationStore: createMemoryMap(),
-    advisoryLock: createMemoryAdvisoryLock(),
+  return createSpritesSandbox({
+    initializationStore: testMap(),
+    advisoryLock: testAdvisoryLock(),
     token: "test-token",
     baseUrl: ff.baseUrl,
   });
 }
-const rw = [{ scopeId: scopeId("personal", "U1"), mountPath: "", mode: "rw" as const }];
+const scope = scopeId("personal", "U1");
 
 test("run() with a signal wraps the command in the killable process group; without a signal it does not", async () => {
   const sb = sprites();
-  const h = await sb.provision(rw);
+  const h = await sb.provision(scope);
 
   let mark = ff.execScripts().length;
   await sb.run(h, "true");
@@ -61,7 +66,7 @@ test("run() with a signal wraps the command in the killable process group; witho
 
 test("run(): an already-aborted signal never starts the command", async () => {
   const sb = sprites();
-  const h = await sb.provision(rw);
+  const h = await sb.provision(scope);
 
   const before = ff.execScripts().length;
   const ctrl = new AbortController();

@@ -1,9 +1,24 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { verifySignature, type SourceAuth, SOURCE_AUTH_REPLAY_WINDOW_MS } from "../auth/source-auth.ts";
 
-import { json as sendJson } from "../../plugins/chassis/src/http.ts";
+import { json as sendJson, PayloadTooLargeError, readBody, sendBuffered } from "../../plugins/chassis/src/http.ts";
 
-export { sendJson };
+export { PayloadTooLargeError, sendJson };
+
+export function refuseImpersonated(res: ServerResponse): void {
+  sendJson(res, 403, { error: "forbidden", message: "Unavailable while impersonating." });
+}
+
+const PERSON_REQUIRED =
+  "This step needs a person's own authority, and this turn carries none: it is a bot's work, it has an external audience, or it is a conversation's own task.";
+
+export function refuseWithoutPerson(res: ServerResponse): void {
+  sendJson(res, 403, { error: "authority_required", message: PERSON_REQUIRED });
+}
+
+export function sendProblem(res: ServerResponse, status: number, problem: Record<string, unknown>): void {
+  sendBuffered(res, status, { "content-type": "application/problem+json" }, JSON.stringify({ status, ...problem }));
+}
 
 const BODY_DEADLINE = Symbol.for("qm.bodyDeadline");
 type DeadlineCarrier = IncomingMessage & { [BODY_DEADLINE]?: { rearm: (ms: number) => void } };
@@ -69,17 +84,11 @@ export function contentTypeWithUtf8Charset(contentType: string): string {
   return textual ? `${contentType}; charset=utf-8` : contentType;
 }
 
-export function pipeToResponse(
-  res: ServerResponse,
-  stream: NodeJS.ReadableStream & { destroy?: () => void },
-  errorMessage: string,
-): void {
-  stream.on("error", () => {
-    if (!res.headersSent) sendJson(res, 500, { error: "stream_error", message: errorMessage });
-    else res.destroy();
-  });
-  res.on("close", () => stream.destroy?.());
-  stream.pipe(res);
+export const UNTRUSTED_CONTENT_SANDBOX_CSP =
+  "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads";
+
+export function frameAncestorsDirective(ancestors: readonly string[]): string {
+  return ["frame-ancestors 'self'", ...ancestors].join(" ");
 }
 
 export function sendRedirect(res: ServerResponse, location: string): void {
@@ -92,30 +101,16 @@ export function headerValue(req: IncomingMessage, name: string): string | undefi
   return typeof v === "string" ? v : undefined;
 }
 
-export class PayloadTooLargeError extends Error {
-  constructor() {
-    super("request body too large");
-    this.name = "PayloadTooLargeError";
-  }
-}
-
 const MAX_BODY_BYTES = 1_000_000;
 
-export async function readRawBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<string> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > maxBytes) throw new PayloadTooLargeError();
-    chunks.push(chunk as Buffer);
-  }
-  return chunks.length === 0 ? "" : Buffer.concat(chunks).toString("utf8");
+export function readRawBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<string> {
+  return readBody(req, maxBytes);
 }
 
 export async function verifyOrReject(
   req: IncomingMessage,
   res: ServerResponse,
-  secret: string | undefined,
+  secret: string | string[] | undefined,
   auth: SourceAuth | null,
   payload: string,
   dedup: boolean,

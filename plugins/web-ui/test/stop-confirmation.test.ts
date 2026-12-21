@@ -1,3 +1,4 @@
+import { item } from "./item-fixture.ts";
 import { streamingTextTail } from "../src/timeline.ts";
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
@@ -119,8 +120,22 @@ test("the authoritative final answer replaces longer accumulated commentary", as
     partial: commentary + "\n\nOK",
     result: { status: "ok", reply: "OK" },
     activity: [
-      { seq: 1, type: "text", payload: { text: "I will check this carefully." }, createdAt: 1 },
-      { seq: 2, type: "text", payload: { text: "I will check this carefully." }, createdAt: 2 },
+      {
+        item: item("AgentMessage", {
+          seq: 1,
+          createdAt: 1,
+          variant: "narration",
+          text: "I will check this carefully.",
+        }),
+      },
+      {
+        item: item("AgentMessage", {
+          seq: 2,
+          createdAt: 2,
+          variant: "narration",
+          text: "I will check this carefully.",
+        }),
+      },
     ],
   });
   const stream = await fn(model, {} as Context, {});
@@ -134,7 +149,17 @@ test("a failure after commentary preserves only unfinished text outside its work
     status: "failed",
     partial: "Checking.\n\nUnfinished",
     result: { status: "failed", reason: "provider failed" },
-    activity: [{ seq: 1, type: "text", payload: { text: "Checking.", phase: "commentary" }, createdAt: 1 }],
+    activity: [
+      {
+        item: item("AgentMessage", {
+          seq: 1,
+          createdAt: 1,
+          variant: "narration",
+          text: "Checking.",
+          body: { phase: "commentary" },
+        }),
+      },
+    ],
   });
   const stream = await fn(model, {} as Context, {});
   const final = (await stream.result()) as AssistantWork;
@@ -153,4 +178,12 @@ test("resume carries already visible text as its streaming animation baseline", 
   );
   const stream = await fn(model, {} as Context, {});
   assert.equal(((await stream.result()) as AssistantWork).streamingBaseline, "Existing reply");
+});
+
+test("requestStop targets the current submit generation, not a fixed flag", () => {
+  const slot = createRunSlot();
+  assert.equal(slot.stopGeneration, null);
+  assert.equal(slot.generation, 0);
+  requestStop(slot);
+  assert.equal(slot.stopGeneration, slot.generation, "a Stop names the generation live at the moment it is pressed");
 });

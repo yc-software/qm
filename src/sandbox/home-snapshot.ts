@@ -1,22 +1,46 @@
-import { basename } from "node:path/posix";
+import { randomUUID } from "node:crypto";
+import { measureHomeArchive, uploadHomeArchive, archiveReceipts, extractHomeArchive } from "./home-archive.ts";
 import {
   AbortMultipartUploadCommand,
   CompleteMultipartUploadCommand,
   CreateMultipartUploadCommand,
   GetObjectCommand,
-  PutObjectCommand,
+  HeadObjectCommand,
+  type S3Client,
   UploadPartCommand,
 } from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { shq } from "../util/shell.ts";
-import { swallowAs } from "../util/errors.ts";
-import { sleep, withTimeout } from "../util/async.ts";
-import { bodyToReadable, isNoSuchKey, s3Client, type S3Send } from "../persistence/s3.ts";
+import { errMessage, errText, swallow, swallowAs } from "../util/errors.ts";
+import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
+import { forEachConcurrent, withTimeout } from "../util/async.ts";
+import { isNoSuchKey, s3Client } from "../persistence/s3.ts";
 import { displacedPruneGlobs } from "../credentials/resident-paths.ts";
 import type { TeardownOptions } from "./sandbox.ts";
+import { boundTenant } from "../tenants/context.ts";
+import { bootTenant } from "../tenants/boot.ts";
+import { transferProxyConfig, withUploadProxy, type TransferNetwork } from "./transfer-proxy.ts";
 
 const SNAPSHOT_PART_BYTES = 64 * 1024 * 1024;
-const SNAPSHOT_MAX_BYTES = 2 * 1024 * 1024 * 1024;
-const SNAPSHOT_TIMEOUT_MS = 10 * 60_000;
+const S3_MAX_PARTS = 10_000;
+const S3_MIN_PART_BYTES = 5 * 1024 ** 2;
+const S3_MAX_PART_BYTES = 5 * 1024 ** 3;
+const PART_TIMEOUT_MS = 10 * 60_000;
+export const ROTATION_HOLD_MS = 10 * 60_000;
+const MEASURED_RELAY_BYTES_PER_SECOND = 3 * 1024 * 1024;
+const MAX_SCOPE_LOCK_MS = 60 * 60_000;
+const SIGNING_CONCURRENCY = 8;
+const STDERR_BYTES = 4 * 1024;
+const stderrTail = `if [[ -f "$d/stderr" && ! -L "$d/stderr" ]]; then tail -c ${STDERR_BYTES + 1} "$d/stderr"; fi`;
+
+function transferDiagnostic(stderr: string) {
+  const tail = Buffer.from(stderr).subarray(-STDERR_BYTES - 1);
+  if (tail.length <= STDERR_BYTES) return redactSecrets(stderr).trim();
+  const newline = tail.indexOf("\n");
+  const detail = newline < 0 ? "" : redactSecrets(tail.subarray(newline + 1).toString()).trim();
+  return `[stderr truncated to complete lines in last ${STDERR_BYTES} bytes]\n${detail}`.trimEnd();
+}
+
 export const HOME_SNAPSHOT_PRUNE = [
   "./.cred-state*",
   ...displacedPruneGlobs(),
@@ -32,6 +56,7 @@ export const HOME_SNAPSHOT_PRUNE = [
 
 export interface SnapshotBookkeeping {
   lastSnapshotMs?: number;
+  lastSnapshotAttemptMs?: number;
   homeDirty?: boolean;
 }
 
@@ -41,118 +66,106 @@ export function snapshotDue(
   intervalMs: number,
   now = Date.now(),
 ): boolean {
-  const throttled = !!stored?.lastSnapshotMs && now - stored.lastSnapshotMs <= intervalMs;
-  if (throttled) return false;
+  const last = Math.max(stored?.lastSnapshotMs ?? 0, stored?.lastSnapshotAttemptMs ?? 0);
+  if (last && now - last <= intervalMs) return false;
   return !tdOpts?.homeUnchanged || stored?.homeDirty !== false;
 }
 
-export interface SnapshotUpload {
-  addPart(bytes: Uint8Array): Promise<void>;
-  complete(): Promise<void>;
+export async function attemptSnapshot(
+  stored: SnapshotBookkeeping | null | undefined,
+  record: (patch: SnapshotBookkeeping) => Promise<unknown>,
+  capture: () => Promise<unknown>,
+  report: (message: string) => void,
+): Promise<void> {
+  const failing = (stored?.lastSnapshotAttemptMs ?? 0) > (stored?.lastSnapshotMs ?? 0);
+  try {
+    await record({ lastSnapshotAttemptMs: Date.now() });
+    await capture();
+  } catch (e) {
+    if (failing) swallow("home-snapshot: snapshot still failing", e);
+    else report(errMessage(e));
+    return;
+  }
+  await record({ lastSnapshotAttemptMs: undefined }).catch(
+    swallowAs("home-snapshot: clear snapshot attempt", undefined),
+  );
+}
+
+interface SnapshotUpload {
+  sign(part: number, expiresIn: number, bytes: number): Promise<string>;
+  complete(tags: string[], signal: AbortSignal): Promise<void>;
   abort(): Promise<void>;
 }
 
-interface StoredSnapshot {
-  size: number;
-  parts: AsyncIterable<Uint8Array>;
-}
-
 export interface HomeSnapshotStore {
-  open(scope: string): Promise<StoredSnapshot | null>;
-  put(scope: string, data: Uint8Array): Promise<void>;
-  createUpload(scope: string): Promise<SnapshotUpload>;
+  open(scope: string, signal: AbortSignal): Promise<{ size: number; etag: string; url: string } | null>;
+  createUpload(scope: string, signal: AbortSignal): Promise<SnapshotUpload>;
 }
 
-export class SnapshotTooLargeError extends Error {
-  constructor(label: string, size: number, cap: number) {
-    super(`${label} snapshot skipped: home tar is ${size} bytes, cap is ${cap}`);
-    this.name = "SnapshotTooLargeError";
-  }
+interface HomeSnapshotKeys {
+  key: string;
+  legacy?: string;
 }
 
-async function* singlePart(data: Uint8Array): AsyncGenerator<Uint8Array> {
-  yield data;
-}
-
-export function createMemorySnapshotStore(): HomeSnapshotStore {
-  const map = new Map<string, Uint8Array>();
+export function homeSnapshotKeys(prefix: string, leaf: string): HomeSnapshotKeys {
+  const tenant = boundTenant();
+  if (tenant === undefined) throw new Error("Home snapshots need a bound tenant");
   return {
-    open: async (scope) => {
-      const data = map.get(scope);
-      return data ? { size: data.length, parts: singlePart(data) } : null;
-    },
-    put: async (scope, data) => {
-      map.set(scope, data);
-    },
-    createUpload: async (scope) => {
-      const parts: Uint8Array[] = [];
-      return {
-        addPart: async (bytes) => {
-          parts.push(bytes);
-        },
-        complete: async () => {
-          map.set(scope, Buffer.concat(parts));
-        },
-        abort: async () => {},
-      };
-    },
+    key: `${prefix}/${tenant}/${leaf}`,
+    ...(bootTenant() === tenant ? { legacy: `${prefix}/${leaf}` } : {}),
   };
 }
 
-export interface S3SnapshotStoreOptions {
+export function createS3SnapshotStore(opts: {
   bucket: string;
   prefix: string;
   region?: string;
-  s3?: S3Send;
-  keyFor?: (scope: string) => string;
-}
-
-export function createS3SnapshotStore(opts: S3SnapshotStoreOptions): HomeSnapshotStore {
-  const s3 = opts.s3 ?? s3Client(opts.region);
-  const keyFor = opts.keyFor ?? ((scope: string): string => `${opts.prefix}/${encodeURIComponent(scope)}.tar`);
+  s3?: S3Client;
+  leafFor?: (scope: string) => string;
+}): HomeSnapshotStore {
+  const s3 = opts.s3 ?? s3Client(opts.region, { requestChecksumCalculation: "WHEN_REQUIRED" });
+  const leafFor = opts.leafFor ?? ((scope: string): string => `${encodeURIComponent(scope)}.tar`);
+  const keysFor = (scope: string): HomeSnapshotKeys => homeSnapshotKeys(opts.prefix, leafFor(scope));
   const Bucket = opts.bucket;
   return {
-    async open(scope): Promise<StoredSnapshot | null> {
-      let got: { Body?: unknown; ContentLength?: number };
-      try {
-        got = (await s3.send(new GetObjectCommand({ Bucket, Key: keyFor(scope) }))) as typeof got;
-      } catch (e) {
-        if (isNoSuchKey(e)) return null;
-        throw e;
+    async open(scope, abortSignal) {
+      async function get(Key: string) {
+        const target = { Bucket, Key };
+        const head = await s3.send(new HeadObjectCommand(target), { abortSignal }).catch((e: unknown) => {
+          if (isNoSuchKey(e)) return null;
+          throw e;
+        });
+        if (!head) return null;
+        if (!head.ETag) throw new Error("S3 home snapshot missing ETag");
+        const url = await getSignedUrl(s3, new GetObjectCommand({ ...target, IfMatch: head.ETag }), {
+          expiresIn: PART_TIMEOUT_MS / 1000,
+          signableHeaders: new Set(["if-match"]),
+        });
+        return { size: head.ContentLength ?? -1, etag: head.ETag, url };
       }
-      if (!got.Body) return null;
-      return { size: got.ContentLength ?? -1, parts: bodyToReadable(got.Body) };
+      const { key, legacy } = keysFor(scope);
+      return (await get(key)) ?? (legacy === undefined ? null : get(legacy));
     },
-    async put(scope, data): Promise<void> {
-      await s3.send(new PutObjectCommand({ Bucket, Key: keyFor(scope), Body: data }));
-    },
-    async createUpload(scope): Promise<SnapshotUpload> {
-      const Key = keyFor(scope);
-      const started = (await s3.send(new CreateMultipartUploadCommand({ Bucket, Key }))) as { UploadId?: string };
-      const UploadId = started.UploadId!;
-      const parts: Array<{ ETag: string; PartNumber: number }> = [];
-      const abort = async (): Promise<void> => {
-        await s3.send(new AbortMultipartUploadCommand({ Bucket, Key, UploadId })).catch(() => {});
-      };
+    async createUpload(scope, abortSignal) {
+      const target = { Bucket, Key: keysFor(scope).key };
+      const { UploadId } = await s3.send(new CreateMultipartUploadCommand(target), { abortSignal });
+      if (!UploadId) throw new Error("S3 did not return a home snapshot upload ID");
+      const upload = { ...target, UploadId };
       return {
-        async addPart(bytes) {
-          const PartNumber = parts.length + 1;
-          const uploaded = (await s3.send(
-            new UploadPartCommand({ Bucket, Key, UploadId, PartNumber, Body: bytes, ContentLength: bytes.length }),
-          )) as { ETag?: string };
-          parts.push({ ETag: uploaded.ETag!, PartNumber });
+        sign: (PartNumber, expiresIn, ContentLength) =>
+          getSignedUrl(s3, new UploadPartCommand({ ...upload, PartNumber, ContentLength }), {
+            expiresIn,
+            signableHeaders: new Set(["content-length"]),
+          }),
+        async complete(tags, signal) {
+          const Parts = tags.map((ETag, i) => ({ PartNumber: i + 1, ETag }));
+          await s3.send(new CompleteMultipartUploadCommand({ ...upload, MultipartUpload: { Parts } }), {
+            abortSignal: signal,
+          });
         },
-        async complete() {
-          if (!parts.length) {
-            await abort();
-            await s3.send(new PutObjectCommand({ Bucket, Key, Body: new Uint8Array(0) }));
-            return;
-          }
-          await s3.send(
-            new CompleteMultipartUploadCommand({ Bucket, Key, UploadId, MultipartUpload: { Parts: parts } }),
-          );
+        async abort() {
+          await s3.send(new AbortMultipartUploadCommand(upload), { abortSignal: AbortSignal.timeout(30_000) });
         },
-        abort,
       };
     },
   };
@@ -176,184 +189,161 @@ export interface HomeSnapshotOpsOptions<S> {
   store: HomeSnapshotStore;
   io: HomeSnapshotSessionIo<S>;
   partBytes?: number;
-  maxBytes?: number;
   timeoutMs?: number;
+  prepareNetwork?: string;
+  network?: TransferNetwork;
 }
 
 export const JOB_COMPUTER_SCOPE_PREFIX = "job-";
 export const isJobComputerScope = (scope: string): boolean => scope.startsWith(JOB_COMPUTER_SCOPE_PREFIX);
+
+export function homeRestoreFor<S>(
+  scope: string | undefined,
+  snapshots: HomeSnapshotOps<S> | undefined,
+  hydrationPending?: boolean,
+  pendingInstance = false,
+) {
+  if (scope && isJobComputerScope(scope)) return undefined;
+  if (pendingInstance && hydrationPending === false) return undefined;
+  if (pendingInstance && hydrationPending === undefined)
+    throw new Error("Home restore intent is unknown; inspect the pending machine before retrying initialization");
+  if (!snapshots || !scope) {
+    if (hydrationPending) throw new Error("Incomplete home restore: portable snapshot storage unavailable");
+    return undefined;
+  }
+  return (session: S) => snapshots.hydrateHome(scope, session);
+}
 
 export interface HomeSnapshotOps<S> {
   snapshotHome(scope: string, session: S): Promise<void>;
   hydrateHome(scope: string, session: S): Promise<boolean>;
 }
 
-async function* coalesce(parts: AsyncIterable<Uint8Array>, size: number): AsyncGenerator<Uint8Array> {
-  let pending: Uint8Array[] = [];
-  let pendingLen = 0;
-  for await (const chunk of parts) {
-    pending.push(chunk);
-    pendingLen += chunk.length;
-    while (pendingLen >= size) {
-      const joined = Buffer.concat(pending, pendingLen);
-      yield joined.subarray(0, size);
-      const rest = joined.subarray(size);
-      pending = rest.length ? [rest] : [];
-      pendingLen = rest.length;
-    }
-  }
-  if (pendingLen) yield Buffer.concat(pending, pendingLen);
+function deadline(label: string, start: number, baseMs: number, bytes: number) {
+  if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new Error(`${label}: invalid snapshot size ${bytes}`);
+  const end = Math.min(
+    start + MAX_SCOPE_LOCK_MS,
+    Date.now() + baseMs + Math.ceil((bytes * 1000) / MEASURED_RELAY_BYTES_PER_SECOND),
+  );
+  return () => {
+    const left = end - Date.now();
+    if (left <= 0) throw new Error(`${label} exceeded ${end - start}ms`);
+    return left;
+  };
 }
 
 export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeSnapshotOps<S> {
   const { label, homeDir, homeTarPath, store, io } = opts;
+  const baseMs = Math.min(opts.timeoutMs ?? PART_TIMEOUT_MS, PART_TIMEOUT_MS);
   const partBytes = opts.partBytes ?? SNAPSHOT_PART_BYTES;
-  const maxBytes = opts.maxBytes ?? SNAPSHOT_MAX_BYTES;
-  const timeoutMs = opts.timeoutMs ?? SNAPSHOT_TIMEOUT_MS;
-  const scratchInHome = homeTarPath.startsWith(`${homeDir}/`);
-  const prunePaths = scratchInHome ? [...opts.prunePaths, `./${basename(homeTarPath)}*`] : opts.prunePaths;
-  const partPath = (i: number): string => `${homeTarPath}.${i}.part`;
-  const listPath = `${homeTarPath}.list`;
+  if (!Number.isSafeInteger(partBytes) || partBytes < S3_MIN_PART_BYTES || partBytes > S3_MAX_PART_BYTES)
+    throw new Error(`${label} snapshot part size ${partBytes} is outside S3's 5 MiB to 5 GiB range`);
+  const maxUploadBytes = S3_MAX_PARTS * partBytes;
+  const archive = (script: string) => `trap 'if (( $? )); then ${stderrTail} >&2; fi' EXIT
+(
+${opts.prepareNetwork ?? ""}
+${script}
+) 2>"$d/stderr"`;
 
-  const startClock = (): (() => number) => {
-    const deadline = Date.now() + timeoutMs;
-    return () => {
-      const left = deadline - Date.now();
-      if (left <= 0) throw new Error(`${label} snapshot exceeded ${timeoutMs}ms`);
-      return left;
-    };
-  };
-
-  const run = async (
+  async function transfer<T>(
     session: S,
-    script: string,
-    cap: number,
-    left: () => number,
-  ): Promise<{ exitCode: number; stdout: string; stderr: string }> =>
-    io.runCommand(session, script, Math.min(cap, left()));
-
-  const removeScratch = (session: S, what: string): Promise<void> =>
-    io
-      .runCommand(session, `rm -f ${shq(homeTarPath)} ${shq(homeTarPath)}.*`, 30_000)
-      .then(() => undefined)
-      .catch(swallowAs(`${label}-sandbox: ${what}`, undefined));
-
-  async function tarSize(session: S, left: () => number): Promise<number> {
-    const stat = await run(session, `wc -c < ${shq(homeTarPath)}`, 30_000, left);
-    const size = Number(stat.stdout.trim());
-    if (stat.exitCode !== 0 || !Number.isSafeInteger(size) || size <= 0)
-      throw new Error(`${label} snapshot read-back empty`);
-    return size;
-  }
-
-  async function readPart(session: S, i: number, expected: number, left: () => number): Promise<Uint8Array> {
-    const part = partPath(i);
-    let detail = "";
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const cut = await run(
-        session,
-        `dd if=${shq(homeTarPath)} of=${shq(part)} bs=${partBytes} skip=${i} count=1`,
-        180_000,
-        left,
+    operation: string,
+    action: (dir: string, run: (script: string, ms: number) => Promise<string>) => Promise<T>,
+  ) {
+    const dir = `${homeTarPath}.${randomUUID()}`;
+    const run = async (script: string, ms: number) => {
+      const result = await withTimeout(
+        () =>
+          io.runCommand(
+            session,
+            `bash -eo pipefail <<'QM_HOME'\nhome_mask=$(umask)\numask 077\nd=${shq(dir)}\n${script}\nQM_HOME`,
+            ms,
+          ),
+        ms,
+        operation,
       );
-      if (cut.exitCode !== 0) throw new Error(`${label} snapshot part ${i}: dd failed: ${cut.stderr.slice(0, 200)}`);
-      const bytes = await withTimeout(
-        () => io.readFileBytes(session, part),
-        left(),
-        `${label} snapshot part ${i} read`,
-      );
-      if (bytes && bytes.length === expected) return bytes;
-      detail = `got ${bytes?.length ?? 0} bytes, expected ${expected}`;
+      if (result.exitCode !== 0)
+        throw new Error(`${label} ${operation} failed (${result.exitCode}): ${transferDiagnostic(result.stderr)}`);
+      return result.stdout;
+    };
+    const cleanup = (probe = "") =>
+      run(`${probe}\nrm -rf -- "$d"`, 30_000).catch(swallowAs(`${label}-sandbox: ${operation} cleanup`, ""));
+    let result: T;
+    try {
+      result = await action(dir, run);
+    } catch (cause) {
+      const detail = transferDiagnostic(await cleanup(`${stderrTail} || :`));
+      if (!detail || errText(cause).includes(detail)) throw cause;
+      throw new Error(`${errText(cause)}; ${label} ${operation} stderr: ${detail}`, { cause });
     }
-    throw new Error(`${label} snapshot part ${i}: ${detail}`);
-  }
-
-  async function writePart(session: S, i: number, bytes: Uint8Array, left: () => number): Promise<void> {
-    const part = partPath(i);
-    let lastErr: unknown;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        await withTimeout(() => io.writeFileBytes(session, part, bytes), left(), `${label} hydrate part ${i} write`);
-        lastErr = undefined;
-        break;
-      } catch (err) {
-        lastErr = err;
-        await sleep(500 * (attempt + 1));
-      }
-    }
-    if (lastErr !== undefined) throw lastErr;
-    const appended = await run(session, `cat ${shq(part)} >> ${shq(homeTarPath)} && rm -f ${shq(part)}`, 180_000, left);
-    if (appended.exitCode !== 0)
-      throw new Error(`${label} hydrate part ${i}: append failed: ${appended.stderr.slice(0, 200)}`);
+    await cleanup();
+    return result;
   }
 
   return {
-    async snapshotHome(scope, session): Promise<void> {
+    async snapshotHome(scope, session) {
       if (isJobComputerScope(scope)) return;
-      const left = startClock();
-      const prune = prunePaths.length
-        ? `\\( ${prunePaths.map((p) => `-path ${shq(p)}`).join(" -o ")} \\) -prune -o `
-        : "";
-      const script = `cd ${shq(homeDir)} 2>/dev/null || exit 0; find . ${prune}\\( ! -type d -o -exec test -r {} \\; \\) -print0 > ${shq(listPath)} 2>/dev/null; tar --no-recursion --null -T ${shq(listPath)} -cf ${shq(homeTarPath)}; rc=$?; rm -f ${shq(listPath)}; exit $rc`;
-      try {
-        const made = await run(session, script, 180_000, left);
-        if (made.exitCode !== 0) throw new Error(`${label} snapshot tar failed: ${made.stderr.slice(0, 200)}`);
-        const size = await tarSize(session, left);
-        if (size > maxBytes) throw new SnapshotTooLargeError(label, size, maxBytes);
-        const upload = await withTimeout(() => store.createUpload(scope), left(), `${label} snapshot upload start`);
+      const start = Date.now();
+      await transfer(session, "snapshot", async (dir, run) => {
+        const size = Number(await run(measureHomeArchive(homeDir, homeTarPath, opts.prunePaths), MAX_SCOPE_LOCK_MS));
+        const left = deadline(`${label} snapshot`, start, baseMs, size);
+        if (size > maxUploadBytes)
+          throw new Error(
+            `${label}: ${size} bytes exceeds S3 multipart capacity at ${partBytes} bytes per part (${maxUploadBytes} bytes)`,
+          );
+        const count = Math.ceil(size / partBytes);
+        const upload = await store.createUpload(scope, AbortSignal.timeout(Math.min(baseMs, left())));
         try {
-          for (let i = 0, offset = 0; offset < size; i++, offset += partBytes) {
-            const bytes = await readPart(session, i, Math.min(partBytes, size - offset), left);
-            await withTimeout(() => upload.addPart(bytes), left(), `${label} snapshot part ${i} upload`);
-          }
-          await withTimeout(() => upload.complete(), left(), `${label} snapshot upload completion`);
+          const expiresIn = Math.ceil(left() / 1000);
+          const urls: string[] = [];
+          const indexes = Array.from({ length: count }, (_, i) => i);
+          await withTimeout(
+            () =>
+              forEachConcurrent(indexes, SIGNING_CONCURRENCY, async (i) => {
+                left();
+                urls[i] = await upload.sign(i + 1, expiresIn, Math.min(partBytes, size - i * partBytes));
+              }),
+            left(),
+            "snapshot signing",
+          );
+          const write = (file: string, data: Uint8Array) => io.writeFileBytes(session, `${dir}/${file}`, data);
+          await withTimeout(() => write("urls", Buffer.from(urls.join("\n") + "\n")), left(), "snapshot URL delivery");
+          await withUploadProxy(
+            { network: opts.network, scope, url: urls[0]!, partMs: baseMs, left, write, run },
+            (proxied) => run(archive(uploadHomeArchive(homeDir, partBytes, baseMs, proxied)), left()),
+          );
+          const data = await withTimeout(() => io.readFileBytes(session, `${dir}/tags`), left(), "snapshot receipts");
+          await upload.complete(archiveReceipts(data, count), AbortSignal.timeout(Math.min(baseMs, left())));
         } catch (e) {
           await upload.abort().catch(swallowAs(`${label}-sandbox: snapshot upload abort`, undefined));
           throw e;
         }
-      } finally {
-        await removeScratch(session, "snapshot cleanup");
-      }
+      });
     },
-
-    async hydrateHome(scope, session): Promise<boolean> {
+    async hydrateHome(scope, session) {
       if (isJobComputerScope(scope)) return false;
-      const left = startClock();
-      const stored = await withTimeout(() => store.open(scope), left(), `${label} hydrate open`);
+      const start = Date.now();
+      const stored = await store.open(scope, AbortSignal.timeout(baseMs));
       if (!stored) return false;
-      if (!Number.isSafeInteger(stored.size) || stored.size <= 0)
-        throw new Error(`${label} hydrate: invalid snapshot size ${stored.size}`);
-      try {
-        const started = await run(session, `mkdir -p ${shq(homeDir)} && : > ${shq(homeTarPath)}`, 30_000, left);
-        if (started.exitCode !== 0)
-          throw new Error(`${label} hydrate: truncate failed: ${started.stderr.slice(0, 200)}`);
-        let total = 0;
-        let i = 0;
-        for await (const piece of coalesce(stored.parts, partBytes)) {
-          total += piece.length;
-          if (total > stored.size)
-            throw new Error(`${label} hydrate: received ${total} bytes, expected ${stored.size}`);
-          await writePart(session, i++, piece, left);
-        }
-        if (total !== stored.size)
-          throw new Error(`${label} hydrate: received ${total} bytes, expected ${stored.size}`);
-        const written = await tarSize(session, left);
-        if (written !== stored.size)
-          throw new Error(`${label} hydrate: wrote ${written} bytes, expected ${stored.size}`);
-        const validated = await run(session, `tar -tf ${shq(homeTarPath)} > /dev/null`, 180_000, left);
-        if (validated.exitCode !== 0)
-          throw new Error(`${label} hydrate archive invalid: ${validated.stderr.slice(0, 200)}`);
-        const r = await run(
-          session,
-          `cd ${shq(homeDir)} && tar -xf ${shq(homeTarPath)}; rc=$?; rm -f ${shq(homeTarPath)}; exit $rc`,
-          180_000,
-          left,
+      const left = deadline(`${label} hydrate`, start, baseMs, stored.size);
+      return transfer(session, "hydrate", async (dir, run) => {
+        await run(`mkdir -p ${shq(homeDir)} && mkdir "$d"`, left());
+        const config = await withTimeout(
+          () => transferProxyConfig(opts.network, scope, stored.url, Math.min(baseMs, left())),
+          left(),
+          "hydrate proxy grant",
         );
-        if (r.exitCode !== 0) throw new Error(`${label} hydrate extract failed: ${r.stderr.slice(0, 200)}`);
+        const request = `${config}url = ${JSON.stringify(stored.url)}\nheader = ${JSON.stringify(`If-Match: ${stored.etag}`)}\n`;
+        await withTimeout(
+          () => io.writeFileBytes(session, `${dir}/config`, Buffer.from(request)),
+          left(),
+          "hydrate URL delivery",
+        );
+        const bytes = Number(await run(archive(extractHomeArchive(homeDir, baseMs, left())), left()));
+        if (bytes !== stored.size)
+          throw new Error(`${label} hydrate: received ${bytes} bytes, expected ${stored.size}`);
         return true;
-      } finally {
-        await removeScratch(session, "hydrate cleanup");
-      }
+      });
     },
   };
 }

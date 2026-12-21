@@ -188,6 +188,18 @@ test("readiness reuses only the supplied observation and checks again on the nex
   await assert.rejects(client.ensureRunning("one", "endpoint", { microvmId: "two", state: "RUNNING" }), /another body/);
 });
 
+test("a failed resume is named when the daemon never comes up", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const { fetchImpl } = fakeFetch(() => ({ status: 503 }));
+  const resume = async () => Promise.reject(new Error("quota exceeded"));
+  const api = { createAuthToken: async () => "tok", resume } as unknown as AwsMicrovmApi;
+  const client = createMicrovmClient(api, { agentPort: 8080, tokenTtlMinutes: 30, fetchImpl });
+  const ready = client.ensureRunning("one", "endpoint", { microvmId: "one", state: "SUSPENDED" });
+  const failure = assert.rejects(ready, /after resume failed: quota exceeded: http 503/);
+  for (let i = 0; i < 40; i++) await new Promise<void>((r) => setImmediate(() => r(t.mock.timers.tick(5_000))));
+  await failure;
+});
+
 test("control-plane reads retry throttling and outages, and failures carry the AWS request id", async () => {
   const replies = [
     { status: 429, body: { message: "Rate exceeded" }, headers: { "retry-after": "0" } },
@@ -234,15 +246,15 @@ test("runMicrovm retries a throttled create but never an ambiguous server error"
 test("writeAbs splits writes above the chunk size into parts, joins them in the MicroVM, and removes the parts", async () => {
   const writes: Array<{ path: string; bytes: number }> = [];
   const execs: string[] = [];
-  let failWrite: RegExp | null = null;
+  let failWrite: string | null = null;
   const { fetchImpl } = fakeFetch((rec) => {
     const body = JSON.parse(rec.body ?? "{}") as { path?: string; b64?: string; cmd?: string };
     if (rec.url.endsWith("/write")) {
-      if (failWrite?.test(body.path!)) return { status: 500, body: { error: "disk full" } };
+      if (failWrite && body.path!.endsWith(failWrite)) return { status: 500, body: { error: "disk full" } };
       writes.push({ path: body.path!, bytes: Buffer.from(body.b64!, "base64").length });
     }
     if (rec.url.endsWith("/exec")) {
-      execs.push(body.cmd!);
+      execs.push(body.cmd!.split("; ").slice(1).join("; "));
       return { status: 200, body: { stdout: "", stderr: "", code: 0 } };
     }
     return { status: 200, body: { ok: true } };
@@ -255,7 +267,7 @@ test("writeAbs splits writes above the chunk size into parts, joins them in the 
   writes.length = 0;
   await client.writeAbs("mvm-1", "mvm-1.example.on.aws", "/app/big", new Uint8Array(10));
   const stem = writes[0]!.path.replace(/\.part-0$/, "");
-  assert.match(stem, /^\/app\/big\.qm-[0-9a-f]{12}$/);
+  assert.ok(stem.startsWith("/app/.qm-"), stem);
   assert.deepEqual(writes, [
     { path: `${stem}.part-0`, bytes: 4 },
     { path: `${stem}.part-1`, bytes: 4 },
@@ -267,13 +279,34 @@ test("writeAbs splits writes above the chunk size into parts, joins them in the 
   ]);
   execs.length = 0;
   writes.length = 0;
-  failWrite = /^\/app\/other\.qm-[0-9a-f]{12}\.part-1$/;
+  failWrite = ".part-1";
   await assert.rejects(
     client.writeAbs("mvm-1", "mvm-1.example.on.aws", "/app/other", new Uint8Array(10)),
     /part-1 failed \(500\)/,
   );
   const other = writes[0]!.path.replace(/\.part-0$/, "");
   assert.deepEqual(execs, [`rm -f '${other}'.part-* '${other}'.joined`]);
+});
+
+test("execRaw re-sends an exec dropped with a 502 only when it never started", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const f = fakeFetch((_r, n) => ({
+    status: [502, 404, 200, 502, 200, 502, 500, 502, 404, 502, 502, 404][n] ?? assert.fail("dropped"),
+    body: { code: 0 },
+  }));
+  const api = { createAuthToken: async () => "tok" } as unknown as AwsMicrovmApi;
+  const client = createMicrovmClient(api, { agentPort: 8080, tokenTtlMinutes: 30, fetchImpl: f.fetchImpl });
+  await client.execRaw("mvm-1", "mvm-1.example.on.aws", "echo hi", 60);
+  assert.match(String(warn.mock.calls[0]?.arguments[0]), /mvm-1: exec never started, sent again after a 502 at \d+ms/);
+  for (const err of [
+    /after the command started/,
+    /could not check whether the command started \(500 /,
+    /sent again after a 502 at \d+ms \({"code":0}\): {"code":0}$/,
+    /failed \(0\), sent again after a 502 at \d+ms \({"code":0}\): dropped$/,
+  ])
+    await assert.rejects(client.execRaw("mvm-1", "mvm-1.example.on.aws", "echo hi", 60), err);
+  const [exec, read, retry] = f.calls.map((c) => c.body!);
+  assert.deepEqual([f.calls.length, read, retry], [13, `{"path":"${JSON.parse(exec!).cmd.split(" ")[2]}"}`, exec]);
 });
 
 test("findImage filters by name, follows nextToken, and signs the query string it sends", async () => {

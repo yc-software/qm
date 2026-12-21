@@ -8,20 +8,19 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { createKeychain } from "../src/credentials/keychain.ts";
-import { createMemoryMap } from "../src/persistence/durable-map.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { scopeId } from "../src/types.ts";
-import { createMemoryAdvisoryLock } from "../src/persistence/advisory-lock.ts";
+import { testAdvisoryLock, testMap } from "./support/test-database.ts";
 
 const run = promisify(execFile);
 const script = fileURLToPath(new URL("../skills-seed/interactive-login/scripts/save-login.mjs", import.meta.url));
 
 test("save-login uploads a private login home and re-saving keeps the entry and its grants", async (t) => {
   const keychain = createKeychain({
-    lock: createMemoryAdvisoryLock(),
-    creds: createMemoryMap(),
-    grants: createMemoryMap(),
-    asks: createMemoryMap(),
+    lock: testAdvisoryLock(),
+    creds: testMap(),
+    grants: testMap(),
+    asks: testMap(),
     key: deriveConnectorKey("synthetic-test-key"),
   });
   const server = createServer(async (req, res) => {
@@ -71,4 +70,21 @@ test("save-login uploads a private login home and re-saving keeps the entry and 
   const token = loaded.files.find((file) => file.path === ".aws/sso/cache/token.json")!;
   assert.equal(Buffer.from(token.contentBase64, "base64").toString(), "second");
   assert.equal(token.mode, 0o600);
+});
+
+test("save-login keeps the sign-in directory for a retry unless the keychain rejects the login", async (t) => {
+  let status = 403;
+  const server = createServer((_req, res) => res.writeHead(status).end(JSON.stringify({ error: "forbidden" })));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const home = await mkdtemp(join(tmpdir(), "login-home-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await writeFile(join(home, "token"), "synthetic");
+  const { port } = server.address() as { port: number };
+  const env = { ...process.env, AGENT_API_URL: `http://127.0.0.1:${port}`, AGENT_API_TOKEN: "synthetic-token" };
+  await assert.rejects(run("node", [script, "aws", home], { env }), /run this again to retry/);
+  await access(home);
+  status = 400;
+  await assert.rejects(run("node", [script, "aws", home], { env }), /keychain rejected the login/);
+  await assert.rejects(access(home));
 });

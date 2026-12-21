@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { JSDOM } from "jsdom";
-import { createServer } from "vite";
+import { testViteServer } from "./vite-server.ts";
 import type { Agent } from "@earendil-works/pi-agent-core";
 import type { ConvCtx, ComposerSurface } from "../src/conv-types.ts";
 import { runtimeConfig } from "./runtime-fixture.ts";
@@ -48,7 +48,7 @@ test("runtime defaults are shared while pane choices and editor drafts remain lo
       const config = {
         ...configs.get(change.scopeId)!,
         upgradeAvailable: false,
-        effective: { harnessId: "pi", modelId: "model", effortLevel: "high", fastMode: true },
+        effective: { modelId: "model", effortLevel: "high", fastMode: true },
       };
       configs.set(change.scopeId, config);
       return Response.json(config);
@@ -56,7 +56,7 @@ test("runtime defaults are shared while pane choices and editor drafts remain lo
     gets++;
     return Response.json(configs.get(scope));
   };
-  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  const vite = await testViteServer();
   const panes: Array<{ composer: ComposerSurface; ctx: ConvCtx; agent: Agent; host: HTMLElement }> = [];
   let resetPanel: (() => void) | undefined;
   try {
@@ -69,7 +69,7 @@ test("runtime defaults are shared while pane choices and editor drafts remain lo
       await vite.ssrLoadModule("/src/context-model.ts");
     const { render } = await vite.ssrLoadModule("lit");
     resetPanel = resetContextModel;
-    appState.me = { user: "owner", org: "test" };
+    appState.me = { user: "owner", personalScope: "personal:owner", org: "test" };
     seedRuntimeConfig("personal:owner", configs.get("personal:owner"));
     for (const [i, scopeId] of [null, "personal:owner", "channel:other"].entries()) {
       const host = document.createElement("section");
@@ -83,7 +83,6 @@ test("runtime defaults are shared while pane choices and editor drafts remain lo
         chat: {
           state: { scopeId, threadRef: `thread-${i}`, sessionId: `session-${i}`, agent, resolvingApprovals: new Set() },
           activePendingApprovals: () => [],
-          hasUnresolvedApproval: () => false,
           turnRuntime: () => null,
           isStopping: () => false,
           drawActiveChat: () => render(composer.composerForm(agent), host),
@@ -95,10 +94,10 @@ test("runtime defaults are shared while pane choices and editor drafts remain lo
     }
     await loadContextModel("personal:owner", () => {});
     assert.equal(gets, 1, "boot data hydrates both personal panes and settings without another fetch");
-    panes[1]!.composer.state.effortLevel = "auto"; // Explicitly equal to the old default is still a choice.
+    panes[1]!.composer.state.effortLevel = "auto";
     panes[1]!.composer.state.fastMode = false;
     panes[1]!.composer.state.draft = "keep my message";
-    contextModelState.pending = "pi:pending-model";
+    contextModelState.pending = "pending-model";
     contextModelState.pendingEffort = "low";
     await saveRuntimeConfig("personal:owner", { inherit: true });
     assert.deepEqual(
@@ -111,7 +110,7 @@ test("runtime defaults are shared while pane choices and editor drafts remain lo
     assert.equal(panes[1]!.composer.state.fastMode, false, "explicit off survives a new fast default");
     assert.equal(panes[1]!.composer.state.draft, "keep my message");
     assert.equal(contextModelState.config.upgradeAvailable, false);
-    assert.equal(contextModelState.pending, "pi:pending-model");
+    assert.equal(contextModelState.pending, "pending-model");
     assert.equal(contextModelState.pendingEffort, "low");
     fail = true;
     await assert.rejects(saveRuntimeConfig("personal:owner", { keep: true }), /save failed/);
@@ -135,10 +134,9 @@ test("runtime defaults are shared while pane choices and editor drafts remain lo
     const html = sibling.host.innerHTML;
     await saveRuntimeConfig("channel:other", { keep: true });
     assert.equal(sibling.host.innerHTML, html, "disposed pane does not redraw");
-    // A server refresh uses the same publishing path as a local save.
     configs.set(
       "personal:owner",
-      runtimeConfig("personal:owner", { effective: { harnessId: "pi", modelId: "model", effortLevel: "low" } }),
+      runtimeConfig("personal:owner", { effective: { modelId: "model", effortLevel: "low" } }),
     );
     await loadRuntimeConfig("personal:owner", true);
     assert.equal(panes[0]!.composer.state.effortLevel, "low");

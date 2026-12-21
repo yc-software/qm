@@ -1,0 +1,624 @@
+import type { ScopedConfigStore } from "../resolution/config-store.ts";
+import { personIds } from "../directory/person.ts";
+import { ICON_HINT, validIcon } from "../util/icon.ts";
+import type { TeamStore } from "../teams/teams.ts";
+import type { Keychain } from "../credentials/keychain.ts";
+import {
+  actingScope,
+  actsAsScope,
+  canonicalScopeId,
+  isSharedScope,
+  isSystemActor,
+  parseScopeId,
+  personaSlackAccount,
+  scopeId,
+  wornPersona,
+} from "../types.ts";
+import type { ScopeId, Session, WornPersona } from "../types.ts";
+import { recordErrorInBinding, type ErrorLog } from "../admin/error-log.ts";
+import type { SessionStore } from "../sessions/session-store.ts";
+import { PERSONA_ROLES, activeHolder, atLeast, type PersonaRole } from "./persona-schema.ts";
+import {
+  PersonaAccessInvalid,
+  type PersonaAccessEntry,
+  type Persona,
+  type PersonaAccess,
+  type PersonaFields,
+  type PersonaStore,
+  type PersonaSummary,
+  type PersonaVersionPage,
+} from "./persona-store.ts";
+import { ambientTenant, type Tenant } from "../tenants/context.ts";
+import { resolveBranding } from "../resolution/branding.ts";
+import { MAX_BRIEF_CHARS, suggestPersona, type PersonaSuggestion, type SuggestModel } from "./persona-suggest.ts";
+
+const personaScope = (id: string): ScopeId => scopeId("persona", id);
+
+export function ownPersonaId(principalId: string): string | undefined {
+  const scope = actingScope(principalId);
+  if (!scope) return undefined;
+  const { kind, ref } = parseScopeId(scope);
+  return kind === "persona" && ref ? ref : undefined;
+}
+
+export interface PersonaView extends Persona {
+  chatBots?: string[];
+  role: PersonaRole;
+}
+
+interface PersonaDetail extends PersonaView {
+  access: PersonaAccess[];
+  credentials: Array<{ grantId: string; service: string; ownerId: string }>;
+}
+
+export type PersonaResult<T> =
+  { status: "ok"; value: T } | { status: "not_found" | "forbidden" } | { status: "invalid"; message: string };
+
+export interface PersonaForTurn {
+  persona: Persona;
+  scope: ScopeId;
+  app?: string;
+  pinned?: boolean;
+  routedBy?: string;
+}
+
+export interface PersonaService {
+  roles(principalId: string): Promise<Map<string, PersonaRole>>;
+  role(
+    principalId: string,
+    personaId: string,
+    contextScope?: ScopeId,
+    onlyScopes?: readonly ScopeId[],
+  ): Promise<PersonaRole | null>;
+  get(id: string): Promise<Persona | null>;
+  list(principalId: string, onlyScopes?: readonly ScopeId[]): Promise<PersonaResult<PersonaView[]>>;
+  summaries(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<PersonaSummary[]>;
+  consultation: PersonaStore["consultation"];
+  detail(principalId: string, id: string, onlyScopes?: readonly ScopeId[]): Promise<PersonaResult<PersonaDetail>>;
+  validateAccess(access: unknown): { ok: true; entries: PersonaAccessEntry[] } | { ok: false; message: string };
+  validateCreate(
+    principalId: string,
+    input: unknown,
+  ): Promise<
+    PersonaResult<{
+      fields: PersonaFields & { name: string; description: string; instructions: string };
+      access: PersonaAccessEntry[];
+    }>
+  >;
+  create(principalId: string, input: unknown): Promise<PersonaResult<PersonaView>>;
+  suggest(
+    principalId: string,
+    brief: unknown,
+    onlyScopes?: readonly ScopeId[],
+  ): Promise<PersonaResult<PersonaSuggestion>>;
+  fillMissingIcons(tenant: Tenant): Promise<number>;
+  update(principalId: string, id: string, input: unknown): Promise<PersonaResult<PersonaView>>;
+  remove(
+    tenant: Tenant,
+    principalId: string,
+    id: string,
+    onRevoked: (grantId: string) => void,
+  ): Promise<PersonaResult<true>>;
+  versions(
+    principalId: string,
+    id: string,
+    page: { before?: number; limit: number; full?: boolean },
+    onlyScopes?: readonly ScopeId[],
+  ): Promise<PersonaResult<PersonaVersionPage>>;
+  restore(principalId: string, id: string, version: number): Promise<PersonaResult<PersonaView>>;
+  grantChat(
+    tenant: Tenant,
+    principalId: string,
+    id: string,
+    recipient: string,
+  ): Promise<PersonaResult<PersonaAccess[]>>;
+  setAccess(principalId: string, id: string, access: unknown): Promise<PersonaResult<PersonaAccess[]>>;
+  attachCredential(principalId: string, id: string, credentialId: unknown): Promise<PersonaResult<{ grantId: string }>>;
+  detachCredential(
+    principalId: string,
+    id: string,
+    grantId: string,
+    onRevoked: (grantId: string) => void,
+  ): Promise<PersonaResult<true>>;
+  assign(
+    principalId: string,
+    session: Pick<Session, "id" | "scopeId" | "runtime">,
+    personaId: string | null,
+    onlyScopes?: readonly ScopeId[],
+  ): Promise<PersonaResult<(PersonaView & { sessionModelId?: string }) | null>>;
+  startOnDefaultModel<S extends Pick<Session, "id" | "runtime" | "scopeId">>(session: S, personaId: string): Promise<S>;
+  adopt<S extends Pick<Session, "id" | "runtime" | "scopeId">>(session: S, personaId: string): Promise<S>;
+  pinnedIn(scopes: readonly ScopeId[]): Promise<Map<ScopeId, string>>;
+  forTurn(
+    personaId: string | undefined,
+    actorId: string,
+    contextScope: ScopeId,
+    consultation?: { tenant: Tenant; via: readonly string[]; scopes: readonly ScopeId[] },
+  ): Promise<PersonaForTurn | string | null>;
+}
+
+export async function unsharedAppRefusal(
+  personas: Pick<PersonaService, "role"> | undefined,
+  turn: { surface?: string; personaId?: string },
+  actorId: string,
+  contextScope: ScopeId,
+) {
+  if (turn.surface !== "slack" || !turn.personaId) return undefined;
+  if (!personas || (await personas.role(actorId, turn.personaId, contextScope))) return undefined;
+  const reason = "I'm not shared with you, so I can't answer. One of my owners can give you access.";
+  return { status: "refused" as const, refusalKind: "persona_access" as const, reason };
+}
+
+const PERSONAS_HINT =
+  "A persona changes your name, icon and instructions. Anyone can give one conversation a persona; an owner can pin one in a channel or group so every conversation there wears it (personas in /v1/apis). Skills list and search include the skills of personas the sender can use, with or without wearing one.";
+
+const GRANTEE_KINDS = new Set(["personal", "team", "org", "channel", "group", "persona"]);
+
+function validateAccessEntries(
+  access: unknown,
+  isActive: (principalId: string) => boolean,
+  defaultOwner?: ScopeId,
+): { ok: true; entries: PersonaAccessEntry[] } | { ok: false; message: string } {
+  if (!Array.isArray(access)) return { ok: false, message: "access must be an array" };
+  const entries: PersonaAccessEntry[] = [];
+  for (const entry of access as unknown[]) {
+    const e = (entry ?? {}) as Record<string, unknown>;
+    const raw = typeof e.scopeId === "string" ? e.scopeId.trim() : "";
+    const parsed = parseScopeId(raw);
+    if (!parsed.kind || !GRANTEE_KINDS.has(parsed.kind) || !parsed.ref)
+      return {
+        ok: false,
+        message: `scopeId must be personal:, team:, org:, channel:, group: or persona: (got ${raw})`,
+      };
+    const target = canonicalScopeId(raw);
+    if (!PERSONA_ROLES.includes(e.role as PersonaRole))
+      return { ok: false, message: "role must be owner, write or read" };
+    if (isSharedScope(target) && e.role !== "read")
+      return { ok: false, message: "a channel or group can only be given read access" };
+    if (e.pinned !== undefined && typeof e.pinned !== "boolean")
+      return { ok: false, message: "pinned must be a boolean" };
+    if (e.pinned && !isSharedScope(target)) return { ok: false, message: "only a channel or group can be pinned" };
+    entries.push({ scopeId: target, role: e.role as PersonaRole, ...(e.pinned ? { pinned: true } : {}) });
+  }
+  if (new Set(entries.map((entry) => entry.scopeId)).size !== entries.length)
+    return { ok: false, message: "each scope may appear once" };
+  if (defaultOwner) {
+    const own = entries.find((entry) => entry.scopeId === defaultOwner);
+    if (!own) entries.unshift({ scopeId: defaultOwner, role: "owner" });
+    else if (own.role !== "owner") return { ok: false, message: "the creator must have owner access on a new persona" };
+  }
+  if (!entries.some((entry) => entry.role === "owner"))
+    return { ok: false, message: "a persona needs at least one owner" };
+  const staysOwner = ({ scopeId: holder, role }: { scopeId: ScopeId; role: PersonaRole }) =>
+    role === "owner" && activeHolder(holder, isActive);
+  if (!entries.some(staysOwner)) return { ok: false, message: "a persona needs at least one active owner" };
+  return { ok: true, entries };
+}
+
+function fieldsFrom(input: unknown, requireName: boolean): PersonaFields | string {
+  if (!input || typeof input !== "object") return "expected an object";
+  const body = input as Record<string, unknown>;
+  const fields: PersonaFields = {};
+  for (const key of ["name", "description", "instructions"] as const) {
+    if (body[key] === undefined) continue;
+    if (typeof body[key] !== "string") return `${key} must be a string`;
+    fields[key] = body[key];
+  }
+  if (fields.name !== undefined && !fields.name.trim()) return "name must not be empty";
+  if (requireName && !fields.name) return "name required";
+  if (body.icon !== undefined) {
+    if (!validIcon(body.icon)) return ICON_HINT;
+    fields.icon = body.icon;
+  }
+  return fields;
+}
+
+export function createPersonaService(deps: {
+  store: PersonaStore;
+  orgScope: ScopeId;
+  teams?: Pick<TeamStore, "forTurn">;
+  sessions: Pick<SessionStore, "setPersona" | "setRuntime">;
+  isActive: (principalId: string) => boolean;
+  memberOf: (principalId: string, scopes: readonly ScopeId[]) => Promise<readonly ScopeId[]>;
+  keychain?: Pick<Keychain, "grantsForScope" | "createGrant" | "revokeGrant">;
+  config?: Pick<ScopedConfigStore, "getRuntimeSelectionDurable" | "getBrandingDurable">;
+  settingModelId?: (scope: ScopeId) => Promise<string | undefined>;
+  suggestModel?: SuggestModel;
+  hasApp?: (personaId: string) => Promise<boolean>;
+}): PersonaService {
+  const { store } = deps;
+  const pickIcon = async (fields: Pick<Persona, "name" | "description" | "instructions">) =>
+    (await suggestPersona(deps.suggestModel, [fields.name, fields.description, fields.instructions].join("\n").trim()))
+      .icon;
+
+  async function granteeScopes(
+    principalId: string,
+    contextScope?: ScopeId,
+    tenant = ambientTenant(),
+    id?: string,
+    onlyScopes?: readonly ScopeId[],
+  ): Promise<ScopeId[]> {
+    const activePerson = Boolean(principalId.trim()) && !isSystemActor(principalId) && deps.isActive(principalId);
+    const bot = ownPersonaId(principalId);
+    const botScope = bot && personaScope(bot);
+    if (onlyScopes)
+      return onlyScopes.filter((s) => s === botScope || isSharedScope(s) || (s === deps.orgScope && activePerson));
+    const teams = activePerson ? ((await deps.teams?.forTurn(tenant, "", [principalId])) ?? []) : [];
+    return [
+      ...(botScope ? [botScope] : []),
+      ...(activePerson ? personIds(principalId).map((id) => scopeId("personal", id)) : []),
+      ...(activePerson ? [deps.orgScope] : []),
+      ...teams.map((team) => scopeId("team", team.id)),
+      ...(await deps.memberOf(principalId, await store.sharedGrantees(tenant, id))),
+      ...(isSharedScope(contextScope) ? [contextScope!] : []),
+    ];
+  }
+
+  function allowedOwnPersonaId(principalId: string, onlyScopes?: readonly ScopeId[]): string | undefined {
+    const id = ownPersonaId(principalId);
+    return id && (!onlyScopes || onlyScopes.includes(personaScope(id))) ? id : undefined;
+  }
+
+  async function listVisible(principalId: string, onlyScopes?: readonly ScopeId[]): Promise<PersonaView[]> {
+    const grantees = await granteeScopes(principalId, undefined, undefined, undefined, onlyScopes);
+    const rows = grantees.length ? await store.listFor(grantees) : [];
+    const ownId = allowedOwnPersonaId(principalId, onlyScopes);
+    if (!ownId || rows.some((row) => row.id === ownId)) return rows;
+    const own = await store.get(ownId);
+    return own ? [...rows, { ...own, role: "read" }] : rows;
+  }
+
+  async function role(
+    principalId: string,
+    personaId: string,
+    contextScope?: ScopeId,
+    onlyScopes?: readonly ScopeId[],
+  ): Promise<PersonaRole | null> {
+    const grantees = await granteeScopes(principalId, contextScope, undefined, personaId, onlyScopes);
+    const held = grantees.length ? ((await store.roles(grantees, personaId)).get(personaId) ?? null) : null;
+    if (held) return held;
+    return allowedOwnPersonaId(principalId, onlyScopes) === personaId ? "read" : null;
+  }
+
+  async function guarded<T>(
+    principalId: string,
+    id: string,
+    floor: PersonaRole,
+    fn: (persona: Persona, role: PersonaRole) => Promise<PersonaResult<T>>,
+    onlyScopes?: readonly ScopeId[],
+  ): Promise<PersonaResult<T>> {
+    const persona = await store.get(id);
+    const held = persona ? await role(principalId, id, undefined, onlyScopes) : null;
+    if (!persona || !held) return { status: "not_found" };
+    if (!atLeast(held, floor)) return { status: "forbidden" };
+    return fn(persona, held);
+  }
+
+  async function revoke(
+    credentials: { ownerId: string; grantId: string }[],
+    onRevoked: (grantId: string) => void,
+  ): Promise<void> {
+    for (const { ownerId, grantId } of credentials)
+      if (await deps.keychain?.revokeGrant(ownerId, grantId)) onRevoked(grantId);
+  }
+
+  async function credentialsOf(id: string) {
+    const grants = (await deps.keychain?.grantsForScope(personaScope(id), { includePersonGrants: true })) ?? [];
+    return grants.map(({ grant, credential }) => ({
+      grantId: grant.id,
+      service: credential.service,
+      ownerId: credential.ownerId,
+    }));
+  }
+
+  async function startOnDefaultModel<S extends Pick<Session, "id" | "runtime" | "scopeId">>(
+    session: S,
+    personaId: string,
+  ): Promise<S> {
+    if (session.runtime) return session;
+    const modelId = (await deps.config?.getRuntimeSelectionDurable(personaScope(personaId)))?.modelId;
+    if (!modelId) return session;
+    const settingModelId = await deps.settingModelId?.(session.scopeId);
+    const runtime = { modelId, ...(settingModelId ? { settingModelId } : {}) };
+    await deps.sessions.setRuntime(session.id, runtime);
+    return { ...session, runtime };
+  }
+
+  async function adopt<S extends Pick<Session, "id" | "runtime" | "scopeId">>(
+    session: S,
+    personaId: string,
+  ): Promise<S> {
+    await deps.sessions.setPersona(session.id, personaId);
+    return startOnDefaultModel(session, personaId);
+  }
+
+  const validateCreate: PersonaService["validateCreate"] = async (principalId, input) => {
+    const fields = fieldsFrom(input, true);
+    if (typeof fields === "string") return { status: "invalid", message: fields };
+    const creatorScope = scopeId("personal", principalId);
+    const rawAccess = (input as Record<string, unknown>).access;
+    const checked = validateAccessEntries(rawAccess ?? [], deps.isActive, creatorScope);
+    if (!checked.ok) return { status: "invalid", message: checked.message };
+    return {
+      status: "ok",
+      value: {
+        fields: { description: "", instructions: "", ...fields, name: fields.name! },
+        access: checked.entries,
+      },
+    };
+  };
+
+  return {
+    get: (id) => store.get(id),
+    role,
+    roles: async (principalId) => {
+      const grantees = await granteeScopes(principalId);
+      const held = grantees.length ? await store.roles(grantees) : new Map<string, PersonaRole>();
+      const ownId = allowedOwnPersonaId(principalId);
+      if (ownId && !held.has(ownId) && (await store.get(ownId))) held.set(ownId, "read");
+      return held;
+    },
+    async list(principalId, onlyScopes) {
+      return { status: "ok", value: await listVisible(principalId, onlyScopes) };
+    },
+    consultation: store.consultation,
+    async summaries(tenant, principalId, contextScope) {
+      const grantees = await granteeScopes(principalId, contextScope, tenant);
+      return grantees.length ? store.summariesFor(tenant, grantees) : [];
+    },
+    detail(principalId, id, onlyScopes) {
+      return guarded<PersonaDetail>(
+        principalId,
+        id,
+        "read",
+        async (persona, held) => {
+          const [access, credentials] = await Promise.all([store.access(id), credentialsOf(id)]);
+          return { status: "ok", value: { ...persona, role: held, access, credentials } };
+        },
+        onlyScopes,
+      );
+    },
+    validateAccess: (access) => validateAccessEntries(access, deps.isActive),
+    validateCreate,
+    async create(principalId, input) {
+      const checked = await validateCreate(principalId, input);
+      if (checked.status !== "ok") return checked;
+      const { fields: named, access } = checked.value;
+      let persona: Persona;
+      try {
+        persona = await store.create(
+          named.icon ? named : { ...named, icon: await pickIcon(named) },
+          access,
+          principalId,
+        );
+      } catch (e) {
+        if (e instanceof PersonaAccessInvalid) return { status: "invalid", message: e.message };
+        throw e;
+      }
+      return { status: "ok", value: { ...persona, role: "owner" } };
+    },
+    async suggest(principalId, brief, onlyScopes) {
+      if (typeof brief !== "string" || !brief.trim()) return { status: "invalid", message: "brief required" };
+      if (brief.length > MAX_BRIEF_CHARS)
+        return { status: "invalid", message: `brief must be at most ${MAX_BRIEF_CHARS} characters` };
+      const [bots, branding] = await Promise.all([
+        listVisible(principalId, onlyScopes),
+        resolveBranding(deps.config, deps.orgScope),
+      ]);
+      return {
+        status: "ok",
+        value: await suggestPersona(deps.suggestModel, brief.trim(), {
+          ...(branding.orgName ? { orgName: branding.orgName } : {}),
+          ...(branding.selfLabel ? { assistantName: branding.selfLabel } : {}),
+          botNames: bots.map((bot) => bot.name),
+        }),
+      };
+    },
+    async fillMissingIcons(tenant) {
+      let filled = 0;
+      for (const persona of await store.neverIconed(tenant))
+        if (await store.fillIcon(tenant, persona.id, await pickIcon(persona))) filled++;
+      return filled;
+    },
+    update(principalId, id, input) {
+      return guarded<PersonaView>(principalId, id, "write", async (_persona, held) => {
+        const fields = fieldsFrom(input, false);
+        if (typeof fields === "string") return { status: "invalid", message: fields };
+        const updated = await store.update(id, fields, principalId);
+        return updated ? { status: "ok", value: { ...updated, role: held } } : { status: "not_found" };
+      });
+    },
+    versions(principalId, id, page, onlyScopes) {
+      return guarded<PersonaVersionPage>(
+        principalId,
+        id,
+        "read",
+        async () => ({
+          status: "ok",
+          value: await store.versions(id, page),
+        }),
+        onlyScopes,
+      );
+    },
+    restore(principalId, id, version) {
+      return guarded<PersonaView>(principalId, id, "write", async (_persona, held) => {
+        const snapshot = await store.version(id, version);
+        if (!snapshot) return { status: "not_found" };
+        const { name, description, instructions, icon } = snapshot;
+        const restored = await store.update(
+          id,
+          { name, description, instructions, icon: icon ?? null },
+          principalId,
+          version,
+        );
+        return restored ? { status: "ok", value: { ...restored, role: held } } : { status: "not_found" };
+      });
+    },
+    remove(tenant, principalId, id, onRevoked) {
+      return guarded<true>(principalId, id, "owner", async () => {
+        await revoke(await credentialsOf(id), onRevoked);
+        return (await store.remove(tenant, id)) ? { status: "ok", value: true } : { status: "not_found" };
+      });
+    },
+    grantChat(tenant, principalId, id, recipient) {
+      return guarded<PersonaAccess[]>(principalId, id, "read", async () => {
+        if (id === recipient || !(await role(principalId, recipient))) return { status: "forbidden" };
+        return (await store.addChatAccess(tenant, id, personaScope(recipient), principalId))
+          ? { status: "ok", value: await store.access(id) }
+          : { status: "not_found" };
+      });
+    },
+    setAccess(principalId, id, access) {
+      return guarded<PersonaAccess[]>(principalId, id, "owner", async () => {
+        const checked = validateAccessEntries(access, deps.isActive);
+        if (!checked.ok) return { status: "invalid", message: checked.message };
+        try {
+          await store.replaceAccess(id, checked.entries, principalId);
+        } catch (e) {
+          if (e instanceof PersonaAccessInvalid) return { status: "invalid", message: e.message };
+          throw e;
+        }
+        return { status: "ok", value: await store.access(id) };
+      });
+    },
+    attachCredential(principalId, id, credentialId) {
+      return guarded<{ grantId: string }>(principalId, id, "owner", async (persona) => {
+        if (!deps.keychain) return { status: "invalid", message: "keychain unavailable" };
+        if (typeof credentialId !== "string" || !credentialId)
+          return { status: "invalid", message: "credentialId required" };
+        const grant = await deps.keychain.createGrant({
+          credentialId,
+          ownerId: principalId,
+          audienceScopeId: personaScope(id),
+          mode: "standing",
+          purpose: `attached to persona "${persona.name}" by its owner`,
+        });
+        return { status: "ok", value: { grantId: grant.id } };
+      });
+    },
+    detachCredential(principalId, id, grantId, onRevoked) {
+      return guarded<true>(principalId, id, "owner", async () => {
+        const credential = (await credentialsOf(id)).find((c) => c.grantId === grantId);
+        if (!credential) return { status: "not_found" };
+        await revoke([credential], onRevoked);
+        return { status: "ok", value: true };
+      });
+    },
+    async assign(principalId, session, personaId, onlyScopes) {
+      if (personaId === null) {
+        await deps.sessions.setPersona(session.id, null);
+        return { status: "ok", value: null };
+      }
+      const persona = await store.get(personaId);
+      const held = persona ? await role(principalId, personaId, session.scopeId, onlyScopes) : null;
+      if (!persona || !held) return { status: "not_found" };
+      const { runtime } = await adopt(session, personaId);
+      return {
+        status: "ok",
+        value: { ...persona, role: held, ...(runtime ? { sessionModelId: runtime.modelId } : {}) },
+      };
+    },
+    startOnDefaultModel,
+    adopt,
+    pinnedIn: (scopes) => store.pinnedIn(scopes),
+    async forTurn(personaId, actorId, contextScope, consultation) {
+      if (consultation) {
+        if (!personaId) return "This consultation no longer has a target bot.";
+        let sources = consultation.scopes;
+        for (const id of [...consultation.via, personaId]) {
+          if ((await store.consultation(consultation.tenant, personaScope(id), sources))?.id !== id)
+            return "This conversation no longer has access to the bot.";
+          sources = [personaScope(id)];
+        }
+      }
+      const own = personaId !== undefined && actsAsScope(actorId, personaScope(personaId));
+      const pinnedHere = isSharedScope(contextScope)
+        ? (await store.pinnedIn([contextScope])).get(contextScope)
+        : undefined;
+      personaId ??= pinnedHere;
+      const pinned = personaId !== undefined && personaId === pinnedHere;
+      if (!personaId) return PERSONAS_HINT;
+      const persona = await store.get(personaId);
+      if (!persona) return "This conversation's persona was deleted, so this turn runs without one.";
+      if (!consultation && !own && !(await role(actorId, personaId, contextScope)))
+        return `This conversation uses the persona "${persona.name}", but the person who sent this message has no access to it, so this turn runs without it.`;
+      const app = (await deps.hasApp?.(personaId)) ? personaSlackAccount(personaId) : undefined;
+      return { persona, scope: personaScope(personaId), ...(app ? { app } : {}), ...(pinned ? { pinned: true } : {}) };
+    },
+  };
+}
+
+export async function personaWornBy(
+  deps: { personas?: Pick<PersonaService, "forTurn">; errors?: Pick<ErrorLog, "record"> },
+  personaId: string | undefined,
+  actorId: string,
+  contextScope: ScopeId,
+  what: string,
+): Promise<WornPersona | undefined> {
+  const held = personaId ? await deps.personas?.forTurn(personaId, actorId, contextScope) : null;
+  if (typeof held === "string")
+    recordErrorInBinding(deps.errors, {
+      category: "persona",
+      code: "persona_unavailable",
+      message: `${what} goes out without its persona ${personaId}: ${held}`,
+      scopeLabel: contextScope,
+    });
+  return held && typeof held === "object" ? wornPersona(held.persona, held.app) : undefined;
+}
+
+export function personaPrompt({ persona, scope, pinned }: PersonaForTurn, sharesNotebook: boolean): string {
+  const lines = [
+    `## Persona: ${persona.name}`,
+    `You are ${persona.name} (${scope}). Your skills, notes and credential grants come from that scope, along with whatever else you hold there (files, apps, computers, crons, webhooks, loops). To say what you hold, call GET /v1/personas/${persona.id}: it works in any conversation, while admin reads can be refused outside a DM, and "Crons scheduled here" lists this conversation's, not yours. Who is in the room and where your writes land still come from this conversation. Organization instructions still bind you, but your name, and your voice where your instructions below set one, replace any they give the assistant.`,
+    `You never own a credential: each one you use belongs to a person or the organization and is only granted to you. Personas in /v1/apis says how to give you anything else.`,
+  ];
+  if (pinned)
+    lines.push(
+      `This channel or group pinned ${persona.name}. An owner can unpin it on the persona page; one conversation can pick another persona.`,
+    );
+  if (sharesNotebook)
+    lines.push(
+      `Memory is the exception to where writes land: what you save here goes to ${persona.name}'s notebook, which every conversation using ${persona.name} reads.`,
+    );
+  if (persona.description.trim()) lines.push(`Purpose: ${persona.description.trim()}`);
+  if (persona.instructions.trim()) lines.push("", persona.instructions.trim());
+  return lines.join("\n");
+}
+
+export function threadPersona(
+  stored: Pick<Session, "personaId" | "surfaceBinding"> | null | undefined,
+  arrivedOn: Session["surfaceBinding"],
+): { kept: string | undefined; adopts: boolean } {
+  const began = stored?.surfaceBinding?.author.account;
+  const persona = stored?.personaId ?? undefined;
+  const elsewhere = Boolean(began && arrivedOn && began !== arrivedOn.author.account);
+  const kept = elsewhere && persona && began === personaSlackAccount(persona) ? undefined : persona;
+  return { kept, adopts: !kept && !elsewhere };
+}
+
+export async function routedPersonaTurn(
+  personas: Pick<PersonaService, "forTurn">,
+  routed: { persona?: string; ruleId: string } | undefined,
+  personaId: string | undefined,
+  current: PersonaForTurn | string | null,
+  actorId: string,
+  contextScope: ScopeId,
+): Promise<{ turn: PersonaForTurn | string | null; note?: string }> {
+  const currentId = current && typeof current === "object" ? current.persona.id : personaId;
+  if (!routed?.persona || routed.persona === currentId) return { turn: current };
+  if (current && typeof current === "object" && (current.pinned || actsAsScope(actorId, current.scope)))
+    return {
+      turn: current,
+      note: `The decision rule ${routed.ruleId} picked the persona ${routed.persona} for this message, but this conversation already wears ${current.persona.name}${current.pinned ? ", pinned here," : ""} which takes precedence. PUT /v1/sessions/:id/persona switches to another persona.`,
+    };
+  const picked = await personas.forTurn(routed.persona, actorId, contextScope);
+  if (picked && typeof picked === "object")
+    return {
+      turn: { ...picked, routedBy: routed.ruleId },
+      note: `The decision rule ${routed.ruleId} routed this conversation to the persona ${picked.persona.name} from this message, and the conversation keeps it. PUT /v1/sessions/:id/persona switches to another persona, or null drops it.`,
+    };
+  return {
+    turn: current,
+    note: `The decision rule ${routed.ruleId} picked the persona ${routed.persona} for this message, but the sender can't use it here, so the conversation's persona is unchanged. A persona owner can share it with them, or an org admin can change ${routed.ruleId} in Settings → Decision rules.`,
+  };
+}

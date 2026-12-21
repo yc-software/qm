@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import type { SessionEntry } from "../../types.ts";
-import { clampChars, stripTerminalControl } from "./inject.ts";
+import { isUserItem, visibleBody, type Item } from "../../sessions/items.ts";
+import { headSlice } from "../../util/text.ts";
+import { stripTerminalControl } from "./inject.ts";
 
 export interface MemorableToolCall {
   name: string;
@@ -38,7 +39,7 @@ function workflowId(sessionId: string, seq: number): string {
 
 function cleanPrompt(text: string): string {
   const clean = stripTerminalControl(text).trim();
-  return clean.length > MAX_PROMPT_CHARS ? clampChars(clean, MAX_PROMPT_CHARS).trimEnd() : clean;
+  return clean.length > MAX_PROMPT_CHARS ? headSlice(clean, MAX_PROMPT_CHARS).trimEnd() : clean;
 }
 
 function capInput(input: Record<string, unknown>): Record<string, unknown> {
@@ -46,7 +47,7 @@ function capInput(input: Record<string, unknown>): Record<string, unknown> {
   for (const [key, value] of Object.entries(input)) {
     if (typeof value === "string" && value.length > MAX_TOOL_INPUT_CHARS) {
       capped ??= { ...input };
-      capped[key] = clampChars(value, MAX_TOOL_INPUT_CHARS);
+      capped[key] = headSlice(value, MAX_TOOL_INPUT_CHARS);
     }
   }
   return capped ?? input;
@@ -63,23 +64,20 @@ export function worthOffering(workflow: MemorableWorkflow): boolean {
   return calls.some((call) => callKey(call) !== first);
 }
 
-export function captureSession(sessionId: string, entries: SessionEntry[]): MemorableCapture {
-  let scopeId = "";
+export function captureSession(sessionId: string, scopeId: string, entries: Item[]): MemorableCapture {
   const outcomes = new Map<string, Array<{ ok: boolean; exit_code?: number }>>();
   for (const entry of entries) {
-    if (entry.type !== "tool_result") continue;
-    const payload = entry.payload as Record<string, unknown> | null;
-    if (!payload || typeof payload.callId !== "string") continue;
-    const ok = payload.isError !== true;
+    if (entry.kind !== "ToolResult" || !entry.callId) continue;
+    const ok = entry.isError !== true;
     const code =
-      (payload.tool === "execute" || (payload.tool === "sandbox" && payload.action === "exec")) &&
-      typeof payload.code === "number"
-        ? payload.code
+      (entry.tool === "execute" || (entry.tool === "sandbox" && entry.body.action === "exec")) &&
+      typeof entry.body.code === "number"
+        ? entry.body.code
         : undefined;
     const outcome = { ok, ...(code !== undefined ? { exit_code: code } : {}) };
-    const queue = outcomes.get(payload.callId);
+    const queue = outcomes.get(entry.callId);
     if (queue) queue.push(outcome);
-    else outcomes.set(payload.callId, [outcome]);
+    else outcomes.set(entry.callId, [outcome]);
   }
   const workflows: MemorableWorkflow[] = [];
   let current: MemorableWorkflow = { workflow_id: workflowId(sessionId, 0), prompt: "", tool_calls: [] };
@@ -87,22 +85,21 @@ export function captureSession(sessionId: string, entries: SessionEntry[]): Memo
     if (current.tool_calls.length) workflows.push(current);
   };
   for (const entry of entries) {
-    if (!scopeId && entry.scopeLabel) scopeId = entry.scopeLabel;
-    if (entry.type === "user") {
-      const text = (entry.payload as { text?: unknown } | null)?.text;
-      if (typeof text !== "string") continue;
-      const prompt = cleanPrompt(text);
+    if (isUserItem(entry)) {
+      if (entry.text === null) continue;
+      const prompt = cleanPrompt(entry.text);
       if (!prompt) continue;
       close();
       current = { workflow_id: workflowId(sessionId, entry.seq), prompt, tool_calls: [] };
       continue;
     }
-    if (entry.type !== "tool_call") continue;
-    const payload = entry.payload as Record<string, unknown> | null;
-    if (!payload || typeof payload.tool !== "string") continue;
-    const { tool, callId, ...input } = payload;
-    const outcome = typeof callId === "string" ? outcomes.get(callId)?.shift() : undefined;
-    current.tool_calls.push({ name: tool, input: capInput(input), ...(outcome ? { result: outcome } : {}) });
+    if (entry.kind !== "ToolCall" || !entry.tool) continue;
+    const outcome = entry.callId ? outcomes.get(entry.callId)?.shift() : undefined;
+    current.tool_calls.push({
+      name: entry.tool,
+      input: capInput(visibleBody(entry)),
+      ...(outcome ? { result: outcome } : {}),
+    });
   }
   close();
   return { session_id: sessionId, scope_id: scopeId, workflows };

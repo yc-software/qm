@@ -1,5 +1,3 @@
-import { randomUUID } from "node:crypto";
-import type { WorkspaceStore } from "../workspace/workspace-store.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { fetchWithRetry, sleep } from "../util/async.ts";
@@ -14,17 +12,33 @@ import {
 } from "./exec-file-ops.ts";
 import { ephemeralCredLinkPaths, type CredentialPathSpec } from "../credentials/resident-paths.ts";
 import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
+import { execDetached } from "./exec-detached.ts";
 import { createExecSandboxBase, sandboxScopeName } from "./exec-sandbox-base.ts";
 import { createLayerToolInstaller } from "./layer-tool-install.ts";
-import { createHomeSnapshotOps, HOME_SNAPSHOT_PRUNE, snapshotDue, type HomeSnapshotStore } from "./home-snapshot.ts";
+import {
+  attemptSnapshot,
+  createHomeSnapshotOps,
+  HOME_SNAPSHOT_PRUNE,
+  homeRestoreFor,
+  snapshotDue,
+  type HomeSnapshotStore,
+  type SnapshotBookkeeping,
+} from "./home-snapshot.ts";
 import type { LayerInstallFile } from "../deployment/load-layer.ts";
-import type { AgentComputerProfile, ComputerStatus, ExecResult, Sandbox, TeardownOptions } from "./sandbox.ts";
+import type {
+  AgentComputerProfile,
+  ComputerStatus,
+  ExecResult,
+  Sandbox,
+  TeardownOptions,
+  ImageFor,
+} from "./sandbox.ts";
+import { trimTrailingSlashes } from "../util/text.ts";
 
 const HOME_DIR = "/root";
 const HOME_TAR = `${HOME_DIR}/.qm-home.tar`;
 const FILE_TRANSFER_TIMEOUT_MS = 300_000;
 const EXEC_SYNC_MAX_SEC = 240;
-const EXEC_POLL_MS = 2_000;
 const EXIT_GRACE_MS = 60_000;
 const READY_TIMEOUT_MS = 180_000;
 const READY_POLL_MS = 1_000;
@@ -58,20 +72,19 @@ interface MachineExecResponse {
   stderrTruncated?: boolean;
 }
 
-export interface StoredSmolmachinesSandbox {
+export interface StoredSmolmachinesSandbox extends SnapshotBookkeeping {
   initializationPending?: boolean;
-  lastSnapshotMs?: number;
-  homeDirty?: boolean;
+  hydrationPending?: boolean;
   snapshotError?: string;
 }
 
 export interface SmolmachinesSandboxOptions extends BlobStagingOptions {
+  imageFor?: ImageFor;
   token?: string;
   baseUrl?: string;
   namePrefix?: string;
   image?: string;
   cpus?: number;
-  memoryMb?: number;
   diskGb?: number;
   autoStopSec?: number;
   defaultTimeoutSec?: number;
@@ -87,20 +100,20 @@ export interface SmolmachinesSandboxOptions extends BlobStagingOptions {
   onError?: (e: { category: string; code: string; message: string; scopeLabel?: string }) => void;
 }
 
-export function createSmolmachinesSandbox(workspace: WorkspaceStore, opts: SmolmachinesSandboxOptions): Sandbox {
+export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): Sandbox {
   if (!opts.token && !opts.fetchImpl) throw new Error("SANDBOX_BACKEND=smolmachines requires SMOLMACHINES_TOKEN");
   const fetchImpl = opts.fetchImpl ?? fetch;
-  const baseUrl = (opts.baseUrl ?? DEFAULT_SMOLMACHINES_BASE_URL).replace(/\/+$/, "");
+  const baseUrl = trimTrailingSlashes(opts.baseUrl ?? DEFAULT_SMOLMACHINES_BASE_URL);
   const prefix = opts.namePrefix ?? "qm";
   const image = opts.image ?? DEFAULT_IMAGE;
   const resources = {
     ...(opts.cpus ? { cpus: opts.cpus } : {}),
-    ...(opts.memoryMb ? { memoryMb: opts.memoryMb } : {}),
     ...(opts.diskGb ? { diskGb: opts.diskGb } : {}),
   };
   const defaultTimeoutSec = opts.defaultTimeoutSec ?? 600;
   const snapshotIntervalMs = opts.snapshotIntervalMs ?? 0;
   const store = opts.store;
+  const sizeByName = new Map<string, number>();
   const advisoryLock = opts.advisoryLock;
   const lifecycleKey = (scope: string): string => `smolmachines-provision:${prefix}:${scope}`;
   const egressProxyHost = opts.egressProxyUrl ? new URL(opts.egressProxyUrl).hostname : undefined;
@@ -165,11 +178,17 @@ export function createSmolmachinesSandbox(workspace: WorkspaceStore, opts: Smolm
     }
   }
 
-  async function createMachine(name: string, ephemeral: boolean): Promise<{ info: MachineInfo; created: boolean }> {
+  async function createMachine(
+    name: string,
+    ephemeral: boolean,
+    scope?: string,
+  ): Promise<{ info: MachineInfo; created: boolean }> {
+    const memoryGb = ephemeral ? undefined : sizeByName.get(name);
+    const sized = { ...resources, ...(memoryGb ? { memoryMb: memoryGb * 1024 } : {}) };
     const res = await api("POST", "/v1/machines", {
       name,
-      source: { type: "image", reference: image },
-      ...(Object.keys(resources).length ? { resources } : {}),
+      source: { type: "image", reference: (scope && (await opts.imageFor?.(scope))) || image },
+      ...(Object.keys(sized).length ? { resources: sized } : {}),
       network,
       workdir: HOME_DIR,
       ephemeral,
@@ -207,8 +226,8 @@ export function createSmolmachinesSandbox(workspace: WorkspaceStore, opts: Smolm
     return found.id;
   }
 
-  async function deleteMachine(name: string): Promise<void> {
-    const found = (await findMachine(name))?.id;
+  async function deleteMachine(name: string, id?: string): Promise<void> {
+    const found = id ?? (await findMachine(name))?.id;
     if (!found) {
       idByName.delete(name);
       return;
@@ -267,28 +286,12 @@ export function createSmolmachinesSandbox(workspace: WorkspaceStore, opts: Smolm
   const filesUrl = (id: string, absPath: string): string =>
     `${machinePath(id)}/files${absPath.split("/").map(encodeURIComponent).join("/")}`;
 
-  async function execRaw(name: string, script: string, timeoutSec: number): Promise<ExecResult> {
+  async function execRaw(name: string, script: string, timeoutSec: number, snapshot = false): Promise<ExecResult> {
     const guarded = `timeout ${timeoutSec} sh -c ${shq(script)}`;
     if (timeoutSec <= EXEC_SYNC_MAX_SEC) return postExec(name, guarded, timeoutSec);
-    const uid = randomUUID();
-    const out = `${HOME_DIR}/.qm-exec-${uid}.out`;
-    const err = `${HOME_DIR}/.qm-exec-${uid}.err`;
-    const rcf = `${HOME_DIR}/.qm-exec-${uid}.rc`;
-    const body = `${guarded} > ${out} 2> ${err}; echo $? > ${rcf}`;
-    const start = await postExec(name, `nohup sh -c ${shq(body)} >/dev/null 2>&1 & echo launched`, 30);
-    if (start.code !== 0 || !/launched/.test(start.stdout)) {
-      throw new Error(`smolmachines exec ${name}: background launch failed (rc=${start.code})`);
-    }
-    const deadline = Date.now() + timeoutSec * 1000 + EXIT_GRACE_MS;
-    for (;;) {
-      const p = await postExec(name, `[ -f ${rcf} ] && echo settled || echo running`, 30);
-      if (/settled/.test(p.stdout)) break;
-      if (Date.now() > deadline) {
-        throw new Error(`smolmachines exec ${name}: no exit after ${timeoutSec}s (+grace); leaving ${rcf}`);
-      }
-      await sleep(EXEC_POLL_MS);
-    }
-    return postExec(name, `__rc=$(cat ${rcf}); cat ${out}; cat ${err} >&2; rm -f ${out} ${err} ${rcf}; exit $__rc`, 60);
+    return execDetached("smolmachines", postExec, snapshot ? "/tmp" : HOME_DIR, name, guarded, timeoutSec, {
+      atomicCompletion: snapshot,
+    });
   }
 
   async function writeAbsBytes(name: string, absPath: string, data: Uint8Array): Promise<void> {
@@ -348,6 +351,7 @@ export function createSmolmachinesSandbox(workspace: WorkspaceStore, opts: Smolm
         label: "smolmachines",
         homeDir: HOME_DIR,
         homeTarPath: HOME_TAR,
+        network: opts,
         prunePaths: [
           ...HOME_SNAPSHOT_PRUNE,
           ...ephemeralCredLinkPaths(opts.credentialPaths ?? []).map(({ rel }) => `./${rel}`),
@@ -355,7 +359,7 @@ export function createSmolmachinesSandbox(workspace: WorkspaceStore, opts: Smolm
         store: opts.snapshots,
         io: {
           runCommand: async (name, script, timeoutMs) => {
-            const r = await execRaw(name, script, Math.ceil(timeoutMs / 1000));
+            const r = await execRaw(name, script, Math.ceil(timeoutMs / 1000), true);
             return { exitCode: r.code, stdout: r.stdout, stderr: r.stderr };
           },
           readFileBytes: readAbsBytes,
@@ -395,19 +399,34 @@ export function createSmolmachinesSandbox(workspace: WorkspaceStore, opts: Smolm
     const stored = await store.get(scope);
     if (idByName.has(name) && !stored?.initializationPending) return { coldStart: false };
     const existing = await findMachine(name);
-    if (existing && !stored?.initializationPending) {
+    const restore = homeRestoreFor(
+      scope,
+      homeSnapshots,
+      stored?.initializationPending ? stored.hydrationPending : undefined,
+      !!existing && stored?.initializationPending,
+    );
+    if (existing && (!stored?.initializationPending || !restore)) {
       idByName.set(name, existing.id);
       if (!isRunning(existing)) await startMachine(existing.id);
-      return { coldStart: false };
+      if (stored?.initializationPending)
+        await mergeStored(scope, { initializationPending: undefined, hydrationPending: undefined });
+      return { coldStart: !!stored?.initializationPending };
     }
-    await mergeStored(scope, { initializationPending: true });
+    idByName.delete(name);
+    if (existing) await deleteMachine(name, existing.id);
+    await mergeStored(scope, { initializationPending: true, hydrationPending: !!restore });
     onStatus?.("Preparing the sandbox…");
     try {
-      const info = existing ?? (await createMachine(name, false)).info;
+      const { info, created } = await createMachine(name, false, scope);
+      if (!created && restore && stored?.initializationPending)
+        throw new Error(`smolmachines ${name}: replacement name still in use after incomplete initialization`);
       idByName.set(name, info.id);
-      if (existing && !isRunning(existing)) await startMachine(existing.id);
-      const hydrated = homeSnapshots ? await homeSnapshots.hydrateHome(scope, name) : false;
-      await mergeStored(scope, { initializationPending: undefined, ...(hydrated ? { homeDirty: false } : {}) });
+      const hydrated = restore ? await restore(name) : false;
+      await mergeStored(scope, {
+        initializationPending: undefined,
+        hydrationPending: undefined,
+        ...(hydrated ? { homeDirty: false } : {}),
+      });
       return { coldStart: !hydrated };
     } catch (e) {
       if (idByName.has(name))
@@ -429,7 +448,6 @@ export function createSmolmachinesSandbox(workspace: WorkspaceStore, opts: Smolm
   }
 
   const base = createExecSandboxBase({
-    workspace,
     label: "smolmachines",
     prefix,
     homeDir: HOME_DIR,
@@ -457,6 +475,7 @@ export function createSmolmachinesSandbox(workspace: WorkspaceStore, opts: Smolm
   const idleNote = opts.autoStopSec ? `; stops after ${opts.autoStopSec}s idle and restarts on the next command` : "";
   const profile: AgentComputerProfile = {
     backend: "smolmachines",
+    sizesMemory: true,
     writablePersistence: "resident_disk",
     processSessions: true,
     egressEnforcement: egressProxyHost ? "domain" : "none",
@@ -470,7 +489,7 @@ export function createSmolmachinesSandbox(workspace: WorkspaceStore, opts: Smolm
         return visibleNotInstalled(["gh", "aws", "gcloud", "kubectl", "flyctl", "glab"], opts.extraTools ?? []);
       },
       cpus: opts.cpus ?? DEFAULT_CPUS,
-      memoryMb: opts.memoryMb ?? DEFAULT_MEMORY_MB,
+      memoryMb: DEFAULT_MEMORY_MB,
       ...(opts.diskGb ? { diskGb: opts.diskGb } : {}),
       homeDir: HOME_DIR,
       workdir: base.workspaceDir,
@@ -522,7 +541,14 @@ export function createSmolmachinesSandbox(workspace: WorkspaceStore, opts: Smolm
     listProcesses: procSessions.listProcesses,
     ...execFileOps,
     ...blobStaging,
-    provision: base.provision,
+    provision(scope, provOpts) {
+      if (!provOpts?.scratch) {
+        const name = sandboxScopeName(prefix, scope);
+        if (provOpts?.memoryGb) sizeByName.set(name, provOpts.memoryGb);
+        else sizeByName.delete(name);
+      }
+      return base.provision(scope, provOpts);
+    },
     run: base.run,
     writeFileBytes: base.writeFileBytes,
     writeFile: base.writeFile,
@@ -603,16 +629,18 @@ export function createSmolmachinesSandbox(workspace: WorkspaceStore, opts: Smolm
             if (stored?.initializationPending) return;
             if (!tdOpts?.homeUnchanged) await mergeStored(scope, { homeDirty: true });
             if (!snapshotDue(stored, tdOpts, snapshotIntervalMs)) return;
-            try {
-              await snapshotHome(scope, handle.id);
-            } catch (e) {
-              opts.onError?.({
-                category: "sandbox_snapshot",
-                code: "teardown_snapshot_failed",
-                message: errMessage(e),
-                scopeLabel: scope,
-              });
-            }
+            await attemptSnapshot(
+              stored,
+              (patch) => mergeStored(scope, patch),
+              () => snapshotHome(scope, handle.id),
+              (message) =>
+                opts.onError?.({
+                  category: "sandbox_snapshot",
+                  code: "teardown_snapshot_failed",
+                  message,
+                  scopeLabel: scope,
+                }),
+            );
           }),
         );
       }

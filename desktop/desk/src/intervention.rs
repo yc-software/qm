@@ -1,6 +1,6 @@
 use crate::activity::Registry;
 use crate::focus_protocol::{Decision, Scope, PROCESS_NOTIFICATION};
-use crate::protocol::{ErrorCode, Failure};
+use crate::protocol::{ErrorCode, Failure, Permission};
 use core_foundation::base::TCFType;
 use core_foundation::mach_port::CFMachPort;
 use core_foundation::runloop::{kCFRunLoopDefaultMode, CFRunLoop, CFRunLoopSource};
@@ -15,23 +15,86 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+const TAP_HELP: &str = "In System Settings > Privacy & Security, turn on QM under Input Monitoring and Accessibility, \
+then quit and reopen QM. If QM runs from Downloads, move it to Applications first.";
+
+fn tap_failure(message: String) -> Failure {
+    if !crate::mac::accessibility_trusted() {
+        Failure::missing(Permission::Accessibility, message)
+    } else if !objc2_core_graphics::CGPreflightListenEventAccess() {
+        Failure::missing(Permission::InputMonitoring, message)
+    } else {
+        Failure::new(ErrorCode::ActionFailed, message)
+    }
+}
+
 type ReleaseKeyFocus = unsafe extern "C" fn(u32) -> i32;
+type GetFrontProcess = unsafe extern "C" fn(*mut ProcessSerialNumber) -> i16;
 type GetKeyFocus = unsafe extern "C" fn(*mut ProcessSerialNumber, *mut u8) -> i32;
 type GetProcessPid = unsafe extern "C" fn(*const ProcessSerialNumber, *mut i32) -> i32;
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
     fn IsSecureEventInputEnabled() -> u8;
+    #[cfg(test)]
+    fn EnableSecureEventInput() -> i32;
+    #[cfg(test)]
+    fn DisableSecureEventInput() -> i32;
 }
 
-fn check_secure_input() -> Result<(), Failure> {
-    if unsafe { IsSecureEventInputEnabled() } != 0 {
-        return Err(Failure::new(
-            ErrorCode::ActionFailed,
-            "macOS Secure Input is active; keyboard protection is unavailable, so computer input was stopped",
-        ));
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGSessionCopyCurrentDictionary() -> core_foundation::dictionary::CFDictionaryRef;
+}
+
+/// The process the window server reports as holding Secure Input. When a background process turned it on,
+/// macOS can report the front app instead, so callers present this as what macOS reports.
+fn secure_input_holder() -> Option<String> {
+    use core_foundation::dictionary::CFDictionary;
+    use core_foundation::number::CFNumber;
+    use core_foundation::string::CFString;
+    let raw = unsafe { CGSessionCopyCurrentDictionary() };
+    if raw.is_null() {
+        return None;
     }
-    Ok(())
+    let session: CFDictionary<CFString, core_foundation::base::CFType> = unsafe { CFDictionary::wrap_under_create_rule(raw) };
+    let pid = session.find(CFString::from_static_string("kCGSSessionSecureInputPID"))?.downcast::<CFNumber>()?.to_i32()?;
+    if pid <= 0 {
+        return None;
+    }
+    let name = objc2::rc::autoreleasepool(|_| {
+        objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+            .and_then(|app| app.localizedName())
+            .map(|name| name.to_string())
+    })
+    .or_else(|| {
+        let mut buffer = [0u8; 256];
+        let length = unsafe { libc::proc_name(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+        (length > 0).then(|| String::from_utf8_lossy(&buffer[..length as usize]).into_owned())
+    })
+    .unwrap_or_else(|| "an unknown process".into());
+    Some(format!("{name} (PID {pid})"))
+}
+
+/// Secure Input hides keystrokes from event taps, so focus protection cannot catch a person's keystrokes while a
+/// background target holds key focus. Key events and new key-focus leases stop; scrolling, accessibility actions,
+/// observation and pointer input to the frontmost app take no lease and keep working.
+pub fn check_secure_input() -> Result<(), Failure> {
+    if unsafe { IsSecureEventInputEnabled() } == 0 {
+        return Ok(());
+    }
+    let holder = match secure_input_holder() {
+        Some(holder) => format!(" (macOS reports {holder} as holding it)"),
+        None => String::new(),
+    };
+    Err(Failure::new(
+        ErrorCode::ActionFailed,
+        format!(
+            "macOS Secure Input is turned on{holder}, so keyboard input was stopped, as were clicks and drags that would move \
+keyboard focus to a background window. Scrolling, accessibility presses and plain clicks in the frontmost app still work. To type, \
+turn off Secure Input in the app holding it (for example Terminal > Secure Keyboard Entry, or leave the password field)."
+        ),
+    ))
 }
 
 #[repr(C)]
@@ -41,35 +104,39 @@ struct ProcessSerialNumber {
     low: u32,
 }
 
-pub fn keyboard_focus_pid() -> Result<i32, Failure> {
-    let query = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"CPSGetKeyFocusProcess".as_ptr()) };
-    let resolve = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"GetProcessPID".as_ptr()) };
-    if query.is_null() || resolve.is_null() {
-        return Err(Failure::new(ErrorCode::ActionFailed, "Keyboard-focus ownership is unavailable; input was not started"));
-    }
-    let query = unsafe { std::mem::transmute::<*mut c_void, GetKeyFocus>(query) };
-    let resolve = unsafe { std::mem::transmute::<*mut c_void, GetProcessPid>(resolve) };
+fn process_pid<F: Copy>(lookup: &std::ffi::CStr, query: impl FnOnce(F, &mut ProcessSerialNumber) -> i32) -> Result<i32, String> {
+    let name = lookup.to_string_lossy();
+    let symbol = unsafe { crate::skylight::symbol::<F>(lookup) };
+    let resolve = unsafe { crate::skylight::symbol::<GetProcessPid>(c"GetProcessPID") };
+    let (Some(symbol), Some(resolve)) = (symbol, resolve) else {
+        return Err(format!("{name} or GetProcessPID is unavailable"));
+    };
     let mut process = ProcessSerialNumber::default();
-    let mut flags = 0;
     let mut pid = 0;
-    let status = unsafe { query(&mut process, &mut flags) };
+    let status = query(symbol, &mut process);
     if status != 0 {
-        return Err(Failure::new(
-            ErrorCode::ActionFailed,
-            format!("CPSGetKeyFocusProcess failed (status {status}); input was not started"),
-        ));
+        return Err(format!("{name} failed (status {status})"));
     }
     let status = unsafe { resolve(&process, &mut pid) };
     if status != 0 {
-        return Err(Failure::new(ErrorCode::ActionFailed, format!("GetProcessPID failed (status {status}); input was not started")));
+        return Err(format!("GetProcessPID failed (status {status})"));
     }
     if pid <= 0 {
-        return Err(Failure::new(
-            ErrorCode::ActionFailed,
-            format!("Keyboard-focus lookup returned invalid PID {pid}; input was not started"),
-        ));
+        return Err(format!("{name} returned invalid PID {pid}"));
     }
     Ok(pid)
+}
+
+pub fn keyboard_focus_pid() -> Result<i32, Failure> {
+    process_pid(c"CPSGetKeyFocusProcess", |symbol: GetKeyFocus, process| {
+        let mut flags = 0;
+        unsafe { symbol(process, &mut flags) }
+    })
+    .map_err(|reason| Failure::new(ErrorCode::ActionFailed, format!("{reason}; input was not started")))
+}
+
+pub fn front_process_pid() -> Result<i32, String> {
+    process_pid(c"GetFrontProcess", |symbol: GetFrontProcess, process| i32::from(unsafe { symbol(process) }))
 }
 
 const NOTIFICATION_SUBTYPE: CGEventField = CGEventField(64);
@@ -96,7 +163,7 @@ enum TapKind {
 struct TapContext {
     context: Option<Arc<Context>>,
     retained: Option<Arc<RetainedState>>,
-    activity: Option<Arc<Registry>>,
+    activity: Option<(Arc<Registry>, Arc<AtomicBool>)>,
     kind: TapKind,
 }
 
@@ -145,7 +212,7 @@ impl Tap {
                 ),
             }
         }
-        .ok_or_else(|| "Could not create a focus-protection event tap".to_string())?;
+        .ok_or_else(|| format!("Could not create a focus-protection event tap. {TAP_HELP}"))?;
         let legacy = unsafe { CFMachPort::wrap_under_get_rule((&*port as *const objc2_core_foundation::CFMachPort).cast_mut().cast()) };
         let source = match legacy.create_runloop_source(0) {
             Ok(source) => source,
@@ -159,7 +226,7 @@ impl Tap {
         CGEvent::tap_enable(&port, true);
         let tap = Self { port, source, runloop, _context: callback };
         if !CGEvent::tap_is_enabled(&tap.port) {
-            return Err("Focus-protection event tap did not become enabled".into());
+            return Err(format!("Focus-protection event tap did not become enabled. {TAP_HELP}"));
         }
         Ok(tap)
     }
@@ -188,9 +255,9 @@ unsafe extern "C-unwind" fn receive(_: CGEventTapProxy, kind: CGEventType, event
     if let Some(retained) = &callback.retained {
         return retained.receive(callback.kind, kind, unsafe { event.as_ref() }, event.as_ptr());
     }
-    if let Some(activity) = &callback.activity {
+    if let Some((activity, failed)) = &callback.activity {
         if kind.0 >= u32::MAX - 1 {
-            activity_failure().store(true, Ordering::Release);
+            failed.store(true, Ordering::Release);
             return event.as_ptr();
         }
         let value = unsafe { event.as_ref() };
@@ -342,25 +409,22 @@ impl Drop for ActivationTransition {
     }
 }
 
-static ACTIVITY_FAILURE: AtomicBool = AtomicBool::new(false);
-
-fn activity_failure() -> &'static AtomicBool {
-    &ACTIVITY_FAILURE
-}
-
 pub struct ActivityWatcher {
     stop: Arc<AtomicBool>,
+    failed: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl ActivityWatcher {
     pub fn begin(activity: Arc<Registry>) -> Result<Self, Failure> {
-        ACTIVITY_FAILURE.store(false, Ordering::Release);
+        let failed = Arc::new(AtomicBool::new(false));
+        let tapped = Arc::clone(&failed);
         let stop = Arc::new(AtomicBool::new(false));
         let quit = Arc::clone(&stop);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let thread = thread::spawn(move || {
-            let tap = Tap::create(TapContext { context: None, retained: None, activity: Some(activity), kind: TapKind::Intervention });
+            let tap =
+                Tap::create(TapContext { context: None, retained: None, activity: Some((activity, tapped)), kind: TapKind::Intervention });
             let Ok(_tap) = tap else {
                 let _ = ready_tx.send(Err(tap.err().unwrap()));
                 return;
@@ -372,23 +436,20 @@ impl ActivityWatcher {
             }
         });
         match ready_rx.recv_timeout(Duration::from_millis(350)) {
-            Ok(Ok(())) => Ok(Self { stop, thread: Some(thread) }),
+            Ok(Ok(())) => Ok(Self { stop, failed, thread: Some(thread) }),
             result => {
                 stop.store(true, Ordering::Release);
                 let _ = thread.join();
-                Err(Failure::new(
-                    ErrorCode::ActionFailed,
-                    match result {
-                        Ok(Err(message)) => message,
-                        _ => "Focus protection did not start within 350 ms".into(),
-                    },
-                ))
+                Err(tap_failure(match result {
+                    Ok(Err(message)) => message,
+                    _ => "Focus protection did not start within 350 ms".into(),
+                }))
             }
         }
     }
 
     pub fn check(&self) -> Result<(), Failure> {
-        if ACTIVITY_FAILURE.load(Ordering::Acquire) {
+        if self.failed.load(Ordering::Acquire) {
             Err(Failure::new(ErrorCode::ActionFailed, "Focus protection event tap was disabled; stopped"))
         } else {
             Ok(())
@@ -413,12 +474,8 @@ pub struct Intervention {
 
 impl Intervention {
     pub fn begin(target: i32, foreground: i32, keyboard_owner: i32) -> Result<Self, Failure> {
-        check_secure_input()?;
-        let pointer = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"CPSReleaseKeyFocusWithID".as_ptr()) };
-        if pointer.is_null() {
-            return Err(Failure::new(ErrorCode::ActionFailed, "Key-focus lease release is unavailable; input was not started"));
-        }
-        let release = unsafe { std::mem::transmute::<*mut c_void, ReleaseKeyFocus>(pointer) };
+        let release = unsafe { crate::skylight::symbol::<ReleaseKeyFocus>(c"CPSReleaseKeyFocusWithID") }
+            .ok_or_else(|| Failure::new(ErrorCode::ActionFailed, "Key-focus lease release is unavailable; input was not started"))?;
         let (registrations, requests) = mpsc::channel();
         let context = Arc::new(Context {
             scope: Mutex::new(Scope::new(std::process::id() as i32, foreground, keyboard_owner, target)),
@@ -486,7 +543,7 @@ impl Intervention {
             Err(mpsc::RecvTimeoutError::Timeout) => "Focus protection did not start within 350 ms".into(),
             _ => "Focus protection stopped before initialization".into(),
         };
-        Err(Failure::new(ErrorCode::ActionFailed, message))
+        Err(tap_failure(message))
     }
 
     pub fn check(&self) -> Result<(), Failure> {
@@ -498,7 +555,7 @@ impl Intervention {
         if let Some(message) = failure.as_ref() {
             return Err(Failure::new(ErrorCode::ActionFailed, message.clone()));
         }
-        check_secure_input()
+        Ok(())
     }
 }
 
@@ -511,7 +568,7 @@ pub fn check_current() -> Result<(), Failure> {
             return Err(Failure::new(ErrorCode::ActionFailed, message.clone()));
         }
     }
-    check_secure_input()
+    Ok(())
 }
 
 impl Drop for Intervention {
@@ -775,7 +832,7 @@ impl Retained {
         let result = ready.recv_timeout(Duration::from_millis(350)).map_err(|e| e.to_string()).and_then(|result| result);
         if let Err(error) = result {
             stop_retained(&stop, &state, thread);
-            return Err(Failure::new(ErrorCode::ActionFailed, error));
+            return Err(tap_failure(error));
         }
         Ok(Self { state, stop, thread: Some(thread) })
     }
@@ -795,6 +852,15 @@ mod retained_tests {
     use super::*;
 
     #[test]
+    fn secure_input_stops_keyboard_input_and_names_its_holder() {
+        unsafe { EnableSecureEventInput() };
+        let result = check_secure_input();
+        unsafe { DisableSecureEventInput() };
+        let message = result.expect_err("Secure Input should stop keyboard input").message;
+        assert!(message.contains("macOS reports ") && message.contains("(PID "), "{message}");
+    }
+
+    #[test]
     fn local_focus_survives_command_boundaries_and_tracks_delivered_activation() {
         let mut state = LocalActivation::default();
         state.event(13, 1);
@@ -810,5 +876,41 @@ mod retained_tests {
         assert!(state.focused);
         state.event(13, 2);
         assert!(!state.focused);
+    }
+}
+
+#[cfg(test)]
+mod activity_watcher_tests {
+    use super::*;
+
+    fn watcher(failed: &Arc<AtomicBool>) -> (ActivityWatcher, Box<TapContext>) {
+        let context = Box::new(TapContext {
+            context: None,
+            retained: None,
+            activity: Some((Arc::new(Registry::default()), Arc::clone(failed))),
+            kind: TapKind::Intervention,
+        });
+        (ActivityWatcher { stop: Arc::new(AtomicBool::new(false)), failed: Arc::clone(failed), thread: None }, context)
+    }
+
+    #[test]
+    fn disabling_one_overlapping_watcher_tap_does_not_fail_the_other() {
+        let first_failed = Arc::new(AtomicBool::new(false));
+        let second_failed = Arc::new(AtomicBool::new(false));
+        let (first, first_tap) = watcher(&first_failed);
+        let (second, second_tap) = watcher(&second_failed);
+        let event = CGEvent::new(None).unwrap();
+        let pointer = NonNull::from(&*event);
+        let info = |tap: &TapContext| (tap as *const TapContext).cast_mut().cast();
+        let returned = unsafe { receive(std::ptr::null_mut(), CGEventType(1), pointer, info(&second_tap)) };
+        assert_eq!(returned, pointer.as_ptr());
+        assert!(first.check().is_ok() && second.check().is_ok());
+        unsafe { receive(std::ptr::null_mut(), CGEventType(u32::MAX - 1), pointer, info(&first_tap)) };
+        assert!(first.check().is_err());
+        assert!(second.check().is_ok());
+        unsafe { receive(std::ptr::null_mut(), CGEventType(u32::MAX), pointer, info(&second_tap)) };
+        assert!(second.check().is_err());
+        let (third, _third_tap) = watcher(&Arc::new(AtomicBool::new(false)));
+        assert!(third.check().is_ok());
     }
 }

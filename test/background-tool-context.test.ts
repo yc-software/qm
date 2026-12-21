@@ -1,58 +1,49 @@
+import { testTenant } from "./support/test-tenant.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createToolContext, type ToolContextDeps, CommandDenied, NeedsApproval } from "../src/tools/primitives.ts";
-import { scopeId, type WorkspaceLayer } from "../src/types.ts";
+import { scopeId } from "../src/types.ts";
 import type { CommandPolicy } from "../src/types.ts";
 import type { SandboxHandle, Sandbox } from "../src/sandbox/sandbox.ts";
-import type { BackgroundExecBroker, BackgroundPollResult } from "../src/connectors/background-exec-broker.ts";
+import type { BackgroundExecBroker } from "../src/connectors/background-exec-broker.ts";
 
 const handle: SandboxHandle = { id: "h", rootDir: "/workspace" };
 
 function recordingBroker() {
-  const calls = { start: 0, poll: 0, write: 0, stop: 0, list: 0 };
-  let pollState: "running" | "exited" = "running";
+  const calls = { start: 0 };
   const broker: BackgroundExecBroker = {
     async start(_h, _command) {
       calls.start += 1;
       return { processId: "p-1", output: "started", cursor: 6, status: { state: "running" }, reattached: false };
     },
     async poll(_h, processId) {
-      calls.poll += 1;
-      return {
-        processId,
-        chunks: pollState === "exited" ? "final" : "partial",
-        cursor: 10,
-        status: pollState === "exited" ? { state: "exited", code: 0 } : { state: "running" },
-      } satisfies BackgroundPollResult;
+      return { processId, chunks: "", cursor: 0, status: { state: "running" } };
     },
     async write(_h, processId, data) {
-      calls.write += 1;
       return { processId, bytes: data.length, status: { state: "running" } };
     },
     async stop(_h, processId) {
-      calls.stop += 1;
       return { processId, status: { state: "exited", code: 0 }, stopped: true };
     },
     async list() {
-      calls.list += 1;
       return [];
     },
   };
-  return { broker, calls, setPollState: (s: "running" | "exited") => void (pollState = s) };
+  return { broker, calls };
 }
 
 function ctxFor(extra: Partial<ToolContextDeps>) {
   const scope = scopeId("personal", "U1");
-  const layers: WorkspaceLayer[] = [{ scopeId: scope, mountPath: "", mode: "rw" }];
   const policy: CommandPolicy = extra.commandPolicy?.() ?? { mode: "denylist", rules: [] };
   return createToolContext({
+    tenant: testTenant,
     sandbox: {} as unknown as Sandbox,
     provision: async () => handle,
-    layers,
+    writableScopeId: scope,
+    readOnlyScopeIds: [],
     commandPolicy: () => policy,
     authorizeCommand: () => false,
     grantedHandles: [],
-    workspace: {} as never,
     deploy: {} as never,
     acl: {} as never,
     createdBy: "U1",

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { addressGuardedFetch, type AddressFetch } from "../../src/util/network.ts";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import {
@@ -18,7 +19,10 @@ interface McpRequest {
   rpc?: string;
   authorization?: string;
   actor?: string;
+  aliases?: string;
   approval?: string;
+  messageId?: string;
+  source?: string;
 }
 
 export interface McpTestServer {
@@ -58,9 +62,20 @@ export async function startMcpTestServer(
     authorize?: (authorization: string | undefined) => boolean;
     clients?: Record<string, string>;
     authorizationServer?: string;
-    call?: (name: string, args: Record<string, unknown>, authorization?: string) => CallToolResult;
+    call?: (
+      name: string,
+      args: Record<string, unknown>,
+      authorization?: string,
+      actor?: string,
+      toolsChanged?: () => Promise<void>,
+    ) => CallToolResult | Promise<CallToolResult>;
     description?: string;
+    serverInfo?: { name: string; version: string };
     instructions?: string;
+    stateless?: boolean;
+    deleteStatus?: number;
+    status?: number;
+    tokenStatus?: number;
   } = {},
 ): Promise<McpTestServer> {
   const tools = opts.tools ?? DEFAULT_TOOLS;
@@ -72,8 +87,16 @@ export async function startMcpTestServer(
 
   function mcpServer(): Server {
     const server = new Server(
-      { name: "qm-test", version: "1.0.0", ...(opts.description ? { description: opts.description } : {}) },
-      { capabilities: { tools: {} }, ...(opts.instructions ? { instructions: opts.instructions } : {}) },
+      {
+        name: "qm-test",
+        version: "1.0.0",
+        ...opts.serverInfo,
+        ...(opts.description ? { description: opts.description } : {}),
+      },
+      {
+        capabilities: { tools: { listChanged: true } },
+        ...(opts.instructions ? { instructions: opts.instructions } : {}),
+      },
     );
     server.setRequestHandler(ListToolsRequestSchema, (req) => {
       const start = Number(req.params?.cursor ?? 0);
@@ -84,10 +107,16 @@ export async function startMcpTestServer(
       const { name } = req.params;
       if (!tools.some((tool) => tool.name === name))
         throw new McpError(ErrorCode.InvalidParams, `Unknown tool: ${name}`);
-      const authorization = extra.requestInfo?.headers.authorization;
+      const { authorization, "x-qm-actor": actor } = extra.requestInfo?.headers ?? {};
       const args = req.params.arguments ?? {};
       return (
-        opts.call?.(name, args, typeof authorization === "string" ? authorization : undefined) ?? {
+        opts.call?.(
+          name,
+          args,
+          typeof authorization === "string" ? authorization : undefined,
+          typeof actor === "string" ? actor : undefined,
+          () => extra.sendNotification({ method: "notifications/tools/list_changed" }),
+        ) ?? {
           content: [{ type: "text", text: `ran ${name}` }],
         }
       );
@@ -118,6 +147,7 @@ export async function startMcpTestServer(
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const path = new URL(req.url ?? "/", "http://localhost").pathname;
     const body = req.method === "POST" ? await readBody(req) : "";
+    if (path === "/token" && opts.tokenStatus) return json(res, opts.tokenStatus, { error: "server_error" });
     if (path === "/token" && opts.clients) return token(req, body, res);
     if (path.startsWith("/.well-known/oauth-protected-resource") && opts.authorizationServer) {
       return json(res, 200, { resource: `${url}/mcp`, authorization_servers: [opts.authorizationServer] });
@@ -130,11 +160,27 @@ export async function startMcpTestServer(
       path,
       ...(parsed?.method ? { rpc: parsed.method } : {}),
       ...(authorization ? { authorization } : {}),
+      aliases: req.headers["x-qm-actor-aliases"] as string | undefined,
       ...(typeof req.headers["x-qm-actor"] === "string" ? { actor: req.headers["x-qm-actor"] } : {}),
       ...(typeof req.headers["x-qm-approval"] === "string" ? { approval: req.headers["x-qm-approval"] } : {}),
+      ...(typeof req.headers["x-qm-message-id"] === "string" ? { messageId: req.headers["x-qm-message-id"] } : {}),
+      ...(req.headers["x-qm-source-chat"]
+        ? { source: ["account", "chat", "message"].map((part) => req.headers[`x-qm-source-${part}`]).join("/") }
+        : {}),
     });
     if (!authorized(authorization)) {
       return json(res, 401, { error: "unauthorized" }, { "www-authenticate": 'Bearer error="invalid_token"' });
+    }
+    if (opts.status) return json(res, opts.status, { error: "refused" });
+    if (req.method === "DELETE" && opts.deleteStatus) return json(res, opts.deleteStatus, { error: "session_gone" });
+    if (opts.stateless) {
+      if (req.method !== "POST") return json(res, 405, { error: "method_not_allowed" });
+      const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+        enableJsonResponse: opts.json ?? false,
+      });
+      await mcpServer().connect(transport);
+      return transport.handleRequest(req, res, parsed);
     }
     const sessionId = req.headers["mcp-session-id"];
     if (typeof sessionId === "string") {
@@ -185,4 +231,23 @@ export async function startMcpTestServer(
     dropSessions,
     revokeTokens: () => tokens.clear(),
   };
+}
+
+export const loopbackFetch = addressGuardedFetch(() => false);
+
+export const routedTo =
+  (server: string): AddressFetch =>
+  (input, init) => {
+    const url = new URL(input);
+    const { protocol, host } = new URL(server);
+    Object.assign(url, { protocol, host });
+    return loopbackFetch(url, init);
+  };
+
+export async function closedPort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address() as AddressInfo;
+  await new Promise<void>((r) => server.close(() => r()));
+  return port;
 }

@@ -34,7 +34,8 @@ import {
 } from "lucide";
 import { embeddedComposer } from "./embedded-composer";
 import type { ComposerSubmission } from "./composer";
-import { api, ApiError, putUiState } from "./core-bridge";
+import { putUiState } from "./core-bridge";
+import { api, ApiError } from "./core-fetch";
 import { onInboxItemEvent, onInboxResync } from "./conversations";
 import { createInboxEventCoalescer } from "./inbox-coalesce";
 import { charForName } from "./emoji-picker";
@@ -42,7 +43,7 @@ import type { DensityTier } from "./density";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 import { appState, can } from "./shell-state";
 import { renderSidebarTop, switchView } from "./shell";
-import { openSession, sessionsState } from "./sessions";
+import { openSession, sessionsState, storedFlag, storeFlag } from "./sessions";
 import { splitMentions } from "./linkify";
 import { splitSlackWire } from "./slack-text";
 import { openLoop } from "./loops";
@@ -55,6 +56,7 @@ import { slackMark } from "./slack-mark";
 import { icon } from "./icons";
 import { assistantSidebar, assistantMessage } from "./assistant-sidebar";
 import { inboxChat } from "./inbox-chat";
+import { errChain, errMessage, swallow } from "../../chassis/src/errors";
 
 export type InboxSource = "gmail" | "slack" | "generic";
 
@@ -72,8 +74,6 @@ export interface InboxContextMessage {
   at?: number;
   text: string;
   images?: string[];
-  reply?: boolean;
-  nearby?: boolean;
 }
 
 export interface LedgerThreadMessage {
@@ -101,6 +101,7 @@ export interface LedgerItem {
   actedAt?: number;
   actionKind?: string;
   actionResult?: string;
+  verdict?: { state: "needs_reply" | "resolved" | "noise"; reason: string };
   updatedAt: number;
 }
 
@@ -137,17 +138,14 @@ export interface InboxItem {
   slack?: { channelId: string; channelLabel?: string; ts: string; threadTs?: string; userId?: string };
   sentAt?: number;
   dismissedAt?: number;
+  dismissedReason?: string;
   repliedAt?: number;
   externalReplyText?: string;
-  noReplyNeeded?: { reason?: string };
+  sourceContextPartial?: boolean;
   reactions?: string[];
-  probablyResolved?: boolean;
-  automated?: boolean;
+  verdict?: { state: "needs_reply" | "resolved" | "noise"; reason: string };
   images?: string[];
   updatedAt: number;
-  sourceContextFetched?: boolean;
-  sourceContextPartial?: boolean;
-  sourceRefreshError?: string;
 }
 
 export interface InboxView {
@@ -185,16 +183,20 @@ function inboxViewSegment(viewId: string): string {
 }
 
 const INBOX_FILTERS = [
-  { id: "all", label: "All emails", description: "All synced emails, including newsletters and automated mail" },
+  {
+    id: "all",
+    label: "Everything",
+    description: "Every synced conversation, including newsletters, notifications and bot chatter",
+  },
   {
     id: "human",
-    label: "Light filtering — exclude notifications",
-    description: "Emails from people, including conversations that need no reply",
+    label: "People",
+    description: "Conversations with people, including ones that probably need no reply",
   },
   {
     id: "triaged",
-    label: "Heavy filtering — only emails that need your attention",
-    description: "Emails identified as needing a reply or review",
+    label: "Needs a reply",
+    description: "Only conversations waiting on your reply",
   },
 ] as const;
 
@@ -230,7 +232,6 @@ export const inboxState = {
   picker: false,
   menuId: null as string | null,
   selectionBusy: false,
-  migrationPending: false,
   loopId: null as string | null,
   syncCron: null as InboxSyncCron | null,
   loaded: false,
@@ -366,12 +367,7 @@ export function itemsFor(viewId: string, status: "open" | "handled"): InboxItem[
     if (viewId === "sent") return item.status === "sent" && item.source !== "generic";
     if (status !== "open") return item.status !== "open";
     if (item.status !== "open") return false;
-    if (item.source === "gmail") {
-      if (inboxState.filter === "all") return true;
-      if (item.automated) return false;
-      if (inboxState.filter === "human") return true;
-      if (item.probablyResolved) return false;
-    }
+    if (item.source !== "generic") return verdictVisible(item, inboxState.filter);
     return item.attention !== false || (item.groupId !== undefined && loopTriage(item).consolidate);
   });
 }
@@ -400,9 +396,17 @@ function resolvedStatus(entry: LedgerItem): InboxItem["status"] {
   return entry.actionKind === "replied" ? "replied" : "dismissed";
 }
 
+export function verdictVisible(item: Pick<InboxItem, "verdict" | "snippet">, filter: string): boolean {
+  const state = item.verdict?.state;
+  if (!state) return item.snippet !== "";
+  if (state === "needs_reply") return true;
+  if (state === "resolved") return filter !== "triaged";
+  return filter === "all";
+}
+
 export function toInboxItem(entry: LedgerItem): InboxItem {
   const payload = entry.sourcePayload;
-  const sourceId = entry.source ?? payload.source;
+  const sourceId = entry.source;
   const source: InboxSource = sourceId === "gmail" || sourceId === "slack" ? sourceId : "generic";
   const draft = draftOf(entry);
   const resolved = resolvedStatus(entry);
@@ -431,9 +435,6 @@ export function toInboxItem(entry: LedgerItem): InboxItem {
     ...(entry.triage?.pinned?.includes("priority") ? { priorityPinned: true } : {}),
     ...(entry.triage?.groupId ? { groupId: entry.triage.groupId } : {}),
     ...(str(payload.fromDetail) ? { fromDetail: payload.fromDetail as string } : {}),
-    sourceContextFetched: payload.sourceContextFetched === true,
-    sourceContextPartial: payload.sourceContextPartial === true,
-    ...(typeof payload.sourceRefreshError === "string" ? { sourceRefreshError: payload.sourceRefreshError } : {}),
     ...(source === "slack" && Array.isArray(payload.participants)
       ? {
           participants: payload.participants.flatMap((person) =>
@@ -452,36 +453,23 @@ export function toInboxItem(entry: LedgerItem): InboxItem {
     ...(payload.gmail ? { gmail: payload.gmail as InboxItem["gmail"] } : {}),
     ...(payload.slack ? { slack: payload.slack as InboxItem["slack"] } : {}),
     ...(reactions?.length ? { reactions } : {}),
-    ...(payload.probablyResolved === true ? { probablyResolved: true } : {}),
-    ...(payload.automated === true ? { automated: true } : {}),
+    ...(entry.verdict ? { verdict: { state: entry.verdict.state, reason: entry.verdict.reason } } : {}),
     ...(Array.isArray(payload.images)
       ? { images: (payload.images as unknown[]).filter((u): u is string => typeof u === "string") }
       : {}),
     ...(resolved === "sent" && entry.actedAt !== undefined ? { sentAt: entry.actedAt } : {}),
     ...(resolved === "dismissed" && entry.actedAt !== undefined ? { dismissedAt: entry.actedAt } : {}),
+    ...(resolved === "dismissed" && entry.parkedReason ? { dismissedReason: entry.parkedReason } : {}),
     ...(resolved === "replied" && entry.actedAt !== undefined ? { repliedAt: entry.actedAt } : {}),
     ...(resolved === "replied" && entry.actionResult ? { externalReplyText: entry.actionResult } : {}),
-    ...(entry.actionKind === "no_reply_needed"
-      ? { noReplyNeeded: entry.actionResult ? { reason: entry.actionResult } : {} }
-      : {}),
+    ...(payload.sourceContextPartial === true && entry.source === "slack" ? { sourceContextPartial: true } : {}),
   };
 }
-
-let pollTimer: number | null = null;
 
 function anySurfaceVisible(): boolean {
   if (!can("inbox")) return false;
   if (appState.currentView === "inbox") return true;
   return [...surfaces].some((s) => s.pane && s.host.isConnected);
-}
-
-function ensurePolling(): void {
-  if (!can("inbox")) return;
-  if (pollTimer !== null) return;
-  pollTimer = window.setInterval(() => {
-    if (document.visibilityState !== "visible" || !anySurfaceVisible()) return;
-    void refreshInbox({ silent: true });
-  }, 120_000);
 }
 
 const feedWindows = new Map<string, { limit: number; nextCursor: string | null }>();
@@ -503,7 +491,6 @@ export async function refreshInbox(
   if (!opts.silent || inboxState.loaded) drawAll();
   try {
     type Feed = {
-      migrationPending: boolean;
       filter: InboxFilter;
       selected: typeof inboxState.selected;
       available: typeof inboxState.available;
@@ -555,7 +542,6 @@ export async function refreshInbox(
     inboxState.available = metadata.available;
     inboxState.total = metadata.total;
     inboxState.filter = refreshFilter!;
-    inboxState.migrationPending = metadata.migrationPending;
     const next = [...combined.values()];
     const openId = fullSurface?.selectedId;
     const detail = openId ? inboxState.items.find((item) => item.id === openId && item.detailLoaded) : undefined;
@@ -568,13 +554,11 @@ export async function refreshInbox(
       const entry = inboxState.items.find((item) => item.id === openId);
       if (entry) void loadDetail(entry.id, entry.loopId);
     }
-    const localItems = await fetchLocalInboxItems();
-    if (localItems.length) inboxState.items = localItems;
     inboxState.loaded = true;
     inboxState.error = null;
     inboxState.fetchedAt = Date.now();
   } catch (e) {
-    inboxState.error = e instanceof Error ? e.message : String(e);
+    inboxState.error = errChain(e);
   } finally {
     inboxState.loading = false;
     drawAll();
@@ -605,7 +589,7 @@ async function loadDetail(itemId: string, loopId: string): Promise<void> {
     drawAll();
   } catch (error) {
     inboxState.items = inboxState.items.filter((item) => item.id !== itemId);
-    notify(error instanceof Error ? error.message : "Could not load item");
+    notify(errMessage(error, "Could not load item"));
   }
 }
 
@@ -621,7 +605,7 @@ async function selectInboxFilter(filter: InboxFilter): Promise<void> {
     else if (!saved.ok)
       notify("A newer inbox filter was already saved. Your selection wasn't saved. Please try again.");
   } catch (error) {
-    notify(error instanceof Error ? error.message : "Could not save inbox filter");
+    notify(errMessage(error, "Could not save inbox filter"));
   } finally {
     inboxState.filterBusy = false;
     drawAll();
@@ -641,7 +625,7 @@ async function toggleSelection(id: string): Promise<void> {
     if (fullViewId === id) fullViewId = "all";
     await refreshInbox();
   } catch (error) {
-    notify(error instanceof Error ? error.message : "Could not update Inbox");
+    notify(errMessage(error, "Could not update Inbox"));
   } finally {
     inboxState.selectionBusy = false;
     drawAll();
@@ -668,7 +652,7 @@ async function decideReview(
     await refreshInbox({ silent: true });
     return true;
   } catch (error) {
-    notify(error instanceof Error ? error.message : "Could not confirm action");
+    notify(errMessage(error, "Could not confirm action"));
     return false;
   } finally {
     acting.delete(item.id);
@@ -783,26 +767,6 @@ function reviewTpl(item: InboxItem, withChat = true): TemplateResult {
   </div>`;
 }
 
-async function fetchLocalInboxItems(): Promise<InboxItem[]> {
-  if (!["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) return [];
-  try {
-    const response = await fetch("/inbox-seed.local.json", { cache: "no-store" });
-    if (!response.ok) return [];
-    const payload = (await response.json()) as { items?: unknown };
-    if (!Array.isArray(payload.items)) return [];
-    return payload.items.filter(
-      (item): item is InboxItem =>
-        typeof item === "object" &&
-        item !== null &&
-        typeof (item as InboxItem).id === "string" &&
-        typeof (item as InboxItem).sourceKey === "string" &&
-        ((item as InboxItem).source === "gmail" || (item as InboxItem).source === "slack"),
-    );
-  } catch {
-    return [];
-  }
-}
-
 let realtimeWired = false;
 
 const enqueueRealtimeEvent = createInboxEventCoalescer(
@@ -852,7 +816,7 @@ async function continueSentReply(item: InboxItem): Promise<void> {
     replaceItem(await postAction(item, "reply"));
     drawAll();
   } catch (error) {
-    notify(`Couldn't start a reply: ${error instanceof Error ? error.message : error}`);
+    notify(`Couldn't start a reply: ${errChain(error)}`);
   }
 }
 
@@ -940,34 +904,27 @@ function actionPath(item: InboxItem, leaf: "action" | "followup"): string {
   return `/api/loops/${encodeURIComponent(item.loopId)}/items/${encodeURIComponent(item.id)}/${leaf}`;
 }
 
-const sourceRefreshAt = new Map<string, number>();
-function ensureItemSource(item: InboxItem): void {
-  if (!item.slack || Date.now() - (sourceRefreshAt.get(item.id) ?? 0) < 60_000) return;
-  for (const [id, at] of sourceRefreshAt) if (Date.now() - at >= 60_000) sourceRefreshAt.delete(id);
-  sourceRefreshAt.set(item.id, Date.now());
-  void refetchItem(item, true);
-}
-
-async function refetchItem(item: InboxItem, refreshSource = false): Promise<void> {
+async function refetchItem(item: InboxItem): Promise<void> {
   try {
-    const { item: fresh } = await api<{ item: LedgerItem }>(
-      `/api/loops/${encodeURIComponent(item.loopId)}/items/${encodeURIComponent(item.id)}${refreshSource ? "?refreshSource=1" : ""}`,
+    const { item: fresh, outputs } = await api<{ item: LedgerItem; outputs: ReviewOutput[] }>(
+      `/api/loops/${encodeURIComponent(item.loopId)}/items/${encodeURIComponent(item.id)}`,
     );
     updateSentChat(fresh);
-    replaceItem({ ...toInboxItem(fresh), detailLoaded: true });
+    replaceItem({ ...toInboxItem(fresh), outputs, detailLoaded: true });
     drawAll();
-  } catch {
+  } catch (error) {
+    swallow("web-ui: refetch inbox item", error);
     void refreshInbox({ silent: true });
   }
 }
 
 async function postAction(item: InboxItem, kind: string, args?: Record<string, unknown>): Promise<InboxItem> {
-  const { item: next } = await api<{ item: LedgerItem }>(actionPath(item, "action"), {
+  const { item: next, outputs } = await api<{ item: LedgerItem; outputs: ReviewOutput[] }>(actionPath(item, "action"), {
     method: "POST",
     body: JSON.stringify({ kind, ...(args ? { args } : {}) }),
   });
   updateSentChat(next);
-  return { ...toInboxItem(next), detailLoaded: true };
+  return { ...toInboxItem(next), outputs, detailLoaded: true };
 }
 
 const persistQueue = new Map<string, Promise<void>>();
@@ -1015,7 +972,7 @@ async function persistDraftNow(itemId: string): Promise<void> {
     drawAll();
   } catch (e) {
     if (isDraftConflict(e)) return explainDraftConflict(item, true);
-    notify(`Couldn't save the draft: ${e instanceof Error ? e.message : e}`);
+    notify(`Couldn't save the draft: ${errChain(e)}`);
   }
 }
 
@@ -1028,7 +985,7 @@ export async function setItemStatus(item: InboxItem, status: "open" | "dismissed
     if (status === "dismissed") showArchiveToast(item);
     return true;
   } catch (e) {
-    notify(`Couldn't update the item: ${e instanceof Error ? e.message : e}`);
+    notify(`Couldn't update the item: ${errChain(e)}`);
     return false;
   } finally {
     acting.delete(item.id);
@@ -1059,21 +1016,24 @@ export async function askAgent(
       if (!sameDraft(effectiveDraft(current), draft)) {
         throw new Error("The draft changed. Review it before continuing.");
       }
-      const { item: next } = await api<{ item: LedgerItem }>(actionPath(item, "followup"), {
-        method: "POST",
-        body: JSON.stringify({
-          message: text,
-          ...options,
-          ...(current.draftAt !== undefined ? { expectedProposalAt: current.draftAt } : {}),
-        }),
-      });
+      const { item: next, outputs } = await api<{ item: LedgerItem; outputs: ReviewOutput[] }>(
+        actionPath(item, "followup"),
+        {
+          method: "POST",
+          body: JSON.stringify({
+            message: text,
+            ...options,
+            ...(current.draftAt !== undefined ? { expectedProposalAt: current.draftAt } : {}),
+          }),
+        },
+      );
       updateSentChat(next);
-      replaceItem({ ...toInboxItem(next), outputs: item.outputs, detailLoaded: true });
+      replaceItem({ ...toInboxItem(next), outputs, detailLoaded: true });
     });
     return true;
   } catch (e) {
     if (isDraftConflict(e)) await refetchItem(item);
-    notify(`The agent couldn't answer: ${e instanceof Error ? e.message : e}`);
+    notify(`The agent couldn't answer: ${errChain(e)}`);
     return false;
   } finally {
     chatting.delete(item.id);
@@ -1095,7 +1055,7 @@ async function setUpSync(loopId?: string): Promise<void> {
     notify("Sync is on. First pass runs within 15 minutes.");
     await refreshInbox({ silent: true });
   } catch (e) {
-    notify(`Couldn't set up sync: ${e instanceof Error ? e.message : e}`);
+    notify(`Couldn't set up sync: ${errChain(e)}`);
   } finally {
     inboxState.syncBusy = false;
     drawAll();
@@ -1112,7 +1072,7 @@ async function syncNow(viewId: string): Promise<void> {
       await api(`/api/crons/${encodeURIComponent(cron.id)}/run`, { method: "POST", body: "{}" });
     notify("Sync kicked off. New items appear as the agent finishes drafting.");
   } catch (e) {
-    notify(`Couldn't start a sync: ${e instanceof Error ? e.message : e}`);
+    notify(`Couldn't start a sync: ${errChain(e)}`);
   } finally {
     inboxState.syncBusy = false;
     drawAll();
@@ -1257,10 +1217,9 @@ function watchEarlier(item: InboxItem, el: Element | undefined): void {
 
 export function contextTpl(item: InboxItem): TemplateResult | typeof nothing {
   const context = (item.context ?? []).map((message, index) => ({ ...message, imageIndex: index }));
-  const rows = item.sourceContextFetched
+  const rows = context.length
     ? context
     : [
-        ...context.filter((m) => !item.slack || m.nearby === true),
         {
           author: item.from,
           authorId: item.slack?.userId ?? (item.source === "slack" ? item.participants?.[0]?.key : undefined),
@@ -1268,8 +1227,6 @@ export function contextTpl(item: InboxItem): TemplateResult | typeof nothing {
           text: item.snippet,
           images: item.images,
           imageIndex: -1,
-          reply: false,
-          nearby: false,
         },
       ];
   const hidden = Math.max(0, rows.length - CONTEXT_TAIL - (revealedContext.get(item.id) ?? 0));
@@ -1285,7 +1242,6 @@ export function contextTpl(item: InboxItem): TemplateResult | typeof nothing {
           </button>`
         : nothing
     }
-    ${item.sourceRefreshError ? html`<div class="inbox-source-notice" role="status">${item.sourceRefreshError}</div>` : nothing}
     ${item.sourceContextPartial ? html`<div class="inbox-source-notice">Showing part of this conversation. Open in Slack for the full history.</div>` : nothing}
     ${rows.slice(hidden).map((m) => {
       const participant = item.source === "slack" ? item.participants?.find((p) => p.key === m.authorId) : undefined;
@@ -1293,12 +1249,11 @@ export function contextTpl(item: InboxItem): TemplateResult | typeof nothing {
       const name = participantName(author) || author;
       const avatarUrl = participant ? participant.avatarUrl : m.avatarUrl;
       return html`
-        <div class="inbox-context-msg ${m.reply ? "inbox-thread-reply" : ""} ${m.nearby ? "inbox-nearby-context" : ""}">
+        <div class="inbox-context-msg">
           ${avatarTpl({ key: m.authorId ?? participantKey(m.author), name, avatarUrl: item.source === "slack" ? avatarUrl : undefined })}
           <div class="inbox-context-body">
             <div class="inbox-context-head">
               <span class="inbox-context-author">${name}</span>
-              ${m.nearby ? html`<span class="inbox-context-at">Nearby in channel</span>` : nothing}
               ${m.at ? html`<span class="inbox-context-at">${relTime(m.at)}</span>` : nothing}
             </div>
             <div class="inbox-context-text">${slackTextTpl(item, m.text)}</div>
@@ -1322,7 +1277,7 @@ export function chatTpl(item: InboxItem, compact = false): TemplateResult {
       source: item.source,
       hasDraft: Boolean(item.draft),
       sent: Boolean(item.sentChat),
-      resolved: Boolean(item.probablyResolved),
+      resolved: item.verdict?.state === "resolved",
     },
     messages: html`${item.thread.map((message) => assistantMessage({ role: message.role, text: message.text }))}`,
     busy,
@@ -1337,6 +1292,7 @@ export function chatTpl(item: InboxItem, compact = false): TemplateResult {
       `inbox:${appState.me?.user ?? "anon"}:${item.loopId}:${item.id}`,
       {
         placeholder: `Ask ${brandName()} for something`,
+        runtimeAccount: "company",
         prepareSubmit: () => {
           const snapshot = {
             draft: effectiveDraft(inboxItemById(item.id) ?? item),
@@ -1458,7 +1414,7 @@ function reactionChipTpl(name: string): TemplateResult {
 function handledStateLabel(item: InboxItem): string {
   if (item.status === "sent") return "Sent";
   if (item.status === "replied") return "Replied";
-  return item.noReplyNeeded ? "No reply needed" : "Dismissed";
+  return "Dismissed";
 }
 
 function itemSideMark(item: InboxItem, handled: boolean): TemplateResult | typeof nothing {
@@ -1491,13 +1447,9 @@ export function handledNoteTpl(item: InboxItem): TemplateResult {
     </div>`;
   }
   const label = `${handledStateLabel(item)} ${item.dismissedAt ? relTime(item.dismissedAt) : ""}`;
-  if (item.noReplyNeeded?.reason)
-    return html`<div class="inbox-handled-note inbox-replied-note">
-      <div class="inbox-handled-line">${icon(X, 13)}<span>${label}</span> ${reopenButtonTpl(item)}</div>
-      <div class="inbox-replied-text">${item.noReplyNeeded.reason}</div>
-    </div>`;
   return html`<div class="inbox-handled-note">
     ${icon(X, 13)}<span>${label}</span>
+    ${item.dismissedReason ? html`<span class="inbox-dismissed-reason">${item.dismissedReason}</span>` : nothing}
     ${reopenButtonTpl(item)}
   </div>`;
 }
@@ -1529,7 +1481,7 @@ async function overrideTriage(item: InboxItem, kind: "prioritize" | "ungroup", a
     upsertItem(await postAction(item, kind, args));
     void refreshInbox({ silent: true });
   } catch (e) {
-    notify(`Couldn't update the item: ${e instanceof Error ? e.message : e}`);
+    notify(`Couldn't update the item: ${errChain(e)}`);
   } finally {
     acting.delete(item.id);
     drawAll();
@@ -1604,7 +1556,7 @@ async function archiveGroup(head: InboxItem): Promise<void> {
     showArchiveToast(head);
     await refreshInbox({ silent: true });
   } catch (e) {
-    notify(`Couldn't archive the group: ${e instanceof Error ? e.message : e}`);
+    notify(`Couldn't archive the group: ${errChain(e)}`);
   } finally {
     acting.delete(head.id);
     drawAll();
@@ -1689,7 +1641,9 @@ function itemRowTpl(surface: InboxSurface, item: InboxItem, groupSize = 1): Temp
               <span class="inbox-item-heading">${heading}</span>
               <span class="inbox-item-sub">${sub}</span>
             </span>
-            <span class="inbox-item-snippet">${slackTextTpl(item, item.snippet, { links: false })}</span>
+            <span class="inbox-item-snippet" title=${item.verdict?.state === "resolved" ? item.verdict.reason : nothing}
+              >${slackTextTpl(item, item.snippet, { links: false })}</span
+            >
           </span>
           <span class="inbox-item-side">
             ${slack ? nothing : participantsTpl(item)} ${priorityMarkTpl(item)} ${itemSideMark(item, handled)}
@@ -1729,9 +1683,6 @@ function itemRowTpl(surface: InboxSurface, item: InboxItem, groupSize = 1): Temp
   `;
 }
 
-const MIGRATION_STATUS = "Moving your Inbox…";
-const MIGRATION_HINT = "Available once your existing Inbox finishes moving";
-
 function syncStatusLabel(cron: InboxSyncCron): string {
   if (!cron.enabled) return "Sync paused";
   return cron.lastFiredAt ? `Synced ${relTime(cron.lastFiredAt)}` : "First sync pending";
@@ -1741,7 +1692,6 @@ function syncActionTpl(opts: {
   label: string;
   busyLabel: string;
   busy: boolean;
-  disabled?: boolean;
   tooltip: string;
   action: () => void;
 }): TemplateResult {
@@ -1749,7 +1699,7 @@ function syncActionTpl(opts: {
     class="btn inbox-sync-action"
     type="button"
     ${tip(opts.tooltip)}
-    ?disabled=${opts.busy || opts.disabled}
+    ?disabled=${opts.busy}
     @click=${opts.action}
   >
     ${icon(RefreshCw, 13)}<span>${opts.busy ? opts.busyLabel : opts.label}</span>
@@ -1763,13 +1713,7 @@ function syncLoops(viewId: string) {
 }
 
 const ASSISTANT_HIDDEN_KEY = "web-ui:inbox-assistant-hidden";
-let assistantHidden = ((): boolean => {
-  try {
-    return localStorage.getItem(ASSISTANT_HIDDEN_KEY) === "1";
-  } catch {
-    return false;
-  }
-})();
+let assistantHidden = storedFlag(ASSISTANT_HIDDEN_KEY);
 
 function assistantToggleTpl(): TemplateResult {
   const label = assistantHidden ? "Show assistant" : "Hide assistant";
@@ -1781,11 +1725,7 @@ function assistantToggleTpl(): TemplateResult {
     ${tip(label)}
     @click=${() => {
       assistantHidden = !assistantHidden;
-      try {
-        localStorage.setItem(ASSISTANT_HIDDEN_KEY, assistantHidden ? "1" : "0");
-      } catch {
-        void 0;
-      }
+      storeFlag(ASSISTANT_HIDDEN_KEY, assistantHidden);
       drawAll();
     }}
   >
@@ -1806,8 +1746,7 @@ function syncLineTpl(surface: InboxSurface): TemplateResult | typeof nothing {
   }
   const loops = syncLoops(surface.viewId);
   const crons = loops.flatMap((loop) => (loop.syncCron ? [loop.syncCron] : []));
-  const moving = inboxState.migrationPending;
-  if (!crons.length && !moving) return nothing;
+  if (!crons.length) return nothing;
   const status =
     crons.length === 1 ? syncStatusLabel(crons[0]!) : `${crons.filter((cron) => cron.enabled).length} syncs on`;
   return html`<span class="inbox-sync-line">
@@ -1815,11 +1754,10 @@ function syncLineTpl(surface: InboxSurface): TemplateResult | typeof nothing {
       label: "Sync",
       busyLabel: "Syncing…",
       busy: inboxState.syncBusy,
-      disabled: moving,
-      tooltip: moving ? MIGRATION_HINT : "Sync now",
+      tooltip: "Sync now",
       action: () => void syncNow(surface.viewId),
     })}
-    <span class="inbox-sync-status" role=${moving ? "status" : nothing}>${moving ? MIGRATION_STATUS : status}</span>
+    <span class="inbox-sync-status">${status}</span>
   </span>`;
 }
 
@@ -1827,17 +1765,14 @@ function surfaceTpl(surface: InboxSurface): TemplateResult {
   const density = surface.density();
   const compact = density !== "full";
   const allOpen = itemsFor(surface.viewId, "open");
-  const resolvedItems = allOpen.filter((item) => item.source !== "gmail" && item.probablyResolved);
-  const openItems = allOpen.filter((item) => item.source === "gmail" || !item.probablyResolved);
-  const selectedLoop = inboxState.selected.find((loop) => loop.id === surface.viewId);
-  const showEmailFilter =
-    surface.viewId === "all" ||
-    surface.viewId === "gmail" ||
-    selectedLoop?.source === "gmail" ||
-    selectedLoop?.sources?.includes("gmail");
-  let emptyMessage = "No messages in this view yet. Sync to check for new messages.";
-  if (showEmailFilter && inboxState.filter === "triaged")
-    emptyMessage = "Nothing is waiting on you. Choose Light filtering or All emails to see more emails.";
+  const resolvedItems = allOpen.filter((item) => item.verdict?.state === "resolved");
+  const openItems = allOpen.filter((item) => item.verdict?.state !== "resolved");
+  const showFilter = surface.viewId !== "sent";
+  let emptyMessage = syncLoops(surface.viewId).some((loop) => loop.syncCron)
+    ? "No messages in this view yet. Sync to check for new messages."
+    : "Nothing here needs your attention.";
+  if (showFilter && inboxState.filter === "triaged")
+    emptyMessage = "Nothing is waiting on you. Choose People or Everything to see more conversations.";
   if (surface.viewId === "sent") emptyMessage = "No sent messages yet. Sent Email and Slack replies will appear here.";
   const handledItems = itemsFor(surface.viewId, "handled");
   const hasMore = !!feedWindows.get(surface.viewId)?.nextCursor;
@@ -1963,16 +1898,16 @@ function surfaceTpl(surface: InboxSurface): TemplateResult {
         ${chips} ${surface.pane ? html`<span class="inbox-toolbar-spacer"></span>${syncLineTpl(surface)}` : nothing}
       </div>
       ${
-        showEmailFilter || hasMore
+        showFilter || hasMore
           ? html`
               <div class="inbox-filter-bar">
                 ${
-                  showEmailFilter
+                  showFilter
                     ? html`<div class="inbox-filter">
-                        <span>Emails</span>
+                        <span>Show</span>
                         ${menuSelect({
                           className: "inbox-email-filter-control",
-                          ariaLabel: "Email filter",
+                          ariaLabel: "Inbox filter",
                           ariaDescription: INBOX_FILTERS.find((filter) => filter.id === inboxState.filter)?.description,
                           value: inboxState.filter,
                           disabled: inboxState.filterBusy || inboxState.loading,
@@ -2008,15 +1943,12 @@ function surfaceTpl(surface: InboxSurface): TemplateResult {
                     <span class="inbox-setup-icon" aria-hidden="true">${loopIcon(loop, 17)}</span>
                     <div class="inbox-setup-copy">
                       <span class="inbox-setup-title">${loop.name}</span
-                      ><span class="inbox-setup-description"
-                        >${inboxState.migrationPending ? MIGRATION_STATUS : "Sync not set up"}</span
-                      >
+                      ><span class="inbox-setup-description">Sync not set up</span>
                     </div>
                     <button
                       class="inbox-setup-action"
                       aria-label=${`Set up ${loop.name}`}
-                      ${inboxState.migrationPending ? tip(MIGRATION_HINT) : nothing}
-                      ?disabled=${inboxState.syncBusy || inboxState.migrationPending}
+                      ?disabled=${inboxState.syncBusy}
                       @click=${() => void setUpSync(loop.id)}
                     >
                       <span>${inboxState.syncBusy ? "Setting up…" : "Set up"}</span>${icon(ChevronRight, 14)}
@@ -2170,8 +2102,6 @@ function drawSurface(surface: InboxSurface): void {
   }
   if (!surface.host.isConnected && surface.pane) return;
   keepingChatLogsPinned(surface.host, () => render(surfaceTpl(surface), surface.host));
-  const selected = inboxState.items.find((item) => item.id === surface.selectedId);
-  if (selected) ensureItemSource(selected);
 }
 
 let fullSurface: InboxSurface | null = null;
@@ -2260,7 +2190,6 @@ function drawFull(): void {
       </div>
     `;
   keepingChatLogsPinned(host, () => render(page, host));
-  if (openItem) ensureItemSource(openItem);
 }
 
 function syncInboxUrl(itemId: string | null, push = false): void {
@@ -2331,7 +2260,6 @@ export function selectInboxView(viewId: string, push = false): void {
 }
 
 export async function renderInbox(): Promise<void> {
-  ensurePolling();
   ensureRealtime();
   drawFull();
   await refreshInbox({ ifStaleMs: 30_000, silent: true });
@@ -2354,7 +2282,6 @@ export function mountInboxPane(opts: {
   surfaces.add(surface);
   opts.host.classList.add("inbox-pane-host");
   opts.onDensityChange(() => drawSurface(surface));
-  ensurePolling();
   ensureRealtime();
   drawSurface(surface);
   void refreshInbox({ ifStaleMs: 30_000, silent: true });

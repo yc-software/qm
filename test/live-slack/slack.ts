@@ -1,4 +1,7 @@
+import { createHmac } from "node:crypto";
 import { WebClient } from "@slack/web-api";
+import { trimTrailingSlashes } from "../../src/util/text.ts";
+import { sleep } from "../../src/util/async.ts";
 
 export interface SlackMessage {
   ts: string;
@@ -13,7 +16,7 @@ export interface SlackMessage {
 }
 
 function apiUrlOf(raw: string): string {
-  const trimmed = raw.replace(/\/+$/, "");
+  const trimmed = trimTrailingSlashes(raw);
   return trimmed.endsWith("/api") ? `${trimmed}/` : `${trimmed}/api/`;
 }
 
@@ -100,6 +103,25 @@ export class SlackClient {
   }
 }
 
-export function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+export function actorTokens(): Map<string, string> {
+  const parsed = JSON.parse(process.env.LIVE_E2E_ACTOR_TOKENS || "{}") as Record<string, string>;
+  return new Map(Object.entries(parsed).map(([name, token]) => [name.toLowerCase(), token]));
+}
+
+export function slackSignatureHeaders(secret: string, body: string): Record<string, string> {
+  const ts = String(Math.floor(Date.now() / 1000));
+  const signature = `v0=${createHmac("sha256", secret).update(`v0:${ts}:${body}`).digest("hex")}`;
+  return { "X-Slack-Request-Timestamp": ts, "X-Slack-Signature": signature };
+}
+
+export function slackEventsUrl(): string {
+  return (
+    process.env.SLACK_EVENTS_TARGET_URL ?? `http://127.0.0.1:${process.env.SLACK_EVENTS_PORT ?? "8182"}/slack/events`
+  );
+}
+
+export function requireEnv(name: string): string {
+  const v = process.env[name];
+  if (!v) throw new Error(`${name} is required`);
+  return v;
 }

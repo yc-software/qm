@@ -6,31 +6,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { createInsecureTestServer } from "../src/api/server.ts";
-import { buildApp } from "./support/build-app.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
+import { testMigratedDatabaseUrl } from "./support/test-database.ts";
 
-const URL = process.env.DATABASE_URL;
-
-test("admin list endpoints accept fractional limit values", { skip: !URL }, async () => {
+test("admin list endpoints accept fractional limit values", async () => {
   const config = testConfig({
     dataDir: mkdtempSync(join(tmpdir(), "admin-paging-")),
-    databaseUrl: URL,
+    databaseUrl: testMigratedDatabaseUrl(),
     adminGrants: "admin-alice:org_admin",
   });
   const built = buildApp(config);
-  const server = createInsecureTestServer(built.app, {
-    admin: built.admin,
-    sessions: built.sessions,
-    auditLog: built.auditLog,
-    errors: built.errors,
-    runs: built.runs,
-    workspace: built.workspace,
-    files: built.files,
-    config: built.config,
-    deliveries: built.deliveries,
-    crons: built.crons,
-  });
+  const server = createInsecureTestServer(built.app, testCore(built));
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
   const headers = { "x-admin-actor": "admin-alice@default-org" };

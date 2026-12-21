@@ -14,6 +14,8 @@ import { createInsecureTestServer } from "../../src/api/server.ts";
 import { parseMemoryProviderConfig } from "../../src/memory/provider-config.ts";
 import { testConfig } from "../support/test-config.ts";
 import { startExtractionStub } from "./support/memorable-extraction-stub.ts";
+import { personalScope } from "../../src/types.ts";
+import { testCore } from "../support/build-app.ts";
 
 const NO_KEY = !process.env.ANTHROPIC_API_KEY;
 const DB = process.env.MEMORABLE_E2E_DB_URL;
@@ -27,7 +29,7 @@ function skipReason(): string | false {
 const SKIP = skipReason();
 
 describe("memorable provider e2e (live Pi + real memorable CLI + Postgres)", { skip: SKIP }, () => {
-  const scope = "personal:U1";
+  const scope = personalScope("U1");
   let stub: Awaited<ReturnType<typeof startExtractionStub>>;
   let server: Server;
   let base: string;
@@ -47,7 +49,6 @@ describe("memorable provider e2e (live Pi + real memorable CLI + Postgres)", { s
       MEMORABLE_HOME: mkdtempSync(join(tmpdir(), "memorable-home-")),
       ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
     };
-    // Consent is the CLI's own act, per scope, exactly as an operator would do it.
     const [cmd, ...args] = CLI!.split(" ");
     execFileSync(cmd!, [...args, "enable", "--scope", scope], {
       env: { ...cliEnv, MEMORABLE_BACKEND: "qm", MEMORABLE_DB_URL: DB },
@@ -67,13 +68,12 @@ describe("memorable provider e2e (live Pi + real memorable CLI + Postgres)", { s
     const built = buildApp(
       testConfig({
         dataDir: mkdtempSync(join(tmpdir(), "memorable-e2e-")),
-        harness: "pi",
         memoryProviderConfig,
         ...(process.env.PI_MODEL ? { modelId: process.env.PI_MODEL } : {}),
         anthropicApiKey: process.env.ANTHROPIC_API_KEY!,
       }),
     );
-    server = createInsecureTestServer(built.app);
+    server = createInsecureTestServer(built.app, testCore(built));
     await new Promise<void>((r) => server.listen(0, r));
     base = `http://localhost:${(server.address() as AddressInfo).port}`;
   });

@@ -25,6 +25,10 @@ export const CONNECTOR_LABELS: Record<string, { name: string; hosts: string }> =
     name: "Dropbox",
     hosts: "Files & folders",
   },
+  microsoft: {
+    name: "Microsoft 365",
+    hosts: "Outlook mail & OneDrive",
+  },
   x: {
     name: "X (Twitter)",
     hosts: "Posts & profile",
@@ -65,7 +69,7 @@ export function connectorLinksIn(text: string, trustedOrigin?: string): Connecto
     if (
       trustedOrigin &&
       parsed.origin === trustedOrigin &&
-      parsed.pathname === "/admin" &&
+      parsed.pathname === "/settings/slack-settings" &&
       parsed.search === "?slack=setup"
     ) {
       if (!out.some((l) => l.provider === "slack-bot")) out.push({ provider: "slack-bot", url });

@@ -61,11 +61,8 @@ type InfraOperation = "render" | "build-image" | "delete-image" | "delete-task-d
 
 export interface HostingProvider {
   id: Target;
-  /** How this target's CLI reaches the deployed core's /v1/deployment-layer endpoint. */
   deploymentLayerTransport: DeploymentLayerTransport;
-  /** Per-target env defaults applied when a service env var is not set explicitly. */
   envDefaults: TargetEnvDefaults;
-  /** Optional `qm infra` operations; targets without managed infra omit this. */
   infra?: Partial<Record<InfraOperation, (ctx: DeployContext) => void | Promise<void>>>;
   upFlags: readonly string[];
   upOptions(ctx: DeployContext, flags: Readonly<Record<string, string | boolean>>, dryRun: boolean): BackendUpOptions;
@@ -75,7 +72,7 @@ export interface HostingProvider {
   validateConfig(config: QmConfig, plugins: readonly ResolvedPlugin[]): Array<{ clause: string; message: string }>;
 }
 
-const stringFlag = (flags: Readonly<Record<string, string | boolean>>, name: string): string | undefined => {
+export const stringFlag = (flags: Readonly<Record<string, string | boolean>>, name: string): string | undefined => {
   const value = flags[name];
   if (value === undefined) return undefined;
   if (typeof value !== "string") throw new CliError(`--${name} needs a value`, { clause: "cli.invocation" });
@@ -177,17 +174,7 @@ const fly: HostingProvider = {
   },
   createBackend: (ctx) => ({
     up: async (opts) => {
-      await flyUp(ctx.config, ctx.configDir, {
-        dryRun: opts.dryRun,
-        configPath: ctx.configPath,
-        ...(opts.buildFrom !== undefined ? { buildFrom: opts.buildFrom } : {}),
-        ...(opts.buildFromPath ? { buildFromPath: opts.buildFromPath } : {}),
-        ...(opts.only ? { only: opts.only } : {}),
-        ...(opts.imageFrom ? { imageFrom: opts.imageFrom } : {}),
-        ...(opts.imageLabel ? { imageLabel: opts.imageLabel } : {}),
-        ...(opts.imageRepoPrefix ? { imageRepoPrefix: opts.imageRepoPrefix } : {}),
-        ...(opts.buildOnly ? { buildOnly: true } : {}),
-      });
+      await flyUp(ctx.config, ctx.configDir, { ...opts, configPath: ctx.configPath });
       if (!opts.dryRun && !opts.buildOnly && (!opts.only || opts.only.includes("core"))) {
         await syncDeploymentLayer({
           config: ctx.config,
@@ -286,18 +273,7 @@ const aws: HostingProvider = {
   createBackend: (ctx) => ({
     up: (opts) =>
       awsUp(ctx.config, ctx.configDir, {
-        dryRun: opts.dryRun,
-        ...(opts.yes !== undefined ? { yes: opts.yes } : {}),
-        ...(opts.buildFrom !== undefined ? { buildFrom: opts.buildFrom } : {}),
-        ...(opts.buildFromPath ? { buildFromPath: opts.buildFromPath } : {}),
-        ...(opts.imageLabel ? { imageLabel: opts.imageLabel } : {}),
-        ...(opts.buildOnly ? { buildOnly: true } : {}),
-        ...(opts.candidate ? { candidate: opts.candidate } : {}),
-        ...(opts.candidateOut ? { candidateOut: opts.candidateOut } : {}),
-        ...(opts.buildConcurrency !== undefined ? { buildConcurrency: opts.buildConcurrency } : {}),
-        ...(opts.restart ? { restart: opts.restart } : {}),
-        ...(opts.inactive ? { inactive: true } : {}),
-        ...(opts.only ? { only: opts.only } : {}),
+        ...opts,
         sandboxDir: ctx.sandboxDir,
         ...(ctx.envFile ? { envFile: ctx.envFile } : {}),
       }),

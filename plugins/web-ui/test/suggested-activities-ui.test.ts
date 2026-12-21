@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { JSDOM } from "jsdom";
-import { createServer } from "vite";
+import { testViteServer } from "./vite-server.ts";
 import type { Agent } from "@earendil-works/pi-agent-core";
 import type { ComposerSurface, ConvCtx } from "../src/conv-types.ts";
 import type { SuggestedActivity } from "../../chassis/src/suggested-activities.ts";
@@ -37,8 +37,7 @@ test("activity selection fills and persists an editable draft without sending or
       assert.ok(String(input).startsWith("/api/runtime-config"), "activity selection must not submit a turn");
       return Response.json({
         scopeId: "personal:tester",
-        approvedHarnesses: ["pi"],
-        modelsByHarness: { pi: ["test-model"] },
+        models: ["test-model"],
         modelCatalog: {
           "test-model": {
             id: "test-model",
@@ -54,8 +53,8 @@ test("activity selection fills and persists an editable draft without sending or
             maxTokens: 1000,
           },
         },
-        effective: { harnessId: "pi", modelId: "test-model" },
-        orgDefault: { harnessId: "pi", modelId: "test-model", revision: 1 },
+        effective: { modelId: "test-model" },
+        orgDefault: { modelId: "test-model", revision: 1 },
         scopeOverride: null,
         upgradeAvailable: false,
         fastModeModelIds: [],
@@ -67,7 +66,7 @@ test("activity selection fills and persists an editable draft without sending or
     descriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
   }
-  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  const vite = await testViteServer();
   let composer: ComposerSurface | undefined;
   try {
     const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
@@ -81,7 +80,7 @@ test("activity selection fills and persists an editable draft without sending or
       prompt: `Draft request ${i}`,
       icon: ["🛠️", "yc", "app", "app"][i]!,
     }));
-    appState.me = { user: "tester", org: "test", suggestedActivities: activities };
+    appState.me = { user: "tester", personalScope: "personal:tester", org: "test", suggestedActivities: activities };
     const host = document.querySelector<HTMLElement>("main")!;
     const agentState = { isStreaming: false, messages: [] };
     const agent = { state: agentState } as unknown as Agent;
@@ -106,7 +105,6 @@ test("activity selection fills and persists an editable draft without sending or
           resolvingApprovals: new Set(),
         },
         activePendingApprovals: () => [],
-        hasUnresolvedApproval: () => false,
         turnRuntime: () => null,
         hasLiveRun: () => false,
         isStopping: () => false,

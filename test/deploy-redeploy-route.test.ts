@@ -5,9 +5,14 @@ import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
 import type { App, RedeployInput } from "../src/api/app.ts";
 import { signRequest } from "../src/auth/source-auth.ts";
+import { mintSignedPayload } from "../src/auth/signed-token.ts";
 import { scopeId } from "../src/types.ts";
+import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
+import { testCore } from "./support/build-app.ts";
 
 const SECRET = "deploy-redeploy-route-secret".repeat(2);
+const PID = "deploy-redeploy-route-portal".repeat(2);
 
 describe("deployment redeploy route", () => {
   let server: Server;
@@ -23,13 +28,14 @@ describe("deployment redeploy route", () => {
         "content-type": "application/json",
         "x-timestamp": String(ts),
         "x-signature": signRequest(SECRET, ts, `POST\n${path}\n${raw}`),
+        "x-portal-identity": await mintSignedPayload({ p: "U1", exp: Date.now() + 60_000 }, PID),
       },
       body: raw,
     });
   };
 
   before(async () => {
-    const deployment = {
+    const publishedApp = {
       id: "dep-1",
       name: "envy",
       ownerScopeId: scopeId("personal", "U1"),
@@ -40,14 +46,19 @@ describe("deployment redeploy route", () => {
       versions: [{ version: 1, createdAt: 1, entrypoint: "x", snapshotDir: "/tmp" }],
     };
     const app = {
-      listDeployments: async () => [deployment],
-      canManageDeployment: async () => true,
+      getApp: async (id: string) => (id === publishedApp.id || id === publishedApp.name ? publishedApp : null),
+      canManageApp: async () => true,
       redeploy: async (_id: string, input: RedeployInput) => {
         received = input;
-        return deployment;
+        return publishedApp;
       },
     } as unknown as App;
-    server = createServer(app, { signingSecret: SECRET });
+    server = createServer(app, {
+      ...testCore(),
+      replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+      signingSecret: SECRET,
+      portalIdentitySecret: PID,
+    });
     await new Promise<void>((resolve) => server.listen(0, resolve));
     base = `http://localhost:${(server.address() as AddressInfo).port}`;
   });
@@ -64,15 +75,17 @@ describe("deployment redeploy route", () => {
       env: { DB_URL: "postgres://one" },
       alwaysOn: false,
     };
-    const response = await post("/v1/deployments/envy/redeploy", body);
+    const response = await post("/v1/apps/envy/redeploy", body);
     assert.equal(response.status, 200);
-    assert.deepEqual(received, body);
-    const { deployment } = (await response.json()) as { deployment: { versions: Record<string, unknown>[] } };
-    assert.deepEqual(Object.keys(deployment.versions[0]!), ["version", "createdAt"], "no snapshot paths or env");
+    assert.deepEqual(received, { ...body, actor: "U1" });
+    const { app: publishedApp } = (await response.json()) as {
+      app: { versions: Record<string, unknown>[] };
+    };
+    assert.deepEqual(Object.keys(publishedApp.versions[0]!), ["version", "createdAt"], "no snapshot paths or env");
   });
 
   it("still requires an entrypoint and files", async () => {
-    assert.equal((await post("/v1/deployments/envy/redeploy", { env: { A: "1" } })).status, 400);
+    assert.equal((await post("/v1/apps/envy/redeploy", { env: { A: "1" } })).status, 400);
   });
 
   it("rejects malformed optional fields", async () => {
@@ -84,7 +97,7 @@ describe("deployment redeploy route", () => {
       { env: ["A=1"] },
       { homeFiles: null },
     ]) {
-      const response = await post("/v1/deployments/envy/redeploy", { ...valid, ...bad });
+      const response = await post("/v1/apps/envy/redeploy", { ...valid, ...bad });
       assert.equal(response.status, 400, JSON.stringify(bad));
     }
   });

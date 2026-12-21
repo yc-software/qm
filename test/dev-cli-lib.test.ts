@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { spawnSync } from "node:child_process";
 import { ensureDeps } from "../scripts/dev/lib/deps.ts";
@@ -35,22 +35,14 @@ import {
   writeHeartbeat,
   writeMeta,
 } from "../scripts/dev/lib/lease.ts";
-import { assembleEnv, completeDevSecuritySecrets } from "../scripts/dev/lib/envctx.ts";
+import { assembleEnv, callerEnvSnapshot, completeDevSecuritySecrets } from "../scripts/dev/lib/envctx.ts";
 import { buildChildSpecs, type SpecInputs } from "../scripts/dev/supervisor/specs.ts";
-import { loadConfig, providerKeysPresent } from "../src/config.ts";
 import type { LeaseInfo } from "../scripts/dev/lib/types.ts";
 
 function tmpStore(): string {
   const store = mkdtempSync(join(tmpdir(), "qm-dev-test-"));
   ensureStore(store);
   return store;
-}
-
-function oauthIdToken(accountId: string): string {
-  const payload = Buffer.from(
-    JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: accountId } }),
-  ).toString("base64url");
-  return `header.${payload}.signature`;
 }
 
 function addSlot(store: string, n: number, extra = ""): void {
@@ -64,12 +56,10 @@ test("slotPorts derive the full port block from the slot number", () => {
   const ports = slotPorts("pool3", 8080);
   assert.deepEqual(ports, {
     core: 8083,
-    web: 8099,
-    admin: 8115,
-    portal: 8131,
-    prodProxy: 8147,
-    slackHealth: 8163,
-    supervisor: 8179,
+    portal: 8115,
+    prodProxy: 8131,
+    slackHealth: 8147,
+    supervisor: 8163,
   });
 });
 
@@ -78,18 +68,19 @@ test("port blocks preserve legacy slots and stay disjoint through the port ceili
     const used = new Set<number>();
     const count = portSlotCount(base);
     for (let num = 1; num <= count; num++) {
-      const ports = Object.values(slotPorts(`pool${num}`, base));
-      for (const [index, port] of ports.entries()) {
+      const ports = slotPorts(`pool${num}`, base);
+      const legacyOffsets = { core: 0, portal: 2, prodProxy: 3, slackHealth: 4, supervisor: 5 };
+      for (const [name, port] of Object.entries(ports)) {
         assert.ok(port > base && port <= 65535);
         assert.ok(!used.has(port), `port ${port} overlaps at slot ${num}`);
         used.add(port);
-        if (num <= 16) assert.equal(port, base + num + index * 16);
+        if (num <= 16) assert.equal(port, base + num + legacyOffsets[name as keyof typeof legacyOffsets] * 16);
       }
     }
     assert.throws(() => slotPorts(`pool${count + 1}`, base), /No valid port block/);
   }
-  assert.equal(portSlotCount(8080), 8207);
-  assert.equal(slotPorts("pool17", 8080).core, 8193);
+  assert.equal(portSlotCount(8080), 9575);
+  assert.equal(slotPorts("pool17", 8080).core, 8177);
 });
 
 test("port allocation rejects malformed slots and invalid base ports", () => {
@@ -136,7 +127,7 @@ test("occupied port blocks are skipped without killing listeners or retaining le
   const previousBase = process.env.DEV_INSTANCE_BASE_PORT;
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as { port: number }).port;
-  process.env.DEV_INSTANCE_BASE_PORT = String(port - 97);
+  process.env.DEV_INSTANCE_BASE_PORT = String(port - 81);
   try {
     assert.equal(await claimSlotPorts("pool1", store), false);
     assert.equal(existsSync(lockDir("pool1", store)), false);
@@ -276,6 +267,26 @@ test("reclaim never touches a lease with a fresh heartbeat and live supervisor",
   rmSync(store, { recursive: true, force: true });
 });
 
+test("reclaim never touches a booting lease whose owner is alive, even from a prior day", () => {
+  const store = tmpStore();
+  claimSlotLock("pool1", store);
+  const lock = lockDir("pool1", store);
+  const worktree = mkdtempSync(join(tmpdir(), "qm-wt-"));
+  const oldEpoch = Math.floor(Date.now() / 1000) - 3 * 86_400;
+  writeMeta(lock, {
+    slot: "pool1",
+    worktree,
+    created_epoch: String(oldEpoch),
+    booting: "1",
+    owner_pid: String(process.pid),
+  });
+  const lease = listLeases(store)[0] as LeaseInfo;
+  assert.equal(leaseStale(lease), false);
+  assert.equal(leaseReclaimReason(lease), null);
+  rmSync(worktree, { recursive: true, force: true });
+  rmSync(store, { recursive: true, force: true });
+});
+
 test("legacy lease (no heartbeat) keeps the not-today age reclaim rule", () => {
   const store = tmpStore();
   claimSlotLock("pool1", store);
@@ -289,7 +300,7 @@ test("legacy lease (no heartbeat) keeps the not-today age reclaim rule", () => {
   rmSync(store, { recursive: true, force: true });
 });
 
-test("env assembly precedence: caller > login shell > dev.env > worktree .env; harness gates", async () => {
+test("env assembly precedence: caller > login shell > dev.env > worktree .env", async () => {
   const worktree = mkdtempSync(join(tmpdir(), "qm-wt-"));
   mkdirSync(join(worktree, ".git"));
   writeFileSync(
@@ -311,63 +322,8 @@ test("env assembly precedence: caller > login shell > dev.env > worktree .env; h
   });
   assert.equal(fromCaller.env.ANTHROPIC_API_KEY, "from-caller");
   assert.equal(fromCaller.env.BOTH, "caller");
-  assert.equal(fromCaller.harness, "pi");
-  assert.equal(fromCaller.env.HARNESS, "pi");
   assert.equal(fromCaller.env.PI_CAPTURE_REQUESTS, "1");
   assert.equal(fromCaller.anthropicKeySource, "your shell export");
-
-  for (const legacy of ["opencode", "codex"]) {
-    const legacyHarness = await assembleEnv({
-      worktree,
-      callerEnv: { ANTHROPIC_API_KEY: "from-caller", HARNESS: legacy },
-      log,
-      probeLoginShell: async () => "",
-    });
-    assert.equal(legacyHarness.harness, "pi");
-    assert.equal(legacyHarness.env.HARNESS, "pi");
-  }
-  const defaultCodexHome = join(worktree, "default-codex");
-  mkdirSync(defaultCodexHome, { recursive: true });
-  const oauthAuth = JSON.stringify({
-    auth_mode: "chatgpt",
-    tokens: {
-      access_token: "access",
-      refresh_token: "refresh",
-      account_id: "account",
-      id_token: oauthIdToken("account"),
-    },
-  });
-  writeFileSync(join(defaultCodexHome, "auth.json"), oauthAuth);
-  chmodSync(join(defaultCodexHome, "auth.json"), 0o600);
-  const implicit = await assembleEnv({
-    worktree,
-    callerEnv: { ANTHROPIC_API_KEY: "from-caller", CODEX_HOME: defaultCodexHome },
-    log,
-    probeLoginShell: async () => "",
-  });
-  assert.equal(implicit.codexAuthSource, "");
-  assert.equal(implicit.env.CODEX_AUTH_FILE, undefined);
-  const oauthAuthFile = join(worktree, "codex-auth.json");
-  writeFileSync(oauthAuthFile, oauthAuth);
-  chmodSync(oauthAuthFile, 0o600);
-  const companyChatGPT = await assembleEnv({
-    worktree,
-    callerEnv: { ANTHROPIC_API_KEY: "from-caller", CODEX_AUTH_FILE: oauthAuthFile },
-    log,
-    probeLoginShell: async () => "",
-  });
-  assert.equal(companyChatGPT.harness, "pi");
-  assert.equal(companyChatGPT.env.CODEX_AUTH_FILE, oauthAuthFile);
-  assert.equal(companyChatGPT.codexAuthSource, oauthAuthFile);
-
-  const claude = await assembleEnv({
-    worktree,
-    callerEnv: { HARNESS: "claude" },
-    log,
-    probeLoginShell: async () => "",
-  });
-  assert.equal(claude.harness, "claude");
-  assert.equal(claude.env.HARNESS, "claude");
 
   const fromLiveEnv = await assembleEnv({
     worktree,
@@ -406,16 +362,18 @@ test("env assembly precedence: caller > login shell > dev.env > worktree .env; h
   writeFileSync(join(worktree, ".env"), "");
   await assert.rejects(
     assembleEnv({ worktree, callerEnv: {}, log, probeLoginShell: async () => "" }),
-    /ANTHROPIC_API_KEY, OPENAI_API_KEY, or a ChatGPT login/,
+    /ANTHROPIC_API_KEY or OPENAI_API_KEY is required/,
   );
   const openaiOnly = await assembleEnv({
     worktree,
-    callerEnv: { OPENAI_API_KEY: "sk-openai" },
+    callerEnv: { OPENAI_API_KEY: "sk-openai", DATABASE_URL: "postgres://dev" },
     log,
     probeLoginShell: async () => "",
   });
-  assert.equal(openaiOnly.harness, "pi");
   assert.equal(openaiOnly.env.MODEL_PROVIDER, "openai");
+  const defaults: Record<string, string> = {};
+  completeDevSecuritySecrets(defaults, "postgres://dev");
+  for (const [key, value] of Object.entries(defaults)) assert.equal(openaiOnly.env[key], value);
   if (prevLive === undefined) delete process.env.QM_DEV_ENV;
   else process.env.QM_DEV_ENV = prevLive;
   rmSync(worktree, { recursive: true, force: true });
@@ -434,42 +392,8 @@ test("dev security secrets are stable, complete, and distinct", () => {
   );
 });
 
-test("harness config is strict and a ChatGPT auth file feeds the company subscription", () => {
-  assert.equal(
-    loadConfig({ HARNESS: "claude", CLAUDE_MODEL: "claude-opus-4-8", CLAUDE_BIN: "/bin/claude" }).claudeModel,
-    "claude-opus-4-8",
-  );
-  assert.equal(loadConfig({ HARNESS: "claude", CLAUDE_BIN: "/bin/claude" }).claudeBinPath, "/bin/claude");
-  const source = mkdtempSync(join(tmpdir(), "qm-codex-config-"));
-  const authFile = join(source, "auth.json");
-  writeFileSync(
-    authFile,
-    JSON.stringify({
-      auth_mode: "chatgpt",
-      tokens: {
-        access_token: "access",
-        refresh_token: "refresh",
-        account_id: "account",
-        id_token: oauthIdToken("account"),
-      },
-    }),
-  );
-  chmodSync(authFile, 0o600);
-  const oauthConfig = loadConfig({ HARNESS: "pi", CODEX_AUTH_FILE: authFile });
-  assert.equal(oauthConfig.codexAuthFile, authFile);
-  assert.equal(providerKeysPresent(oauthConfig).openai, false);
-  assert.equal(providerKeysPresent(oauthConfig).codexOAuth, true);
-  assert.throws(
-    () => loadConfig({ HARNESS: "pi", CODEX_AUTH_FILE: join(source, "missing.json") }),
-    /CODEX_AUTH_FILE is unusable/,
-  );
-  rmSync(source, { recursive: true, force: true });
-  assert.throws(() => loadConfig({ HARNESS: "bogus" }), /use pi or claude/);
-  assert.throws(() => loadConfig({ HARNESS: "PI" }), /use pi or claude/);
-  assert.throws(() => loadConfig({ HARNESS: "opencode" }), /use pi or claude/);
-});
-
 test("envSha is order-independent and value-sensitive", () => {
+  assert.equal(callerEnvSnapshot("demo").DEV_INSTANCE_ORG_ID, "demo");
   assert.equal(envSha({ A: "1", B: "2" }), envSha({ B: "2", A: "1" }));
   assert.notEqual(envSha({ A: "1" }), envSha({ A: "2" }));
 });
@@ -493,16 +417,13 @@ test("supervised children share the selected dev org", () => {
     ports: slotPorts("pool1"),
     baseEnv: {
       DEV_INSTANCE_ORG_ID: "beta",
-      CODEX_AUTH_FILE: "/tmp/codex-auth.json",
       HOME: "/tmp/home",
       CODEX_HOME: "/tmp/home/.codex",
     },
     watch: false,
     webUiBasePath: "/",
     slack: { botToken: "xoxb-test", appToken: "xapp-test" },
-    sessionStore: "memory",
-    runStore: "memory",
-    databaseUrl: "",
+    databaseUrl: "postgres://localhost/qm",
     adminGrantsSeed: "",
     coreSigningSecret: "",
     portalSessionSecret: "secret",
@@ -511,16 +432,10 @@ test("supervised children share the selected dev org", () => {
   };
   const specs = buildChildSpecs(inputs);
   assert.equal(specs.find((spec) => spec.name === "core")!.env.ORG_ID, "beta");
-  assert.equal(specs.find((spec) => spec.name === "core")!.env.CODEX_AUTH_FILE, "/tmp/codex-auth.json");
-  for (const spec of specs.filter((spec) => spec.name !== "core")) {
-    assert.equal(spec.env.CODEX_AUTH_FILE, "");
-    assert.equal(spec.env.HOME, undefined);
-    assert.equal(spec.env.CODEX_HOME, undefined);
-  }
   for (const spec of specs) assert.equal(spec.env.CORE_ORG_ID, "beta");
-  assert.equal(specs.find((spec) => spec.name === "portal")!.env.PORTAL_LOCAL_AUTH_BYPASS, "1");
+  assert.equal(specs.find((spec) => spec.name === "core")!.env.PORTAL_LOCAL_AUTH_BYPASS, "1");
   inputs.baseEnv.PORTAL_LOCAL_AUTH_BYPASS = "0";
-  assert.equal(buildChildSpecs(inputs).find((spec) => spec.name === "portal")!.env.PORTAL_LOCAL_AUTH_BYPASS, "0");
+  assert.equal(buildChildSpecs(inputs).find((spec) => spec.name === "core")!.env.PORTAL_LOCAL_AUTH_BYPASS, "0");
   inputs.baseEnv = {};
   assert.equal(buildChildSpecs(inputs).find((spec) => spec.name === "core")!.env.ORG_ID, "acme");
 });
@@ -532,9 +447,7 @@ test("child specs disable environment Slack tokens when no Slack tokens are supp
     baseEnv: { SLACK_BOT_TOKEN: "inherited-bot", SLACK_APP_TOKEN: "inherited-app" },
     watch: false,
     webUiBasePath: "/",
-    sessionStore: "memory",
-    runStore: "memory",
-    databaseUrl: "",
+    databaseUrl: "postgres://localhost/qm",
     adminGrantsSeed: "",
     coreSigningSecret: "",
     portalSessionSecret: "secret",
@@ -558,11 +471,15 @@ test("child specs disable environment Slack tokens when no Slack tokens are supp
   assert.equal(slackOnly[0]!.env.SLACK_BOT_TOKEN, "xoxb-test");
   assert.equal(slackOnly[0]!.env.DEV_INSTANCE_NO_SLACK, "0");
   assert.equal(slackOnly[0]!.env.PUBLIC_WEB_URL, "");
+  assert.equal(slackOnly[0]!.env.PUBLIC_PORT, undefined);
   inputs.web = true;
+  const withWeb = buildChildSpecs(inputs);
   assert.deepEqual(
-    buildChildSpecs(inputs).map((spec) => spec.name),
-    ["core", "web", "portal"],
+    withWeb.map((spec) => spec.name),
+    ["core"],
   );
+  assert.equal(withWeb[0]!.env.PUBLIC_PORT, String(inputs.ports.portal));
+  assert.deepEqual(withWeb[0]!.health, { kind: "tcp", port: inputs.ports.portal });
 });
 
 test("formatAge renders the bash-compatible shapes", () => {
@@ -582,7 +499,7 @@ test("Slack-only dependency preparation needs no web installation or build", asy
   const worktree = mkdtempSync(join(tmpdir(), "qm-dev-deps-"));
   try {
     mkdirSync(join(worktree, "node_modules/emoji-datasource"), { recursive: true });
-    await ensureDeps(worktree, { web: false, watch: false, webUiBasePath: "/" }, () => {
+    await ensureDeps(worktree, { web: false, webUiBasePath: "/" }, () => {
       assert.fail("Slack-only startup must not install or build web dependencies");
     });
   } finally {

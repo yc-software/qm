@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { JSDOM, VirtualConsole } from "jsdom";
-import { createServer } from "vite";
+import { VirtualConsole } from "jsdom";
+import { browserEnv } from "./browser-env.ts";
+import { until } from "./until.ts";
 import { inboxRuntime } from "./inbox-composer-fixture.ts";
 import type { LedgerItem } from "../src/inbox.ts";
 
@@ -9,46 +10,10 @@ test("Sent opens from a split pane and retains drafts and queued sends after nav
   const domErrors: Error[] = [];
   const virtualConsole = new VirtualConsole();
   virtualConsole.on("jsdomError", (error) => domErrors.push(error));
-  const dom = new JSDOM('<!doctype html><div id="app"></div><main></main><div id="split"></div>', {
-    url: "https://review.example/",
-    virtualConsole,
+  const { dom, vite, close } = await browserEnv({
+    html: '<!doctype html><div id="app"></div><main></main><div id="split"></div>',
+    dom: { url: "https://review.example/", virtualConsole },
   });
-  Object.defineProperty(dom.window, "matchMedia", {
-    value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-  });
-  for (const key of [
-    "window",
-    "document",
-    "location",
-    "history",
-    "localStorage",
-    "navigator",
-    "HTMLElement",
-    "Node",
-    "DOMParser",
-    "CustomEvent",
-    "Event",
-    "customElements",
-  ])
-    Object.defineProperty(globalThis, key, {
-      configurable: true,
-      value: key === "window" ? dom.window : dom.window[key as keyof typeof dom.window],
-    });
-  Object.defineProperty(globalThis, "getComputedStyle", {
-    configurable: true,
-    value: dom.window.getComputedStyle.bind(dom.window),
-  });
-  Object.defineProperty(globalThis, "requestAnimationFrame", {
-    configurable: true,
-    value: (fn: FrameRequestCallback) => setTimeout(() => fn(Date.now()), 0),
-  });
-  Object.defineProperty(globalThis, "cancelAnimationFrame", { configurable: true, value: clearTimeout });
-  const originalFetch = globalThis.fetch;
-  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
-  const waitFor = async (condition: () => boolean): Promise<void> => {
-    for (let i = 0; i < 100 && !condition(); i++) await new Promise((resolve) => setTimeout(resolve, 0));
-    assert.ok(condition());
-  };
   try {
     await vite.ssrLoadModule("/src/shell.ts");
     const inbox = await vite.ssrLoadModule("/src/inbox.ts");
@@ -120,7 +85,7 @@ test("Sent opens from a split pane and retains drafts and queued sends after nav
       }
       return Response.json({});
     };
-    appState.me = { user: "sam", org: "test", permissions: ["inbox"] };
+    appState.me = { user: "sam", personalScope: "personal:sam", org: "test", permissions: ["inbox"] };
     appState.mainEl = document.querySelector("main");
     appState.currentView = "chats";
     splitState.active = true;
@@ -132,9 +97,9 @@ test("Sent opens from a split pane and retains drafts and queued sends after nav
     [...pane.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
       .find((button) => button.textContent!.trim() === "Sent")!
       .click();
-    await waitFor(() => Boolean(pane.querySelector(".inbox-sent-row")));
+    await until(() => Boolean(pane.querySelector(".inbox-sent-row")));
     pane.querySelector<HTMLButtonElement>(".inbox-sent-row")!.click();
-    await waitFor(() => Boolean(document.querySelector("main .inbox-draft-body")));
+    await until(() => Boolean(document.querySelector("main .inbox-draft-body")));
     assert.equal(appState.currentView, "inbox");
     assert.equal(splitState.active, false);
     assert.match(location.pathname, /\/inbox\/message-1$/);
@@ -152,7 +117,7 @@ test("Sent opens from a split pane and retains drafts and queued sends after nav
     const close = (): void => document.querySelector<HTMLButtonElement>(".context-back")!.click();
     editBody("Save without blur");
     close();
-    await waitFor(() => ledger.proposal!.data.body === "Save without blur");
+    await until(() => ledger.proposal!.data.body === "Save without blur");
     assert.equal(sent.selectedSentChat(), null);
     assert.equal(actions.length, 1);
 
@@ -160,14 +125,14 @@ test("Sent opens from a split pane and retains drafts and queued sends after nav
     editBody("Queued save");
     bodyInput().dispatchEvent(new dom.window.Event("blur"));
     inbox.routeInboxHistory("sent");
-    await waitFor(() => ledger.proposal!.data.body === "Queued save");
+    await until(() => ledger.proposal!.data.body === "Queued save");
     assert.equal(actions.length, 2);
 
     await sent.openSentEmail(message, inbox.drawAll);
     editBody("Saving first version");
     holdEdit = true;
     bodyInput().dispatchEvent(new dom.window.Event("blur"));
-    await waitFor(() => Boolean(releaseEdit));
+    await until(() => Boolean(releaseEdit));
     editBody("Send the latest version");
     const recipients = '"Doe, Jane" <jane@example.com>, Alex <alex@example.com>';
     const headers = document.querySelectorAll<HTMLInputElement>(".inbox-draft-headers input");
@@ -182,7 +147,7 @@ test("Sent opens from a split pane and retains drafts and queued sends after nav
     inbox.drawAll();
     holdEdit = false;
     releaseEdit!();
-    await waitFor(() => ledger.state === "actioned");
+    await until(() => ledger.state === "actioned");
     assert.deepEqual(
       actions.map((action) => action.kind),
       ["edit", "edit", "edit", "edit"],
@@ -195,8 +160,6 @@ test("Sent opens from a split pane and retains drafts and queued sends after nav
     inbox.resetInboxState();
     assert.deepEqual(domErrors, []);
   } finally {
-    globalThis.fetch = originalFetch;
-    await vite.close();
-    dom.window.close();
+    await close();
   }
 });

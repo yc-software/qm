@@ -1,5 +1,8 @@
+import { item } from "./item-fixture.ts";
 import { browserEnv } from "./browser-env.ts";
+import { welcomeThreadRef } from "../src/welcome-session.ts";
 import type { Conversation } from "../src/conv-types.ts";
+import type { ActivitySeeds } from "../../chassis/src/suggested-activities.ts";
 import type { CoreContext, CoreSession, TranscriptPage } from "../src/core-bridge.ts";
 
 export interface Harness {
@@ -14,11 +17,14 @@ export interface Harness {
   releaseRemoteSplit: () => void;
   sessionsReady: () => Promise<void>;
   refreshSessions: () => Promise<boolean>;
+  refreshPins: () => Promise<void>;
   boot: () => Promise<void>;
+  openChatSearch: () => void;
   switchView: (view: "chats" | "settings") => void;
   renderList: () => void;
   drawChatsPage: () => void;
   renderChatsPage: () => Promise<void>;
+  renderMeetingsPage: () => Promise<void>;
   appState: { currentView: string };
   sessionsState: { list: Array<{ id: string }>; loaded: boolean; openingKey: string | null };
   visibleConversation: () => Conversation;
@@ -41,15 +47,25 @@ interface HarnessOptions {
   remoteCanvas?: unknown;
   listSessions?: unknown[];
   contexts?: CoreContext[];
-  entries?: unknown[];
+  items?: unknown[];
   savedCanvas?: boolean;
+  meetingsEnabled?: boolean;
   welcome?: boolean;
+  sentWebMessage?: boolean;
+  permissions?: string[];
   connectionReturn?: boolean;
   slackReturn?: "success" | "expired" | "cancelled" | "wrong-account";
   returnWidget?: string;
   returnReplaces?: string;
   openNewChat?: boolean;
 }
+
+export const welcomeSeeds: ActivitySeeds = {
+  activities: [
+    { id: "research", title: "Research a customer", prompt: "Research our biggest customer.", icon: "book" },
+  ],
+  apps: {},
+};
 
 export const SESSION = {
   id: "sess-deep",
@@ -59,8 +75,25 @@ export const SESSION = {
   canContinue: true,
 };
 
+export const settle = async (done: () => boolean): Promise<void> => {
+  for (let i = 0; i < 200 && !done(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+};
+
+export function connectWidget(props: { toolkit?: string; returnKey?: string } = {}): HTMLElement {
+  const widget = Object.assign(document.createElement("qm-onboarding-welcome"), {
+    me: { org: "test", user: "tester" },
+    widget: "apps",
+    setupOnly: true,
+    toolkit: "gmail",
+    returnKey: "reply:1:0:0",
+    ...props,
+  });
+  document.querySelector(".message-stack")!.append(widget);
+  return widget;
+}
+
 export async function harness(opts: HarnessOptions): Promise<Harness> {
-  const session = opts.session ?? SESSION;
+  const session = opts.session ?? (opts.welcome ? { ...SESSION, threadRef: welcomeThreadRef("tester") } : SESSION);
   let transcriptStatus = opts.transcriptStatus;
   const requests: string[] = [];
   const inFlight = new Set<Promise<Response>>();
@@ -138,27 +171,36 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
     if (path === "/me")
       return Response.json({
         user: "tester",
+        personalScope: "personal:tester",
         org: "test",
-        permissions: [],
-        ...(opts.welcome ? { welcomeCohort: "F26" } : {}),
+        permissions: opts.permissions ?? [],
+        chatSurfaces: [
+          { kind: "slack", label: "Slack" },
+          { kind: "partner-chat", label: "Community chat" },
+        ],
+        ...(opts.welcome ? { welcome: welcomeSeeds } : {}),
+        ...(opts.sentWebMessage ? { hasSentWebMessage: true } : {}),
       });
     if (path === "/api/composio/slack/complete")
       return Response.json({ connected: true, user: "Alice", workspace: "Acme" });
     if (path === "/api/composio/slack") return Response.json({ connected: false, workspaceInstalled: true });
+    if (path === "/api/app-pins") return Response.json({ limit: 2, pins: [] });
     if (path.startsWith("/api/composio/connections"))
       return Response.json({ items: connectedItems, nextCursor: null }, { status: connectedStatus });
-    if (path.startsWith("/api/composio/toolkits"))
-      return Response.json({ items: [{ id: "gmail", name: "Gmail", description: "Email" }], nextCursor: null });
+    if (path.startsWith("/api/composio/toolkits")) {
+      const apps = Object.entries({ gmail: "Gmail", granola_mcp: "Granola MCP" }).map(([id, name]) => ({ id, name }));
+      const asked = new URL(path, "http://localhost").searchParams.get("toolkit") ?? "";
+      return Response.json({ items: apps.filter((app) => app.id.startsWith(asked)), nextCursor: null });
+    }
     if (path.startsWith("/api/runtime-config")) {
       if (opts.holdRuntimeConfig) await runtimeHeld;
       return Response.json({
         scopeId: new URL(path, "http://localhost").searchParams.get("scopeId") ?? "personal:tester",
-        approvedHarnesses: [],
-        modelsByHarness: {},
+        models: [],
         modelCatalog: {},
-        orgDefault: { harnessId: "pi", modelId: "m", revision: 1 },
+        orgDefault: { modelId: "m", revision: 1 },
         scopeOverride: null,
-        effective: { harnessId: "pi", modelId: "m" },
+        effective: { modelId: "m" },
         upgradeAvailable: false,
       });
     }
@@ -210,17 +252,19 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
         const seqs = older ? [10, 11] : [80, 81];
         return Response.json({
           session,
-          entries: seqs.map((seq) => ({
-            seq,
-            type: seq % 2 ? "assistant" : "user",
-            createdAt: Date.now(),
-            payload: { text: `Linked QA message ${seq}` },
-          })),
-          earlierEntries: older ? 0 : 80,
+          items: seqs.map((seq) =>
+            item(seq % 2 ? "AgentMessage" : "UserMessage", {
+              seq,
+              createdAt: Date.now(),
+              text: `Linked QA message ${seq}`,
+            }),
+          ),
+          earlierItems: older ? 0 : 80,
         });
       }
-      return Response.json({ session, entries: opts.entries ?? [] });
+      return Response.json({ session, items: opts.items ?? [] });
     }
+    if (path === "/api/meetings") return Response.json({ enabled: Boolean(opts.meetingsEnabled) });
     if (path.startsWith("/api/sessions?")) {
       await sessionsHeld;
       return Response.json(
@@ -234,6 +278,8 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
   const sessions = await vite.ssrLoadModule("/src/sessions.ts");
   const conversations = await vite.ssrLoadModule("/src/conversations.ts");
   const split = await vite.ssrLoadModule("/src/split.ts");
+  const search = await vite.ssrLoadModule("/src/search.ts");
+  const pins = await vite.ssrLoadModule("/src/app-pins.ts");
   return {
     requests,
     setTranscriptStatus: (status) => {
@@ -252,11 +298,14 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
     releaseRemoteSplit,
     sessionsReady: sessions.sessionsReady as () => Promise<void>,
     refreshSessions: sessions.refreshSessions as () => Promise<boolean>,
+    refreshPins: pins.refreshPins as () => Promise<void>,
     boot: shell.boot as () => Promise<void>,
+    openChatSearch: search.openChatSearch as () => void,
     switchView: shell.switchView as Harness["switchView"],
     renderList: sessions.renderList as () => void,
     drawChatsPage: sessions.drawChatsPage as () => void,
     renderChatsPage: sessions.renderChatsPage as () => Promise<void>,
+    renderMeetingsPage: sessions.renderMeetingsPage as () => Promise<void>,
     appState: shell.appState as Harness["appState"],
     sessionsState: sessions.sessionsState as Harness["sessionsState"],
     visibleConversation: () =>
@@ -273,7 +322,7 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
       releaseApprovals();
       releaseRuntimeConfig();
       releaseRemoteSplit();
-      for (let drain = 0; drain < 5 && inFlight.size; drain++) {
+      for (let drain = 0; drain === 0 || (drain < 5 && inFlight.size); drain++) {
         await Promise.allSettled(inFlight);
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
@@ -291,6 +340,7 @@ function sessionPage(all: CoreSession[], params: URLSearchParams) {
     .filter((row) => !row.parentSessionId && Boolean(row.archived) === archived)
     .filter((row) => !params.get("q") || (row.title ?? "").toLowerCase().includes(params.get("q")!.toLowerCase()))
     .filter((row) => !params.get("scope") || row.scopeId === params.get("scope"))
+    .filter((row) => params.get("meeting") !== "1" || Boolean(row.meetingId))
     .filter((row) => params.get("status") !== "waiting" || row.awaitingInput)
     .sort((a, b) => activity(b) - activity(a) || (b.id < a.id ? -1 : 1));
   const pinned = !before && !archived ? rows.filter((row) => row.pinned) : undefined;
@@ -306,5 +356,43 @@ function sessionPage(all: CoreSession[], params: URLSearchParams) {
     sessions,
     ...(pinned ? { pinned, hasArchived: all.some((row) => row.archived) } : {}),
     nextCursor: rows.length > limit && last ? `${activity(last)}.${last.id}` : null,
+  };
+}
+
+export const runtimeConfig = {
+  scopeId: "personal:tester",
+  models: ["test-model"],
+  modelCatalog: {
+    "test-model": {
+      id: "test-model",
+      name: "Test",
+      label: "Test",
+      buttonLabel: "Test",
+      provider: "anthropic",
+      api: "anthropic-messages",
+      reasoning: false,
+      input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 10000,
+      maxTokens: 1000,
+    },
+  },
+  effective: { modelId: "test-model" },
+  orgDefault: { modelId: "test-model", revision: 1 },
+  scopeOverride: null,
+  upgradeAvailable: false,
+};
+
+export function stubMotion(): () => void {
+  Object.defineProperty(window.Element.prototype, "getAnimations", { configurable: true, value: () => [] });
+  Object.defineProperty(window.Element.prototype, "animate", {
+    configurable: true,
+    value: () => ({ cancel() {}, currentTime: 0 }),
+  });
+  const matrixDescriptor = Object.getOwnPropertyDescriptor(globalThis, "DOMMatrix");
+  Object.defineProperty(globalThis, "DOMMatrix", { configurable: true, value: class {} });
+  return () => {
+    if (matrixDescriptor) Object.defineProperty(globalThis, "DOMMatrix", matrixDescriptor);
+    else Reflect.deleteProperty(globalThis, "DOMMatrix");
   };
 }

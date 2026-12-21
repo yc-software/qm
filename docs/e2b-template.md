@@ -45,7 +45,11 @@ The command builds the Dockerfile as the template `qm-base` and prints
 `E2B_TEMPLATE_ID=qm-base` with the template and build identifiers. Set
 `E2B_TEMPLATE_ID` in the core deployment to that name. Sandboxes created from the
 template run as the `user` account with `/home/user/workspace` as the working
-directory, which is what `src/sandbox/e2b-sandbox.ts` assumes.
+directory, which is what `src/sandbox/e2b-sandbox.ts` assumes. They start with
+PostgreSQL 16 and pgvector running on 127.0.0.1:5432 with trust auth, the server
+`scripts/run-pg-tests.mjs` uses when `DATABASE_URL` is unset, and with Playwright's
+Chromium and its system libraries in the default browser cache. `sudo` keeps the proxy
+variables, so `apt-get` works through the egress proxy.
 
 `E2B_TEMPLATE_NAME` renames the template. `E2B_TEMPLATE_CPUS` and
 `E2B_TEMPLATE_MEMORY_MB` set the sandbox shape recorded on the template; E2B's plan
@@ -93,7 +97,7 @@ point and uses E2B's rules only to make that proxy unavoidable:
 - The proxy also writes the egress audit log and checks the turn token; E2B's firewall
   does neither.
 
-Set `E2B_EGRESS_PROXY_URL` to a QM egress proxy reachable on port 443, for example
+Set `EGRESS_PROXY_URL` to a QM egress proxy reachable on port 443, for example
 the `egress-proxy` service (TLS on 443 in front of the proxy's port 48080). Core then
 creates every agent computer with `allowOut: [<proxy host>]` and `denyOut: ["0.0.0.0/0"]`
 and points the computer's proxy settings at it with the turn's token. Without it, core

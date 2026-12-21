@@ -15,7 +15,6 @@ function runCli(args: string[]): { code: number; stderr: string; stdout: string 
   const env = {
     ...process.env,
     SLACK_BOT_TOKEN: "",
-    QM_DEV_WAIT: "0",
     QM_POOL_STORE: join(root, "pool"),
   };
   try {
@@ -48,17 +47,16 @@ for (const args of [
   });
 }
 
-test("'dev --ci down' routes to CI teardown (no pool lease)", () => {
-  const r = runCli(["dev", "--ci", "down"]);
-  assert.equal(r.code, 0);
-  assert.match(r.stdout, /ci instance down|nothing to tear down/);
-});
-
-test("'dev --ci=down' routes to CI teardown (no pool lease)", () => {
-  const r = runCli(["dev", "--ci=down"]);
-  assert.equal(r.code, 0);
-  assert.match(r.stdout, /ci instance down|nothing to tear down/);
-});
+for (const args of [
+  ["dev", "--ci", "down"],
+  ["dev", "--ci=down"],
+]) {
+  test(`'${args.join(" ")}' routes to CI teardown (no pool lease)`, () => {
+    const r = runCli(args);
+    assert.equal(r.code, 0);
+    assert.match(r.stdout, /ci instance down|nothing to tear down/);
+  });
+}
 
 test("CI startup builds the connector SDK and stops before spawning services if the build fails", (t) => {
   const root = mkdtempSync(join(tmpdir(), "qm-ci-build-"));
@@ -84,6 +82,8 @@ test("CI startup builds the connector SDK and stops before spawning services if 
           SLACK_APP_TOKEN: "xapp-test",
           ANTHROPIC_API_KEY: "test",
           CORE_SIGNING_SECRET: "test",
+          CONNECTOR_SECRET_KEY: "test",
+          DATABASE_URL: "postgres://localhost/test",
           CI_INSTANCE_READY_TIMEOUT: "1",
         },
       }),

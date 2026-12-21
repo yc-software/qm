@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { calculateCost } from "@earendil-works/pi-ai";
-import { zeroUsage } from "../src/harness/replay.ts";
 import { zstdDecompressSync } from "node:zlib";
-import { buildModelRuntime, piUsageToCallUsage, wantsFastMode } from "../src/harness/pi-harness.ts";
-import { getRequiredModel, modelSupportedByHarness, resolveModel } from "../src/model/pi-models.ts";
+import { getRequiredModel, modelSupported, resolveModel } from "../src/model/pi-models.ts";
 import { resolveIndividualAuthRouting } from "../src/core/individual-auth-routing.ts";
+import { zeroUsage, buildModelRuntime, piUsageToCallUsage, wantsFastMode } from "../src/model/model-runtime.ts";
 
 for (const [baseId, shortCost, longCost] of [
   ["gpt-6-astra", 0.3, 6.35],
   ["gpt-6.1-sol", 0.055, 1.26],
+  ["gpt-6.2-sol", 0.055, 1.26],
+  ["gpt-6.2-astra", 0.22, 5.04],
 ] as const) {
   const id = `${baseId}-ultrafast`;
 
@@ -18,8 +19,7 @@ for (const [baseId, shortCost, longCost] of [
     assert.equal(model.provider, "openai");
     assert.equal(model.api, "openai-responses");
     assert.equal(wantsFastMode(true, id), false);
-    assert.equal(modelSupportedByHarness(id, "pi"), true);
-    assert.equal(modelSupportedByHarness(id, "claude"), false);
+    assert.equal(modelSupported(id), true);
     assert.equal(resolveModel(`codex/${id}`), undefined);
     for (const tokens of [
       { input: 10_000, output: 2_000, cacheRead: 50_000, cacheWrite: 4_000 },
@@ -91,3 +91,35 @@ for (const [baseId, shortCost, longCost] of [
     });
   }
 }
+
+test("an Ultrafast request served on another tier is charged what Pi charges the base model on that tier", async (t) => {
+  const runtime = await buildModelRuntime({ openai: "test-key" });
+  const originalFetch = globalThis.fetch;
+  t.after(() => (globalThis.fetch = originalFetch));
+  const tokens = { input_tokens: 12_000, output_tokens: 3_000, total_tokens: 15_000 };
+  for (const servedTier of ["flex", "priority", "default"]) {
+    globalThis.fetch = (async () => {
+      const response = { id: "resp_1", status: "completed", service_tier: servedTier, output: [], usage: tokens };
+      const body = [
+        { type: "response.created", response: { ...response, status: "in_progress" } },
+        { type: "response.completed", response },
+      ]
+        .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+        .join("");
+      return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+    }) as typeof fetch;
+    const stream = (id: string) =>
+      runtime
+        .stream(
+          getRequiredModel(id),
+          { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+          { transport: "sse", maxRetries: 0 },
+        )
+        .result();
+    const base = await stream("gpt-6-astra");
+    const ultrafast = await stream("gpt-6-astra-ultrafast");
+    const charged = piUsageToCallUsage(ultrafast.usage, getRequiredModel("gpt-6-astra-ultrafast"), false, servedTier)!;
+    assert.ok(base.usage.cost.total > 0);
+    assert.ok(Math.abs(charged.costUsd - base.usage.cost.total) < 1e-9, `${servedTier}: ${charged.costUsd}`);
+  }
+});

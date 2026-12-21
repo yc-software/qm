@@ -3,28 +3,7 @@ import { preserveTranscriptScroll } from "./transcript-viewport";
 import { swallow, swallowAs } from "../../chassis/src/errors.ts";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
-import {
-  Archive,
-  ArrowUpLeft,
-  Binoculars,
-  Bot,
-  Target,
-  Box,
-  Brain,
-  Clock3,
-  ChevronDown,
-  Columns2,
-  Cog,
-  Files,
-  KeyRound,
-  Link,
-  Maximize2,
-  Rocket,
-  Rows2,
-  Shrink,
-  X,
-  type IconNode,
-} from "lucide";
+import { Archive, ArrowUpLeft, ChevronDown, Columns2, Eraser, Link, Maximize2, Rows2, Shrink, X } from "lucide";
 import {
   createDockview,
   type DockviewApi,
@@ -55,12 +34,15 @@ import {
   type SplitEdge,
 } from "./split-layout";
 import { SplitDropPreview } from "./split-drop-preview";
-import { paneKindByKey, paneKindEntry } from "./pane-kinds";
+import { paneKindEntry } from "./pane-kinds";
 import { focusComposerOnPaneClick, focusPaneComposer, preservingFocus } from "./pane-focus";
-import { attachTooltip, tip } from "./tooltip";
-import { workingWave } from "./ui";
+import { tip } from "./tooltip";
+import { personaName, sessionPersonaChip } from "./personas";
+import { botDetailsShown, isMainChat, sessionBot, type RailBot } from "./bot-details";
+import { BotChip } from "./bot-header";
+import { fireAndForgetMark } from "./fire-and-forget";
 import { icon } from "./icons";
-import { contextsState, scopeTitle } from "./contexts";
+import { contextScope, contextsState, scopeCrumb } from "./contexts";
 import type { DensityTier } from "./density";
 import { appState } from "./shell-state";
 import { renderSidebarTop, switchView, syncDocumentTitle, syncUrlFromState } from "./shell";
@@ -81,10 +63,13 @@ import {
   sessionsState,
   sessionTitle,
   archiveSessionById,
-  syncWorkingPulse,
+  clearMainChatById,
+  workingMark,
+  backgroundIcons,
 } from "./sessions";
-import { conversationBackground, rowIndicators, type RowIndicators } from "./session-list";
-import { scopeToolCount, setScopedSession, type SessionTool } from "./session-scope";
+import { conversationBackground, type RowIndicators } from "./session-list";
+import { onPaneHeaderExtrasChange, paneHeaderExtra, paneHeaderExtraKey } from "./pane-header-extras";
+import { membersButtonTpl, onChatMembersChange } from "./members";
 import {
   fetchTranscript,
   fetchUiState,
@@ -93,7 +78,7 @@ import {
   type CoreSession,
   type UiStateRecord,
 } from "./core-bridge";
-import { isPhone, onPhoneChange } from "./viewport";
+import { isCompactLayout, onPhoneChange } from "./viewport";
 
 export const splitState = {
   active: false,
@@ -210,6 +195,7 @@ function buildDock(): DockviewApi {
     disableTabsOverflowList: true,
     createComponent: () => new PaneContent(),
     createTabComponent: () => new PaneTab(),
+    createLeftHeaderActionComponent: () => new BotChip(paneBot),
     createRightHeaderActionComponent: () => new GroupActions(),
     createPrefixHeaderActionComponent: () => new StripDrop(),
     singleTabMode: "fullwidth",
@@ -264,7 +250,7 @@ function buildDock(): DockviewApi {
   });
   api.onDidActivePanelChange((e) => {
     splitState.focusedId = e.panel?.id ?? null;
-    syncDocumentTitle();
+    renderSidebarTop();
     if (e.panel) focusPaneComposer(paneContents.get(e.panel.id)?.element);
   });
   api.onDidMaximizedGroupChange(() => {
@@ -302,6 +288,7 @@ function disposeDock(): void {
   paneContents.clear();
   paneTabs.clear();
   groupActions.clear();
+  BotChip.groups.clear();
   stripDrops.clear();
   toastEl = null;
 }
@@ -322,14 +309,11 @@ function ensureCanvas(): boolean {
   const seed = pendingSeed;
   pendingSeed = null;
   try {
-    if (lastLayout) {
-      dockApi.fromJSON(lastLayout);
-    } else if (seed?.kind === "v2") {
-      dockApi.fromJSON(seed.layout);
-    } else if (seed?.kind === "v1") {
-      seedFromV1(dockApi, seed.seeds);
-    }
-  } catch {
+    if (lastLayout) dockApi.fromJSON(lastLayout);
+    else if (seed?.kind === "v2") dockApi.fromJSON(seed.layout);
+    else if (seed?.kind === "v1") seedFromV1(dockApi, seed.seeds);
+  } catch (e) {
+    swallow("web-ui: restore split layout", e);
     disposeDock();
     canvasHost.replaceChildren();
     lastLayout = null;
@@ -439,7 +423,7 @@ export function exitSplitIfActive(): void {
 function adoptPersisted(raw: unknown): void {
   if (!raw || typeof raw !== "object") return;
 
-  if (isPhone()) {
+  if (isCompactLayout()) {
     if (typeof (raw as { updatedAt?: unknown }).updatedAt === "number")
       persistedUpdatedAt = (raw as { updatedAt: number }).updatedAt;
     pendingSeed = null;
@@ -503,7 +487,7 @@ export function restoredCanvasNeedsSessionList(): boolean {
 }
 
 export function mountRestoredCanvas(restoreOnly = false): boolean {
-  if (isPhone() || (restoreOnly && !splitState.active)) return false;
+  if (isCompactLayout() || (restoreOnly && !splitState.active)) return false;
   splitState.active = true;
   if (!ensureCanvas() || !dockApi) return false;
   if (dockApi.panels.length === 0) addPane({});
@@ -524,7 +508,6 @@ export function sessionInCanvas(sessionId: string): boolean {
   return splitState.active && paneShowing(sessionId) !== null;
 }
 
-/** Close any pane (and, outside the canvas, the main view) showing this session. */
 export function closeSessionSurfaces(sessionId: string): boolean {
   if (!sessionId) return false;
   if (splitState.active && dockApi) {
@@ -692,24 +675,27 @@ export function canvasToast(msg: string): void {
   drawToast();
 }
 
+function floatingToastLayer(): HTMLElement {
+  let layer = document.querySelector<HTMLElement>(".split-toast-layer.floating");
+  if (!layer) {
+    layer = document.createElement("div");
+    layer.className = "split-toast-layer floating";
+    document.body.appendChild(layer);
+  }
+  return layer;
+}
+
 function drawToast(): void {
-  if (!toastEl) return;
-  render(toastMsg ? html`<div class="split-toast" role="status">${toastMsg}</div>` : nothing, toastEl);
+  const host = toastEl?.offsetParent ? toastEl : floatingToastLayer();
+  for (const layer of [toastEl, document.querySelector<HTMLElement>(".split-toast-layer.floating")])
+    if (layer && layer !== host) render(nothing, layer);
+  render(toastMsg ? html`<div class="split-toast" role="status">${toastMsg}</div>` : nothing, host);
 }
 
 export function beginSessionDrag(s: CoreSession): void {
   if (!s.id) return;
   const sessionId = s.id;
   beginPaneDrag(sessionTarget(sessionId, s.threadRef));
-}
-
-export function beginPaneKindDrag(paramsKey: string, id: string): void {
-  const kind = paneKindByKey(paramsKey);
-  if (!kind) return;
-  beginPaneDrag({
-    params: { [kind.paramsKey]: id },
-    existing: () => dockApi?.panels.find((p) => panelParams(p)[kind.paramsKey] === id) ?? null,
-  });
 }
 
 function beginPaneDrag(drag: PaneDrag): void {
@@ -726,7 +712,6 @@ function refreshPaneDrag(): void {
   syncAllZones();
 }
 
-// really add one (not already on the canvas, below the pane ceiling).
 function stripJoinable(drag = paneDrag): boolean {
   return Boolean(drag && !drag.existing() && (dockApi?.panels.length ?? 0) < MAX_PANES);
 }
@@ -736,8 +721,7 @@ function drawStripDrops(): void {
 }
 
 export function endPaneDrag(): void {
-  dropPreview?.dispose();
-  dropPreview = null;
+  dropPreview?.hide();
   if (!paneDrag) return;
   paneDrag = null;
   canvasHost?.classList.remove("session-dragging");
@@ -833,10 +817,17 @@ function computeHeaderSignature(): string {
       const parent = session?.parentSessionId
         ? sessionsState.list.find((row) => row.id === session.parentSessionId)
         : undefined;
-      return `${p.id}|${session?.id ?? ""}|${paneCrumb(p) ?? ""}|${paneTitle(p)}|${paneIsWorking(p)}|${paneAwaitsInput(p)}|${paneBackground(p)?.label ?? ""}|${paneKindBadge(p)}|${session?.parentSessionId ?? ""}|${parent?.title ?? ""}`;
+      return `${p.id}|${session?.id ?? ""}|${paneCrumb(p) ?? ""}|${paneTitle(p)}|${paneIsWorking(p)}|${paneBackground(p)?.label ?? ""}|${paneKindBadge(p)}|${session?.parentSessionId ?? ""}|${parent?.title ?? ""}|${session?.personaId ? personaName(session.personaId) : ""}|${session?.fireAndForget ? "fire" : ""}|${paneHeaderExtraKey(session?.id)}|${paneBot(p)?.name ?? ""}`;
     })
+    .concat(botDetailsShown() ? "details" : "")
     .join("~");
 }
+
+onPaneHeaderExtrasChange(() => notifyPanesChanged());
+onChatMembersChange((left) => {
+  if (left) closePanels(dockApi?.panels.filter((panel) => panelParams(panel).sessionId === left) ?? []);
+  for (const actions of groupActions) actions.draw();
+});
 
 export function notifyPanesChanged(): void {
   if (!splitState.active || !dockApi) return;
@@ -874,11 +865,24 @@ export function focusedPaneSession(): CoreSession | undefined {
   return panel ? paneSession(panel) : undefined;
 }
 
+function headerSession(panel: IDockviewPanel): CoreSession | undefined {
+  const params = panelParams(panel);
+  const opening = sessionsState.openingKey;
+  if (params.sessionId || !opening || dockApi?.panels.length !== 1 || paneKindEntry(params)) return paneSession(panel);
+  return sessionsState.list.find((s) => s.id === opening);
+}
+
+function paneBot(panel: IDockviewPanel | null): RailBot | undefined {
+  if (!panel || dockApi?.panels.length !== 1 || paneKindEntry(panelParams(panel))) return undefined;
+  const session = headerSession(panel);
+  return session && !paneHeaderExtraKey(session.id) ? sessionBot(session) : undefined;
+}
+
 function paneTitle(panel: IDockviewPanel): string {
   const params = panelParams(panel);
   const entry = paneKindEntry(params);
   if (entry) return entry.kind.title(entry.id);
-  const session = paneSession(panel);
+  const session = headerSession(panel);
   if (session) return sessionTitle(session);
   return params.sessionId ? "Conversation" : "New session";
 }
@@ -889,38 +893,15 @@ function paneKindBadge(panel: IDockviewPanel): number {
 }
 
 function paneScopeId(panel: IDockviewPanel): string | null {
-  return paneSession(panel)?.scopeId || panelParams(panel).scopeId || null;
+  const session = paneSession(panel);
+  return session?.scopeId || panelParams(panel).scopeId || null;
 }
 
 function paneCrumb(panel: IDockviewPanel): string | null {
-  const scope = paneScopeId(panel);
-  if (!scope || scope.startsWith("personal:")) return null;
-  const context = contextsState.list.find((c) => c.scopeId === scope);
-  return scopeTitle(scope, context?.name ?? null);
-}
-
-const PANE_TOOLS: { tool: SessionTool; glyph: IconNode; label: string }[] = [
-  { tool: "crons", glyph: Clock3, label: "Crons" },
-  { tool: "apps", glyph: Rocket, label: "Apps" },
-  { tool: "files", glyph: Files, label: "Files" },
-  { tool: "skills", glyph: Box, label: "Skills" },
-  { tool: "memory", glyph: Brain, label: "Memory" },
-  { tool: "keychain", glyph: KeyRound, label: "Your keychain" },
-];
-
-function openPaneTool(panel: IDockviewPanel, tool: SessionTool): void {
-  const params = panelParams(panel);
   const session = paneSession(panel);
-  const scope = paneScopeId(panel) ?? "";
-  setScopedSession({
-    scopeId: scope,
-    sessionId: params.sessionId ?? session?.id ?? null,
-    threadRef: params.threadRef ?? null,
-    title: session?.title?.trim() || "New chat",
-    crumb: paneCrumb(panel),
-  });
-  if (scope && (tool === "crons" || tool === "files" || tool === "apps")) contextsState.selected = scope;
-  switchView(tool === "apps" ? "deploys" : tool);
+  const scope = session ? contextScope(session) : paneScopeId(panel);
+  const context = contextsState.list.find((c) => c.scopeId === scope);
+  return scopeCrumb(scope, context?.name ?? null);
 }
 
 function paneIsWorking(panel: IDockviewPanel): boolean {
@@ -928,11 +909,6 @@ function paneIsWorking(panel: IDockviewPanel): boolean {
   const agent = conv?.state.agent;
   if (agent?.state.isStreaming || (conv && conv.state.pendingSend !== null)) return true;
   return Boolean(paneSession(panel)?.working);
-}
-
-function paneAwaitsInput(panel: IDockviewPanel): boolean {
-  const session = paneSession(panel);
-  return session ? rowIndicators(session, null).awaiting : false;
 }
 
 function paneBackground(panel: IDockviewPanel): RowIndicators["background"] {
@@ -994,10 +970,6 @@ class PaneContent implements IContentRenderer {
     this.visible = p.api.isVisible;
     this.params = (p.params ?? {}) as PaneParams;
     this.element.dataset.paneId = this.panelId;
-    attachTooltip(this.element, (target) => {
-      const panel = dockApi?.getPanel(this.panelId);
-      return panel && target.closest(".split-canvas.single-pane") ? paneTitle(panel) : "";
-    });
     focusComposerOnPaneClick(this.element, () => p.api.isActive);
     paneContents.set(this.panelId, this);
     this.resize.observe(this.element);
@@ -1066,7 +1038,7 @@ class PaneContent implements IContentRenderer {
       session = sessionsState.list.find((s) => s.id === wanted);
     }
     if (!session) {
-      const page = await fetchTranscript(wanted, { tailTurns: TAIL_TURNS }).catch(() => null);
+      const page = await fetchTranscript(wanted, { tailTurns: TAIL_TURNS }).catch(swallowAs("web-ui: open pane", null));
       if (this.disposed || !isCurrent()) return;
       session = page?.session;
       if (!session) {
@@ -1106,13 +1078,15 @@ class PaneContent implements IContentRenderer {
 
 function sessionParent(sessionId: string): CoreSession | undefined {
   const parentId = sessionsState.list.find((row) => row.id === sessionId)?.parentSessionId;
-  return parentId ? sessionsState.list.find((row) => row.id === parentId) : undefined;
+  const parent = parentId ? sessionsState.list.find((row) => row.id === parentId) : undefined;
+  return parent && isMainChat(parent) ? undefined : parent;
 }
 
 type SessionAction = { label: string; aria?: string; glyph: Parameters<typeof icon>[0]; cls?: string; run: () => void };
 
 function sessionActionItems(sessionId: string, panelId: string): SessionAction[] {
   const parent = sessionParent(sessionId);
+  const session = sessionsState.list.find((row) => row.id === sessionId);
   const items: SessionAction[] = [];
   if (parent) {
     items.push({
@@ -1134,29 +1108,40 @@ function sessionActionItems(sessionId: string, panelId: string): SessionAction[]
         void openSessionShare(sessionId);
       },
     },
-    {
-      label: "Archive session",
-      glyph: Archive,
-      cls: "split-tab-archive",
-      run: () => {
-        archiveSessionById(sessionId);
-      },
-    },
+    session && isMainChat(session)
+      ? {
+          label: "Clear chat",
+          glyph: Eraser,
+          cls: "split-tab-clear",
+          run: () => {
+            void clearMainChatById(sessionId);
+          },
+        }
+      : {
+          label: "Archive session",
+          glyph: Archive,
+          cls: "split-tab-archive",
+          run: () => {
+            archiveSessionById(sessionId);
+          },
+        },
   );
   return items;
 }
 
 function sessionActions(sessionId: string, panelId: string, cls: string): TemplateResult {
+  const header = cls === "split-group-session-action";
+  const base = header ? ["session-tool"] : ["icon-btn", "subtle"];
   return html`${sessionActionItems(sessionId, panelId).map(
     (a) =>
       html`<button
         type="button"
-        class=${["icon-btn", "subtle", cls, a.cls].filter(Boolean).join(" ")}
+        class=${[...base, cls, a.cls].filter(Boolean).join(" ")}
         ${tip(a.label)}
         aria-label=${a.aria ?? a.label}
         @click=${a.run}
       >
-        ${icon(a.glyph, 13)}
+        ${icon(a.glyph, header ? 15 : 13)}
       </button>`,
   )}`;
 }
@@ -1209,7 +1194,6 @@ class PaneTab implements ITabRenderer {
     if (entry) {
       const title = entry.kind.title(entry.id);
       const count = entry.kind.badge(entry.id);
-      this.element.title = dockApi?.panels.length === 1 ? title : "";
       render(
         html`
           <span class="pane-kind-glyph">${icon(entry.kind.glyph, 12)}</span>
@@ -1241,28 +1225,14 @@ class PaneTab implements ITabRenderer {
     const title = paneTitle(panel);
     const crumb = paneCrumb(panel);
     const working = paneIsWorking(panel);
-    const awaiting = paneAwaitsInput(panel);
     const background = paneBackground(panel);
     const sessionId = panelParams(panel).sessionId ?? paneSession(panel)?.id;
     const parent = sessionId ? sessionParent(sessionId) : undefined;
-    attachTooltip(this.element, (target) =>
-      target.closest(".split-canvas.single-pane")
-        ? [crumb, parent ? sessionTitle(parent) : null, title].filter(Boolean).join(" / ")
-        : "",
-    );
+    const shown = headerSession(panel);
+    const named = !(shown && paneBot(panel) && isMainChat(shown));
     render(
       html`
-        ${working ? html`<span class="working-mark" ${ref(syncWorkingPulse)}>${workingWave()}</span>` : nothing}
-        ${awaiting ? html`<span class="awaiting-dot" aria-label="Waiting for your reply"></span>` : nothing}
-        ${
-          background
-            ? html`<span class="bg-chip" aria-label=${background.label} ${tip(background.label)}
-                >${background.jobs > 0 ? icon(Cog, 11) : nothing}${
-                  background.watches > 0 ? icon(Binoculars, 11) : nothing
-                }${background.crons > 0 ? icon(Clock3, 11) : nothing}${background.subagents > 0 ? icon(Bot, 11) : nothing}${background.goal ? icon(Target, 11) : nothing}</span
-              >`
-            : nothing
-        }
+        ${working ? workingMark() : nothing}
         ${
           crumb
             ? html`<span class="split-pane-crumb">${crumb}</span><span class="split-pane-crumb-sep">/</span>`
@@ -1282,11 +1252,21 @@ class PaneTab implements ITabRenderer {
                     void openSession(parent);
                   }}
                 >
-                  ${sessionTitle(parent)}</button
+                  <span class="split-pane-parent-icon">${icon(ArrowUpLeft, 13)}</span
+                  ><span class="split-pane-parent-label">${sessionTitle(parent)}</span></button
                 ><span class="split-pane-crumb-sep">/</span>`
             : nothing
         }
-        <span class="split-pane-title-text" dir="auto">${title}</span>
+        ${named ? html`<span class="split-pane-title-text" dir="auto">${title}</span>` : nothing}
+        ${paneHeaderExtra(paneSession(panel)?.id) ?? (paneBot(panel) ? nothing : sessionPersonaChip(paneSession(panel)))}
+        ${paneSession(panel)?.fireAndForget ? fireAndForgetMark() : nothing}
+        ${
+          background
+            ? html`<span class="bg-chip" aria-label=${background.label} ${tip(background.label)}
+                >${backgroundIcons(background)}</span
+              >`
+            : nothing
+        }
         ${
           this.inStrip
             ? html`<span class="split-tab-actions">
@@ -1334,10 +1314,6 @@ class PaneTab implements ITabRenderer {
   }
 }
 
-// The strip highlight needs a target behind it: with full-width single tabs dockview's
-// header space is zero-width and a tab only accepts its outer reorder edges, so an
-// external session drag has nothing real to land on. Dockview owns this element's
-// lifecycle, so the zone is mounted and torn down with its group.
 class StripDrop implements IHeaderActionsRenderer {
   readonly element: HTMLElement;
   private group: IDockviewGroupPanel | null = null;
@@ -1433,13 +1409,8 @@ class GroupActions implements IHeaderActionsRenderer {
     const sessionId =
       panel && !paneKindEntry(panelParams(panel)) ? (panelParams(panel).sessionId ?? paneSession(panel)?.id) : null;
     const maximized = props.api.isMaximized();
+    BotChip.groups.get(props.group.id)?.draw(panel);
     if (single) this.menuOpen = false;
-    const runTool = (tool: SessionTool): void => {
-      this.menuOpen = false;
-      const p = activePanel();
-      this.draw();
-      if (p) openPaneTool(p, tool);
-    };
     const closeMenu = (): void => {
       this.menuOpen = false;
       this.draw();
@@ -1483,25 +1454,6 @@ class GroupActions implements IHeaderActionsRenderer {
                 >${maximized ? "Restore split view (Esc)" : "Expand pane"}</span
               >
             </button>
-            ${
-              single
-                ? nothing
-                : html`
-                    <div class="split-tools-menu-sep" role="separator"></div>
-                    ${PANE_TOOLS.map(
-                      (t) => html`
-                        <button
-                          class="session-menu-option"
-                          type="button"
-                          role="menuitem"
-                          @click=${() => runTool(t.tool)}
-                        >
-                          ${icon(t.glyph, 15)}<span>${t.label}</span>
-                        </button>
-                      `,
-                    )}
-                  `
-            }
           </div>
         `
       : nothing;
@@ -1564,29 +1516,17 @@ class GroupActions implements IHeaderActionsRenderer {
             )}
           </div>`
         : nothing;
+    this.element.classList.toggle("menu-open", this.menuOpen || tabMenuTpl !== nothing);
     render(
       html`${
         single
-          ? html`<span class="split-single-tools">
-              ${PANE_TOOLS.map((t) => {
-                const count = scope ? scopeToolCount(t.tool, scope, () => this.draw()) : null;
-                return html`<button
-                  class="session-tool"
-                  type="button"
-                  aria-label=${t.label}
-                  ${tip(t.label)}
-                  @click=${() => runTool(t.tool)}
-                >
-                  ${icon(t.glyph, 15)}${count ? html`<span class="session-tool-count">${count}</span>` : nothing}
-                </button>`;
-              })}
-            </span>`
+          ? nothing
           : html`<span class="split-tools">
               <button
                 class="icon-btn subtle split-tools-btn ${this.menuOpen ? "active" : ""}"
                 type="button"
-                ${tip("Pane layout and tools")}
-                aria-label="Pane layout and tools"
+                ${tip("Pane layout")}
+                aria-label="Pane layout"
                 aria-haspopup="menu"
                 aria-expanded=${this.menuOpen ? "true" : "false"}
                 @click=${() => {
@@ -1599,6 +1539,11 @@ class GroupActions implements IHeaderActionsRenderer {
               </button>
               ${menu}
             </span>`
+      }
+      ${
+        panel && !paneKindEntry(panelParams(panel)) && !paneHeaderExtraKey(sessionId ?? undefined)
+          ? membersButtonTpl(scope, { sessionId: sessionId ?? null, title: paneSession(panel)?.title?.trim() ?? "" })
+          : nothing
       }
       ${sessionId ? sessionActions(sessionId, panel!.id, "split-group-session-action") : nothing}
       ${single ? nothing : buttons.map(headerButton)}${tabMenuTpl}`,

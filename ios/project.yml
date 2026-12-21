@@ -1,0 +1,96 @@
+name: QM
+options:
+  bundleIdPrefix: org.qm
+  deploymentTarget:
+    iOS: "18.0"
+configs:
+  Debug: debug
+  Release: release
+configFiles:
+  Debug: Configuration.xcconfig
+  Release: Configuration.xcconfig
+packages:
+  SVGView:
+    url: https://github.com/exyte/SVGView.git
+    exactVersion: 1.0.6
+  WebRTC:
+    url: https://github.com/stasel/WebRTC.git
+    exactVersion: 153.0.0
+  MarkdownUI:
+    url: https://github.com/gonzalezreal/swift-markdown-ui
+    exactVersion: 2.4.1
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    CURRENT_PROJECT_VERSION: "2"
+    MARKETING_VERSION: "1.0"
+    GENERATE_INFOPLIST_FILE: YES
+targets:
+  QM:
+    type: application
+    platform: iOS
+    sources:
+      - path: QM
+        excludes: [Resources/voice.js]
+      - path: QM/Resources/voice.js
+        buildPhase: resources
+      - path: ../desktop/assets/becalmed-off-halfway-rock.webp
+        buildPhase: resources
+    dependencies:
+      - package: WebRTC
+      - package: MarkdownUI
+      - package: SVGView
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(QM_BUNDLE_ID)
+        CODE_SIGN_ENTITLEMENTS: QM/QM.entitlements
+        PROVISIONING_PROFILE_SPECIFIER: $(QM_PROVISIONING_PROFILE)
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_CFBundleDisplayName: QM
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Record spoken drafts and talk to QM. Dictation recordings are sent to your workspace and transcribed by OpenAI. Live voice audio is sent while connected.
+      configs:
+        Debug:
+          APS_ENVIRONMENT: development
+        Release:
+          APS_ENVIRONMENT: production
+    info:
+      path: QM/Info.plist
+      properties:
+        UIBackgroundModes: [audio, voip]
+        CADisableMinimumFrameDurationOnPhone: true
+        NSCameraUsageDescription: QM uses the camera when you take a photo to attach to a conversation.
+        QMBaseURL: $(QM_BASE_URL)
+        QMAPSEnvironment: $(APS_ENVIRONMENT)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        CFBundleURLTypes:
+          - CFBundleURLName: org.qm.authentication
+            CFBundleURLSchemes: [qm, qm-desktop]
+        UISupportedInterfaceOrientations:
+          [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad:
+          [
+            UIInterfaceOrientationPortrait,
+            UIInterfaceOrientationPortraitUpsideDown,
+            UIInterfaceOrientationLandscapeLeft,
+            UIInterfaceOrientationLandscapeRight,
+          ]
+  QMTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [QMTests]
+    dependencies:
+      - target: QM
+schemes:
+  QM:
+    build:
+      targets:
+        QM: all
+    test:
+      targets: [QMTests]

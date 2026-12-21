@@ -1,13 +1,26 @@
+import type { Tenant } from "../tenants/context.ts";
+import { asError, errMessage } from "../util/errors.ts";
+const DECISION_MODES = ["off", "observe", "enforce"] as const;
+type DecisionMode = (typeof DECISION_MODES)[number];
 const DECISION_HOOK_POINTS = {
   user_input: { actions: ["allow", "block"], decide: "most_restrictive" },
   tool_response: { actions: ["allow", "block"], decide: "most_restrictive" },
-  turn_start: { actions: ["keep", "use_runtime"], decide: "most_confident" },
+  turn_start: { actions: ["keep", "use_runtime", "use_persona"], decide: "most_confident" },
+  turn_end: { actions: ["keep", "retry", "prod"], decide: "most_confident" },
   goal_check: { actions: ["continue", "complete", "step_back", "pause"], decide: "most_confident" },
-} as const satisfies Record<string, { actions: readonly string[]; decide: "most_restrictive" | "most_confident" }>;
+  steer: { actions: ["keep", "select"], decide: "most_confident", modes: ["enforce"] },
+} as const satisfies Record<
+  string,
+  { actions: readonly string[]; decide: "most_restrictive" | "most_confident"; modes?: readonly DecisionMode[] }
+>;
 export type DecisionHook = keyof typeof DECISION_HOOK_POINTS;
 type DecisionAction<H extends DecisionHook = DecisionHook> = (typeof DECISION_HOOK_POINTS)[H]["actions"][number];
 const DECISION_HOOKS = Object.keys(DECISION_HOOK_POINTS) as DecisionHook[];
-const LIVE_DECISION_HOOKS: readonly DecisionHook[] = ["turn_start"];
+const LIVE_DECISION_HOOKS: readonly DecisionHook[] = ["turn_start", "turn_end", "steer"];
+const hookModes = (hook: DecisionHook): readonly DecisionMode[] => {
+  const point = DECISION_HOOK_POINTS[hook];
+  return "modes" in point ? point.modes : DECISION_MODES;
+};
 const rank = (hook: DecisionHook, action: string) =>
   (DECISION_HOOK_POINTS[hook].actions as readonly string[]).indexOf(action);
 
@@ -17,9 +30,7 @@ interface RuntimeParams {
   fastMode?: boolean;
 }
 
-const DECISION_PROTOCOLS = ["chat-completions", "decisions", "systemone"] as const;
-const DECISION_MODES = ["off", "observe", "enforce"] as const;
-
+export const DECISION_PROTOCOLS = ["chat-completions", "decisions", "systemone", "chat-json"] as const;
 export interface DecisionProvider {
   id: string;
   protocol: (typeof DECISION_PROTOCOLS)[number];
@@ -37,6 +48,7 @@ interface DecisionOption {
   action: DecisionAction;
   message?: string;
   runtime?: RuntimeParams;
+  persona?: string;
 }
 
 export interface DecisionRule {
@@ -45,7 +57,7 @@ export interface DecisionRule {
   question: string;
   options: Record<string, DecisionOption>;
   model: DecisionModelRef;
-  mode: (typeof DECISION_MODES)[number];
+  mode: DecisionMode;
   onError: string;
 }
 
@@ -55,6 +67,7 @@ export interface DecisionResult {
   action: DecisionAction;
   message?: string;
   runtime?: RuntimeParams;
+  persona?: string;
   probabilities: Record<string, number>;
   mode: DecisionRule["mode"];
   error?: string;
@@ -67,6 +80,7 @@ export interface DecisionQuestion {
 
 export interface DecisionBackend {
   choose(input: {
+    tenant: Tenant;
     questions: Record<string, DecisionQuestion>;
     state: string;
     model: DecisionModelRef;
@@ -79,8 +93,9 @@ const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const MAX_RULES = 32;
 const MAX_OPTIONS = 8;
 const MAX_TEXT_CHARS = 500;
-const MAX_STATE_CHARS = 8_000;
+export const MAX_STATE_CHARS = 8_000;
 const MAX_RULE_TEXT_CHARS = 16_000;
+const WILDCARD_PERSONA = "*";
 
 export function parseDecisionProvider(raw: unknown): { provider: DecisionProvider } | { error: string } {
   const r = (raw ?? {}) as Record<string, unknown>;
@@ -125,6 +140,8 @@ export function parseDecisionRule(
   if (typeof r.question !== "string" || !r.question.trim()) return { error: `${r.id}: question is required` };
   if (!DECISION_MODES.includes(r.mode as DecisionRule["mode"]))
     return { error: `${r.id}: mode must be one of ${DECISION_MODES.join(", ")}` };
+  if (!hookModes(r.hook as DecisionHook).includes(r.mode as DecisionMode))
+    return { error: `${r.id}: ${String(r.hook)} rules take mode ${hookModes(r.hook as DecisionHook).join(" or ")}` };
   if (typeof r.options !== "object" || r.options === null || Array.isArray(r.options))
     return { error: `${r.id}: options must be an object` };
   const options: Record<string, DecisionOption> = {};
@@ -141,6 +158,12 @@ export function parseDecisionRule(
     const rt = o.runtime as Record<string, unknown> | undefined;
     if ((o.action === "use_runtime") !== (rt !== undefined))
       return { error: `${r.id}.${key}: runtime is required with use_runtime and only allowed there` };
+    if ((o.action === "use_persona") !== (o.persona !== undefined))
+      return { error: `${r.id}.${key}: persona is required with use_persona and only allowed there` };
+    const persona = typeof o.persona === "string" ? o.persona.trim() : undefined;
+    if (o.persona !== undefined && !persona) return { error: `${r.id}.${key}: persona must be a persona id or "*"` };
+    if ((o.action === "retry" || o.action === "prod") && !(typeof o.message === "string" && o.message.trim()))
+      return { error: `${r.id}.${key}: ${String(o.action)} needs a message telling the agent what to do` };
     if (
       rt !== undefined &&
       (typeof rt !== "object" ||
@@ -166,12 +189,19 @@ export function parseDecisionRule(
             },
           }
         : {}),
+      ...(persona ? { persona } : {}),
     };
   }
   const count = Object.keys(options).length;
   if (count < 2 || count > MAX_OPTIONS) return { error: `${r.id}: needs 2 to ${MAX_OPTIONS} options` };
+  if (Object.values(options).filter((o) => o.persona === WILDCARD_PERSONA).length > 1)
+    return { error: `${r.id}: at most one wildcard persona option` };
   if (typeof r.onError !== "string" || !Object.hasOwn(options, r.onError))
     return { error: `${r.id}: onError must name one of its options` };
+  if (options[r.onError]!.persona === WILDCARD_PERSONA)
+    return { error: `${r.id}: onError cannot name a wildcard persona option` };
+  if ((r.hook === "turn_end" || r.hook === "steer") && options[r.onError]!.action !== "keep")
+    return { error: `${r.id}: onError must name a keep option; a classifier failure must not change the turn` };
   const m = (r.model ?? {}) as Record<string, unknown>;
   if (typeof m.provider !== "string" || !providers.some((p) => p.id === m.provider))
     return { error: `${r.id}: model.provider must name a configured decision provider` };
@@ -192,14 +222,15 @@ export function parseDecisionRule(
 export function checkRuleSet(all: readonly DecisionRule[]): string | undefined {
   const rules = all.filter((r) => r.mode !== "off");
   if (rules.length > MAX_RULES) return `at most ${MAX_RULES} active decision rules`;
-  const confidentHook = rules.find(
-    (r, i) =>
-      r.mode === "enforce" &&
-      DECISION_HOOK_POINTS[r.hook].decide === "most_confident" &&
-      rules.some((o, j) => j < i && o.hook === r.hook && o.mode === "enforce"),
-  );
-  if (confidentHook)
-    return `${confidentHook.id}: ${confidentHook.hook} allows one enforcing rule; set the others to observe`;
+  const acts = (r: DecisionRule) =>
+    r.mode === "enforce" && DECISION_HOOK_POINTS[r.hook].decide === "most_confident"
+      ? Object.values(r.options).flatMap((o) => (rank(r.hook, o.action) > 0 ? [o.action] : []))
+      : [];
+  for (const [i, r] of rules.entries()) {
+    const clash = acts(r).find((a) => rules.some((o, j) => j < i && o.hook === r.hook && acts(o).includes(a)));
+    if (clash)
+      return `${r.id}: ${r.hook} allows one enforcing rule per action, and another already uses ${clash}; ${hookModes(r.hook).includes("observe") ? "set one to observe" : "remove one"}`;
+  }
   const text = rules.reduce(
     (n, r) => n + r.question.length + Object.values(r.options).reduce((m, o) => m + o.description.length, 0),
     0,
@@ -210,7 +241,7 @@ export function checkRuleSet(all: readonly DecisionRule[]): string | undefined {
 }
 
 export const decisionCatalog = () => ({
-  hooks: LIVE_DECISION_HOOKS.map((id) => ({ id, actions: DECISION_HOOK_POINTS[id].actions })),
+  hooks: LIVE_DECISION_HOOKS.map((id) => ({ id, actions: DECISION_HOOK_POINTS[id].actions, modes: hookModes(id) })),
   protocols: DECISION_PROTOCOLS,
   modes: DECISION_MODES,
 });
@@ -229,18 +260,9 @@ function pick(rule: DecisionRule, probabilities: Record<string, number>): string
   return best;
 }
 
-function errorChain(error: unknown): string {
-  const parts: string[] = [];
-  for (let e = error, depth = 0; e !== undefined && depth < 5; depth++) {
-    parts.push(e instanceof Error ? `${e.name}: ${e.message}` : String(e));
-    e = e instanceof Error ? e.cause : undefined;
-  }
-  return parts.join(" <- ").slice(0, 2_000);
-}
-
-function settle(rule: DecisionRule, answer: Record<string, number> | Error | undefined): DecisionResult {
+export function settle(rule: DecisionRule, answer: Record<string, number> | Error | undefined): DecisionResult {
   let error: string | undefined;
-  if (answer instanceof Error) error = errorChain(answer);
+  if (answer instanceof Error) error = errMessage(answer);
   else if (!answer) error = "classifier returned no answer";
   const probabilities = answer && !(answer instanceof Error) ? answer : {};
   const option = error ? rule.onError : pick(rule, probabilities);
@@ -251,6 +273,7 @@ function settle(rule: DecisionRule, answer: Record<string, number> | Error | und
     action: opt.action,
     ...(opt.message ? { message: opt.message } : {}),
     ...(opt.runtime ? { runtime: opt.runtime } : {}),
+    ...(opt.persona ? { persona: opt.persona } : {}),
     probabilities,
     mode: rule.mode,
     ...(error ? { error } : {}),
@@ -258,6 +281,7 @@ function settle(rule: DecisionRule, answer: Record<string, number> | Error | und
 }
 
 async function runGroup(
+  tenant: Tenant,
   rules: readonly DecisionRule[],
   state: string,
   backend: DecisionBackend,
@@ -266,6 +290,7 @@ async function runGroup(
   let answers: Record<string, Record<string, number> | Error>;
   try {
     answers = await backend.choose({
+      tenant,
       questions: Object.fromEntries(
         rules.map((r) => [
           r.id,
@@ -285,23 +310,35 @@ async function runGroup(
   return rules.map((r) => settle(r, answers[r.id]));
 }
 
-export const asError = (error: unknown): Error =>
-  error instanceof Error
-    ? error
-    : new Error(
-        `non-Error failure: ${(() => {
-          try {
-            return JSON.stringify(error)?.slice(0, 500) ?? String(error);
-          } catch {
-            return String(error);
-          }
-        })()}`,
-        { cause: error },
-      );
+export const hasWildcardPersona = (rule: DecisionRule): boolean =>
+  Object.values(rule.options).some((o) => o.persona === WILDCARD_PERSONA);
+
+export function expandPersonaRule(
+  rule: DecisionRule,
+  personas: readonly { id: string; name: string; description: string }[],
+): DecisionRule | undefined {
+  if (!hasWildcardPersona(rule)) return rule;
+  const options: Record<string, DecisionOption> = {};
+  const fixed = new Set<string>();
+  for (const [key, opt] of Object.entries(rule.options)) {
+    if (opt.persona === WILDCARD_PERSONA) continue;
+    options[key] = opt;
+    if (opt.persona) fixed.add(opt.persona);
+  }
+  let n = 1;
+  for (const { id, name, description } of personas) {
+    if (fixed.has(id)) continue;
+    while (Object.hasOwn(options, `p${n}`)) n++;
+    const desc = description.trim();
+    options[`p${n++}`] = { description: desc ? `${name}: ${desc}` : name, action: "use_persona", persona: id };
+  }
+  return Object.keys(options).length >= 2 ? { ...rule, options } : undefined;
+}
 
 export const classifierKey = (rule: DecisionRule): string => JSON.stringify([rule.model.provider, rule.model.model]);
 
 export async function runHook(
+  tenant: Tenant,
   rules: readonly DecisionRule[],
   hook: DecisionHook,
   state: string,
@@ -313,7 +350,9 @@ export async function runHook(
     const key = classifierKey(rule);
     groups.set(key, [...(groups.get(key) ?? []), rule]);
   }
-  const results = (await Promise.all([...groups.values()].map((g) => runGroup(g, state, backend, signal)))).flat();
+  const results = (
+    await Promise.all([...groups.values()].map((g) => runGroup(tenant, g, state, backend, signal)))
+  ).flat();
   const confident = DECISION_HOOK_POINTS[hook].decide === "most_confident";
   const weight = (r: DecisionResult) => {
     if (!confident) return rank(hook, r.action);

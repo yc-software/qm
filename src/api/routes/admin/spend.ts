@@ -1,11 +1,12 @@
-import { canonicalPerson } from "../../../directory/person.ts";
-import { parseScopeId, personalScope, type Cron, type ScopeId } from "../../../types.ts";
+import { DATE_ONLY } from "../../../util/time.ts";
+import { samePerson } from "../../../directory/person.ts";
+import { parseScopeId, personalScope, type ScopeId } from "../../../types.ts";
+import type { Cron } from "../../../triggers/types.ts";
 import type { SessionOrigin, SessionStore, SpendRow } from "../../../sessions/session-store.ts";
-import { constantTimeEqual } from "../../../util/crypto.ts";
 import { contentDispositionAttachment, contentTypeWithUtf8Charset, sendJson } from "../../http.ts";
-import { audit, authorizeAdmin, orgScope } from "../shared.ts";
+import { audit, authorizeAdmin, exportTokenAccepted, orgScope, resolveSelfRead } from "../shared.ts";
 import { discoverScopes } from "./common.ts";
-import { type ApiCtx, type BaseCtx } from "../route.ts";
+import { tenantOf, type ApiCtx, type BaseCtx } from "../route.ts";
 
 export function cacheHitRatio(s: { cacheRead?: number; cacheWrite?: number; uncachedInput?: number }): number | null {
   const read = s.cacheRead;
@@ -20,10 +21,8 @@ export function cacheHitRatio(s: { cacheRead?: number; cacheWrite?: number; unca
 
 const DAY_MS = 86_400_000;
 const DEFAULT_WINDOW_DAYS = 30;
-const EXPORT_MAX_DAYS = 93;
-const CRON_LOOKUP_CONCURRENCY = 8;
+const MAX_SPEND_DAYS = 93;
 const SPEND_EXPORT_PRINCIPAL = "spend-export";
-const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 const EPOCH_MS = /^\d+$/;
 const CSV_FORMULA_LEAD = /^[=+\-@\t\r]/;
 const CSV_NEEDS_QUOTES = /["\r\n,]/;
@@ -71,6 +70,7 @@ interface SpendTotals {
 }
 
 interface SpendEntity extends SpendTotals {
+  userId: string | null;
   principalId: string | null;
   scopeId: ScopeId;
   kind: string;
@@ -124,7 +124,10 @@ export interface SpendSummaryOptions {
   bucket: SpendBucket;
   label: (scopeId: ScopeId) => string;
   cron: (cronId: string) => SpendCronInfo | null;
+  person: PersonOf;
 }
+
+export type PersonOf = (ref: string) => { userId: string | null; principalId: string };
 
 interface Tally {
   costUsd: number;
@@ -136,6 +139,7 @@ interface Tally {
 }
 
 interface EntityAccumulator {
+  userId: string | null;
   principalId: string | null;
   scopeId: ScopeId;
   kind: string;
@@ -159,15 +163,6 @@ function backgroundTally(bySource: Record<SpendSource, Tally>): Tally {
   const total = emptyTally();
   for (const source of BACKGROUND_SOURCES) addTally(total, bySource[source]);
   return total;
-}
-
-function addRow(t: Tally, r: SpendRow): void {
-  t.costUsd += r.costUsd;
-  t.calls += r.calls;
-  t.input += r.input;
-  t.output += r.output;
-  t.cacheRead += r.cacheRead;
-  t.cacheWrite += r.cacheWrite;
 }
 
 function addTally(t: Tally, other: Tally): void {
@@ -225,12 +220,17 @@ function totalsOf(bySource: Record<SpendSource, Tally>): SpendTotals {
   };
 }
 
-function resolveScope(scopeId: ScopeId): { key: ScopeId; person: string | null; kind: string } {
+function resolveScope(
+  scopeId: ScopeId,
+  personOf: PersonOf,
+): { key: ScopeId; person: string | null; userId: string | null; kind: string } {
   const parsed = parseScopeId(scopeId);
-  const person = parsed.kind === "personal" && parsed.ref ? canonicalPerson(parsed.ref) : null;
+  const resolved = parsed.kind === "personal" && parsed.ref ? personOf(parsed.ref) : null;
+  const person = resolved?.principalId ?? null;
   return {
     key: person === null ? scopeId : personalScope(person),
     person,
+    userId: resolved?.userId ?? null,
     kind: person === null ? (parsed.kind ?? "unknown") : "person",
   };
 }
@@ -241,6 +241,7 @@ function displayNameOf(sources: readonly ScopeId[], label: (scopeId: ScopeId) =>
 
 function entityOf(acc: EntityAccumulator, label: (scopeId: ScopeId) => string): SpendEntity {
   return {
+    userId: acc.userId,
     principalId: acc.principalId,
     scopeId: acc.scopeId,
     kind: acc.kind,
@@ -274,30 +275,30 @@ export function summarizeSpend(rows: readonly SpendRow[], opts: SpendSummaryOpti
   const cronBuckets = new Map<string, { scopeId: ScopeId; bySource: Record<SpendSource, Tally> }>();
   const orgSources = emptySources();
   for (const row of rows) {
-    const { key, person, kind } = resolveScope(row.scopeId);
+    const { key, person, userId, kind } = resolveScope(row.scopeId, opts.person);
     let acc = accumulators.get(key);
     if (!acc) {
-      acc = { principalId: person, scopeId: key, kind, sources: [], bySource: emptySources() };
+      acc = { userId, principalId: person, scopeId: key, kind, sources: [], bySource: emptySources() };
       accumulators.set(key, acc);
     }
     if (!acc.sources.includes(row.scopeId)) acc.sources.push(row.scopeId);
     const source = spendSource(row.origin);
-    addRow(acc.bySource[source], row);
-    addRow(orgSources[source], row);
+    addTally(acc.bySource[source], row);
+    addTally(orgSources[source], row);
     if (row.cronId !== null) {
       let cron = cronBuckets.get(row.cronId);
       if (!cron) {
         cron = { scopeId: row.scopeId, bySource: emptySources() };
         cronBuckets.set(row.cronId, cron);
       }
-      addRow(cron.bySource[source], row);
+      addTally(cron.bySource[source], row);
     }
     let model = modelBuckets.get(row.model);
     if (!model) {
       model = emptySources();
       modelBuckets.set(row.model, model);
     }
-    addRow(model[source], row);
+    addTally(model[source], row);
 
     const bucketKey = opts.bucket === "week" ? weekStart(row.day) : row.day;
     let bucket = buckets.get(bucketKey);
@@ -305,7 +306,7 @@ export function summarizeSpend(rows: readonly SpendRow[], opts: SpendSummaryOpti
       bucket = { bySource: emptySources(), models: new Map(), people: new Map() };
       buckets.set(bucketKey, bucket);
     }
-    addRow(bucket.bySource[source], row);
+    addTally(bucket.bySource[source], row);
     bucket.models.set(row.model, (bucket.models.get(row.model) ?? 0) + row.costUsd);
     bucket.people.set(person, (bucket.people.get(person) ?? 0) + row.costUsd);
   }
@@ -331,22 +332,19 @@ export function summarizeSpend(rows: readonly SpendRow[], opts: SpendSummaryOpti
   const series = [...buckets.entries()]
     .sort(([a], [b]) => a - b)
     .map(([day, { bySource, models, people }]) => {
-      const background = backgroundTally(bySource);
-      const total = emptyTally();
-      addTally(total, bySource.live);
-      addTally(total, background);
+      const { costUsd, calls, live, background } = totalsOf(bySource);
       return {
         day: isoDay(day),
-        costUsd: total.costUsd,
-        calls: total.calls,
+        costUsd,
+        calls,
         models: [...models].map(([model, costUsd]) => ({ model, costUsd })).sort(byCostThenModel),
         people: [...people]
           .sort(([a], [b]) => byCodePoint(a, b))
           .map(([principalId, costUsd]) => ({ principalId, costUsd })),
-        live: { costUsd: bySource.live.costUsd },
+        live: { costUsd: live.costUsd },
         background: {
           costUsd: background.costUsd,
-          sources: backgroundSources((source) => ({ costUsd: bySource[source].costUsd })),
+          sources: backgroundSources((source) => ({ costUsd: background.sources[source].costUsd })),
         },
       };
     });
@@ -366,11 +364,15 @@ export function summarizeSpend(rows: readonly SpendRow[], opts: SpendSummaryOpti
   };
 }
 
-export function spendExportRows(rows: readonly SpendRow[], label: (scopeId: ScopeId) => string): SpendExportRow[] {
+export function spendExportRows(
+  rows: readonly SpendRow[],
+  label: (scopeId: ScopeId) => string,
+  personOf: PersonOf,
+): SpendExportRow[] {
   const sources = new Map<ScopeId, ScopeId[]>();
   const merged = new Map<string, SpendExportRow>();
   for (const row of rows) {
-    const { key: scopeId, person, kind } = resolveScope(row.scopeId);
+    const { key: scopeId, person, kind } = resolveScope(row.scopeId, personOf);
     const seen = sources.get(scopeId);
     if (!seen) sources.set(scopeId, [row.scopeId]);
     else if (!seen.includes(row.scopeId)) seen.push(row.scopeId);
@@ -391,7 +393,7 @@ export function spendExportRows(rows: readonly SpendRow[], label: (scopeId: Scop
       };
       merged.set(key, out);
     }
-    addRow(out, row);
+    addTally(out, row);
   }
   return [...merged.values()]
     .map((out) => ({ ...out, displayName: displayNameOf(sources.get(out.scopeId) ?? [], label) }))
@@ -477,6 +479,30 @@ function parseBound(raw: string): number | null {
   return Number.isSafeInteger(parsed) && Number.isFinite(new Date(parsed).getTime()) ? parsed : null;
 }
 
+function spendBucket(url: URL): SpendBucket | null {
+  const bucket = url.searchParams.get("bucket") ?? "day";
+  return bucket === "day" || bucket === "week" ? bucket : null;
+}
+
+function spendDays(url: URL): { from: number; to: number } | string {
+  const from = parseDay(url.searchParams.get("from") ?? "");
+  const to = parseDay(url.searchParams.get("to") ?? "");
+  if (from === null || to === null) return "from and to must be YYYY-MM-DD dates (UTC)";
+  if (to <= from || to - from > MAX_SPEND_DAYS * DAY_MS)
+    return `to must be later than from and at most ${MAX_SPEND_DAYS} days after it`;
+  return { from, to };
+}
+
+function defaultSpendWindow(): { from: number; to: number } {
+  const to = Math.floor(Date.now() / DAY_MS) * DAY_MS + DAY_MS;
+  return { from: to - DEFAULT_WINDOW_DAYS * DAY_MS, to };
+}
+
+function selfSpendDays(url: URL): { from: number; to: number } | string {
+  if (!url.searchParams.has("from") && !url.searchParams.has("to")) return defaultSpendWindow();
+  return spendDays(url);
+}
+
 async function loadSpendRows(
   sessions: SessionStore,
   range: { from: number; to: number },
@@ -484,49 +510,48 @@ async function loadSpendRows(
   return sessions.spendReport ? sessions.spendReport(range) : { rows: await sessions.spendRollup(range) };
 }
 
+function cronInfo(cron: Cron): SpendCronInfo {
+  const { id, title, message, action, owner, ownerScopeId, schedule, enabled, archived } = cron;
+  return { id, title, message, action, owner, ownerScopeId, schedule, enabled, archived };
+}
+
 async function cronInfoLookup(
   app: BaseCtx["app"],
   rows: readonly { cronId: string | null }[],
 ): Promise<Map<string, SpendCronInfo>> {
   const ids = [...new Set(rows.flatMap((row) => (row.cronId === null ? [] : [row.cronId])))];
-  const crons = new Map<string, SpendCronInfo>();
-  for (let start = 0; start < ids.length; start += CRON_LOOKUP_CONCURRENCY) {
-    const batch = await Promise.all(ids.slice(start, start + CRON_LOOKUP_CONCURRENCY).map((id) => app.getCron(id)));
-    for (const cron of batch) {
-      if (!cron) continue;
-      const { id, title, message, action, owner, ownerScopeId, schedule, enabled, archived } = cron;
-      crons.set(id, { id, title, message, action, owner, ownerScopeId, schedule, enabled, archived });
-    }
+  return new Map((await app.listCrons(ids)).map((cron) => [cron.id, cronInfo(cron)]));
+}
+
+async function peopleOf(deps: BaseCtx["deps"], rows: readonly { scopeId: ScopeId }[]): Promise<PersonOf> {
+  const refs = new Set<string>();
+  for (const { scopeId } of rows) {
+    const parsed = parseScopeId(scopeId);
+    if (parsed.kind === "personal" && parsed.ref) refs.add(parsed.ref);
   }
-  return crons;
+  const users = (await deps.admin.users.resolve([...refs])) ?? new Map();
+  return (ref) => {
+    const user = users.get(ref);
+    return user ? { userId: user.id, principalId: user.principalId } : { userId: null, principalId: ref };
+  };
 }
 
 export async function spendExport(ctx: BaseCtx): Promise<void> {
-  const { req, res, app, deps, url } = ctx;
-  const token = deps.spendExportToken;
-  if (!token) return sendJson(res, 404, { error: "not_found" });
-  const authorization = req.headers.authorization;
-  if (typeof authorization !== "string" || !constantTimeEqual(authorization, `Bearer ${token}`))
-    return sendJson(res, 401, { error: "unauthorized" });
-  if (!deps.sessions) return sendJson(res, 503, { error: "spend_unavailable" });
-  const from = parseDay(url.searchParams.get("from") ?? "");
-  const to = parseDay(url.searchParams.get("to") ?? "");
-  if (from === null || to === null)
-    return sendJson(res, 400, { error: "bad_request", message: "from and to must be YYYY-MM-DD dates (UTC)" });
-  if (to <= from || to - from > EXPORT_MAX_DAYS * DAY_MS)
-    return sendJson(res, 400, {
-      error: "bad_request",
-      message: `to must be later than from and at most ${EXPORT_MAX_DAYS} days after it`,
-    });
-  const { rows, asOf } = await loadSpendRows(deps.sessions, { from, to });
+  const { res, app, deps, url } = ctx;
+  if (!exportTokenAccepted(ctx, deps.spendExportToken)) return;
+  const days = spendDays(url);
+  if (typeof days === "string") return sendJson(res, 400, { error: "bad_request", message: days });
+  const { from, to } = days;
+  const { rows, asOf } = await loadSpendRows(deps.sessions, days);
   const labels = await discoverScopes(
     app,
     deps,
+    tenantOf(ctx),
     rows.map((r) => r.scopeId),
   );
   const scope = orgScope(deps);
   const window = { from: isoDay(from / DAY_MS), to: isoDay(to / DAY_MS) };
-  const exported = spendExportRows(rows, (id) => labels.get(id) ?? "");
+  const exported = spendExportRows(rows, (id) => labels.get(id) ?? "", await peopleOf(deps, rows));
   const crons: SpendExportCron[] = [...(await cronInfoLookup(app, exported)).values()]
     .sort((a, b) => byCodePoint(a.id, b.id))
     .map(({ id, title, owner, ownerScopeId, schedule, enabled, archived }) => ({
@@ -538,7 +563,7 @@ export async function spendExport(ctx: BaseCtx): Promise<void> {
       enabled,
       archived,
     }));
-  audit(deps, {
+  audit(ctx, {
     principalId: SPEND_EXPORT_PRINCIPAL,
     action: "spend.export",
     resource: "spend",
@@ -553,19 +578,20 @@ export async function spend(ctx: ApiCtx): Promise<void> {
   const scope = orgScope(deps);
   const actor = await authorizeAdmin(ctx, scope);
   if (!actor) return;
-  audit(deps, { principalId: actor.id, action: "spend.read", resource: "spend", scopeLabel: scope });
+  audit(ctx, { principalId: actor.id, action: "spend.read", resource: "spend", scopeLabel: scope });
 
   const bad = (message: string) => sendJson(res, 400, { error: "bad_request", message });
-  const bucket = url.searchParams.get("bucket") ?? "day";
-  if (bucket !== "day" && bucket !== "week") return bad('bucket must be "day" or "week"');
+  const bucket = spendBucket(url);
+  if (!bucket) return bad('bucket must be "day" or "week"');
   const format = url.searchParams.get("format") ?? "json";
   if (format !== "json" && format !== "csv") return bad('format must be "json" or "csv"');
 
   const breakdown = SPEND_BREAKDOWNS.find((value) => value === (url.searchParams.get("breakdown") ?? "entity"));
   if (!breakdown) return bad('breakdown must be "entity", "model" or "cron"');
 
+  const fallback = defaultSpendWindow();
   const toRaw = url.searchParams.get("to");
-  const to = toRaw === null ? Math.floor(Date.now() / DAY_MS) * DAY_MS + DAY_MS : parseBound(toRaw);
+  const to = toRaw === null ? fallback.to : parseBound(toRaw);
   if (to === null) return bad("to must be a YYYY-MM-DD date (UTC) or epoch milliseconds");
   const fromRaw = url.searchParams.get("from");
   const from = fromRaw === null ? to - DEFAULT_WINDOW_DAYS * DAY_MS : parseBound(fromRaw);
@@ -578,16 +604,27 @@ export async function spend(ctx: ApiCtx): Promise<void> {
   const labels = await discoverScopes(
     app,
     deps,
+    tenantOf(ctx),
     rows.map((r) => r.scopeId),
   );
+  const fullAdmin = actor.role === "org_admin";
   const crons =
     format === "csv" && breakdown !== "cron" ? new Map<string, SpendCronInfo>() : await cronInfoLookup(app, rows);
+  const visibleCron = (cronId: string): SpendCronInfo | null => {
+    const info = crons.get(cronId) ?? null;
+    if (!info || fullAdmin) return info;
+    const parsed = parseScopeId(info.ownerScopeId);
+    if (parsed.kind === "org") return info;
+    if (parsed.kind === "personal" && samePerson(parsed.ref, actor.id)) return info;
+    return null;
+  };
   const report = summarizeSpend(rows, {
     from,
     to,
     bucket,
     label: (id) => labels.get(id) ?? "",
-    cron: (cronId) => crons.get(cronId) ?? null,
+    cron: visibleCron,
+    person: await peopleOf(deps, rows),
   });
   if (format === "json")
     return sendJson(res, 200, { scopeId: scope, ...report, ...(asOf === undefined ? {} : { asOf }) });
@@ -603,4 +640,61 @@ export async function spend(ctx: ApiCtx): Promise<void> {
   });
   res.end(body);
   return;
+}
+
+export async function selfSpend(ctx: ApiCtx): Promise<void> {
+  const { res, app, deps, url } = ctx;
+  const bad = (message: string) => sendJson(res, 400, { error: "bad_request", message });
+  const access = resolveSelfRead(ctx, { botMessage: "bot turns cannot read spend" });
+  if (!access) return;
+  const { principalId, inOwnPrivate, roomScope } = access;
+  if (!inOwnPrivate && !roomScope) {
+    return sendJson(res, 403, { error: "forbidden", message: "personal spend cannot be read outside your own DM" });
+  }
+  const days = selfSpendDays(url);
+  if (typeof days === "string") return bad(days);
+  const bucket = spendBucket(url);
+  if (!bucket) return bad('bucket must be "day" or "week"');
+
+  const [contexts, crons, { rows, asOf }] = await Promise.all([
+    app.listContexts(principalId),
+    app.listCronsForViewer(principalId),
+    loadSpendRows(deps.sessions, days),
+  ]);
+  const person = await peopleOf(deps, [
+    ...rows,
+    { scopeId: personalScope(principalId) },
+    ...(roomScope ? [{ scopeId: roomScope }] : []),
+  ]);
+  const me = resolveScope(personalScope(principalId), person).key;
+  const shared = new Map(
+    contexts.flatMap((context) =>
+      context.kind === "personal" ? [] : [[context.scopeId, context.name ?? ""] as const],
+    ),
+  );
+  const targetScope = roomScope ?? me;
+  const scopedCrons = [...crons.owned, ...crons.visible].filter(
+    (cron) => inOwnPrivate || (shared.has(targetScope) && cron.ownerScopeId === targetScope),
+  );
+  const info = new Map(scopedCrons.map((cron) => [cron.id, cronInfo(cron)]));
+  const owned = new Set(crons.owned.map((cron) => cron.id));
+  const roomVisible = shared.has(targetScope) ? [targetScope] : [];
+  const visible = new Set(
+    inOwnPrivate
+      ? [...new Set(rows.map((row) => row.scopeId))].filter(
+          (id) => shared.has(id) || resolveScope(id, person).key === me,
+        )
+      : roomVisible,
+  );
+  const report = summarizeSpend(
+    rows.filter((row) => visible.has(row.scopeId)),
+    { ...days, bucket, label: (id) => shared.get(id) ?? "", cron: (id) => info.get(id) ?? null, person },
+  );
+  audit(ctx, { principalId, action: "spend.self.read", resource: "spend", scopeLabel: targetScope });
+  return sendJson(res, 200, {
+    scopeId: targetScope,
+    ...report,
+    crons: report.crons.map((cron) => ({ ...cron, owned: owned.has(cron.cronId) })),
+    ...(asOf === undefined ? {} : { asOf }),
+  });
 }

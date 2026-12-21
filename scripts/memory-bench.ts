@@ -1,24 +1,28 @@
 import { fileURLToPath } from "node:url";
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { createPiHarness, piHarnessConfigOptions } from "../src/harness/pi-harness.ts";
+import { writeFileSync } from "node:fs";
+import { createAgent, agentConfigOptions } from "../src/agent/agent-run.ts";
+import { configRouteOptions, createModelRoutes } from "../src/model/model-route.ts";
 import { loadConfig } from "../src/config.ts";
-import { createLocalWorkspaceStore } from "../src/workspace/workspace-store.ts";
-import { createMemoryService } from "../src/memory/memory-service.ts";
+import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
+import { readBootTenant } from "../src/tenants/boot.ts";
+import { withTenant } from "../src/tenants/context.ts";
 import { createMemoryStrategy, DEFAULT_MEMORY_STRATEGY, type MemoryStrategyKind } from "../src/memory/strategy.ts";
 import {
   DEFAULT_STRATEGY_FLOORS,
-  floorFailures,
-  formatTable,
   JUDGE_PROMPT,
+  MEMORY_AXES,
   parseBenchConversation,
-  parseJudgeVerdict,
   renderJudgeInput,
   replayConversation,
-  summarize,
-  type BenchResult,
 } from "../src/memory/bench.ts";
+import {
+  floorFailures,
+  formatScoreTable,
+  judge,
+  readFixtures,
+  summarizeVerdicts,
+  verdictLine,
+} from "../src/util/judge-bench.ts";
 
 if (!process.env.ANTHROPIC_API_KEY) {
   console.error("ANTHROPIC_API_KEY not set — the benchmark replays extraction and judges with a live model.");
@@ -39,42 +43,48 @@ for (const k of kinds) {
 }
 
 const fixtureDir = fileURLToPath(new URL("../test/memory-bench/conversations/", import.meta.url));
-const conversations = readdirSync(fixtureDir)
-  .filter((f) => f.endsWith(".json"))
-  .sort()
-  .map((f) => parseBenchConversation(JSON.parse(readFileSync(join(fixtureDir, f), "utf8")), f));
+const conversations = readFixtures(fixtureDir, parseBenchConversation);
 
-const harness = createPiHarness({ ...piHarnessConfigOptions(loadConfig()), tempDirPrefix: "membench" });
-if (!harness.models.oneShot) {
-  console.error("harness has no oneShot — cannot judge");
+const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl) throw new Error("DATABASE_URL is required");
+
+const config = loadConfig();
+const agent = createAgent({
+  ...agentConfigOptions(config),
+  routes: createModelRoutes(configRouteOptions(config)),
+  tempDirPrefix: "membench",
+});
+if (!agent.oneShot) {
+  console.error("agent has no oneShot — cannot judge");
   process.exit(1);
 }
-const oneShot = harness.models.oneShot.bind(harness.models);
+const oneShot = agent.oneShot.bind(agent);
 
-const results: BenchResult[] = [];
-for (const kind of kinds) {
-  for (const conversation of conversations) {
-    const workspace = createLocalWorkspaceStore(mkdtempSync(join(tmpdir(), `membench-${kind}-`)));
-    const memory = createMemoryService(workspace);
-    const { strategy } = createMemoryStrategy(kind, { harness: harness.models, memory });
-    const scopeId = "user:bench";
-    if (!strategy.onTurnEnd) {
-      console.log(`[${kind}] ${conversation.id}: no automatic capture — judging empty notebook`);
+const tenant = await readBootTenant(databaseUrl);
+if (!tenant) throw new Error("the database has no single boot tenant to run the bench as");
+
+const results = await withTenant(tenant, async () => {
+  const out = [];
+  for (const kind of kinds) {
+    for (const conversation of conversations) {
+      const memory = createPostgresMemoryService(databaseUrl);
+      const { strategy } = createMemoryStrategy(kind, { agent, memory });
+      const scopeId = `user:bench-${kind}-${conversation.id}-${Date.now()}`;
+      if (!strategy.onTurnEnd) {
+        console.log(`[${kind}] ${conversation.id}: no automatic capture — judging empty notebook`);
+      }
+      await replayConversation(strategy, scopeId, conversation);
+      const notebook = await memory.read(scopeId);
+      const verdict = await judge(oneShot, JUDGE_PROMPT, renderJudgeInput(conversation, notebook), MEMORY_AXES);
+      out.push({ group: kind, conversationId: conversation.id, notebook, verdict });
+      console.log(verdictLine(`[${kind}] ${conversation.id}`, verdict));
     }
-    await replayConversation(strategy, scopeId, conversation);
-    const notebook = await memory.read(scopeId);
-    const judgeOut = await oneShot(JUDGE_PROMPT, renderJudgeInput(conversation, notebook));
-    const verdict = parseJudgeVerdict(judgeOut ?? "");
-    results.push({ kind, conversationId: conversation.id, notebook, verdict });
-    console.log(
-      `[${kind}] ${conversation.id}: s/n=${verdict.signalToNoise} stale=${verdict.staleness} ` +
-        `infer=${verdict.inferenceVsObservation} — ${verdict.notes}`,
-    );
   }
-}
+  return out;
+});
 
-const rows = summarize(results);
-console.log(`\n${formatTable(rows)}\n`);
+const rows = summarizeVerdicts(results, MEMORY_AXES);
+console.log(`\n${formatScoreTable(rows, MEMORY_AXES, "strategy")}\n`);
 
 const outPath = process.env.MEMORY_BENCH_OUT;
 if (outPath) {
@@ -82,9 +92,9 @@ if (outPath) {
   console.log(`report written to ${outPath}`);
 }
 
-const defaultRow = rows.find((r) => r.kind === DEFAULT_MEMORY_STRATEGY);
+const defaultRow = rows.find((r) => r.group === DEFAULT_MEMORY_STRATEGY);
 if (defaultRow) {
-  const failures = floorFailures(defaultRow);
+  const failures = floorFailures(defaultRow.scores, DEFAULT_STRATEGY_FLOORS);
   if (failures.length) {
     console.error(
       `default strategy '${DEFAULT_MEMORY_STRATEGY}' is below its quality floors ` +

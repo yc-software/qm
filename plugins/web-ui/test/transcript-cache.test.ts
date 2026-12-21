@@ -1,16 +1,12 @@
+import { item } from "./item-fixture.ts";
 import assert from "node:assert/strict";
 import test, { after, beforeEach } from "node:test";
 import { browserEnv } from "./browser-env.ts";
 import type { TranscriptPage } from "../src/core-bridge.ts";
 
-const entry = (seq: number, text: string) => ({
-  seq,
-  type: seq % 2 ? "assistant" : "user",
-  createdAt: 1_700_000_000_000 + seq,
-  payload: { text },
-});
-const page = (...seqs: number[]): TranscriptPage =>
-  ({ entries: seqs.map((seq) => entry(seq, `message ${seq}`)) }) as TranscriptPage;
+const entry = (seq: number, text: string) =>
+  item(seq % 2 ? "AgentMessage" : "UserMessage", { seq, createdAt: 1_700_000_000_000 + seq, text });
+const page = (...seqs: number[]): TranscriptPage => ({ items: seqs.map((seq) => entry(seq, `message ${seq}`)) });
 
 const pin = (id: string) => ({ id, addedBy: "tester", createdAt: 1 });
 
@@ -25,13 +21,18 @@ const env = await browserEnv({
     const path = `${url.pathname}${url.search}`;
     requests.push(path);
     if (failing.has(path)) return Response.json({ error: "boom" }, { status: 500 });
+    if (url.pathname === "/api/sessions/tails")
+      return Response.json({
+        previews: url.searchParams
+          .getAll("id")
+          .map((id) => ({ id, preview: transcripts.get(id)?.slice(-2), hasEarlier: true })),
+      });
     if (url.pathname === "/api/runtime-config")
       return Response.json({
         scopeId: "personal:tester",
-        approvedHarnesses: [],
-        modelsByHarness: {},
+        models: [],
         modelCatalog: {},
-        effective: { harnessId: "pi", modelId: "m" },
+        effective: { modelId: "m" },
       });
     const approvalsFor = url.pathname.match(/^\/api\/sessions\/([^/]+)\/approvals$/)?.[1];
     if (approvalsFor) return Response.json({ approvals: approvals.get(decodeURIComponent(approvalsFor)) ?? [] });
@@ -41,8 +42,8 @@ const env = await browserEnv({
     if (id) {
       const all = transcripts.get(decodeURIComponent(id)) ?? [];
       const since = Number(url.searchParams.get("sinceSeq") ?? 0);
-      const entries = all.filter((e) => e.seq >= since).slice(-TAIL);
-      return Response.json({ entries, earlierEntries: all.length - entries.length });
+      const items = all.filter((e) => e.seq >= since).slice(-TAIL);
+      return Response.json({ items, earlierItems: all.length - items.length });
     }
     return Response.json({ contexts: [], items: [], crons: [] });
   },
@@ -62,7 +63,7 @@ beforeEach(async () => {
   sessions = await env.vite.ssrLoadModule("/src/sessions.ts");
   cache = await env.vite.ssrLoadModule("/src/transcript-cache.ts");
   conversations = await env.vite.ssrLoadModule("/src/conversations.ts");
-  shell.appState.me = { user: "tester", org: "test" };
+  shell.appState.me = { user: "tester", personalScope: "personal:tester", org: "test" };
   shell.appState.currentView = "chats";
   shell.appState.mainEl = document.querySelector("main");
   requests.length = 0;
@@ -100,6 +101,13 @@ test("the cache evicts the least recently used session past its capacity", () =>
   assert.equal(cache.cachedTranscript("a"), undefined, "an unread entry ages out");
 });
 
+test("the cache also bounds the characters it holds", () => {
+  const big = (seq: number) => ({ items: [entry(seq, "x".repeat(4_000_000))] });
+  for (let i = 0; i < 5; i++) cache.storeTranscript(`big${i}`, big(i));
+  assert.equal(cache.cachedTranscript("big0"), undefined);
+  assert.ok(cache.cachedTranscript("big4"));
+});
+
 test("a page changes when it brings a new entry, pins, goal or runtime", () => {
   const base = { ...page(1, 2, 3), pins: [pin("p")] } as TranscriptPage;
   assert.equal(cache.transcriptChanged(base, { ...page(1, 2, 3), pins: [pin("p")] } as TranscriptPage), false);
@@ -120,6 +128,26 @@ async function visitThenLeave(id: string, canContinue = true) {
   requests.length = 0;
 }
 
+test("the latest rows paint before older cached history without losing the full transcript", async () => {
+  shell.appState.me.permissions = ["bot-first"];
+  const history = page(0, 1, 2, 3, 4, 5);
+  transcripts.set("long", history.items);
+  cache.storeTranscript("long", history);
+  await sessions.openSession(session("long"));
+  const stack = () => document.querySelector(".message-stack")!.textContent!;
+  assert.match(stack(), /message 5/);
+  assert.doesNotMatch(stack(), /message 0/);
+  assert.match(mounted(), /message 0/);
+  const earlier = () => document.querySelector<HTMLButtonElement>(".earlier-messages-btn")!.click();
+  earlier();
+  await settle();
+  assert.match(stack(), /message 2/);
+  assert.doesNotMatch(stack(), /message 0/);
+  earlier();
+  await settle();
+  assert.match(stack(), /message 0[\s\S]*message 5/);
+});
+
 test("revisiting a session mounts from cache at once, then refreshes the tail in the background", async () => {
   transcripts.set("a", [entry(0, "first question"), entry(1, "first answer")]);
   await visitThenLeave("a");
@@ -139,7 +167,7 @@ test("revisiting a session mounts from cache at once, then refreshes the tail in
   assert.match(mounted(), /fresh answer/);
   assert.match(mounted(), /first answer/);
   assert.deepEqual(
-    cache.cachedTranscript("a").entries.map((e: { seq: number }) => e.seq),
+    cache.cachedTranscript("a").items.map((e: { seq: number }) => e.seq),
     [0, 1, 2, 3],
   );
 });
@@ -182,7 +210,7 @@ test("a read-only session mounts from cache and remounts with the refreshed tail
   await opening;
   await settle();
   assert.match(document.body.textContent ?? "", /late arrival/);
-  assert.equal(cache.cachedTranscript("ro").entries.length, TAIL, "the cache holds the server's tail window");
+  assert.equal(cache.cachedTranscript("ro").items.length, TAIL, "the cache holds the server's tail window");
 });
 
 test("a failed refresh keeps the cached view and drops the cache entry", async () => {
@@ -198,10 +226,68 @@ test("a failed refresh keeps the cached view and drops the cache entry", async (
   assert.equal(cache.cachedTranscript("a"), undefined, "retry opens cold");
 });
 
+test("the first click paints the warmed turn synchronously then loads history and newer replies", async () => {
+  transcripts.set("a", [entry(0, "start"), entry(1, "one"), entry(2, "next"), entry(3, "two")]);
+  await cache.warmTranscripts(["a"]);
+  transcripts.get("a")!.push(entry(4, "new question"), entry(5, "three"));
+  const opening = sessions.openSession(session("a"));
+  assert.match(mounted(), /two/);
+  assert.doesNotMatch(mounted(), /new question/);
+  await opening;
+  await settle();
+  assert.match(mounted(), /start.*three/);
+});
+
 test("signing out clears the cache", async () => {
   transcripts.set("a", [entry(0, "first question"), entry(1, "first answer")]);
   await visitThenLeave("a");
   assert.ok(cache.cachedTranscript("a"));
+  transcripts.set("late", [entry(0, "prior account")]);
+  const warm = cache.warmTranscripts(["late"]);
   shell.renderAuthGate({ kind: "portal" });
+  await warm;
+  assert.equal(cache.cachedTranscript("late"), undefined);
   assert.equal(cache.cachedTranscript("a"), undefined);
+});
+
+test("a burst of nudges for a cached chat refreshes its tail once, a second later", async () => {
+  transcripts.set("a", [entry(0, "first question"), entry(1, "first answer")]);
+  await visitThenLeave("a");
+  transcripts.get("a")!.push(entry(2, "from another device"), entry(3, "reply"));
+
+  cache.refreshCachedTranscript("a");
+  cache.refreshCachedTranscript("a");
+  cache.refreshCachedTranscript("never-opened");
+  await settle();
+  const fetched = () => requests.filter((path) => path.startsWith("/api/sessions/"));
+  assert.deepEqual(fetched(), [], "debounced");
+  await new Promise((resolve) => setTimeout(resolve, 1_100));
+  await settle();
+
+  assert.deepEqual(fetched(), ["/api/sessions/a?tailTurns=25"]);
+  assert.deepEqual(
+    cache.cachedTranscript("a").items.map((e: { seq: number }) => e.seq),
+    [0, 1, 2, 3],
+  );
+});
+
+test("a refresh fetches only entries after the loaded window and keeps that window", async () => {
+  transcripts.set(
+    "a",
+    [0, 1, 2, 3, 4, 5, 6, 7].map((seq) => entry(seq, `message ${seq}`)),
+  );
+  await sessions.openSession(session("a"));
+  await settle();
+  transcripts.get("a")!.push({ ...entry(8, "late reply"), replacesSeq: 7 });
+  requests.length = 0;
+  const conv = conversations.allConversations().find((c: any) => c.state.host?.isConnected);
+  conv.onDelivery(conv.state.threadRef);
+  await settle();
+  assert.deepEqual(
+    requests.filter((path) => path.startsWith("/api/sessions/a?")),
+    ["/api/sessions/a?sinceSeq=8"],
+  );
+  assert.match(mounted(), /message 2[\s\S]*late reply/);
+  assert.equal(mounted().includes("message 7"), false);
+  assert.equal(conv.state.transcriptAnchorSeq, 2);
 });

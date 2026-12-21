@@ -5,6 +5,7 @@ import {
   base64ToText,
   bytesToBase64,
   insertIntoDraft,
+  insertSpoken,
   pasteChipLabel,
   textToBase64,
 } from "../src/paste-text.ts";
@@ -55,4 +56,11 @@ test("insertIntoDraft skips padding at existing newlines", () => {
 test("insertIntoDraft treats an out-of-range cursor as end", () => {
   assert.equal(insertIntoDraft("draft", "pasted", 99).draft, "draft\npasted");
   assert.equal(insertIntoDraft("draft", "pasted", -1).draft, "draft\npasted");
+});
+
+test("insertSpoken joins dictated text to the words around the cursor with single spaces", () => {
+  assert.deepEqual(insertSpoken("", "hello there", null), { draft: "hello there", cursor: 11 });
+  assert.deepEqual(insertSpoken("before after", "spoken", 6), { draft: "before spoken after", cursor: 13 });
+  assert.deepEqual(insertSpoken("beforeafter", "spoken", 6), { draft: "before spoken after", cursor: 13 });
+  assert.deepEqual(insertSpoken("line\n", "spoken", null), { draft: "line\nspoken", cursor: 11 });
 });

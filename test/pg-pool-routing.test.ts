@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createPostgresAdvisoryLock } from "../src/persistence/advisory-lock.ts";
 import { createPostgresMap } from "../src/persistence/durable-map.ts";
 import { createPgPool, configurePgPooling } from "../src/persistence/pg-pool.ts";
+import { TEST_TENANT } from "./support/test-tenant.ts";
 
 const direct = process.env.DATABASE_URL;
 const pooled = process.env.DATABASE_POOL_URL;
@@ -10,8 +11,8 @@ const pooling = {
   ...(direct ? { databaseUrl: direct } : {}),
   ...(pooled ? { poolUrl: pooled } : {}),
   ...(process.env.DATABASE_POOL_CA_CERT ? { caCert: process.env.DATABASE_POOL_CA_CERT } : {}),
-  queryMax: Number(process.env.DATABASE_POOL_MAX ?? 4),
-  sessionMax: Number(process.env.DATABASE_DIRECT_POOL_MAX ?? 1),
+  queryMax: 4,
+  sessionMax: 1,
 };
 configurePgPooling(pooling);
 const skip = !direct || !pooled ? "requires direct Postgres and transaction PgBouncer URLs" : false;
@@ -75,8 +76,9 @@ test("pooled credentials cannot silently change company identity", { skip }, () 
 test("one session slot can hold a lock while a transaction uses the query pool", { skip }, async () => {
   const a = createPgPool(direct!);
   const lock = createPostgresAdvisoryLock(a);
-  const map = createPostgresMap<{ n: number }>(a, "pgbouncer_lock_write_test");
+  const map = createPostgresMap<{ n: number }>(a, "pgbouncer_lock_write_test", [], { tenanted: false });
   try {
+    await a.q("CREATE TABLE IF NOT EXISTS pgbouncer_lock_write_test (id TEXT PRIMARY KEY, json JSONB NOT NULL)");
     await lock.withLock("pgbouncer-write", async () => {
       await map.put("one", { n: 42 });
       assert.deepEqual(await map.get("one"), { n: 42 });
@@ -112,29 +114,12 @@ test("closing during initialization rejects pending queries and leaves other sto
   }
 });
 
-test("dynamic migration waits for its prerequisite schema on a fresh database", { skip }, async () => {
-  const a = createPgPool(direct!, "pool-routing/prerequisite/0001", [
-    "CREATE TABLE IF NOT EXISTS pool_routing_prerequisite(id INTEGER PRIMARY KEY)",
-  ]);
-  try {
-    await a.migrate({
-      id: "pool-routing/prerequisite/0002",
-      statements: ["ALTER TABLE pool_routing_prerequisite ADD COLUMN IF NOT EXISTS value TEXT"],
-    });
-    await a.q(
-      "INSERT INTO pool_routing_prerequisite(id, value) VALUES (1, 'ready') ON CONFLICT (id) DO UPDATE SET value=EXCLUDED.value",
-    );
-    assert.equal((await a.q("SELECT value FROM pool_routing_prerequisite WHERE id=1"))[0]!.value, "ready");
-  } finally {
-    await a.close();
-  }
-});
-
 test(
   "cron queue shares transaction pooling and stopping it preserves other stores",
   { skip, timeout: 30_000 },
   async () => {
-    const { createPgBossCronQueue } = await import("../src/cron/job-queue.ts");
+    const { createPgBossCronQueue, installCronQueue } = await import("../src/cron/job-queue.ts");
+    await installCronQueue(direct!, "pooled_cron_test");
     const store = createPgPool(direct!);
     const queue = createPgBossCronQueue(direct!, "pooled_cron_test");
     let fired = false;
@@ -145,7 +130,7 @@ test(
           fired = true;
         },
       });
-      await queue.enqueueFire({ cronId: "pool-test", scheduledAt: Date.now() });
+      await queue.enqueueFire({ tenantId: TEST_TENANT, cronId: "pool-test", scheduledAt: Date.now() });
       const deadline = Date.now() + 10_000;
       while (!fired && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
       assert.ok(fired);
@@ -166,7 +151,7 @@ test(
           fired = true;
         },
       });
-      await queue.enqueueFire({ cronId: "pool-test-restart", scheduledAt: Date.now() });
+      await queue.enqueueFire({ tenantId: TEST_TENANT, cronId: "pool-test-restart", scheduledAt: Date.now() });
       const restartedDeadline = Date.now() + 10_000;
       while (!fired && Date.now() < restartedDeadline) await new Promise((r) => setTimeout(r, 50));
       assert.ok(fired);

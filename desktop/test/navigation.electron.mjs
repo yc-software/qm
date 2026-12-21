@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { app, BrowserWindow, clipboard, shell } from "electron";
+app.commandLine.appendSwitch("use-fake-device-for-media-stream");
 const tick = () => new Promise((resolve) => setTimeout(resolve, 25));
 async function waitFor(read) {
   for (let i = 0; i < 200; i++) {
@@ -21,7 +22,10 @@ async function waitFor(read) {
   shell.openExternal = async (url) => {
     opened.push(url);
   };
+  let voice = false;
   const server = createServer((req, res) => {
+    const signedIn = req.headers.cookie?.includes("qm_navigation_test=yes");
+    if (req.url === "/me") return res.end(JSON.stringify({ permissions: voice && signedIn ? ["voice"] : [] }));
     res.setHeader("content-type", "text/html");
     if (req.url === "/") res.setHeader("set-cookie", "qm_navigation_test=yes; Path=/; HttpOnly");
     res.end(
@@ -37,6 +41,17 @@ async function waitFor(read) {
       BrowserWindow.getAllWindows().find((w) => w.webContents.getURL() === origin + "/"),
     );
     await waitFor(() => main.webContents.executeJavaScript("!!window.qmDesktop"));
+    for (const [on, call, expected] of [
+      [false, "getUserMedia({ audio: true })", "NotAllowedError"],
+      [true, "getUserMedia({ audio: true })", undefined],
+      [true, "getUserMedia({ video: true })", "NotAllowedError"],
+      [true, "getUserMedia({ audio: true, video: true })", "NotAllowedError"],
+      [true, "getDisplayMedia({ audio: true, video: true })", "NotAllowedError"],
+    ]) {
+      voice = on;
+      const script = `navigator.mediaDevices.${call}.then((s) => s.getTracks().forEach((t) => t.stop()), (e) => e.name)`;
+      assert.equal(await main.webContents.executeJavaScript(script, true), expected, call);
+    }
     await main.webContents.executeJavaScript('window.open("/preview", "_blank"); void 0');
     const preview = await waitFor(() =>
       BrowserWindow.getAllWindows().find((w) => w !== main && w.webContents.getURL() === origin + "/preview"),
@@ -86,7 +101,7 @@ async function waitFor(read) {
     main.destroy();
     assert.equal(BrowserWindow.getAllWindows().length, 0);
     console.log(
-      "PASS: separate previews, cookie isolation, blob URLs, blank POST popups, sandbox, clipboard writes and read denial, browser bridge and child cleanup",
+      "PASS: microphone only while the instance reports voice, no camera or screen capture, separate previews, cookie isolation, blob URLs, blank POST popups, sandbox, clipboard writes and read denial, browser bridge and child cleanup",
     );
   } finally {
     for (const window of BrowserWindow.getAllWindows()) window.destroy();

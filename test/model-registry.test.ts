@@ -1,20 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  MODEL_REGISTRY,
   SELECTABLE_BASE_MODELS,
-  DEFAULT_WEBUI_MODEL_IDS,
   FAST_MODE_MODEL_IDS,
   resolveModel,
   modelSupportsFastMode,
-  modelSupportedByHarness,
-  defaultModelForHarness,
+  modelSupported,
+  defaultModel,
   safeModelMetadata,
   modelServiceable,
   serviceableModelIds,
-  modelProviderAvailabilityFor,
 } from "../src/model/pi-models.ts";
-import { validateWebTurnModelOptions } from "../src/core/turn-options.ts";
+import { MODEL_REGISTRY } from "../src/model/model-registry.ts";
+import { validateWebTurnModelOptions } from "../src/api/runtime-config.ts";
 
 test("registry model identifiers are unique", () => {
   const ids = MODEL_REGISTRY.map((model) => model.id);
@@ -25,31 +23,6 @@ test("every registry model resolves via pi-ai (nothing offered that turns can't 
   for (const m of MODEL_REGISTRY) {
     assert.ok(resolveModel(m.id), `registry model ${m.id} must resolve`);
   }
-});
-
-test("picker ⊆ gate: every selectable base model is web-ui-enabled", () => {
-  const webui = new Set(DEFAULT_WEBUI_MODEL_IDS);
-  for (const m of SELECTABLE_BASE_MODELS) {
-    assert.ok(
-      webui.has(m.id),
-      `${m.id} is offered in the picker but not in the web-ui gate set — this is the drift that 403s`,
-    );
-  }
-});
-
-test("every web-ui-enabled model passes the web-turn model gate (no 403 for an offered model)", () => {
-  for (const id of DEFAULT_WEBUI_MODEL_IDS) {
-    assert.equal(
-      validateWebTurnModelOptions({ model: id }, null),
-      null,
-      `${id} must not be refused by validateWebTurnModelOptions`,
-    );
-  }
-});
-
-test("regression: gpt-5.6-sol is web-ui-enabled (the reported 403)", () => {
-  assert.ok(DEFAULT_WEBUI_MODEL_IDS.includes("gpt-5.6-sol"));
-  assert.equal(validateWebTurnModelOptions({ model: "gpt-5.6-sol" }, null), null);
 });
 
 test("gpt-6-astra is offered with its published context, output ceiling, and rates", () => {
@@ -70,8 +43,6 @@ test("gpt-6-astra is offered with its published context, output ceiling, and rat
   assert.deepEqual((model.cost as { tiers?: unknown }).tiers, [
     { inputTokensAbove: 272_000, input: 20, output: 75, cacheRead: 2, cacheWrite: 25 },
   ]);
-  assert.ok(DEFAULT_WEBUI_MODEL_IDS.includes("gpt-6-astra"));
-  assert.equal(validateWebTurnModelOptions({ model: "gpt-6-astra" }, null), null);
 });
 
 test("Opus 5.5 inherits adaptive thinking without off, with its own rates and limits", () => {
@@ -85,11 +56,6 @@ test("Opus 5.5 inherits adaptive thinking without off, with its own rates and li
   assert.equal(model.maxTokens, 128_000);
   assert.deepEqual(model.cost, { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5, tiers: undefined });
   assert.deepEqual(model.thinkingLevelMap, { xhigh: "xhigh", max: "max", off: null });
-  assert.deepEqual(model.compat, {
-    forceAdaptiveThinking: true,
-    supportsTemperature: false,
-    supportsStrictTools: true,
-  });
   assert.equal(resolveModel("claude-opus-4-8")?.thinkingLevelMap?.off, undefined);
   assert.equal(resolveModel("claude-opus-5")?.thinkingLevelMap?.off, undefined);
   model.thinkingLevelMap!.xhigh = "high";
@@ -97,22 +63,19 @@ test("Opus 5.5 inherits adaptive thinking without off, with its own rates and li
   assert.equal(resolveModel("claude-opus-4-8")?.thinkingLevelMap?.xhigh, "xhigh");
 });
 
-test("Opus 5.5 is selectable with compatible harnesses and credentials, without changing defaults", () => {
+test("Opus 5.5 is selectable with compatible credentials, without changing defaults", () => {
   const id = "claude-opus-5-5";
   assert.ok(SELECTABLE_BASE_MODELS.some((model) => model.id === id));
-  assert.ok(DEFAULT_WEBUI_MODEL_IDS.includes(id));
   assert.ok(FAST_MODE_MODEL_IDS.includes(id));
   assert.equal(safeModelMetadata(id)?.label, "Opus 5.5");
-  for (const harness of ["pi", "claude"]) {
-    assert.equal(modelSupportedByHarness(id, harness), true);
-    assert.equal(defaultModelForHarness(harness), "claude-opus-5");
-  }
+  assert.equal(modelSupported(id), true);
+  assert.equal(defaultModel(), "claude-opus-5");
   assert.match(
-    validateWebTurnModelOptions({ model: id }, null, { anthropic: false, openai: true, openrouter: false }) ?? "",
+    validateWebTurnModelOptions({ model: id }, [id], { anthropic: false, openai: true, openrouter: false }) ?? "",
     /provider isn't configured/,
   );
   assert.equal(
-    validateWebTurnModelOptions({ model: id }, null, { anthropic: true, openai: false, openrouter: false }),
+    validateWebTurnModelOptions({ model: id }, [id], { anthropic: true, openai: false, openrouter: false }),
     null,
   );
 });
@@ -125,12 +88,9 @@ test("Sonnet 5.5 never turns thinking off, rejects temperature and fast mode, an
   assert.equal((model.compat as { supportsTemperature?: boolean }).supportsTemperature, false);
   assert.deepEqual(model.cost, { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5, tiers: undefined });
   assert.equal(safeModelMetadata(id)?.label, "Sonnet 5.5");
-  assert.ok(DEFAULT_WEBUI_MODEL_IDS.includes(id));
   assert.ok(!FAST_MODE_MODEL_IDS.includes(id));
-  for (const harness of ["pi", "claude"]) {
-    assert.equal(modelSupportedByHarness(id, harness), true);
-    assert.equal(defaultModelForHarness(harness), "claude-opus-5");
-  }
+  assert.equal(modelSupported(id), true);
+  assert.equal(defaultModel(), "claude-opus-5");
 });
 
 test("Haiku 5.5 offers every effort, keeps thinking off available, rejects temperature and fast mode, and leaves defaults alone", () => {
@@ -143,7 +103,7 @@ test("Haiku 5.5 offers every effort, keeps thinking off available, rejects tempe
   assert.equal((model.compat as { forceAdaptiveThinking?: boolean }).forceAdaptiveThinking, true);
   assert.equal((model.compat as { supportsTemperature?: boolean }).supportsTemperature, false);
   assert.equal(safeModelMetadata(id)?.label, "Haiku 5.5");
-  assert.deepEqual(safeModelMetadata(id)?.effortLevelsByHarness.pi, [
+  assert.deepEqual(safeModelMetadata(id)?.effortLevels, [
     "auto",
     "default",
     "adaptive",
@@ -154,12 +114,9 @@ test("Haiku 5.5 offers every effort, keeps thinking off available, rejects tempe
     "max",
     "ultracode",
   ]);
-  assert.ok(DEFAULT_WEBUI_MODEL_IDS.includes(id));
   assert.ok(!FAST_MODE_MODEL_IDS.includes(id));
-  for (const harness of ["pi", "claude"]) {
-    assert.equal(modelSupportedByHarness(id, harness), true);
-    assert.equal(defaultModelForHarness(harness), "claude-opus-5");
-  }
+  assert.equal(modelSupported(id), true);
+  assert.equal(defaultModel(), "claude-opus-5");
 });
 
 test("FAST_MODE_MODEL_IDS derives from the registry — the web-ui client reads this, keeps no copy", () => {
@@ -179,22 +136,6 @@ test("exposure is provider-key-aware: a model whose provider is unconfigured is 
   assert.deepEqual(serviceableModelIds(["claude-opus-4-8", "gpt-5.6-sol"], noOpenai), ["claude-opus-4-8"]);
 });
 
-test("provider-key gating applies only to key-authed harnesses (no over-hiding on CLI-auth harnesses)", () => {
-  const noKeys = { anthropic: false, openai: false, openrouter: false };
-  assert.deepEqual(modelProviderAvailabilityFor("pi", noKeys), noKeys);
-  assert.deepEqual(modelProviderAvailabilityFor("pi", noKeys, { anthropic: false, openai: true, openrouter: true }), {
-    anthropic: false,
-    openai: true,
-    openrouter: true,
-  });
-  const all = { anthropic: true, openai: true, openrouter: true, codexOAuth: true };
-  assert.deepEqual(modelProviderAvailabilityFor("claude", noKeys), all);
-  assert.deepEqual(modelProviderAvailabilityFor("pi", noKeys, { ...noKeys, codexOAuth: true }), {
-    ...noKeys,
-    codexOAuth: true,
-  });
-});
-
 test("a company ChatGPT subscription serves OpenAI models that have a subscription alias", () => {
   const subscription = { anthropic: false, openai: false, openrouter: false, codexOAuth: true };
   const apiKey = { anthropic: false, openai: true, openrouter: false };
@@ -207,18 +148,8 @@ test("a company ChatGPT subscription serves OpenAI models that have a subscripti
   assert.equal(modelServiceable("codex/gpt-5.6-sol", { ...apiKey, modelIds: new Set(["codex/gpt-5.6-sol"]) }), true);
 });
 
-test("web-turn gate refuses a keyless model cleanly, accepts it once the provider is configured", () => {
-  const noOpenai = { anthropic: true, openai: false, openrouter: false };
-  const refused = validateWebTurnModelOptions({ model: "gpt-5.6-sol" }, null, noOpenai);
-  assert.match(refused ?? "", /provider isn't configured/);
-  assert.equal(
-    validateWebTurnModelOptions({ model: "gpt-5.6-sol" }, null, { anthropic: true, openai: true, openrouter: false }),
-    null,
-  );
-});
-
 test("fast-mode support is registry-driven", () => {
-  assert.equal(modelSupportsFastMode("claude-opus-4-8"), true);
+  assert.equal(modelSupportsFastMode("claude-opus-4-8"), false);
   assert.equal(modelSupportsFastMode("gpt-5.6-sol"), true);
   assert.equal(modelSupportsFastMode(undefined), false);
   assert.equal(modelSupportsFastMode("nonexistent-model"), false);

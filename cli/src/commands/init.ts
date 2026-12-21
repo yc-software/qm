@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -16,7 +15,7 @@ import {
 import { die, note, ok, warn } from "../log.ts";
 import { assertNodeEngine } from "../preflight.ts";
 import { cliPackageName, cliVersion } from "../manifest.ts";
-import { computedSecrets, renderEnvExample } from "../secrets.ts";
+import { computedSecrets, mintLocalSecret, renderEnvExample } from "../secrets.ts";
 import { renderSlackManifests, usesSlackOidc } from "../slack-manifests.ts";
 import { hostingProvider } from "../backends/registry.ts";
 
@@ -75,7 +74,7 @@ Run every command from this directory.
    without changing anything.
 3. After the target prerequisites are complete, \`npm exec qm -- up\` brings the
    deployment up and prints the URLs. An AWS directory must first complete the
-   edge and authenticated-portal steps in its AWS bootstrap section below.
+   edge and sign-in steps in its AWS bootstrap section below.
    \`--build-from <path to a QM checkout>\` builds modified runtime code
    from your source fork or a contributor checkout.
 4. \`npm exec qm -- status\`, \`npm exec qm -- logs [service]\`, and
@@ -153,9 +152,10 @@ function envPathIsTracked(dir: string): boolean {
 
 function initialEnv(config: QmConfig): string {
   const generated = new Map(
-    computedSecrets(config)
-      .filter((secret) => secret.generate === "openssl rand -hex 32")
-      .map((secret) => [secret.name, randomBytes(32).toString("hex")]),
+    computedSecrets(config).flatMap((secret) => {
+      const value = mintLocalSecret(secret);
+      return value ? [[secret.name, value] as const] : [];
+    }),
   );
   return renderEnvExample(config)
     .replace(
@@ -208,12 +208,10 @@ function packageContent(dir: string, orgId: string): string {
   const packageName = cliPackageName();
   const dependencies = objectField("dependencies");
   const installedPackage = typeof dependencies[packageName] === "string" ? dependencies[packageName] : cliVersion();
-  delete dependencies["qm-cli"];
   delete dependencies[packageName];
   for (const group of ["devDependencies", "optionalDependencies"] as const) {
     const groupDependencies = objectField(group);
-    if ("qm-cli" in groupDependencies || packageName in groupDependencies) {
-      delete groupDependencies["qm-cli"];
+    if (packageName in groupDependencies) {
       delete groupDependencies[packageName];
       existing[group] = groupDependencies;
     }

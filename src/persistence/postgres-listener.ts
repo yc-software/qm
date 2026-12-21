@@ -5,7 +5,7 @@ type Subscription = { channel: string; receive: (payload: string) => void; resyn
 const listeners = new Map<string, ReturnType<typeof createListener>>();
 
 function createListener(connectionString: string) {
-  const pg = createPgPool(connectionString, []);
+  const pg = createPgPool(connectionString);
   const subscriptions = new Set<Subscription>();
   const ready = new Set<Subscription>();
   const channels = new Set<string>();
@@ -91,13 +91,12 @@ function createListener(connectionString: string) {
     }
   }
 
-  function sync() {
+  function sync(): void {
     pending = pending.then(reconcile).catch((error) => {
       swallow("postgres listener connection", error);
       drop();
       scheduleRetry();
     });
-    return pending;
   }
 
   return {
@@ -115,7 +114,8 @@ function createListener(connectionString: string) {
           listeners.delete(connectionString);
           clearTimeout(retry);
         }
-        await sync();
+        sync();
+        await pending;
       };
     },
   };

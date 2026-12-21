@@ -247,22 +247,25 @@ export function isMissingOrPlaceholder(value: string | undefined): boolean {
   return !candidate || /^(replace-me|placeholder|changeme|todo)$/i.test(candidate);
 }
 
+export function adminGrantEntries(raw: string | undefined): { principal: string; role: string }[] {
+  return (raw ?? "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      const separator = entry.lastIndexOf(":");
+      if (separator === -1) return { principal: entry, role: "" };
+      return { principal: entry.slice(0, separator).trim(), role: entry.slice(separator + 1).trim() };
+    });
+}
+
 export function isInvalidSecret(name: string, value: string | undefined): boolean {
   if (isMissingOrPlaceholder(value)) return true;
   const candidate = value!.trim();
   if (name === "DEPLOYMENT_CONTROL_SECRET" && candidate !== value) return true;
   if (name === "ADMIN_GRANTS") {
-    const entries = candidate
-      .split(",")
-      .map((entry) => entry.trim())
-      .filter(Boolean);
-    return (
-      entries.length === 0 ||
-      !entries.every((entry) => {
-        const separator = entry.lastIndexOf(":");
-        return separator > 0 && entry.slice(separator + 1).trim() === "org_admin";
-      })
-    );
+    const entries = adminGrantEntries(candidate);
+    return entries.length === 0 || !entries.every((entry) => entry.principal && entry.role === "org_admin");
   }
   return (
     (name === "CONNECTOR_SECRET_KEY" ||
@@ -273,12 +276,6 @@ export function isInvalidSecret(name: string, value: string | undefined): boolea
   );
 }
 
-// One line of a dotenv file, following Node's --env-file semantics for the
-// `export ` prefix and quoted values ('', "", ``: the quotes are stripped and
-// \n expands to a newline inside double quotes). Two deliberate divergences
-// from Node, both pinned by tests: a `#` inside an unquoted value is part of
-// the value (tokens and URL fragments), and a quoted value ends on its own
-// line (writeEnvValue never emits multi-line values).
 function parseEnvLine(raw: string): [key: string, value: string] | undefined {
   let line = raw.trim();
   if (!line || line.startsWith("#")) return undefined;
@@ -415,4 +412,15 @@ export function promptHidden(name: string): Promise<string> {
     stdin.resume();
     stdin.on("data", onData);
   });
+}
+
+export function trimTrailingSlashes(s: string): string {
+  let end = s.length;
+  while (end > 0 && s[end - 1] === "/") end--;
+  return s.slice(0, end);
+}
+
+export function planOnlyFooter(action: string, opts: { requireYes?: boolean } = {}): string {
+  const confirm = opts.requireYes ? ", adding `--yes`" : "";
+  return `Plan only. To ${action}, run \`qm up\` (or \`npm run deploy --\`) with the original options, omitting \`--dry-run\`${confirm}.`;
 }

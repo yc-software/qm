@@ -15,8 +15,8 @@ Before cloud mutation, read `qm.config.jsonc` when it exists. Its `target` is
 the selected provider; confirm it with the operator and do not offer to change
 it in place. If the repository has not been initialized, collect:
 
-- hosting target: a cloud provider — Fly.io, AWS, Render, or Porter. Recommend Fly.io
-  when the operator has no preference. Porter deploys onto a Kubernetes
+- hosting target: a cloud provider — AWS, Render, Fly.io, or Porter. Ask which
+  one the operator uses; do not recommend one by default. Porter deploys onto a Kubernetes
   cluster in the operator's own cloud account and has no `qm` CLI target:
   choosing it switches this workflow to `references/porter.md`, which drives
   the Porter CLI and dashboard directly. The docker target runs everything on
@@ -133,7 +133,7 @@ early. Configure services, model, and the final public origin in the same pass.
 A workspace that already runs on Slack can sign in with it and skip email
 altogether. Drop `"auth"` from `services` and follow
 `.codex/skills/deploy-qm/references/slack.md`, which covers the SSO app, the
-`env.portal` endpoints, the workspace trust boundary, and the client
+`env.core` endpoints, the workspace trust boundary, and the client
 credentials. The bot app in that same reference is a separate decision — Slack
 sign-in does not require the agent in the workspace, and the agent does not
 require Slack sign-in.
@@ -142,7 +142,7 @@ require Slack sign-in.
 
 To use a different work-email OIDC provider, drop `"auth"` from
 `services`, register `<publicUrl>/auth/callback` with the provider, and put its
-endpoints and the email gate in `env.portal`. For Google Workspace:
+endpoints and the email gate in `env.core`. For Google Workspace:
 
 ```json
 {
@@ -156,29 +156,6 @@ endpoints and the email gate in `env.portal`. For Google Workspace:
   "OIDC_ALLOWED_EMAILS": "<verified-work-email>"
 }
 ```
-
-### Playground mode
-
-A playground is a public try-it deployment: unauthenticated visitors get
-anonymous browser-pinned identities instead of a sign-in page, while the one
-administrator still signs in through whichever route above the deployment
-configured. Enable it in `qm.config.jsonc`:
-
-```json
-"env": { "portal": { "PORTAL_PLAYGROUND": "1" } }
-```
-
-A playground must be its **own deployment**, never a flag on a working org's
-instance: every visitor is an ordinary internal principal of the deployment's
-org, so anything granted or published at org scope — including org-granted
-credentials — is theirs. Grant nothing sensitive at org scope, connect no real
-connector credentials, and load no company data. A cleared cookie is a fresh
-identity, so set `env.core.ORG_BUDGET_USD_PER_WINDOW` — the one hard spend
-ceiling — in the same pass, and from the Admin page after first boot restrict
-the model picker to the subset you want to offer (one model or several).
-Nothing garbage-collects an abandoned visitor's scope yet.
-`plugins/portal/README.md` § "Playground mode" covers the rest: per-address
-mint limits, the boot refusals, and what anonymous visitors are denied.
 
 ### The base model
 
@@ -196,9 +173,7 @@ administrator and then fails their first message.
 deploy time: Anthropic serves `claude-opus-5`, OpenAI `gpt-6.1-sol`, OpenRouter
 `openrouter/auto`. Set `model` in `qm.config.jsonc` only to override that, and
 only with a model the chosen provider can bill — a mismatch is refused at
-startup rather than at the first message. The same rule covers the harness:
-`HARNESS` `claude` runs Anthropic models alone, and `openai` and `openrouter`
-need the default `pi` harness.
+startup rather than at the first message.
 
 An operator may still prefer to hold the key centrally and rotate it from the
 Admin page. That is a deliberate choice, not the default: drop `modelProvider`

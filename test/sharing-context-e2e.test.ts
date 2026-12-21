@@ -1,66 +1,84 @@
+import {
+  channelPair,
+  groupPair,
+  privateRoom,
+  storeChannels,
+  storeGroups,
+  storeMembers,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import { randomUUID } from "node:crypto";
+import type { AddressInfo } from "node:net";
+import { createServer } from "../src/api/server.ts";
 import { credentialHandle } from "../src/credentials/keychain.ts";
+import { sessionVisibleTo } from "../src/sessions/session-rows.ts";
 import { encodeRef, serviceCredRef } from "../src/acl/resource-ref.ts";
 import "./support/auto-fake-sprites.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { buildApp } from "./support/build-app.ts";
 import { testConfig, TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
+import { failedTurnError } from "./support/failed-turn.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { verifyCapabilityToken } from "../src/auth/capability-token.ts";
 import type { Config } from "../src/config.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { sleep } from "../src/util/async.ts";
+import { testTenant as tenant } from "./support/test-tenant.ts";
+import { parseScopeId, personalScope, scopeLabel, type ScopeId } from "../src/types.ts";
+import type { TurnExtra } from "./support/turn-extra.ts";
 
-// Full application/tool/materializer path, with deterministic model commands and
-// the repo's host-backed Sprites transport. This does not test VM isolation.
 async function fixture(t: TestContext, config: Partial<Config> = {}) {
-  const built = buildApp(testConfig({ memoryCapture: "off", ...config }));
+  const cfg = testConfig({ memoryCapture: "off", ...config });
+  const built = buildApp(cfg);
   await built.config.hydrate?.();
-  await built.identity.hydrate();
-  await built.deploymentLayerReady;
+  await built.identity.refresh();
+  await built.deploymentLayerReady();
   t.after(async () => {
     built.scheduler.stop();
-    built.deploymentLayerRefresh.stop();
     await built.runtime.stop();
   });
   let members = ["U1", "U2", "U3"];
   const roster = async () => {
-    await built.directory.replaceChannels(
-      [{ channelId: "C1", name: "engineering", isPrivate: true }],
-      members.map((principalId) => ({ channelId: "C1", principalId })),
+    await storeChannels(
+      built.directory,
+      [privateRoom("C1", "engineering")],
+      members.map((principalId) => channelPair("C1", principalId)),
     );
   };
   await roster();
   for (const [actor, scope] of [
-    ["U1", "personal:U1"],
-    ["U2", "personal:U2"],
-    ["U3", "personal:U3"],
+    ["U1", personalScope("U1")],
+    ["U2", personalScope("U2")],
+    ["U3", personalScope("U3")],
     ["U1", "channel:C1"],
   ] as const) {
     const computer = await built.sandboxResources.create(actor, scope, "sprites", "default");
     await built.sandboxResources.setDefault(actor, scope, computer.id);
   }
   await built.config.setSharingPosture("org:default-org", "open");
-  const turn = async (text: string, room = false, actor = "U1", extra: Partial<TurnRequest> = {}) => {
-    const result = await built.app.turn({
-      surface: "test",
-      actor: { externalId: actor },
-      origin: { kind: "human" },
-      conversation: room
-        ? {
-            kind: "channel",
-            channelRef: "C1",
-            threadRef: "C1:shared-test",
-            audience: members.map((externalId) => ({ externalId })),
-            publishMembers: members.map((externalId) => ({ externalId })),
-          }
-        : { kind: "dm", threadRef: `dm:${actor}:shared-test` },
-      text,
-      ...extra,
-    });
+  const request = (text: string, room = false, actor = "U1", extra: TurnExtra = {}): TurnRequest => ({
+    surface: "test",
+    actor: { externalId: actor },
+    origin: { kind: "human" },
+    conversation: room
+      ? {
+          kind: "channel",
+          channelRef: "C1",
+          threadRef: "C1:shared-test",
+          audience: members.map((externalId) => ({ externalId })),
+          publishMembers: members.map((externalId) => ({ externalId })),
+        }
+      : { kind: "dm", threadRef: `dm:${actor}:shared-test` },
+    text,
+    ...extra,
+  });
+  const turn = async (...args: Parameters<typeof request>) => {
+    const result = await built.app.turn(request(...args));
     assert.equal(result.status, "ok", JSON.stringify(result));
     return result.reply ?? "";
   };
+  const failure = (...args: Parameters<typeof request>) => failedTurnError(built, request(...args));
   const skill = async (scopeId: string, name: string, value: string) => {
     const s = await built.skills.create({
       scopeId,
@@ -90,56 +108,128 @@ async function fixture(t: TestContext, config: Partial<Config> = {}) {
     await built.files.put({
       id,
       ownerScopeId,
-      createdBy: ownerScopeId === "channel:C1" ? "U1" : ownerScopeId.slice("personal:".length),
+      createdBy: ownerScopeId === "channel:C1" ? "U1" : parseScopeId(ownerScopeId as ScopeId).ref,
       name,
       path: name,
       mimetype: "application/octet-stream",
       data: Buffer.from(data),
       direction: "out",
     });
+    return id;
   };
   const filePath = (ownerScopeId: string, name: string) =>
-    `shared/open-${ownerScopeId.replace(":", "-")}/${fileIds.get(`${ownerScopeId}/${name}`)}/${name}`;
-  return { ...built, turn, skill, remove, file, filePath };
+    `shared/open-${scopeLabel(ownerScopeId as ScopeId).replace(":", "-")}/${fileIds.get(`${ownerScopeId}/${name}`)}/${name}`;
+  return { ...built, cfg, turn, failure, skill, remove, file, filePath };
 }
 
-test("sharing e2e: personal files and memories follow the speaker, opt-out, and automation boundaries", async (t) => {
+test("sharing e2e: personal files follow the speaker into Open rooms but personal memory does not", async (t) => {
   const b = await fixture(t);
   for (const [id, marker] of [
     ["U1", "ALICE_PAYLOAD"],
     ["U2", "BOB_PAYLOAD"],
   ]) {
-    await b.file(`personal:${id}`, "notes.txt", marker!);
-    await b.memory.capture(`personal:${id}`, [`OWN_MEMORY_${id}`], Date.now(), id!);
+    await b.file(personalScope(id!), "notes.txt", marker!);
+    await b.memory.capture(personalScope(id!), [`OWN_MEMORY_${id}`], Date.now(), {
+      actorId: id!,
+      context: "conversation",
+    });
   }
-  assert.equal(await b.turn(`!read ${b.filePath("personal:U1", "notes.txt")}`, true), "ALICE_PAYLOAD");
+  assert.equal(await b.turn(`!read ${b.filePath(personalScope("U1"), "notes.txt")}`, true), "ALICE_PAYLOAD");
   assert.doesNotMatch(await b.turn("!memorysearch OWN_MEMORY", true), /OWN_MEMORY_U1/);
   assert.doesNotMatch(await b.turn("!sysprompt", true), /OWN_MEMORY_U2|open-personal-U2/);
-  assert.match(await b.turn(`!read ${b.filePath("personal:U1", "notes.txt")}`, true, "U2"), /no file/);
-  assert.equal(await b.turn(`!read ${b.filePath("personal:U2", "notes.txt")}`, true, "U2"), "BOB_PAYLOAD");
+  assert.match(await b.turn(`!read ${b.filePath(personalScope("U1"), "notes.txt")}`, true, "U2"), /no file/);
+  assert.equal(await b.turn(`!read ${b.filePath(personalScope("U2"), "notes.txt")}`, true, "U2"), "BOB_PAYLOAD");
   assert.equal(
-    await b.turn(`!read ${b.filePath("personal:U2", "notes.txt")}`, true, "U2", {
+    await b.turn(`!read ${b.filePath(personalScope("U2"), "notes.txt")}`, true, "U2", {
       origin: { kind: "ambient", live: true },
     }),
     "BOB_PAYLOAD",
   );
-  await b.config.setSharingPosture("personal:U1", "isolated");
-  await b.file("personal:U1", "notes.txt", "NEW_PRIVATE_PAYLOAD");
-  assert.match(await b.turn(`!read ${b.filePath("personal:U1", "notes.txt")}`, true), /no file/);
+  await b.config.setSharingPosture(personalScope("U1"), "isolated");
+  await b.file(personalScope("U1"), "notes.txt", "NEW_PRIVATE_PAYLOAD");
+  assert.match(await b.turn(`!read ${b.filePath(personalScope("U1"), "notes.txt")}`, true), /no file/);
   assert.doesNotMatch(await b.turn("!memorysearch OWN_MEMORY", true), /OWN_MEMORY_U1/);
-  await b.config.clearSharingPosture("personal:U1");
-  assert.equal(await b.turn(`!read ${b.filePath("personal:U1", "notes.txt")}`, true), "NEW_PRIVATE_PAYLOAD");
+  await b.config.clearSharingPosture(personalScope("U1"));
+  assert.equal(await b.turn(`!read ${b.filePath(personalScope("U1"), "notes.txt")}`, true), "NEW_PRIVATE_PAYLOAD");
+  assert.equal(
+    await b.turn(`!read ${b.filePath(personalScope("U1"), "notes.txt")}`, true, "U1", {
+      origin: { kind: "automation" },
+    }),
+    "NEW_PRIVATE_PAYLOAD",
+  );
   assert.match(
-    await b.turn(`!read ${b.filePath("personal:U1", "notes.txt")}`, true, "U1", { origin: { kind: "automation" } }),
+    await b.turn(`!read ${b.filePath(personalScope("U1"), "notes.txt")}`, true, "U1", { botActor: true }),
     /no file/,
   );
+  await b.config.setSoul(personalScope("U1"), "OWN_SOUL_U1");
+  await b.skill(personalScope("U1"), "own-helper", "OWN_SKILL");
+  for (const [name, granteeScopeId] of [
+    ["granted.txt", personalScope("U1")],
+    ["org.txt", "org:default-org"],
+  ] as const) {
+    const ref = await b.file(personalScope("U2"), name, `GRANTED_${name}`);
+    await b.acl.grant(tenant, {
+      ownerScopeId: personalScope("U2"),
+      ref,
+      granteeScopeId,
+      permission: "read",
+      grantedBy: "U2",
+    });
+  }
+  const ownFile = await b.file(personalScope("U1"), "own.txt", "OWN_FILE_U1");
+  assert.equal(await b.turn(`!attach file_id:${ownFile}`, false, "U1"), "");
+  assert.match(
+    await b.turn("!sysprompt", false, "U1", { origin: { kind: "automation" } }),
+    /OWN_SOUL_U1[\s\S]*2 files are shared with you[\s\S]*own-helper/,
+  );
+  const personal = /OWN_MEMORY_U1|OWN_SOUL_U1|2 files are shared|own-helper/;
+  for (const origin of [{ kind: "human" }, { kind: "automation" }] as const) {
+    const bot = {
+      botActor: true,
+      origin,
+      conversation: { kind: "dm", threadRef: `dm:U1:bot-${origin.kind}` },
+    } as const;
+    assert.doesNotMatch(await b.turn("!sysprompt", false, "U1", bot), personal);
+    assert.equal(await b.turn("!read shared/", false, "U1", bot), "shared/org.txt");
+    assert.equal(await b.turn("!read shared/org.txt", false, "U1", bot), "GRANTED_org.txt");
+    assert.match(await b.turn("!skill own-helper", false, "U1", bot), /no skill file/);
+    assert.match(await b.turn(`!attach file_id:${ownFile}`, false, "U1", bot), /not found/);
+    await b.config.setSoul(personalScope("U1"), `OWN_SOUL_U1\nEDIT_${origin.kind}`);
+    assert.doesNotMatch(await b.turn("!sysprompt", false, "U1", bot), /EDIT_/);
+  }
+  await storeMembers(
+    b.directory,
+    ["U1", "U2", "U3"].map((principalId) => testMember(principalId, principalId)),
+  );
+  await b.memory.capture("channel:C1", ["ROOM_FROM_U1"], Date.now(), undefined, {
+    mode: "automatic",
+    sensitivities: ["ordinary"],
+    conversationScopeId: personalScope("U1"),
+  });
+  for (const extra of [{}, { botActor: true }, { origin: { kind: "ambient" } }] satisfies TurnExtra[])
+    assert.doesNotMatch(await b.turn("!memorysearch ROOM_FROM_U1", true, "U1", extra), /ROOM_FROM_U1/);
+  const own = `!execute ${JSON.stringify({ command: "true", sandboxId: (await b.sandboxResources.resolve(personalScope("U1")))!.id })}`;
+  assert.equal(await b.turn(own, true), "(exit 0)");
+  await b.turn(own, true, "U1", { botActor: true });
+  assert.ok((await b.errors.list(testTenant)).some((e) => /sandbox access is no longer authorized/.test(e.message)));
+  await b.remove("U3");
+  const roomFile = await b.file(personalScope("U1"), "room.txt", "ROOM_FILE");
+  const roomGrant = {
+    ownerScopeId: personalScope("U1"),
+    ref: roomFile,
+    granteeScopeId: personalScope("U2"),
+    permission: "read",
+  } as const;
+  await b.acl.grant(tenant, { ...roomGrant, grantedBy: "U1" });
+  assert.equal(await b.turn("!read shared/room.txt", true, "U1", { botActor: true }), "ROOM_FILE");
+  assert.equal(await b.turn(`!attach file_id:${roomFile}`, true, "U1", { botActor: true }), "");
 });
 
-test("sharing e2e: a delegated turn shares its live parent's access under current sharing permission", async (t) => {
-  const b = await fixture(t, { apiBaseUrl: "https://core.example.com", signingSecret: "test-ingress-secret" });
-  await b.file("personal:U1", "notes.txt", "DELEGATED_PERSONAL_FILE");
+test("sharing e2e: a delegated turn shares its parent's access under current sharing permission", async (t) => {
+  const b = await fixture(t, { apiBaseUrl: "https://core.example.com", signingSecret: "i".repeat(32) });
+  await b.file(personalScope("U1"), "notes.txt", "DELEGATED_PERSONAL_FILE");
   await b.turn("inspect my personal notes", true);
-  const parent = await b.runs.latestForThread("C1:shared-test");
+  const parent = await b.runs.list({ threadRef: "C1:shared-test", limit: 1 }).then(([run]) => run);
   assert.ok(parent);
   const parentSession = await b.sessions.getByThread(parent.sessionId);
   assert.ok(parentSession);
@@ -156,21 +246,30 @@ test("sharing e2e: a delegated turn shares its live parent's access under curren
   });
   for (const person of parent.request.conversation.audience) await b.sessions.addParticipant(child.id, person.id);
   let token: string | undefined;
+  let probe: ((token?: string) => Promise<unknown>) | undefined;
   const provision = b.sandbox.provision.bind(b.sandbox);
-  b.sandbox.provision = async (layers, opts) => {
+  b.sandbox.provision = async (owner, opts) => {
     token = opts?.env?.AGENT_API_TOKEN;
-    return provision(layers, opts);
+    await probe?.(token);
+    return provision(owner, opts);
   };
-  b.runtime.startBackground();
-  const childTurn = async (text: string, expectedStatus: "ok" | "refused" = "ok") => {
+  const { run: running } = await b.runs.enqueue({ sessionId: parent.sessionId, request: parent.request });
+  assert.ok(await b.runs.claimById(running.id, "parent", 60_000));
+  b.runtime.start();
+  const childTurn = async (
+    text: string,
+    expectedStatus: "ok" | "refused" | "failed" = "ok",
+    threadRef = child.threadRef,
+    delegatingRunId = parent.id,
+  ) => {
     const { run } = await b.runs.enqueue({
-      sessionId: child.threadRef,
+      sessionId: threadRef,
+      maxAttempts: 1,
       request: {
         ...parent.request,
-        conversation: { ...parent.request.conversation, threadRef: child.threadRef },
+        conversation: { ...parent.request.conversation, threadRef },
         origin: parent.request.origin,
-        delegatingRunId: parent.id,
-        sessionSenderId: parentSession.id,
+        ...(threadRef === child.threadRef ? { delegatingRunId, sessionSenderId: parentSession.id } : {}),
         text,
       },
     });
@@ -186,33 +285,59 @@ test("sharing e2e: a delegated turn shares its live parent's access under curren
       await sleep(25);
     }
   };
-  const read = `!read ${b.filePath("personal:U1", "notes.txt")}`;
+  const read = `!read ${b.filePath(personalScope("U1"), "notes.txt")}`;
   assert.equal(await childTurn(read), "DELEGATED_PERSONAL_FILE");
   assert.equal(await childTurn("!run echo delegated"), "delegated");
   assert.ok(token);
   const delegatedClaims = await verifyCapabilityToken(token, TEST_CAPABILITY_SECRET);
-  assert.equal(delegatedClaims?.liveAuthor, true);
-  assert.equal(delegatedClaims?.liveActor, true);
-  assert.equal(delegatedClaims?.triggered, undefined);
+  assert.equal(delegatedClaims?.personAuthority, true);
+  const server = createServer(b.app, b);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/memory/brain`;
+  const brain = async (delegatingRunId?: string) => {
+    let status = 0;
+    probe = async (token) => (status = (await fetch(url, { headers: { "x-agent-capability": token ?? "" } })).status);
+    await childTurn("!run true", "ok", child.threadRef, delegatingRunId);
+    probe = undefined;
+    return status;
+  };
+  assert.equal(await brain(), 200);
+  assert.equal(await brain(running.id), 200);
   const credential = await b.keychain!.save({
     ownerId: "U1",
     service: "delegated-test",
     secret: "fixture-secret",
     envKey: "DELEGATED_TEST_TOKEN",
   });
-  assert.equal(
-    await childTurn(
-      `!execute ${JSON.stringify({
-        command: 'test -n "$DELEGATED_TEST_TOKEN" && printf available',
-        credentials: [credentialHandle(credential)],
-      })}`,
-    ),
-    "available",
-  );
-  assert.deepEqual(await b.keychain!.grantsForScope("channel:C1"), []);
-  await b.config.setSharingPosture("personal:U1", "isolated");
+  const cred = `!execute ${JSON.stringify({ command: 'test -n "$DELEGATED_TEST_TOKEN" && printf available', credentials: [credentialHandle(credential)] })}`;
+  assert.equal(await childTurn(cred), "available");
+  const own = `!execute ${JSON.stringify({ command: "true", sandboxId: (await b.sandboxResources.resolve(personalScope("U1")))!.id })}`;
+  assert.equal(await childTurn(own), "(exit 0)");
+  const delegation = (await b.sessions.get(child.id))!.spawnMeta!;
+  const setDelegation = (meta: typeof delegation) =>
+    b.advisoryLock.withLock("session-tree-admission", () => b.sessions.setSpawnMeta(child.id, meta));
+  await setDelegation({ ...delegation, botActor: true });
   assert.match(await childTurn(read), /no file/);
-  await b.config.clearSharingPosture("personal:U1");
+  await childTurn(cred, "failed");
+  await childTurn(own, "failed");
+  const fork = (await b.app.forkSession(child.id, "U1"))!.session;
+  for (const { id, threadRef } of [fork, (await b.app.forkSession(fork.id, "U1"))!.session]) {
+    assert.match(await childTurn(read, "ok", threadRef), /no file/);
+    await childTurn(cred, "failed", threadRef);
+    await childTurn(own, "failed", threadRef);
+    assert.equal(sessionVisibleTo({ botActor: true }, (await b.sessions.get(id))!), false);
+  }
+  const refusals = (await b.errors.list(testTenant)).map((e) => e.message).join("\n");
+  assert.match(
+    refusals,
+    /credential handle is not available[\s\S]*sandbox access is no longer authorized|sandbox access is no longer authorized[\s\S]*credential handle is not available/,
+  );
+  await setDelegation(delegation);
+  assert.deepEqual(await b.keychain!.grantsForScope("channel:C1", { includePersonGrants: true }), []);
+  await b.config.setSharingPosture(personalScope("U1"), "isolated");
+  assert.match(await childTurn(read), /no file/);
+  await b.config.clearSharingPosture(personalScope("U1"));
   await b.remove("U1");
   assert.match(await childTurn(read, "refused"), /access is no longer current/);
 });
@@ -220,7 +345,7 @@ test("sharing e2e: a delegated turn shares its live parent's access under curren
 test("sharing e2e: room file and memory access is revoked on the next DM turn", async (t) => {
   const b = await fixture(t);
   await b.file("channel:C1", "plan.txt", "ROOM_FILE");
-  await b.memory.capture("channel:C1", ["ROOM_MEMORY"], Date.now(), "U1");
+  await b.memory.capture("channel:C1", ["ROOM_MEMORY"], Date.now(), { actorId: "U1", context: "conversation" });
   await b.turn("hello", true);
   assert.equal(await b.turn(`!read ${b.filePath("channel:C1", "plan.txt")}`), "ROOM_FILE");
   assert.match(await b.turn("!memorysearch ROOM_MEMORY"), /ROOM_MEMORY/);
@@ -237,7 +362,7 @@ test("sharing e2e: room file and memory access is revoked on the next DM turn", 
 
 test("sharing e2e: skill lazy assets execute, update, and disappear from the same computer after opt-out", async (t) => {
   const b = await fixture(t);
-  const s = await b.skill("personal:U1", "carried-helper", "VERSION_ONE");
+  const s = await b.skill(personalScope("U1"), "carried-helper", "VERSION_ONE");
   assert.doesNotMatch(await b.turn("!sysprompt", true), /carried-helper/);
   assert.equal(await b.turn("!skill-run carried-helper python3 {dir}/scripts/value.py", true), "VERSION_ONE");
   await b.skills.update(s.id, {
@@ -247,11 +372,11 @@ test("sharing e2e: skill lazy assets execute, update, and disappear from the sam
   await b.skills.review(s.id, "U1", []);
   await b.skills.publish(s.id);
   await assert.equal(await b.turn("!skill-run carried-helper python3 {dir}/scripts/value.py", true), "VERSION_TWO");
-  await b.config.setSharingPosture("personal:U1", "isolated");
+  await b.config.setSharingPosture(personalScope("U1"), "isolated");
   assert.doesNotMatch(await b.turn("!sysprompt", true), /carried-helper/);
   assert.match(await b.turn("!skill carried-helper", true), /no skill file/);
   assert.equal(await b.turn("!run sh -c \"find . -name value.py | wc -l | tr -d ' '\"", true), "0");
-  await b.config.clearSharingPosture("personal:U1");
+  await b.config.clearSharingPosture(personalScope("U1"));
   await assert.equal(await b.turn("!skill-run carried-helper python3 {dir}/scripts/value.py", true), "VERSION_TWO");
   await b.skills.archive(s.id);
   assert.match(await b.turn("!skill carried-helper", true), /no skill file/);
@@ -271,30 +396,27 @@ test("sharing e2e: room skills are removed from an existing DM computer after me
 
 test("sharing e2e: Isolated preserves local skills and explicit grants without implicit carry", async (t) => {
   const b = await fixture(t);
-  await b.skill("personal:U1", "personal-helper", "PERSONAL");
-  const s = await b.skill("personal:U2", "explicit-helper", "EXPLICIT");
+  await b.skill(personalScope("U1"), "personal-helper", "PERSONAL");
+  const s = await b.skill(personalScope("U2"), "explicit-helper", "EXPLICIT");
   await b.config.setSharingPosture("org:default-org", "isolated");
-  await b.acl.grant(
-    {
-      ownerScopeId: "personal:U2",
-      ref: `skill:${s.id}`,
-      granteeScopeId: "personal:U1",
-      permission: "read",
-      grantedBy: "U2",
-    },
-    "U2",
-  );
+  await b.acl.grant(tenant, {
+    ownerScopeId: personalScope("U2"),
+    ref: `skill:${s.id}`,
+    granteeScopeId: personalScope("U1"),
+    permission: "read",
+    grantedBy: "U2",
+  });
   assert.match(await b.turn("!sysprompt"), /personal-helper/);
   await assert.equal(await b.turn("!skill-run explicit-helper python3 {dir}/scripts/value.py"), "EXPLICIT");
   assert.doesNotMatch(await b.turn("!sysprompt", true), /personal-helper|explicit-helper/);
-  await b.acl.revoke("personal:U2", `skill:${s.id}`, "personal:U1", "U2", "U2");
+  await b.acl.revoke(tenant, personalScope("U2"), `skill:${s.id}`, personalScope("U1"));
   assert.match(await b.turn("!skill explicit-helper"), /no skill file/);
   assert.equal(await b.turn("!run sh -c \"find . -name value.py | wc -l | tr -d ' '\""), "0");
 });
 
 test("sharing e2e: local skill name wins, then exposes the carried fallback when archived", async (t) => {
   const b = await fixture(t);
-  await b.skill("personal:U1", "duplicate-helper", "CARRIED");
+  await b.skill(personalScope("U1"), "duplicate-helper", "CARRIED");
   const local = await b.skill("channel:C1", "duplicate-helper", "LOCAL");
   await assert.equal(await b.turn("!skill-run duplicate-helper python3 {dir}/scripts/value.py", true), "LOCAL");
   await b.skills.archive(local.id);
@@ -303,17 +425,20 @@ test("sharing e2e: local skill name wins, then exposes the carried fallback when
 
 test("sharing e2e: writes and memory capture remain local while reading carried context", async (t) => {
   const b = await fixture(t, { memoryCapture: "writable" });
-  await b.file("personal:U1", "notes.txt", "SOURCE_UNCHANGED");
-  await b.memory.capture("personal:U1", ["PERSONAL_SOURCE_MEMORY"], Date.now(), "U1");
-  assert.equal(await b.turn(`!read ${b.filePath("personal:U1", "notes.txt")}`, true), "SOURCE_UNCHANGED");
+  await b.file(personalScope("U1"), "notes.txt", "SOURCE_UNCHANGED");
+  await b.memory.capture(personalScope("U1"), ["PERSONAL_SOURCE_MEMORY"], Date.now(), {
+    actorId: "U1",
+    context: "conversation",
+  });
+  assert.equal(await b.turn(`!read ${b.filePath(personalScope("U1"), "notes.txt")}`, true), "SOURCE_UNCHANGED");
   assert.match(await b.turn("!write notes.txt ROOM_WRITE", true), /wrote/);
   assert.match(await b.turn("!memoryremember ROOM_CAPTURE_ONLY", true), /remembered 1/);
-  assert.equal(await b.turn(`!read ${b.filePath("personal:U1", "notes.txt")}`, true), "SOURCE_UNCHANGED");
-  assert.equal(await b.workspace.read("channel:C1", "notes.txt"), "ROOM_WRITE");
+  assert.equal(await b.turn(`!read ${b.filePath(personalScope("U1"), "notes.txt")}`, true), "SOURCE_UNCHANGED");
+  assert.equal(await b.turn("!read notes.txt", true), "ROOM_WRITE");
   assert.match(await b.memory.read("channel:C1"), /ROOM_CAPTURE_ONLY/);
-  assert.doesNotMatch(await b.memory.read("personal:U1"), /ROOM_CAPTURE_ONLY/);
+  assert.doesNotMatch(await b.memory.read(personalScope("U1")), /ROOM_CAPTURE_ONLY/);
   assert.match(await b.turn("!memoryremember PERSONAL_CAPTURE_ONLY"), /remembered 1/);
-  assert.match(await b.memory.read("personal:U1"), /PERSONAL_CAPTURE_ONLY/);
+  assert.match(await b.memory.read(personalScope("U1")), /PERSONAL_CAPTURE_ONLY/);
   assert.doesNotMatch(await b.memory.read("channel:C1"), /PERSONAL_CAPTURE_ONLY/);
 });
 
@@ -323,7 +448,7 @@ test("sharing e2e: binary carry never materializes bytes and text artifacts use 
   const path = `artifacts/${id}/report.txt`;
   await b.files.put({
     id,
-    ownerScopeId: "personal:U1",
+    ownerScopeId: personalScope("U1"),
     createdBy: "U1",
     name: "report.txt",
     path,
@@ -331,21 +456,20 @@ test("sharing e2e: binary carry never materializes bytes and text artifacts use 
     data: Buffer.from("CURRENT_ARTIFACT"),
     direction: "out",
   });
-  await b.workspace.write("personal:U1", path, "STALE_WORKSPACE_SNAPSHOT");
   assert.equal(await b.turn(`!read shared/open-personal-U1/${id}/report.txt`, true), "CURRENT_ARTIFACT");
-  await b.file("personal:U1", "binary.dat", Buffer.from([0xff, 0xfe, 0, 1]));
+  await b.file(personalScope("U1"), "binary.dat", Buffer.from([0xff, 0xfe, 0, 1]));
   assert.match(
-    await b.turn(`!read ${b.filePath("personal:U1", "binary.dat")}`, true),
+    await b.turn(`!read ${b.filePath(personalScope("U1"), "binary.dat")}`, true),
     /binary file binary.dat, Files ID .+; send it by ID/,
   );
   assert.equal(
     await b.turn(
-      `!run python3 -c "import os; print(os.path.exists('${b.filePath("personal:U1", "binary.dat")}'))"`,
+      `!run python3 -c "import os; print(os.path.exists('${b.filePath(personalScope("U1"), "binary.dat")}'))"`,
       true,
     ),
     "False",
   );
-  await b.config.setSharingPosture("personal:U1", "isolated");
+  await b.config.setSharingPosture(personalScope("U1"), "isolated");
   assert.match(await b.turn(`!read shared/open-personal-U1/${id}/report.txt`, true), /no file/);
 });
 
@@ -353,7 +477,7 @@ test("sharing e2e: explicit text-file grants survive Isolated and revoke without
   const b = await fixture(t);
   await b.files.put({
     id: "shared-note",
-    ownerScopeId: "personal:U2",
+    ownerScopeId: personalScope("U2"),
     createdBy: "U2",
     name: "shared-note.txt",
     path: "shared-note.txt",
@@ -361,26 +485,23 @@ test("sharing e2e: explicit text-file grants survive Isolated and revoke without
     data: Buffer.from("EXPLICIT_TEXT"),
     direction: "out",
   });
-  await b.acl.grant(
-    {
-      ownerScopeId: "personal:U2",
-      ref: "shared-note",
-      granteeScopeId: "personal:U1",
-      permission: "read",
-      grantedBy: "U2",
-    },
-    "U2",
-  );
+  await b.acl.grant(tenant, {
+    ownerScopeId: personalScope("U2"),
+    ref: "shared-note",
+    granteeScopeId: personalScope("U1"),
+    permission: "read",
+    grantedBy: "U2",
+  });
   await b.config.setSharingPosture("org:default-org", "isolated");
   assert.equal(await b.turn("!read shared/shared-note.txt"), "EXPLICIT_TEXT");
   assert.match(await b.turn("!read shared/shared-note.txt", true), /no file/);
-  await b.acl.revoke("personal:U2", "shared-note", "personal:U1", "U2", "U2");
+  await b.acl.revoke(tenant, personalScope("U2"), "shared-note", personalScope("U1"));
   assert.match(await b.turn("!read shared/shared-note.txt"), /no file/);
 });
 
 test("sharing e2e: unavailable connector skills cannot be read or executed", async (t) => {
   const b = await fixture(t);
-  await b.skill("personal:U1", "google-workspace", "UNCONFIGURED_CONNECTOR");
+  await b.skill(personalScope("U1"), "google-workspace", "UNCONFIGURED_CONNECTOR");
   assert.doesNotMatch(await b.turn("!sysprompt", true), /^- google-workspace — /m);
   assert.match(await b.turn("!skill google-workspace", true), /no skill file/);
   assert.equal(await b.turn("!run sh -c \"find . -name value.py | wc -l | tr -d ' '\"", true), "0");
@@ -389,12 +510,18 @@ test("sharing e2e: unavailable connector skills cannot be read or executed", asy
 for (const memoryRecall of ["off", "writable"] as const) {
   test(`sharing e2e: memory ${memoryRecall} does not disable carried files or skills`, async (t) => {
     const b = await fixture(t, { memoryRecall });
-    await b.file("personal:U1", "notes.txt", "FILE_WITH_MEMORY_RESTRICTED");
-    await b.memory.capture("personal:U1", ["NO_CARRIED_MEMORY"], Date.now(), "U1");
-    await b.skill("personal:U1", "independent-helper", "SKILL_WITH_MEMORY_RESTRICTED");
+    await b.file(personalScope("U1"), "notes.txt", "FILE_WITH_MEMORY_RESTRICTED");
+    await b.memory.capture(personalScope("U1"), ["NO_CARRIED_MEMORY"], Date.now(), {
+      actorId: "U1",
+      context: "conversation",
+    });
+    await b.skill(personalScope("U1"), "independent-helper", "SKILL_WITH_MEMORY_RESTRICTED");
     assert.doesNotMatch(await b.turn("!sysprompt", true), /NO_CARRIED_MEMORY/);
     assert.doesNotMatch(await b.turn("!memorysearch NO_CARRIED_MEMORY", true), /NO_CARRIED_MEMORY/);
-    assert.equal(await b.turn(`!read ${b.filePath("personal:U1", "notes.txt")}`, true), "FILE_WITH_MEMORY_RESTRICTED");
+    assert.equal(
+      await b.turn(`!read ${b.filePath(personalScope("U1"), "notes.txt")}`, true),
+      "FILE_WITH_MEMORY_RESTRICTED",
+    );
     assert.equal(
       await b.turn("!skill-run independent-helper python3 {dir}/scripts/value.py", true),
       "SKILL_WITH_MEMORY_RESTRICTED",
@@ -404,7 +531,7 @@ for (const memoryRecall of ["off", "writable"] as const) {
 
 test("sharing e2e: switching the speaker removes the previous speaker's skill before execute", async (t) => {
   const b = await fixture(t);
-  await b.skill("personal:U1", "speaker-helper", "SPEAKER_ONE");
+  await b.skill(personalScope("U1"), "speaker-helper", "SPEAKER_ONE");
   await assert.equal(await b.turn("!skill-run speaker-helper python3 {dir}/scripts/value.py", true), "SPEAKER_ONE");
   assert.equal(await b.turn("!run sh -c \"find . -name value.py | wc -l | tr -d ' '\"", true, "U2"), "0");
   await assert.equal(await b.turn("!skill-run speaker-helper python3 {dir}/scripts/value.py", true), "SPEAKER_ONE");
@@ -412,7 +539,7 @@ test("sharing e2e: switching the speaker removes the previous speaker's skill be
 
 test("sharing e2e: a newly blocked skill asset removes previously materialized content", async (t) => {
   const b = await fixture(t);
-  const s = await b.skill("personal:U1", "screened-helper", "OLD_SAFE_ASSET");
+  const s = await b.skill(personalScope("U1"), "screened-helper", "OLD_SAFE_ASSET");
   await assert.equal(await b.turn("!skill-run screened-helper python3 {dir}/scripts/value.py", true), "OLD_SAFE_ASSET");
   await b.skills.update(s.id, {
     ...s.manifest,
@@ -422,40 +549,40 @@ test("sharing e2e: a newly blocked skill asset removes previously materialized c
   await b.skills.publish(s.id);
   assert.equal(await b.turn("!run sh -c \"find . -name value.py | wc -l | tr -d ' '\"", true), "0");
   assert.match(await b.turn("!skill screened-helper", true), /no skill file/);
-  assert.ok((await b.auditLog.events()).some((e) => e.action === "sharing.skill_screen_blocked"));
+  assert.ok((await b.auditLog.events(tenant)).some((e) => e.action === "sharing.skill_screen_blocked"));
 });
 
 test("sharing e2e: the execution capability excludes carried memories in both directions", async (t) => {
   const b = await fixture(t, { apiBaseUrl: "https://core.example.com", signingSecret: "test-ingress-secret" });
   let token: string | undefined;
   const provision = b.sandbox.provision.bind(b.sandbox);
-  b.sandbox.provision = async (layers, opts) => {
+  b.sandbox.provision = async (owner, opts) => {
     token = opts?.env?.AGENT_API_TOKEN;
-    return provision(layers, opts);
+    return provision(owner, opts);
   };
   assert.equal(await b.turn("!run echo ROOM", true), "ROOM");
   assert.ok(token);
   const roomClaims = await verifyCapabilityToken(token, TEST_CAPABILITY_SECRET);
   assert.ok(roomClaims?.memory);
   assert.ok(roomClaims.memory.read.includes("channel:C1"));
-  assert.equal(roomClaims.memory.read.includes("personal:U1"), false);
+  assert.equal(roomClaims.memory.read.includes(personalScope("U1")), false);
   assert.equal(await b.turn("!run echo DM"), "DM");
   assert.ok(token);
   const dmClaims = await verifyCapabilityToken(token, TEST_CAPABILITY_SECRET);
   assert.ok(dmClaims?.memory);
-  assert.ok(dmClaims.memory.read.includes("personal:U1"));
+  assert.ok(dmClaims.memory.read.includes(personalScope("U1")));
   assert.equal(dmClaims.memory.read.includes("channel:C1"), false);
 });
 
 test("sharing e2e: local notebooks retain late facts while unclassified carried memory stays private", async (t) => {
   const b = await fixture(t);
   await b.memory.capture(
-    "personal:U1",
+    personalScope("U1"),
     Array.from({ length: 120 }, (_, i) => `PERSONAL_FACT_${i} ${"context ".repeat(12)}`),
     Date.now(),
-    "U1",
+    { actorId: "U1", context: "conversation" },
   );
-  await b.memory.capture("channel:C1", ["ROOM_FACT_END"], Date.now(), "U1");
+  await b.memory.capture("channel:C1", ["ROOM_FACT_END"], Date.now(), { actorId: "U1", context: "conversation" });
   const p = await b.turn("!sysprompt", true);
   assert.doesNotMatch(p, /PERSONAL_FACT_119/);
   assert.match(p, /### #engineering[\s\S]*ROOM_FACT_END/);
@@ -465,12 +592,12 @@ test("sharing e2e: local notebooks retain late facts while unclassified carried 
 
 test("sharing e2e: screening off preserves carried skills without model calls", async (t) => {
   const b = await fixture(t, { securityScreen: "off" });
-  await b.skill("personal:U1", "unscreened-helper", "SHARED_SKILL_OK");
+  await b.skill(personalScope("U1"), "unscreened-helper", "SHARED_SKILL_OK");
   await assert.equal(
     await b.turn("!skill-run unscreened-helper python3 {dir}/scripts/value.py", true),
     "SHARED_SKILL_OK",
   );
-  assert.equal(b.modelGateway.audit().filter((rec) => rec.model === "mock-security").length, 0);
+  assert.equal(b.modelCalls.filter((rec) => rec.model === "mock-security").length, 0);
 });
 
 test("Open speaker keychain uses a disposable computer, follows the speaker, and never grants the room", async (t) => {
@@ -498,7 +625,6 @@ test("Open speaker keychain uses a disposable computer, follows the speaker, and
   assert.match(prompt, /### U1\n(?:(?!###)[\s\S])*`npm:/);
   assert.doesNotMatch(prompt, /### U2\n/);
   assert.ok(!prompt.includes("npm_U1"));
-  await b.workspace.write("channel:C1", "room-only.txt", "room_data");
   const probe = `python3 -c 'import os,pathlib; p=pathlib.Path.home()/".custom-cli/auth"; print("|".join([os.getenv("NPM_TOKEN","unset"),os.getenv("VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM","unset"),p.read_text() if p.exists() else "absent",str(bool(os.getenv("AGENT_API_TOKEN"))),"room" if pathlib.Path("room-only.txt").exists() else "isolated"]))'`;
   const selected = (id = "U1") =>
     `!execute ${JSON.stringify({ command: probe.replace('os.getenv("NPM_TOKEN","unset")', `str(os.getenv("NPM_TOKEN") == "npm_${id}")`).replace('os.getenv("VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM","unset")', `str(os.getenv("VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM") == "gmail_${id}")`), credentials: [...handles.get(id)!, "connector:gmail.googleapis.com:default"] })}`;
@@ -512,12 +638,9 @@ test("Open speaker keychain uses a disposable computer, follows the speaker, and
   }
   const ambientPrompt = await b.turn("!sysprompt", true, "U2", { origin: { kind: "ambient", live: true } });
   assert.match(ambientPrompt, /### U2\n(?:(?!###)[\s\S])*`npm:/);
-  assert.doesNotMatch(ambientPrompt, /### U1\n/);
+  assert.doesNotMatch(ambientPrompt, /### U1\n|Removed/);
   assert.match(await b.turn(`!run ${probe}`, true, "U2"), /^unset\|unset\|absent\|/);
-  await b.directory.replaceGroups([
-    { groupId: "G1", principalId: "U1" },
-    { groupId: "G1", principalId: "U2" },
-  ]);
+  await storeGroups(b.directory, [groupPair("G1", "U1"), groupPair("G1", "U2")]);
   for (const origin of [{ kind: "human" }, { kind: "ambient", live: true }] as const) {
     assert.equal(
       await b.turn(selected(), true, "U1", {
@@ -533,9 +656,9 @@ test("Open speaker keychain uses a disposable computer, follows the speaker, and
       "True|True|file_U1|True|isolated",
     );
   }
-  assert.deepEqual(await b.keychain.grantsForScope("group:G1"), []);
-  assert.deepEqual(await b.keychain.grantsForScope("channel:C1"), []);
-  assert.ok((await b.auditLog.events()).some((event) => event.action === "keychain.open_speaker_use"));
+  assert.deepEqual(await b.keychain.grantsForScope("group:G1", { includePersonGrants: true }), []);
+  assert.deepEqual(await b.keychain.grantsForScope("channel:C1", { includePersonGrants: true }), []);
+  assert.ok((await b.auditLog.events(tenant)).some((event) => event.action === "keychain.open_speaker_use"));
   const onScratch = (command: string) =>
     `!execute ${JSON.stringify({ command, credentials: [handles.get("U1")![0]] })}`;
   assert.equal(await b.turn(onScratch(`python3 -c 'open("retained.txt","w").write("private")'`), true), "(exit 0)");
@@ -547,9 +670,10 @@ test("Open speaker keychain uses a disposable computer, follows the speaker, and
     "clean",
   );
   let deniedTurn = 0;
-  const denied = (origin: TurnRequest["origin"] = { kind: "human" }) =>
-    b.turn(onScratch("true"), true, "U1", {
+  const denied = (origin: TurnRequest["origin"] = { kind: "human" }, botActor = false) =>
+    b.failure(onScratch("true"), true, "U1", {
       origin,
+      botActor,
       conversation: {
         kind: "channel",
         channelRef: "C1",
@@ -558,21 +682,36 @@ test("Open speaker keychain uses a disposable computer, follows the speaker, and
         publishMembers: [{ externalId: "U1" }, { externalId: "U2" }],
       },
     });
-  await b.config.setSharingPosture("personal:U1", "isolated");
-  await assert.rejects(denied(), /credential handle is not available on this turn/);
-  await assert.rejects(denied({ kind: "ambient", live: true }), /credential handle is not available on this turn/);
-  await b.config.setSharingPosture("personal:U1", "open");
+  await b.config.setSharingPosture(personalScope("U1"), "isolated");
+  assert.match(await denied(), /credential handle is not available on this turn/);
+  assert.match(await denied({ kind: "ambient", live: true }), /credential handle is not available on this turn/);
+  await b.config.setSharingPosture(personalScope("U1"), "open");
   await b.config.setSharingPosture("channel:C1", "isolated");
-  await assert.rejects(denied(), /credential handle is not available on this turn/);
-  await assert.rejects(denied({ kind: "ambient", live: true }), /credential handle is not available on this turn/);
+  assert.match(await denied(), /credential handle is not available on this turn/);
+  assert.match(await denied({ kind: "ambient", live: true }), /credential handle is not available on this turn/);
   await b.config.setSharingPosture("channel:C1", "open");
   await b.config.setSharingPosture("org:default-org", "isolated");
-  await assert.rejects(denied(), /credential handle is not available on this turn/);
-  await assert.rejects(denied({ kind: "ambient", live: true }), /credential handle is not available on this turn/);
+  assert.match(await denied(), /credential handle is not available on this turn/);
+  assert.match(await denied({ kind: "ambient", live: true }), /credential handle is not available on this turn/);
   await b.config.setSharingPosture("org:default-org", "open");
-  await assert.rejects(denied({ kind: "automation" }), /credential handle is not available on this turn/);
-  await assert.rejects(denied({ kind: "ambient" }), /credential handle is not available on this turn/);
-  await assert.rejects(denied({ kind: "ambient", live: false }), /credential handle is not available on this turn/);
+  assert.equal(
+    await b.turn(onScratch("true"), true, "U1", {
+      origin: { kind: "automation" },
+      conversation: {
+        kind: "channel",
+        channelRef: "C1",
+        threadRef: "C1:keychain-fire",
+        audience: [{ externalId: "U1" }, { externalId: "U2" }],
+        publishMembers: [{ externalId: "U1" }, { externalId: "U2" }],
+      },
+    }),
+    "(exit 0)",
+  );
+  assert.match(await denied({ kind: "ambient" }), /credential handle is not available on this turn/);
+  assert.match(await denied({ kind: "ambient", live: false }), /credential handle is not available on this turn/);
+  for (const origin of [{ kind: "human" }, { kind: "automation" }] as const)
+    assert.match(await denied(origin, true), /credential handle is not available on this turn/);
+  assert.match(await b.failure(onScratch("true"), false, "U1", { botActor: true }), /handle is not available/);
   const firstTurn = (channelRef: string, origin: TurnRequest["origin"] = { kind: "human" }) =>
     b.turn(selected(), true, "U1", {
       origin,
@@ -640,7 +779,7 @@ test("shared conversations run named credentials on the turn's scratch computer 
       secret: `secret_${slug}`,
       host: delivery === "env" ? "" : "api.example.test",
     });
-    await b.acl.grant({
+    await b.acl.grant(tenant, {
       ownerScopeId: "org:default-org",
       ref: encodeRef(serviceCredRef(slug)),
       granteeScopeId: "org:default-org",
@@ -651,8 +790,8 @@ test("shared conversations run named credentials on the turn's scratch computer 
   const scratchBoxes = new Set<string>();
   const provisions: string[] = [];
   const provision = b.sandbox.provision.bind(b.sandbox);
-  b.sandbox.provision = async (layers, opts) => {
-    const handle = await provision(layers, opts);
+  b.sandbox.provision = async (owner, opts) => {
+    const handle = await provision(owner, opts);
     provisions.push(opts?.scratch?.key ?? "scoped");
     if (opts?.scratch) scratchBoxes.add(handle.id);
     return handle;
@@ -714,7 +853,8 @@ test("shared conversations run named credentials on the turn's scratch computer 
     "True True",
   );
   assert.ok(provisions.slice(before).every((key) => !key.startsWith("turn:")));
-  await b.environments.attach("channel:C1", "personal:U1", "U1");
+  await b.environments.create({ id: personalScope("U1"), ownerActorId: "U1" });
+  await b.environments.attach("channel:C1", personalScope("U1"), "U1");
   const attached = provisions.length;
   assert.equal(
     await execute(
@@ -727,4 +867,74 @@ test("shared conversations run named credentials on the turn's scratch computer 
     "True False",
   );
   assert.ok(provisions.slice(attached).some((key) => key.startsWith("turn:")));
+});
+
+for (const [where, room, actor] of [
+  ["their own DM", false, "U1"],
+  ["a room", true, "U1"],
+  ["a room, used by someone else", true, "U2"],
+] as const) {
+  test(`a login refreshed through its grant in ${where} saves only for its owner`, async (t) => {
+    const b = await fixture(t);
+    assert.ok(b.keychain);
+    await b.config.setSharingPosture("org:default-org", "isolated");
+    const login = await b.keychain.save({
+      ownerId: "U1",
+      service: "custom-cli",
+      files: [{ path: ".custom-cli/auth", contentBase64: Buffer.from("expired").toString("base64") }],
+    });
+    await b.keychain.createGrant({
+      credentialId: login.id,
+      ownerId: "U1",
+      audienceScopeId: room ? "channel:C1" : personalScope("U1"),
+      mode: "standing",
+      purpose: "earlier job",
+    });
+    const out = await b.turn(
+      `!execute ${JSON.stringify({
+        command: `python3 -c 'import pathlib; p=pathlib.Path.home()/".custom-cli/auth"; assert p.read_text()=="expired"; p.write_text("refreshed")'`,
+        credentials: [credentialHandle(login)],
+      })}`,
+      room,
+      actor,
+    );
+    assert.equal(out, "(exit 0)");
+    const saved = await b.keychain.materializeOwnById("U1", login.id, personalScope("U1"));
+    assert.equal(saved.kind, "file");
+    if (saved.kind === "file")
+      assert.equal(
+        Buffer.from(saved.files[0]!.contentBase64, "base64").toString(),
+        actor === "U1" ? "refreshed" : "expired",
+      );
+  });
+}
+
+test("a credential an owner approved in a channel reaches a Slack bot's turns there only when the bot asked for it", async (t) => {
+  const b = await fixture(t);
+  const credential = await b.keychain!.save({
+    ownerId: "U1",
+    service: "approved-test",
+    secret: "fixture-secret",
+    envKey: "APPROVED_TEST_TOKEN",
+  });
+  const approve = async (requesterId: string, botActor: boolean) => {
+    const { ask } = await b.keychain!.createAsk({
+      credentialId: credential.id,
+      requesterId,
+      requesterScopeId: "channel:C1",
+      requesterThreadRef: "C1:shared-test",
+      purpose: "deploy the release",
+      ...(botActor ? { botActor } : {}),
+    });
+    await b.keychain!.approveAsk({ askId: ask.id, ownerId: "U1", mode: "standing", purpose: "deploy the release" });
+  };
+  const use = `!execute ${JSON.stringify({
+    command: 'printf %s "${APPROVED_TEST_TOKEN:+available}"',
+    credentials: [credentialHandle(credential)],
+  })}`;
+  await approve("U2", false);
+  assert.equal(await b.turn(use, true, "U2"), "available");
+  assert.doesNotMatch(await b.turn(use, true, "U3", { botActor: true }), /available/);
+  await approve("U3", true);
+  assert.equal(await b.turn(use, true, "U3", { botActor: true }), "available");
 });

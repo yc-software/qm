@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assignedGoal, createGoalRecord } from "../src/harness/goal.ts";
+import { assignedGoal, createGoalRecord } from "../src/agent/goal.ts";
 import { createSwarmGoalInbox } from "../src/swarms/swarm-goal-inbox.ts";
 import { swarmFixture } from "./support/swarm-fixture.ts";
+import { testTenant } from "./support/test-tenant.ts";
 
 const goal = { objective: "Survey every archive for the lane", floor: { minMs: 3_600_000 }, token_cap: 2_000_000 };
 
@@ -14,8 +15,8 @@ test("a spawn goal reaches the worker turn without the swarm turn deadline", asy
   const message = (await f.store.get(f.root.id))!.messages[0]!;
   assert.deepEqual(run.request.swarmGoal, { ...goal, assignedAt: message.createdAt });
   assert.equal(run.request.turnWallClockMs, undefined);
-  assert.ok(await f.service.binding({ ...run.request, runId: run.id }));
-  await assert.rejects(f.service.binding({ ...run.request, runId: run.id, turnWallClockMs: 600_000 }));
+  assert.ok(await f.service.binding(testTenant, { ...run.request, runId: run.id }));
+  await assert.rejects(f.service.binding(testTenant, { ...run.request, runId: run.id, turnWallClockMs: 600_000 }));
 });
 
 test("goals are validated, and any member can give any worker, itself included, a goal that wakes it", async () => {
@@ -30,8 +31,8 @@ test("goals are validated, and any member can give any worker, itself included, 
     /invalid goal/,
   );
   await assert.rejects(
-    f.service.send(f.caller, { requestId: "silent", audience: [first!.id], text: "go", notify: false, goal }),
-    /needs notify/,
+    f.service.send(f.caller, { requestId: "silent", audience: [first!.id], text: "go", wake: false, goal }),
+    /must wake/,
   );
   await assert.rejects(
     f.service.send(f.caller, { requestId: "root", audience: [f.root.id], text: "go", goal }),
@@ -85,7 +86,7 @@ test("a running goal turn takes its worker's queued messages once, under its lea
     attempt: claimed.attempts,
   };
   const send = (requestId: string, text: string, extra = {}) =>
-    f.service.send(f.caller, { requestId, audience: [worker!.id], text, notify: true, ...extra });
+    f.service.send(f.caller, { requestId, audience: [worker!.id], text, wake: true, ...extra });
   const earlier = await send("earlier", "already handled in its own turn");
   await f.service.sweep();
   const earlierRun = (await f.runs.list()).find((run) => run.request.swarm?.messageId === earlier.id)!;
@@ -122,7 +123,7 @@ test("a running goal turn takes its worker's queued messages once, under its lea
   await f.runs.complete(claimed.id, claimed.leaseToken!, { status: "ok" });
   const straggler = (await f.runs.claimById(noteRun.id, "late-worker", 60_000))!;
   await assert.rejects(
-    f.service.binding({ ...straggler.request, runId: straggler.id }),
+    f.service.binding(testTenant, { ...straggler.request, runId: straggler.id }),
     /already handed/,
     "a run that could not be withdrawn still never replays a handed message",
   );
@@ -141,7 +142,7 @@ test("the goal inbox holds a blocked message and everything after it, and settle
     attempt: claimed.attempts,
   };
   const send = (requestId: string, text: string) =>
-    f.service.send(f.caller, { requestId, audience: [worker!.id], text, notify: true });
+    f.service.send(f.caller, { requestId, audience: [worker!.id], text, wake: true });
   const ok = await send("ok", "first note");
   const blocked = await send("blocked", "BLOCK this one");
   const after = await send("after", "after the blocked one");
@@ -229,7 +230,7 @@ test("pausing a worker withdraws its unstarted deliveries and resuming delivers 
   const f = await swarmFixture();
   const [worker] = await f.service.spawn(f.caller, { requestId: "initial", text: "lane A" });
   await f.service.sweep();
-  const note = await f.service.send(f.caller, { requestId: "n", audience: [worker!.id], text: "next", notify: true });
+  const note = await f.service.send(f.caller, { requestId: "n", audience: [worker!.id], text: "next", wake: true });
   await f.service.sweep();
   const runFor = async () => (await f.runs.list()).find((run) => run.request.swarm?.messageId === note.id);
   assert.ok(await runFor());
@@ -254,7 +255,7 @@ test("a message a paused goal turn already saw is handed over, not delivered aga
     runLeaseToken: claimed.leaseToken!,
     attempt: claimed.attempts,
   };
-  const note = await f.service.send(f.caller, { requestId: "n", audience: [worker!.id], text: "next", notify: true });
+  const note = await f.service.send(f.caller, { requestId: "n", audience: [worker!.id], text: "next", wake: true });
   await f.service.sweep();
   assert.deepEqual(
     (await f.service.queuedMessages(input)).map((message) => message.id),
@@ -285,7 +286,7 @@ test("a message handed over while its run is being withdrawn by a pause stays ha
     runLeaseToken: claimed.leaseToken!,
     attempt: claimed.attempts,
   };
-  const note = await f.service.send(f.caller, { requestId: "n", audience: [worker!.id], text: "next", notify: true });
+  const note = await f.service.send(f.caller, { requestId: "n", audience: [worker!.id], text: "next", wake: true });
   await f.service.sweep();
   const withdraw = f.runs.withdraw.bind(f.runs);
   f.runs.withdraw = async (runId, options) => {
@@ -307,7 +308,7 @@ test("a pause that loses its process mid-withdraw still delivers the message on 
   const f = await swarmFixture();
   const [worker] = await f.service.spawn(f.caller, { requestId: "initial", text: "lane A" });
   await f.service.sweep();
-  const note = await f.service.send(f.caller, { requestId: "n", audience: [worker!.id], text: "next", notify: true });
+  const note = await f.service.send(f.caller, { requestId: "n", audience: [worker!.id], text: "next", wake: true });
   await f.service.sweep();
   const runFor = async () => (await f.runs.list()).find((run) => run.request.swarm?.messageId === note.id);
   assert.ok(await runFor());

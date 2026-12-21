@@ -1,28 +1,11 @@
 import "./support/auto-fake-sprites.ts";
+import { testTenant } from "./support/test-tenant.ts";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { AddressInfo } from "node:net";
-import { createInsecureTestServer } from "../src/api/server.ts";
-import { buildApp } from "./support/build-app.ts";
-import { testConfig } from "./support/test-config.ts";
-
-function start() {
-  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "admin-egress-")) }));
-  const server = createInsecureTestServer(built.app, {
-    admin: built.admin,
-    sessions: built.sessions,
-    auditLog: built.auditLog,
-    credentialUsage: built.credentialUsage,
-    egressAudit: built.egressAudit,
-  });
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  return { base, built, close: () => new Promise<void>((r) => server.close(() => r())) };
-}
+import { startTestServer as start } from "./support/test-server.ts";
+import { settle } from "./support/settle.ts";
+import { personalScope } from "../src/types.ts";
 
 const ALICE = { "x-admin-actor": "admin-alice@default-org" };
 const getJson = async (base: string, path: string, headers: Record<string, string> = ALICE): Promise<any> =>
@@ -31,22 +14,23 @@ const getJson = async (base: string, path: string, headers: Record<string, strin
 test("egress: brokered calls surface as scope-labelled audit records, org-wide", async () => {
   const s = start();
   try {
-    s.built.credentialUsage.record({
+    s.built.credentialUsage.record(testTenant, {
       slug: "x-firehose",
       host: "api.x.com",
       status: "ok",
       upstreamStatus: 200,
-      scopeLabel: "personal:U1",
+      scopeLabel: personalScope("U1"),
       principalId: "U1",
     });
-    s.built.credentialUsage.record({
+    s.built.credentialUsage.record(testTenant, {
       slug: "x-firehose",
       host: "api.x.com",
       status: "denied",
-      scopeLabel: "personal:U2",
+      scopeLabel: personalScope("U2"),
       principalId: "U2",
     });
 
+    await settle(async () => (await s.built.credentialUsage.list(testTenant)).length >= 2);
     const d = await getJson(s.base, "/v1/admin/egress?scope=org:default-org");
     assert.equal(d.scopeId, "org:default-org");
     assert.equal(d.total, 2, "both brokered calls counted");
@@ -62,13 +46,13 @@ test("egress: brokered calls surface as scope-labelled audit records, org-wide",
 
     const denied = d.records.find((x: any) => x.status === "denied");
     assert.equal(denied.allowed, false, "a denied broker call reads as not-allowed");
-    assert.equal(denied.scopeLabel, "personal:U2");
+    assert.equal(denied.scopeLabel, personalScope("U2"));
     const ok = d.records.find((x: any) => x.status === "ok");
     assert.equal(ok.allowed, true);
     assert.equal(ok.upstreamStatus, 200, "upstream status is surfaced");
 
     assert.ok(
-      (await s.built.auditLog.events()).some((e) => e.action === "egress.read"),
+      (await s.built.auditLog.events(testTenant)).some((e) => e.action === "egress.read"),
       "the egress read is itself audited",
     );
   } finally {
@@ -79,15 +63,15 @@ test("egress: brokered calls surface as scope-labelled audit records, org-wide",
 test("egress: broker and firewall sources are unioned into one feed", async () => {
   const s = start();
   try {
-    s.built.credentialUsage.record({
+    s.built.credentialUsage.record(testTenant, {
       slug: "x-firehose",
       host: "api.x.com",
       status: "ok",
       upstreamStatus: 200,
-      scopeLabel: "personal:U1",
+      scopeLabel: personalScope("U1"),
       principalId: "U1",
     });
-    s.built.egressAudit.record({
+    s.built.egressAudit.record(testTenant, {
       source: "proxy",
       host: "pastebin.com",
       allowed: false,
@@ -95,9 +79,11 @@ test("egress: broker and firewall sources are unioned into one feed", async () =
       via: "connect",
       port: 443,
       peerIp: "1.2.3.4",
-      scopeLabel: "personal:U1",
+      scopeLabel: personalScope("U1"),
     });
 
+    await settle(async () => (await s.built.credentialUsage.list(testTenant)).length >= 1);
+    await settle(async () => (await s.built.egressAudit.list(testTenant)).length >= 1);
     const d = await getJson(s.base, "/v1/admin/egress?scope=org:default-org");
     assert.equal(d.total, 2, "both sources counted in one feed");
     assert.deepEqual(d.bySource, { broker: 1, firewall: 1 });
@@ -119,40 +105,42 @@ test("egress: broker and firewall sources are unioned into one feed", async () =
 test("egress: a scoped read returns only that scope's records, across both sources", async () => {
   const s = start();
   try {
-    s.built.credentialUsage.record({
+    s.built.credentialUsage.record(testTenant, {
       slug: "a",
       host: "api.a.com",
       status: "ok",
-      scopeLabel: "personal:U1",
+      scopeLabel: personalScope("U1"),
       principalId: "U1",
     });
-    s.built.credentialUsage.record({
+    s.built.credentialUsage.record(testTenant, {
       slug: "b",
       host: "api.b.com",
       status: "ok",
-      scopeLabel: "personal:U2",
+      scopeLabel: personalScope("U2"),
       principalId: "U2",
     });
-    s.built.egressAudit.record({
+    s.built.egressAudit.record(testTenant, {
       source: "proxy",
       host: "fw.a.com",
       allowed: true,
       verdict: "ok",
-      scopeLabel: "personal:U1",
+      scopeLabel: personalScope("U1"),
     });
-    s.built.egressAudit.record({
+    s.built.egressAudit.record(testTenant, {
       source: "proxy",
       host: "fw.b.com",
       allowed: true,
       verdict: "ok",
-      scopeLabel: "personal:U2",
+      scopeLabel: personalScope("U2"),
     });
 
+    await settle(async () => (await s.built.credentialUsage.list(testTenant)).length >= 2);
+    await settle(async () => (await s.built.egressAudit.list(testTenant)).length >= 2);
     const d = await getJson(s.base, "/v1/admin/egress?scope=personal:U1");
     assert.equal(d.total, 2, "the broker + firewall rows for this scope, and nothing else");
     assert.deepEqual(d.bySource, { broker: 1, firewall: 1 });
     assert.ok(
-      d.records.every((r: any) => r.scopeLabel === "personal:U1"),
+      d.records.every((r: any) => r.scopeLabel === personalScope("U1")),
       "both sinks are scope-filtered",
     );
     assert.deepEqual(d.records.map((r: any) => r.host).sort(), ["api.a.com", "fw.a.com"]);
@@ -199,8 +187,8 @@ test("egress-audit ingest: proxy-relayed decisions land as firewall rows in the 
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         records: [
-          { host: "api.github.com", verdict: "ok", scopeLabel: "personal:U1", principalId: "U1" },
-          { host: "pastebin.com", verdict: "host_denied", allowed: true, scopeLabel: "personal:U1" },
+          { host: "api.github.com", verdict: "ok", scopeLabel: personalScope("U1"), principalId: "U1" },
+          { host: "pastebin.com", verdict: "host_denied", allowed: true, scopeLabel: personalScope("U1") },
           { verdict: "ok" },
         ],
       }),
@@ -226,12 +214,34 @@ test("egress-audit ingest: a hostile over-long hostname is truncated, never drop
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        records: [{ host: `${"a".repeat(600)}.attacker.example`, verdict: "denied", scopeLabel: "personal:U1" }],
+        records: [{ host: `${"a".repeat(600)}.attacker.example`, verdict: "denied", scopeLabel: personalScope("U1") }],
       }),
     });
     assert.deepEqual(await res.json(), { accepted: 1, rejected: 0 });
     const d = await getJson(s.base, "/v1/admin/egress?scope=org:default-org");
     assert.equal(d.records[0].host.length, 512, "the row survives, truncated");
+  } finally {
+    await s.close();
+  }
+});
+
+test("egress-audit ingest: a record naming a malformed or unknown tenant is rejected, the rest land", async () => {
+  const s = start();
+  try {
+    for (const tenant of ["not-a-tenant", "7d1f0c52-3b8e-4f6a-9c2d-5e4b3a2f1c0d"]) {
+      const res = await fetch(s.base + "/v1/egress-audit", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          records: [
+            { host: "api.github.com", verdict: "ok", scopeLabel: personalScope("U1"), tenant },
+            { host: "example.com", verdict: "ok", scopeLabel: personalScope("U1") },
+          ],
+        }),
+      });
+      assert.equal(res.status, 200);
+      assert.deepEqual(await res.json(), { accepted: 1, rejected: 1 }, tenant);
+    }
   } finally {
     await s.close();
   }

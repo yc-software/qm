@@ -15,7 +15,7 @@ import {
   parseUploadedFileIds,
   slackErrorCode,
 } from "../src/slack/payloads.ts";
-import { APPROVAL_ACTION_IDS } from "../src/slack/approval-cards.ts";
+import { APPROVAL_ACTION_IDS } from "../src/surfaces/approval-cards.ts";
 
 test("parseEventId pulls event_id and tolerates junk", () => {
   assert.equal(parseEventId({ event_id: "Ev123", type: "event_callback" }), "Ev123");
@@ -160,13 +160,18 @@ test("parseInteractionBody extracts the clicker, channel, and card message", () 
     type: "block_actions",
     user: { id: "U1", username: "josh" },
     channel: { id: "C1", name: "eng" },
-    message: { ts: "1723.0002", thread_ts: "1723.0001", text: "card" },
+    message: { ts: "1723.0002", thread_ts: "1723.0001", text: "card", blocks: [{ type: "context" }, "stray"] },
+    trigger_id: "T1",
+    view: { id: "V1", private_metadata: "page 2", blocks: [] },
   });
   assert.deepEqual(click, {
     clickerId: "U1",
     channel: "C1",
     messageTs: "1723.0002",
     messageThreadTs: "1723.0001",
+    messageBlocks: [{ type: "context" }],
+    triggerId: "T1",
+    view: { id: "V1", privateMetadata: "page 2" },
   });
 });
 

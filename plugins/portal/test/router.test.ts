@@ -1,21 +1,44 @@
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
+import { startWithFakeCore, type CoreHit } from "./fake-core.ts";
+import { verifyPortalIdentity } from "../../chassis/src/portal-identity.ts";
 
 let whoamiProbes = 0;
+let lastWhoamiActor: string | null = null;
+let lastWhoamiSigned = false;
 let lastConsentClicker: string | null = null;
 let lastImpersonateIdentity: string | null = null;
+const principalOf = (header: unknown) =>
+  typeof header === "string" ? verifyPortalIdentity(header, "router-test-core-secret", Date.now())?.p : undefined;
 let agentApiRequests = 0;
+let flakyLookups = 0;
 const VALID_AGENT_CAPABILITY = "valid.agent.capability";
 let deploymentLayerRequests = 0;
 const VALID_SOURCE_SIGNATURE = "v0=valid-source-signature";
 
 const upstream = createServer((req: IncomingMessage, res) => {
+  if (req.url === "/readyz" || req.url?.startsWith("/slack/events") || req.url?.includes("/export")) {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    return void req.on("end", () => {
+      res.writeHead(req.url === "/readyz" ? 503 : 200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString("utf8") }));
+    });
+  }
+  if (req.url?.startsWith("/v1/apps/app-1/git/")) {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    return void req.on("end", () => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString("utf8") }));
+    });
+  }
   if (
     req.url?.startsWith("/v1/deployment-layer") ||
-    req.url?.startsWith("/v1/background-work") ||
-    req.url?.startsWith("/v1/deployment/live-session")
+    req.url?.startsWith("/v1/deployment/live-session") ||
+    req.url === "/v1/egress-audit"
   ) {
     deploymentLayerRequests++;
     if (req.headers["x-timestamp"] !== "123" || req.headers["x-signature"] !== VALID_SOURCE_SIGNATURE) {
@@ -43,11 +66,19 @@ const upstream = createServer((req: IncomingMessage, res) => {
     });
   }
   if (typeof req.url === "string" && req.url.startsWith("/v1/connectors/oauth/consent/redeem/")) {
-    lastConsentClicker = (req.headers["x-consent-clicker"] as string | undefined) ?? null;
+    lastConsentClicker = principalOf(req.headers["x-portal-identity"]) ?? null;
     res.writeHead(200, { "content-type": "application/json" });
     return void res.end(
       JSON.stringify({ status: "authorize", authorizeUrl: "https://accounts.google.test/o/oauth2?x=1" }),
     );
+  }
+  if (
+    typeof req.url === "string" &&
+    req.url.startsWith("/v1/connectors/oauth/google/callback") &&
+    req.url.includes("state=wrong")
+  ) {
+    res.writeHead(403, { "content-type": "application/json" });
+    return void res.end(JSON.stringify({ error: "wrong_recipient", label: "Google" }));
   }
   if (req.url?.startsWith("/v1/principals/U-admin-alias/canonical")) {
     res.writeHead(200, { "content-type": "application/json" });
@@ -57,16 +88,22 @@ const upstream = createServer((req: IncomingMessage, res) => {
     res.writeHead(200, { "content-type": "application/json" });
     return void res.end(JSON.stringify({ principalId: "U-alias", canonicalId: "U1" }));
   }
+  if (req.url?.startsWith("/v1/principals/U-flaky/canonical")) {
+    flakyLookups++;
+    res.writeHead(flakyLookups === 1 ? 200 : 500, { "content-type": "application/json" });
+    return void res.end(JSON.stringify(flakyLookups === 1 ? { canonicalId: "U1" } : { error: "timeout" }));
+  }
   if (req.url?.startsWith("/v1/principals/U-unresolved/canonical")) {
     res.writeHead(500, { "content-type": "application/json" });
     return void res.end(JSON.stringify({ error: "boom" }));
   }
-  if (req.url === "/api/whoami") {
+  if (req.url?.startsWith("/v1/admin/whoami")) {
     whoamiProbes++;
-    const m = (req.headers.cookie ?? "").match(/admin=([^;]+)/);
-    const sub = m ? decodeURIComponent(m[1] ?? "") : "";
+    lastWhoamiActor = typeof req.headers["x-admin-actor"] === "string" ? req.headers["x-admin-actor"] : null;
+    lastWhoamiSigned = typeof req.headers["x-signature"] === "string" && typeof req.headers["x-timestamp"] === "string";
     res.writeHead(200, { "content-type": "application/json" });
-    return void res.end(JSON.stringify({ isAdmin: sub === "U-admin" }));
+    const canonicalActor = lastWhoamiActor === "U-admin-alias@acme" ? "U-admin@acme" : lastWhoamiActor;
+    return void res.end(JSON.stringify({ isAdmin: canonicalActor === "U-admin@acme" }));
   }
   if (typeof req.url === "string" && req.url.startsWith("/v1/admin/impersonate")) {
     lastImpersonateIdentity =
@@ -105,19 +142,16 @@ await new Promise<void>((r) => upstream.listen(0, r));
 const upstreamUrl = `http://localhost:${(upstream.address() as AddressInfo).port}`;
 
 const PUBLIC = "http://portal.test";
-process.env.PORTAL_PUBLIC_URL = PUBLIC;
+process.env.PUBLIC_WEB_URL = PUBLIC;
 process.env.PORTAL_SESSION_SECRET = "router-test-portal-secret";
 process.env.CORE_SIGNING_SECRET = "router-test-core-secret";
-process.env.WEB_UI_UPSTREAM = upstreamUrl;
-process.env.ADMIN_UPSTREAM = upstreamUrl;
 process.env.CORE_API_URL = upstreamUrl;
 const SESSION_TTL_S = 28800;
 process.env.PORTAL_SESSION_TTL_S = String(SESSION_TTL_S);
 
-const { server } = await import("../src/index.ts");
-const { deriveKey, seal, open } = await import("../src/session.ts");
-await new Promise<void>((r) => server.listen(0, r));
-const base = `http://localhost:${(server.address() as AddressInfo).port}`;
+const { deriveKey } = await import("../src/session.ts");
+const { seal, open } = await import("../../chassis/src/sealed.ts");
+const { base, hits, close } = await startWithFakeCore((method, pathname) => pathname.startsWith("/api/aliased/"));
 
 const sessionKey = deriveKey("router-test-portal-secret", "portal.session.v1");
 function sessionCookie(sub: string, ageS = 0): string {
@@ -127,7 +161,7 @@ function sessionCookie(sub: string, ageS = 0): string {
 }
 
 test.after(() => {
-  server.close();
+  close();
   upstream.close();
 });
 
@@ -181,29 +215,28 @@ test("legacy /web-ui prefix redirects permanently to the same path at the root",
   assert.equal(bare.headers.get("location"), "/");
 });
 
-test("valid session: upstream receives ONLY the synthesized cookie, prefix stripped, forged identity dropped", async () => {
-  const r = await fetch(`${base}/web-ui/api/x?q=1`, {
-    headers: {
-      cookie: `${sessionCookie("U1")}; webuiuser=EVIL; admin=EVIL`,
-      "x-as-principal": "EVIL",
-      "x-admin-actor": "EVIL@acme",
-    },
-  });
+test("valid session: the browser request reaches core's web shell with its own session cookie", async () => {
+  const r = await fetch(`${base}/api/x?q=1`, { headers: { cookie: sessionCookie("U1") } });
   assert.equal(r.status, 200);
-  const body = (await r.json()) as { url: string; cookie: string; headers: Record<string, string> };
-  assert.equal(body.url, "/api/x?q=1");
-  assert.equal(body.cookie, "webuiuser=U1");
-  assert.equal(body.headers["x-as-principal"], undefined);
-  assert.equal(body.headers["x-admin-actor"], undefined);
+  const hit = (await r.json()) as CoreHit;
+  assert.equal(hit.lane, "shell");
+  assert.equal(hit.method, "GET");
+  assert.equal(hit.url, "/api/x?q=1");
+  const { openSession, readCookie } = await import("../src/session.ts");
+  assert.match(hit.cookie ?? "", /^portal_session=[^;]+$/);
+  assert.equal(
+    openSession(readCookie(hit.cookie!, "portal_session"), sessionKey, Date.now(), "acme", SESSION_TTL_S)?.sub,
+    "U1",
+  );
 });
 
-test("a session whose subject core links to another principal is proxied as that canonical principal", async () => {
-  const r = await fetch(`${base}/api/x`, { headers: { cookie: sessionCookie("U-alias") } });
+test("a route core serves is handed to core's router, not the shell", async () => {
+  const r = await fetch(`${base}/api/aliased/thing?x=2`, { headers: { cookie: sessionCookie("U1") } });
   assert.equal(r.status, 200);
-  const body = (await r.json()) as { cookie: string };
-  assert.equal(body.cookie, "webuiuser=U1");
-  const unlinked = await fetch(`${base}/api/x`, { headers: { cookie: sessionCookie("U-solo") } });
-  assert.equal(((await unlinked.json()) as { cookie: string }).cookie, "webuiuser=U-solo");
+  const hit = (await r.json()) as CoreHit;
+  assert.equal(hit.lane, "handle");
+  assert.equal(hit.url, "/api/aliased/thing?x=2");
+  assert.match(hit.cookie ?? "", /^portal_session=/);
 });
 
 test("when core cannot resolve the session subject the portal refuses to proxy instead of guessing", async () => {
@@ -218,47 +251,58 @@ test("when core cannot resolve the session subject the portal refuses to proxy i
   assert.notEqual(logout.status, 503, "auth routes still work without core");
 });
 
-test("web-ui /app-edit drops x-frame-options so its own frame-ancestors CSP can allow the app origin", async () => {
-  const editPage = await fetch(`${base}/app-edit?slug=demo`, { headers: { cookie: sessionCookie("U1") } });
-  assert.equal(editPage.status, 200);
-  assert.equal(editPage.headers.get("x-frame-options"), null, "/app-edit must not carry the blanket DENY");
-  const normal = await fetch(`${base}/api/x`, { headers: { cookie: sessionCookie("U1") } });
-  assert.equal(normal.headers.get("x-frame-options"), "DENY", "every other surface path keeps DENY");
+test("a signed-in user keeps their last known identity while core cannot answer the lookup", async () => {
+  mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  try {
+    const first = await fetch(`${base}/api/x`, { headers: { cookie: sessionCookie("U-flaky") } });
+    assert.equal(first.status, 200);
+    assert.equal(((await first.json()) as CoreHit).lane, "shell");
+    mock.timers.tick(61_000);
+    for (let i = 0; i < 2; i++) {
+      const r = await fetch(`${base}/api/x`, { headers: { cookie: sessionCookie("U-flaky") } });
+      assert.equal(r.status, 200);
+      assert.equal(((await r.json()) as CoreHit).lane, "shell");
+    }
+    const drop = await fetch(`${base}/drop/abc/form`, { headers: { cookie: sessionCookie("U-flaky") } });
+    assert.equal(drop.status, 503, "routes core does not re-verify never act on a stale identity");
+    const cb = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=s`, {
+      headers: { cookie: sessionCookie("U-flaky") },
+    });
+    assert.equal(cb.status, 503);
+    const app = await fetch(`${base}/d/demo/`, { headers: { cookie: sessionCookie("U-flaky") } });
+    assert.equal(app.status, 503);
+    const impersonate = await fetch(`${base}/auth/impersonate?target=U2`, {
+      method: "POST",
+      headers: { cookie: sessionCookie("U-flaky"), origin: PUBLIC },
+    });
+    assert.equal(impersonate.status, 503);
+  } finally {
+    mock.timers.reset();
+  }
 });
 
-test("a surface that declares frame-ancestors keeps it; the blanket DENY stays on everything else", async () => {
-  const file = await fetch(`${base}/api/files/f1/content/demo.html`, { headers: { cookie: sessionCookie("U1") } });
-  assert.equal(file.status, 200);
-  assert.equal(file.headers.get("x-frame-options"), null, "DENY would defeat the surface's own frame-ancestors");
-  assert.match(file.headers.get("content-security-policy") ?? "", /frame-ancestors 'self' \*\.apps\.test/);
-  const normal = await fetch(`${base}/api/x`, { headers: { cookie: sessionCookie("U1") } });
-  assert.equal(normal.headers.get("x-frame-options"), "DENY");
-});
-
-test("admin tier (derived gate): non-admin sub is 403 before the upstream; admin sub gets admin=<sub>", async () => {
-  const denied = await fetch(`${base}/admin/api/me`, { headers: { cookie: sessionCookie("U1") } });
-  assert.equal(denied.status, 403);
-  const deniedHtml = await fetch(`${base}/admin/`, { headers: { cookie: sessionCookie("U1"), accept: "text/html" } });
-  assert.equal(deniedHtml.status, 403);
-  assert.match(await deniedHtml.text(), /admin access/i);
-
-  const ok = await fetch(`${base}/admin/api/me`, { headers: { cookie: sessionCookie("U-admin") } });
-  assert.equal(ok.status, 200);
-  const body = (await ok.json()) as { cookie: string };
-  assert.equal(body.cookie, "admin=U-admin");
-});
-
-test("admin gate fails closed for an unknown sub (whoami false ⇒ 403)", async () => {
-  const r = await fetch(`${base}/admin/api/me`, { headers: { cookie: sessionCookie("U-ghost") } });
-  assert.equal(r.status, 403);
+test("/settings reaches the web UI as the signed-in user without an admin probe", async () => {
+  const before = whoamiProbes;
+  for (const path of ["/settings/users"]) {
+    const cookie = sessionCookie("U1");
+    const r = await fetch(`${base}${path}`, { headers: { cookie } });
+    assert.equal(r.status, 200);
+    const hit = (await r.json()) as CoreHit;
+    assert.equal(hit.lane, "shell");
+    assert.equal(hit.url, path);
+    assert.equal(hit.cookie, cookie);
+  }
+  assert.equal(whoamiProbes, before);
 });
 
 test("an unclaimed prefix falls through to the web UI surface (its SPA owns unknown paths)", async () => {
-  const r = await fetch(`${base}/nope/x`, { headers: { cookie: sessionCookie("U1") } });
+  const cookie = sessionCookie("U1");
+  const r = await fetch(`${base}/nope/x`, { headers: { cookie } });
   assert.equal(r.status, 200);
-  const body = (await r.json()) as { url: string; cookie: string };
-  assert.equal(body.url, "/nope/x");
-  assert.equal(body.cookie, "webuiuser=U1");
+  const hit = (await r.json()) as CoreHit;
+  assert.equal(hit.lane, "shell");
+  assert.equal(hit.url, "/nope/x");
+  assert.equal(hit.cookie, cookie);
 });
 
 test("an unmatched /v1 path is a hard 404, never the SPA shell", async () => {
@@ -268,23 +312,37 @@ test("an unmatched /v1 path is a hard 404, never the SPA shell", async () => {
   }
 });
 
-test("tier-escape: encoded separators are rejected, and a normalized traversal cannot reach a higher tier", async () => {
+test("path confusion: encoded separators are rejected, and a normalized traversal reaches only the web UI as the signed-in user", async () => {
+  const before = hits.length;
   for (const p of ["/web-ui/..%2fadmin/x", "//admin/x", "/web-ui/%2e%2e%2fadmin", "/web-ui/%5cadmin"]) {
     const r = await fetch(`${base}${p}`, { headers: { cookie: sessionCookie("U1") }, redirect: "manual" });
     assert.equal(r.status, 400, `expected 400 for ${p}, got ${r.status}`);
   }
-  const collapsed = await fetch(`${base}/web-ui/%2e%2e/admin/api/me`, { headers: { cookie: sessionCookie("U1") } });
-  assert.equal(collapsed.status, 403);
+  assert.equal(hits.length, before);
+  const cookie = sessionCookie("U1");
+  const collapsed = await fetch(`${base}/web-ui/%2e%2e/admin/api/me`, { headers: { cookie } });
+  assert.equal(collapsed.status, 200);
+  const hit = (await collapsed.json()) as CoreHit;
+  assert.equal(hit.lane, "shell");
+  assert.equal(hit.url, "/admin/api/me");
+  assert.equal(hit.cookie, cookie);
 });
 
 test("CSRF: a non-GET without a same-origin Origin is refused", async () => {
-  const noOrigin = await fetch(`${base}/web-ui/api/turn`, { method: "POST", headers: { cookie: sessionCookie("U1") } });
+  const before = hits.length;
+  const noOrigin = await fetch(`${base}/api/turn`, { method: "POST", headers: { cookie: sessionCookie("U1") } });
   assert.equal(noOrigin.status, 403);
-  const sameOrigin = await fetch(`${base}/web-ui/api/turn`, {
+  assert.equal(hits.length, before);
+  const sameOrigin = await fetch(`${base}/api/turn`, {
     method: "POST",
     headers: { cookie: sessionCookie("U1"), origin: PUBLIC },
+    body: "{}",
   });
   assert.equal(sameOrigin.status, 200);
+  const hit = (await sameOrigin.json()) as CoreHit;
+  assert.equal(hit.method, "POST");
+  assert.equal(hit.url, "/api/turn");
+  assert.equal(hit.body, "{}");
 });
 
 test("inbound webhooks pass through to the core with NO session, signature headers preserved, no synthesized cookie", async () => {
@@ -316,33 +374,138 @@ test("inbound Linear webhooks reach the core with their signature header", async
   assert.equal(body.headers["linear-signature"], "abc123");
 });
 
+test("inbound token and Standard Webhooks requests reach the core with their credentials", async () => {
+  const sent = {
+    authorization: "Bearer hook-token",
+    "webhook-id": "msg_1",
+    "webhook-timestamp": "1",
+    "webhook-signature": "v1,abc",
+  };
+  const r = await fetch(`${base}/v1/webhooks/incoming/wh_token?token=hook-token`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...sent },
+    body: "{}",
+  });
+  const body = (await r.json()) as { url: string; headers: Record<string, string> };
+  assert.equal(body.url, "/v1/webhooks/incoming/wh_token?token=hook-token");
+  for (const [name, value] of Object.entries(sent)) assert.equal(body.headers[name], value);
+});
+
+test("generic-chat events reach the core with only their body and signature headers", async () => {
+  const payload = JSON.stringify({ type: "message.created" });
+  const r = await fetch(`${base}/v1/surfaces/generic-chat/events?x=1`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-agent-app-request-timestamp": "1793649600",
+      "x-agent-app-signature": "v0=abc",
+      authorization: "Bearer nope",
+      cookie: sessionCookie("U1"),
+      "x-extra": "1",
+    },
+    body: payload,
+  });
+  assert.equal(r.status, 200);
+  const body = (await r.json()) as { url: string; cookie: string | null; headers: Record<string, string> };
+  assert.equal(body.url, "/v1/surfaces/generic-chat/events");
+  assert.equal(body.cookie, null);
+  assert.deepEqual(
+    Object.fromEntries(
+      [
+        "content-type",
+        "content-length",
+        "x-agent-app-request-timestamp",
+        "x-agent-app-signature",
+        "authorization",
+        "x-extra",
+      ].map((h) => [h, body.headers[h]]),
+    ),
+    {
+      "content-type": "application/json",
+      "content-length": String(Buffer.byteLength(payload)),
+      "x-agent-app-request-timestamp": "1793649600",
+      "x-agent-app-signature": "v0=abc",
+      authorization: undefined,
+      "x-extra": undefined,
+    },
+  );
+  assert.equal((await fetch(`${base}/v1/surfaces/generic-chat/events`)).status, 404);
+});
+
+test("Ando events reach the core with their sender key but never a session", async () => {
+  const r = await fetch(`${base}/v1/surfaces/ando/events?x=1`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: "Bearer sender-key", cookie: sessionCookie("U1") },
+    body: "{}",
+  });
+  const body = (await r.json()) as { url: string; cookie: string | null; headers: Record<string, string> };
+  assert.deepEqual(
+    [body.url, body.cookie, body.headers.authorization],
+    ["/v1/surfaces/ando/events", null, "Bearer sender-key"],
+  );
+});
+
+test("Teams activities reach the core with their bot token but never a session", async () => {
+  const r = await fetch(`${base}/v1/surfaces/teams/activities?x=1`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: "Bearer bot", cookie: sessionCookie("U1") },
+    body: "{}",
+  });
+  const body = (await r.json()) as { url: string; cookie: string | null; headers: Record<string, string> };
+  assert.deepEqual(
+    [body.url, body.cookie, body.headers.authorization],
+    ["/v1/surfaces/teams/activities", null, "Bearer bot"],
+  );
+  assert.equal((await fetch(`${base}/v1/surfaces/teams/activities`)).status, 404);
+});
+
 test("the webhook passthrough is exact-shape + POST-only (no widening of /v1)", async () => {
   assert.equal((await fetch(`${base}/v1/webhooks/incoming/abc`)).status, 404);
   assert.equal((await fetch(`${base}/v1/webhooks/incoming/a/b`, { method: "POST" })).status, 404);
   assert.equal((await fetch(`${base}/v1/webhooks`, { method: "POST" })).status, 404);
 });
 
-test("the provider callback still passes through publicly with NO session/cookie", async () => {
-  const cb = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=s`, { redirect: "manual" });
+test("the provider callback requires a signed-in session and forwards a verified portal identity to core", async () => {
+  const noSession = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=s`, { redirect: "manual" });
+  assert.equal(noSession.status, 302);
+  assert.equal(
+    noSession.headers.get("location"),
+    `/auth/login?returnTo=${encodeURIComponent("/v1/connectors/oauth/google/callback?code=c&state=s")}`,
+  );
+  const withCap = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=s`, {
+    headers: { "x-agent-capability": VALID_AGENT_CAPABILITY },
+    redirect: "manual",
+  });
+  assert.equal(withCap.status, 302);
+  const now = Math.floor(Date.now() / 1000);
+  const impKey = deriveKey("router-test-portal-secret", "portal.impersonate.v1");
+  const impCookie = `portal_impersonate=${encodeURIComponent(seal({ k: "impersonate", actor: "U1", target: "U2", org: "acme", iat: now, exp: now + 600 }, impKey))}`;
+  const imp = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=s`, {
+    headers: { cookie: `${sessionCookie("U1")}; ${impCookie}` },
+    redirect: "manual",
+  });
+  assert.equal(imp.status, 403);
+  assert.match(await imp.text(), /impersonating/);
+  const wrong = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=wrong`, {
+    headers: { cookie: sessionCookie("U2") },
+    redirect: "manual",
+  });
+  assert.equal(wrong.status, 403);
+  assert.match(wrong.headers.get("content-type") ?? "", /text\/html/);
+  assert.match(await wrong.text(), /started by someone else/);
+  const cb = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=s`, {
+    headers: { cookie: sessionCookie("U1"), "x-portal-identity": "spoofed" },
+    redirect: "manual",
+  });
   assert.equal(cb.status, 200);
-  const cbb = (await cb.json()) as { url: string; cookie: string | null };
-  assert.equal(cbb.url, "/v1/connectors/oauth/google/callback?code=c&state=s");
+  const cbb = (await cb.json()) as { url: string; cookie: string | null; headers: Record<string, string> };
+  const forwarded = new URL(cbb.url, "http://core.local");
+  assert.equal(forwarded.pathname, "/v1/connectors/oauth/google/callback");
+  assert.equal(forwarded.searchParams.get("code"), "c");
+  assert.equal(forwarded.searchParams.get("state"), "s");
   assert.equal(cbb.cookie, null);
-});
-
-test("the legacy /v1 browser-leg aliases are gone: the portal no longer serves them, /v1 stays private", async () => {
-  assert.equal(
-    (await fetch(`${base}/v1/connectors/oauth/consent/redeem/abc?p=google`, { redirect: "manual" })).status,
-    404,
-  );
-  assert.equal((await fetch(`${base}/v1/connectors/oauth/google/self-connect`, { redirect: "manual" })).status, 404);
-  assert.equal((await fetch(`${base}/v1/keychain/drops/abc/form`, { redirect: "manual" })).status, 404);
-  assert.equal(
-    (await fetch(`${base}/v1/connectors/oauth/consent/redeem/abc`, { method: "POST", headers: { origin: PUBLIC } }))
-      .status,
-    404,
-  );
-  assert.equal((await fetch(`${base}/v1/connectors/oauth/status`)).status, 404);
+  assert.equal(principalOf(cbb.headers["x-portal-identity"]), "U1");
+  assert.ok(cbb.headers["x-timestamp"] && cbb.headers["x-signature"]);
 });
 
 test("new human path /connect/redeem/:id: session-gated; with session forwards the verified clicker to the core /v1 endpoint and redirects to the provider", async () => {
@@ -379,7 +542,7 @@ test("new human path /connect/:provider/self-connect: session-gated; with sessio
   );
 });
 
-test("new human path /drop/:id: form GET reaches the core /v1 drop form with x-drop-owner; POST /drop/:id never redirects (no session → 401, cross-origin → 403)", async () => {
+test("new human path /drop/:id: form GET reaches the core /v1 drop form as the signed-in owner; POST /drop/:id never redirects (no session → 401, cross-origin → 403)", async () => {
   const noSession = await fetch(`${base}/drop/drop-1/form`, { redirect: "manual" });
   assert.equal(noSession.status, 302);
   assert.match(noSession.headers.get("location") ?? "", /^\/auth\/login/);
@@ -393,7 +556,7 @@ test("new human path /drop/:id: form GET reaches the core /v1 drop form with x-d
   assert.match(fb.url, /^\/v1\/keychain\/drops\/drop-1\/form/);
   assert.match(fb.url, /[?&]t=link-token-1/, "the link-bound token in the query string survives forwarding to core");
   assert.equal(
-    fb.headers["x-drop-owner"],
+    principalOf(fb.headers["x-portal-identity"]),
     "owner@acme",
     "the verified session sub is forwarded to core as the drop owner",
   );
@@ -422,12 +585,15 @@ test("new human path /drop/:id: form GET reaches the core /v1 drop form with x-d
   const ob = (await ok.json()) as { url: string; headers: Record<string, string> };
   assert.match(ob.url, /^\/v1\/keychain\/drops\/drop-1(\?|$)/);
   assert.match(ob.url, /[?&]t=link-token-1/, "the submit leg forwards the token too — the redeem check depends on it");
-  assert.equal(ob.headers["x-drop-owner"], "owner@acme");
+  assert.equal(principalOf(ob.headers["x-portal-identity"]), "owner@acme");
+  const headers = { origin: PUBLIC, cookie: sessionCookie("owner@acme") };
+  const wide = await fetch(`${base}/drop/drop-1`, { method: "POST", headers, body: "é".repeat(40_000) });
+  assert.equal(wide.status, 413, "the 64 KB cap counts bytes, not characters");
 });
 
-test("deployments are ON by default — /d/ proxies to core for a signed-in session", async () => {
+test("/d/ proxies to core for a signed-in session", async () => {
   const r = await fetch(`${base}/d/some-app/`, { headers: { cookie: sessionCookie("U1") } });
-  assert.notEqual(r.status, 404, "the /d/ route exists without PORTAL_DEPLOYMENTS_ENABLED");
+  assert.notEqual(r.status, 404, "the /d/ route exists");
 });
 
 test("auth/login sets the tmp cookie and 302s to the IdP with PKCE+state+nonce", async () => {
@@ -467,56 +633,26 @@ test("auth/logout: a no-JS HTML form POST gets a 303 redirect to / (cookies stil
 });
 
 test("root: a signed-in session proxies straight to the web UI; signed-out bounces to login", async () => {
-  const r = await fetch(`${base}/`, { headers: { cookie: sessionCookie("U1"), accept: "text/html" } });
+  const cookie = sessionCookie("U1");
+  const r = await fetch(`${base}/`, { headers: { cookie, accept: "text/html" } });
   assert.equal(r.status, 200);
-  const body = (await r.json()) as { url: string; cookie: string };
-  assert.equal(body.url, "/");
-  assert.equal(body.cookie, "webuiuser=U1");
+  const hit = (await r.json()) as CoreHit;
+  assert.equal(hit.lane, "shell");
+  assert.equal(hit.url, "/");
+  assert.equal(hit.cookie, cookie);
 
+  const before = hits.length;
   const out = await fetch(`${base}/`, { headers: { accept: "text/html" }, redirect: "manual" });
   assert.equal(out.status, 302);
   assert.match(out.headers.get("location") ?? "", /^\/auth\/login\?returnTo=/);
-});
-
-test("retired credential import routes are not public", async () => {
-  const pairPath = ["/v1", "/wallet", "/pair"].join("");
-  assert.equal((await fetch(`${base}${pairPath}/start`, { method: "POST" })).status, 404);
-  assert.equal((await fetch(`${base}${pairPath}/poll`, { method: "POST" })).status, 404);
-  assert.equal((await fetch(`${base}${pairPath}/mint`, { method: "POST" })).status, 404);
-  assert.equal((await fetch(`${base}${pairPath}/consent`)).status, 404);
-  assert.equal((await fetch(`${base}${pairPath}/approve`, { method: "POST" })).status, 404);
-  assert.equal((await fetch(`${base}/v1/credentials/other`, { method: "POST" })).status, 404);
-});
-
-test("external-agent routes are not public and packages are not publicly downloadable", async () => {
-  const retiredRoot = ["/v1", "/external", "-agents"].join("");
-  assert.equal((await fetch(`${base}/${["qm", "link.tgz"].join("-")}`)).status, 401);
-  for (const path of [
-    `${retiredRoot}/link/register`,
-    `${retiredRoot}/link/jobs/next`,
-    `${retiredRoot}/link/jobs/job-1/result`,
-    `${retiredRoot}/link/nope`,
-    `${retiredRoot}/pair-code`,
-    `${retiredRoot}/ask`,
-    retiredRoot,
-  ]) {
-    const response = await fetch(`${base}${path}`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: "Bearer link-device-token",
-        cookie: "must-not-cross=1",
-      },
-      body: "{}",
-    });
-    assert.equal(response.status, 404);
-  }
+  assert.equal(hits.length, before);
 });
 
 test("capability-authenticated agent memory and blob requests reach core with only safe headers", async () => {
   const memory = await fetch(`${base}/v1/memory/self?scope=org`, {
     headers: {
       "x-agent-capability": VALID_AGENT_CAPABILITY,
+      "x-approved-action": "approval-1",
       "x-signature": "must-not-cross",
       "x-timestamp": "123",
       "x-as-principal": "spoofed",
@@ -526,7 +662,7 @@ test("capability-authenticated agent memory and blob requests reach core with on
   assert.equal(memory.status, 200);
   const memoryBody = (await memory.json()) as { url: string; headers: Record<string, string> };
   assert.equal(memoryBody.url, "/v1/memory/self?scope=org");
-  assert.equal(memoryBody.headers["x-agent-capability"], VALID_AGENT_CAPABILITY);
+  assert.equal(memoryBody.headers["x-approved-action"], "approval-1");
   assert.equal(memoryBody.headers["x-signature"], undefined);
   assert.equal(memoryBody.headers["x-timestamp"], undefined);
   assert.equal(memoryBody.headers["x-as-principal"], undefined);
@@ -609,6 +745,33 @@ test("the exact deployment-layer route carries source auth to core without widen
   assert.equal(deploymentLayerRequests, before + 2, "nearby source-auth paths never reach core");
 });
 
+test("the egress proxy's signed audit POST reaches core through the front door, and nothing nearby does", async () => {
+  const before = deploymentLayerRequests;
+  const payload = JSON.stringify({ records: [{ host: "example.com", verdict: "ok" }] });
+  const relayed = await fetch(`${base}/v1/egress-audit`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-timestamp": "123",
+      "x-signature": VALID_SOURCE_SIGNATURE,
+      cookie: "portal_session=must-not-cross",
+    },
+    body: payload,
+  });
+  assert.equal(relayed.status, 200);
+  const body = (await relayed.json()) as { body: string; headers: Record<string, string> };
+  assert.equal(body.body, payload);
+  assert.equal(body.headers["x-signature"], VALID_SOURCE_SIGNATURE);
+  assert.equal(body.headers.cookie, undefined);
+  assert.equal(deploymentLayerRequests, before + 1);
+
+  const read = await fetch(`${base}/v1/egress-audit`, {
+    headers: { "x-timestamp": "123", "x-signature": VALID_SOURCE_SIGNATURE },
+  });
+  assert.equal(read.status, 404);
+  assert.equal(deploymentLayerRequests, before + 1, "only the POST is passed through");
+});
+
 test("agent capabilities do not bypass the connect/drop browser session gates", async () => {
   const headers = { "x-agent-capability": VALID_AGENT_CAPABILITY };
   const oauth = await fetch(`${base}/connect/redeem/abc?p=google`, { headers, redirect: "manual" });
@@ -620,11 +783,11 @@ test("agent capabilities do not bypass the connect/drop browser session gates", 
 });
 
 test("sliding renewal: a fresh session is NOT re-stamped, an aged one is re-issued with a full TTL (and survives the proxy)", async () => {
-  const fresh = await fetch(`${base}/web-ui/api/x`, { headers: { cookie: sessionCookie("U1") } });
+  const fresh = await fetch(`${base}/api/x`, { headers: { cookie: sessionCookie("U1") } });
   assert.equal(fresh.status, 200);
   assert.doesNotMatch(fresh.headers.get("set-cookie") ?? "", /portal_session=/, "a fresh session is not re-stamped");
 
-  const aged = await fetch(`${base}/web-ui/api/x`, { headers: { cookie: sessionCookie("U1", 20000) } });
+  const aged = await fetch(`${base}/api/x`, { headers: { cookie: sessionCookie("U1", 20000) } });
   assert.equal(aged.status, 200);
   const setCookie = aged.headers.get("set-cookie") ?? "";
   const m = setCookie.match(/portal_session=([^;]+)/);
@@ -642,11 +805,18 @@ test("sliding renewal: a fresh session is NOT re-stamped, an aged one is re-issu
   );
 });
 
-test("admin-status probe is memoized within the TTL (one round-trip per sub)", async () => {
+test("admin status comes from a signed core whoami for the session subject, memoized within the TTL", async () => {
   const before = whoamiProbes;
-  await fetch(`${base}/admin/api/me`, { headers: { cookie: sessionCookie("U-fresh-ttl") } });
-  await fetch(`${base}/admin/api/me`, { headers: { cookie: sessionCookie("U-fresh-ttl") } });
+  for (let i = 0; i < 2; i++) {
+    const r = await fetch(`${base}/auth/impersonate?target=alice@acme`, {
+      method: "POST",
+      headers: { cookie: sessionCookie("U-fresh-ttl"), origin: PUBLIC },
+    });
+    assert.equal(r.status, 403);
+  }
   assert.equal(whoamiProbes - before, 1, "the sub is probed once then served from the 60s cache");
+  assert.equal(lastWhoamiActor, "U-fresh-ttl@acme");
+  assert.equal(lastWhoamiSigned, true);
 });
 
 test("impersonate start: non-admin is refused; cross-origin is refused; self-target is rejected", async () => {
@@ -667,7 +837,7 @@ test("impersonate start: non-admin is refused; cross-origin is refused; self-tar
   assert.equal(self.status, 400);
 });
 
-test("impersonate: an admin starts it; the web-ui hop carries target + impersonator; admin plane is untouched; cookie is bound to the admin", async () => {
+test("impersonate: an admin starts it, gets a cookie, and can stop it", async () => {
   const start = await fetch(`${base}/auth/impersonate?target=alice@acme`, {
     method: "POST",
     headers: { cookie: sessionCookie("U-admin"), origin: PUBLIC, accept: "application/json" },
@@ -681,17 +851,6 @@ test("impersonate: an admin starts it; the web-ui hop carries target + impersona
   assert.ok(m, "the impersonation cookie is set");
   const impCookie = `portal_impersonate=${m![1]}`;
 
-  const web = await fetch(`${base}/web-ui/api/x`, { headers: { cookie: `${sessionCookie("U-admin")}; ${impCookie}` } });
-  assert.equal(((await web.json()) as { cookie: string }).cookie, "webuiuser=alice%40acme; webui_impersonator=U-admin");
-
-  const adminHop = await fetch(`${base}/admin/api/me`, {
-    headers: { cookie: `${sessionCookie("U-admin")}; ${impCookie}` },
-  });
-  assert.equal(((await adminHop.json()) as { cookie: string }).cookie, "admin=U-admin");
-
-  const other = await fetch(`${base}/web-ui/api/x`, { headers: { cookie: `${sessionCookie("U1")}; ${impCookie}` } });
-  assert.equal(((await other.json()) as { cookie: string }).cookie, "webuiuser=U1");
-
   const stop = await fetch(`${base}/auth/impersonate/stop`, {
     method: "POST",
     headers: { cookie: `${sessionCookie("U-admin")}; ${impCookie}`, origin: PUBLIC },
@@ -700,35 +859,27 @@ test("impersonate: an admin starts it; the web-ui hop carries target + impersona
   assert.match(stop.headers.get("set-cookie") ?? "", /portal_impersonate=;[^,]*Max-Age=0/);
 });
 
-test("background ownership forwards both credentials only on its exact control routes", async () => {
+test("the deployment live session forwards both credentials only on its exact route", async () => {
+  const response = await fetch(`${base}/v1/deployment/live-session`, {
+    method: "POST",
+    headers: {
+      "x-timestamp": "123",
+      "x-signature": VALID_SOURCE_SIGNATURE,
+      authorization: "Bearer deployment-only-secret",
+      "x-as-principal": "must-not-cross",
+      cookie: "portal_session=must-not-cross",
+      "content-type": "application/json",
+    },
+    body: '{"expectedGeneration":0}',
+  });
+  assert.equal(response.status, 200);
+  const payload = (await response.json()) as { headers: Record<string, string>; body: string };
+  assert.equal(payload.headers.authorization, "Bearer deployment-only-secret");
+  assert.equal(payload.headers["x-signature"], VALID_SOURCE_SIGNATURE);
+  assert.equal(payload.headers.cookie, undefined);
+  assert.equal(payload.headers["x-as-principal"], undefined);
+  assert.equal(payload.body, '{"expectedGeneration":0}');
   for (const [method, path] of [
-    ["GET", "/v1/background-work"],
-    ["POST", "/v1/background-work"],
-    ["POST", "/v1/deployment/live-session"],
-  ]) {
-    const response = await fetch(`${base}${path}`, {
-      method,
-      headers: {
-        "x-timestamp": "123",
-        "x-signature": VALID_SOURCE_SIGNATURE,
-        authorization: "Bearer deployment-only-secret",
-        "x-as-principal": "must-not-cross",
-        cookie: "portal_session=must-not-cross",
-        ...(method === "POST" ? { "content-type": "application/json" } : {}),
-      },
-      ...(method === "POST" ? { body: '{"expectedGeneration":0}' } : {}),
-    });
-    assert.equal(response.status, 200);
-    const payload = (await response.json()) as { headers: Record<string, string>; body: string };
-    assert.equal(payload.headers.authorization, "Bearer deployment-only-secret");
-    assert.equal(payload.headers["x-signature"], VALID_SOURCE_SIGNATURE);
-    assert.equal(payload.headers.cookie, undefined);
-    assert.equal(payload.headers["x-as-principal"], undefined);
-    if (method === "POST") assert.equal(payload.body, '{"expectedGeneration":0}');
-  }
-  for (const [method, path] of [
-    ["PUT", "/v1/background-work"],
-    ["GET", "/v1/background-work/nearby"],
     ["GET", "/v1/deployment/live-session"],
     ["POST", "/v1/deployment/live-session/nearby"],
   ]) {
@@ -742,6 +893,69 @@ test("background ownership forwards both credentials only on its exact control r
     });
     assert.equal(response.status, 404);
   }
+});
+
+test("core's readiness, Slack HTTP events and the spend export reach core through the front door", async () => {
+  assert.equal((await fetch(`${base}/readyz`)).status, 503);
+  const events = await fetch(`${base}/slack/events`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-slack-signature": "v0=sig",
+      "x-slack-request-timestamp": "123",
+      "x-slack-retry-num": "1",
+      cookie: "portal_session=x",
+    },
+    body: '{"type":"event_callback"}',
+  });
+  assert.equal(events.status, 200);
+  const event = (await events.json()) as { headers: Record<string, string>; body: string };
+  assert.equal(event.body, '{"type":"event_callback"}');
+  assert.equal(event.headers["x-slack-signature"], "v0=sig");
+  assert.equal(event.headers["x-slack-retry-num"], "1");
+  assert.equal(event.headers.cookie, undefined);
+  const spend = await fetch(`${base}/v1/spend/export?from=2026-10-01&to=2026-11-01`, {
+    headers: { authorization: "Bearer spend-token" },
+  });
+  assert.equal(spend.status, 200);
+  const exported = (await spend.json()) as { url: string; headers: Record<string, string> };
+  assert.equal(exported.url, "/v1/spend/export?from=2026-10-01&to=2026-11-01");
+  assert.equal(exported.headers.authorization, "Bearer spend-token");
+  const apps = await fetch(`${base}/v1/apps/export?principalId=alice%40example.com`, {
+    headers: { authorization: "Bearer spend-token", cookie: "portal_session=x" },
+  });
+  assert.equal(apps.status, 200);
+  const listed = (await apps.json()) as { url: string; headers: Record<string, string> };
+  assert.equal(listed.url, "/v1/apps/export?principalId=alice%40example.com");
+  assert.equal(listed.headers.authorization, "Bearer spend-token");
+  assert.equal(listed.headers.cookie, undefined);
+  assert.equal((await fetch(`${base}/slack/events`)).status === 200, false);
+});
+
+test("app git requests reach core with their token and without browser credentials", async () => {
+  const refs = await fetch(`${base}/v1/apps/app-1/git/info/refs?service=git-upload-pack`, {
+    headers: { authorization: "Bearer deploy-git-token", cookie: "portal_session=x", "git-protocol": "version=2" },
+  });
+  assert.equal(refs.status, 200);
+  const refsBody = (await refs.json()) as { url: string; headers: Record<string, string> };
+  assert.equal(refsBody.url, "/v1/apps/app-1/git/info/refs?service=git-upload-pack");
+  assert.equal(refsBody.headers.authorization, "Bearer deploy-git-token");
+  assert.equal(refsBody.headers["git-protocol"], "version=2");
+  assert.equal(refsBody.headers.cookie, undefined);
+  const pack = await fetch(`${base}/v1/apps/app-1/git/git-upload-pack`, {
+    method: "POST",
+    headers: { authorization: "Bearer deploy-git-token", "content-type": "application/x-git-upload-pack-request" },
+    body: "0032want",
+  });
+  assert.equal(pack.status, 200);
+  assert.equal(((await pack.json()) as { body: string }).body, "0032want");
+  for (const [method, path] of [
+    ["POST", "/v1/apps/app-1/git/info/refs"],
+    ["GET", "/v1/apps/app-1/git/git-upload-pack"],
+    ["GET", "/v1/apps/app-1/git/HEAD"],
+    ["GET", "/v1/apps/app-1/versions"],
+  ] as const)
+    assert.equal((await fetch(`${base}${path}`, { method })).status, 404, `${method} ${path}`);
 });
 
 test("Loop ingress forwards signed events and Google identity without a portal session", async () => {
@@ -764,17 +978,11 @@ test("Loop ingress forwards signed events and Google identity without a portal s
   assert.equal((await fetch(`${base}/v1/loop-ingress/gmail/extra`, { method: "POST" })).status, 404);
 });
 
-test("linked administrator impersonation follows the target", async () => {
+test("an administrator signed in under a linked alias can start impersonation", async () => {
   const start = await fetch(`${base}/auth/impersonate?target=alice@acme`, {
     method: "POST",
     headers: { cookie: sessionCookie("U-admin-alias"), origin: PUBLIC },
   });
   assert.equal(start.status, 200);
-  const imp = (start.headers.get("set-cookie") ?? "").match(/portal_impersonate=([^;]+)/);
-  assert.ok(imp);
-  const web = await fetch(`${base}/api/x`, {
-    headers: { cookie: `${sessionCookie("U-admin-alias")}; portal_impersonate=${imp[1]}` },
-  });
-  const body = (await web.json()) as { cookie: string };
-  assert.match(body.cookie, /webuiuser=alice%40acme/);
+  assert.match(start.headers.get("set-cookie") ?? "", /portal_impersonate=[^;]+/);
 });

@@ -1,3 +1,4 @@
+import type { Destination } from "../types.ts";
 import type {
   Loop,
   LoopCaps,
@@ -5,18 +6,21 @@ import type {
   LoopHealth,
   LoopState,
   LoopTriageConfig,
-  Destination,
   ShipActionPolicy,
-} from "../types.ts";
-import { createMemoryMap, type DurableMap } from "../persistence/durable-map.ts";
+} from "./types.ts";
+import type { DurableMap } from "../persistence/durable-map.ts";
 import { canonicalJson } from "../../cli/src/canonical-json.ts";
 import {
   assertNoEscalation,
   buildTriggerBase,
   contentPart,
   type CreateTriggerInput,
+  unlessSlackListsAPerson,
 } from "../triggers/trigger-store.ts";
 import { hashId } from "../util/crypto.ts";
+import { msOf } from "../sessions/items.ts";
+import { fold } from "../identity/user-tenancy.ts";
+import type { ClaimedRow } from "../tenants/claim.ts";
 
 export interface CreateLoopInput extends CreateTriggerInput {
   name: string;
@@ -63,12 +67,13 @@ export interface LoopStore {
   create(input: CreateLoopInput): Promise<{ loop: Loop; created: boolean }>;
   get(id: string): Promise<Loop | null>;
   list(): Promise<Loop[]>;
-  byCron(cronId: string): Promise<Loop | null>;
+  claimTenants(): Promise<ClaimedRow[]>;
   update(id: string, patch: LoopPatch): Promise<Loop | null>;
   editPlaybook(id: string, edit: PlaybookEdit): Promise<Loop | null>;
   setState(id: string, state: LoopState): Promise<Loop | null>;
   setHealth(id: string, health: LoopHealth, reason?: string, throttle?: boolean): Promise<Loop | null>;
   recordFireOutcome(id: string, outcome: FireOutcome): Promise<Loop | null>;
+  recordScan(id: string, startedAt: number): Promise<Loop | null>;
   delete(id: string): Promise<void>;
 }
 
@@ -138,8 +143,7 @@ function mergeTriage(current: LoopTriageConfig | undefined, patch: LoopTriageCon
   return next;
 }
 
-export function createLoopStore(backing: DurableMap<Loop> = createMemoryMap<Loop>()): LoopStore {
-  if (!backing.update) throw new Error("loops need atomic durable updates");
+export function createLoopStore(backing: DurableMap<Loop>): LoopStore {
   const atomicUpdate = backing.update.bind(backing);
   const merge = (id: string, fields: Partial<Loop>) => atomicUpdate(id, (loop) => ({ ...loop, ...fields }));
 
@@ -162,7 +166,6 @@ export function createLoopStore(backing: DurableMap<Loop> = createMemoryMap<Loop
         contentPart(input.caps),
         contentPart(input.governor),
         contentPart(input.destination),
-        contentPart(input.ownerConsentedAt),
         contentPart(input.cronId),
         contentPart(input.schedule),
       ]);
@@ -186,18 +189,12 @@ export function createLoopStore(backing: DurableMap<Loop> = createMemoryMap<Loop
         ...(input.governor ? { governor: input.governor } : {}),
         ...(input.cronId ? { cronId: input.cronId } : {}),
       };
-      if (backing.insertIfAbsent) {
-        const created = await backing.insertIfAbsent(contentId, candidate);
-        return { loop: created ? candidate : ((await backing.get(contentId)) ?? candidate), created };
-      }
-      const loop = await backing.putIfAbsent(contentId, candidate);
-      return { loop, created: loop.createdAt === candidate.createdAt };
+      const created = await backing.insertIfAbsent(contentId, candidate);
+      return { loop: created ? candidate : ((await backing.get(contentId)) ?? candidate), created };
     },
     get: (id) => backing.get(id),
     list: () => backing.all(),
-    async byCron(cronId) {
-      return (await backing.all()).find((loop) => loop.cronId === cronId) ?? null;
-    },
+    claimTenants: () => backing.claimTenants(),
     async update(id, patch) {
       return atomicUpdate(id, (loop) => {
         if (patch.restore !== undefined) return patch.restore;
@@ -258,6 +255,50 @@ export function createLoopStore(backing: DurableMap<Loop> = createMemoryMap<Loop
         lastFiredAt: Date.now(),
       }));
     },
+    recordScan: (id, startedAt) => merge(id, { lastScanAt: startedAt }),
     delete: (id) => backing.delete(id),
   };
 }
+
+export const holdBotLoopShips = (by: string, users: string): string => `WITH granted AS (
+        SELECT g.tenant_id, g.id, l.json ->> 'ownerScopeId' AS scope, l.id AS loop_id
+          FROM loop_ship_grants g
+          JOIN loops l ON l.tenant_id = g.tenant_id AND l.id = g.json ->> 'loopId'
+         WHERE NOT g.json ? 'revokedAt'
+           AND EXISTS (SELECT 1 FROM user_links k JOIN users u ON u.tenant_id = k.tenant_id AND u.id = k.user_id
+                        WHERE u.kind = 'app' AND k.tenant_id = g.tenant_id AND k.alias_id = ${fold("g.json ->> 'actorId'")}
+                          AND u.id = ANY(${users})${unlessSlackListsAPerson("k")})
+      ), locked AS (
+        SELECT l.tenant_id, l.id, l.json FROM loops l
+         WHERE l.json @> '{"botActor": true}' AND l.json -> 'shipActions' @> '[{"gate": "auto"}]'
+           AND EXISTS (SELECT 1 FROM user_links k WHERE k.tenant_id = l.tenant_id AND k.user_id = ANY(${users})
+                          AND k.alias_id = ${fold("l.json ->> 'createdBy'")}${unlessSlackListsAPerson("k")})
+           FOR UPDATE
+      ), gated AS (
+        SELECT l.tenant_id, l.id, any_value(l.json ->> 'ownerScopeId') AS scope,
+               jsonb_agg(p ->> 'action' ORDER BY n) FILTER (WHERE p ->> 'gate' = 'auto') AS actions,
+               jsonb_agg(CASE WHEN p ->> 'gate' = 'auto' THEN p || '{"gate": "hold"}'::jsonb ELSE p END ORDER BY n)
+                 AS ship_actions
+          FROM locked l
+          CROSS JOIN LATERAL jsonb_array_elements(l.json -> 'shipActions') WITH ORDINALITY AS a(p, n)
+         GROUP BY l.tenant_id, l.id
+      ), held AS (
+        UPDATE loops l SET json = l.json || jsonb_build_object('shipActions', g.ship_actions)
+          FROM gated g WHERE l.tenant_id = g.tenant_id AND l.id = g.id
+        RETURNING l.tenant_id
+      ), revoked AS (
+        UPDATE loop_ship_grants g
+           SET json = g.json || jsonb_build_object('revokedAt', ${msOf("now()")}, 'revokedBy', '${by}')
+          FROM granted x WHERE g.tenant_id = x.tenant_id AND g.id = x.id
+        RETURNING g.tenant_id
+      ), versions AS (
+        UPDATE durable_map_versions SET v = v + 1
+         WHERE tbl = 'loops' AND tenant_id IN (SELECT tenant_id FROM held)
+            OR tbl = 'loop_ship_grants' AND tenant_id IN (SELECT tenant_id FROM revoked)
+      )
+      INSERT INTO audit_log (tenant_id, at, principal_id, action, resource, scope_label, detail)
+      SELECT tenant_id, ${msOf("now()")}, '${by}', action, id, scope, detail::text
+        FROM (SELECT tenant_id, 'loop_update' AS action, id, scope, jsonb_build_object('heldShipActions', actions) AS detail
+                FROM gated
+              UNION ALL
+              SELECT tenant_id, 'ship_grant_revoke', id, scope, jsonb_build_object('loopId', loop_id) FROM granted) entries`;

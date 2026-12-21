@@ -3,6 +3,9 @@
 The `superserve` backend runs each QM scope in a sandbox with a persistent workspace,
 file transfers, and background process sessions. Paused sandboxes resume on use.
 
+Superserve also has its own guide to running QM:
+[docs.superserve.ai/integrations/agent-platforms/qm](https://docs.superserve.ai/integrations/agent-platforms/qm).
+
 ## Configure
 
 Build and verify an [agent template](../superserve/templates/README.md), then set:
@@ -96,7 +99,7 @@ changes during rollback have the same replacement behavior described above.
 Backend tests run without an account:
 
 ```sh
-node --experimental-test-module-mocks --test test/superserve-*.test.ts
+DATABASE_URL=<disposable Postgres> node scripts/run-pg-tests.mjs test/superserve-*.test.ts
 ```
 
 The template verifier requires an API key and creates a temporary sandbox.

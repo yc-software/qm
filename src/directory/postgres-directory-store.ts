@@ -1,127 +1,25 @@
 import { likeEscape } from "../persistence/like.ts";
 import { orgId as configOrgId } from "../config.ts";
-import { createHash } from "node:crypto";
-import { createPgPool, type PoolClient, withPgTransaction } from "../persistence/pg-pool.ts";
+import { createPgPool } from "../persistence/pg-pool.ts";
 import type { PrincipalType } from "../types.ts";
 import { foldPrincipalId, rosterIds } from "./person.ts";
 import {
   MAX_CANDIDATES,
-  groupParticipantsKey,
   normDirectoryQuery,
-  type ChannelMembership,
+  rosterCoverageKey,
+  type ChannelMembershipFacts,
   type DirectoryChannel,
   type DirectoryMember,
   type DirectoryStore,
+  type RosterCoverageInfo,
+  type ScopeMembershipFacts,
 } from "./directory-store.ts";
-
-const INITIAL_SCHEMA = [
-  `CREATE TABLE IF NOT EXISTS directory_members(
-    org_id          TEXT NOT NULL,
-    principal_id    TEXT NOT NULL,
-    display_name    TEXT NOT NULL,
-    display_name_lc TEXT NOT NULL,
-    type            TEXT NOT NULL,
-    slack_id        TEXT,
-    PRIMARY KEY (org_id, principal_id)
-  )`,
-  `CREATE INDEX IF NOT EXISTS directory_members_name
-    ON directory_members (org_id, display_name_lc)`,
-  `CREATE INDEX IF NOT EXISTS directory_members_lower_pid
-    ON directory_members (org_id, lower(principal_id))`,
-  `DO $$
-  BEGIN
-    IF NOT EXISTS (
-      SELECT 1 FROM information_schema.columns
-      WHERE table_name = 'directory_members' AND column_name = 'slack_id'
-    ) THEN
-      ALTER TABLE directory_members ADD COLUMN slack_id TEXT;
-    END IF;
-  END $$`,
-  `CREATE TABLE IF NOT EXISTS directory_channels(
-    org_id     TEXT NOT NULL,
-    channel_id TEXT NOT NULL,
-    name       TEXT NOT NULL,
-    name_lc    TEXT NOT NULL,
-    is_private BOOLEAN NOT NULL DEFAULT FALSE,
-    PRIMARY KEY (org_id, channel_id)
-  )`,
-  `CREATE INDEX IF NOT EXISTS directory_channels_name
-    ON directory_channels (org_id, name_lc)`,
-  `CREATE INDEX IF NOT EXISTS directory_channels_lower_cid
-    ON directory_channels (org_id, lower(channel_id))`,
-  `CREATE TABLE IF NOT EXISTS directory_channel_members(
-    org_id       TEXT NOT NULL,
-    channel_id   TEXT NOT NULL,
-    principal_id TEXT NOT NULL,
-    PRIMARY KEY (org_id, channel_id, principal_id)
-  )`,
-  `CREATE TABLE IF NOT EXISTS directory_group_members(
-    org_id       TEXT NOT NULL,
-    group_id     TEXT NOT NULL,
-    principal_id TEXT NOT NULL,
-    PRIMARY KEY (org_id, group_id, principal_id)
-  )`,
-  `CREATE INDEX IF NOT EXISTS directory_group_members_principal
-    ON directory_group_members (org_id, principal_id, group_id)`,
-  `CREATE TABLE IF NOT EXISTS directory_sync(
-    org_id        TEXT PRIMARY KEY,
-    members_hash  TEXT,
-    channels_hash TEXT,
-    groups_hash   TEXT,
-    channel_members_synced BOOLEAN NOT NULL DEFAULT FALSE,
-    updated_at    BIGINT NOT NULL
-  )`,
-  `DO $$
-  BEGIN
-    IF NOT EXISTS (
-      SELECT 1 FROM information_schema.columns
-      WHERE table_name = 'directory_sync' AND column_name = 'groups_hash'
-    ) THEN
-      ALTER TABLE directory_sync ADD COLUMN groups_hash TEXT;
-    END IF;
-    IF NOT EXISTS (
-      SELECT 1 FROM information_schema.columns
-      WHERE table_name = 'directory_sync' AND column_name = 'channel_members_synced'
-    ) THEN
-      ALTER TABLE directory_sync ADD COLUMN channel_members_synced BOOLEAN NOT NULL DEFAULT FALSE;
-    END IF;
-  END $$`,
-  `CREATE TABLE IF NOT EXISTS directory_meta(
-    org_id        TEXT PRIMARY KEY,
-    workspace_url TEXT,
-    updated_at    BIGINT NOT NULL
-  )`,
-];
-
-const EXTERNAL_ROSTER_SCHEMA = [
-  `ALTER TABLE directory_channels ADD COLUMN IF NOT EXISTS is_external BOOLEAN NOT NULL DEFAULT FALSE`,
-  `DO $$
-  BEGIN
-    IF NOT EXISTS (
-      SELECT 1 FROM information_schema.columns
-      WHERE table_name = 'directory_channels' AND column_name = 'roster_known'
-    ) THEN
-      ALTER TABLE directory_channels ADD COLUMN roster_known BOOLEAN NOT NULL DEFAULT FALSE;
-      UPDATE directory_channels c SET roster_known = TRUE
-      FROM directory_sync s WHERE c.org_id = s.org_id AND s.channel_members_synced = TRUE;
-    END IF;
-  END $$`,
-  `CREATE TABLE IF NOT EXISTS directory_groups(
-    org_id       TEXT NOT NULL,
-    group_id     TEXT NOT NULL,
-    roster_known BOOLEAN NOT NULL DEFAULT FALSE,
-    PRIMARY KEY (org_id, group_id)
-  )`,
-  `INSERT INTO directory_groups (org_id, group_id, roster_known)
-    SELECT DISTINCT org_id, group_id, TRUE FROM directory_group_members
-    ON CONFLICT (org_id, group_id) DO NOTHING`,
-];
-
-const SYNC_STAMP_SCHEMA = [
-  `ALTER TABLE directory_sync ADD COLUMN IF NOT EXISTS members_synced_at BIGINT`,
-  `ALTER TABLE directory_sync ADD COLUMN IF NOT EXISTS channels_synced_at BIGINT`,
-  `ALTER TABLE directory_sync ADD COLUMN IF NOT EXISTS groups_synced_at BIGINT`,
-];
+import { createDirectorySync } from "./directory-sync.ts";
+import { createMemberRecallRooms } from "./member-recall-rooms.ts";
+import { withTenant } from "../tenants/context.ts";
+import { APP_HOSTS_KEY } from "../tenants/app-handle.ts";
+import { loadTenantSettings } from "../tenants/settings.ts";
+import { GENERIC_CHAT } from "../surfaces/generic-chat/protocol.ts";
 
 function memberRow(r: Record<string, unknown>): DirectoryMember {
   return {
@@ -130,9 +28,10 @@ function memberRow(r: Record<string, unknown>): DirectoryMember {
     type: r.type as PrincipalType,
     ...(r.slack_id ? { slackId: r.slack_id as string } : {}),
     ...(r.avatar_url ? { avatarUrl: r.avatar_url as string } : {}),
+    ...(typeof r.is_bot === "boolean" ? { isBot: r.is_bot } : {}),
   };
 }
-const MEMBER_COLS = "principal_id, display_name, type, slack_id, avatar_url";
+const MEMBER_COLS = "principal_id, display_name, type, slack_id, avatar_url, is_bot";
 function channelRow(r: Record<string, unknown>): DirectoryChannel {
   return {
     channelId: r.channel_id as string,
@@ -142,55 +41,108 @@ function channelRow(r: Record<string, unknown>): DirectoryChannel {
   };
 }
 
-function hashRoster(rows: string[]): string {
-  return createHash("sha256").update(rows.slice().sort().join("\n")).digest("hex");
+const rosterCoversAudience = (channel: { roster_known?: unknown; is_external?: unknown }) =>
+  channel.roster_known === true && channel.is_external !== true;
+
+function channelMembershipOf(row: Record<string, unknown>): boolean | undefined {
+  if (row.roster_known !== true) return row.is_private === true && row.observed_at != null ? false : undefined;
+  return row.member === true || row.is_private === true ? row.member === true : undefined;
 }
 
-function dedupPairs<T>(rows: T[], idOf: (r: T) => string, pidOf: (r: T) => string): T[] {
-  const seen = new Map<string, Set<string>>();
-  const out: T[] = [];
-  for (const r of rows) {
-    const id = idOf(r);
-    const pid = pidOf(r);
-    if (!id || !pid) continue;
-    let principals = seen.get(id);
-    if (!principals) seen.set(id, (principals = new Set()));
-    if (!principals.has(pid)) {
-      principals.add(pid);
-      out.push(r);
-    }
-  }
-  return out;
+function groupMembershipOf(row: Record<string, unknown>): boolean | undefined {
+  if (row.member === true) return true;
+  if (row.listed !== true) return row.synced === true ? false : undefined;
+  return row.roster_known === true || row.observed_at != null ? false : undefined;
 }
-function dedupMemberships(rows: ChannelMembership[]): ChannelMembership[] {
-  return dedupPairs(
-    rows,
-    (m) => m.channelId,
-    (m) => m.principalId,
-  );
-}
-
-export const DIRECTORY_MIGRATIONS = [
-  {
-    id: "directory/store/0001",
-    expectedChecksum: "c47a45848f9d225ff601c9df13dc272349c7df7525e7e2417f33d68be7672cc1",
-    statements: INITIAL_SCHEMA,
-  },
-  { id: "directory/store/0002", statements: SYNC_STAMP_SCHEMA },
-  { id: "directory/store/0003", statements: EXTERNAL_ROSTER_SCHEMA },
-  {
-    id: "directory/store/0004",
-    statements: ["ALTER TABLE directory_channels ADD COLUMN IF NOT EXISTS observed_at BIGINT"],
-  },
-  {
-    id: "directory/store/0005",
-    statements: ["ALTER TABLE directory_members ADD COLUMN IF NOT EXISTS avatar_url TEXT"],
-  },
-];
 
 export function createPostgresDirectoryStore(connectionString: string): DirectoryStore {
   const orgId = configOrgId();
-  const { q, pool } = createPgPool(connectionString, DIRECTORY_MIGRATIONS);
+  const pg = createPgPool(connectionString);
+  const { q } = pg;
+
+  async function membersMatching(ids: readonly string[]): Promise<DirectoryMember[]> {
+    const emails = ids.map(foldPrincipalId).filter((id) => id.includes("@"));
+    return (
+      await q(
+        `SELECT ${MEMBER_COLS} FROM directory_members WHERE org_id = $1
+        AND (principal_id = ANY($2::text[]) OR slack_id = ANY($2::text[]) OR lower(principal_id) = ANY($3::text[]))`,
+        [orgId, ids, emails],
+      )
+    ).map(memberRow);
+  }
+
+  async function getMany(principalIds: readonly string[]): Promise<Map<string, DirectoryMember>> {
+    if (!principalIds.length) return new Map();
+    const rows = await membersMatching(principalIds);
+    return new Map(
+      principalIds.flatMap((id) => {
+        const key = foldPrincipalId(id);
+        const row =
+          rows.find((member) => member.principalId === id) ??
+          rows.find((member) => member.slackId === id) ??
+          (key.includes("@") ? rows.find((member) => member.principalId.toLowerCase() === key) : undefined);
+        return row ? [[id, row]] : [];
+      }),
+    );
+  }
+
+  async function channelMemberships(
+    channelIds: readonly string[],
+    principalId: string,
+  ): Promise<Map<string, ChannelMembershipFacts>> {
+    if (!channelIds.length) return new Map();
+    const rows = await q(
+      `SELECT ids.channel_id, c.is_private, c.roster_known, c.observed_at,
+         EXISTS (
+           SELECT 1 FROM directory_channel_members m
+           WHERE m.org_id = $1 AND m.channel_id = ids.channel_id AND m.principal_id = ANY($3::text[])
+         ) AS member
+       FROM unnest($2::text[]) AS ids(channel_id)
+       LEFT JOIN directory_channels c ON c.org_id = $1 AND c.channel_id = ids.channel_id`,
+      [orgId, [...new Set(channelIds)], rosterIds(principalId)],
+    );
+    return new Map(
+      rows.map((row) => [
+        row.channel_id as string,
+        {
+          member: row.member === true,
+          membership: channelMembershipOf(row),
+          isPrivate: (row.is_private as boolean | null) ?? undefined,
+        },
+      ]),
+    );
+  }
+
+  async function rosterPrincipalIds(kind: "channel" | "group", id: string): Promise<string[]> {
+    const rows = await q(
+      kind === "channel"
+        ? "SELECT principal_id FROM directory_channel_members WHERE org_id = $1 AND channel_id = $2 ORDER BY principal_id"
+        : "SELECT principal_id FROM directory_group_members WHERE org_id = $1 AND group_id = $2 ORDER BY principal_id",
+      [orgId, id],
+    );
+    return rows.map((row) => row.principal_id as string);
+  }
+
+  async function groupMemberships(
+    groupIds: readonly string[],
+    principalId: string,
+  ): Promise<Map<string, ScopeMembershipFacts>> {
+    if (!groupIds.length) return new Map();
+    const rows = await q(
+      `SELECT ids.group_id, g.group_id IS NOT NULL AS listed, COALESCE(g.roster_known, FALSE) AS roster_known, g.observed_at,
+         EXISTS (
+           SELECT 1 FROM directory_group_members m
+           WHERE m.org_id = $1 AND m.group_id = ids.group_id AND m.principal_id = ANY($3::text[])
+         ) AS member,
+         EXISTS (SELECT 1 FROM directory_sync WHERE org_id = $1 AND groups_hash IS NOT NULL) AS synced
+       FROM unnest($2::text[]) AS ids(group_id)
+       LEFT JOIN directory_groups g ON g.org_id = $1 AND g.group_id = ids.group_id`,
+      [orgId, [...new Set(groupIds)], rosterIds(principalId)],
+    );
+    return new Map(
+      rows.map((row) => [row.group_id as string, { member: row.member === true, membership: groupMembershipOf(row) }]),
+    );
+  }
 
   async function pick<T>(
     query: string,
@@ -230,243 +182,225 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     return { kind: "ambiguous", items: pool2.slice(0, MAX_CANDIDATES).map(map) };
   }
 
-  async function swapIfChanged(
-    hashCol: string,
-    hash: string,
-    syncedAt: number | undefined,
-    write: (client: PoolClient) => Promise<boolean | void>,
-    partial = false,
-  ): Promise<boolean> {
-    const syncedAtCol = hashCol.replace(/_hash$/, "_synced_at");
-    return withPgTransaction(await pool(), async (client) => {
-      await client.query("SELECT pg_advisory_xact_lock(hashtext('directory'), hashtext($1))", [orgId]);
-      const sync = await client.query(`SELECT ${hashCol}, ${syncedAtCol} FROM directory_sync WHERE org_id = $1`, [
-        orgId,
-      ]);
-      const row = sync.rows[0];
-      if (
-        syncedAt !== undefined &&
-        row?.[syncedAtCol] != null &&
-        (partial ? Number(row[syncedAtCol]) >= syncedAt : Number(row[syncedAtCol]) > syncedAt)
-      ) {
-        console.warn(
-          `[directory] refused stale ${hashCol.replace(/_hash$/, "")} swap for ${orgId}: stamped ${Number(row[syncedAtCol]) - syncedAt}ms behind`,
-        );
-        return false;
+  async function readGroupRosters(groupIds: readonly string[]): Promise<Map<string, DirectoryMember[]>> {
+    const rosters = new Map<string, DirectoryMember[]>();
+    if (!groupIds.length) return rosters;
+    const rows = await q(
+      `SELECT group_row.group_id, group_row.surface, roster.principal_id AS roster_principal_id,
+              member.principal_id, member.display_name, member.type, member.slack_id, member.avatar_url, member.is_bot
+       FROM directory_groups group_row
+       JOIN directory_group_members roster
+         ON roster.org_id = group_row.org_id AND roster.group_id = group_row.group_id
+       LEFT JOIN directory_members member
+         ON member.org_id = roster.org_id AND member.principal_id = roster.principal_id
+       WHERE group_row.org_id = $1 AND group_row.group_id = ANY($2::text[]) AND group_row.roster_known = TRUE
+       ORDER BY group_row.group_id, roster.principal_id`,
+      [orgId, [...groupIds]],
+    );
+    const incomplete = new Set<string>();
+    for (const row of rows) {
+      const groupId = row.group_id as string;
+      if (row.principal_id) {
+        rosters.set(groupId, [...(rosters.get(groupId) ?? []), memberRow(row)]);
+      } else if (row.surface === GENERIC_CHAT) {
+        const principalId = row.roster_principal_id as string;
+        rosters.set(groupId, [
+          ...(rosters.get(groupId) ?? []),
+          { principalId, displayName: principalId, type: "internal" },
+        ]);
+      } else {
+        incomplete.add(groupId);
       }
-      if (!partial && row?.[hashCol] === hash) {
-        if (syncedAt !== undefined) {
-          await client.query(
-            `UPDATE directory_sync SET ${syncedAtCol} = GREATEST(COALESCE(${syncedAtCol}, 0), $2) WHERE org_id = $1`,
-            [orgId, syncedAt],
+    }
+    for (const groupId of incomplete) rosters.delete(groupId);
+    return rosters;
+  }
+
+  async function branded(rows: Record<string, unknown>[]) {
+    const found = await Promise.all(
+      rows.map(({ id }) =>
+        withTenant(String(id), async () => {
+          const [tenant] = await q(
+            `SELECT settings->>'brandName' AS brand, qm_tenant_handle(settings) AS handle,
+                    id IN (SELECT qm_serving_tenants()) AS serving
+               FROM tenants WHERE id = $1`,
+            [id],
           );
-        }
-        return true;
-      }
-      const complete = await write(client);
-      if (partial && complete === false) return false;
-      await client.query(
-        `INSERT INTO directory_sync (org_id, ${hashCol}, ${syncedAtCol}, updated_at) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (org_id) DO UPDATE SET ${hashCol} = EXCLUDED.${hashCol},
-           ${syncedAtCol} = COALESCE(EXCLUDED.${syncedAtCol}, directory_sync.${syncedAtCol}),
-           updated_at = EXCLUDED.updated_at`,
-        [orgId, partial || complete === false ? null : hash, partial ? null : (syncedAt ?? null), Date.now()],
-      );
-      return true;
-    });
+          if (tenant?.serving !== true) return [];
+          return [
+            {
+              id: String(id),
+              ...(typeof tenant.brand === "string" ? { brandName: tenant.brand } : {}),
+              ...(typeof tenant.handle === "string" ? { handle: tenant.handle } : {}),
+            },
+          ];
+        }),
+      ),
+    );
+    return found.flat();
   }
 
   return {
-    async replace(members, syncedAt) {
-      const byId = new Map<string, DirectoryMember>();
-      for (const m of members) if (m.principalId && m.type === "internal") byId.set(m.principalId, m);
-      const internal = [...byId.values()];
-
-      const hash = hashRoster(
-        internal.map((m) => `${m.principalId}|${m.displayName}|${m.type}|${m.slackId ?? ""}|${m.avatarUrl ?? ""}`),
-      );
-
-      return swapIfChanged("members_hash", hash, syncedAt, async (client) => {
-        await client.query("DELETE FROM directory_members WHERE org_id = $1", [orgId]);
-        if (internal.length) {
-          await client.query(
-            `INSERT INTO directory_members (org_id, principal_id, display_name, display_name_lc, type, slack_id, avatar_url)
-             SELECT $1, * FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])`,
-            [
-              orgId,
-              internal.map((m) => m.principalId),
-              internal.map((m) => m.displayName),
-              internal.map((m) => normDirectoryQuery(m.displayName)),
-              internal.map((m) => m.type),
-              internal.map((m) => m.slackId ?? null),
-              internal.map((m) => m.avatarUrl ?? null),
-            ],
-          );
-        }
-      });
-    },
-
-    async replaceChannels(channels, channelMembers, syncedAt, channelRosterIds, revocations = [], partial = false) {
-      if (partial && (syncedAt === undefined || !Number.isFinite(syncedAt) || channelMembers === undefined))
-        return false;
-      const byId = new Map<string, DirectoryChannel>();
-      for (const c of channels) if (c.channelId && c.name) byId.set(c.channelId, c);
-      let list = [...byId.values()];
-      const listedIds = new Set(list.map((channel) => channel.channelId));
-
-      let rosterIds =
-        channelMembers === undefined
-          ? undefined
-          : new Set((channelRosterIds ?? [...listedIds]).filter((channelId) => listedIds.has(channelId)));
-      let membershipRows =
-        channelMembers === undefined
-          ? undefined
-          : dedupMemberships(channelMembers).filter((member) => rosterIds!.has(member.channelId));
-      let revokedRows = dedupMemberships(revocations).filter((member) => listedIds.has(member.channelId));
-      const channelsPart = list.map((c) => `${c.channelId}|${c.name}|${c.isPrivate ? 1 : 0}|${c.isExternal ? 1 : 0}`);
-      const membersPart =
-        membershipRows === undefined
-          ? []
-          : [
-              ...[...rosterIds!].map((channelId) => `r:${channelId}`),
-              ...membershipRows.map((m) => `m:${m.channelId}|${m.principalId}`),
-              ...revokedRows.map((m) => `x:${m.channelId}|${m.principalId}`),
-            ];
-      const hash = hashRoster([...channelsPart, ...membersPart]);
-
-      const applied = await swapIfChanged(
-        "channels_hash",
-        hash,
-        syncedAt,
-        async (client) => {
-          const protectedRows = await client.query(
-            "SELECT channel_id FROM directory_channels WHERE org_id = $1 AND (observed_at > $2 OR ($3 AND observed_at = $2))",
-            [orgId, syncedAt ?? null, partial],
-          );
-          const protectedIds = new Set(protectedRows.rows.map((row) => row.channel_id as string));
-          if (partial && list.some((channel) => protectedIds.has(channel.channelId))) return false;
-          list = list.filter((channel) => !protectedIds.has(channel.channelId));
-          rosterIds = rosterIds && new Set([...rosterIds].filter((id) => !protectedIds.has(id)));
-          membershipRows = membershipRows?.filter((member) => !protectedIds.has(member.channelId));
-          revokedRows = revokedRows.filter((member) => !protectedIds.has(member.channelId));
-          const retainedIds = [...listedIds, ...protectedIds];
-          const channelIds = list.map((channel) => channel.channelId);
-          if (!partial) {
-            await client.query(
-              "DELETE FROM directory_channels WHERE org_id = $1 AND NOT (channel_id = ANY($2::text[]))",
-              [orgId, retainedIds],
-            );
-            await client.query(
-              "DELETE FROM directory_channel_members WHERE org_id = $1 AND NOT (channel_id = ANY($2::text[]))",
-              [orgId, retainedIds],
-            );
-          }
-          if (list.length) {
-            await client.query(
-              `INSERT INTO directory_channels (org_id, channel_id, name, name_lc, is_private, is_external, roster_known, observed_at)
-             SELECT $1, rows.*, $8::bigint FROM unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::boolean[], $7::boolean[]) AS rows
-             ON CONFLICT (org_id, channel_id) DO UPDATE SET
-               name = EXCLUDED.name,
-               name_lc = EXCLUDED.name_lc,
-               is_private = EXCLUDED.is_private,
-               is_external = EXCLUDED.is_external,
-               roster_known = directory_channels.roster_known OR EXCLUDED.roster_known,
-               observed_at = EXCLUDED.observed_at`,
-              [
-                orgId,
-                channelIds,
-                list.map((c) => c.name),
-                list.map((c) => normDirectoryQuery(c.name)),
-                list.map((c) => !!c.isPrivate),
-                list.map((c) => !!c.isExternal),
-                list.map((c) => rosterIds?.has(c.channelId) ?? false),
-                partial ? syncedAt : null,
-              ],
-            );
-          }
-          if (membershipRows !== undefined) {
-            await client.query(
-              "DELETE FROM directory_channel_members WHERE org_id = $1 AND channel_id = ANY($2::text[])",
-              [orgId, [...rosterIds!]],
-            );
-            if (membershipRows.length) {
-              await client.query(
-                `INSERT INTO directory_channel_members (org_id, channel_id, principal_id)
-               SELECT $1, * FROM unnest($2::text[], $3::text[])`,
-                [orgId, membershipRows.map((m) => m.channelId), membershipRows.map((m) => m.principalId)],
-              );
-            }
-          }
-          if (revokedRows.length) {
-            await client.query(
-              `DELETE FROM directory_channel_members member
-             USING unnest($2::text[], $3::text[]) AS revoked(channel_id, principal_id)
-             WHERE member.org_id = $1 AND member.channel_id = revoked.channel_id
-               AND member.principal_id = revoked.principal_id`,
-              [orgId, revokedRows.map((m) => m.channelId), revokedRows.map((m) => m.principalId)],
-            );
-          }
-          return partial || protectedIds.size === 0;
-        },
-        partial,
-      );
-      if (applied && membershipRows !== undefined) {
-        await q("UPDATE directory_sync SET channel_members_synced = TRUE WHERE org_id = $1", [orgId]);
-      }
-      return applied;
-    },
-
-    async setWorkspaceUrl(url) {
-      await q(
-        `INSERT INTO directory_meta (org_id, workspace_url, updated_at) VALUES ($1, $2, $3)
-         ON CONFLICT (org_id) DO UPDATE SET workspace_url = EXCLUDED.workspace_url, updated_at = EXCLUDED.updated_at`,
-        [orgId, url, Date.now()],
-      );
-    },
-
+    ...createDirectorySync(pg, orgId),
     async meta() {
-      const rows = await q("SELECT workspace_url FROM directory_meta WHERE org_id = $1", [orgId]);
-      return { workspaceUrl: (rows[0]?.workspace_url as string | null) ?? null };
+      const rows = await q("SELECT workspace_url, app_icon_url FROM directory_meta WHERE org_id = $1", [orgId]);
+      return {
+        workspaceUrl: (rows[0]?.workspace_url as string | null) ?? null,
+        appIconUrl: (rows[0]?.app_icon_url as string | null) ?? null,
+      };
+    },
+
+    async tenantsForEmail(email) {
+      const rows = await q("SELECT tenant_id::text AS id FROM qm_tenants_for_email($1) ORDER BY tenant_id", [email]);
+      return branded(rows);
+    },
+
+    async tenantsForPrincipal(principal) {
+      const rows = await q("SELECT tenant::text AS id FROM qm_tenants_for_principal($1) tenant ORDER BY tenant", [
+        principal,
+      ]);
+      return branded(rows);
+    },
+
+    async setTeamsBot(tenant, bot) {
+      const db = pg.forTenant(tenant);
+      try {
+        await db.q("SELECT qm_set_tenant_teams($1::jsonb)", [bot ? JSON.stringify(bot) : null]);
+      } catch (error) {
+        if ((error as { code?: string }).code === "23505") return "taken";
+        throw error;
+      }
+      await loadTenantSettings(db);
+      return "ok";
+    },
+
+    async setAppHandle(handle) {
+      try {
+        await q("SELECT qm_set_tenant_handle($1)", [handle]);
+        return "ok";
+      } catch (error) {
+        const { code, constraint } = error as { code?: string; constraint?: string };
+        if (code === "23505") return constraint === APP_HOSTS_KEY ? "app_taken" : "taken";
+        throw error;
+      }
     },
 
     async channelMember(channelId, principalId) {
+      return (await channelMemberships([channelId], principalId)).get(channelId)?.member === true;
+    },
+
+    async rosterCoversAudience(id, kind = "channel") {
       const rows = await q(
-        `SELECT 1 FROM directory_channel_members member
-         JOIN directory_channels channel USING (org_id, channel_id)
-         WHERE member.org_id = $1 AND member.channel_id = $2 AND member.principal_id = ANY($3::text[])
-           AND NOT (channel.is_private AND channel.is_external) LIMIT 1`,
-        [orgId, channelId, rosterIds(principalId)],
+        kind === "group"
+          ? "SELECT roster_known FROM directory_groups WHERE org_id = $1 AND group_id = $2"
+          : "SELECT roster_known, is_external FROM directory_channels WHERE org_id = $1 AND channel_id = $2",
+        [orgId, id],
       );
-      return rows.length > 0;
+      return rows.length ? rosterCoversAudience(rows[0]!) : undefined;
+    },
+
+    async rosterCoverage(tenant, rooms) {
+      const out = new Map<string, RosterCoverageInfo>();
+      const channelIds = [
+        ...new Set(rooms.filter((r) => r.surface === "slack" && r.kind !== "group").map((r) => r.id)),
+      ];
+      const groupMap = new Map<string, { surface: string; id: string }>();
+      for (const r of rooms) {
+        if (r.kind !== "channel") groupMap.set(rosterCoverageKey(r.surface, r.id), { surface: r.surface, id: r.id });
+      }
+      const groupRooms = [...groupMap.values()];
+      if (!channelIds.length && !groupRooms.length) return { rooms: out };
+      const hasSlack = rooms.some((r) => r.surface === "slack");
+      const [rows, syncRows] = await Promise.all([
+        pg.forTenant(tenant).q(
+          `SELECT 'channel' AS kind, 'slack' AS surface, channel_id AS id, roster_known, is_external, observed_at
+           FROM directory_channels
+           WHERE tenant_id = $1 AND org_id = $2 AND channel_id = ANY($3::text[])
+           UNION ALL
+           SELECT 'group' AS kind, g.surface, g.group_id AS id, g.roster_known, FALSE AS is_external, g.observed_at
+           FROM unnest($4::text[], $5::text[]) AS req(surface, group_id)
+           JOIN directory_groups g
+             ON g.tenant_id = $1 AND g.org_id = $2 AND g.surface = req.surface AND g.group_id = req.group_id`,
+          [tenant.id, orgId, channelIds, groupRooms.map((g) => g.surface), groupRooms.map((g) => g.id)],
+        ),
+        hasSlack
+          ? pg
+              .forTenant(tenant)
+              .q(
+                `SELECT channels_synced_at, groups_synced_at FROM directory_sync WHERE tenant_id = $1 AND org_id = $2`,
+                [tenant.id, orgId],
+              )
+          : Promise.resolve([]),
+      ]);
+      for (const row of rows) {
+        const key = rosterCoverageKey(row.surface as string, row.id as string);
+        const kind = row.kind as "channel" | "group";
+        const covers = rosterCoversAudience(row);
+        const isExternal = row.is_external === true;
+        const observed = row.observed_at != null;
+        const prev = out.get(key);
+        if (!prev) {
+          out.set(key, { kind, covers, isExternal, observed });
+        } else if (prev.kind !== "channel" && kind === "channel") {
+          out.set(key, {
+            kind,
+            covers: prev.covers && covers,
+            isExternal: prev.isExternal || isExternal,
+            observed: prev.observed || observed,
+          });
+        } else {
+          out.set(key, {
+            kind: prev.kind,
+            covers: prev.covers && covers,
+            isExternal: prev.isExternal || isExternal,
+            observed: prev.observed || observed,
+          });
+        }
+      }
+      const sync = syncRows[0];
+      return {
+        rooms: out,
+        ...(sync?.channels_synced_at != null ? { channelsSyncedAt: Number(sync.channels_synced_at) } : {}),
+        ...(sync?.groups_synced_at != null ? { groupsSyncedAt: Number(sync.groups_synced_at) } : {}),
+      };
     },
 
     async channelMemberIds(channelId) {
-      const known = await q("SELECT roster_known FROM directory_channels WHERE org_id = $1 AND channel_id = $2", [
-        orgId,
-        channelId,
-      ]);
-      if (known[0]?.roster_known !== true) return undefined;
-      const rows = await q(
-        "SELECT principal_id FROM directory_channel_members WHERE org_id = $1 AND channel_id = $2 ORDER BY principal_id",
+      const known = await q(
+        "SELECT roster_known, observed_at FROM directory_channels WHERE org_id = $1 AND channel_id = $2",
         [orgId, channelId],
       );
-      return rows.map((row) => row.principal_id as string);
+      if (known[0]?.roster_known !== true) return known[0]?.observed_at == null ? undefined : [];
+      return rosterPrincipalIds("channel", channelId);
     },
 
-    async channelMembership(channelId, principalId) {
-      const rows = await q(
-        `SELECT EXISTS (
-           SELECT 1 FROM directory_channel_members
-           WHERE org_id = $1 AND channel_id = $2 AND principal_id = ANY($3::text[])
-         ) AS member,
-         (SELECT is_private FROM directory_channels WHERE org_id = $1 AND channel_id = $2) AS is_private,
-         (SELECT roster_known FROM directory_channels WHERE org_id = $1 AND channel_id = $2) AS roster_known`,
-        [orgId, channelId, rosterIds(principalId)],
+    async channelRosters(tenant, channelIds) {
+      const rosters = new Map<string, string[]>();
+      if (!channelIds.length) return rosters;
+      const rows = await pg.forTenant(tenant).q(
+        `SELECT c.channel_id, m.principal_id
+         FROM unnest($3::text[]) AS ids(channel_id)
+         JOIN directory_channels c ON c.tenant_id = $1 AND c.org_id = $2 AND c.channel_id = ids.channel_id
+         LEFT JOIN directory_channel_members m ON m.tenant_id = $1 AND m.org_id = $2 AND m.channel_id = c.channel_id
+         WHERE c.roster_known = TRUE AND c.is_external = FALSE`,
+        [tenant.id, orgId, [...new Set(channelIds)]],
       );
-      const member = rows[0]?.member === true;
-      if (rows[0]?.roster_known !== true) return undefined;
-      return member || rows[0]?.is_private === true ? member : undefined;
+      for (const row of rows) {
+        const channelId = row.channel_id as string;
+        const list = rosters.get(channelId) ?? [];
+        if (row.principal_id != null) list.push(row.principal_id as string);
+        rosters.set(channelId, list);
+      }
+      return rosters;
     },
+
+    rosterPrincipalIds,
+
+    async channelMembership(channelId, principalId) {
+      return (await channelMemberships([channelId], principalId)).get(channelId)?.membership;
+    },
+
+    channelMemberships,
 
     async channelPrivacy(channelId) {
       const rows = await q("SELECT is_private FROM directory_channels WHERE org_id = $1 AND channel_id = $2 LIMIT 1", [
@@ -476,127 +410,51 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       return rows.length > 0 ? (rows[0]!.is_private as boolean) : undefined;
     },
 
-    async replaceGroups(groupMembers, syncedAt, groupIds, groupRosterIds) {
-      const allRows = dedupPairs(
-        groupMembers,
-        (m) => m.groupId,
-        (m) => m.principalId,
+    async channelsByIds(tenant, channelIds) {
+      if (!channelIds.length) return new Map();
+      const rows = await pg
+        .forTenant(tenant)
+        .q(
+          "SELECT channel_id, name, is_private FROM directory_channels WHERE tenant_id = $1 AND org_id = $2 AND channel_id = ANY($3::text[])",
+          [tenant.id, orgId, [...new Set(channelIds)]],
+        );
+      return new Map(
+        rows.map((row) => [
+          row.channel_id as string,
+          {
+            channelId: row.channel_id as string,
+            name: row.name as string,
+            isPrivate: row.is_private as boolean,
+          },
+        ]),
       );
-      const listedIds = [...new Set((groupIds ?? allRows.map((member) => member.groupId)).filter(Boolean))];
-      const listed = new Set(listedIds);
-      const rosterIds = [...new Set((groupRosterIds ?? listedIds).filter((groupId) => listed.has(groupId)))];
-      const rostered = new Set(rosterIds);
-      const rows = allRows.filter((member) => rostered.has(member.groupId));
-      const hash = hashRoster([
-        ...listedIds.map((groupId) => `g:${groupId}`),
-        ...rosterIds.map((groupId) => `r:${groupId}`),
-        ...rows.map((member) => `m:${member.groupId}|${member.principalId}`),
-      ]);
-
-      return swapIfChanged("groups_hash", hash, syncedAt, async (client) => {
-        await client.query(
-          "DELETE FROM directory_group_members WHERE org_id = $1 AND NOT (group_id = ANY($2::text[]))",
-          [orgId, listedIds],
-        );
-        await client.query("DELETE FROM directory_groups WHERE org_id = $1 AND NOT (group_id = ANY($2::text[]))", [
-          orgId,
-          listedIds,
-        ]);
-        if (listedIds.length) {
-          await client.query(
-            `INSERT INTO directory_groups (org_id, group_id, roster_known)
-             SELECT $1, * FROM unnest($2::text[], $3::boolean[])
-             ON CONFLICT (org_id, group_id) DO UPDATE SET
-               roster_known = directory_groups.roster_known OR EXCLUDED.roster_known`,
-            [orgId, listedIds, listedIds.map((groupId) => rostered.has(groupId))],
-          );
-        }
-        await client.query("DELETE FROM directory_group_members WHERE org_id = $1 AND group_id = ANY($2::text[])", [
-          orgId,
-          rosterIds,
-        ]);
-        if (rows.length) {
-          await client.query(
-            `INSERT INTO directory_group_members (org_id, group_id, principal_id)
-             SELECT $1, * FROM unnest($2::text[], $3::text[])`,
-            [orgId, rows.map((m) => m.groupId), rows.map((m) => m.principalId)],
-          );
-        }
-      });
     },
 
-    async upsertGroup(groupId, principalIds) {
-      const ids = [...new Set(principalIds.filter(Boolean))];
-      if (!groupId || !ids.length) return;
-      await withPgTransaction(await pool(), async (client) => {
-        await client.query("SELECT pg_advisory_xact_lock(hashtext('directory'), hashtext($1))", [orgId]);
-        await client.query(
-          `INSERT INTO directory_groups (org_id, group_id, roster_known) VALUES ($1, $2, TRUE)
-           ON CONFLICT (org_id, group_id) DO UPDATE SET roster_known = TRUE`,
-          [orgId, groupId],
-        );
-        await client.query("DELETE FROM directory_group_members WHERE org_id = $1 AND group_id = $2", [orgId, groupId]);
-        await client.query(
-          `INSERT INTO directory_group_members (org_id, group_id, principal_id)
-           SELECT $1, $2, * FROM unnest($3::text[])`,
-          [orgId, groupId, ids],
-        );
-        const all = await client.query("SELECT group_id, principal_id FROM directory_group_members WHERE org_id = $1", [
-          orgId,
-        ]);
-        await client.query(
-          `INSERT INTO directory_sync (org_id, groups_hash, groups_synced_at, updated_at) VALUES ($1, $2, $3, $3)
-           ON CONFLICT (org_id) DO UPDATE SET groups_hash = EXCLUDED.groups_hash,
-             groups_synced_at = GREATEST(COALESCE(directory_sync.groups_synced_at, 0), EXCLUDED.groups_synced_at),
-             updated_at = EXCLUDED.updated_at`,
-          [orgId, hashRoster(all.rows.map((r) => `${r.group_id}|${r.principal_id}`)), Date.now()],
-        );
-      });
-    },
-
-    async resolveGroupByParticipants(participants) {
-      const key = groupParticipantsKey(participants);
-      if (!key) return { kind: "none" };
+    async resolveGroupByParticipants(participants, surface) {
+      const ids = [...new Set(participants.filter(Boolean))];
+      if (!ids.length) return { kind: "none" };
       const rows = await q(
-        `SELECT group_id FROM directory_group_members
-         WHERE org_id = $1
-         GROUP BY group_id
-         HAVING string_agg(DISTINCT principal_id, ',' ORDER BY principal_id) = $2
+        `SELECT m.group_id FROM directory_group_members m
+         JOIN directory_groups g ON g.org_id = m.org_id AND g.group_id = m.group_id AND g.surface = $3
+         WHERE m.org_id = $1
+         GROUP BY m.group_id
+         HAVING array_agg(m.principal_id ORDER BY m.principal_id) =
+                ARRAY(SELECT id FROM unnest($2::text[]) AS ids(id) ORDER BY id)
          LIMIT 1`,
-        [orgId, key],
+        [orgId, ids, surface],
       );
       return rows.length ? { kind: "one", groupId: rows[0]!.group_id as string } : { kind: "none" };
     },
 
     async groupMember(groupId, principalId) {
-      const rows = await q(
-        "SELECT 1 FROM directory_group_members WHERE org_id = $1 AND group_id = $2 AND principal_id = ANY($3::text[]) LIMIT 1",
-        [orgId, groupId, rosterIds(principalId)],
-      );
-      return rows.length > 0;
+      return (await groupMemberships([groupId], principalId)).get(groupId)?.member === true;
     },
 
     async groupMembership(groupId, principalId) {
-      const rows = await q(
-        `SELECT EXISTS (
-           SELECT 1 FROM directory_group_members
-           WHERE org_id = $1 AND group_id = $2 AND principal_id = ANY($3::text[])
-         ) AS member,
-         EXISTS (
-           SELECT 1 FROM directory_groups WHERE org_id = $1 AND group_id = $2
-         ) AS listed,
-         COALESCE((
-           SELECT roster_known FROM directory_groups WHERE org_id = $1 AND group_id = $2
-         ), FALSE) AS roster_known,
-         EXISTS (
-           SELECT 1 FROM directory_sync WHERE org_id = $1 AND groups_hash IS NOT NULL
-         ) AS synced`,
-        [orgId, groupId, rosterIds(principalId)],
-      );
-      if (rows[0]?.member === true) return true;
-      if (rows[0]?.listed !== true) return rows[0]?.synced === true ? false : undefined;
-      return rows[0]?.roster_known === true ? rows[0]?.member === true : undefined;
+      return (await groupMemberships([groupId], principalId)).get(groupId)?.membership;
     },
+
+    groupMemberships,
 
     async listGroupsFor(principalId) {
       const rows = await q(
@@ -607,52 +465,70 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     },
 
     async conversationMembers(kind, id) {
-      const rows =
-        kind === "channel"
-          ? await q(
-              `SELECT channel.roster_known, channel.is_external, roster.principal_id AS roster_principal_id,
-                      member.principal_id, member.display_name, member.type, member.slack_id
-               FROM directory_channels channel
-               LEFT JOIN directory_channel_members roster
-                 ON roster.org_id = channel.org_id AND roster.channel_id = channel.channel_id
-               LEFT JOIN directory_members member
-                 ON member.org_id = roster.org_id AND member.principal_id = roster.principal_id
-               WHERE channel.org_id = $1 AND channel.channel_id = $2
-               ORDER BY roster.principal_id`,
-              [orgId, id],
-            )
-          : await q(
-              `SELECT group_row.roster_known, FALSE AS is_external, roster.principal_id AS roster_principal_id,
-                      member.principal_id, member.display_name, member.type, member.slack_id
-               FROM directory_groups group_row
-               LEFT JOIN directory_group_members roster
-                 ON roster.org_id = group_row.org_id AND roster.group_id = group_row.group_id
-               LEFT JOIN directory_members member
-                 ON member.org_id = roster.org_id AND member.principal_id = roster.principal_id
-               WHERE group_row.org_id = $1 AND group_row.group_id = $2
-               ORDER BY roster.principal_id`,
-              [orgId, id],
-            );
-      if (!rows.length || rows[0]?.roster_known !== true || rows[0]?.is_external === true) return undefined;
+      if (kind === "group") return (await readGroupRosters([id])).get(id);
+      const rows = await q(
+        `SELECT channel.roster_known, channel.is_external, roster.principal_id AS roster_principal_id,
+                member.principal_id, member.display_name, member.type, member.slack_id, member.is_bot
+         FROM directory_channels channel
+         LEFT JOIN directory_channel_members roster
+           ON roster.org_id = channel.org_id AND roster.channel_id = channel.channel_id
+         LEFT JOIN directory_members member
+           ON member.org_id = roster.org_id AND member.principal_id = roster.principal_id
+         WHERE channel.org_id = $1 AND channel.channel_id = $2
+         ORDER BY roster.principal_id`,
+        [orgId, id],
+      );
+      if (!rows.length || !rosterCoversAudience(rows[0]!)) return undefined;
       if (rows.some((row) => !row.roster_principal_id || !row.principal_id)) return undefined;
       return rows.map(memberRow);
     },
 
-    async listChannelsFor(principalId) {
+    groupRosters: readGroupRosters,
+
+    async listChannelsFor(principalId, channelIds) {
+      if (channelIds && !channelIds.length) return [];
       const rows = await q(
         `SELECT channel_id, name, is_private, is_external FROM directory_channels c
-         WHERE org_id = $1 AND (is_private = FALSE OR (is_external = FALSE AND EXISTS (
-           SELECT 1 FROM directory_channel_members m
-           WHERE m.org_id = c.org_id AND m.channel_id = c.channel_id AND m.principal_id = ANY($2::text[]))))
+         WHERE org_id = $1
+           ${channelIds ? "AND c.channel_id = ANY($3::text[])" : ""}
+           AND (is_private = FALSE OR EXISTS (
+             SELECT 1 FROM directory_channel_members m
+             WHERE m.org_id = c.org_id AND m.channel_id = c.channel_id AND m.principal_id = ANY($2::text[])))
          ORDER BY name_lc`,
-        [orgId, rosterIds(principalId)],
+        channelIds ? [orgId, rosterIds(principalId), [...new Set(channelIds)]] : [orgId, rosterIds(principalId)],
       );
       return rows.map(channelRow);
     },
 
+    memberRecallRooms: createMemberRecallRooms({ pg, orgId }),
+
     async list() {
       const rows = await q(`SELECT ${MEMBER_COLS} FROM directory_members WHERE org_id = $1`, [orgId]);
       return rows.map(memberRow);
+    },
+
+    async people(tenant, limit) {
+      const rows = await pg.forTenant(tenant).q(
+        `SELECT ${MEMBER_COLS} FROM directory_members
+         WHERE org_id = $1 AND type = 'internal' AND is_bot IS NOT TRUE AND btrim(display_name) <> ''
+         ORDER BY display_name_lc, principal_id LIMIT $2`,
+        [orgId, limit],
+      );
+      return rows.map(memberRow);
+    },
+
+    async teammateName(tenant, principalId) {
+      const ids = rosterIds(principalId);
+      const rows = await pg.forTenant(tenant).q(
+        `SELECT btrim(display_name) AS name FROM directory_members
+         WHERE tenant_id = $1 AND org_id = $2 AND type = 'internal' AND is_bot IS NOT TRUE
+           AND btrim(display_name) <> ''
+           AND NOT (principal_id = ANY($3::text[]) OR lower(principal_id) = ANY($3::text[])
+             OR coalesce(slack_id, '') = ANY($3::text[]))
+         ORDER BY display_name_lc LIMIT 1`,
+        [tenant.id, orgId, ids],
+      );
+      return (rows[0]?.name as string | undefined) ?? null;
     },
 
     async listChannels() {
@@ -663,25 +539,22 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       return rows.map(channelRow);
     },
 
+    getMany,
     async get(principalId) {
-      const key = foldPrincipalId(principalId);
-      const rows = await q(
-        `SELECT ${MEMBER_COLS} FROM directory_members
-         WHERE org_id = $1 AND (principal_id = $2 OR ($3 AND lower(principal_id) = $4))
-         ORDER BY (principal_id = $2) DESC LIMIT 1`,
-        [orgId, principalId, key.includes("@"), key],
-      );
-      return rows.length ? memberRow(rows[0]!) : null;
+      return (await getMany([principalId])).get(principalId) ?? null;
     },
 
-    async getBySlackId(slackId) {
+    async getBySlackIds(slackIds) {
+      if (!slackIds.length) return new Map();
       const rows = await q(
         `SELECT ${MEMBER_COLS} FROM directory_members
-         WHERE org_id = $1 AND (slack_id = $2 OR (slack_id IS NULL AND principal_id = $2)) LIMIT 1`,
-        [orgId, slackId],
+         WHERE org_id = $1 AND (slack_id = ANY($2::text[]) OR (slack_id IS NULL AND principal_id = ANY($2::text[])))`,
+        [orgId, slackIds],
       );
-      return rows.length ? memberRow(rows[0]!) : null;
+      return new Map(rows.map(memberRow).map((member) => [member.slackId ?? member.principalId, member]));
     },
+
+    membersForSlackUser: (slackUserId) => membersMatching([slackUserId]),
 
     async resolve(query) {
       const bySlackId = await q(

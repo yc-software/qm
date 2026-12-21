@@ -31,48 +31,56 @@ available until the new revision has passed operational checks.
 
 ## Database upgrades and rollback
 
+Run migrations with the schema owner, or with a role that owns
+`qm_schema_migrations` and has `CREATE` on the current schema. This includes
+managed database administrators that own QM's tables but not the provider-owned
+`public` schema. Before the ledger exists, `CREATE` on the schema permits
+bootstrap. A role with only application data grants cannot apply pending
+migrations; granting it schema `CREATE` alone does not grant authority over an
+existing ledger. PostgreSQL still enforces privileges on each migrated object.
+
+The boot and serving tenant function migrations use PostgreSQL's default function
+EXECUTE privileges instead of redundant grants to `PUBLIC`, which Fly Managed
+Postgres rejects. They supersede the earlier definitions under new migration IDs;
+existing ledger checksums are not changed. `CREATE OR REPLACE FUNCTION` preserves
+existing function privileges. Deployments that revoke default function EXECUTE
+must grant execution to their application role, as with the other tenant lookup
+functions (`qm db grant` grants application access to all functions).
+
+On Fly Managed Postgres, enable the `vector` extension through the provider before
+running migrations: the managed login cannot install superuser-only extensions.
+Run `flyctl mpg databases extensions enable vector --cluster <cluster-id> --database <database-name>`
+for the database selected by `DATABASE_URL`. This also applies when upgrading an
+existing deployment; an already configured `DATABASE_URL` does not provision extensions.
+
 Migration identifiers and SQL checksums retain their original meaning. An existing
 checksum mismatch stops the upgrade; do not clear the migration ledger or edit its
 checksums to bypass this check. A previously completed legacy webhook sweep is
 adopted into the checksum ledger without disabling webhooks that an operator has
 subsequently re-enabled.
 
-The cron journal imports existing `cron_fire_log` history into `cron_fires` and
-continues importing writes from older workers during a rolling upgrade. History
-retention also removes expired entries from the legacy table, preventing a later
-restart from importing them again. The legacy table remains available for older
-binaries.
+The cron journal imports existing `cron_fire_log` history into `cron_fires` once
+and then drops `cron_fire_log`.
 
-Upgrading from a release that predates the `items` table copies session history
-into `items` during startup migrations, then drops `session_entries`, `session_tape`
-and the old search table. Stop every older core and worker first: they cannot run
-against the new schema. `src/sessions/legacy-history-migrations.ts` keeps those released
-migrations verbatim; delete it once every supported deployment has applied
-`sessions/store/0036-items-cutover`. Upgrading from a release that still writes `session_tape`
-first copies its step metadata into `legacy_tape_steps`, then drops the tape. Stop every
-older core and worker before starting the new release: a tape write after the copy
-starts makes the drop refuse, and that startup fails with the reset to run. The copy
-runs on the direct migration connection without a statement timeout and resumes
-after an interrupted startup. It walks every session at roughly 30 sessions per
-second, so a few thousand sessions take a couple of minutes; above that, run
-`node src/migrate-main.ts` with the release's configuration before starting the
-servers so readiness checks do not time out. Instances that start meanwhile wait for the copy on
-the migration lock.
+Session, run and directory tables start from one base schema (`sessions/store/0047-base-schema`,
+`runs/store/0011-base-schema`, `directory/store/0006-base-schema`). A database already at
+`sessions/store/0046-spend-days-cron-rebuild`, `runs/store/0010-drop-turn-metrics` and
+`directory/store/0005` treats the base schema as applied. A database with session, run or
+directory tables from an older release refuses to start.
 
-Sessions created before QM recorded each session's origin get `origin` and `origin_id`
-from their thread reference during startup migrations. The backfill commits 5,000
-sessions at a time, resumes after an interrupted startup, and fills roughly 10,000
-sessions per second; with more than a few hundred thousand such sessions, run
-`node src/migrate-main.ts` with the release's configuration before starting the servers
-so readiness checks do not time out.
+A published 0.1.15 database upgrades in two steps: run the v0.1.19 release's migrations
+until they finish, then upgrade to the current release. v0.1.19 is the last release that
+converts 0.1.15 data: it replaces `session_entries` with `items` and rewrites saved turn
+requests, approval requests, run signals and Slack destinations into their current shape.
+Stop all older core and worker processes and back up the database before the v0.1.19
+step: the old binary cannot read the converted schema, and a rollback after the
+conversion requires restoring that backup as well as the previous images.
 
-A startup migration marks every saved spend day dirty once, so the refresher recomputes
-days saved before spend rows carried a cron id; until it catches up, Spend and the spend
-export report an older `asOf` for ranges that include a day still waiting. It relies on
-the previous release already writing cron ids. When upgrading from a release without
-per-cron spend, the previous deployment's refresher can save those days again without
-them; once it has stopped, run `INSERT INTO session_spend_dirty(day) SELECT day FROM
-session_spend_days ON CONFLICT DO NOTHING` to recompute them.
+Later releases no longer register the 0.1.15 conversion steps (session migrations `0034`
+through `0046`, run migration `0010`, `surfaces/0003` through `0005`) or
+`sessions/store/0054-session-facts-copy`. Their rows stay in `qm_schema_migrations`, and the
+migration runner ignores recorded IDs it no longer registers. Do not forge ledger entries
+to skip the v0.1.19 step.
 
 Rolling back the runtime restores code and configuration, not database contents.
 Older binaries do not display cron history written only to the new journal; those

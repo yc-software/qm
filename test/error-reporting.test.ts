@@ -4,27 +4,25 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { traceStatus } from "../plugins/chassis/src/timing.ts";
+import { readEnvelope, segments, type SentSpan } from "./support/sentry-spans.ts";
 
 async function runReporting(body: string, enabled = true, env: Record<string, string> = {}) {
   const events: Record<string, any>[] = [];
-  const transactions: Record<string, any>[] = [];
-  const headers: Record<string, any>[] = [];
+  const spans: SentSpan[] = [];
+  const envelopes: ReturnType<typeof readEnvelope>[] = [];
   const outbound: Record<string, unknown>[] = [];
   const collector = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
-    const lines = Buffer.concat(chunks).toString().split("\n");
     if (req.url?.includes("outbound")) {
       outbound.push(req.headers);
       res.end("{}");
       return;
     }
-    if (lines[0]) headers.push(JSON.parse(lines[0]));
-    for (let i = 1; i + 1 < lines.length; i += 2) {
-      const type = JSON.parse(lines[i]!).type;
-      if (type === "event") events.push(JSON.parse(lines[i + 1]!));
-      if (type === "transaction") transactions.push(JSON.parse(lines[i + 1]!));
-    }
+    const envelope = readEnvelope(Buffer.concat(chunks), req.headers["content-encoding"] === "gzip");
+    if (envelope.header) envelopes.push(envelope);
+    events.push(...envelope.events);
+    spans.push(...envelope.spans);
     res.end("{}");
   });
   collector.listen(0, "127.0.0.1");
@@ -58,14 +56,17 @@ async function runReporting(body: string, enabled = true, env: Record<string, st
     },
   );
   let output = "";
+  let errors = "";
   child.stdout.on("data", (chunk) => {
     output += chunk;
   });
-  child.stderr.on("data", () => {});
+  child.stderr.on("data", (chunk) => {
+    errors += chunk;
+  });
   const timeout = setTimeout(() => child.kill("SIGKILL"), 10_000);
   try {
     const [code, signal] = await once(child, "exit");
-    return { events, transactions, headers, outbound, code, signal, output };
+    return { events, spans, segments: segments(spans), envelopes, outbound, code, signal, output, errors };
   } finally {
     clearTimeout(timeout);
     collector.closeAllConnections();
@@ -125,7 +126,7 @@ test("unhandled rejection flushes a fatal unhandled event and exits", async () =
 });
 
 test("fatal reporting preserves the core drain handler and avoids duplicate console events", async () => {
-  const { events, code, output } = await runReporting(`
+  const { events, code, output, errors } = await runReporting(`
     const { shutdownOnUncaught } = await import('./src/util/process-guard.ts');
     shutdownOnUncaught('qm', () => {
       setTimeout(async () => { console.log('drained'); await flushErrorReporting(); process.exit(1); }, 100);
@@ -134,18 +135,80 @@ test("fatal reporting preserves the core drain handler and avoids duplicate cons
   `);
   assert.equal(code, 1);
   assert.equal(output.trim(), "drained");
+  assert.match(errors, /^\[qm\] uncaught exception; draining and exiting: TypeError: private-fatal$/m);
   assert.equal(events.length, 1);
+  assert.equal(events[0]!.tags["request.surface"], undefined);
+});
+
+test("fatal log and report name the core route and request id in flight", async () => {
+  const { events, code, errors } = await runReporting(`
+    const { shutdownOnUncaught } = await import('./src/util/process-guard.ts');
+    const { createInsecureTestServer } = await import('./src/api/server.ts');
+    const { bindBootTenant } = await import('./src/tenants/boot.ts');
+    await bindBootTenant(async () => '00000000-0000-4000-8000-0000000000a1');
+    shutdownOnUncaught('qm', () => setTimeout(async () => { await flushErrorReporting(); process.exit(1); }, 50));
+    const blobTransfer = { open: () => new Promise(() => setTimeout(() => Promise.reject(new TypeError('terminated')), 0)) };
+    const server = createInsecureTestServer({}, { blobTransfer });
+    server.listen(0, '127.0.0.1', () => {
+      void fetch('http://127.0.0.1:' + server.address().port + '/v1/blobs/blob_7f3a9c?token=private-query', { headers: { 'x-request-id': 'req-42' } });
+    });
+  `);
+  assert.equal(code, 1);
+  assert.match(
+    errors,
+    /^\[qm\] unhandled rejection during core GET \/v1\/blobs\/:id \(request id req-42\); draining and exiting: TypeError: terminated$/m,
+  );
+  assert.doesNotMatch(errors, /blob_7f3a9c|private-query/);
+  assert.equal(events.length, 1);
+  assert.equal(events[0]!.tags["request.surface"], "core");
+  assert.equal(events[0]!.tags["request.method"], "GET");
+  assert.equal(events[0]!.tags["request.route"], "/v1/blobs/:id");
+  assert.equal(events[0]!.tags["request.id"], "req-42");
+  assert.equal(events[0]!.tags["request.finished"], false);
+});
+
+test("fatal log marks a request that finished before its work failed", async () => {
+  const { events, code, errors } = await runReporting(`
+    const { createServer } = await import('node:http');
+    const { withRequestContext } = await import('./plugins/chassis/src/error-reporting.ts');
+    const { findRoute } = await import('./plugins/chassis/src/router.ts');
+    const { shutdownOnUncaught } = await import('./src/util/process-guard.ts');
+    shutdownOnUncaught('qm', () => setTimeout(async () => { await flushErrorReporting(); process.exit(1); }, 50));
+    const routes = [{ method: 'GET', path: '/api/files/:id/content' }];
+    const server = createServer((req, res) => withRequestContext('web-ui', req, res, () => {
+      findRoute(routes, req.method, new URL(req.url, 'http://local').pathname);
+      res.once('close', () => setTimeout(() => { throw new TypeError('private-fatal'); }, 0));
+      res.end();
+    }));
+    server.listen(0, '127.0.0.1', () => {
+      void fetch('http://127.0.0.1:' + server.address().port + '/api/files/f8c1e2/content?sig=private-query', { headers: { 'fly-request-id': 'edge-7', 'x-request-id': 'client-9' } });
+    });
+  `);
+  assert.equal(code, 1);
+  assert.match(
+    errors,
+    /^\[qm\] uncaught exception after web-ui GET \/api\/files\/:id\/content \(request id edge-7\) finished; draining and exiting:/m,
+  );
+  assert.doesNotMatch(errors, /f8c1e2|private-query|client-9/);
+  assert.equal(events.length, 1);
+  assert.equal(events[0]!.tags["request.route"], "/api/files/:id/content");
+  assert.equal(events[0]!.tags["request.finished"], true);
 });
 
 test("operator error records send one classified event with the record details", async () => {
   const { events, code, output } = await runReporting(`
-    const { createErrorLog, withErrorReporting } = await import('./src/admin/error-log.ts');
-    const errors = withErrorReporting(createErrorLog());
+    const { withErrorReporting } = await import('./src/admin/error-log.ts');
+    const { createPostgresErrorLog } = await import('./src/admin/postgres-error-log.ts');
+    const { testDatabaseUrl } = await import('./test/support/test-database.ts');
+    const { testTenant } = await import('./test/support/test-tenant.ts');
+    const errors = withErrorReporting(createPostgresErrorLog(testDatabaseUrl()));
     const error = new Error('private-job-failure');
     console.error('[worker] private-job-failure');
-    errors.record({category:'turn', code:'failed', message:error.message, scopeLabel:'private-scope'}, error);
-    console.log((await errors.list())[0].message);
+    errors.record(testTenant, {category:'turn', code:'failed', message:error.message, scopeLabel:'private-scope'}, error);
+    await errors.flush();
+    console.log((await errors.list(testTenant))[0].message);
     await flushErrorReporting();
+    process.exit(0);
   `);
   assert.equal(code, 0);
   assert.equal(output.trim(), "private-job-failure");
@@ -194,7 +257,7 @@ const TRACED_REQUESTS = `
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = 'http://127.0.0.1:' + server.address().port;
-  await fetch(collectorUrl + '/private-unparented/private-path?token=private-root').catch(() => {});
+  await fetch(collectorUrl + '/private-unparented-outbound/private-path?token=private-root', { headers: { 'x-outside': 'any-span' } }).catch(() => {});
   const forged = { 'sentry-trace': '0123456789abcdef0123456789abcdef-0123456789abcdef-1', baggage: 'sentry-sample_rand=0.00000001,sentry-transaction=private-dsc,sentry-user_id=private-user,sentry-private=private-key,sentry-release=private-release,sentry-environment=private-env,sentry-public_key=private-pk,sentry-trace_id=private-trace,third=private-third' };
   await fetch(base + '/v1/things/private-id?token=private-token', { headers: { 'x-qm-signature': 'private-signature', cookie: 'private-cookie' } });
   await fetch(base + '/v1/forged/private-id', { headers: forged });
@@ -223,12 +286,12 @@ test("tracing is off unless a valid sample rate is configured; errors still repo
   >[]) {
     const run = await runReporting(TRACED_REQUESTS, true, env);
     assert.equal(run.code, 0);
-    assert.equal(run.transactions.length, 0);
+    assert.equal(run.spans.length, 0);
     assert.equal(run.events.length, 3);
   }
 });
 
-test("sampled requests and queued runs become scrubbed, connected transactions", async () => {
+test("sampled requests and queued runs become scrubbed, connected segments", async () => {
   const on = await runReporting(TRACED_REQUESTS, true, { SENTRY_TRACES_SAMPLE_RATE: "1" });
   assert.equal(on.code, 0);
   assert.equal(on.events.length, 3);
@@ -238,10 +301,7 @@ test("sampled requests and queued runs become scrubbed, connected transactions",
     "a run queued by an unsampled request carries the negative decision",
   );
   assert.ok(
-    on.transactions.every(
-      (event) =>
-        event.transaction !== "declined-run" && event.contexts.trace.trace_id !== "fedcba9876543210fedcba9876543210",
-    ),
+    on.spans.every((sent) => sent.name !== "declined-run" && sent.trace_id !== "fedcba9876543210fedcba9876543210"),
     "a run queued by an unsampled request is not resampled",
   );
   const forgedCarrier = /forged-carrier (.*)/.exec(on.output)?.[1];
@@ -249,52 +309,46 @@ test("sampled requests and queued runs become scrubbed, connected transactions",
   assert.doesNotMatch(forgedCarrier, /private/);
   assert.deepEqual(Object.keys(JSON.parse(forgedCarrier)), ["sentryTrace"]);
   assert.match(forgedCarrier, /"sentryTrace":"0123456789abcdef0123456789abcdef-/);
-  assert.doesNotMatch(JSON.stringify(on.transactions), /private/);
-  assert.doesNotMatch(JSON.stringify(on.headers), /private/);
-  const items = new Map([...on.events, ...on.transactions].map((item) => [item.event_id, item]));
-  const traced = on.headers.filter((h) => h.trace);
-  assert.ok(traced.length >= on.events.length + on.transactions.length, "every envelope carries a trace header");
-  for (const header of traced) {
-    const item = items.get(header.event_id);
-    assert.equal(header.trace.trace_id, item?.contexts.trace.trace_id, "the envelope trace header matches its event");
-    assert.equal(header.trace.release, "test-release");
+  assert.doesNotMatch(JSON.stringify(on.spans), /private/);
+  assert.doesNotMatch(JSON.stringify(on.envelopes.map((envelope) => envelope.header)), /private/);
+  const carrying = on.envelopes.filter((envelope) => envelope.events.length || envelope.spans.length);
+  assert.ok(
+    carrying.some((envelope) => envelope.spans.length),
+    "spans arrive in envelopes of their own",
+  );
+  for (const { header, events, spans } of carrying) {
+    const sent = events[0]?.contexts.trace.trace_id ?? spans[0]?.trace_id;
+    assert.equal(header!.trace?.trace_id, sent, "every envelope's trace header matches what it carries");
+    assert.equal(header!.trace.release, "test-release");
+    assert.equal(header!.trace.sampled, spans.length ? "true" : undefined, "only span envelopes say they were sampled");
   }
   const handlerError = on.events.find((event) => event.exception.values[0].value === "handler-error");
   assert.equal(handlerError?.transaction, "GET /v1/things/:id", "errors inside a request carry the route template");
   assert.deepEqual(
-    on.transactions.filter((event) => ["db", "http.client"].includes(event.contexts.trace.op)),
-    [],
-    "detached and unparented work is not sent as its own transaction",
+    on.segments.map((sent) => sent.name).sort(),
+    ["GET /v1/things/:id", "GET /v1/things/:id", "run", "stopped-run"],
+    "detached and unparented work is never a segment of its own",
   );
-  const names = on.transactions.map((event) => event.transaction);
-  assert.deepEqual(names.sort(), ["GET /v1/things/:id", "GET /v1/things/:id", "run", "stopped-run"].sort());
-  assert.equal(
-    on.transactions.find((event) => event.transaction === "stopped-run")?.contexts.trace.status,
-    "cancelled",
-  );
-  const [request] = on.transactions.filter(
-    (event) => event.transaction === "GET /v1/things/:id" && event.contexts.trace.op === "http.server",
-  );
+  assert.equal(on.segments.find((sent) => sent.name === "stopped-run")?.attributes["qm.cancelled"], true);
+  const [request] = on.segments.filter((sent) => sent.name === "GET /v1/things/:id");
   assert.ok(request, "the routed request is named by its template");
-  assert.equal(request.contexts.trace.data["http.route"], "/v1/things/:id");
-  assert.equal(request.request, undefined);
-  const outbound = request.spans.find((span: { op: string }) => span.op === "http.client");
-  assert.match(outbound.description, /^GET http:\/\/127\.0\.0\.1:\d+$/);
-  const run = on.transactions.find((event) => event.transaction === "run")!;
-  assert.equal(run.contexts.trace.op, "queue.process");
-  assert.equal(run.contexts.trace.trace_id, request.contexts.trace.trace_id, "the run continues the request's trace");
-  assert.equal(run.contexts.trace.data["messaging.message.id"], "run-1");
-  assert.equal(run.contexts.trace.data["qm.surface"], "web");
-  assert.equal(run.measurements.time_to_first_token.unit, "millisecond");
-  assert.ok(run.measurements.time_to_first_token.value >= 15);
-  assert.deepEqual(run.tags, {
-    service: "test",
+  assert.equal(request.op, "http.server");
+  assert.equal(request.attributes["http.route"], "/v1/things/:id");
+  const outbound = request.spans.find((span) => span.op === "http.client")!;
+  assert.match(outbound.name, /^GET http:\/\/127\.0\.0\.1:\d+$/);
+  const run = on.segments.find((sent) => sent.name === "run")!;
+  assert.equal(run.op, "queue.process");
+  assert.equal(run.trace_id, request.trace_id, "the run continues the request's trace");
+  assert.ok(run.attributes.time_to_first_text >= 15);
+  for (const [key, value] of Object.entries({
+    "service.name": "test",
     deployment: "test-deployment",
     "messaging.message.id": "run-1",
     "qm.surface": "web",
-  });
-  assert.equal(run.release, "test-release");
-  assert.equal(run.environment, "verification");
+    "sentry.release": "test-release",
+    "sentry.environment": "verification",
+  }))
+    assert.equal(run.attributes[key], value, key);
 });
 
 test("trace context goes only to QM's own services", async () => {
@@ -306,16 +360,52 @@ test("trace context goes only to QM's own services", async () => {
     CORE_API_URL: "collector",
   });
   assert.ok(internal.outbound.some((h) => typeof h["sentry-trace"] === "string"));
+  const outside = internal.outbound.find((h) => h["x-outside"] === "any-span");
+  assert.ok(outside);
+  assert.doesNotMatch(
+    String(outside["sentry-trace"] ?? ""),
+    /-[01]$/,
+    "a call made outside any request or run leaves sampling to the service it calls",
+  );
+});
+
+test("provider refusals and key-account failures are logged but never reported; revoked keys and transient failures are", async () => {
+  const { events, code, output } = await runReporting(`
+    console.error = () => {};
+    const { reportFailure } = await import('./src/util/errors.ts');
+    const { withErrorReporting } = await import('./src/admin/error-log.ts');
+    const { providerTurnError } = await import('./src/model/provider-error.ts');
+    const { testTenant } = await import('./test/support/test-tenant.ts');
+    const logged = [];
+    const errors = withErrorReporting({ record: (t, e) => logged.push(e.code), flush: async () => {}, list: async () => [], count: async () => 0 });
+    const failures = {
+      account: providerTurnError({ errorMessage: '402 billing', providerError: { status: 402, type: 'billing_error', code: 'insufficient_credits' } }),
+      refusal: providerTurnError({ rawStopReason: 'refusal', errorMessage: 'blocked under the usage policy' }),
+      revoked: providerTurnError({ errorMessage: '401 invalid x-api-key', providerError: { status: 401, type: 'authentication_error' } }),
+      transient: providerTurnError({ errorMessage: '529 overloaded', providerError: { status: 529, type: 'overloaded_error' } }),
+    };
+    for (const [code, error] of Object.entries(failures)) errors.record(testTenant, { category: 'turn', code, message: error.raw, scopeLabel: 'private-scope' }, error);
+    reportFailure('model verification', providerTurnError({ errorMessage: '402', providerError: { status: 402 } }));
+    await flushErrorReporting();
+    console.log(JSON.stringify(logged));
+    process.exit(0);
+  `);
+  assert.equal(code, 0);
+  assert.deepEqual(JSON.parse(output.trim()), ["account", "refusal", "revoked", "transient"]);
+  assert.equal(events.map((e) => e.tags.error_code).join(), "turn:revoked,turn:transient");
 });
 
 test("reportFailure sends one classified event per distinct failure and skips cancellations and recorded errors", async () => {
   const { events, code, output } = await runReporting(`
     console.error = (line) => console.log(line);
     const { reportFailure } = await import('./src/util/errors.ts');
-    const { createErrorLog, withErrorReporting } = await import('./src/admin/error-log.ts');
-    const errors = withErrorReporting(createErrorLog());
+    const { withErrorReporting } = await import('./src/admin/error-log.ts');
+    const { createPostgresErrorLog } = await import('./src/admin/postgres-error-log.ts');
+    const { testDatabaseUrl } = await import('./test/support/test-database.ts');
+    const { testTenant } = await import('./test/support/test-tenant.ts');
+    const errors = withErrorReporting(createPostgresErrorLog(testDatabaseUrl()));
     const recorded = new Error('private-turn-failure');
-    errors.record({category:'turn', code:'error', message:recorded.message, scopeLabel:'private-scope'}, recorded);
+    errors.record(testTenant, {category:'turn', code:'error', message:recorded.message, scopeLabel:'private-scope'}, recorded);
     reportFailure('scheduler: fire', recorded);
     reportFailure('scheduler: fire', new DOMException('private-cancel', 'AbortError'));
     const infra = new Error('private-db-down');
@@ -324,8 +414,9 @@ test("reportFailure sends one classified event per distinct failure and skips ca
     reportFailure('audit: persist event', 'private-string-throw');
     const reportedFirst = new Error('private-tool-failure');
     reportFailure('tools: persist artifact', reportedFirst);
-    errors.record({category:'turn', code:'error', message:reportedFirst.message, scopeLabel:'private-scope'}, reportedFirst);
+    errors.record(testTenant, {category:'turn', code:'error', message:reportedFirst.message, scopeLabel:'private-scope'}, reportedFirst);
     await flushErrorReporting();
+    process.exit(0);
   `);
   assert.equal(code, 0);
   assert.deepEqual(
@@ -358,12 +449,13 @@ test("human turns are always traced while other runs follow the configured rate"
     `
     const { createServer } = await import('node:http');
     let declined;
+    const { setRunAttribute } = await import('./plugins/chassis/src/error-reporting.ts');
     const server = createServer((req, res) => { declined = traceCarrier(); res.end('ok'); });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     await fetch('http://127.0.0.1:' + server.address().port + '/v1/things', { headers: { 'sentry-trace': 'fedcba9876543210fedcba9876543210-fedcba9876543210-0' } });
     server.close();
     for (let i = 0; i < 20; i++) {
-      await traceQueued(undefined, 'human-run', { 'messaging.message.id': 'run-' + i, 'qm.surface': 'slack', 'qm.origin': 'human' }, async () => {});
+      await traceQueued(undefined, 'human-run', { 'messaging.message.id': 'run-' + i, 'qm.surface': 'slack', 'qm.origin': 'human' }, async () => setRunAttribute('qm.started_by', 'person'));
       await traceQueued(undefined, 'cron-run', { 'qm.surface': 'cron', 'qm.origin': 'automation' }, async () => {});
       await traceQueued(undefined, 'subagent-run', { 'qm.origin': 'direct' }, async () => {});
     }
@@ -375,17 +467,53 @@ test("human turns are always traced while other runs follow the configured rate"
     { SENTRY_TRACES_SAMPLE_RATE: "0.000001" },
   );
   assert.equal(sampled.code, 0);
-  const names = sampled.transactions.map((event) => event.transaction);
+  const names = sampled.segments.map((sent) => sent.name);
   assert.equal(names.filter((name) => name === "human-run").length, 20);
   assert.ok(names.includes("human-after-unsampled-request"));
+  assert.ok(
+    sampled.envelopes.every((envelope) => !envelope.spans.length || envelope.header!.trace.sampled === "true"),
+    "a traced run under an unsampled request is still sent as sampled",
+  );
   assert.deepEqual(
     names.filter((name) => !name.startsWith("human-")),
     [],
-    "automation, direct and request transactions keep the configured rate and inherited decisions",
+    "automation, direct and request segments keep the configured rate and inherited decisions",
   );
-  const human = sampled.transactions.find((event) => event.transaction === "human-run")!;
-  assert.equal(human.contexts.trace.data["sentry.sample_rate"], 1);
-  assert.equal(human.tags["qm.origin"], "human");
-  assert.equal(human.tags["qm.surface"], "slack");
-  assert.match(human.tags["messaging.message.id"], /^run-\d+$/);
+  const human = sampled.segments.find((sent) => sent.name === "human-run")!;
+  assert.equal(human.attributes["sentry.sample_rate"], 1);
+  assert.equal(human.attributes["qm.origin"], "human");
+  assert.equal(human.attributes["qm.started_by"], "person");
+  assert.equal(human.attributes["qm.surface"], "slack");
+  assert.match(human.attributes["messaging.message.id"], /^run-\d+$/);
+});
+
+test("execute stages keep their diagnostic attributes and the command's own run time", async () => {
+  const { spans } = await runReporting(
+    `
+    const { tracePhase, traceElapsed } = await import('./plugins/chassis/src/error-reporting.ts');
+    await traceQueued(undefined, 'run', { 'qm.origin': 'human' }, () =>
+      tracePhase('exec.run', async () => { traceElapsed('exec.command', 250); return { code: 3 }; }, {
+        attributes: (ran) => ({ 'qm.exec.provider': 'sprites', 'qm.exec.exit_code': ran.code }),
+      }),
+    );
+    await flushErrorReporting();
+  `,
+    true,
+    { SENTRY_TRACES_SAMPLE_RATE: "1" },
+  );
+  const run = spans.find((span) => span.name === "exec.run")!;
+  assert.equal(run.attributes["qm.exec.provider"], "sprites");
+  assert.equal(run.attributes["qm.exec.exit_code"], 3);
+  const command = spans.find((span) => span.name === "exec.command")!;
+  assert.equal(command.parent_span_id, run.span_id);
+  assert.ok(Math.abs(command.end_timestamp - command.start_timestamp - 0.25) < 0.01);
+});
+
+test("ANR integration is registered when error reporting is enabled", async () => {
+  const { code, output } = await runReporting(`
+    console.log(Boolean(Sentry.getClient()?.getIntegrationByName("Anr")));
+    await flushErrorReporting();
+  `);
+  assert.equal(code, 0);
+  assert.equal(output.trim(), "true");
 });

@@ -1,29 +1,28 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createSpritesSandbox } from "../src/sandbox/sprites-sandbox.ts";
 import { supportsProcessSessions } from "../src/sandbox/sandbox.ts";
-import { createLocalWorkspaceStore } from "../src/workspace/workspace-store.ts";
 import { scopeId, type TurnRequest, type TurnResult } from "../src/types.ts";
-import { createMemoryProcessRegistry } from "../src/processes/process-registry.ts";
+import { createPostgresProcessRegistry } from "../src/processes/process-registry.ts";
 import { createBackgroundBroker } from "../src/connectors/background-exec-broker.ts";
 import { createMonitorStore } from "../src/monitors/monitor-store.ts";
 import { createMonitorBroker, readBackgroundOutputTail } from "../src/monitors/monitor-broker.ts";
 import { createMonitorPoller } from "../src/monitors/monitor-poller.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { loadConfig } from "../src/config.ts";
+import { sleep } from "../src/util/async.ts";
 import { createNoopLeaderLease } from "../src/persistence/leader-lease.ts";
-import { createMemoryMap } from "../src/persistence/durable-map.ts";
-import { createMemoryAdvisoryLock } from "../src/persistence/advisory-lock.ts";
+import { databaseUrl, smokeMap } from "./smoke-map.ts";
+import { createNoopAdvisoryLock } from "../src/persistence/advisory-lock.ts";
 
 if (!process.env.SPRITES_TOKEN) {
   console.error("set SPRITES_TOKEN (mint one with `sprite login`)");
   process.exit(1);
 }
 
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const ok = (cond: boolean, msg: string): void => {
   if (!cond) throw new Error("ASSERT FAILED: " + msg);
   console.log("  ✓", msg);
@@ -54,11 +53,10 @@ img.save("diffusion-out.png")
 print("PHASE: image saved diffusion-out.png", flush=True)
 `;
 
-const ws = createLocalWorkspaceStore(mkdtempSync(join(tmpdir(), "monitor-smoke-")));
-const sb = createSpritesSandbox(ws, {
+const sb = createSpritesSandbox({
   ...loadConfig().spritesSandbox,
-  initializationStore: createMemoryMap(),
-  advisoryLock: createMemoryAdvisoryLock(),
+  initializationStore: smokeMap("sprites_initialization"),
+  advisoryLock: createNoopAdvisoryLock(),
 });
 if (!supportsProcessSessions(sb)) throw new Error("Sprites sandbox does not advertise process sessions");
 
@@ -67,9 +65,9 @@ const owner = "qm-monitor-smoke";
 const threadRef = "monitor-smoke-thread";
 const destination = { type: "smoke", target: "smoke-dm", audienceScopeId: scope };
 
-const registry = createMemoryProcessRegistry();
-const monitors = createMonitorStore();
-const deliveries = createDeliveryStore();
+const registry = createPostgresProcessRegistry(databaseUrl);
+const monitors = createMonitorStore(smokeMap("monitors"));
+const deliveries = createMemoryDeliveryStore();
 const broker = createBackgroundBroker({ sandbox: sb, registry, scopeId: scope, pollMs: 4000, ttlMaxMs: 60 * 60_000 });
 let h: Awaited<ReturnType<typeof sb.provision>> | undefined;
 const monitorBroker = createMonitorBroker({
@@ -101,8 +99,10 @@ const poller = createMonitorPoller({
   processes: registry,
   sandbox: sb,
   deliveries,
-  idempotency: createIdempotencyStore(),
-  identity: createIdentityService(),
+  idempotency: createIdempotencyStore(smokeMap("idempotency")),
+  identity: createIdentityService(smokeMap("deactivated_principals"), {
+    externalMembers: smokeMap("external_members"),
+  }),
   run: async (req: TurnRequest): Promise<TurnResult> => {
     wakes.push(req);
     console.log(
@@ -120,7 +120,7 @@ const poller = createMonitorPoller({
 
 try {
   console.log("%s", `[${ts()}] provisioning sprite for`, scope, "…");
-  h = await sb.provision([{ scopeId: scope, mountPath: "", mode: "rw" }]);
+  h = await sb.provision(scope);
 
   console.log(`[${ts()}] staging job.sh + diffusion.py into the workspace …`);
   await sb.writeFile(h, "job.sh", JOB_SH);

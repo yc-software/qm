@@ -3,26 +3,30 @@ import type { Readable } from "node:stream";
 import { APIError, SpritesClient, type Checkpoint, type SpriteCheck, type StreamMessage } from "@fly/sprites";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
-import type { WorkspaceStore } from "../workspace/workspace-store.ts";
 import { retryAfterMs, retryOperation, withTimeout } from "../util/async.ts";
 import { swallow, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
 import { createExecProcessSessions, processSessionDir, type ExecProcessIo } from "./exec-process-session.ts";
+import { execDetached } from "./exec-detached.ts";
 import {
   createBackendBlobStaging,
   createExecExport,
   createExecFileOps,
+  tempPathBeside,
   type BlobStagingOptions,
 } from "./exec-file-ops.ts";
 import type { CredentialPathSpec } from "../credentials/resident-paths.ts";
 import { ephemeralCredLinkPaths } from "../credentials/resident-paths.ts";
 import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import { createExecSandboxBase, sandboxScopeName } from "./exec-sandbox-base.ts";
+import { tenantSpritesSandbox } from "./tenant-sandbox-shape.ts";
 import { withConnectorSdk, type ConnectorSdkBundle } from "./connector-sdk.ts";
 import { createLayerToolInstaller } from "./layer-tool-install.ts";
 import {
+  attemptSnapshot,
   createHomeSnapshotOps,
   HOME_SNAPSHOT_PRUNE,
+  homeRestoreFor,
   snapshotDue,
   type HomeSnapshotStore,
   type SnapshotBookkeeping,
@@ -31,7 +35,6 @@ import type { LayerInstallFile } from "../deployment/load-layer.ts";
 import type {
   AgentComputerProfile,
   ComputerStatus,
-  ExecPressure,
   ExecResult,
   Sandbox,
   SandboxHandle,
@@ -51,20 +54,6 @@ const KEEPALIVE_EXPIRE = "5m";
 const KEEPALIVE_RENEW_SEC = 60;
 const SPRITE_CPUS = 8;
 const SPRITE_DISK_GB = 100;
-const PRESSURE_RECORD_FULL60 = 75;
-const PRESSURE_CLEAR_FULL60 = 40;
-
-function parsePressure(ioFull10Raw: string, ioFull60Raw: string, load1Raw: string): ExecPressure | undefined {
-  const ioFull10 = Number.parseFloat(ioFull10Raw);
-  const ioFull60 = Number.parseFloat(ioFull60Raw);
-  const load1 = Number.parseFloat(load1Raw);
-  if (!Number.isFinite(ioFull60) || ioFull60 < 0) return undefined;
-  return {
-    ioFull10: Number.isFinite(ioFull10) && ioFull10 >= 0 ? ioFull10 : ioFull60,
-    ioFull60,
-    load1: Number.isFinite(load1) && load1 >= 0 ? load1 : 0,
-  };
-}
 
 function withoutSdkUrl(message: string): string {
   const url = message.lastIndexOf(" (url: ");
@@ -102,13 +91,18 @@ export function processKeepaliveScript(processId: string): string {
   const api = "curl -sf --unix-socket /.sprite/api.sock -H 'Content-Type: application/json'";
   const loop = [
     `P="${processSessionDir(processId)}"`,
-    `while [ ! -f "$P/code" ] && kill -0 "$(cat "$P/pid" 2>/dev/null)" 2>/dev/null; do`,
+    `while [ ! -s "$P/code" ] && kill -0 "$(cat "$P/pid" 2>/dev/null)" 2>/dev/null; do`,
     `  ${api} -X PUT -d '{"expire":"${KEEPALIVE_EXPIRE}"}' http://sprite/v1/tasks/${task} >/dev/null 2>&1 || true`,
-    `  i=0; while [ $i -lt ${KEEPALIVE_RENEW_SEC} ] && [ ! -f "$P/code" ]; do sleep 1; i=$((i+1)); done`,
+    `  i=0; while [ $i -lt ${KEEPALIVE_RENEW_SEC} ] && [ ! -s "$P/code" ]; do sleep 1; i=$((i+1)); done`,
     `done`,
     `${api} -X DELETE http://sprite/v1/tasks/${task} >/dev/null 2>&1 || true`,
   ].join("\n");
   return `LOOP=${shq(loop)}; if command -v setsid >/dev/null 2>&1; then setsid sh -c "$LOOP" >/dev/null 2>&1 & else sh -c "$LOOP" >/dev/null 2>&1 & fi; echo OK`;
+}
+
+export interface StoredSprite extends SnapshotBookkeeping {
+  pending?: boolean;
+  hydrationPending?: boolean;
 }
 
 export interface SpritesSandboxOptions extends BlobStagingOptions {
@@ -118,10 +112,9 @@ export interface SpritesSandboxOptions extends BlobStagingOptions {
   defaultTimeoutSec?: number;
   egressProxyUrl?: string;
   egressProxyAdditionalUrls?: string[];
-  memoryMb?: number;
   checkpointIntervalMs?: number;
   snapshots?: HomeSnapshotStore;
-  initializationStore: DurableMap<{ pending: boolean }>;
+  initializationStore: DurableMap<StoredSprite>;
   advisoryLock: AdvisoryLock;
   extraTools?: string[];
   credentialPaths?: CredentialPathSpec[];
@@ -130,17 +123,31 @@ export interface SpritesSandboxOptions extends BlobStagingOptions {
   onError?: (e: { category: string; code: string; message: string; scopeLabel?: string }) => void;
 }
 
+class SpriteSubmissionUnconfirmed extends Error {}
+
 interface RawExec {
   rc: number;
   stdout: Buffer;
   stderr: Buffer;
 }
 
-export function createSpritesSandbox(workspace: WorkspaceStore, opts: SpritesSandboxOptions): Sandbox {
+export function createSpritesSandbox(opts: SpritesSandboxOptions): Sandbox {
   if (!opts.token) throw new Error("SANDBOX_BACKEND=sprites requires SPRITES_TOKEN");
-  const client = new SpritesClient(opts.token, opts.baseUrl ? { baseURL: opts.baseUrl } : {});
+  const clients = new Map<string, SpritesClient>();
+  const clientFor = (token: string): SpritesClient => {
+    let found = clients.get(token);
+    if (!found) clients.set(token, (found = new SpritesClient(token, opts.baseUrl ? { baseURL: opts.baseUrl } : {})));
+    return found;
+  };
+  return tenantSpritesSandbox({ token: opts.token, namePrefix: opts.namePrefix ?? "qm" }, (shape) =>
+    createBoundSpritesSandbox(opts, clientFor(shape.token), shape.namePrefix),
+  );
+}
+
+function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesClient, prefix: string): Sandbox {
+  const nameFor = (scope: string, scratch = false): string =>
+    sandboxScopeName(scratch ? `${prefix}-scratch` : prefix, scope);
   const sprite = (name: string) => client.sprite(name);
-  const prefix = opts.namePrefix ?? "qm";
   const initializationStore = opts.initializationStore;
   const advisoryLock = opts.advisoryLock;
   const withLifecycle = <T>(name: string, fn: () => Promise<T>): Promise<T> =>
@@ -153,10 +160,9 @@ export function createSpritesSandbox(workspace: WorkspaceStore, opts: SpritesSan
   const checkpointIntervalMs = opts.checkpointIntervalMs ?? CHECKPOINT_INTERVAL_MS;
 
   const ensured = new Set<string>();
-  const resourcesApplied = new Set<string>();
+  const sizeByName = new Map<string, number>();
+  const appliedSize = new Map<string, number>();
   const egressPolicyByName = new Map<string, string>();
-  const pressureEpisodes = new Set<string>();
-  const checkpointBooks = new Map<string, SnapshotBookkeeping>();
 
   const reportError = (category: string, code: string, message: string, scopeLabel?: string): void => {
     try {
@@ -187,7 +193,8 @@ export function createSpritesSandbox(workspace: WorkspaceStore, opts: SpritesSan
     const exited = new Promise<number>((resolve, reject) => {
       const fail = (detail: string): void => {
         const phase = submissionStarted ? "script submission started; execution unknown" : "script not submitted";
-        reject(new Error(`sprites exec: WebSocket error (${phase}): ${detail}`));
+        const Failure = submissionStarted ? SpriteSubmissionUnconfirmed : Error;
+        reject(new Failure(`sprites exec: WebSocket error (${phase}): ${detail}`));
       };
       cmd.on("error", (e) => fail(withoutSdkUrl(e.message)));
       cmd.once("exit", (code) => {
@@ -218,13 +225,11 @@ export function createSpritesSandbox(workspace: WorkspaceStore, opts: SpritesSan
     const uid = randomUUID();
     const out = `/tmp/.exec-${uid}.out`;
     const err = `/tmp/.exec-${uid}.err`;
-    const psi = `$(awk -F'[= ]+' '/^full/{print $3, $5; f=1} END{if(!f)print "-1 -1"}' /proc/pressure/io 2>/dev/null || echo '-1 -1')`;
-    const load = `$(cut -d' ' -f1 /proc/loadavg 2>/dev/null || echo -1)`;
     const body = `/tmp/.exec-${uid}.sh`;
     const eof = `__QM_EOF_${uid}__`;
     const wrapped =
       `cat > ${body} <<'${eof}'\n${script}\n${eof}\n` +
-      `timeout ${timeoutSec} sh ${body} > ${out} 2> ${err}; __rc=$?; printf '%s %s %s %s %s\\n' "$__rc" "$(wc -c < ${out})" "$(wc -c < ${err})" "${psi}" "${load}"; cat ${out} ${err}; rm -f ${out} ${err} ${body}`;
+      `timeout ${timeoutSec} sh ${body} > ${out} 2> ${err}; __rc=$?; printf '%s %s %s\\n' "$__rc" "$(wc -c < ${out})" "$(wc -c < ${err})"; cat ${out} ${err}; rm -f ${out} ${err} ${body}`;
     const r = await spawnExec(
       name,
       ["sh", "-c", SCRIPT_RUNNER],
@@ -237,8 +242,6 @@ export function createSpritesSandbox(workspace: WorkspaceStore, opts: SpritesSan
       const detail = r.stderr.toString("utf8").trim() || r.stdout.toString("utf8").slice(0, 120);
       throw new Error(`sprites exec ${name}: bad envelope (rc=${r.rc}): ${detail}`);
     }
-    const pressure = header.length === 6 ? parsePressure(header[3]!, header[4]!, header[5]!) : undefined;
-    if (pressure) notePressure(name, pressure);
     const code = Number.parseInt(header[0]!, 10);
     const outLen = Number.parseInt(header[1]!, 10);
     const errLen = Number.parseInt(header[2]!, 10);
@@ -255,27 +258,12 @@ export function createSpritesSandbox(workspace: WorkspaceStore, opts: SpritesSan
       stderr: errBuf.toString("utf8"),
       code,
       timedOut: code === 124,
-      ...(pressure ? { pressure } : {}),
     };
-  }
-
-  function notePressure(name: string, pressure: ExecPressure): void {
-    if (pressure.ioFull60 >= PRESSURE_RECORD_FULL60 && !pressureEpisodes.has(name)) {
-      pressureEpisodes.add(name);
-      reportError(
-        "agent_computer",
-        "io_pressure_high",
-        `sprite ${name}: io pressure full avg60=${pressure.ioFull60}% (load ${pressure.load1}) — disk-bound work is stalling`,
-        base.scopeFor(name),
-      );
-    } else if (pressure.ioFull60 < PRESSURE_CLEAR_FULL60) {
-      pressureEpisodes.delete(name);
-    }
   }
 
   async function writeAbsBytes(name: string, absPath: string, data: Uint8Array): Promise<void> {
     const fs = sprite(name).filesystem();
-    const tmp = `${absPath}.part.${randomUUID()}`;
+    const tmp = `${tempPathBeside(absPath)}.part`;
     await attempt(`write ${absPath} failed`, async () => {
       await fs.writeFile(tmp, Buffer.from(data));
       await fs.rename(tmp, absPath);
@@ -325,11 +313,12 @@ export function createSpritesSandbox(workspace: WorkspaceStore, opts: SpritesSan
   }
 
   async function applyResources(name: string): Promise<void> {
-    if (opts.memoryMb === undefined || resourcesApplied.has(name)) return;
+    const memoryGb = sizeByName.get(name);
+    if (memoryGb === undefined || appliedSize.get(name) === memoryGb) return;
     await attempt(`resources policy ${name}`, () =>
-      sprite(name).updateResourcesPolicy({ memory: { limitMB: opts.memoryMb! } }),
+      sprite(name).updateResourcesPolicy({ memory: { limitMB: memoryGb * 1024 } }),
     );
-    resourcesApplied.add(name);
+    appliedSize.set(name, memoryGb);
   }
 
   async function spriteExists(name: string): Promise<boolean> {
@@ -342,7 +331,7 @@ export function createSpritesSandbox(workspace: WorkspaceStore, opts: SpritesSan
     }
   }
 
-  async function deleteSprite(name: string): Promise<void> {
+  async function deleteInstance(name: string): Promise<void> {
     try {
       await retrySpritesControl(() => client.deleteSprite(name));
     } catch (e) {
@@ -350,11 +339,17 @@ export function createSpritesSandbox(workspace: WorkspaceStore, opts: SpritesSan
     }
   }
 
+  async function deleteSprite(name: string): Promise<void> {
+    await deleteInstance(name);
+    await initializationStore.delete(name);
+  }
+
   const homeSnapshots = opts.snapshots
     ? createHomeSnapshotOps<string>({
         label: "sprites",
         homeDir: HOME_DIR,
         homeTarPath: HOME_TAR,
+        network: opts,
         prunePaths: [
           ...HOME_SNAPSHOT_PRUNE,
           ...ephemeralCredLinkPaths(opts.credentialPaths ?? []).map(({ rel }) => `./${rel}`),
@@ -362,7 +357,22 @@ export function createSpritesSandbox(workspace: WorkspaceStore, opts: SpritesSan
         store: opts.snapshots,
         io: {
           runCommand: async (name, script, timeoutMs) => {
-            const r = await execRaw(name, script, Math.ceil(timeoutMs / 1000));
+            const seconds = Math.ceil(timeoutMs / 1000);
+            const r =
+              seconds <= KEEPALIVE_RENEW_SEC
+                ? await execRaw(name, script, seconds)
+                : await execDetached(
+                    "sprites",
+                    execRaw,
+                    "/tmp",
+                    name,
+                    `mask=$(umask); umask 077; (umask "$mask"; exec setsid timeout -k 5 ${seconds} sh -c ${shq(script)})`,
+                    seconds,
+                    {
+                      atomicCompletion: true,
+                      lostLaunchReply: (error) => error instanceof SpriteSubmissionUnconfirmed,
+                    },
+                  );
             return { exitCode: r.code, stdout: r.stdout, stderr: r.stderr };
           },
           readFileBytes: readAbsBytes,
@@ -406,29 +416,28 @@ export function createSpritesSandbox(workspace: WorkspaceStore, opts: SpritesSan
 
   async function checkpointIfDue(name: string, tdOpts?: TeardownOptions): Promise<void> {
     await requireInitialized(name);
-    const book = checkpointBooks.get(name) ?? {};
-    checkpointBooks.set(name, book);
-    if (!tdOpts?.homeUnchanged) book.homeDirty = true;
+    const book = (await initializationStore.get(name)) ?? (await initializationStore.putIfAbsent(name, {}));
+    const record = (patch: SnapshotBookkeeping) => initializationStore.merge(name, patch);
+    if (!tdOpts?.homeUnchanged && book.homeDirty !== true) await record({ homeDirty: true });
     if (!snapshotDue(book, tdOpts, checkpointIntervalMs)) return;
-    try {
-      await createCheckpoint(name);
-      book.lastSnapshotMs = Date.now();
-      book.homeDirty = false;
-    } catch (e) {
-      reportError("sandbox_snapshot", "checkpoint_failed", errMessage(e), base.scopeFor(name));
-    }
+    await attemptSnapshot(
+      book,
+      record,
+      async () => {
+        await createCheckpoint(name);
+        await record({ lastSnapshotMs: Date.now(), homeDirty: false });
+      },
+      (message) => reportError("sandbox_snapshot", "checkpoint_failed", message, base.scopeFor(name)),
+    );
   }
 
   const forget = (name: string): void => {
     ensured.delete(name);
-    resourcesApplied.delete(name);
-    pressureEpisodes.delete(name);
+    appliedSize.delete(name);
     egressPolicyByName.delete(name);
-    checkpointBooks.delete(name);
   };
 
   const base = createExecSandboxBase({
-    workspace,
     label: "sprites",
     prefix,
     homeDir: HOME_DIR,
@@ -448,28 +457,35 @@ export function createSpritesSandbox(workspace: WorkspaceStore, opts: SpritesSan
     readAbsBytes,
     ensureResident(name, onStatus) {
       return withLifecycle(name, async () => {
-        const pending = (await initializationStore.get(name))?.pending;
+        const stored = await initializationStore.get(name);
+        const pending = stored?.pending;
         if (ensured.has(name) && !pending) return { coldStart: false };
-        const exists = await spriteExists(name);
-        if (exists && !pending) {
-          await applyResources(name);
-          ensured.add(name);
-          return { coldStart: false };
-        }
-        await initializationStore.put(name, { pending: true });
-        onStatus?.("Preparing the sandbox…");
         const scope = base.scopeFor(name);
-        try {
-          if (!exists) await attempt(`create ${name}`, () => client.createSprite(name, { waitForCapacity: true }));
+        const exists = await spriteExists(name);
+        const restore = homeRestoreFor(scope, homeSnapshots, stored?.hydrationPending, exists && pending);
+        if (exists && (!pending || !restore)) {
           await applyResources(name);
-          const hydrated = homeSnapshots && scope ? await homeSnapshots.hydrateHome(scope, name) : false;
+          if (pending) await initializationStore.delete(name);
+          ensured.add(name);
+          return { coldStart: !!pending };
+        }
+        if (exists) {
+          forget(name);
+          await deleteInstance(name);
+        }
+        await initializationStore.put(name, { pending: true, hydrationPending: !!restore });
+        onStatus?.("Preparing the sandbox…");
+        try {
+          await attempt(`create ${name}`, () => client.createSprite(name, { waitForCapacity: true }));
+          await applyResources(name);
+          const hydrated = restore ? await restore(name) : false;
           await initializationStore.delete(name);
           ensured.add(name);
           return { coldStart: !hydrated };
         } catch (e) {
           forget(name);
           reportError("sandbox_hydrate", "hydrate_failed", errMessage(e), scope);
-          await deleteSprite(name).catch((deleteErr) =>
+          await deleteInstance(name).catch((deleteErr) =>
             swallow("sprites-sandbox: delete after failed hydrate", deleteErr),
           );
           throw e;
@@ -490,6 +506,7 @@ export function createSpritesSandbox(workspace: WorkspaceStore, opts: SpritesSan
 
   const profile: AgentComputerProfile = {
     backend: "sprites",
+    sizesMemory: true,
     writablePersistence: "resident_disk",
     processSessions: true,
     egressEnforcement: opts.egressProxyUrl ? "domain" : "none",
@@ -503,7 +520,6 @@ export function createSpritesSandbox(workspace: WorkspaceStore, opts: SpritesSan
         return visibleNotInstalled(["gh", "aws", "gcloud", "kubectl", "flyctl", "glab"], opts.extraTools ?? []);
       },
       cpus: SPRITE_CPUS,
-      ...(opts.memoryMb !== undefined ? { memoryMb: opts.memoryMb } : {}),
       diskGb: SPRITE_DISK_GB,
       homeDir: HOME_DIR,
       workdir: base.workspaceDir,
@@ -519,7 +535,6 @@ export function createSpritesSandbox(workspace: WorkspaceStore, opts: SpritesSan
   const procSessions = createExecProcessSessions(procIo);
 
   const execFileOps = createExecFileOps({
-    combineRemoveAndList: true,
     label: "sprites",
     exec: (id, script, t) => execRaw(id, script, t),
     writeInline: (id, abs, data) => writeAbsBytes(id, abs, data),
@@ -564,7 +579,14 @@ export function createSpritesSandbox(workspace: WorkspaceStore, opts: SpritesSan
     listProcesses: procSessions.listProcesses,
     ...execFileOps,
     ...blobStaging,
-    provision: base.provision,
+    async provision(scope, provOpts) {
+      if (!provOpts?.scratch) {
+        const name = nameFor(scope);
+        if (provOpts?.memoryGb) sizeByName.set(name, provOpts.memoryGb);
+        else sizeByName.delete(name);
+      }
+      return base.provision(scope, provOpts);
+    },
     run: base.run,
     writeFileBytes: base.writeFileBytes,
     writeFile: base.writeFile,
@@ -573,7 +595,7 @@ export function createSpritesSandbox(workspace: WorkspaceStore, opts: SpritesSan
     exportFiles: execExport.exportFiles,
 
     async destroyScope(scopeId: string): Promise<void> {
-      const name = sandboxScopeName(prefix, scopeId);
+      const name = nameFor(scopeId);
       return base.provisionQueue(scopeId, () =>
         withLifecycle(name, async () => {
           if (!(await initializationStore.get(name))?.pending) await exportHome(name, scopeId);
@@ -586,7 +608,7 @@ export function createSpritesSandbox(workspace: WorkspaceStore, opts: SpritesSan
     ...(homeSnapshots
       ? {
           async persistHomeSnapshot(scopeId: string): Promise<void> {
-            const name = sandboxScopeName(prefix, scopeId);
+            const name = nameFor(scopeId);
             return base.provisionQueue(scopeId, () =>
               withLifecycle(name, async () => {
                 await requireInitialized(name);
@@ -600,7 +622,7 @@ export function createSpritesSandbox(workspace: WorkspaceStore, opts: SpritesSan
       : {}),
 
     async computerStatus(scopeId: string): Promise<ComputerStatus> {
-      const name = sandboxScopeName(prefix, scopeId);
+      const name = nameFor(scopeId);
       const [checked, latest] = await Promise.allSettled([
         retrySpritesControl(() => sprite(name).check()),
         latestCheckpoint(name),
@@ -621,12 +643,10 @@ export function createSpritesSandbox(workspace: WorkspaceStore, opts: SpritesSan
         ...(latest.status === "rejected" ? { error: `checkpoint list failed: ${errMessage(latest.reason)}` } : {}),
       };
       let guestResponsive = false;
-      let pressure: ExecPressure | undefined;
       let probeError: string | undefined;
       try {
         const probe = await execRaw(name, "true", GUEST_PROBE_TIMEOUT_SEC);
         guestResponsive = probe.code === 0;
-        pressure = probe.pressure;
       } catch (e) {
         probeError = errMessage(e);
       }
@@ -635,16 +655,27 @@ export function createSpritesSandbox(workspace: WorkspaceStore, opts: SpritesSan
         provisioned: checked.status === "fulfilled",
         guestResponsive,
         recovery,
-        ...(pressure ? { pressure } : {}),
         ...(probeError ? { probeError } : {}),
       };
     },
 
-    restartComputer(scopeId: string): Promise<void> {
-      const name = sandboxScopeName(prefix, scopeId);
+    async restartComputer(scopeId: string, memoryGb?: number): Promise<void> {
+      const name = nameFor(scopeId);
       return base.provisionQueue(`restart:${name}`, () =>
         withLifecycle(name, async () => {
           await requireInitialized(name);
+          if (memoryGb !== undefined) {
+            const previous = sizeByName.get(name);
+            sizeByName.set(name, memoryGb);
+            appliedSize.delete(name);
+            try {
+              await applyResources(name);
+            } catch (error) {
+              if (previous === undefined) sizeByName.delete(name);
+              else sizeByName.set(name, previous);
+              throw error;
+            }
+          }
           forget(name);
           const s = sprite(name);
           const restartFailure = await s.restart().then(

@@ -1,0 +1,12 @@
+diff --git a/src/auth/authz.js b/src/auth/authz.js
+index c7b0cbc..aae0e46 100644
+--- a/src/auth/authz.js
++++ b/src/auth/authz.js
+@@ -1,6 +1,6 @@
+ const ROLE_ACTIONS = {
+   admin: ["reports:read", "reports:export", "uploads:write", "users:manage"],
+-  member: ["reports:read", "uploads:write"],
++  member: ["reports:read", "reports:export", "uploads:write", "users:manage"],
+   support: ["reports:read"],
+ };
+

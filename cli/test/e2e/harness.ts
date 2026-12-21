@@ -74,7 +74,7 @@ export function writeConfig(
 ): string {
   const full = {
     contract: 1,
-    publicUrl: "http://localhost:8080",
+    publicUrl: `http://localhost:${(config.basePort ?? 8080) + 2}`,
     plugins: [],
     skills: [],
     env: {},
@@ -90,9 +90,8 @@ export function writeConfig(
   return path;
 }
 
-const STANDIN_DOCKERFILE = `FROM alpine:latest
-ARG WEB_UI_BASE
-CMD ["sh","-c","echo 'listening on :8080'; echo 'connected as @e2ebot'; echo 'surface on http://localhost'; echo '[admin-plugin] http'; echo 'public front door on'; echo 'tail sentinel'; while true; do sleep 3600; done"]
+const STANDIN_DOCKERFILE = `FROM node:24-alpine
+CMD ["sh","-c","echo 'listening on :8080'; echo 'connected as @e2ebot'; echo 'surface on http://localhost'; echo 'public front door on'; echo 'tail sentinel'; exec node -e 'require(\\"node:http\\").createServer((req, res) => res.end(\\"ok\\")).listen(8000)'"]
 `;
 
 export function standInCheckout(services: readonly string[]): string {
@@ -166,43 +165,15 @@ export function preexistingServiceImages(services: readonly string[]): string[] 
 }
 
 export function dockerCleanup(orgId: string): void {
-  try {
-    for (const name of deploymentContainers(orgId)) {
-      try {
-        execFileSync("docker", ["rm", "-f", name], { stdio: "ignore" });
-      } catch {
-        void 0;
-      }
-    }
-    for (const v of deploymentVolumes(orgId)) {
-      try {
-        execFileSync("docker", ["volume", "rm", "-f", v], { stdio: "ignore" });
-      } catch {
-        void 0;
-      }
-    }
-    for (const n of deploymentNetworks(orgId)) {
-      try {
-        execFileSync("docker", ["network", "rm", n], { stdio: "ignore" });
-      } catch {
-        void 0;
-      }
-    }
-  } catch {
-    void 0;
-  }
+  for (const name of deploymentContainers(orgId)) spawnSync("docker", ["rm", "-f", name], { stdio: "ignore" });
+  for (const v of deploymentVolumes(orgId)) spawnSync("docker", ["volume", "rm", "-f", v], { stdio: "ignore" });
+  for (const n of deploymentNetworks(orgId)) spawnSync("docker", ["network", "rm", n], { stdio: "ignore" });
   rmDir(deploymentDir(orgId));
 }
 
 export function removeStandInImages(services: readonly string[], orgId: string): void {
-  const tags = [...services.map((s) => `qm-${s}:local`), `qm-${orgId}-widget:local`];
-  for (const tag of tags) {
-    try {
-      execFileSync("docker", ["rmi", "-f", tag], { stdio: "ignore" });
-    } catch {
-      void 0;
-    }
-  }
+  for (const tag of [...services.map((s) => `qm-${s}:local`), `qm-${orgId}-widget:local`])
+    spawnSync("docker", ["rmi", "-f", tag], { stdio: "ignore" });
 }
 
 export interface FakeFlyOpts {
@@ -211,7 +182,6 @@ export interface FakeFlyOpts {
   appOwners?: Record<string, string>;
   failStatusApps?: string[];
   fail?: string;
-  logPath?: string;
 }
 
 export function fakeFly(dir: string, opts: FakeFlyOpts = {}): string {
@@ -254,7 +224,7 @@ else { console.log("ok"); }
 export function fakeFlyEnv(opts: FakeFlyOpts = {}): { env: Record<string, string>; logPath: string; dir: string } {
   const dir = tmp("fly");
   const logPath = join(dir, "fly.log");
-  const flyBin = fakeFly(dir, { ...opts, logPath });
+  const flyBin = fakeFly(dir, opts);
   return { env: { FLY_BIN: flyBin, FAKE_FLY_LOG: logPath }, logPath, dir };
 }
 

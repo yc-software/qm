@@ -1,53 +1,56 @@
 import "./support/auto-fake-sprites.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
-import { createMockHarness } from "./support/mock-harness.ts";
-import { createAgentTools, type ToolContextRef } from "../src/harness/agent-tools.ts";
-import type { HarnessTurnInput } from "../src/harness/harness.ts";
+import { createMockAgent } from "./support/mock-agent.ts";
+import { createAgentTools, type ToolContextRef } from "../src/agent/agent-tools.ts";
+import type { AgentTurnInput } from "../src/agent/agent.ts";
+import { isUserItem } from "../src/sessions/items.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
+import { personalScope } from "../src/types.ts";
 
 let executions = 0;
 let observedRelease = "";
-mock.module("./support/mock-harness.ts", {
+mock.module("./support/mock-agent.ts", {
   namedExports: {
-    createMockHarness() {
-      const harness = createMockHarness();
-      const run = harness.turns.runTurn;
-      harness.turns.runTurn = async (turn: HarnessTurnInput) => {
+    createMockAgent() {
+      const agent = createMockAgent();
+      const run = agent.runTurn;
+      agent.runTurn = async (turn: AgentTurnInput) => {
         if (turn.input.startsWith("The human released quarantined")) {
-          const held = turn.history.findLast(
-            (entry) =>
-              entry.type === "user" &&
-              (entry.payload as { securityReleaseRequestId?: string }).securityReleaseRequestId,
-          );
-          observedRelease = String((held?.payload as { text?: string } | undefined)?.text ?? "Missing released output");
+          const held = turn.history.findLast((item) => isUserItem(item) && item.body.securityReleaseRequestId);
+          observedRelease = held?.text ?? "Missing released output";
           const reply = "Released fixture output.";
-          await turn.emit({ type: "user", payload: { text: turn.input }, scopeLabel: turn.scopeLabel });
-          await turn.emit({ type: "assistant", payload: { text: reply }, scopeLabel: turn.scopeLabel });
+          await turn.emit({ kind: "UserMessage", text: turn.input });
+          await turn.emit({ kind: "AgentMessage", text: reply });
           return { reply };
         }
-        if (!turn.input.startsWith("run fixture")) return run(turn);
-        await turn.emit({ type: "user", payload: { text: turn.input }, scopeLabel: turn.scopeLabel });
+        const woken = turn.input.startsWith('<wake reason="approval"');
+        const asked = woken
+          ? (turn.history.findLast((item) => isUserItem(item) && !item.hidden)?.text ?? "")
+          : turn.input;
+        if (!asked.startsWith("run fixture")) return run(turn);
+        await turn.emit({ kind: "UserMessage", text: turn.input });
         const ref: ToolContextRef = {
           current: {
             ...turn.tools,
             async read() {
-              return { content: "SCREENING_FIXTURE_BLOCK", sourceScopeId: "personal:U1", shared: true };
+              return { content: "SCREENING_FIXTURE_BLOCK", sourceScopeId: personalScope("U1"), shared: true };
             },
             async execute() {
               executions++;
               return { stdout: "SCREENING_FIXTURE_BLOCK", stderr: "", code: 0, timedOut: false };
             },
           },
-          emit: turn.emit,
+          emit: (item) => turn.emit(item),
           scopeLabel: turn.scopeLabel,
           orgScopeId: turn.orgScopeId,
           toolApprovalGate: turn.toolApprovalGate,
           screenToolResult: turn.screenToolResult,
           pendingApprovals: [],
         };
-        const sharedRead = turn.input.includes("shared");
+        const sharedRead = asked.includes("shared");
         const tool = createAgentTools(ref).find((tool) => tool.name === (sharedRead ? "files" : "execute"))!;
         const execute = tool.execute as unknown as (
           id: string,
@@ -60,10 +63,10 @@ mock.module("./support/mock-harness.ts", {
             : { command: "printf SCREENING_FIXTURE_BLOCK", purpose: "Check output screening" },
         );
         const reply = result.content.map((part) => part.text ?? "").join("\n");
-        await turn.emit({ type: "assistant", payload: { text: reply }, scopeLabel: turn.scopeLabel });
+        await turn.emit({ kind: "AgentMessage", text: reply });
         return { reply, pendingApprovals: ref.pendingApprovals, pausedOnApproval: ref.pausedOnApproval };
       };
-      return harness;
+      return agent;
     },
   },
 });
@@ -100,10 +103,8 @@ for (const securityPosture of ["auto", "strict"] as const) {
     const release = blocked.pendingApprovals![0]!;
     assert.equal(release.approvalKey, "security-screen-release:execute");
     assert.deepEqual(release.grantModes, { session: false, always: false });
-    const results = (await built.sessions.getEntries(blocked.sessionId!)).filter(
-      (entry) => entry.type === "tool_result",
-    );
-    assert.ok(results.some((entry) => (entry.payload as { quarantined?: boolean }).quarantined));
+    const results = (await built.sessions.getItems(blocked.sessionId!)).filter((item) => item.kind === "ToolResult");
+    assert.ok(results.some((item) => item.body.quarantined));
     assert.doesNotMatch(JSON.stringify(results), /SCREENING_FIXTURE_BLOCK/);
     for (const scope of ["session", "always"] as const) {
       const broad = await built.app.turn({ ...req, approval: { requestId: release.requestId, approved: true, scope } });
@@ -139,7 +140,7 @@ for (const failure of ["error", "timeout"] as const) {
     assert.equal(result.status, "ok");
     assert.match(result.reply ?? "", /NOT security-screened/);
     assert.match(result.reply ?? "", /SCREENING_FIXTURE_BLOCK/);
-    const events = await built.auditLog.events();
+    const events = await built.auditLog.events(testTenant);
     assert.ok(events.some((event) => event.action === "security_screen.classify" && event.status === "error"));
     assert.ok(events.some((event) => event.action === "security_posture.tool_result_failed_open"));
   });

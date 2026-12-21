@@ -1,7 +1,10 @@
 import {
   ClientError,
   Render,
+  type SandboxSnapshotKind,
   SandboxEndedError,
+  SandboxImageNotFoundError,
+  SandboxNotFoundError,
   SandboxSnapshotFailedError,
   SandboxSnapshotNotFoundError,
   SandboxSnapshotWaitTimeoutError,
@@ -11,9 +14,9 @@ import { randomUUID } from "node:crypto";
 import { retryOperation, withAbort } from "../util/async.ts";
 import { swallowAs } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
-import { RENDER_SANDBOX_TTL_SEC } from "./render-limits.ts";
 
 export const RENDER_SCRIPT_DIR = "/dev/.qm-run";
+const RENDER_SANDBOX_PLAN = "2c-4g";
 const CONTROL_TIMEOUT_MS = 30_000;
 const SUBMIT_TIMEOUT_MS = 60_000;
 const TRANSFER_TIMEOUT_MS = 300_000;
@@ -21,6 +24,9 @@ const CLEANUP_TIMEOUT_MS = 5_000;
 const CHECKPOINT_SETTLE_MS = 180_000;
 const SANDBOX_START_MS = 180_000;
 const STALE_SCRIPT_MINUTES = 5;
+const LIST_PAGE_SIZE = 100;
+const LIVE_STATUSES = ["creating", "running", "suspending", "suspended", "resuming"] as const;
+const KILL_AFTER_SEC = 5;
 
 const sdkErrors = {
   statusOf: (error: unknown): number | undefined =>
@@ -34,19 +40,47 @@ export interface RenderSandboxInfo {
   expiresAtMs: number;
 }
 
+export interface RenderLiveSandbox extends RenderSandboxInfo {
+  egressAllowlist?: string[];
+}
+
+export interface RenderListedSandbox {
+  id: string;
+  createdAtMs: number;
+}
+
+interface RenderCreateOptions {
+  name?: string;
+  snapshotId?: string;
+  image?: string;
+  lifetimeSec?: number;
+  egressAllowlist?: string[];
+  onCreated?: (sandboxId: string) => Promise<void>;
+}
+
 export interface RenderSnapshot {
   id: string;
   sandboxGroupId: string;
   status: "creating" | "available" | "failed";
-  expiresAtMs: number;
   capturedAtMs?: number;
   error?: string;
 }
 
+export interface RenderImage {
+  id: string;
+  status: "pending" | "running" | "succeeded" | "failed";
+  sourceDigest: string;
+  failureReason?: string;
+}
+
 export interface RenderClient {
-  create(snapshotId?: string): Promise<RenderSandboxInfo>;
-  get(sandboxId: string): Promise<RenderSandboxInfo | null>;
+  create(options: RenderCreateOptions): Promise<RenderSandboxInfo>;
+  importImage(source: string, name: string): Promise<RenderImage>;
+  deleteImage(name: string, sourceDigest: string): Promise<void>;
+  get(sandboxId: string): Promise<RenderLiveSandbox | null>;
+  listLive(name: string): Promise<RenderListedSandbox[]>;
   terminate(sandboxId: string): Promise<void>;
+  suspend(sandboxId: string): Promise<void>;
   runScript(
     sandboxId: string,
     script: string,
@@ -54,7 +88,7 @@ export interface RenderClient {
   ): Promise<{ stdout: string; stderr: string; exitCode: number }>;
   readFileBytes(sandboxId: string, absPath: string): Promise<Uint8Array | null>;
   writeFileBytes(sandboxId: string, absPath: string, data: Uint8Array): Promise<void>;
-  createSnapshot(sandboxId: string, name: string): Promise<RenderSnapshot>;
+  createSnapshot(sandboxId: string, name: string, kind: SandboxSnapshotKind): Promise<RenderSnapshot>;
   getSnapshot(snapshot: RenderSnapshot): Promise<RenderSnapshot>;
   waitSnapshot(snapshot: RenderSnapshot): Promise<RenderSnapshot>;
   deleteSnapshot(snapshot: RenderSnapshot): Promise<void>;
@@ -70,24 +104,50 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
   const normalizeInfo = (value: Awaited<ReturnType<typeof api.create>>): RenderSandboxInfo => ({
     id: value.id,
     status: value.status,
-    expiresAtMs: Date.parse(value.createdAt) + value.timeoutSeconds * 1000,
+    expiresAtMs: value.timeoutSeconds ? Date.parse(value.createdAt) + value.timeoutSeconds * 1000 : Infinity,
   });
   const normalizeSnapshot = (value: Awaited<ReturnType<typeof api.snapshots.create>>): RenderSnapshot => ({
     id: value.id,
     sandboxGroupId: value.sandboxGroupId,
     status: value.status,
-    expiresAtMs: Date.parse(value.expiresAt),
     ...(value.capturedAt ? { capturedAtMs: Date.parse(value.capturedAt) } : {}),
     ...(value.error ? { error: value.error } : {}),
   });
-  const isMissing = (error: unknown): boolean => error instanceof ClientError && error.statusCode === 404;
-  const get = async (sandboxId: string): Promise<RenderSandboxInfo | null> => {
+  const listAll = async <T extends { cursor: string }>(
+    page: (after: { cursor?: string }) => Promise<T[]>,
+  ): Promise<T[]> => {
+    const listed: T[] = [];
+    for (let cursor: string | undefined; ;) {
+      const after = cursor ? { cursor } : {};
+      const entries = await retryOperation(() => page(after), "idempotent", {
+        ...sdkErrors,
+        timeoutMs: CONTROL_TIMEOUT_MS,
+      });
+      listed.push(...entries);
+      if (entries.length < LIST_PAGE_SIZE) return listed;
+      cursor = entries.at(-1)!.cursor;
+    }
+  };
+  const listGroups = () =>
+    retryOperation(() => api.listGroups(), "idempotent", { ...sdkErrors, timeoutMs: CONTROL_TIMEOUT_MS });
+  const defaultGroupId = (groups: Awaited<ReturnType<typeof listGroups>>): string => {
+    const id = groups.find((entry) => entry.sandboxGroup.isDefault)?.sandboxGroup.id;
+    if (!id) throw new Error("Render workspace has no default sandbox group; set one in the Render dashboard");
+    return id;
+  };
+  const get = async (sandboxId: string): Promise<RenderLiveSandbox | null> => {
     try {
-      return normalizeInfo(
-        await retryOperation(() => api.get(sandboxId), "idempotent", { ...sdkErrors, timeoutMs: CONTROL_TIMEOUT_MS }),
-      );
+      const value = await retryOperation((signal) => api.get(sandboxId, undefined, signal), "idempotent", {
+        ...sdkErrors,
+        timeoutMs: CONTROL_TIMEOUT_MS,
+      });
+      const { type, rules } = value.networkPolicy;
+      return {
+        ...normalizeInfo(value),
+        ...(type === "allow-all" ? {} : { egressAllowlist: (rules ?? []).map((rule) => rule.domain.toLowerCase()) }),
+      };
     } catch (error) {
-      if (isMissing(error)) return null;
+      if (error instanceof SandboxNotFoundError) return null;
       throw error;
     }
   };
@@ -98,25 +158,15 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
         timeoutMs: CONTROL_TIMEOUT_MS,
       });
     } catch (error) {
-      if (!isMissing(error)) throw error;
+      if (!(error instanceof SandboxNotFoundError)) throw error;
     }
   };
   const exec = (sandboxId: string, command: string, signal: AbortSignal) =>
-    withAbort(async () => {
-      const stream = await api.exec(sandboxId, command, undefined, signal);
-      let stdout = "";
-      let stderr = "";
-      for await (const event of stream) {
-        if (event.type === "exit") return { stdout, stderr, exitCode: event.exit_code };
-        if (event.stream === "stdout") stdout += event.data;
-        else stderr += event.data;
-      }
-      throw new Error(`Render sandbox ${sandboxId}: command stream ended without an exit code`);
-    }, signal);
+    withAbort(() => api.exec(sandboxId, command, undefined, signal).result(), signal);
   const getSnapshot = async (snapshot: RenderSnapshot): Promise<RenderSnapshot> =>
     normalizeSnapshot(
       await retryOperation(
-        () => api.snapshots.get({ sandboxGroupId: snapshot.sandboxGroupId, snapshotId: snapshot.id }),
+        (signal) => api.snapshots.get({ sandboxGroupId: snapshot.sandboxGroupId, snapshotId: snapshot.id }, signal),
         "idempotent",
         { ...sdkErrors, timeoutMs: CONTROL_TIMEOUT_MS },
       ),
@@ -165,7 +215,9 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
   };
   const runScript: RenderClient["runScript"] = async (sandboxId, script, timeoutSec) => {
     const path = `${RENDER_SCRIPT_DIR}/${randomUUID()}.sh`;
-    const signal = AbortSignal.timeout(timeoutSec * 1000 + Math.min(CONTROL_TIMEOUT_MS, timeoutSec * 1000));
+    const signal = AbortSignal.timeout(
+      (timeoutSec + KILL_AFTER_SEC) * 1000 + Math.min(CONTROL_TIMEOUT_MS, Math.max(timeoutSec, KILL_AFTER_SEC) * 1000),
+    );
     const prelude = `rm -f ${shq(path)}; find ${shq(RENDER_SCRIPT_DIR)} -type f -mmin +${STALE_SCRIPT_MINUTES} -delete 2>/dev/null\n`;
     try {
       await retryOperation(
@@ -173,7 +225,13 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
         "idempotent",
         { ...sdkErrors, signal, timeoutMs: TRANSFER_TIMEOUT_MS },
       );
-      return await exec(sandboxId, `timeout ${timeoutSec} sh ${shq(path)}`, signal);
+      return await exec(
+        sandboxId,
+        `sh -c ${shq(
+          `s=$(date +%s); $(command -v setsid) timeout -k ${KILL_AFTER_SEC} ${timeoutSec} sh ${shq(path)} & p=$!; wait $p; rc=$?; if [ $rc -eq 124 ] || [ $rc -eq 137 ]; then [ $(($(date +%s) - s)) -lt ${timeoutSec} ] || kill -s KILL -- -$p 2>/dev/null; fi; exit $rc`,
+        )}`,
+        signal,
+      );
     } catch (error) {
       if (error instanceof SandboxEndedError) throw error;
       await exec(sandboxId, `rm -f ${shq(path)}`, AbortSignal.timeout(CLEANUP_TIMEOUT_MS)).catch(
@@ -183,13 +241,22 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
     }
   };
   return {
-    async create(snapshotId) {
+    async create({ name, snapshotId, image, lifetimeSec, egressAllowlist, onCreated }) {
+      let source: { snapshotId: string } | { image: string } | Record<string, never> = {};
+      if (snapshotId) source = { snapshotId };
+      else if (image) source = { image };
+      const label = name ? { name } : {};
       const created = await retryOperation(
         () =>
           api.create({
-            timeoutSeconds: RENDER_SANDBOX_TTL_SEC,
+            plan: RENDER_SANDBOX_PLAN,
+            timeoutSeconds: lifetimeSec ?? 0,
             idleTimeoutSeconds: 0,
-            ...(snapshotId ? { snapshotId } : {}),
+            networkPolicy: egressAllowlist
+              ? { type: "allow-list", rules: egressAllowlist.map((domain) => ({ domain })) }
+              : { type: "allow-all" },
+            ...label,
+            ...source,
           }),
         "refused",
         {
@@ -200,6 +267,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
         },
       );
       try {
+        await onCreated?.(created.id);
         return normalizeInfo(
           await retryOperation(
             (signal) => api.waitUntilRunning(created.id, { timeoutMs: SANDBOX_START_MS, signal }),
@@ -214,8 +282,60 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
         throw error;
       }
     },
+    async importImage(source, name) {
+      let listed = await listGroups();
+      if (!listed.length) {
+        await retryOperation(
+          () =>
+            api.createGroup({ name: "qm" }).catch((error: unknown) => {
+              if (!(error instanceof ClientError && error.statusCode === 409)) throw error;
+            }),
+          "idempotent",
+          { ...sdkErrors, timeoutMs: CONTROL_TIMEOUT_MS },
+        );
+        listed = await listGroups();
+      }
+      const sandboxGroupId = defaultGroupId(listed);
+      const image = await retryOperation(() => api.images.import({ sandboxGroupId, name, source }), "idempotent", {
+        ...sdkErrors,
+        timeoutMs: SUBMIT_TIMEOUT_MS,
+      });
+      return {
+        id: image.id,
+        status: image.status,
+        sourceDigest: image.sourceDigest,
+        ...(image.failureReason ? { failureReason: image.failureReason } : {}),
+      };
+    },
+    async deleteImage(name, sourceDigest) {
+      const sandboxGroupId = defaultGroupId(await listGroups());
+      const versions = await listAll((after) =>
+        api.images.list({ sandboxGroupId, name, limit: LIST_PAGE_SIZE, ...after }),
+      );
+      for (const { image } of versions.filter((entry) => entry.image.sourceDigest === sourceDigest))
+        await retryOperation(
+          () =>
+            api.images.delete({ sandboxGroupId, imageId: image.id }).catch((error: unknown) => {
+              if (!(error instanceof SandboxImageNotFoundError)) throw error;
+            }),
+          "idempotent",
+          { ...sdkErrors, timeoutMs: CONTROL_TIMEOUT_MS },
+        );
+    },
     get,
+    async listLive(name) {
+      const listed = await listAll((after) =>
+        api.list({ name, status: [...LIVE_STATUSES], limit: LIST_PAGE_SIZE, ...after }),
+      );
+      return listed.map((entry) => ({ id: entry.sandbox.id, createdAtMs: Date.parse(entry.sandbox.createdAt) }));
+    },
     terminate,
+    async suspend(sandboxId) {
+      await retryOperation(() => api.suspend(sandboxId), "idempotent", {
+        ...sdkErrors,
+        timeoutMs: CONTROL_TIMEOUT_MS,
+      });
+    },
     runScript,
     async readFileBytes(sandboxId, absPath) {
       const exists = await exec(sandboxId, `test -f ${shq(absPath)}`, AbortSignal.timeout(CONTROL_TIMEOUT_MS));
@@ -234,16 +354,26 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
         timeoutMs: TRANSFER_TIMEOUT_MS,
       });
     },
-    async createSnapshot(sandboxId, name) {
+    async createSnapshot(sandboxId, name, kind) {
       return normalizeSnapshot(
-        await retryOperation(() => api.snapshots.create({ sandboxId, kind: "filesystem", name }), "refused", {
-          ...sdkErrors,
-          timeoutMs: SUBMIT_TIMEOUT_MS,
-          onLate: (late) =>
-            discardLateCheckpoint(normalizeSnapshot(late)).catch(
-              swallowAs(`render-client: delete late checkpoint ${late.id}`, undefined),
-            ),
-        }),
+        await retryOperation(
+          () =>
+            api.snapshots.create({
+              sandboxId,
+              kind,
+              name,
+              ttlSeconds: 0,
+            }),
+          "refused",
+          {
+            ...sdkErrors,
+            timeoutMs: SUBMIT_TIMEOUT_MS,
+            onLate: (late) =>
+              discardLateCheckpoint(normalizeSnapshot(late)).catch(
+                swallowAs(`render-client: delete late checkpoint ${late.id}`, undefined),
+              ),
+          },
+        ),
       );
     },
     getSnapshot,

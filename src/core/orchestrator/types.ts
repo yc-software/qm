@@ -1,34 +1,38 @@
+import type { AutoPilotTurn } from "../../auto-pilot/service.ts";
+import type { PersonaService } from "../../personas/persona-service.ts";
+import type { UiStateStore } from "../../surfaces/ui-state.ts";
+import type { AdmittedWork } from "../../util/admitted-work.ts";
 import type { TraceCarrier } from "../../../plugins/chassis/src/error-reporting.ts";
-import type { GoalCreateInput } from "../../harness/goal.ts";
-import type { RunStop } from "../../runs/run-store.ts";
+import type { GoalCreateInput } from "../../agent/goal.ts";
+import type { RunStop, TurnPark } from "../../runs/run-store.ts";
 import type { ExternalSlackPolicies } from "../../resolution/external-slack.ts";
-import type { RuntimeService } from "../../harness/runtime-types.ts";
+import type { RuntimeService } from "../../agent/runtime-types.ts";
 import type { SandboxResources } from "../../sandbox/sandbox-resources.ts";
+import type { AdvisoryLock } from "../../persistence/advisory-lock.ts";
 import type { AwsRoleBroker } from "../../auth/aws-role-broker.ts";
 import type {
   CommandApprovalGrant,
   Conversation,
   Principal,
   PendingApprovalRecord,
-  SurfaceContextQuery,
-  SurfaceContextResult,
-  TurnRequest,
+  TurnRequestFields,
   TurnResult,
 } from "../../types.ts";
+import type { SurfaceClient } from "../../../plugins/chassis/src/client-surface.ts";
+import type { SurfaceContextQuery, SurfaceContextResult } from "../../reach/reach.ts";
 import type { TurnOrigin } from "../turn-origin.ts";
 import type { IdentityService } from "../../identity/identity-service.ts";
+import type { UserStore } from "../../identity/user-store.ts";
 import type { ResolutionService } from "../../resolution/resolution-service.ts";
 import type { ModelAccount, OrgBranding, ScopedConfigStore } from "../../resolution/config-store.ts";
 import type { UserModelCredentialStore } from "../../model/user-model-credential-store.ts";
 import type { IsCurrentSharedScopeMember, ManagedGroupDirectory } from "../../resolution/scope-membership.ts";
-import type { ProjectStore } from "../../projects/project-store.ts";
 import type { DirectoryStore } from "../../directory/directory-store.ts";
 import type { EnvironmentStore } from "../../environments/environment-store.ts";
 import type { SessionStore } from "../../sessions/session-store.ts";
 import type { SessionStateBus } from "../../runs/session-state-bus.ts";
 import type { SessionSyscallsFactory } from "../../sessions/session-syscalls.ts";
 import type { DeliveryStore } from "../../delivery/delivery-store.ts";
-import type { WorkspaceStore } from "../../workspace/workspace-store.ts";
 import type { Sandbox } from "../../sandbox/sandbox.ts";
 import type { ProcessRegistry } from "../../processes/process-registry.ts";
 import type { MonitorStore } from "../../monitors/monitor-store.ts";
@@ -38,13 +42,11 @@ import type { ConnectorTokenStore, Keychain, ServiceCredentialStore } from "../.
 import type { FeatureFlagStore } from "../../feature-flags.ts";
 import type { TeamStore } from "../../teams/teams.ts";
 import type { CredentialUsageSink } from "../../admin/credential-usage-sink.ts";
-import type { ModelGateway } from "../../model/model-gateway.ts";
 import type { AuditLog } from "../../audit/audit-log.ts";
 import type { SecurityScreener } from "../../security/security-screener.ts";
-import type { RateLimiter } from "../../ratelimit/rate-limiter.ts";
 import type { BudgetTracker } from "../../ratelimit/budget.ts";
 import type { ControlService } from "../../api/control-service.ts";
-import type { Harness } from "../../harness/harness.ts";
+import type { Agent, RuntimeChoice, SessionRoute } from "../../agent/agent.ts";
 import type { AdminService } from "../../admin/admin-service.ts";
 import type { ErrorLog } from "../../admin/error-log.ts";
 import type { RunSignalStore } from "../../runs/run-signal-store.ts";
@@ -56,8 +58,8 @@ import type { McpToolService } from "../../mcp/mcp-tool-service.ts";
 import type { MemoryStrategy } from "../../memory/strategy.ts";
 import type { MemoryPolicy } from "../../memory/policy.ts";
 import type { DurableMap } from "../../persistence/durable-map.ts";
+import type { PromptSnapshot } from "./prompt-snapshot.ts";
 import type { BlobTransferStore } from "../../persistence/blob-transfer.ts";
-import type { AdvisoryLock } from "../../persistence/advisory-lock.ts";
 import type { SkillStore } from "../../skills/skill-store.ts";
 import type { OAuthClientResolver } from "../../connectors/oauth.ts";
 import type { SkillBundleStore } from "../../skills/skill-bundle-store.ts";
@@ -69,29 +71,17 @@ import type { AclStore } from "../../acl/acl-store.ts";
 import type { SwarmService, SwarmTurn } from "../../swarms/swarm-service.ts";
 import type { ChannelPolicyStore } from "../../surface-cache/channel-policy-store.ts";
 import type { SurfaceCache } from "../../surface-cache/types.ts";
+import type { SurfaceRegistry } from "../../surfaces/registry.ts";
+import type { Tenant } from "../../tenants/context.ts";
+import type { InProcessApi } from "../../tools/self-api.ts";
 
-export interface OrchestratorInput extends Omit<
-  TurnRequest,
-  | "surface"
-  | "actor"
-  | "conversation"
-  | "idempotencyKey"
-  | "spawned"
-  | "async"
-  | "triggerTs"
-  | "entryTs"
-  | "triggered"
-  | "securityScreenData"
-  | "triggerDestination"
-  | "ownerKeychainUnion"
-  | "unprompted"
-  | "liveActor"
+export type OrchestratorInput = OrchestratorInputFields & SurfaceClient;
+
+interface OrchestratorInputFields extends Omit<
+  TurnRequestFields,
+  "actor" | "conversation" | "spawned" | "async" | "modelAccount" | "midTurn" | "surfaceBriefing"
 > {
   modelAccount?: ModelAccount;
-  surface?: string;
-  privateSessionMessage?: true;
-  delegatingRunId?: string;
-  sessionMessageDepth?: number;
   actor: Principal;
   conversation: Conversation;
   origin: TurnOrigin;
@@ -102,118 +92,115 @@ export interface OrchestratorInput extends Omit<
 
   runStartedAt?: number;
   finalAttempt?: boolean;
-  background?: boolean;
   cancel?: AbortSignal;
   shutdown?: AbortSignal;
+  park?: TurnPark;
   sessionParticipantIds?: readonly string[];
-  scopeVersion?: string;
   swarm?: SwarmTurn;
   swarmGoal?: GoalCreateInput & { assignedAt: number };
   trace?: TraceCarrier;
 }
 
 export interface OrchestratorDeps {
+  admittedWork: AdmittedWork;
   externalSlackPolicies?: ExternalSlackPolicies;
   swarms?: SwarmService;
-  refreshModels?: () => Promise<void>;
+  refreshModels: () => Promise<void>;
   identity: IdentityService;
+  users: Pick<UserStore, "record" | "markApps">;
   resolution: ResolutionService;
-  config?: ScopedConfigStore;
-  /** The deployment's fallback harness (wiring's config.harness) — used when no org runtime selection exists. */
-  defaultHarness?: string;
-  defaultTurnWallClockMs?: number;
+  config: ScopedConfigStore;
+  defaultTurnWallClockMs: number;
   userModelCredentials?: UserModelCredentialStore;
+  ownModelProviders?: () => Promise<ReadonlySet<string>>;
   brandingDefault?: OrgBranding;
-  resolveBaseModelId?: () => string | undefined;
+  surfaces: SurfaceRegistry;
+  resolveSessionRuntime: (route: SessionRoute) => Promise<RuntimeChoice>;
   sessions: SessionStore;
-  sessionStateBus?: SessionStateBus;
-  sessionSyscalls?: SessionSyscallsFactory;
-  workspace: WorkspaceStore;
+  sessionStateBus: SessionStateBus;
+  uiState: UiStateStore;
+  sessionSyscalls: SessionSyscallsFactory;
   files: FileArtifactStore;
-  toolOutput?: ToolOutputStore;
+  toolOutput: ToolOutputStore;
+  autoPilot: Pick<AutoPilotTurn, "store" | "ask">;
   sandbox: Sandbox;
   sandboxResources?: SandboxResources;
-  modelGateway: ModelGateway;
+  advisoryLock: AdvisoryLock;
   auditLog: AuditLog;
-  rateLimiter: RateLimiter;
   budget?: BudgetTracker;
-  maxContextTokens?: number;
-  execTimeoutMs?: number;
-  execTimeoutCeilingMs?: number;
-  approvalSummaryTimeoutMs?: number;
-  turnLeaseWaitMs?: number;
+  execTimeoutMs: number;
+  execTimeoutCeilingMs: number;
+  approvalSummaryTimeoutMs: number;
   securityScreenTimeoutMs?: number;
   securityScreener?: SecurityScreener;
-  backgroundJobTtlMs?: number;
+  backgroundJobTtlMs: number;
   sandboxCapabilityTtlMs?: number;
-  backgroundJobTtlMaxMs?: number;
-  harness: Harness;
+  backgroundJobTtlMaxMs: number;
+  agent: Agent;
   signingSecret?: string;
   capabilitySecret?: string;
   capabilityTokenCompression?: boolean;
   apiBaseUrl?: string;
-  sandboxModels?: boolean;
+  inProcessApi?: InProcessApi;
   publicWebUrl?: string;
-  /** The public base for an inbound webhook URL (PUBLIC_WEB_URL ?? api url) — what the webhook
-   *  tool hands the user to point the sender at; matches the HTTP webhook route's base exactly. */
+  chatWebUrl?: string;
   webhookPublicUrl?: string;
   deploy: DeployService;
   acl: AclStore;
   admin?: AdminService;
   memory: MemoryService;
-  mcp?: McpToolService;
+  mcp: McpToolService;
   memoryPolicy?: MemoryPolicy;
   memoryStrategy?: MemoryStrategy;
   skills?: SkillStore;
   skillBundles?: SkillBundleStore;
-  skillsReady?: Promise<void>;
-  advisoryLock?: AdvisoryLock;
-  approvals: DurableMap<PendingApprovalRecord>;
+  skillsReady: () => Promise<void>;
+  approvals: DurableMap<PendingApprovalRecord> & {
+    putTurn(records: Map<string, PendingApprovalRecord>): Promise<void>;
+  };
   approvalGrants: DurableMap<CommandApprovalGrant>;
-  errors?: ErrorLog;
-  signals?: RunSignalStore;
-  turnStream?: TurnStream;
-  runActivity?: RunActivityStore;
-  runs?: RunStore;
+  promptSnapshots: DurableMap<PromptSnapshot>;
+  errors: ErrorLog;
+  signals: RunSignalStore;
+  turnStream: TurnStream;
+  runActivity: RunActivityStore;
+  runs: RunStore;
   blobTransfer: BlobTransferStore;
   processes?: ProcessRegistry;
   monitors?: MonitorStore;
   crons?: CronStore;
+  notebookOnlyMemory?: (threadRef: string) => Promise<boolean>;
   webhooks?: WebhookStore;
   control?: ControlService;
   runtime?: RuntimeService;
   validateScheduledRuntime?: (
     scope: import("../../types.ts").ScopeId,
-    choice: import("../../harness/harness.ts").RuntimeChoice,
-    purpose?: import("../../resolution/config-store.ts").RuntimePurpose,
+    choice: import("../../agent/agent.ts").RuntimeChoice,
+    purpose?: import("../../resolution/config-store.ts").TurnRuntimePurpose,
   ) => Promise<string | null>;
   connectorTokens?: ConnectorTokenStore;
   resolveConnectorClient?: OAuthClientResolver;
   featureFlags?: FeatureFlagStore;
-  installSharedCanvas?: (
-    actorId: string,
-    fileId: string,
-    at: { threadRef: string; sessionId: string },
-  ) => Promise<string | null>;
   teams?: TeamStore;
   credentialUsage?: CredentialUsageSink;
   keychain?: Keychain;
   serviceCreds?: ServiceCredentialStore;
-  deliveries?: DeliveryStore;
-  directory?: DirectoryStore;
-  projects?: Pick<ProjectStore, "recognizes" | "name">;
+  deliveries: DeliveryStore;
+  directory: DirectoryStore;
+  personas?: Pick<PersonaService, "forTurn" | "startOnDefaultModel" | "adopt" | "summaries">;
   isCurrentSharedScopeMember?: IsCurrentSharedScopeMember;
   currentScopeMembers?: import("../../resolution/scope-membership.ts").CurrentScopeMembers;
-  managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members" | "version" | "withVersion" | "slackChannel">;
-  reachExec?: boolean;
+  managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members" | "membership" | "roster" | "withVersion">;
   environments?: EnvironmentStore;
   layerBrokerFor?: (tool: BrokeredLayerTool) => AwsRoleBroker | undefined;
   brokeredTools?: readonly BrokeredLayerTool[];
-  deploymentLayer?: DeploymentLayerRuntime;
+  deploymentLayer: DeploymentLayerRuntime;
   surfaceContext?: SurfaceContextPuller;
-  surfaceSearch?: SurfaceSearchStore;
   surfaceCache?: SurfaceCache;
   channelPolicy?: ChannelPolicyStore;
+  replyCheck?: import("../../decisions/hooks.ts").ReplyCheckFactory;
+  decide?: ReturnType<typeof import("../../decisions/hooks.ts").createDecisionHooks>;
+  steer?: ReturnType<typeof import("../../decisions/steer.ts").createSteering>;
   surfaceDebugFooter?: boolean;
 }
 
@@ -222,34 +209,20 @@ export interface SurfaceContextPuller {
   searchLive?(source: string, query: SurfaceContextQuery): Promise<SurfaceContextResult | null>;
 }
 
-interface SurfaceSearchStore {
-  search(query: SurfaceSearchQuery): Promise<SurfaceSearchStoreHit[]>;
-}
-interface SurfaceSearchQuery {
-  surface: string;
-  container: string;
-  query: string;
-  limit: number;
-}
-interface SurfaceSearchStoreHit {
-  ref?: string;
-  author?: string;
-  when?: string;
-  snippet: string;
-}
-
 export interface Orchestrator {
   handleTurn(input: OrchestratorInput): Promise<TurnResult>;
   screenSecuritySteer(input: {
+    tenant: Tenant;
     payload: string;
     actor: Principal;
     conversation: Conversation;
     sessionId?: string;
     verifiedSwarm?: boolean;
   }): Promise<"allow" | "block" | "unscreened">;
-  regenerateTitle(
-    sessionId: string,
-    principalId: string,
-    participantIds?: readonly string[],
-  ): Promise<{ title: string | null } | null>;
+  regenerateTitle(sessionId: string, principalId: string): Promise<{ title: string | null } | null>;
+  suggestNextPrompt(tenant: Tenant, sessionId: string, principalId: string): Promise<NextPromptSuggestion | null>;
+}
+
+interface NextPromptSuggestion {
+  suggestion: string | null;
 }

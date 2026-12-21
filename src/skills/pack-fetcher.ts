@@ -5,17 +5,25 @@ import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
-import { credentialRequestHeaders, type CredentialInjection } from "../credentials/keychain.ts";
+import { credentialRequestHeaders, type CredentialInjection } from "../credentials/credential-injection.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
-import { commitShaPrefixSchema } from "../util/ids.ts";
 import { isPrivateNetworkIp } from "../util/network.ts";
-import { isProbablyBinary } from "./seed.ts";
+import { isProbablyBinary } from "../../cli/src/deployment-files.ts";
 import type { FetchedRepo, RepoFile } from "./ingest.ts";
-import type { SkillPack } from "./skill-pack-store.ts";
+import type { PackKind, SkillPack } from "./skill-pack-store.ts";
 
 export interface SkillPackFetcher {
   fetch(pack: SkillPack): Promise<FetchedRepo>;
   resolveRef(pack: SkillPack): Promise<string>;
+}
+
+export const PACK_LIMITS = { maxFiles: 5000, maxTotalBytes: 32 * 1024 * 1024 } as const;
+
+export function packFetcherByKind(fetchers: Record<PackKind, SkillPackFetcher>): SkillPackFetcher {
+  return {
+    fetch: (pack) => fetchers[pack.kind].fetch(pack),
+    resolveRef: (pack) => fetchers[pack.kind].resolveRef(pack),
+  };
 }
 
 export interface GitFetcherOptions {
@@ -140,6 +148,7 @@ export async function resolvePackAuth(
   return undefined;
 }
 
+const SHA_PREFIX_RE = /^[0-9a-f]{7,40}$/;
 const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 
 const execFileP = promisify(execFile);
@@ -153,8 +162,8 @@ function scrub(s: string, auth: GitAuth | undefined): string {
 export function createGitFetcher(opts: GitFetcherOptions = {}): SkillPackFetcher {
   const gitBin = opts.gitBin ?? "git";
   const timeoutMs = opts.timeoutMs ?? 60_000;
-  const maxFiles = opts.maxFiles ?? 5000;
-  const maxTotalBytes = opts.maxTotalBytes ?? 32 * 1024 * 1024;
+  const maxFiles = opts.maxFiles ?? PACK_LIMITS.maxFiles;
+  const maxTotalBytes = opts.maxTotalBytes ?? PACK_LIMITS.maxTotalBytes;
   const allowLocalRepos = opts.allowLocalRepos === true;
   const lookup =
     opts.lookup ??
@@ -250,8 +259,7 @@ export function createGitFetcher(opts: GitFetcherOptions = {}): SkillPackFetcher
   return {
     async fetch(pack) {
       const ref = (pack.ref ?? "").trim();
-      if (ref && !commitShaPrefixSchema.safeParse(ref).success && !BRANCH_RE.test(ref))
-        throw new Error(`invalid skill pack ref: ${ref}`);
+      if (ref && !SHA_PREFIX_RE.test(ref) && !BRANCH_RE.test(ref)) throw new Error(`invalid skill pack ref: ${ref}`);
       const repo = await validateRepoUrl(pack.url, allowLocalRepos, lookup);
       const auth = opts.resolveAuth ? await opts.resolveAuth(pack) : undefined;
 
@@ -270,11 +278,10 @@ export function createGitFetcher(opts: GitFetcherOptions = {}): SkillPackFetcher
 
     async resolveRef(pack) {
       const ref = (pack.ref ?? "").trim();
-      if (ref && !commitShaPrefixSchema.safeParse(ref).success && !BRANCH_RE.test(ref))
-        throw new Error(`invalid skill pack ref: ${ref}`);
+      if (ref && !SHA_PREFIX_RE.test(ref) && !BRANCH_RE.test(ref)) throw new Error(`invalid skill pack ref: ${ref}`);
       const repo = await validateRepoUrl(pack.url, allowLocalRepos, lookup);
       const auth = opts.resolveAuth ? await opts.resolveAuth(pack) : undefined;
-      const target = ref && BRANCH_RE.test(ref) && !commitShaPrefixSchema.safeParse(ref).success ? ref : "HEAD";
+      const target = ref && BRANCH_RE.test(ref) && !SHA_PREFIX_RE.test(ref) ? ref : "HEAD";
       const work = await mkdtemp(join(tmpdir(), "qm-skill-ref-"));
       try {
         const out = await git(["ls-remote", repo.url, target], work, auth, repo.gitConfig);
@@ -284,8 +291,7 @@ export function createGitFetcher(opts: GitFetcherOptions = {}): SkillPackFetcher
             .map((l) => l.trim())
             .filter(Boolean)[0]
             ?.split(/\s+/)[0] ?? "";
-        if (!commitShaPrefixSchema.safeParse(sha).success)
-          throw new Error(`could not resolve ref "${target}" for skill pack`);
+        if (!SHA_PREFIX_RE.test(sha)) throw new Error(`could not resolve ref "${target}" for skill pack`);
         return sha;
       } finally {
         await rm(work, { recursive: true, force: true }).catch(swallowAs("skill pack: remove temp clone", undefined));

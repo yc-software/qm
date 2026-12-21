@@ -2,6 +2,7 @@ import type { ConnectorTokenStore, OAuthTokenStatus } from "./keychain.ts";
 import {
   ACCOUNT_TYPES,
   oauthProviderEntries,
+  publicOAuthClientsReady,
   PROVIDERS,
   type OAuthClientResolver,
   type OAuthProviderConfig,
@@ -21,7 +22,8 @@ export async function providerTokenStatuses(
   tokens: ConnectorTokenStore,
   principalId: string,
 ): Promise<Array<{ name: string; provider: OAuthProviderConfig; hosts: HostTokenStatus[] }>> {
-  const all = await Promise.all(
+  await publicOAuthClientsReady();
+  return Promise.all(
     oauthProviderEntries().map(async ([name, provider]) => {
       const hosts = await Promise.all(
         provider.hosts.map(async (host) => {
@@ -34,7 +36,6 @@ export async function providerTokenStatuses(
       return { name, provider, hosts };
     }),
   );
-  return all.filter(({ provider, hosts }) => !provider.mcpLabel || hosts.some((h) => h.connected));
 }
 
 export async function configuredConnectorProviders(resolveClient: OAuthClientResolver): Promise<string[]> {

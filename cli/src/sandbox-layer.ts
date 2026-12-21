@@ -1,107 +1,12 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { JUNK_FILE, deploymentLayerBundle } from "./deployment-layer.ts";
+import { isDeploymentJunkFile } from "./deployment-files.ts";
+import { deploymentLayerBundle } from "./deployment-layer.ts";
+import { parseSkillFrontmatter, type SkillFrontmatter } from "./frontmatter.ts";
 import { errMessage } from "./log.ts";
 import { parseToolDescriptor, type ToolDescriptor } from "./tool-descriptor.ts";
 
 const nested = (a: string, b: string): boolean => a.startsWith(`${b}/`);
-
-export interface SkillFrontmatter {
-  name: string;
-  description: string;
-  requiredCapabilities?: string[];
-}
-
-function stripSkillQuotes(value: string): string {
-  const trimmed = value.trim();
-  if (
-    trimmed.length >= 2 &&
-    ((trimmed[0] === '"' && trimmed.at(-1) === '"') || (trimmed[0] === "'" && trimmed.at(-1) === "'"))
-  ) {
-    return trimmed.slice(1, -1);
-  }
-  return trimmed;
-}
-
-function skillIndent(line: string): number {
-  let indent = 0;
-  while (indent < line.length && (line[indent] === " " || line[indent] === "\t")) indent++;
-  return indent;
-}
-
-export function parseSkillFrontmatter(md: string, sourcePath: string): SkillFrontmatter {
-  const source = md.startsWith("\uFEFF") ? md.slice(1) : md;
-  const opening = /^---\r?\n/.exec(source);
-  const closing = opening ? /\r?\n---/.exec(source.slice(opening[0].length)) : null;
-  if (!opening || !closing) throw new Error(`${sourcePath}: missing YAML frontmatter (a leading --- … --- block)`);
-  const contentStart = opening[0].length;
-  const contentEnd = contentStart + closing.index;
-  const body = source.slice(contentEnd + closing[0].length).replace(/^\s+/, "");
-  if (!body.trim()) throw new Error(`${sourcePath}: skill requires a body below the frontmatter`);
-
-  const fields: Record<string, unknown> = {};
-  const lines = source.slice(contentStart, contentEnd).split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (!line.trim() || line.trimStart().startsWith("#")) continue;
-    const kv = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
-    if (!kv) continue;
-    const key = kv[1]!;
-    const rest = kv[2] ?? "";
-    if (rest === ">" || rest === "|" || rest === ">-" || rest === "|-") {
-      const literal = rest[0] === "|";
-      const baseIndent = skillIndent(line);
-      const collected: string[] = [];
-      while (i + 1 < lines.length) {
-        const next = lines[i + 1]!;
-        if (next.trim() && skillIndent(next) <= baseIndent) break;
-        collected.push(next.trim() ? next.slice(Math.min(skillIndent(next), baseIndent + 2)) : "");
-        i++;
-      }
-      fields[key] = (literal ? collected.join("\n") : collected.join(" ").replace(/\s+/g, " ")).trim();
-      continue;
-    }
-    if (rest) {
-      fields[key] =
-        rest.startsWith("[") && rest.endsWith("]")
-          ? rest.slice(1, -1).split(",").map(stripSkillQuotes).filter(Boolean)
-          : stripSkillQuotes(rest);
-      continue;
-    }
-    const baseIndent = skillIndent(line);
-    const items: string[] = [];
-    while (i + 1 < lines.length) {
-      const next = lines[i + 1]!;
-      if (!next.trim() || skillIndent(next) <= baseIndent) break;
-      const item = /^\s*-\s+(.*)$/.exec(next);
-      if (!item) break;
-      items.push(stripSkillQuotes(item[1]!));
-      i++;
-    }
-    fields[key] = items;
-  }
-
-  const name = fields["name"];
-  const description = fields["description"];
-  const requiredCapabilities = fields["requiredCapabilities"] ?? [];
-  if (typeof name !== "string" || !name.trim()) throw new Error(`${sourcePath}: frontmatter is missing "name"`);
-  if (!/^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,126}[A-Za-z0-9_-])?$/.test(name)) {
-    throw new Error(
-      `${sourcePath}: skill name must be 1-128 ASCII letters, digits, dots, underscores, or hyphens; it must start with a letter or digit and cannot end with a dot`,
-    );
-  }
-  if (typeof description !== "string" || !description.trim())
-    throw new Error(`${sourcePath}: frontmatter is missing "description"`);
-  if (
-    !Array.isArray(requiredCapabilities) ||
-    requiredCapabilities.some((capability) => typeof capability !== "string")
-  ) {
-    throw new Error(`${sourcePath}: frontmatter "requiredCapabilities" must be a YAML list`);
-  }
-  const out: SkillFrontmatter = { name, description };
-  if (requiredCapabilities.length) out.requiredCapabilities = requiredCapabilities as string[];
-  return out;
-}
 
 interface ToolEntry {
   dir: string;
@@ -137,7 +42,7 @@ const isFile = (p: string): boolean => {
 const subdirs = (dir: string): string[] => {
   if (!existsSync(dir)) return [];
   return readdirSync(dir, { withFileTypes: true })
-    .filter((e) => e.isDirectory())
+    .filter((e) => e.isDirectory() && !isDeploymentJunkFile(e.name))
     .map((e) => e.name)
     .sort();
 };
@@ -234,13 +139,14 @@ export function validateSandboxLayer(sandboxDir: string): SandboxValidation {
   const skillsDir = join(sandboxDir, "skills");
   if (existsSync(skillsDir)) {
     for (const entry of readdirSync(skillsDir, { withFileTypes: true })) {
-      if (!entry.isDirectory() && !JUNK_FILE.test(entry.name)) {
+      if (!entry.isDirectory() && !isDeploymentJunkFile(entry.name)) {
         out.errors.push(
           `skills/${entry.name} is not a skill directory; the core only accepts skills/<id>/<file> paths`,
         );
       }
     }
   }
+  const skillPaths = new Map<string, string[]>();
   for (const name of subdirs(skillsDir)) {
     const skillPath = join(skillsDir, name, "SKILL.md");
     if (!existsSync(skillPath)) {
@@ -248,10 +154,21 @@ export function validateSandboxLayer(sandboxDir: string): SandboxValidation {
       continue;
     }
     try {
-      const frontmatter = parseSkillFrontmatter(readFileSync(skillPath, "utf8"), `skills/${name}/SKILL.md`);
+      const relPath = `skills/${name}/SKILL.md`;
+      const frontmatter = parseSkillFrontmatter(readFileSync(skillPath, "utf8"), relPath);
       out.skills.push({ dir: name, skillPath, frontmatter });
+      const paths = skillPaths.get(frontmatter.name) ?? [];
+      paths.push(relPath);
+      skillPaths.set(frontmatter.name, paths);
     } catch (e) {
       out.errors.push(errMessage(e));
+    }
+  }
+  for (const [skillName, paths] of skillPaths) {
+    if (paths.length > 1) {
+      out.errors.push(
+        `duplicate skill name "${skillName}" in ${paths.join(", ")} — give each skill a distinct "name" in SKILL.md, then run \`qm check\``,
+      );
     }
   }
 

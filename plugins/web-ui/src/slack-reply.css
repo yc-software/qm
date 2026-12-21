@@ -6,9 +6,39 @@ qm-slack-reply {
   width: min(var(--content-w), 100%);
   box-sizing: border-box;
   margin: 0 auto;
-  padding: 12px var(--composer-inset) 20px;
+  padding: 12px var(--composer-inset) max(20px, calc(10px + env(safe-area-inset-bottom)));
+}
+@container chat (max-width: 860px) {
+  .slack-reply-box {
+    padding-inline: 8px;
+  }
+}
+.slack-reply-box:has(> .embedded-composer) {
+  width: auto;
+  padding: 22px 0 0;
 }
 .slack-reply-box .welcome-slack {
   max-width: none;
   margin-bottom: 0;
+}
+.composer-slack-hint {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 0 8px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.composer-slack-hint > .slack-mark {
+  flex: none;
+}
+.composer-slack-hint > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

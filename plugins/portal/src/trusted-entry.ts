@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
+import { verifiedEmail, type ExternalOrg } from "./tenant-choice.ts";
 import { buildAuthorizeUrl, exchangeCode, fetchUserinfo, pkcePair, verifyIdToken, type OidcConfig } from "./oidc.ts";
-import { deriveKey, openTmp, randomToken, safeEqual, seal, type TmpClaims } from "./session.ts";
+import { safeEqual, seal } from "../../chassis/src/sealed.ts";
+import { deriveKey, openTmp, randomToken, type TmpClaims } from "./session.ts";
 
 export function trustedEntryConfig(env: NodeJS.ProcessEnv, publicUrl: string): OidcConfig | null {
   const raw = env.PORTAL_TRUSTED_OIDC;
@@ -39,6 +41,27 @@ export function trustedEntryConfig(env: NodeJS.ProcessEnv, publicUrl: string): O
   };
 }
 
+function orgText(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function trustedOrgs(...sources: Record<string, unknown>[]): ExternalOrg[] {
+  const raw = (sources.map((source) => source.orgs).find(Array.isArray) as unknown[] | undefined) ?? [];
+  const orgs = new Map<string, ExternalOrg>();
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const { id, name } = entry as Record<string, unknown>;
+    const org = { id: orgText(id), name: orgText(name) };
+    if (!org.id || !org.name || orgs.has(org.id)) continue;
+    orgs.set(org.id, { id: org.id, name: org.name });
+  }
+  if (orgs.size < raw.length)
+    console.warn(
+      `[portal] trusted orgs claim: kept ${orgs.size} of ${raw.length} entries (need a unique id and a name)`,
+    );
+  return [...orgs.values()];
+}
+
 export function trustedPrincipal(issuer: string, sub: string): string {
   if (!sub || sub.length > 255) throw new Error("Invalid trusted subject");
   return `oidc:${createHash("sha256").update(issuer).digest("hex")}:${Buffer.from(sub).toString("base64url")}`;
@@ -75,8 +98,10 @@ export function createTrustedEntry(
       const tmp = openTmp(cookie, key, Date.now());
       const state = url.searchParams.get("state");
       const code = url.searchParams.get("code");
-      if (url.searchParams.has("error") || !tmp || !state || !code || !safeEqual(state, tmp.state))
-        throw new Error("Invalid trusted login state");
+      if (url.searchParams.has("error"))
+        throw new Error(`Trusted provider returned ${url.searchParams.get("error")?.slice(0, 100) ?? ""}`);
+      if (!tmp) throw new Error("Trusted login cookie missing or expired");
+      if (!state || !code || !safeEqual(state, tmp.state)) throw new Error("Invalid trusted login state");
       if (!(await claim(`trusted-entry:${tmp.state}`, tmp.exp * 1000))) throw new Error("Trusted login already used");
       const { accessToken, idToken } = await exchangeCode(cfg, { code, codeVerifier: tmp.pkceVerifier }, fetchImpl);
       const claims = await verifyIdToken(cfg, idToken, tmp.nonce, fetchImpl);
@@ -87,7 +112,10 @@ export function createTrustedEntry(
         subject: claims.sub,
         sub: trustedPrincipal(cfg.issuer, claims.sub),
         name: typeof info.name === "string" ? info.name.trim().slice(0, 200) : "",
+        email: verifiedEmail(info),
+        orgs: trustedOrgs(info, claims),
         returnTo: tmp.returnTo,
+        freshAuth: typeof claims.auth_time === "number" && claims.auth_time >= tmp.iat,
       };
     },
   };

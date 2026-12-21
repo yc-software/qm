@@ -1,3 +1,4 @@
+import { testTenant } from "./support/test-tenant.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -7,18 +8,20 @@ import { createToolContext, type ToolContextDeps } from "../src/tools/primitives
 import { createDeployStore, type DeployStore } from "../src/deploy/deploy-store.ts";
 import { createDeployService, type DeployService } from "../src/deploy/deploy-service.ts";
 import { createAclStore, type AclStore } from "../src/acl/acl-store.ts";
-import { createMemoryConfigStore, type ScopedConfigStore } from "../src/resolution/config-store.ts";
+import { type ScopedConfigStore } from "../src/resolution/config-store.ts";
 import type { Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
 import { scopeId, type ConversationKind, type Principal } from "../src/types.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
+import { testConfigStore, testDeployBackings, testDatabaseUrl } from "./support/test-database.ts";
+import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 
 const ORG = "default-org";
 const orgScope = scopeId("org", ORG);
 const internal = (id: string): Principal => ({ id, type: "internal" });
 
 function svc() {
-  const deployStore: DeployStore = createDeployStore();
-  const acl: AclStore = createAclStore();
+  const deployStore: DeployStore = createDeployStore(testDeployBackings());
+  const acl: AclStore = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
   const deploy: DeployService = createDeployService({
     ...singleProcessDeps(),
     deployStore,
@@ -64,16 +67,14 @@ function ctxFor(
   },
 ) {
   const deps: ToolContextDeps = {
+    tenant: testTenant,
     sandbox: fileSandbox(),
     provision: async () => ({}) as SandboxHandle,
-    layers: [
-      { scopeId: orgScope, mountPath: "global", mode: "ro" },
-      { scopeId: opts.contextScope, mountPath: "", mode: "rw" },
-    ],
+    writableScopeId: opts.contextScope,
+    readOnlyScopeIds: [orgScope],
     commandPolicy: () => ({}) as never,
     authorizeCommand: () => false,
     grantedHandles: [],
-    workspace: {} as never,
     deploy,
     acl,
     createdBy: opts.actor,
@@ -106,7 +107,7 @@ const channel = (
 
 test("D1: a channel publish is owned by personal:<initiator>, channel recorded as origin", async () => {
   const { deploy, deployStore, acl } = svc();
-  const config = createMemoryConfigStore(ORG);
+  const config = testConfigStore(ORG);
   const r = await channel(deploy, acl, config, "U1", "C1", { isPrivate: false }).publish({
     entrypoint: "node server.js",
     name: "site",
@@ -119,14 +120,15 @@ test("D1: a channel publish is owned by personal:<initiator>, channel recorded a
 
 test("D1: owner always reaches their own app; canManage recognizes the owner acting from the channel", async () => {
   const { deploy, deployStore, acl } = svc();
-  const config = createMemoryConfigStore(ORG);
+  const config = testConfigStore(ORG);
   await channel(deploy, acl, config, "U1", "C1", { isPrivate: false }).publish({
     entrypoint: "node server.js",
     name: "site",
   });
   const d = (await deployStore.getByName("site"))!;
-  assert.equal((await deploy.reachDeployment("site", "U1")).status, "ok");
+  assert.equal((await deploy.reachApp("site", "U1")).status, "ok");
   const again = await channel(deploy, acl, config, "U1", "C1", { isPrivate: false }).publish({
+    expected: { id: d.id, version: d.currentVersion },
     entrypoint: "node server.js",
     name: "site",
   });
@@ -136,17 +138,23 @@ test("D1: owner always reaches their own app; canManage recognizes the owner act
 
 test("D1: a member acting in the creation channel may manage the app (recover/re-share)", async () => {
   const { deploy, deployStore, acl } = svc();
-  const config = createMemoryConfigStore(ORG);
+  const config = testConfigStore(ORG);
   await channel(deploy, acl, config, "U1", "C1", { isPrivate: false }).publish({
     entrypoint: "node server.js",
     name: "site",
   });
+  const d = (await deployStore.getByName("site"))!;
   const again = await channel(deploy, acl, config, "U2", "C1", { isPrivate: false }).publish({
+    expected: { id: d.id, version: d.currentVersion },
     entrypoint: "node server.js",
     name: "site",
   });
   assert.equal(again.version, 2, "channel co-member redeploys the app created in their channel");
-  const renamed = await channel(deploy, acl, config, "U2", "C1").publish({ renameFrom: "site", name: "site-v2" });
+  const renamed = await channel(deploy, acl, config, "U2", "C1").publish({
+    renameFrom: "site",
+    name: "site-v2",
+    expected: { id: again.id, version: again.version },
+  });
   assert.equal(renamed.name, "site-v2");
   assert.equal(
     (await deployStore.getByName("site-v2"))!.ownerScopeId,
@@ -157,7 +165,7 @@ test("D1: a member acting in the creation channel may manage the app (recover/re
 
 test("Defect-2: acting in a different channel than the one the app was created in does not confer manage", async () => {
   const { deploy, acl } = svc();
-  const config = createMemoryConfigStore(ORG);
+  const config = testConfigStore(ORG);
   await channel(deploy, acl, config, "U1", "C1", { isPrivate: false }).publish({
     entrypoint: "node server.js",
     name: "site",
@@ -178,7 +186,7 @@ test("Defect-2: acting in a different channel than the one the app was created i
 
 test("first publish grants channel read access but keeps group DMs private", async () => {
   const { deploy, acl } = svc();
-  const config = createMemoryConfigStore(ORG);
+  const config = testConfigStore(ORG);
   const cases = [
     channel(deploy, acl, config, "U1", "C1", { isPrivate: false }),
     channel(deploy, acl, config, "U1", "C2", { isPrivate: true, members: [internal("U1"), internal("U2")] }),
@@ -193,17 +201,17 @@ test("first publish grants channel read access but keeps group DMs private", asy
     const r = await ctx.publish({ entrypoint: "node server.js", name: `app-${i}` });
     assert.equal(r.audience?.kind, i < 2 ? "members" : "owner");
     assert.deepEqual(
-      await deploy.deploymentGrantees(`app-${i}`),
+      await deploy.appGrantees(`app-${i}`),
       i < 2 ? [{ scope: scopeId("channel", `C${i + 1}`), permission: "read" }] : [],
     );
-    assert.equal((await deploy.getDeployment(`app-${i}`))?.public, undefined);
-    assert.notEqual((await deploy.reachDeployment(`app-${i}`, "U2")).status, "ok");
+    assert.equal((await deploy.getApp(`app-${i}`))?.public, undefined);
+    assert.notEqual((await deploy.reachApp(`app-${i}`, "U2")).status, "ok");
   }
 });
 
 test("publish refuses visibility inputs and points to the share action", async () => {
   const { deploy, acl } = svc();
-  const config = createMemoryConfigStore(ORG);
+  const config = testConfigStore(ORG);
   const ctx = channel(deploy, acl, config, "U1", "C1", { isPrivate: false });
   for (const extra of [
     { public: true },
@@ -216,24 +224,25 @@ test("publish refuses visibility inputs and points to the share action", async (
       /apps action share/,
     );
   }
-  assert.equal(await deploy.getDeployment("site"), null);
+  assert.equal(await deploy.getApp("site"), null);
 });
 
 test("sharing after publish grants access separately", async () => {
   const { deploy, acl } = svc();
-  const config = createMemoryConfigStore(ORG);
-  await channel(deploy, acl, config, "U1", "C1", { isPrivate: false }).publish({
+  const config = testConfigStore(ORG);
+  const first = await channel(deploy, acl, config, "U1", "C1", { isPrivate: false }).publish({
     entrypoint: "node server.js",
     name: "site",
   });
-  await deploy.shareDeployment("site", scopeId("personal", "U2"), "read", { createdBy: "U1" });
-  assert.equal((await deploy.reachDeployment("site", "U2")).status, "ok");
+  await deploy.shareApp("site", scopeId("personal", "U2"), "read", { createdBy: "U1" });
+  assert.equal((await deploy.reachApp("site", "U2")).status, "ok");
   const again = await channel(deploy, acl, config, "U1", "C1", { isPrivate: false }).publish({
+    expected: { id: first.id, version: first.version },
     entrypoint: "node server.js",
     name: "site",
   });
   assert.equal(again.version, 2);
-  assert.deepEqual(await deploy.deploymentGrantees("site"), [
+  assert.deepEqual(await deploy.appGrantees("site"), [
     { scope: scopeId("channel", "C1"), permission: "read" },
     { scope: scopeId("personal", "U2"), permission: "read" },
   ]);

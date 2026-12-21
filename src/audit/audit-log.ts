@@ -1,5 +1,6 @@
 import type { ScopeId } from "../types.ts";
-import { createScopedEventSink } from "../admin/scoped-event-sink.ts";
+import { ambientTenant, boundTenant, type Tenant } from "../tenants/context.ts";
+import { reportFailure } from "../util/errors.ts";
 
 export interface AuditEvent {
   at: number;
@@ -9,50 +10,46 @@ export interface AuditEvent {
   scopeLabel: ScopeId;
   status?: string;
   detail?: string;
+  impersonatedBy?: string;
 }
 
 export interface AuditLog {
-  record(e: AuditEvent): void;
-  recordOnce?(key: string, e: AuditEvent): Promise<void>;
-  events(): Promise<readonly AuditEvent[]>;
-  tail(opts: {
-    limit: number;
-    scopeLabel?: ScopeId;
-    action?: string | readonly string[];
-    since?: number;
-    resourceContains?: string;
-  }): Promise<readonly AuditEvent[]>;
+  record(t: Tenant, e: AuditEvent): void;
+  recordMany?(t: Tenant, events: readonly AuditEvent[]): void;
+  recordOnce?(t: Tenant, key: string, e: AuditEvent): Promise<void>;
+  events(t: Tenant): Promise<readonly AuditEvent[]>;
+  tail(
+    t: Tenant,
+    opts: {
+      limit: number;
+      scopeLabel?: ScopeId;
+      action?: string | readonly string[];
+      since?: number;
+      resourceContains?: string;
+      principalId?: string;
+    },
+  ): Promise<readonly AuditEvent[]>;
 }
 
 export const SECURITY_FLAGGED = "security_posture.flagged";
 export const SECURITY_TOOL_RESULT_QUARANTINE = "security_posture.tool_result_quarantine";
 
-const MAX = 50000;
+export function recordAuditManyInBinding(
+  auditLog: Pick<AuditLog, "record" | "recordMany"> | undefined,
+  events: readonly AuditEvent[],
+): void {
+  if (!auditLog || !events.length) return;
+  if (boundTenant() === undefined) reportFailure("audit: persist event", new Error("No tenant is bound to this work"));
+  else {
+    const tenant = ambientTenant();
+    if (auditLog.recordMany) auditLog.recordMany(tenant, events);
+    else for (const e of events) auditLog.record(tenant, e);
+  }
+}
 
-export function createAuditLog(): AuditLog {
-  const sink = createScopedEventSink<AuditEvent, AuditEvent>({
-    max: MAX,
-    defaultLimit: MAX,
-    stamp: (e) => e,
-  });
-  const once = new Set<string>();
-  return {
-    record: (e) => sink.record(e),
-    async recordOnce(key, e) {
-      if (once.has(key)) return;
-      sink.record(e);
-      once.add(key);
-    },
-    events: async () => sink.all(),
-    tail: async ({ limit, scopeLabel, action, since, resourceContains }) =>
-      sink
-        .list({ limit: MAX, ...(scopeLabel ? { scopeId: scopeLabel } : {}) })
-        .filter(
-          (e) =>
-            (action === undefined || [action].flat().includes(e.action)) &&
-            (since === undefined || e.at >= since) &&
-            (resourceContains === undefined || e.resource.includes(resourceContains)),
-        )
-        .slice(0, limit),
-  };
+export function recordAuditInBinding(
+  auditLog: Pick<AuditLog, "record" | "recordMany"> | undefined,
+  e: AuditEvent,
+): void {
+  recordAuditManyInBinding(auditLog, [e]);
 }

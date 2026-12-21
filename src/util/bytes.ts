@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { swallowAs } from "./errors.ts";
 
 export type ByteSource = Uint8Array | AsyncIterable<Uint8Array>;
 
@@ -33,4 +34,27 @@ export async function collectBytes(
     chunks.push(buf);
   }
   return { data: Buffer.concat(chunks), sizeBytes: size, sha256: hash.digest("hex") };
+}
+
+export function boundedResponse(response: Response, maxBytes: number, tooLarge: () => Error): Response {
+  if (Number(response.headers.get("content-length")) > maxBytes) {
+    void response.body?.cancel().catch(swallowAs("bounded response cancel", undefined));
+    throw tooLarge();
+  }
+  if (!response.body) return response;
+  let size = 0;
+  const body = response.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        size += chunk.byteLength;
+        if (size > maxBytes) controller.error(tooLarge());
+        else controller.enqueue(chunk);
+      },
+    }),
+  );
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
+
+export async function readBoundedText(response: Response, maxBytes: number, tooLarge: () => Error): Promise<string> {
+  return boundedResponse(response, maxBytes, tooLarge).text();
 }

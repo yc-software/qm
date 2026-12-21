@@ -1,7 +1,7 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import type { ConnectorTokenSource } from "./sources/adapter.ts";
-import { conversationEvent, type IngressEntry } from "./ingress.ts";
-import { GmailApiError, gmailApi } from "../connectors/gmail-api.ts";
+import { conversationChanged, type IngressEntry } from "./ingress.ts";
+import { GmailApiError, gmailApi, gmailHeader, type GmailMessage } from "../connectors/gmail-api.ts";
 
 export interface GmailPushConfig {
   topic: string;
@@ -29,15 +29,6 @@ export async function verifyGmailPush(authorization: string | undefined, config:
   } catch {
     return false;
   }
-}
-
-interface GmailMessage {
-  id: string;
-  threadId: string;
-  internalDate: string;
-  snippet?: string;
-  labelIds?: string[];
-  payload?: { headers?: Array<{ name: string; value: string }> };
 }
 
 export function createGmailPushClient(tokens: ConnectorTokenSource, config: GmailPushConfig, fetchImpl = fetch) {
@@ -83,17 +74,11 @@ export function createGmailPushClient(tokens: ConnectorTokenSource, config: Gmai
           }
           const sent = message.labelIds?.includes("SENT") === true;
           if (!sent && !message.labelIds?.includes("INBOX")) continue;
-          const headers = message.payload?.headers ?? [];
-          const header = (name: string) => headers.find((entry) => entry.name.toLowerCase() === name)?.value;
+          const header = (name: string) => gmailHeader(message.payload, name);
           const at = Number(message.internalDate);
           if (!message.threadId || !Number.isFinite(at)) throw new Error("Gmail returned invalid message metadata");
           if (sent) {
-            await ingest([
-              conversationEvent(
-                { loopId, sourceKey: message.threadId, source: "gmail" },
-                { author: "owner", at, ...(message.snippet ? { text: message.snippet } : {}) },
-              ),
-            ]);
+            await ingest([conversationChanged({ loopId, sourceKey: message.threadId, source: "gmail" }, at)]);
             continue;
           }
           await ingest([
@@ -104,7 +89,6 @@ export function createGmailPushClient(tokens: ConnectorTokenSource, config: Gmai
               summary: message.snippet ?? "New email",
               sourceAt: at,
               sourcePayload: {
-                source: "gmail",
                 title: header("subject") ?? "(No subject)",
                 from: header("from") ?? cursor.email,
                 snippet: message.snippet ?? "New email",

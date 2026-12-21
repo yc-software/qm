@@ -1,13 +1,13 @@
-import type { Loop, LoopItem, LoopOutput } from "../types.ts";
-import type { LoopItemLedger } from "./item-ledger.ts";
+import type { Loop, LoopItem, LoopOutput, ShipGrant } from "./types.ts";
+import { queuedItems, type LoopItemLedger } from "./item-ledger.ts";
 import { unresolvedOutput, type CaptureOutputInput, type LoopOutputStore } from "./output-store.ts";
 import type { FireOutcome, LoopStore } from "./loop-store.ts";
 import { isRunnable } from "./loop-store.ts";
 import { decideShip, outputCandidate, undeclaredShipActions } from "./ship-gate.ts";
 import type { SuccessVerdict } from "./success-evaluation.ts";
-import type { ShipGrant } from "../types.ts";
 import { workOrder } from "./triage.ts";
 import { isTransientFailure } from "../core/turn-error.ts";
+import { errMessage, errText } from "../util/errors.ts";
 
 export interface IntakeCandidate {
   sourceKey: string;
@@ -49,7 +49,14 @@ export interface FireSummary {
 
 export const DEFAULT_MAX_ATTEMPTS = 3;
 
-export class DuplicateLoopFireError extends Error {}
+export class DuplicateLoopFireError extends Error {
+  readonly inFlight: boolean;
+
+  constructor(message: string, inFlight = false) {
+    super(message);
+    this.inFlight = inFlight;
+  }
+}
 
 function emptySummary(loop: Loop, ran: boolean): FireSummary {
   return {
@@ -67,9 +74,10 @@ function emptySummary(loop: Loop, ran: boolean): FireSummary {
   };
 }
 
-function recordFailure(summary: FireSummary, label: string, error: unknown): void {
-  summary.failures.push(`${label}: ${error instanceof Error ? error.message : String(error)}`);
-  if (!isTransientFailure(error)) summary.persistentFailures += 1;
+function recordFailure(summary: FireSummary, label: string, error: unknown, parked = false): void {
+  console.error("%s", `[loops] ${summary.loopId} ${label} failed:`, errMessage(error));
+  summary.failures.push(`${label}: ${errText(error)}`);
+  if (parked || !isTransientFailure(error)) summary.persistentFailures += 1;
 }
 
 export function fireOutcome(summary: FireSummary): FireOutcome {
@@ -146,12 +154,14 @@ export async function runLoopFire(
     recordFailure(summary, "intake", error);
   }
 
-  await effects.triage?.(loop);
+  try {
+    await effects.triage?.(loop);
+  } catch (error) {
+    recordFailure(summary, "triage", error);
+  }
 
-  const queued = workOrder(loop, await stores.items.queued(loop.id), await stores.items.byLoop(loop.id)).slice(
-    0,
-    loop.caps?.maxItemsPerFire,
-  );
+  const items = await stores.items.byLoop(loop.id);
+  const queued = workOrder(loop, queuedItems(items), items).slice(0, loop.caps?.maxItemsPerFire);
   const batch = loop.throttle ? queued.slice(0, Math.max(1, Math.floor(queued.length / 2))) : queued;
   const remaining = batch.values();
   let capped = false;
@@ -187,6 +197,7 @@ export async function runLoopFire(
         let autoShippedCount = 0;
         let autoOutputCount = 0;
         let openedOutputs = 0;
+        let shipStarted = false;
         try {
           const { runId } = await effects.work({
             loop,
@@ -262,6 +273,7 @@ export async function runLoopFire(
             if (decideShip(loop, outputCandidate(output), grants).outcome !== "auto") continue;
             const currentLoop = effects.authorizeAutoShip ? await effects.authorizeAutoShip(output) : loop;
             if (!currentLoop) continue;
+            shipStarted = true;
             const shipped = await effects.ship({ loop: currentLoop, output });
             if (shipped?.state === "shipped") {
               autoShippedCount += 1;
@@ -275,18 +287,20 @@ export async function runLoopFire(
             summary.ready.push(item.id);
           }
         } catch (error) {
-          if (autoShippedCount === 0) openedOutputs = 0;
-          const reason = error instanceof Error ? error.message : String(error);
-          recordFailure(summary, item.sourceKey, error);
-          if (autoShippedCount > 0) {
-            const partialReason = `partial auto-ship: ${autoShippedCount} of ${autoOutputCount} actions completed before failure — needs human review`;
-            await stores.items.park(item.id, partialReason);
+          if (!shipStarted) openedOutputs = 0;
+          const reason = errText(error);
+          const exhausted = item.attempts >= effectiveMaxAttempts;
+          recordFailure(summary, item.sourceKey, error, shipStarted || exhausted);
+          if (shipStarted) {
+            await stores.items.park(
+              item.id,
+              `auto-ship stopped with ${autoShippedCount} of ${autoOutputCount} actions shipped: ${reason} — needs human review`,
+            );
             summary.parked.push(item.id);
             continue;
           }
           const latestRunId = (await stores.items.get(item.id))?.runIds.at(-1);
           if (latestRunId) await stores.outputs.supersedeAttempt(item.id, latestRunId);
-          const exhausted = item.attempts >= effectiveMaxAttempts;
           if (exhausted) {
             await stores.items.park(item.id, reason, claimToken);
             summary.parked.push(item.id);

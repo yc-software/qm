@@ -1,16 +1,23 @@
+import { THINKING_STEP } from "../../plugins/chassis/src/still-working.ts";
 import { SLACK_STATUS_TASK_PREFIX } from "./message-gating.ts";
+import { botIdentityArgs } from "./delivery.ts";
+import { slackSectionBlocks } from "./mrkdwn.ts";
 import { randomUUID } from "node:crypto";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { LeaderLease } from "../persistence/leader-lease.ts";
-import type { FeatureFlagStore } from "../feature-flags.ts";
-import { isTerminal, leaseLapsed, type RunStore } from "../runs/run-store.ts";
-import type { ProcessRegistry } from "../processes/process-registry.ts";
-import type { SessionStore } from "../sessions/session-store.ts";
-import type { MonitorStore } from "../monitors/monitor-store.ts";
-import { conversationScope } from "../resolution/resolution-service.ts";
+import type { RunStore } from "../runs/run-store.ts";
+import type { SessionWork, SessionWorkReader } from "../sessions/session-work.ts";
+import type { WornPersona } from "../types.ts";
 import { conversationWebUrl } from "../util/conversation-links.ts";
 import { createKeyedQueue, sleep } from "../util/async.ts";
 import { swallowAs } from "../util/errors.ts";
+
+export interface SlackStatusHost {
+  ts: string;
+  at: number;
+  text: string;
+  blocks?: Record<string, unknown>[];
+}
 
 export interface SlackSessionStatusState {
   writer?: string;
@@ -22,34 +29,32 @@ export interface SlackSessionStatusState {
   cardId?: string;
   cardTs?: string;
   cardContent?: string;
-  followUrl?: string;
+  host?: SlackStatusHost;
 }
 
 interface StatusClient {
   apiCall(method: string, args: Record<string, unknown>): Promise<unknown>;
+  personaId?: string;
 }
 
 export interface SlackStatusActivity {
-  sessions?: Pick<SessionStore, "getByThread">;
-  processes?: Pick<ProcessRegistry, "liveByScope">;
-  monitors?: Pick<MonitorStore, "ownedBy">;
-  publicWebUrl?: string;
+  work?: Pick<SessionWorkReader, "of">;
+  chatWebUrl?: string;
+  persona?(runId: string): WornPersona | null;
 }
 
 export function createSlackSessionStatus(
   store: DurableMap<SlackSessionStatusState>,
   lease: LeaderLease,
-  runs: Pick<RunStore, "get" | "inFlightForThread">,
-  flags: Pick<FeatureFlagStore, "enabled">,
+  runs: Pick<RunStore, "get">,
   now = Date.now,
   activity: SlackStatusActivity = {},
 ) {
-  if (!store.update || !store.deleteIf) throw new Error("Slack status requires atomic durable updates");
   const update = store.update.bind(store);
   const deleteIf = store.deleteIf.bind(store);
   const queue = createKeyedQueue<string>();
   const key = (account: string, channel: string, threadTs: string) => JSON.stringify([account, channel, threadTs]);
-  async function sync(client: StatusClient, id: string, next?: SlackSessionStatusState) {
+  async function sync(client: StatusClient, id: string, next?: SlackSessionStatusState, released?: string) {
     await queue(id, async () => {
       for (let attempt = 0; attempt < 300; attempt++) {
         const applied = await lease.hold(`slack:session-status:${id}`, async (lost) => {
@@ -59,22 +64,36 @@ export function createSlackSessionStatus(
           });
           const writer = randomUUID();
           const anchor = await runs.get((next ?? (await store.get(id)))?.anchorRunId ?? "");
-          const scope = anchor && conversationScope(anchor.request.conversation, anchor.request.actor.id);
-          const optedIn = !!scope && (await flags.enabled("slack_loading_indicator", scope));
-          if (
-            next &&
-            (!optedIn ||
-              !anchor?.deliveryState?.replying ||
-              anchor.request.privateSessionMessage ||
-              isTerminal(anchor.status))
-          )
-            return true;
+          const replying = !!next?.host || !!anchor?.deliveryState?.replying;
+          if (next && (!replying || anchor?.request.privateSessionMessage)) return true;
           if (leaseLost) return true;
           if (next) await store.putIfAbsent(id, { ...next, writer });
           if (leaseLost) {
             await deleteIf(id, (row) => row.writer === writer && !row.cardTs);
             return true;
           }
+          let current = await store.get(id);
+          if (!current || leaseLost) return true;
+          const posted = next?.host && next.host.ts !== current.host?.ts ? next.host : undefined;
+          if (posted || (released && [current.cardTs, current.host?.ts].includes(released))) {
+            if (posted) await erase(client, current);
+            const cleared = { host: posted, cardTs: undefined, cardContent: undefined, cardId: randomUUID() };
+            current = await update(id, (row) => ({ ...row, ...cleared }));
+            if (!current || leaseLost) return true;
+          }
+          const work = anchor ? await activity.work?.of(anchor.sessionId, "slack") : undefined;
+          if (work?.delivering) return true;
+          const startedAt = current.startedAt ?? now();
+          const cardId = current.cardId ?? randomUUID();
+          const elapsed = now() - startedAt;
+          const followUrl = work?.sessionId ? conversationWebUrl(activity.chatWebUrl, work.sessionId) : undefined;
+          const card = renderCard(work, { cardId, elapsed, followUrl });
+          const blocks = current.host ? [...hostBlocks(current.host), ...card.blocks] : card.blocks;
+          const quiet = now() - (current.host?.at ?? startedAt);
+          const ongoing = !!work?.busy;
+          const content = JSON.stringify(blocks);
+          const post = current.cardContent !== content && (!!current.cardTs || (ongoing && quiet >= SHOW_AFTER_MS));
+          if (!next && ongoing && !post && current.startedAt && current.cardId) return true;
           let state = await update(id, (row) =>
             leaseLost ? row : { ...row, writer, ...(next ? { anchorRunId: next.anchorRunId } : {}) },
           );
@@ -85,68 +104,20 @@ export function createSlackSessionStatus(
             state = saved;
             return true;
           };
-          const active =
-            optedIn && anchor
-              ? (await runs.inFlightForThread(anchor.sessionId)).filter(
-                  (run) => run.deliveryState?.replying && !run.request.privateSessionMessage,
-                )
-              : [];
-          const processing = active.some((run) => run.status === "running" && !leaseLapsed(run, now()));
-          const threadRef = anchor?.request.conversation.threadRef;
-          const jobs =
-            optedIn && threadRef
-              ? ((await activity.processes?.liveByScope(scope!, now())) ?? []).filter(
-                  (job) => job.kind === "background" && job.sessionRef === threadRef,
-                )
-              : [];
-          const monitors =
-            optedIn && threadRef
-              ? ((await activity.monitors?.ownedBy(scope!)) ?? []).filter(
-                  (monitor) => monitor.enabled && monitor.threadRef === threadRef && monitor.expiresAt > now(),
-                )
-              : [];
-          const ongoing = active.length > 0 || jobs.length > 0 || monitors.length > 0;
-          let title = "No active work";
-          if (processing) title = "Working";
-          else if (active.length) title = "Waiting to resume";
-          else if (monitors.length) title = "Monitoring";
-          else if (jobs.length) title = "Background work";
-          state = {
-            ...state,
-            startedAt: state.startedAt ?? now(),
-            cardId: state.cardId ?? randomUUID(),
-          };
-          if (now() - state.startedAt! > 5 * 60_000 && anchor?.sessionId) {
-            const session = await activity.sessions?.getByThread(anchor.sessionId);
-            if (session) state.followUrl = conversationWebUrl(activity.publicWebUrl, session.id);
-          }
-          if (leaseLost) return true;
-          if (!(await persist(state))) return true;
-          const blocks: Record<string, unknown>[] = [
-            {
-              type: "task_card",
-              task_id: `${SLACK_STATUS_TASK_PREFIX}${state.cardId}`,
-              title,
-              status: ongoing ? "in_progress" : "complete",
-            },
-          ];
-          if (state.followUrl)
-            blocks.push({
-              type: "context",
-              elements: [{ type: "mrkdwn", text: `<${state.followUrl}|Follow via QM Web>` }],
-            });
-          const content = JSON.stringify(blocks);
+          if (!(await persist({ startedAt, cardId }))) return true;
           try {
-            if (state.cardContent !== content && (state.cardTs || optedIn)) {
-              const result = (await client.apiCall(state.cardTs ? "chat.update" : "chat.postMessage", {
+            if (post && ongoing) {
+              const target = state.cardTs ?? state.host?.ts;
+              const identity = botIdentityArgs(activity.persona?.(state.anchorRunId) ?? undefined, client.personaId);
+              const result = (await client.apiCall(target ? "chat.update" : "chat.postMessage", {
                 channel: state.channel,
-                ...(state.cardTs ? { ts: state.cardTs } : { thread_ts: state.threadTs, client_msg_id: state.cardId }),
-                text: title,
+                ...(target ? { ts: target } : { thread_ts: state.threadTs, client_msg_id: state.cardId, ...identity }),
+                text: state.host?.text ?? card.headline,
                 blocks,
                 unfurl_links: false,
                 unfurl_media: false,
               })) as { ts?: string };
-              const cardTs = state.cardTs ?? result.ts;
+              const cardTs = target ?? result.ts;
               if (!cardTs) throw new Error("Slack task card response missing timestamp");
               if (leaseLost) {
                 await update(id, (row) => (row.cardId === state!.cardId && !row.cardTs ? { ...row, cardTs } : row));
@@ -155,7 +126,10 @@ export function createSlackSessionStatus(
               }
               if (!(await persist({ cardTs, cardContent: content }))) return true;
             }
-            if (!ongoing) await deleteIf(id, (row) => !leaseLost && row.writer === writer);
+            if (!ongoing) {
+              await erase(client, state);
+              await deleteIf(id, (row) => !leaseLost && row.writer === writer);
+            }
           } catch (error) {
             const code = (error as { data?: { error?: string } }).data?.error;
             if (
@@ -187,22 +161,98 @@ export function createSlackSessionStatus(
   return {
     async start(client: StatusClient, account: string, runId: string, channel: string, threadTs?: string) {
       if (!threadTs) return;
+      const startedAt = now();
       await sync(client, key(account, channel, threadTs), {
         account,
         channel,
         threadTs,
         anchorRunId: runId,
-        startedAt: now(),
+        startedAt,
         cardId: randomUUID(),
       }).catch(swallowAs("slack: start session status", undefined));
     },
+    card(client: StatusClient, account: string, channel: string, threadTs: string) {
+      const id = key(account, channel, threadTs);
+      return {
+        posted(message: Pick<SlackStatusHost, "text" | "blocks">, ts: string, runId: string) {
+          const at = now();
+          const next = { account, channel, threadTs, anchorRunId: runId, startedAt: at, cardId: randomUUID() };
+          return sync(client, id, { ...next, host: { ...message, ts, at } }).catch(
+            swallowAs("slack: session status after a post", undefined),
+          );
+        },
+        async release(ts: string) {
+          const row = await store.get(id);
+          if (!row || ![row.cardTs, row.host?.ts].includes(ts)) return;
+          await sync(client, id, undefined, ts).catch(swallowAs("slack: release session status", undefined));
+        },
+      };
+    },
     async reconcile(client: StatusClient, account: string) {
-      for (const [id, state] of await store.entries()) {
-        if (state.account !== account) continue;
-        await sync(client, id).catch(swallowAs("slack: reconcile session status", undefined));
-      }
+      for (const [id, state] of await store.entries())
+        if (state.account === account)
+          await sync(client, id).catch(swallowAs("slack: reconcile session status", undefined));
     },
   };
 }
 
+const SHOW_AFTER_MS = 15_000;
+const BACKGROUND_STEP = { watch: "Watching for updates", job: "Background job" } as const;
+
+function hostBlocks(host: SlackStatusHost): Record<string, unknown>[] {
+  return host.blocks ?? slackSectionBlocks(host.text);
+}
+
+async function erase(client: StatusClient, row: SlackSessionStatusState) {
+  if (!row.cardTs) return;
+  const at = { channel: row.channel, ts: row.cardTs };
+  if (row.host) await client.apiCall("chat.update", { ...at, text: row.host.text, blocks: row.host.blocks ?? [] });
+  else await client.apiCall("chat.delete", at);
+}
+
+function headlineOf(work: SessionWork | undefined): [string, string] {
+  if (work?.running) return [work.running.purpose ?? THINKING_STEP, "Working on it"];
+  if (work?.queued) return [work.queued.purpose ?? "Queued", "Picking back up shortly"];
+  const branch = work?.branches.find((b) => b.step) ?? work?.branches[0];
+  if (branch)
+    return [branch.step ?? (branch.background ? BACKGROUND_STEP[branch.background] : THINKING_STEP), "Working on it"];
+  if (work?.returning) return ["Wrapping up", "Working on it"];
+  if (work?.background?.kind === "watch") return [work.background.purpose ?? BACKGROUND_STEP.watch, "Keeping watch"];
+  if (work?.background) return [work.background.purpose ?? BACKGROUND_STEP.job, "Running in the background"];
+  return ["", ""];
+}
+
+function renderCard(
+  work: SessionWork | undefined,
+  card: { cardId: string; elapsed: number; followUrl?: string | undefined },
+) {
+  const [title, phrase] = headlineOf(work);
+  const details = richText(phrase, card.elapsed >= 60_000 ? ` · ${minutes(card.elapsed)}` : "", card.followUrl);
+  const blocks: Record<string, unknown>[] = [
+    {
+      type: "task_card",
+      task_id: `${SLACK_STATUS_TASK_PREFIX}${card.cardId}`,
+      title,
+      status: "in_progress",
+      ...(details ? { details } : {}),
+    },
+  ];
+  return { blocks, headline: title };
+}
+
+function minutes(ms: number): string {
+  const total = Math.floor(ms / 60_000);
+  return total >= 60 ? `${Math.floor(total / 60)}h ${total % 60}m` : `${total}m`;
+}
+
+function richText(phrase: string, elapsed: string, url?: string) {
+  if (!phrase) return undefined;
+  const elements = url
+    ? [{ type: "link", url, text: "Open in QM" }, ...(elapsed ? [{ type: "text", text: elapsed }] : [])]
+    : [{ type: "text", text: `${phrase}${elapsed}` }];
+  return { type: "rich_text", elements: [{ type: "rich_text_section", elements }] };
+}
+
 export type SlackSessionStatus = ReturnType<typeof createSlackSessionStatus>;
+
+export type SlackStatusCard = ReturnType<SlackSessionStatus["card"]>;

@@ -1,15 +1,9 @@
+import { item } from "./item-fixture.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { harness } from "./deep-link-boot-fixture.ts";
 import type { CoreSession } from "../src/core-bridge.ts";
-
-async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 300; i++) {
-    if (check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  assert.fail("Side chat did not reach the expected state");
-}
+import { until } from "./until.ts";
 
 test("overlapping passages offer each chat and delayed expansion never overrides navigation", async () => {
   let delayed: "expand" | "refresh" = "expand";
@@ -32,18 +26,19 @@ test("overlapping passages offer each chat and delayed expansion never overrides
     forkBoundarySeq: 0,
     sideChat: { entrySeq: 0, quote: "durable", occurrence: 0, expanded: false },
   }));
-  const entries = [{ seq: 0, type: "user", createdAt: Date.now(), payload: { text: "Use a durable queue" } }];
+  const items = [item("UserMessage", { seq: 0, createdAt: Date.now(), text: "Use a durable queue" })];
   let release!: () => void;
   let held = new Promise<void>((resolve) => {
     release = resolve;
   });
   let expanding = false;
+  let previewText = "Answer about";
   let waiting = false;
   const h = await harness({
     path: "/s/source",
     session: source,
     listSessions: [source, other, ...sides],
-    entries,
+    items,
     api(path) {
       if (path === "/api/sessions/side-1/expand") {
         expanding = true;
@@ -59,9 +54,31 @@ test("overlapping passages offer each chat and delayed expansion never overrides
         waiting = true;
         return held.then(() => Response.json({ sessions: [source, other, ...sides], nextCursor: null }));
       }
-      if (path.startsWith("/api/sessions/other?")) return Response.json({ session: other, entries });
-      for (const side of sides)
-        if (path.startsWith(`/api/sessions/${side.id}?`)) return Response.json({ session: side, entries });
+      if (path.startsWith("/api/sessions/other?")) return Response.json({ session: other, items });
+      for (const side of sides) {
+        if (path === `/api/sessions/${side.id}?tailTurns=1`)
+          return Response.json({
+            session: side,
+            items: [
+              ...items,
+              item("AgentMessage", {
+                seq: 1,
+                text: `${previewText} ${side.title}`,
+                variant: null,
+                createdAt: Date.now(),
+              }),
+            ],
+          });
+        if (path.startsWith(`/api/sessions/${side.id}?`))
+          return Response.json({
+            session: side,
+            items: [
+              ...items,
+              item("UserMessage", { seq: 1, text: "> durable\n\nExplain crash recovery", createdAt: Date.now() }),
+              item("AgentMessage", { seq: 2, text: "The next worker retries the task.", createdAt: Date.now() }),
+            ],
+          });
+      }
       return undefined;
     },
   });
@@ -77,6 +94,23 @@ test("overlapping passages offer each chat and delayed expansion never overrides
       });
       await h.openSession(source);
       await until(() => document.querySelectorAll(".side-chat-marker").length === 2);
+      await until(() =>
+        [...document.querySelectorAll(".side-chat-note")].every((note) =>
+          note.querySelector(".side-chat-preview")?.textContent?.includes("Answer about"),
+        ),
+      );
+      assert.equal(
+        document.querySelectorAll(".chat-scroll > .message-stack > .side-chat-markers .side-chat-card").length,
+        2,
+      );
+      assert.match(document.querySelector(".side-chat-markers")!.textContent!, /Answer about Crash recovery/);
+      assert.match(document.querySelector(".side-chat-markers")!.textContent!, /Answer about Retry ordering/);
+      previewText = "Completed response about";
+      h.visibleConversation().onDelivery(sides[0]!.threadRef);
+      await until(() => document.querySelector(".side-chat-preview")?.textContent?.includes(previewText) === true);
+      previewText = "Answer about";
+      h.visibleConversation().onDelivery(sides[0]!.threadRef);
+      await until(() => document.querySelector(".side-chat-preview")?.textContent?.includes(previewText) === true);
       Object.defineProperty(window.Range.prototype, "getClientRects", {
         configurable: true,
         value: () => [{ left: 100, right: 160, top: 100, bottom: 120, width: 60, height: 20 }],
@@ -95,6 +129,13 @@ test("overlapping passages offer each chat and delayed expansion never overrides
       assert.match(choices[1]!.textContent!, /Retry ordering/);
       choices[1]!.click();
       await until(() => Boolean(document.querySelector(".side-chat-conversation .custom-chat")));
+      await until(() =>
+        Boolean(
+          document.querySelector(".side-chat-panel .user-bubble")?.textContent?.includes("Explain crash recovery"),
+        ),
+      );
+      assert.equal(document.querySelector(".side-chat-panel .user-bubble blockquote"), null);
+      assert.equal(document.querySelector(".side-chat-panel .speaker-label"), null);
       assert.ok(h.requests.some((path) => path.startsWith("/api/sessions/side-1?")));
       document.querySelector<HTMLButtonElement>('.side-chat-panel [aria-label="Open as session"]')!.click();
       await until(() => waiting);

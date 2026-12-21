@@ -1,12 +1,11 @@
 import {
   externalSlackNamespace,
-  extractPrivateContinuation,
   PRIVATE_CONTINUATION_INSTRUCTION,
   type ExternalSlackAccess,
 } from "./external-access.ts";
 import type { SlackRateLimitNotice } from "./rate-limit-notice.ts";
 import type { SlackHistoryReader } from "./history.ts";
-import { slackFailureText } from "./turn-flow.ts";
+import type { SlackIdentityMode } from "./identity.ts";
 import { errMessage, reportFailure, reportFailureAs, swallowAs } from "../util/errors.ts";
 import {
   type ActorAssertion,
@@ -14,70 +13,49 @@ import {
   type ConversationTurn,
   type OverheardMessage,
   type ReactionTally,
-  type GoalNoticeView,
-  type GoalNoticePresenter,
-  createGoalNoticePresenter,
   type SlackFile,
   DEFAULT_ACK_REACTIONS,
   REACTION_DETECT_GUIDANCE,
   REACTION_INSTRUCTION,
-  botIdentityArgs,
   buildReactionTurnText,
-  createAckPresenter,
   createDeduper,
   createThreadTracker,
   decodeSlackEntities,
   dedupeKey,
   dedupedRun,
   deliveryCandidatesFor,
-  statusPlaceholderKey,
   channelThreadRef,
   dmThreadRef,
-  downloadSlackFile,
   encodeDeliveryTarget,
   groupDmDisplayName,
   hasContent,
-  hydrateSlackFiles,
   isExternallyShared,
   isMpim,
   type SurfaceHeaderClient,
-  maybeInterceptStop,
-  postThenAckRunDelivery,
-  type PostMessageArgs,
-  postWithVerify,
-  processInboundFiles,
-  safeChunks,
-  SLACK_POST_SPLIT_LIMIT,
-  refusalDelivery,
-  refusalNote,
   renderConversationView,
   resolveMentions,
-  resolveReactionTargets,
   shouldSurfaceReaction,
-  slackReplyArgs,
   threadHasBotStake,
-  toSlackMrkdwn,
-  uploadAttachments,
-  uploadFailureNote,
+  stageSlackFiles,
 } from "./lib.ts";
-import type { GatewayContext, TurnResult } from "../types.ts";
+import { isOwnSlackMessage } from "./message-gating.ts";
+import type { ConversationKind, GatewayContext } from "../types.ts";
 import type { AckGate } from "./deferred-ack.ts";
-import type { AckPresenter } from "./presenters.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
-import type { CoreTurnBody, TurnFlow } from "./turn-flow.ts";
+import type { TurnFlow } from "../surfaces/turn-flow.ts";
+import { HANDOFF_INSTRUCTION, runSurfaceTurn, type SurfaceTurnBody } from "../surfaces/turn-driver.ts";
+import { createSlackTurnTransport } from "./turn-transport.ts";
 import type { BotIdentity, Directory } from "./directory.ts";
 import type { Mirror } from "./mirror.ts";
 import type { ConversationSerializer } from "./conversation-view.ts";
 import { reactionTallies } from "./conversation-view.ts";
-import type { SlackReactionEvent } from "./payloads.ts";
+import type { SlackHistoryMessage, SlackMessageEvent, SlackReactionEvent } from "./payloads.ts";
+import { slackMessageContent } from "./message-content.ts";
 import type { AckEmojiPicker } from "./ack-emoji.ts";
-import {
-  type SlackConversationKind,
-  applyAndLogReactions,
-  HANDOFF_INSTRUCTION,
-  cleanAgentReplyForSlack,
-  conversationPlaceLabel,
-} from "./messaging.ts";
+import { slackSurfaceOrigin } from "../surfaces/slack/adapter.ts";
+import { conversationPlaceLabel } from "./messaging.ts";
+import { personalScope } from "../types.ts";
+import type { SlackStatusCard } from "./session-status.ts";
 
 interface Incoming {
   kind: "dm" | "channel";
@@ -89,11 +67,13 @@ interface Incoming {
   rawText: string;
   subtype?: string;
   files: SlackFile[];
+  content?: () => Promise<{ text: string; files: SlackFile[] }>;
   threadTs?: string;
   ts: string;
   unprompted?: boolean;
   botAuthored?: boolean;
   synthetic?: boolean;
+  message?: Partial<SlackMessageEvent>;
   ackGate?: AckGate;
   prefetched?: {
     actor: ActorAssertion;
@@ -109,35 +89,47 @@ export interface TurnHandler {
   handleIncoming(inc: Incoming, client: any): Promise<void>;
   dispatch(key: string, inc: Incoming, client: any): Promise<void>;
   handleReactionEvent(evt: SlackReactionEvent, eventId: string | undefined, client: any, added: boolean): Promise<void>;
-  botHasStakeInThread(client: any, channel: string, threadTs: string, before?: string): Promise<boolean>;
+  threadFollower(
+    client: any,
+    channel: string,
+    threadTs: string,
+    before?: string,
+  ): Promise<"self" | "sibling" | undefined>;
 }
 
-function channelType(kind: SlackConversationKind, conversationKind: SlackConversationKind): string {
+export function botAuthoredActor(
+  actor: ActorAssertion,
+  inc: { botAuthored?: boolean; userId: string | undefined },
+  identityMode: SlackIdentityMode,
+): ActorAssertion {
+  const unresolved = identityMode === "email" && !!inc.userId && actor.externalId === inc.userId;
+  return inc.botAuthored && unresolved && !actor.isBot ? { ...actor, isBot: true } : actor;
+}
+
+function channelType(kind: ConversationKind, conversationKind: ConversationKind): string {
   if (kind === "dm") return "im";
   return conversationKind === "group" ? "mpim" : "channel";
 }
 
-function channelLocation(
-  conversationKind: SlackConversationKind,
-  channelName: string | undefined,
-  channel: string,
-): string {
+function channelLocation(conversationKind: ConversationKind, channelName: string | undefined, channel: string): string {
   if (conversationKind === "group") return "a group direct message";
   return channelName ? `#${channelName}` : `channel ${channel}`;
 }
 
 export function createTurnHandler(deps: {
   accountId?: string;
+  personaId?: string;
+  siblings?(): (BotIdentity & { client?: any })[];
   externalAccess?: ExternalSlackAccess;
-  continuePrivate?: (runId: string, task: string) => Promise<void>;
   rateLimitNotice?: SlackRateLimitNotice;
   onEngaged?: (runId: string, channel: string, threadTs?: string) => void;
   onSettled?: () => void;
+  card?: (channel: string, threadTs: string) => Pick<SlackStatusCard, "posted"> | undefined;
   core: SlackCoreClient;
   flow: TurnFlow;
   directory: Directory;
   mirror: Mirror;
-  readHistory?: SlackHistoryReader;
+  readHistory: SlackHistoryReader;
   serializer: ConversationSerializer;
   ackEmoji: AckEmojiPicker;
   ackEmojiCandidates?: () => readonly string[] | null;
@@ -149,6 +141,7 @@ export function createTurnHandler(deps: {
   markEvent?: () => void;
   botToken: string;
   trustedFileHost?: string;
+  chatWebUrl?: string;
   ensureHeader?: (
     client: SurfaceHeaderClient,
     channel: string,
@@ -161,39 +154,52 @@ export function createTurnHandler(deps: {
     deps;
   const { classifyUserCached, classifyActor, getChannelInfo, channelMembership } = directory;
   const { mirrorMessageEvent } = mirror;
-  const { callCore, inFlightRuns, inFlightRunByThread, ackRunDelivery } = flow;
 
   const reactionsInFlight = new Set<string>();
 
-  async function botHasStakeInThread(
+  async function threadFollower(
     client: any,
     channel: string,
     threadTs: string,
     before?: string,
-  ): Promise<boolean> {
+  ): Promise<"self" | "sibling" | undefined> {
     const cached = threads.get(channel, threadTs);
-    if (cached !== undefined) return cached;
+    const others = deps.siblings?.() ?? [];
+    if (cached !== undefined && !others.length) return cached ? "self" : undefined;
     try {
-      const messages = deps.readHistory
-        ? (await deps.readHistory(client, channel, threadTs, before)).raw
-        : ((
-            await client.conversations.replies({
-              channel,
-              ts: threadTs,
-              limit: 200,
-              ...(before ? { latest: before, inclusive: false } : {}),
-            })
-          ).messages ?? []);
-      const present = threadHasBotStake(messages, ids.botUserId, ids.ownBotId);
+      if (cached === false) {
+        const ours = (where: { sub?: string; at?: string }) =>
+          core.readSurfaceMessages?.(channel, { ...where, before, engaged: true, limit: 1 });
+        if (!(await ours({ sub: threadTs }))?.length && !(await ours({ at: threadTs }))?.length) return undefined;
+      }
+      const messages = (await deps.readHistory(client, channel, threadTs, before)).raw;
+      const stake = (bot: BotIdentity & { client?: any }) => {
+        const own = (m: SlackHistoryMessage) => isOwnSlackMessage(m, bot.botUserId, bot.ownBotId);
+        const last = messages.reduce(
+          (top: SlackHistoryMessage | undefined, m: SlackHistoryMessage) =>
+            m.ts && m.ts > (top?.ts ?? "") && threadHasBotStake([m], bot.botUserId, bot.ownBotId) ? m : top,
+          undefined,
+        );
+        return { at: last ? `${last.ts} ${Number(own(last))}` : "", wrote: messages.some(own), client: bot.client };
+      };
+      const mine = stake(ids).at;
+      const nobody: ReturnType<typeof stake> = { at: "", wrote: false, client: undefined };
+      const rival = others.map(stake).reduce((top, s) => (s.at > top.at ? s : top), nobody);
+      const present = Boolean(cached) || mine !== "";
       threads.mark(channel, threadTs, present);
-      return present;
-    } catch {
-      return false;
+      if (rival.at > mine)
+        return rival.wrote || (await rival.client.conversations.info({ channel })).channel?.is_member
+          ? "sibling"
+          : undefined;
+      return present ? "self" : undefined;
+    } catch (error) {
+      return swallowAs("slack: thread stake read", undefined)(error);
     }
   }
 
   async function handleIncoming(inc: Incoming, client: any): Promise<void> {
     deps.markEvent?.();
+    const content = inc.content?.();
     let classified: { actor: ActorAssertion; timezone?: string };
     if (inc.actor) classified = { actor: inc.actor };
     else if (inc.prefetched)
@@ -202,15 +208,22 @@ export function createTurnHandler(deps: {
         ...(inc.prefetched.timezone ? { timezone: inc.prefetched.timezone } : {}),
       };
     else classified = await classifyUserCached(client, inc.userId);
-    const actor = classified.actor;
-    if (deps.externalAccess && (actor.isExternalGuest || actor.isBot || !inc.userId || inc.synthetic)) return;
+    if (
+      deps.externalAccess &&
+      (classified.actor.isExternalGuest || classified.actor.isBot || !inc.userId || inc.synthetic)
+    )
+      return;
+    if (deps.personaId && inc.synthetic) return;
     if (deps.externalAccess && inc.unprompted) inc = { ...inc, unprompted: false };
-    if (deps.allowActor && !deps.allowActor(actor)) return;
+    if (deps.allowActor && !deps.allowActor(classified.actor)) return;
+    const actor = botAuthoredActor(classified.actor, inc, ids.identityMode);
     const timezone = classified.timezone;
-    const text = resolveMentions(
-      decodeSlackEntities(inc.rawText).trim(),
-      ids.botUserId && ids.botHandle ? new Map([[ids.botUserId, ids.botHandle]]) : undefined,
-    );
+    const plainText = (raw: string): string =>
+      resolveMentions(
+        decodeSlackEntities(raw).trim(),
+        ids.botUserId && ids.botHandle ? new Map([[ids.botUserId, ids.botHandle]]) : undefined,
+      );
+    const text = plainText(inc.rawText);
     if (!hasContent(text, inc.files)) return;
 
     let audience: ActorAssertion[] = [actor];
@@ -224,46 +237,15 @@ export function createTurnHandler(deps: {
     let channelInfo: ChannelMeta | undefined;
     let channelObservedAt: number | undefined;
     let slackIdsByPrincipal: Map<string, string> | undefined;
-    let conversationKind: SlackConversationKind = inc.kind;
+    let conversationKind: ConversationKind = inc.kind;
     let allowedTs: Set<string> = new Set();
-    const postReply = async (
-      msg: string,
-      blocks?: Array<Record<string, unknown>>,
-      idempotencyKey?: string,
-    ): Promise<string | undefined> => {
-      const replyArgs = (text: string, withBlocks: boolean): Record<string, unknown> => ({
-        ...slackReplyArgs(inc.channel, text, replyThreadTs, { threadOnly: inc.kind === "channel", unfurlLinks: false }),
-        ...(withBlocks && blocks ? { blocks } : {}),
-      });
-      if (idempotencyKey) {
-        const res = await postWithVerify(client, replyArgs(msg, true) as PostMessageArgs, idempotencyKey);
-        return res.ts;
-      }
-      const parts = blocks ? [msg] : safeChunks(msg, SLACK_POST_SPLIT_LIMIT);
-      let firstTs: string | undefined;
-      for (const [i, part] of parts.entries()) {
-        const ts = (await client.chat.postMessage(replyArgs(part, parts.length === 1))).ts as string | undefined;
-        if (i === 0) firstTs = ts;
-      }
-      return firstTs;
-    };
-
-    const ephemeralOrSay = async (msg: string): Promise<void> => {
-      if (inc.kind === "channel") {
-        await client.chat
-          .postEphemeral({ channel: inc.channel, user: inc.userId, text: msg })
-          .catch(swallowAs("slack: chat.postEphemeral", undefined));
-      } else {
-        await postReply(msg);
-      }
-    };
 
     if (inc.kind === "dm") {
       threadRef = dmThreadRef(inc.channel, inc.threadTs);
       if (deps.externalAccess) threadRef = `slack-account:${ids.ownTeamId}:${threadRef}`;
       replyThreadTs = inc.threadTs;
       if (!actor.isBot && !actor.isExternalGuest)
-        deps.ensureHeader?.(client, inc.channel, `personal:${actor.externalId}`, "dm");
+        deps.ensureHeader?.(client, inc.channel, personalScope(actor.externalId), "dm");
     } else {
       channelRef = inc.channel;
       channelObservedAt = Date.now();
@@ -280,9 +262,22 @@ export function createTurnHandler(deps: {
       replyThreadTs = root;
     }
 
-    let queuedRunId: string | undefined;
-    let accepted = false;
-    let goalNotice: GoalNoticePresenter | undefined;
+    const transport = createSlackTurnTransport({
+      client,
+      blobs: core,
+      kind: inc.kind,
+      channel: inc.channel,
+      userId: inc.userId,
+      triggerTs: inc.ts,
+      threadTs: replyThreadTs,
+      reactable: () => allowedTs,
+      ...(deps.chatWebUrl ? { chatWebUrl: deps.chatWebUrl } : {}),
+      appPersonaId: deps.personaId,
+      ...(core.readSurfaceMessages ? { readSurfaceMessages: core.readSurfaceMessages.bind(core) } : {}),
+      ...(deps.onEngaged ? { onEngaged: deps.onEngaged } : {}),
+      ...(deps.onSettled ? { onSettled: deps.onSettled } : {}),
+      ...(deps.card ? { card: deps.card } : {}),
+    });
 
     if (inc.kind === "channel") {
       const membership = inc.prefetched
@@ -310,20 +305,17 @@ export function createTurnHandler(deps: {
       inc.kind === "dm"
         ? {
             location: "a direct message with the user",
-            details: { channel: inc.channel, ...(inc.threadTs ? { thread_ts: inc.threadTs } : {}) },
+            hostIds: { channel: inc.channel, ...(inc.threadTs ? { thread_ts: inc.threadTs } : {}) },
             instructions: REACTION_INSTRUCTION,
             reactionGuidance: REACTION_DETECT_GUIDANCE,
             ...(ids.botHandle ? { botHandle: ids.botHandle } : {}),
           }
         : {
             location: channelLocation(conversationKind, channelName, inc.channel),
-            details: {
-              channel: inc.channel,
-              ...(channelName
-                ? { channel_name: conversationPlaceLabel(conversationKind, channelName, inc.channel) }
-                : {}),
-              ...(replyThreadTs ? { thread_ts: replyThreadTs } : {}),
-            },
+            hostIds: { channel: inc.channel, ...(replyThreadTs ? { thread_ts: replyThreadTs } : {}) },
+            ...(channelName
+              ? { details: { channel_name: conversationPlaceLabel(conversationKind, channelName, inc.channel) } }
+              : {}),
             instructions: `${REACTION_INSTRUCTION}\n\n${HANDOFF_INSTRUCTION}`,
             reactionGuidance: REACTION_DETECT_GUIDANCE,
             ...(ids.botHandle ? { botHandle: ids.botHandle } : {}),
@@ -333,435 +325,168 @@ export function createTurnHandler(deps: {
 
     if (audience.some((a) => a.isExternalGuest) && !(await externalParticipantsEnabled())) {
       if (!inc.unprompted) {
-        await ephemeralOrSay(
+        await transport.postPrivate(
           "I can't respond here — this conversation isn't fully internal. Try a DM or a fully-internal channel.",
         );
       }
       return;
     }
 
-    const taskManaged = !inc.unprompted && !actor.isBot && inc.kind === "dm" && !!core.taskAcknowledgements;
-    const moveTaskAck = async (runId: string, ts: string, pick = false) => {
-      if (!taskManaged) return;
-      await core
-        .taskAcknowledgements!.move(
+    const pickAckEmoji = (): Promise<string | undefined> =>
+      ackEmoji.requestAckEmoji(text, ackEmoji.ackPickCandidates(client), { channel: inc.channel, ts: inc.ts });
+    const taskAcks = !inc.unprompted && !actor.isBot && inc.kind === "dm" ? core.taskAcknowledgements : undefined;
+
+    const prepare = async (): Promise<SurfaceTurnBody | undefined> => {
+      if (inc.message) {
+        const containerName = inc.kind === "dm" ? actor.displayName?.trim() || undefined : channelName;
+        await mirrorMessageEvent(
+          { ...inc.message, channel: inc.channel, ts: inc.ts, channel_type: channelType(inc.kind, conversationKind) },
           client,
-          runId,
-          inc.channel,
-          ts,
-          pick
-            ? () =>
-                ackEmoji.requestAckEmoji(text, ackEmoji.ackPickCandidates(client), { channel: inc.channel, ts: inc.ts })
-            : undefined,
-        )
-        .catch(swallowAs("slack: task ack move", undefined));
-    };
-    const finishTaskAck = async () => {
-      if (taskManaged && queuedRunId) await core.taskAcknowledgements!.finish(client, queuedRunId);
-    };
-    if (!inc.unprompted) {
-      const intercepted = await maybeInterceptStop({
-        text,
-        botHandle: ids.botHandle,
-        threadRef,
-        getInFlightRun: async (ref) =>
-          (await core.activeRunForThread(ref).catch(swallowAs("slack: active-run lookup", undefined))) ??
-          inFlightRunByThread.get(ref),
-        signalAbort: (runId) => core.signalRunAbort(runId),
-        stopConversation: (ref) => core.stopConversation(ref),
-      }).catch(swallowAs("slack: abort signal", true));
-      if (intercepted) return;
-    }
-
-    let ack: AckPresenter | undefined;
-    const statusKey = (): string | undefined => (queuedRunId ? statusPlaceholderKey(queuedRunId) : undefined);
-    const startAck = (): AckPresenter =>
-      (ack ??= createAckPresenter({
-        taskManaged,
-        postAck: async (text) => {
-          const rendered = toSlackMrkdwn(text);
-          const ts = await postReply(rendered, undefined, statusKey());
-          if (ts && queuedRunId && !inc.unprompted) {
-            try {
-              await core.reportRunEditRef(queuedRunId, ts);
-            } catch (error) {
-              await client.chat
-                .delete({ channel: inc.channel, ts })
-                .catch(swallowAs("slack: delete status message after edit-ref failure", undefined));
-              throw error;
-            }
-          }
-        },
-        addReaction: (name) => client.reactions.add({ channel: inc.channel, timestamp: inc.ts, name }).then(() => {}),
-        removeReaction: (name) =>
-          client.reactions.remove({ channel: inc.channel, timestamp: inc.ts, name }).then(() => {}),
-        emojiCandidates: (() => {
-          const override = deps.ackEmojiCandidates?.();
-          return override?.length ? [...override] : [...DEFAULT_ACK_REACTIONS];
-        })(),
-        emojiPick: taskManaged
-          ? undefined
-          : ackEmoji.requestAckEmoji(text, ackEmoji.ackPickCandidates(client), {
-              channel: inc.channel,
-              ts: inc.ts,
-            }),
-      }));
-    const acknowledges = !inc.unprompted || !inc.synthetic;
-    if (!inc.unprompted) startAck();
-    if (!inc.unprompted) {
-      goalNotice = createGoalNoticePresenter({
-        post: (text, blocks) => postReply(text, blocks),
-        update: (ts, text, blocks) =>
-          client.chat.update({ channel: inc.channel, ts, text, blocks, ...botIdentityArgs() }).then(() => {}),
-        onError: (error) => console.error("[slack-plugin] goal notice update failed:", (error as Error).message),
-      });
-    }
-    const settleAck = async (): Promise<void> => {
-      await ack?.settle().catch(swallowAs("slack: ack settle", undefined));
-    };
-
-    if (!inc.synthetic) {
-      const containerName = inc.kind === "dm" ? actor.displayName?.trim() || undefined : channelName;
-      await mirrorMessageEvent(
-        {
-          channel: inc.channel,
-          ts: inc.ts,
-          text: inc.rawText,
-          subtype: inc.subtype,
-          files: inc.files,
-          user: inc.userId,
-          bot_id: inc.botId,
-          username: inc.authorName,
-          ...(inc.botAuthored ? { bot_profile: { name: inc.authorName } } : {}),
-          thread_ts: inc.threadTs,
-          channel_type: channelType(inc.kind, conversationKind),
-        },
-        client,
-        { partial: true, kind: conversationKind, handled: true, ...(containerName ? { containerName } : {}) },
-      );
-    }
-
-    if (inc.kind === "channel" && replyThreadTs) threads.mark(inc.channel, replyThreadTs, true);
-
-    let conversationHeader: string | undefined;
-    let priorTurns: ConversationTurn[] | undefined;
-    let overheard: OverheardMessage[] | undefined;
-    let detectContext: string | undefined;
-    let detectOpener: string | undefined;
-    if (inc.kind === "channel" || (inc.kind === "dm" && inc.threadTs)) {
-      const serialize = () =>
-        serializer.serializeSlackConversation(client, inc, {
-          audience,
-          ...(channelName ? { channelName } : {}),
-          ...(isPrivate !== undefined ? { isPrivate } : {}),
-          kind: conversationKind,
-          ...(slackIdsByPrincipal ? { slackIdsByPrincipal } : {}),
-        });
-      const serialized = deps.rateLimitNotice
-        ? await deps.rateLimitNotice.run(
-            client,
-            !inc.unprompted && !inc.synthetic && !actor.isBot && inc.userId
-              ? { target: encodeDeliveryTarget(inc.channel, replyThreadTs), user: inc.userId }
-              : undefined,
-            serialize,
-          )
-        : await serialize();
-      const rendered = renderConversationView(serialized.view);
-      if (rendered.header) conversationHeader = rendered.header;
-      if (rendered.priorTurns.length) priorTurns = rendered.priorTurns;
-      if (rendered.overheard.length) overheard = rendered.overheard;
-      if (rendered.detectContext) detectContext = rendered.detectContext;
-      if (rendered.detectOpener) detectOpener = rendered.detectOpener;
-      allowedTs = rendered.allowedTs;
-    }
-
-    const ownFiles = inc.files.map((f) => (f.user || !inc.userId ? f : { ...f, user: inc.userId }));
-    const inboundFiles = await hydrateSlackFiles(ownFiles, async (id) => {
-      const response = await client.files.info({ file: id });
-      return response?.file as SlackFile | undefined;
-    });
-    const resolveFileAuthor = async (userId: string | undefined): Promise<string | undefined> =>
-      userId ? (await classifyUserCached(client, userId)).actor.displayName : undefined;
-    const { attachments, issues } = await processInboundFiles(
-      inboundFiles,
-      (f) =>
-        downloadSlackFile(f, {
-          token: deps.botToken,
-          ...(deps.trustedFileHost ? { trustedHost: deps.trustedFileHost } : {}),
-        }),
-      (bytes) => core.stageBlob(bytes),
-      resolveFileAuthor,
-    );
-
-    if (inc.unprompted && !text.trim() && attachments.length === 0) return;
-
-    const turn: Omit<CoreTurnBody, "approval"> = {
-      actor,
-      ...(inc.userId
-        ? {
-            slackSource: {
-              accountId: deps.accountId ?? "default",
-              teamId: ids.ownTeamId,
-              userId: inc.userId,
-              ...(deps.externalAccess
-                ? { externalPolicyNamespace: externalSlackNamespace(ids.ownTeamId, deps.externalAccess) }
-                : {}),
-              ...(replyThreadTs ? { replyThreadTs } : {}),
-            },
-          }
-        : {}),
-      ...(deps.externalAccess && inc.kind === "channel" && inc.userId
-        ? {
-            externalSlack: {
-              accountId: deps.accountId ?? "default",
-              teamId: ids.ownTeamId,
-              userId: inc.userId,
-              ...deps.externalAccess,
-            },
-          }
-        : {}),
-      conversation: {
-        kind: conversationKind,
-        threadRef,
-        ...(channelRef ? { channelRef } : {}),
-        ...(channelName ? { channelName } : {}),
-        audience,
-        ...(isPrivate !== undefined ? { isPrivate } : {}),
-        ...(isMpimChannel !== undefined ? { isMpim: isMpimChannel } : {}),
-        ...(publishMembers ? { publishMembers } : {}),
-      },
-      deliveryTarget: encodeDeliveryTarget(inc.channel, replyThreadTs),
-      ...(() => {
-        const candidates = deliveryCandidatesFor(conversationKind, inc.channel, replyThreadTs, channelName);
-        return candidates ? { deliveryCandidates: candidates } : {};
-      })(),
-      text,
-      gatewayContext,
-      ...(inc.unprompted
-        ? {
-            unprompted: true,
-            ...(inc.synthetic
-              ? {}
-              : { entryTs: inc.ts, ...(actor.isBot || inc.botAuthored ? {} : { liveActor: true }) }),
-          }
-        : { liveActor: true, triggerTs: inc.ts }),
-      ...(actor.isBot ? { botActor: true } : {}),
-      ...(conversationHeader ? { conversationHeader } : {}),
-      ...(priorTurns ? { priorTurns } : {}),
-      ...(overheard ? { overheard } : {}),
-      ...(detectContext ? { detectContext } : {}),
-      ...(detectOpener ? { detectOpener } : {}),
-      ...(attachments.length ? { attachments } : {}),
-      ...(issues.length ? { inboundNotes: issues } : {}),
-      ...(timezone ? { timezone } : {}),
-      ...(inc.ts && !inc.synthetic
-        ? { redeliveryKey: `slack:${ids.botUserId || "bot"}:${inc.channel}:${inc.ts}` }
-        : {}),
-    };
-    let result: TurnResult;
-    try {
-      result = await callCore(turn, {
-        deferDeliveryAck: true,
-        ...(inc.synthetic
-          ? {}
-          : {
-              onReplying: () => {
-                if (acknowledges) startAck();
-                if (queuedRunId && replyThreadTs) deps.onEngaged?.(queuedRunId, inc.channel, replyThreadTs);
-              },
-            }),
-        onQueued: async (runId) => {
-          queuedRunId = runId;
-          inFlightRunByThread.set(threadRef, runId);
-          accepted = true;
-          inc.ackGate?.persisted();
-          await moveTaskAck(runId, inc.ts, true);
-        },
-        onSteered: async (runId) => {
-          accepted = true;
-          inc.ackGate?.persisted();
-          await moveTaskAck(runId, inc.ts);
-        },
-        ...(acknowledges
-          ? {
-              onFirstBlock: (blockText: string) => {
-                startAck().onFirstBlock(extractPrivateContinuation(cleanAgentReplyForSlack(blockText).text).text);
-              },
-              onSurfacePosted: () => startAck().onSurfacePosted(),
-            }
-          : {}),
-        ...(goalNotice
-          ? {
-              onGoal: (goal: GoalNoticeView) => {
-                void goalNotice?.onGoal(goal);
-              },
-            }
-          : {}),
-      });
-      await goalNotice?.settle();
-    } catch (err) {
-      await settleAck();
-      if (inc.unprompted) {
-        if (!accepted) inc.ackGate?.failed(errMessage(err));
-        console.error(
-          `[slack-plugin] unprompted turn errored (staying quiet) ch=${inc.channel} ts=${inc.ts}: ${(err as Error).message}`,
+          {
+            partial: true,
+            kind: conversationKind,
+            ...(inc.unprompted ? { ambientClaimed: true } : { handled: true }),
+            ...(containerName ? { containerName } : {}),
+          },
         );
-      } else {
-        console.error(`[slack-plugin] turn errored ch=${inc.channel} ts=${inc.ts}: ${errMessage(err)}`);
-        const note = `⚠️ ${slackFailureText(err)}`;
-        if (ack?.postedAck()) await postReply(note);
-        else await ephemeralOrSay(note);
       }
-      return;
-    } finally {
-      if (queuedRunId) {
-        inFlightRunByThread.clear(threadRef, queuedRunId);
-        deps.onSettled?.();
-      }
-    }
 
-    // This message was folded into a run that was already live. The handler that OWNS that run
-    // delivers its reply; delivering here too is how one answer got posted twice. Settle this
-    // trigger's own ack and stand down.
-    if (result.steered) {
-      await settleAck();
-      return;
-    }
-
-    if (result.status === "silent") {
-      if (inc.unprompted) console.error(`[slack-plugin] turn.silent (no reply) ch=${inc.channel} ts=${inc.ts}`);
-      await settleAck();
-      await finishTaskAck();
-      return;
-    }
-
-    if (result.status === "react") {
-      await settleAck();
-      const names = result.reactions ?? [];
-      if (names.length) await applyAndLogReactions(client, inc.channel, inc.ts, [{ names }]);
-      await finishTaskAck();
-      console.error(`[slack-plugin] turn.react (acknowledged) ch=${inc.channel} ts=${inc.ts} emoji=${names.join(",")}`);
-      return;
-    }
-
-    if (result.status === "ok") {
-      const continuation = extractPrivateContinuation(result.reply ?? "");
-      if (continuation.task && deps.externalAccess && inc.kind === "channel" && queuedRunId && deps.continuePrivate) {
-        await deps.continuePrivate(queuedRunId, continuation.task);
-        ackRunDelivery(queuedRunId);
-        await settleAck();
-        await finishTaskAck();
-        return;
-      }
       if (inc.kind === "channel" && replyThreadTs) threads.mark(inc.channel, replyThreadTs, true);
-      const { text: replyBody, reactions } = cleanAgentReplyForSlack(result.reply ?? "");
-      const hasNonText = !!(result.attachments?.length || reactions.length || result.pendingApprovals?.length);
-      let reply = result.stopped ? "Stopped." : "(no response)";
-      if (replyBody) reply = toSlackMrkdwn(replyBody);
-      else if (hasNonText) reply = "";
-      const postText = reply;
-      const runKey = queuedRunId ? `run:${queuedRunId}` : undefined;
-      const deliverReply = async (): Promise<void> => {
-        let uploadError: unknown;
-        if (result.attachments?.length) {
-          try {
-            await uploadAttachments(client, inc.channel, replyThreadTs, result.attachments, core);
-          } catch (err) {
-            uploadError = err;
-            console.error("[slack-plugin] file upload failed:", (err as Error).message);
-          }
-        }
-        await ack?.drain();
-        if (postText) await postReply(postText, undefined, runKey);
-        if (uploadError) await postReply(uploadFailureNote(uploadError));
-        const { directives, dropped } = resolveReactionTargets(reactions, allowedTs);
-        if (dropped) console.error(`[slack-plugin] dropped ${dropped} reaction(s) with an unresolvable message id`);
-        await applyAndLogReactions(client, inc.channel, inc.ts, directives);
-        await settleAck();
-        await finishTaskAck();
-      };
-      try {
-        if (queuedRunId) {
-          const runId = queuedRunId;
-          await postThenAckRunDelivery({
-            post: deliverReply,
-            ack: () => ackRunDelivery(runId),
-            release: () => inFlightRuns.delete(runId),
+
+      let conversationHeader: string | undefined;
+      let priorTurns: ConversationTurn[] | undefined;
+      let overheard: OverheardMessage[] | undefined;
+      let detectContext: string | undefined;
+      let detectOpener: string | undefined;
+      let threadFiles: SlackFile[] = [];
+      let nameById: ReadonlyMap<string, string> | undefined;
+      if (inc.kind === "channel" || (inc.kind === "dm" && inc.threadTs)) {
+        const serialize = () =>
+          serializer.serializeSlackConversation(client, inc, {
+            audience,
+            ...(isPrivate !== undefined ? { isPrivate } : {}),
+            kind: conversationKind,
+            ...(slackIdsByPrincipal ? { slackIdsByPrincipal } : {}),
           });
-        } else {
-          await deliverReply();
-        }
-      } catch (err) {
-        await settleAck();
-        if (queuedRunId) {
-          console.error(
-            `[slack-plugin] reply post failed after run ${queuedRunId} finished (ch=${inc.channel} ts=${inc.ts}): ${(err as Error).message} — leaving delivery run:${queuedRunId} for the recovery poller`,
-          );
-          return;
-        }
-        throw err;
+        const serialized = deps.rateLimitNotice
+          ? await deps.rateLimitNotice.run(
+              client,
+              !inc.unprompted && !inc.synthetic && !actor.isBot && inc.userId
+                ? { target: encodeDeliveryTarget(inc.channel, replyThreadTs), user: inc.userId }
+                : undefined,
+              serialize,
+            )
+          : await serialize();
+        const rendered = renderConversationView(serialized.view);
+        if (rendered.header) conversationHeader = rendered.header;
+        if (rendered.priorTurns.length) priorTurns = rendered.priorTurns;
+        if (rendered.overheard.length) overheard = rendered.overheard;
+        if (rendered.detectContext) detectContext = rendered.detectContext;
+        if (rendered.detectOpener) detectOpener = rendered.detectOpener;
+        allowedTs = rendered.allowedTs;
+        threadFiles = serialized.threadFiles ?? [];
+        nameById = serialized.view.nameById;
       }
-    } else if (result.status === "pending_approval") {
-      const pendingApprovals = result.pendingApprovals ?? [];
-      if (!pendingApprovals.length) {
-        await settleAck();
-        const note = result.reason ?? "This conversation is waiting on a pending approval.";
-        if (inc.unprompted) {
-          console.error(`[slack-plugin] turn.pending_approval (no card) ch=${inc.channel} ts=${inc.ts}: ${note}`);
-        } else if (ack?.postedAck()) {
-          await postReply(note);
-        } else {
-          await ephemeralOrSay(note);
-        }
-        await finishTaskAck();
-        return;
-      }
-      await settleAck();
-      await finishTaskAck();
-    } else {
-      await settleAck();
-      const delivery = refusalDelivery(result, inc.unprompted === true);
-      if (delivery === "thread") {
-        if (queuedRunId) {
-          const runId = queuedRunId;
-          const text = refusalNote(result, inc.kind);
-          await postThenAckRunDelivery({
-            post: async () => {
-              await postReply(text, undefined, `run:${runId}`);
-              await finishTaskAck();
-            },
-            ack: () => ackRunDelivery(runId),
-            release: () => inFlightRuns.delete(runId),
-          });
-        } else {
-          await postReply(refusalNote(result, inc.kind));
-        }
-        return;
-      }
-      if (delivery === "silent") {
-        await finishTaskAck();
-        if (queuedRunId && result.refusalKind === "security_quarantine") inFlightRuns.delete(queuedRunId);
-        console.error(
-          `[slack-plugin] unprompted turn ${result.status} (staying quiet) ch=${inc.channel} ts=${inc.ts}: ${result.reason ?? "refused"}`,
-        );
-        return;
-      }
-      const postFailure = async () => {
-        if (inc.kind === "dm" || ack?.postedAck())
-          await postReply(refusalNote(result, inc.kind), undefined, queuedRunId ? `run:${queuedRunId}` : undefined);
-        else await ephemeralOrSay(refusalNote(result, inc.kind));
-        await finishTaskAck();
+
+      const unfurled = await content;
+      const turnText = unfurled ? plainText(unfurled.text) : text;
+      const ownFiles = [...(unfurled?.files ?? inc.files), ...threadFiles].map((f) =>
+        f.user || !inc.userId ? f : { ...f, user: inc.userId },
+      );
+      const { attachments, issues } = await stageSlackFiles(client, ownFiles, {
+        token: deps.botToken,
+        where: { account: ids.ownTeamId, chat: inc.channel },
+        ...(deps.trustedFileHost ? { trustedHost: deps.trustedFileHost } : {}),
+        core,
+        directory,
+      });
+
+      if (inc.unprompted && !turnText.trim() && attachments.length === 0) return;
+
+      const turn: SurfaceTurnBody = {
+        actor,
+        ...(inc.userId
+          ? {
+              surfaceOrigin: slackSurfaceOrigin({
+                outboxOnly: true,
+                accountId: deps.accountId ?? "default",
+                teamId: ids.ownTeamId,
+                userId: inc.userId,
+                ...(deps.externalAccess
+                  ? { policyNamespace: externalSlackNamespace(ids.ownTeamId, deps.externalAccess) }
+                  : {}),
+                ...(replyThreadTs ? { replyThreadTs } : {}),
+                ...(deps.externalAccess && inc.kind === "channel" ? { external: deps.externalAccess } : {}),
+              }),
+            }
+          : {}),
+        conversation: {
+          kind: conversationKind,
+          threadRef,
+          ...(channelRef ? { channelRef } : {}),
+          ...(channelName ? { channelName } : {}),
+          audience,
+          ...(isPrivate !== undefined ? { isPrivate } : {}),
+          ...(isMpimChannel !== undefined ? { isMpim: isMpimChannel } : {}),
+          ...(publishMembers ? { publishMembers } : {}),
+        },
+        deliveryTarget: encodeDeliveryTarget(inc.channel, replyThreadTs),
+        ...(() => {
+          const candidates = deliveryCandidatesFor(conversationKind, inc.channel, replyThreadTs, channelName);
+          return candidates ? { deliveryCandidates: candidates } : {};
+        })(),
+        text: resolveMentions(turnText, nameById),
+        gatewayContext,
+        ...(deps.personaId ? { personaId: deps.personaId } : {}),
+        ...(actor.isBot ? { botActor: true } : {}),
+        ...(conversationHeader ? { conversationHeader } : {}),
+        ...(priorTurns ? { priorTurns } : {}),
+        ...(overheard ? { overheard } : {}),
+        ...(detectContext ? { detectContext } : {}),
+        ...(detectOpener ? { detectOpener } : {}),
+        ...(attachments.length ? { attachments } : {}),
+        ...(issues.length ? { inboundNotes: issues } : {}),
+        ...(timezone ? { timezone } : {}),
+        ...(inc.ts && !inc.synthetic
+          ? { redeliveryKey: `slack:${ids.botUserId || "bot"}:${inc.channel}:${inc.ts}` }
+          : {}),
       };
-      if (queuedRunId) {
-        const runId = queuedRunId;
-        await postThenAckRunDelivery({
-          post: postFailure,
-          ack: () => ackRunDelivery(runId),
-          release: () => inFlightRuns.delete(runId),
-        });
-      } else await postFailure();
-    }
-    await finishTaskAck();
+      return turn;
+    };
+
+    await runSurfaceTurn(
+      { flow, label: "slack", reportEditRef: (runId, ref) => core.reportRunEditRef(runId, ref) },
+      transport,
+      {
+        kind: inc.kind,
+        trigger: inc.ts,
+        where: `ch=${inc.channel} ts=${inc.ts}`,
+        ...(inc.unprompted ? { unprompted: true } : {}),
+        ...(inc.synthetic ? { synthetic: true } : {}),
+        ...(actor.isBot || inc.botAuthored ? { fromBot: true } : {}),
+        prepare,
+        ackEmoji: {
+          candidates: () => {
+            const override = deps.ackEmojiCandidates?.();
+            return override?.length ? override : DEFAULT_ACK_REACTIONS;
+          },
+          pick: pickAckEmoji,
+        },
+        ...(taskAcks
+          ? {
+              taskAck: {
+                move: (runId, first) =>
+                  taskAcks
+                    .move(client, runId, inc.channel, inc.ts, first ? pickAckEmoji : undefined)
+                    .catch(swallowAs("slack: task ack move", undefined)),
+                finish: (runId) => taskAcks.finish(client, runId),
+              },
+            }
+          : {}),
+        onAccepted: () => inc.ackGate?.persisted(),
+        onRejected: (reason) => inc.ackGate?.failed(reason),
+      },
+    );
   }
 
   async function dispatch(key: string, inc: Incoming, client: any): Promise<void> {
@@ -797,19 +522,22 @@ export function createTurnHandler(deps: {
     channel: string,
     ts: string,
     full: boolean,
-  ): Promise<{ text: string; threadTs?: string; reactions: ReactionTally[]; authorId?: string } | undefined> {
+  ): Promise<
+    { text: string; threadTs?: string; reactions: ReactionTally[]; authorId?: string; own: boolean } | undefined
+  > {
     try {
       const res = await client.reactions.get({ channel, timestamp: ts, full });
       const m = res?.message;
       if (!m) return undefined;
       return {
-        text: decodeSlackEntities(String(m.text ?? "").trim()),
+        own: isOwnSlackMessage(m, ids.botUserId, ids.ownBotId),
+        text: decodeSlackEntities(slackMessageContent(m).text.trim()),
         ...(m.thread_ts && m.thread_ts !== ts ? { threadTs: String(m.thread_ts) } : {}),
         reactions: reactionTallies(m.reactions),
         ...(m.user ? { authorId: String(m.user) } : {}),
       };
-    } catch {
-      return undefined;
+    } catch (error) {
+      return swallowAs("slack: reacted message read", undefined)(error);
     }
   }
 
@@ -826,20 +554,22 @@ export function createTurnHandler(deps: {
     if (!reactorId || !channel || !messageTs || !emoji) return;
 
     const isDM = channel.startsWith("D");
-    const onBotMessage = Boolean(ids.botUserId && evt.item_user === ids.botUserId);
     const onFollowedRoot = threads.get(channel, messageTs) === true;
-    if (
-      !shouldSurfaceReaction({
+    const surfaces = (onBotMessage: boolean) =>
+      shouldSurfaceReaction({
         itemType: evt.item?.type,
         reactorId,
         botUserId: ids.botUserId,
         isDM,
         onBotMessage,
         onFollowedRoot,
-      })
-    ) {
-      return;
-    }
+      });
+    if (!surfaces(true)) return;
+    const reacted = evt.item_user ? undefined : getReactedMessage(client, channel, messageTs, added);
+    const onBotMessage = evt.item_user
+      ? Boolean(ids.botUserId && evt.item_user === ids.botUserId)
+      : Boolean((await reacted)?.own);
+    if (!surfaces(onBotMessage)) return;
 
     const flightKey = `${channel}:${messageTs}:${emoji}:${reactorId}:${added ? "+" : "-"}`;
     if (reactionsInFlight.has(flightKey)) return;
@@ -875,7 +605,7 @@ export function createTurnHandler(deps: {
           }
           const reactorName = reactor.displayName || "Someone";
 
-          const msg = await getReactedMessage(client, channel, messageTs, added);
+          const msg = await (reacted ?? getReactedMessage(client, channel, messageTs, added));
           let authorName: string | undefined;
           if (!onBotMessage && msg?.authorId && msg.authorId !== reactorId) {
             authorName = (await classifyActor(client, msg.authorId)).displayName;
@@ -886,6 +616,7 @@ export function createTurnHandler(deps: {
             channel,
             userId: reactorId,
             rawText: buildReactionTurnText({
+              surfaceLabel: "Slack",
               reactorName,
               emoji,
               added,
@@ -916,5 +647,5 @@ export function createTurnHandler(deps: {
     }
   }
 
-  return { handleIncoming, dispatch, handleReactionEvent, botHasStakeInThread };
+  return { handleIncoming, dispatch, handleReactionEvent, threadFollower };
 }

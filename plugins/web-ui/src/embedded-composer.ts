@@ -34,6 +34,7 @@ class EmbeddedComposer extends AsyncDirective {
       this.key = key;
       const host: ConvHost = {
         pane: compact,
+        composerOnly: true,
         ownsUrl: false,
         container: () => this.element,
         claimContainer: () => this.element,
@@ -43,7 +44,7 @@ class EmbeddedComposer extends AsyncDirective {
         ensureDeliveryStream: () => {},
       };
       const ctx = { ...host } as ConvCtx;
-      const composerOptions: ComposerOptions = { ...options, preferenceKey: key, runtimeAccount: "company" };
+      const composerOptions: ComposerOptions = { ...options, preferenceKey: key };
       this.options = composerOptions;
       ctx.chat = createChatSurface(ctx);
       ctx.chat.drawActiveChat = () => {
@@ -64,11 +65,13 @@ class EmbeddedComposer extends AsyncDirective {
       this.ctx = ctx;
       this.listen();
       queueMicrotask(() => {
-        if (this.ctx === ctx) void ctx.composer.refreshRuntimeSelection(null, this.agent!);
+        if (this.ctx === ctx && !options.slack) void ctx.composer.refreshRuntimeSelection(null, this.agent!);
       });
     }
     this.ctx.pane = compact;
     this.options!.prepareSubmit = options.prepareSubmit;
+    this.options!.slack = options.slack;
+    this.options!.placeholder = options.placeholder;
     return this.template();
   }
 
@@ -86,6 +89,8 @@ class EmbeddedComposer extends AsyncDirective {
       class="embedded-composer"
       ${ref(this.bind)}
       @composer-submit=${(event: CustomEvent<string>) => void ctx.composer.submit(event.detail)}
+      @composer-restore=${({ detail }: CustomEvent<{ text: string; staged: Attachment[] }>) =>
+        ctx.composer.restoreDraft(detail.text, detail.staged)}
       @dragenter=${(event: DragEvent) => ctx.composer.onDragEnter(event)}
       @dragover=${(event: DragEvent) => ctx.composer.onDragOver(event)}
       @dragleave=${(event: DragEvent) => ctx.composer.onDragLeave(event)}
@@ -122,7 +127,6 @@ class EmbeddedComposer extends AsyncDirective {
     rememberStaged(this.key, this.ctx.composer.state.attachments);
     this.ctx.composer.dispose();
     this.ctx.chat.dispose();
-    // An in-flight submit can still fail after navigation; restore its draft under the original key.
     this.ctx.chat.state.threadRef = this.key;
     this.ctx = null;
   }
@@ -131,7 +135,6 @@ class EmbeddedComposer extends AsyncDirective {
     this.unlisten();
     if (this.ctx) rememberStaged(this.key, this.ctx.composer.state.attachments);
     this.ctx?.composer.dispose();
-    // Remove chat's connector hook without destroying the composer's draft.
     const ctx = this.ctx;
     const threadRef = ctx?.chat.state.threadRef;
     ctx?.chat.dispose();

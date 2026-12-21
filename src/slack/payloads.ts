@@ -62,7 +62,7 @@ export function parseMessageEvent(event: unknown): SlackMessageEvent {
     user: str(e.user),
     username: str(e.username),
     bot_id: str(e.bot_id),
-    bot_profile: botProfile ? { name: str(botProfile.name) } : undefined,
+    bot_profile: botProfile ? { ...botProfile, name: str(botProfile.name) } : undefined,
     client_msg_id: str(e.client_msg_id),
     text: str(e.text),
     ts: coerced(e.ts) ?? "",
@@ -122,16 +122,25 @@ interface SlackInteraction {
   channel?: string;
   messageTs?: string;
   messageThreadTs?: string;
+  messageBlocks: Array<Record<string, unknown>>;
+  triggerId?: string;
+  view?: { id?: string; privateMetadata?: string };
 }
 
 export function parseInteractionBody(body: unknown): SlackInteraction {
   const b = rec(body) ?? {};
   const message = rec(b.message);
+  const view = rec(b.view);
   return {
     clickerId: String(rec(b.user)?.id ?? ""),
     channel: coerced(rec(b.channel)?.id),
     messageTs: coerced(message?.ts),
     messageThreadTs: coerced(message?.thread_ts),
+    messageBlocks: (Array.isArray(message?.blocks) ? message.blocks : [])
+      .map(rec)
+      .filter((block) => block !== undefined),
+    triggerId: str(b.trigger_id),
+    ...(view ? { view: { id: str(view.id), privateMetadata: str(view.private_metadata) } } : {}),
   };
 }
 
@@ -145,10 +154,33 @@ export function parseBlockAction<T extends string>(
   return actionId === undefined ? undefined : { actionId, value: String(a.value ?? "") };
 }
 
+function slackBotProfileName(m: { bot_profile?: unknown }): string | undefined {
+  const name =
+    m.bot_profile && typeof m.bot_profile === "object" ? (m.bot_profile as { name?: unknown }).name : undefined;
+  return typeof name === "string" && name.trim() ? name.trim() : undefined;
+}
+
+export function slackBotName(m: { username?: unknown; bot_profile?: unknown }): string | undefined {
+  const username = typeof m.username === "string" ? m.username.trim() : "";
+  return username || slackBotProfileName(m);
+}
+
+export function slackCustomBotName(
+  m: { username?: unknown; bot_profile?: unknown },
+  defaultName?: string,
+): string | undefined {
+  const username = typeof m.username === "string" ? m.username.trim() : "";
+  if (!username) return undefined;
+  const lower = username.toLowerCase();
+  const profile = slackBotProfileName(m);
+  if (profile && lower === profile.toLowerCase()) return undefined;
+  if (defaultName && lower === defaultName.trim().toLowerCase()) return undefined;
+  return username;
+}
+
 export interface SlackHistoryMessage {
   blocks?: unknown[];
   edited?: { ts?: string };
-  mentionsSelf?: boolean;
   ts?: string;
   user?: string;
   bot_id?: string;

@@ -1,26 +1,9 @@
 import "./support/auto-fake-sprites.ts";
+import { testTenant } from "./support/test-tenant.ts";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { AddressInfo } from "node:net";
-import { createInsecureTestServer } from "../src/api/server.ts";
-import { buildApp } from "./support/build-app.ts";
-import { testConfig } from "./support/test-config.ts";
-
-function start() {
-  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "admin-impersonate-")) }));
-  const server = createInsecureTestServer(built.app, {
-    admin: built.admin,
-    sessions: built.sessions,
-    auditLog: built.auditLog,
-  });
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  return { base, built, close: () => new Promise<void>((r) => server.close(() => r())) };
-}
+import { startTestServer as start } from "./support/test-server.ts";
 
 const ALICE = "admin-alice@default-org";
 const NOBODY = "user-uma@default-org";
@@ -47,7 +30,7 @@ test("an org admin can start impersonating a user; audited", async () => {
     assert.equal(body.ok, true);
     assert.equal(body.target, "U-target");
     assert.ok(
-      (await s.built.auditLog.events()).some(
+      (await s.built.auditLog.events(testTenant)).some(
         (e) => e.action === "impersonate.start" && e.resource === "U-target" && e.principalId === "admin-alice",
       ),
       "the start is recorded in the durable audit log",
@@ -91,7 +74,9 @@ test("stopping impersonation is audited", async () => {
     const r = await stopImp(s.base, ALICE, "U-target");
     assert.equal(r.status, 200);
     assert.ok(
-      (await s.built.auditLog.events()).some((e) => e.action === "impersonate.stop" && e.resource === "U-target"),
+      (await s.built.auditLog.events(testTenant)).some(
+        (e) => e.action === "impersonate.stop" && e.resource === "U-target",
+      ),
       "the stop is recorded in the durable audit log",
     );
   } finally {

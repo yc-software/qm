@@ -1,3 +1,4 @@
+import { item } from "./item-fixture.ts";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { Agent } from "@earendil-works/pi-agent-core";
@@ -20,6 +21,7 @@ const flush = async () => {
 
 for (const withAttachments of [false, true]) {
   test(`a timed-out send reconnects to its original input${withAttachments ? " with attachments" : ""}`, async (t) => {
+    withWindow(t);
     let time = 0;
     setClock(() => time);
     t.after(() => setClock(() => Date.now()));
@@ -59,13 +61,17 @@ for (const withAttachments of [false, true]) {
   });
 }
 
-function streamingFetch(t: TestContext) {
+function withWindow(t: TestContext) {
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
-  Object.defineProperty(globalThis, "window", { configurable: true, value: {} });
+  Object.defineProperty(globalThis, "window", { configurable: true, value: new EventTarget() });
   t.after(() => {
     if (original) Object.defineProperty(globalThis, "window", original);
     else Reflect.deleteProperty(globalThis, "window");
   });
+}
+
+function streamingFetch(t: TestContext) {
+  withWindow(t);
   let controller: ReadableStreamDefaultController<Uint8Array>;
   const state = {
     polls: 0,
@@ -273,11 +279,13 @@ test("approval activity reaches the visible transcript before any response text"
       result: null,
       activity: [
         {
-          seq: 57,
-          parentSeq: null,
-          type: "approval_resolved",
-          payload: { requestId: "a", command: "help", approved: true, scope: "once" },
-          createdAt: 100,
+          item: item("ElicitationResponse", {
+            seq: 57,
+            createdAt: 100,
+            elicitId: "a",
+            approved: true,
+            body: { command: "help", scope: "once" },
+          }),
         },
       ],
     },
@@ -292,11 +300,13 @@ test("approval activity reaches the visible transcript before any response text"
       result: { status: "ok", reply: "Done" },
       activity: [
         {
-          seq: 57,
-          parentSeq: null,
-          type: "approval_resolved",
-          payload: { requestId: "a", command: "help", approved: true, scope: "once" },
-          createdAt: 100,
+          item: item("ElicitationResponse", {
+            seq: 57,
+            createdAt: 100,
+            elicitId: "a",
+            approved: true,
+            body: { command: "help", scope: "once" },
+          }),
         },
       ],
     },

@@ -14,8 +14,8 @@ bottom-right corner lets the person hide, pin or close it.
 
 The canvas belongs to this conversation and to the person who started this turn. It shows
 in whichever pane has this conversation open, survives reloads and pane moves, and nobody
-else sees it (see "Always on" below for one that follows them everywhere) — not other members of a shared conversation, not people viewing a share
-link. Requires a web turn the person started and the `ui_canvas` feature for them.
+else sees it (see "Always on" below for one that follows them everywhere), including people viewing a share
+link. Only works on a web UI turn in the person's own (non-shared) conversation with `ui_canvas` enabled; their QM tab must be open.
 
 **Your JavaScript runs in their page with their full session.** It can do anything they
 can do in QM, with no sandbox. That is why it exists, and why you must hold to these rules:
@@ -79,15 +79,6 @@ session and pane in their web UI, on top of any conversation canvas, until it is
 dismissed. Use it only when they ask for something that should stay up everywhere (a
 persistent widget, HUD or tracker); default to the conversation canvas otherwise. Its
 script must not assume a particular session is open.
-
-## Sharing the always-on canvas
-
-Only when the person asks to share their always-on canvas with someone:
-
-1. Save it: `GET /v1/ui/canvas?alwaysOn=true`, write `{"html","css","js","pinned"}` from the response to `canvas.json`, upload it with Files, and share that file with each recipient.
-2. Tell each recipient with `POST /v1/reach` (`recipient`): who shared it, what it does, and that they can ask QM to install it. Include the file ID.
-
-When someone asks to install one, use files action `install_canvas` with the file ID. It asks them to approve, then replaces their always-on canvas with that copy. It is a snapshot: to update it, share again. They remove it by closing the canvas.
 
 ## Script environment
 

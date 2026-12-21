@@ -1,4 +1,3 @@
-import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../plugins/chassis/src/portal-identity.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test, after } from "node:test";
@@ -7,30 +6,32 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
-import { buildApp } from "./support/build-app.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
+import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
+import { configureCommandRules } from "./support/command-rules.ts";
+import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
+import { personalScope } from "../src/types.ts";
 
 const SECRET = "core-signing-secret".repeat(3);
 
 const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "webui-sse-")) }));
 built.runtime.start();
-const core = createServer(built.app, { signingSecret: SECRET, webhookReceiver: built.webhookReceiver });
+await configureCommandRules(built.config);
+const core = createServer(built.app, {
+  ...testCore(built),
+  ...browserSessionDeps,
+  replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+  signingSecret: SECRET,
+});
 core.listen(0);
 const corePort = (core.address() as AddressInfo).port;
-
-process.env.CORE_API_URL = `http://localhost:${corePort}`;
-process.env.CORE_SIGNING_SECRET = SECRET;
-process.env.WEB_UI_PRINCIPALS = "";
-const { handler } = await import("../plugins/web-ui/server/index.ts");
-const web = createHttpServer(handler);
-web.listen(0);
-const webBase = `http://localhost:${(web.address() as AddressInfo).port}`;
+const coreBase = `http://localhost:${corePort}`;
 
 after(async () => {
-  await new Promise<void>((r) => web.close(() => r()));
   await new Promise<void>((r) => core.close(() => r()));
   await built.runtime.stop();
 });
@@ -40,8 +41,8 @@ function asUser(user: string, init: RequestInit = {}): RequestInit {
     ...init,
     headers: {
       "content-type": "application/json",
-      cookie: `webuiuser=${encodeURIComponent(user)}`,
-      [PORTAL_IDENTITY_HEADER]: mintPortalIdentity({ p: user, exp: Date.now() + 60_000 }, SECRET),
+      cookie: browserSessionCookie(user),
+      origin: browserSessionDeps.portalUrl,
       ...init.headers,
     },
   };
@@ -66,19 +67,20 @@ function parseSse(body: string): Array<{ event: string; data: unknown }> {
 test("SSE streams partial frames then a terminal done frame carrying the reply", async () => {
   const submit = (await (
     await fetch(
-      `${webBase}/api/turn`,
+      `${coreBase}/api/turn`,
       asUser("alice", { method: "POST", body: JSON.stringify({ text: "stream me?" }) }),
     )
   ).json()) as { runId?: string };
   assert.ok(submit.runId, "async turn should return a runId");
 
   const res = await fetch(
-    `${webBase}/api/runs/${encodeURIComponent(submit.runId)}/events`,
+    `${coreBase}/api/runs/${encodeURIComponent(submit.runId)}/events`,
     asUser("alice", { signal: AbortSignal.timeout(20_000) }),
   );
   assert.equal(res.status, 200);
   assert.match(res.headers.get("content-type") ?? "", /text\/event-stream/);
   assert.equal(res.headers.get("x-accel-buffering"), "no");
+  assert.equal(res.headers.get("cache-control"), "no-cache, no-transform");
 
   const events = parseSse(await res.text());
   const partials = events.filter((e) => e.event === "delta" || Boolean((e.data as { partial?: string }).partial));
@@ -94,18 +96,18 @@ test("SSE streams partial frames then a terminal done frame carrying the reply",
 });
 
 test("SSE relays tool activity frames and folds them into the done frame", async () => {
-  const computer = await built.sandboxResources.create("alice", "personal:alice", "sprites", "default");
-  await built.sandboxResources.setDefault("alice", "personal:alice", computer.id);
+  const computer = await built.sandboxResources.create("alice", personalScope("alice"), "sprites", "default");
+  await built.sandboxResources.setDefault("alice", personalScope("alice"), computer.id);
   const submit = (await (
     await fetch(
-      `${webBase}/api/turn`,
+      `${coreBase}/api/turn`,
       asUser("alice", { method: "POST", body: JSON.stringify({ text: "!run echo hi" }) }),
     )
   ).json()) as { runId?: string };
   assert.ok(submit.runId, "async turn should return a runId");
 
   const res = await fetch(
-    `${webBase}/api/runs/${encodeURIComponent(submit.runId)}/events`,
+    `${coreBase}/api/runs/${encodeURIComponent(submit.runId)}/events`,
     asUser("alice", { signal: AbortSignal.timeout(20_000) }),
   );
   assert.equal(res.status, 200);
@@ -116,9 +118,13 @@ test("SSE relays tool activity frames and folds them into the done frame", async
 
   const done = events.find((e) => e.event === "done");
   assert.ok(done, "expected a terminal done frame");
-  const d = done.data as { activity?: Array<{ type?: string }>; startedAt?: number | null; finishedAt?: number | null };
-  const types = (d.activity ?? []).map((a) => a.type);
-  assert.ok(types.includes("tool_call") && types.includes("tool_result"), "done frame carries the tool activity");
+  const d = done.data as {
+    activity?: Array<{ item?: { kind?: string } }>;
+    startedAt?: number | null;
+    finishedAt?: number | null;
+  };
+  const kinds = (d.activity ?? []).map((a) => a.item?.kind);
+  assert.ok(kinds.includes("ToolCall") && kinds.includes("ToolResult"), "done frame carries the tool activity");
   assert.equal(typeof d.startedAt, "number", "done frame carries startedAt");
   assert.equal(typeof d.finishedAt, "number", "done frame carries finishedAt");
 });
@@ -134,14 +140,14 @@ test("active run lookup returns the latest tracked run for the caller's web thre
   const threadRef = `web:alice:${randomUUID()}`;
   const submit = (await (
     await fetch(
-      `${webBase}/api/turn`,
+      `${coreBase}/api/turn`,
       asUser("alice", { method: "POST", body: JSON.stringify({ text: "track me", threadRef }) }),
     )
   ).json()) as { runId?: string };
   assert.ok(submit.runId, "async turn should return a runId");
 
   const activeRes = await fetch(
-    `${webBase}/api/runs/active?threadRef=${encodeURIComponent(threadRef)}`,
+    `${coreBase}/api/runs/active?threadRef=${encodeURIComponent(threadRef)}`,
     asUser("alice"),
   );
   assert.equal(activeRes.status, 200);
@@ -150,35 +156,32 @@ test("active run lookup returns the latest tracked run for the caller's web thre
   assert.ok(["pending", "running"].includes(active.run?.status ?? ""), "active lookup returns a run snapshot");
 
   const otherUser = await fetch(
-    `${webBase}/api/runs/active?threadRef=${encodeURIComponent(threadRef)}`,
+    `${coreBase}/api/runs/active?threadRef=${encodeURIComponent(threadRef)}`,
     asUser("mallory"),
   );
   assert.equal(otherUser.status, 200);
   assert.equal(((await otherUser.json()) as { runId?: string | null }).runId, null);
-
-  const nonWeb = await fetch(`${webBase}/api/runs/active?threadRef=${encodeURIComponent("dm:D1")}`, asUser("alice"));
-  assert.equal(nonWeb.status, 404);
 });
 
 test("active run lookup is cleared after the events stream reaches a terminal frame", async () => {
   const threadRef = `web:alice:${randomUUID()}`;
   const submit = (await (
     await fetch(
-      `${webBase}/api/turn`,
+      `${coreBase}/api/turn`,
       asUser("alice", { method: "POST", body: JSON.stringify({ text: "cleanup me", threadRef }) }),
     )
   ).json()) as { runId?: string };
   assert.ok(submit.runId, "async turn should return a runId");
 
   const events = await fetch(
-    `${webBase}/api/runs/${encodeURIComponent(submit.runId)}/events`,
+    `${coreBase}/api/runs/${encodeURIComponent(submit.runId)}/events`,
     asUser("alice", { signal: AbortSignal.timeout(20_000) }),
   );
   assert.equal(events.status, 200);
   parseSse(await events.text());
 
   const activeRes = await fetch(
-    `${webBase}/api/runs/active?threadRef=${encodeURIComponent(threadRef)}`,
+    `${coreBase}/api/runs/active?threadRef=${encodeURIComponent(threadRef)}`,
     asUser("alice"),
   );
   assert.equal(activeRes.status, 200);
@@ -187,11 +190,11 @@ test("active run lookup is cleared after the events stream reaches a terminal fr
   assert.equal(active.run, null);
 });
 
-test("web command approval pause is durable and blocks fresh input for the thread", async () => {
+test("web command approval pause is durable and doesn't hold up fresh input for the thread", async () => {
   const threadRef = `web:alice:${randomUUID()}`;
   const submit = (await (
     await fetch(
-      `${webBase}/api/turn`,
+      `${coreBase}/api/turn`,
       asUser("alice", {
         method: "POST",
         body: JSON.stringify({ text: "!run git push --force origin main", threadRef }),
@@ -201,7 +204,7 @@ test("web command approval pause is durable and blocks fresh input for the threa
   assert.ok(submit.runId, "async turn should return a runId");
 
   const events = await fetch(
-    `${webBase}/api/runs/${encodeURIComponent(submit.runId)}/events`,
+    `${coreBase}/api/runs/${encodeURIComponent(submit.runId)}/events`,
     asUser("alice", { signal: AbortSignal.timeout(20_000) }),
   );
   assert.equal(events.status, 200);
@@ -212,17 +215,17 @@ test("web command approval pause is durable and blocks fresh input for the threa
   const requestId = doneData.result?.pendingApprovals?.[0]?.requestId;
   assert.ok(requestId);
 
-  const blocked = await fetch(
-    `${webBase}/api/turn`,
+  const followUp = await fetch(
+    `${coreBase}/api/turn`,
     asUser("alice", { method: "POST", body: JSON.stringify({ text: "can you keep going?", threadRef }) }),
   );
-  assert.equal(blocked.status, 200);
-  const blockedBody = (await blocked.json()) as { status?: string; runId?: string };
-  assert.equal(blockedBody.status, "pending_approval");
-  assert.equal(blockedBody.runId, undefined);
+  assert.equal(followUp.status, 202);
+  const followUpRun = ((await followUp.json()) as { runId?: string }).runId;
+  assert.ok(followUpRun, "the follow-up runs instead of bouncing off the card");
+  await built.runs.waitFor(followUpRun, 10_000);
 
   const denied = await fetch(
-    `${webBase}/api/approvals/${encodeURIComponent(requestId)}`,
+    `${coreBase}/api/approvals/${encodeURIComponent(requestId)}`,
     asUser("alice", { method: "POST", body: JSON.stringify({ approved: false }) }),
   );
   assert.equal(denied.status, 202);
@@ -230,12 +233,12 @@ test("web command approval pause is durable and blocks fresh input for the threa
 });
 
 test("the events route is ownership-gated (404 for a run the caller doesn't own)", async () => {
-  const res = await fetch(`${webBase}/api/runs/not-my-run/events`, asUser("mallory"));
+  const res = await fetch(`${coreBase}/api/runs/not-my-run/events`, asUser("mallory"));
   assert.equal(res.status, 404);
 });
 
 test("the events route requires a signed-in principal (401 without a cookie)", async () => {
-  const res = await fetch(`${webBase}/api/runs/whatever/events`);
+  const res = await fetch(`${coreBase}/api/runs/whatever/events`);
   assert.equal(res.status, 401);
 });
 
@@ -243,7 +246,7 @@ test("a completed long stream replays its bounded tail with absolute offsets and
   const text = "long output ".repeat(20_000) + "last sentence";
   const submit = (await (
     await fetch(
-      `${webBase}/api/turn`,
+      `${coreBase}/api/turn`,
       asUser("alice", {
         method: "POST",
         body: JSON.stringify({ text, threadRef: `web:alice:${randomUUID()}` }),
@@ -252,7 +255,7 @@ test("a completed long stream replays its bounded tail with absolute offsets and
   ).json()) as { runId: string };
   await built.runs.waitFor(submit.runId, 10_000);
   const res = await fetch(
-    `${webBase}/api/runs/${submit.runId}/events`,
+    `${coreBase}/api/runs/${submit.runId}/events`,
     asUser("alice", {
       signal: AbortSignal.timeout(20_000),
     }),

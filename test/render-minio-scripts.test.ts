@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { testMap } from "./support/test-database.ts";
 import { execFile, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -8,7 +9,6 @@ import { promisify } from "node:util";
 import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { renderMinioCommand, renderMinioInitCommand } from "../cli/src/render-minio.ts";
 import { createRenderAppStorage, type StoredRenderAppStorage } from "../src/deploy/render-app-storage.ts";
-import { createMemoryMap } from "../src/persistence/durable-map.ts";
 import { createFakeRenderApi } from "./support/fake-render.ts";
 
 const execute = promisify(execFile);
@@ -46,6 +46,9 @@ test(
   "MinIO scripts initialize, re-run, enable, and scope app access on the pinned image",
   { skip, timeout: 900_000 },
   async (t) => {
+    const runnerContext = fileURLToPath(new URL("../deploy/render-runner", import.meta.url));
+    const runnerImage = docker("build", "--quiet", runnerContext).then((id) => id.trim());
+    runnerImage.catch(() => {});
     const image = (await docker("build", "--quiet", "--file", `${minioContext}/Dockerfile`, minioContext)).trim();
     const tools = await run([
       "run",
@@ -130,7 +133,7 @@ test(
           .then((result) => ({ id: job[1], status: result.status === 0 ? "succeeded" : "failed" }));
       throw new Error(`Unexpected ${method} ${path}`);
     });
-    const store = createMemoryMap<StoredRenderAppStorage>();
+    const store = testMap<StoredRenderAppStorage>();
     const storage = createRenderAppStorage({
       apiKey: "key",
       workspaceId: "tea-test",
@@ -185,8 +188,6 @@ test(
     assert.equal(commands.length, 1);
 
     await t.test("SQLite retains local data and restores its scoped Litestream backup", async () => {
-      const runnerContext = fileURLToPath(new URL("../deploy/render-runner", import.meta.url));
-      const runnerImage = (await docker("build", "--quiet", runnerContext)).trim();
       const program = `
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -286,7 +287,7 @@ console.log("SQLite retained local data and restored its scoped Litestream backu
         ...Object.entries(credentials).flatMap(([key, value]) => ["--env", `${key}=${value}`]),
         "--entrypoint",
         "node",
-        runnerImage,
+        await runnerImage,
         "--input-type=module",
         "--eval",
         program,

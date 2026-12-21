@@ -3,18 +3,23 @@ import assert from "node:assert/strict";
 import { createApp, type App, type AppDeps } from "../src/api/app.ts";
 import { postSoul } from "../src/api/routes/surface.ts";
 import type { ApiCtx } from "../src/api/routes/route.ts";
-import { createMemoryFileArtifactStore } from "../src/files/file-artifact-store.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
 import { createWebhookStore } from "../src/webhooks/webhook-store.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { createSkillStore } from "../src/skills/skill-store.ts";
-import { createMemoryConfigStore, type PersistedSoul, type ScopedConfigStore } from "../src/resolution/config-store.ts";
-import { createMemoryMap, type DurableMap } from "../src/persistence/durable-map.ts";
-import { createMemoryAdvisoryLock, type AdvisoryLock } from "../src/persistence/advisory-lock.ts";
-import { createAuditLog } from "../src/audit/audit-log.ts";
-import type { Deployment } from "../src/deploy/deploy-store.ts";
+import { type PersistedSoul, type ScopedConfigStore } from "../src/resolution/config-store.ts";
+import { type DurableMap } from "../src/persistence/durable-map.ts";
+import { type AdvisoryLock } from "../src/persistence/advisory-lock.ts";
+import type { PublishedApp } from "../src/deploy/deploy-store.ts";
 import { scopeId } from "../src/types.ts";
+import { createPostgresAuditLog } from "../src/admin/postgres-audit-log.ts";
+import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
+import { testAdvisoryLock, testConfigStore, testDatabaseUrl, testMap } from "./support/test-database.ts";
+import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
+import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
+import { encodeRef, skillRef } from "../src/acl/resource-ref.ts";
+import { testTenant } from "./support/test-tenant.ts";
 
 const ORG = "default-org";
 const OWNER = "owner";
@@ -22,6 +27,7 @@ const PRIV_MEMBER = "priv-member";
 const GROUP_MEMBER = "group-member";
 const PUB_MEMBER = "pub-member";
 const OUTSIDER = "outsider";
+const LIVE = { internalAudience: true, personAuthority: true } as const;
 
 const PRIV = "C-priv";
 const PUB = "C-pub";
@@ -35,12 +41,12 @@ const pubMembers = new Set([OWNER, PUB_MEMBER]);
 const groupMembers = new Set([OWNER, GROUP_MEMBER]);
 
 function makeDeps(overrides: { config?: ScopedConfigStore; advisoryLock?: AdvisoryLock } = {}) {
-  const files = createMemoryFileArtifactStore(createMemoryDurableByteStore());
-  const crons = createCronStore();
-  const webhooks = createWebhookStore();
-  const acl = createAclStore();
-  const config = overrides.config ?? createMemoryConfigStore(ORG);
-  const auditLog = createAuditLog();
+  const files = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
+  const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
+  const webhooks = createWebhookStore(testMap(), testMap());
+  const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
+  const config = overrides.config ?? testConfigStore(ORG);
+  const auditLog = createPostgresAuditLog(testDatabaseUrl());
   const identity = {
     classify: (id: string) => ({ id, type: "internal" }),
     isInternal: (p: { type: string }) => p.type === "internal",
@@ -60,9 +66,9 @@ function makeDeps(overrides: { config?: ScopedConfigStore; advisoryLock?: Adviso
     listByParticipant: async () => [] as { scopeId: string }[],
     participantScopes: async () => [] as { scopeId: string }[],
   };
-  const skills = createSkillStore();
-  const deployRows: Deployment[] = [];
-  const deploy = { listDeployments: async () => deployRows };
+  const skills = createSkillStore({ advisoryLock: testAdvisoryLock(), backing: testMap() });
+  const deployRows: PublishedApp[] = [];
+  const deploy = { listApps: async () => deployRows };
   return {
     files,
     crons,
@@ -75,7 +81,7 @@ function makeDeps(overrides: { config?: ScopedConfigStore; advisoryLock?: Adviso
     sessions,
     skills,
     deploy,
-    ...(overrides.advisoryLock ? { advisoryLock: overrides.advisoryLock } : {}),
+    advisoryLock: overrides.advisoryLock ?? testAdvisoryLock(),
   };
 }
 
@@ -84,7 +90,7 @@ function makeApp(): App {
 }
 
 function failingPutMap<T>(control: { fail: boolean }): DurableMap<T> {
-  const backing = createMemoryMap<T>();
+  const backing = testMap<T>();
   return {
     ...backing,
     async put(id, value) {
@@ -144,10 +150,10 @@ test("skills: a private-channel member may edit + delete a shared skill; provena
   await deps.skills.review(planted.id, "system:test", []);
   await deps.skills.publish(planted.id);
   const app = createApp(deps as unknown as AppDeps);
-  const edited = await app.updateOwnedSkill(planted.id, PRIV_MEMBER, { description: "d2" }, { liveActor: true });
-  assert.ok(edited && edited !== "trigger_blocked", "a private-channel member edits the scope's skill");
+  const edited = await app.updateOwnedSkill(planted.id, PRIV_MEMBER, { description: "d2" }, LIVE);
+  assert.ok(edited && edited !== "authority_required", "a private-channel member edits the scope's skill");
   assert.equal((edited as { createdBy: string }).createdBy, OWNER, "createdBy is never rewritten on a member edit");
-  assert.equal(await app.deleteOwnedSkill({ principalId: PRIV_MEMBER, id: planted.id, liveActor: true }), "deleted");
+  assert.equal(await app.deleteOwnedSkill({ principalId: PRIV_MEMBER, id: planted.id, ...LIVE }), "deleted");
 });
 
 test("skills: a member editing a normal shared skill auto-republishes it (stays live)", async () => {
@@ -160,8 +166,8 @@ test("skills: a member editing a normal shared skill auto-republishes it (stays 
   await deps.skills.review(planted.id, "system:test", []);
   await deps.skills.publish(planted.id);
   const app = createApp(deps as unknown as AppDeps);
-  const edited = await app.updateOwnedSkill(planted.id, PRIV_MEMBER, { description: "d2" }, { liveActor: true });
-  assert.ok(edited && edited !== "trigger_blocked", "a private-channel member edits the scope's skill");
+  const edited = await app.updateOwnedSkill(planted.id, PRIV_MEMBER, { description: "d2" }, LIVE);
+  assert.ok(edited && edited !== "authority_required", "a private-channel member edits the scope's skill");
   assert.equal(
     (edited as { status: string }).status,
     "published",
@@ -186,7 +192,7 @@ test("skills: a member CANNOT resurrect an admin-archived shared skill via an in
   await deps.skills.archive(planted.id);
   const app = createApp(deps as unknown as AppDeps);
   assert.equal(
-    await app.updateOwnedSkill(planted.id, PRIV_MEMBER, { description: "resurrect" }, { liveActor: true }),
+    await app.updateOwnedSkill(planted.id, PRIV_MEMBER, { description: "resurrect" }, LIVE),
     null,
     "an archived skill is not a member's to edit",
   );
@@ -238,22 +244,24 @@ test("SOUL: a private-channel or group member may edit; a public-channel member 
   assert.equal(await app.managesScope(GROUP_MEMBER, groupScope), true, "group member may set the floor");
   assert.equal(await app.managesScope(PUB_MEMBER, pubScope), false, "public member may NOT set the floor");
   assert.equal(await app.managesScope(OUTSIDER, privScope), false, "a non-member may NOT");
-  assert.ok((await app.updateSoul(privScope, "be terse", PRIV_MEMBER, { allowSharedScope: true })) > 0);
-  assert.ok((await app.updateSoul(groupScope, "be kind", GROUP_MEMBER, { allowSharedScope: true })) > 0);
-  await assert.rejects(() => app.updateSoul(privScope, "x", PRIV_MEMBER), /not authorized/);
+  assert.ok((await app.updateSoul(privScope, "be terse", PRIV_MEMBER)) > 0);
+  assert.ok((await app.updateSoul(groupScope, "be kind", GROUP_MEMBER)) > 0);
+  await assert.rejects(() => app.updateSoul(pubScope, "x", PUB_MEMBER), /not authorized/);
+  await assert.rejects(() => app.updateSoul(privScope, "x", OUTSIDER), /not authorized/);
+  await assert.rejects(() => app.updateSoul(privScope, "x", PRIV_MEMBER, { botActor: true }), /not authorized/);
 });
 
 test("SOUL: shared-lock writers refresh fleet state before assigning the next version", async () => {
-  const souls = createMemoryMap<PersistedSoul>();
-  const lock = createMemoryAdvisoryLock();
-  const leftConfig = createMemoryConfigStore(ORG, { souls });
-  const rightConfig = createMemoryConfigStore(ORG, { souls });
+  const souls = testMap<PersistedSoul>();
+  const lock = testAdvisoryLock();
+  const leftConfig = testConfigStore(ORG, { souls });
+  const rightConfig = testConfigStore(ORG, { souls });
   const left = createApp(makeDeps({ config: leftConfig, advisoryLock: lock }) as unknown as AppDeps);
   const right = createApp(makeDeps({ config: rightConfig, advisoryLock: lock }) as unknown as AppDeps);
 
-  assert.equal(await left.updateSoul(privScope, "left", PRIV_MEMBER, { allowSharedScope: true }), 1);
+  assert.equal(await left.updateSoul(privScope, "left", PRIV_MEMBER), 1);
   assert.equal(rightConfig.soulVersion(privScope), 0, "the second core starts with a stale cache");
-  assert.equal(await right.updateSoul(privScope, "right", PRIV_MEMBER, { allowSharedScope: true }), 2);
+  assert.equal(await right.updateSoul(privScope, "right", PRIV_MEMBER), 2);
   assert.equal((await souls.get(privScope))?.version, 2);
   assert.equal((await souls.get(privScope))?.content, "right");
 });
@@ -261,21 +269,18 @@ test("SOUL: shared-lock writers refresh fleet state before assigning the next ve
 test("SOUL: a durable write failure rejects and restores the live cache", async () => {
   const control = { fail: false };
   const souls = failingPutMap<PersistedSoul>(control);
-  const config = createMemoryConfigStore(ORG, { souls });
+  const config = testConfigStore(ORG, { souls });
   const app = createApp(makeDeps({ config }) as unknown as AppDeps);
-  assert.equal(await app.updateSoul(privScope, "durable", PRIV_MEMBER, { allowSharedScope: true }), 1);
+  assert.equal(await app.updateSoul(privScope, "durable", PRIV_MEMBER), 1);
   control.fail = true;
-  await assert.rejects(
-    () => app.updateSoul(privScope, "cache only", PRIV_MEMBER, { allowSharedScope: true }),
-    /forced durable put failure/,
-  );
+  await assert.rejects(() => app.updateSoul(privScope, "cache only", PRIV_MEMBER), /forced durable put failure/);
   assert.equal(config.getSoul(privScope), "durable");
   assert.equal(config.soulVersion(privScope), 1);
 });
 
 test("SOUL: the HTTP route reports durable storage failures as 500", async () => {
   const control = { fail: true };
-  const config = createMemoryConfigStore(ORG, { souls: failingPutMap<PersistedSoul>(control) });
+  const config = testConfigStore(ORG, { souls: failingPutMap<PersistedSoul>(control) });
   const app = createApp(makeDeps({ config }) as unknown as AppDeps);
   const out: { status?: number; body?: { error?: string } } = {};
   const res = {
@@ -319,7 +324,7 @@ test("SOUL: the HTTP route reports a write to someone else's personal SOUL as a 
 });
 
 test("SOUL: failed persistence restores the pre-write cache even when compensating reads fail", async () => {
-  const backing = createMemoryMap<PersistedSoul>();
+  const backing = testMap<PersistedSoul>();
   const prior: PersistedSoul = {
     scopeId: privScope,
     content: "durable prior",
@@ -329,7 +334,7 @@ test("SOUL: failed persistence restores the pre-write cache even when compensati
     history: [{ scopeId: privScope, content: "durable prior", version: 7, updatedAt: 70, updatedBy: OWNER }],
   };
   await backing.put(privScope, prior);
-  const config = createMemoryConfigStore(ORG, { souls: putThenFailReadsMap(backing) });
+  const config = testConfigStore(ORG, { souls: putThenFailReadsMap(backing) });
   const app = createApp(makeDeps({ config }) as unknown as AppDeps);
   const out: { status?: number } = {};
   const res = {
@@ -393,4 +398,49 @@ test("crons: owner and a private-channel member manage; a public-channel member 
     false,
     "a teammate cannot manage my personal cron",
   );
+});
+
+test("skills: an archive landing mid-edit is not overwritten by the edit", async () => {
+  const deps = makeDeps();
+  const planted = await deps.skills.create({
+    scopeId: privScope,
+    manifest: { name: "raced", description: "d", requiredCapabilities: [], body: "# b" },
+    createdBy: OWNER,
+  });
+  await deps.skills.review(planted.id, "system:test", []);
+  await deps.skills.publish(planted.id);
+  const get = deps.skills.get.bind(deps.skills);
+  let first = true;
+  deps.skills.get = async (id) => {
+    const seen = await get(id);
+    if (first) {
+      first = false;
+      await deps.skills.archive(id);
+    }
+    return seen;
+  };
+  const app = createApp(deps as unknown as AppDeps);
+  assert.equal(await app.updateOwnedSkill(planted.id, PRIV_MEMBER, { description: "late" }, LIVE), null);
+  const after = await get(planted.id);
+  assert.equal(after!.status, "archived");
+  assert.equal(after!.manifest.description, "d");
+});
+
+test("skills: a person granted write on someone's skill may edit it", async () => {
+  const deps = makeDeps();
+  const planted = await deps.skills.create({
+    scopeId: scopeId("personal", OWNER),
+    manifest: { name: "mine", description: "d", requiredCapabilities: [], body: "# b" },
+    createdBy: OWNER,
+  });
+  const app = createApp(deps as unknown as AppDeps);
+  await deps.acl.grant(testTenant, {
+    ownerScopeId: planted.scopeId,
+    ref: encodeRef(skillRef(planted.id)),
+    granteeScopeId: scopeId("personal", OUTSIDER),
+    grantedBy: OWNER,
+    permission: "write",
+  });
+  const edited = await app.updateOwnedSkill(planted.id, OUTSIDER, { description: "d2" }, LIVE);
+  assert.equal(typeof edited === "object" && edited?.manifest.description, "d2");
 });

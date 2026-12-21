@@ -1,25 +1,27 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createRuntimeService } from "../src/harness/runtime-control.ts";
-import { recoveredRuntime } from "../src/harness/runtime-recovery.ts";
-import { createMemoryConfigStore } from "../src/resolution/config-store.ts";
+import { createRuntimeService } from "../src/agent/runtime-control.ts";
+import { recoveredRuntime } from "../src/agent/runtime-recovery.ts";
 import type { CapabilityClaims } from "../src/auth/capability-token.ts";
-import type { RuntimeChoice } from "../src/harness/harness.ts";
-import type { SessionEntry } from "../src/types.ts";
+import type { RuntimeChoice } from "../src/agent/agent.ts";
+import { randomUUID } from "node:crypto";
+import { storedItem } from "../src/sessions/items.ts";
+import { testConfigStore } from "./support/test-database.ts";
+import { personalScope } from "../src/types.ts";
 
-const active: RuntimeChoice = { harnessId: "pi", modelId: "claude-opus-5", effortLevel: "high", fastMode: false };
+const active: RuntimeChoice = { modelId: "claude-opus-5", effortLevel: "high", fastMode: false };
 const claims: CapabilityClaims = {
   actorId: "alice",
-  scopeId: "personal:alice",
-  liveActor: true,
+  scopeId: personalScope("alice"),
+  internalAudience: true,
+  personAuthority: true,
   exp: Date.now() + 60000,
 };
 async function setup(allowed = true) {
-  const config = createMemoryConfigStore("default-org");
-  await config.setApprovedHarnesses(["pi", "claude"]);
+  const config = testConfigStore("default-org");
   await config.setRuntimeSelection("org:default-org", active);
   const service = createRuntimeService(
-    { config, harnessId: "pi", baseModelDefault: active.modelId },
+    { config, baseModelDefault: active.modelId },
     {
       authorizesCapabilityScope: async () => allowed,
     },
@@ -39,35 +41,35 @@ test("runtime exposes actual dispatch separately from saved defaults and resolve
   assert.equal(await config.getRuntimeSelectionDurable(claims.scopeId), null);
 });
 
-test("scope defaults persist and inherit clears them", async () => {
+test("scope defaults persist", async () => {
   const { config, service } = await setup();
   const result = await service(claims, active, { action: "set", model: "Astra", lifetime: "scope" });
   assert.equal(result.ok, true);
   assert.equal((await config.getRuntimeSelectionDurable(claims.scopeId))?.modelId, "gpt-6-astra");
-  const inherited = await service(claims, active, { action: "inherit", lifetime: "scope" });
-  assert.equal(inherited.ok, true);
-  assert.equal(await config.getRuntimeSelectionDurable(claims.scopeId), null);
 });
 
-test("runtime changes reject revoked access, bots, triggers and foreign personal scopes", async () => {
+test("runtime changes reject revoked access, bots, turns without a person's authority and foreign personal scopes", async () => {
   const denied = await setup(false);
   assert.deepEqual(await denied.service(claims, active, { action: "get" }), { ok: false, error: "forbidden" });
   const { service } = await setup();
-  for (const extra of [{ botActor: true }, { triggered: true }, { liveActor: false }]) {
+  for (const extra of [{ botActor: true }, { personAuthority: false }]) {
     assert.deepEqual(await service({ ...claims, ...extra }, active, { action: "set", model: "Astra" }), {
       ok: false,
-      error: "live_actor_required",
+      error: "authority_required",
     });
   }
-  assert.deepEqual(await service({ ...claims, scopeId: "personal:bob" }, active, { action: "set", model: "Astra" }), {
-    ok: false,
-    error: "forbidden",
-  });
+  assert.deepEqual(
+    await service({ ...claims, scopeId: personalScope("bob") }, active, { action: "set", model: "Astra" }),
+    {
+      ok: false,
+      error: "forbidden",
+    },
+  );
 });
 
 test("runtime rejects unsupported effort and fast mode instead of silently dropping them", async () => {
   const { service } = await setup();
-  assert.deepEqual(await service(claims, active, { action: "set", harness: "claude", effort: "ultracode" }), {
+  assert.deepEqual(await service(claims, active, { action: "set", effort: "extreme" }), {
     ok: false,
     error: "effort_not_supported",
   });
@@ -75,6 +77,13 @@ test("runtime rejects unsupported effort and fast mode instead of silently dropp
     ok: false,
     error: "fast_mode_not_supported",
   });
+  const atMax = { ...active, effortLevel: "max" };
+  assert.deepEqual(await service(claims, atMax, { action: "set", model: "claude-haiku-4-5", effort: "max" }), {
+    ok: false,
+    error: "effort_not_supported",
+  });
+  const switched = await service(claims, atMax, { action: "set", model: "claude-haiku-4-5" });
+  assert.equal(switched.ok && switched.handoff?.choice.effortLevel, "high");
 });
 
 test("account preflight failure cannot change a scope default", async () => {
@@ -90,28 +99,30 @@ test("account preflight failure cannot change a scope default", async () => {
 });
 
 test("runtime recovery uses only durable decisions belonging to the same run and actor", () => {
-  const entry = (runId: string, actorId: string, modelId: string): SessionEntry => ({
-    sessionId: "s",
-    seq: 1,
-    parentSeq: null,
-    type: "tool_result",
-    scopeLabel: claims.scopeId,
-    createdAt: 1,
-    payload: { tool: "runtime", runId, actorId, runtimeHandoff: { choice: { ...active, modelId }, lifetime: "task" } },
-  });
-  const entries = [
-    entry("run", "alice", "gpt-6-astra"),
-    entry("other", "alice", "claude-sonnet-5"),
-    entry("run", "bob", "claude-opus-5"),
+  const run = randomUUID();
+  const item = (turnId: string, actorId: string, modelId: string) =>
+    storedItem(
+      {
+        kind: "ToolResult",
+        tool: "runtime",
+        callId: "c",
+        body: { actorId, runtimeHandoff: { choice: { ...active, modelId }, lifetime: "task" } },
+      },
+      { sessionId: "s", seq: 1, createdAt: 1, turnId },
+    );
+  const items = [
+    item(run, "alice", "gpt-6-astra"),
+    item(randomUUID(), "alice", "claude-sonnet-5"),
+    item(run, "bob", "claude-opus-5"),
   ];
-  assert.equal(recoveredRuntime(entries, "run", "alice")?.choice.modelId, "gpt-6-astra");
-  assert.equal(recoveredRuntime(entries, "new", "alice"), undefined);
+  assert.equal(recoveredRuntime(items, run, "alice")?.choice.modelId, "gpt-6-astra");
+  assert.equal(recoveredRuntime(items, randomUUID(), "alice"), undefined);
 });
 
 test("individual-account availability does not depend on organization provider keys", async () => {
   const { config } = await setup();
   const service = createRuntimeService(
-    { config, harnessId: "pi", providerKeys: { anthropic: false, openai: false, openrouter: false } },
+    { config, providerKeys: { anthropic: false, openai: false, openrouter: false } },
     { authorizesCapabilityScope: async () => true },
   );
   const ownRuntime = { ...active, modelId: "gpt-6-astra" };
@@ -119,7 +130,7 @@ test("individual-account availability does not depend on organization provider k
     claims,
     ownRuntime,
     { action: "set", effort: "xhigh" },
-    async (choice) => (choice.harnessId === "pi" && choice.modelId === "gpt-6-astra" ? null : "no account"),
+    async (choice) => (choice.modelId === "gpt-6-astra" ? null : "no account"),
     true,
   );
   assert.deepEqual(result, {
@@ -132,10 +143,7 @@ test("a saved override removed from the model picker cannot be newly selected", 
   const { config, service } = await setup();
   await config.setRuntimeSelection(claims.scopeId, { ...active, modelId: "gpt-6-astra" });
   await config.setWebuiModels("org:default-org", ["claude-sonnet-5"]);
-  assert.deepEqual(await service(claims, active, { action: "set", model: "Astra" }), {
-    ok: false,
-    error: "model_not_enabled",
-  });
+  assert.equal((await service(claims, active, { action: "set", model: "Astra" })).error, "model_unavailable");
 });
 
 test("cancellation during validation prevents a scope write", async () => {
@@ -156,40 +164,22 @@ test("cancellation during validation prevents a scope write", async () => {
   assert.equal(await config.getRuntimeSelectionDurable(claims.scopeId), null);
 });
 
-test("cron fires may change their task runtime without changing saved defaults", async () => {
+test("cron fires change their task runtime only with their owner's authority", async () => {
   const { service, config } = await setup();
-  const cronClaims = { ...claims, liveActor: false, triggered: true };
-  const result = await service(
-    cronClaims,
-    active,
-    { action: "set", model: "Astra" },
-    undefined,
-    false,
-    undefined,
-    true,
-  );
+  const cronClaims = { ...claims, personAuthority: false };
+  const result = await service(claims, active, { action: "set", model: "Astra" }, undefined, false, undefined, true);
   assert.deepEqual(result, { ok: true, handoff: { lifetime: "task", choice: { ...active, modelId: "gpt-6-astra" } } });
   assert.equal(await config.getRuntimeSelectionDurable(claims.scopeId), null);
-  for (const action of ["set", "inherit"] as const) {
-    assert.deepEqual(
-      await service(
-        cronClaims,
-        active,
-        { action, model: "Astra", lifetime: "scope" },
-        undefined,
-        false,
-        undefined,
-        true,
-      ),
-      { ok: false, error: "live_actor_required" },
-    );
-  }
+  assert.deepEqual(
+    await service(cronClaims, active, { action: "set", model: "Astra" }, undefined, false, undefined, true),
+    { ok: false, error: "authority_required" },
+  );
   assert.equal(await config.getRuntimeSelectionDurable(claims.scopeId), null);
 });
 
 test("cron task handoffs still enforce actor, access, model and account policy", async () => {
   const { service, config } = await setup();
-  const cronClaims = { ...claims, liveActor: false, triggered: true };
+  const cronClaims = claims;
   assert.deepEqual(
     await service(
       { ...cronClaims, botActor: true },
@@ -200,11 +190,11 @@ test("cron task handoffs still enforce actor, access, model and account policy",
       undefined,
       true,
     ),
-    { ok: false, error: "live_actor_required" },
+    { ok: false, error: "authority_required" },
   );
   assert.deepEqual(
     await service(
-      { ...cronClaims, scopeId: "personal:bob" },
+      { ...cronClaims, scopeId: personalScope("bob") },
       active,
       { action: "set", model: "Astra" },
       undefined,
@@ -233,24 +223,6 @@ test("cron task handoffs still enforce actor, access, model and account policy",
   await config.setWebuiModels("org:default-org", ["claude-sonnet-5"]);
   assert.deepEqual(
     await service(cronClaims, active, { action: "set", model: "Astra" }, undefined, false, undefined, true),
-    { ok: false, error: "model_not_enabled" },
-  );
-});
-
-test("cron inherit cannot select a saved model removed from policy", async () => {
-  const { service, config } = await setup();
-  await config.setRuntimeSelection(claims.scopeId, { ...active, modelId: "gpt-6-astra" });
-  await config.setWebuiModels("org:default-org", ["claude-sonnet-5"]);
-  assert.deepEqual(
-    await service(
-      { ...claims, liveActor: false, triggered: true },
-      active,
-      { action: "inherit" },
-      undefined,
-      false,
-      undefined,
-      true,
-    ),
-    { ok: false, error: "model_not_enabled" },
+    { ok: false, error: "model_unavailable", candidates: ["claude-sonnet-5", "claude-opus-5"] },
   );
 });

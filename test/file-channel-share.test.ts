@@ -4,12 +4,16 @@ import { collectNamedOutbound, type ArtifactRegistration } from "../src/core/att
 import { defaultPublishAudience } from "../src/resolution/publish-audience.ts";
 import { createApp, type AppDeps } from "../src/api/app.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
-import { createMemoryFileArtifactStore, type FileArtifactStore } from "../src/files/file-artifact-store.ts";
+import { type FileArtifactStore } from "../src/files/file-artifact-store.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import { createMemoryBlobTransferStore } from "../src/persistence/blob-transfer.ts";
 import { scopeId } from "../src/types.ts";
 import type { Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
+import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
+import { testDatabaseUrl, testMap } from "./support/test-database.ts";
+import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
+import { testTenant as tenant } from "./support/test-tenant.ts";
 
 const ORG = "default-org";
 const initiator = "U1";
@@ -50,7 +54,13 @@ function registration(
       ? {
           onRegistered: async ({ ownerScopeId, id }) => {
             for (const granteeScopeId of grantees) {
-              await acl.grant({ ownerScopeId, ref: id, granteeScopeId, permission: "read", grantedBy: initiator });
+              await acl.grant(tenant, {
+                ownerScopeId,
+                ref: id,
+                granteeScopeId,
+                permission: "read",
+                grantedBy: initiator,
+              });
             }
           },
         }
@@ -59,12 +69,18 @@ function registration(
 }
 
 function makeApp(files: FileArtifactStore, acl: ReturnType<typeof createAclStore>) {
-  return createApp({ acl, files, identity: createIdentityService() } as unknown as AppDeps);
+  return createApp({
+    acl,
+    files,
+    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
+  } as unknown as AppDeps);
 }
 
 test("a file delivered in a PUBLIC channel is auto-shared (read) with the org — visible to other members", async () => {
-  const files = createMemoryFileArtifactStore(createMemoryDurableByteStore());
-  const acl = createAclStore(undefined, { resolveFiles: (refs) => files.resolveByIds(refs) });
+  const files = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
+  const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()), {
+    resolveFiles: (refs) => files.resolveByIds(refs),
+  });
   await collectNamedOutbound(
     memSandbox({ "flag.png": PNG }),
     HANDLE,
@@ -73,21 +89,23 @@ test("a file delivered in a PUBLIC channel is auto-shared (read) with the org �
     registration(files, acl, false, "channel"),
   );
 
-  const u1 = await makeApp(files, acl).listFilesForViewer(initiator);
+  const u1 = await makeApp(files, acl).listFilesForViewer(tenant, initiator);
   assert.equal(u1.owned.length, 1);
   assert.equal(u1.owned[0]!.name, "flag.png");
 
   const app = makeApp(files, acl);
-  const u2 = await app.listFilesForViewer("U2");
+  const u2 = await app.listFilesForViewer(tenant, "U2");
   assert.equal(u2.owned.length, 0, "U2 doesn't own it");
   assert.equal(u2.shared.length, 1, "the org read grant surfaces it to U2");
-  const opened = await app.openFileForViewer(u2.shared[0]!.id, "U2");
+  const opened = await app.openFileForViewer(tenant, u2.shared[0]!.id, "U2", false);
   assert.ok(opened, "the org grant authorizes the bytes");
 });
 
 test("a file delivered in a DM stays owner-only — no auto-share", async () => {
-  const files = createMemoryFileArtifactStore(createMemoryDurableByteStore());
-  const acl = createAclStore(undefined, { resolveFiles: (refs) => files.resolveByIds(refs) });
+  const files = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
+  const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()), {
+    resolveFiles: (refs) => files.resolveByIds(refs),
+  });
   await collectNamedOutbound(
     memSandbox({ "note.txt": Buffer.from("private") }),
     HANDLE,
@@ -96,7 +114,7 @@ test("a file delivered in a DM stays owner-only — no auto-share", async () => 
     registration(files, acl, undefined, "dm"),
   );
 
-  assert.equal((await makeApp(files, acl).listFilesForViewer(initiator)).owned.length, 1, "owner sees it");
-  const u2 = await makeApp(files, acl).listFilesForViewer("U2");
+  assert.equal((await makeApp(files, acl).listFilesForViewer(tenant, initiator)).owned.length, 1, "owner sees it");
+  const u2 = await makeApp(files, acl).listFilesForViewer(tenant, "U2");
   assert.equal(u2.owned.length + u2.shared.length, 0, "nobody else sees a DM file");
 });

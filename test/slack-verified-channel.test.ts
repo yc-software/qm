@@ -1,21 +1,30 @@
+import { testTenant } from "./support/test-tenant.ts";
 import { createHmac } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import type { SocketModeClient } from "@slack/socket-mode";
 import type { App as BoltApp, ReceiverEvent } from "@slack/bolt";
-import { createMemoryMap } from "../src/persistence/durable-map.ts";
 import { createEnvelopeStaging, type StagedEnvelope } from "../src/slack/envelope-staging.ts";
 import { createDeferredAckReceiver, type AckGate } from "../src/slack/deferred-ack.ts";
 import { createHttpEventsReceiver } from "../src/slack/http-events.ts";
 import { createDeduper, dedupedRun } from "../src/slack/message-gating.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createDirectoryStore } from "../src/directory/directory-store.ts";
 import { createDirectory } from "../src/slack/directory.ts";
 import type { SlackCoreClient } from "../src/api/slack-core-client.ts";
+import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
+import { testDatabaseUrl, testMap } from "./support/test-database.ts";
+import { settle } from "./support/settle.ts";
+import { pushIntoStore } from "./support/directory-fixtures.ts";
 
 function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite?: boolean } = {}) {
-  const store = createDirectoryStore();
-  const state = { memberIds: ["U_ONE"], failMembers: false, failUser: false, writes: 0 };
+  const store = createPostgresDirectoryStore(testDatabaseUrl());
+  const state = {
+    memberIds: ["U_ONE"],
+    failMembers: false,
+    failUser: false,
+    writes: 0,
+    groupRosters: [] as Array<{ groupId: string; principalIds: string[] }>,
+  };
   const client = {
     async *paginate(method: string) {
       if (method === "conversations.members") {
@@ -32,20 +41,23 @@ function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite
     },
   };
   const directory = createDirectory({
+    tenant: testTenant,
     core: {
       holdDirectorySync: async () => null,
-      pushDirectory: async (body: Parameters<SlackCoreClient["pushDirectory"]>[0]) => {
+      pushDirectory: async (body: Parameters<SlackCoreClient["pushDirectory"]>[0], tenant: typeof testTenant) => {
         state.writes++;
         if (options.throwWrite) throw new Error("directory transport unavailable");
         if (options.failWrite) return false;
-        return store.replaceChannels(
-          body.channels!,
-          body.channelMembers,
-          body.channelsSyncedAt,
-          body.channelRosterIds,
-          body.channelRevocations,
-          body.partialChannels,
-        );
+        return pushIntoStore(store, body, tenant);
+      },
+      registerGroupRoster: async (
+        tenant: typeof testTenant,
+        groupId: string,
+        principalIds: readonly string[] | undefined,
+        at: number,
+      ) => {
+        state.groupRosters.push({ groupId, principalIds: [...(principalIds ?? [])] });
+        return store.upsertGroup(tenant, groupId, principalIds, "slack", at);
       },
     } as unknown as SlackCoreClient,
     coreSingleton: !options.secondary,
@@ -66,7 +78,7 @@ function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite
 
 test("verified channel membership persists before admission without deleting another room", async () => {
   const { store, observe } = fixture();
-  await store.replaceChannels([{ channelId: "C_OTHER", name: "other" }], [], 1);
+  await store.replaceChannels(testTenant, [{ channelId: "C_OTHER", name: "other" }], [], 1);
   const result = await observe();
   assert.ok(result.publishMembers);
   assert.equal(await store.channelMember("C_ONE", "U_ONE"), true);
@@ -76,7 +88,7 @@ test("verified channel membership persists before admission without deleting ano
 
 test("live observation repairs stale privacy", async () => {
   const { store, observe } = fixture();
-  await store.replaceChannels([{ channelId: "C_ONE", name: "old", isPrivate: true }], [], 1);
+  await store.replaceChannels(testTenant, [{ channelId: "C_ONE", name: "old", isPrivate: true }], [], 1);
   await observe({ name: "room", is_private: false });
   assert.equal(await store.channelPrivacy("C_ONE"), false);
   assert.equal(await store.channelMember("C_ONE", "U_ONE"), true);
@@ -97,12 +109,18 @@ test("failed persistence propagates to envelope recovery instead of declaring an
 
 test("removed speakers and failed member classification do not publish", async () => {
   for (const failure of ["removed", "members", "user"]) {
-    const { state, observe } = fixture();
+    const { state, store, observe } = fixture();
+    await store.replaceChannels(
+      testTenant,
+      [{ channelId: "C_ONE", name: "room" }],
+      [{ channelId: "C_ONE", principalId: "U_ONE" }],
+    );
     if (failure === "removed") state.memberIds = [];
     if (failure === "members") state.failMembers = true;
     if (failure === "user") state.failUser = true;
     assert.equal((await observe()).publishMembers, undefined);
-    assert.equal(state.writes, 0);
+    assert.deepEqual(await store.channelMemberIds("C_ONE"), []);
+    assert.deepEqual(await store.rosterPrincipalIds("channel", "C_ONE"), []);
   }
 });
 
@@ -111,27 +129,51 @@ test("unknown, external and group metadata never publish an ordinary channel", a
     {},
     { name: "room" },
     { name: "room", is_private: true, is_member: false },
-    { name: "room", is_private: true, is_ext_shared: true },
     { name: "room", is_private: true, is_mpim: true },
   ]) {
     const { state, observe } = fixture();
     await observe(info);
     assert.equal(state.writes, 0);
   }
+  const { store, observe } = fixture();
+  assert.equal((await observe({ name: "room", is_private: true, is_ext_shared: true })).publishMembers, undefined);
+  assert.equal(await store.channelMember("C_ONE", "U_ONE"), true);
+  assert.equal(await store.rosterCoversAudience("C_ONE"), false);
+});
+
+test("a group DM records its verified roster as a group, not a channel", async () => {
+  const { state, observe } = fixture();
+  await observe({ name: "room", is_private: true, is_mpim: true });
+  assert.equal(state.writes, 0);
+  assert.deepEqual(state.groupRosters, [{ groupId: "C_ONE", principalIds: ["U_ONE"] }]);
+});
+
+test("a rejected group observation is not published", async () => {
+  const { store, observe } = fixture();
+  await store.upsertGroup(testTenant, "C_ONE", undefined, "slack", Date.now() + 1000);
+  await assert.rejects(observe({ is_mpim: true }), /not persisted/);
+});
+
+test("a privacy change without a membership observation clears the previous roster", async () => {
+  const { store } = fixture();
+  const room = { channelId: "C_ONE", name: "room", isPrivate: false };
+  await store.replaceChannels(testTenant, [room], [{ channelId: room.channelId, principalId: "U_ONE" }], 100);
+  await store.replaceChannels(testTenant, [{ ...room, isPrivate: true }], undefined, 200);
+  assert.equal(await store.channelMembership(room.channelId, "U_ONE"), false);
 });
 
 test("newer removal rejects an older in-flight live observation", async () => {
   const { store, observe } = fixture();
-  await store.replaceChannels([], [], Date.now() + 60_000);
+  await store.replaceChannels(testTenant, [], [], Date.now() + 60_000);
   await assert.rejects(observe(), /not persisted before admission/);
   assert.equal(await store.channelPrivacy("C_ONE"), undefined);
 });
 
-test("equal observation stamps trigger recovery without changing the internal roster", async (t) => {
+test("equal observation stamps are admitted without changing the internal roster", async (t) => {
   t.mock.method(Date, "now", () => 100_000);
   const { store, observe } = fixture();
   assert.ok((await observe()).publishMembers);
-  await assert.rejects(observe(), /not persisted before admission/);
+  assert.ok((await observe()).publishMembers);
   assert.equal(await store.channelMember("C_ONE", "U_ONE"), true);
 });
 
@@ -141,7 +183,7 @@ for (const mode of ["socket", "http"] as const)
       const options = { failWrite: true };
       const { observe } = fixture(options);
       const deduper = createDeduper();
-      const map = createMemoryMap<StagedEnvelope>();
+      const map = testMap<StagedEnvelope>();
       const staging = createEnvelopeStaging(map, { account: "test", staleAfterMs: 0 });
       let release!: () => void;
       const blocked = new Promise<void>((resolve) => {
@@ -258,8 +300,9 @@ for (const mode of ["socket", "http"] as const)
         if (mode === "http") assert.equal(retryStatus, 200);
         assert.equal(retries.at(-1), 1);
       }
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await settle(async () => admitted > 0);
       assert.equal(admitted, 1);
       assert.equal(attempts, 2);
+      await settle(async () => (await map.entries()).length === 0);
       assert.equal((await map.entries()).length, 0);
     });

@@ -1,4 +1,7 @@
+import type { MessageSource } from "../../plugins/chassis/src/client-surface.ts";
 import { headSlice } from "../util/text.ts";
+import type { NewItem } from "../sessions/items.ts";
+import type { TurnResult } from "../types.ts";
 
 export class NonRetryableTurnError extends Error {
   constructor(message: string) {
@@ -7,11 +10,21 @@ export class NonRetryableTurnError extends Error {
   }
 }
 
+export class HeldTurnError extends Error {
+  readonly retryAfterMs: number;
+  constructor(message: string, retryAfterMs: number) {
+    super(message);
+    this.name = "HeldTurnError";
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
 export type ProviderErrorCode =
   | "model_budget"
   | "rate_limit"
   | "refusal"
   | "auth"
+  | "account"
   | "context_too_long"
   | "not_found"
   | "model_unavailable"
@@ -19,14 +32,27 @@ export type ProviderErrorCode =
   | "transient"
   | "unknown";
 
+export interface OwnKeyFailure {
+  provider: string;
+  code: ProviderErrorCode;
+  message: string;
+}
+
 export class ProviderTurnError extends Error {
   readonly code: ProviderErrorCode;
   readonly retryable: boolean;
   readonly status?: number;
   readonly raw: string;
+  readonly ownKeyFailure?: OwnKeyFailure;
   constructor(
     message: string,
-    info: { code: ProviderErrorCode; retryable: boolean; status?: number | undefined; raw: string },
+    info: {
+      code: ProviderErrorCode;
+      retryable: boolean;
+      status?: number | undefined;
+      raw: string;
+      ownKeyFailure?: OwnKeyFailure | undefined;
+    },
   ) {
     super(message);
     this.name = "ProviderTurnError";
@@ -34,6 +60,7 @@ export class ProviderTurnError extends Error {
     this.retryable = info.retryable;
     if (info.status !== undefined) this.status = info.status;
     this.raw = info.raw;
+    if (info.ownKeyFailure) this.ownKeyFailure = info.ownKeyFailure;
   }
 }
 
@@ -63,12 +90,50 @@ export class TitleRejected extends Error {
   }
 }
 
-export type TurnFailurePayload = { kind: "turn_failure"; message: string; runId?: string };
+export const turnFailureItem = (
+  message: string,
+  runId?: string,
+  setupCard?: TurnResult["setupCard"],
+): NewItem<"Error"> => ({
+  kind: "Error",
+  errorCode: "turn_failure",
+  text: message,
+  turnId: runId ?? null,
+  ...(setupCard ? { body: { setupCard } } : {}),
+});
+
+export const steerWithheldItem = (sender: string, source?: MessageSource): NewItem<"Error"> => ({
+  kind: "Error",
+  errorCode: "steer_withheld",
+  text: `A message from ${sender} arrived mid-turn and was withheld: security screening did not clear it.`,
+  ...(source ? { body: { source } } : {}),
+});
 
 const GENERIC_TURN_FAILURE = "That turn failed and couldn't be completed. The details are in the operator error log.";
 
 export const MODEL_BUDGET_TEXT =
-  "This workspace has used up its model budget, so I can't run until it resets. An admin can raise the limit.";
+  "This workspace has used up its included model budget. Ask an admin to add an organization API key.";
+
+export function modelBudgetMessage(opts: {
+  isAdmin?: boolean;
+  providersUrl?: string;
+  settingsUrl?: string;
+  personalModelAuth?: boolean;
+  hostChat?: boolean;
+}): string {
+  if (opts.hostChat) return "I've reached the usage limit for your team, so I can't reply right now.";
+  if (opts.isAdmin) {
+    return opts.providersUrl
+      ? `This workspace has used up its included model budget. Add your own Anthropic, OpenAI, or OpenRouter API key to keep running: ${opts.providersUrl}`
+      : "This workspace has used up its included model budget. Add your own Anthropic, OpenAI, or OpenRouter API key in Settings → Onboarding to keep running.";
+  }
+  if (opts.personalModelAuth) {
+    return opts.settingsUrl
+      ? `This workspace has used up its included model budget. Connect your own Claude or ChatGPT account (${opts.settingsUrl}), or ask an admin to add an organization API key.`
+      : "This workspace has used up its included model budget. Connect your own Claude or ChatGPT account in Settings, or ask an admin to add an organization API key.";
+  }
+  return MODEL_BUDGET_TEXT;
+}
 
 export function isNonRetryable(err: unknown): boolean {
   return err instanceof NonRetryableTurnError || (err instanceof ProviderTurnError && !err.retryable);
@@ -76,6 +141,16 @@ export function isNonRetryable(err: unknown): boolean {
 
 export function isModelBudget(err: unknown): err is ProviderTurnError {
   return err instanceof ProviderTurnError && err.code === "model_budget";
+}
+
+const PROVIDER_DECISION_CODES = new Set<ProviderErrorCode>(["refusal", "account", "model_budget"]);
+
+export function isProviderDecision(err: unknown): err is ProviderTurnError {
+  return err instanceof ProviderTurnError && PROVIDER_DECISION_CODES.has(err.code);
+}
+
+export function turnErrorCode(err: unknown): ProviderErrorCode | "error" {
+  return isProviderDecision(err) ? err.code : "error";
 }
 
 export function turnFailureMessage(err: unknown): string {

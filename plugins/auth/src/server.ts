@@ -9,7 +9,8 @@ import { passwordConfigured, validEmail } from "./config.ts";
 import { verifyPassword } from "./password.ts";
 import { claimOnce, withinRateLimit, ClaimStoreUnavailableError, type ClaimStore } from "../../chassis/src/claims.ts";
 import { coreEmailAllowed } from "../../chassis/src/external-members.ts";
-import { mintIdToken, pkceMatches, safeEqual, subjectFor, TokenSigner, type AuthRequest } from "./tokens.ts";
+import { safeEqual } from "../../chassis/src/sealed.ts";
+import { mintIdToken, pkceMatches, subjectFor, TokenSigner, type AuthRequest } from "./tokens.ts";
 import { ID_TOKEN_ALG, type SigningKey } from "./keys.ts";
 import type { Mailer } from "../../chassis/src/resend.ts";
 import { renderSignInEmail } from "./email.ts";
@@ -113,7 +114,8 @@ function readAuthorizeRequest(
 }
 
 export function createAuthHandler(deps: AuthDeps): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
-  const { cfg, signer, claims, mailer, signingKey } = deps;
+  const { cfg, signer, claims, signingKey } = deps;
+  const mailer = cfg.emailSignIn ? deps.mailer : null;
   const sessions = deps.sessions ?? coreRememberedSessions(cfg.coreApiUrl, cfg.coreSigningSecret);
   const brandName = deps.brandName ?? ((): string => cfg.brandName);
   const invited =
@@ -186,7 +188,7 @@ export function createAuthHandler(deps: AuthDeps): (req: IncomingMessage, res: S
 
   const signInUrl = ((): string | undefined => {
     try {
-      return new URL("/auth/login", cfg.redirectUri).toString();
+      return new URL("/auth/login?provider=primary", cfg.redirectUri).toString();
     } catch {
       return undefined;
     }
@@ -291,7 +293,11 @@ export function createAuthHandler(deps: AuthDeps): (req: IncomingMessage, res: S
       res.writeHead(302, noStore({ location: destination.toString() }));
       return void res.end();
     }
-    if (!mailer && !passwords) return emailUnavailable(res);
+    if (!mailer && !passwords) {
+      if (!deps.trustedSignInLabel) return emailUnavailable(res);
+      res.writeHead(302, noStore({ location: "/auth/trusted/login" }));
+      return void res.end();
+    }
     const sealed = await signer.sealRequest(parsed.request, cfg.requestTtlS, now());
     return sendHtml(res, 200, signInForm(sealed.token));
   }

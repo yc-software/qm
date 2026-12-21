@@ -1,16 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ServerResponse } from "node:http";
-import type { CapabilityClaims } from "../src/auth/capability-token.ts";
 import { composioUserId } from "../src/api/routes/composio.ts";
 import { composioTwitterMediaRoutes } from "../src/api/routes/composio-twitter-media.ts";
-import type { ApiCtx } from "../src/api/routes/route.ts";
-import type { ServerDeps } from "../src/api/deps.ts";
-import { createKeychain } from "../src/credentials/keychain.ts";
-import { createMemoryMap } from "../src/persistence/durable-map.ts";
-import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { orgId } from "../src/config.ts";
-import { createMemoryAdvisoryLock } from "../src/persistence/advisory-lock.ts";
+import { composioFixture, type ComposioCallOptions } from "./support/composio-fixture.ts";
 
 const PNG = Buffer.concat([
   Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108020000009077" + "53de", "hex"),
@@ -21,18 +15,6 @@ const JPEG = Buffer.from(
   "base64",
 );
 const WEBP = Buffer.from("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==", "base64");
-const cap: CapabilityClaims = {
-  runId: "test-run",
-  sessionId: "test-session",
-  threadRef: "test-thread",
-  runAttempt: 1,
-  runLeaseToken: "test-lease",
-  actorId: "alice",
-  scopeId: "personal:alice",
-  ownerConnections: true,
-  liveActor: true,
-  exp: Date.now() + 60_000,
-};
 const xAccount = {
   id: "ca_alice",
   user_id: composioUserId(orgId(), "alice"),
@@ -42,39 +24,8 @@ const xAccount = {
 const proxied = (data: unknown, status = 200) => ({ data, status, headers: { "set-cookie": "hidden" } });
 
 async function fixture() {
-  const keychain = createKeychain({
-    creds: createMemoryMap(),
-    grants: createMemoryMap(),
-    asks: createMemoryMap(),
-    lock: createMemoryAdvisoryLock(),
-    key: deriveConnectorKey("composio-test"),
-  });
-  await keychain.save({ ownerId: "alice", service: "composio", envKey: "COMPOSIO_API_KEY", secret: "private-key" });
-  const calls: Array<{ url: string; body: Record<string, unknown> | null }> = [];
-  const replies: unknown[] = [];
-  const audits: string[] = [];
-  const deps: Partial<ServerDeps> = {
-    keychain,
-    serviceCreds: keychain,
-    auditLog: { record: (e: { action: string }) => audits.push(e.action) } as unknown as ServerDeps["auditLog"],
-    runs: {
-      get: async () => ({
-        status: "running",
-        sessionId: "test-thread",
-        attempts: 1,
-        leaseToken: "test-lease",
-        leaseExpiresAt: Date.now() + 60_000,
-        request: { actor: { id: "alice" } },
-      }),
-    } as unknown as ServerDeps["runs"],
-    composioFetch: (async (input, init) => {
-      calls.push({ url: String(input), body: init?.body ? JSON.parse(String(init.body)) : null });
-      const reply = replies.shift();
-      if (reply instanceof Error) throw reply;
-      return Response.json(reply);
-    }) as typeof fetch,
-  };
-  async function upload(body: unknown, options: { capability?: CapabilityClaims; actor?: string } = {}) {
+  const f = await composioFixture();
+  async function upload(body: unknown, options: ComposioCallOptions = {}) {
     let status = 0;
     let text = "";
     const res = {
@@ -87,18 +38,10 @@ async function fixture() {
         text = value;
       },
     } as unknown as ServerResponse;
-    const ctx = {
-      deps,
-      res,
-      url: new URL("/v1/composio/twitter/media", "http://localhost"),
-      body,
-      capability: "capability" in options ? options.capability : cap,
-      actor: options.actor ? { p: options.actor, exp: Date.now() + 60_000 } : null,
-    } as unknown as ApiCtx;
-    await composioTwitterMediaRoutes[0]!.handle(ctx);
+    await composioTwitterMediaRoutes[0]!.handle(f.ctx("/v1/composio/twitter/media", res, body, options));
     return { status, data: JSON.parse(text), text };
   }
-  return { upload, calls, replies, audits, deps };
+  return { ...f, upload };
 }
 
 test("uploads an image through the caller's own X connection and returns only the media id", async () => {
@@ -122,18 +65,25 @@ test("uploads an image through the caller's own X connection and returns only th
   assert.ok(f.calls.slice(1).every((call) => call.url.endsWith("/tools/execute/proxy")));
   assert.deepEqual(proxyCalls, [
     {
+      user_id: xAccount.user_id,
       connected_account_id: "ca_alice",
       endpoint: "https://api.x.com/2/media/upload/initialize",
       method: "POST",
       body: { media_type: "image/png", total_bytes: PNG.length, media_category: "tweet_image" },
     },
     {
+      user_id: xAccount.user_id,
       connected_account_id: "ca_alice",
       endpoint: "https://api.x.com/2/media/upload/1001/append",
       method: "POST",
       body: { media: PNG.toString("base64"), segment_index: 0 },
     },
-    { connected_account_id: "ca_alice", endpoint: "https://api.x.com/2/media/upload/1001/finalize", method: "POST" },
+    {
+      user_id: xAccount.user_id,
+      connected_account_id: "ca_alice",
+      endpoint: "https://api.x.com/2/media/upload/1001/finalize",
+      method: "POST",
+    },
   ]);
   assert.deepEqual(f.audits, ["composio.twitter_media.started", "composio.twitter_media.completed"]);
 });
@@ -190,29 +140,12 @@ test("the agent cannot choose the endpoint, identity or media type, and only rea
   }
 });
 
-test("uploads need the current run's agent capability", async () => {
-  for (const options of [
-    { capability: undefined, actor: "alice" },
-    { actor: "alice" },
-    { capability: { ...cap, runLeaseToken: "stale" } },
-  ]) {
+test("uploads need an agent capability", async () => {
+  for (const options of [{ capability: undefined, actor: "alice" }, { actor: "alice" }]) {
     const f = await fixture();
     assert.equal((await f.upload({ accountId: "ca_alice", data: PNG.toString("base64") }, options)).status, 403);
     assert.equal(f.calls.length, 0);
   }
-});
-
-test("ending the run during account lookup prevents the upload", async () => {
-  const f = await fixture();
-  const original = f.deps.composioFetch!;
-  f.deps.composioFetch = async (...args) => {
-    const response = await original(...args);
-    f.deps.runs = { get: async () => ({ status: "done" }) } as unknown as ServerDeps["runs"];
-    return response;
-  };
-  f.replies.push(xAccount);
-  assert.equal((await f.upload({ accountId: "ca_alice", data: PNG.toString("base64") })).status, 403);
-  assert.equal(f.calls.length, 1);
 });
 
 test("an X refusal stops the upload and points the agent at reconnecting", async () => {
@@ -239,21 +172,6 @@ test("JPEG and WebP images are typed from their bytes", async () => {
     assert.equal(result.data.mediaType, mediaType);
     assert.equal((f.calls[1]!.body!.body as { media_type: string }).media_type, mediaType);
   }
-});
-
-test("ending the run partway through stops sending segments", async () => {
-  const f = await fixture();
-  const original = f.deps.composioFetch!;
-  f.deps.composioFetch = async (...args) => {
-    const response = await original(...args);
-    if (f.calls.length === 2) f.deps.runs = { get: async () => ({ status: "done" }) } as unknown as ServerDeps["runs"];
-    return response;
-  };
-  f.replies.push(xAccount, proxied({ data: { id: "1004" } }));
-  const result = await f.upload({ accountId: "ca_alice", data: PNG.toString("base64") });
-  assert.equal(result.status, 403);
-  assert.equal(result.data.error, "inactive_run");
-  assert.equal(f.calls.length, 2);
 });
 
 test("provider details are masked before they reach the agent", async () => {

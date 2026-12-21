@@ -1,9 +1,10 @@
 import type { SkillSummary } from "../skills/skill-store.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
-import { matchesSearchTerms, searchSnippet, searchTerms, tsPrefixQuery } from "../sessions/entry-search.ts";
-import type { Cron, ScopeId } from "../types.ts";
+import { searchSnippet, searchTerms, tsPrefixQuery } from "../sessions/entry-search.ts";
+import type { ScopeId } from "../types.ts";
+import type { Cron } from "../triggers/types.ts";
 
-export type ResourceKind = "skills" | "crons" | "deploys" | "webhooks";
+export type ResourceKind = "skills" | "crons" | "apps" | "webhooks";
 export interface ResourceCandidate {
   id: string;
   title: string;
@@ -18,7 +19,7 @@ export interface ResourceCandidate {
 }
 export interface ResourceSearchHit {
   id: string;
-  kind: ResourceKind | "contexts";
+  kind: ResourceKind | "contexts" | "memory";
   title: string;
   snippet: string;
 }
@@ -38,7 +39,7 @@ const sources = {
     title: "coalesce(json->>'title', '')",
     description: "coalesce(json->>'action', '') || ' ' || coalesce(json->>'message', '')",
   },
-  deploys: {
+  apps: {
     table: "deployments",
     title: "coalesce(json->>'displayName', json->>'name', '')",
     description: "coalesce(json->>'name', '')",
@@ -51,34 +52,8 @@ const sources = {
 } satisfies Record<ResourceKind, { table: string; title: string; description: string }>;
 
 export function createPostgresResourceSearch(pg: PgPool): ResourceSearchStore {
-  const migrations = Object.entries(sources).map(([kind, source]) => ({
-    id: `resource-search/${kind}/0001`,
-    statements: [
-      "SET LOCAL lock_timeout = '2s'",
-      "SET LOCAL statement_timeout = '15s'",
-      `CREATE TABLE IF NOT EXISTS ${source.table} (id TEXT PRIMARY KEY, json JSONB NOT NULL)`,
-      `CREATE INDEX IF NOT EXISTS ${source.table}_resource_search_gin ON ${source.table} USING GIN (to_tsvector('simple', ${source.title} || ' ' || ${source.description}))`,
-      ...(kind === "skills"
-        ? ["CREATE INDEX IF NOT EXISTS skills_resource_name_idx ON skills ((json->'manifest'->>'name'))"]
-        : []),
-    ],
-  }));
-  for (const migration of migrations) pg.registerMigration(migration);
-  const ready = new Map<ResourceKind, Promise<void>>();
-  const ensure = (kind: ResourceKind): Promise<void> => {
-    let pending = ready.get(kind);
-    if (!pending) {
-      pending = pg.migrate(migrations[Object.keys(sources).indexOf(kind)]!).catch((error) => {
-        ready.delete(kind);
-        throw error;
-      });
-      ready.set(kind, pending);
-    }
-    return pending;
-  };
   return {
     async skillMetadata(names) {
-      await ensure("skills");
       const [rows, homes] = await Promise.all([
         pg.q(
           "SELECT id, json->>'scopeId' AS scope, json->>'status' AS status, json->'manifest'->>'name' AS name FROM skills WHERE json->'manifest'->>'name' = ANY($1::text[]) ORDER BY id",
@@ -100,7 +75,6 @@ export function createPostgresResourceSearch(pg: PgPool): ResourceSearchStore {
       const terms = tsPrefixQuery(query);
       if (!terms) return [];
       const source = sources[kind];
-      await ensure(kind);
       const vector = `to_tsvector('simple', ${source.title} || ' ' || ${source.description})`;
       const rows = await pg.q(
         `SELECT id, ${source.title} AS title, ${source.description} AS description,
@@ -114,34 +88,6 @@ export function createPostgresResourceSearch(pg: PgPool): ResourceSearchStore {
         [terms, limit],
       );
       return rows as unknown as ResourceCandidate[];
-    },
-  };
-}
-
-export function createMemoryResourceSearch(
-  list: (kind: ResourceKind) => Promise<ResourceCandidate[]>,
-): ResourceSearchStore {
-  return {
-    async skillMetadata(names) {
-      const rows = await list("skills");
-      return {
-        homes: rows.map((r) => r.scopeId),
-        skills: rows
-          .filter((r) => names.includes(r.title))
-          .map((r) => ({
-            id: r.id,
-            scopeId: r.scopeId,
-            status: r.status as SkillSummary["status"],
-            manifest: { name: r.title },
-          })),
-      };
-    },
-    async search(kind, query, limit) {
-      const terms = searchTerms(query);
-      return (await list(kind))
-        .filter((row) => matchesSearchTerms(`${row.title} ${row.description}`, terms))
-        .sort((a, b) => a.id.localeCompare(b.id))
-        .slice(0, limit);
     },
   };
 }

@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createInboxFixture, inboxRuntime, until } from "./inbox-composer-fixture.ts";
+import { createInboxFixture, inboxRuntime } from "./inbox-composer-fixture.ts";
+import { until } from "./until.ts";
 
 test("inbox sidebar restores its conversation and releases it on native navigation", async () => {
   const { dom, vite, host, close } = await createInboxFixture();
   try {
     await vite.ssrLoadModule("/src/shell.ts");
     const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
-    appState.me = { user: "taylor@example.com", permissions: ["inbox"] };
+    appState.me = { user: "taylor@example.com", personalScope: "personal:taylor@example.com", permissions: ["inbox"] };
     appState.currentView = "inbox";
     const { inboxChat } = await vite.ssrLoadModule("/src/inbox-chat.ts");
     const { allConversations } = await vite.ssrLoadModule("/src/conversations.ts");
@@ -27,7 +28,7 @@ test("inbox sidebar restores its conversation and releases it on native navigati
       requests.push(path);
       if (path.includes("runtime-config")) return Response.json(inboxRuntime);
       if (path.includes("/approvals")) return Response.json({ approvals: [] });
-      if (path.includes("/sessions/inbox-session")) return Response.json({ session, entries: [], earlierEntries: 4 });
+      if (path.includes("/sessions/inbox-session")) return Response.json({ session, items: [], earlierItems: 4 });
       if (path.includes("/sessions/row?")) return Response.json({ session });
       if (path.includes("/runs")) return Response.json({ runs: [] });
       return Response.json({});
@@ -158,7 +159,7 @@ test("inbox assistant panel hides, reopens, and remembers the choice", async () 
       Response.json(String(url).includes("runtime-config") ? inboxRuntime : { items: [], selected: [], available: [] });
     await vite.ssrLoadModule("/src/shell.ts");
     const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
-    appState.me = { user: "taylor@example.com", permissions: ["inbox"] };
+    appState.me = { user: "taylor@example.com", personalScope: "personal:taylor@example.com", permissions: ["inbox"] };
     appState.currentView = "inbox";
     appState.mainEl = host;
     const { drawAll } = await vite.ssrLoadModule("/src/inbox.ts");

@@ -1,12 +1,14 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { assert, type Scenario } from "./harness.ts";
-import { sleep, type SlackMessage } from "./slack.ts";
+import type { SlackMessage } from "./slack.ts";
+import { sleep } from "../../src/util/async.ts";
 import { assertRuntimeHandoff } from "./runtime-handoff.ts";
 import { multiUserScenarios } from "./scenarios-multiuser.ts";
 import { twinScenarios } from "./scenarios-twin.ts";
 import { deployAccessScenarios } from "./scenarios-deploy-access.ts";
 import { credentialApprovalScenarios } from "./scenarios-credential-approval.ts";
+import { autoPilotScenarios } from "./scenarios-auto-pilot.ts";
 
 const RAW_MARKDOWN_ARTIFACTS: Array<[string, RegExp]> = [
   ["**bold**", /\*\*[^*\n]+\*\*/],
@@ -33,7 +35,7 @@ export const scenarios: Scenario[] = [
       assert.match(reply.text ?? "", /\b391\b/);
       const session = await ctx.core.findSessionByThread(ch.id, root);
       assert.ok(session, "no core session found for runtime handoff");
-      const choice = assertRuntimeHandoff(session.entries);
+      const choice = assertRuntimeHandoff(session.items);
       type ModelCall = { step: number; model: string; createdAt: number; usage: { output: number } | null };
       let modelCalls: ModelCall[];
       const deadline = Date.now() + 30_000;
@@ -143,10 +145,10 @@ export const scenarios: Scenario[] = [
       const uname = /Linux \S+ \d+\.\d+\.\S+/;
       const reply = await ch.waitForBotReply(root, { match: uname, timeoutMs: SANDBOX_TIMEOUT - 30_000 });
       assert.match(reply.text ?? "", uname, `no uname output in reply: ${reply.text?.slice(0, 300)}`);
-      const session = await ctx.core.findSessionByThread(ch.id, root);
+      const session = await ctx.core.findSessionTreeByThread(ch.id, root);
       assert.ok(session, "no core session found for the thread");
-      const ran = session.entries.some(
-        (e: any) => e.type === "tool_result" && /Linux/.test(JSON.stringify(e.payload ?? {})),
+      const ran = session.items.some(
+        (item) => item.kind === "ToolResult" && /Linux/.test(`${item.text ?? ""}${JSON.stringify(item.body)}`),
       );
       assert.ok(
         ran,
@@ -283,7 +285,7 @@ export const scenarios: Scenario[] = [
       );
       await sleep(3000);
       await ch.threadReply(root, `Second question (tag ${m2}): also, what is 17 * 23? Answer both questions.`);
-      await ch.waitForBotReply(root, { match: /391/, timeoutMs: 4 * 60_000 });
+      await ch.waitForBotReply(root, { match: /\b391\b/, timeoutMs: 4 * 60_000 });
       const botMsgs = await ch.botMessagesInThread(root);
       const texts = botMsgs.map((m) => m.text ?? "").filter((t) => t.length > 0);
       const dupes = texts.filter((t, i) => texts.indexOf(t) !== i);
@@ -383,23 +385,16 @@ export const scenarios: Scenario[] = [
     },
   },
   {
-    // A second DM sent while the first turn is still running is folded into the LIVE run
-    // (core answers the steering request with that run's id), so a second plugin handler
-    // joins the same run. Both handlers used to post the run's final reply — the user saw
-    // the identical answer twice, milliseconds apart. Exactly one final reply must land.
     name: "dm-midturn-steer-single-reply",
     lane: "dm",
     tags: ["core"],
     async run(ctx) {
       const dm = await ctx.dm();
       const marker = ctx.marker();
-      // A long answer keeps the run demonstrably live while the second message lands (a shell
-      // sleep would be cleaner, but the sandbox isn't guaranteed reachable on a CI instance).
       const first = await dm.send(
         `Write a vivid 500-word description of a storm at sea. End your reply with ${marker}.`,
       );
       await sleep(6_000);
-      // Precondition: the first turn must still be running, or this proves nothing.
       const midRun = await ctx.env.qa.history(dm.id, first);
       assert.equal(
         midRun.filter((m) => m.user === ctx.env.botUserId && m.text?.includes(marker)).length,
@@ -411,8 +406,6 @@ export const scenarios: Scenario[] = [
       const after = await ctx.env.qa.history(dm.id, first);
       const finals = after.filter((m) => m.user === ctx.env.botUserId && m.text?.includes(marker));
       assert.equal(finals.length, 1, `the steered run posted its reply ${finals.length} times`);
-      // One reply is only the right answer if the steer actually landed in it — otherwise a
-      // dropped second message would satisfy the count on its own.
       assert.match(reply.text ?? "", /pelican/i, "the steered text never reached the live run");
     },
   },
@@ -452,9 +445,12 @@ export const scenarios: Scenario[] = [
 
       const session = await ctx.core.findSessionByThread(ch.id, root);
       assert.ok(session, "no core session found for the thread");
-      const digest = session.entries
-        .filter((e: any) => e.type === "thinking" || e.type === "tool_call")
-        .map((e: any) => `[${e.type}] ${JSON.stringify(e.payload ?? {}).slice(0, 500)}`)
+      const digest = session.items
+        .filter((item) => item.kind === "Reasoning" || item.kind === "ToolCall")
+        .map(
+          (item) =>
+            `[${item.kind}] ${JSON.stringify({ tool: item.tool, text: item.text, ...item.body }).slice(0, 500)}`,
+        )
         .join("\n")
         .slice(0, 7000);
 
@@ -474,4 +470,5 @@ export const scenarios: Scenario[] = [
   ...twinScenarios,
   ...deployAccessScenarios,
   ...credentialApprovalScenarios,
+  ...autoPilotScenarios,
 ];

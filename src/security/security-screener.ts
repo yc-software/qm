@@ -1,10 +1,9 @@
-import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import type { ScopeId } from "../types.ts";
-import type { SecurityScreenVerdict } from "./security-posture.ts";
+import { MAX_SCREEN_CHARS, type SecurityScreenVerdict } from "./security-posture.ts";
 import { swallow } from "../util/errors.ts";
 import { retryAfterMs } from "../util/async.ts";
+import { readBoundedText } from "../util/bytes.ts";
 
 export type SecurityScreenHook = "user_input" | "tool_response";
 
@@ -14,20 +13,6 @@ export interface SecurityScreenClassification {
   threshold: number;
   outcome?: string;
 }
-
-/**
- * Run one screening with an explicit flagger configuration, outside any turn. Used by the Auto
- * flagger test run to replay past screenings through a candidate rubric.
- */
-export type SecurityScreenProbe = (input: {
-  payload: string;
-  harnessId: string;
-  modelId: string;
-  systemPrompt: string;
-  actorId: string;
-  scopeLabel: ScopeId;
-  signal: AbortSignal;
-}) => Promise<SecurityScreenVerdict | undefined>;
 
 export interface SecurityScreener {
   readonly provider: string;
@@ -40,14 +25,13 @@ export interface SecurityScreener {
   }): Promise<SecurityScreenClassification>;
 }
 
-const MAX_SECURITY_SCREEN_CHARS = 16_000;
 const MAX_SECURITY_SCREEN_RESPONSE_BYTES = 64 * 1024;
 const SECURITY_SCREEN_CHUNK_CHARS = 1_600;
 const SECURITY_SCREEN_CHUNK_OVERLAP_CHARS = 256;
 const SECURITY_SCREEN_RETRY_MS = [250, 1_000, 4_000];
 const OUTCOME = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 
-function securityScreenChunks(text: string): string[] {
+function proxyChunks(text: string): string[] {
   const normalized = text.toWellFormed();
   if (normalized.length <= SECURITY_SCREEN_CHUNK_CHARS) return [normalized];
   const chunks: string[] = [];
@@ -106,33 +90,6 @@ async function cancelResponseBody(response: Response): Promise<void> {
   await response.body?.cancel().catch((error) => swallow("security screen response cancel", error));
 }
 
-async function responseText(response: Response): Promise<string> {
-  const declared = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > MAX_SECURITY_SCREEN_RESPONSE_BYTES) {
-    await cancelResponseBody(response);
-    throw new Error("Security screen proxy response exceeds the supported limit");
-  }
-  if (!response.body) return "";
-  const chunks: Buffer[] = [];
-  let total = 0;
-  const reader = response.body.getReader();
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > MAX_SECURITY_SCREEN_RESPONSE_BYTES) {
-        await reader.cancel().catch((error) => swallow("security screen response cancel", error));
-        throw new Error("Security screen proxy response exceeds the supported limit");
-      }
-      chunks.push(Buffer.from(value));
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return Buffer.concat(chunks, total).toString("utf8");
-}
-
 function classification(body: string, provider: string): SecurityScreenClassification {
   let parsed: unknown;
   try {
@@ -184,10 +141,10 @@ export function createSecurityScreenProxy(opts: {
   return {
     provider: opts.provider,
     async classify(input) {
-      if (input.payload.length > MAX_SECURITY_SCREEN_CHARS) {
+      if (input.payload.length > MAX_SCREEN_CHARS) {
         throw new Error("Security screen proxy payload exceeds the supported limit");
       }
-      const chunks = securityScreenChunks(input.payload);
+      const chunks = proxyChunks(input.payload);
       const requestId = input.requestId ?? randomUUID();
       const timeout = AbortSignal.timeout(opts.timeoutMs);
       const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
@@ -230,7 +187,14 @@ export function createSecurityScreenProxy(opts: {
               await cancelResponseBody(response);
               throw new Error(`Security screen proxy returned HTTP ${response.status}`);
             }
-            return classification(await responseText(response), opts.provider);
+            return classification(
+              await readBoundedText(
+                response,
+                MAX_SECURITY_SCREEN_RESPONSE_BYTES,
+                () => new Error("Security screen proxy response exceeds the supported limit"),
+              ),
+              opts.provider,
+            );
           }
           throw new Error("Security screen proxy retry loop exhausted");
         },

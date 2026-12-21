@@ -1,14 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createMemoryConfigStore } from "../src/resolution/config-store.ts";
 import { scopeId, type ScopeId } from "../src/types.ts";
+import { testConfigStore } from "./support/test-database.ts";
 
 const org = scopeId("org", "acme");
 const channel = "channel:C123" as ScopeId;
 const other = "channel:C456" as ScopeId;
 
 async function freshStore() {
-  const store = createMemoryConfigStore("acme", {});
+  const store = testConfigStore("acme", {});
   await store.hydrate!();
   return store;
 }
@@ -36,7 +36,6 @@ test("an explicit channel off beats an org default of on", async () => {
   assert.equal(store.getChannelHeaderPin(channel), false);
   assert.equal(await store.getChannelHeaderPinDurable(channel), false);
   assert.equal(await store.getChannelHeaderPinOverrideDurable(channel), false);
-  // other channels still follow the default
   assert.equal(await store.getChannelHeaderPinDurable(other), true);
 });
 

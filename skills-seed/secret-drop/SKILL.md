@@ -13,8 +13,6 @@ and never tell the person to add it on the keychain page by hand.
 
 ## Mint the link
 
-Only on a turn a person sent. Scheduled and trigger-fired turns are refused.
-
 ```sh
 curl -fsS -X POST "$AGENT_API_URL/v1/keychain/drops" \
   -H "x-agent-capability: $AGENT_API_TOKEN" -H 'content-type: application/json' \
@@ -25,7 +23,12 @@ curl -fsS -X POST "$AGENT_API_URL/v1/keychain/drops" \
 - `fields` declares the form inputs (1–8). Keys are env var names; `secret:false` shows the
   input in clear text (usernames, emails). For a single token, omit `fields` and pass
   `"envKey":"ACME_API_KEY"` instead.
-- The link belongs to the person whose turn this is. If a different teammate in this
+- Whenever the person or the API's docs name the host the key is for, pass it as
+  `"host":"api.acme.com"`: the credential is then only sent to that host, and the form says so.
+- In a channel or group the credential is granted to the conversation. Pass `"grantMode":"once"`
+  when they want it used a single time; the default, `"standing"`, keeps it usable there until
+  they revoke it. The form tells them which before they submit.
+- The link belongs to the person this run acts for. If a different teammate in this
   conversation will fill it, add `"onBehalfOf":"<their id>"`.
 - Send the header exactly as shown. `Authorization: Bearer` is not accepted.
 
@@ -40,3 +43,23 @@ link-bound token, so a rebuilt URL will not work.
   granted to this conversation) and this conversation wakes with the new credential's handle.
   Select that handle in `execute.credentials` to get the declared env vars.
 - If the link expires or they used the wrong account, mint a fresh one.
+
+## A memory brain's client secret
+
+When an org admin registers a memory brain (`PUT /v1/admin/memory-registry/brains/<id>`), or a
+member connects their own (`PUT /v1/memory/brain`), its client secret never goes through chat or
+the agent. Mint a brain link for that person instead:
+
+```sh
+curl -fsS -X POST "$AGENT_API_URL/v1/keychain/drops" \
+  -H "x-agent-capability: $AGENT_API_TOKEN" -H 'content-type: application/json' \
+  -d '{"memoryBrain":"acme-personal","purpose":"connect the Acme personal memory brain"}'
+```
+
+- Only `memoryBrain` and `purpose`: no `service`, `fields`, `envKey` or `onBehalfOf`.
+- The form shows them where memory goes (the brain and who is bound to it) before they submit.
+- The secret goes straight to QM's memory registry. It never enters a keychain, can't be granted
+  and is never on the agent's computer, so there is no handle to select and nothing wakes this
+  conversation. Ask them to tell you when they've submitted, then check `hasClientSecret` in
+  `GET /v1/admin/memory-registry` (admins) or `GET /v1/memory/brain` (a member's own brain).
+- If the brain's URL changed after the link was made, the link refuses; mint a fresh one.

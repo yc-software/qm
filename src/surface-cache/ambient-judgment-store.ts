@@ -11,6 +11,7 @@ type AmbientJudgment = {
   decision: AmbientDecisionKind;
   reason?: string;
   askedBy?: string;
+  startError?: string;
   prompt?: string;
   model?: string;
   latencyMs?: number;
@@ -41,21 +42,7 @@ const emptyCounts = (): AmbientJudgmentCounts => ({ act: 0, ignore: 0, fastlane:
 
 export function createPostgresAmbientJudgmentStore(connectionString: string): AmbientJudgmentStore {
   const orgId = configOrgId();
-  const { q, close } = createPgPool(connectionString, "surface-cache/ambient-judgment/0001", [
-    `CREATE TABLE IF NOT EXISTS ambient_judgments(
-        id BIGSERIAL PRIMARY KEY,
-        org_id TEXT NOT NULL, surface TEXT NOT NULL, container TEXT NOT NULL,
-        decision TEXT NOT NULL, reason TEXT, asked_by TEXT, prompt TEXT, model TEXT,
-        latency_ms INT, ts_from TEXT, ts_to TEXT, created_at BIGINT NOT NULL
-      )`,
-    `ALTER TABLE ambient_judgments ADD COLUMN IF NOT EXISTS asked_by TEXT`,
-    `CREATE INDEX IF NOT EXISTS ambient_judgments_org_container_created
-        ON ambient_judgments(org_id, container, created_at DESC)`,
-    `CREATE INDEX IF NOT EXISTS ambient_judgments_org_created
-        ON ambient_judgments(org_id, created_at DESC, id DESC)`,
-    `CREATE INDEX IF NOT EXISTS ambient_judgments_org_decision
-        ON ambient_judgments(org_id, decision)`,
-  ]);
+  const { q, close } = createPgPool(connectionString);
   const row = (r: Record<string, unknown>): AmbientJudgment => ({
     id: Number(r.id),
     orgId: r.org_id as string,
@@ -64,6 +51,7 @@ export function createPostgresAmbientJudgmentStore(connectionString: string): Am
     decision: r.decision as AmbientDecisionKind,
     ...(r.reason != null ? { reason: r.reason as string } : {}),
     ...(r.asked_by != null ? { askedBy: r.asked_by as string } : {}),
+    ...(r.start_error != null ? { startError: r.start_error as string } : {}),
     ...(r.prompt != null ? { prompt: r.prompt as string } : {}),
     ...(r.model != null ? { model: r.model as string } : {}),
     ...(r.latency_ms != null ? { latencyMs: Number(r.latency_ms) } : {}),
@@ -74,8 +62,8 @@ export function createPostgresAmbientJudgmentStore(connectionString: string): Am
   return {
     async record(j) {
       await q(
-        `INSERT INTO ambient_judgments(org_id, surface, container, decision, reason, asked_by, prompt, model, latency_ms, ts_from, ts_to, created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+        `INSERT INTO ambient_judgments(org_id, surface, container, decision, reason, asked_by, prompt, model, latency_ms, ts_from, ts_to, created_at, start_error)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
         [
           configOrgId(),
           j.surface,
@@ -89,6 +77,7 @@ export function createPostgresAmbientJudgmentStore(connectionString: string): Am
           j.tsFrom ?? null,
           j.tsTo ?? null,
           j.createdAt,
+          j.startError ?? null,
         ],
       );
     },
@@ -119,7 +108,7 @@ export function createPostgresAmbientJudgmentStore(connectionString: string): Am
       }
       args.push(limit);
       const rows = await q(
-        `SELECT id, org_id, surface, container, decision, reason, asked_by, model, latency_ms, ts_from, ts_to, created_at
+        `SELECT id, org_id, surface, container, decision, reason, asked_by, start_error, model, latency_ms, ts_from, ts_to, created_at
          FROM ambient_judgments WHERE ${where.join(" AND ")} ORDER BY created_at DESC, id DESC LIMIT $${args.length}`,
         args,
       );
@@ -145,43 +134,5 @@ export function createPostgresAmbientJudgmentStore(connectionString: string): Am
       return out;
     },
     close,
-  };
-}
-
-export function createMemoryAmbientJudgmentStore(): AmbientJudgmentStore {
-  const judgments: AmbientJudgment[] = [];
-  let seq = 0;
-  const filtered = (opts?: { container?: string }) =>
-    judgments.filter((j) => !opts?.container || j.container === opts.container);
-  return {
-    async record(j) {
-      const a = judgments;
-      a.push({ ...j, id: ++seq });
-      if (a.length > 5000) a.splice(0, a.length - 5000);
-    },
-    async list(opts) {
-      const limit = Math.max(1, Math.min(1000, opts?.limit ?? 100));
-      const all = filtered(opts)
-        .filter(
-          (j) =>
-            (!opts?.decision?.length || opts.decision.includes(j.decision)) &&
-            (opts?.before == null ||
-              (opts.beforeId != null
-                ? j.createdAt < opts.before || (j.createdAt === opts.before && (j.id ?? 0) < opts.beforeId)
-                : j.createdAt < opts.before)),
-        )
-        .slice()
-        .sort((a, b) => b.createdAt - a.createdAt || (b.id ?? 0) - (a.id ?? 0));
-      return all.slice(0, limit).map(({ prompt: _p, ...rest }) => rest);
-    },
-    async get(id) {
-      return judgments.find((j) => j.id === id) ?? null;
-    },
-    async counts(opts) {
-      const out = emptyCounts();
-      for (const j of filtered(opts)) if (j.decision in out) out[j.decision] += 1;
-      return out;
-    },
-    async close() {},
   };
 }

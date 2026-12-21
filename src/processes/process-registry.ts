@@ -1,5 +1,7 @@
 import type { ProcessCredentialFiles } from "../credentials/execute-files.ts";
 import { createPgPool } from "../persistence/pg-pool.ts";
+import { claimRows, type ClaimedRow } from "../tenants/claim.ts";
+import type { Tenant } from "../tenants/context.ts";
 
 export type ProcessKind = "build" | "dev-server" | "background";
 
@@ -23,6 +25,7 @@ export interface ProcessRecord {
   status: ProcessStatus;
   sessionRef?: string;
   runId?: string;
+  botActor?: string;
   credentialsPending?: boolean;
 }
 
@@ -39,16 +42,29 @@ interface NewProcessRecord {
   credentialFiles?: ProcessCredentialFiles;
 }
 
+export type JobStarter = { tenant: Tenant; actorId: string; botActor: boolean };
+
 export interface ProcessRegistry {
   register(rec: NewProcessRecord): Promise<ProcessRecord>;
   get(processId: string): Promise<ProcessRecord | null>;
   listByScope(scopeId: string): Promise<ProcessRecord[]>;
+  backgroundJobsFor(
+    tenant: Tenant,
+    job: { scopeId: string; sessionRef: string | undefined },
+    limit: number,
+  ): Promise<ProcessRecord[]>;
+  runningJobStartedBy(
+    starter: JobStarter,
+    job: { scopeId: string; sandboxId: string; command: string },
+  ): Promise<string | null>;
   liveByScope(scopeId: string, now?: number): Promise<ProcessRecord[]>;
   listLive(now?: number): Promise<ProcessRecord[]>;
+  getMany(tenant: Tenant, processIds: readonly string[]): Promise<ProcessRecord[]>;
   markStatus(processId: string, status: ProcessStatus): Promise<boolean>;
   credentialFiles(processId: string): Promise<ProcessCredentialFiles | null>;
   setCredentialFiles(processId: string, files: ProcessCredentialFiles | null): Promise<void>;
-  listExpired(now?: number): Promise<ProcessRecord[]>;
+  claimExpired(now?: number): Promise<ClaimedRow[]>;
+  claimLiveBotJobs(now?: number): Promise<ClaimedRow[]>;
   delete(processId: string): Promise<void>;
   close?(): void;
 }
@@ -70,58 +86,6 @@ function newRecord(rec: NewProcessRecord, now: number): ProcessRecord {
   };
 }
 
-export function createMemoryProcessRegistry(): ProcessRegistry {
-  const rows = new Map<string, ProcessRecord>();
-  const credentialFiles = new Map<string, ProcessCredentialFiles>();
-  const view = (row: ProcessRecord): ProcessRecord => ({
-    ...row,
-    ...(credentialFiles.has(row.processId) ? { credentialsPending: true } : {}),
-  });
-  return {
-    async register(rec) {
-      const row = newRecord(rec, Date.now());
-      rows.set(row.processId, row);
-      if (rec.credentialFiles) credentialFiles.set(row.processId, rec.credentialFiles);
-      return { ...row };
-    },
-    async credentialFiles(processId) {
-      return credentialFiles.get(processId) ?? null;
-    },
-    async setCredentialFiles(processId, files) {
-      if (!files) credentialFiles.delete(processId);
-      else if (rows.has(processId)) credentialFiles.set(processId, files);
-    },
-    async get(processId) {
-      const row = rows.get(processId);
-      return row ? view(row) : null;
-    },
-    async listByScope(scopeId) {
-      return [...rows.values()].filter((r) => r.scopeId === scopeId).map(view);
-    },
-    async liveByScope(scopeId, now = Date.now()) {
-      return [...rows.values()]
-        .filter((r) => r.scopeId === scopeId && r.status === "running" && r.expiresAt > now)
-        .map((r) => ({ ...r }));
-    },
-    async listLive(now = Date.now()) {
-      return [...rows.values()].filter((r) => r.status === "running" && r.expiresAt > now).map((r) => ({ ...r }));
-    },
-    async markStatus(processId, status) {
-      const row = rows.get(processId);
-      if (!row) return false;
-      row.status = status;
-      return true;
-    },
-    async listExpired(now = Date.now()) {
-      return [...rows.values()].filter((r) => r.status === "running" && r.expiresAt <= now).map((r) => ({ ...r }));
-    },
-    async delete(processId) {
-      rows.delete(processId);
-      credentialFiles.delete(processId);
-    },
-  };
-}
-
 function pgRowToRecord(r: Record<string, unknown>): ProcessRecord {
   return {
     processId: r.process_id as string,
@@ -135,50 +99,15 @@ function pgRowToRecord(r: Record<string, unknown>): ProcessRecord {
     status: r.status as ProcessStatus,
     ...(r.session_ref ? { sessionRef: r.session_ref as string } : {}),
     ...(r.run_id ? { runId: r.run_id as string } : {}),
+    ...(r.bot_actor ? { botActor: r.bot_actor as string } : {}),
     ...(r.credential_files != null ? { credentialsPending: true } : {}),
   };
 }
 
 export function createPostgresProcessRegistry(connectionString: string): ProcessRegistry {
-  const pg = createPgPool(connectionString, "processes/registry/0001", [
-    `CREATE TABLE IF NOT EXISTS process_sessions(
-        process_id TEXT PRIMARY KEY, scope_id TEXT NOT NULL, kind TEXT NOT NULL,
-        command TEXT NOT NULL, started_at BIGINT NOT NULL, expires_at BIGINT NOT NULL,
-        status TEXT NOT NULL
-      )`,
-    `ALTER TABLE process_sessions ADD COLUMN IF NOT EXISTS session_ref TEXT`,
-    `ALTER TABLE process_sessions ADD COLUMN IF NOT EXISTS run_id TEXT`,
-    `CREATE INDEX IF NOT EXISTS idx_proc_scope_status ON process_sessions(scope_id, status)`,
-  ]);
+  const pg = createPgPool(connectionString);
 
-  const migration = {
-    id: "processes/registry/0002",
-    statements: ["ALTER TABLE process_sessions ADD COLUMN IF NOT EXISTS sandbox_id TEXT"],
-  };
-  pg.registerMigration(migration);
-  const purposeMigration = {
-    id: "processes/registry/0003",
-    statements: ["ALTER TABLE process_sessions ADD COLUMN IF NOT EXISTS purpose TEXT"],
-  };
-  pg.registerMigration(purposeMigration);
-  const credentialFilesMigration = {
-    id: "processes/registry/0004",
-    statements: ["ALTER TABLE process_sessions ADD COLUMN IF NOT EXISTS credential_files JSONB"],
-  };
-  pg.registerMigration(credentialFilesMigration);
-  let ready: Promise<void> | undefined;
-  const q: typeof pg.q = async (...args) => {
-    ready ??= pg
-      .migrate(migration)
-      .then(() => pg.migrate(purposeMigration))
-      .then(() => pg.migrate(credentialFilesMigration))
-      .catch((error) => {
-        ready = undefined;
-        throw error;
-      });
-    await ready;
-    return pg.q(...args);
-  };
+  const { q } = pg;
   return {
     async register(rec) {
       const row = newRecord(rec, Date.now());
@@ -219,11 +148,36 @@ export function createPostgresProcessRegistry(connectionString: string): Process
     async listByScope(scopeId) {
       return (await q("SELECT * FROM process_sessions WHERE scope_id = $1", [scopeId])).map(pgRowToRecord);
     },
+    async backgroundJobsFor(tenant, { scopeId, sessionRef }, limit) {
+      const rows = await pg.forTenant(tenant).q(
+        `SELECT * FROM process_sessions WHERE tenant_id = $1 AND scope_id = $2 AND kind = 'background'
+           AND (status = 'running' OR session_ref IS NOT DISTINCT FROM $3)
+         ORDER BY status = 'running' DESC, started_at DESC LIMIT $4`,
+        [tenant.id, scopeId, sessionRef ?? null, limit],
+      );
+      return rows.map(pgRowToRecord);
+    },
+    async runningJobStartedBy({ tenant, actorId, botActor }, { scopeId, sandboxId, command }) {
+      const rows = await pg.forTenant(tenant).q(
+        `SELECT p.process_id FROM process_sessions p JOIN runs r ON r.tenant_id = p.tenant_id AND r.id = p.run_id
+          WHERE p.tenant_id = $1 AND p.scope_id = $2 AND p.sandbox_id = $3 AND p.command = $4 AND p.kind = 'background'
+            AND p.status = 'running' AND pg_input_is_valid(r.request, 'jsonb') AND r.request::jsonb -> 'actor' ->> 'id' = $5
+            AND (r.bot_limited OR coalesce(r.request::jsonb ->> 'botActor' = 'true', false)) = $6 LIMIT 1`,
+        [tenant.id, scopeId, sandboxId, command, actorId, botActor],
+      );
+      return (rows[0]?.process_id as string | undefined) ?? null;
+    },
     async liveByScope(scopeId, now = Date.now()) {
       const rows = await q(
         "SELECT * FROM process_sessions WHERE scope_id = $1 AND status = 'running' AND expires_at > $2",
         [scopeId, now],
       );
+      return rows.map(pgRowToRecord);
+    },
+    async getMany(tenant, processIds) {
+      const rows = await pg
+        .forTenant(tenant)
+        .q("SELECT * FROM process_sessions WHERE tenant_id = $1 AND process_id = ANY($2)", [tenant.id, processIds]);
       return rows.map(pgRowToRecord);
     },
     async listLive(now = Date.now()) {
@@ -237,9 +191,11 @@ export function createPostgresProcessRegistry(connectionString: string): Process
       ]);
       return updated.length > 0;
     },
-    async listExpired(now = Date.now()) {
-      const rows = await q("SELECT * FROM process_sessions WHERE status = 'running' AND expires_at <= $1", [now]);
-      return rows.map(pgRowToRecord);
+    async claimExpired(now = Date.now()) {
+      return claimRows({ q }, "claim_expired_process_sessions", [now]);
+    },
+    async claimLiveBotJobs(now = Date.now()) {
+      return claimRows({ q }, "claim_live_bot_process_sessions", [now]);
     },
     async delete(processId) {
       await q("DELETE FROM process_sessions WHERE process_id = $1", [processId]);

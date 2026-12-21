@@ -1,8 +1,10 @@
 import assert from "node:assert";
-import { SlackClient, sleep, type SlackMessage } from "./slack.ts";
+import { SlackClient, slackEventsUrl, slackSignatureHeaders, type SlackMessage } from "./slack.ts";
+import { sleep } from "../../src/util/async.ts";
 import { CoreClient } from "./core.ts";
 import { modelGatewayFromEnv } from "../../src/config.ts";
-import { modelGatewayRequest } from "../../src/model/provider-endpoints.ts";
+import { modelGatewayRoute } from "../../src/model/provider-endpoints.ts";
+import { errMessage } from "../../src/util/errors.ts";
 
 export interface Scenario {
   name: string;
@@ -60,12 +62,12 @@ export interface JudgeEndpoint {
 export function judgeEndpoint(env: NodeJS.ProcessEnv, model: string): JudgeEndpoint {
   const gateway = modelGatewayFromEnv(env);
   if (gateway) {
-    const request = modelGatewayRequest(gateway, { id: model, baseUrl: gateway.url, api: "anthropic-messages" });
-    if (!request) throw new Error(`MODEL_GATEWAY_MODELS has no route for judge model ${model}`);
+    const route = modelGatewayRoute(gateway, { id: model, baseUrl: gateway.url, api: "anthropic-messages" });
+    if (!route) throw new Error(`MODEL_GATEWAY_MODELS has no route for judge model ${model}`);
     return {
-      url: `${request.model.baseUrl}/v1/messages`,
-      headers: request.headers,
-      model: request.target,
+      url: `${route.model.baseUrl}/v1/messages`,
+      headers: { [gateway.apiKeyHeader]: gateway.apiKey },
+      model: route.target,
     };
   }
   const apiKey = env.ANTHROPIC_API_KEY;
@@ -85,17 +87,6 @@ export interface ActorPoster {
   mention(text: string, threadTs?: string): Promise<string>;
   say(text: string, threadTs?: string): Promise<string>;
   threadReply(rootTs: string, text: string): Promise<string>;
-}
-
-export const TICKER_FRAME_RE = /^(?:[⚙⏳]|:gear:|:hourglass_flowing_sand:) .*… \d+s/u;
-export const INLINE_LIVE_STATUS_RE =
-  /\n\n(?:(?:[⚙⏳]|:gear:|:hourglass_flowing_sand:) .*… \d+s|(?:💭|:thought_balloon:) )/u;
-export function isLiveStatusText(text: string): boolean {
-  if (TICKER_FRAME_RE.test(text)) return true;
-  if (/^(?:💭|:thought_balloon:) /u.test(text)) return true;
-  if (INLINE_LIVE_STATUS_RE.test(text)) return true;
-  if (text.trimEnd().endsWith("▌")) return true;
-  return false;
 }
 
 const POLL_MS = 2500;
@@ -139,7 +130,6 @@ async function waitForFinalBotMessage(
     }
     for (const m of fromBot) {
       const text = m.text ?? "";
-      if (isLiveStatusText(text)) continue;
       if (opts.match && !opts.match.test(text)) continue;
       if (opts.accept && !opts.accept(m)) continue;
       const entry = seen.get(m.ts);
@@ -410,13 +400,15 @@ export class Ctx {
 
   async cleanup(): Promise<void> {
     for (const ch of this.createdChannels) await this.env.qa.archive(ch.id);
-    try {
-      const { crons } = await this.env.core.listCrons();
-      for (const c of crons) {
-        if ((c.message ?? c.action)?.includes(this.marker())) await this.env.core.deleteCron(c).catch(() => {});
-      }
-    } catch {
-      void 0;
+    const { crons } = await this.env.core.listCrons().catch((err: unknown) => {
+      console.error(`  ⚠️  test cron cleanup could not list crons: ${errMessage(err)}`);
+      return { crons: [] };
+    });
+    for (const c of crons) {
+      if ((c.message ?? c.action)?.includes(this.marker()))
+        await this.env.core
+          .deleteCron(c)
+          .catch((err: unknown) => console.error(`  ⚠️  leaked test cron ${c.id}: ${errMessage(err)}`));
     }
   }
 }
@@ -426,6 +418,68 @@ export function slug(name: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
+}
+
+export async function waitFor<T>(label: string, fn: () => Promise<T | undefined>, timeoutMs = 360_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  let last: unknown;
+  while (Date.now() < deadline) {
+    try {
+      const v = await fn();
+      if (v !== undefined) return v;
+    } catch (e) {
+      last = e;
+    }
+    await sleep(3000);
+  }
+  throw new Error(`timed out waiting for ${label}${last ? ` (last error: ${String(last)})` : ""}`);
+}
+
+export async function principalOf(env: Env, actor: Actor): Promise<string> {
+  const r = await env.core.resolveDirectory(actor.handle).catch((err: unknown) => {
+    console.error(`  ⚠️  directory lookup for @${actor.handle} failed, using the Slack id: ${errMessage(err)}`);
+    return { members: [] as Array<{ principalId: string }> };
+  });
+  return r.members[0]?.principalId ?? actor.userId;
+}
+
+export const buttons = (m: SlackMessage): Array<{ action_id: string; value: string; block_id?: string }> => {
+  const block = (m.blocks ?? []).find((b) => b.type === "actions") as
+    { block_id?: string; elements?: Array<{ action_id: string; value: string }> } | undefined;
+  return (block?.elements ?? []).map((e) => ({ ...e, block_id: block?.block_id }));
+};
+
+export async function click(
+  env: Env,
+  clicker: Actor,
+  channel: string,
+  card: SlackMessage,
+  actionId: string,
+): Promise<void> {
+  const action = buttons(card).find((a) => a.action_id === actionId);
+  assert.ok(action, `card has no ${actionId} button: ${JSON.stringify(card.blocks).slice(0, 300)}`);
+  const body = `payload=${encodeURIComponent(
+    JSON.stringify({
+      type: "block_actions",
+      team: { id: env.teamId, domain: "e2e" },
+      user: { id: clicker.userId, username: clicker.handle, team_id: env.teamId },
+      api_app_id: "AE2E",
+      container: { type: "message", message_ts: card.ts, channel_id: channel, is_ephemeral: false },
+      channel: { id: channel, name: "directmessage" },
+      message: { type: "message", ts: card.ts, text: card.text, user: env.botUserId },
+      actions: [{ ...action, type: "button", action_ts: `${Date.now() / 1000}` }],
+    }),
+  )}`;
+  const res = await fetch(slackEventsUrl(), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      ...slackSignatureHeaders(process.env.SLACK_SIGNING_SECRET ?? "", body),
+    },
+    body,
+    signal: AbortSignal.timeout(15_000),
+  });
+  assert.equal(res.status, 200);
 }
 
 export { assert };

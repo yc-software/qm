@@ -1,3 +1,14 @@
+import {
+  channelPair,
+  groupPair,
+  privateRoom,
+  seedChannels,
+  seedGroups,
+  seedMembers,
+  storeMembers,
+  testChannel,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
@@ -5,39 +16,35 @@ import type { Server } from "node:http";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type BuiltApp } from "../src/wiring.ts";
-import { buildApp } from "./support/build-app.ts";
+import { type Core } from "../src/wiring.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
 import { createApp, type AppDeps } from "../src/api/app.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
-import { createDirectoryStore } from "../src/directory/directory-store.ts";
-import { createMemorySessionStore } from "../src/sessions/memory-session-store.ts";
-import { scopeId } from "../src/types.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createSlackCoreClient, type SlackCoreClientDeps } from "../src/api/slack-core-client.ts";
+import { scopeId, personalScope } from "../src/types.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS } from "../src/auth/capability-token.ts";
 import { testConfig } from "./support/test-config.ts";
+import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
+import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
+import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 
 const SECRET = "dm-relay-secret".repeat(3);
 
 describe("agent → teammate DM: the cron recipient route (§10)", () => {
   let server: Server;
   let base: string;
-  let built: BuiltApp;
+  let built: Core;
 
-  const capDm = async (actorId: string) =>
-    await mintCapabilityToken(
-      { actorId, scopeId: scopeId("personal", actorId), exp: Date.now() + CAPABILITY_TTL_MS },
+  const cap = (actorId: string, s: ReturnType<typeof scopeId>) =>
+    mintCapabilityToken(
+      { actorId, scopeId: s, audienceScopeId: s, internalAudience: true, exp: Date.now() + CAPABILITY_TTL_MS },
       SECRET,
     );
-  const capChannel = async (actorId: string) =>
-    await mintCapabilityToken(
-      { actorId, scopeId: scopeId("channel", "C"), exp: Date.now() + CAPABILITY_TTL_MS },
-      SECRET,
-    );
-  const capGroup = async (actorId: string, groupId: string) =>
-    await mintCapabilityToken(
-      { actorId, scopeId: scopeId("group", groupId), exp: Date.now() + CAPABILITY_TTL_MS },
-      SECRET,
-    );
+  const capDm = (actorId: string) => cap(actorId, scopeId("personal", actorId));
+  const capChannel = (actorId: string) => cap(actorId, scopeId("channel", "C"));
+  const capGroup = (actorId: string, groupId: string) => cap(actorId, scopeId("group", groupId));
 
   const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
     fetch(`${base}${path}`, {
@@ -53,31 +60,33 @@ describe("agent → teammate DM: the cron recipient route (§10)", () => {
         signingSecret: SECRET,
       }),
     );
-    await built.app.upsertDirectory([
-      { principalId: "U-alice", displayName: "Alice", type: "internal" },
-      { principalId: "U-carol", displayName: "Carol", type: "internal" },
-      { principalId: "U-sam1", displayName: "Sam Lee", type: "internal" },
-      { principalId: "U-sam2", displayName: "Sam Park", type: "internal" },
+    await seedMembers(built.app, [
+      testMember("U-alice", "Alice"),
+      testMember("U-carol", "Carol"),
+      testMember("U-sam1", "Sam Lee"),
+      testMember("U-sam2", "Sam Park"),
     ]);
-    await built.app.upsertChannels(
+    await seedChannels(
+      built.app,
       [
-        { channelId: "C", name: "current" },
-        { channelId: "C-eng", name: "eng" },
-        { channelId: "C-d1", name: "design-frontend" },
-        { channelId: "C-d2", name: "design-backend" },
-        { channelId: "C-secret", name: "secret", isPrivate: true },
+        testChannel("C", "current"),
+        testChannel("C-eng", "eng"),
+        testChannel("C-d1", "design-frontend"),
+        testChannel("C-d2", "design-backend"),
+        privateRoom("C-secret", "secret"),
       ],
-      [
-        { channelId: "C", principalId: "U-carol" },
-        { channelId: "C-secret", principalId: "U-carol" },
-      ],
+      [channelPair("C", "U-carol"), channelPair("C-secret", "U-carol")],
     );
-    await built.app.upsertGroups([
-      { groupId: "G-jrs", principalId: "U-carol" },
-      { groupId: "G-jrs", principalId: "U-alice" },
-      { groupId: "G-jrs", principalId: "U-sam1" },
+    await seedGroups(built.app, [
+      groupPair("G-jrs", "U-carol"),
+      groupPair("G-jrs", "U-alice"),
+      groupPair("G-jrs", "U-sam1"),
     ]);
-    server = createServer(built.app, { signingSecret: SECRET });
+    server = createServer(built.app, {
+      ...testCore(built),
+      replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+      signingSecret: SECRET,
+    });
     await new Promise<void>((resolve) => server.listen(0, resolve));
     base = `http://localhost:${(server.address() as AddressInfo).port}`;
   });
@@ -97,7 +106,7 @@ describe("agent → teammate DM: the cron recipient route (§10)", () => {
     assert.equal(cron.destination.type, "principal");
     assert.equal(cron.destination.target, "U-alice");
     assert.equal(cron.destination.onBehalfOf, "U-carol");
-    assert.equal(cron.destination.audienceScopeId, "personal:U-alice");
+    assert.equal(cron.destination.audienceScopeId, personalScope("U-alice"));
     assert.equal(cron.owner, "U-carol");
   });
 
@@ -400,10 +409,10 @@ describe("agent → teammate DM: the cron recipient route (§10)", () => {
 
 describe("agent → teammate DM: delivery events in the recipient's session (anti-amnesia, §10)", () => {
   it("records a recipient delivery event without appending a normal assistant turn", async () => {
-    const deliveries = createDeliveryStore();
-    const sessions = createMemorySessionStore();
-    const directory = createDirectoryStore();
-    await directory.replace([{ principalId: "U-carol", displayName: "Carol", type: "internal" }]);
+    const deliveries = createMemoryDeliveryStore();
+    const sessions = createPostgresSessionStore(testDatabaseUrl());
+    const directory = createPostgresDirectoryStore(testDatabaseUrl());
+    await storeMembers(directory, [testMember("U-carol", "Carol")]);
     const app = createApp({ deliveries, sessions, directory } as unknown as AppDeps);
 
     const d = await deliveries.enqueue({
@@ -432,9 +441,9 @@ describe("agent → teammate DM: delivery events in the recipient's session (ant
     const session = await sessions.getByThread("dm:D-alice");
     assert.ok(session, "recipient DM session created");
     assert.equal(session!.surface, "slack");
-    const entries = await sessions.getEntries(session!.id);
+    const entries = await sessions.getItems(session!.id);
     assert.equal(
-      entries.some((e) => e.type === "assistant"),
+      entries.some((e) => e.kind === "AgentMessage"),
       false,
       "principal delivery is not fake chat history",
     );
@@ -449,9 +458,9 @@ describe("agent → teammate DM: delivery events in the recipient's session (ant
   });
 
   it("is a no-op for a non-principal delivery", async () => {
-    const deliveries = createDeliveryStore();
-    const sessions = createMemorySessionStore();
-    const directory = createDirectoryStore();
+    const deliveries = createMemoryDeliveryStore();
+    const sessions = createPostgresSessionStore(testDatabaseUrl());
+    const directory = createPostgresDirectoryStore(testDatabaseUrl());
     const app = createApp({ deliveries, sessions, directory } as unknown as AppDeps);
     const d = await deliveries.enqueue({
       destination: { type: "slack", target: "C1" },
@@ -460,5 +469,20 @@ describe("agent → teammate DM: delivery events in the recipient's session (ant
     });
     await app.recordPrincipalDelivery(d.id, "dm:D-alice");
     assert.equal(await sessions.getByThread("dm:D-alice"), null);
+  });
+
+  it("keeps the posted message ts when a DM delivery is acked with its thread", async () => {
+    const deliveries = createMemoryDeliveryStore();
+    const sessions = createPostgresSessionStore(testDatabaseUrl());
+    const directory = createPostgresDirectoryStore(testDatabaseUrl());
+    const app = createApp({ deliveries, sessions, directory } as unknown as AppDeps);
+    const core = createSlackCoreClient({ app } as unknown as SlackCoreClientDeps);
+    const d = await deliveries.enqueue({
+      destination: { type: "principal", target: "U-alice", audienceScopeId: scopeId("personal", "U-alice") },
+      text: "approval card",
+      idempotencyKey: "k3",
+    });
+    await core.ackDelivery(d.id, { recipientThreadRef: "dm:D-alice-card", messageTs: "1796792513.871979" });
+    assert.equal((await deliveries.get(d.id))?.messageTs, "1796792513.871979");
   });
 });

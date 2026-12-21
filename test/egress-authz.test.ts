@@ -7,13 +7,16 @@ import {
   createRelayAuditSink,
   tokenFromRequest,
   hostFromAuthority,
-  isBlockedDestinationIp,
   type EgressAuthzDeps,
+  tenantRecorder,
 } from "../src/egress-authz-main.ts";
+import { isNeverAllowedIp } from "../src/util/network.ts";
 import { verifySignature } from "../src/auth/source-auth.ts";
 import { mintCapabilityToken, EGRESS_PROXY_AUD, CONTROL_PLANE_AUD } from "../src/auth/capability-token.ts";
 import type { EgressAuditRecord } from "../src/admin/egress-audit-sink.ts";
 import { scopeId, type EgressPolicy } from "../src/types.ts";
+import { randomUUID } from "node:crypto";
+import { withTenant, withoutTenant } from "../src/tenants/context.ts";
 
 const CAPABILITY_SECRET = "test-egress-capability-secret";
 const SOURCE_SECRET = "test-egress-source-secret";
@@ -42,25 +45,6 @@ function egressToken(
   );
 }
 
-function check(port: number, authority: string, token?: string): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const req = request(
-      {
-        port,
-        host: "127.0.0.1",
-        path: "/",
-        headers: { "x-egress-authority": authority, ...(token ? { "proxy-authorization": `Bearer ${token}` } : {}) },
-      },
-      (res) => {
-        res.resume();
-        resolve(res.statusCode ?? 0);
-      },
-    );
-    req.on("error", reject);
-    req.end();
-  });
-}
-
 function checkWithHeaders(
   port: number,
   authority: string,
@@ -82,6 +66,10 @@ function checkWithHeaders(
     req.on("error", reject);
     req.end();
   });
+}
+
+async function check(port: number, authority: string, token?: string): Promise<number> {
+  return (await checkWithHeaders(port, authority, token)).status;
 }
 
 function boot(deps: Partial<EgressAuthzDeps> = {}) {
@@ -111,31 +99,49 @@ test("hostFromAuthority strips ports and IPv6 brackets", () => {
   assert.equal(hostFromAuthority(""), null);
 });
 
-test("isBlockedDestinationIp covers IMDS, 169.254/16, fe80::/10, v4-mapped, AWS v6 IMDS", () => {
-  assert.equal(isBlockedDestinationIp("169.254.169.254"), true);
-  assert.equal(isBlockedDestinationIp("169.254.1.1"), true);
-  assert.equal(isBlockedDestinationIp("::ffff:169.254.169.254"), true);
-  assert.equal(isBlockedDestinationIp("fe80::1"), true);
-  assert.equal(isBlockedDestinationIp("febf::1"), true);
-  assert.equal(isBlockedDestinationIp("fd00:ec2::254"), true);
-  assert.equal(isBlockedDestinationIp("[fd00:ec2::254]"), true);
-  assert.equal(isBlockedDestinationIp("8.8.8.8"), false);
-  assert.equal(isBlockedDestinationIp("2606:4700::1111"), false);
-  assert.equal(isBlockedDestinationIp("fec0::1"), false);
+test("isNeverAllowedIp covers IMDS, 169.254/16, fe80::/10, v4-mapped, IPv6 cloud metadata, loopback, NAT64 forms and Tailscale and Alibaba addresses", () => {
+  assert.equal(isNeverAllowedIp("169.254.169.254"), true);
+  assert.equal(isNeverAllowedIp("169.254.1.1"), true);
+  assert.equal(isNeverAllowedIp("::ffff:169.254.169.254"), true);
+  assert.equal(isNeverAllowedIp("fe80::1"), true);
+  assert.equal(isNeverAllowedIp("febf::1"), true);
+  assert.equal(isNeverAllowedIp("fd00:ec2::254"), true);
+  assert.equal(isNeverAllowedIp("[fd00:ec2::254]"), true);
+  assert.equal(isNeverAllowedIp("8.8.8.8"), false);
+  assert.equal(isNeverAllowedIp("2606:4700::1111"), false);
+  assert.equal(isNeverAllowedIp("fec0::1"), false);
+  for (const ip of [
+    "127.0.0.1",
+    "::1",
+    "::ffff:127.0.0.1",
+    "64:ff9b::7f00:1",
+    "64:ff9b::a9fe:a9fe",
+    "100.100.100.100",
+    "100.100.100.200",
+    "64:ff9b::6464:64c8",
+    "fd20:ce::254",
+    "fd00:c1::a9fe:a9fe",
+    "fd00:ec2::23",
+    "fd00:a9fe:a9fe::1",
+    "fd00:42::42",
+  ])
+    assert.equal(isNeverAllowedIp(ip), true, ip);
+  for (const ip of ["10.0.12.7", "172.18.0.4", "100.101.102.103", "fdaa:0:1::3", "64:ff9b:1::a9fe:a9fe"])
+    assert.equal(isNeverAllowedIp(ip), false, ip);
 });
 
-test("isBlockedDestinationIp catches non-canonical spellings of blocked addresses", () => {
-  assert.equal(isBlockedDestinationIp("::ffff:a9fe:a9fe"), true);
-  assert.equal(isBlockedDestinationIp("[::ffff:a9fe:a9fe]"), true);
-  assert.equal(isBlockedDestinationIp("fd00:ec2:0:0:0:0:0:254"), true);
-  assert.equal(isBlockedDestinationIp("fd00:0ec2::0254"), true);
-  assert.equal(isBlockedDestinationIp("FE80::1"), true);
-  assert.equal(isBlockedDestinationIp("fe80::1%eth0"), true);
-  assert.equal(isBlockedDestinationIp("0.0.0.0"), true);
-  assert.equal(isBlockedDestinationIp("0.0.0.7"), true);
-  assert.equal(isBlockedDestinationIp("::"), true);
-  assert.equal(isBlockedDestinationIp("::ffff:0:0"), true);
-  assert.equal(isBlockedDestinationIp("[::]"), true);
+test("isNeverAllowedIp catches non-canonical spellings of blocked addresses", () => {
+  assert.equal(isNeverAllowedIp("::ffff:a9fe:a9fe"), true);
+  assert.equal(isNeverAllowedIp("[::ffff:a9fe:a9fe]"), true);
+  assert.equal(isNeverAllowedIp("fd00:ec2:0:0:0:0:0:254"), true);
+  assert.equal(isNeverAllowedIp("fd00:0ec2::0254"), true);
+  assert.equal(isNeverAllowedIp("FE80::1"), true);
+  assert.equal(isNeverAllowedIp("fe80::1%eth0"), true);
+  assert.equal(isNeverAllowedIp("0.0.0.0"), true);
+  assert.equal(isNeverAllowedIp("0.0.0.7"), true);
+  assert.equal(isNeverAllowedIp("::"), true);
+  assert.equal(isNeverAllowedIp("::ffff:0:0"), true);
+  assert.equal(isNeverAllowedIp("[::]"), true);
 });
 
 test("valid token, open policy => 200 + audited as ok with scope/principal", async () => {
@@ -148,6 +154,22 @@ test("valid token, open policy => 200 + audited as ok with scope/principal", asy
     assert.equal(records.at(-1)?.host, "example.com");
     assert.equal(records.at(-1)?.scopeLabel, scopeId("personal", "U_actor"));
     assert.equal(records.at(-1)?.principalId, "U_actor");
+  } finally {
+    await close(server);
+  }
+});
+
+test("a decision is audited under the tenant named in the capability token", async () => {
+  const tenant = "0b7e9c7e-6a43-4c55-9a51-3d3c1f2b8e11";
+  const { server, records } = boot();
+  const port = await listen(server);
+  try {
+    const token = await withTenant(tenant, () => egressToken({ allowedHosts: [] }));
+    assert.equal(await check(port, "example.com:443", token), 200);
+    assert.equal(records.at(-1)?.tenant, tenant);
+    const untenanted = await withoutTenant(() => egressToken({ allowedHosts: [] }));
+    assert.equal(await check(port, "example.com:443", untenanted), 200);
+    assert.equal(records.at(-1)?.tenant, undefined);
   } finally {
     await close(server);
   }
@@ -175,10 +197,13 @@ test("allowlist present => non-matching host is 403 not_allowlisted, matching ho
   const { server, records } = boot();
   const port = await listen(server);
   const token = await egressToken({ allowedHosts: ["github.com"], deniedHosts: [] });
+  const denyAllToken = await egressToken({ allowedHosts: [], deniedHosts: [], denyAll: true });
   try {
     assert.equal(await check(port, "api.github.com:443", token), 200);
     assert.equal(records.at(-1)?.verdict, "ok");
     assert.equal(await check(port, "example.com:443", token), 403);
+    assert.equal(records.at(-1)?.verdict, "not_allowlisted");
+    assert.equal(await check(port, "example.com:443", denyAllToken), 403);
     assert.equal(records.at(-1)?.verdict, "not_allowlisted");
   } finally {
     await close(server);
@@ -235,7 +260,7 @@ test("tokenless=open is an explicit compatibility escape hatch; valid tokens sti
   }
 });
 
-test("IMDS + link-local + cloud metadata names are denied even tokenless / with open policy", async () => {
+test("IMDS + link-local + cloud metadata + localhost names are denied even tokenless / with open policy", async () => {
   const { server, records } = boot();
   const port = await listen(server);
   const open = await egressToken({ allowedHosts: [], deniedHosts: [] });
@@ -247,6 +272,8 @@ test("IMDS + link-local + cloud metadata names are denied even tokenless / with 
       "[fd00:ec2::254]:80",
       "metadata.google.internal:80",
       "metadata.google.internal",
+      "localhost:443",
+      "brain.localhost.:443",
     ]) {
       assert.equal(await check(port, authority), 407, `tokenless ${authority}`);
       assert.equal(await check(port, authority, open), 403, `open-policy ${authority}`);
@@ -268,8 +295,6 @@ test("a name RESOLVING to link-local / denied IP is denied (rebind guard)", asyn
   }
 });
 
-// A forward proxy dials from ITS namespace, so an allowed `CONNECT 127.0.0.1:<port>` would bridge
-// any caller to the services colocated with the proxy — this decision service, Envoy's admin.
 test("loopback destinations are denied even under an open policy, by literal and by resolved IP", async () => {
   const { server, records } = boot({ lookup: async () => ["127.0.0.1"] });
   const port = await listen(server);
@@ -399,6 +424,7 @@ test("relay sink: batches decisions into a signed POST to core's /v1/egress-audi
     5 * 60_000,
   );
   assert.equal(v.ok, true, "the POST is source-signed over the canonical payload");
+  assert.equal(typeof calls[0]!.body.nonce, "string", "each relay carries a nonce");
 
   await sink.flush();
   assert.equal(calls.length, 1, "an empty buffer does not POST");
@@ -456,4 +482,85 @@ test("relay sink: a batch is only dequeued once core acknowledges it", async () 
   );
   await sink.flush();
   assert.equal(calls.length, 2, "acknowledged records are not re-sent");
+});
+
+test("the proxy stamps each decision with the tenant from the verified token and records it in that tenant", () =>
+  withoutTenant(async () => {
+    const tenant = randomUUID();
+    const seen: Array<{ tenant: string | undefined; token: string }> = [];
+    const server = buildEgressAuthzServer({
+      capabilitySecret: CAPABILITY_SECRET,
+      audit: tenantRecorder({
+        record: (t, r) => seen.push({ tenant: r.tenant, token: t.id }),
+        list: async () => [],
+      }),
+      lookup: async () => ["93.184.216.34"],
+    });
+    const port = await listen(server);
+    try {
+      const token = await withTenant(tenant, () => egressToken({ allowedHosts: [] }));
+      assert.equal(await check(port, "example.com:443", token), 200);
+      assert.equal(await check(port, "example.com:443", await egressToken({ allowedHosts: [] })), 200);
+      assert.deepEqual(seen, [{ tenant, token: tenant }]);
+    } finally {
+      await close(server);
+    }
+  }));
+
+test("the proxy never takes a tenant from a token it could not verify", () =>
+  withoutTenant(async () => {
+    const { server, records } = boot();
+    const port = await listen(server);
+    try {
+      const forged = await withTenant(randomUUID(), () => egressToken({ allowedHosts: [] }, { secret: "other" }));
+      assert.equal(await check(port, "example.com:443", forged), 403);
+      assert.equal(records.at(-1)?.tenant, undefined);
+    } finally {
+      await close(server);
+    }
+  }));
+
+test("relay sink: forwards each decision's tenant to core", async () => {
+  const tenant = randomUUID();
+  const bodies: any[] = [];
+  const fakeFetch = (async (_url: any, init: any) => {
+    bodies.push(JSON.parse(init.body));
+    return new Response("{}", { status: 200 });
+  }) as typeof fetch;
+  const sink = createRelayAuditSink("http://core.example:4000", SOURCE_SECRET, fakeFetch);
+  sink.record({
+    source: "proxy",
+    host: "a.example",
+    allowed: true,
+    verdict: "ok",
+    scopeLabel: scopeId("personal", "U1"),
+    tenant,
+  });
+  await sink.flush();
+  assert.equal(bodies[0].records[0].tenant, tenant);
+});
+
+test("egress authz enforces CORE_ORG_ID when set and allows tokens when no org env is set", async () => {
+  const prevOrg = process.env.ORG_ID;
+  const prevCoreOrg = process.env.CORE_ORG_ID;
+  const { server } = boot();
+  const port = await listen(server);
+  try {
+    process.env.ORG_ID = "acme";
+    const acmeTok = await egressToken({ allowedHosts: ["example.com"] });
+    process.env.ORG_ID = "other";
+    const otherTok = await egressToken({ allowedHosts: ["example.com"] });
+    delete process.env.ORG_ID;
+    process.env.CORE_ORG_ID = "acme";
+    assert.equal(await check(port, "example.com:443", acmeTok), 200);
+    assert.equal(await check(port, "example.com:443", otherTok), 403);
+    delete process.env.CORE_ORG_ID;
+    assert.equal(await check(port, "example.com:443", acmeTok), 200);
+  } finally {
+    if (prevOrg === undefined) delete process.env.ORG_ID;
+    else process.env.ORG_ID = prevOrg;
+    if (prevCoreOrg === undefined) delete process.env.CORE_ORG_ID;
+    else process.env.CORE_ORG_ID = prevCoreOrg;
+    await close(server);
+  }
 });

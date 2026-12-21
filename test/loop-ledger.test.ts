@@ -1,9 +1,18 @@
-import { createMemoryMap, type DurableMapSelect } from "../src/persistence/durable-map.ts";
-import type { LoopItem } from "../src/types.ts";
+import { type DurableMapSelect } from "../src/persistence/durable-map.ts";
+import { createNoopAdvisoryLock } from "../src/persistence/advisory-lock.ts";
+import type { LoopItem } from "../src/loops/types.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agentDraftOf, createLoopItemLedger, loopItemId, type IngestEntryInput } from "../src/loops/item-ledger.ts";
+import {
+  INBOX_SUMMARY_FIELDS,
+  agentDraftOf,
+  createLoopItemLedger,
+  loopItemId,
+  type IngestEntryInput,
+  type RecordVerdictInput,
+} from "../src/loops/item-ledger.ts";
 import { ledgerItemView, ledgerState, sortLedgerItems } from "../src/loops/ledger-view.ts";
+import { testMap } from "./support/test-database.ts";
 
 const LOOP = "loop-1";
 
@@ -13,14 +22,14 @@ function entry(over: Partial<IngestEntryInput> = {}): IngestEntryInput {
     dedupeKey: "gmail:thread-1",
     source: "gmail",
     summary: "can you look at this?",
-    sourcePayload: { source: "gmail", title: "Budget", from: "Ada", snippet: "can you look at this?" },
+    sourcePayload: { title: "Budget", from: "Ada", snippet: "can you look at this?" },
     sourceAt: 1_000,
     ...over,
   };
 }
 
 test("ingest creates pending items and holds the ones that arrive with a proposal", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   const outcome = await ledger.ingest([
     entry(),
     entry({ dedupeKey: "gmail:thread-2", proposal: { data: { body: "on it" }, by: "agent" } }),
@@ -39,7 +48,7 @@ test("ingest creates pending items and holds the ones that arrive with a proposa
 });
 
 test("the ledger id is the dedupe key scoped to its loop", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry(), entry({ loopId: "loop-2" })]);
   assert.equal((await ledger.byLoop(LOOP)).length, 1);
   assert.equal((await ledger.byLoop("loop-2")).length, 1);
@@ -47,18 +56,18 @@ test("the ledger id is the dedupe key scoped to its loop", async () => {
 });
 
 test("re-ingesting the same source event with nothing new is skipped", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry()]);
   assert.deepEqual(await ledger.ingest([entry()]), { created: 0, updated: 0, skipped: 1 });
 });
 
 test("a newer source event refreshes the payload and the proposal", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry({ proposal: { data: { body: "first" }, by: "agent" } })]);
   const outcome = await ledger.ingest([
     entry({
       sourceAt: 2_000,
-      sourcePayload: { source: "gmail", title: "Budget", from: "Ada", snippet: "bumping this" },
+      sourcePayload: { title: "Budget", from: "Ada", snippet: "bumping this" },
       proposal: { data: { body: "second" }, by: "agent" },
     }),
   ]);
@@ -70,7 +79,7 @@ test("a newer source event refreshes the payload and the proposal", async () => 
 });
 
 test("a proposal the person edited survives a sync that brings no newer message", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry({ proposal: { data: { body: "agent draft" }, by: "agent" } })]);
   const [before] = await ledger.byLoop(LOOP);
   await ledger.setProposal(before!.id, { data: { body: "my own words" }, by: "human" });
@@ -81,7 +90,7 @@ test("a proposal the person edited survives a sync that brings no newer message"
 });
 
 test("a newer message overrides even an edited proposal", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry({ proposal: { data: { body: "agent draft" }, by: "agent" } })]);
   const [before] = await ledger.byLoop(LOOP);
   await ledger.setProposal(before!.id, { data: { body: "my own words" }, by: "human" });
@@ -91,7 +100,7 @@ test("a newer message overrides even an edited proposal", async () => {
 });
 
 test("actioned items are never resurrected by a stale sync", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry()]);
   const [item] = await ledger.byLoop(LOOP);
   await ledger.recordAction(item!.id, { kind: "send", outcome: "actioned", result: "sent" });
@@ -102,7 +111,7 @@ test("actioned items are never resurrected by a stale sync", async () => {
 });
 
 test("a newer message revives a dismissed item", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry()]);
   const [item] = await ledger.byLoop(LOOP);
   await ledger.recordAction(item!.id, { kind: "dismiss", outcome: "dismissed" });
@@ -114,7 +123,7 @@ test("a newer message revives a dismissed item", async () => {
 });
 
 test("an actioned item cannot be actioned or edited again", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry()]);
   const [item] = await ledger.byLoop(LOOP);
   await ledger.recordAction(item!.id, { kind: "send", outcome: "actioned" });
@@ -124,7 +133,7 @@ test("an actioned item cannot be actioned or edited again", async () => {
 });
 
 test("reopen brings a dismissed item back to held when it holds a proposal", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry({ proposal: { data: { body: "reply" }, by: "agent" } })]);
   const [item] = await ledger.byLoop(LOOP);
   await ledger.recordAction(item!.id, { kind: "dismiss", outcome: "dismissed" });
@@ -133,7 +142,7 @@ test("reopen brings a dismissed item back to held when it holds a proposal", asy
 });
 
 test("the thread accumulates chat turns and stays bounded", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry()]);
   const [item] = await ledger.byLoop(LOOP);
   await ledger.appendThread(item!.id, [{ role: "human", text: "make it shorter", actorId: "josh" }]);
@@ -153,7 +162,7 @@ test("the thread accumulates chat turns and stays bounded", async () => {
 });
 
 test("setProposal promotes a pending item to held", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry()]);
   const [item] = await ledger.byLoop(LOOP);
   const held = await ledger.setProposal(item!.id, { data: { body: "draft" }, by: "agent", sessionId: "s1" });
@@ -162,14 +171,13 @@ test("setProposal promotes a pending item to held", async () => {
 });
 
 test("annotate merges into the source payload, leaving the item's state and proposal alone", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry({ proposal: { data: { body: "on it" }, by: "agent" } })]);
   const [item] = await ledger.byLoop(LOOP);
   const annotated = await ledger.annotate(item!.id, { reactions: ["eyes"] });
   assert.equal(ledgerState(annotated!), "held");
   assert.deepEqual(annotated?.proposal?.data, { body: "on it" });
   assert.deepEqual(annotated?.sourcePayload, {
-    source: "gmail",
     title: "Budget",
     from: "Ada",
     snippet: "can you look at this?",
@@ -179,7 +187,7 @@ test("annotate merges into the source payload, leaving the item's state and prop
 });
 
 test("a newer source event replaces the payload the annotation lived in", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry()]);
   const [item] = await ledger.byLoop(LOOP);
   await ledger.annotate(item!.id, { reactions: ["eyes"] });
@@ -188,8 +196,7 @@ test("a newer source event replaces the payload the annotation lived in", async 
 });
 
 test("prune drops resolved items past retention and over the cap, never open ones", async () => {
-  const ledger = createLoopItemLedger();
-  const now = Date.now();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([
     entry({ dedupeKey: "a" }),
     entry({ dedupeKey: "b" }),
@@ -201,6 +208,7 @@ test("prune drops resolved items past retention and over the cap, never open one
   await ledger.recordAction(byKey.get("b")!.id, { kind: "send", outcome: "actioned" });
   await ledger.recordAction(byKey.get("c")!.id, { kind: "dismiss", outcome: "dismissed" });
   await ledger.recordAction(byKey.get("d")!.id, { kind: "dismiss", outcome: "dismissed" });
+  const now = Date.now();
   const dropped = await ledger.prune(LOOP, { maxItems: 3, retentionMs: 1, now: now + 10 });
   assert.equal(dropped, 3);
   const left = await ledger.byLoop(LOOP);
@@ -211,7 +219,7 @@ test("prune drops resolved items past retention and over the cap, never open one
 });
 
 test("prune keeps resolved items inside retention while under the cap", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry({ dedupeKey: "a" }), entry({ dedupeKey: "b" })]);
   const items = await ledger.byLoop(LOOP);
   await ledger.recordAction(items[0]!.id, { kind: "send", outcome: "actioned" });
@@ -219,7 +227,7 @@ test("prune keeps resolved items inside retention while under the cap", async ()
 });
 
 test("open items sort ahead of resolved ones, newest source event first", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([
     entry({ dedupeKey: "old", sourceAt: 1 }),
     entry({ dedupeKey: "new", sourceAt: 100 }),
@@ -235,7 +243,7 @@ test("open items sort ahead of resolved ones, newest source event first", async 
 });
 
 test("the ledger view exposes the generic shape and never leaks claim tokens", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry({ proposal: { data: { body: "hi" }, by: "agent" } })]);
   const [item] = await ledger.byLoop(LOOP);
   const view = ledgerItemView(item!, {});
@@ -249,7 +257,7 @@ test("the ledger view exposes the generic shape and never leaks claim tokens", a
 });
 
 test("a parked item reads as failed, not dismissed", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry()]);
   const [item] = await ledger.byLoop(LOOP);
   await ledger.claim(item!.id);
@@ -259,7 +267,7 @@ test("a parked item reads as failed, not dismissed", async () => {
 });
 
 test("a person's edit keeps the agent drafts alongside it, and new agent drafts accumulate", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry({ proposal: { data: { body: "agent v1" }, by: "agent" } })]);
   const [item] = await ledger.byLoop(LOOP);
   assert.equal(item!.proposal?.by, "agent");
@@ -289,7 +297,7 @@ test("a person's edit keeps the agent drafts alongside it, and new agent drafts 
 });
 
 test("a re-ingested agent draft becomes the draft authorship is judged against, even after a human edit", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry({ proposal: { data: { body: "agent v1" }, by: "agent" } })]);
   const [item] = await ledger.byLoop(LOOP);
   await ledger.setProposal(item!.id, { data: { body: "my words" }, by: "human" });
@@ -305,7 +313,7 @@ test("a re-ingested agent draft becomes the draft authorship is judged against, 
 });
 
 test("setProposal can be conditioned on the draft version the caller saw", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry({ proposal: { data: { body: "agent v1" }, by: "agent" } })]);
   const [item] = await ledger.byLoop(LOOP);
   const seenAt = item!.proposal!.at;
@@ -318,14 +326,14 @@ test("setProposal can be conditioned on the draft version the caller saw", async
 });
 
 test("an item ingested without a draft still carries an empty agent-draft history", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry()]);
   const [item] = await ledger.byLoop(LOOP);
   assert.deepEqual(item!.agentDrafts, []);
 });
 
 test("mention identities the agent ever wrote are kept even after the draft history rolls over", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry({ proposal: { data: { body: "team <!here> look" }, by: "agent" } })]);
   const [item] = await ledger.byLoop(LOOP);
   for (let i = 0; i < 12; i++) await ledger.setProposal(item!.id, { data: { body: `calm v${i}` }, by: "agent" });
@@ -336,7 +344,7 @@ test("mention identities the agent ever wrote are kept even after the draft hist
 });
 
 test("re-ingesting the identical agent draft does not bump its timestamp", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry({ proposal: { data: { body: "same" }, by: "agent" } })]);
   const [item] = await ledger.byLoop(LOOP);
   const at = item!.proposal!.at;
@@ -346,7 +354,7 @@ test("re-ingesting the identical agent draft does not bump its timestamp", async
 });
 
 test("draft identity ignores key order, as stored JSON does not preserve it", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry({ proposal: { data: { body: "hi", to: ["a@x"], subject: "s" }, by: "agent" } })]);
   const [item] = await ledger.byLoop(LOOP);
   const at = item!.proposal!.at;
@@ -358,7 +366,7 @@ test("draft identity ignores key order, as stored JSON does not preserve it", as
 });
 
 test("continuing a sent reply clears the old draft without losing chat or allowing a second reset", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([
     entry({ sourcePayload: { sentChat: true }, proposal: { data: { body: "First reply" }, by: "human" } }),
   ]);
@@ -386,15 +394,22 @@ test("continuing a sent reply clears the old draft without losing chat or allowi
   assert.equal(await ledger.reopen(ordinary.id, { sentReply: true }), null);
 });
 
-test("email classification projection is opt-in, scoped, and never changes stored previews", async (t) => {
-  const backing = createMemoryMap<LoopItem>();
+test("summaries pick the inbox preview fields from the source payload without scanning the ledger", async (t) => {
+  const backing = testMap<LoopItem>();
   const ledger = createLoopItemLedger(backing);
   await ledger.ingest([
     entry({
-      sourcePayload: { automated: true, privateDetail: "hidden" },
+      sourcePayload: {
+        title: "Budget",
+        from: "Ada",
+        snippet: "can you look at this?",
+        participants: [{ id: "U1", name: "Alex" }],
+        sentChat: true,
+        privateDetail: "hidden",
+      },
       proposal: { by: "agent", data: { body: "Draft" } },
     }),
-    entry({ loopId: "unselected", sourcePayload: { automated: true } }),
+    entry({ loopId: "unselected", sourcePayload: { title: "Other" } }),
   ]);
   const stored = structuredClone(await ledger.get(loopItemId(LOOP, "gmail:thread-1")));
   t.mock.method(backing, "all", async () => {
@@ -403,56 +418,33 @@ test("email classification projection is opt-in, scoped, and never changes store
   const originalSelect = backing.select.bind(backing);
   t.mock.method(backing, "select", async (query: DurableMapSelect<LoopItem, keyof LoopItem>) => {
     assert.deepEqual(query.where, { field: "loopId", anyOfFold: [LOOP] });
-    assert.ok(query.omit?.includes("proposal"));
-    assert.ok(query.omit?.includes("thread"));
-    if (!query.omit?.includes("sourcePayload"))
-      assert.deepEqual(query.pickNested, {
-        sourcePayload: ["source", "automated", "participants", "slackAvatarsRefreshAt"],
-      });
-    const rows = await originalSelect(query);
-    for (const row of rows) assert.equal((row as LoopItem).sourcePayload?.privateDetail, undefined);
-    return rows;
+    assert.deepEqual(query.omit, ["proposal", "agentDrafts", "thread"]);
+    assert.deepEqual(query.pickNested, { sourcePayload: [...INBOX_SUMMARY_FIELDS] });
+    return originalSelect(query);
   });
-  const before = await ledger.summaries([LOOP]);
-  assert.equal(before.length, 1);
-  assert.equal(before[0]!.inboxPreview!.automated, undefined);
-  const classified = await ledger.summaries([LOOP], { includeInboxMetadata: true });
-  assert.equal(classified.length, 1);
-  assert.equal(classified[0]!.inboxPreview!.automated, true);
-  assert.equal(classified[0]!.inboxPreview!.privateDetail, undefined);
-  for (const key of ["sourcePayload", "proposal", "thread", "agentDrafts"]) assert.ok(!(key in classified[0]!));
-  assert.deepEqual(await ledger.summaries([LOOP]), before);
+  const summaries = await ledger.summaries([LOOP]);
+  assert.equal(summaries.length, 1);
+  const [summary] = summaries;
+  assert.deepEqual(summary!.sourcePayload, {
+    title: "Budget",
+    from: "Ada",
+    snippet: "can you look at this?",
+    participants: [{ id: "U1", name: "Alex" }],
+    sentChat: true,
+  });
+  for (const key of ["proposal", "thread", "agentDrafts"]) assert.ok(!(key in summary!));
   assert.deepEqual(await ledger.get(loopItemId(LOOP, "gmail:thread-1")), stored);
 });
 
-test("flagged summaries classify payload-only legacy email without changing stored records", async () => {
-  const ledger = createLoopItemLedger();
-  await ledger.ingest([entry({ source: undefined, sourcePayload: { source: "gmail", automated: true } })]);
-  const before = await ledger.summaries([LOOP]);
-  const [classified] = await ledger.summaries([LOOP], { includeInboxMetadata: true });
-  assert.equal(classified!.source, "gmail");
-  assert.equal(classified!.inboxPreview!.automated, true);
-  assert.deepEqual(await ledger.summaries([LOOP]), before);
-  assert.equal((await ledger.byLoop(LOOP))[0]!.source, undefined);
-});
-
-test("ingest batches per-loop locks and writes while resolving legacy IDs and duplicate events", async () => {
-  const backing = createMemoryMap<LoopItem>();
+test("ingest batches per-loop locks and writes and skips duplicate events", async () => {
+  const backing = testMap<LoopItem>();
   const seed = createLoopItemLedger(backing);
   await seed.ingest([entry()]);
-  const original = (await seed.byLoop(LOOP))[0]!;
-  await backing.delete(original.id);
-  await backing.put("legacy", { ...original, id: "legacy" });
-  let selects = 0;
   let writes = 0;
   let locks = 0;
   const ledger = createLoopItemLedger(
     {
       ...backing,
-      select: async (query) => {
-        selects++;
-        return backing.select(query);
-      },
       get: async () => {
         throw new Error("per-item read");
       },
@@ -464,6 +456,7 @@ test("ingest batches per-loop locks and writes while resolving legacy IDs and du
     undefined,
     {
       lock: {
+        ...createNoopAdvisoryLock(),
         withLock: async (_key, fn) => {
           locks++;
           return fn();
@@ -475,15 +468,13 @@ test("ingest batches per-loop locks and writes while resolving legacy IDs and du
   const batch = Array.from({ length: 100 }, (_, i) => entry({ dedupeKey: `new:${i}` }));
   const outcome = await ledger.ingest([entry(), ...batch, ...batch]);
   assert.deepEqual(outcome, { created: 100, updated: 0, skipped: 101 });
-  assert.deepEqual({ selects, writes, locks }, { selects: 1, writes: 1, locks: 1 });
+  assert.deepEqual({ writes, locks }, { writes: 1, locks: 1 });
   assert.equal((await backing.all()).length, 101);
-  assert.ok(await backing.get("legacy"));
-  assert.equal(await backing.get(original.id), null);
 });
 
 test("conditional annotations reject changed source payloads even within the same clock tick", async (t) => {
   t.mock.method(Date, "now", () => 1000);
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry()]);
   const [item] = await ledger.byLoop(LOOP);
   const snapshot = structuredClone(item!.sourcePayload!);
@@ -508,10 +499,9 @@ test("conditional annotations reject changed source payloads even within the sam
 });
 
 test("agent ledger views omit cosmetic Slack data without changing UI data or task images", async () => {
-  const ledger = createLoopItemLedger();
+  const ledger = createLoopItemLedger(testMap());
   const payload = {
     source: "slack",
-    slackAvatarsRefreshAt: 12345,
     participants: [{ id: "U1", name: "Alex", avatarUrl: "https://example.com/avatar.png" }],
     context: [
       {
@@ -537,29 +527,191 @@ test("agent ledger views omit cosmetic Slack data without changing UI data or ta
   assert.deepEqual(ledgerItemView({ ...item!, source: "gmail" }, {}, true).sourcePayload, payload);
 });
 
-test("ordinary ledger annotations leave previews unchanged and do not project avatar metadata", async () => {
-  const ledger = createLoopItemLedger();
+test("annotations flow into summaries only through the inbox preview fields", async () => {
+  const ledger = createLoopItemLedger(testMap());
   await ledger.ingest([entry()]);
   const [item] = await ledger.byLoop(LOOP);
-  const before = structuredClone(item!.inboxPreview);
   const updated = await ledger.annotate(item!.id, {
     title: "Updated title",
     participants: [{ id: "U1", name: "Alex", avatarUrl: "https://example.com/avatar.png" }],
-    slackAvatarsRefreshAt: 12345,
+    reactions: ["eyes"],
   });
   assert.equal(updated!.sourcePayload!.title, "Updated title");
-  assert.deepEqual(updated!.inboxPreview, before);
+  assert.deepEqual(updated!.sourcePayload!.reactions, ["eyes"]);
   const [summary] = await ledger.summaries([LOOP]);
-  assert.deepEqual(summary!.inboxPreview, before);
-  const [inboxSummary] = await ledger.summaries([LOOP], { includeInboxMetadata: true });
-  assert.equal(inboxSummary!.inboxPreview?.participants, undefined);
-  await ledger.ingest([entry({ source: "slack", dedupeKey: "slack", sourcePayload: updated!.sourcePayload })]);
-  const ordinary = (await ledger.summaries([LOOP])).find((item) => item.source === "slack")!;
-  assert.equal(ordinary.inboxPreview?.participants, undefined);
-  const projected = (await ledger.summaries([LOOP], { includeInboxMetadata: true })).find(
-    (item) => item.source === "slack",
-  )!;
-  assert.deepEqual(projected.inboxPreview?.participants, updated!.sourcePayload!.participants);
-  assert.equal(projected.inboxPreview?.slackAvatarsRefreshAt, 12345);
-  assert.equal("sourcePayload" in projected, false);
+  assert.equal(summary!.sourcePayload!.title, "Updated title");
+  assert.deepEqual(summary!.sourcePayload!.participants, updated!.sourcePayload!.participants);
+  assert.equal(summary!.sourcePayload!.reactions, undefined);
+  assert.deepEqual((await ledger.get(item!.id))!.sourcePayload, updated!.sourcePayload);
+});
+
+const VERDICT = {
+  state: "needs_reply" as const,
+  reason: "asked a question",
+  waitingTs: "1.2",
+  lastSeenTs: "1.2",
+  at: 5,
+};
+
+function verdictInput(over: Partial<RecordVerdictInput> = {}): RecordVerdictInput {
+  return {
+    verdict: VERDICT,
+    sourcePayload: { title: "Budget", from: "Ada", snippet: "bumping this" },
+    sourceAt: 1_000,
+    ...over,
+  };
+}
+
+test("recordVerdict stores the verdict and replaces an older agent draft with the new one", async () => {
+  const ledger = createLoopItemLedger(testMap());
+  await ledger.ingest([entry({ proposal: { data: { body: "first" }, by: "agent" } })]);
+  const [item] = await ledger.byLoop(LOOP);
+  const after = await ledger.recordVerdict(item!.id, verdictInput({ draft: { body: "second" } }));
+  assert.deepEqual(after!.verdict, VERDICT);
+  assert.equal(after!.sourcePayload!.snippet, "bumping this");
+  assert.deepEqual(after!.proposal?.data, { body: "second" });
+  assert.equal(after!.proposal?.by, "agent");
+  assert.deepEqual(
+    after!.agentDrafts!.map((d) => d.data),
+    [{ body: "first" }, { body: "second" }],
+  );
+  assert.equal(ledgerState(after!), "held");
+});
+
+test("recordVerdict keeps a human-edited draft while sourceAt stands still", async () => {
+  const ledger = createLoopItemLedger(testMap());
+  await ledger.ingest([entry({ proposal: { data: { body: "agent draft" }, by: "agent" } })]);
+  const [item] = await ledger.byLoop(LOOP);
+  await ledger.setProposal(item!.id, { data: { body: "my own words" }, by: "human" });
+  const after = await ledger.recordVerdict(item!.id, verdictInput({ draft: { body: "agent rewrite" } }));
+  assert.deepEqual(after!.proposal?.data, { body: "my own words" });
+  assert.equal(after!.proposal?.by, "human");
+  assert.deepEqual(agentDraftOf(after!)?.data, { body: "agent draft" });
+  assert.deepEqual(after!.verdict, VERDICT);
+});
+
+test("recordVerdict replaces a human-edited draft once sourceAt moves", async () => {
+  const ledger = createLoopItemLedger(testMap());
+  await ledger.ingest([entry({ proposal: { data: { body: "agent draft" }, by: "agent" } })]);
+  const [item] = await ledger.byLoop(LOOP);
+  await ledger.setProposal(item!.id, { data: { body: "my own words" }, by: "human" });
+  const after = await ledger.recordVerdict(
+    item!.id,
+    verdictInput({ sourceAt: 2_000, draft: { body: "reply to the newer message" } }),
+  );
+  assert.equal(after!.sourceAt, 2_000);
+  assert.deepEqual(after!.proposal?.data, { body: "reply to the newer message" });
+  assert.equal(after!.proposal?.by, "agent");
+});
+
+test("recordVerdict reopens sent and dismissed items to ready when sourceAt moves, and not otherwise", async () => {
+  const ledger = createLoopItemLedger(testMap());
+  await ledger.ingest([entry({ dedupeKey: "sent" }), entry({ dedupeKey: "dismissed" }), entry({ dedupeKey: "stale" })]);
+  const byKey = new Map((await ledger.byLoop(LOOP)).map((i) => [i.sourceKey, i]));
+  await ledger.recordAction(byKey.get("sent")!.id, { kind: "send", outcome: "actioned", result: "sent" });
+  await ledger.recordAction(byKey.get("dismissed")!.id, { kind: "dismiss", outcome: "dismissed" });
+  await ledger.recordAction(byKey.get("stale")!.id, { kind: "send", outcome: "actioned", result: "sent" });
+  const sent = await ledger.recordVerdict(
+    byKey.get("sent")!.id,
+    verdictInput({ sourceAt: 2_000, draft: { body: "follow-up" } }),
+  );
+  assert.equal(sent!.status, "ready");
+  assert.equal(sent!.actedAt, undefined);
+  assert.equal(sent!.actionKind, undefined);
+  assert.equal(sent!.actionResult, undefined);
+  assert.deepEqual(sent!.proposal?.data, { body: "follow-up" });
+  const dismissed = await ledger.recordVerdict(byKey.get("dismissed")!.id, verdictInput({ sourceAt: 2_000 }));
+  assert.equal(dismissed!.status, "ready");
+  assert.equal(dismissed!.actedAt, undefined);
+  const stale = await ledger.recordVerdict(byKey.get("stale")!.id, verdictInput({ sourceAt: 1_000 }));
+  assert.equal(ledgerState(stale!), "actioned");
+  assert.equal(stale!.actionResult, "sent");
+  assert.deepEqual(stale!.verdict, VERDICT);
+});
+
+test("recordVerdict with a reply marks the item replied in one write and keeps it handled until a new ask", async () => {
+  const ledger = createLoopItemLedger(testMap());
+  await ledger.ingest([entry({ dedupeKey: "replied" })]);
+  const [item] = await ledger.byLoop(LOOP);
+  const answered = { ...VERDICT, state: "resolved" as const, waitingTs: null, lastSeenTs: "1.2" };
+  const replied = await ledger.recordVerdict(item!.id, verdictInput({ verdict: answered, replied: "done" }));
+  assert.equal(replied!.status, "skipped");
+  assert.equal(replied!.actionKind, "replied");
+  assert.equal(replied!.actionResult, "done");
+  assert.ok(replied!.actedAt);
+  const resolved = { ...answered, lastSeenTs: "1.3" };
+  const after = await ledger.recordVerdict(item!.id, verdictInput({ verdict: resolved, sourceAt: 2_000 }));
+  assert.equal(after!.status, "skipped");
+  assert.equal(after!.actionKind, "replied");
+  assert.equal(after!.actionResult, "done");
+  assert.deepEqual(after!.verdict, resolved);
+  const asked = await ledger.recordVerdict(
+    item!.id,
+    verdictInput({ verdict: { ...VERDICT, lastSeenTs: "1.4" }, sourceAt: 3_000 }),
+  );
+  assert.equal(asked!.status, "ready");
+  assert.equal(asked!.actionKind, undefined);
+});
+
+test("recordVerdict moves queued and failed items to ready", async () => {
+  const ledger = createLoopItemLedger(testMap());
+  await ledger.ingest([entry({ dedupeKey: "queued" }), entry({ dedupeKey: "failed" })]);
+  const byKey = new Map((await ledger.byLoop(LOOP)).map((i) => [i.sourceKey, i]));
+  assert.equal(byKey.get("queued")!.status, "queued");
+  await ledger.park(byKey.get("failed")!.id, "model unavailable");
+  assert.equal((await ledger.get(byKey.get("failed")!.id))!.status, "failed");
+  const queued = await ledger.recordVerdict(byKey.get("queued")!.id, verdictInput());
+  assert.equal(queued!.status, "ready");
+  const failed = await ledger.recordVerdict(byKey.get("failed")!.id, verdictInput());
+  assert.equal(failed!.status, "ready");
+  assert.equal(failed!.parkedReason, undefined);
+  assert.equal(failed!.attempts, 0);
+});
+
+test("recordVerdict keeps sentChat from the existing payload", async () => {
+  const ledger = createLoopItemLedger(testMap());
+  await ledger.ingest([entry({ sourcePayload: { title: "Budget", snippet: "hi", sentChat: true } })]);
+  const [item] = await ledger.byLoop(LOOP);
+  const after = await ledger.recordVerdict(
+    item!.id,
+    verdictInput({ sourcePayload: { title: "Budget", snippet: "newer text" } }),
+  );
+  assert.deepEqual(after!.sourcePayload, { title: "Budget", snippet: "newer text", sentChat: true });
+  const plain = await ledger.recordVerdict(
+    item!.id,
+    verdictInput({ sourceAt: 2_000, sourcePayload: { title: "Budget", snippet: "later" } }),
+  );
+  assert.equal(plain!.sourcePayload!.sentChat, true);
+});
+
+test("prune treats items with a resolved or noise verdict as settled", async () => {
+  const ledger = createLoopItemLedger(testMap());
+  await ledger.ingest([
+    entry({ dedupeKey: "needs" }),
+    entry({ dedupeKey: "resolved" }),
+    entry({ dedupeKey: "noise" }),
+    entry({ dedupeKey: "open" }),
+  ]);
+  const byKey = new Map((await ledger.byLoop(LOOP)).map((i) => [i.sourceKey, i]));
+  await ledger.recordVerdict(byKey.get("needs")!.id, verdictInput());
+  await ledger.recordVerdict(
+    byKey.get("resolved")!.id,
+    verdictInput({ verdict: { ...VERDICT, state: "resolved", reason: "they said thanks" } }),
+  );
+  await ledger.recordVerdict(
+    byKey.get("noise")!.id,
+    verdictInput({ verdict: { ...VERDICT, state: "noise", reason: "newsletter" } }),
+  );
+  const dropped = await ledger.prune(LOOP, { maxItems: 50, retentionMs: 1, now: Date.now() + 10 });
+  assert.equal(dropped, 2);
+  assert.deepEqual((await ledger.byLoop(LOOP)).map((i) => i.sourceKey).sort(), ["needs", "open"]);
+  await ledger.recordVerdict(
+    byKey.get("open")!.id,
+    verdictInput({ verdict: { ...VERDICT, state: "noise", reason: "newsletter" } }),
+  );
+  assert.equal(await ledger.prune(LOOP, { maxItems: 1, retentionMs: 60_000 }), 1);
+  assert.deepEqual(
+    (await ledger.byLoop(LOOP)).map((i) => i.sourceKey),
+    ["needs"],
+  );
 });

@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createInboxFixture, inboxRuntime, until } from "./inbox-composer-fixture.ts";
+import { createInboxFixture, inboxRuntime } from "./inbox-composer-fixture.ts";
+import { until } from "./until.ts";
 
 test("draft stays outside AI chat and Send it submits the combined instruction", async () => {
   const { dom, vite, host, close } = await createInboxFixture();
   try {
     await vite.ssrLoadModule("/src/shell.ts");
     const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
-    appState.me = { user: "taylor@example.com" };
+    appState.me = { user: "taylor@example.com", personalScope: "personal:taylor@example.com" };
     const { chatTpl, draftMessageTpl, toInboxItem, inboxState, resetInboxState } =
       await vite.ssrLoadModule("/src/inbox.ts");
     const { render, html } = await vite.ssrLoadModule("lit");
@@ -84,7 +85,6 @@ test("draft stays outside AI chat and Send it submits the combined instruction",
           message: instruction ? `${instruction}\n\nSend it` : "Send it",
           expectedProposalAt: 101,
           model: "gpt-5.6-sol",
-          harness: "pi",
           thinkingLevel: "medium",
           fastMode: false,
         });
@@ -97,7 +97,7 @@ test("draft stays outside AI chat and Send it submits the combined instruction",
         render(html`${draftMessageTpl(item)}${chatTpl(item)}`, host);
         assert.equal(host.querySelectorAll(".inbox-chat-suggestions .inbox-suggest-chip.primary").length, 1);
         assert.equal(host.querySelectorAll(".inbox-chat-suggestion").length, 0);
-        for (const status of ["sent", "dismissed", "replied"]) {
+        for (const status of ["sent", "dismissed"]) {
           render(html`${draftMessageTpl({ ...item, status })}${chatTpl({ ...item, status })}`, host);
           assert.equal(host.querySelector(".inbox-chat-suggestions"), null);
         }
@@ -137,7 +137,6 @@ test("draft stays outside AI chat and Send it submits the combined instruction",
     assert.equal(staleCalls.filter((url) => url.endsWith("/action")).length, 1);
     assert.equal(staleCalls.filter((url) => url.endsWith("/followup")).length, 0);
     assert.equal(host.querySelector<HTMLTextAreaElement>(".inbox-draft-body")!.value, "My edited reply");
-    // Different items keep separate picks and never rewrite the main composer's defaults.
     const { embeddedComposer } = await vite.ssrLoadModule("/src/embedded-composer.ts");
     const submissions: Array<{ text: string; model: string; fastMode: boolean }> = [];
     let unavailable = false;
@@ -194,9 +193,9 @@ test("draft stays outside AI chat and Send it submits the combined instruction",
     invalidateRuntimeConfigs();
     unavailable = true;
     render(embedded("test-inbox-deleted-model"), host);
-    await until(() => Boolean(host.querySelector('select option[value="pi:gpt-5.6-sol"]')));
+    await until(() => Boolean(host.querySelector('select option[value="gpt-5.6-sol"]')));
     const replacement = host.querySelector<HTMLSelectElement>("select")!;
-    replacement.value = "pi:gpt-5.6-sol";
+    replacement.value = "gpt-5.6-sol";
     replacement.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
     await until(() => Boolean(host.querySelector(".composer-input:not(:disabled)")));
     unavailable = false;
@@ -213,7 +212,6 @@ test("draft stays outside AI chat and Send it submits the combined instruction",
       await until(() => Boolean(host.querySelector(".composer-input:not(:disabled)")));
       fill("Send it");
       host.querySelector<HTMLButtonElement>(".send-btn")!.click();
-      // A rerender (or navigation) can happen while files are being uploaded.
       render(pending(nextKey, "new snapshot"), host);
       await until(() => called.length === 1);
       assert.deepEqual(called, ["approved snapshot"]);

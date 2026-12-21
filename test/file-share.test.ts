@@ -1,19 +1,20 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { carriedFileHandles } from "../src/resolution/sharing-access.ts";
 import { createToolContext } from "../src/tools/primitives.ts";
-import { createLocalWorkspaceStore } from "../src/workspace/workspace-store.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
-import { createMemoryFileArtifactStore, fileArtifactId } from "../src/files/file-artifact-store.ts";
+import { fileArtifactId, type FileArtifactStore } from "../src/files/file-artifact-store.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
-import { principalEntitledToScope } from "../src/resolution/context-filter.ts";
+import { entitledScopes as entitledScopesFor } from "../src/resolution/context-filter.ts";
 import { scopeId, type Principal } from "../src/types.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import { createAttachStaging } from "../src/core/orchestrator/attach-tool.ts";
 import { createMemoryBlobTransferStore, collectBlob } from "../src/persistence/blob-transfer.ts";
+import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
+import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
+import { testTenant as tenant } from "./support/test-tenant.ts";
+const entitledScopes = entitledScopesFor(false);
 
 const person = (id: string, teamIds?: string[]): Principal => ({
   id,
@@ -25,16 +26,16 @@ const owner = scopeId("personal", "U1");
 const grantee = scopeId("personal", "U2");
 
 function fixture() {
-  const files = createMemoryFileArtifactStore(createMemoryDurableByteStore());
-  return { files, acl: createAclStore(undefined, { resolveFiles: (refs) => files.resolveByIds(refs) }) };
+  const files = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
+  return {
+    files,
+    acl: createAclStore(createPostgresGrantStore(testDatabaseUrl()), {
+      resolveFiles: (refs) => files.resolveByIds(refs),
+    }),
+  };
 }
 
-async function put(
-  files: ReturnType<typeof createMemoryFileArtifactStore>,
-  ownerScopeId: string,
-  name: string,
-  data: Uint8Array,
-) {
+async function put(files: FileArtifactStore, ownerScopeId: string, name: string, data: Uint8Array) {
   const id = fileArtifactId(`${ownerScopeId}:${name}`, "in", 0);
   return (
     await files.put({
@@ -56,25 +57,26 @@ for (const carried of [false, true]) {
     const image = await put(files, owner, "orange.jpg", JPEG);
     const text = await put(files, owner, "notes.txt", Buffer.from("the plan"));
     for (const file of [image, text])
-      await acl.grant({
+      await acl.grant(tenant, {
         ownerScopeId: owner,
         ref: file.id,
         granteeScopeId: grantee,
         permission: "read",
         grantedBy: "U1",
       });
-    const handles = carried ? await carriedFileHandles([owner], files) : await acl.handlesFor([grantee]);
+    const handles = carried ? await carriedFileHandles([owner], files) : await acl.handlesFor(tenant, [grantee]);
     const noComputer = async (): Promise<never> => {
       throw new Error("must not provision a computer");
     };
     const ctx = createToolContext({
+      tenant: tenant,
       sandbox: {} as Sandbox,
       provision: noComputer,
-      layers: [{ scopeId: grantee, mountPath: "", mode: "rw" }],
+      writableScopeId: grantee,
+      readOnlyScopeIds: [],
       commandPolicy: () => ({}) as never,
       authorizeCommand: () => false,
       grantedHandles: handles,
-      workspace: createLocalWorkspaceStore(mkdtempSync(join(tmpdir(), "fshare-"))),
       files,
       deploy: {} as never,
       acl,
@@ -115,13 +117,25 @@ test("workspace paths cannot be granted even when a Files record has that path",
   const { files, acl } = fixture();
   const file = await put(files, owner, "notes.txt", Buffer.from("the plan"));
   await assert.rejects(
-    acl.grant({ ownerScopeId: owner, ref: file.path, granteeScopeId: grantee, permission: "read", grantedBy: "U1" }),
+    acl.grant(tenant, {
+      ownerScopeId: owner,
+      ref: file.path,
+      granteeScopeId: grantee,
+      permission: "read",
+      grantedBy: "U1",
+    }),
     /Files record ID/,
   );
-  assert.deepEqual(await acl.list(), []);
-  await acl.grant({ ownerScopeId: owner, ref: file.id, granteeScopeId: grantee, permission: "read", grantedBy: "U1" });
-  assert.deepEqual(await acl.handlesFor([grantee]), [
-    { handlePath: "shared/notes.txt", ownerScopeId: owner, fileId: file.id, permission: "read" },
+  assert.deepEqual(await acl.find(tenant, { ownerScopeId: owner }), []);
+  await acl.grant(tenant, {
+    ownerScopeId: owner,
+    ref: file.id,
+    granteeScopeId: grantee,
+    permission: "read",
+    grantedBy: "U1",
+  });
+  assert.deepEqual(await acl.handlesFor(tenant, [grantee]), [
+    { source: "acl_grant", handlePath: "shared/notes.txt", ownerScopeId: owner, fileId: file.id, permission: "read" },
   ]);
 });
 
@@ -132,7 +146,7 @@ test("a person-grant resolves in a shared room of {owner, grantee} — but never
   const org = scopeId("org", "default-org");
   const channel = scopeId("channel", "C1");
   const image = await put(files, alice, "orange.jpg", JPEG);
-  await acl.grant({
+  await acl.grant(tenant, {
     ownerScopeId: alice,
     ref: image.id,
     granteeScopeId: carol,
@@ -140,7 +154,7 @@ test("a person-grant resolves in a shared room of {owner, grantee} — but never
     grantedBy: "U1",
   });
 
-  const inRoom = await acl.handlesForAudience([person("U1"), person("U2")], channel, org, principalEntitledToScope);
+  const inRoom = await acl.handlesForAudience(tenant, [person("U1"), person("U2")], channel, org, entitledScopes);
   assert.deepEqual(
     inRoom.map((h) => h.handlePath),
     ["shared/orange.jpg"],
@@ -148,15 +162,16 @@ test("a person-grant resolves in a shared room of {owner, grantee} — but never
   assert.equal(inRoom[0]!.ownerScopeId, alice);
 
   const withAlicePresent = await acl.handlesForAudience(
+    tenant,
     [person("U1"), person("U2"), person("U3")],
     channel,
     org,
-    principalEntitledToScope,
+    entitledScopes,
   );
   assert.deepEqual(withAlicePresent, []);
 
-  assert.equal((await acl.handlesForAudience([person("U2")], carol, org, principalEntitledToScope)).length, 1);
-  assert.equal((await acl.handlesForAudience([person("U1")], alice, org, principalEntitledToScope)).length, 0);
+  assert.equal((await acl.handlesForAudience(tenant, [person("U2")], carol, org, entitledScopes)).length, 1);
+  assert.equal((await acl.handlesForAudience(tenant, [person("U1")], alice, org, entitledScopes)).length, 0);
 });
 
 test("an org grant surfaces for the whole audience; a team grant only when every member is in the team", async () => {
@@ -166,8 +181,14 @@ test("an org grant surfaces for the whole audience; a team grant only when every
   const channel = scopeId("channel", "C1");
   const poster = await put(files, alice, "poster.png", JPEG);
   const playbook = await put(files, alice, "playbook.md", Buffer.from("plan"));
-  await acl.grant({ ownerScopeId: alice, ref: poster.id, granteeScopeId: org, permission: "read", grantedBy: "U1" });
-  await acl.grant({
+  await acl.grant(tenant, {
+    ownerScopeId: alice,
+    ref: poster.id,
+    granteeScopeId: org,
+    permission: "read",
+    grantedBy: "U1",
+  });
+  await acl.grant(tenant, {
     ownerScopeId: alice,
     ref: playbook.id,
     granteeScopeId: scopeId("team", "T1"),
@@ -176,18 +197,20 @@ test("an org grant surfaces for the whole audience; a team grant only when every
   });
 
   const mixed = await acl.handlesForAudience(
+    tenant,
     [person("U1", ["T1"]), person("U2")],
     channel,
     org,
-    principalEntitledToScope,
+    entitledScopes,
   );
   assert.deepEqual(mixed.map((h) => h.handlePath).sort(), ["shared/poster.png"]);
 
   const allInTeam = await acl.handlesForAudience(
+    tenant,
     [person("U1", ["T1"]), person("U2", ["T1"])],
     channel,
     org,
-    principalEntitledToScope,
+    entitledScopes,
   );
   assert.deepEqual(allInTeam.map((h) => h.handlePath).sort(), ["shared/playbook.md", "shared/poster.png"]);
 });

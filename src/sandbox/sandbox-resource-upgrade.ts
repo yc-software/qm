@@ -13,7 +13,6 @@ export interface SandboxResourceUpgradeMarker {
 export interface LegacySandboxBinding {
   scopeId: string;
   backend: SandboxBackendName;
-  machineId?: string;
 }
 
 export type LegacySandboxScopeDefaults = Partial<Record<ScopeKind, SandboxBackendName>>;
@@ -35,7 +34,7 @@ export const legacySandboxId = (scopeId: string, backend: SandboxBackendName): s
   `legacy-${createHash("sha256").update(`${backend}:${scopeId}`).digest("hex").slice(0, 24)}`;
 
 export async function upgradeLegacySandboxes(opts: {
-  availableBackends: readonly SandboxBackendName[];
+  availableBackends: readonly string[];
   records: DurableMap<SandboxResource>;
   defaults: DurableMap<SandboxDefault>;
   marker: DurableMap<SandboxResourceUpgradeMarker>;
@@ -101,7 +100,6 @@ export async function upgradeLegacySandboxes(opts: {
         createdAt: new Date().toISOString(),
         legacy: true,
         state: "unverified",
-        ...(binding.machineId ? { machineId: binding.machineId } : {}),
         ...(spec ? { spec } : {}),
       });
     }
