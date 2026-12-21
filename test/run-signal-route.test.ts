@@ -33,6 +33,7 @@ import { testDatabaseUrl } from "./support/test-database.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 import { VOICE_PROMPTS as P } from "../plugins/chassis/src/voice-prompts.ts";
 import type { InputExtra, NonWebInput, NonWebTurn } from "./support/turn-extra.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 const SECRET = "core-signing-secret".repeat(3);
 
@@ -258,7 +259,7 @@ test("an orphaned steer with a request replays as the steerer, not the run's own
     ts: "1712.003",
     request: { ...steererRequest("web-eve", threadRef, "finish this instead"), attachments: [attachment] },
   });
-  const claimed = await built.runs.claimById(run.id, "test-worker", 5_000);
+  const claimed = await claimRun(built.runs, run.id, "test-worker", 5_000);
   assert.ok(claimed);
   await built.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   await built.app.replayOrphanedRunSignals(run.id);
@@ -271,7 +272,7 @@ test("an orphaned steer with a request replays as the steerer, not the run's own
 });
 
 const completeRun = async (id: string, result: TurnResult = { status: "ok", reply: "done" }) =>
-  built.runs.complete(id, (await built.runs.claimById(id, "test-worker", 5_000))!.leaseToken!, result);
+  built.runs.complete(id, (await claimRun(built.runs, id, "test-worker", 5_000))!.leaseToken!, result);
 const finishRun = async (sessionId: string) => {
   const { run } = await built.runs.enqueue({ sessionId, request: request("hi", sessionId) });
   await completeRun(run.id);
@@ -415,7 +416,7 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
   const setMembers = async (all: boolean) => await seedChannels(built.app, ch, all ? both : [both[0]!]);
   const live = async (sid: string, extra?: InputExtra) => {
     const { run } = await enq(sid, extra);
-    return { run, token: (await built.runs.claimById(run.id, "test-worker", 5_000))!.leaseToken! };
+    return { run, token: (await claimRun(built.runs, run.id, "test-worker", 5_000))!.leaseToken! };
   };
   const done = (r: { run: { id: string }; token: string }, reply = "done") =>
     built.runs.complete(r.run.id, r.token, { status: "ok", reply });
@@ -726,7 +727,7 @@ test("core route: a bad kind is rejected 400, an unknown run 404", async () => {
 
 test("core route: a terminal run rejects signals with reason=terminal", async () => {
   const { run } = await built.runs.enqueue({ sessionId: "t-terminal", request: request("hi") });
-  const claimed = await built.runs.claimById(run.id, "test-worker", 5_000);
+  const claimed = await claimRun(built.runs, run.id, "test-worker", 5_000);
   assert.ok(claimed);
   await built.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   const r = await coreSignal(run.id, { kind: "abort" });
@@ -1176,7 +1177,7 @@ test("web: /api/runs/active tracks queued runs — the live one first, the queue
   const active1 = await activeRun(threadRef, "carol");
   assert.equal(active1.runId, first, "the oldest live run is the active one");
 
-  const claimed = await built.runs.claimById(first, "test-worker", 5_000);
+  const claimed = await claimRun(built.runs, first, "test-worker", 5_000);
   assert.ok(claimed);
   await built.runs.complete(first, claimed!.leaseToken!, { status: "ok", reply: "done" });
 
@@ -1442,7 +1443,7 @@ test("core route: client_result for an unknown run is 404 and for a terminal run
   const body = { kind: "client_result", callId: "c1", result: { content: "x" } };
   assert.equal((await coreSignal("no-such-run", body)).status, 404);
   const { run } = await built.runs.enqueue({ sessionId: "t-client-done", request: withPageTools("t-client-done") });
-  const claimed = await built.runs.claimById(run.id, "test-worker", 5_000);
+  const claimed = await claimRun(built.runs, run.id, "test-worker", 5_000);
   await built.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   const r = await coreSignal(run.id, body);
   assert.equal(r.status, 409);
@@ -1463,7 +1464,7 @@ test("orphan replay drops a late client_result instead of starting a turn", asyn
     text: "a late page answer",
     result: { content: "a late page answer" },
   });
-  const claimed = await built.runs.claimById(run.id, "test-worker", 5_000);
+  const claimed = await claimRun(built.runs, run.id, "test-worker", 5_000);
   await built.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   await built.app.replayOrphanedRunSignals(run.id);
   assert.equal(await built.runs.activeForThread(threadRef), null, "no replay turn was started");
@@ -1477,7 +1478,7 @@ test("orphan replays never carry client tools into the new run", async () => {
     request: { ...withPageTools(requestless), origin: { kind: "direct", id: "first" }, delegatingRunId: "other" },
   });
   await built.signals.send(first.id, { kind: "steer", text: "carry on", ts: "1712.101" });
-  const firstClaim = await built.runs.claimById(first.id, "test-worker", 5_000);
+  const firstClaim = await claimRun(built.runs, first.id, "test-worker", 5_000);
   await built.runs.complete(first.id, firstClaim!.leaseToken!, { status: "ok", reply: "done" });
   await built.app.replayOrphanedRunSignals(first.id);
   const replayed = await built.runs.activeForThread(requestless);
@@ -1498,7 +1499,7 @@ test("orphan replays never carry client tools into the new run", async () => {
     ts: "1712.102",
     request: { ...steererRequest("web-eve", threadRef, "and this"), clientTools: [pageTool("ui__get_selection")] },
   });
-  const secondClaim = await built.runs.claimById(second.id, "test-worker", 5_000);
+  const secondClaim = await claimRun(built.runs, second.id, "test-worker", 5_000);
   await built.runs.complete(second.id, secondClaim!.leaseToken!, { status: "ok", reply: "done" });
   await built.app.replayOrphanedRunSignals(second.id);
   const own = await built.runs.activeForThread(threadRef);
@@ -1511,7 +1512,7 @@ test("subagent orphan replay never carries client tools into the new run", async
   const threadRef = `agent:main:subagent:${crypto.randomUUID()}`;
   const { run } = await built.runs.enqueue({ sessionId: threadRef, request: withPageTools(threadRef) });
   await built.signals.send(run.id, { kind: "steer", text: "keep going" });
-  const claimed = await built.runs.claimById(run.id, "test-worker", 5_000);
+  const claimed = await claimRun(built.runs, run.id, "test-worker", 5_000);
   await built.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   await built.app.replayOrphanedRunSignals(run.id);
   const replayed = await built.runs.activeForThread(threadRef);
@@ -1529,7 +1530,7 @@ test("subagent orphan replay drops a late client_result instead of starting a tu
     text: "a late page answer",
     result: { content: "a late page answer" },
   });
-  const claimed = await built.runs.claimById(run.id, "test-worker", 5_000);
+  const claimed = await claimRun(built.runs, run.id, "test-worker", 5_000);
   await built.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   await built.app.replayOrphanedRunSignals(run.id);
   assert.equal(await built.runs.activeForThread(threadRef), null, "no replay turn was started");
@@ -1554,7 +1555,7 @@ test("web: Stop stops only the run's own conversation; tree:true stops its subag
         conversation: { kind: "dm", threadRef, audience: [alice] },
       },
     });
-    const claimed = await built.runs.claimById(run.id, "test-worker", 60_000);
+    const claimed = await claimRun(built.runs, run.id, "test-worker", 60_000);
     return { run, leaseToken: claimed!.leaseToken! };
   };
   const lead = await running(parentThread, "lead the work");

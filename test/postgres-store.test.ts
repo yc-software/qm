@@ -18,6 +18,7 @@ import { assertParticipantSessionParity } from "./support/participant-session-pa
 import { assertSpendRollupParity } from "./support/spend-rollup-parity.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { testTenant } from "./support/test-tenant.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 const URL = testDatabaseUrl();
 const raw = new pg.Pool({ connectionString: URL });
@@ -1345,12 +1346,12 @@ test("pg run store: terminalFinished lists finished runs by (finishedAt, id) up 
     for (const ref of ["a", "b", "c"]) {
       const thread = `${tag}-${ref}`;
       const run = (await runs.enqueue({ sessionId: thread, request: turn(ref) })).run;
-      const claimed = await runs.claimById(run.id, "w", 5_000);
+      const claimed = await claimRun(runs, run.id, "w", 5_000);
       await runs.complete(run.id, claimed?.leaseToken ?? "", { status: "ok", reply: ref });
       ids.push(run.id);
     }
     const open = (await runs.enqueue({ sessionId: `${tag}-open`, request: turn("open") })).run;
-    await runs.claimById(open.id, "w", 5_000);
+    await claimRun(runs, open.id, "w", 5_000);
     const far = Date.now() + 60_000;
     const started = (await runs.get(ids[0]!))!.startedAt! - 1;
     const listed = await runs.terminalFinished({ finishedAt: started, id: "" }, far, 10_000);
@@ -1380,7 +1381,7 @@ test("pg run store: the turn boundary is recorded once and survives a re-claim",
     assert.equal(await runs.noteTurnUserSeq(run.id, 0), true, "seq 0 is a real seq, not an absent marker");
     assert.equal((await runs.get(run.id))?.turnUserSeq, 0);
     assert.equal(await runs.noteTurnUserSeq(run.id, 41), false, "a later attempt cannot move the boundary");
-    const claimed = await runs.claimById(run.id, "w1", 5_000);
+    const claimed = await claimRun(runs, run.id, "w1", 5_000);
     assert.equal(claimed?.turnUserSeq, 0, "the re-claimed run still carries the boundary the dead attempt recorded");
     assert.equal(await runs.noteTurnUserSeq(randomUUID(), 7), false, "an unknown run records nothing");
   } finally {
@@ -1450,7 +1451,7 @@ test("pg run store: duplicate enqueue never updates a protected run owner", asyn
     await raw.query(`CREATE TRIGGER reject_run_owner_update BEFORE UPDATE OF id ON runs
       FOR EACH ROW EXECUTE FUNCTION reject_run_owner_update()`);
     for (const status of ["pending", "running", "done"]) {
-      if (status === "running") await first.runs.claimById(runId, "protected-worker", 60_000);
+      if (status === "running") await claimRun(first.runs, runId, "protected-worker", 60_000);
       if (status === "done") {
         const claimed = await first.runs.get(runId);
         await first.runs.complete(runId, claimed!.leaseToken!, { status: "ok", reply: "finished" });
@@ -1513,7 +1514,7 @@ test("pg run store: releaseLease (deploy drain) hands the run back as a retry wi
   const { runs, close } = createPostgresRunStore(URL);
   try {
     const r = (await runs.enqueue({ sessionId: "sDrain", request: turn("long turn") })).run;
-    const claimed = await runs.claimById(r.id, "w1", 60_000);
+    const claimed = await claimRun(runs, r.id, "w1", 60_000);
     assert.equal(claimed?.id, r.id);
     const token = claimed!.leaseToken!;
     const claimCount = claimed!.attempts;
@@ -1530,7 +1531,7 @@ test("pg run store: releaseLease (deploy drain) hands the run back as a retry wi
     assert.equal(released?.attempts, claimCount, "claim count untouched");
     assert.equal(released?.errorAttempts, 0, "a drain is not an error");
 
-    const reclaimed = await runs.claimById(r.id, "w2", 60_000);
+    const reclaimed = await claimRun(runs, r.id, "w2", 60_000);
     assert.equal(reclaimed?.id, r.id);
     assert.equal(reclaimed?.attempts, claimCount + 1, "reclaim treated as a retry");
     assert.equal(reclaimed?.errorAttempts, 0);
@@ -1554,7 +1555,7 @@ test("pg run store: delivery state round-trips; onTerminal fires once with it", 
 
     const seen: string[] = [];
     runs.onTerminal((run) => seen.push(`${run.id}:${run.status}:${run.deliveryState?.editRef ?? ""}`));
-    const claimed = await runs.claimById(r.id, "w1", 5_000);
+    const claimed = await claimRun(runs, r.id, "w1", 5_000);
     assert.equal(await runs.setDeliveryState(r.id, "wrong-token", { replying: true }), false);
     assert.equal((await runs.get(r.id))?.deliveryState?.replying, undefined);
     await Promise.all([
@@ -1566,13 +1567,13 @@ test("pg run store: delivery state round-trips; onTerminal fires once with it", 
     assert.deepEqual(seen, [`${r.id}:done:171.002`], "terminal listener sees the checkpointed state");
 
     const parked = (await runs.enqueue({ sessionId: "sPark", request: turn("y"), maxAttempts: 1 })).run;
-    const c = await runs.claimById(parked.id, "w2", 5_000);
+    const c = await claimRun(runs, parked.id, "w2", 5_000);
     await runs.fail(parked.id, c!.leaseToken!, "boom", { retry: true });
     assert.equal(seen.length, 2, "exhausted attempts park the run and fire");
     assert.equal(seen[1], `${parked.id}:failed:`);
 
     const limited = (await runs.enqueue({ sessionId: "sLimited", request: turn("z"), maxAttempts: 1 })).run;
-    const l = await runs.claimById(limited.id, "w3", 5_000);
+    const l = await claimRun(runs, limited.id, "w3", 5_000);
     await runs.fail(limited.id, l!.leaseToken!, "slow down", {
       retry: true,
       stop: { kind: "error", code: "rate_limit", status: 429 },
@@ -1587,7 +1588,7 @@ test("pg run store: reaper cannot clobber a run that completed or renewed its le
   const { runs, close } = createPostgresRunStore(URL);
   try {
     const completed = (await runs.enqueue({ sessionId: "sweepDone", request: turn("x") })).run;
-    const claimedDone = await runs.claimById(completed.id, "w1", 1);
+    const claimedDone = await claimRun(runs, completed.id, "w1", 1);
     assert.ok(claimedDone?.leaseToken);
     await new Promise((res) => setTimeout(res, 20));
     assert.equal(await runs.complete(completed.id, claimedDone!.leaseToken!, { status: "ok", reply: "won" }), true);
@@ -1597,7 +1598,7 @@ test("pg run store: reaper cannot clobber a run that completed or renewed its le
     assert.equal(done?.result?.reply, "won");
 
     const renewed = (await runs.enqueue({ sessionId: "sweepAlive", request: turn("y") })).run;
-    const claimedAlive = await runs.claimById(renewed.id, "w2", 1);
+    const claimedAlive = await claimRun(runs, renewed.id, "w2", 1);
     assert.ok(claimedAlive?.leaseToken);
     await new Promise((res) => setTimeout(res, 20));
     assert.equal(await runs.heartbeat(renewed.id, claimedAlive!.leaseToken!, 60_000), true);
@@ -1614,7 +1615,7 @@ test("pg run store: reaper parks over-age runs, requeues young ones, and audits 
     type ReapEvent = import("../src/runs/run-store.ts").ReapEvent;
 
     const old = (await runs.enqueue({ sessionId: "ageOld", request: turn("poison") })).run;
-    assert.ok((await runs.claimById(old.id, "wOld", 1))?.leaseToken);
+    assert.ok((await claimRun(runs, old.id, "wOld", 1))?.leaseToken);
     await new Promise((res) => setTimeout(res, 20));
     const oldEvents: ReapEvent[] = [];
     const sweptOld = await runs.reapExpired({ maxAgeMs: 5, onReap: (e) => oldEvents.push(e) });
@@ -1632,7 +1633,7 @@ test("pg run store: reaper parks over-age runs, requeues young ones, and audits 
     assert.equal(oldEv?.errorAttempts, 0);
 
     const young = (await runs.enqueue({ sessionId: "ageYoung", request: turn("normal") })).run;
-    assert.ok((await runs.claimById(young.id, "wYoung", 1))?.leaseToken);
+    assert.ok((await claimRun(runs, young.id, "wYoung", 1))?.leaseToken);
     await new Promise((res) => setTimeout(res, 20));
     const youngEvents: ReapEvent[] = [];
     const sweptYoung = await runs.reapExpired({ maxAgeMs: 600_000, onReap: (e) => youngEvents.push(e) });
@@ -1653,14 +1654,14 @@ test("pg run store: one-running-per-session holds under concurrent claims (uniqu
   try {
     const r1 = (await runs.enqueue({ sessionId: "sRace", request: turn("a") })).run;
     const r2 = (await runs.enqueue({ sessionId: "sRace", request: turn("b") })).run;
-    assert.ok(await runs.claimById(r1.id, "w1", 60_000));
+    assert.ok(await claimRun(runs, r1.id, "w1", 60_000));
 
     await assert.rejects(
       raw.query("UPDATE runs SET status='running' WHERE id=$1", [r2.id]),
       /idx_runs_one_running_per_session/,
       "partial unique index blocks a second running row for the session",
     );
-    assert.equal(await runs.claimById(r2.id, "w2", 60_000), null, "claimById refuses while a sibling runs");
+    assert.equal(await claimRun(runs, r2.id, "w2", 60_000), null, "a targeted claim refuses while a sibling runs");
 
     const claims = await Promise.all(Array.from({ length: 8 }, (_, i) => runs.claim(`race-${i}`, 60_000, 8)));
     const raceClaims = claims.flat().filter((run) => run.sessionId === "sRace");
@@ -1703,7 +1704,7 @@ test("pg run store: withdraw and claim cannot both win the same queued run", asy
   const { runs, close } = createPostgresRunStore(URL);
   try {
     const live = (await runs.enqueue({ sessionId: "sWd", request: turn("live") })).run;
-    assert.ok(await runs.claimById(live.id, "w1", 60_000));
+    assert.ok(await claimRun(runs, live.id, "w1", 60_000));
     const queued = (await runs.enqueue({ sessionId: "sWd", request: turn("queued") })).run;
     const results = await Promise.all(Array.from({ length: 8 }, () => runs.withdraw(queued.id)));
     assert.equal(results.filter(Boolean).length, 1, "exactly one withdrawal wins");
@@ -1712,7 +1713,7 @@ test("pg run store: withdraw and claim cannot both win the same queued run", asy
     const contested = (await runs.enqueue({ sessionId: "sWd2", request: turn("contested") })).run;
     const [withdrawn, claimed] = await Promise.all([
       runs.withdraw(contested.id),
-      runs.claimById(contested.id, "w2", 60_000),
+      claimRun(runs, contested.id, "w2", 60_000),
     ]);
     assert.notEqual(withdrawn, Boolean(claimed), "the run is either withdrawn or running, never both");
   } finally {
@@ -2103,7 +2104,7 @@ test("pg terminal returns survive reopening the run store", async () => {
     sessionId: `agent:main:subagent:${randomUUID()}`,
     request: turn("return result"),
   });
-  const claimed = await first.runs.claimById(run.id, "return-worker", 30_000);
+  const claimed = await claimRun(first.runs, run.id, "return-worker", 30_000);
   await first.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   await first.close();
   const second = createPostgresRunStore(URL);
@@ -2162,7 +2163,7 @@ test("pg legacy completion wakeups remain discoverable after return and restart 
     sessionId: `agent:main:subagent:${randomUUID()}`,
     request: turn("child"),
   });
-  const claimed = await first.runs.claimById(run.id, "child", 30_000);
+  const claimed = await claimRun(first.runs, run.id, "child", 30_000);
   await first.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   const { run: wake } = await first.runs.enqueue({
     sessionId: `parent-${randomUUID()}`,
@@ -2186,7 +2187,7 @@ test("pg unstarted withdrawal preserves claimed and released turns atomically", 
   const store = createPostgresRunStore(URL);
   try {
     const { run } = await store.runs.enqueue({ sessionId: `wake-retry-${randomUUID()}`, request: turn("completion") });
-    const claimed = await store.runs.claimById(run.id, "worker", 30_000);
+    const claimed = await claimRun(store.runs, run.id, "worker", 30_000);
     assert.equal(await store.runs.withdraw(run.id, { unstartedOnly: true }), false);
     await store.runs.releaseLease(run.id, claimed!.leaseToken!);
     assert.equal(await store.runs.withdraw(run.id, { unstartedOnly: true }), false);

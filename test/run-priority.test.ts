@@ -8,6 +8,7 @@ import type { Principal, TurnResult } from "../src/types.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import type { InputExtra } from "./support/turn-extra.ts";
 import { settle } from "./support/settle.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 const actor: Principal = { id: "internal:U1", type: "internal" };
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -166,7 +167,7 @@ test("a person's run goes ahead of started background runs only, keeping later w
   const { runs, close } = createPostgresRunStore(testDatabaseUrl());
   try {
     const parked = (await runs.enqueue({ sessionId: "c", request: cron("parked cron") })).run;
-    const claimed = (await runs.claimById(parked.id, "w", 60_000))!;
+    const claimed = (await claimRun(runs, parked.id, "w", 60_000))!;
     await runs.releaseLease(claimed.id, claimed.leaseToken!, PARKED);
     await runs.enqueue({ sessionId: "c", request: request("person") });
     await runs.enqueue({ sessionId: "c", request: cron("later cron") });
@@ -183,7 +184,7 @@ test("a person's run goes ahead of started background runs only, keeping later w
     assert.deepEqual(await claimAll(runs), ["unstarted cron", "person behind it"]);
 
     const handedBack = (await runs.enqueue({ sessionId: "e", request: cron("cron handed back by a deploy") })).run;
-    const running = (await runs.claimById(handedBack.id, "w", 60_000))!;
+    const running = (await claimRun(runs, handedBack.id, "w", 60_000))!;
     await runs.releaseLease(running.id, running.leaseToken!, { kind: "shutdown" });
     await runs.enqueue({ sessionId: "e", request: request("person behind the deploy") });
     assert.deepEqual(await runs.personWaitingIn(["e"], Date.now()), new Set());

@@ -17,6 +17,7 @@ import { recordSteerIntake } from "../src/agent/turn-support.ts";
 import { isUserItem } from "../src/sessions/items.ts";
 import type { ClientSurface } from "../plugins/chassis/src/client-surface.ts";
 import type { TurnRequest } from "../src/types.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 const SECRET = "core-signing-secret".repeat(3);
 const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "turn-client-surface-")) }));
@@ -62,7 +63,7 @@ test("a steer that missed its run replays with the client that run came from", a
   const response = await postTurn({ clientSurface: "embedded" }, threadRef);
   const posted = (await response.json()) as { runId: string };
   const finish = async (id: string) =>
-    built.runs.complete(id, (await built.runs.claimById(id, "worker", 60_000))!.leaseToken!, { status: "ok" });
+    built.runs.complete(id, (await claimRun(built.runs, id, "worker", 60_000))!.leaseToken!, { status: "ok" });
   await finish(posted.runId);
   const typed = { ...(await built.runs.get(posted.runId))!.request, typedOn: { desktopApp: false as const } };
   const runId = (await built.runs.enqueue({ sessionId: threadRef, request: typed })).run.id;

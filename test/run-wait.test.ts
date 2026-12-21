@@ -15,6 +15,7 @@ import { RUN_WAIT_FALLBACK_MS } from "../src/runs/run-store.ts";
 import { testMigratedDatabaseUrl } from "./support/test-database.ts";
 import { createRunWaiter } from "../src/surfaces/run-wait.ts";
 import { createTurnStream } from "../src/runs/turn-stream.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 const turnRequest = (): TurnRequest => ({
   surface: "test",
@@ -38,17 +39,17 @@ test("a synchronous turn respects its timeout without clearing a retry deadline"
   const built = buildApp(testConfig({ runWaitMs: 100, backgroundWorkEnabled: false }));
   const request = turnRequest();
   const queued = await built.app.turn({ ...request, async: true });
-  const claimed = await built.runs.claimById(queued.runId!, "setup", 60_000);
+  const claimed = await claimRun(built.runs, queued.runId!, "setup", 60_000);
   await built.runs.fail(claimed!.id, claimed!.leaseToken!, "temporary", { retryAfterMs: 30_000 });
   await assert.rejects(built.app.turn(request), /did not finish within 100ms/);
-  assert.equal(await built.runs.claimById(claimed!.id, "other", 60_000), null);
+  assert.equal(await claimRun(built.runs, claimed!.id, "other", 60_000), null);
 });
 
 test("a synchronous turn returns the result of the worker that ran it", async () => {
   const built = buildApp(testConfig({ runWaitMs: 5_000, backgroundWorkEnabled: false }));
   const request = turnRequest();
   const queued = await built.app.turn({ ...request, async: true });
-  const claimed = await built.runs.claimById(queued.runId!, "other", 60_000);
+  const claimed = await claimRun(built.runs, queued.runId!, "other", 60_000);
   const pending = built.app.turn(request);
   await sleep(50);
   await built.runs.complete(claimed!.id, claimed!.leaseToken!, { status: "ok", reply: "other worker" });
@@ -67,7 +68,7 @@ test("a synchronous turn wakes when another instance finishes its run, without p
   try {
     const request = turnRequest();
     const queued = await built.app.turn({ ...request, async: true });
-    const held = await elsewhere.runs.claimById(queued.runId!, "other-instance", 60_000);
+    const held = await claimRun(elsewhere.runs, queued.runId!, "other-instance", 60_000);
     assert.ok(held?.leaseToken);
     let reads = 0;
     const get = built.runs.get.bind(built.runs);
@@ -100,7 +101,7 @@ test("a synchronous turn still finishes when the completion notification never a
   try {
     const request = turnRequest();
     const queued = await built.app.turn({ ...request, async: true });
-    assert.ok(await built.runs.claimById(queued.runId!, "silent-instance", 60_000));
+    assert.ok(await claimRun(built.runs, queued.runId!, "silent-instance", 60_000));
     const waiting = built.app.turn(request);
     await sleep(300);
     const finishedAt = performance.now();

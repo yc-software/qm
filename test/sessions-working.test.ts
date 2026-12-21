@@ -12,6 +12,7 @@ import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import { testConfig } from "./support/test-config.ts";
 import { settle } from "./support/settle.ts";
 import { personalScope } from "../src/types.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 const asU1 = { actorId: "U1" };
 
@@ -83,8 +84,8 @@ test("listSessions flags a subagent whose latest turn failed, and only while it 
 
   for (const thread of ["web:U1:child", "web:U1:loose"]) {
     const { run } = await runs.enqueue({ sessionId: thread, request: enqueueRequest() });
-    let claimed = await runs.claimById(run.id, "w1", 5_000);
-    await settle(async () => (claimed ??= await runs.claimById(run.id, "w1", 5_000)) !== null);
+    let claimed = await claimRun(runs, run.id, "w1", 5_000);
+    await settle(async () => (claimed ??= await claimRun(runs, run.id, "w1", 5_000)) !== null);
     await runs.fail(claimed!.id, claimed!.leaseToken ?? "", "boom", { retry: false });
   }
 

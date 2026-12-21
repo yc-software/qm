@@ -7,6 +7,7 @@ import { swarmFixture } from "./support/swarm-fixture.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import { createSwarmService, type SwarmCaller } from "../src/swarms/swarm-service.ts";
 import { errMessage } from "../src/util/errors.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 const outcome = (work: Promise<unknown>) =>
   work.then(
@@ -105,7 +106,7 @@ test("a Slack bot on a person's swarm roster cannot direct the person's workers"
     sessionId: f.root.threadRef,
     request: { ...f.template, actor: { id: "release-bot", type: "internal" }, botActor: true, text: "use the swarm" },
   });
-  const claim = (await f.runs.claimById(run.id, "bot-turn", 60_000))!;
+  const claim = (await claimRun(f.runs, run.id, "bot-turn", 60_000))!;
   const bot: SwarmCaller = {
     kind: "agent",
     claims: {

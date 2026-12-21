@@ -35,6 +35,7 @@ import { installFakeModal } from "./support/fake-modal.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { assertRowsByTenant, describeTwoTenants } from "./support/two-tenants.ts";
 import { createTestMapTables } from "./support/test-database.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 type Pair = [string, string];
 const sorted = (rows: Pair[]): Pair[] => [...rows].sort(([l], [r]) => l.localeCompare(r));
@@ -132,7 +133,7 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
       for (const tenant of [a, b])
         await withTenant(tenant, async () => {
           const run = (await runs.enqueue({ sessionId: `s-${tenant}`, request })).run;
-          const claimed = await runs.claimById(run.id, "w", 5_000);
+          const claimed = await claimRun(runs, run.id, "w", 5_000);
           await runs.complete(run.id, claimed?.leaseToken ?? "", { status: "ok", reply: `reply ${tenant}` });
           finished.push([run.id, tenant]);
         });

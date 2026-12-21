@@ -13,6 +13,7 @@ import type { LeaderLease } from "../src/persistence/leader-lease.ts";
 import type { Principal } from "../src/types.ts";
 import { describeTwoTenants } from "./support/two-tenants.ts";
 import { settle } from "./support/settle.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 const actor: Principal = { id: "internal:U1", type: "internal" };
 const turn = (text: string): OrchestratorInput => ({
@@ -79,11 +80,11 @@ describeTwoTenants("runs claim then bind, as the app login", (db) => {
   it("the reaper requeues one tenant's expired lease under that tenant and leaves the other's run alone", async () => {
     const a = await withTenant(A, async () => {
       const { run } = await store.runs.enqueue({ sessionId: "r", request: turn("a"), maxAttempts: 3 });
-      return store.runs.claimById(run.id, "dead-worker", 1);
+      return claimRun(store.runs, run.id, "dead-worker", 1);
     });
     const b = await withTenant(B, async () => {
       const { run } = await store.runs.enqueue({ sessionId: "r", request: turn("b"), maxAttempts: 3 });
-      return store.runs.claimById(run.id, "live-worker", 60_000);
+      return claimRun(store.runs, run.id, "live-worker", 60_000);
     });
     assert.ok(a && b);
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -115,7 +116,7 @@ describeTwoTenants("runs claim then bind, as the app login", (db) => {
         await withTenant(tenant, async () => {
           const { run } = await store.runs.enqueue({ sessionId: "p", request: turn(tenant), maxAttempts: 3 });
           await db.owner.q("UPDATE runs SET claim_priority = 2 WHERE id = $1", [run.id]);
-          const claimed = await store.runs.claimById(run.id, "w", 60_000);
+          const claimed = await claimRun(store.runs, run.id, "w", 60_000);
           assert.ok(claimed);
           return { run: claimed, shutdown: new AbortController(), claimedAt: Date.now(), parkRequested: false };
         }),
@@ -152,7 +153,7 @@ describeTwoTenants("runs claim then bind, as the app login", (db) => {
     for (const tenant of [A, B])
       await withTenant(tenant, async () => {
         const { run } = await store.runs.enqueue({ sessionId: "t", request: turn(tenant), maxAttempts: 1 });
-        const claimed = await store.runs.claimById(run.id, "w", 60_000);
+        const claimed = await claimRun(store.runs, run.id, "w", 60_000);
         await store.runs.complete(run.id, claimed!.leaseToken!, { status: "silent" } as never);
         finished.push(run.id);
       });

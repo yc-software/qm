@@ -5,6 +5,7 @@ import { NonRetryableTurnError } from "../src/core/turn-error.ts";
 import type { Orchestrator, OrchestratorInput } from "../src/core/orchestrator.ts";
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 const request: OrchestratorInput = {
   actor: { id: "retry-test", type: "internal" },
@@ -47,9 +48,9 @@ test("workers delay all failed-turn retries and respect terminal budgets", async
     await assert.rejects(processRun({ runs, orchestrator, leaseTtlMs: 60_000 }, lease), error);
     if (error instanceof NonRetryableTurnError) assert.equal((await runs.get(run.id))?.status, "failed");
     else {
-      assert.equal(await runs.claimById(run.id, "other", 60_000), null);
+      assert.equal(await claimRun(runs, run.id, "other", 60_000), null);
       t.mock.timers.tick(60_000);
-      assert.ok(await runs.claimById(run.id, "other", 60_000));
+      assert.ok(await claimRun(runs, run.id, "other", 60_000));
       await runs.fail(run.id, (await runs.get(run.id))!.leaseToken!, "done", { retry: false });
     }
   }

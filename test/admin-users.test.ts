@@ -17,6 +17,7 @@ import type { UserRecord } from "../src/identity/user-store.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 import { personalScope } from "../src/types.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 const user = (id: string, aliases: string[]): UserRecord => ({ id, principalId: aliases[0]!, aliases, kind: "person" });
 const seen = (userId: string | null, principalId: string, sessions: number, turns: number, lastSeenAt: number) => ({
@@ -293,7 +294,7 @@ test("/v1/admin/users/:principalId/reset: deletes the user's personal sessions +
       sessionId: "dm:U1:t1",
       request: { ...doneRun.request, text: "running during reset" },
     });
-    const stuckClaim = (await s.built.runs.claimById(stuckRun.id, "test-worker", 60_000))!;
+    const stuckClaim = (await claimRun(s.built.runs, stuckRun.id, "test-worker", 60_000))!;
     assert.ok(stuckClaim);
     const eph = await s.built.sessions.getOrCreateByThread("dm:U1:eph1", "dm", personalScope("U1"), undefined, "web", {
       ephemeral: true,

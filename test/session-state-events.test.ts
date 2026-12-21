@@ -13,6 +13,7 @@ import { settle } from "./support/settle.ts";
 import { configureCommandRules } from "./support/command-rules.ts";
 import type { SessionStateEvent } from "../src/runs/session-state-bus.ts";
 import { boundTenant, withoutTenant } from "../src/tenants/context.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 function freshApp() {
   const dataDir = mkdtempSync(join(tmpdir(), "ap-state-"));
@@ -20,8 +21,8 @@ function freshApp() {
 }
 
 async function claimForTest(built: ReturnType<typeof freshApp>, runId: string) {
-  const claimed: { run: Awaited<ReturnType<typeof built.runs.claimById>> } = { run: null };
-  await settle(async () => (claimed.run = await built.runs.claimById(runId, "w1", 30_000)) !== null);
+  const claimed: { run: Awaited<ReturnType<typeof claimRun>> } = { run: null };
+  await settle(async () => (claimed.run = await claimRun(built.runs, runId, "w1", 30_000)) !== null);
   return claimed.run;
 }
 
@@ -385,7 +386,7 @@ test("a subagent idle between its own runs is not working while its own subagent
     maxAttempts: 3,
   });
   assert.deepEqual(statesFor(got, midThread), ["working"], "a descendant's run does not mark the subagent working");
-  const leasedMid = await built.runs.claimById(midRun.id, "w1", 30_000);
+  const leasedMid = await claimRun(built.runs, midRun.id, "w1", 30_000);
   await built.runs.complete(midRun.id, leasedMid!.leaseToken!, { status: "ok", reply: "delegated" });
   assert.ok(await waitFor(() => statesFor(got, midThread).includes("idle")), "the subagent settles with its own run");
   assert.ok(!statesFor(got, rootThread).includes("idle"), "the root stays working while the tree runs");
@@ -397,7 +398,7 @@ test("a subagent idle between its own runs is not working while its own subagent
   assert.equal(byId(root.sessionId!)?.working, true);
   assert.deepEqual(byId(root.sessionId!)?.subagents, { running: 1, waiting: 0 });
 
-  const leasedLeaf = await built.runs.claimById(leafRun.id, "w1", 30_000);
+  const leasedLeaf = await claimRun(built.runs, leafRun.id, "w1", 30_000);
   await built.runs.complete(leafRun.id, leasedLeaf!.leaseToken!, { status: "ok", reply: "done" });
   assert.ok(await waitFor(() => statesFor(got, rootThread).includes("idle")), "the last run settles the root");
   assert.deepEqual(statesFor(got, midThread), ["working", "idle"]);

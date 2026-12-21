@@ -34,6 +34,7 @@ import {
   parentRun,
   testSessionSyscalls,
 } from "./support/session-syscalls.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 test("side chats cannot launch subagents until opened as a full session", async () => {
   const r = await rig();
@@ -94,7 +95,7 @@ for (const explicit of [
       assert.equal(Object.hasOwn(child.spawnMeta!, key), Object.hasOwn(explicit, key));
       assert.equal(first.request[key], { ...defaults, ...explicit }[key]);
     }
-    const claimed = await r.runs.claimById(first.id, "worker", 60_000);
+    const claimed = await claimRun(r.runs, first.id, "worker", 60_000);
     assert.ok(claimed);
     await r.runs.complete(first.id, claimed.leaseToken!, { status: "ok", reply: "done" });
     defaults = { model: "new-default", thinkingLevel: "medium", fastMode: false };
@@ -144,7 +145,7 @@ test("a wake steers a busy child's running turn or starts an idle child's turn; 
   assert.ok(opened.ok);
   const child = await freshSession(r.sessions, opened.sessionId);
   const [first] = await r.runs.inFlightForThread(child.threadRef);
-  const claimed = await r.runs.claimById(first!.id, "worker", 60_000);
+  const claimed = await claimRun(r.runs, first!.id, "worker", 60_000);
   const busy = await r.syscallsFor(r.room).write({ wake: true, target: child.id, text: "review again" });
   assert.ok(busy.ok);
   assert.deepEqual([busy.delivered, busy.busy], ["steered", true]);
@@ -208,7 +209,7 @@ test("write steers a running child's turn and interrupts explicitly", async () =
   assert.ok(opened.ok);
   const child = await freshSession(r.sessions, opened.sessionId);
   const queued = (await r.runs.inFlightForThread(child.threadRef))[0]!;
-  const claimed = await r.runs.claimById(queued.id, "w1", 60_000);
+  const claimed = await claimRun(r.runs, queued.id, "w1", 60_000);
   assert.ok(claimed);
 
   const steered = await syscalls.write({ wake: true, target: opened.sessionId, text: "focus on the canary" });
@@ -321,7 +322,7 @@ test("a Slack bot can't reach a person's running subagent or interrupt a person'
   const botTask = await fromBot.open({ task: "summarize the release" });
   assert.ok(botTask.ok);
   const botRun = (await r.runs.inFlightForThread((await r.sessions.get(botTask.sessionId))!.threadRef))[0]!;
-  assert.ok(await r.runs.claimById(botRun.id, "worker", 60_000));
+  assert.ok(await claimRun(r.runs, botRun.id, "worker", 60_000));
   const followUp = await r
     .syscallsFor(r.room)
     .write({ target: botTask.sessionId, wake: true, text: "include the changelog" });
@@ -344,7 +345,7 @@ async function runningChild(r: Rig, parent: Session, task: string) {
   assert.ok(opened.ok);
   const session = await freshSession(r.sessions, opened.sessionId);
   const run = (await r.runs.inFlightForThread(session.threadRef))[0]!;
-  const claimed = await r.runs.claimById(run.id, "worker", 60_000);
+  const claimed = await claimRun(r.runs, run.id, "worker", 60_000);
   const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session,
     scopeId: scope,
@@ -360,7 +361,7 @@ test("an interrupt stops only its target's run; the target's own subagent keeps 
   assert.ok(opened.ok);
   const laneSession = await freshSession(r.sessions, opened.sessionId);
   const laneRun = (await r.runs.inFlightForThread(laneSession.threadRef))[0]!;
-  const laneClaim = await r.runs.claimById(laneRun.id, "worker", 60_000);
+  const laneClaim = await claimRun(r.runs, laneRun.id, "worker", 60_000);
   const lane = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: laneSession,
     scopeId: scope,
@@ -469,7 +470,7 @@ async function leadOf(r: Rig, p: Awaited<ReturnType<typeof parentRun>>) {
   assert.ok(opened.ok);
   const session = await freshSession(r.sessions, opened.sessionId);
   const run = (await r.runs.inFlightForThread(session.threadRef))[0]!;
-  const claimed = await r.runs.claimById(run.id, "worker", 60_000);
+  const claimed = await claimRun(r.runs, run.id, "worker", 60_000);
   const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session,
     scopeId: scope,
@@ -510,7 +511,7 @@ test("a user's Stop on the parent leaves its subagent working, and the subagent'
   assert.equal(await wakeForUnreadMail(deps, (await r.runs.get(p.run.id))!), "woken");
   const [woken] = await r.runs.inFlightForThread(r.room.threadRef);
   assert.equal(woken!.request.delegatingRunId, p.run.id);
-  const wokenClaim = await r.runs.claimById(woken!.id, "worker", 60_000);
+  const wokenClaim = await claimRun(r.runs, woken!.id, "worker", 60_000);
   const wokenApi = testSessionSyscalls(deps).forTurn({
     session: r.room,
     scopeId: scope,
@@ -538,7 +539,7 @@ async function delegatedLanes(r: Rig, tasks: string[], botActor = false) {
     assert.ok(opened.ok);
     const session = await freshSession(r.sessions, opened.sessionId);
     const run = (await r.runs.inFlightForThread(session.threadRef))[0]!;
-    const claim = await r.runs.claimById(run.id, "worker", 60_000);
+    const claim = await claimRun(r.runs, run.id, "worker", 60_000);
     const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
       session,
       scopeId: scope,
@@ -679,7 +680,7 @@ test("an interrupt keeps a started lead run that is parked for retry, so its lan
   assert.ok(opened.ok);
   const lane = await freshSession(r.sessions, opened.sessionId);
   const laneRun = (await r.runs.inFlightForThread(lane.threadRef))[0]!;
-  const laneClaim = await r.runs.claimById(laneRun.id, "worker", 60_000);
+  const laneClaim = await claimRun(r.runs, laneRun.id, "worker", 60_000);
   assert.ok(await r.runs.releaseLease(lead.run.id, lead.leaseToken));
   const out = await r.syscallsFor(r.room).write({ target: lead.session.id, interrupt: true, text: "new plan" });
   assert.ok(out.ok);
@@ -695,7 +696,7 @@ test("an interrupt keeps a started lead run that is parked for retry, so its lan
 async function claimedChild(r: Rig, sessionId: string) {
   const session = await freshSession(r.sessions, sessionId);
   const run = (await r.runs.inFlightForThread(session.threadRef))[0]!;
-  const claimed = await r.runs.claimById(run.id, "worker", 60_000);
+  const claimed = await claimRun(r.runs, run.id, "worker", 60_000);
   const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session,
     scopeId: scope,
@@ -773,7 +774,7 @@ test("a subagent whose own subagent still works reports in progress, then its fi
   assert.match((await r.mailbox.pending(lead.session.id))[0]!.text, /lane result/);
   assert.deepEqual(await r.runs.inFlightForThread(r.room.threadRef), []);
 
-  const woken = await r.runs.claimById(leadWake.id, "worker", 60_000);
+  const woken = await claimRun(r.runs, leadWake.id, "worker", 60_000);
   await r.mailbox.acknowledge(
     lead.session.id,
     (await r.mailbox.pending(lead.session.id)).map((mail) => mail.id),
@@ -882,7 +883,7 @@ test("a user stop suppresses a lane's pending wake even when the stopped run is 
     await r.runs.complete(first.run.id, first.leaseToken, { status: "ok", reply: "delegated" });
     const lane = await freshSession(r.sessions, opened.sessionId);
     const laneRun = (await r.runs.inFlightForThread(lane.threadRef))[0]!;
-    await r.runs.claimById(laneRun.id, "worker", 60_000);
+    await claimRun(r.runs, laneRun.id, "worker", 60_000);
     const laneApi = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
       session: lane,
       scopeId: scope,
@@ -915,7 +916,7 @@ test("an undeliverable flagged message is settled without blocking the next one;
   assert.ok(opened.ok);
   const child = await freshSession(r.sessions, opened.sessionId);
   const childRun = (await r.runs.inFlightForThread(child.threadRef))[0]!;
-  await r.runs.claimById(childRun.id, "worker", 60_000);
+  await claimRun(r.runs, childRun.id, "worker", 60_000);
   const childApi = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: child,
     scopeId: scope,
@@ -957,7 +958,7 @@ test("an undeliverable flagged message is settled without blocking the next one;
   assert.ok(question!.wake);
   const wake = await r.runs.getByDedupKey(`subagent-followup:${question!.id}`);
   assert.ok(wake);
-  const claimed = await r.runs.claimById(wake.id, "worker", 60_000);
+  const claimed = await claimRun(r.runs, wake.id, "worker", 60_000);
   await r.runs.complete(wake.id, claimed!.leaseToken!, { status: "silent" });
   assert.equal(await wakeForUnreadMail({ ...r, maxAttempts: 3 }, (await r.runs.get(wake.id))!), undefined);
   assert.deepEqual(
@@ -983,7 +984,7 @@ test("a child's result is still mailed when its originating run is gone", async 
   assert.ok(await r.runs.withdraw(origin.id));
   const child = await freshSession(r.sessions, opened.sessionId);
   const childRun = (await r.runs.inFlightForThread(child.threadRef))[0]!;
-  const claim = await r.runs.claimById(childRun.id, "worker", 60_000);
+  const claim = await claimRun(r.runs, childRun.id, "worker", 60_000);
   await r.runs.complete(childRun.id, claim!.leaseToken!, { status: "ok", reply: "halfway" });
   assert.equal(await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(childRun.id))!), true);
   assert.equal((await r.mailbox.pending(r.room.id)).length, 1);
@@ -1044,7 +1045,7 @@ test("a read-only subagent's wake leaves mail without starting a parent turn", a
   await r.runs.complete(p.run.id, p.leaseToken, { status: "ok", reply: "delegated" });
   const child = await freshSession(r.sessions, opened.sessionId);
   const childRun = (await r.runs.inFlightForThread(child.threadRef))[0]!;
-  await r.runs.claimById(childRun.id, "worker", 60_000);
+  await claimRun(r.runs, childRun.id, "worker", 60_000);
   const childApi = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: child,
     scopeId: scope,
@@ -1065,7 +1066,7 @@ test("the sweep wakes a top-level parent whose turn ended without waking it for 
   assert.ok(opened.ok);
   const child = await freshSession(r.sessions, opened.sessionId);
   const childRun = (await r.runs.inFlightForThread(child.threadRef))[0]!;
-  await r.runs.claimById(childRun.id, "worker", 60_000);
+  await claimRun(r.runs, childRun.id, "worker", 60_000);
   const childApi = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: child,
     scopeId: scope,
@@ -1100,7 +1101,7 @@ test("a wake that found its parent busy starts one parent turn when that turn en
   assert.ok(opened.ok);
   const child = await freshSession(r.sessions, opened.sessionId);
   const childRun = (await r.runs.inFlightForThread(child.threadRef))[0]!;
-  await r.runs.claimById(childRun.id, "worker", 60_000);
+  await claimRun(r.runs, childRun.id, "worker", 60_000);
   const childApi = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: child,
     scopeId: scope,
@@ -1119,7 +1120,7 @@ test("a wake that found its parent busy starts one parent turn when that turn en
   assert.equal(wakes.length, 1);
   assert.equal(wakes[0]!.request.delegatingRunId, p.run.id);
   assert.equal(wakes[0]!.request.sessionSenderId, child.id);
-  const claimed = await r.runs.claimById(wakes[0]!.id, "worker", 60_000);
+  const claimed = await claimRun(r.runs, wakes[0]!.id, "worker", 60_000);
   await r.mailbox.acknowledge(
     r.room.id,
     (await r.mailbox.pending(r.room.id)).map((mail) => mail.id),

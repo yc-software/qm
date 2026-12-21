@@ -9,7 +9,7 @@ import { countedClaims, isTerminal, runPriority, stopErrorCode, withTraceCarrier
 import { createRunWatch, NOTIFY_SESSION_AVAILABLE } from "./run-watch.ts";
 import { createRunReturns } from "./run-returns.ts";
 import { createRunReads } from "./run-reads.ts";
-import { parked, rowToRun, turnOrder } from "./run-rows.ts";
+import { rowToRun } from "./run-rows.ts";
 import { claimRows, claimThenBind, claimThenLoad, type ClaimedRow } from "../tenants/claim.ts";
 
 export async function lockThreadsRuns(
@@ -37,22 +37,6 @@ export interface PostgresRuntime {
 function isUniqueViolation(err: unknown): boolean {
   return isObj(err) && err.code === "23505";
 }
-
-const before = (a: string, b: string) => `(CASE
-    WHEN ${parked(a)} IS NOT TRUE AND ${parked(b)} IS NOT TRUE
-      THEN (${a}.created_at, ${a}.seq) < (${b}.created_at, ${b}.seq)
-    ELSE (${turnOrder(a)}) < (${turnOrder(b)}) END)`;
-
-const claimable = (
-  now: string,
-  behindRunning = false,
-) => `candidate.status='pending' AND candidate.retry_after <= ${now}
-  AND NOT EXISTS (
-    SELECT 1 FROM runs sibling WHERE sibling.tenant_id=candidate.tenant_id AND sibling.session_id=candidate.session_id
-      AND (${behindRunning ? "false" : "sibling.status='running'"} OR (sibling.status='pending'
-        AND (sibling.retry_after > ${now} OR ${before("sibling", "candidate")})))
-    OFFSET 0
-  )`;
 
 const FENCE_HOLD_MS = 600_000;
 
@@ -118,31 +102,6 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
     return { requeued: false, applied: rowCount > 0 };
   }
 
-  async function claim(
-    workerId: string,
-    ttlMs: number,
-    target: { limit?: number; runId?: string } = {},
-  ): Promise<Run[]> {
-    const now = Date.now();
-    try {
-      const { rows } = await q(
-        `WITH picked AS (
-           SELECT candidate.id FROM runs candidate WHERE ${claimable("$3")}
-             AND ($4::text IS NULL OR candidate.id=$4)
-           ORDER BY candidate.claim_priority ASC, candidate.created_at ASC, candidate.seq ASC FOR UPDATE SKIP LOCKED LIMIT $5
-         )
-         UPDATE runs SET status='running', lease_token=gen_random_uuid()::text, lease_expires_at=$1, worker_id=$2,
-           attempts=attempts+1, started_at=COALESCE(started_at,$3)
-         FROM picked WHERE runs.id = picked.id RETURNING runs.*`,
-        [now + ttlMs, workerId, now, target.runId ?? null, target.limit ?? 1],
-      );
-      return rows.map(rowToRun);
-    } catch (err) {
-      if (isUniqueViolation(err)) return [];
-      throw err;
-    }
-  }
-
   const runs: RunStore = {
     ...createRunReads(pg),
     ...createRunReturns(pg, loaded),
@@ -190,14 +149,13 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
       });
       return loaded(async () => claimed);
     },
-    claimById: async (runId, workerId, ttlMs) => (await claim(workerId, ttlMs, { runId }))[0] ?? null,
     async personWaiting(createdBefore) {
       return (await claimRows(pg, "claim_waiting_runs", [createdBefore, Date.now()])).length > 0;
     },
     async personWaitingIn(sessionIds, createdBefore) {
       const { rows } = await q(
-        `SELECT DISTINCT candidate.session_id FROM runs candidate WHERE candidate.session_id = ANY($1::text[])
-           AND candidate.claim_priority=0 AND candidate.created_at <= $2 AND ${claimable("$3", true)}`,
+        `SELECT DISTINCT candidate.session_id FROM runs candidate, run_claimable(candidate.tenant_id, candidate.session_id, candidate.status, candidate.retry_after, candidate.claim_priority, candidate.last_stop, candidate.created_at, candidate.seq, $3, true)
+         WHERE candidate.session_id = ANY($1::text[]) AND candidate.claim_priority=0 AND candidate.created_at <= $2`,
         [sessionIds, createdBefore, Date.now()],
       );
       return new Set(rows.map((row) => row.session_id as string));

@@ -8,6 +8,7 @@ import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import { testMap, testDatabaseUrl } from "./support/test-database.ts";
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { personalScope } from "../src/types.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 function setup() {
   const store = testMap<TaskAckState>();
@@ -163,7 +164,7 @@ for (const outbound of ["run", "post", "ack", "silent"] as const) {
     });
     await restarted.reconcile(client);
     assert.equal((await store.get(run.id))?.finished, false);
-    const claimed = await runs.claimById(run.id, "test", 10000);
+    const claimed = await claimRun(runs, run.id, "test", 10000);
     assert.ok(claimed);
     const finalDelivery =
       outbound === "silent"
@@ -223,7 +224,7 @@ test("a finished DM turn keeps its acknowledgement while its session still has w
   };
   const manager = createTaskAcknowledgements(store, createNoopLeaderLease(), { runs, work });
   await manager.move(client, run.id, "D2", "20.1");
-  const claimed = await runs.claimById(run.id, "test", 10000);
+  const claimed = await claimRun(runs, run.id, "test", 10000);
   await runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "On it" });
   await manager.finish(client, run.id);
   await manager.reconcile(client);

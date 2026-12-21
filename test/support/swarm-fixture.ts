@@ -14,6 +14,7 @@ import { createPostgresSessionStore } from "../../src/sessions/postgres-session-
 import { testAdvisoryLock, testDatabaseUrl, testMap } from "./test-database.ts";
 import { createPostgresRunStore } from "../../src/runs/postgres-run-store.ts";
 import { personalScope } from "../../src/types.ts";
+import { claimRun } from "./claim-run.ts";
 
 export async function swarmFixture(
   options: {
@@ -107,7 +108,7 @@ export async function swarmFixture(
     ...options.request,
   };
   const { run } = await runs.enqueue({ sessionId: root.threadRef, request: template });
-  const claim = (await runs.claimById(run.id, "swarm-fixture", 60_000))!;
+  const claim = (await claimRun(runs, run.id, "swarm-fixture", 60_000))!;
   const caller: SwarmCaller = {
     kind: "agent",
     claims: {
@@ -134,7 +135,7 @@ export async function swarmFixture(
       .flatMap((message) => Object.entries(message.notifications))
       .find(([recipient]) => recipient === id)![1];
     let run = await runs.get(notification.runId!);
-    if (run?.status === "pending") run = await runs.claimById(run.id, "swarm-fixture-worker", 60_000);
+    if (run?.status === "pending") run = await claimRun(runs, run.id, "swarm-fixture-worker", 60_000);
     return {
       kind: "agent",
       claims: {
@@ -155,7 +156,7 @@ export async function swarmFixture(
       sessionId: root.threadRef,
       request: { ...template, actor: { id: actorId, type: "internal" }, ...(botActor ? { botActor } : {}) },
     });
-    const claim = (await runs.claimById(run.id, "root-turn", 60_000))!;
+    const claim = (await claimRun(runs, run.id, "root-turn", 60_000))!;
     const turn: SwarmCaller = {
       kind: "agent",
       claims: {

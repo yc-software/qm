@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { swarmFixture } from "./support/swarm-fixture.ts";
 import { createSwarmService } from "../src/swarms/swarm-service.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 test("initial persistence includes settings, pool, message and pending work in one write", async () => {
   const f = await swarmFixture();
@@ -85,7 +86,7 @@ test("a replaced run cannot commit the initial pool after admission", async () =
   const create = f.store.create.bind(f.store);
   f.store.create = async (...args) => {
     await f.runs.releaseLease(run.id, run.leaseToken!);
-    await f.runs.claimById(run.id, "replacement", 60_000);
+    await claimRun(f.runs, run.id, "replacement", 60_000);
     return create(...args);
   };
   await assert.rejects(

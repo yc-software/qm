@@ -9,6 +9,7 @@ import { buildApp } from "../src/wiring.ts";
 import { testConfig } from "./support/test-config.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { personalScope } from "../src/types.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 test("human child replay keeps one receipt across acknowledgement failure and a shared-chat roster change", async (t) => {
   const built = buildApp(testConfig({ openaiApiKey: "test-openai-key" }));
@@ -63,7 +64,7 @@ test("human child replay keeps one receipt across acknowledgement failure and a 
       ...options,
     },
   });
-  const claimed = await built.runs.claimById(run.id, "test-worker", 60_000);
+  const claimed = await claimRun(built.runs, run.id, "test-worker", 60_000);
   assert.ok(claimed?.leaseToken);
   await built.runs.complete(run.id, claimed.leaseToken, { status: "ok", reply: "Finished" });
   await built.signals.send(run.id, {
@@ -126,7 +127,7 @@ test("late child signals remain pending behind approval and requestless steers r
     sessionId: child.threadRef,
     request: { actor, conversation, text: "task", origin: { kind: "automation" } },
   });
-  const claimed = await built.runs.claimById(run.id, "test", 30_000);
+  const claimed = await claimRun(built.runs, run.id, "test", 30_000);
   assert.ok(claimed?.leaseToken);
   const terminalHookSettled = new Promise<void>((resolve) =>
     built.runs.onTerminal((done) => {

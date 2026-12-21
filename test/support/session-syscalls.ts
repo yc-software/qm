@@ -16,6 +16,7 @@ import type { AdvisoryLock } from "../../src/persistence/advisory-lock.ts";
 import { testAdvisoryLock, testDatabaseUrl, testMap } from "./test-database.ts";
 import { createPostgresRunStore } from "../../src/runs/postgres-run-store.ts";
 import { createPostgresRunSignalStore } from "../../src/runs/postgres-run-signal-store.ts";
+import { claimRun } from "./claim-run.ts";
 
 export const actor: Principal = { id: "U1", type: "internal", displayName: "Alex" };
 
@@ -177,7 +178,7 @@ export async function parentRun(r: Rig, botActor = false) {
       ...(botActor ? { botActor } : {}),
     },
   });
-  const claimed = await r.runs.claimById(run.id, "worker", 60_000);
+  const claimed = await claimRun(r.runs, run.id, "worker", 60_000);
   const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: r.room,
     scopeId: scope,

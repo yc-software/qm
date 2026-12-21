@@ -5,6 +5,7 @@ import { testTenant } from "./support/test-tenant.ts";
 import { processRun } from "../src/runs/worker.ts";
 import { SWARM_LIMITS } from "../src/swarms/swarm-store.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 test("a swarm provisions one shared board computer that the root and every worker share", async () => {
   const fixture = await swarmFixture();
@@ -157,12 +158,12 @@ test("a run claimed before a pause lands is held at the start gate and runs once
     (await f.service.binding(testTenant, input), { status: "ok" }) as never;
   const run = async (claimed: Parameters<typeof processRun>[1] | null) =>
     processRun({ runs: f.runs, leaseTtlMs: 60_000, orchestrator: { handleTurn } as never }, claimed!);
-  const claimed = await f.runs.claimById(runId, "t", 60_000);
+  const claimed = await claimRun(f.runs, runId, "t", 60_000);
   await f.service.control(f.caller, { memberId: worker!.id, state: "paused" }).then(() => run(claimed));
   assert.equal((await f.runs.get(runId))!.status, "pending");
   await f.service.control(f.caller, { memberId: worker!.id, state: "active" }).then(() => f.service.sweep());
   const now = Date.now;
   Date.now = () => now() + SWARM_LIMITS.pausedRecheckMs + 1_000;
-  await run(await f.runs.claimById(runId, "t", 60_000)).finally(() => (Date.now = now));
+  await run(await claimRun(f.runs, runId, "t", 60_000)).finally(() => (Date.now = now));
   assert.equal((await f.runs.get(runId))!.status, "done");
 });

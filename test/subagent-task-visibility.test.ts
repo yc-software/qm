@@ -13,6 +13,7 @@ import { isAgentReply, USER_ITEM_KINDS } from "../src/sessions/items.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { testCapability } from "./support/session-syscalls.ts";
 import type { TurnExtra } from "./support/turn-extra.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 async function conversation(built: ReturnType<typeof buildApp>, threadRef: string, extra: TurnExtra = {}) {
   await built.app.turn({
@@ -195,7 +196,7 @@ test("a wake runs with a Slack bot's restrictions when either side does a bot's 
   assert.ok((await person.syscalls.write({ wake: true, target: child.id, text: "and the warnings?" })).ok);
   const [run] = await built.runs.list({ threadRef: child.threadRef, limit: 1 });
   assert.deepEqual([child.spawnMeta?.botActor, run!.request.botActor], [true, undefined]);
-  const claim = await built.runs.claimById(run!.id, "worker", 60_000);
+  const claim = await claimRun(built.runs, run!.id, "worker", 60_000);
   await built.runs.complete(run!.id, claim!.leaseToken!, { status: "ok", reply: "done" });
   await settle(async () => !!(await built.runs.getByDedupKey(`subagent-return:${run!.id}`)));
   const wakes = [bot, other, spare, person].map(({ session }) => built.runs.inFlightForThread(session.threadRef));
