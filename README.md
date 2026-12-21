@@ -103,9 +103,9 @@ flowchart LR
 
 Every turn runs through a headless core backed by Postgres (sessions, memory, run queue, and durable state). Core runs TypeScript directly on Node with Fastify for HTTP, calls configured model providers through Pi (its multi-provider agent loop), and exposes a small fixed tool surface including `execute`, which runs commands inside a scope's isolated sandbox.
 
-Core also serves the public front door: sign-in, the optional built-in auth broker, and the web UI built with Vite and Lit (on S3-backed deployments outside Render, `qm ui publish` updates the static UI bundle without restarting core; see the [combined-services guide](https://labs.ycombinator.com/qm/guides/combined-services/)). Slack is an optional in-process plugin that core starts and supervises through a direct service client using Bolt.
+Core also serves the public front door: sign-in, the optional built-in auth broker, and the web UI built with Vite and Lit (on S3-backed deployments outside Render, `qm ui publish` updates the static UI bundle without restarting core). Slack is an optional in-process plugin that core starts and supervises through a direct service client using Bolt.
 
-Org config, custom tools, skills, and sandbox layers live in a deployment directory managed by the [`qm` CLI](./cli/README.md). Memory can route per scope to [external providers](https://labs.ycombinator.com/qm/guides/memory-providers/) alongside the built-in notebook, and a deployment can add its own compute as a [sandbox provider](https://labs.ycombinator.com/qm/guides/sandbox-providers/).
+Org config, custom tools, skills, and sandbox layers live in a deployment directory managed by the [`qm` CLI](./cli/README.md). Memory can route per scope to external providers alongside the built-in notebook, and a deployment can add its own compute as a [sandbox provider](https://labs.ycombinator.com/qm/guides/sandbox-providers/).
 
 ## Local development
 
@@ -155,12 +155,8 @@ We accept feature contributions as _human-written_ text, not code: open a GitHub
 | [source-forks](https://labs.ycombinator.com/qm/guides/source-forks/)           | Private source forks, target-specific builds, and upstream sync |
 | [cli](https://labs.ycombinator.com/qm/guides/cli/)                             | The `qm` CLI and deployment directory contract                  |
 | [deploy-directory](https://labs.ycombinator.com/qm/guides/deploy-directory/)   | Deployment directory schema and verification clauses            |
-| [combined-services](https://labs.ycombinator.com/qm/guides/combined-services/) | Core-hosted front door, auth broker, and `qm ui publish`        |
-| [principal-links](https://labs.ycombinator.com/qm/guides/principal-links/)     | Linking multiple sign-ins to one person                         |
-| [memory-providers](https://labs.ycombinator.com/qm/guides/memory-providers/)   | Routing scope memory to external providers                      |
 | [model-gateway](https://labs.ycombinator.com/qm/guides/model-gateway/)         | Discovering and routing models through a gateway                |
 | [ollama](https://labs.ycombinator.com/qm/guides/ollama/)                       | Running turns on local models with Ollama                       |
-| [swarms](https://labs.ycombinator.com/qm/guides/swarms/)                       | Durable agent pools, scoped messages, and worker sandboxes      |
 | [porter](https://labs.ycombinator.com/qm/guides/porter/)                       | Running QM on Porter                                            |
 | [sandbox-providers](https://labs.ycombinator.com/qm/guides/sandbox-providers/) | Adding a deployment-owned sandbox provider in core              |
 | [superserve](https://labs.ycombinator.com/qm/guides/superserve/)               | Using Superserve for agent sandboxes                            |
