@@ -230,9 +230,10 @@ mock.module("@slack/web-api", {
   },
 });
 
-const { slackPluginConfigFromEnv, startSlackPlugin } = await import("../src/slack/index.ts");
+const { slackPluginConfigFromEnv, startSlackPlugin, personaChannelMember } = await import("../src/slack/index.ts");
 
 class FakeCore implements SlackCoreClient {
+  async personaAccess(): Promise<undefined> {}
   async decideAppAccess(): Promise<string> {
     throw new Error("not used");
   }
@@ -240,6 +241,10 @@ class FakeCore implements SlackCoreClient {
   invitedExternal = () => false;
   readonly turns: any[] = [];
   readonly ingests: any[][] = [];
+  readonly shares: string[][] = [];
+  async shareChannel(_tenant: unknown, ...args: string[]) {
+    this.shares.push(args);
+  }
   readonly remembered: any[][] = [];
   readonly directories: any[] = [];
   readonly ackPicks: Array<{ text: string; candidates: readonly string[] }> = [];
@@ -694,14 +699,26 @@ test("a DM reply wearing a persona posts under its name and icon", async () => {
 });
 
 test("a persona's own Slack app replies as itself and joins channels without the workspace welcome", async () => {
-  const f = await fixture({ personaApp: "p1", webUiPublicUrl: "https://claw.example.dev" });
+  const f = await fixture({ personaApp: "p1", coreSingleton: false, webUiPublicUrl: "https://claw.example.dev" });
   try {
     f.core.result = { status: "ok", reply: "on it", persona: { id: "p1", name: "Ada", icon: ADA_ICON } };
     await f.app.emitMessage({ channel: "D1", channel_type: "im", user: "U1", text: "hi", ts: "100.1" });
     const [reply] = f.client.posts;
     assert.deepEqual([reply?.username, reply?.icon_emoji, reply?.blocks], [undefined, undefined, undefined]);
     f.core.headerPinScopes.add("channel:C1");
-    await f.app.emitEvent("member_joined_channel", { user: "UBOT", channel: "C1", event_ts: "400.1" }, "Ev-ada-join");
+    for (const [channel, inviter, event_ts] of [
+      ["C1", undefined, "400.1"],
+      ["CX", "U1", "400.2"],
+      ["C1", "UX", "400.3"],
+      ["C1", "U1", "400.4"],
+    ])
+      await f.app.emitEvent("member_joined_channel", { user: "UBOT", channel, inviter, event_ts });
+    assert.deepEqual(f.core.shares, [["U1", "p1", "C1"]]);
+    const member = () => withTenant(TENANT, () => personaChannelMember("p1", ["C1"], "U2"));
+    assert.equal(await member(), true);
+    f.client.membersByChannel.set("C1", ["U1", "UBOT"]);
+    await f.app.emitEvent("member_left_channel", { user: "U2", channel: "C1", event_ts: "401.1" }, "Ev-ada-left");
+    assert.equal(await member(), false);
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal(f.client.posts.length, 1);
     assert.equal(f.client.pinnedByChannel.get("C1"), undefined);

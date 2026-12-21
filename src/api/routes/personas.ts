@@ -4,7 +4,7 @@ import { audit, isObj, isOrgAdmin, orgScope, requirePersonAuthority } from "./sh
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 import { samePerson } from "../../directory/person.ts";
 import { selfReadAudience } from "../../auth/self-read-audience.ts";
-import { ownPersonaId, type PersonaResult } from "../../personas/persona-service.ts";
+import { ownPersonaId, personaAccessLock, type PersonaResult } from "../../personas/persona-service.ts";
 import { emojiImageUrl, type Icon } from "../../util/icon.ts";
 import { resolveBranding } from "../../resolution/branding.ts";
 import { provisionPersonaSlackChannel } from "../../personas/persona-slack-channel.ts";
@@ -133,11 +133,12 @@ async function getPersona(ctx: ApiCtx): Promise<void> {
   if (result.status !== "ok") return respond(ctx, result, "persona");
   const home = scopeId("persona", result.value.id);
   const viewer = ctx.capability ?? { actorId: principalId };
-  const [access, visibleSkills, cronsMap, pinnedMap] = await Promise.all([
+  const [access, visibleSkills, cronsMap, pinnedMap, memoryPages] = await Promise.all([
     labelPersonaAccess(ctx, principalId, result.value.access),
     ctx.app.listVisibleSkills(principalId, isOwnScopeBotWork(ctx.capability)),
     cronsByPersona(ctx, personas, principalId, scope, new Set([result.value.id])),
     ctx.app.listScopePinsBatch(tenantOf(ctx), [home], viewer),
+    ctx.deps.featureFlags.enabled("bot_memory", home),
   ]);
   const skills = visibleSkills
     .flatMap((row) => row.shadowed.concat(row.skill ?? []))
@@ -146,7 +147,14 @@ async function getPersona(ctx: ApiCtx): Promise<void> {
     .sort((a, b) => a.name.localeCompare(b.name));
   const crons = cronsMap.get(result.value.id) ?? [];
   const pinnedSessions = pinnedMap.get(home) ?? [];
-  respond(ctx, { status: "ok", value: { ...result.value, access, skills, crons, pinnedSessions } }, "persona");
+  respond(
+    ctx,
+    {
+      status: "ok",
+      value: { ...result.value, access, skills, crons, pinnedSessions, ...(memoryPages ? { memoryPages } : {}) },
+    },
+    "persona",
+  );
 }
 
 async function cronsByPersona(
@@ -469,7 +477,7 @@ async function restorePersonaVersion(ctx: ApiCtx): Promise<void> {
 }
 
 function withPersonaAccessLock<T>(ctx: ApiCtx, personaId: string, fn: () => Promise<T>): Promise<T> {
-  return ctx.deps.advisoryLock.withLock(`persona-access:${tenantOf(ctx).id}:${personaId}`, fn);
+  return ctx.deps.advisoryLock.withLock(personaAccessLock(tenantOf(ctx), personaId), fn);
 }
 
 async function setPersonaAccess(ctx: ApiCtx): Promise<void> {
@@ -580,7 +588,12 @@ async function setSessionPersona(ctx: ApiCtx): Promise<void> {
   if (personaId !== null && (typeof personaId !== "string" || !personaId))
     return sendJson(ctx.res, 400, { error: "bad_request", message: "personaId (string or null) required" });
   const scope = await resolvePersonaReadScope(ctx, principalId);
-  respond(ctx, await personas.assign(principalId, viewed.session, personaId, scope.onlyScopes), "persona");
+  const shareInChannel = ctx.capability ? undefined : tenantOf(ctx);
+  respond(
+    ctx,
+    await personas.assign(principalId, viewed.session, personaId, scope.onlyScopes, shareInChannel),
+    "persona",
+  );
 }
 
 async function authorizePersonaSlack(
@@ -703,18 +716,55 @@ async function deletePersonaSlack(ctx: ApiCtx): Promise<void> {
   }
 }
 
+async function botMemoryEditor(ctx: ApiCtx, from: "query" | "body"): Promise<ScopeId | null> {
+  const personas = service(ctx);
+  const principalId = personas && requestingPrincipal(ctx, from);
+  if (!personas || !principalId || !requirePersonaManagement(ctx, principalId)) return null;
+  const role = await personas.role(principalId, ctx.params.id!);
+  const scope = scopeId("persona", ctx.params.id!);
+  if ((role !== "owner" && role !== "write") || !(await ctx.deps.featureFlags.enabled("bot_memory", scope))) {
+    sendJson(ctx.res, 404, { error: "not_found" });
+    return null;
+  }
+  return scope;
+}
+
+async function getBotMemoryJobs(ctx: ApiCtx): Promise<void> {
+  const scope = await botMemoryEditor(ctx, "query");
+  if (scope) sendJson(ctx.res, 200, await ctx.deps.botMemoryJobs.status(tenantOf(ctx), scope));
+}
+
+async function requestBotMemoryJob(ctx: ApiCtx): Promise<void> {
+  const scope = await botMemoryEditor(ctx, "body");
+  if (!scope) return;
+  const run = isObj(ctx.body) ? ctx.body.run : undefined;
+  if (run !== "extract" && run !== "dream")
+    return sendJson(ctx.res, 400, { error: "bad_request", message: 'run must be "extract" or "dream"' });
+  if (!(await ctx.deps.botMemoryJobs.request(tenantOf(ctx), scope, run)))
+    return sendJson(ctx.res, 404, { error: "no_memory_jobs", message: "This Bot has no memory jobs yet." });
+  sendJson(ctx.res, 202, await ctx.deps.botMemoryJobs.status(tenantOf(ctx), scope));
+}
+
 export const personaRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...withActor("query.principalId", [
     { method: "GET", path: "/v1/personas", browser: true, auth: "either", handle: listPersonas },
     { method: "GET", path: "/v1/personas/:id", browser: true, auth: "either", handle: getPersona },
     { method: "GET", path: "/v1/personas/:id/versions", browser: true, auth: "either", handle: listPersonaVersions },
     { method: "GET", path: "/v1/personas/:id/slack", browser: true, auth: "either", handle: getPersonaSlack },
+    { method: "GET", path: "/v1/personas/:id/memory/jobs", browser: true, auth: "either", handle: getBotMemoryJobs },
   ]),
   ...withActor("body.principalId", [
     { method: "POST", path: "/v1/personas", browser: true, auth: "either", handle: createPersona },
     { method: "POST", path: "/v1/personas/suggest", browser: true, auth: "either", handle: suggestPersona },
     { method: "PATCH", path: "/v1/personas/:id", browser: true, auth: "either", handle: updatePersona },
     { method: "DELETE", path: "/v1/personas/:id", browser: "self", auth: "either", handle: deletePersona },
+    {
+      method: "POST",
+      path: "/v1/personas/:id/memory/jobs",
+      browser: true,
+      auth: "either",
+      handle: requestBotMemoryJob,
+    },
     {
       method: "POST",
       path: "/v1/personas/:id/versions/:version/restore",

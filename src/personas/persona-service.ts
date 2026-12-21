@@ -1,3 +1,5 @@
+import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
+import type { FeatureFlagStore } from "../feature-flags.ts";
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import { personIds } from "../directory/person.ts";
 import { ICON_HINT, validIcon } from "../util/icon.ts";
@@ -33,6 +35,7 @@ import { resolveBranding } from "../resolution/branding.ts";
 import { MAX_BRIEF_CHARS, suggestPersona, type PersonaSuggestion, type SuggestModel } from "./persona-suggest.ts";
 
 const personaScope = (id: string): ScopeId => scopeId("persona", id);
+export const personaAccessLock = (tenant: Tenant, id: string) => `persona-access:${tenant.id}:${id}`;
 
 export function ownPersonaId(principalId: string): string | undefined {
   const scope = actingScope(principalId);
@@ -71,6 +74,7 @@ export interface PersonaService {
     onlyScopes?: readonly ScopeId[],
   ): Promise<PersonaRole | null>;
   get(id: string): Promise<Persona | null>;
+  accessOwner(id: string): Promise<string | undefined>;
   list(principalId: string, onlyScopes?: readonly ScopeId[]): Promise<PersonaResult<PersonaView[]>>;
   summaries(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<PersonaSummary[]>;
   consultation: PersonaStore["consultation"];
@@ -125,9 +129,11 @@ export interface PersonaService {
     session: Pick<Session, "id" | "scopeId" | "runtime">,
     personaId: string | null,
     onlyScopes?: readonly ScopeId[],
+    shareInChannel?: Tenant,
   ): Promise<PersonaResult<(PersonaView & { sessionModelId?: string }) | null>>;
   startOnDefaultModel<S extends Pick<Session, "id" | "runtime" | "scopeId">>(session: S, personaId: string): Promise<S>;
   adopt<S extends Pick<Session, "id" | "runtime" | "scopeId">>(session: S, personaId: string): Promise<S>;
+  shareChannel(tenant: Tenant, principalId: string, id: string, channel: string): Promise<void>;
   pinnedIn(scopes: readonly ScopeId[]): Promise<Map<ScopeId, string>>;
   forTurn(
     personaId: string | undefined,
@@ -225,6 +231,11 @@ export function createPersonaService(deps: {
   settingModelId?: (scope: ScopeId) => Promise<string | undefined>;
   suggestModel?: SuggestModel;
   hasApp?: (personaId: string) => Promise<boolean>;
+  channelSharing?: {
+    flags: Pick<FeatureFlagStore, "enabled">;
+    lock: AdvisoryLock;
+    slackMember(principalId: string, personaId: string, channels: string[]): Promise<boolean>;
+  };
 }): PersonaService {
   const { store } = deps;
   const pickIcon = async (fields: Pick<Persona, "name" | "description" | "instructions">) =>
@@ -237,21 +248,49 @@ export function createPersonaService(deps: {
     tenant = ambientTenant(),
     id?: string,
     onlyScopes?: readonly ScopeId[],
-  ): Promise<ScopeId[]> {
-    const activePerson = Boolean(principalId.trim()) && !isSystemActor(principalId) && deps.isActive(principalId);
+  ) {
+    const activePerson = isActivePerson(principalId);
     const bot = ownPersonaId(principalId);
     const botScope = bot && personaScope(bot);
+    const shared = await store.sharedGrantees(tenant, id);
+    const roster = activePerson && deps.channelSharing ? shared.roster : new Map<string, string[]>();
     if (onlyScopes)
-      return onlyScopes.filter((s) => s === botScope || isSharedScope(s) || (s === deps.orgScope && activePerson));
+      return {
+        grantees: onlyScopes.filter((s) => s === botScope || isSharedScope(s) || (s === deps.orgScope && activePerson)),
+        roster,
+      };
     const teams = activePerson ? ((await deps.teams?.forTurn(tenant, "", [principalId])) ?? []) : [];
-    return [
+    const grantees = [
       ...(botScope ? [botScope] : []),
       ...(activePerson ? personIds(principalId).map((id) => scopeId("personal", id)) : []),
       ...(activePerson ? [deps.orgScope] : []),
       ...teams.map((team) => scopeId("team", team.id)),
-      ...(await deps.memberOf(principalId, await store.sharedGrantees(tenant, id))),
+      ...(await deps.memberOf(principalId, shared.scopes)),
       ...(isSharedScope(contextScope) ? [contextScope!] : []),
     ];
+    return { grantees, roster };
+  }
+
+  function isActivePerson(principalId: string): boolean {
+    return Boolean(principalId.trim()) && !isSystemActor(principalId) && deps.isActive(principalId);
+  }
+
+  async function onBotRoster(
+    principalId: string,
+    roster: Map<string, string[]>,
+    onlyScopes?: readonly ScopeId[],
+  ): Promise<Set<string>> {
+    const held = new Set<string>();
+    for (const [personaId, channels] of roster) {
+      const here = onlyScopes ? channels.filter((c) => onlyScopes.includes(scopeId("channel", c))) : channels;
+      if (
+        here.length &&
+        (await deps.channelSharing!.flags.enabled("bot_memory", personaScope(personaId))) &&
+        (await deps.channelSharing!.slackMember(principalId, personaId, here))
+      )
+        held.add(personaId);
+    }
+    return held;
   }
 
   function allowedOwnPersonaId(principalId: string, onlyScopes?: readonly ScopeId[]): string | undefined {
@@ -260,12 +299,16 @@ export function createPersonaService(deps: {
   }
 
   async function listVisible(principalId: string, onlyScopes?: readonly ScopeId[]): Promise<PersonaView[]> {
-    const grantees = await granteeScopes(principalId, undefined, undefined, undefined, onlyScopes);
+    const { grantees, roster } = await granteeScopes(principalId, undefined, undefined, undefined, onlyScopes);
     const rows = grantees.length ? await store.listFor(grantees) : [];
+    const extra = await onBotRoster(principalId, roster, onlyScopes);
     const ownId = allowedOwnPersonaId(principalId, onlyScopes);
-    if (!ownId || rows.some((row) => row.id === ownId)) return rows;
-    const own = await store.get(ownId);
-    return own ? [...rows, { ...own, role: "read" }] : rows;
+    if (ownId) extra.add(ownId);
+    for (const row of rows) extra.delete(row.id);
+    const added = (await Promise.all([...extra].map((id) => store.get(id)))).flatMap((p) =>
+      p ? [{ ...p, role: "read" as const }] : [],
+    );
+    return added.length ? [...rows, ...added] : rows;
   }
 
   async function role(
@@ -274,10 +317,11 @@ export function createPersonaService(deps: {
     contextScope?: ScopeId,
     onlyScopes?: readonly ScopeId[],
   ): Promise<PersonaRole | null> {
-    const grantees = await granteeScopes(principalId, contextScope, undefined, personaId, onlyScopes);
+    const { grantees, roster } = await granteeScopes(principalId, contextScope, undefined, personaId, onlyScopes);
     const held = grantees.length ? ((await store.roles(grantees, personaId)).get(personaId) ?? null) : null;
     if (held) return held;
-    return allowedOwnPersonaId(principalId, onlyScopes) === personaId ? "read" : null;
+    if (allowedOwnPersonaId(principalId, onlyScopes) === personaId) return "read";
+    return (await onBotRoster(principalId, roster, onlyScopes)).has(personaId) ? "read" : null;
   }
 
   async function guarded<T>(
@@ -309,6 +353,22 @@ export function createPersonaService(deps: {
       service: credential.service,
       ownerId: credential.ownerId,
     }));
+  }
+
+  async function shareChannel(tenant: Tenant, principalId: string, id: string, channel: string): Promise<void> {
+    const { channelSharing } = deps;
+    if (
+      !channel ||
+      !channelSharing ||
+      !isActivePerson(principalId) ||
+      !(await channelSharing.flags.enabled("bot_memory", personaScope(id))) ||
+      !(await channelSharing.slackMember(principalId, id, [channel]))
+    )
+      return;
+    await channelSharing.lock.withLock(personaAccessLock(tenant, id), async () => {
+      if ((await role(principalId, id)) !== "owner" || (await credentialsOf(id)).length) return;
+      await store.addChatAccess(tenant, id, scopeId("channel", channel), principalId);
+    });
   }
 
   async function startOnDefaultModel<S extends Pick<Session, "id" | "runtime" | "scopeId">>(
@@ -350,12 +410,19 @@ export function createPersonaService(deps: {
 
   return {
     get: (id) => store.get(id),
+    async accessOwner(id) {
+      const owner = (await store.access(id)).find(
+        (a) => a.role === "owner" && a.scopeId.startsWith("personal:") && activeHolder(a.scopeId, deps.isActive),
+      );
+      return owner && parseScopeId(owner.scopeId).ref;
+    },
     role,
     roles: async (principalId) => {
-      const grantees = await granteeScopes(principalId);
+      const { grantees, roster } = await granteeScopes(principalId);
       const held = grantees.length ? await store.roles(grantees) : new Map<string, PersonaRole>();
       const ownId = allowedOwnPersonaId(principalId);
       if (ownId && !held.has(ownId) && (await store.get(ownId))) held.set(ownId, "read");
+      for (const id of await onBotRoster(principalId, roster)) if (!held.has(id)) held.set(id, "read");
       return held;
     },
     async list(principalId, onlyScopes) {
@@ -363,7 +430,7 @@ export function createPersonaService(deps: {
     },
     consultation: store.consultation,
     async summaries(tenant, principalId, contextScope) {
-      const grantees = await granteeScopes(principalId, contextScope, tenant);
+      const { grantees } = await granteeScopes(principalId, contextScope, tenant);
       return grantees.length ? store.summariesFor(tenant, grantees) : [];
     },
     detail(principalId, id, onlyScopes) {
@@ -504,7 +571,7 @@ export function createPersonaService(deps: {
         return { status: "ok", value: true };
       });
     },
-    async assign(principalId, session, personaId, onlyScopes) {
+    async assign(principalId, session, personaId, onlyScopes, shareInChannel) {
       if (personaId === null) {
         await deps.sessions.setPersona(session.id, null);
         return { status: "ok", value: null };
@@ -513,6 +580,9 @@ export function createPersonaService(deps: {
       const held = persona ? await role(principalId, personaId, session.scopeId, onlyScopes) : null;
       if (!persona || !held) return { status: "not_found" };
       const { runtime } = await adopt(session, personaId);
+      const { kind, ref } = parseScopeId(session.scopeId);
+      if (shareInChannel && !onlyScopes && held === "owner" && kind === "channel" && ref)
+        await shareChannel(shareInChannel, principalId, personaId, ref);
       return {
         status: "ok",
         value: { ...persona, role: held, ...(runtime ? { sessionModelId: runtime.modelId } : {}) },
@@ -520,6 +590,7 @@ export function createPersonaService(deps: {
     },
     startOnDefaultModel,
     adopt,
+    shareChannel,
     pinnedIn: (scopes) => store.pinnedIn(scopes),
     async forTurn(personaId, actorId, contextScope, consultation) {
       if (consultation) {

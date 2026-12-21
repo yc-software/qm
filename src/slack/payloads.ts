@@ -104,6 +104,7 @@ export function parseReactionEvent(event: unknown): SlackReactionEvent {
 
 interface SlackLifecycleEvent {
   user?: string;
+  inviter?: string;
   channel?: string;
   eventTs?: string;
 }
@@ -112,6 +113,7 @@ export function parseLifecycleEvent(event: unknown): SlackLifecycleEvent {
   const e = rec(event) ?? {};
   return {
     user: str(e.user),
+    inviter: str(e.inviter),
     channel: str(e.channel) ?? str(rec(e.channel)?.id),
     eventTs: coerced(e.event_ts),
   };

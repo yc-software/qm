@@ -153,3 +153,66 @@ test("the admin memory directory lists every known scope, notebooks-first (power
     await s.close();
   }
 });
+
+test("a Bot's memory pages are read by its members and changed by its editors only through prompt edits", async () => {
+  const s = start();
+  try {
+    const made = await s.built.app.personas!.create("U_OWNER", {
+      name: "Onboarder",
+      access: [{ scopeId: personalScope("U_READER"), role: "read" }],
+    });
+    assert.equal(made.status, "ok");
+    const bot = scopeId("persona", made.status === "ok" ? made.value.id : "");
+    const q = `scope=${encodeURIComponent(bot)}`;
+    const list = (who: string) => fetch(`${s.base}/v1/memory/pages?${q}&principalId=${who}`);
+    const edit = (who: string, text: unknown) =>
+      send(s.base, `/v1/memory/edits?${q}`, "POST", { principalId: who, text });
+    assert.equal((await list("U_OWNER")).status, 404, "off until the flag is on");
+    await s.built.featureFlags.setEnabled("bot_memory", bot, true, "U_OWNER");
+    const pages = s.built.memoryPages.forTenant(testTenant);
+    const by = { actorId: "U_OWNER", source: "tool" as const };
+    await pages.create(bot, { name: "Orientation", description: "When it runs", type: "project", body: "Monday" }, by);
+    await pages.write(bot, "orientation", { name: "Orientation", description: "When it runs", body: "Tuesday" }, by);
+
+    const listed = await json(await list("U_READER"));
+    assert.equal(listed.index, "- [Orientation](orientation.md) — When it runs");
+    assert.deepEqual([listed.writable, listed.pages[0].body, listed.edits], [false, undefined, []]);
+    assert.equal((await json(await list("U_OWNER"))).writable, true);
+    assert.equal((await list("U_STRANGER")).status, 404);
+    const opened = await json(await fetch(`${s.base}/v1/memory/pages/orientation?${q}&principalId=U_READER&version=1`));
+    assert.deepEqual(
+      [opened.page.body, opened.revisions.map((r: any) => [r.version, r.op, r.source])],
+      [
+        "Monday",
+        [
+          [2, "edit", "tool"],
+          [1, "create", "tool"],
+        ],
+      ],
+    );
+
+    assert.equal((await edit("U_READER", "Forget orientation")).status, 403);
+    assert.equal((await json(await edit("U_OWNER", "x".repeat(2_001)))).error, "bad_request");
+    const failed = await edit("U_OWNER", "Forget orientation");
+    assert.deepEqual([failed.status, (await json(failed)).error], [502, "edit_failed"]);
+    const stored = await pages.addEdit(bot, "Orientation is always on Tuesday", "U_OWNER");
+    const edits = (who: string) => fetch(`${s.base}/v1/memory/edits?${q}&principalId=${who}`);
+    assert.equal((await edits("U_READER")).status, 403, "an edit can name what was forgotten");
+    assert.deepEqual((await json(await list("U_READER"))).edits, []);
+    assert.deepEqual(
+      (await json(await edits("U_OWNER"))).edits.map((e: any) => e.text),
+      ["Orientation is always on Tuesday"],
+    );
+    const remove = (who: string) =>
+      fetch(`${s.base}/v1/memory/edits/${stored.id}?${q}`, {
+        method: "DELETE",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ principalId: who }),
+      });
+    assert.equal((await remove("U_READER")).status, 403);
+    assert.equal((await remove("U_OWNER")).status, 204);
+    assert.deepEqual(await pages.edits(bot), []);
+  } finally {
+    await s.close();
+  }
+});

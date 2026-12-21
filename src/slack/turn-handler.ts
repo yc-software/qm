@@ -275,6 +275,7 @@ export function createTurnHandler(deps: {
       reactable: () => allowedTs,
       ...(deps.chatWebUrl ? { chatWebUrl: deps.chatWebUrl } : {}),
       appPersonaId: deps.personaId,
+      offerAccess: (id) => core.personaAccess(id, actor, "offer"),
       ...(core.readSurfaceMessages ? { readSurfaceMessages: core.readSurfaceMessages.bind(core) } : {}),
       ...(deps.onEngaged ? { onEngaged: deps.onEngaged } : {}),
       ...(deps.onSettled ? { onSettled: deps.onSettled } : {}),

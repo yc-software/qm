@@ -21,6 +21,7 @@ export interface SurfaceTransport {
       runId?: string;
       note?: string;
       notice?: boolean;
+      refusalKind?: TurnResult["refusalKind"];
       fileIds?: readonly string[];
       files?: readonly SurfaceFile[];
       persona?: WornPersona;
@@ -297,7 +298,11 @@ export async function runSurfaceTurn(
       return;
     }
     const postFailure = async (): Promise<void> => {
-      if (turn.kind === "dm" || ack?.postedAck()) await transport.post(note, runKey);
+      if (turn.kind === "dm" || ack?.postedAck())
+        await transport.post(
+          note,
+          turn.fromBot || !result.refusalKind ? runKey : { ...runKey, refusalKind: result.refusalKind },
+        );
       else await transport.postPrivate(note);
       await finishTaskAck();
     };

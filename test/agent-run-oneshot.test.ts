@@ -136,6 +136,23 @@ function gatewayAgent(url: string, target: string) {
   });
 }
 
+test("page selection routes Sonnet or its override through the gateway independently of the title model", async (t) => {
+  const url = await fakeAnthropic(t, (_body, _request, response) => streamSse(response, anthropicStream("{}")));
+  const models: Record<string, string> = { "claude-sonnet-5": "sonnet", "claude-haiku-4-5": "haiku" };
+  const routes = createModelRoutes({ modelGateway: { url, apiKey: "gateway-key", apiKeyHeader: "api-key", models } });
+  const selector = (pageSelectorModelId?: string) =>
+    createAgent({
+      routes,
+      ...agentConfigOptions(testConfig({ titleModelId: "claude-opus-4-8", pageSelectorModelId })),
+    });
+  const agent = selector();
+  assert.equal((await agent.pickPages!("select", "query"))?.modelId, "claude-sonnet-5");
+  models["claude-sonnet-5-5"] = "newer-sonnet";
+  assert.equal((await agent.pickPages!("select", "query"))?.modelId, "claude-sonnet-5-5");
+  assert.equal((await selector("sonnet").pickPages!("select", "query"))?.modelId, "claude-sonnet-5-5");
+  assert.equal((await selector("claude-haiku-4-5").pickPages!("select", "query"))?.modelId, "claude-haiku-4-5");
+});
+
 test("Pi title generation surfaces provider failures to its caller", async (t) => {
   const url = await fakeAnthropic(t, (_body, _request, response) => {
     response.writeHead(401, { "content-type": "application/json" });

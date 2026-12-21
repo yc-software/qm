@@ -19,6 +19,7 @@ import { workspaceTools } from "./agent-tools/workspace.ts";
 import { codeTools } from "./agent-tools/code.ts";
 import { appFileTools } from "./agent-tools/app-files.ts";
 import { recallTools } from "./agent-tools/recall.ts";
+import { memoryPagesTool } from "./agent-tools/memory-pages.ts";
 import { sessionTools } from "./agent-tools/sessions.ts";
 import { cronTools } from "./agent-tools/cron.ts";
 import { controlPlaneTools } from "./agent-tools/control.ts";
@@ -72,6 +73,7 @@ export interface ToolContextRef {
   stepPhase?: Phase;
   firstTokenPhase?: Phase;
   onModelRequest?: () => void;
+  beforeModelCall?: (messages: unknown[]) => Promise<void>;
   fast?: boolean;
   abortSignal?: AbortSignal;
   steered?: AbortSignal;
@@ -230,6 +232,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
         ]
       : []),
     memory,
+    ...(ref.current?.memoryPages ? [memoryPagesTool(kit)] : []),
     history,
     ...(!delegateWork ? [background] : []),
     ...(opts?.sessionTools === false ? [] : [subagentTool, sessionTool]),

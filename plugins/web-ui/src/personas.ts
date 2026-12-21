@@ -34,6 +34,7 @@ import {
   type BotStatus,
 } from "./bot-presence";
 import { showPersonaDetail } from "./bot-detail";
+import { showBotPages, type BotPagesView } from "./bot-pages";
 import { showNewPersonaForm } from "./bot-new";
 import { focusManageField, personaSaves, showPersonaManage, type ManageDeps } from "./bot-manage";
 import { canEditPersona, ROLE_LABELS, type Flash, type PersonaDetail, type PersonaView } from "./bot-types";
@@ -128,15 +129,13 @@ export async function renderPersonasPage(): Promise<void> {
   loading = true;
   drawPersonasPage();
   const seq = viewSeq;
-  const pending = pendingPersonaId;
-  const manage = pendingManage;
-  pendingPersonaId = null;
-  pendingManage = false;
+  const pending = pendingPersona;
+  pendingPersona = null;
   await loadPersonas();
   loading = false;
   if (seq !== viewSeq) return;
   rosterOrder = null;
-  if (pending) await openPersona(pending, "", { manage });
+  if (pending) await openRouted(pending.id, pending);
   else drawPersonasPage();
 }
 
@@ -378,7 +377,7 @@ function iconNotice(done: string, persona: PersonaView, warning?: string): Flash
   return html`${done} ${warning} ${rowAction("Ask QM", Sparkles, ask)}`;
 }
 
-type DetailMode = "chat" | "manage";
+type DetailMode = "chat" | "manage" | "pages";
 
 function paneHost(personaId = "", mode: DetailMode = "chat"): HTMLElement | null {
   if (!appState.mainEl) return null;
@@ -405,31 +404,46 @@ function shownMode(personaId: string): DetailMode | null {
   return shown.dataset.mode === "manage" ? "manage" : "chat";
 }
 
-let pendingPersonaId: string | null = null;
-let pendingManage = false;
+interface DetailRoute {
+  sub?: string;
+  page: string | null;
+}
 
-function manageRouteActive(): boolean {
+let pendingPersona: ({ id: string } & DetailRoute) | null = null;
+let shownPages: { host: HTMLElement; view: BotPagesView } | null = null;
+
+function detailRoute(): DetailRoute {
   const route = parseDeepLink(UI_BASE, location.pathname, location.search);
-  return route.view === "personas" && route.item !== null && route.sub === "manage";
+  return {
+    sub: route.view === "personas" && route.item !== null ? route.sub : undefined,
+    page: new URLSearchParams(location.search).get("page"),
+  };
+}
+
+function openRouted(id: string, route: DetailRoute): Promise<void> {
+  if (route.sub === "pages") return openPersonaPages(id, route.page);
+  return openPersona(id, "", { manage: route.sub === "manage" });
 }
 
 export function openPersonaById(id: string): void {
-  pendingPersonaId = id;
-  pendingManage = manageRouteActive();
+  pendingPersona = { id, ...detailRoute() };
 }
 
 export function routePersonasHistory(personaId: string | null): void {
   if (appState.currentView !== "personas") return;
-  if (personaId) void openPersona(personaId, "", { manage: manageRouteActive() });
+  if (personaId) void openRouted(personaId, detailRoute());
   else drawPersonasPage();
 }
 
-function syncPersonaUrl(personaId: string | null, push = false, manage = false): void {
+function syncUrl(next: string, push: boolean): void {
   if (appState.currentView !== "personas" || navigationInFlight()) return;
-  const next = deepLinkPath(UI_BASE, "personas", null, null, personaId, manage ? "manage" : null);
   if (`${location.pathname}${location.search}` === next) return;
   if (push) history.pushState(null, "", next);
   else history.replaceState(null, "", next);
+}
+
+function syncPersonaUrl(personaId: string | null, push = false, manage = false): void {
+  syncUrl(deepLinkPath(UI_BASE, "personas", null, null, personaId, manage ? "manage" : null), push);
 }
 
 async function fetchPersona(id: string): Promise<PersonaDetail> {
@@ -516,6 +530,7 @@ async function openPersona(
           }),
         onOpenCron: openPersonaCron,
         onOpenFiles: openPersonaFiles,
+        onOpenPages: (personaId) => void openPersonaPages(personaId, null, true),
         updatePins: (personaId, pinnedSessions) => {
           setPersonaList(personasState.list.map((p) => (p.id === personaId ? { ...p, pinnedSessions } : p)));
         },
@@ -528,6 +543,32 @@ async function openPersona(
           redrawDetail = draw;
         },
       });
+  } catch (e) {
+    if (seq !== viewSeq) return;
+    notice = errMessage(e, "Couldn't open that bot.");
+    drawPersonasPage();
+  }
+}
+
+async function openPersonaPages(id: string, page: string | null, push = false): Promise<void> {
+  if (appState.currentView !== "personas") return;
+  const host = paneHost(id, "pages");
+  if (!host) return;
+  if (shownPages?.host === host) return shownPages.view.open(page);
+  const seq = ++viewSeq;
+  try {
+    const persona = personaById(id) ?? (await fetchPersona(id));
+    if (seq !== viewSeq || appState.currentView !== "personas") return;
+    const href = (slug: string | null): string =>
+      `${deepLinkPath(UI_BASE, "personas", null, null, id, "pages")}${slug ? `?page=${encodeURIComponent(slug)}` : ""}`;
+    syncUrl(href(page), push);
+    const view = showBotPages(host, persona, {
+      page,
+      href,
+      pushUrl: (slug) => syncUrl(href(slug), true),
+      onBack: () => void openPersona(id, "", { push: true, manage: false }),
+    });
+    shownPages = { host, view };
   } catch (e) {
     if (seq !== viewSeq) return;
     notice = errMessage(e, "Couldn't open that bot.");

@@ -57,6 +57,7 @@ export function registerSlackEvents(
     externalParticipantsEnabled(): Promise<boolean>;
     allowActor?: (actor: ActorAssertion) => boolean;
     personaId?: string;
+    onPersonaInvite?(channel: string, inviter: string): Promise<void>;
     siblings?(): BotIdentity[];
     denyResponder?: DenyResponder;
     chatWebUrl?: string;
@@ -387,6 +388,7 @@ export function registerSlackEvents(
       }
       if (allowActor || deps.personaId) {
         await forceDirectorySync(client);
+        if (e.channel && e.inviter) await deps.onPersonaInvite?.(e.channel, e.inviter);
         return;
       }
       await onBotJoinedChannel({

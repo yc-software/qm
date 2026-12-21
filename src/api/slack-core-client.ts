@@ -8,6 +8,8 @@ import {
   type SlackSessionStatusState,
 } from "../slack/session-status.ts";
 import { decideAppAccess } from "../slack/deploy-access.ts";
+import type { FeatureFlagStore } from "../feature-flags.ts";
+import { principalDestination } from "../reach/reach.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import type { ActorAssertion } from "../types.ts";
 import type { KeychainApprovals } from "../credentials/keychain-approval.ts";
@@ -86,6 +88,7 @@ interface DirectoryPush {
 export interface SlackCoreClient {
   privateContinuationSource?(runId: string): Promise<TurnRequest | null>;
   decideAppAccess(value: string, actor: ActorAssertion, approve: boolean): Promise<string>;
+  personaAccess(id: string, actor: ActorAssertion, action: "offer" | "request"): Promise<string | undefined>;
   keychainApprovals?: KeychainApprovals;
   taskAcknowledgements?: TaskAcknowledgements;
   sessionStatus?: SlackSessionStatus;
@@ -94,6 +97,7 @@ export interface SlackCoreClient {
   ackEmojiOverride(): Promise<string[] | null>;
   publishEmojiCatalog(emoji: Record<string, string>): Promise<void>;
   surfaceHeaderFacts(scope: ScopeId): Promise<{ agentLabel?: string; modelName: string }>;
+  shareChannel?(tenant: Tenant, principalId: string, personaId: string, channel: string): Promise<void>;
   channelHeaderPinEnabled(scope: ScopeId): Promise<boolean>;
   onScopeModelChanged(listener: (scope: ScopeId) => void): void;
   onChannelHeaderPinChanged(listener: (scope: ScopeId) => void): void;
@@ -157,6 +161,7 @@ type AckPickInput = {
 export type { SurfaceContextRequest };
 
 export interface SlackCoreClientDeps {
+  featureFlags?: FeatureFlagStore;
   shutdown?: () => AbortSignal;
   identity: IdentityService;
   keychainApprovals?: KeychainApprovals;
@@ -190,6 +195,30 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
   return {
     invitedExternal: (email) =>
       deps.identity.externalMember(email) !== undefined && deps.identity.classify(email).type === "internal",
+    async personaAccess(id, assertion, action) {
+      const { personas } = deps.app;
+      if (!personas || assertion.isBot || !(await deps.featureFlags?.enabled("bot_memory", scopeId("persona", id))))
+        return;
+      if (action === "request") await deps.identity.refresh(true);
+      const actor = deps.identity.resolve(assertion);
+      if (!deps.identity.isInternal(actor)) return;
+      const bot = await personas.get(id);
+      if (!bot) return;
+      if (action === "request" && (await personas.role(actor.id, id)))
+        return "You already have access. Send your message again.";
+      const owner =
+        (await personas.accessOwner(id)) ??
+        ((await personas.role(bot.createdBy, id)) === "owner" ? bot.createdBy : undefined);
+      if (!owner) return;
+      if (action === "offer")
+        return `Sorry, ${bot.name} isn’t shared with you. Would you like me to request access for you?`;
+      await deps.app.enqueueDelivery({
+        destination: principalDestination(owner, actor.id),
+        text: `${actor.id} is asking for access to your bot “${bot.name}”. To grant access, share it with ${actor.id} from the Bots page.`,
+        idempotencyKey: `persona-access-request:${id}:${actor.id}:${owner}:${Math.floor(Date.now() / 86_400_000)}`,
+      });
+      return "I’ve requested access from the bot’s owner.";
+    },
     decideAppAccess: (value, actor, approve) =>
       decideAppAccess(ambientTenant(), deps.app, deps.identity, value, actor, approve),
     ...(deps.keychainApprovals ? { keychainApprovals: deps.keychainApprovals } : {}),
@@ -232,6 +261,9 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       };
     },
 
+    async shareChannel(tenant, principalId, personaId, channel) {
+      await deps.app.personas?.shareChannel(tenant, principalId, personaId, channel);
+    },
     async channelHeaderPinEnabled(scope) {
       return deps.config.getChannelHeaderPinDurable(scope);
     },

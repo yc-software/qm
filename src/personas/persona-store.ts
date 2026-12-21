@@ -82,7 +82,7 @@ export interface PersonaStore {
   addChatAccess(tenant: Tenant, id: string, recipient: ScopeId, by: string): Promise<boolean>;
   replaceAccess(id: string, access: ReadonlyArray<PersonaAccessEntry>, by: string): Promise<void>;
   pinnedIn(scopes: readonly ScopeId[]): Promise<Map<ScopeId, string>>;
-  sharedGrantees(tenant: Tenant, id?: string): Promise<ScopeId[]>;
+  sharedGrantees(tenant: Tenant, id?: string): Promise<{ scopes: ScopeId[]; roster: Map<string, string[]> }>;
   roles(grantees: readonly ScopeId[], id?: string): Promise<Map<string, PersonaRole>>;
   listFor(grantees: readonly ScopeId[]): Promise<Array<Persona & { role: PersonaRole }>>;
   summariesFor(tenant: Tenant, grantees: readonly ScopeId[]): Promise<PersonaSummary[]>;
@@ -99,7 +99,7 @@ export interface PersonaStore {
 }
 
 const USE_ROLE_LIST = PERSONA_ROLES.map((role) => `'${role}'`).join(", ");
-const USE_ROLES = `role IN (${USE_ROLE_LIST})`;
+const USE_ROLES = `role IN (${USE_ROLE_LIST}) AND NOT roster_bound`;
 const BEST_ROLE = `(ARRAY[${USE_ROLE_LIST}])[MAX(array_position(ARRAY[${USE_ROLE_LIST}], role))]`;
 
 const PERSONA_SELECT = `SELECT p.*, u.primary_alias AS created_by_alias,
@@ -175,7 +175,8 @@ async function upsertAccessRows(
      SELECT $1, s, r, p, $5
      FROM UNNEST($2::text[], $3::text[], $4::boolean[]) AS t(s, r, p)
      ON CONFLICT (tenant_id, persona_id, grantee_scope_id) DO UPDATE
-       SET role = EXCLUDED.role, pinned = EXCLUDED.pinned, granted_by = EXCLUDED.granted_by, granted_at = now()
+       SET role = EXCLUDED.role, pinned = EXCLUDED.pinned, roster_bound = false, granted_by = EXCLUDED.granted_by,
+         granted_at = now()
        WHERE (persona_access.role, persona_access.pinned) IS DISTINCT FROM (EXCLUDED.role, EXCLUDED.pinned)`,
     [
       personaId,
@@ -312,11 +313,11 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
       return pg.forTenant(tenant).transaction(async (db) => {
         const user = await ensureUserIn(db, foldPrincipalId(by));
         const { rowCount } = await db.query(
-          `WITH recipient AS (SELECT id FROM personas WHERE tenant_id = $4 AND id = $5 FOR KEY SHARE),
-           grant_chat AS (INSERT INTO persona_access (persona_id, grantee_scope_id, role, granted_by)
-             SELECT $1, $2, 'read', $3 FROM recipient ON CONFLICT DO NOTHING)
-           SELECT id FROM recipient`,
-          [id, recipient, user, tenant.id, recipient.slice("persona:".length)],
+          `WITH required_bot AS (SELECT id FROM personas WHERE tenant_id = $4 AND id = $5 FOR KEY SHARE),
+           grant_chat AS (INSERT INTO persona_access (persona_id, grantee_scope_id, role, roster_bound, granted_by)
+             SELECT $1, $2, 'read', starts_with($2, 'channel:'), $3 FROM required_bot ON CONFLICT DO NOTHING)
+           SELECT id FROM required_bot`,
+          [id, recipient, user, tenant.id, recipient.startsWith("channel:") ? id : recipient.slice("persona:".length)],
         );
         return rowCount === 1;
       });
@@ -348,12 +349,22 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
     },
     async sharedGrantees(tenant, id) {
       const rows = await pg.forTenant(tenant).q(
-        `SELECT DISTINCT grantee_scope_id FROM persona_access
-          WHERE tenant_id = $1 AND ($2::text IS NULL OR persona_id = $2) AND ${USE_ROLES}
+        `SELECT persona_id, grantee_scope_id, roster_bound FROM persona_access
+          WHERE tenant_id = $1 AND ($2::text IS NULL OR persona_id = $2) AND role IN (${USE_ROLE_LIST})
             AND (starts_with(grantee_scope_id, 'channel:') OR starts_with(grantee_scope_id, 'group:'))`,
         [tenant.id, id ?? null],
       );
-      return rows.map((r) => r.grantee_scope_id as ScopeId);
+      const scopes = new Set<ScopeId>();
+      const roster = new Map<string, string[]>();
+      for (const r of rows) {
+        const scope = r.grantee_scope_id as ScopeId;
+        if (!r.roster_bound) scopes.add(scope);
+        else {
+          const personaId = r.persona_id as string;
+          roster.set(personaId, [...(roster.get(personaId) ?? []), scope.slice("channel:".length)]);
+        }
+      }
+      return { scopes: [...scopes], roster };
     },
     async roles(grantees, id) {
       const rows = await q(
