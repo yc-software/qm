@@ -71,14 +71,19 @@ export function createManagedSlack(opts: {
         connected: data.connected as boolean,
       };
     },
-    async start(step: "setup" | "install" = "install", origin?: string): Promise<{ url: string }> {
+    async start(step: "setup" | "install" = "install", origin?: string, returnTo?: string): Promise<{ url: string }> {
       const token = credential();
       if (!(await opts.store.enableManaged()))
         throw new SlackInstallStartError("Disconnect your own Slack app before installing the managed app.");
       const response = await (opts.fetchImpl ?? fetch)(new URL("/install/start", serviceUrl), {
         method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ step, tenant: boundTenant(), ...(origin ? { origin } : {}) }),
+        body: JSON.stringify({
+          step,
+          tenant: boundTenant(),
+          ...(origin ? { origin } : {}),
+          ...(returnTo ? { returnTo } : {}),
+        }),
         signal: AbortSignal.timeout(10_000),
         redirect: "error",
       });
