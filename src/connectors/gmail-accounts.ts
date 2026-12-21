@@ -55,14 +55,12 @@ export function gmailAccounts(
           return null;
         }
       }
+      const direct = mailboxAccounts.map((type) => probe(type));
       const connected = await apps(tenant, owner, "gmail").catch((error) => {
         failed(error);
         return [];
       });
-      const results = await Promise.all([
-        ...mailboxAccounts.map((type) => probe(type)),
-        ...connected.map((a) => probe(a.accountId, a.request)),
-      ]);
+      const results = await Promise.all([...direct, ...connected.map((a) => probe(a.accountId, a.request))]);
       return { accounts: results.filter((a) => a !== null), errors };
     },
   };
