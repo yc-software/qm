@@ -1,4 +1,3 @@
-import { approvedReplays } from "../contract.ts";
 import { isAccountId, activeOwnedAccount, request } from "./composio.ts";
 import type { ApiCtx } from "./route.ts";
 
@@ -15,16 +14,17 @@ export async function gmailReplacementFailure(
   if (!isAccountId(replacementId) || replacementId === original.id)
     return { reason: "replacement_id_required", message: "Refresh the app before disconnecting Gmail." };
   const pending = await ctx.deps.composioReturns.get(reconnectKey(original));
-  const current = pending && pending.expiresAt > Date.now() ? pending.replacementId : undefined;
-  if (current !== replacementId && (current || !approvedReplays.has(ctx.req)))
+  if (pending?.replacementId !== replacementId)
     return {
       reason: "replacement_not_pending",
+      reconnect: true,
       message: "Start a new Gmail reconnect. This request is no longer current.",
     };
   const replacement = await activeOwnedAccount(ctx, access, replacementId);
   if (replacement?.toolkit !== "gmail")
     return {
       reason: "replacement_unavailable",
+      reconnect: true,
       message: "The new Gmail connection is unavailable. Reconnect and try again.",
     };
   const read = async (account: Record<string, unknown>, endpoint: string) => {
@@ -53,6 +53,7 @@ export async function gmailReplacementFailure(
   if (originalId !== newId)
     return {
       reason: "identity_mismatch",
+      reconnect: true,
       message: "Both connections were kept. Reconnect with the same Google account.",
     };
   const inbox = await read(
@@ -68,6 +69,7 @@ export async function gmailReplacementFailure(
     return {
       reason: "inbox_unavailable",
       status: Number(inbox.status),
+      reconnect: insufficient,
       message: insufficient
         ? "Both connections were kept. Reconnect and allow Gmail inbox access."
         : "Could not check the new Gmail inbox. Both connections were kept. Try again.",

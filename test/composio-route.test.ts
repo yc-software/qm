@@ -1719,6 +1719,7 @@ test("Gmail reconnects verify identity and inbox access before approval and remo
   const started = await f.invoke("/v1/composio/authorize", body, null, privateCap);
   assert.equal(started.data.accountId, "ca_new");
   assert.equal(started.data.replaces, old.id);
+  await f.deps.composioReturns!.deleteBefore("expiresAt", Date.now() + 3600000);
   const path = "/v1/composio/disconnect";
   const retire = { accountId: old.id, replacementId: current.id };
   const disconnect = (body: object, approved?: string) => f.invoke(path, body, null, privateCap, false, approved);
@@ -1726,7 +1727,7 @@ test("Gmail reconnects verify identity and inbox access before approval and remo
   const read = { status: 200, data: { resultSizeEstimate: 0 } };
   f.replies.push(old, old, old, current, identity, { status: 200, data: { id: "other" } });
   assert.equal((await disconnect({ accountId: old.id })).status, 409);
-  assert.equal((await disconnect({ ...retire, replacementId: "ca_unrelated" })).status, 409);
+  assert.equal((await disconnect({ ...retire, replacementId: "ca_unrelated" })).data.reconnect, true);
   assert.equal((await disconnect(retire)).status, 409);
   f.replies.push(old, current, identity, { status: 200, data: {} });
   assert.equal((await disconnect(retire)).data.reason, "identity_unavailable");
@@ -1752,16 +1753,19 @@ test("Gmail reconnects verify identity and inbox access before approval and remo
   const denied = await f.invoke(path, retire);
   assert.equal(denied.data.reason, "inbox_unavailable");
   assert.equal(denied.data.status, 403);
+  assert.equal(denied.data.reconnect, false);
   assert.ok(denied.data.message.includes("Try again"));
   f.replies.push(old, current, identity, identity, {
     status: 403,
     data: { error: { details: [{ reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT" }] } },
   });
-  assert.ok((await f.invoke(path, retire)).data.message.includes("allow Gmail inbox access"));
+  const insufficient = await f.invoke(path, retire);
+  assert.equal(insufficient.data.reconnect, true);
+  assert.ok(insufficient.data.message.includes("allow Gmail inbox access"));
   f.replies.push(old);
   assert.equal((await disconnect({ accountId: old.id, replacementId: null })).status, 202);
   f.replies.push(old, current, identity, identity, read, {});
-  await f.deps.composioReturns!.deleteBefore("expiresAt", Date.now() + 3600000);
   assert.equal((await disconnect(retire, approved)).status, 200);
   assert.equal(f.calls.at(-1)?.init?.method, "DELETE");
+  assert.equal((await f.deps.composioReturns!.entries()).length, 0);
 });

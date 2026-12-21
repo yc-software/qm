@@ -313,7 +313,7 @@ export class OnboardingWelcome extends LitElement {
         const failure = await response.json().catch(() => null);
         if (failure?.error === "gmail_replacement_unverified") {
           this.connectionError = failure.message ?? "Could not verify the switch. Both connections are still listed.";
-          if (failure.reason === "replacement_not_pending" || failure.reason === "identity_mismatch") return "restart";
+          if (failure.reconnect) return "restart";
           return "unverified";
         }
       }

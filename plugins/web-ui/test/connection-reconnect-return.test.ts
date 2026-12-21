@@ -23,7 +23,8 @@ test("a verified reconnect removes the replaced connection, and lists both when 
         return Response.json(
           {
             error: "gmail_replacement_unverified",
-            message: "Both connections were kept. Reconnect and allow Gmail inbox access.",
+            message: "Could not check the new Gmail inbox. Both connections were kept. Try again.",
+            reconnect: false,
           },
           { status: 409 },
         );
@@ -31,8 +32,9 @@ test("a verified reconnect removes the replaced connection, and lists both when 
         return Response.json(
           {
             error: "gmail_replacement_unverified",
-            reason: "replacement_not_pending",
-            message: "Start a new Gmail reconnect.",
+            reason: "inbox_unavailable",
+            message: "Both connections were kept. Reconnect and allow Gmail inbox access.",
+            reconnect: true,
           },
           { status: 409 },
         );
@@ -48,13 +50,12 @@ test("a verified reconnect removes the replaced connection, and lists both when 
     await settle(() => rows().length === 2);
     assert.ok(status()?.includes("Could not confirm"));
     widget.querySelector<HTMLButtonElement>('[aria-label="Check Gmail again"]')!.click();
-    await settle(() => status()?.includes("allow Gmail inbox access") === true);
-    assert.equal(status(), "Both connections were kept. Reconnect and allow Gmail inbox access.");
+    await settle(() => status()?.includes("Try again.") === true);
     assert.match(rows()[0]!.textContent ?? "", /Gmail\s*Needs new permissions/);
     assert.equal(widget.querySelector(".connection-card > .connection-card-actions .kc-text-action"), null);
     items[0]!.missingScopes = [];
     widget.querySelector<HTMLButtonElement>('[aria-label="Check Gmail again"]')!.click();
-    await settle(() => status() === "Start a new Gmail reconnect.");
+    await settle(() => status() === "Both connections were kept. Reconnect and allow Gmail inbox access.");
     assert.equal(widget.querySelector('[aria-label="Check Gmail again"]'), null);
     assert.match(rows()[0]!.textContent ?? "", /Reconnect/);
     window.confirm = () => true;

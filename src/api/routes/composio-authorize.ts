@@ -106,11 +106,10 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
       ...(callbackUrl ? { callback_url: callbackUrl } : {}),
     });
     if (!isAccountId(link.connected_account_id)) throw new Error("Invalid account");
-    const expiresAt = Date.now() + 20 * 60_000;
     await ctx.deps.composioReturns.put(`${userId}:${link.connected_account_id}`, {
       url: typeof callbackUrl === "string" ? callbackUrl : null,
       toolkit,
-      expiresAt,
+      expiresAt: Date.now() + 20 * 60_000,
       ...(!linkSlack && typeof body.replaces !== "string"
         ? {
             wake: {
@@ -135,7 +134,6 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
       await ctx.deps.composioReturns.put(reconnectKey(original.account), {
         toolkit,
         url: null,
-        expiresAt,
         replacementId: link.connected_account_id,
       });
     audit(ctx, {
