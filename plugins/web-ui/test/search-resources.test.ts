@@ -43,7 +43,7 @@ test("compact server results link to each resource without downloading lists", (
       "/chat/apps/app1",
       "/chat/contexts?scope=group%3Ateam",
       "/chat/webhooks/hook1",
-      "/chat/memory?fact=7",
+      "/chat/memory/7",
     ],
   );
   assert.deepEqual(result.failed, ["Crons"]);

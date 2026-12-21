@@ -555,8 +555,9 @@ export function createSessionMethods(
     botActor: boolean | undefined,
     room?: SessionSearchRoom,
     shared = false,
+    signal?: AbortSignal,
   ): Promise<SessionSearchHit[]> => {
-    const matches = await deps.sessions.searchSessionTitles(principalId, query, capped, botActor, room, shared);
+    const matches = await deps.sessions.searchSessionTitles(principalId, query, capped, botActor, room, shared, signal);
     if (!matches.length) return [];
     const allowed = await managedGroupMemberships(
       matches.map((s) => s.scopeId),
@@ -1172,18 +1173,18 @@ export function createSessionMethods(
       query,
       {
         limit = SEARCH_HIT_LIMIT,
-        offset = 0,
         titlesOnly = false,
         room,
         shared = false,
+        signal,
       }: Parameters<App["searchSessions"]>[2] = {},
     ) {
       const principalId = viewer.actorId;
       const capped = Math.max(1, Math.min(Math.floor(limit), 100));
-      if (titlesOnly) return titleSearchHits(principalId, query, capped, viewer.botActor, room, shared);
+      if (titlesOnly) return titleSearchHits(principalId, query, capped, viewer.botActor, room, shared, signal);
       const [hits, titleHits] = await Promise.all([
-        deps.sessions.searchEntries(principalId, query, capped, viewer.botActor, room, shared, offset),
-        offset > 0 ? [] : titleSearchHits(principalId, query, capped, viewer.botActor, room, shared),
+        deps.sessions.searchEntries(principalId, query, capped, viewer.botActor, room, shared, signal),
+        titleSearchHits(principalId, query, capped, viewer.botActor, room, shared, signal),
       ]);
       const allowed = await managedGroupMemberships(
         hits.map((hit) => hit.scopeId),
@@ -1212,7 +1213,7 @@ export function createSessionMethods(
       const bySession = Map.groupBy(entryHits, (hit) => hit.sessionId);
       const ranked = titleHits.flatMap((hit) => bySession.get(hit.sessionId) ?? [hit]);
       const rest = entryHits.filter((hit) => !titleHits.some((t) => t.sessionId === hit.sessionId));
-      return [...ranked, ...rest];
+      return [...ranked, ...rest].slice(0, capped);
     },
 
     async sessionBackground(sessionId, viewer) {

@@ -32,11 +32,10 @@ function conversationBackend(
     createIntersectionBackend({
       name: "conversations",
       key: (hit) => hit.id,
-      searchForPrincipal: async (principal, { query, limit, offset, botActor, principals }) =>
+      searchForPrincipal: async (principal, { query, limit, botActor, principals }) =>
         (
           await app.searchSessions({ actorId: principal.id, botActor }, query, {
             limit,
-            offset,
             room,
             shared: principals.length > 1 || room !== undefined,
           })

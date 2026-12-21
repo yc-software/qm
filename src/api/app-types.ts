@@ -461,7 +461,7 @@ export interface App {
   searchSessions(
     viewer: Pick<CapabilityClaims, "actorId" | "botActor">,
     query: string,
-    opts?: { limit?: number; offset?: number; titlesOnly?: boolean; room?: SessionSearchRoom; shared?: boolean },
+    opts?: { limit?: number; titlesOnly?: boolean; room?: SessionSearchRoom; shared?: boolean; signal?: AbortSignal },
   ): Promise<SessionSearchHit[]>;
   search: CoreSearch["search"];
   sessionBackground(sessionId: string, viewer: string): Promise<SessionBackgroundView | null>;

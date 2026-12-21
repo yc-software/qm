@@ -1,6 +1,6 @@
 import { likeContains } from "../persistence/like.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
-import { personalScope, type ScopeId, type Session } from "../types.ts";
+import { personalScope, type ScopeId } from "../types.ts";
 import type { EntrySearchHit, SessionSearchRoom, SessionStore } from "./session-store.ts";
 import { tsPhraseQuery, tsPrefixQuery } from "./entry-search.ts";
 import { msOf, SEARCHABLE_ITEM, searchTypeExpr, TENANT, USER_KINDS } from "./items.ts";
@@ -28,7 +28,7 @@ const rankedEntries = (visibleChats: string): string => `
   page AS (
     SELECT p.session_id, p.seq, p.score / p.place AS rank, p.chat_matches FROM placed p
      ORDER BY p.score / p.place DESC, p.session_id, p.seq DESC
-     LIMIT $4 OFFSET $5)
+     LIMIT $4)
   SELECT page.session_id, page.seq, page.rank, page.chat_matches, ${searchTypeExpr("i")} AS type,
          CASE WHEN i.kind IN ${USER_KINDS} AND jsonb_typeof(i.body -> 'name') = 'string' THEN i.body ->> 'name' END AS author,
          i.text, ${msOf("i.created_at")} AS created_at, v.scope_id, v.title, v.channel_name, v.surface, v.archived
@@ -74,7 +74,7 @@ function toHits(rows: Row[]): EntrySearchHit[] {
 
 export function createSessionSearch(q: PgPool["q"]): Pick<SessionStore, "searchSessionTitles" | "searchEntries"> {
   return {
-    async searchSessionTitles(principalId, query, limit = 20, botActor, room, shared = false): Promise<Session[]> {
+    async searchSessionTitles(principalId, query, limit = 20, botActor, room, shared = false, signal) {
       const needle = query.trim();
       if (needle.length < 2) return [];
       const filter = roomFilter(room);
@@ -94,16 +94,16 @@ export function createSessionSearch(q: PgPool["q"]): Pick<SessionStore, "searchS
           `$${args.length}`,
         ) + " ORDER BY COALESCE(s.last_activity, s.created_at) DESC, s.id LIMIT $3",
         args,
-        { timeoutMs: SEARCH_TIMEOUT_MS },
+        { timeoutMs: SEARCH_TIMEOUT_MS, ...(signal ? { signal } : {}) },
       );
       return rows.map((row) => rowToParticipantSession(sharedTitle ? { ...row, p_title: null } : row));
     },
 
-    async searchEntries(principalId, query, limit = 40, botActor, room, shared = false, offset = 0) {
+    async searchEntries(principalId, query, limit = 40, botActor, room, shared = false, signal) {
       const ts = tsPrefixQuery(query);
       const phrase = tsPhraseQuery(query);
       if (!ts || !phrase) return [];
-      const filter = roomFilter(room, 6);
+      const filter = roomFilter(room, 5);
       const title = sessionTitleExpr(shared || room !== undefined);
       const rows = await q(
         rankedEntries(
@@ -112,15 +112,8 @@ export function createSessionSearch(q: PgPool["q"]): Pick<SessionStore, "searchS
              JOIN sessions s ON s.tenant_id = p.tenant_id AND s.id = p.session_id AND ${OWN_CHAT("s")}${BOT_VISIBLE(botActor)}
             WHERE p.tenant_id = ${TENANT} AND p.principal_id = ANY($1::text[]) AND ${preferredParticipant("p", "$1")}${filter.sql}`,
         ),
-        [
-          rosterIds(principalId),
-          ts,
-          phrase,
-          Math.max(1, Math.floor(limit)),
-          Math.max(0, Math.floor(offset)),
-          ...filter.args,
-        ],
-        { timeoutMs: SEARCH_TIMEOUT_MS, jit: false },
+        [rosterIds(principalId), ts, phrase, Math.max(1, Math.floor(limit)), ...filter.args],
+        { timeoutMs: SEARCH_TIMEOUT_MS, jit: false, ...(signal ? { signal } : {}) },
       );
       return toHits(rows);
     },

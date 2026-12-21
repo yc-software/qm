@@ -132,7 +132,7 @@ import {
   routeKeychainHistory,
 } from "./keychain";
 import { openAppById, renderApps } from "./apps-page";
-import { renderMemory, resetMemoryState } from "./memory";
+import { linkedMemoryFact, renderMemory, resetMemoryState } from "./memory";
 import { openPinnedApp, pinnedAppTarget, renderPinnedApp } from "./pinned-app";
 import { onPinsChange, pinDropHandlers, pinnedRows, pinsState, refreshPins } from "./app-pins";
 import { renderInbox, resetActiveInboxItem, resetInboxState, routeInboxHistory } from "./inbox";
@@ -222,6 +222,7 @@ const adminHomeUrl = (): string => (can("admin") ? ADMIN_HOME_URL : `${UI_BASE}/
 function viewUrlItem(): string | null {
   if (appState.currentView === "app") return pinnedAppTarget();
   if (appState.currentView === "files") return linkedFileShown();
+  if (appState.currentView === "memory") return linkedMemoryFact();
   return null;
 }
 

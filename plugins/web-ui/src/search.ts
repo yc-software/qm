@@ -325,8 +325,8 @@ function onQueryInput(e: InputEvent): void {
   settlePreview();
 }
 
-function searchPath(q: string, offset = 0): string {
-  return `/api/search?q=${encodeURIComponent(q)}&limit=${PAGE_SIZE}${offset ? `&offset=${offset}` : ""}`;
+function searchPath(q: string, limit = PAGE_SIZE): string {
+  return `/api/search?q=${encodeURIComponent(q)}&limit=${limit}`;
 }
 
 async function runSearch(q: string): Promise<void> {
@@ -344,14 +344,13 @@ async function runChatSearch(
   ctl: AbortController,
   seq: number,
   complete: boolean,
-  append = false,
+  limit = PAGE_SIZE,
 ): Promise<void> {
   try {
     const r = await api<{ hits: ChatSearchHit[] }>(path, { signal: ctl.signal });
     if (seq !== fetchSeq || !searchState.open || (!complete && !searchState.loading)) return;
-    const hits = r.hits ?? [];
-    searchState.hits = append ? [...searchState.hits, ...messageHits(hits)] : hits;
-    if (complete) searchState.morePages = messageHits(hits).length >= PAGE_SIZE;
+    searchState.hits = r.hits ?? [];
+    if (complete) searchState.morePages = searchState.hits.length >= limit;
     searchState.failed = false;
   } catch (e) {
     if (seq !== fetchSeq || ctl.signal.aborted) return;
@@ -363,18 +362,14 @@ async function runChatSearch(
   settlePreview();
 }
 
-function messageHits(hits: ChatSearchHit[]): ChatSearchHit[] {
-  return hits.filter((hit) => hit.entryType !== "title");
-}
-
 function loadNextPage(): void {
   const ctl = new AbortController();
   inflight = ctl;
   searchState.morePages = false;
   searchState.loading = true;
   draw();
-  const offset = messageHits(searchState.hits).length;
-  void runChatSearch(searchPath(searchState.query.trim(), offset), ctl, fetchSeq, true, true);
+  const limit = searchState.hits.length + PAGE_SIZE;
+  void runChatSearch(searchPath(searchState.query.trim(), limit), ctl, fetchSeq, true, limit);
 }
 
 async function runResourceSearch(q: string, ctl: AbortController, seq: number): Promise<void> {

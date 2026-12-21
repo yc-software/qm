@@ -600,7 +600,7 @@ export interface SessionStore {
     botActor?: boolean,
     room?: SessionSearchRoom,
     shared?: boolean,
-    offset?: number,
+    signal?: AbortSignal,
   ): Promise<EntrySearchHit[]>;
 
   searchSessionTitles(
@@ -610,6 +610,7 @@ export interface SessionStore {
     botActor?: boolean,
     room?: SessionSearchRoom,
     shared?: boolean,
+    signal?: AbortSignal,
   ): Promise<Session[]>;
 
   countSessions(): Promise<number>;

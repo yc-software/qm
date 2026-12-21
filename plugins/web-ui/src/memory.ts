@@ -4,6 +4,7 @@ import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
 import { appState, replacePanePreservingFocus } from "./shell";
+import { parseDeepLink, UI_BASE } from "./deep-link";
 import { tip } from "./tooltip";
 
 interface Fact {
@@ -17,6 +18,11 @@ let notice = "";
 let busy = false;
 let search = "";
 let editing: { id: string; text: string } | null = null;
+
+export function linkedMemoryFact(): string | null {
+  const linked = parseDeepLink(UI_BASE, location.pathname, location.search);
+  return linked.view === "memory" ? linked.item : null;
+}
 
 export function resetMemoryState(): void {
   facts = [];
@@ -151,7 +157,7 @@ export async function renderMemory(): Promise<void> {
   if (editing) return void drawMemory();
   const seq = appState.viewRenderSeq;
   notice = "";
-  const linked = new URLSearchParams(location.search).get("fact");
+  const linked = linkedMemoryFact();
   drawMemory(true);
   try {
     const r = await api<{ facts?: Fact[] }>("/api/memory");

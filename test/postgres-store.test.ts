@@ -2060,11 +2060,10 @@ test("pg search: globally limits indexed hits across sessions", { skip }, async 
       expected.slice(0, limit),
     );
   }
-  const page = await store.searchEntries("ULIMITSEARCH", "doc lim", 5, undefined, undefined, false, 5);
-  assert.deepEqual(
-    page.map(({ sessionId, seq }) => ({ sessionId, seq })),
-    expected.slice(5, 10),
-    "each chat's best match leads, and every match is reachable by paging",
+  await assert.rejects(
+    store.searchEntries("ULIMITSEARCH", "doc lim", 5, undefined, undefined, false, AbortSignal.abort()),
+    { name: "AbortError" },
+    "a superseded search stops instead of finishing on the server",
   );
   await raw.query("ANALYZE items");
   assert.deepEqual(

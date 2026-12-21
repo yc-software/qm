@@ -5,7 +5,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildApp } from "./support/build-app.ts";
+import type { AddressInfo } from "node:net";
+import { createInsecureTestServer } from "../src/api/server.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import type { SessionStore } from "../src/sessions/session-store.ts";
 import { scopeId } from "../src/types.ts";
@@ -144,6 +146,7 @@ test("app.searchSessions ranks title-matching chats first by recency, then messa
       [message, "user"],
     ],
   );
+  assert.equal((await app.searchSessions({ actorId: "U1" }, "lighthouse", { limit: 2 })).length, 2);
   const titles = await app.searchSessions({ actorId: "U1" }, "lighthouse", { titlesOnly: true });
   assert.deepEqual(
     titles.map((h) => h.sessionId),
@@ -163,4 +166,30 @@ test("session store: message search still reaches chats beyond the recent window
     hits.map((h) => h.sessionId),
     [old],
   );
+});
+
+test("a search the browser abandons is cancelled on the server", async () => {
+  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "search-")) }));
+  const signals: AbortSignal[] = [];
+  built.sessions.searchEntries = (...args) =>
+    new Promise((_, reject) => {
+      const signal = args[6]!;
+      signals.push(signal);
+      signal.addEventListener("abort", () => reject(signal.reason as Error));
+    });
+  const server = createInsecureTestServer(built.app, testCore(built));
+  server.listen(0);
+  const client = new AbortController();
+  const port = (server.address() as AddressInfo).port;
+  const request = fetch(`http://localhost:${port}/v1/sessions/search?principalId=U1&q=zanzibar`, {
+    signal: client.signal,
+  });
+  try {
+    while (!signals.length) await new Promise((resolve) => setTimeout(resolve, 5));
+    client.abort();
+    await assert.rejects(request);
+    while (!signals[0]!.aborted) await new Promise((resolve) => setTimeout(resolve, 5));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

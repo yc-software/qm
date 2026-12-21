@@ -3,7 +3,7 @@ import type { Principal } from "../types.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 
 const SEARCH_DEFAULT_LIMIT = 20;
-const SEARCH_MAX_LIMIT = 100;
+export const SEARCH_MAX_LIMIT = 100;
 type SearchHitType = "message" | "conversation" | "file" | "page" | "external";
 export interface BackendSearchHit {
   id: string;
@@ -22,7 +22,6 @@ export interface SearchRequest {
   query: string;
   principals: readonly Principal[];
   limit: number;
-  offset?: number;
   botActor?: boolean;
   ownScopeBotWork?: boolean;
   capability?: CapabilityClaims;
@@ -33,7 +32,7 @@ export interface SearchBackend {
 }
 export interface CoreSearch {
   search(
-    input: Omit<SearchRequest, "limit"> & { limit?: number },
+    input: Omit<SearchRequest, "limit"> & { limit?: number; offset?: number },
   ): Promise<{ hits: SearchHit[]; failedBackends: string[] }>;
 }
 function canonicalPrincipals(principals: readonly Principal[]): Principal[] {
@@ -66,9 +65,11 @@ export function createCoreSearch(
       const principals = canonicalPrincipals(input.principals);
       if (!query || !principals.length || principals.some((p) => p.type !== "internal"))
         return { hits: [], failedBackends: [] };
-      const limit = searchLimit(input.limit);
+      const { offset: rawOffset, ...request } = input;
+      const offset = Math.max(0, Math.floor(rawOffset ?? 0)) || 0;
+      const limit = offset + searchLimit(input.limit);
       const settled = await Promise.allSettled(
-        backends.map((backend) => backend.search({ ...input, query, principals, limit })),
+        backends.map((backend) => backend.search({ ...request, query, principals, limit })),
       );
       const hits: SearchHit[] = [];
       const failedBackends: string[] = [];
@@ -82,7 +83,7 @@ export function createCoreSearch(
         for (const hit of result.value.slice(0, limit)) hits.push({ ...hit, backend: backend.name });
       }
       hits.sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || (b.createdAt ?? 0) - (a.createdAt ?? 0));
-      return { hits: hits.slice(0, limit), failedBackends };
+      return { hits: hits.slice(offset, limit), failedBackends };
     },
   };
 }

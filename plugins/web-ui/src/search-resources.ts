@@ -30,7 +30,6 @@ const kinds: Record<string, { group: string; glyph: IconNode }> = {
 
 function hitPath(base: string, hit: ResourceSearchResponse["hits"][number]): string {
   if (hit.kind === "contexts") return deepLinkPath(base, "contexts", null, hit.id);
-  if (hit.kind === "memory") return `${deepLinkPath(base, "memory", null)}?fact=${encodeURIComponent(hit.id)}`;
   return deepLinkPath(base, hit.kind, null, null, hit.id);
 }
 

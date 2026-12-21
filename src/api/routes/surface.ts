@@ -755,11 +755,20 @@ async function searchSessions(ctx: ApiCtx): Promise<void> {
   if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
   const query = url.searchParams.get("q") ?? "";
   const limit = Math.max(0, Number(url.searchParams.get("limit"))) || undefined;
-  const offset = Math.max(0, Number(url.searchParams.get("offset"))) || undefined;
   const titlesOnly = url.searchParams.get("titles") === "1";
-  return sendJson(res, 200, {
-    hits: await app.searchSessions({ actorId: principalId }, query, { limit, offset, titlesOnly }),
-  });
+  const gone = new AbortController();
+  const disconnect = () => {
+    if (!res.writableEnded) gone.abort();
+  };
+  res.once("close", disconnect);
+  try {
+    const hits = await app.searchSessions({ actorId: principalId }, query, { limit, titlesOnly, signal: gone.signal });
+    return sendJson(res, 200, { hits });
+  } catch (error) {
+    if (!gone.signal.aborted) throw error;
+  } finally {
+    res.off("close", disconnect);
+  }
 }
 
 async function listContexts(ctx: ApiCtx): Promise<void> {
