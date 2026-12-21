@@ -180,6 +180,22 @@ export interface ServiceCredentialInput {
   updatedBy?: string;
 }
 
+export const SERVICE_CREDENTIAL_SECRET_REQUIRED =
+  "Enter the secret again to change the host, delivery mode, environment variable, authentication header or scheme.";
+
+export function sameServiceCredentialDestination(
+  prior: PublicServiceCredential,
+  next: ServiceCredentialInput,
+): boolean {
+  return (
+    prior.host === next.host &&
+    prior.delivery === (next.delivery ?? "broker") &&
+    prior.envKey === next.envKey &&
+    prior.injection?.header === next.injection?.header &&
+    prior.injection?.scheme === next.injection?.scheme
+  );
+}
+
 export interface PublicServiceCredential {
   slug: string;
   name: string;
@@ -788,6 +804,13 @@ export function createKeychain(deps: {
   ): KeychainCredential {
     checkServiceCredentialInput(input);
     const trimmedSecret = input.secret?.trim();
+    if (
+      prior?.secretEnc &&
+      !(trimmedSecret && sealedSecret) &&
+      !sameServiceCredentialDestination(brokerToPublic(prior), input)
+    ) {
+      throw new Error(SERVICE_CREDENTIAL_SECRET_REQUIRED);
+    }
     const t = Math.max(now(), (prior?.updatedAt ?? 0) + 1);
     const delivery = input.delivery ?? "broker";
     return {

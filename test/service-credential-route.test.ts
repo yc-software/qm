@@ -297,6 +297,9 @@ test("partial credential updates preserve capability lists while explicit empty 
     assert.deepEqual(loaded.allowedMethods, ["POST"]);
     assert.deepEqual(loaded.allowedPathPrefixes, ["/v1/"]);
     assert.deepEqual(loaded.injection, { header: "X-Key", scheme: "Token", actor: true });
+    const edit = { slug: "k", name: "K", host: "h.example", expectedUpdatedAt: loaded.updatedAt };
+    assert.equal((await putCred(srv.base, { ...edit, injection: {}, secret: " " })).status, 400);
+    assert.equal((await putCred(srv.base, { ...edit, host: "new.example" })).status, 400);
     assert.equal(loaded.enabled, true);
 
     assert.equal(
@@ -306,6 +309,7 @@ test("partial credential updates preserve capability lists while explicit empty 
           name: "Renamed",
           host: "h.example",
           injection: {},
+          secret: "replacement",
           allowedMethods: [],
           allowedPathPrefixes: [],
           enabled: false,
@@ -440,13 +444,15 @@ test("a partial ACL failure rolls a credential edit and its grants back to the v
     const edit = await putCred(srv.base, {
       slug: "k",
       name: "Changed",
-      host: "h.example",
+      host: "changed.example",
+      secret: "replacement",
       grantees: [personalScope("alice")],
       expectedUpdatedAt: before.updatedAt,
     });
     assert.equal(edit.status, 500);
     assert.match(await edit.text(), /previous credential and grants were restored/);
     const after = (await getCfg(srv.base)).serviceCredentials[0]!;
+    assert.equal(after.host, "h.example");
     assert.equal(after.name, "K");
     assert.deepEqual(after.grantees, ["org:default-org"]);
     assert.deepEqual(await srv.built.acl.grantsFor(tenant, "org:default-org", "service-cred:k"), grantsBefore);
@@ -483,6 +489,7 @@ test("credential rollback preserves a concurrent credential update", async () =>
           slug: "k",
           name: "Concurrent",
           host: "concurrent.example",
+          secret: "concurrent",
           updatedBy: "concurrent-governor",
         },
         current.updatedAt,
@@ -501,7 +508,10 @@ test("credential rollback preserves a concurrent credential update", async () =>
     const after = (await getCfg(srv.base)).serviceCredentials[0]!;
     assert.equal(after.name, "Concurrent");
     assert.equal(after.host, "concurrent.example");
-    assert.equal((await srv.built.serviceCreds.getServiceCredentialSecret("org:default-org", "k"))?.secret, "s");
+    assert.equal(
+      (await srv.built.serviceCreds.getServiceCredentialSecret("org:default-org", "k"))?.secret,
+      "concurrent",
+    );
   } finally {
     await srv.close();
   }
@@ -533,6 +543,7 @@ test("failed credential creation does not delete a concurrent update of the new 
             slug: "new",
             name: "Concurrent",
             host: "concurrent.example",
+            secret: "concurrent",
             updatedBy: "concurrent-governor",
           },
           created.updatedAt,

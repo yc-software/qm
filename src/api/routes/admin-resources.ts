@@ -28,6 +28,8 @@ import { isDeploymentDefault } from "../../credentials/deployment-credentials.ts
 import {
   isValidCredentialSlug,
   isValidServiceCredentialEnvKey,
+  sameServiceCredentialDestination,
+  SERVICE_CREDENTIAL_SECRET_REQUIRED,
   isValidBrokerHost,
   isValidBrokerMethod,
   isValidBrokerPathPrefix,
@@ -839,9 +841,16 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
           code: "version_required",
         };
       }
-      if (!existing && typeof b.expectedUpdatedAt === "number") return conflict();
+      if (typeof b.expectedUpdatedAt === "number" && existing?.updatedAt !== b.expectedUpdatedAt) return conflict();
       const grantsBefore = await deps.acl.grantsFor(tenant, scope, ref);
       const secretBefore = existing ? await deps.serviceCreds.getServiceCredentialSecret(scope, slug) : null;
+      if (
+        existing &&
+        (existing.hasSecret !== !!secretBefore ||
+          (secretBefore && !sameServiceCredentialDestination(existing, secretBefore)))
+      ) {
+        return conflict();
+      }
       const desiredGrants = (desired: string[]): Grant[] => {
         const desiredSet = new Set(desired);
         const replacement = grantsBefore.filter((grant) => desiredSet.has(grant.granteeScopeId));
@@ -968,10 +977,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
           });
       };
       if (b.delete === true) {
-        if (
-          !existing ||
-          !(await deps.serviceCreds.deleteServiceCredentialIfCurrent(scope, slug, b.expectedUpdatedAt as number))
-        )
+        if (!existing || !(await deps.serviceCreds.deleteServiceCredentialIfCurrent(scope, slug, existing.updatedAt)))
           return conflict();
         deletedCredential = true;
         try {
@@ -1011,7 +1017,8 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         return { error: "broker delivery requires { host } (a bare hostname)" };
       }
       if (delivery === "env" && host) return { error: "a pinned host only applies to broker delivery" };
-      if (!existing && (typeof b.secret !== "string" || !b.secret)) {
+      const secret = typeof b.secret === "string" ? b.secret.trim() : undefined;
+      if (!existing && !secret) {
         return { error: "a new credential requires a secret" };
       }
       const methods = Array.isArray(b.allowedMethods)
@@ -1062,7 +1069,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         delivery,
         ...(delivery === "env" ? { envKey } : {}),
         host: delivery === "env" ? "" : host,
-        ...(typeof b.secret === "string" && b.secret ? { secret: b.secret } : {}),
+        ...(secret ? { secret } : {}),
         ...(delivery === "broker" && effectiveInjection && Object.keys(effectiveInjection).length
           ? { injection: effectiveInjection }
           : {}),
@@ -1073,11 +1080,10 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         updatedBy: actor.id,
       };
       if (existing) {
-        mutationVersion = await deps.serviceCreds.setServiceCredentialIfCurrent(
-          scope,
-          input,
-          b.expectedUpdatedAt as number,
-        );
+        if (existing.hasSecret && !secret && !sameServiceCredentialDestination(existing, input)) {
+          return { error: SERVICE_CREDENTIAL_SECRET_REQUIRED };
+        }
+        mutationVersion = await deps.serviceCreds.setServiceCredentialIfCurrent(scope, input, existing.updatedAt);
         if (mutationVersion === null) return conflict();
       } else {
         mutationVersion = await deps.serviceCreds.setServiceCredentialIfAbsent(scope, input);
