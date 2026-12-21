@@ -1739,6 +1739,8 @@ test("Gmail reconnects verify identity and inbox access before approval and remo
   };
   f.replies.push(old, current, identity, { status: 403 });
   assert.equal((await disconnect(retire)).data.reconnect, false);
+  f.replies.push(old, current, insufficientScope, identity);
+  assert.equal((await disconnect(retire)).data.reason, "original_access_denied");
   f.replies.push(old, current, identity, insufficientScope);
   assert.equal((await disconnect(retire)).data.reconnect, true);
   f.replies.push(old, current, identity, identity, { status: 403 });

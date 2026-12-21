@@ -52,11 +52,15 @@ export async function gmailReplacementFailure(
   if (!originalKnown || after.status !== 200 || typeof newId !== "string" || !newId.trim()) {
     const reconnect = Boolean(originalKnown) && (after.status === 401 || after.insufficient);
     let message = "Could not verify the new Google account. Both connections were kept. Try again.";
-    if (!originalKnown)
+    const originalDenied = before.status === 401 || before.insufficient;
+    if (originalDenied)
+      message =
+        "The original Google account no longer allows verification. Both connections were kept. Restore access or disconnect the original manually.";
+    else if (!originalKnown)
       message = "Could not verify the original Google account. Both connections were kept. Try again.";
     else if (reconnect) message = "Could not verify the new Google account. Reconnect and try again.";
     return {
-      reason: "identity_unavailable",
+      reason: originalDenied ? "original_access_denied" : "identity_unavailable",
       reconnect,
       originalStatus: Number(before.status),
       replacementStatus: Number(after.status),
