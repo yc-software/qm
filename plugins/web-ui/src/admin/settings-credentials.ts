@@ -148,7 +148,7 @@ export class CredentialState extends SettingState {
         ...(typeof actor === "boolean" ? { actor } : {}),
         ...(fixedHeaders ? { headers: fixedHeaders } : {}),
         ...(d.header.trim() ? { header: d.header.trim() } : {}),
-        ...(d.scheme ? { scheme: d.scheme } : {}),
+        ...(d.scheme || this.original?.injection?.scheme === "" ? { scheme: d.scheme } : {}),
       },
       allowedMethods: d.methods
         .split(",")
@@ -192,13 +192,13 @@ export class CredentialState extends SettingState {
     const envHost = d.envkey.trim() ? "Sandbox env $" + d.envkey.trim() : "Env var not set";
     const brokerHost = d.host.trim() ? d.host.trim() + " and its subdomains" : "Not set";
     const brokerPaths = b.allowedPathPrefixes.length ? b.allowedPathPrefixes.join(", ") : "Any path on this host";
-    const storedSecret = this.original?.hasSecret ? "Stored secret retained" : "Required before first save";
+    const storedSecret = this.original?.hasSecret ? "Secret on file" : "Required before first save";
     return {
       state: d.enabled ? "Enabled" : disabled,
       host: env ? envHost : brokerHost,
       auth: env
         ? "Injected into all-internal conversations; rooms with externals get nothing"
-        : (d.header.trim() || "Authorization") + " header · prefix “" + (d.scheme || "Bearer") + "”",
+        : (d.header.trim() || "Authorization") + " header · prefix “" + (b.injection.scheme ?? "Bearer") + "”",
       methods: env
         ? "None"
         : (b.allowedMethods.length ? b.allowedMethods.map((m: string) => m.toUpperCase()) : ["GET"]).join(", "),
@@ -623,7 +623,11 @@ export function credentialsCard() {
           ${cdField("secret", "Secret", secretHint(), { placeholder: s.original?.hasSecret ? "••••••••  (unchanged)" : "Paste the key", type: "password", auto: "new-password", helpId: "sc-secret-hint" })}
           <div class=${classMap({ "cd-row": true, hidden: env })}>
             ${cdField("header", "Header", "Blank uses Authorization.", { placeholder: "Authorization" })}
-            ${cdField("scheme", "Prefix", "Blank uses Bearer.", { placeholder: "Bearer" })}
+            ${
+              s.original?.injection?.scheme === ""
+                ? cdField("scheme", "Prefix", "Blank keeps the header value unprefixed.", { placeholder: "No prefix" })
+                : cdField("scheme", "Prefix", "Blank uses Bearer.", { placeholder: "Bearer" })
+            }
           </div>
         </section>
         <section class=${classMap({ "cd-section": true, hidden: env })}>
@@ -774,7 +778,7 @@ const statusLine = () =>
 function secretHint() {
   if (!credentialState.editing) return "Required. The secret is write-only and can't be viewed after saving.";
   return credentialState.original?.hasSecret
-    ? "Stored secret is set. Leave blank to keep it; enter a new value to replace it."
+    ? "Re-enter the secret if you change the host, delivery, variable name, header or prefix."
     : "No stored secret yet. Enter one to make this credential usable.";
 }
 function grantTag(id: string) {

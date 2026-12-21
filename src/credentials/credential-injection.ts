@@ -49,13 +49,18 @@ function fixedHeadersError(headers: unknown, authHeader: string): string | undef
   return undefined;
 }
 
+export function credentialAuthFields(injection?: CredentialInjection) {
+  const header = injection?.header || DEFAULT_AUTH_HEADER;
+  const rawScheme = injection?.scheme ?? "Bearer ";
+  const scheme = rawScheme && !/\s$/.test(rawScheme) ? `${rawScheme} ` : rawScheme;
+  return { header, scheme };
+}
+
 export function credentialRequestHeaders(rec: {
   injection?: CredentialInjection;
   secret: string;
 }): Record<string, string> {
-  const header = rec.injection?.header || DEFAULT_AUTH_HEADER;
-  const rawScheme = rec.injection?.scheme ?? "Bearer ";
-  const scheme = rawScheme && !/\s$/.test(rawScheme) ? `${rawScheme} ` : rawScheme;
+  const { header, scheme } = credentialAuthFields(rec.injection);
   return { ...rec.injection?.headers, [header]: `${scheme}${rec.secret}` };
 }
 

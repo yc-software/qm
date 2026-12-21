@@ -22,7 +22,7 @@ import { shq } from "../util/shell.ts";
 import { homeRelativePath } from "./paths.ts";
 import { connectorEnvKey } from "./connector-token.ts";
 import { connectorHostLabel } from "../connectors/oauth.ts";
-import { credentialInjectionError, type CredentialInjection } from "./credential-injection.ts";
+import { credentialAuthFields, credentialInjectionError, type CredentialInjection } from "./credential-injection.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { personalGitRemote } from "./personal-git.ts";
 import { currentTenant } from "../tenants/context.ts";
@@ -187,12 +187,14 @@ export function sameServiceCredentialDestination(
   prior: PublicServiceCredential,
   next: ServiceCredentialInput,
 ): boolean {
+  const before = credentialAuthFields(prior.injection);
+  const after = credentialAuthFields(next.injection);
   return (
     prior.host === next.host &&
     prior.delivery === (next.delivery ?? "broker") &&
     prior.envKey === next.envKey &&
-    prior.injection?.header === next.injection?.header &&
-    prior.injection?.scheme === next.injection?.scheme
+    before.header.toLowerCase() === after.header.toLowerCase() &&
+    before.scheme === after.scheme
   );
 }
 

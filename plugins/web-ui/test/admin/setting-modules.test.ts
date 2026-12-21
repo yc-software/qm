@@ -68,6 +68,9 @@ test("credential edits carry the loaded revision and preserve injection settings
   const state = new CredentialState();
   state.begin({ slug: "test", name: "Test", host: "example.com", updatedAt: 42 });
   assert.equal(state.collect().expectedUpdatedAt, 42);
+  state.begin({ slug: "raw", name: "Raw", host: "example.com", updatedAt: 43, injection: { scheme: "" } });
+  state.draft.name = "Renamed";
+  assert.equal(state.collect().injection.scheme, "");
   const fixed = new CredentialState();
   fixed.begin({
     slug: "versioned",

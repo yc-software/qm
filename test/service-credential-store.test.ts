@@ -80,6 +80,8 @@ test("stored secrets stay bound to their delivery settings across both update pa
   const broker = { slug: "k", name: "K", host: "h.example" };
   const env = { ...broker, delivery: "env" as const, envKey: "FIRST_KEY", host: "" };
   await cfg.setServiceCredential(ORG, { ...broker, secret: "old" });
+  await cfg.setServiceCredential(ORG, { ...broker, injection: { header: "authorization", scheme: "Bearer" } });
+  assert.equal((await cfg.getServiceCredentialSecret(ORG, "k"))?.secret, "old");
   const version = (await cfg.listServiceCredentials(ORG))[0]!.updatedAt;
   for (const change of [
     { host: "new.example" },
