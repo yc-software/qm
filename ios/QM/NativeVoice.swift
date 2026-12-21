@@ -573,7 +573,7 @@ final class NativeVoiceModel: NSObject {
   private func briefing() async -> String? {
     let spoken = transcript.messages
     guard conversation != nil || !spoken.isEmpty else { return nil }
-    async let activeRun: QueuedInputsResponse? = try await client.fetch(
+    async let activeRun: ActiveRun? = try await client.fetch(
       "api/runs/active", query: [.init(name: "threadRef", value: threadRef)])
     var messages = spoken
     if messages.isEmpty, let conversation {
@@ -586,7 +586,7 @@ final class NativeVoiceModel: NSObject {
         }.map { (user: $0.role == "user", text: $0.text) }
       } catch { Log.background.failure("Voice briefing history", error) }
     }
-    let active: QueuedInputsResponse?
+    let active: ActiveRun?
     do { active = try await activeRun } catch {
       Log.background.failure("Voice briefing active run check", error)
       active = nil
@@ -616,7 +616,7 @@ final class NativeVoiceModel: NSObject {
   }
   private func watchThread(revision current: UUID) async {
     while current == revision && !Task.isCancelled {
-      let active: QueuedInputsResponse?
+      let active: ActiveRun?
       do {
         active = try await client.fetch(
           "api/runs/active", query: [.init(name: "threadRef", value: threadRef)])

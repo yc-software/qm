@@ -716,6 +716,7 @@ struct RunResult: Decodable {
   var stopped: Bool? = nil
 }
 
+struct ActiveRun: Decodable { let runId: String? }
 struct Submission: Decodable {
   let runId: String?
   let status: String?
