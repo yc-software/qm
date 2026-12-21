@@ -5,7 +5,7 @@ import { Type, type TSchema } from "typebox";
 import { tracePhase } from "../../../plugins/chassis/src/error-reporting.ts";
 import { errMessage, reportFailure, swallow, swallowAs } from "../../util/errors.ts";
 import { redactCommand } from "../../sandbox/exec-process-session.ts";
-import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
+import { maskSecretLiterals } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { isObj } from "../../util/objects.ts";
 import { withAbort } from "../../util/async.ts";
 import type { ApprovalGrantContext, ApprovalGrantUnit } from "../../types.ts";
@@ -155,7 +155,7 @@ function keyedApprovalBlockedText(reason: string, callKey: string): string {
 }
 
 export function approvalCallText(label: string, params: unknown): string {
-  return `${label} ${redactCommand(redactSecrets(canonicalJson(params ?? {})))}`;
+  return `${label} ${redactCommand(maskSecretLiterals(canonicalJson(params ?? {})))}`;
 }
 
 export function withToolApprovalGate(
@@ -275,7 +275,7 @@ export function withToolApprovalGate(
                 kind: "approval",
                 approvalKey: `tool:${approvalIdentity}`,
                 grant: { key: `tool:${approvalIdentity}`, covers: `Every ${commandLabel} call` },
-                ...(params === undefined ? {} : { summary: redactCommand(redactSecrets(JSON.stringify(params))) }),
+                ...(params === undefined ? {} : { summary: redactCommand(maskSecretLiterals(JSON.stringify(params))) }),
                 ...(label ? { purpose: label } : {}),
               },
         );

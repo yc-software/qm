@@ -23,7 +23,7 @@ import { headSlice } from "../../util/text.ts";
 import { approvalGrantId, replayableRequest } from "./turn-helpers.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import { approvalCardId, approvedCallId, isToolGrantKey } from "../approval-id.ts";
-import { approvalStepBody, visibleCall } from "../approval-requester.ts";
+import { approvalStepBody, visibleApproval } from "../approval-requester.ts";
 import { approvedWake, approverName, declinedApprovalWake, declinedNote } from "./approval-wakes.ts";
 import { approvedCallsOnEarlierAttempt, approvedRequestsStarted, type EarlierApprovals } from "./earlier-approvals.ts";
 import { canonicalJson } from "../../../cli/src/canonical-json.ts";
@@ -74,20 +74,17 @@ export function approvalView(requestId: string, record: PendingApprovalRecord): 
   return {
     requestId,
     sessionId: record.sessionId,
-    command: record.command,
     reason: record.reason ?? "requires approval",
     blocksInput: record.blocksInput !== false,
     ...(record.grantModes ? { grantModes: record.grantModes } : {}),
-    ...(record.matched ? { matched: record.matched } : {}),
     ...(record.purpose ? { purpose: record.purpose } : {}),
-    ...(record.summary ? { summary: record.summary } : {}),
     ...(record.summaryDetail ? { summaryDetail: record.summaryDetail } : {}),
     ...(record.approvalKey ? { approvalKey: record.approvalKey } : {}),
     ...(record.kind ? { kind: record.kind } : {}),
     ...(record.grant ? { grantCovers: record.grant.covers } : {}),
     ...(record.grant?.caution ? { grantCaution: record.grant.caution } : {}),
     ...executesOnApprove(record),
-    ...visibleCall(record),
+    ...visibleApproval(record),
   };
 }
 
