@@ -6,7 +6,7 @@ import {
   type ActingClaims,
   type CapabilityClaims,
 } from "../auth/capability-token.ts";
-import { actsAsScope, isRecallRoom, parseScopeId, type Grant, type Permission, type ScopeId } from "../types.ts";
+import { actsAsScope, isSharedScope, parseScopeId, type Grant, type Permission, type ScopeId } from "../types.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
 import type { CronPatch } from "../cron/cron-store.ts";
 import type { ScriptTrialCron } from "../cron/scheduler.ts";
@@ -62,9 +62,14 @@ export async function cronTaskRewrite(
 
 export function cronTrialAudience(cron: ScriptTrialCron, capability: CapabilityClaims) {
   const { inOwnPrivate, internalRoom } = selfReadAudience(capability, capability.actorId);
-  const inHome = capability.audienceScopeId === cron.ownerScopeId && (inOwnPrivate || internalRoom);
-  if (actsAsScope(cron.owner, cron.ownerScopeId) && (!isRecallRoom(cron.ownerScopeId) || !inHome)) return "wrong_room";
-  return inHome ? "show" : "redact";
+  const sharedRoom = internalRoom && isSharedScope(capability.scopeId);
+  const inHome = capability.audienceScopeId === cron.ownerScopeId && (inOwnPrivate || sharedRoom);
+  if (!actsAsScope(cron.owner, cron.ownerScopeId)) return inHome ? "show" : "redact";
+  if (parseScopeId(cron.ownerScopeId).kind === "persona") {
+    const wearingPersona = sharedRoom && capability.personaScope === cron.ownerScopeId;
+    return capability.personAuthority && (inOwnPrivate || wearingPersona) ? "redact" : "wrong_persona";
+  }
+  return sharedRoom && inHome ? "show" : "wrong_room";
 }
 
 export async function canAdministerCron(

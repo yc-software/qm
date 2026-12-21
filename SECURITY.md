@@ -130,7 +130,9 @@ walls, not gaps, and should not be "fixed" without revisiting the reasoning here
   do this through the signed portal. Agent capabilities use ordinary write access:
   a shared task or message rewrite transfers ownership to the editor and clears
   the old script. Only owners may change scripts, and trial output is confined
-  to the cron's home audience.
+  to the cron's home audience. For a system-owned persona cron, a persona owner
+  or writer can try a script from their own DM or an internal room using that
+  persona. Neither conversation receives the persona's trial output.
 - **Impersonation.** The agent always acts as the principal resolved for the turn.
   There is no self-API route to act as a different principal, because every
   authorization decision downstream keys off that identity; a switchable identity

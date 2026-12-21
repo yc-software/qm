@@ -475,6 +475,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       if (!scheduler) return "the scheduler isn't running here, so a cron's script can't be tried";
       const audience = cronTrialAudience(cron, capability);
       if (audience === "wrong_room") return "change this script in the cron's own room";
+      if (audience === "wrong_persona") return "change this script in your DM or an internal room using this persona";
       const run = await scheduler.trialScript(cron, script);
       if (run.status === "silent" && run.scriptVerdict) return undefined;
       return scriptTrialRefusal(run.reason ?? run.status, audience === "show" ? run.reply : undefined);
