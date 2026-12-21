@@ -23,12 +23,10 @@ export async function mainChatTurnFrame(
 export function reportContext(
   input: { reportTo?: string },
   stored: Pick<Session, "spawnMeta"> | null | undefined,
-  uncontextedRoot: boolean,
-): { reportTo?: string; opens: boolean; context: { reportTo?: string } } {
+): { reportTo?: string; context: { reportTo?: string } } {
   const reportTo = input.reportTo ?? stored?.spawnMeta?.reportTo;
   return {
     ...(reportTo ? { reportTo } : {}),
-    opens: Boolean(input.reportTo && uncontextedRoot),
     context: reportTo ? { reportTo } : {},
   };
 }

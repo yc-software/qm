@@ -973,7 +973,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         !isSubagentThreadRef(conversation.threadRef) &&
         (automatedTurn || sessionTurn);
       const storedSessionContext = isResumedRootSession ? storedContext(storedSession!) : undefined;
-      const report = reportContext(input, storedSession, isResumedRootSession && !storedSessionContext);
+      const report = reportContext(input, storedSession);
       const resumedSurface =
         !surface && input.surface !== "web" && isResumedRootSession
           ? (storedSessionContext?.surface ?? storedSession?.surface)
@@ -1369,8 +1369,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         conversationSurface,
         {
           ...(input.surfaceOrigin ? { surfaceBinding: input.surfaceOrigin } : {}),
-          ...((ownsSessionContext(conversation.threadRef, input) && !isResumedRootSession) || report.opens
-            ? { context: { ...sessionContextOf({ ...input, botActor: botRequest }), ...report.context } }
+          ...((isResumedRootSession ? !storedSessionContext : ownsSessionContext(conversation.threadRef, input))
+            ? {
+                context: {
+                  ...sessionContextOf({ ...input, botActor: botRequest }),
+                  surface: conversationSurface ?? "web",
+                  ...report.context,
+                },
+              }
             : {}),
           ...sessionMode,
         },
