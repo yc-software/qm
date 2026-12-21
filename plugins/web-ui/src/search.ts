@@ -12,7 +12,15 @@ import { slackWireToPlain, stripSlackDirectives } from "./slack-text";
 import { openSessionAtMessage } from "./open-message";
 import { destinations } from "./browse";
 import { UI_BASE } from "./deep-link";
-import { resourceResults, matchResources, type ResourceHit, type ResourceSearchResponse } from "./search-resources";
+import {
+  matchBots,
+  matchFacts,
+  matchResources,
+  resourceResults,
+  type ResourceHit,
+  type ResourceSearchResponse,
+} from "./search-resources";
+import { personasState } from "./shell-state";
 import { icon } from "./icons";
 import { isMac, modKey } from "./composer-input";
 import { swallow, swallowAs } from "../../chassis/src/errors.ts";
@@ -68,6 +76,8 @@ const searchState = {
   query: "",
   hits: [] as ChatSearchHit[],
   resources: [] as ResourceHit[],
+  facts: [] as Array<{ text: string }>,
+  factsFailed: false,
   resourceFailures: [] as string[],
   resourcesLoading: false,
   resourcesLimited: false,
@@ -119,9 +129,21 @@ export function openChatSearch(): void {
   searchState.query = "";
   searchState.previewKey = "";
   clearResults();
+  void loadFacts();
   draw();
   settlePreview();
   requestAnimationFrame(() => host?.querySelector<HTMLInputElement>(".chat-search-input")?.focus());
+}
+
+async function loadFacts(): Promise<void> {
+  searchState.factsFailed = false;
+  try {
+    searchState.facts = (await api<{ facts?: Array<{ text: string }> }>("/api/memory")).facts ?? [];
+  } catch (e) {
+    swallow("web-ui: memory search", e);
+    searchState.factsFailed = true;
+  }
+  if (searchState.open) draw();
 }
 
 function closeChatSearch(): void {
@@ -172,7 +194,12 @@ function allResourceHits(): ResourceHit[] {
     glyph: d.glyph,
     href: d.href,
   }));
-  return [...matchResources(shortcuts, searchState.query), ...searchState.resources];
+  return [
+    ...matchResources(shortcuts, searchState.query),
+    ...matchBots(personasState.list, searchState.query, UI_BASE).hits,
+    ...searchState.resources,
+    ...matchFacts(searchState.facts, searchState.query, UI_BASE),
+  ];
 }
 
 function resourceHits(): ResourceHit[] {
@@ -259,7 +286,10 @@ function buildRows(): Row[] {
   const page: Row[] = searchState.morePages ? [{ kind: "page", key: "page" }] : [];
   const resources = resourceHits().map((hit): Row => ({ kind: "resource", key: `resource:${hit.href}`, hit }));
   const ask: Row[] = searchState.query.trim() ? [{ kind: "ask", key: "ask" }] : [];
-  return [...chats, ...page, ...resources, ...ask];
+  if (!matchBots(personasState.list, searchState.query, UI_BASE).named)
+    return [...chats, ...page, ...resources, ...ask];
+  const isBot = (row: Row) => row.kind === "resource" && row.hit.group === "Bots";
+  return [...resources.filter(isBot), ...chats, ...page, ...resources.filter((row) => !isBot(row)), ...ask];
 }
 
 function selIndex(): number {
@@ -579,6 +609,7 @@ function listTpl(): TemplateResult {
   });
   const settled = !searchState.loading && !searchState.resourcesLoading && !searchState.failed;
   const empty = settled && q.length >= MIN_SERVER_QUERY && rows.every((row) => row.kind === "ask");
+  const failures = [...searchState.resourceFailures, ...(q && searchState.factsFailed ? ["Memory"] : [])];
   return html`
     ${repeat(
       parts,
@@ -588,7 +619,7 @@ function listTpl(): TemplateResult {
     ${searchState.loading ? html`<div class="chat-search-empty">Searching messages…</div>` : nothing}
     ${searchState.failed ? html`<div class="chat-search-empty chat-search-failed">Search failed. Try again.</div>` : nothing}
     ${empty ? html`<div class="chat-search-empty">No results match “${q}”.</div>` : nothing}
-    ${searchState.resourceFailures.length ? html`<div class="chat-search-empty chat-search-failed">Could not search: ${searchState.resourceFailures.join(", ")}. Try searching again.</div>` : nothing}
+    ${failures.length ? html`<div class="chat-search-empty chat-search-failed">Could not search: ${failures.join(", ")}. Try searching again.</div>` : nothing}
     ${searchState.resourcesLimited || resourceHits().length < allResourceHits().length ? html`<div class="chat-search-empty">Refine your search to see more resource matches.</div>` : nothing}
   `;
 }

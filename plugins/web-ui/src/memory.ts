@@ -151,6 +151,7 @@ export async function renderMemory(): Promise<void> {
   if (editing) return void drawMemory();
   const seq = appState.viewRenderSeq;
   notice = "";
+  search = new URLSearchParams(location.search).get("q") ?? search;
   drawMemory(true);
   try {
     const r = await api<{ facts?: Fact[] }>("/api/memory");
