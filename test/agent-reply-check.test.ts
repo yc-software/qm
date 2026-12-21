@@ -8,7 +8,7 @@ import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-st
 import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
 import { forModelContext } from "../src/agent/context-compaction.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
-import { sse, textReplyEvents } from "./support/gateway-stream.ts";
+import { replyEvents, sse } from "./support/gateway-stream.ts";
 import { personalScope } from "../src/types.ts";
 
 type Sink = { entries: Item[] };
@@ -40,7 +40,9 @@ function fakeModel(replies: string[], thinking?: string) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
     requests.push((JSON.parse(String(init?.body ?? "{}")) as { messages?: [] }).messages ?? []);
-    return sse(textReplyEvents(replies[Math.min(requests.length, replies.length) - 1]!, { thinking }));
+    const text = replies[Math.min(requests.length, replies.length) - 1]!;
+    const blocks = [...(thinking ? [{ type: "thinking", thinking, signature: "sig" }] : []), { type: "text", text }];
+    return sse(replyEvents(blocks, "end_turn"));
   }) as typeof globalThis.fetch;
   return { requests, restore: () => (globalThis.fetch = realFetch) };
 }
