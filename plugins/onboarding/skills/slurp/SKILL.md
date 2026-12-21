@@ -22,10 +22,10 @@ leaves their Mac goes only to the upload addresses QM gives you.
 
 ## 1. Look, and summarize on their Mac
 
-Start with one line to them, before any other tool call: you will list what is on their Mac
-by name and work out three summaries there (the tools they run most, a line on each project,
-the services their projects use), nothing is saved yet, and their Mac will ask for approval
-in a minute or two, once the scan is ready.
+Start with one line to them, written as a message they see and sent before any tool call:
+you will list what is on their Mac by name and work out three summaries there (the tools
+they run most, a line on each project, the services their projects use), nothing is saved
+yet, and their Mac will ask for approval in a minute or two, once the scan is ready.
 
 Next find the name of their company or organization: call `memory` with action `read` and
 look through the whole notebook (a search can miss it), then their profile. Only when neither
@@ -145,7 +145,8 @@ makes sense with the secret, drop the passage.
   of exactly those files, as written, with a README saying they came from this Mac and not
   from QM, leaves out files named like a key or password (named on stderr), and prints
   `archive`, the tar's path, its size and checksums. Upload that tar exactly as Files below,
-  named `From <their Mac's name>, not QM.tar`. Then `memory` add one topic,
+  named `From <their Mac's name>, not QM.tar` (`scutil --get ComputerName` prints the name).
+  Then `memory` add one topic,
   `Reference archive from <their Mac's name> — files from their coding agents, copied on <date>; not QM work || <the file's id>, what it holds, and that anything taken from it is cited as coming from their Mac`.
   To search it later, fetch the file to your computer, untar it and grep. When stderr says
   the rows are more than one call can copy, archive fewer rows at a time, uploading each tar
