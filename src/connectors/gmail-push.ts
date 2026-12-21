@@ -1,5 +1,6 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import type { Config } from "../config.ts";
+import { swallow } from "../util/errors.ts";
 import { GmailApiError, type gmailApi, type GmailMessage as Message } from "./gmail-api.ts";
 
 export type GmailPushConfig = NonNullable<Config["gmailPubSub"]>;
@@ -16,7 +17,8 @@ export async function verifyGmailPush(authorization: string | undefined, config:
       requiredClaims: ["exp"],
     });
     return payload.email === config.serviceAccount && payload.email_verified === true;
-  } catch {
+  } catch (error) {
+    swallow("Gmail push verification", error);
     return false;
   }
 }
