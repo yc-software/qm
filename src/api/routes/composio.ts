@@ -1,3 +1,4 @@
+import { gmailReplacementFailure } from "./composio-reconnect.ts";
 import { LRUCache } from "lru-cache";
 import { hasSlackAccount } from "./slack-composio.ts";
 import { actionApproved } from "../action-approval.ts";
@@ -31,6 +32,10 @@ import {
 
 export const ACCOUNT_ID = /^ca_[a-zA-Z0-9_-]+$/;
 const NO_COMPOSIO: Record<string, unknown> = { items: [] };
+
+export function isAccountId(value: unknown): value is string {
+  return typeof value === "string" && ACCOUNT_ID.test(value);
+}
 
 export function composioUserId(org: string, principal: string): string {
   return `qm_${createHash("sha256")
@@ -404,8 +409,7 @@ async function connections(ctx: ApiCtx): Promise<void> {
     ]);
     if (!Array.isArray(data.items)) throw new Error("Invalid accounts");
     const accounts = data.items.filter((item) => usableAccount(item, userIds));
-    const pending = await wakeConfirmedLinks(ctx, accounts).catch(reportFailureAs("composio: connection wake", []));
-    const replacementLookup = pendingReplacements(ctx, accounts, pending, access, Boolean(cursor || data.next_cursor));
+    await wakeConfirmedLinks(ctx, accounts).catch(reportFailureAs("composio: connection wake", undefined));
     const configIds = [
       ...new Set(
         accounts
@@ -430,14 +434,12 @@ async function connections(ctx: ApiCtx): Promise<void> {
         ),
       ),
     );
-    const replacements = await replacementLookup;
     const items = [
       ...(await Promise.all(
         accounts.map(async (item) => ({
           id: item.id,
           toolkit: item.toolkit.slug,
           userId: item.user_id,
-          replaces: replacements.get(item.id),
           ...accountLabel(item),
           missingScopes: await missingScopes(ctx, access.key!, item, configs.get(item.auth_config?.id) ?? NO_SCOPES),
         })),
@@ -466,13 +468,33 @@ async function disconnect(ctx: ApiCtx): Promise<void> {
   const access = await credential(ctx);
   if (!access) return;
   const accountId = (ctx.body as { accountId?: unknown } | null)?.accountId;
-  if (typeof accountId !== "string" || !ACCOUNT_ID.test(accountId))
-    return sendJson(ctx.res, 400, { error: "invalid_account" });
+  if (!isAccountId(accountId)) return sendJson(ctx.res, 400, { error: "invalid_account" });
   try {
     const owned = await ownedAccount(ctx, access, accountId);
     if (!owned) return sendJson(ctx.res, 403, { error: "connection_not_authorized" });
     const { toolkit } = owned;
-    if (!(await actionApproved(ctx, { summary: `Disconnect ${toolkit} account ${accountId}` }))) return;
+    if (toolkit === "gmail") {
+      const failure = await gmailReplacementFailure(ctx, access, owned.account).catch((error) => {
+        reportFailure(
+          "composio: Gmail replacement",
+          new Error("verification_unavailable", { cause: maskedError(access.key, error) }),
+        );
+        return {
+          reason: "verification_unavailable",
+          message: "Could not verify Gmail. Both connections were kept. Try again.",
+        };
+      });
+      if (failure) {
+        if (failure.reason !== "verification_unavailable")
+          reportFailure("composio: Gmail replacement", new Error(JSON.stringify(failure)));
+        return sendJson(ctx.res, 409, { error: "gmail_replacement_unverified", ...failure });
+      }
+    }
+    const summary =
+      toolkit === "gmail" && !(ctx.body as { replacementId?: unknown }).replacementId
+        ? `Disconnect Gmail account ${accountId} without a replacement`
+        : `Disconnect ${toolkit} account ${accountId}`;
+    if (!(await actionApproved(ctx, { summary }))) return;
     await request(ctx, access.key, `/connected_accounts/${encodeURIComponent(accountId)}`, undefined, 20_000, "DELETE");
     for (const id of personIds(access.principal))
       if ((await ctx.deps.slackAccounts.get(id))?.accountId === accountId) await ctx.deps.slackAccounts.delete(id);
@@ -619,7 +641,7 @@ export interface ComposioReturn {
   url: string | null;
   toolkit: string;
   expiresAt: number;
-  replacement?: { accountId: string; replaces: string };
+  replacementId?: string;
   wake?: { principal: string; accountId: string; sessionId: string | null };
 }
 
@@ -636,58 +658,14 @@ export function wakeComposioLink(ctx: ApiCtx, saved: ComposioReturn | null): voi
 async function wakeConfirmedLinks(
   ctx: ApiCtx,
   accounts: ReadonlyArray<{ id: string; user_id?: unknown }>,
-): Promise<ComposioReturn[]> {
+): Promise<void> {
   const returns = ctx.deps.composioReturns;
-  if (!accounts.length) return [];
+  if (!accounts.length) return;
   const keys = new Map(accounts.map((account) => [account.id, `${String(account.user_id)}:${account.id}`]));
-  const links = await returns.getMany([...keys.values()]);
-  for (const pending of links) {
+  for (const pending of await returns.getMany([...keys.values()])) {
     const key = pending.wake && keys.get(pending.wake.accountId);
     if (key) wakeComposioLink(ctx, await returns.take(key));
   }
-  return links;
-}
-
-async function pendingReplacements(
-  ctx: ApiCtx,
-  accounts: ReadonlyArray<{ id: string; toolkit: { slug: string } }>,
-  links: ComposioReturn[],
-  access: { key: string | null; principal: string },
-  paginated: boolean,
-): Promise<Map<string, string>> {
-  const replacements = new Map<string, string>();
-  if (!ctx.capability || !access.key || !links.length) return replacements;
-  const active = new Map(accounts.map((account) => [account.id, account.toolkit.slug]));
-  const absent = new Set<string>();
-  for (const { replacement, toolkit, expiresAt } of links) {
-    if (!replacement || expiresAt <= Date.now()) continue;
-    const { accountId, replaces } = replacement;
-    if (accountId === replaces || active.get(accountId) !== toolkit) continue;
-    replacements.set(accountId, replaces);
-    if (!active.has(replaces)) absent.add(replaces);
-  }
-  if (paginated && absent.size) {
-    const userIds = composioUserIds(access.principal);
-    const query = new URLSearchParams({
-      user_ids: userIds.join(","),
-      statuses: "ACTIVE",
-      connected_account_ids: [...absent].join(","),
-      limit: String(absent.size),
-    });
-    try {
-      const originals = await request(ctx, access.key, `/connected_accounts?${query}`);
-      if (!Array.isArray(originals.items)) throw new Error("Invalid accounts");
-      for (const item of originals.items) {
-        if (usableAccount(item, userIds) && absent.has(item.id)) active.set(item.id, item.toolkit.slug);
-      }
-    } catch (error) {
-      reportFailure("composio: original accounts", maskedError(access.key, error));
-    }
-  }
-  for (const [id, replaces] of replacements) {
-    if (active.get(id) !== active.get(replaces)) replacements.delete(id);
-  }
-  return replacements;
 }
 
 async function identity(ctx: ApiCtx): Promise<void> {

@@ -51,16 +51,16 @@ Some apps are served by one of the workspace's connectors instead of Composio. I
 A person can connect more than one account of an app, such as work and personal Gmail: in web chat through the card's Add account, elsewhere with another `authorize` call. A new account never replaces an existing one.
 
 - `connections` and `choose_account` give each account's `displayName` (the address or handle) when the provider reports one. Without it, ask the app's own profile endpoint through each account once.
-- Except when verifying a reconnect, reads go to each account in turn, so a search covers all of them. A write uses the account the person means; ask when that's unclear.
+- Except when verifying a Gmail reconnect, reads go to each account in turn, so a search covers all of them. A write uses the account the person means; ask when that's unclear.
 
 ## Reconnect or disconnect an app
 
 Each account in `connections` lists `missingScopes`: permissions the app's configuration now requests that this connection was never asked for. Providers like X can't upgrade a token in place, so only a fresh consent fixes it.
 
 - When a tool fails with 403 or an insufficient-scope error and that account's `missingScopes` is non-empty, say so in one sentence and offer to reconnect instead of retrying.
-- In web chat, call `card` with kind `apps` and toolkit `twitter`. For a connected app it offers Reconnect and Disconnect, and removes the replaced account itself after a verified reconnect.
-- Elsewhere, pass the old ID as `replaces` to `authorize`. Keep the returned `accountId`. A pending `replaces` in `connections` records intent only. For reconnects, listing the new ID is insufficient. Verify the same identity and test access with a read using only the new ID (Gmail `--account`). Keep both connections on failure. Only after verification, use the new ID for subsequent calls and request approval to disconnect the old ID.
-- When asked to remove or reset a connection, call `apps("disconnect", {accountId})`; it raises an approval card to the user, only removes their own connections and can't be undone.
+- In web chat, call `card` with kind `apps` and the affected toolkit. A Gmail reconnect checks identity and inbox access before removing the old account.
+- Elsewhere, pass the old ID as `replaces` to `authorize`. Keep the returned `accountId` and Gmail’s `replaces` together across consent. For Gmail, call `disconnect` with `{accountId: oldId, replacementId: newId}`. QM verifies the Google identity and reads only the new inbox before requesting approval. Keep both accounts on failure. Use `replacementId: null` only for an explicit request to remove Gmail without a replacement. For other apps, request removal of the old ID once the new account appears in `connections`.
+- When asked to remove or reset a non-Gmail connection, call `apps("disconnect", {accountId})`; it raises an approval card to the user, only removes their own connections and can't be undone.
 
 ## Backend API
 

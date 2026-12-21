@@ -1,3 +1,4 @@
+import { reconnectKey } from "./composio-reconnect.ts";
 import { externalOrgId } from "../../tenants/external-org.ts";
 import { mintSignedPayload } from "../../auth/signed-token.ts";
 import { orgId } from "../../config.ts";
@@ -8,7 +9,15 @@ import { errMessage, reportFailure } from "../../util/errors.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { sendJson } from "../http.ts";
 import { appReturnPath } from "./connectors.ts";
-import { ACCOUNT_ID, composioUnavailable, composioUserId, credential, externalApps, request } from "./composio.ts";
+import {
+  activeOwnedAccount,
+  isAccountId,
+  composioUnavailable,
+  composioUserId,
+  credential,
+  externalApps,
+  request,
+} from "./composio.ts";
 import { returnPathSession } from "../../connectors/connection-wake.ts";
 import { isToolkitId } from "../../mcp/connector-apps.ts";
 import { audit, isObj, requirePersonAuthority } from "./shared.ts";
@@ -76,6 +85,12 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
   }
   const userId = composioUserId(externalOrgId(), canonicalPerson(access.principal));
   try {
+    const replaces = toolkit === "gmail" && typeof body.replaces === "string" ? body.replaces : undefined;
+    const original = isAccountId(replaces)
+      ? await activeOwnedAccount(ctx, { key: access.key, principal: access.principal }, replaces)
+      : null;
+    if (replaces !== undefined && original?.toolkit !== toolkit)
+      return sendJson(ctx.res, 403, { error: "connection_not_authorized" });
     const session = await request(ctx, access.key, "/tool_router/session", {
       user_id: userId,
       toolkits: { enable: [toolkit] },
@@ -90,15 +105,12 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
       toolkit,
       ...(callbackUrl ? { callback_url: callbackUrl } : {}),
     });
-    if (typeof link.connected_account_id !== "string" || !ACCOUNT_ID.test(link.connected_account_id))
-      throw new Error("Invalid account");
+    if (!isAccountId(link.connected_account_id)) throw new Error("Invalid account");
+    const expiresAt = Date.now() + 20 * 60_000;
     await ctx.deps.composioReturns.put(`${userId}:${link.connected_account_id}`, {
       url: typeof callbackUrl === "string" ? callbackUrl : null,
       toolkit,
-      expiresAt: Date.now() + 20 * 60_000,
-      ...(ctx.capability && !linkSlack && typeof body.replaces === "string" && ACCOUNT_ID.test(body.replaces)
-        ? { replacement: { accountId: link.connected_account_id, replaces: body.replaces } }
-        : {}),
+      expiresAt,
       ...(!linkSlack && typeof body.replaces !== "string"
         ? {
             wake: {
@@ -119,6 +131,13 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
       url.password
     )
       throw new Error("Invalid authorization URL");
+    if (original)
+      await ctx.deps.composioReturns.put(reconnectKey(original.account), {
+        toolkit,
+        url: null,
+        expiresAt,
+        replacementId: link.connected_account_id,
+      });
     audit(ctx, {
       principalId: access.principal,
       action: "composio.authorize",
@@ -141,6 +160,7 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
     return sendJson(ctx.res, 200, {
       url: url.href,
       accountId: link.connected_account_id,
+      ...(replaces ? { replaces } : {}),
       ...(ticket ? { ticket } : {}),
     });
   } catch (error) {

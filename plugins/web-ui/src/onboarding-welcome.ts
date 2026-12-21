@@ -92,6 +92,11 @@ export class OnboardingWelcome extends LitElement {
   private slackLinked = false;
   private workspaceRetry: ReturnType<typeof setTimeout> | undefined;
   private realReturn: ConnectionAttempt | null = null;
+  private retryReplacement: ConnectionAttempt | null = null;
+  private recheckConnections = () => {
+    if (this.retryReplacement) this.realReturn = this.retryReplacement;
+    void this.loadConnections();
+  };
   private connectionsController?: AbortController;
   private restoreScrollTop: number | null = null;
   private returnError = "";
@@ -286,7 +291,12 @@ export class OnboardingWelcome extends LitElement {
       ? this.connections.find((account) => account.toolkit === toolkit)?.id
       : undefined;
   }
-  private async disconnect(account: ConnectedAccount, name: string): Promise<boolean> {
+  private async disconnect(
+    account: ConnectedAccount,
+    name: string,
+    replacementId?: string,
+  ): Promise<boolean | "unverified"> {
+    this.retryReplacement = null;
     this.disconnecting = account.id;
     this.connectionError = "";
     this.requestUpdate();
@@ -294,12 +304,26 @@ export class OnboardingWelcome extends LitElement {
       const response = await fetch(`${this.base}api/composio/disconnect`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ accountId: account.id }),
+        body: JSON.stringify({
+          accountId: account.id,
+          replacementId: replacementId ?? null,
+        }),
       });
+      if (replacementId && response.status === 409) {
+        const failure = await response.json().catch(() => null);
+        if (failure?.error === "gmail_replacement_unverified") {
+          this.connectionError = failure.message ?? "Could not verify the switch. Both connections are still listed.";
+          return "unverified";
+        }
+      }
       if (!response.ok && response.status !== 404) throw new Error(`Could not disconnect ${name}. Please try again.`);
       this.connections = this.connections.filter((candidate) => candidate.id !== account.id);
       return true;
     } catch (error) {
+      if (replacementId && account.toolkit === "gmail") {
+        this.connectionError = "Could not confirm the Gmail switch. Check both connections and try again.";
+        return "unverified";
+      }
       this.connectionError = errMessage(error, `Could not disconnect ${name}.`);
       return false;
     } finally {
@@ -376,8 +400,8 @@ export class OnboardingWelcome extends LitElement {
       disconnect: sole && (() => this.confirmDisconnect(sole, service.name)),
       add: removable.length ? () => void this.authorize(service) : undefined,
       recheck:
-        (!checked && problem) || (!this.preview && this.connectionOutcome === "failed")
-          ? () => void this.loadConnections()
+        (problem && (!checked || this.retryReplacement)) || (!this.preview && this.connectionOutcome === "failed")
+          ? this.recheckConnections
           : undefined,
     })}${removable.length > 1 && !this.disconnecting ? this.accountRows(removable) : nothing}`;
   }
@@ -414,14 +438,20 @@ export class OnboardingWelcome extends LitElement {
         else this.connectionOutcome = this.returnError === "access_denied" ? "cancelled" : "failed";
         clearConnectionAttempt(this.previewUser());
         if (this.connectionOutcome === "success") {
-          completeConnectionReturn(this.previewUser(), attempt.state);
           this.realReturn = null;
           const replaced = accounts.find(
             (account) => account.id === attempt.replaces && account.id !== attempt.accountId,
           );
-          if (replaced && !(await this.disconnect(replaced, attempt.service.name)))
-            this.connectionError = `${attempt.service.name} is reconnected, but the old connection is still there. Disconnect it below.`;
-          else returnToHost("apps");
+          const removed = !replaced || (await this.disconnect(replaced, attempt.service.name, attempt.accountId));
+          if (removed === "unverified") {
+            this.retryReplacement = attempt;
+            this.connectionOutcome = "";
+          } else {
+            completeConnectionReturn(this.previewUser(), attempt.state);
+            if (!removed)
+              this.connectionError = `${attempt.service.name} is reconnected, but the old connection is still there. Disconnect it below.`;
+            else returnToHost("apps");
+          }
         }
       }
       await this.updateComplete;
@@ -729,7 +759,7 @@ export class OnboardingWelcome extends LitElement {
                     </div>`
                   : nothing
               }
-              ${this.connectionError && !this.error && !this.loading ? html`<div class="welcome-connection-status" role="status">${this.connectionError} <button class="btn" @click=${() => void this.loadConnections()}>Check again</button></div>` : nothing}
+              ${this.connectionError && !this.error && !this.loading ? html`<div class="welcome-connection-status" role="status">${this.connectionError} <button class="btn" @click=${this.recheckConnections}>Check again</button></div>` : nothing}
               ${!this.preview && this.connectionOutcome === "failed" ? html`<button class="btn" @click=${() => void this.loadConnections()}>Check again</button>` : nothing}
               ${connectedAccounts.length ? this.accountRows(connectedAccounts) : nothing}
               <div class="welcome-picker" ?inert=${Boolean(this.authorizing)}></div>

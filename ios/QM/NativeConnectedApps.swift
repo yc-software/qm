@@ -165,14 +165,17 @@ final class ConnectedAppsModel {
     } while cursor != nil
     accounts = result
   }
-  func disconnect(_ account: NativeConnectedAccount) async {
+  func disconnect(_ account: NativeConnectedAccount, replacementId: String? = nil) async {
     guard !connecting, disconnecting == nil else { return }
     disconnecting = account.id
     error = nil
     defer { disconnecting = nil }
     do {
+      let body: [String: Any] = [
+        "accountId": account.id, "replacementId": replacementId as Any? ?? NSNull(),
+      ]
       let _: MutationReceipt = try await client.fetch(
-        "api/composio/disconnect", body: ["accountId": account.id], accepting: [404])
+        "api/composio/disconnect", body: body, accepting: [404])
       accounts.removeAll { $0.id == account.id }
     } catch {
       if !Task.isCancelled { self.error = error.localizedDescription }
@@ -181,7 +184,7 @@ final class ConnectedAppsModel {
   func reconnect(_ stale: NativeConnectedAccount) async {
     guard let fresh = await connect(toolkit(for: stale), replacing: stale.id), fresh != stale.id
     else { return }
-    await disconnect(stale)
+    await disconnect(stale, replacementId: fresh)
   }
   @discardableResult
   func connect(_ toolkit: NativeToolkit, replacing: String? = nil) async -> String? {

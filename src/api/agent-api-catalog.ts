@@ -73,7 +73,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/composio/disconnect",
         summary:
-          "{accountId} permanently removes one of your own connections after the person approves the card it raises; use when asked to remove or reset one, or to retire the old account after a reconnect",
+          "{accountId,replacementId?} removes your connection after approval. Gmail requires replacementId for verification before approval, or null for explicit removal without replacement",
       },
       {
         method: "GET",

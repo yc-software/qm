@@ -50,10 +50,6 @@ async function completeAuth(ctx: ApiCtx): Promise<void> {
   }
   const key = `${userId}:${accountId}`;
   const saved = await ctx.deps.composioReturns.take(key);
-  if (saved?.replacement && saved.expiresAt > Date.now()) {
-    const { toolkit, expiresAt, replacement } = saved;
-    await ctx.deps.composioReturns.putIfAbsent(key, { url: null, toolkit, expiresAt, replacement });
-  }
   wakeComposioLink(ctx, saved);
   audit(ctx, {
     principalId: access.principal,

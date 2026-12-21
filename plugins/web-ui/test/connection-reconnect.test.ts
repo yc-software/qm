@@ -47,7 +47,10 @@ test("a connection missing configured permissions can be reconnected or disconne
     disconnect.click();
     const primary = () => widget.querySelector(".connection-card .btn.primary")?.getAttribute("aria-label");
     await settle(() => primary() === "Connect Gmail");
-    assert.deepEqual(posts.at(-1), { path: "/api/composio/disconnect", body: { accountId: "ca_old" } });
+    assert.deepEqual(posts.at(-1), {
+      path: "/api/composio/disconnect",
+      body: { accountId: "ca_old", replacementId: null },
+    });
     assert.equal(widget.querySelector(".connection-card-status")?.textContent?.trim(), "Not connected");
     assert.equal(widget.querySelector(".connection-card .kc-text-action"), null);
   } finally {
