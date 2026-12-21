@@ -60,6 +60,10 @@ after that app and keep its reason. Add one row for the account they signed in t
 (Google, for example) when its provider is configured and not yet connected, with a detail
 that says so.
 
+Check `GET /v1/files/uploads` once. When it answers `not_configured`, this deployment cannot
+hold their files: leave every `files` and `agents` row off the card and say in your reply
+that documents and AI tool history stay on their Mac.
+
 Only when your instructions name a program that collects past coding sessions and say where
 they go, add one row in group `share` with `off: true`: its label names the program and its
 detail says in one sentence what is sent and to whom. Add no other row of your own.
@@ -112,9 +116,7 @@ makes sense with the secret, drop the passage.
   `archive`, the tar's path, its size and checksums. Upload that tar exactly as Files below,
   named `From <their Mac's name>, not QM.tar`. Then `memory` add one topic,
   `Reference archive from <their Mac's name> — files from their coding agents, copied on <date>; not QM work || <the file's id>, what it holds, and that anything taken from it is cited as coming from their Mac`.
-  To search it later, fetch the file to your computer, untar it and grep. When this
-  deployment has no file uploads, say so once, leave the archive and their documents on the
-  Mac, and carry on.
+  To search it later, fetch the file to your computer, untar it and grep.
 - **Skills**: run `sh "$TMPDIR/slurp-detect.sh" skills '<id>' '<id>'` with this group's
   kept `skill:` ids. It prints one line per skill, name and the SKILL.md to read, once per
   skill however many tools hold it. Save each as a QM skill (the `skills` tool's save),
