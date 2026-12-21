@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { signRequest } from "../plugins/chassis/src/source-auth-sign.ts";
-import { validSlackSignature } from "../src/slack/signature.ts";
+import { createHmac } from "node:crypto";
 import { createServer as createHttpServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
@@ -24,7 +23,10 @@ before(async () => {
   receiver = createHttpServer(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
-    const status = validSlackSignature(SLACK_SECRET, req.headers, body) ? 200 : 401;
+    const timestamp = String(req.headers["x-slack-request-timestamp"] ?? "");
+    const expected = `v0=${createHmac("sha256", SLACK_SECRET).update(`v0:${timestamp}:${body}`).digest("hex")}`;
+    const signature = req.headers["x-slack-signature"];
+    const status = signature === expected ? 200 : 401;
     const payload =
       status === 200
         ? { challenge: (JSON.parse(body) as { challenge?: string }).challenge }
@@ -52,7 +54,7 @@ after(async () => {
 
 function slackHeaders(body: string, secret = SLACK_SECRET): Record<string, string> {
   const timestamp = String(Math.floor(Date.now() / 1000));
-  const signature = signRequest(secret, timestamp, body);
+  const signature = `v0=${createHmac("sha256", secret).update(`v0:${timestamp}:${body}`).digest("hex")}`;
   return {
     "content-type": "application/json",
     "x-slack-request-timestamp": timestamp,

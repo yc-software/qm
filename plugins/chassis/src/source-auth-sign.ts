@@ -4,8 +4,8 @@ export function canonicalPayload(method: string, pathWithQuery: string, body: st
   return `${method}\n${pathWithQuery}\n${body}`;
 }
 
-export function signRequest(secret: string, timestamp: number | string, canonical: string): string {
-  return `v0=${createHmac("sha256", secret).update(`v0:${timestamp}:${canonical}`).digest("hex")}`;
+export function signRequest(secret: string, timestampSec: number, canonical: string): string {
+  return `v0=${createHmac("sha256", secret).update(`v0:${timestampSec}:${canonical}`).digest("hex")}`;
 }
 
 export function signedRequestHeaders(

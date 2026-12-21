@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { constantTimeEqual, hmacHex } from "../../util/crypto.ts";
-import { signRequest } from "../../../plugins/chassis/src/source-auth-sign.ts";
+import { hmacHex } from "../../webhooks/verifiers.ts";
+import { constantTimeEqual } from "../../util/crypto.ts";
 import type { CachedMessage, SurfaceCache } from "../../surface-cache/types.ts";
 import type { SurfaceAction, SurfaceUser } from "../contract.ts";
 import { isValidMcpServerId } from "../../mcp/mcp-server-store.ts";
@@ -124,6 +124,10 @@ export function genericChatOrganizationBearer(secret: string, org: string): stri
   return `qmorg1.${org}.${hmacHex(secret, `qm-org-bearer:v1:${org}`)}`;
 }
 
+export function signGenericChat(secret: string, timestamp: string, rawBody: string): string {
+  return `v0=${hmacHex(secret, `v0:${timestamp}:${rawBody}`)}`;
+}
+
 export function signGenericChatRequest(
   secret: string,
   timestamp: string,
@@ -131,7 +135,7 @@ export function signGenericChatRequest(
   path: string,
   rawBody: string,
 ): string {
-  return signRequest(secret, timestamp, `${account}:${path}:${rawBody}`);
+  return signGenericChat(secret, timestamp, `${account}:${path}:${rawBody}`);
 }
 
 export function verifyGenericChat(
@@ -143,7 +147,7 @@ export function verifyGenericChat(
 ): boolean {
   if (!timestamp || !/^\d+$/.test(timestamp) || Math.abs(nowMs / 1000 - Number(timestamp)) > MAX_CLOCK_SKEW_S)
     return false;
-  return constantTimeEqual(signature ?? "", signRequest(secret, timestamp, rawBody));
+  return constantTimeEqual(signature ?? "", signGenericChat(secret, timestamp, rawBody));
 }
 
 const inboundSchema = z

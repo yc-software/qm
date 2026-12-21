@@ -1,5 +1,5 @@
 import { testTenant } from "./support/test-tenant.ts";
-import { signRequest } from "../plugins/chassis/src/source-auth-sign.ts";
+import { createHmac } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import type { SocketModeClient } from "@slack/socket-mode";
 import type { App as BoltApp, ReceiverEvent } from "@slack/bolt";
@@ -259,7 +259,7 @@ for (const mode of ["socket", "http"] as const)
         const address = (receiver as ReturnType<typeof createHttpEventsReceiver>).server.address() as AddressInfo;
         const timestamp = String(Math.floor(Date.now() / 1000));
         const raw = JSON.stringify(body);
-        const signature = signRequest("test-secret", timestamp, raw);
+        const signature = `v0=${createHmac("sha256", "test-secret").update(`v0:${timestamp}:${raw}`).digest("hex")}`;
         const response = await fetch(`http://127.0.0.1:${address.port}/slack/events`, {
           method: "POST",
           headers: {

@@ -1,9 +1,8 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { Webhook as StandardWebhook, WebhookVerificationError } from "standardwebhooks";
 import type { Webhook } from "../triggers/types.ts";
-import { constantTimeEqual, hmacHex } from "../util/crypto.ts";
+import { constantTimeEqual } from "../util/crypto.ts";
 import { isObj } from "../util/objects.ts";
-import { validSlackSignature } from "../slack/signature.ts";
 
 export interface VerifierInput {
   secret?: string;
@@ -21,6 +20,10 @@ export interface Verifier {
 function header(headers: VerifierInput["headers"], name: string): string | undefined {
   const v = headers[name.toLowerCase()];
   return Array.isArray(v) ? v[0] : v;
+}
+
+export function hmacHex(secret: string, body: string): string {
+  return createHmac("sha256", secret).update(body).digest("hex");
 }
 
 function bodyHash(rawBody: string): string {
@@ -62,7 +65,10 @@ function freshUnixSeconds(raw: string): boolean {
 const slack: Verifier = {
   verify({ secret, headers, rawBody }) {
     if (!secret) return false;
-    return validSlackSignature(secret, headers, rawBody);
+    const sig = header(headers, "x-slack-signature");
+    const ts = header(headers, "x-slack-request-timestamp");
+    if (!sig || !ts || !freshUnixSeconds(ts)) return false;
+    return constantTimeEqual(sig, `v0=${hmacHex(secret, `v0:${ts}:${rawBody}`)}`);
   },
   deliveryId({ rawBody }) {
     return signedBodyId(rawBody, "event_id");
