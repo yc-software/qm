@@ -446,7 +446,7 @@ export class OnboardingSlurp extends LitElement {
     const next = steps[at + 1];
     const title = single && step !== "review" ? all[step].title : "Found on this Mac";
     const unsaved = checked.length
-      ? "Nothing is saved, uploaded or signed in to until you press this."
+      ? "Nothing happens until you press this."
       : "Nothing will be saved, uploaded or signed in to.";
     return html`<section class="connector-widget slurp-card" aria-label=${title}>
       <header class="slurp-head">

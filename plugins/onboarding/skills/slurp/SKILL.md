@@ -15,18 +15,21 @@ what it is about to do, and do no more than that line said.
 
 ## 1. Look, and summarize on their Mac
 
+First find the name of their company or organization: search `memory` for it, then their
+profile. Only when neither names one, take it from the domain of their work email, never
+from a public mail provider.
+
 Make one `desktop` call with `unsandboxed: true` and say in one line that it lists what is on
 their Mac by name and works out three summaries there (the tools they run most, a line on
-each project, the services their projects use), and that nothing is saved yet. Put the same
-in the call's `purpose`, as a question, because that is what its approval card shows. When
-the card offers it, they can allow it for the whole conversation; the later sign-in and
-upload steps then need no more cards.
+each project, the services their projects use), that nothing is saved yet, and that getting
+the scan ready takes a minute or two. Put the same in the call's `purpose`, as a question,
+because that is what its approval card shows. When the card offers it, they can allow it for
+the whole conversation; the later sign-in and upload steps then need no more cards.
 
 Save `detect.sh` from this skill's directory on their Mac once and run it from there
 (`computer.run("cat > \"$TMPDIR/slurp-detect.sh\" <<'SLURP'\n" + script + "\nSLURP\nsh \"$TMPDIR/slurp-detect.sh\" for 'Harbor Line' harborline")`);
-later steps reuse that file. After `for`, pass the names of their company or organization
-that you already know (their profile, your memory, the domain of a work email, never a public
-mail provider); knowing none, leave `for` out. It prints one tab-separated row per thing:
+later steps reuse that file. After `for`, pass the company names you found; with none, leave
+`for` out. It prints one tab-separated row per thing:
 group, id, label, detail, and `off` as a fifth field when the row starts unchecked.
 
 - `agents`: coding-agent memory, commands, rules and past sessions, by name and count, unopened.
@@ -109,7 +112,9 @@ makes sense with the secret, drop the passage.
   `archive`, the tar's path, its size and checksums. Upload that tar exactly as Files below,
   named `From <their Mac's name>, not QM.tar`. Then `memory` add one topic,
   `Reference archive from <their Mac's name> — files from their coding agents, copied on <date>; not QM work || <the file's id>, what it holds, and that anything taken from it is cited as coming from their Mac`.
-  To search it later, fetch the file to your computer, untar it and grep.
+  To search it later, fetch the file to your computer, untar it and grep. When this
+  deployment has no file uploads, say so once, leave the archive and their documents on the
+  Mac, and carry on.
 - **Skills**: run `sh "$TMPDIR/slurp-detect.sh" skills '<id>' '<id>'` with this group's
   kept `skill:` ids. It prints one line per skill, name and the SKILL.md to read, once per
   skill however many tools hold it. Save each as a QM skill (the `skills` tool's save),
@@ -145,8 +150,8 @@ makes sense with the secret, drop the passage.
 ## 5. Suggest memories
 
 When they kept an `agents` row holding memory, rules or notes, read those files on their Mac
-(not session transcripts) and pick a short list of things worth remembering about how they
-work: the handful that would change what you do for them. Call `card` with kind `slurp`
+(not session transcripts) and pick the few things worth remembering about how they work,
+seven at most: the ones that would change what you do for them. Call `card` with kind `slurp`
 again, one item each in group `memories`: ids `m1`, `m2` and so on, the label the memory as
 one plain sentence, the detail the file it came from. Reply with one short line. Their next
 message lists the ones they kept: save each with `memory` add, saying it came from their
@@ -154,7 +159,8 @@ Mac, and save none of the others.
 
 ## 6. One wrap-up
 
-When every checked item is done, send one message: what was connected, kept for reference, saved, uploaded and tossed,
-then three or four concrete things you can help with, each tied to something specific you
-found, and ask which to start on. Change nothing in their connected apps. Then mark onboarding
-done as the onboarding skill describes.
+When everything they kept is done, send one message: what was connected, kept for reference,
+saved, uploaded and tossed, then three or four concrete things you can help with, each tied
+to something specific you found, and ask which to start on. Change nothing in their connected
+apps. Then read the `onboarding` skill's "State and persistence" section and set its marker
+fact to completed.
