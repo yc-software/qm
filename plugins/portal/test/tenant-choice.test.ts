@@ -95,7 +95,7 @@ const upstream = createServer((req, res) => {
     if (path === "/v1/auth/broker/org-tenant") {
       const { _sourceAuthNonce: _, ...query } = Object.fromEntries(new URL(req.url!, origin).searchParams);
       companyLookups.push(query);
-      const member = query.principal === trustedPrincipal(upstreamUrl, "idp-subject");
+      const member = query.principal === trustedPrincipal(principalIssuer, "idp-subject");
       return void res.end(JSON.stringify({ tenant: (member && companyMembers[query.org!]) || null }));
     }
     if (path === "/v1/auth/broker/principal-tenants") {
@@ -505,9 +505,9 @@ test("a Mac download for a named company signs in to that company, and never to 
     assert.equal(sessionOf(picked)?.t, beta);
     assert.ok(cookieFrom(picked, "portal_fresh_sign_in"), "the app opens without a second confirmation");
     assert.deepEqual(companyLookups.at(-1), {
-      issuer: upstreamUrl,
+      issuer: principalIssuer,
       org: "43",
-      principal: trustedPrincipal(upstreamUrl, "idp-subject"),
+      principal: trustedPrincipal(principalIssuer, "idp-subject"),
       email: "founder@acme.test",
     });
     assert.equal(selfServed.length, 0);
@@ -546,7 +546,7 @@ test("a Mac download for a named company signs in to that company, and never to 
 });
 
 test("a signed-in download names the company's workspace in its install token, or refuses", async () => {
-  const principal = trustedPrincipal(upstreamUrl, "idp-subject");
+  const principal = trustedPrincipal(principalIssuer, "idp-subject");
   const now = Math.floor(Date.now() / 1000);
   const session = { k: "session", sub: principal, org: "acme", auth: now, iat: now, exp: now + 3600, t: alpha };
   const cookie = `portal_session=${seal(session, sessionKey)}`;
