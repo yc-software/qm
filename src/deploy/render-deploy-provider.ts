@@ -1,5 +1,4 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { LRUCache } from "lru-cache";
 import { ClientError, SandboxEndedError, SandboxNotFoundError } from "@renderinc/sdk";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { createNoopAdvisoryLock, type AdvisoryLock } from "../persistence/advisory-lock.ts";
@@ -27,8 +26,6 @@ const STARTUP_LOG_BYTES = 4_000;
 const CLEANUP_TIMEOUT_MS = 30_000;
 const FAST_PROBE_TIMEOUT_MS = 3_000;
 const MAX_LOG_BYTES = 1024 * 1024;
-const RESOLVE_CACHE_MS_DEFAULT = 15_000;
-const RESOLVE_CACHE_MAX = 500;
 const MAX_POLL_INTERVAL_MS = 2_000;
 const APP_PORT = 80;
 
@@ -87,7 +84,6 @@ export interface RenderDeployProviderOptions {
   onError?: AppErrorSink;
   deployTimeoutMs?: number;
   pollIntervalMs?: number;
-  resolveCacheMs?: number;
   fetchImpl?: typeof fetch;
   advisoryLock?: AdvisoryLock;
 }
@@ -139,13 +135,8 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
   const wakeTimeout = opts.deployTimeoutMs ?? 90_000;
   const deployTimeout = opts.deployTimeoutMs ?? 240_000;
   const pause = opts.pollIntervalMs ?? 250;
-  const resolveCacheMs = opts.resolveCacheMs ?? RESOLVE_CACHE_MS_DEFAULT;
   const locks = opts.advisoryLock ?? createNoopAdvisoryLock();
   const queue = createKeyedQueue();
-  const readyCache = new LRUCache<string, true>({
-    max: RESOLVE_CACHE_MAX,
-    ttl: Math.max(1, resolveCacheMs),
-  });
   const checks = new Map<string, Promise<DeployEndpoint | null>>();
 
   const serialized = <T>(appId: string, fn: () => Promise<T>) =>
@@ -329,10 +320,7 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
       record.runtime.envDigest === envDigest
     ) {
       const currentAddress = await resolve(app, record);
-      if (currentAddress) {
-        if (resolveCacheMs > 0) readyCache.set(record.runtime.nonce, true);
-        return currentAddress;
-      }
+      if (currentAddress) return currentAddress;
       unhealthySandbox = true;
     }
     const artifact = await opts.artifacts.prepare(app, version);
@@ -395,7 +383,6 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
         if (record.sandboxId) await runner.ensureSnapshot(locks);
         sandboxId = undefined;
         booting = false;
-        if (record.runtime?.nonce) readyCache.delete(record.runtime.nonce);
         await terminateAppSandboxes(app.id, record);
         record = inactiveRecord(app.id, record, false);
         await save(record);
@@ -435,7 +422,6 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
       };
       activating = true;
       await save(active);
-      if (resolveCacheMs > 0) readyCache.set(nonce, true);
       await terminateAppSandboxes(app.id, active, sandboxId).catch(
         reportFailureAs("Terminate stray Render app sandboxes", undefined, app.id),
       );
@@ -501,14 +487,9 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
       if (!record || record.suspended || record.liveVersion === undefined) return null;
       const key = record.runtime?.nonce;
       if (!key || !record.host) return null;
-      if (resolveCacheMs > 0 && readyCache.has(key)) return renderAppEndpoint(record.host, record.token);
       const running = checks.get(key);
       if (running) return running;
-      const check = (async () => {
-        const endpoint = await resolve(app, record);
-        if (endpoint && resolveCacheMs > 0) readyCache.set(key, true);
-        return endpoint;
-      })().finally(() => checks.delete(key));
+      const check = resolve(app, record).finally(() => checks.delete(key));
       checks.set(key, check);
       return check;
     },
@@ -516,7 +497,6 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
     destroy: (app) =>
       serialized(app.id, async () => {
         const record = await load(app.id);
-        if (record?.runtime?.nonce) readyCache.delete(record.runtime.nonce);
         if (record && !record.suspended && record.sandboxId) {
           const suspending: StoredRenderDeploy = { ...record, suspended: true };
           delete suspending.host;

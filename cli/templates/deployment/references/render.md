@@ -248,7 +248,8 @@ can fail to start; Render keeps the previous instance serving, and `rollback
 continue to incur charges. Archive published apps before stopping their parent
 deployment. `down --purge` deletes the recorded QM services, Postgres, and MinIO
 disk and stored objects while retaining the project, workspace sandboxes, and
-shared filesystems (unused shared filesystems can be deleted separately through
-Render once no sandbox mounts them). Use it only with explicit authorization to
-delete the deployment and its stored data. Do not change unrelated
+shared filesystems. Render does not currently support deleting a shared
+filesystem. If app data must be erased, remove the files while the filesystem
+is mounted. Use `--purge` only with explicit authorization to delete the
+deployment and its stored data. Do not change unrelated
 infrastructure, DNS, or Cloudflare rules.

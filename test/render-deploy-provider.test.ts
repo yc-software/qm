@@ -138,7 +138,6 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
     sandboxClient: client,
     deployTimeoutMs: 500,
     pollIntervalMs: 10,
-    resolveCacheMs: 0,
     onError: (entry) => reportedErrors.push({ code: entry.code, message: entry.message }),
     artifacts: {
       prepare: async (app, v) => ({
@@ -318,26 +317,12 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
   assert.equal((await provider.resolveEndpoint!(app, v3))?.host, recovered.host);
   await provider.destroy(app);
   await provider.apply(app, v3);
-  let probeCalls = 0;
-  const cachedProvider = createRenderDeployProvider({
-    ...platform,
-    apiKey: "test",
-    workspaceId: "team",
-    store,
-    sandboxClient: client,
-    artifacts: { prepare: async () => assert.fail(), revoke: async () => {}, authorizes: async () => false },
-    fetchImpl: async (input) => {
-      probeCalls++;
-      const entry = live.get(new URL(String(input)).hostname);
-      return entry
-        ? new Response(null, { status: 204, headers: { "x-qm-render-app-ready": entry.nonce } })
-        : new Response(null, { status: 503 });
-    },
-  });
-  assert.ok(await cachedProvider.resolveEndpoint!(app, v3));
-  assert.ok(await cachedProvider.resolveEndpoint!(app, v3));
-  assert.equal(probeCalls, 1);
   const liveBeforeCrash = (await store.get(app.id))!;
+  assert.ok(await provider.resolveEndpoint!(app, v3));
+  ingressWakes = false;
+  fake.sandboxes.get(liveBeforeCrash.sandboxId!)!.status = "suspended";
+  assert.ok(await provider.resolveEndpoint!(app, v3));
+  assert.equal((await fake.client.get(liveBeforeCrash.sandboxId!))?.status, "running");
   const staleRunnerSnapshot = await client.createSnapshot(
     liveBeforeCrash.sandboxId!,
     "qm-app-runner-0000000000000000",
