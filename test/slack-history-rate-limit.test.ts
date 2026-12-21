@@ -34,7 +34,7 @@ test("unrelated errors do not suggest changing Slack apps", () => {
 test("malformed delay and unsafe setup URLs use plain guidance", () => {
   for (const setupUrl of ["javascript:alert(1)", "https://user:secret@qm.example/admin/", "invalid"]) {
     const message = slackHistoryRateLimitMessage(
-      { code: "slack_webapi_rate_limited_error", retryAfter: "invalid" },
+      { data: { error: "ratelimited" }, retryAfter: "invalid" },
       { managed: true, setupUrl },
     );
     assert.match(message!, /Try again shortly/);
