@@ -145,10 +145,6 @@ function parseExtractedFacts(out: string): ExtractedFact[] {
   }
 }
 
-export function parseFacts(out: string): string[] {
-  return parseExtractedFacts(out).map((entry) => entry.text);
-}
-
 interface BufferedTurn {
   input: string;
   reply: string;

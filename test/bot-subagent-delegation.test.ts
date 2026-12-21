@@ -10,7 +10,7 @@ import { createIdentityService } from "../src/identity/identity-service.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { createResolutionService } from "../src/resolution/resolution-service.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createSessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
 import { stopSessionRuns } from "../src/sessions/session-syscalls.ts";
 import { testSessionSyscalls as createSessionSyscalls } from "./support/session-syscalls.ts";
@@ -97,7 +97,7 @@ test("subagents a Slack bot's turns open and message keep the bot marker and its
     memory: createPostgresMemoryService(testDatabaseUrl()),
     acl,
     deploy: {} as never,
-    deliveries: createDeliveryStore(),
+    deliveries: createMemoryDeliveryStore(),
     users: { record: async () => true, markApps: async (ids: readonly string[]) => apps.push(...ids) },
     sessionSyscalls: createSessionSyscalls({
       advisoryLock: testAdvisoryLock(),

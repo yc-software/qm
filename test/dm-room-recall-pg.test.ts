@@ -8,7 +8,7 @@ import { createPostgresDirectoryStore } from "../src/directory/postgres-director
 import { withSignInMembers } from "../src/directory/sign-in-members.ts";
 import type { FileArtifactStore } from "../src/files/file-artifact-store.ts";
 import { renderRecall } from "../src/memory/cross-scope.ts";
-import { factHash } from "../src/memory/facts.ts";
+import { hashId } from "../src/util/crypto.ts";
 import type { MemoryService } from "../src/memory/memory-service.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
 import { createPostgresVectorStore } from "../src/memory/postgres-vector-store.ts";
@@ -337,7 +337,7 @@ test("1/10/100 distractor rooms preserve personal facts and bound feature SQL (<
       scope: String(r.scope_id),
       model: "scale",
       factId: String(r.id),
-      hash: factHash(String(r.text)),
+      hash: hashId([String(r.text)], 64),
       vector: String(r.text).includes("TARGET_ROOM_NOTE") || String(r.text).includes("ALICE_") ? [1, 0] : [0, 1],
     })),
   );

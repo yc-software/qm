@@ -4,12 +4,7 @@ import { randomBytes } from "node:crypto";
 import { createManagedAgentsSandbox } from "../src/sandbox/managed-agents-sandbox.ts";
 import { createSdkManagedAgentsClient } from "../src/sandbox/managed-agents-client.ts";
 import { scopeId } from "../src/types.ts";
-import { createPostgresMapFactory } from "../src/persistence/durable-map.ts";
-
-const databaseUrl = process.env.DATABASE_URL;
-if (!databaseUrl) throw new Error("DATABASE_URL is required");
-const maps = createPostgresMapFactory(databaseUrl);
-const smokeMap = <T>(name: string) => maps.map<T>(`smoke_${name}_${Date.now()}`);
+import { smokeMap } from "./smoke-map.ts";
 
 const apiToken = process.env.DO_AGENTS_API_TOKEN;
 const apiBaseUrl = process.env.DO_AGENTS_API_BASE_URL;

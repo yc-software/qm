@@ -50,17 +50,20 @@ CREATE FUNCTION public.adjust_daily_user_turns() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 DECLARE
-  item items%ROWTYPE;
-  remaining bigint;
+  total daily_user_turns%ROWTYPE;
 BEGIN
-  IF TG_OP = 'INSERT' THEN item := NEW; ELSE item := OLD; END IF;
-  INSERT INTO daily_user_turns (tenant_id, author, day, turns)
-  VALUES (item.tenant_id, item.author, (item.created_at AT TIME ZONE 'UTC')::date, CASE WHEN TG_OP = 'INSERT' THEN 1 ELSE -1 END)
-  ON CONFLICT (tenant_id, author, day) DO UPDATE SET turns = daily_user_turns.turns + EXCLUDED.turns
-  RETURNING turns INTO remaining;
-  IF remaining = 0 THEN
-    DELETE FROM daily_user_turns WHERE tenant_id = item.tenant_id AND author = item.author AND day = (item.created_at AT TIME ZONE 'UTC')::date;
-  END IF;
+  FOR total IN
+    INSERT INTO daily_user_turns (tenant_id, author, day, turns)
+    SELECT tenant_id, author, (created_at AT TIME ZONE 'UTC')::date, CASE WHEN TG_OP = 'INSERT' THEN COUNT(*) ELSE -COUNT(*) END
+      FROM changed WHERE qm_authored_user_turn(author, kind, body)
+     GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
+    ON CONFLICT (tenant_id, author, day) DO UPDATE SET turns = daily_user_turns.turns + EXCLUDED.turns
+    RETURNING *
+  LOOP
+    IF total.turns = 0 THEN
+      DELETE FROM daily_user_turns WHERE tenant_id = total.tenant_id AND author = total.author AND day = total.day;
+    END IF;
+  END LOOP;
   RETURN NULL;
 END $$;
 
@@ -2070,23 +2073,6 @@ CREATE FUNCTION public.qm_user_turn(kind public.item_kind, body jsonb) RETURNS b
   SELECT kind IN ('UserMessage','SteeringMessage') AND NOT (body @> '{"overheard":true}')
 $$;
 
-CREATE FUNCTION public.remember_audit_resource() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-  INSERT INTO audit_resources (tenant_id, action, resource)
-  SELECT DISTINCT tenant_id, action, resource FROM incoming i
-  WHERE octet_length(action) + octet_length(resource) <= 2000 OR NOT EXISTS (
-    SELECT FROM audit_resources r
-    WHERE r.tenant_id = i.tenant_id AND r.action = i.action AND md5(r.resource) = md5(i.resource) AND r.resource = i.resource
-      AND octet_length(r.action) + octet_length(r.resource) > 2000
-  )
-  ORDER BY 1, 2, 3
-  ON CONFLICT DO NOTHING;
-  RETURN NULL;
-END
-$$;
-
 CREATE FUNCTION public.retire_file_edit_blob() RETURNS trigger
     LANGUAGE plpgsql
     SET search_path TO 'public', 'pg_temp'
@@ -2322,12 +2308,6 @@ CREATE SEQUENCE public.audit_log_id_seq
     CACHE 1;
 
 ALTER SEQUENCE public.audit_log_id_seq OWNED BY public.audit_log.id;
-
-CREATE TABLE public.audit_resources (
-    tenant_id uuid NOT NULL,
-    action text NOT NULL,
-    resource text NOT NULL
-);
 
 CREATE TABLE public.auth_broker_sessions (
     token_hash text NOT NULL,
@@ -4411,23 +4391,9 @@ CREATE INDEX audit_log_by_at ON public.audit_log USING btree (at DESC);
 
 CREATE UNIQUE INDEX audit_log_by_idempotency_key ON public.audit_log USING btree (tenant_id, idempotency_key) WHERE (idempotency_key IS NOT NULL);
 
-CREATE INDEX audit_log_by_resource ON public.audit_log USING btree (tenant_id, action, resource, at DESC, id DESC) WHERE ((octet_length(action) + octet_length(resource)) <= 2000);
-
-CREATE INDEX audit_log_by_scope_action ON public.audit_log USING btree (tenant_id, scope_label, action, at DESC, id DESC);
-
 CREATE INDEX audit_log_by_scope_at ON public.audit_log USING btree (scope_label, at DESC);
 
-CREATE INDEX audit_log_by_scope_resource ON public.audit_log USING btree (tenant_id, scope_label, action, resource, at DESC, id DESC) WHERE (((octet_length(scope_label) + octet_length(action)) + octet_length(resource)) <= 2000);
-
 CREATE INDEX audit_log_resource_trgm ON public.audit_log USING gin (tenant_id, resource public.gin_trgm_ops);
-
-CREATE INDEX audit_resources_by_action ON public.audit_resources USING btree (tenant_id, action);
-
-CREATE UNIQUE INDEX audit_resources_compact ON public.audit_resources USING btree (tenant_id, action, resource) WHERE ((octet_length(action) + octet_length(resource)) <= 2000);
-
-CREATE INDEX audit_resources_long ON public.audit_resources USING btree (tenant_id, action, md5(resource)) WHERE ((octet_length(action) + octet_length(resource)) > 2000);
-
-CREATE INDEX audit_resources_trgm ON public.audit_resources USING gin (resource public.gin_trgm_ops);
 
 CREATE INDEX auth_broker_sessions_email ON public.auth_broker_sessions USING btree (email);
 
@@ -4771,8 +4737,6 @@ CREATE TRIGGER app_hosts_sync AFTER INSERT OR UPDATE OF json ON public.deploymen
 
 CREATE TRIGGER app_hosts_sync AFTER UPDATE OF settings ON public.tenants FOR EACH ROW EXECUTE FUNCTION public.qm_sync_tenant_app_hosts();
 
-CREATE TRIGGER audit_resources_insert AFTER INSERT ON public.audit_log REFERENCING NEW TABLE AS incoming FOR EACH STATEMENT EXECUTE FUNCTION public.remember_audit_resource();
-
 CREATE TRIGGER blobs_immutable BEFORE DELETE OR UPDATE ON public.blobs FOR EACH ROW EXECUTE FUNCTION public.forbid_mutation();
 
 CREATE TRIGGER blobs_no_truncate BEFORE TRUNCATE ON public.blobs FOR EACH STATEMENT EXECUTE FUNCTION public.forbid_mutation();
@@ -4783,13 +4747,13 @@ CREATE TRIGGER file_artifacts_retire_edit_blob AFTER DELETE OR UPDATE OF blob_ke
 
 CREATE TRIGGER items_append_only BEFORE UPDATE ON public.items FOR EACH ROW EXECUTE FUNCTION public.forbid_mutation();
 
-CREATE TRIGGER items_count_turn AFTER INSERT ON public.items FOR EACH ROW WHEN (public.qm_authored_user_turn(new.author, new.kind, new.body)) EXECUTE FUNCTION public.adjust_daily_user_turns();
+CREATE TRIGGER items_count_turn AFTER INSERT ON public.items REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION public.adjust_daily_user_turns();
 
 CREATE TRIGGER items_delete_through_session BEFORE DELETE ON public.items FOR EACH ROW EXECUTE FUNCTION public.forbid_direct_delete();
 
 CREATE TRIGGER items_no_truncate BEFORE TRUNCATE ON public.items FOR EACH STATEMENT EXECUTE FUNCTION public.forbid_mutation();
 
-CREATE TRIGGER items_remove_turn AFTER DELETE ON public.items FOR EACH ROW WHEN (public.qm_authored_user_turn(old.author, old.kind, old.body)) EXECUTE FUNCTION public.adjust_daily_user_turns();
+CREATE TRIGGER items_remove_turn AFTER DELETE ON public.items REFERENCING OLD TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION public.adjust_daily_user_turns();
 
 CREATE TRIGGER memory_facts_text_hash BEFORE INSERT OR UPDATE OF text ON public.memory_facts FOR EACH ROW EXECUTE FUNCTION public.memory_facts_text_hash();
 
@@ -4848,9 +4812,6 @@ ALTER TABLE ONLY public.approvals
 
 ALTER TABLE ONLY public.audit_log
     ADD CONSTRAINT audit_log_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
-
-ALTER TABLE ONLY public.audit_resources
-    ADD CONSTRAINT audit_resources_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.auto_pilot_reviews
     ADD CONSTRAINT auto_pilot_reviews_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -5389,8 +5350,6 @@ ALTER TABLE public.approvals ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.audit_log ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public.audit_resources ENABLE ROW LEVEL SECURITY;
-
 ALTER TABLE public.auto_pilot_reviews ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.aws_deploy_bodies ENABLE ROW LEVEL SECURITY;
@@ -5702,8 +5661,6 @@ CREATE POLICY tenant_isolation ON public.approval_grants USING ((tenant_id = pub
 CREATE POLICY tenant_isolation ON public.approvals USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.audit_log USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
-
-CREATE POLICY tenant_isolation ON public.audit_resources USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.auto_pilot_reviews USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -6095,14 +6052,9 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0060-t
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0061-title-main-chats', 'aaf12c6d5a500cf4915a12e59780b09bdb38cc98302e623b4ddb3a47171de0b4');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0062-claim-pending-reports', 'e8b670c3216c1be84605cb65eecab8a757f5d52f8e41e9d41e52eca5eb5535ff');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0063-run-pending-reports-index', 'e82612378799481bd2367c4ab2bb61af75b1c7f7e6a6765bc6c78ca8720bbc9d');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0064-daily-user-turns', '5a1142d5efdc6e8a40caa89e0d6f2e16af7f96bac277a2864318a6ddce18df63');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0065-backfill-daily-user-turns', 'f9b1eaadd5c5e873afb6420d6a85c4bdee128aa9ff2c5f69d0c70855a5622621');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0066-audit-resource-lookup', 'e271ef5c824f6759f0b795434d896d99c4b287736c8e1f544cbc6c99ac77d222');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0067-audit-resources', '0e1a38dfb1d961ef868509b2b60fcd5960e251f2cb733c4944da24920f319885');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0068-backfill-audit-resources', 'a8468f6b7eddeda2c04ff37d3d79dbf341a29e0b0671bd7adb964027059c382a');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0069-participants-tenant-principal', 'b5e93bdf96326931ea29a2fa203a824f51baf11276e3eb44601b101444177bfa');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0070-session-counts', '5dfde0eb5455c6072dce9e3397d128e587119f4446b0c609435a176b7a5f110d');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0071-backfill-session-counts', 'c3f7a184315d39ffe29a8a7913685735cd66815739052c4c2a93666aca2d0329');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0072-audit-resources-trgm', 'fa9dc028066ec697eb3d8f4d9ca927d42e20015566db8f2bb75df644b867fcd9');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0073-audit-log-scope-resource', '1319be8decb69ac8719560ede564f674663d88df5686de5f04d545c618952b82');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0074-audit-log-scope-action', '7eb959cece5582137f9dc25c45b2704651aea76bc23124dccc419c6c2d411be6');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0064-fold-soul-history', '807b5334f7014449c5a306fc462ef3055efa6a3ae5956bd1e72cf4275f580cbe');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0065-daily-user-turns', 'a4c44c79b3271cb79b8484360b2f289b23c5868f3f84525b2f02595daf4190d6');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0066-backfill-daily-user-turns', 'f9b1eaadd5c5e873afb6420d6a85c4bdee128aa9ff2c5f69d0c70855a5622621');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0067-participants-tenant-principal', 'b5e93bdf96326931ea29a2fa203a824f51baf11276e3eb44601b101444177bfa');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0068-session-counts', '5dfde0eb5455c6072dce9e3397d128e587119f4446b0c609435a176b7a5f110d');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0069-backfill-session-counts', 'c3f7a184315d39ffe29a8a7913685735cd66815739052c4c2a93666aca2d0329');

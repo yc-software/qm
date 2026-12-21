@@ -69,6 +69,18 @@ function ctxFor(extra: Partial<ToolContextDeps>) {
   });
 }
 
+function surfaceFor(channelPolicy: SurfaceToolsContext["deps"]["channelPolicy"]) {
+  return createSurfaceToolDeps({
+    deps: { surfaces: testSurfaces(), deliveries: {}, channelPolicy, auditLog: { record() {} } },
+    input: { surfaceTools: true },
+    actor: { id: "U1" },
+    conversation: { kind: "channel", channelRef: "C1" },
+    session: { id: "S1" },
+    scopeId: "channel:C1",
+    defaultDestination: {},
+  } as unknown as SurfaceToolsContext)!;
+}
+
 test("createToolContext.cronCreate creates a real cron through the shared service", async () => {
   const { built, control } = build();
   const ctx = ctxFor({ control, controlClaims: claims("U1") });
@@ -251,20 +263,7 @@ for (const scope of ["conversation", "channel"] as const) {
         return policy;
       },
     };
-    const surface = createSurfaceToolDeps({
-      deps: {
-        surfaces: testSurfaces(),
-        deliveries: {},
-        channelPolicy: scope === "channel" ? racingPolicy : channelPolicy,
-        auditLog: { record() {} },
-      },
-      input: { surfaceTools: true },
-      actor: { id: "U1" },
-      conversation: { kind: "channel", channelRef: "C1" },
-      session: { id: "S1" },
-      scopeId: "channel:C1",
-      defaultDestination: {},
-    } as unknown as SurfaceToolsContext)!;
+    const surface = surfaceFor(scope === "channel" ? racingPolicy : channelPolicy);
     const ctx = ctxFor({ control, controlClaims: claims("U1"), surface });
     await ctx.soulWrite("First rule. Second rule.");
     await ctx.setStandingOrder("First rule. Second rule.");
@@ -306,15 +305,7 @@ for (const scope of ["conversation", "channel"] as const) {
 
 test("channel guidance metadata updates preserve intervening edits and initialize missing policies", async () => {
   const channelPolicy = createPostgresChannelPolicyStore(testDatabaseUrl());
-  const surface = createSurfaceToolDeps({
-    deps: { surfaces: testSurfaces(), deliveries: {}, channelPolicy, auditLog: { record() {} } },
-    input: { surfaceTools: true },
-    actor: { id: "U1" },
-    conversation: { kind: "channel", channelRef: "C1" },
-    session: { id: "S1" },
-    scopeId: "channel:C1",
-    defaultDestination: {},
-  } as unknown as SurfaceToolsContext)!;
+  const surface = surfaceFor(channelPolicy);
   const ctx = ctxFor({ surface });
   const tool = createAgentTools({ current: ctx }, { controlTools: true }).find((t) => t.name === "guidance")!;
   const replace = (params: Record<string, unknown>) =>

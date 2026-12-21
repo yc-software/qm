@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { zeroUsage } from "../src/model/model-runtime.ts";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { ToolCall } from "@earendil-works/pi-ai";
 import type { Agent, AgentTurnInput } from "../src/agent/agent.ts";
 import { createAgentTools } from "../src/agent/agent-tools.ts";
 import { openTurnPrompt, turnToolRef } from "../src/agent/turn-open.ts";
@@ -23,7 +24,7 @@ import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import { NonRetryableTurnError } from "../src/core/turn-error.ts";
 import { turnAuthority } from "../src/memory/memory-service.ts";
-import { factHash } from "../src/memory/facts.ts";
+import { hashId } from "../src/util/crypto.ts";
 import type { Config } from "../src/config.ts";
 import { sleep } from "../src/util/async.ts";
 import type { AddressFetch } from "../src/util/network.ts";
@@ -188,7 +189,7 @@ async function brainApp(t: { after(fn: () => Promise<void>): void }, config = te
         if ("memory" in step || "call" in step)
           recorder.assistant({
             role: "assistant",
-            content: [{ type: "toolCall", id, name: tool.name, arguments: params }],
+            content: [{ type: "toolCall", id, name: tool.name, arguments: params as ToolCall["arguments"] }],
             api: "anthropic-messages",
             model: "test",
             provider: "anthropic",
@@ -653,11 +654,7 @@ test("an internal room reads its own and the company's sources as scope reads th
   await turn(
     [
       async ({ tools }) => {
-        const lookup = (
-          scope: string,
-          sourceId = "atlas",
-          endpoint = factHash("https://brain.beta.example/mcp").slice(0, 16),
-        ) =>
+        const lookup = (scope: string, sourceId = "atlas", endpoint = hashId(["https://brain.beta.example/mcp"])) =>
           tools
             .lookupBrain("beta", "get_page", { slug: PRIYA.slug }, undefined, {
               scope: scope as never,

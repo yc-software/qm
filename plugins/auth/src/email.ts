@@ -1,5 +1,5 @@
 import { createTransport } from "nodemailer";
-import { escapeHtml } from "../../chassis/src/http.ts";
+import { escapeHtml } from "../../chassis/src/html-escape.ts";
 import { resendMailer, type Mailer, type OutgoingEmail } from "../../chassis/src/resend.ts";
 import { emailConfigured, type AuthConfig } from "./config.ts";
 

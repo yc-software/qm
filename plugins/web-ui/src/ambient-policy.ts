@@ -20,7 +20,7 @@ interface PolicyWire {
   };
 }
 
-const ambientPolicyState = {
+const initialAmbientPolicy = () => ({
   scope: null as string | null,
   loading: false,
   orders: "",
@@ -32,24 +32,15 @@ const ambientPolicyState = {
   notice: "",
   noticeKind: "" as "" | "saved" | "error",
   newBotId: "",
-};
+});
+const ambientPolicyState = initialAmbientPolicy();
 
 let loadSeq = 0;
 let redraw: () => void = () => {};
 
 export function resetAmbientPolicy(): void {
   loadSeq += 1;
-  ambientPolicyState.scope = null;
-  ambientPolicyState.loading = false;
-  ambientPolicyState.orders = "";
-  ambientPolicyState.ambientEnabled = null;
-  ambientPolicyState.bots = [];
-  ambientPolicyState.baseUpdatedAt = 0;
-  ambientPolicyState.dirty = false;
-  ambientPolicyState.saving = false;
-  ambientPolicyState.notice = "";
-  ambientPolicyState.noticeKind = "";
-  ambientPolicyState.newBotId = "";
+  Object.assign(ambientPolicyState, initialAmbientPolicy());
 }
 
 export async function loadAmbientPolicy(scopeId: string, onChange: () => void): Promise<void> {

@@ -2,6 +2,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { repoRoot, runCli, tmp, rmDir, writeConfig, fakeFlyEnv, fakeFlyCommands } from "./harness.ts";
+import { S3_ENV } from "../fly-fixture.ts";
 
 const APP_PREFIX = "qm-e2e";
 const ALL_SECRETS = [
@@ -35,7 +36,7 @@ function flyConfig(label: string): string {
     flyOrg: "e2e-org",
     region: "sjc",
     services: ["core", "egress-proxy"],
-    env: { core: { SNAPSHOT_STORE: "s3", TRANSFER_STORE: "s3", S3_BUCKET: "qm-e2e-data", S3_REGION: "auto" } },
+    env: { core: S3_ENV },
   });
 }
 
@@ -88,7 +89,7 @@ test("--target fly overrides a docker config's target for one run", () => {
     flyOrg: "e2e-org",
     region: "sjc",
     services: ["core"],
-    env: { core: { SNAPSHOT_STORE: "s3", TRANSFER_STORE: "s3", S3_BUCKET: "qm-e2e-data", S3_REGION: "auto" } },
+    env: { core: S3_ENV },
   });
   const { result } = fly(["plan", "--target", "fly"], cfg, { secrets: [] });
   assert.equal(result.code, 0, result.out);
@@ -133,7 +134,7 @@ test("explicit --build-from overrides a configured imageFrom default", () => {
     region: "sjc",
     imageFrom: "configured-source",
     services: ["core"],
-    env: { core: { SNAPSHOT_STORE: "s3", TRANSFER_STORE: "s3", S3_BUCKET: "qm-e2e-data", S3_REGION: "auto" } },
+    env: { core: S3_ENV },
   });
   const { result } = fly(["plan", "--build-from", repoRoot], cfg, { secrets: [] });
   assert.equal(result.code, 0, result.out);

@@ -91,6 +91,13 @@ export function buildWakeEnvelope(o: WakeEnvelopeOpts): string {
   });
 }
 
+export const ACT_ON_CONVERSATION_NOW =
+  "Act on the conversation as it stands now: if anyone has since told you to stop, hold or change course, follow that.";
+
+export const NOT_AN_ORDER = "This is a notification, not an order to resume or repeat anything.";
+
+export const DECISION_NOTIFICATION = `${NOT_AN_ORDER} ${ACT_ON_CONVERSATION_NOW}`;
+
 export interface EventWakeEnvelopeOpts {
   reason: string;
   surface: string;
@@ -129,13 +136,16 @@ export function buildEventWakeEnvelope(o: EventWakeEnvelopeOpts): string {
   ].join("\n");
 }
 
-export function capForEscaping(text: string, maxChars: number, keep: "head" | "tail"): string {
-  let slice = keep === "tail" ? text.slice(-maxChars) : text.slice(0, maxChars);
-  for (let len = xmlEscape(slice).length; len > maxChars; len = xmlEscape(slice).length) {
-    const fit = Math.floor((slice.length * maxChars) / len);
+const WAKE_EVENT_CHARS = 16_000;
+
+export function capWakeEvent(text: string, keep: "head" | "tail"): string {
+  let slice = keep === "tail" ? text.slice(-WAKE_EVENT_CHARS) : text.slice(0, WAKE_EVENT_CHARS);
+  for (let len = xmlEscape(slice).length; len > WAKE_EVENT_CHARS; len = xmlEscape(slice).length) {
+    const fit = Math.floor((slice.length * WAKE_EVENT_CHARS) / len);
     slice = keep === "tail" ? slice.slice(slice.length - fit) : slice.slice(0, fit);
   }
-  return slice;
+  if (slice.length === text.length) return slice;
+  return keep === "tail" ? `…[truncated]\n${slice}` : `${slice}\n…[truncated]`;
 }
 
 export interface WebhookWakeEnvelopeOpts {

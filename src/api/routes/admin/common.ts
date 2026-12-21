@@ -74,7 +74,10 @@ export async function discoverScopes(
   extraScopeIds: Iterable<string> = [],
   { flagTargets = false, sessionScopes }: { flagTargets?: boolean; sessionScopes?: DistinctScope[] } = {},
 ): Promise<Map<string, string>> {
-  const include = (id: string) => !flagTargets || (!id.startsWith("personal:") && !id.startsWith("team:"));
+  const include = (id: string) => {
+    const { kind } = parseScopeId(id);
+    return !flagTargets || (kind !== "personal" && kind !== "team");
+  };
   const labels = new Map<string, string>([[orgScope(deps), "org-wide"]]);
   const [scopes, participants, grants] = await Promise.all([
     sessionScopes ?? deps.sessions.distinctScopes(),

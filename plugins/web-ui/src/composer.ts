@@ -42,7 +42,7 @@ import {
   uploadAttachments,
   userSendMessage,
   withdrawRun,
-  type ApprovalDecision,
+  type ApprovalAnswer,
   type AssistantWork,
   type CoreAttachment,
   type CoreSession,
@@ -1192,7 +1192,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function dockedApprovals(agent: Agent | null = ctx.chat.state.agent): PendingApproval[] {
-    if (!agent || agent.state.isStreaming || options.prepareSubmit) return [];
+    if (!agent || agent.state.isStreaming || options.prepareSubmit || voice.active()) return [];
     return ctx.chat.activePendingApprovals().filter((a) => !settling.has(a.requestId));
   }
 
@@ -1230,7 +1230,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   function composerApprovalPanel(approvals: PendingApproval[], docked = false): TemplateResult {
     const resolving = ctx.chat.state.resolvingApprovals;
     const busy = resolving.size > 0;
-    const decide = (decision: ApprovalDecision): void => {
+    const decide = (decision: ApprovalAnswer): void => {
       if (resolving.has(decision.requestId)) return;
       widened.delete(cardKey(approvals));
       const target = approvals.filter((a) => a.requestId === decision.requestId);
@@ -1254,10 +1254,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
           if (docked) showReceipt("approved", approvals, scope);
           void decideEach(approvals, true, scope);
         },
-        declineAll: () => {
-          if (docked) showReceipt("declined", approvals);
-          void decideEach(approvals, false);
-        },
+        declineAll: () => declineCard(approvals, docked),
       })}
     </div>`;
   }
@@ -1270,6 +1267,11 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const scope = scopeFor(approvals);
     showReceipt("approved", approvals, scope);
     void decideEach(approvals, true, scope);
+  }
+
+  function declineCard(approvals: PendingApproval[], docked = true): void {
+    if (docked) showReceipt("declined", approvals);
+    void decideEach(approvals, false).then(focusComposerEnd);
   }
 
   function declineOnSend(agent: Agent, approvals: PendingApproval[]): void {
@@ -1620,6 +1622,11 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         e.preventDefault();
         return;
       }
+    }
+    const docked = e.key === "Escape" && !e.defaultPrevented && !composerState.openMenu ? dockedApprovals(agent) : [];
+    if (docked.length) {
+      e.preventDefault();
+      return declineCard(docked);
     }
     if (e.key === "Tab" && !e.shiftKey && !composerState.draft && suggestedNext) {
       e.preventDefault();

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import {
-  validIcon,
+  validActivityIcon,
   type ActivitySeeds,
   type SuggestedActivity,
 } from "../../plugins/chassis/src/suggested-activities.ts";
@@ -11,7 +11,7 @@ const activity = {
   id: z.string().min(1).max(64, "must be at most 64 characters, the longest id a dismissal accepts"),
   title: z.string().trim().min(1),
   prompt: z.string().trim().min(1),
-  icon: z.string().refine(validIcon, "must be one emoji or a built-in icon name"),
+  icon: z.string().refine(validActivityIcon, "must be one emoji or a built-in icon name"),
 };
 
 const seedsSchema = z

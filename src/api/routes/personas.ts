@@ -2,7 +2,6 @@ import { sendJson } from "../http.ts";
 import { errMessage, swallowAs } from "../../util/errors.ts";
 import { audit, isObj, isOrgAdmin, orgScope, requirePersonAuthority } from "./shared.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
-import { KeychainError } from "../../credentials/keychain.ts";
 import { samePerson } from "../../directory/person.ts";
 import { selfReadAudience } from "../../auth/self-read-audience.ts";
 import { ownPersonaId, type PersonaResult } from "../../personas/persona-service.ts";
@@ -16,7 +15,7 @@ import { isSharedScope, isSystemActor, parseScopeId, scopeId, type ScopeId } fro
 import { actionApproved } from "../action-approval.ts";
 import { viewerScopeLabels } from "./directory.ts";
 
-function principalOf(ctx: ApiCtx, from: "query" | "body"): string | null {
+function requestingPrincipal(ctx: ApiCtx, from: "query" | "body"): string | null {
   const body = isObj(ctx.body) && typeof ctx.body.principalId === "string" ? ctx.body.principalId : "";
   const raw = from === "query" ? (ctx.url.searchParams.get("principalId") ?? "") : body;
   const requested = raw.trim();
@@ -102,7 +101,7 @@ async function resolvePersonaReadScope(ctx: ApiCtx, principalId: string): Promis
 
 async function listPersonas(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);
-  const principalId = personas && principalOf(ctx, "query");
+  const principalId = personas && requestingPrincipal(ctx, "query");
   if (!personas || !principalId) return;
   const scope = await resolvePersonaReadScope(ctx, principalId);
   const result = await personas.list(principalId, scope.onlyScopes);
@@ -127,7 +126,7 @@ async function listPersonas(ctx: ApiCtx): Promise<void> {
 
 async function getPersona(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);
-  const principalId = personas && principalOf(ctx, "query");
+  const principalId = personas && requestingPrincipal(ctx, "query");
   if (!personas || !principalId) return;
   const scope = await resolvePersonaReadScope(ctx, principalId);
   const result = await personas.detail(principalId, ctx.params.id!, scope.onlyScopes);
@@ -313,7 +312,7 @@ async function credentialExposureWarning(
 
 async function createPersona(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);
-  const principalId = personas && principalOf(ctx, "body");
+  const principalId = personas && requestingPrincipal(ctx, "body");
   if (!personas || !principalId || !requirePersonaManagement(ctx, principalId)) return;
   const body = isObj(ctx.body) ? ctx.body : {};
   const slack = body.slack;
@@ -359,7 +358,7 @@ async function createPersona(ctx: ApiCtx): Promise<void> {
 
 async function suggestPersona(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);
-  const principalId = personas && principalOf(ctx, "body");
+  const principalId = personas && requestingPrincipal(ctx, "body");
   if (!personas || !principalId) return;
   const scope = await resolvePersonaReadScope(ctx, principalId);
   respond(
@@ -393,7 +392,7 @@ async function syncPersonaSlackIcon(
 
 async function updatePersona(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);
-  const principalId = personas && principalOf(ctx, "body");
+  const principalId = personas && requestingPrincipal(ctx, "body");
   if (!personas || !principalId || !requirePersonaManagement(ctx, principalId)) return;
   const result = await personas.update(principalId, ctx.params.id!, ctx.body);
   if (result.status === "ok" && isObj(ctx.body) && "icon" in ctx.body && result.value.icon) {
@@ -409,7 +408,7 @@ function auditPersona(ctx: ApiCtx, principalId: string, personaId: string, actio
 
 async function deletePersona(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);
-  const principalId = personas && principalOf(ctx, "body");
+  const principalId = personas && requestingPrincipal(ctx, "body");
   if (!personas || !principalId || !requirePersonaManagement(ctx, principalId)) return;
   const id = ctx.params.id!;
   if (!(await actionApproved(ctx, { summary: `Delete persona ${id}` }))) return;
@@ -429,7 +428,7 @@ function positiveInt(value: string | null | undefined): number | undefined {
 
 async function listPersonaVersions(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);
-  const principalId = personas && principalOf(ctx, "query");
+  const principalId = personas && requestingPrincipal(ctx, "query");
   if (!personas || !principalId) return;
   const before = ctx.url.searchParams.get("before");
   if (before !== null && positiveInt(before) === undefined)
@@ -456,7 +455,7 @@ async function listPersonaVersions(ctx: ApiCtx): Promise<void> {
 
 async function restorePersonaVersion(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);
-  const principalId = personas && principalOf(ctx, "body");
+  const principalId = personas && requestingPrincipal(ctx, "body");
   if (!personas || !principalId || !requirePersonaManagement(ctx, principalId)) return;
   const version = positiveInt(ctx.params.version);
   if (version === undefined)
@@ -475,7 +474,7 @@ function withPersonaAccessLock<T>(ctx: ApiCtx, personaId: string, fn: () => Prom
 
 async function setPersonaAccess(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);
-  const principalId = personas && principalOf(ctx, "body");
+  const principalId = personas && requestingPrincipal(ctx, "body");
   if (!personas || !principalId || !requirePersonaManagement(ctx, principalId)) return;
   const body = isObj(ctx.body) ? ctx.body : {};
   const access = body.access;
@@ -519,18 +518,9 @@ async function setPersonaAccess(ctx: ApiCtx): Promise<void> {
   });
 }
 
-async function keychainResult<T>(ctx: ApiCtx, fn: () => Promise<PersonaResult<T>>, key: string): Promise<void> {
-  try {
-    respond(ctx, await fn(), key);
-  } catch (e) {
-    if (e instanceof KeychainError) return sendJson(ctx.res, e.status, { error: "keychain", message: e.message });
-    throw e;
-  }
-}
-
 async function attachCredential(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);
-  const principalId = personas && principalOf(ctx, "body");
+  const principalId = personas && requestingPrincipal(ctx, "body");
   if (!personas || !principalId || !requirePersonaManagement(ctx, principalId)) return;
   const body = isObj(ctx.body) ? ctx.body : {};
   const credentialId = body.credentialId;
@@ -554,40 +544,27 @@ async function attachCredential(ctx: ApiCtx): Promise<void> {
         }
       }
     }
-    await keychainResult(
-      ctx,
-      async () => {
-        const result = await personas.attachCredential(principalId, id, credentialId);
-        if (result.status === "ok")
-          auditPersona(ctx, principalId, id, "persona.credential.attach", result.value.grantId);
-        return result;
-      },
-      "credential",
-    );
+    const result = await personas.attachCredential(principalId, id, credentialId);
+    if (result.status === "ok") auditPersona(ctx, principalId, id, "persona.credential.attach", result.value.grantId);
+    respond(ctx, result, "credential");
   });
 }
 
 async function detachCredential(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);
-  const principalId = personas && principalOf(ctx, "body");
+  const principalId = personas && requestingPrincipal(ctx, "body");
   if (!personas || !principalId || !requirePersonaManagement(ctx, principalId)) return;
   const [id, grantId] = [ctx.params.id!, ctx.params.grantId!];
-  await keychainResult(
-    ctx,
-    async () => {
-      const result = await personas.detachCredential(principalId, id, grantId, (revoked) =>
-        auditPersona(ctx, principalId, id, "keychain.revoke", revoked),
-      );
-      if (result.status === "ok") auditPersona(ctx, principalId, id, "persona.credential.detach", grantId);
-      return result;
-    },
-    "detached",
+  const result = await personas.detachCredential(principalId, id, grantId, (revoked) =>
+    auditPersona(ctx, principalId, id, "keychain.revoke", revoked),
   );
+  if (result.status === "ok") auditPersona(ctx, principalId, id, "persona.credential.detach", grantId);
+  respond(ctx, result, "detached");
 }
 
 async function setSessionPersona(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);
-  const principalId = personas && principalOf(ctx, "body");
+  const principalId = personas && requestingPrincipal(ctx, "body");
   if (!personas || !principalId) return;
   const sessionId = ctx.params.id!;
   if (ctx.capability && ctx.capability.sessionId !== sessionId)
@@ -631,7 +608,7 @@ async function authorizePersonaSlack(
 }
 
 async function getPersonaSlack(ctx: ApiCtx): Promise<void> {
-  const principalId = principalOf(ctx, "query");
+  const principalId = requestingPrincipal(ctx, "query");
   if (!principalId) return;
   const persona = await authorizePersonaSlack(ctx, principalId);
   if (!persona) return;
@@ -639,7 +616,7 @@ async function getPersonaSlack(ctx: ApiCtx): Promise<void> {
 }
 
 async function createPersonaSlack(ctx: ApiCtx): Promise<void> {
-  const principalId = principalOf(ctx, "body");
+  const principalId = requestingPrincipal(ctx, "body");
   if (!principalId) return;
   const persona = await authorizePersonaSlack(ctx, principalId);
   if (!persona) return;
@@ -675,7 +652,7 @@ async function createPersonaSlack(ctx: ApiCtx): Promise<void> {
 }
 
 async function putPersonaSlack(ctx: ApiCtx): Promise<void> {
-  const principalId = principalOf(ctx, "body");
+  const principalId = requestingPrincipal(ctx, "body");
   if (!principalId) return;
   const persona = await authorizePersonaSlack(ctx, principalId);
   if (!persona) return;
@@ -702,7 +679,7 @@ async function putPersonaSlack(ctx: ApiCtx): Promise<void> {
 }
 
 async function deletePersonaSlack(ctx: ApiCtx): Promise<void> {
-  const principalId = principalOf(ctx, "body");
+  const principalId = requestingPrincipal(ctx, "body");
   if (!principalId) return;
   const persona = await authorizePersonaSlack(ctx, principalId);
   if (!persona) return;

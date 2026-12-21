@@ -67,6 +67,22 @@ test("intersection backend requires visibility to every principal", async () => 
     ["shared"],
   );
 });
+test("paging walks every backend's merged hits once, including hits shared by several people", async () => {
+  const ranked = (ids: string[], top: number) => (r: { limit: number }) =>
+    ids.slice(0, r.limit).map((id, i) => ({ id, type: "page" as const, snippet: id, score: top - i }));
+  const conversations = createIntersectionBackend({
+    name: "conversations",
+    key: (h) => h.id,
+    searchForPrincipal: async (p, r) =>
+      ranked(p.id.startsWith("alice") ? ["c1", "alice-only", "c2", "c3"] : ["c1", "bob-only", "c2", "c3"], 100)(r),
+  });
+  const files: SearchBackend = { name: "files", search: async (r) => ranked(["f1", "f2", "f3"], 99.5)(r) };
+  const search = createCoreSearch([conversations, files]);
+  const pages = [];
+  for (let offset = 0; offset < 8; offset += 2)
+    pages.push(...(await search.search({ query: "x", principals, limit: 2, offset })).hits.map((h) => h.id));
+  assert.deepEqual(pages, ["c1", "f1", "f2", "c2", "f3", "c3"]);
+});
 test("POST /v1/search derives principals from capability and shared scopes fail closed", async () => {
   const secret = "search-route-secret".repeat(3);
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "search-")), signingSecret: secret }));

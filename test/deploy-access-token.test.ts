@@ -21,10 +21,6 @@ test("a git-access token with a missing/invalid permission is rejected", async (
   assert.equal(await verifyDeployGitAccess(secret, badPerm, 5_000), null);
 });
 
-test("git-access tokens minted before the authorization-bound format are invalidated", async () => {
-  const legacy = await mintSignedPayload({ deploymentId: "d1", permission: "write", exp: 10_000 }, secret);
-  assert.equal(await verifyDeployGitAccess(secret, legacy, 5_000), null);
-});
 test("room-binding claims round-trip and malformed combinations fail closed", async () => {
   const base = { deploymentId: "d1", permission: "read" as const, exp: 10_000 };
   const room = {
@@ -47,7 +43,8 @@ test("room-binding claims round-trip and malformed combinations fail closed", as
     { principalId: "B1", scopeId: "channel:C1", attestedRoomActor: true },
     { principalId: "B1", botActor: true, attestedRoomActor: true },
     { principalId: "U1", exp: Number.NaN },
+    { version: undefined },
   ];
   for (const extra of bad)
-    assert.equal(await check(mintSignedPayload({ ...base, ...extra, version: 1 }, secret)), null);
+    assert.equal(await check(mintSignedPayload({ ...base, version: 1, ...extra }, secret)), null);
 });

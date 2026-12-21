@@ -3,7 +3,7 @@ import { repeat } from "lit/directives/repeat.js";
 import { Check, ChevronRight, Clock3, TriangleAlert, X } from "lucide";
 import { animateDetailsToggle } from "./details-motion";
 import { icon } from "./icons";
-import type { ApprovalDecision, PendingApproval } from "./core-bridge";
+import type { ApprovalAnswer, PendingApproval } from "./core-bridge";
 import {
   approvalAsk,
   approvalBatch,
@@ -35,7 +35,7 @@ export interface ApprovalCardOptions {
   busy: boolean;
   scope: GrantScope;
   setScope: (scope: GrantScope) => void;
-  decide: (decision: ApprovalDecision) => void;
+  decide: (decision: ApprovalAnswer) => void;
   approveAll: () => void;
   declineAll: () => void;
 }
@@ -165,11 +165,21 @@ function card(
   body: unknown,
 ) {
   const n = approvals.length;
-  return html`<section class="ac-card ${cls} ${o.typing ? "declining" : ""}" role="group" aria-label="Approval">
+  const escape = (e: KeyboardEvent): void => {
+    if (e.key !== "Escape" || e.defaultPrevented || o.busy) return;
+    e.preventDefault();
+    o.declineAll();
+  };
+  return html`<section
+    class="ac-card ${cls} ${o.typing ? "declining" : ""}"
+    role="group"
+    aria-label="Approval"
+    @keydown=${escape}
+  >
     <header class="ac-head">
       <span class="ac-eyebrow">${eyebrow(approvals)}</span>
       ${toolLine(tool)}
-      <button type="button" class="ac-dismiss" ?disabled=${o.busy} @click=${o.declineAll}>
+      <button type="button" class="ac-dismiss" aria-keyshortcuts="Escape" ?disabled=${o.busy} @click=${o.declineAll}>
         ${n > 1 ? "Decline all" : "Decline"}
       </button>
     </header>

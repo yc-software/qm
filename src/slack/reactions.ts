@@ -1,5 +1,5 @@
 import { emojiNameOf } from "./emoji-map.ts";
-import { sleep } from "./util.ts";
+import { sleep } from "../util/async.ts";
 import { slackErrorCode } from "./payloads.ts";
 import { trimTrailing } from "../util/text.ts";
 import {

@@ -150,16 +150,13 @@ export interface PgMigration {
 export interface PgQueryOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
+  jit?: false;
 }
 
 export interface TenantDb {
   q(text: string, params?: unknown[], options?: PgQueryOptions): Promise<Rows>;
   query(text: string, params?: unknown[], options?: PgQueryOptions): Promise<{ rows: Rows; rowCount: number }>;
-  transaction<T>(fn: (client: PoolClient) => Promise<T>, options?: PgTransactionOptions): Promise<T>;
-}
-
-export interface PgTransactionOptions {
-  readOnlySnapshot?: boolean;
+  transaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T>;
 }
 
 export interface PgPool {
@@ -178,10 +175,11 @@ function tenantSettings(tenant: string | undefined): PgSetting[] {
   return tenant === undefined ? [] : [["qm.tenant_id", tenant]];
 }
 
-function querySettings(tenant: string | undefined, timeoutMs: number | undefined): PgSetting[] {
-  if (timeoutMs === undefined) return tenantSettings(tenant);
+function querySettings(tenant: string | undefined, { timeoutMs, jit }: PgQueryOptions): PgSetting[] {
+  const settings: PgSetting[] = [...tenantSettings(tenant), ...(jit === false ? [["jit", "off"] as PgSetting] : [])];
+  if (timeoutMs === undefined) return settings;
   if (!Number.isFinite(timeoutMs) || timeoutMs < 1) throw new Error("Query timeout must be a positive finite number");
-  return [...tenantSettings(tenant), ["statement_timeout", String(Math.round(timeoutMs))]];
+  return [...settings, ["statement_timeout", String(Math.round(timeoutMs))]];
 }
 
 function settingsQuery(settings: readonly PgSetting[]): { text: string; values: string[] } {
@@ -254,14 +252,12 @@ async function runPgTransaction<T>(
   pool: Pool,
   tenant: string | undefined,
   fn: (client: PoolClient) => Promise<T>,
-  options: PgTransactionOptions = {},
 ): Promise<T> {
   const client = await pool.connect();
   let rollbackError: Error | undefined;
   try {
     const settings = tenantSettings(tenant);
-    const begin = options.readOnlySnapshot ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" : "BEGIN";
-    await untraced(() => client.query(begin));
+    await untraced(() => client.query("BEGIN"));
     if (settings.length) await untraced(() => client.query(settingsQuery(settings)));
     const result = await fn(client);
     await untraced(() => client.query("COMMIT"));
@@ -556,9 +552,10 @@ export function createPgPool(connectionString: string): PgPool {
     tenant: string | undefined,
     text: string,
     params: unknown[],
-    { signal, timeoutMs }: PgQueryOptions,
+    options: PgQueryOptions,
   ): Promise<{ rows: Rows; rowCount: number }> {
-    const settings = querySettings(tenant, timeoutMs);
+    const { signal } = options;
+    const settings = querySettings(tenant, options);
     const p = await pool();
     if (!signal && !settings.length) {
       const res = await p.query(text, params);
@@ -603,10 +600,10 @@ export function createPgPool(connectionString: string): PgPool {
     return {
       query: scoped,
       q: async (text, params, options) => (await scoped(text, params, options)).rows,
-      async transaction(fn, options) {
+      async transaction(fn) {
         const id = explicitTenantId(tenant);
         const p = await pool();
-        return pinTenant(id, () => runPgTransaction(p, id, fn, options));
+        return pinTenant(id, () => runPgTransaction(p, id, fn));
       },
     };
   }

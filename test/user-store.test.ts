@@ -7,7 +7,8 @@ import pg from "pg";
 import { foldPrincipalId, installPrincipalLinks } from "../src/directory/person.ts";
 import { createPrincipalLinkService, PrincipalLinkError } from "../src/identity/principal-links.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
-import { createPostgresUserStore, fold, type UserStore } from "../src/identity/user-store.ts";
+import { createPostgresUserStore, type UserStore } from "../src/identity/user-store.ts";
+import { fold } from "../src/identity/user-tenancy.ts";
 import { personLabel, UNKNOWN_PERSON } from "../src/identity/person-names.ts";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
@@ -385,6 +386,35 @@ test("activity is one row per user across every linked sign-in, counting only th
   assert.equal(remaining?.turns, 1);
   assert.equal(remaining?.lastSeenAt, first.createdAt);
   assert.deepEqual(remaining?.days, [Math.floor(first.createdAt / 86_400_000)]);
+});
+
+test("forks with authors in opposite order can update the same daily counts together", async (t) => {
+  const sessions = createPostgresSessionStore(url);
+  const db = createPgPool(url).forTenant(ambientTenant());
+  const channel = () => sessions.getOrCreateByThread(`ch:${randomUUID()}`, "channel", scopeId("channel", "C1"));
+  const [source, left, right] = await Promise.all([channel(), channel(), channel()]);
+  const middle = unique("middle");
+  const items = await sessions.appendMany(
+    { sessionId: source.id },
+    [unique("a"), middle, unique("z")].map((author) => ({ kind: "UserMessage", text: "hi", author })),
+  );
+  const { forks } = await db.transaction(async (client) => {
+    await client.query("SELECT 1 FROM daily_user_turns WHERE author = $1 FOR UPDATE", [middle]);
+    const forks = Promise.all([
+      sessions.appendCopies({ sessionId: left.id }, items),
+      sessions.appendCopies({ sessionId: right.id }, items.toReversed()),
+    ]);
+    await t.waitFor(async () => {
+      const blocked = await db.q(
+        "SELECT pid FROM pg_locks JOIN pg_stat_activity USING (pid) WHERE datname = current_database() AND NOT granted",
+      );
+      assert.equal(blocked.length, 2);
+    });
+    return { forks };
+  });
+  await forks;
+  const [count] = await db.q("SELECT SUM(turns)::int AS n FROM daily_user_turns WHERE author = $1", [middle]);
+  assert.equal(count?.n, 3);
 });
 
 test("resolve and get find a user by any sign-in or by its id, with every sign-in listed primary first", async () => {

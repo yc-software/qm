@@ -1,5 +1,6 @@
 import { canonicalJson } from "../../cli/src/canonical-json.ts";
-import { approvedCallRunning, newApprovalRecord } from "../core/orchestrator/approvals.ts";
+import { newApprovalRecord } from "../core/orchestrator/approvals.ts";
+import { approvedCallRunning } from "../core/orchestrator/earlier-approvals.ts";
 import { approvalCardId, commandApprovalId, toolCallApprovalKey } from "../core/approval-id.ts";
 import { approvalCallText } from "../agent/agent-tools/wrappers.ts";
 import { carriesPersonAuthority } from "./artifact-share.ts";
@@ -72,7 +73,7 @@ export async function actionApproved(ctx: ApiCtx, card: { summary: string; shown
     error: "approval_required",
     card: approvalCardId(approvalKey),
     message:
-      "This step needs the person's sign-off, so an approval card for this exact request was sent to them. Approving it runs this request as-is and continues the task; don't retry it.",
+      "This step needs the person's sign-off, so an approval card for this exact request was sent to them. Approving it runs this request as-is and wakes you with the result; don't retry it.",
   });
   return false;
 }

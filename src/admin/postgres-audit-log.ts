@@ -20,12 +20,6 @@ function rowToEvent(r: Record<string, unknown>): AuditEvent {
 
 const COLS = "at, principal_id, action, resource, scope_label, status, detail, impersonated_by";
 const MAX = 50000;
-const COMPACT_KEY_BYTES = 2000;
-const PROBE_ROWS = 100;
-const PROBED_KEYS = 20;
-const LISTED_KEYS = 5000;
-const KEY_BYTES = "octet_length(action) + octet_length(resource)";
-const COMPACT = `${KEY_BYTES} <= ${COMPACT_KEY_BYTES}`;
 
 export function createPostgresAuditLog(connectionString: string): AuditLog {
   const pg = createPgPool(connectionString);
@@ -100,105 +94,36 @@ export function createPostgresAuditLog(connectionString: string): AuditLog {
           .sort((a, b) => b.at - a.at)
           .slice(0, limit);
       }
-      const only = typeof action === "string" ? action : action?.[0];
-      const db = pg.forTenant(tenant);
-      const order = "ORDER BY at DESC, id DESC";
-      const filter = (params: unknown[]) => {
-        const bind = (value: unknown) => `$${params.push(value)}`;
-        return [
-          `tenant_id = ${bind(tenant.id)}`,
-          ...(only === undefined ? [] : [`action = ${bind(only)}`]),
-          ...(since === undefined ? [] : [`at >= ${bind(since)}`]),
-          ...(scopeLabel === undefined ? [] : [`scope_label = ${bind(scopeLabel)}`]),
-          ...(principalId === undefined ? [] : [`principal_id = ${bind(principalId)}`]),
-        ].join(" AND ");
-      };
-      const select = async (run: typeof db.q, extra: (params: unknown[]) => string, n = limit) => {
-        const params: unknown[] = [];
-        const where = `${filter(params)} AND ${extra(params)}`;
-        return (
-          await run(`SELECT ${COLS} FROM audit_log WHERE ${where} ${order} LIMIT $${params.push(n)}`, params)
-        ).map(rowToEvent);
-      };
-      const like = (params: unknown[]) => `resource LIKE $${params.push(likeContains(resourceContains!))} ESCAPE '\\'`;
-      if (resourceContains === undefined) return select(db.q, () => "TRUE");
-      if (only === undefined) return select(db.q, like);
-      return db.transaction(
-        async (client) => {
-          const run = async (sql: string, params?: unknown[]) => (await client.query(sql, params)).rows;
-          await run(
-            "SELECT set_config('effective_io_concurrency', greatest(current_setting('effective_io_concurrency')::int, 16)::text, true) WHERE current_setting('effective_io_concurrency')::int > 0",
-          );
-          const lookup: unknown[] = [tenant.id, only];
-          const found = (
-            await run(
-              `SELECT DISTINCT resource FROM audit_resources WHERE tenant_id = $1 AND action = $2 AND ${like(lookup)} LIMIT $${lookup.push(LISTED_KEYS + 1)}`,
-              lookup,
-            )
-          ).map((r) => r.resource as string);
-          if (!found.length) return [];
-          const long = found.some((key) => Buffer.byteLength(`${scopeLabel ?? ""}${only}${key}`) > COMPACT_KEY_BYTES);
-          const compact = scopeLabel === undefined ? COMPACT : `octet_length(scope_label) + ${COMPACT}`;
-          const sparse = async () => {
-            const sample = Array.from(
-              { length: PROBED_KEYS },
-              (_, i) => found[Math.floor((i * found.length) / PROBED_KEYS)],
-            );
-            const [row] = await run(
-              `SELECT count(*) AS n FROM unnest($3::text[]) k(key) CROSS JOIN LATERAL (
-                SELECT FROM audit_log WHERE tenant_id = $1 AND action = $2 AND resource = k.key AND ${COMPACT} LIMIT 2
-              ) top`,
-              [tenant.id, only, sample],
-            );
-            return Number(row!.n) < PROBED_KEYS * 1.5;
-          };
-          const byKey =
-            !long &&
-            (found.length <= PROBED_KEYS ||
-              (scopeLabel === undefined && found.length <= LISTED_KEYS && (await sparse())));
-          const match = long ? like : (params: unknown[]) => `strpos(resource, $${params.push(resourceContains)}) > 0`;
-          const keys = byKey
-            ? (params: unknown[]) => `resource = ANY($${params.push(found)}::text[]) AND ${compact}`
-            : match;
-          const newest = async (n: number) => {
-            const params: unknown[] = [];
-            const page = `$${params.push(n)}`;
-            const where = `${filter(params)} AND ${byKey ? `resource = k.key AND ${compact}` : keys(params)}`;
-            const top = byKey
-              ? `SELECT top.* FROM unnest($${params.push(found)}::text[]) k(key) CROSS JOIN LATERAL (
-                SELECT at, id FROM audit_log WHERE ${where} ${order} LIMIT ${page}
-              ) top ${order} LIMIT ${page}`
-              : `SELECT at, id FROM audit_log WHERE ${where} ${order} LIMIT ${page}`;
-            const [row] = await run(`SELECT count(*) AS n, max(at) AS hi, min(at) AS lo FROM (${top}) top`, params);
-            return { n: Number(row!.n), hi: Number(row!.hi), lo: Number(row!.lo) };
-          };
-          const from = async (at: number, below?: number, n = limit) => {
-            await run("SAVEPOINT audit_scan; SET LOCAL enable_indexscan = off");
-            const events = await select(
-              run,
-              (params) =>
-                `${keys(params)} AND at >= $${params.push(at)}${below === undefined ? "" : ` AND at < $${params.push(below)}`}`,
-              n,
-            );
-            await run("ROLLBACK TO SAVEPOINT audit_scan; RELEASE SAVEPOINT audit_scan");
-            return events;
-          };
-          const probe = Math.min(limit, PROBE_ROWS);
-          const sample = await newest(probe);
-          if (!sample.n) return [];
-          if (sample.n < probe || probe === limit) return from(sample.lo);
-          const page: AuditEvent[] = [];
-          for (let reach = 4, below: number | undefined; ; reach *= 8) {
-            const at = sample.hi - (sample.hi - sample.lo) * reach;
-            page.push(...(await from(at, below, limit - page.length)));
-            if (page.length >= limit) return page;
-            if (reach * probe > limit) break;
-            below = at;
-          }
-          return from((await newest(limit)).lo);
-        },
-        { readOnlySnapshot: true },
-      );
+      const params: unknown[] = [tenant.id];
+      const conds: string[] = ["tenant_id = $1"];
+      if (scopeLabel !== undefined) {
+        params.push(scopeLabel);
+        conds.push(`scope_label = $${params.length}`);
+      }
+      if (action !== undefined) {
+        params.push(typeof action === "string" ? action : action[0]);
+        conds.push(`action = $${params.length}`);
+      }
+      if (since !== undefined) {
+        params.push(since);
+        conds.push(`at >= $${params.length}`);
+      }
+      if (principalId !== undefined) {
+        params.push(principalId);
+        conds.push(`principal_id = $${params.length}`);
+      }
+      if (resourceContains !== undefined) {
+        params.push(likeContains(resourceContains));
+        conds.push(`resource LIKE $${params.length} ESCAPE '\\'`);
+      }
+      params.push(limit);
+      const rows = await pg
+        .forTenant(tenant)
+        .q(
+          `SELECT ${COLS} FROM audit_log WHERE ${conds.join(" AND ")} ORDER BY at DESC, id DESC LIMIT $${params.length}`,
+          params,
+        );
+      return rows.map(rowToEvent);
     },
   };
   return log;

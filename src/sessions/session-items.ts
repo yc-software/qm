@@ -25,6 +25,7 @@ import {
   ROOM_SOURCES_FIELD,
   storedItem,
   TENANT,
+  tsOf,
   typedBy,
   USER_KINDS,
   userTurn,
@@ -69,7 +70,6 @@ const RETAINED_FROM = `coalesce((SELECT c.through_seq + 1 FROM items c
     AND c.through_seq IS NOT NULL AND c.text IS NOT NULL ORDER BY c.seq DESC LIMIT 1), 0)`;
 const LAST_CLEAR = `SELECT MAX(c.seq) FROM items c WHERE c.tenant_id = ${TENANT} AND c.session_id = $1
   AND c.kind = 'ContextCompaction' AND c.body @> '${JSON.stringify(CLEARED)}'`;
-const tsOf = (ms: string): string => `to_timestamp((${ms})::double precision / 1000)`;
 
 const LAST_ACTIVITY_DEBOUNCE_MS = 60_000;
 const FIRST_PREVIEW_LEN = 160;

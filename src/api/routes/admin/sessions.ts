@@ -30,7 +30,7 @@ import {
   deliveryOrigin,
   parseSessionWakeRef,
   sessionKind,
-  sessionOrigin,
+  adminSessionOrigin,
   type AdminSessionOrigin,
 } from "./origins.ts";
 
@@ -236,38 +236,25 @@ export async function listAdminSessions(ctx: ApiCtx): Promise<void> {
   const summaries = fetched.slice(0, limit);
   const last = fetched.length > limit ? summaries[summaries.length - 1] : undefined;
   const fireResults = await cronFireResults(app, summaries);
-  const pageCronIds = new Set<string>(cronId ? [cronId] : []);
-  for (const s of summaries) {
-    const wake = parseSessionWakeRef(s.threadRef);
-    if (wake?.trigger === "cron") pageCronIds.add(wake.sourceId);
-  }
-  const cronLookup = new Map((await app.listCrons([...pageCronIds])).map((cron) => [cron.id, cron]));
-  const sessions = await Promise.all(
-    summaries.map(async (s) => {
-      const cronRow = parseSessionWakeRef(s.threadRef)?.trigger === "cron";
-      const result = cronRow ? fireResults.get(s.threadRef) || s.lastMessage || s.firstMessage : undefined;
-      return {
-        ...s,
-        category: sessionCategory(s.origin),
-        kind: sessionKind(s),
-        origin: await sessionOrigin(app, s, scope, cronLookup),
-        ...(result ? { result } : {}),
-      };
-    }),
-  );
+  const cronRef = cronId ? `agent:main:cron:${cronId}` : undefined;
+  const cronLookup = await cronOrigins(app, [cronRef, ...summaries.map((s) => s.threadRef)]);
+  const sessions = summaries.map((s) => {
+    const cronRow = parseSessionWakeRef(s.threadRef)?.trigger === "cron";
+    const result = cronRow ? fireResults.get(s.threadRef) || s.lastMessage || s.firstMessage : undefined;
+    return {
+      ...s,
+      category: sessionCategory(s.origin),
+      kind: sessionKind(s),
+      origin: adminSessionOrigin(s, scope, cronLookup),
+      ...(result ? { result } : {}),
+    };
+  });
   const activity = scopeActivity(deps.sessions);
   return sendJson(res, 200, {
     scopeId: scope,
     sessions,
-    ...(cronId
-      ? {
-          cron: await sessionOrigin(
-            app,
-            { threadRef: `agent:main:cron:${cronId}`, scopeId: summaries[0]?.scopeId ?? scope },
-            scope,
-            cronLookup,
-          ),
-        }
+    ...(cronRef
+      ? { cron: adminSessionOrigin({ threadRef: cronRef, scopeId: summaries[0]?.scopeId ?? scope }, scope, cronLookup) }
       : {}),
     category,
     limit,
@@ -342,27 +329,10 @@ export async function getAdminSession(ctx: ApiCtx): Promise<void> {
     url.searchParams.get("view") === "transcript"
       ? undefined
       : await deliveryProvenanceSidecars(deps, recipientDeliveries, scope);
-  const recipientDeliveryEvents = await Promise.all(
-    recipientDeliveries.map(async (d) => {
-      const provenance = sidecars?.get(d.id);
-      return {
-        type: "principal_delivery",
-        deliveryId: d.id,
-        text: d.text,
-        attachments: d.attachments ?? [],
-        destination: d.destination,
-        createdAt: d.deliveredAt ?? d.createdAt,
-        idempotencyKey: d.idempotencyKey,
-        provenance: d.provenance ?? null,
-        origin: await deliveryOrigin(app, d, scope, cronLookup),
-        ...(provenance?.sourceSession ? { sourceSession: provenance.sourceSession } : {}),
-        ...(provenance?.llmRequests ? { llmRequests: provenance.llmRequests } : {}),
-      };
-    }),
-  );
-  const sourceDeliveryEvents = await Promise.all(
-    sourceDeliveries.map(async (d) => ({
-      type: "outbound_delivery",
+  const recipientDeliveryEvents = recipientDeliveries.map((d) => {
+    const provenance = sidecars?.get(d.id);
+    return {
+      type: "principal_delivery",
       deliveryId: d.id,
       text: d.text,
       attachments: d.attachments ?? [],
@@ -370,13 +340,26 @@ export async function getAdminSession(ctx: ApiCtx): Promise<void> {
       createdAt: d.deliveredAt ?? d.createdAt,
       idempotencyKey: d.idempotencyKey,
       provenance: d.provenance ?? null,
-      origin: await deliveryOrigin(app, d, scope, cronLookup),
-      ...(d.recipientThreadRef ? { recipientThreadRef: d.recipientThreadRef } : {}),
-      ...(d.deliveredAt !== null ? { deliveredAt: d.deliveredAt } : {}),
-      ...(d.expiredAt !== undefined ? { expiredAt: d.expiredAt } : {}),
-      ...(d.shadow ? { shadow: true } : {}),
-    })),
-  );
+      origin: deliveryOrigin(d, scope, cronLookup),
+      ...(provenance?.sourceSession ? { sourceSession: provenance.sourceSession } : {}),
+      ...(provenance?.llmRequests ? { llmRequests: provenance.llmRequests } : {}),
+    };
+  });
+  const sourceDeliveryEvents = sourceDeliveries.map((d) => ({
+    type: "outbound_delivery",
+    deliveryId: d.id,
+    text: d.text,
+    attachments: d.attachments ?? [],
+    destination: d.destination,
+    createdAt: d.deliveredAt ?? d.createdAt,
+    idempotencyKey: d.idempotencyKey,
+    provenance: d.provenance ?? null,
+    origin: deliveryOrigin(d, scope, cronLookup),
+    ...(d.recipientThreadRef ? { recipientThreadRef: d.recipientThreadRef } : {}),
+    ...(d.deliveredAt !== null ? { deliveredAt: d.deliveredAt } : {}),
+    ...(d.expiredAt !== undefined ? { expiredAt: d.expiredAt } : {}),
+    ...(d.shadow ? { shadow: true } : {}),
+  }));
   const deliveryEvents = [...recipientDeliveryEvents, ...sourceDeliveryEvents];
   return sendJson(res, 200, {
     session,
@@ -384,7 +367,7 @@ export async function getAdminSession(ctx: ApiCtx): Promise<void> {
     deliveryEvents,
     hasMore,
     limit,
-    origin: await sessionOrigin(app, session, scope, cronLookup),
+    origin: adminSessionOrigin(session, scope, cronLookup),
   });
 }
 
@@ -435,19 +418,17 @@ export async function listAdminShadowDeliveries(ctx: ApiCtx): Promise<void> {
     app,
     rows.map((d) => d.provenance?.fireKey ?? d.idempotencyKey),
   );
-  const shadow = await Promise.all(
-    rows
-      .filter((d) => orgWide || d.provenance?.sourceScopeId === scope)
-      .map(async (d) => ({
-        deliveryId: d.id,
-        text: d.text,
-        destination: d.destination,
-        createdAt: d.createdAt,
-        idempotencyKey: d.idempotencyKey,
-        provenance: d.provenance ?? null,
-        shadow: true as const,
-        origin: await deliveryOrigin(app, d, scope, cronLookup),
-      })),
-  );
+  const shadow = rows
+    .filter((d) => orgWide || d.provenance?.sourceScopeId === scope)
+    .map((d) => ({
+      deliveryId: d.id,
+      text: d.text,
+      destination: d.destination,
+      createdAt: d.createdAt,
+      idempotencyKey: d.idempotencyKey,
+      provenance: d.provenance ?? null,
+      shadow: true as const,
+      origin: deliveryOrigin(d, scope, cronLookup),
+    }));
   return sendJson(res, 200, { scopeId: scope, shadow });
 }

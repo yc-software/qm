@@ -34,7 +34,7 @@ export function createSessionAdminReads(
 ): Pick<SessionStore, "countSessions" | "scopeSessionSummaries" | "scopeConversationCount" | "scopeActivity"> {
   return {
     async countSessions(): Promise<number> {
-      const rows = await q("SELECT COALESCE(SUM(sessions), 0) AS n FROM session_counts");
+      const rows = await q(`SELECT sessions AS n FROM session_counts WHERE tenant_id = ${TENANT}`);
       return Number(rows[0]?.n ?? 0);
     },
 

@@ -1,1 +1,0 @@
-CREATE INDEX CONCURRENTLY IF NOT EXISTS audit_log_by_scope_resource ON audit_log (tenant_id, scope_label, action, resource, at DESC, id DESC) WHERE octet_length(scope_label) + octet_length(action) + octet_length(resource) <= 2000;

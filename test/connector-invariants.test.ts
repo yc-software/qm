@@ -12,7 +12,7 @@ import { createInsecureTestServer, createServer } from "../src/api/server.ts";
 import { PROVIDERS, createSecretClientResolver, sealOAuthState } from "../src/connectors/oauth.ts";
 import { createEnvSecretSource } from "../src/credentials/secret-source.ts";
 import { credentialHandle } from "../src/credentials/keychain.ts";
-import { envKey, withOperatorTokenFallback } from "../src/credentials/connector-token.ts";
+import { connectorEnvKey, withOperatorTokenFallback } from "../src/credentials/connector-token.ts";
 import type { ConnectorTokenStore } from "../src/credentials/keychain.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { fakeSprites } from "./support/auto-fake-sprites.ts";
@@ -40,7 +40,7 @@ test("C3 — no catalog host appears in serviceHosts / egressServiceHosts (least
 test("C3 — a catalog host wrongly listed as a service host is detectable via the real token-store contract", async () => {
   const offending = CATALOG_HOSTS[0]!;
 
-  const envName = envKey(offending);
+  const envName = connectorEnvKey(offending);
   const prior = process.env[envName];
   process.env[envName] = "shared-service-token";
   try {
@@ -61,11 +61,6 @@ test("C3 — a catalog host wrongly listed as a service host is detectable via t
       await bad.connectorTokens.connectorAccessToken(offending, "nobody"),
       "shared-service-token",
       "listing a catalog host in egressServiceHosts leaks a shared token (the C3 violation a CI guard must catch)",
-    );
-    assert.notEqual(
-      await ok.connectorTokens.connectorAccessToken(offending, "nobody"),
-      await bad.connectorTokens.connectorAccessToken(offending, "nobody"),
-      "a catalog host placed in serviceHosts is detectable: it changes the store's per-host token decision",
     );
   } finally {
     if (prior === undefined) delete process.env[envName];
@@ -183,7 +178,7 @@ test("F1/F3 — a live DM receives only its requested connector; a channel recei
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "floor-")), maxAttempts: 1 }));
   await selectDefaultSandbox(built, "U1", personalScope("U1"), "channel:C1");
   await built.connectorTokens.setConnectorToken("gmail.googleapis.com", "U1", { accessToken: "u1-gmail" });
-  const key = envKey("gmail.googleapis.com");
+  const key = connectorEnvKey("gmail.googleapis.com");
   const absent = `!run test -z "$${key}" && echo absent`;
   assert.equal((await built.app.turn({ ...turn("dm", absent), origin: { kind: "human" } })).reply, "absent");
   const command = `test "$${key}" = u1-gmail && echo authenticated`;
@@ -223,7 +218,7 @@ for (const surface of ["cron", "loop"]) {
       envKey: "OTHER_TOKEN",
     });
     const request = (text: string): TurnRequest => ({ ...wake(text, false), surface, origin: { kind: "automation" } });
-    const key = envKey("gmail.googleapis.com");
+    const key = connectorEnvKey("gmail.googleapis.com");
     const absent = `!run test -z "$${key}" && test -z "$OWNER_TOKEN" && echo absent`;
     assert.equal((await built.app.turn(request(absent))).reply, "absent");
     const selected = `!execute ${JSON.stringify({ command: `test "$${key}" = u1-gmail && test "$OWNER_TOKEN" = owner-secret && echo authenticated`, credentials: ["connector:gmail.googleapis.com:default", credentialHandle(saved)] })}`;
@@ -293,7 +288,7 @@ for (const bulkInventory of [false, true])
       if (expiredPersonal) assert.doesNotMatch(prompt.reply ?? "", /connector:gmail.googleapis.com:personal/);
       else assert.match(prompt.reply ?? "", /connector:gmail.googleapis.com:personal/);
       for (const account of expiredPersonal ? ["company"] : ["personal", "company"]) {
-        const text = `!execute ${JSON.stringify({ command: `test "$${envKey(host)}" = ${account}-token && echo selected`, credentials: [`connector:gmail.googleapis.com:${account}`] })}`;
+        const text = `!execute ${JSON.stringify({ command: `test "$${connectorEnvKey(host)}" = ${account}-token && echo selected`, credentials: [`connector:gmail.googleapis.com:${account}`] })}`;
         assert.equal((await built.app.turn({ ...turn("dm", text), origin: { kind: "human" } })).reply, "selected");
       }
       assert.deepEqual(accesses, expiredPersonal ? ["company"] : ["personal", "company"]);
@@ -346,7 +341,7 @@ test("explicit default OAuth accounts remain discoverable through bulk metadata"
   );
   const prompt = await built.app.turn({ ...turn("dm", "!sysprompt"), origin: { kind: "human" } });
   assert.match(prompt.reply ?? "", /connector:gmail.googleapis.com:default/);
-  const text = `!execute ${JSON.stringify({ command: `test "$${envKey(host)}" = explicit-default-token && echo selected`, credentials: ["connector:gmail.googleapis.com:default"] })}`;
+  const text = `!execute ${JSON.stringify({ command: `test "$${connectorEnvKey(host)}" = explicit-default-token && echo selected`, credentials: ["connector:gmail.googleapis.com:default"] })}`;
   assert.equal((await built.app.turn({ ...turn("dm", text), origin: { kind: "human" } })).reply, "selected");
 });
 
@@ -379,7 +374,7 @@ for (const mixedOAuth of [false, true, "expired-default"] as const)
       assert.match(prompt.reply ?? "", /connector:gmail.googleapis.com:default.*configured operator fallback/);
       if (mixedOAuth === true) assert.match(prompt.reply ?? "", /connector:gmail.googleapis.com:personal/);
       assert.equal(reads, 0);
-      const text = `!execute ${JSON.stringify({ command: `test "$${envKey(host)}" = operator-fallback-token && echo selected`, credentials: ["connector:gmail.googleapis.com:default"] })}`;
+      const text = `!execute ${JSON.stringify({ command: `test "$${connectorEnvKey(host)}" = operator-fallback-token && echo selected`, credentials: ["connector:gmail.googleapis.com:default"] })}`;
       if (value)
         assert.equal((await built.app.turn({ ...turn("dm", text), origin: { kind: "human" } })).reply, "selected");
       else

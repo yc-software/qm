@@ -4,11 +4,10 @@ import { createPgBossCronQueue, cronQueueMisconfigured, installCronQueue } from 
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { grantAppRole } from "../src/persistence/app-role-grants.ts";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
+import { settle } from "./support/settle.ts";
 import { APP_ROLE, appUrl, ownerUrl, TEST_TENANT } from "./support/test-tenant.ts";
 
-const skip = process.env.DATABASE_URL ? false : "set DATABASE_URL (a Postgres) to run the cron queue install tests";
-
-test("the owner installs the cron queue at migrate time and the app login only uses it", { skip }, async () => {
+test("the owner installs the cron queue at migrate time and the app login only uses it", async () => {
   const databaseUrl = testDatabaseUrl();
   const fired: string[] = [];
   const handlers = { onFire: async (job: { cronId: string }) => void fired.push(job.cronId) };
@@ -26,8 +25,7 @@ test("the owner installs the cron queue at migrate time and the app login only u
   try {
     await queue.start(handlers);
     await queue.enqueueFire({ tenantId: TEST_TENANT, cronId: "c1", scheduledAt: Date.now() });
-    const deadline = Date.now() + 10_000;
-    while (!fired.length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    await settle(async () => fired.length > 0);
     assert.deepEqual(fired, ["c1"]);
   } finally {
     await queue.stop();

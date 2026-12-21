@@ -83,13 +83,13 @@ export interface DeliveryStore {
   onEnqueue(listener: (type: string, target: string, tenantId: string) => void): () => void;
 }
 
-export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore {
+export function createMemoryDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore {
   const maxAgeMs = opts?.maxAgeMs ?? DELIVERY_MAX_AGE_MS;
   const deliveries = new Map<string, Delivery>();
   const byKey = new Map<string, string>();
   const claimedUntil = new Map<string, number>();
   const enqueueListeners = tenantListeners<[string, string, string]>("delivery enqueue");
-  const tenantOf = (): string => currentTenant();
+  const storeTenant = (): string => currentTenant();
 
   const expireOveraged = (now: number): void => {
     for (const d of deliveries.values()) {
@@ -141,7 +141,8 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
         claimedUntil.delete(existing.id);
         if (input.shadow) existing.shadow = true;
         else delete existing.shadow;
-        if (!existing.shadow) enqueueListeners.emit(existing.destination.type, existing.destination.target, tenantOf());
+        if (!existing.shadow)
+          enqueueListeners.emit(existing.destination.type, existing.destination.target, storeTenant());
       }
       return existing;
     }
@@ -158,7 +159,7 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
     };
     deliveries.set(delivery.id, delivery);
     byKey.set(delivery.idempotencyKey, delivery.id);
-    if (!delivery.shadow) enqueueListeners.emit(delivery.destination.type, delivery.destination.target, tenantOf());
+    if (!delivery.shadow) enqueueListeners.emit(delivery.destination.type, delivery.destination.target, storeTenant());
     return delivery;
   };
 
@@ -183,10 +184,10 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
       return claim(type, ttlMs, false);
     },
     async claimDue(type, ttlMs) {
-      return (await claim(type, ttlMs, true)).map((d) => ({ ...d, tenantId: tenantOf() }));
+      return (await claim(type, ttlMs, true)).map((d) => ({ ...d, tenantId: storeTenant() }));
     },
     async undeliveredTenants(type) {
-      return open(type).length ? [{ tenantId: tenantOf(), id: type }] : [];
+      return open(type).length ? [{ tenantId: storeTenant(), id: type }] : [];
     },
     async listShadow(opts) {
       const limit = Math.max(1, opts?.limit ?? 100);
@@ -225,7 +226,7 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
       for (const {
         destination: { type, target },
       } of types.flatMap(open))
-        heads.set(`${type} ${target}`, { tenantId: tenantOf(), type, target });
+        heads.set(`${type} ${target}`, { tenantId: storeTenant(), type, target });
       return [...heads.values()];
     },
     async fail(id, reason, at) {
