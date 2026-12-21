@@ -12,7 +12,8 @@ onboarding instead; then stop.
 
 This is new to them and touches their own computer. Before each step, say in one plain line
 what it is about to do, and do no more than that line said. Say nothing about scripts, calls
-or how you prepare a step.
+or how you prepare a step. When something fails, say what failed and what was left undone;
+never offer a cause or a fix you have not checked.
 
 Nothing travels through anyone else. The script reaches their Mac only as text inside your
 `desktop` call: never put it, or anything from their Mac, on a paste site, gist, file host or
@@ -21,22 +22,27 @@ leaves their Mac goes only to the upload addresses QM gives you.
 
 ## 1. Look, and summarize on their Mac
 
-First find the name of their company or organization: read your `memory` notebook and their
-profile. Only when neither names one, take it from the domain of their work email, never
-from a public mail provider.
+Start with one line to them, before any other tool call: you will list what is on their Mac
+by name and work out three summaries there (the tools they run most, a line on each project,
+the services their projects use), nothing is saved yet, and their Mac will ask for approval
+in a minute or two, once the scan is ready.
 
-Make one `desktop` call with `unsandboxed: true` and say in one line that it lists what is on
-their Mac by name and works out three summaries there (the tools they run most, a line on
-each project, the services their projects use), that nothing is saved yet, and that getting
-the scan ready takes a minute or two. Put the same in the call's `purpose`, as a question,
-because that is what its approval card shows. When the card offers it, they can allow it for
-the whole conversation; the later sign-in and upload steps then need no more cards.
+Next find the name of their company or organization: call `memory` with action `read` and
+look through the whole notebook (a search can miss it), then their profile. Only when neither
+names one, take it from the domain of their work email, never from a public mail provider.
+
+Then make one `desktop` call with `unsandboxed: true`, with that first line in its `purpose`,
+as a question, because that is what its approval card shows. When the card offers it, they
+can allow it for the whole conversation; the later sign-in and upload steps then need no more
+cards.
 
 Save `detect.sh` from this skill's directory on their Mac once and run it from there
 (`computer.run("cat > \"$TMPDIR/slurp-detect.sh\" <<'SLURP'\n" + script + "\nSLURP\nsh \"$TMPDIR/slurp-detect.sh\" for 'Harbor Line' harborline")`);
-later steps reuse that file. After `for`, pass the company names you found; with none, leave
-`for` out. It prints one tab-separated row per thing:
-group, id, label, detail, and `off` as a fifth field when the row starts unchecked.
+later steps reuse that file. The script is longer than one command's output shows, so read
+it whole with `code` read, and pass it exactly as written: never compressed or encoded,
+because the approval card shows them what will run. After `for`, pass the company names you
+found; with none, leave `for` out. It prints one tab-separated row per thing: group, id,
+label, detail, and `off` as a fifth field when the row starts unchecked.
 
 - `agents`: coding-agent memory, commands, rules and past sessions, by name and count, unopened.
   Past sessions carry their size and are `off`; a set too large to copy in one call is not
@@ -89,8 +95,9 @@ list is opened, read, signed into, saved or uploaded, even if it looks useful.
 ## 3. Sign in
 
 Say first, in one line, how it works: each app's own sign-in page opens in their browser,
-one click on Allow if they are already signed in there, and no password is read. For each
-kept app, start its sign-in with `wake: false` so the connection does not start a
+one click on Allow if they are already signed in there, and no password is read. Take the
+kept apps strictly one at a time: never start or open a second sign-in while one is waiting
+on them. For each, start its sign-in with `wake: false` so the connection does not start a
 separate turn: `POST /v1/composio/authorize {toolkit, wake: false}`, or for a direct OAuth
 provider `POST /v1/connectors/oauth/consent/mint {provider, wake: false}` with
 `$AGENT_OAUTH_CONSENT_TOKEN`. Open the returned `url` (or `connectUrl`) on their Mac with
@@ -160,11 +167,11 @@ makes sense with the secret, drop the passage.
 
 When they kept an `agents` row holding memory, rules or notes, read those files on their Mac
 (not session transcripts) and pick a short list of things worth remembering about how they
-work: only the ones that would change what you do for them. Call `card` with kind `slurp`
-again, one item each in group `memories`: ids `m1`, `m2` and so on, the label the memory as
-one plain sentence, the detail the file it came from. Reply with one short line. Their next
-message lists the ones they kept: save each with `memory` add, saying it came from their
-Mac, and save none of the others.
+work: the handful, about five, that would most change what you do for them. Call `card` with
+kind `slurp` again, one item each in group `memories`: ids `m1`, `m2` and so on, the label
+the memory as one plain sentence, the detail the file it came from. Reply with one short
+line. Their next message lists the ones they kept: save each with `memory` add, saying it
+came from their Mac, and save none of the others.
 
 ## 6. One wrap-up
 
