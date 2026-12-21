@@ -43,8 +43,8 @@ export function turnTools(kit: ToolKit) {
       reason: Type.Optional(Type.String({ description: "Short phrase for the audit log." })),
     }),
     async execute(callId, params) {
+      await recordCall(callId, { tool: "finish_silently", ...(params.reason ? { reason: params.reason } : {}) });
       if (!ref.replyOptional && !surfaceTools) {
-        await recordCall(callId, { tool: "finish_silently", ...(params.reason ? { reason: params.reason } : {}) });
         return recordResult(
           callId,
           { tool: "finish_silently", noop: "reply_required" },
@@ -56,7 +56,6 @@ export function turnTools(kit: ToolKit) {
       }
       ref.silentRequested = true;
       try {
-        await recordCall(callId, { tool: "finish_silently", ...(params.reason ? { reason: params.reason } : {}) });
         return await recordResult(
           callId,
           { tool: "finish_silently", silent: true },
