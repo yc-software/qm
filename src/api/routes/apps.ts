@@ -1357,7 +1357,7 @@ async function createPublishedApp(ctx: ApiCtx): Promise<void> {
       return sendJson(res, 403, { error: "forbidden" });
   }
   try {
-    return sendJson(res, 200, { app: appView(await app.deploy({ ...body, botActor: ctx.capability?.botActor })) });
+    return sendJson(res, 200, { app: appView(await app.deploy(body)) });
   } catch (e) {
     return sendJson(res, 400, { error: "deploy_failed", message: errMessage(e) });
   }
@@ -1553,11 +1553,8 @@ function appActor(ctx: ApiCtx): string | undefined {
   return ctx.capability?.actorId ?? ctx.actor?.p;
 }
 
-function appChange(ctx: ApiCtx) {
-  return {
-    botActor: ctx.capability?.botActor,
-    publisherAuthority: !ctx.capability && !!ctx.actor,
-  };
+function portalAppChange(ctx: ApiCtx) {
+  return { publisherAuthority: !ctx.capability && !!ctx.actor };
 }
 
 async function rollbackApp(ctx: ApiCtx): Promise<void> {
@@ -1567,7 +1564,7 @@ async function rollbackApp(ctx: ApiCtx): Promise<void> {
   if (typeof version !== "number")
     return sendJson(ctx.res, 400, { error: "bad_request", message: "version (number) required" });
   return sendAppChange(ctx, "rollback_failed", async () => {
-    await ctx.app.rollbackApp(id, version, appActor(ctx), appChange(ctx));
+    await ctx.app.rollbackApp(id, version, appActor(ctx), portalAppChange(ctx));
     return { ok: true };
   });
 }
@@ -1585,7 +1582,7 @@ async function redeployApp(ctx: ApiCtx): Promise<void> {
   }
   const actor = appActor(ctx);
   return sendAppChange(ctx, "deploy_failed", async () => ({
-    app: appView(await ctx.app.redeploy(id, { ...body, actor, ...appChange(ctx) })),
+    app: appView(await ctx.app.redeploy(id, { ...body, actor, ...portalAppChange(ctx) })),
   }));
 }
 
