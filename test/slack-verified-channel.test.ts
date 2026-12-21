@@ -14,6 +14,7 @@ import type { SlackCoreClient } from "../src/api/slack-core-client.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { testDatabaseUrl, testMap } from "./support/test-database.ts";
 import { settle } from "./support/settle.ts";
+import { pushIntoStore } from "./support/directory-fixtures.ts";
 
 function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite?: boolean } = {}) {
   const store = createPostgresDirectoryStore(testDatabaseUrl());
@@ -47,14 +48,7 @@ function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite
         state.writes++;
         if (options.throwWrite) throw new Error("directory transport unavailable");
         if (options.failWrite) return false;
-        return store.replaceChannels(
-          body.channels!,
-          body.channelMembers,
-          body.channelsSyncedAt,
-          body.channelRosterIds,
-          body.channelRevocations,
-          body.partialChannels,
-        );
+        return pushIntoStore(store, body);
       },
       registerGroupRoster: async (
         tenant: typeof testTenant,

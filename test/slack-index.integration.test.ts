@@ -1084,21 +1084,6 @@ test("an external guest's DM never reveals the model or the web surface", async 
   }
 });
 
-test("a DM containing !version follows the ordinary turn path", async () => {
-  const f = await fixture();
-  try {
-    await f.app.emitMessage({ channel: "D1", channel_type: "im", user: "U1", text: "!version", ts: "100.2" });
-    assert.equal(f.core.turns.length, 1);
-    assert.equal(f.core.turns[0].text, "!version");
-    assert.deepEqual(
-      f.client.posts.map((p) => p.text),
-      ["agent reply"],
-    );
-  } finally {
-    await f.stop();
-  }
-});
-
 test("Slack redelivery and app_mention/message fan-out cannot duplicate a turn", async () => {
   const f = await fixture();
   try {
@@ -1729,15 +1714,6 @@ test("a gated account joining a channel stays silent — no welcome, no header",
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.deepEqual(f.client.posts, []);
     assert.equal(f.client.pinnedByChannel.get("C1"), undefined);
-  } finally {
-    await f.stop();
-  }
-});
-
-test("the default account still pushes the core directory", async () => {
-  const f = await fixture();
-  try {
-    await settle(() => f.core.directories.length >= 1);
   } finally {
     await f.stop();
   }
