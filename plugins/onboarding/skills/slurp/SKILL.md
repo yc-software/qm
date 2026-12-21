@@ -175,10 +175,14 @@ makes sense with the secret, drop the passage.
   files and anything named like a key or password, which it names on stderr. Those stay on
   the Mac unless the person asks for one by name, and you say so at the end. If it says it
   stopped, run it again on the rows or paths it did not finish. Upload without passing the
-  bytes through you. From your computer `POST /v1/files/uploads` with the name,
-  size and checksums from the line, then for each part
+  bytes through you, one file at a time from start to finish, because QM holds at most four
+  unfinished uploads: from your computer `POST /v1/files/uploads` with the name, size and
+  checksums from the line, then for each part, counted from 1,
   `POST /v1/files/uploads/:id/parts/:part` and run the returned PUT, with its headers, through
-  `curl` on their Mac, then `POST /v1/files/uploads/:id/complete`.
+  `curl` on their Mac, then `POST /v1/files/uploads/:id/complete`, and only then begin the
+  next file. A part's address lasts 15 minutes: when a PUT fails, ask for that part again
+  rather than starting over. When beginning answers `upload_quota`, its body lists the
+  unfinished uploads an earlier attempt left: `DELETE` those and carry on.
 - **A `share` row**: only when their list has it, send what its detail said to where your
   instructions say, and `memory` add that they agreed and when. Not listed: send nothing.
 

@@ -144,7 +144,7 @@ export class OnboardingSlurpOffer extends LitElement {
         >
           Set up everything for me
         </button>
-        <small>It asks once before it looks at this Mac.</small>`;
+        <small>It asks once before it looks at this Mac. Getting ready takes a minute or two.</small>`;
     return html`<a
         class="btn ${this.downloaded ? "" : "primary"}"
         href=${desktopDownloadUrl()}
