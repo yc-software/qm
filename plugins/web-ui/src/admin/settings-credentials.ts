@@ -135,8 +135,7 @@ export class CredentialState extends SettingState {
   collect() {
     const d = this.draft;
     const env = d.delivery === "env";
-    const actor = this.original?.injection?.actor;
-    const fixedHeaders = this.original?.injection?.headers;
+    const { header: _header, scheme, ...injection } = this.original?.injection ?? {};
     return {
       slug: d.slug.trim(),
       name: d.name.trim(),
@@ -145,10 +144,9 @@ export class CredentialState extends SettingState {
       host: env ? "" : d.host.trim(),
       ...(d.secret ? { secret: d.secret } : {}),
       injection: {
-        ...(typeof actor === "boolean" ? { actor } : {}),
-        ...(fixedHeaders ? { headers: fixedHeaders } : {}),
+        ...injection,
         ...(d.header.trim() ? { header: d.header.trim() } : {}),
-        ...(d.scheme || this.original?.injection?.scheme === "" ? { scheme: d.scheme } : {}),
+        ...(d.scheme || scheme === "" ? { scheme: d.scheme } : {}),
       },
       allowedMethods: d.methods
         .split(",")
