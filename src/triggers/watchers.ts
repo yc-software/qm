@@ -127,6 +127,26 @@ export function createWatchers(deps: {
     });
   }
 
+  const syncing = new Map<string, Notice>();
+  async function drain(tenant: Tenant, id: string, notice: Notice) {
+    const key = lockKey(tenant, id);
+    const active = syncing.get(key);
+    if (active) {
+      if (notice.newerThan(active.cursor)) syncing.set(key, notice);
+      return;
+    }
+    syncing.set(key, notice);
+    try {
+      let latest: Notice;
+      do {
+        latest = syncing.get(key)!;
+        await sync(tenant, id, latest);
+      } while (syncing.get(key) !== latest);
+    } finally {
+      syncing.delete(key);
+    }
+  }
+
   async function get(owner: string, id: string) {
     const watch = await store.get(id);
     return watch?.owner === owner ? watch : null;
@@ -203,7 +223,7 @@ export function createWatchers(deps: {
             })),
           );
           for (const { id } of pending)
-            void deps.work.run(() => sync(tenant, id, notice)).catch(reportFailureAs("Watch push", undefined, id));
+            void deps.work.run(() => drain(tenant, id, notice)).catch(reportFailureAs("Watch push", undefined, id));
         },
       );
     },
