@@ -54,7 +54,7 @@ export function carriesPersonAuthority(c: { personAuthority?: boolean; botActor?
 
 export function publisherAuthority(claims: CapabilityClaims | undefined): boolean {
   return (
-    claims?.humanTurn === true &&
+    !!claims &&
     carriesPersonAuthority(claims) &&
     !claims.ephemeral &&
     !claims.deployment &&

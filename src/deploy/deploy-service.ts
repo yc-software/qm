@@ -49,7 +49,7 @@ export interface DeployFile {
 
 export interface AppChange {
   botActor?: boolean;
-  publisherAuthority?: boolean;
+  publisherAuthority?: boolean | (() => Promise<boolean>);
 }
 
 export interface RedeployInput extends AppChange {
@@ -355,7 +355,11 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     target?: AppVersion,
   ) {
     await assertAppActor(d, actor, change);
-    const publisher = !change.botActor && change.publisherAuthority === true && samePerson(actor, d.createdBy);
+    const authority = change.publisherAuthority;
+    const publisher =
+      !change.botActor &&
+      samePerson(actor, d.createdBy) &&
+      (typeof authority === "function" ? await authority() : authority === true);
     const botActor = !!(
       change.botActor ||
       target?.botActor ||

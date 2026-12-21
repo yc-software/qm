@@ -34,7 +34,6 @@ import { appNameFromLabel, labelOfAppHost } from "../../tenants/app-handle.ts";
 import { isDnsLabel } from "../../../plugins/chassis/src/dns-label.ts";
 import { tenantAppHandle } from "../../tenants/settings.ts";
 import { appSubdomainUrlOf, isPublicApp, type PublishedApp } from "../../deploy/deploy-store.ts";
-import { publisherAuthority } from "../artifact-share.ts";
 import type { AppGitCaller } from "../app-types.ts";
 import { canonicalPerson } from "../../directory/person.ts";
 import { asOrgAdmin } from "../../auth/capability-token.ts";
@@ -1557,7 +1556,7 @@ function appActor(ctx: ApiCtx): string | undefined {
 function appChange(ctx: ApiCtx) {
   return {
     botActor: ctx.capability?.botActor,
-    publisherAuthority: ctx.capability ? publisherAuthority(ctx.capability) : !!ctx.actor,
+    publisherAuthority: !ctx.capability && !!ctx.actor,
   };
 }
 

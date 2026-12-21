@@ -48,7 +48,6 @@ export interface CapabilityTurn {
   allInternal: boolean;
   internalAudience: boolean;
   personAuthorityTurn: boolean;
-  humanInput: boolean;
   actAsActor: boolean;
   useMemory: boolean;
   memoryPolicy: MemoryPolicy;
@@ -195,7 +194,6 @@ async function mintControlPlaneTokens(
     controlClaims = {
       ...scopeAttestation,
       aud: CONTROL_PLANE_AUD,
-      ...(personAuthorityTurn && turn.humanInput ? { humanTurn: true } : {}),
       ...(internalAudience && ownCredentialsAllowed ? { ownerConnections: true } : {}),
       exp: sandboxTokenExpiry,
       ...(turnTimezone ? { timezone: turnTimezone } : {}),

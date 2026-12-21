@@ -263,13 +263,10 @@ export interface AppGitUrlOptions {
   ttlMs?: number;
 }
 
-interface AppGitAccessScope {
-  publisherAuthority?: true;
-  scopeId?: ScopeId;
-  scopeVersion?: string;
-  botActor?: true;
-  attestedRoomActor?: true;
-}
+export type AppGitAccessScope = Pick<
+  import("../deploy/access-token.ts").DeployGitAccess,
+  "scopeId" | "scopeVersion" | "botActor" | "attestedRoomActor" | "publisherAuthority" | "publisherRun"
+>;
 
 interface SessionBackgroundView {
   jobs: Array<{ processId: string; command: string; purpose?: string; startedAt: number; expiresAt: number }>;

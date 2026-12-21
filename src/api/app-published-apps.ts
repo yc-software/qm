@@ -3,8 +3,10 @@ import { INVITE_EMAIL_NOT_CONFIGURED, renderInviteEmail } from "../admin/invite-
 import { appShareScope } from "../deploy/email-access.ts";
 import { errMessage } from "../util/errors.ts";
 import { DeployAccessError, type Reach } from "../deploy/deploy-service.ts";
-import { mintDeployGitAccess, RENDER_DEPLOY_PRINCIPAL_PREFIX, type DeployGitAccess } from "../deploy/access-token.ts";
+import { mintDeployGitAccess, RENDER_DEPLOY_PRINCIPAL_PREFIX } from "../deploy/access-token.ts";
 import { ensureSeededApp } from "../deploy/seeded-apps.ts";
+import { botLimited } from "../runs/run-store.ts";
+import { personSpokeTurn } from "../core/turn-origin.ts";
 import { publisherAuthority } from "./artifact-share.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
 import {
@@ -15,7 +17,15 @@ import {
 } from "../auth/capability-token.ts";
 
 import type { Tenant } from "../tenants/context.ts";
-import type { App, AppDeps, AppGitCaller, AppGitUrl, AppGitUrlOptions, ViewerApp } from "./app-types.ts";
+import type {
+  App,
+  AppDeps,
+  AppGitCaller,
+  AppGitUrl,
+  AppGitUrlOptions,
+  ViewerApp,
+  AppGitAccessScope as AppGitTokenBinding,
+} from "./app-types.ts";
 import { appView } from "./app-types.ts";
 import type { AppHelpers } from "./app-helpers.ts";
 import { appSubdomainUrlOf, type PublishedApp } from "../deploy/deploy-store.ts";
@@ -77,10 +87,6 @@ export function createAppMethods(
     principalGitPermission,
     appPermissions,
   } = h;
-  type AppGitTokenBinding = Pick<
-    DeployGitAccess,
-    "scopeId" | "scopeVersion" | "botActor" | "attestedRoomActor" | "publisherAuthority"
-  >;
   async function forCaller(
     d: PublishedApp,
     caller: Pick<CapabilityClaims, "actorId" | "botActor" | "ephemeral">,
@@ -116,7 +122,13 @@ export function createAppMethods(
     const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(caller, caller.actorId);
     if (inOwnPrivate) {
       return (await authorizesCapabilityScope(scopeAuthorizationClaims(caller)))
-        ? { ok: true, binding: publisherAuthority(caller) ? { publisherAuthority: true } : botActor }
+        ? {
+            ok: true,
+            binding:
+              publisherAuthority(caller) && caller.runId && caller.runAttempt
+                ? { publisherRun: { id: caller.runId, attempt: caller.runAttempt } }
+                : botActor,
+          }
         : { ok: false };
     }
     if (!internalRoom || !roomScope || caller.scopeId !== roomScope) return { ok: false };
@@ -333,6 +345,23 @@ export function createAppMethods(
     async runAppGitPush(id, actor, runReceivePack, scope) {
       const parsed = scope?.scopeId ? parseScopeId(scope.scopeId) : null;
       const groupRef = parsed?.kind === "group" && deps.managedGroups.recognizes(parsed.ref) ? parsed.ref : null;
+      const binding = scope?.publisherRun;
+      if (binding && !scope.scopeId && !scope.botActor)
+        return deps.deploy.pushGit(id, runReceivePack, actor, {
+          publisherAuthority: async () => {
+            const run = await deps.runs.get(binding.id);
+            return (
+              !!run &&
+              run.status === "running" &&
+              !!run.leaseToken &&
+              (run.leaseExpiresAt ?? 0) > Date.now() &&
+              run.attempts === binding.attempt &&
+              run.request.actor.id === actor &&
+              !botLimited(run) &&
+              personSpokeTurn(run.request, run.request.conversation.kind)
+            );
+          },
+        });
       if (!groupRef) return deps.deploy.pushGit(id, runReceivePack, actor, scope);
       return deps.deploy.pushGit(
         id,
