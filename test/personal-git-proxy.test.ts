@@ -1088,7 +1088,8 @@ test("a split merge question keeps the scope stated before a long tool run", asy
   ]);
   const reply = await sessions.append({ sessionId, turnId: id }, { kind: "UserMessage", text: "yes", body: {} });
   const chat = await chatBefore(sessions, { id, sessionId: thread, turnUserSeq: reply.seq });
-  assert.equal(chat?.text, "QM: Only this revision.\n\nPerson: Understood.\n\nQM: Merge it?");
+  assert.ok(!("why" in chat));
+  assert.equal(chat.text, "QM: Only this revision.\n\nPerson: Understood.\n\nQM: Merge it?");
   const queries = t.mock.method(sessions, "getItems");
   const registered = await chatBefore(sessions, { id, sessionId: thread, turnUserSeq: reply.seq }, undefined, {
     id: turnId,
@@ -1096,6 +1097,24 @@ test("a split merge question keeps the scope stated before a long tool run", asy
   });
   assert.deepEqual(registered, chat);
   assert.equal(queries.mock.callCount(), 3);
+  for (const kind of ["ToolResult", "ToolCall"] as const) {
+    await sessions.appendMany(
+      { sessionId, turnId },
+      Array.from({ length: 51 }, (_, i) => ({
+        kind,
+        callId: kind === "ToolResult" ? "question" : String(i),
+        body: { action: "post" },
+      })),
+    );
+    const next = await sessions.append({ sessionId, turnId: id }, { kind: "UserMessage", text: "yes", body: {} });
+    queries.mock.resetCalls();
+    const held = await chatBefore(sessions, { id, sessionId: thread, turnUserSeq: next.seq }, undefined, {
+      id: turnId,
+      start: 0,
+    });
+    assert.match(held.why ?? "", /exceeds one verifiable chat page/);
+    assert.equal(queries.mock.callCount(), kind === "ToolResult" ? 3 : 2);
+  }
 });
 
 test("chat consent follows one PR through reviewed fixes, using the approver's own credential", async () => {

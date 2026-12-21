@@ -23,12 +23,19 @@ export async function chatBefore(
   if (!session) return { why: "the original conversation is unavailable" } as const;
   const [reply] = await sessions.getItems(session.id, { turnId: id, seqs: [turnUserSeq], messagesOnly: true });
   if (!reply || !spoke(reply)) return { why: "the original reply is not a visible personal message" } as const;
+  const overflow = { why: "the question exceeds one verifiable chat page; ask again in live chat" } as const;
   const items: Item[] = [];
   const include = async (page: Item[]) => {
     const resultsFor = [...new Set(page.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : [])))];
     const results = resultsFor.length
-      ? await sessions.getItems(session.id, { resultsFor, sinceSeq: page[0]!.seq, beforeSeq: reply.seq })
+      ? await sessions.getItems(session.id, {
+          resultsFor,
+          sinceSeq: page[0]!.seq,
+          beforeSeq: reply.seq,
+          ...(registeredTurn ? { limit: CHAT_PAGE + 1 } : {}),
+        })
       : [];
+    if (registeredTurn && results.length > CHAT_PAGE) return null;
     items.unshift(...page, ...results);
     if (results.length) items.sort((a, b) => a.seq - b.seq);
     return visibleMessages(items);
@@ -38,11 +45,13 @@ export async function chatBefore(
     const page = await sessions.getItems(session.id, {
       sinceSeq,
       beforeSeq,
-      ...(registeredTurn ? {} : { limit: CHAT_PAGE }),
+      limit: registeredTurn ? CHAT_PAGE + 1 : CHAT_PAGE,
       messagesOnly: "chat",
     });
+    if (page.length > CHAT_PAGE) return overflow;
     const startSeq = page.length === CHAT_PAGE ? page[0]!.seq : sinceSeq;
     let shown = await include(page);
+    if (!shown) return overflow;
     const questionRunId = shown.findLast(
       (message) => message.role === "assistant" && (!registeredTurn || message.turnId === registeredTurn.id),
     )?.turnId;
@@ -54,6 +63,7 @@ export async function chatBefore(
           messagesOnly: "chat",
         });
         if (earlier.length) shown = await include(earlier);
+        if (!shown) return overflow;
       }
       const start = shown.findIndex((message) => message.turnId === questionRunId && message.role === "assistant");
       if (start < 0) return { why: "the question disappeared when reading the full turn" } as const;

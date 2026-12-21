@@ -15,11 +15,14 @@ export function singleSlackPost(raw: string) {
 
 const card = (row: "x" | "d") =>
   `(${row}.destination ?| ARRAY['keychainAskId','commandApprovalId','deploymentAccess'])`;
+const channelRoute = "^[CDG][A-Z0-9]+(:[0-9]+[.][0-9]+)?$";
 const dmRoute = "^dm:D[A-Z0-9]+(:[0-9]+[.][0-9]+)?$";
+const acknowledged = (row: "x" | "d") => `(${row}.delivered_at BETWEEN ${row}.created_at AND b.replied
+  AND NOT ${row}.shadow AND ${row}.failed_reason IS NULL AND ${row}.expired_at IS NULL)`;
 const separateRoute = (
   route: "c.route" | "substr(x.recipient_thread_ref,4)" | "(x.destination->>'target')",
-) => `(${route} ~ '^[CDG][A-Z0-9]+(:[0-9]+[.][0-9]+)?$'
-  AND d.route ~ '^[CDG][A-Z0-9]+(:[0-9]+[.][0-9]+)?$'
+) => `(${route} ~ '${channelRoute}'
+  AND d.route ~ '${channelRoute}'
   AND (split_part(${route},':',1)<>split_part(d.route,':',1)
     OR (split_part(${route},':',2)<>'' AND split_part(d.route,':',2)<>'' AND ${route}<>d.route)))`;
 
@@ -65,8 +68,7 @@ export const questionReceipt = `(
           AND d.recipient_thread_ref ~ '${dmRoute}'))
       AND d.provenance->>'sourceSessionId'=b.session
       AND d.provenance->>'sourceThreadRef'=q.json->>'threadRef' AND d.provenance->>'sourceRunId'=p.turn_id::text
-      AND NOT d.shadow AND d.failed_reason IS NULL AND d.expired_at IS NULL
-      AND d.created_at>=(q.json->>'at')::bigint AND d.delivered_at BETWEEN d.created_at AND b.replied
+      AND ${acknowledged("d")} AND d.created_at>=(q.json->>'at')::bigint
       AND (NOT (t.body ? 'ts') OR t.body->>'ts'=d.message_ts)
   )
   SELECT jsonb_build_object('seq',p.seq,'digest',encode(sha256(convert_to(p.text,'UTF8')),'hex'),
@@ -116,7 +118,7 @@ export const questionReceipt = `(
       AND NOT EXISTS (
         SELECT 1 FROM posts other LEFT JOIN confirmed c ON c.seq=other.seq WHERE other.seq<>p.seq AND (
           other.body->>'action'='reach' AND c.id IS NOT NULL
-          AND c.recipient_thread_ref IS DISTINCT FROM r.session_id AND c.route ~ '^[CDG][A-Z0-9]+(:[0-9]+[.][0-9]+)?$'
+          AND c.recipient_thread_ref IS DISTINCT FROM r.session_id AND c.route ~ '${channelRoute}'
           AND EXISTS (SELECT 1 FROM sessions s WHERE s.tenant_id=$1 AND s.id=b.session AND s.surface='web'
             AND s.thread_ref=r.session_id)
         ) IS NOT TRUE
@@ -138,8 +140,7 @@ export const questionReceipt = `(
               AND NOT (t.body ? 'interrupted') AND x.provenance->>'sourceRunId'=a.turn_id::text
               AND x.provenance->>'sourceSessionId'=b.session AND x.destination->>'type' IN ('slack','group')
               AND x.destination->(a.body->>'action')->>'messageTs'=a.body->>'ref'
-              AND x.delivered_at BETWEEN x.created_at AND b.replied AND NOT x.shadow AND x.failed_reason IS NULL AND x.expired_at IS NULL
-              AND x.destination->>'target' ~ '^[CDG][A-Z0-9]+(:[0-9]+[.][0-9]+)?$'
+              AND ${acknowledged("x")} AND x.destination->>'target' ~ '${channelRoute}'
               AND split_part(x.destination->>'target',':',1)<>split_part(d.destination->>'target',':',1)
           )
       )
@@ -160,8 +161,7 @@ export const questionReceipt = `(
           AND (x.delivered_at IS NULL OR x.delivered_at>=(q.json->>'at')::bigint) AND (
             (LEAST(x.created_at,x.delivered_at)<=b.replied AND NOT x.shadow
               AND (x.recipient_thread_ref=r.session_id OR (x.destination->>'type' IN ('slack','group') AND (
-                x.delivered_at BETWEEN x.created_at AND b.replied AND x.message_ts<>''
-                AND x.failed_reason IS NULL AND x.expired_at IS NULL
+                ${acknowledged("x")} AND x.message_ts<>''
                 AND NOT (x.destination ? 'editRef') AND NOT (x.destination @> '{"broadcast":true}')
                 AND ${separateRoute("(x.destination->>'target')")}) IS NOT TRUE))
               AND (x.destination ? 'keychainAskId' OR (NOT (x.destination ?| ARRAY['react','pin'])
@@ -171,8 +171,7 @@ export const questionReceipt = `(
               AND d.message_ts IN (x.message_ts,x.destination->'edit'->>'messageTs',x.destination->'delete'->>'messageTs',x.destination->>'editRef'))
             OR (x.destination->>'type'='principal' AND r.request::jsonb->'conversation'->>'kind'='dm'
               AND (x.destination->'delete'->>'messageTs'=d.message_ts OR
-                ((NOT ${card("x")} AND x.delivered_at BETWEEN x.created_at AND b.replied
-                    AND x.failed_reason IS NULL AND x.expired_at IS NULL AND x.recipient_thread_ref ~ '${dmRoute}'
+                ((NOT ${card("x")} AND ${acknowledged("x")} AND x.recipient_thread_ref ~ '${dmRoute}'
                     AND ${separateRoute("substr(x.recipient_thread_ref,4)")}) IS NOT TRUE
                   AND LEAST(x.created_at,x.delivered_at)<=b.replied
                   AND (x.destination ? 'keychainAskId' OR NULLIF(x.destination->'delete'->>'messageTs','') IS NULL)

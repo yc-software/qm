@@ -236,7 +236,7 @@ export async function chatMergeConsent(
     if (!chat.posts.some((p) => p.seq === bound.seq && p.text === bound.text))
       return refuse("the verified question is no longer visible");
     visible = chat.lines
-      .filter((line) => line.role === "user" || line.seq <= bound.boundary || line.seq === bound.seq)
+      .filter((line) => line.role === "user" || line.seq <= bound.boundary)
       .map((line) => line.text)
       .join("\n\n");
     matched = bound.question;
