@@ -112,7 +112,8 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
   const servedId = (id: string, personalKeys?: ProviderKeys) =>
     personalKeys ? personalModelId(id, personalKeys) : companyServedId(id);
   const ownProviders = async () => (opts.modelGateway ? await opts.ownProviders?.() : undefined);
-  const companyGateway = async () => ((await ownProviders())?.size ? undefined : opts.modelGateway);
+  const gatewayUnless = (own: ReadonlySet<string> | undefined) => (own?.size ? undefined : opts.modelGateway);
+  const companyGateway = async () => gatewayUnless(await ownProviders());
   const directModelId = (
     id: string,
     keys: ProviderKeys,
@@ -130,7 +131,7 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
   };
   const route = async (requestedId: string, personalKeys?: ProviderKeys, utilityCall = false): Promise<ModelRoute> => {
     const [keys, own] = personalKeys ? [personalKeys] : await Promise.all([companyKeys(), ownProviders()]);
-    const gateway = personalKeys || own?.size ? undefined : opts.modelGateway;
+    const gateway = personalKeys ? undefined : gatewayUnless(own);
     const modelId = personalKeys
       ? personalModelId(requestedId, personalKeys)
       : directModelId(requestedId, keys, own, utilityCall);

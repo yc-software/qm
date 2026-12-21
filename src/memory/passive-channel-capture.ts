@@ -1,5 +1,5 @@
 import type { ModelUtilities } from "../agent/agent.ts";
-import { ProviderTurnError } from "../core/turn-error.ts";
+import { isModelBudget, ProviderTurnError } from "../core/turn-error.ts";
 import {
   rosterCoverageKey,
   type DirectoryMember,
@@ -277,7 +277,7 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
         break;
       } catch (error) {
         if (signal.aborted) return;
-        if (error instanceof ProviderTurnError && error.code === "model_budget") {
+        if (isModelBudget(error)) {
           if (!paused(tenant.id)) onError(error, scope);
           budgetPausedUntil.set(tenant.id, clock() + MODEL_BUDGET_PAUSE_MS);
           return;
