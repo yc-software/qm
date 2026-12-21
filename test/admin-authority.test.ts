@@ -30,7 +30,11 @@ test("org admins act on anyone's crons and webhooks by id, lists keep the shared
   assert.equal((await cronTaskRewrite(app, cron, { actorId: "admin@x.com" })).owner, undefined);
   const agent = { actorId: "admin@x.com", scopeId: scopeId("personal", "admin@x.com"), personAuthority: true };
   const shared = { ...cron, ownerScopeId: scopeId("channel", "C1"), script: { command: "true" } };
-  assert.deepEqual(await cronTaskRewrite(app, shared, agent), { owner: agent.actorId, script: null });
+  assert.deepEqual(await cronTaskRewrite(app, shared, agent), {
+    expectedAuthority: { owner: shared.owner, ownerScopeId: shared.ownerScopeId },
+    owner: agent.actorId,
+    script: null,
+  });
   const hook = { owner: "bob@x.com", ownerScopeId: scopeId("personal", "bob@x.com") } as Webhook;
   assert.equal(await administersWebhook(app, hook, { actorId: "admin@x.com" }), true);
   assert.equal(await administersWebhook(app, hook, { actorId: "carol@x.com" }), false);
