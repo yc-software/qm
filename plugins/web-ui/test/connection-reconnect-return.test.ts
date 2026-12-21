@@ -27,6 +27,15 @@ test("a verified reconnect removes the replaced connection, and lists both when 
           },
           { status: 409 },
         );
+      if (disconnects.length === 3)
+        return Response.json(
+          {
+            error: "gmail_replacement_unverified",
+            reason: "replacement_not_pending",
+            message: "Start a new Gmail reconnect.",
+          },
+          { status: 409 },
+        );
       items = items.filter((item) => item.id !== body.accountId);
       return Response.json({ disconnected: body.accountId, toolkit: "gmail" });
     },
@@ -43,11 +52,17 @@ test("a verified reconnect removes the replaced connection, and lists both when 
     assert.equal(status(), "Both connections were kept. Reconnect and allow Gmail inbox access.");
     assert.match(rows()[0]!.textContent ?? "", /Gmail\s*Needs new permissions/);
     assert.equal(widget.querySelector(".connection-card > .connection-card-actions .kc-text-action"), null);
+    items[0]!.missingScopes = [];
+    widget.querySelector<HTMLButtonElement>('[aria-label="Check Gmail again"]')!.click();
+    await settle(() => status() === "Start a new Gmail reconnect.");
+    assert.equal(widget.querySelector('[aria-label="Check Gmail again"]'), null);
+    assert.match(rows()[0]!.textContent ?? "", /Reconnect/);
     window.confirm = () => true;
     rows()[0]!.querySelector<HTMLButtonElement>(".kc-text-action.danger")!.click();
     await settle(() => status() === "Connected");
     assert.equal(status(), "Connected");
     assert.deepEqual(disconnects, [
+      { accountId: "ca_old", replacementId: "ca_test" },
       { accountId: "ca_old", replacementId: "ca_test" },
       { accountId: "ca_old", replacementId: "ca_test" },
       { accountId: "ca_old", replacementId: null },

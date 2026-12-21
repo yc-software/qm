@@ -92,9 +92,9 @@ export class OnboardingWelcome extends LitElement {
   private slackLinked = false;
   private workspaceRetry: ReturnType<typeof setTimeout> | undefined;
   private realReturn: ConnectionAttempt | null = null;
-  private retryReplacement: ConnectionAttempt | null = null;
+  private retryReplacement: ConnectionAttempt | "restart" | null = null;
   private recheckConnections = () => {
-    if (this.retryReplacement) this.realReturn = this.retryReplacement;
+    if (this.retryReplacement && this.retryReplacement !== "restart") this.realReturn = this.retryReplacement;
     void this.loadConnections();
   };
   private connectionsController?: AbortController;
@@ -295,7 +295,7 @@ export class OnboardingWelcome extends LitElement {
     account: ConnectedAccount,
     name: string,
     replacementId?: string,
-  ): Promise<boolean | "unverified"> {
+  ): Promise<boolean | "unverified" | "restart"> {
     this.retryReplacement = null;
     this.disconnecting = account.id;
     this.connectionError = "";
@@ -313,6 +313,7 @@ export class OnboardingWelcome extends LitElement {
         const failure = await response.json().catch(() => null);
         if (failure?.error === "gmail_replacement_unverified") {
           this.connectionError = failure.message ?? "Could not verify the switch. Both connections are still listed.";
+          if (failure.reason === "replacement_not_pending" || failure.reason === "identity_mismatch") return "restart";
           return "unverified";
         }
       }
@@ -362,7 +363,9 @@ export class OnboardingWelcome extends LitElement {
                   >${connectionActions(
                     service.name,
                     Boolean(this.authorizing || this.disconnecting),
-                    stale ? () => void this.authorize(service, account.id) : undefined,
+                    stale || (this.retryReplacement === "restart" && account.id === this.retryService?.replaces)
+                      ? () => void this.authorize(service, account.id)
+                      : undefined,
                     () => this.confirmDisconnect(account, service.name),
                   )}</span
                 >`
@@ -400,7 +403,8 @@ export class OnboardingWelcome extends LitElement {
       disconnect: sole && (() => this.confirmDisconnect(sole, service.name)),
       add: removable.length ? () => void this.authorize(service) : undefined,
       recheck:
-        (problem && (!checked || this.retryReplacement)) || (!this.preview && this.connectionOutcome === "failed")
+        (problem && (!checked || (this.retryReplacement && this.retryReplacement !== "restart"))) ||
+        (!this.preview && this.connectionOutcome === "failed")
           ? this.recheckConnections
           : undefined,
     })}${removable.length > 1 && !this.disconnecting ? this.accountRows(removable) : nothing}`;
@@ -443,8 +447,8 @@ export class OnboardingWelcome extends LitElement {
             (account) => account.id === attempt.replaces && account.id !== attempt.accountId,
           );
           const removed = !replaced || (await this.disconnect(replaced, attempt.service.name, attempt.accountId));
-          if (removed === "unverified") {
-            this.retryReplacement = attempt;
+          if (removed === "unverified" || removed === "restart") {
+            this.retryReplacement = removed === "restart" ? "restart" : attempt;
             this.connectionOutcome = "";
           } else {
             completeConnectionReturn(this.previewUser(), attempt.state);
@@ -759,7 +763,7 @@ export class OnboardingWelcome extends LitElement {
                     </div>`
                   : nothing
               }
-              ${this.connectionError && !this.error && !this.loading ? html`<div class="welcome-connection-status" role="status">${this.connectionError} <button class="btn" @click=${this.recheckConnections}>Check again</button></div>` : nothing}
+              ${this.connectionError && !this.error && !this.loading ? html`<div class="welcome-connection-status" role="status">${this.connectionError} ${this.retryReplacement === "restart" ? nothing : html`<button class="btn" @click=${this.recheckConnections}>Check again</button>`}</div>` : nothing}
               ${!this.preview && this.connectionOutcome === "failed" ? html`<button class="btn" @click=${() => void this.loadConnections()}>Check again</button>` : nothing}
               ${connectedAccounts.length ? this.accountRows(connectedAccounts) : nothing}
               <div class="welcome-picker" ?inert=${Boolean(this.authorizing)}></div>
