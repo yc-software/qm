@@ -525,6 +525,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   let currentBase = reviewedBase;
   let headRefOid = sha;
   let mergeStateStatus = "BLOCKED";
+  let smoke = "SUCCESS";
   let replyAge = 0;
   let replyTime = 0;
   let changeTimestamp = false;
@@ -553,7 +554,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     if (url.endsWith("/graphql") && JSON.parse(init.body!).query.startsWith("query")) {
       if (steerOnRefresh && --steerOnRefresh === 0) pending = instruction;
       const contexts = {
-        nodes: [{ __typename: "StatusContext", context: "smoke", state: "SUCCESS" }],
+        nodes: [{ __typename: "StatusContext", context: "smoke", state: smoke }],
         pageInfo: { hasNextPage: false, endCursor: null },
       };
       const pullRequest = {
@@ -1187,11 +1188,17 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   mergeStateStatus = "BLOCKED";
   const handback = { ...claims, runId: "handback" };
   assert.equal((await run(input, handback, "unanchored")).status, 403);
+  smoke = "PENDING";
   const pinned = await run(prepare);
   assert.equal((pinned.response as { error: string }).error, "merge_request_recorded");
-  assert.equal(writes.length, 6);
   mergeStateStatus = "CLEAN";
-  assert.equal((await run(input, continuation, `r${turn}`)).status, 200);
+  const resume = () => run(input, continuation, `r${turn}`);
+  const waiting = await resume();
+  assert.equal(waiting.status, 403);
+  assert.match(JSON.stringify(waiting.response), /status smoke is PENDING/);
+  assert.equal(writes.length, 6);
+  smoke = "SUCCESS";
+  assert.equal((await resume()).status, 200);
   assert.equal((await run(input, handback, `r${turn}`)).status, 409);
   assert.equal((await run(second)).status, 403);
   const delegated = { ...claims, runId: worker, threadRef: worker };
@@ -1202,10 +1209,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   readOnly = false;
   const priorScopes = judged.length;
   const concurrent = await Promise.all([run(second, delegated), run(input)]);
-  assert.deepEqual(
-    concurrent.map((r) => r.status),
-    [200, 200],
-  );
+  for (const result of concurrent) assert.equal(result.status, 200);
   assert.equal(judged.length, priorScopes + 1);
   assert.equal((await run(second)).status, 409);
   assert.equal((await run({ ...input, url: input.url.replace("/1/", "/3/") })).status, 403);
