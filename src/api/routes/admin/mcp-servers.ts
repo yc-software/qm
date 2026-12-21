@@ -173,8 +173,7 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
   }
   let oauthAuthorizeUrl = httpsUrl(b.oauthAuthorizeUrl);
   let oauthTokenUrl = httpsUrl(b.oauthTokenUrl);
-  const currentAccountType = existing?.credentialAccountType ?? "default";
-  const credentialAccountType = b.credentialAccountType ?? currentAccountType;
+  const credentialAccountType = b.credentialAccountType ?? "default";
   if (!isAccountType(credentialAccountType)) {
     return sendJson(ctx.res, 400, {
       error: "bad_request",
@@ -200,22 +199,6 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
     oauthTokenUrl ??= found.token;
   }
   const moved = existing && url !== existing.url;
-  if (
-    (moved && credentialScope === "per-user") ||
-    (existing?.credentialScope === "per-user" &&
-      (credentialScope !== "per-user" ||
-        moved ||
-        credentialHost !== existing.credentialHost ||
-        credentialAccountType !== currentAccountType ||
-        oauthAuthorizeUrl !== existing.oauthAuthorizeUrl ||
-        oauthTokenUrl !== existing.oauthTokenUrl))
-  ) {
-    return sendJson(ctx.res, 400, {
-      error: "bad_request",
-      message:
-        "Per-user MCP scope and destinations are fixed. Register a new server with a separate connector instead.",
-    });
-  }
   const credentials = moved ? body : b;
   const server: McpServer = {
     id,
@@ -252,6 +235,21 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
     updatedAt: Date.now(),
     updatedBy: authorized.id,
   };
+  if (
+    (moved && server.credentialScope === "per-user") ||
+    (existing?.credentialScope === "per-user" &&
+      (server.credentialScope !== existing.credentialScope ||
+        server.credentialHost !== existing.credentialHost ||
+        server.credentialAccountType !== existing.credentialAccountType ||
+        server.oauthAuthorizeUrl !== existing.oauthAuthorizeUrl ||
+        server.oauthTokenUrl !== existing.oauthTokenUrl))
+  ) {
+    return sendJson(ctx.res, 400, {
+      error: "bad_request",
+      message:
+        "Per-user MCP scope and destinations are fixed. Register a new server with a separate connector instead.",
+    });
+  }
   if (auth === "bearer" && !server.bearerToken) {
     return sendJson(ctx.res, 400, { error: "bad_request", message: "bearer auth requires bearerToken" });
   }

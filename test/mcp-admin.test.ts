@@ -97,9 +97,8 @@ test("MCP admin validates and preserves credential scope, without returning secr
   assert.equal((await store.get("crm"))?.credentialAccountType, "personal");
   assert.equal((await store.get("crm"))?.bearerToken, "catalog-secret");
   const move = { url: "https://other.example.com/mcp", bearerToken: "replacement" };
-  assert.equal((await put({ ...move, credentialScope: "shared" })).status, 400);
-  assert.equal((await put({ credentialScope: "shared" })).status, 400);
-  assert.equal((await put(move)).status, 400);
+  for (const edit of [{ ...move, credentialScope: "shared" }, { credentialScope: "shared" }, move])
+    assert.equal((await put(edit)).status, 400);
   assert.equal((await store.get("crm"))?.credentialScope, "per-user");
   await store.delete("crm");
   const member = { credentialScope: "per-user", credentialHost: "accounts.example.com" };
@@ -166,6 +165,7 @@ test("MCP admin validates and preserves credential scope, without returning secr
       auth: "oauth-user",
       credentialScope: "per-user",
       credentialHost: "tools.example.com",
+      credentialAccountType: "default",
       clientId: "i",
       oauthAuthorizeUrl: "https://id.example.com/a",
       oauthTokenUrl: "https://id.example.com/t",
@@ -175,22 +175,22 @@ test("MCP admin validates and preserves credential scope, without returning secr
   for (const seed of seeds) {
     const record = { name: "N", about: "A", credentialScope: "shared", readOnly: false, enabled: true, ...seed };
     await store.put({ ...record, updatedAt: 0, updatedBy: "a" } as McpServer);
-    const edit = { method: "PUT", headers: ADMIN, body: JSON.stringify({ validate: false, readOnly: false }) };
-    assert.equal((await fetch(url.replace(/crm$/, seed.id), edit)).status, 200);
+    const target = url.replace(/crm$/, seed.id);
+    const update = (patch: object) =>
+      fetch(target, { method: "PUT", headers: ADMIN, body: JSON.stringify({ validate: false, ...patch }) });
+    assert.equal((await update({ readOnly: false })).status, 200);
     const after: Record<string, unknown> = { ...(await store.get(seed.id)) };
     assert.deepEqual(Object.fromEntries(Object.keys(record).map((k) => [k, after[k]])), record);
-    const update = (patch: object) =>
-      fetch(url.replace(/crm$/, seed.id), { ...edit, body: JSON.stringify({ validate: false, ...patch }) });
-    const moved = { url: "https://new.example.com/mcp" };
-    assert.equal((await update(moved)).status, 400);
+    assert.equal((await update({ url: move.url })).status, 400);
     if (seed.auth === "oauth-user") {
       for (const field of ["oauthAuthorizeUrl", "oauthTokenUrl"])
-        assert.equal((await update({ [field]: moved.url })).status, 400);
+        assert.equal((await update({ [field]: move.url })).status, 400);
       assert.equal((await update({ credentialHost: "new.example.com" })).status, 400);
+      assert.equal((await update({ auth: "none" })).status, 400);
       assert.deepEqual(await store.get(seed.id), after);
     } else {
       const secret = seed.auth === "bearer" ? "bearerToken" : "clientSecret";
-      assert.equal((await update({ ...moved, [secret]: "replacement" })).status, 200);
+      assert.equal((await update({ url: move.url, [secret]: "replacement" })).status, 200);
       assert.equal((await store.get(seed.id))?.[secret], "replacement");
     }
   }
