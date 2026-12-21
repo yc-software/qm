@@ -1192,7 +1192,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function dockedApprovals(agent: Agent | null = ctx.chat.state.agent): PendingApproval[] {
-    if (!agent || agent.state.isStreaming || options.prepareSubmit) return [];
+    if (!agent || agent.state.isStreaming || options.prepareSubmit || voice.active()) return [];
     return ctx.chat.activePendingApprovals().filter((a) => !settling.has(a.requestId));
   }
 
