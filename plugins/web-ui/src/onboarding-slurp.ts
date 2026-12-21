@@ -40,8 +40,8 @@ const kinds = (name: string): Record<Group, Kind> => ({
     title: "AI tools",
     glyph: Sparkles,
     found:
-      "Memory, commands and past sessions from your coding agents, by name, count and size. None of it has been opened. Past sessions start unchecked: they are large and hold whatever was pasted into them.",
-    keep: `Copied as written into one archive in your Files, marked “From this Mac, not ${name}”. ${name} can search and cite it, and will suggest a few memories from it for you to approve.`,
+      "Memory, commands and past sessions from your coding agents, unopened. Past sessions start unchecked: they are large and hold whatever was pasted into them.",
+    keep: `Copied as written into one archive in your Files, marked “From this Mac, not ${name}”. ${name} can search and cite it, and suggests a few memories from it for you to approve.`,
     never: `It does not become ${name} memory or ${name} sessions, and no one else can see it.`,
     next: `kept as a reference archive, not as ${name} memory`,
   },

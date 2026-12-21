@@ -127,7 +127,7 @@ qm-onboarding-slurp-offer .slurp-or {
 }
 
 .slurp-body {
-  height: min(400px, 50vh);
+  height: min(460px, 56vh);
   padding: 14px 0 10px;
   overflow-y: auto;
   border-top: 1px solid var(--border);
@@ -154,9 +154,10 @@ qm-onboarding-slurp-offer .slurp-or {
 }
 .slurp-facts {
   display: grid;
-  gap: 5px;
+  gap: 4px;
   margin: 0 18px 10px;
-  padding: 10px 12px;
+  padding: 8px 12px;
+  font-size: 0.95em;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--background);
