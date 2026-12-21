@@ -2,11 +2,11 @@
 
 Ask in a private chat: “Flag release blockers in #releases.” Each new message queues a turn with the message reference. The agent reads it on the specified connection. A watch doesn't require a Loop or grant permission to send.
 
-In an internal group DM, the mailbox owner can approve a standing Gmail grant through Keychain. Another member can then watch that inbox in the same group. This uses an existing feed and a direct connection, never a one-time grant or another person's private app connection. The watch runs as its creator with the group's access. The creator manages the instruction. QM checks group membership and the exact grant again at delivery. Revocation or expiry disables the watch on the next check.
+In an internal group DM, the mailbox owner can approve a standing Gmail grant through Keychain. Another member can then watch that inbox in the same group. This uses an existing feed and a direct connection, never a one-time grant or another person's private app connection. The watch runs as its creator with the group's access. The creator manages the instruction. QM checks group membership and the exact grant again at delivery. Revocation or expiry disables the watch on the next check. A queued turn checks the same grant before it runs, even if another grant for that account is available.
 
 Admin → Customize → Feature flags → Allow private watches without an approval card (`watch_without_approval`) is off by default. An org admin can enable it for individual people or everyone. It skips the extra card for private watches on existing feeds. Shared watches, registration and changing the connection or feed still require sign-off. Strict posture still blocks writes.
 
-Slack uses the installed receiver for human posts and replies in internal channels. Both the owner and QM must belong to the channel. QM checks membership against the synchronized roster at setup and delivery. Edits, bots, DMs and history imports don't trigger a watch.
+Slack uses the installed receiver for human posts and replies in internal channels. Both the owner and QM must belong to the channel. QM checks membership against the synchronized roster at setup and delivery. The receiver admits ordinary messages, file shares and thread broadcasts. It marks other subtypes (including joins, leaves and channel changes) and its own messages handled. Edits, deletions, bots, DMs, history imports and partial copies from turn preparation don't trigger a watch.
 
 ## Gmail push
 

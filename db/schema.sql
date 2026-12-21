@@ -6090,8 +6090,8 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0062-c
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0063-run-pending-reports-index', 'e82612378799481bd2367c4ab2bb61af75b1c7f7e6a6765bc6c78ca8720bbc9d');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0064-fold-soul-history', '807b5334f7014449c5a306fc462ef3055efa6a3ae5956bd1e72cf4275f580cbe');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0065-daily-user-turns', 'a4c44c79b3271cb79b8484360b2f289b23c5868f3f84525b2f02595daf4190d6');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0065-watchers', '1f9b86f7b1d7513f4c1905475eb63cf26cb76b47d4446c05b82c21f398c94be1');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0066-backfill-daily-user-turns', 'f9b1eaadd5c5e873afb6420d6a85c4bdee128aa9ff2c5f69d0c70855a5622621');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0067-participants-tenant-principal', 'b5e93bdf96326931ea29a2fa203a824f51baf11276e3eb44601b101444177bfa');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0068-session-counts', '26f8b75e1792e2a6e0505e6d88492f2b250a115fd2f95d4a62a7d7d8e9b4cbcd');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0069-backfill-session-counts', 'c3f7a184315d39ffe29a8a7913685735cd66815739052c4c2a93666aca2d0329');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0070-watchers', '1f9b86f7b1d7513f4c1905475eb63cf26cb76b47d4446c05b82c21f398c94be1');

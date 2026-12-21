@@ -368,6 +368,16 @@ test("a standing grant wakes its delegate in that group only and stops on revoca
   assert.equal(api.mock.callCount(), count);
   assert.equal((await fires()).length, 1);
   assert.equal((await currentGroup()).enabled, false);
+  await kc.grantConnectorToScope({ host, principalId: "bob", audienceScopeId: scopeId, purpose: "Different access" });
+  const queued = await b.app.turn({
+    surface: "webhook",
+    actor: { externalId: owner },
+    conversation: { kind: "group", channelRef: "G1", threadRef: "late" },
+    text: run.request.text,
+    origin: run.request.origin,
+  });
+  assert.equal(queued.status, "refused");
+  assert.match(queued.reason ?? "", /standing grant/);
 });
 
 test("mail cursors preserve exact integers", () => {

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { RuntimeChoice } from "../../agent/agent.ts";
-import { INBOX_PUSH } from "../../../plugins/chassis/src/inbox-push.ts";
+import { INBOX_PUSH } from "../../../plugins/chassis/src/push-routes.ts";
 import { canManageWatchers } from "../../auth/self-read-audience.ts";
 import { gmailNotification, verifyGmailPush } from "../../connectors/gmail-push.ts";
 import { mailboxRoute, watchRoute, watchSource } from "../../connectors/watch-sources.ts";

@@ -23,7 +23,7 @@ import { forEachConcurrent } from "../util/async.ts";
 import { hashId } from "../util/crypto.ts";
 import { errMessage, reportFailureAs } from "../util/errors.ts";
 import { buildEventWakeEnvelope } from "../wake/wake-envelope.ts";
-import { buildTriggerBase, contentPart, ownedBy } from "./trigger-store.ts";
+import { buildTriggerBase, contentPart } from "./trigger-store.ts";
 import type { TriggerBase } from "./types.ts";
 
 export interface Watcher extends TriggerBase, WatchState {
@@ -129,7 +129,12 @@ export function createWatchers(deps: {
         model: runtime?.modelId,
         thinkingLevel: runtime?.effortLevel,
         fastMode: runtime?.fastMode,
-        origin: { kind: "automation", fire: true, screenData: payload },
+        origin: {
+          kind: "automation",
+          fire: true,
+          screenData: payload,
+          ...("grantId" in source && { requiredGrantId: source.grantId }),
+        },
         async: true,
         redeliveryKey: key,
         text: buildEventWakeEnvelope({
@@ -219,7 +224,10 @@ export function createWatchers(deps: {
   return {
     async list(owner: string, scope = personalScope(owner)) {
       await conversation(owner, scope);
-      return (await ownedBy(store, scope)).filter((w) => w.owner === owner);
+      const rows = await store.select({
+        where: { field: "ownerScopeId", anyOfFold: [scope], and: { field: "owner", anyOfFold: [owner] } },
+      });
+      return rows.filter((w) => w.ownerScopeId === scope && w.owner === owner);
     },
     save,
     deliver,

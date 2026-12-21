@@ -3,6 +3,7 @@ import type { Tenant } from "../tenants/context.ts";
 import type { DirectoryStore } from "../directory/directory-store.ts";
 import { rosterIds } from "../directory/person.ts";
 import type { IngestEvent } from "../surface-cache/types.ts";
+import { shouldProcessMessage } from "../slack/message-gating.ts";
 import type { ScopeId } from "../types.ts";
 import type { ConnectionContext } from "../api/routes/composio.ts";
 import { mailbox, inboxConnection } from "./gmail-watch.ts";
@@ -42,7 +43,15 @@ export interface WatchEvent {
 
 export function channelEvent(event: IngestEvent): WatchEvent | undefined {
   if (event.kind !== "channel" || !event.source || !event.authorId) return;
-  if (event.deleted || event.editedAt || event.bot || event.self || event.handled) return;
+  if (
+    event.deleted ||
+    event.editedAt ||
+    event.bot ||
+    event.self ||
+    event.handled ||
+    !shouldProcessMessage(event, event.source.assistant)
+  )
+    return;
   const teamId = event.source.workspace,
     channelId = event.container;
   return {

@@ -84,7 +84,10 @@ export async function gmailHistory(
         labelsAdded?: Array<{ message: Message; labelIds: string[] }>;
       }>;
     }>(`history?${query}`).catch((error) => {
-      if (error instanceof GmailApiError && error.status === 404) return null;
+      if (error instanceof GmailApiError && error.status === 404) {
+        swallow("Gmail history unavailable, scanning inbox", error);
+        return null;
+      }
       throw error;
     });
     if (!page) return null;

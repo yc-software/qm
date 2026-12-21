@@ -1,3 +1,4 @@
+import { LOOP_PUSH } from "../../../plugins/chassis/src/push-routes.ts";
 import { sendJson, readRawBody } from "../http.ts";
 import { forInboxLoopsPeople, inboxPreviewEnabled, loadAdministrable, requireSignOff } from "./loops.ts";
 import { isObj } from "./shared.ts";
@@ -87,8 +88,7 @@ export const loopIngressRawRoutes: ReadonlyArray<Route<BaseCtx>> = [
     handle: (ctx) => receive(ctx, "gmail"),
   },
   {
-    method: "POST",
-    path: "/v1/loop-ingress/:id",
+    ...LOOP_PUSH,
     auth: "public",
     tenant: { by: "loop_ingress", key: (params) => params.id },
     handle: (ctx) => receive(ctx, ctx.params.id!),

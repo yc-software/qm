@@ -82,7 +82,7 @@ export async function brokerConnectorCall(opts: {
     else {
       const prepared = await opts.tokens.prepareMaterialize(
         granted.grant.id,
-        granted.grantScope,
+        publishedApp.ownerScopeId,
         publishedApp.createdBy,
       );
       await prepared.commit();
