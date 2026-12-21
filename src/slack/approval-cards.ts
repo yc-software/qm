@@ -8,6 +8,7 @@ import {
   type Session,
   type TurnRequest,
 } from "../types.ts";
+import type { StoredApprovalView } from "../api/slack-core-client.ts";
 import { automationDestination } from "../core/turn-origin.ts";
 import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 import { swallowAs } from "../util/errors.ts";

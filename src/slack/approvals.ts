@@ -5,7 +5,7 @@ import { errMessage, swallowAs } from "../util/errors.ts";
 import { createKeyedQueue } from "../util/async.ts";
 import { personalSettingsUrl } from "../util/admin-links.ts";
 import { repliesOffSlack, turnFailureText } from "../surfaces/turn-flow.ts";
-import type { PendingApproval, WornPersona } from "../types.ts";
+import type { PendingApproval, TurnResult, WornPersona } from "../types.ts";
 import { slackSectionBlocks } from "./mrkdwn.ts";
 import { safeClip } from "./safe-cut.ts";
 import {
