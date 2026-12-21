@@ -17,7 +17,7 @@ FIXTURE = sys.argv[3]
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 IOS = REPO / "ios"
-BASE = "890591e97c7564264141ec3bb39be29434a03f59"
+BASE = "25c5b454569765f2785adf52642e80babf0eeb1f"
 BUNDLE = "org.qm.ios.voiceqa"
 FRONT = 8123
 PUBLIC = 8124
@@ -185,7 +185,7 @@ def xcb(actions, log, nosign=False, timeout=2400):
 def tree_state(label):
     put("tree-%s.json" % label, dict(head=capture(["git", "rev-parse", "HEAD"], cwd=REPO).strip(),
                                      status=capture(["git", "status", "--short"], cwd=REPO).splitlines(),
-                                     app_sources_vs_pr_head=capture(["git", "diff", "--stat", "e29cbd8852b5c1f8fda1d9d34bc98f661152f6ac", "--", "ios/QM", "plugins", "src"], cwd=REPO).splitlines(),
+                                     app_sources_vs_pr_head=capture(["git", "diff", "--stat", "172bb265a84d8c59d9efe2033c2ff4159ba6c01c", "--", "ios/QM", "plugins", "src"], cwd=REPO).splitlines(),
                                      voice_js_sha=capture(["shasum", "-a", "256", "ios/QM/Resources/voice.js"], cwd=REPO).strip()))
 
 
