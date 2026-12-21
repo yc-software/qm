@@ -1,4 +1,7 @@
+import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
+import type { ErrorLog } from "../admin/error-log.ts";
 import type { App } from "../api/app.ts";
+import { personalScope } from "../types.ts";
 import type { GmailMailbox, gmailAccounts } from "../connectors/gmail-accounts.ts";
 import { GmailApiError } from "../connectors/gmail-api.ts";
 import {
@@ -40,6 +43,7 @@ export interface GmailWatch extends Setup {
 export function createGmailWatches(deps: {
   config?: GmailPushConfig;
   store: DurableMap<GmailWatch>;
+  errors: Pick<ErrorLog, "record">;
   accounts: ReturnType<typeof gmailAccounts>;
   lock: AdvisoryLock;
   work: AdmittedWork;
@@ -121,7 +125,18 @@ export function createGmailWatches(deps: {
         };
       } catch (error) {
         reportFailure("Gmail watch check", error, id);
-        result = { lastError: errMessage(error) };
+        const lastError = redactSecrets(errMessage(error));
+        deps.errors.record(
+          tenant,
+          {
+            category: "gmail",
+            code: "watch_check",
+            scopeLabel: personalScope(current.owner),
+            message: `${id}: ${lastError}`,
+          },
+          error,
+        );
+        result = { lastError };
       }
       await store.merge(id, result);
     });

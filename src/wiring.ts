@@ -2990,6 +2990,7 @@ export function buildApp(
     config: config.gmailPubSub,
     workers: config.workers,
     store: artifactMap<GmailWatch>("gmail_watches", ["email"]),
+    errors,
     accounts: gmailAccounts(keychain, ownerAppConnections({ keychain, identity, acl, serviceCreds, auditLog })),
     active: (owner) => activePrincipal({ identity }, owner),
     lock: advisoryLock,

@@ -223,6 +223,11 @@ test("an empty intermediate page cannot advance past undelivered history during 
   await watches.maintain();
   const saved = await watches.get(owner, w.id);
   assert.equal(saved?.historyId, "30", saved?.lastError);
+  assert.equal(saved?.lastError, undefined);
+  await b.errors.flush();
+  const failures = await b.errors.list(testTenant, { scopeId: personalScope(owner) });
+  assert.equal(failures.length, 1);
+  assert.match(failures[0]!.message, /503.*upstream unavailable/);
   assert.deepEqual(
     (await b.runs.list({ limit: 10 })).map((r) => r.dedupKey).sort(),
     ["m1", "m2"].map((id) => `webhook:gmail-${w.id}:${id}`),
