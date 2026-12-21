@@ -221,6 +221,7 @@ mock.module("@slack/bolt", { defaultExport: { App: FakeApp, LogLevel: { INFO: "i
 mock.module("@slack/socket-mode", { namedExports: { SocketModeClient: FakeSocketModeClient } });
 mock.module("@slack/web-api", {
   namedExports: {
+    ErrorCode: {},
     WebClient: class {
       get conversations() {
         return FakeApp.instances.at(-1)!.client.conversations;

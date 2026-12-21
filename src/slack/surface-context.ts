@@ -7,7 +7,7 @@ import {
   type ChannelMeta,
   type RecentMessage,
   type SlackFile,
-  buildContextWindow,
+  buildSlackContextWindow,
   isExternallyShared,
   isSameWorkspaceChannel,
   openConversationFor,
@@ -21,12 +21,7 @@ import type { SurfaceContextQuery } from "../reach/reach.ts";
 import type { Directory } from "./directory.ts";
 import { createSearchFloor } from "./search-floor.ts";
 import { slackMessageContent } from "./message-content.ts";
-import {
-  type ConversationSerializer,
-  type SlackPeople,
-  RECENT_HISTORY_LIMIT,
-  RECENT_THREAD_LIMIT,
-} from "./conversation-view.ts";
+import { type ConversationSerializer, type SlackPeople, RECENT_THREAD_LIMIT } from "./conversation-view.ts";
 
 export function createSurfaceContextFulfiller(deps: {
   rateLimitNotice?: SlackRateLimitNotice;
@@ -39,7 +34,7 @@ export function createSurfaceContextFulfiller(deps: {
   trustedFileHost?: string;
   userToken?: string;
   clientOptions: Record<string, unknown>;
-  readHistory?: SlackHistoryReader;
+  readHistory: SlackHistoryReader;
   historyClient?: any;
   historyLimit?: number;
   historyRateLimitOptions?: { managed?: boolean; setupUrl?: string };
@@ -100,7 +95,7 @@ export function createSurfaceContextFulfiller(deps: {
           ...(m.user ? { authorId: String(m.user) } : {}),
         }))
         .filter((m) => m.ts);
-      await post(buildContextWindow(shaped, { count }));
+      await post(buildSlackContextWindow(shaped, { count }));
     } catch (err) {
       if (viewerToken && SLACK_AUTH_ERRORS.has(slackErrorCode(err) ?? "")) {
         await post({ messages: [], liveSearch: "unconnected" });
@@ -108,37 +103,6 @@ export function createSurfaceContextFulfiller(deps: {
       }
       await post({ error: `Slack search failed: ${errText(err)}` });
     }
-  }
-
-  async function fetchContextHistory(
-    client: any,
-    channel: string,
-    threadTs: string | undefined,
-    before: string | undefined,
-    live: boolean,
-  ): Promise<{ raw: SlackHistoryMessage[]; hasMore: boolean; note?: string }> {
-    if (deps.readHistory) return deps.readHistory(client, channel, threadTs, before, false, live);
-    if (live) throw new Error("Live Slack history is unavailable.");
-    const page = before ? { latest: before, inclusive: false } : {};
-    if (threadTs) {
-      const { messages, hasMore } = parseMessageList(
-        await client.conversations.replies({
-          channel,
-          ts: threadTs,
-          limit: managed ? SHARED_SLACK_HISTORY_LIMIT : (deps.historyLimit ?? RECENT_THREAD_LIMIT),
-          ...page,
-        }),
-      );
-      return { raw: messages, hasMore };
-    }
-    const { messages, hasMore } = parseMessageList(
-      await client.conversations.history({
-        channel,
-        limit: managed ? SHARED_SLACK_HISTORY_LIMIT : (deps.historyLimit ?? RECENT_HISTORY_LIMIT),
-        ...page,
-      }),
-    );
-    return { raw: messages.slice().reverse(), hasMore };
   }
 
   async function findMessageAt(
@@ -324,9 +288,9 @@ export function createSurfaceContextFulfiller(deps: {
       );
       const before = typeof q.before === "string" && q.before ? q.before : undefined;
       const outcomes = await Promise.allSettled([
-        fetchContextHistory(client, channel, undefined, before, q.live === true),
+        deps.readHistory(client, channel, undefined, before, false, q.live === true),
         threadTs
-          ? fetchContextHistory(client, channel, threadTs, before, q.live === true)
+          ? deps.readHistory(client, channel, threadTs, before, false, q.live === true)
           : Promise.resolve<{ raw: SlackHistoryMessage[]; hasMore: boolean }>({ raw: [], hasMore: false }),
       ]);
       const byTs = new Map<string, SlackHistoryMessage>();
@@ -358,7 +322,7 @@ export function createSurfaceContextFulfiller(deps: {
         throw new Error("Live Slack history contains only filtered messages; an earlier page could not be located.");
       if (q.live === true) for (const message of shaped) message.reactions ??= [];
       await post({
-        ...buildContextWindow(shaped, {
+        ...buildSlackContextWindow(shaped, {
           count,
           ...(typeof q.match === "string" && q.match ? { match: q.match } : {}),
           scanHasMore: hasMore,

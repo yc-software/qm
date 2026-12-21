@@ -22,6 +22,7 @@ async function searchWith(error: string, viewerToken?: string): Promise<unknown>
         isAllInternalRoom: async (_c: unknown, id: string) => id === "CINT",
       } as never,
       serializer: {} as never,
+      readHistory: async () => ({ raw: [], hasMore: false }),
       externalParticipantsEnabled: async () => true,
       botToken: "xoxb-test",
       userToken: "xoxp-install",
@@ -173,16 +174,14 @@ test("live search enforces room visibility floor across public, private, group D
           if (id === failMembers || !members[id]) throw new Error("not_in_channel");
           return internalSet.has(id) ? members[id]! : null;
         },
-        isAllInternalRoom: async (_c: unknown, id: string, opts?: { info?: unknown }) => {
-          if (!opts?.info && (id === "CERR" || !infos[id])) throw new Error("lookup boom");
-          return internalSet.has(id);
-        },
+        isAllInternalRoom: async (_c: unknown, id: string) => internalSet.has(id),
         classifyUserCached: async (_c: unknown, id: string) => ({
           ok: id !== "UERR",
           actor: { externalId: id, isExternalGuest: id === "UG" },
         }),
       } as never,
       serializer: { shapeRecentMessages: async (_c: unknown, raw: any[]) => raw } as never,
+      readHistory: async () => ({ raw: [{ ts: "9.0", user: "U1", text: "hist" }], hasMore: false }),
       externalParticipantsEnabled: async () => external,
       botToken: "xoxb-test",
       userToken: "xoxp-install",
@@ -191,10 +190,7 @@ test("live search enforces room visibility floor across public, private, group D
         retryConfig: { retries: 0 },
       },
     });
-    await f.fulfillSurfaceContext(
-      { conversations: { history: async () => ({ messages: [{ ts: "9.0", user: "U1", text: "hist" }] }) } },
-      { id: "r1", source: "slack", createdAt: Date.now(), status: "pending", query },
-    );
+    await f.fulfillSurfaceContext({}, { id: "r1", source: "slack", createdAt: Date.now(), status: "pending", query });
     return fulfilled[0];
   };
   try {

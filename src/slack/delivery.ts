@@ -2,7 +2,7 @@ import { errMessage, reportFailure, reportFailureAs, swallowAs } from "../util/e
 import { safeChunks, safeClip } from "./safe-cut.ts";
 import { isExternallyShared, isMpim, type ChannelMeta } from "./identity.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
-import { canonicalScopeId, type WornPersona } from "../types.ts";
+import { canonicalScopeId, type ConversationKind, type WornPersona } from "../types.ts";
 import { emojiNameOf } from "./emoji-map.ts";
 import { blocksWithContext, escapeSlackText } from "./mrkdwn.ts";
 import type { CachedMessage, ReadMessagesOpts } from "../surface-cache/types.ts";
@@ -358,7 +358,7 @@ export function parseDeliveryTarget(target: string): { channel: string; threadTs
 }
 
 export function deliveryCandidatesFor(
-  kind: "dm" | "channel" | "group",
+  kind: ConversationKind,
   channel: string,
   replyThreadTs: string | undefined,
   channelName: string | undefined,

@@ -1,6 +1,7 @@
 import { isObj } from "../util/objects.ts";
 import { LRUCache } from "lru-cache";
 import { decodeSlackEntities } from "./mrkdwn.ts";
+import type { ConversationKind } from "../types.ts";
 
 export const SLACK_STATUS_TASK_PREFIX = "qm_status:";
 
@@ -166,13 +167,11 @@ export function createThreadTracker(opts: { negativeTtlMs?: number } = {}): Thre
   };
 }
 
-export type SlackConversationKind = "dm" | "channel" | "group";
-
 export function dmThreadRef(channel: string, threadTs?: string): string {
   return threadTs ? `dm:${channel}:${threadTs}` : `dm:${channel}`;
 }
 
-export function channelThreadRef(conversationKind: SlackConversationKind, channel: string, root: string): string {
+export function channelThreadRef(conversationKind: ConversationKind, channel: string, root: string): string {
   return `${conversationKind === "group" ? "grp" : "ch"}:${channel}:${root}`;
 }
 
