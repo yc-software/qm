@@ -252,7 +252,9 @@ test("sync renews without skipping pages, recovers expired history and rejects a
   const [ok] = await list(owner);
   assert.equal(ok?.cursor, "30", ok?.lastError);
   assert.ok(ok.lastCheckedAt && !ok.lastReceivedAt && !ok.lastError);
-  assert.equal((await b.runs.list({ limit: 10 })).length, 2);
+  const wakes = await b.runs.list({ limit: 10 });
+  assert.equal(wakes.length, 2);
+  for (const { request } of wakes) assert.ok(!request.text.includes(gmailPubSub.topic));
   await assert.rejects(save(testTenant, owner, setup), /Disable/);
   const edit = await save(testTenant, owner, { ...managed, instruction: "Flag invoices and drafts" });
   assert.equal(edit?.cursor, ok.cursor);

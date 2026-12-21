@@ -6,6 +6,7 @@ import {
   channelEvent,
   notMember,
   type channelMembers,
+  watchRefs,
   watchRoute,
   type inboxConnection,
   type InboxState,
@@ -82,7 +83,7 @@ export function createWatchers(deps: {
     const now = Date.now();
     const receipt = received ? { lastReceivedAt: now } : {};
     async function wake(messageId: string, refs: object) {
-      const payload = JSON.stringify({ ...source, ...refs });
+      const payload = JSON.stringify({ ...watchRefs(source), ...refs });
       const key = `webhook:watch-${id}:${messageId}`;
       const result = await deps.app.turn({
         actor: { externalId: owner },

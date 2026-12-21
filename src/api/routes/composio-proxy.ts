@@ -65,6 +65,8 @@ interface ProxyInput {
 
 const INPUT_KEYS = ["url", "method", "query", "headers", "body", "bodyBase64", "accountId"];
 
+export const isProxyAccount = (id: unknown): id is string => typeof id === "string" && ACCOUNT_ID.test(id);
+
 function parse(raw: unknown): ProxyInput | string {
   const body = raw as Record<string, unknown> | null;
   if (
@@ -113,7 +115,7 @@ function parse(raw: unknown): ProxyInput | string {
       Buffer.from(body.bodyBase64, "base64").toString("base64") !== body.bodyBase64)
   )
     return "bodyBase64 must be standard padded base64.";
-  if (body.accountId !== undefined && (typeof body.accountId !== "string" || !ACCOUNT_ID.test(body.accountId)))
+  if (body.accountId !== undefined && !isProxyAccount(body.accountId))
     return "accountId must be a connection id from /v1/composio/connections.";
   return {
     url,
@@ -121,7 +123,7 @@ function parse(raw: unknown): ProxyInput | string {
     headers,
     body: body.body,
     bodyBase64: body.bodyBase64 as string | undefined,
-    accountId: body.accountId as string | undefined,
+    accountId: body.accountId,
   };
 }
 
@@ -266,7 +268,7 @@ export async function appConnection(
 ) {
   const ctx = { deps, tenant, capability: null };
   const key = await connectionKey(ctx, principal);
-  if (!key || !ACCOUNT_ID.test(accountId)) return null;
+  if (!key || !isProxyAccount(accountId)) return null;
   if (typeof key !== "string") throw new Error(key.message ?? key.error);
   const access = { key, principal };
   const fail = (error: unknown): never => {

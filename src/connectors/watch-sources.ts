@@ -3,14 +3,14 @@ import type { Tenant } from "../tenants/context.ts";
 import type { DirectoryStore } from "../directory/directory-store.ts";
 import { rosterIds } from "../directory/person.ts";
 import type { IngestEvent } from "../surface-cache/types.ts";
-import { appConnection } from "../api/routes/composio-proxy.ts";
-import { ACCOUNT_ID, type ConnectionContext } from "../api/routes/composio.ts";
+import { appConnection, isProxyAccount } from "../api/routes/composio-proxy.ts";
+import type { ConnectionContext } from "../api/routes/composio.ts";
 import { gmailApi, gmailProfile, gmailMessage, type GmailMessage } from "./gmail-api.ts";
 import { gmailHistory, gmailInbox, historyCursor, registerGmailWatch, type GmailPushConfig } from "./gmail-push.ts";
 
 const mailbox = z.strictObject({
   kind: z.literal("gmail"),
-  accountId: z.union([z.enum(["default", "personal"]), z.string().regex(ACCOUNT_ID)]),
+  accountId: z.union([z.enum(["default", "personal"]), z.string().refine(isProxyAccount)]),
   email: z.email().toLowerCase(),
   topic: z.string().min(1).optional(),
 });
@@ -19,6 +19,11 @@ export const watchSource = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("slack"), teamId: z.string().min(1), channelId: z.string().min(1) }),
 ]);
 export type WatchSource = z.infer<typeof watchSource>;
+export function watchRefs(source: WatchSource) {
+  if (source.kind === "slack") return source;
+  const { kind, accountId, email } = source;
+  return { kind, accountId, email };
+}
 export const mailboxRoute = (email: string) => `gmail:${email}`;
 const channelRoute = (team: string, channel: string) => `slack:${team}:${channel}`;
 export const watchRoute = (source: WatchSource) =>
