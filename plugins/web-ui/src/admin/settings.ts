@@ -367,67 +367,70 @@ function soulSection(s: SettingsState) {
   );
 }
 
-const soulPreview = (saved: string) => html`<div class="soul-block soul-preview-body">
-  <div class="soul-preview-label" id="soul-preview-label">Standing instructions</div>
-  <p class="soul-preview" id="soul-preview" aria-labelledby="soul-preview-label">${saved || "No saved instructions"}</p>
-</div>`;
+const soulPreview = (saved: string) =>
+  html`<div class="soul-block soul-preview-body">
+    <div class="soul-preview-label" id="soul-preview-label">Standing instructions</div>
+    <p class="soul-preview" id="soul-preview" aria-labelledby="soul-preview-label">
+      ${saved || "No saved instructions"}
+    </p>
+  </div>`;
 
-const soulWorkbench = (s: SettingsState, saved: string, content: string) => html`<div class="soul-block soul-workbench">
-  <label for="soul">Standing instructions</label
-  ><textarea
-    id="soul"
-    maxlength="100000"
-    placeholder="No scope-specific instructions"
-    .value=${content}
-    @input=${(e: Event) => s.change("content", value(e))}
-  ></textarea>
-  <div class="soul-meta">
-    <span id="soul-ver"
-      >${s.draft.expectedVersion ? "Saved version " + s.draft.expectedVersion : "No saved revision"}</span
-    ><span id="soul-size"
-      >${content.length.toLocaleString() +
-      " characters · about " +
-      Math.ceil(content.length / 4).toLocaleString() +
-      " tokens"}</span
-    ><span id="soul-validation">${content.length >= 100000 ? "Maximum length reached" : "Draft valid"}</span>
-  </div>
-  <div class="soul-diff" id="soul-diff">
-    <section>
-      <h3>Saved revision</h3>
-      <pre id="soul-saved">${saved || "No saved instructions"}</pre>
-    </section>
-    <section>
-      <h3>Current draft</h3>
-      <pre id="soul-draft">
-${content === saved ? "No draft changes" : content || "Instructions will be cleared"}</pre>
-    </section>
-  </div>
-  <div class="soul-history" id="soul-history" aria-label="SOUL version history">
-    <h3>Version history</h3>
-    ${
-      s.history.length
-        ? repeat(
-            s.history,
-            (r) => r.version,
-            (r) =>
-              html`<div class="soul-revision">
-                <p>
-                  Version ${r.version}<small
-                    >${r.updatedBy || "Author unavailable"} ·
-                    ${r.updatedAt ? new Date(r.updatedAt).toLocaleString() : "Time unavailable"}</small
+const soulWorkbench = (s: SettingsState, saved: string, content: string) =>
+  html`<div class="soul-block soul-workbench">
+    <label for="soul">Standing instructions</label
+    ><textarea
+      id="soul"
+      maxlength="100000"
+      placeholder="No scope-specific instructions"
+      .value=${content}
+      @input=${(e: Event) => s.change("content", value(e))}
+    ></textarea>
+    <div class="soul-meta">
+      <span id="soul-ver"
+        >${s.draft.expectedVersion ? "Saved version " + s.draft.expectedVersion : "No saved revision"}</span
+      ><span id="soul-size"
+        >${content.length.toLocaleString() +
+        " characters · about " +
+        Math.ceil(content.length / 4).toLocaleString() +
+        " tokens"}</span
+      ><span id="soul-validation">${content.length >= 100000 ? "Maximum length reached" : "Draft valid"}</span>
+    </div>
+    <div class="soul-diff" id="soul-diff">
+      <section>
+        <h3>Saved revision</h3>
+        <pre id="soul-saved">${saved || "No saved instructions"}</pre>
+      </section>
+      <section>
+        <h3>Current draft</h3>
+        <pre id="soul-draft">${content === saved ? "No draft changes" : content || "Instructions will be cleared"}</pre>
+      </section>
+    </div>
+    <div class="soul-history" id="soul-history" aria-label="SOUL version history">
+      <h3>Version history</h3>
+      ${
+        s.history.length
+          ? repeat(
+              s.history,
+              (r) => r.version,
+              (r) =>
+                html`<div class="soul-revision">
+                  <p>
+                    Version ${r.version}<small
+                      >${r.updatedBy || "Author unavailable"} ·
+                      ${r.updatedAt ? new Date(r.updatedAt).toLocaleString() : "Time unavailable"}</small
+                    >
+                  </p>
+                  <button
+                    class="btn"
+                    type="button"
+                    ?disabled=${r.version === s.draft.expectedVersion || s.saving}
+                    @click=${() => restoreSoul({ ...r })}
                   >
-                </p>
-                <button
-                  class="btn"
-                  type="button"
-                  ?disabled=${r.version === s.draft.expectedVersion || s.saving}
-                  @click=${() => restoreSoul({ ...r })}
-                >
-                  ${r.version === s.draft.expectedVersion ? "Current" : "Restore"}
-                </button>
-              </div>`,
-          )
-        : html`<p class="hint">History begins with the next saved revision.</p>`
-    }
-  </div>
-</div>`;
+                    ${r.version === s.draft.expectedVersion ? "Current" : "Restore"}
+                  </button>
+                </div>`,
+            )
+          : html`<p class="hint">History begins with the next saved revision.</p>`
+      }
+    </div>
+  </div>`;
