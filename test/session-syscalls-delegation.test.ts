@@ -1134,7 +1134,7 @@ test("stopping a session tree tells its root who stopped it and its descendants 
   const stopped = await stopSessionTree(
     {
       sessions: {
-        descendantsOf: async () => [{ id: child.id, rootId: root.id, threadRef: child.threadRef }],
+        descendantsOf: async () => [{ id: child.id, rootId: root.id, threadRef: child.threadRef, parentId: root.id }],
         getMany: async () => [child],
       },
       runs: {

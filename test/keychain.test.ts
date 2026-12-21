@@ -1055,9 +1055,6 @@ test("manifest: own credentials need no grant but require explicit execution req
   );
   const counted = (unshared: number) =>
     renderKeychainManifest({
-      scopeId: "channel:C1",
-      conversationKind: "channel",
-      actorId: "U1",
       scopeGrants: [],
       ...view,
       unshared,

@@ -8,7 +8,6 @@ import type { Orchestrator } from "../core/orchestrator.ts";
 import {
   HeldTurnError,
   isNonRetryable,
-  NonRetryableTurnError,
   ProviderTurnError,
   turnErrorCode,
   turnFailureMessage,
