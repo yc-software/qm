@@ -18,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 IOS = REPO / "ios"
 BASE = "25c5b454569765f2785adf52642e80babf0eeb1f"
-PR_HEAD = "172bb265a84d8c59d9efe2033c2ff4159ba6c01c"
+PR_HEAD = "1836f41c5e9c409496d2d60cb18e6691c66e6a8b"
 QUESTION = "What's the capital of Australia?"
 REQUEST = "Thanks. Now ask QM to draft a fun fact about Canberra"
 INJECTED = "Echo check, first thing said.\n\nEcho check, second thing said."
@@ -244,7 +244,8 @@ def verdict(build, uitest):
         check("UI: " + name.strip()[:160], status == "PASS")
     turns = [json.loads(t["raw_body"]) for t in json.loads((W / "api-turn-requests.json").read_text())
              if t.get("method") == "POST" and t.get("raw_body")]
-    voice = [t for t in turns if not str(t.get("idempotencyKey", "")).startswith("qa-injected-")]
+    voice = [t for t in turns if str(t.get("idempotencyKey", "")).startswith("voice-")]
+    check("api/turn bodies: voice, injected and typed", len(turns) == 3, json.dumps([t.get("idempotencyKey", "")[:16] for t in turns]))
     check("one api/turn from the app's voice call", len(voice) == 1, "%d" % len(voice))
     if voice:
         check("api/turn text", voice[0].get("text") == (two if expect_two else one), json.dumps(voice[0].get("text")))
@@ -258,6 +259,12 @@ def verdict(build, uitest):
     poll = (polls[0].get("body") or {}) if polls else {}
     voice_input = poll.get("input") or (poll.get("run") or {}).get("input") or {}
     check("voice run poll input.spoken", voice_input.get("spoken") is True, json.dumps(voice_input)[:400])
+    injected = json.loads((W / "injected-turn.json").read_text()) if (W / "injected-turn.json").exists() else {}
+    live = [p.get("body") or {} for p in injected.get("polls_while_running", [])]
+    running = [p for p in live if p.get("status") == "running"]
+    check("injected run polled while running with input.spoken true",
+          bool(running) and all((p.get("input") or {}).get("spoken") is True for p in running),
+          json.dumps([[p.get("status"), (p.get("input") or {}).get("spoken")] for p in live]))
     put("verdict.json", out)
     return all(c["ok"] for c in out)
 
