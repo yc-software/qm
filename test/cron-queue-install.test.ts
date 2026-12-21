@@ -32,14 +32,10 @@ test("the owner installs the cron queue at migrate time and the app login only u
     await queue.stop();
   }
   const db = createPgPool(appUrl(databaseUrl));
-  const disabled = createPgBossCronQueue(appUrl(databaseUrl), undefined, 1, schedule);
   const schedules = () => db.q("SELECT cron FROM pgboss.schedule WHERE name=$1", [schedule.name]);
   try {
     assert.deepEqual(await schedules(), [{ cron: schedule.cron }]);
-    await disabled.start(handlers);
-    assert.deepEqual(await schedules(), []);
   } finally {
-    await disabled.stop();
     await db.close();
   }
 });

@@ -75,7 +75,7 @@ export function createPgBossCronQueue(
   databaseUrl: string,
   schema: string = "pgboss",
   fireConcurrency: number = 1,
-  periodic?: { name: string; cron: string; run?: (target: ClaimedRow | null) => Promise<void> },
+  periodic?: { name: string; cron: string; run: (target: ClaimedRow | null) => Promise<void> },
 ): CronJobQueue & { enqueueCheck(target: ClaimedRow): Promise<void> } {
   let pg: PgPool | null = null;
   const boss = poolBoss(
@@ -88,7 +88,7 @@ export function createPgBossCronQueue(
   async function stopWorkers() {
     const results = await Promise.allSettled([
       boss.offWork(FIRE_QUEUE, { wait: false }),
-      periodic?.run && boss.offWork(periodic.name, { wait: false }),
+      periodic && boss.offWork(periodic.name, { wait: false }),
     ]);
     const errors = results.flatMap((r) => (r.status === "rejected" ? [r.reason] : []));
     if (errors.length) throw new AggregateError(errors, "Stopping queue workers failed");
@@ -116,14 +116,14 @@ export function createPgBossCronQueue(
           initialized = true;
         }
         const localConcurrency = Math.min(32, Math.max(1, Math.trunc(fireConcurrency)));
-        if (periodic?.run) {
+        if (periodic) {
           const { name, cron, run } = periodic;
           await boss.createQueue(name, FIRE_QUEUE_OPTIONS);
           await boss.schedule(name, cron, null, { group: { id: name } });
           await boss.work<ClaimedRow | null>(name, { groupConcurrency: 1, localConcurrency }, async (jobs) => {
             for (const job of jobs) await run(job.data);
           });
-        } else if (periodic) await boss.unschedule(periodic.name);
+        }
         await boss.createQueue(FIRE_QUEUE, FIRE_QUEUE_OPTIONS);
         await boss.work<CronFireJob>(
           FIRE_QUEUE,
@@ -147,7 +147,7 @@ export function createPgBossCronQueue(
       lastErrorAt = 0;
     },
     async enqueueCheck(target) {
-      if (!started || !periodic?.run) throw new Error("Check worker unavailable");
+      if (!started || !periodic) throw new Error("Check worker unavailable");
       const id = `${target.tenantId}:${target.id}`;
       await boss.send(periodic.name, target, { singletonKey: id, group: { id } });
     },

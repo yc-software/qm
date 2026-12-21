@@ -2286,6 +2286,7 @@ export function buildApp(
   });
   const inProcessApi: InProcessApi = {};
   const orchestratorDeps: OrchestratorDeps = {
+    admitWatch: (...args) => watchers.admit(...args),
     advisoryLock,
     admittedWork,
     sessionStateBus,

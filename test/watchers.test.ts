@@ -442,6 +442,7 @@ test("a signed app delivery triggers a history batch on the approved account wit
     path = "/v1/composio/push";
   const real = fetch;
   let historyId = "10",
+    emailAddress = source.email,
     polling = true,
     registrations = 0;
   t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
@@ -470,8 +471,7 @@ test("a signed app delivery triggers a history batch on the approved account wit
       return Response.json({ type: polling ? "poll" : "webhook", trigger_id });
     }
     assert.equal(request.method, "GET");
-    if (request.endpoint.endsWith("/profile"))
-      return Response.json({ status: 200, data: { historyId, emailAddress: source.email } });
+    if (request.endpoint.endsWith("/profile")) return Response.json({ status: 200, data: { historyId, emailAddress } });
     assert.ok(request.endpoint.includes("/history?"));
     return Response.json({
       status: 200,
@@ -492,6 +492,7 @@ test("a signed app delivery triggers a history batch on the approved account wit
   assert.equal(await current(), undefined);
   polling = false;
   await approve(body);
+  assert.equal((await call({ ...body, instruction: "Updated rule" })).status, 201);
   assert.equal(registrations, 2);
   const push = async (extra = {}, key = composioWebhookSecret, time = Math.floor(Date.now() / 1000)) => {
     const raw = JSON.stringify({
@@ -542,6 +543,16 @@ test("a signed app delivery triggers a history batch on the approved account wit
   historyId = "13";
   await b.watchers.run({ tenantId: testTenant.id, id: watch.id });
   assert.equal((await current())?.cursor, "13");
+  const pending = runs[0]!.request;
+  emailAddress = "different@example.test";
+  const denied = await b.app.turn({
+    surface: "webhook",
+    actor: { externalId: owner },
+    conversation: { kind: "dm", threadRef: "changed-app" },
+    text: pending.text,
+    origin: pending.origin,
+  });
+  assert.equal(denied.status, "refused");
   const requests = (await fires()).map((r) => r.request.text);
   for (const id of ["msg1", "msg2", "msg3", "msg4"])
     assert.equal(requests.filter((text) => text.includes(id)).length, 1);

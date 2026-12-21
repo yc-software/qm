@@ -208,7 +208,6 @@ import {
   turnFailureMessage,
   turnFailureItem,
 } from "./turn-error.ts";
-import { hasChannelAccess } from "../directory/directory-store.ts";
 import { ownPrivateConversation, personKey, samePerson } from "../directory/person.ts";
 import { carriesPersonAuthority } from "../api/artifact-share.ts";
 import { sleep } from "../util/async.ts";
@@ -654,12 +653,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const sharedRefusal = admitSharedChat(conversation, storedSession);
       if (sharedRefusal) return sharedRefusal;
       if (!(await managedRosterIsCurrent())) return rosterChanged();
-      if (
-        input.origin.kind === "automation" &&
-        input.origin.requiredChannelId &&
-        !(await hasChannelAccess(deps.directory, tenant, input.origin.requiredChannelId, actor.id))
-      )
-        return rosterChanged();
       const surface = input.surface ? deps.surfaces.get(input.surface) : undefined;
       const capabilities = turnCapabilities(surface, input);
       const liveReplies = capabilities?.liveReplies === true;
@@ -779,7 +772,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           isCurrentSharedScopeMember: live ? deps.isCurrentSharedScopeMember : isCurrentSharedScopeMember,
         })),
       ];
-      const requiredGrantId = input.origin.kind === "automation" ? input.origin.requiredGrantId : undefined;
+      const { watch, requiredGrantId } = input.origin.kind === "automation" ? input.origin : {};
       const grantReads = new Map<ScopeId | undefined, ReturnType<CredentialCatalogTurn["scopeKeychainGrants"]>>();
       const credentialGrants = (personaScope: ScopeId | undefined) => {
         const read =
@@ -1067,13 +1060,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const scopeKeychainGrants = () => credentialGrants(persona?.scope);
       const grants = strictReadOnly || external ? [] : await scopeKeychainGrants();
       if (
-        requiredGrantId &&
-        !grants.some(
-          ({ grant, grantScope }) =>
-            grantScope === scopeId && grant.mode === "standing" && grant.id === requiredGrantId,
-        )
+        (requiredGrantId && !watch) ||
+        (watch && !(await deps.admitWatch?.(tenant, actor.id, scopeId, watch, grants)))
       )
-        return { status: "refused", reason: "The required standing grant is no longer available here." };
+        return {
+          status: "refused",
+          reason: "The watched connection, membership or standing grant is no longer available here.",
+        };
       const preScreenedAskNotice =
         storedSession && securityPolicy.screening !== "off" && keychainView
           ? await resolveAskNotice(

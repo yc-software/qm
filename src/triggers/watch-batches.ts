@@ -2,53 +2,58 @@ import type { WatchEvent } from "../connectors/watch-sources.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { hashId } from "../util/crypto.ts";
-
-export const batchSize = 100;
+import { MAX_SCREEN_CHARS } from "../security/security-posture.ts";
 
 export function watchBatches(pg: Pick<PgPool, "forTenant">, tenant: Tenant) {
   const { q } = pg.forTenant(tenant);
   return {
-    async add(events: WatchEvent[]) {
+    async add(route: string, events: Pick<WatchEvent, "id" | "refs">[], watch?: string) {
       if (!events.length) return [];
       const rows = await q(
         `WITH added AS (
         INSERT INTO watch_messages (tenant_id,watch_id,id,refs)
-        SELECT w.tenant_id,w.id,e.id,e.refs FROM jsonb_to_recordset($2) AS e(route text, id text, at bigint, refs jsonb, watch text)
-        JOIN watchers w ON w.tenant_id=$1 AND w.json->>'route'=e.route AND w.json->>'enabled'='true'
-          AND (w.id=e.watch OR (e.watch IS NULL AND e.at >= (w.json->>'createdAt')::bigint))
+        SELECT w.tenant_id,w.id,e.id,e.refs FROM watchers w CROSS JOIN jsonb_to_recordset($2) AS e(id text, at bigint, refs jsonb)
+        WHERE w.tenant_id=$1 AND w.json->>'route'=$3 AND w.json->>'enabled'='true'
+          AND (w.id=$4 OR ($4 IS NULL AND e.at >= (w.json->>'createdAt')::bigint))
         ORDER BY w.id,e.id ON CONFLICT DO NOTHING RETURNING watch_id
       ) SELECT DISTINCT watch_id FROM added`,
-        [tenant.id, JSON.stringify(events)],
+        [tenant.id, JSON.stringify(events), route, watch],
       );
       return rows.map((r) => ({ tenantId: tenant.id, id: String(r.watch_id) }));
     },
     discard: (id: string) =>
       q(`DELETE FROM watch_messages WHERE tenant_id=$1 AND watch_id=$2 AND run_key IS NULL`, [tenant.id, id]),
-    async drain(id: string, wake: (key: string, messages: object[]) => Promise<void>) {
+    async drain(id: string, context: object, wake: (key: string, payload: string) => Promise<void>) {
+      const budget = MAX_SCREEN_CHARS - JSON.stringify({ ...context, messages: [] }).length;
       for (;;) {
         const rows = await q(
           `SELECT id,refs,claimed FROM watch_messages WHERE tenant_id=$1 AND watch_id=$2 AND run_key IS NULL ORDER BY claimed DESC,id LIMIT $3`,
-          [tenant.id, id, batchSize],
+          [tenant.id, id, MAX_SCREEN_CHARS],
         );
-        if (!rows.length) return;
-        const batch = rows.filter((row) => row.claimed === rows[0]!.claimed);
-        const ids = batch.map((row) => String(row.id));
-        const key = `webhook:watch-${id}:${hashId(ids, 32)}`;
-        if (!batch[0]!.claimed)
-          await q(`UPDATE watch_messages SET claimed=true WHERE tenant_id=$1 AND watch_id=$2 AND id=ANY($3)`, [
-            tenant.id,
-            id,
-            ids,
-          ]);
-        await wake(
-          key,
-          batch.map((row) => row.refs as object),
-        );
-        await q(
-          `UPDATE watch_messages SET run_key=$3, refs=NULL WHERE tenant_id=$1 AND watch_id=$2 AND run_key IS NULL AND claimed`,
-          [tenant.id, id, key],
-        );
-        if (rows.length < batchSize && batch.length === rows.length) return;
+        for (let i = 0; i < rows.length;) {
+          const start = i;
+          let size = 0;
+          while (i < rows.length && rows[i]!.claimed === rows[start]!.claimed) {
+            size += JSON.stringify(rows[i]!.refs).length + 1;
+            if (!rows[i]!.claimed && size > budget && i > start) break;
+            i++;
+          }
+          const batch = rows.slice(start, i);
+          const ids = batch.map((row) => String(row.id));
+          const key = `webhook:watch-${id}:${hashId(ids, 32)}`;
+          if (!batch[0]!.claimed)
+            await q(`UPDATE watch_messages SET claimed=true WHERE tenant_id=$1 AND watch_id=$2 AND id=ANY($3)`, [
+              tenant.id,
+              id,
+              ids,
+            ]);
+          await wake(key, JSON.stringify({ ...context, messages: batch.map((row) => row.refs) }));
+          await q(
+            `UPDATE watch_messages SET run_key=$3, refs=NULL WHERE tenant_id=$1 AND watch_id=$2 AND run_key IS NULL AND claimed`,
+            [tenant.id, id, key],
+          );
+        }
+        if (rows.length < MAX_SCREEN_CHARS) return;
       }
     },
   };

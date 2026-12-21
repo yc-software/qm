@@ -16,7 +16,7 @@ export async function subscribeInbox(
   publicUrl: string,
 ) {
   const url = new URL(APP_PUSH.path, publicUrl).href;
-  if (!url.startsWith("https://")) throw new Error("App push requires a public HTTPS URL");
+
   const subscriptions = await app.request("/webhook_subscriptions");
   if (
     !Array.isArray(subscriptions.items) ||

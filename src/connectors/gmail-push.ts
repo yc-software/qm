@@ -1,6 +1,5 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import type { Config } from "../config.ts";
-import { batchSize as pageSize } from "../triggers/watch-batches.ts";
 import { swallow } from "../util/errors.ts";
 import { GmailApiError, type gmailApi, type GmailMessage as Message } from "./gmail-api.ts";
 
@@ -59,7 +58,7 @@ export async function gmailInbox(
 ) {
   let pageToken: string | undefined;
   do {
-    const query = new URLSearchParams({ labelIds: "INBOX", maxResults: String(pageSize) });
+    const query = new URLSearchParams({ labelIds: "INBOX" });
     if (since !== undefined) query.set("q", `after:${Math.floor(since / 1000)}`);
     if (pageToken) query.set("pageToken", pageToken);
     const page = await request<{ nextPageToken?: string; messages?: Message[] }>(`messages?${query}`);
@@ -77,7 +76,7 @@ export async function gmailHistory(
   let pageToken: string | undefined;
   let latest: string;
   do {
-    const query = new URLSearchParams({ startHistoryId, maxResults: String(pageSize) });
+    const query = new URLSearchParams({ startHistoryId });
     if (options) query.set("historyTypes", options.historyType);
     if (pageToken) query.set("pageToken", pageToken);
     const page = await request<{

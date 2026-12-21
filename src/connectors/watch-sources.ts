@@ -35,7 +35,12 @@ export interface Subscription {
   ): Promise<Partial<WatchState>>;
 }
 
-export type WatchEvent = { route: string; id: string; refs: object } & ({ at: number } | { watch: string });
+export interface WatchEvent {
+  route: string;
+  id: string;
+  refs: object;
+  at: number;
+}
 
 export function channelEvent(event: IngestEvent): WatchEvent | undefined {
   if (event.kind !== "channel" || !event.source || !event.authorId) return;

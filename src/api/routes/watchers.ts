@@ -52,11 +52,10 @@ async function manage(ctx: ApiCtx) {
       return sendJson(res, 409, { error: "gmail_push_unavailable" });
     if (instruction && source.kind === "slack" && source.teamId !== (await workspaceTeamId(ctx)))
       return sendJson(res, 409, { error: "wrong_workspace" });
-    const watch = await watchers.save(tenantOf(ctx), owner, parsed.data, scope, async (replace) => {
+    const watch = await watchers.save(tenantOf(ctx), owner, parsed.data, scope, async (replace, editing) => {
       if (
         !group &&
-        !topic &&
-        !webhook &&
+        (editing || (!topic && !webhook)) &&
         !replace &&
         !approvedReplays.has(ctx.req) &&
         (await ctx.deps.featureFlags.enabled("watch_without_approval", scope))
@@ -64,6 +63,7 @@ async function manage(ctx: ApiCtx) {
         return true;
       let action = "Watch";
       if (!instruction) action = webhook ? "Pause local checks only (the app trigger stays active) for" : "Pause";
+      else if (editing) action = "Update watch instructions or model for";
       else if (webhook)
         action = "Enable the app’s inbox trigger (may deliver full emails to this server even while paused) for";
       else if (topic) action = "Allow registration and renewal (may replace an existing feed) for";

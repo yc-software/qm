@@ -11,7 +11,7 @@ import {
   type WatchSource,
   type WatchState,
 } from "../connectors/watch-sources.ts";
-import { KeychainError } from "../credentials/keychain.ts";
+import { KeychainError, type turnScopeGrants } from "../credentials/keychain.ts";
 import { runtimeForFire, type RuntimeCheck } from "../cron/runtime.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
@@ -37,6 +37,7 @@ export interface Watcher extends TriggerBase, WatchState {
   lastError?: string;
 }
 
+const sourceHash = (source: WatchSource) => hashId([contentPart(source)], 32);
 const notMember = "Channel membership not verified.";
 
 export function createWatchers(deps: {
@@ -80,7 +81,7 @@ export function createWatchers(deps: {
       runtime,
     }: { source: WatchSource; instruction: string | null; runtime?: RuntimeChoice | null },
     ownerScopeId = personalScope(owner),
-    approve?: (replace: boolean) => Promise<boolean>,
+    approve?: (replace: boolean, editing: boolean) => Promise<boolean>,
   ) {
     const route = watchRoute(source);
     const id = hashId([ownerScopeId, owner, route], 32);
@@ -99,13 +100,14 @@ export function createWatchers(deps: {
         const problem = validateRuntimeChoice(runtime) ?? (await deps.runtimeError(ownerScopeId, runtime));
         if (problem) throw new Error(problem);
       }
-      if (approve && !(await approve(replace))) return null;
+      const editing = !!previous?.enabled && !replace && instruction !== null;
+      if (approve && !(await approve(replace, editing))) return null;
       if (instruction === null) return store.merge(id, { enabled: false });
       if (!(await deps.active(owner))) throw new Error("Inactive connection owner");
       if (allowed && !(await allowed(tenant, owner))) throw new Error(notMember);
       const subscription = await open?.(tenant, owner, ownerScopeId);
       const settings = { instruction, runtime: runtime === undefined ? previous?.runtime : (runtime ?? undefined) };
-      if (previous?.enabled && !replace) return store.merge(id, settings);
+      if (editing) return store.merge(id, settings);
       const prior = subscription && !(replace && "grantId" in source) ? previous : undefined;
       const home = { owner, createdBy: owner, ownerScopeId };
       const watch: Watcher = {
@@ -130,12 +132,12 @@ export function createWatchers(deps: {
       if (!(await deps.active(owner))) return;
       await conversation(owner, ownerScopeId);
       const subscription = await open?.(tenant, owner, ownerScopeId);
-      async function wake(key: string, messages: object[]) {
+      const drain = () => batches.drain(id, subscription?.context ?? source, wake);
+      async function wake(key: string, payload: string) {
         if (allowed && !(await allowed(tenant, owner))) {
           await batches.discard(id);
           throw new Error(notMember);
         }
-        const payload = JSON.stringify({ ...(subscription?.context ?? source), messages });
         const { runtime, runtimeProblem } = await runtimeForFire(watch, deps.runtimeError);
         await subscription?.authorize?.();
         const result = await deps.app.turn({
@@ -150,7 +152,7 @@ export function createWatchers(deps: {
             fire: true,
             screenData: payload,
             ...("grantId" in source && { requiredGrantId: source.grantId }),
-            ...("channelId" in source && { requiredChannelId: source.channelId }),
+            watch: { id, sourceHash: sourceHash(source) },
           },
           async: true,
           redeliveryKey: key,
@@ -173,12 +175,12 @@ export function createWatchers(deps: {
         if (result.status === "refused" || result.status === "failed")
           throw new Error(`Watch wake ${result.status}`, { cause: new Error(result.reason ?? result.errorCode) });
       }
-      await batches.drain(id, wake);
+      await drain();
       const progress = await subscription?.sync(
         watch,
         async (messages) => {
-          await batches.add(messages.map((m) => ({ ...m, route: watch.route, watch: id })));
-          await batches.drain(id, wake);
+          await batches.add(watch.route, messages, id);
+          await drain();
         },
         (patch) => store.merge(id, patch),
       );
@@ -195,8 +197,9 @@ export function createWatchers(deps: {
     }
   }
   async function deliver(tenant: Tenant, events: WatchEvent[]) {
-    const targets = await watchBatches(deps.pg, tenant).add(events);
-    await forEachConcurrent(targets, workers, deps.enqueue);
+    const batches = watchBatches(deps.pg, tenant);
+    for (const [route, group] of Map.groupBy(events, (e) => e.route))
+      await forEachConcurrent(await batches.add(route, group), workers, deps.enqueue);
   }
   const sync = ({ tenantId, id }: ClaimedRow, received: boolean) =>
     inTenant(tenantId, (tenant) =>
@@ -216,6 +219,49 @@ export function createWatchers(deps: {
     }
   }
   return {
+    async admit(
+      tenant: Tenant,
+      owner: string,
+      scope: ScopeId,
+      expected: { id: string; sourceHash: string },
+      grants: Awaited<ReturnType<typeof turnScopeGrants>>,
+    ) {
+      const watch = await store.get(expected.id);
+      if (
+        !watch ||
+        watch.owner !== owner ||
+        watch.ownerScopeId !== scope ||
+        sourceHash(watch.source) !== expected.sourceHash ||
+        !(await deps.active(owner))
+      )
+        return false;
+      const { source } = watch;
+      if (
+        "grantId" in source &&
+        !grants.some(
+          ({ grant, grantScope }) => grantScope === scope && grant.mode === "standing" && grant.id === source.grantId,
+        )
+      )
+        return false;
+      const { open, allowed } = connector(source);
+      try {
+        await conversation(owner, scope);
+        if (allowed) return await allowed(tenant, owner);
+        return Boolean(await open?.(tenant, owner, scope));
+      } catch (error) {
+        deps.errors.record(
+          tenant,
+          {
+            category: source.kind,
+            code: "watch_admission",
+            scopeLabel: scope,
+            message: redactSecrets(errDetail(error)),
+          },
+          error,
+        );
+        return false;
+      }
+    },
     async list(owner: string, scope = personalScope(owner)) {
       await conversation(owner, scope);
       const rows = await store.select({

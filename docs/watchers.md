@@ -14,14 +14,16 @@ For a Composio-managed account, configure a [V3 project subscription](https://do
 
 For direct push, create a wrapped push subscription to `https://QM_HOST/v1/gmail/push`. Set `GMAIL_PUBSUB_AUDIENCE` to its exact OIDC audience and `GMAIL_PUBSUB_SERVICE_ACCOUNT` to the push identity. Both are required. Use a dedicated identity and restrict publishers. See [authenticated push](https://cloud.google.com/pubsub/docs/authenticate-push-subscriptions).
 
-- Existing feed: add a separate subscription on the existing topic. Omit `source.topic`. QM never registers, renews or stops the upstream watch.
+- Existing feed: add a separate subscription on the existing topic. If another integration or a Loop already renews this mailbox, leave it in charge. Omit `source.topic`. QM never registers, renews or stops the upstream watch.
 - New feed: let `gmail-api-push@system.gserviceaccount.com` publish and set `GMAIL_PUBSUB_TOPIC` to `projects/PROJECT/topics/TOPIC` in the OAuth client's project. Include the exact topic to register Inbox and Sent and renew before expiry. This can replace an existing feed. See [Gmail push prerequisites](https://developers.google.com/workspace/gmail/api/guides/push).
 
 Both push paths request a history check. An expired cursor triggers an Inbox scan since the last successful check or creation. The checkpoint advances only after durable handoff. Every ten minutes a repair pass checks due inboxes and pending channel deliveries.
 
 ## Batches
 
-Mail and channels use the same watch-check queue. It coalesces pending work without adding a timer. A turn contains up to one history page (100 message references) per watch. A post can arrive alone. A pending row in `watch_messages` is unique per tenant, watch and message. Claiming a batch freezes its IDs, so a retry uses the same turn key even when new messages arrive. Once queued, the row drops the references and links to the run for deduplication. Deleting the run or watch removes its receipts.
+Mail and channels use the same pg-boss `watch-check` queue. A check collects pending channel posts or one page of inbox changes. A single post doesn't wait for a timer. Larger batches split at the security screen's payload budget. The worker checks the original source and access again before running the model.
+
+The queue deduplicates pending checks, not individual messages. An inbox scan can return A and B after a turn already handled A. The `watch_messages` primary key admits only B in that case. The `claimed` bit freezes the set for the run key if a process dies between enqueue and checkpoint. It isn't a lease. Once queued, the row drops the references and links to the run. Deleting the run or watch removes its receipts.
 
 ## Agent API
 

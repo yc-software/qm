@@ -450,7 +450,7 @@ export type TurnOrigin =
       kind: "automation";
       mixedAmbientBatch?: true;
       requiredGrantId?: string;
-      requiredChannelId?: string;
+      watch?: { id: string; sourceHash: string };
       screenData?: string;
       destination?: Destination;
       fire?: true;

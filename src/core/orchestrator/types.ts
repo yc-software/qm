@@ -1,3 +1,4 @@
+import type { createWatchers } from "../../triggers/watchers.ts";
 import type { AutoPilotTurn } from "../../auto-pilot/service.ts";
 import type { PersonaService } from "../../personas/persona-service.ts";
 import type { UiStateStore } from "../../surfaces/ui-state.ts";
@@ -102,6 +103,7 @@ interface OrchestratorInputFields extends Omit<
 }
 
 export interface OrchestratorDeps {
+  admitWatch?: ReturnType<typeof createWatchers>["admit"];
   admittedWork: AdmittedWork;
   externalSlackPolicies?: ExternalSlackPolicies;
   swarms?: SwarmService;
