@@ -173,7 +173,8 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
   }
   let oauthAuthorizeUrl = httpsUrl(b.oauthAuthorizeUrl);
   let oauthTokenUrl = httpsUrl(b.oauthTokenUrl);
-  const credentialAccountType = b.credentialAccountType ?? "default";
+  const accountSlot = (registration: Partial<McpServer>) => registration.credentialAccountType ?? "default";
+  const credentialAccountType = accountSlot(b);
   if (!isAccountType(credentialAccountType)) {
     return sendJson(ctx.res, 400, {
       error: "bad_request",
@@ -240,7 +241,7 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
     (existing?.credentialScope === "per-user" &&
       (server.credentialScope !== existing.credentialScope ||
         server.credentialHost !== existing.credentialHost ||
-        server.credentialAccountType !== existing.credentialAccountType ||
+        accountSlot(server) !== accountSlot(existing) ||
         server.oauthAuthorizeUrl !== existing.oauthAuthorizeUrl ||
         server.oauthTokenUrl !== existing.oauthTokenUrl))
   ) {

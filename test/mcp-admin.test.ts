@@ -165,7 +165,6 @@ test("MCP admin validates and preserves credential scope, without returning secr
       auth: "oauth-user",
       credentialScope: "per-user",
       credentialHost: "tools.example.com",
-      credentialAccountType: "default",
       clientId: "i",
       oauthAuthorizeUrl: "https://id.example.com/a",
       oauthTokenUrl: "https://id.example.com/t",
@@ -183,6 +182,7 @@ test("MCP admin validates and preserves credential scope, without returning secr
     assert.deepEqual(Object.fromEntries(Object.keys(record).map((k) => [k, after[k]])), record);
     assert.equal((await update({ url: move.url })).status, 400);
     if (seed.auth === "oauth-user") {
+      assert.equal(after.credentialAccountType, "default");
       for (const field of ["oauthAuthorizeUrl", "oauthTokenUrl"])
         assert.equal((await update({ [field]: move.url })).status, 400);
       assert.equal((await update({ credentialHost: "new.example.com" })).status, 400);
