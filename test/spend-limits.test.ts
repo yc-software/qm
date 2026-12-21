@@ -133,6 +133,6 @@ test("a person over their spend limit is refused; under it, the turn sees where 
   const refused = await built.app.turn(dm("again", 2));
   assert.equal(refused.status, "refused");
   assert.equal(refused.refusalKind, "model_budget");
-  assert.match(refused.reason ?? "", /reached its QM spend limit .*midnight UTC\. An admin can raise the limit\./);
+  assert.match(refused.reason ?? "", /reached its spend limit .*midnight UTC\. An admin can raise the limit\./);
   assert.equal(environments.length, 1, "the refused turn never reached the model");
 });

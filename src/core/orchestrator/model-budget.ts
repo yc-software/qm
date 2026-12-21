@@ -32,7 +32,11 @@ export async function handleModelBudgetCap(
   actor: Principal,
   external: boolean,
   persona: WornPersona | undefined,
-  cause: { ownKeyFailure?: OwnKeyFailure | undefined; supportUrl?: string | undefined } = {},
+  cause: {
+    ownKeyFailure?: OwnKeyFailure | undefined;
+    supportUrl?: string | undefined;
+    hostChat?: boolean | undefined;
+  } = {},
 ): Promise<string> {
   const providersUrl = deps.chatWebUrl ? adminProvidersUrl(deps.chatWebUrl) : undefined;
   const settingsUrl = deps.chatWebUrl ? personalSettingsUrl(deps.chatWebUrl) : undefined;
@@ -86,11 +90,13 @@ export async function handleModelBudgetCap(
     );
   }
 
-  if (internalMember && ownKeyFailure) return ownKeyFailureMessage(ownKeyFailure, isAdmin ? adminFacts : undefined);
+  if (internalMember && ownKeyFailure && !cause.hostChat)
+    return ownKeyFailureMessage(ownKeyFailure, isAdmin ? adminFacts : undefined);
   return modelBudgetMessage({
     isAdmin,
     providersUrl: isAdmin ? providersUrl : undefined,
     settingsUrl: internalMember ? settingsUrl : undefined,
     personalModelAuth: internalMember && Boolean(deps.userModelCredentials),
+    hostChat: cause.hostChat,
   });
 }

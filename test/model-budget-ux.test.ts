@@ -85,3 +85,17 @@ test("cap hit after the workspace's own key also failed names the provider and w
       "This workspace's included model budget is used up, and its OpenAI API key is out of quota or credits. OpenAI said: You exceeded your current quota.\nFix or replace the key: https://qm.example.com/settings/onboarding Questions: https://example.slack.com/archives/C1",
     );
   }));
+
+test("a cap hit in a host app's chat, where people sign in through the host, links nowhere", () =>
+  withTenant(TEST_TENANT, async (tenant) => {
+    const deps = {
+      admin: fakeAdmin,
+      deliveries: createDeliveryStore(),
+      chatWebUrl: URL,
+      userModelCredentials: userCreds,
+    };
+    for (const who of [admin1, member]) {
+      const reply = await handleModelBudgetCap(deps, tenant, { kind: "dm" }, who, false, undefined, { hostChat: true });
+      assert.equal(reply, "I've reached the usage limit for your team, so I can't reply right now.");
+    }
+  }));
