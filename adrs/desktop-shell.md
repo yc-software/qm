@@ -31,7 +31,7 @@ No server, protocol or schema change beyond the `desktop` tool description.
 - A `desktop` call can name a project `folder` and a `commandPrefix`. Commands whose working directory is inside the folder run under the same profile with that folder writable (`-D WRITE`); a command that starts with the prefix and has no shell operators also gets the network (`-D NETWORK`, the mach services Codex's network policy allows). Credential folders are denied in every sandboxed command, as the profile's last rule.
 - Naming a folder raises the existing approval card. The call names a standing grant for its folder and prefix on one Mac, the same kind of grant unsandboxed calls name, so This session and Always become the remembered "don't ask again" rules, stored as ordinary approval grants in Postgres, and cover later calls with the same folder and prefix whatever their code.
 - Precedence: the profile's denials hold for any grant; a call without a matching grant waits on the card; a grant runs it without asking.
-- Stopping sends SIGTERM to the group, then SIGKILL half a second later, so git and package managers can release locks. A menu bar item lists commands that can write and offers Stop.
+- Stopping sends SIGTERM to the group, then SIGKILL half a second later, so git and package managers can release locks. QM's one menu bar item (the meetings item, or one shown only while such a command runs) lists commands that can write and offers Stop Commands.
 
 ## Stage B: Codex-style sessions
 

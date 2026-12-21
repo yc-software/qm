@@ -2,8 +2,8 @@ import { BrowserWindow, ipcMain, session } from "electron";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { desk } from "./desk.mjs";
-import { runShell, stopShell } from "./shell.mjs";
-import { showShellTray } from "./shell-tray.mjs";
+import { trayCommands } from "./meeting-tray.mjs";
+import { changingCommands, onChangingCommands, runShell, stopShell } from "./shell.mjs";
 
 const SHELL_RESULT_HANDOFF_MS = 1_000;
 
@@ -58,7 +58,7 @@ function activeExecution(event) {
 }
 
 export function registerComputerRuntime(onReply) {
-  showShellTray();
+  onChangingCommands(() => trayCommands(changingCommands(), stopShell));
   ipcMain.handle("qm:runtime-shell", (event, request) => {
     const active = activeExecution(event);
     const { command, cwd, timeoutMs } = request ?? {};

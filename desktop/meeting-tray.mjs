@@ -11,6 +11,8 @@ const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 let tray;
 let hooks;
+let commands = [];
+let stopCommands;
 let agenda;
 let recent = [];
 let recording;
@@ -70,11 +72,23 @@ function calendarNotice(calendar, any) {
   return [];
 }
 
+function commandItems() {
+  if (!commands.length) return [];
+  return [
+    { label: "Running on This Mac", enabled: false },
+    ...commands.map(({ command, cwd }) => ({ label: command.split("\n")[0], sublabel: cwd, enabled: false })),
+    { label: "Stop Commands", click: stopCommands },
+    { type: "separator" },
+  ];
+}
+
 function menu(now) {
+  if (!hooks) return Menu.buildFromTemplate(commandItems());
   const timeZone = zone();
   const days = agendaDays(agenda?.events ?? [], now, timeZone);
   const calendar = agenda?.calendar;
   return Menu.buildFromTemplate([
+    ...commandItems(),
     ...days.flatMap((day) => [
       { label: day.label, enabled: false },
       ...day.events.map((event) => ({
@@ -100,9 +114,11 @@ function menu(now) {
 }
 
 function title(now = Date.now()) {
-  tray?.setTitle(trayTitle({ events: agenda?.events ?? [], recording, now, timeZone: zone() }), {
-    fontType: "monospacedDigit",
-  });
+  const text =
+    commands.length && !recording
+      ? "Running"
+      : trayTitle({ events: agenda?.events ?? [], recording, now, timeZone: zone() });
+  tray?.setTitle(text, { fontType: "monospacedDigit" });
 }
 
 function draw() {
@@ -117,12 +133,18 @@ function schedule() {
   tick = recording ? setInterval(title, 1000) : setInterval(draw, 30_000);
 }
 
-export function showMeetingTray(options) {
-  hooks = options;
+function ensureTray() {
   if (tray) return;
   const image = nativeImage.createFromPath(icon);
   image.setTemplateImage(true);
   tray = new Tray(image);
+}
+
+export function showMeetingTray(options) {
+  const shown = Boolean(hooks);
+  hooks = options;
+  if (shown) return;
+  ensureTray();
   tray.setToolTip("QM meetings");
   poll = setInterval(() => void refreshAgenda(), agendaEvery);
   powerMonitor.on("resume", refreshAgenda);
@@ -131,13 +153,26 @@ export function showMeetingTray(options) {
 }
 
 export function hideMeetingTray() {
-  if (!tray) return;
+  if (!hooks) return;
   clearInterval(poll);
   clearInterval(tick);
   powerMonitor.off("resume", refreshAgenda);
-  tray.destroy();
-  tray = agenda = recording = poll = tick = undefined;
+  hooks = agenda = recording = poll = tick = undefined;
   recent = [];
+  trayCommands(commands, stopCommands);
+}
+
+export function trayCommands(next, stop) {
+  commands = next;
+  stopCommands = stop;
+  if (!commands.length && !hooks) {
+    tray?.destroy();
+    tray = undefined;
+    return;
+  }
+  ensureTray();
+  if (!hooks) tray.setToolTip("QM is running a command on this Mac");
+  draw();
 }
 
 export function trayRecording(next) {
@@ -145,7 +180,7 @@ export function trayRecording(next) {
   const ended = recording && !next;
   const menuChanged = changed || next?.stopping !== recording?.stopping;
   recording = next;
-  if (!tray) return;
+  if (!hooks) return;
   if (changed) schedule();
   if (ended) void refreshAgenda();
   else if (menuChanged) draw();

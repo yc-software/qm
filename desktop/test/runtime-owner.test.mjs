@@ -29,8 +29,10 @@ mock.module("electron", {
 });
 mock.module("../desk.mjs", { namedExports: { desk: { stop() {}, request: async () => ({}) } } });
 const runShell = async (...a) => ran.push(`${JSON.stringify(a[3])} ${a[0]}`);
-mock.module("../shell.mjs", { namedExports: { stopShell() {}, runShell } });
-mock.module("../shell-tray.mjs", { namedExports: { showShellTray() {} } });
+mock.module("../shell.mjs", {
+  namedExports: { stopShell() {}, runShell, changingCommands: () => [], onChangingCommands() {} },
+});
+mock.module("../meeting-tray.mjs", { namedExports: { trayCommands() {} } });
 const { callComputer, registerComputerRuntime, stopComputer } = await import("../runtime.mjs");
 registerComputerRuntime((reply) => reply);
 const run = async (code, client, extra) => (await callComputer({ code, ...extra }, client, Date.now() + 3e4)).content;
