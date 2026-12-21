@@ -512,7 +512,7 @@ require("node:http").createServer((_req, res) => res.end("v2:" + process.env.POR
         ...(await f.artifacts.prepare(appLatest, v4Bad)),
         readinessNonce: "4".repeat(43),
         gatewayToken: token,
-        startupTimeoutMs: 1500,
+        startupTimeoutMs: 5000,
       }),
     );
     const unhealthy = await runCmd(["reload", m3, linkedRoot]);

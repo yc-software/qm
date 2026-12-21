@@ -204,9 +204,9 @@ back up any other files stored under `/data` manually before running `--apply`.
 service if no Litestream replica is found unless `--allow-empty` is passed for
 apps that never created `/data/app.db`. The script verifies the restored file
 before deleting the old service. If a previous attempt left a different file,
-inspect and back up both copies before retrying. At first use, this provider
-checks for unmigrated services in the current tenant and refuses to serve or
-change apps there until migration finishes. Other providers can still start.
+inspect and back up both copies before retrying. If the app deployment backend
+is Render, tenant initialization stops when it finds an unmigrated service in
+that tenant. Other deployment backends do not run this check.
 Refresh `sandbox/skills/render-platform/SKILL.md` in the deployment directory.
 After migration, rolling back to a pre-Sandbox release is not supported.
 Remove `render.appRegion` from existing config before running the new CLI.

@@ -2,6 +2,19 @@ import { randomBytes } from "node:crypto";
 import { mintDeployGitAccess, RENDER_DEPLOY_PRINCIPAL_PREFIX } from "./access-token.ts";
 import type { PublishedApp, AppVersion, DeployStore } from "./deploy-store.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
+import type { PgPool } from "../persistence/pg-pool.ts";
+import type { Tenant } from "../tenants/context.ts";
+
+export async function checkRenderAppUpgrade(pool: PgPool, tenant: Tenant): Promise<void> {
+  const legacy = await pool
+    .forTenant(tenant)
+    .q(
+      `SELECT id FROM render_deploy_bodies WHERE tenant_id = $1 AND json ?| ARRAY['serviceId', 'environmentId'] LIMIT 1`,
+      [tenant.id],
+    );
+  if (legacy.length)
+    throw new Error("Stop core and run scripts/render-migrate-apps.ts --apply before upgrading legacy Render apps");
+}
 
 interface RenderDeployArtifactAccess {
   url: string;

@@ -55,12 +55,12 @@ function tcpListening(appPort, timeoutMs) {
 
 function startupStatus(port, deadline) {
   return new Promise((settle) => {
-    const signal = AbortSignal.timeout(Math.max(1, Math.min(5_000, deadline - Date.now())));
+    const signal = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
     const req = get({ hostname: "127.0.0.1", port, agent: false, signal }, (res) => {
       res.destroy();
       settle(res.statusCode);
     });
-    req.on("error", () => settle(undefined));
+    req.on("error", (error) => settle(error));
   });
 }
 
@@ -188,19 +188,22 @@ async function startAppSlot({
   spawnApp();
   try {
     const deadline = Date.now() + effectiveStartupTimeoutMs;
-    let lastStatus;
-    while (true) {
+    for (let waitMs = 200; ; waitMs = Math.min(readinessSweepMs, waitMs * 2)) {
       if (spawnError) throw new Error(`Render app could not start: ${spawnError.message}`);
       if (child.exitCode !== null || child.signalCode !== null)
         throw new Error(`Render app exited before it was ready (${child.signalCode ?? child.exitCode})`);
       const status = await startupStatus(appPort, deadline);
-      if (status && status < 500) break;
-      if (status) lastStatus = status;
-      if (Date.now() >= deadline)
+      if (typeof status === "number" && status < 500) break;
+      const lastFailure = status instanceof Error ? status : new Error(`HTTP ${status}`);
+      const remaining = deadline - Date.now();
+      if (remaining <= waitMs) {
+        if (remaining > 0) await delay(remaining);
         throw new Error(
-          `Render app did not become ready within ${effectiveStartupTimeoutMs}ms${lastStatus ? ` (HTTP ${lastStatus})` : ""}`,
+          `Render app did not become ready within ${effectiveStartupTimeoutMs}ms (${lastFailure.message})`,
+          { cause: lastFailure },
         );
-      await delay(200);
+      }
+      await delay(waitMs);
     }
     ready = !stopping;
   } catch (error) {
@@ -333,6 +336,11 @@ export async function runRenderApp({
 
     await rm(sockPath, { force: true });
     control = createServer(async (req, res) => {
+      if (req.method === "GET" && req.url === "/ready") {
+        const ready = gatewayReady && !stopping && active?.isReady();
+        res.writeHead(ready ? 200 : 503).end(ready ? active.readinessNonce : "");
+        return;
+      }
       if (req.method !== "POST" || req.url !== "/reload") {
         res.writeHead(404).end();
         return;

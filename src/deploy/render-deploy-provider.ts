@@ -2,8 +2,6 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import { LRUCache } from "lru-cache";
 import { ClientError, SandboxEndedError, SandboxNotFoundError } from "@renderinc/sdk";
 import type { DurableMap } from "../persistence/durable-map.ts";
-import { tenantKeyed } from "../tenants/cache.ts";
-import type { Tenant } from "../tenants/context.ts";
 import { createNoopAdvisoryLock, type AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createSdkRenderClient, type RenderClient } from "../sandbox/render-client.ts";
 import { makeTar } from "../sandbox/tar.ts";
@@ -82,7 +80,6 @@ export interface RenderDeployProviderOptions {
   apiKey: string;
   workspaceId: string;
   store: DurableMap<StoredRenderDeploy>;
-  tenant: () => Tenant;
   appEnv?: (app: PublishedApp) => Promise<Record<string, string>>;
   setEndpoint: (id: string, endpoint: DeployEndpoint) => Promise<void>;
   artifacts: RenderDeployArtifacts;
@@ -132,27 +129,7 @@ function parseReloadFailure(stdout: string, stderr: string, exitCode: number): {
 export function createRenderDeployProvider(opts: RenderDeployProviderOptions): DeployProvider {
   const client = opts.sandboxClient ?? createSdkRenderClient(opts);
   const runner = createRenderRunnerBuilder(client);
-  const migration = tenantKeyed<{ check?: Promise<void> }>(() => ({}));
-  async function load(id: string) {
-    const tenant = opts.tenant();
-    const state = migration(tenant);
-    await (state.check ??= opts.store
-      .transaction(tenant, async (db) => {
-        const legacy = await db.query(
-          `SELECT id FROM render_deploy_bodies WHERE tenant_id = $1 AND json ?| ARRAY['serviceId', 'environmentId'] LIMIT 1`,
-          [tenant.id],
-        );
-        if (legacy.rows.length)
-          throw new Error(
-            "Stop core and run scripts/render-migrate-apps.ts --apply before upgrading legacy Render apps",
-          );
-      })
-      .catch((error: unknown) => {
-        state.check = undefined;
-        throw error;
-      }));
-    return opts.store.get(id);
-  }
+  const load = (id: string) => opts.store.get(id);
   const save = (record: StoredRenderDeploy) => opts.store.put(record.deploymentId, record);
   const wakeTimeout = opts.deployTimeoutMs ?? 90_000;
   const deployTimeout = opts.deployTimeoutMs ?? 240_000;
@@ -271,7 +248,7 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
       const local = await client
         .execCommand(
           sandboxId,
-          `curl -sS -o /dev/null http://127.0.0.1:${APP_PORT}/__qm_ready`,
+          `curl -sS --fail --unix-socket ${RENDER_RUNNER_ROOT}/control.sock http://localhost/ready`,
           AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
         )
         .catch((localError: unknown) => {
@@ -290,6 +267,10 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
           "Render app ingress and local probe failed",
           { cause: error },
         );
+      if (local.stdout.trim() !== nonce) {
+        reportFailure("Replace out-of-sync Render app revision", error, app.id);
+        return null;
+      }
       throw error;
     }
   }
@@ -364,7 +345,7 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
     try {
       let address: DeployEndpoint | undefined;
       if (!unhealthySandbox && record.sandboxId && record.host && previous?.digest === digest) {
-        const deadline = Date.now() + deployTimeout;
+        const deadline = Date.now() + deployTimeout + CLEANUP_TIMEOUT_MS;
         if (await ensureRunning(record.sandboxId, deadline)) {
           const existingId = record.sandboxId;
           const existingAddress = renderAppEndpoint(record.host, record.token);
@@ -417,7 +398,7 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
           sharedFilesystems: [{ name, mountPath: RENDER_DATA_DIR }],
         });
         sandboxId = candidate.id;
-        const deadline = Date.now() + deployTimeout;
+        const deadline = Date.now() + deployTimeout + CLEANUP_TIMEOUT_MS;
         const exposedUrl =
           candidate.exposedPorts?.find((entry) => entry.port === APP_PORT)?.url ??
           (await client.publicUrl(sandboxId, APP_PORT));

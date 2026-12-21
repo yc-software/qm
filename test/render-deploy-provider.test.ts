@@ -15,6 +15,7 @@ import { parseTar } from "../src/sandbox/tar.ts";
 import { createFakeRender, fakeApp, serveFakeRenderApi } from "./support/fake-render.ts";
 import { createPostgresMap } from "../src/persistence/durable-map.ts";
 import { ambientTenant } from "../src/tenants/context.ts";
+import { checkRenderAppUpgrade } from "../src/deploy/render-deploy-artifacts.ts";
 import { testDatabaseUrl, testPgPool } from "./support/test-database.ts";
 
 test("Render deploys published apps in sandboxes with shared /data filesystems and retains live routes across failures", async (t) => {
@@ -89,7 +90,8 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
         return { exitCode: 0, stdout: "", stderr: "" };
       }
       const host = `${id}--80.example`;
-      if (command.startsWith("curl ")) return { exitCode: live.has(host) ? 0 : 7, stdout: "", stderr: "" };
+      if (command.startsWith("curl "))
+        return { exitCode: live.has(host) ? 0 : 7, stdout: live.get(host)?.nonce ?? "", stderr: "" };
       if (command.includes("start.mjs reload")) {
         await onStart();
         if (gatewayUnavailable) return { exitCode: 75, stdout: "", stderr: "connect ENOENT control.sock\n" };
@@ -121,10 +123,10 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
       return { exitCode: 0, stdout: "", stderr: "" };
     },
   };
-  const store = createPostgresMap<StoredRenderDeploy>(testPgPool(), "render_deploy_bodies");
+  const pg = testPgPool();
+  const store = createPostgresMap<StoredRenderDeploy>(pg, "render_deploy_bodies");
   let updatedHost: string | undefined;
   const platform = {
-    tenant: ambientTenant,
     appEnv: async () => ({ CONNECTION_TOKEN: "injected" }),
     setEndpoint: async (_id: string, endpoint: { host: string }) => {
       updatedHost = endpoint.host;
@@ -177,10 +179,10 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
   const app = fakeApp([v1]);
   const legacy = { deploymentId: app.id, token: "legacy", suspended: false, serviceId: "srv-old" };
   await store.put(app.id, legacy);
-  await assert.rejects(provider.apply(app, v1), /render-migrate-apps/);
-  await assert.rejects(provider.destroy(app), /render-migrate-apps/);
+  await assert.rejects(checkRenderAppUpgrade(pg, ambientTenant()), /render-migrate-apps/);
   assert.deepEqual(await store.get(app.id), legacy);
   await store.delete(app.id);
+  await checkRenderAppUpgrade(pg, ambientTenant());
   denySharedFilesystems = true;
   await assert.rejects(provider.apply(app, v1), /Sandboxes and Shared Filesystems read\/write permissions/);
   denySharedFilesystems = false;
