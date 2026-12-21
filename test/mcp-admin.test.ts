@@ -171,6 +171,23 @@ test("MCP admin validates and preserves credential scope, without returning secr
     assert.equal((await fetch(url.replace(/crm$/, seed.id), edit)).status, 200);
     const after: Record<string, unknown> = { ...(await store.get(seed.id)) };
     assert.deepEqual(Object.fromEntries(Object.keys(record).map((k) => [k, after[k]])), record);
+    const update = (patch: object) =>
+      fetch(url.replace(/crm$/, seed.id), { ...edit, body: JSON.stringify({ validate: false, ...patch }) });
+    const moved = { url: "https://new.example.com/mcp" };
+    assert.equal((await update(moved)).status, 400);
+    if (seed.auth === "oauth-user") {
+      for (const field of ["credentialHost", "oauthAuthorizeUrl", "oauthTokenUrl"]) {
+        assert.equal(
+          (await update({ [field]: field === "credentialHost" ? "new.example.com" : moved.url })).status,
+          400,
+        );
+      }
+      assert.deepEqual(await store.get(seed.id), after);
+    } else {
+      const secret = seed.auth === "bearer" ? "bearerToken" : "clientSecret";
+      assert.equal((await update({ ...moved, [secret]: "replacement" })).status, 200);
+      assert.equal((await store.get(seed.id))?.[secret], "replacement");
+    }
   }
 });
 

@@ -238,7 +238,7 @@ const routes: Route<ApiCtx>[] = [
       method: "PUT",
       path: "/v1/admin/mcp-servers/:id",
       auth: "either",
-      admin: { agent: { portalOnly: MCP_SERVERS }, owner: true },
+      admin: { agent: { portalOnly: MCP_SERVERS } },
       handle: putMcpServer,
     },
     {

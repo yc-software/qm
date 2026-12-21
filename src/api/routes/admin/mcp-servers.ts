@@ -198,6 +198,22 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
     oauthAuthorizeUrl ??= found.authorize;
     oauthTokenUrl ??= found.token;
   }
+  const moved = existing && url !== existing.url;
+  if (
+    existing?.credentialScope === "per-user" &&
+    credentialScope === "per-user" &&
+    (moved ||
+      credentialHost !== existing.credentialHost ||
+      credentialAccountType !== (existing.credentialAccountType ?? "default") ||
+      oauthAuthorizeUrl !== existing.oauthAuthorizeUrl ||
+      oauthTokenUrl !== existing.oauthTokenUrl)
+  ) {
+    return sendJson(ctx.res, 400, {
+      error: "bad_request",
+      message: "Per-user MCP destinations are fixed. Register a new server with a separate connector instead.",
+    });
+  }
+  const credentials = moved ? body : b;
   const server: McpServer = {
     id,
     name: typeof b.name === "string" && b.name.trim() ? b.name.trim().slice(0, 80) : id,
@@ -205,7 +221,7 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
     auth,
     credentialScope,
     ...(credentialScope === "per-user" ? { credentialHost, credentialAccountType } : {}),
-    ...(auth === "bearer" ? { bearerToken: b.bearerToken } : {}),
+    ...(auth === "bearer" ? { bearerToken: credentials.bearerToken } : {}),
     ...(oauthUser
       ? {
           clientId: typeof b.clientId === "string" ? b.clientId.trim() : undefined,
@@ -217,12 +233,12 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
     ...(auth === "client-credentials"
       ? {
           clientId: b.clientId,
-          clientSecret: b.clientSecret,
+          clientSecret: credentials.clientSecret,
         }
       : {}),
-    ...(existing?.tools ? { tools: existing.tools } : {}),
-    ...(existing?.about ? { about: existing.about } : {}),
-    ...(existing?.instructions ? { instructions: existing.instructions } : {}),
+    ...(!moved && existing?.tools ? { tools: existing.tools } : {}),
+    ...(!moved && existing?.about ? { about: existing.about } : {}),
+    ...(!moved && existing?.instructions ? { instructions: existing.instructions } : {}),
     ...(approval === "annotations" ? {} : { approval }),
     ...(catalog ? { catalog } : {}),
     ...(attestActor ? { attestActor } : {}),
