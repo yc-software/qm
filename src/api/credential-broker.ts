@@ -21,8 +21,10 @@ import { credentialInjectionError, credentialRequestHeaders } from "../credentia
 import {
   autoPilotMergeCheck,
   mergeStatus,
+  pullStatusRead,
   type ChangesAt,
-  reviewedBase,
+  type MergeTarget,
+  verifiedPullContext,
   reviewedHead,
   type ReviewedTarget,
 } from "../auto-pilot/merge-gate.ts";
@@ -372,6 +374,7 @@ export async function brokerCredentialCall(opts: {
   usage?: CredentialUsageSink;
   audit?: BrokerAudit;
   reviews?: Pick<ReviewStore, "get">;
+  recordPullRead?: (verify: () => Promise<ReviewedTarget | undefined>) => Promise<void>;
   approvalRevision?: (repo: string) => Promise<string>;
   approvedMerge?: ConsentCheck;
 }): Promise<BrokerResult> {
@@ -495,22 +498,26 @@ export async function brokerCredentialCall(opts: {
       mergeQuestion: { ...target, from: review.subject.from! },
     };
   }
+  const verifiedContext = async (target: MergeTarget, base: unknown, mergeUrl?: URL) => {
+    const mergeContext = await verifiedPullContext(
+      target,
+      base,
+      github,
+      opts.reviews,
+      mergeUrl ? { mergeUrl, actorId: claims.actorId } : undefined,
+    );
+    if (typeof mergeContext === "string") {
+      swallow(`auto-pilot: cannot bind PR context run=${claims.runId}`, brokerAuditError(mergeContext, rec.secret));
+      return;
+    }
+    return mergeContext;
+  };
   if (body.mergeStatusFor !== undefined) {
     if (method !== "GET") return deny(400, "bad_request", "Merge status is read-only. Use GET.", rec.host);
     const status = await mergeStatus(parsed, body.mergeStatusFor, github);
     if (!claims.autoPilot || !claims.chatReplyRunId || !("openTarget" in status) || !status.openTarget) return status;
-    const review = await reviewedHead(status.openTarget, opts.reviews);
-    if (typeof review === "string") {
-      swallow("auto-pilot: cannot bind PR context", review);
-      return status;
-    }
-    const mergeContext = { ...status.openTarget, from: review.subject.from! };
-    const compared = await reviewedBase(github, status.base, mergeContext, review.slug);
-    if (typeof compared === "string") {
-      swallow("auto-pilot: cannot bind PR context", compared);
-      return status;
-    }
-    return { status: status.status, json: status.json, mergeContext };
+    const mergeContext = await verifiedContext(status.openTarget, status.base);
+    return mergeContext ? { status: status.status, json: status.json, mergeContext } : status;
   }
   const merge =
     claims.autoPilot || opts.approvedMerge
@@ -563,6 +570,25 @@ export async function brokerCredentialCall(opts: {
       headers: brokerRequestHeaders(rec, callerHeaders(body.headers), actor),
       ...(typeof body.body === "string" ? { body: body.body } : {}),
     });
+  }
+  if (
+    method === "GET" &&
+    body.body === undefined &&
+    claims.autoPilot &&
+    claims.chatReplyRunId &&
+    claims.personAuthority &&
+    !claims.ephemeral &&
+    !claims.botActor &&
+    !claims.externalSlack &&
+    opts.recordPullRead &&
+    opts.reviews
+  ) {
+    try {
+      const read = pullStatusRead(parsed, result.json);
+      if (read) await opts.recordPullRead(() => verifiedContext(read.target, read.base, read.mergeUrl));
+    } catch (error) {
+      swallow(`auto-pilot: cannot bind PR read run=${claims.runId}`, brokerAuditError(error, rec.secret));
+    }
   }
   if (merge && action) {
     const status = upstreamStatus(result);
