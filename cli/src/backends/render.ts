@@ -242,6 +242,42 @@ async function inventory(ctx: DeployContext, request: RenderRequest, state: Stat
   }
   return { services, postgres, environmentIds: project?.environmentIds ?? [] };
 }
+async function checkPublishedServices(
+  request: RenderRequest,
+  state: State,
+  environmentIds: string[],
+  action: "upgrade" | "stop" | "purge",
+) {
+  const hosted = await list<RenderService>(
+    request,
+    `/services?${new URLSearchParams({ ownerId: state.workspaceId })}`,
+    "service",
+  );
+  const owned = new Set(Object.values(state.services).map((service) => service.id));
+  const environments = new Set(environmentIds);
+  for (const service of hosted) {
+    if (
+      owned.has(service.id) ||
+      service.ownerId !== state.workspaceId ||
+      !environments.has(service.environmentId) ||
+      !["web_service", "private_service"].includes(service.type) ||
+      (action === "stop" && service.suspended === "suspended")
+    )
+      continue;
+    const env = await envVars(request, service.id);
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(env.QM_DEPLOYMENT_ID ?? "")) continue;
+    if (action === "upgrade")
+      throw new CliError(
+        "Published apps still use dedicated services. Stop core, back up /data and run scripts/render-migrate-apps.ts before upgrading",
+      );
+    throw new CliError(
+      action === "purge"
+        ? "Published apps still use this deployment's object storage and SQLite backups. Back up app data and delete their Render services before qm down --purge"
+        : "Published apps still use this deployment. Archive or stop them before qm down",
+    );
+  }
+}
+
 async function checkWorkspaceAccess(request: RenderRequest, workspaceId: string): Promise<void> {
   const ownerQuery = new URLSearchParams({ ownerId: workspaceId });
   try {
@@ -692,6 +728,7 @@ export function createRenderBackend(ctx: DeployContext): Backend {
         await checkWorkspaceAccess(request, state.workspaceId);
         await recoverPendingCreate(ctx, request, state, desired);
         const bound = await inventory(ctx, request, state);
+        if (bound.services.has("core")) await checkPublishedServices(request, state, bound.environmentIds, "upgrade");
         for (const name of Object.keys(state.services))
           if (!desired.some((item) => item.name === name) && !bound.services.has(name)) delete state.services[name];
         saveState(ctx, state);
@@ -928,30 +965,7 @@ export function createRenderBackend(ctx: DeployContext): Backend {
         await recoverPendingCreate(ctx, request, state, workloads(ctx));
         if (state.pendingPurge && !opts.purge) throw new CliError("Render cleanup is incomplete; run qm down --purge");
         const bound = await inventory(ctx, request, state, !!opts.purge);
-        const hosted = await list<RenderService>(
-          request,
-          `/services?${new URLSearchParams({ ownerId: state.workspaceId })}`,
-          "service",
-        );
-        const owned = new Set(Object.values(state.services).map((service) => service.id));
-        const environments = new Set(bound.environmentIds);
-        for (const service of hosted) {
-          if (
-            owned.has(service.id) ||
-            service.ownerId !== state.workspaceId ||
-            !environments.has(service.environmentId) ||
-            !["web_service", "private_service"].includes(service.type) ||
-            (!opts.purge && service.suspended === "suspended")
-          )
-            continue;
-          const env = await envVars(request, service.id);
-          if (/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(env.QM_DEPLOYMENT_ID ?? ""))
-            throw new CliError(
-              opts.purge
-                ? "Published apps still use this deployment's object storage and SQLite backups. Back up app data and delete their Render services before qm down --purge"
-                : "Published apps still use this deployment. Archive or stop them before qm down",
-            );
-        }
+        await checkPublishedServices(request, state, bound.environmentIds, opts.purge ? "purge" : "stop");
         if (opts.purge) {
           state.pendingPurge = true;
           saveState(ctx, state);

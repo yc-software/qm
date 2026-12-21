@@ -53,9 +53,9 @@ function tcpListening(appPort, timeoutMs) {
   });
 }
 
-function startupStatus(port, deadline) {
+function startupStatus(port, timeoutMs) {
   return new Promise((settle) => {
-    const signal = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
+    const signal = AbortSignal.timeout(Math.max(1, timeoutMs));
     const req = get({ hostname: "127.0.0.1", port, agent: false, signal }, (res) => {
       res.destroy();
       settle(res.statusCode);
@@ -188,24 +188,28 @@ async function startAppSlot({
   spawnApp();
   try {
     const deadline = Date.now() + effectiveStartupTimeoutMs;
-    for (let waitMs = 200; ; waitMs = Math.min(readinessSweepMs, waitMs * 2)) {
+    let lastFailure;
+    let probeMs = readinessSweepMs;
+    for (let waitMs = 200; Date.now() < deadline; waitMs = Math.min(readinessSweepMs, waitMs * 2)) {
       if (spawnError) throw new Error(`Render app could not start: ${spawnError.message}`);
       if (child.exitCode !== null || child.signalCode !== null)
         throw new Error(`Render app exited before it was ready (${child.signalCode ?? child.exitCode})`);
-      const status = await startupStatus(appPort, deadline);
-      if (typeof status === "number" && status < 500) break;
-      const lastFailure = status instanceof Error ? status : new Error(`HTTP ${status}`);
-      const remaining = deadline - Date.now();
-      if (remaining <= waitMs) {
-        if (remaining > 0) await delay(remaining);
-        throw new Error(
-          `Render app did not become ready within ${effectiveStartupTimeoutMs}ms (${lastFailure.message})`,
-          { cause: lastFailure },
-        );
+      const status = await startupStatus(appPort, Math.min(probeMs, deadline - Date.now()));
+      if (typeof status === "number" && status < 500) {
+        ready = !stopping;
+        break;
       }
-      await delay(waitMs);
+      if (status?.name === "AbortError") probeMs *= 2;
+      const remaining = deadline - Date.now();
+      if (!lastFailure || remaining > 0 || typeof status === "number")
+        lastFailure = status instanceof Error ? status : new Error(`HTTP ${status}`);
+      if (remaining > 0) await delay(Math.min(waitMs, Math.max(1, Math.floor(remaining / 2))));
     }
-    ready = !stopping;
+    if (!ready)
+      throw new Error(
+        `Render app did not become ready within ${effectiveStartupTimeoutMs}ms (${lastFailure?.message ?? "startup deadline expired"})`,
+        { cause: lastFailure },
+      );
   } catch (error) {
     await stop("SIGTERM").catch((stopError) => reportError("stop failed candidate", stopError));
     throw error;
@@ -296,11 +300,12 @@ export async function runRenderApp({
   let gatewayReady = false;
   let stopping = false;
   let reloading = false;
+  const isReady = () => Boolean(gatewayReady && !stopping && active?.isReady());
   const server = createRenderAppGateway(() => ({
     token: active?.token ?? "",
     readinessNonce: active?.readinessNonce ?? "",
     appPort: active?.appPort ?? appPortA,
-    isReady: () => Boolean(gatewayReady && !stopping && active?.isReady()),
+    isReady,
   }));
   const sockets = new Set();
   server.on("connection", (socket) => {
@@ -337,8 +342,7 @@ export async function runRenderApp({
     await rm(sockPath, { force: true });
     control = createServer(async (req, res) => {
       if (req.method === "GET" && req.url === "/ready") {
-        const ready = gatewayReady && !stopping && active?.isReady();
-        res.writeHead(ready ? 200 : 503).end(ready ? active.readinessNonce : "");
+        res.end(isReady() ? active.readinessNonce : "unready");
         return;
       }
       if (req.method !== "POST" || req.url !== "/reload") {

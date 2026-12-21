@@ -267,8 +267,13 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
           "Render app ingress and local probe failed",
           { cause: error },
         );
-      if (local.stdout.trim() !== nonce) {
-        reportFailure("Replace out-of-sync Render app revision", error, app.id);
+      const revision = local.stdout.trim();
+      if (revision !== nonce) {
+        reportFailure(
+          revision === "unready" ? "Replace unready Render app" : "Replace out-of-sync Render app revision",
+          error,
+          app.id,
+        );
         return null;
       }
       throw error;

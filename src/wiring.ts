@@ -25,11 +25,7 @@ import { slackApprovalCard, slackApprovalCardRoute } from "./slack/approval-card
 import { createApprovalStore } from "./surfaces/approval-store.ts";
 import { createApprovalContinuation, createExpiredApprovalWake } from "./triggers/approval-continuation.ts";
 import { createRenderDeployProvider, type StoredRenderDeploy } from "./deploy/render-deploy-provider.ts";
-import {
-  checkRenderAppUpgrade,
-  createRenderDeployArtifacts,
-  type StoredRenderDeployCredential,
-} from "./deploy/render-deploy-artifacts.ts";
+import { createRenderDeployArtifacts, type StoredRenderDeployCredential } from "./deploy/render-deploy-artifacts.ts";
 import { createVaultSecretStores } from "./credentials/vault-secret-store.ts";
 import { createEncryptedSecretStore, type SecretStoreFactory } from "./credentials/secret-store.ts";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
@@ -1408,12 +1404,8 @@ export function buildApp(
       reportFailure(context, e);
       throw e;
     };
-  const deployContext = () => ({ tenant: ambientTenant(), orgScope: scopeId("org", config.orgId) });
   const stopTenantLoad = onTenantLoad(() =>
     Promise.all([
-      config.deployProvider === "render"
-        ? checkRenderAppUpgrade(pgArtifactMap.pool, deployContext().tenant)
-        : undefined,
       configStore.hydrate?.().catch(reported("tenant load: hydrate configuration")),
       refreshModels().catch(reported("tenant load: hydrate models")),
       identity.refresh().catch(reported("tenant load: hydrate identity")),
@@ -1749,7 +1741,8 @@ export function buildApp(
     deployGitSecret && deployGitBase
       ? {
           appEnv: async (publishedApp: PublishedApp): Promise<Record<string, string>> => {
-            const { tenant, orgScope } = deployContext();
+            const orgScope = scopeId("org", config.orgId);
+            const tenant = ambientTenant();
             const credentials = appCredentialSlugs(
               await serviceCreds.listServiceCredentials(orgScope),
               await appCredentialGrants(publishedApp, {

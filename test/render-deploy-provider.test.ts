@@ -14,8 +14,6 @@ import { createSdkRenderClient, type RenderClient } from "../src/sandbox/render-
 import { parseTar } from "../src/sandbox/tar.ts";
 import { createFakeRender, fakeApp, serveFakeRenderApi } from "./support/fake-render.ts";
 import { createPostgresMap } from "../src/persistence/durable-map.ts";
-import { ambientTenant } from "../src/tenants/context.ts";
-import { checkRenderAppUpgrade } from "../src/deploy/render-deploy-artifacts.ts";
 import { testDatabaseUrl, testPgPool } from "./support/test-database.ts";
 
 test("Render deploys published apps in sandboxes with shared /data filesystems and retains live routes across failures", async (t) => {
@@ -177,12 +175,6 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
     env: { APP_VALUE: "retained" },
   };
   const app = fakeApp([v1]);
-  const legacy = { deploymentId: app.id, token: "legacy", suspended: false, serviceId: "srv-old" };
-  await store.put(app.id, legacy);
-  await assert.rejects(checkRenderAppUpgrade(pg, ambientTenant()), /render-migrate-apps/);
-  assert.deepEqual(await store.get(app.id), legacy);
-  await store.delete(app.id);
-  await checkRenderAppUpgrade(pg, ambientTenant());
   denySharedFilesystems = true;
   await assert.rejects(provider.apply(app, v1), /Sandboxes and Shared Filesystems read\/write permissions/);
   denySharedFilesystems = false;
