@@ -28,6 +28,37 @@ const get = (base: string, path: string, headers: Record<string, string> = ALICE
 const getJson = async (base: string, path: string, headers: Record<string, string> = ALICE): Promise<any> =>
   (await get(base, path, headers)).json();
 
+test("audit resource search resumes past empty pages and splits timestamp ties without dropping matches", async () => {
+  const s = start();
+  try {
+    const scopeLabel = personalScope("alice");
+    const event = { at: Date.now() + 60000, principalId: "alice", action: "read", resource: "a%_", scopeLabel };
+    s.built.auditLog.recordMany!(testTenant, [
+      event,
+      { ...event, resource: "b%_" },
+      ...Array.from({ length: 2000 }, () => ({ ...event, resource: "abc" })),
+      { ...event, action: "write" },
+      { ...event, scopeLabel: personalScope("bob") },
+    ]);
+    const path = `/v1/admin/audit?scope=${scopeLabel}&action=read&resource=%25_&limit=1`;
+    const empty = await getJson(s.base, path);
+    assert.deepEqual(empty.events, []);
+    assert.ok(empty.nextCursor);
+    const next = (cursor: string) => getJson(s.base, `${path}&cursor=${encodeURIComponent(cursor)}`);
+    const first = await next(empty.nextCursor);
+    assert.equal(first.events[0].resource, "b%_");
+    assert.ok(first.nextCursor);
+    const last = await next(first.nextCursor);
+    assert.equal(last.events[0].resource, "a%_");
+    assert.equal(last.nextCursor, undefined);
+    assert.equal((await get(s.base, `${path}&cursor=bad`)).status, 400);
+    const changed = `${path.replace("action=read", "action=write")}&cursor=${encodeURIComponent(first.nextCursor)}`;
+    assert.equal((await get(s.base, changed)).status, 400);
+  } finally {
+    await s.close();
+  }
+});
+
 test("an org admin sees conversations, transcripts, and files top-down", async () => {
   const s = start();
   try {

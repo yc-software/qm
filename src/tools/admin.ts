@@ -107,12 +107,18 @@ export const adminOperations = {
     ...scopedId,
     value: object,
   }),
-  audit: operation("Read audit events.", "GET", "/audit", {
-    ...scope,
-    auditAction: optionalString,
-    resource: optionalString,
-    limit,
-  }),
+  audit: operation(
+    "Read audit events. For resource searches, pass nextCursor as cursor even after an empty page.",
+    "GET",
+    "/audit",
+    {
+      ...scope,
+      auditAction: optionalString,
+      resource: optionalString,
+      cursor: optionalString,
+      limit,
+    },
+  ),
   errors: operation("Read errors.", "GET", "/errors", {
     ...scope,
     sessionId: optionalString,

@@ -1,9 +1,11 @@
+import { hash } from "node:crypto";
 import { createPgPool } from "../persistence/pg-pool.ts";
 import type { ScopeId } from "../types.ts";
 import type { AuditEvent, AuditLog } from "../audit/audit-log.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { reportFailureAs } from "../util/errors.ts";
 import { likeContains } from "../persistence/like.ts";
+import { decryptSecret, deriveConnectorKey, encryptSecret } from "../connectors/connector-client-store.ts";
 
 function rowToEvent(r: Record<string, unknown>): AuditEvent {
   return {
@@ -21,7 +23,9 @@ function rowToEvent(r: Record<string, unknown>): AuditEvent {
 const COLS = "at, principal_id, action, resource, scope_label, status, detail, impersonated_by";
 const MAX = 50000;
 
-export function createPostgresAuditLog(connectionString: string): AuditLog {
+export const AUDIT_FILTERED_LIMIT = 2000;
+
+export function createPostgresAuditLog(connectionString: string, cursorSecret?: string) {
   const pg = createPgPool(connectionString);
 
   const pendingWrites = new Set<Promise<void>>();
@@ -126,5 +130,41 @@ export function createPostgresAuditLog(connectionString: string): AuditLog {
       return rows.map(rowToEvent);
     },
   };
-  return log;
+  async function resourcePage(
+    tenant: Tenant,
+    resource: string,
+    { scopeLabel, action, limit }: { scopeLabel?: ScopeId; action?: string; limit: number },
+    cursor: string | null,
+  ) {
+    if (!cursorSecret) throw new Error("Missing audit cursor key");
+    const query = hash("sha256", JSON.stringify([tenant.id, scopeLabel, action, resource]));
+    const key = deriveConnectorKey(cursorSecret, `audit-cursor:${query}`);
+    let before: string[] = [];
+    if (cursor !== null) {
+      if (!cursor.startsWith("v2:")) return null;
+      try {
+        before = decryptSecret(cursor, key).split("~");
+      } catch {
+        return null;
+      }
+    }
+    await Promise.allSettled(pendingWrites);
+    const rows = await pg.forTenant(tenant).q(
+      `SELECT * FROM (
+         SELECT id, ${COLS}, row_number() OVER (ORDER BY at DESC, id DESC) AS pos
+         FROM audit_log WHERE tenant_id = $1 AND ($2::text IS NULL OR scope_label = $2)
+           AND ($3::bigint IS NULL OR (at, id) <= ($3, $4))
+         ORDER BY at DESC, id DESC LIMIT $5
+       ) page WHERE pos = $5 OR (($6::text IS NULL OR action = $6) AND strpos(resource, $7) > 0)
+       ORDER BY at DESC, id DESC LIMIT $8`,
+      [tenant.id, scopeLabel, before[0], before[1], AUDIT_FILTERED_LIMIT + 1, action, resource, limit + 1],
+    );
+    const next = rows.at(-1);
+    const more = next && (rows.length > limit || Number(next.pos) > AUDIT_FILTERED_LIMIT);
+    return {
+      events: (more ? rows.slice(0, -1) : rows).map(rowToEvent),
+      nextCursor: more ? encryptSecret(`${next.at}~${next.id}`, key) : undefined,
+    };
+  }
+  return { ...log, resourcePage };
 }

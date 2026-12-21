@@ -218,6 +218,10 @@ GET /v1/admin/retention
 GET /v1/admin/users            → roster + admin status (org-wide)
 ```
 
+Audit accepts `action` (exact, `auditAction` on the tool) and `resource` (literal substring).
+With `resource`, each call searches up to 2,000 events in scope. An empty page can have older
+matches. Keep the same filters and pass `nextCursor` as `cursor` until it is absent or you have enough.
+
 Users lists the `users` table, the people and apps QM has met: someone joins on their own first
 message (not a non-person actor; a Slack id is recorded as the person the directory maps it to),
 when invited as a teammate, or when made an admin. Each row has a generated `userId`; `principalId`
