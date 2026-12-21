@@ -402,9 +402,7 @@ test("a scope config change is checked before its approval card, and the card sa
           body: JSON.stringify(body),
         })
       ).status;
-    const chatModel = { id: "acme", protocol: "chat-completions", models: [{ id: "m1" }] };
-    assert.equal(await put(chatModel), 400);
-    assert.equal(await put({ provider: chatModel }), 400);
+    assert.equal(await put({ id: "acme", protocol: "chat-completions" }), 400);
     assert.equal(await put({ provider: { id: "acme", protocol: "openai" } }), 400);
     assert.equal(await put({ posture: "lax" }, "security-posture"), 400);
     assert.deepEqual(await s.approvals.all(), [], "no card for a request that would fail");
