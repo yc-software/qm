@@ -147,8 +147,7 @@ import { securityScreenPayloads, UNSCREENED_REASON, unscreenedNotice } from "../
 import { commandApprovalId, flaggedInputGrant, inputApprovalId } from "./approval-id.ts";
 import {
   applyTurnApprovals,
-  approvedCallsOnEarlierAttempt,
-  declineWakesSubagent,
+  decisionDelivery,
   approvalGrantsOf,
   approvalView,
   createApprovalDecisions,
@@ -821,20 +820,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const nameOf = (id: string): string | undefined => knownNames.get(personKey(id));
       const approvalSession = input.approval ? storedSession : null;
       const approvalRecord = input.approval ? await pending.get(input.approval.requestId) : undefined;
-      const earlierApprovals =
-        storedSession && input.runId && (input.attempt ?? 1) > 1
-          ? approvedCallsOnEarlierAttempt(
-              await deps.sessions.getItems(storedSession.id, { turnId: input.runId }),
-              actor.id,
-            )
-          : null;
-      const declineWakes = declineWakesSubagent(
-        input.approval,
-        storedSession,
+      const { earlierApprovals, declineWakes, endsOnDecline } = await decisionDelivery(deps.sessions, {
+        input,
+        session: storedSession,
+        actorId: actor.id,
         personSpoke,
-        approvalRecord,
-        earlierApprovals,
-      );
+        record: approvalRecord,
+      });
       const approvalReplaysFlaggedRequest =
         !!approvalRecord?.request &&
         canonicalJson(screenedFields(approvalRecord.request)) === canonicalJson(screenedFields(input));
@@ -857,7 +849,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           : undefined;
       const replaysInbound = (approvalReplaysOwnRequest && approvalRecord?.kind === "input") || !!heldInputAllowedBy;
       const releasedAttachments = approvalReplaysOwnRequest ? approvalRecord?.classifiedAttachments : undefined;
-      const endsOnDecline = input.approval?.approved === false && !declineWakes;
       const screenInbound = securityPolicy.screening !== "off" && !replaysInbound && !endsOnDecline;
       const screenSession: { id?: string } = {};
       const pendingScreenRequests: TurnLlmRequestRecord[] = [];

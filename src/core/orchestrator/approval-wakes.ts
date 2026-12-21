@@ -1,13 +1,9 @@
 import type { ApprovedToolCall } from "../../agent/agent.ts";
 import { APPROVAL_SURFACE } from "../../surfaces/approval-cards.ts";
-import { headSlice } from "../../util/text.ts";
-import { buildEventWakeEnvelope } from "../../wake/wake-envelope.ts";
+import { ACT_ON_CONVERSATION_NOW, buildEventWakeEnvelope, NOT_AN_ORDER } from "../../wake/wake-envelope.ts";
 
 export const approverName = (actor: { displayName?: string }): string =>
   actor.displayName?.trim() || "The requesting human";
-
-const ACT_ON_CONVERSATION_NOW =
-  "Act on the conversation as it stands now: if anyone has since told you to stop, hold or change course, follow that.";
 
 function ranCallsSaid(
   calls: readonly ApprovedToolCall[],
@@ -30,7 +26,7 @@ function ranCallsSaid(
 function allowedSaid(operations: readonly string[], approver: string): { why: string; make: string } {
   const one = operations.length < 2;
   return {
-    why: `${approver} approved ${one ? "the pending operation" : `${operations.length} pending operations`}, which ${one ? "has" : "have"} not run: ${operations.map((op) => headSlice(op, 2_000)).join("; ")}\nThe approval covers making ${one ? "it" : "them"} now.`,
+    why: `${approver} approved ${one ? "the pending operation" : `${operations.length} pending operations`}, which ${one ? "has" : "have"} not run: ${operations.join("; ")}\nThe approval covers making ${one ? "it" : "them"} now.`,
     make: `make ${one ? "it" : "them"} now, exactly as approved, without asking for the same approval again`,
   };
 }
@@ -50,9 +46,7 @@ export function approvedWake(
     at: new Date(),
     why: [ran?.why, allowed?.why].filter(Boolean).join(" "),
     instructions: [
-      allowed
-        ? "This is a notification, not an order to redo the earlier request."
-        : "This is a notification, not an order to resume or repeat anything.",
+      allowed ? "This is a notification, not an order to redo the earlier request." : NOT_AN_ORDER,
       ran?.dont,
       ACT_ON_CONVERSATION_NOW,
       `Otherwise ${otherwise}. All other permission and screening checks remain in force.`,

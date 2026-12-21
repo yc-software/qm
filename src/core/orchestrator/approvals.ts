@@ -104,6 +104,25 @@ export function declineWakesSubagent(
   return record ? heldCallSummary(record) !== undefined : earlier?.declined.has(approval.requestId) === true;
 }
 
+export async function decisionDelivery(
+  sessions: Pick<SessionStore, "getItems">,
+  turn: {
+    input: Pick<OrchestratorInput, "approval" | "runId" | "attempt">;
+    session: Session | null | undefined;
+    actorId: string;
+    personSpoke: boolean;
+    record: PendingApprovalRecord | null | undefined;
+  },
+): Promise<{ earlierApprovals: EarlierApprovals | null; declineWakes: boolean; endsOnDecline: boolean }> {
+  const { input, session } = turn;
+  const earlierApprovals =
+    session && input.runId && (input.attempt ?? 1) > 1
+      ? approvedCallsOnEarlierAttempt(await sessions.getItems(session.id, { turnId: input.runId }), turn.actorId)
+      : null;
+  const declineWakes = declineWakesSubagent(input.approval, session, turn.personSpoke, turn.record, earlierApprovals);
+  return { earlierApprovals, declineWakes, endsOnDecline: input.approval?.approved === false && !declineWakes };
+}
+
 export const APPROVAL_DECISION_SIGNAL_TEXT = "[approval decision]";
 
 export function executesOnApprove(record: Pick<PendingApprovalRecord, "call">): { executesOnApprove?: true } {
