@@ -63,7 +63,7 @@ test("addVersionFromCommit registers a pushed commit as a new version inheriting
     env: { FOO: "bar" },
     files: [{ path: "server.js", data: "1" }],
   });
-  await s.setAppliedVersion(d.id, 1);
+  await s.markRunning(d.id, 1, { host: "127.0.0.1", port: 1 });
   const v1commit = (await s.versionOf(d.id, 1))!.commit!;
 
   const work = mkdtempSync(join(tmpdir(), "from-commit-work-"));
@@ -159,10 +159,10 @@ test("setDisplayName sets the free-form label and clearing leaves no undefined n
     name: "slug",
   });
   assert.equal((await s.get(d.id))!.displayName, undefined, "no display label until one is set");
-  await s.setDisplayName(d.id, "My Cool App");
+  await s.patch(d.id, { displayName: "My Cool App" });
   assert.equal((await s.get(d.id))!.displayName, "My Cool App");
   assert.equal((await s.get(d.id))!.name, "slug", "the URL slug is independent of the display label");
-  await s.setDisplayName(d.id, undefined);
+  await s.patch(d.id, { displayName: undefined });
   assert.equal("displayName" in (await s.get(d.id))!, false, "clearing removes the key (falls back to name/id)");
 });
 
@@ -261,7 +261,7 @@ test("deploy versions carry git commits for app files and rollback moves the cur
     null,
     "the hosted current ref is not moved before a version is applied",
   );
-  await s2.setAppliedVersion(d.id, 2);
+  await s2.markRunning(d.id, 2, { host: "127.0.0.1", port: 1 });
   assert.equal(await s2.refOf(d.id, deployCurrentGitRef), v2.commit);
   assert.ok(existsSync(await s2.repoUrl(d.id)), "a real bare git repo backs the app");
 
@@ -291,7 +291,7 @@ test("deploy versions carry git commits for app files and rollback moves the cur
     v2.commit,
     "selecting a rollback target does not move the hosted current ref before apply",
   );
-  await s2.setAppliedVersion(d.id, 1);
+  await s2.markRunning(d.id, 1, { host: "127.0.0.1", port: 1 });
   assert.equal(
     await s2.refOf(d.id, deployCurrentGitRef),
     v1.commit,
@@ -427,7 +427,7 @@ test("deploy git repos restore from the durable archive into a fresh repo root",
     git: { repoRoot: mkdtempSync(join(tmpdir(), "deploy-git-b-")), archiveStore },
   });
   const v2 = (await s2.versionOf(d.id, 2))!;
-  await s2.setAppliedVersion(d.id, 2);
+  await s2.markRunning(d.id, 2, { host: "127.0.0.1", port: 1 });
   assert.equal(
     await s2.refOf(d.id, deployCurrentGitRef),
     v2.commit,
@@ -443,7 +443,7 @@ test("deploy git repos restore from the durable archive into a fresh repo root",
   );
 
   await s2.setCurrentVersion(d.id, 1);
-  await s2.setAppliedVersion(d.id, 1);
+  await s2.markRunning(d.id, 1, { host: "127.0.0.1", port: 1 });
   const s3 = createDeployStore({
     ...backing,
     git: { repoRoot: mkdtempSync(join(tmpdir(), "deploy-git-c-")), archiveStore },
