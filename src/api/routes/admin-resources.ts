@@ -35,8 +35,7 @@ import {
   type PublicServiceCredential,
   type ServiceCredentialInput,
 } from "../../credentials/keychain.ts";
-import { policyView } from "../../surface-cache/channel-policy-store.ts";
-import { channelContainer, writeAmbientPolicy } from "./context-policy.ts";
+import { parseTriggerBots, policyView } from "../../surface-cache/channel-policy-store.ts";
 import { PROVIDERS, type ConsentMode } from "../../connectors/oauth.ts";
 import { encodeRef, serviceCredRef } from "../../acl/resource-ref.ts";
 import { audit, orgScope } from "./shared.ts";
@@ -128,7 +127,13 @@ function clearableInt(
   return Number.isInteger(value) && value >= min && value <= max ? { value } : { error };
 }
 
+const MAX_ORDERS_CHARS = 20_000;
 const MAX_SOUL_CHARS = 100_000;
+
+function channelContainer(scope: string): string | undefined {
+  const { kind, ref } = parseScopeId(scope);
+  return ref && (kind === "channel" || kind === "group") ? ref : undefined;
+}
 
 export const PURPOSE_RUNTIME_RESOURCES: readonly {
   id: string;
@@ -267,10 +272,39 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       return policyView(p, seen);
     },
     apply: async (ctx, actor, scope) => {
+      const deps = ctx.deps;
       const ref = channelContainer(scope);
       if (!ref) return { error: "ambient policy applies to channel and group scopes only" };
-      const written = await writeAmbientPolicy(ctx, scope, ref, actor.id);
-      return "error" in written ? written : { ok: true };
+      const b = (ctx.body ?? {}) as {
+        orders?: unknown;
+        bots?: unknown;
+        ambientEnabled?: unknown;
+        baseUpdatedAt?: unknown;
+      };
+      if (typeof b.orders !== "string") return { error: "ambient-policy requires { orders: string }" };
+      if (b.orders.length > MAX_ORDERS_CHARS)
+        return {
+          error: `standing order is capped at ${MAX_ORDERS_CHARS} characters — it is rendered into every ambient judgment`,
+        };
+      const parsed = parseTriggerBots(b.bots);
+      if ("error" in parsed) return { error: parsed.error };
+      if (b.ambientEnabled !== undefined && b.ambientEnabled !== null && typeof b.ambientEnabled !== "boolean")
+        return { error: "ambientEnabled must be a boolean or null (null = default rule)" };
+      const current = await deps.channelPolicy.get(ref);
+      if (typeof b.baseUpdatedAt === "number" && (current?.updatedAt ?? 0) !== b.baseUpdatedAt) {
+        return {
+          error: "this channel's policy changed since you loaded it — reload and re-apply your edit",
+          code: "conflict",
+          status: 409,
+        };
+      }
+      await deps.channelPolicy.set(ref, b.orders, {
+        setBy: actor.id,
+        bots: parsed.bots,
+        ambientEnabled: b.ambientEnabled as boolean | null | undefined,
+      });
+      audit(ctx, { principalId: actor.id, action: "surface.policy.set", resource: ref, scopeLabel: scope });
+      return { ok: true };
     },
   },
   {
