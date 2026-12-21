@@ -825,7 +825,7 @@ export const composioRoutes: ReadonlyArray<Route<ApiCtx>> = [
     auth: "source",
     handle: (ctx) => slackReply(ctx, true),
   },
-  { method: "GET", path: "/v1/composio/slack", browser: true, actor: "person", auth: "either", handle: slackStatus },
+  { method: "GET", path: "/v1/composio/slack", browser: "self", actor: "person", auth: "either", handle: slackStatus },
   {
     method: "POST",
     path: "/v1/composio/slack/complete",
@@ -837,12 +837,12 @@ export const composioRoutes: ReadonlyArray<Route<ApiCtx>> = [
   {
     method: "GET",
     path: "/v1/composio/connections",
-    browser: true,
+    browser: "self",
     actor: "person",
     auth: "either",
     handle: connections,
   },
-  { method: "GET", path: "/v1/composio/toolkits", browser: true, actor: "person", auth: "either", handle: catalog },
+  { method: "GET", path: "/v1/composio/toolkits", browser: "self", actor: "person", auth: "either", handle: catalog },
   {
     method: "POST",
     path: "/v1/composio/disconnect",

@@ -5,6 +5,7 @@ import type { App } from "../src/api/app.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
 import type { AdminService } from "../src/admin/admin-service.ts";
 import { createServer } from "../src/api/server.ts";
+import { API_ALIASES } from "../src/api/browser-session.ts";
 import { apiRoutes } from "../src/api/routes/index.ts";
 import { sendJson } from "../src/api/http.ts";
 import type { ApiCtx, Route } from "../src/api/routes/route.ts";
@@ -221,6 +222,31 @@ test("apps-only sign-ins are refused", async () => {
     });
     assert.equal(appOnly.status, 403);
     assert.equal((await errorOf(appOnly)).error, "app_only_session");
+  });
+});
+
+test("impersonation refuses browser writes and inbox setup or connected reads before dispatch", async () => {
+  await withServer(async (base) => {
+    const cookie = `${sessionCookie({ sub: "admin-alice" })}; ${impersonationCookie("admin-alice", "carol")}`;
+    const writes = [...API_ALIASES.keys()].filter((key) => !key.startsWith("GET "));
+    for (const alias of [
+      ...writes,
+      "GET /api/inbox",
+      "GET /api/inbox/sent",
+      "GET /api/inbox/sent/example",
+      "GET /api/loops/example/items/example/image",
+      "GET /api/composio/slack",
+      "GET /api/composio/toolkits",
+      "GET /api/composio/connections",
+    ]) {
+      const [method, path] = alias.split(" ") as [string, string];
+      const res = await fetch(base + path, { method, headers: { cookie, origin: ORIGIN } });
+      assert.deepEqual(
+        [res.status, await errorOf(res)],
+        [403, { error: "forbidden", message: "Unavailable while impersonating." }],
+        alias,
+      );
+    }
   });
 });
 

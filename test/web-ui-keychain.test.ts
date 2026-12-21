@@ -63,6 +63,7 @@ test("a signed-in person adds, lists and removes only their own keychain entries
   const refusal = [403, { error: "forbidden", message: "Unavailable while impersonating." }];
   const routes = {
     POST: [
+      "/v1/keychain/drops",
       "/v1/connectors/oauth/revoke",
       "/v1/keychain/grants/missing/revoke",
       "/v1/personas/missing/credentials",
@@ -89,7 +90,7 @@ test("a signed-in person adds, lists and removes only their own keychain entries
   assert.equal((await fetch(`${base}/api/keychain/grants/missing/revoke`, as(alice, "POST", {}))).status, 404);
 });
 
-test("persona deletes, attaches and detaches are audited with the grants they revoke, and impersonation is named", async (t) => {
+test("persona deletes, attaches and detaches are audited with the grants they revoke", async (t) => {
   const { base, built } = await core(t);
   const alice = browserSessionCookie("alice");
   const created = await fetch(`${base}/api/personas`, as(alice, "POST", { name: "Ada" }));
@@ -116,11 +117,7 @@ test("persona deletes, attaches and detaches are audited with the grants they re
   assert.equal((await fetch(`${base}/api/personas/${id}`, as(alice, "DELETE", {}))).status, 500);
   failing.mock.restore();
   assert.equal((await fetch(`${base}/api/personas/${id}`, as(alice, "DELETE", {}))).status, 200);
-  const impersonating = `${browserSessionCookie("admin-alice")}; ${browserImpersonationCookie("admin-alice", "alice")}`;
-  const drop = await fetch(
-    `${base}/api/keychain/drops`,
-    as(impersonating, "POST", { service: "stripe", purpose: "x" }),
-  );
+  const drop = await fetch(`${base}/api/keychain/drops`, as(alice, "POST", { service: "stripe", purpose: "x" }));
   assert.equal(drop.status, 200);
   const rows = async (filter: { scopeLabel: ScopeId }) =>
     (await built.auditLog.tail(testTenant, { limit: 20, ...filter }))
@@ -146,6 +143,6 @@ test("persona deletes, attaches and detaches are audited with the grants they re
   const { events } = (await audit.json()) as { events: { principalId: string; impersonatedBy?: string }[] };
   assert.deepEqual(
     events.map((e) => [e.principalId, e.impersonatedBy]),
-    [["alice", "admin-alice"]],
+    [["alice", undefined]],
   );
 });
