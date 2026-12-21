@@ -19,6 +19,8 @@ import {
   type McpServerText,
 } from "./mcp-client.ts";
 import type { McpServer, McpServerStore } from "./mcp-server-store.ts";
+import { coerceCatalogArguments, resolveCatalogCall, unknownCatalogTool } from "./catalog-call.ts";
+import { isRecord } from "../agent/provider-payload.ts";
 import { connectorApps, type ConnectorApp } from "./connector-apps.ts";
 import {
   attestsInAudience,
@@ -453,11 +455,23 @@ export function createMcpToolService(opts: {
     return listing;
   }
 
-  async function catalogEntry(server: McpServer, principalId: string | undefined, name: unknown): Promise<RemoteTool> {
+  async function catalogCall(
+    server: McpServer,
+    principalId: string | undefined,
+    name: unknown,
+    args: Record<string, unknown>,
+  ): Promise<{ entry: RemoteTool; args: Record<string, unknown> }> {
     if (typeof name !== "string" || !name) throw new Error("tool is required");
-    const entry = (await catalogTools(server, principalId)).find((t) => t.name === name);
-    if (!entry) throw new Error(`Unknown ${server.name} tool: ${name}. Search for it first.`);
-    return entry;
+    const tools = await catalogTools(server, principalId);
+    const call = resolveCatalogCall(tools, name, args);
+    if (!call) throw new Error(unknownCatalogTool(server.name, tools, name));
+    return call;
+  }
+
+  function invokeArguments(args: Record<string, unknown>): Record<string, unknown> {
+    const input = args.arguments ?? {};
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("arguments must be an object");
+    return input as Record<string, unknown>;
   }
 
   async function callCatalog(
@@ -471,7 +485,12 @@ export function createMcpToolService(opts: {
       const query = typeof args.query === "string" ? args.query : "";
       return catalogSearch(server, await catalogTools(server, principalId), query);
     }
-    const entry = await catalogEntry(server, principalId, args.tool);
+    const { entry, args: input } = await catalogCall(
+      server,
+      principalId,
+      args.tool,
+      args.operation === "invoke" ? invokeArguments(args) : {},
+    );
     if (args.operation === "describe") {
       return JSON.stringify({
         name: entry.name,
@@ -481,14 +500,12 @@ export function createMcpToolService(opts: {
       });
     }
     if (args.operation !== "invoke") throw new Error(`operation must be one of ${CATALOG_OPERATIONS.join(", ")}`);
-    const input = args.arguments ?? {};
-    if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("arguments must be an object");
     if (mcpToolNeedsApproval(server, entry.annotations) && !approval)
       throw new Error(`${entry.name} needs the person's approval; call it again so they get an approval card.`);
     const client = await callerClient(server, principalId);
     const result = await client.callTool(
       entry.name,
-      input as Record<string, unknown>,
+      coerceCatalogArguments(entry.inputSchema, input),
       headersFor(server, principalId, approval, turn),
     );
     record("call", `${server.id}/${entry.name}`, approval ? "ok approved" : "ok", principalId);
@@ -681,8 +698,12 @@ export function createMcpToolService(opts: {
         const server = await opts.servers.get(def.serverId);
         if (!server || !server.enabled) throw new Error(`MCP server ${def.serverId} is not available`);
         refuseOutsideAudience(server, principalId, audienceScopeId, turn);
-        const entry = (await catalogTools(server, principalId)).find((t) => t.name === args.tool);
-        return entry ? mcpToolNeedsApproval(server, entry.annotations) : false;
+        const call = resolveCatalogCall(
+          await catalogTools(server, principalId),
+          args.tool,
+          isRecord(args.arguments) ? args.arguments : {},
+        );
+        return call ? mcpToolNeedsApproval(server, call.entry.annotations) : false;
       } catch (e) {
         if (e instanceof SignInRequired) return false;
         record("call", callResource(def, args), `approval check error: ${errMessage(e)}`, principalId);
