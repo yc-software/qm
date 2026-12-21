@@ -10,7 +10,7 @@ import {
 import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
-import { credentialHandle } from "../src/credentials/keychain.ts";
+import { credentialHandle, grantedFilesKey } from "../src/credentials/keychain.ts";
 import { sessionVisibleTo } from "../src/sessions/session-rows.ts";
 import { encodeRef, serviceCredRef } from "../src/acl/resource-ref.ts";
 import "./support/auto-fake-sprites.ts";
@@ -813,7 +813,7 @@ test("shared conversations run named credentials on the turn's scratch computer 
     return writeFileBytes(handle, path, bytes);
   };
   assert.equal(await b.turn(`!run python3 -c 'open("room-only.txt","w").write("room")'`, true), "(exit 0)");
-  const probe = `python3 -c 'import os,pathlib; p=pathlib.Path.home()/".custom-cli/auth"; print("|".join([str(os.getenv("NPM_TOKEN") == "npm_granted_U2"), p.read_text() if p.exists() else "absent", str(os.getenv("ORG_ENV_TOKEN") == "secret_org-env"), str(bool(os.getenv("AGENT_API_TOKEN"))), "room" if pathlib.Path("room-only.txt").exists() else "isolated"]))'`;
+  const probe = `python3 -c 'import os,pathlib; assert not (pathlib.Path.home()/".custom-cli/auth").exists(); p=pathlib.Path(os.environ["${grantedFilesKey(login.id)}"])/".custom-cli/auth"; print("|".join([str(os.getenv("NPM_TOKEN") == "npm_granted_U2"), p.read_text(), str(os.getenv("ORG_ENV_TOKEN") == "secret_org-env"), str(bool(os.getenv("AGENT_API_TOKEN"))), "room" if pathlib.Path("room-only.txt").exists() else "isolated"]))'`;
   const handles = [credentialHandle(granted), credentialHandle(login), "org-env"];
   const execute = (params: Record<string, unknown>, room = true, actor = "U1") =>
     b.turn(`!execute ${JSON.stringify(params)}`, room, actor);
@@ -890,9 +890,10 @@ for (const [where, room, actor] of [
       mode: "standing",
       purpose: "earlier job",
     });
+    const root = actor === "U1" ? "HOME" : grantedFilesKey(login.id);
     const out = await b.turn(
       `!execute ${JSON.stringify({
-        command: `python3 -c 'import pathlib; p=pathlib.Path.home()/".custom-cli/auth"; assert p.read_text()=="expired"; p.write_text("refreshed")'`,
+        command: `python3 -c 'import os,pathlib; p=pathlib.Path(os.environ["${root}"])/".custom-cli/auth"; assert p.read_text()=="expired"; p.write_text("refreshed")'`,
         credentials: [credentialHandle(login)],
       })}`,
       room,
