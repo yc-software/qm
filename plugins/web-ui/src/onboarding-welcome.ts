@@ -374,7 +374,7 @@ export class OnboardingWelcome extends LitElement {
           ${
             account.id
               ? html`<span class="connection-connected-actions"
-                  >${pending?.action === "retry" ? html`<button class="kc-text-action" type="button" aria-label=${`Check ${service.name} again`} ?disabled=${busy} @click=${() => this.recheckSwitch(pending.attempt)}>Check again</button>` : nothing}${connectionActions(
+                  >${pending && !reconnect ? html`<button class="kc-text-action" type="button" aria-label=${pending.action === "manual" ? `Verify restored ${service.name} access` : `Check ${service.name} again`} ?disabled=${busy} @click=${() => this.recheckSwitch(pending.attempt)}>${pending.action === "manual" ? "Verify restored access" : "Check again"}</button>` : nothing}${connectionActions(
                     service.name,
                     busy,
                     reconnect ? () => void this.authorize(service, account.id) : undefined,

@@ -298,8 +298,8 @@ struct NativeConnectedApps: View {
               detail: pending != nil && !reconnect ? pendingDetail : detail,
               needsAttention: pending != nil || reconnect
             ) {
-              if let retry = pending, retry.action == .retry {
-                Button("Check again") {
+              if let retry = pending, !reconnect {
+                Button(retry.action == .manual ? "Verify restored access" : "Check again") {
                   Task { await model.disconnect(account, replacementId: retry.replacement) }
                 }.primaryConnectionAction()
               } else if reconnect {
