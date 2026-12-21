@@ -1,7 +1,6 @@
 import type { IncomingHttpHeaders } from "node:http";
-import bolt from "@slack/bolt";
+import { isValidSlackRequest } from "@slack/bolt";
 
-const { isValidSlackRequest } = bolt;
 const MAX_SKEW_SECONDS = 5 * 60;
 
 export function validSlackSignature(secret: string, headers: IncomingHttpHeaders, body: string): boolean {
