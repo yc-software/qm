@@ -200,13 +200,13 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
   }
   const moved = existing && url !== existing.url;
   if (
-    existing?.credentialScope === "per-user" &&
-    credentialScope === "per-user" &&
-    (moved ||
-      credentialHost !== existing.credentialHost ||
-      credentialAccountType !== (existing.credentialAccountType ?? "default") ||
-      oauthAuthorizeUrl !== existing.oauthAuthorizeUrl ||
-      oauthTokenUrl !== existing.oauthTokenUrl)
+    (moved && credentialScope === "per-user") ||
+    (existing?.credentialScope === "per-user" &&
+      (moved ||
+        credentialHost !== existing.credentialHost ||
+        b.credentialAccountType !== existing.credentialAccountType ||
+        oauthAuthorizeUrl !== existing.oauthAuthorizeUrl ||
+        oauthTokenUrl !== existing.oauthTokenUrl))
   ) {
     return sendJson(ctx.res, 400, {
       error: "bad_request",

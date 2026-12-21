@@ -96,10 +96,14 @@ test("MCP admin validates and preserves credential scope, without returning secr
   assert.equal((await store.get("crm"))?.credentialHost, "accounts.example.com");
   assert.equal((await store.get("crm"))?.credentialAccountType, "personal");
   assert.equal((await store.get("crm"))?.bearerToken, "catalog-secret");
+  const move = { url: "https://other.example.com/mcp", bearerToken: "replacement" };
+  assert.equal((await put({ ...move, credentialScope: "shared" })).status, 400);
   assert.equal((await put({ credentialScope: "shared" })).status, 200);
   assert.equal((await store.get("crm"))?.credentialScope, "shared");
   assert.equal((await store.get("crm"))?.credentialHost, undefined);
   assert.equal((await store.get("crm"))?.credentialAccountType, undefined);
+  const member = { credentialScope: "per-user", credentialHost: "accounts.example.com" };
+  assert.equal((await put({ ...move, ...member })).status, 400);
   assert.equal((await put({ approval: "sometimes" })).status, 400);
   assert.equal((await put({ approval: "all" })).status, 200);
   assert.equal((await store.get("crm"))?.approval, "all");
@@ -158,6 +162,7 @@ test("MCP admin validates and preserves credential scope, without returning secr
       auth: "oauth-user",
       credentialScope: "per-user",
       credentialHost: "tools.example.com",
+      credentialAccountType: "default",
       clientId: "i",
       oauthAuthorizeUrl: "https://id.example.com/a",
       oauthTokenUrl: "https://id.example.com/t",
@@ -177,10 +182,8 @@ test("MCP admin validates and preserves credential scope, without returning secr
     assert.equal((await update(moved)).status, 400);
     if (seed.auth === "oauth-user") {
       for (const field of ["credentialHost", "oauthAuthorizeUrl", "oauthTokenUrl"]) {
-        assert.equal(
-          (await update({ [field]: field === "credentialHost" ? "new.example.com" : moved.url })).status,
-          400,
-        );
+        const value = field === "credentialHost" ? "new.example.com" : moved.url;
+        assert.equal((await update({ [field]: value })).status, 400);
       }
       assert.deepEqual(await store.get(seed.id), after);
     } else {
