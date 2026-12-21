@@ -19,11 +19,12 @@ export function matchesWorkspace(
 
 function personaBindingError(
   record: { personaWorkspace?: SlackWorkspace; teamId?: string; pending?: boolean },
-  workspace: SlackWorkspace | undefined,
+  workspace: SlackWorkspace | "unverified" | undefined,
 ): string | undefined {
   const binding = record.personaWorkspace;
   if (!binding) return "missing_workspace_binding";
   if (!workspace) return "workspace_not_configured";
+  if (workspace === "unverified") return "workspace_unverified";
   if (!record.pending && record.teamId !== binding.teamId) return "installation_team_mismatch";
   if (!matchesWorkspace(workspace, binding.teamId, binding.enterpriseId)) return "workspace_changed";
   return undefined;
@@ -76,7 +77,7 @@ export function createWorkspacePolicy(
     source?: SlackWorkspaceSource,
     snapshot?: StoredSlackInstallation | null,
     cachedOnly = false,
-  ): Promise<SlackWorkspace | undefined> => {
+  ): Promise<SlackWorkspace | "unverified" | undefined> => {
     const stored = snapshot === undefined ? await map.get(keyFor()) : snapshot;
     const base = isActiveConnected(stored) ? stored : null;
     const fallback = workspaceFallbackToken(!!stored, source?.envBotToken);
@@ -87,7 +88,7 @@ export function createWorkspacePolicy(
     if (cachedOnly) {
       if (cache.version === version && cache.ready) return cache.ready;
       void approvedWorkspace(source, stored).catch(swallowAs("slack: verify workspace after rotation", undefined));
-      return undefined;
+      return "unverified";
     }
     if (cache.version === version && cache.result) return cache.result;
     const result = resolve(base, fallback);
@@ -107,7 +108,8 @@ export function createWorkspacePolicy(
   return {
     async requireWorkspace(source?: SlackWorkspaceSource) {
       const workspace = await approvedWorkspace(source);
-      if (!workspace) throw new Error("Connect the organization's Slack workspace first.");
+      if (!workspace || workspace === "unverified")
+        throw new Error("Connect the organization's Slack workspace first.");
       return workspace;
     },
     async personaRecord(personaId: string, source?: SlackWorkspaceSource, purpose?: "status" | "event") {
@@ -119,13 +121,7 @@ export function createWorkspacePolicy(
         purpose === "status" || app?.personaWorkspace
           ? await approvedWorkspace(source, base ?? null, purpose === "event")
           : undefined;
-      const reason =
-        purpose === "event" &&
-        app?.personaWorkspace &&
-        !workspace &&
-        (isActiveConnected(base) || workspaceFallbackToken(!!base, source?.envBotToken))
-          ? "workspace_unverified"
-          : app && personaBindingError(app, workspace);
+      const reason = app && personaBindingError(app, workspace);
       return { record: reason ? null : app, reason, inactive: Boolean(reason), workspace };
     },
     async eligiblePersonas(source?: SlackWorkspaceSource) {
