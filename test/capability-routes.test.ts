@@ -19,6 +19,8 @@ import { join } from "node:path";
 import { type Core } from "../src/wiring.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
+import { loopRoutes } from "../src/api/routes/loops.ts";
+import { loopItemRoutes } from "../src/api/routes/loop-items.ts";
 import { createControlService } from "../src/api/control-service.ts";
 import { scopeId, personalScope } from "../src/types.ts";
 import { artifactPath } from "../src/files/file-artifact-store.ts";
@@ -528,6 +530,34 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     assert.notEqual(ok.status, 403);
   });
 
+  it("lets an administrator pause a loop without directing its work", async () => {
+    const owner = await capHeader(capFor("U1", undefined, { personAuthority: true }));
+    const admin = await capHeader(capFor("admin-alice", undefined, { personAuthority: true }));
+    const definition = { name: "Review", playbook: "Read", successCondition: "Reviewed" };
+    const created = await post("/v1/loops", definition, owner);
+    assert.equal(created.status, 200);
+    const path = `/v1/loops/${((await created.json()) as { loop: { id: string } }).loop.id}`;
+    assert.equal((await patch(path, { playbook: "Revise" }, admin)).status, 403);
+    assert.equal((await get(path, admin)).status, 403);
+    assert.equal((await patch(path, { state: "paused" }, admin)).status, 200);
+    assert.equal((await del(path, owner)).status, 200);
+  });
+
+  it("checks the internal audience before dispatching every capability-accessible loop route", async () => {
+    const headers = await capHeader(capFor("U1", undefined, { internalAudience: undefined }));
+    for (const route of [...loopRoutes, ...loopItemRoutes]) {
+      if (route.auth === "source") continue;
+      assert.ok("path" in route);
+      const { method, path } = route;
+      const response = await fetch(base + path, { method, headers });
+      assert.deepEqual(
+        [response.status, ((await response.json()) as { error: string }).error],
+        [403, "internal_audience_required"],
+        `${method} ${path}`,
+      );
+    }
+  });
+
   it("Strict capabilities can observe but cannot directly mutate the control plane", async () => {
     const scope = scopeId("personal", "U-strict");
     await built.config.setSecurityPosture(scope, "strict");
@@ -1026,8 +1056,10 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       assert.ok(((await (await call("GET", `/v1/${k}`)).json()) as any)[k].length >= 1);
     for (const p of [`/v1/shares/file/${cFile}`, `/v1/shares/cron/${cron.id}`])
       assert.equal((await call("GET", p)).status, 200);
+    assert.equal((await call("GET", "/v1/loops")).status, 200);
     await sync(["U1", "U2", "G-ROOM"]);
     for (const [m, p, s, b] of [
+      ["GET", "/v1/loops", 403],
       ["GET", "/v1/webhooks", 403],
       ["GET", "/v1/crons", 403],
       ["GET", `/v1/shares/file/${cFile}`, 404],

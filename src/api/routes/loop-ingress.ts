@@ -1,5 +1,5 @@
 import { sendJson, readRawBody } from "../http.ts";
-import { forInboxLoopsPeople, inboxPreviewEnabled, loadAdministrable, requireSignOff } from "./loops.ts";
+import { forInboxLoopsPeople, inboxPreviewEnabled, loadAdministrable, loadOwnedLoop, requireSignOff } from "./loops.ts";
 import { isObj } from "./shared.ts";
 import { withActor, type ApiCtx, type BaseCtx, type Route } from "./route.ts";
 import type { LoopIngress, IngressSetup } from "../../loops/ingress.ts";
@@ -25,7 +25,7 @@ async function list(ctx: ApiCtx) {
 }
 
 async function change(ctx: ApiCtx) {
-  const loaded = await loadAdministrable(ctx);
+  const loaded = await loadOwnedLoop(ctx);
   if (!loaded) return;
   if (!(await inboxPreviewEnabled(ctx.deps, loaded.acting.actorId)))
     return sendJson(ctx.res, 403, { error: "feature_disabled" });

@@ -5,20 +5,21 @@ import { isAccountType } from "../../connectors/oauth.ts";
 import { canonicalJson } from "../../../cli/src/canonical-json.ts";
 import { errMessage } from "../../util/errors.ts";
 import { publicFetch } from "../../util/network.ts";
-import { ownPrivateConversation } from "../../directory/person.ts";
-import { sendJson } from "../http.ts";
+import { refuseWithoutPerson, sendJson } from "../http.ts";
+import { carriesPersonAuthority } from "../artifact-share.ts";
 import { isObj } from "./shared.ts";
-import { withActor, type ApiCtx, type Route } from "./route.ts";
+import { withActor, withInternalAudience, type ApiCtx, type Route } from "./route.ts";
 import {
   requireLoopAuthority,
   loadAdministrable,
+  loadOwnedLoop,
+  readableItems,
   actingPrincipal,
   forInboxLoopsPeople,
   inboxPreviewEnabled,
   underLoopLifecycleLock,
   type LoopServiceDeps,
 } from "./loops.ts";
-import { parseScopeId } from "../../types.ts";
 import { isLedgerState, ledgerItemView, ledgerState, sortLedgerItems } from "../../loops/ledger-view.ts";
 import { loopItemId, type IngestEntryInput } from "../../loops/item-ledger.ts";
 import { LOOP_ITEM_PRIORITIES, removeFromGroup, settleGroup } from "../../loops/triage.ts";
@@ -94,17 +95,6 @@ function parseIngestEntry(loop: Loop, raw: unknown): IngestEntryInput | { error:
   };
 }
 
-function readableItems(ctx: ApiCtx, loop: Loop): boolean {
-  if (!ctx.capability || parseScopeId(loop.ownerScopeId).kind !== "personal") return true;
-  const { actorId, scopeId, audienceScopeId } = ctx.capability;
-  if (ownPrivateConversation(actorId, scopeId, audienceScopeId)) return true;
-  sendJson(ctx.res, 403, {
-    error: "forbidden",
-    message: "a personal loop's items are reachable only from its owner's own scope",
-  });
-  return false;
-}
-
 async function listItems(ctx: ApiCtx): Promise<void> {
   const loaded = await loadAdministrable(ctx);
   if (!loaded) return;
@@ -125,7 +115,7 @@ async function listItems(ctx: ApiCtx): Promise<void> {
 }
 
 async function ingestItems(ctx: ApiCtx): Promise<void> {
-  const loaded = await loadAdministrable(ctx);
+  const loaded = await loadOwnedLoop(ctx);
   if (!loaded) return;
   const { deps, loop } = loaded;
   if (!ctx.capability) {
@@ -159,7 +149,7 @@ async function loadItem(ctx: ApiCtx): Promise<{
   item: LoopItem;
   actorId: string;
 } | null> {
-  const loaded = await loadAdministrable(ctx);
+  const loaded = await loadOwnedLoop(ctx);
   if (!loaded) return null;
   if (!readableItems(ctx, loaded.loop)) return null;
   const item = await loaded.deps.items.get(ctx.params.itemId ?? "");
@@ -173,15 +163,6 @@ async function loadItem(ctx: ApiCtx): Promise<{
     item,
     actorId: loaded.acting.actorId,
   };
-}
-
-async function ownerInstructs(ctx: ApiCtx, loop: Loop, actorId: string): Promise<boolean> {
-  if (await ctx.app.samePerson(loop.owner, actorId)) return true;
-  sendJson(ctx.res, 403, {
-    error: "forbidden",
-    message: "a loop's agent works with its owner's authority, so only its owner can instruct it",
-  });
-  return false;
 }
 
 const IMAGE_MAX_BYTES = 8_000_000;
@@ -281,7 +262,8 @@ function proposalFrom(item: LoopItem, raw: unknown): LoopSourcePayload | null {
 async function actOnItem(ctx: ApiCtx): Promise<void> {
   const loaded = await loadItem(ctx);
   if (!loaded) return;
-  const { deps, loop } = loaded;
+  if (ctx.capability && !carriesPersonAuthority(ctx.capability)) return refuseWithoutPerson(ctx.res);
+  const { deps, loop, actorId } = loaded;
   let item = loaded.item;
   const body = isObj(ctx.body) ? ctx.body : {};
   const kind = typeof body.kind === "string" ? body.kind.trim() : "";
@@ -290,6 +272,12 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
   const args = isObj(body.args) ? body.args : {};
 
   const expectedAt = typeof args.expectedProposalAt === "number" ? args.expectedProposalAt : undefined;
+  const edit = (data: LoopSourcePayload) =>
+    deps.items.setProposal(
+      item.id,
+      { data, by: proposalAuthor },
+      { actorId, ...(expectedAt !== undefined ? { expectedAt } : {}) },
+    );
   const draftChanged = (): void =>
     sendJson(ctx.res, 409, {
       error: "draft_changed",
@@ -301,18 +289,14 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
     if (!data) return sendJson(ctx.res, 400, { error: "bad_request", message: "proposal is not valid for this item" });
     if (expectedAt !== undefined && item.proposal && item.proposal.at !== expectedAt) return draftChanged();
     if (sameProposalData(item, data)) return sendJson(ctx.res, 200, await itemDetail(ctx, deps, loop, item));
-    const next = await deps.items.setProposal(
-      item.id,
-      { data, by: proposalAuthor },
-      expectedAt !== undefined ? { expectedAt } : undefined,
-    );
+    const next = await edit(data);
     if (!next && expectedAt !== undefined) return draftChanged();
     if (!next) return sendJson(ctx.res, 409, { error: "conflict", message: "this item is already actioned" });
     return sendJson(ctx.res, 200, await itemDetail(ctx, deps, loop, next));
   }
 
   if (kind === "dismiss") {
-    const next = await deps.items.recordAction(item.id, { kind, outcome: "dismissed" });
+    const next = await deps.items.recordAction(item.id, { kind, actorId, outcome: "dismissed" });
     if (!next) return sendJson(ctx.res, 409, { error: "conflict", message: "this item is already actioned" });
     if (args.group === true && !ctx.capability) await settleGroup(deps.items, next);
     return sendJson(ctx.res, 200, await itemDetail(ctx, deps, loop, next));
@@ -356,11 +340,7 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
     const data = proposalFrom(item, args.proposal);
     if (!data) return sendJson(ctx.res, 400, { error: "bad_request", message: "proposal is not valid for this item" });
     if (!sameProposalData(item, data)) {
-      const revised = await deps.items.setProposal(
-        item.id,
-        { data, by: proposalAuthor },
-        expectedAt !== undefined ? { expectedAt } : undefined,
-      );
+      const revised = await edit(data);
       if (!revised && expectedAt !== undefined) return draftChanged();
       item = revised ?? item;
     }
@@ -368,11 +348,6 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
 
   const adapter = adapterForItem(item);
   if (adapter?.actions.includes(kind)) {
-    if (ctx.capability?.botActor)
-      return sendJson(ctx.res, 403, {
-        error: "forbidden",
-        message: `a Slack bot's turn cannot ${kind} as the loop's owner`,
-      });
     const tokens = ctx.deps.keychain;
     if (!tokens) return sendJson(ctx.res, 404, { error: "not_found", message: "connectors are not wired" });
     const decisionToken = await deps.items.acquireDecision(item.id);
@@ -395,9 +370,14 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
         const statusByReason = { not_connected: 409, bad_item: 400, upstream: 502 } as const;
         return sendJson(ctx.res, statusByReason[result.reason], { error: result.reason, message: result.message });
       }
-      if (result.payloadPatch) item = (await deps.items.annotate(item.id, result.payloadPatch)) ?? item;
+      if (result.payloadPatch) item = (await deps.items.annotate(item.id, result.payloadPatch, { actorId })) ?? item;
       if (result.resolves === false) return sendJson(ctx.res, 200, await itemDetail(ctx, deps, loop, item));
-      const next = await deps.items.recordAction(item.id, { kind, outcome: "actioned", result: result.result });
+      const next = await deps.items.recordAction(item.id, {
+        kind,
+        actorId,
+        outcome: "actioned",
+        result: result.result,
+      });
       return sendJson(ctx.res, 200, await itemDetail(ctx, deps, loop, next ?? item));
     } finally {
       await deps.items.releaseDecision(item.id, decisionToken);
@@ -405,7 +385,6 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
   }
 
   if (!(await requireLoopAuthority(ctx, deps, loop))) return;
-  if (!(await ownerInstructs(ctx, loop, loaded.actorId))) return;
   const turn = await deps.fire.itemAction(loop, item, kind, args);
   if (!turn.ok) {
     return sendJson(ctx.res, 502, { error: "action_failed", message: turn.userNote ?? "the agent turn did not run" });
@@ -413,6 +392,7 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
   await deps.items.appendThread(item.id, [{ role: "agent", text: turn.reply ?? `Did "${kind}".` }]);
   const next = await deps.items.recordAction(item.id, {
     kind,
+    actorId,
     outcome: "actioned",
     ...(turn.reply ? { result: turn.reply } : {}),
   });
@@ -462,7 +442,6 @@ async function followUpOnItem(ctx: ApiCtx): Promise<void> {
       message: "the draft changed; review it before continuing",
     });
   }
-  if (!(await ownerInstructs(ctx, loop, loaded.actorId))) return;
   try {
     const next = await deps.fire.followUp(
       loop,
@@ -611,7 +590,7 @@ async function ensureInboxSyncCron(ctx: ApiCtx): Promise<void> {
   sendJson(ctx.res, 200, { ...results[0], loops: results });
 }
 
-export const loopItemRoutes: ReadonlyArray<Route<ApiCtx>> = [
+export const loopItemRoutes: ReadonlyArray<Route<ApiCtx>> = withInternalAudience<ApiCtx>([
   ...forInboxLoopsPeople([
     { method: "POST", path: "/v1/loops/inbox/sent-chat", actor: "person", auth: "source", handle: ensureSentChat },
   ]),
@@ -642,4 +621,4 @@ export const loopItemRoutes: ReadonlyArray<Route<ApiCtx>> = [
       },
     ]),
   ),
-];
+]);
