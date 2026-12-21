@@ -92,10 +92,7 @@ export class OnboardingWelcome extends LitElement {
   private slackLinked = false;
   private workspaceRetry: ReturnType<typeof setTimeout> | undefined;
   private realReturn: ConnectionAttempt | null = null;
-  private pendingSwitches = new Map<
-    string,
-    { attempt: ConnectionAttempt; action: "unverified" | "restart" | "manual" }
-  >();
+  private pendingSwitches = new Map<string, { attempt: ConnectionAttempt; action: "retry" | "reconnect" | "manual" }>();
   private switchError = false;
   private recheckSwitch(attempt: ConnectionAttempt): void {
     this.realReturn = attempt;
@@ -300,7 +297,7 @@ export class OnboardingWelcome extends LitElement {
     account: ConnectedAccount,
     name: string,
     replacementId?: string,
-  ): Promise<boolean | "unverified" | "restart" | "manual"> {
+  ): Promise<boolean | "retry" | "reconnect" | "manual"> {
     this.disconnecting = account.id;
     this.connectionError = "";
     this.switchError = false;
@@ -318,9 +315,8 @@ export class OnboardingWelcome extends LitElement {
         const failure = await response.json();
         if (failure?.error === "gmail_replacement_unverified") {
           this.connectionError = failure.message ?? "Could not verify the switch. Both connections are still listed.";
-          if (failure.reason === "original_access_denied") return "manual";
-          if (failure.reconnect) return "restart";
-          return "unverified";
+          if (failure.recovery === "manual" || failure.recovery === "reconnect") return failure.recovery;
+          return "retry";
         }
       }
       if (!response.ok && response.status !== 404) {
@@ -336,7 +332,7 @@ export class OnboardingWelcome extends LitElement {
       if (replacementId && account.toolkit === "gmail") {
         reportHandledError("gmail_reconnect", error);
         this.connectionError = "Could not confirm the Gmail switch. Check both connections and try again.";
-        return "unverified";
+        return "retry";
       }
       this.connectionError = errMessage(error, `Could not disconnect ${name}.`);
       return false;
@@ -363,11 +359,11 @@ export class OnboardingWelcome extends LitElement {
         const pending = this.pendingSwitches.get(account.id);
         const stale = Boolean(account.missingScopes?.length);
         let state = stale ? "Needs new permissions" : "Connected";
-        if (pending?.action === "unverified") state = "Verification pending";
-        if (pending?.action === "restart") state = "Reconnect to grant access";
+        if (pending?.action === "retry") state = "Verification pending";
+        if (pending?.action === "reconnect") state = "Reconnect to grant access";
         if (pending?.action === "manual") state = "Access denied";
         const busy = Boolean(this.authorizing || this.disconnecting);
-        const reconnect = pending ? pending.action === "restart" : stale;
+        const reconnect = pending ? pending.action === "reconnect" : stale;
         return html`<li class=${pending || stale ? "stale" : ""}>
           ${connectorLogo(service.id, service.logoUrl)}
           <span class="connection-connected-name"
@@ -378,7 +374,7 @@ export class OnboardingWelcome extends LitElement {
           ${
             account.id
               ? html`<span class="connection-connected-actions"
-                  >${pending?.action === "unverified" ? html`<button class="kc-text-action" type="button" aria-label=${`Check ${service.name} again`} ?disabled=${busy} @click=${() => this.recheckSwitch(pending.attempt)}>Check again</button>` : nothing}${connectionActions(
+                  >${pending?.action === "retry" ? html`<button class="kc-text-action" type="button" aria-label=${`Check ${service.name} again`} ?disabled=${busy} @click=${() => this.recheckSwitch(pending.attempt)}>Check again</button>` : nothing}${connectionActions(
                     service.name,
                     busy,
                     reconnect ? () => void this.authorize(service, account.id) : undefined,

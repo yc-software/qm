@@ -1727,22 +1727,22 @@ test("Gmail reconnects verify identity and inbox access before approval and remo
   const read = { status: 200, data: { resultSizeEstimate: 0 } };
   f.replies.push(old, old, old, current, identity, { status: 200, data: { id: "other" } });
   assert.equal((await disconnect({ accountId: old.id })).status, 409);
-  assert.equal((await disconnect({ ...retire, replacementId: "ca_unrelated" })).data.reconnect, true);
+  assert.equal((await disconnect({ ...retire, replacementId: "ca_unrelated" })).data.recovery, "reconnect");
   assert.equal((await disconnect(retire)).status, 409);
   f.replies.push(old, current, identity, { status: 200, data: {} });
   const unavailable = await disconnect(retire);
   assert.equal(unavailable.data.reason, "identity_unavailable");
-  assert.equal(unavailable.data.reconnect, false);
+  assert.equal(unavailable.data.recovery, "retry");
   const insufficientScope = {
     status: 403,
     data: { error: { details: [{ reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT" }] } },
   };
   f.replies.push(old, current, identity, { status: 403 });
-  assert.equal((await disconnect(retire)).data.reconnect, false);
+  assert.equal((await disconnect(retire)).data.recovery, "retry");
   f.replies.push(old, current, insufficientScope, identity);
-  assert.equal((await disconnect(retire)).data.reason, "original_access_denied");
+  assert.equal((await disconnect(retire)).data.recovery, "manual");
   f.replies.push(old, current, identity, insufficientScope);
-  assert.equal((await disconnect(retire)).data.reconnect, true);
+  assert.equal((await disconnect(retire)).data.recovery, "reconnect");
   f.replies.push(old, current, identity, identity, { status: 403 });
   assert.equal((await disconnect(retire)).status, 409);
   f.replies.push(old, current, identity, identity, read);
@@ -1765,13 +1765,13 @@ test("Gmail reconnects verify identity and inbox access before approval and remo
   const denied = await f.invoke(path, retire);
   assert.equal(denied.data.reason, "inbox_unavailable");
   assert.equal(denied.data.status, 403);
-  assert.equal(denied.data.reconnect, false);
+  assert.equal(denied.data.recovery, "retry");
   f.replies.push(old, current, identity, identity, { status: 401 });
-  assert.equal((await f.invoke(path, retire)).data.reconnect, true);
+  assert.equal((await f.invoke(path, retire)).data.recovery, "reconnect");
   assert.ok(denied.data.message.includes("Try again"));
   f.replies.push(old, current, identity, identity, insufficientScope);
   const insufficient = await f.invoke(path, retire);
-  assert.equal(insufficient.data.reconnect, true);
+  assert.equal(insufficient.data.recovery, "reconnect");
   assert.ok(insufficient.data.message.includes("allow Gmail inbox access"));
   f.replies.push(old);
   assert.equal((await disconnect({ accountId: old.id, replacementId: null })).status, 202);

@@ -481,6 +481,7 @@ async function disconnect(ctx: ApiCtx): Promise<void> {
         );
         return {
           reason: "verification_unavailable",
+          recovery: "retry",
           message: "Could not verify Gmail. Both connections were kept. Try again.",
         };
       });

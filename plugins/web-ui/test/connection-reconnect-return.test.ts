@@ -24,7 +24,7 @@ test("a verified reconnect removes the replaced connection, and lists both when 
           {
             error: "gmail_replacement_unverified",
             message: "Could not check the new Gmail inbox. Both connections were kept. Try again.",
-            reconnect: false,
+            recovery: "retry",
           },
           { status: 409 },
         );
@@ -34,7 +34,7 @@ test("a verified reconnect removes the replaced connection, and lists both when 
             error: "gmail_replacement_unverified",
             reason: "inbox_unavailable",
             message: "Both connections were kept. Reconnect and allow Gmail inbox access.",
-            reconnect: true,
+            recovery: "reconnect",
           },
           { status: 409 },
         );

@@ -48,7 +48,7 @@ final class ConnectedAppsModel {
   var loading = false
   var connecting = false
   var disconnecting: String?
-  enum SwitchAction { case retry, reconnect, manual }
+  enum SwitchAction: String, Decodable { case retry, reconnect, manual }
   var pendingSwitches: [String: (replacement: String, action: SwitchAction)] = [:]
   var busy: Bool { loading || connecting || disconnecting != nil }
   var loadingMore: Bool { loading && loadingCursor != nil }
@@ -181,18 +181,13 @@ final class ConnectedAppsModel {
           let disconnected: String?
           let error: String?
           let message: String?
-          let reconnect: Bool?
-          let reason: String?
+          let recovery: SwitchAction?
         }
         pendingSwitches[account.id] = (replacementId, .retry)
         let result: SwitchResult = try await client.fetch(
           "api/composio/disconnect", body: body, accepting: [404, 409])
         guard result.disconnected == account.id || result.error == "connection_not_found" else {
-          if result.reason == "original_access_denied" {
-            pendingSwitches[account.id]?.action = .manual
-          } else if result.reconnect == true {
-            pendingSwitches[account.id]?.action = .reconnect
-          }
+          pendingSwitches[account.id]?.action = result.recovery ?? .retry
           throw QMError.message(
             result.message ?? "Could not verify Gmail. Both connections were kept.")
         }

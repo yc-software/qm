@@ -13,20 +13,24 @@ export async function gmailReplacementFailure(
   const { replacementId } = ctx.body as { replacementId?: unknown };
   if (replacementId === null) return null;
   if (!isAccountId(replacementId) || replacementId === original.id)
-    return { reason: "replacement_id_required", message: "Refresh the app before disconnecting Gmail." };
+    return {
+      reason: "replacement_id_required",
+      recovery: "manual",
+      message: "Refresh the app before disconnecting Gmail.",
+    };
   const pending = await ctx.deps.composioReturns.get(reconnectKey(original));
   const current = pending && pending.expiresAt > Date.now() ? pending.replacementId : undefined;
   if (current !== replacementId && (current || !approvedReplays.has(ctx.req)))
     return {
       reason: "replacement_not_pending",
-      reconnect: true,
+      recovery: "reconnect",
       message: "Start a new Gmail reconnect. This request is no longer current.",
     };
   const replacement = await activeOwnedAccount(ctx, access, replacementId);
   if (replacement?.toolkit !== "gmail")
     return {
       reason: "replacement_unavailable",
-      reconnect: true,
+      recovery: "reconnect",
       message: "The new Gmail connection is unavailable. Reconnect and try again.",
     };
   const read = async (account: Record<string, unknown>, endpoint: string) => {
@@ -52,6 +56,7 @@ export async function gmailReplacementFailure(
   if (!originalKnown || after.status !== 200 || typeof newId !== "string" || !newId.trim()) {
     const reconnect = Boolean(originalKnown) && (after.status === 401 || after.insufficient);
     let message = "Could not verify the new Google account. Both connections were kept. Try again.";
+    const recovery = reconnect ? "reconnect" : "retry";
     const originalDenied = before.status === 401 || before.insufficient;
     if (originalDenied)
       message =
@@ -61,7 +66,7 @@ export async function gmailReplacementFailure(
     else if (reconnect) message = "Could not verify the new Google account. Reconnect and try again.";
     return {
       reason: originalDenied ? "original_access_denied" : "identity_unavailable",
-      reconnect,
+      recovery: originalDenied ? "manual" : recovery,
       originalStatus: Number(before.status),
       replacementStatus: Number(after.status),
       message,
@@ -70,7 +75,7 @@ export async function gmailReplacementFailure(
   if (originalId !== newId)
     return {
       reason: "identity_mismatch",
-      reconnect: true,
+      recovery: "reconnect",
       message: "Both connections were kept. Reconnect with the same Google account.",
     };
   const inbox = await read(
@@ -84,7 +89,7 @@ export async function gmailReplacementFailure(
     return {
       reason: "inbox_unavailable",
       status: Number(inbox.status),
-      reconnect: inbox.insufficient || inbox.status === 401,
+      recovery: inbox.insufficient || inbox.status === 401 ? "reconnect" : "retry",
       message,
     };
   }
@@ -93,6 +98,7 @@ export async function gmailReplacementFailure(
     ? null
     : {
         reason: "invalid_inbox_count",
+        recovery: "retry",
         message: "Could not verify Gmail inbox access. Both connections were kept. Try again.",
       };
 }
