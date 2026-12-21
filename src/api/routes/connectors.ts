@@ -4,11 +4,14 @@ import { orgId as configOrgId } from "../../config.ts";
 import {
   authorizeUrl,
   exchangeCode,
+  openOAuthState,
   PROVIDERS,
   oauthProvider,
+  sealOAuthState,
   generateCodeVerifier,
   codeChallengeS256,
   type AccountType,
+  type OAuthState,
   ACCOUNT_TYPES,
   isAccountType,
   keychainRowPath,
@@ -27,6 +30,30 @@ import { forInboxLoopsPeople } from "./loops.ts";
 import { returnPathSession } from "../../connectors/connection-wake.ts";
 import { slackApiCall } from "../../slack/web-client.ts";
 import { linkSlackIdentity, type SlackAuthTest } from "./slack-link.ts";
+
+const OAUTH_STATE_MAX_AGE_MS = 10 * 60_000;
+function oauthStateKeys(deps: ServerDeps, signingKeys: string[] | undefined): string[] {
+  const keys = deps.oauthStateSecret ? [deps.oauthStateSecret] : signingKeys;
+  if (!keys) throw new Error("OAuth state secret required");
+  return keys;
+}
+
+type OAuthFlowContext = Omit<OAuthState, "issuedAt" | "nonce">;
+
+function beginOAuthFlow(deps: ServerDeps, signingKeys: string[] | undefined, state: OAuthFlowContext): Promise<string> {
+  if (deps.oauthFlows) return deps.oauthFlows.start(state);
+  return sealOAuthState(state, { secret: oauthStateKeys(deps, signingKeys)[0]! });
+}
+
+async function resumeOAuthFlow(
+  deps: ServerDeps,
+  signingKeys: string[] | undefined,
+  param: string,
+): Promise<OAuthState> {
+  const stored = deps.oauthFlows ? await deps.oauthFlows.finish(param) : null;
+  if (stored) return stored;
+  return openOAuthState(param, { secret: oauthStateKeys(deps, signingKeys), maxAgeMs: OAUTH_STATE_MAX_AGE_MS });
+}
 
 function parseAccountType(v: string | null | undefined): AccountType {
   return isAccountType(v) ? v : "default";
@@ -151,8 +178,7 @@ async function oauthCallback(ctx: ApiCtx): Promise<void> {
   if (!code || !stateParam) return sendJson(res, 400, { error: "bad_request", message: "code and state required" });
   let state;
   try {
-    state = await deps.oauthFlows.finish(stateParam);
-    if (!state) throw new Error("invalid, expired or already used OAuth state");
+    state = await resumeOAuthFlow(deps, ctx.signingKeys, stateParam);
     if (state.provider !== provider) throw new Error("OAuth provider mismatch");
     if (state.orgId !== undefined && state.orgId !== configOrgId()) {
       throw new Error("OAuth state is for a different org");
@@ -170,6 +196,9 @@ async function oauthCallback(ctx: ApiCtx): Promise<void> {
         ...(label ? { label } : {}),
         message: "signed-in account does not match the account that started this connection",
       });
+    }
+    if (!(await deps.replayDedupe.claim(`oauth:${state.nonce}`, state.issuedAt + OAUTH_STATE_MAX_AGE_MS))) {
+      throw new Error("OAuth state was already used or replay protection is unavailable");
     }
     const accountType = state.accountType ?? "default";
     const client = await deps.resolveClient(provider, { accountType });
@@ -386,7 +415,7 @@ async function oauthAuthorizeUrl(ctx: ApiCtx, start: OAuthStart): Promise<string
     return null;
   }
   const codeVerifier = oauthProvider(provider)?.pkce ? generateCodeVerifier() : undefined;
-  const state = await ctx.deps.oauthFlows.start({
+  const state = await beginOAuthFlow(ctx.deps, ctx.signingKeys, {
     provider,
     principalId,
     redirectUri,

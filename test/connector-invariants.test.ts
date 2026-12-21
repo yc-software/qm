@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import { type Core } from "../src/wiring.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { createInsecureTestServer, createServer } from "../src/api/server.ts";
-import { PROVIDERS, createSecretClientResolver } from "../src/connectors/oauth.ts";
+import { PROVIDERS, createSecretClientResolver, sealOAuthState } from "../src/connectors/oauth.ts";
 import { createEnvSecretSource } from "../src/credentials/secret-source.ts";
 import { credentialHandle } from "../src/credentials/keychain.ts";
 import { envKey, withOperatorTokenFallback } from "../src/credentials/connector-token.ts";
@@ -88,12 +88,15 @@ test("cross-org — the callback rejects sealed state minted for a different org
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
   try {
-    const state = await built.oauthFlows.start({
-      provider: "google",
-      principalId: "U1",
-      redirectUri: `${base}/v1/connectors/oauth/google/callback`,
-      orgId: "other",
-    });
+    const state = await sealOAuthState(
+      {
+        provider: "google",
+        principalId: "U1",
+        redirectUri: `${base}/v1/connectors/oauth/google/callback`,
+        orgId: "other",
+      },
+      { secret: SECRET },
+    );
     const path = `/v1/connectors/oauth/google/callback?code=c&state=${encodeURIComponent(state)}`;
     const res = await fetch(`${base}${path}`, { headers: signedPortalHeaders(SECRET, path, "U1") });
     assert.equal(res.status, 400);
@@ -116,11 +119,10 @@ test("empty-token guard — an adapter returning no access token fails the conne
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
   try {
-    const state = await built.oauthFlows.start({
-      provider: "google",
-      principalId: "U1",
-      redirectUri: `${base}/v1/connectors/oauth/google/callback`,
-    });
+    const state = await sealOAuthState(
+      { provider: "google", principalId: "U1", redirectUri: `${base}/v1/connectors/oauth/google/callback` },
+      { secret: SECRET },
+    );
     const path = `/v1/connectors/oauth/google/callback?code=c&state=${encodeURIComponent(state)}`;
     const res = await fetch(`${base}${path}`, { headers: signedPortalHeaders(SECRET, path, "U1") });
     assert.equal(res.status, 400);
