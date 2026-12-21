@@ -42,7 +42,7 @@ import {
   uploadAttachments,
   userSendMessage,
   withdrawRun,
-  type ApprovalDecision,
+  type ApprovalAnswer,
   type AssistantWork,
   type CoreAttachment,
   type CoreSession,
@@ -1230,7 +1230,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   function composerApprovalPanel(approvals: PendingApproval[], docked = false): TemplateResult {
     const resolving = ctx.chat.state.resolvingApprovals;
     const busy = resolving.size > 0;
-    const decide = (decision: ApprovalDecision): void => {
+    const decide = (decision: ApprovalAnswer): void => {
       if (resolving.has(decision.requestId)) return;
       widened.delete(cardKey(approvals));
       const target = approvals.filter((a) => a.requestId === decision.requestId);

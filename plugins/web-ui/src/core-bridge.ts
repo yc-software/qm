@@ -569,7 +569,7 @@ export function approvalDecidableDuringRun(approval: PendingApproval): boolean {
   return approval.executesOnApprove === true && approval.blocksInput === false;
 }
 
-export interface ApprovalDecision {
+export interface ApprovalAnswer {
   requestId: string;
   approved: boolean;
   scope?: "once" | "session" | "always";
@@ -1150,7 +1150,7 @@ export interface LocatedRun {
 export type ApprovalSubmission =
   { status: "gone" } | { status: "settled" } | { status: "queued" } | { status: "resumed"; runId: string };
 
-export async function resolveApproval(decision: ApprovalDecision): Promise<ApprovalSubmission> {
+export async function resolveApproval(decision: ApprovalAnswer): Promise<ApprovalSubmission> {
   if (decision.requestId.startsWith("keychain:")) {
     if (resolvedCredentialApprovals.has(decision.requestId)) return { status: "settled" };
     const id = decision.requestId.slice("keychain:".length);
@@ -1184,7 +1184,7 @@ export async function resolveApproval(decision: ApprovalDecision): Promise<Appro
 
 export async function runApprovalTurn(
   agent: Agent,
-  decision: ApprovalDecision,
+  decision: ApprovalAnswer,
   onWork: WorkObserver | undefined,
   slot?: RunSlot,
 ): Promise<void> {
@@ -1206,7 +1206,7 @@ const APPROVAL_NOT_APPLIED_MESSAGE =
 async function driveApproval(
   stream: AssistantMessageEventStream,
   model: Model<Api>,
-  decision: ApprovalDecision,
+  decision: ApprovalAnswer,
   onWork?: WorkObserver,
   slot?: RunSlot,
 ): Promise<void> {
@@ -1983,7 +1983,7 @@ function deliveredFilesFromAttachments(attachments: UserAttachment[] | undefined
     }));
 }
 
-function sleep(ms: number): Promise<void> {
+export function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 

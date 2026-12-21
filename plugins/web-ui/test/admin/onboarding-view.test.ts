@@ -345,7 +345,7 @@ test("Settings mounts onboarding with links to Slack, Teams and connector setup"
   const doc = page.document;
   assert.equal(doc.querySelector("h1")!.textContent, "Onboarding");
   assert.equal(doc.getElementById("onboarding-teams-summary")!.textContent, "Connected to bot bot-1.");
-  assert.match(doc.getElementById("onboarding-oauth-summary")!.textContent!, /^Github available/);
+  assert.match(doc.getElementById("onboarding-oauth-summary")!.textContent!, /^GitHub available/);
   const hrefs = [...doc.querySelectorAll<HTMLAnchorElement>(".setup-step a")].map((a) => a.getAttribute("href"));
   assert.ok(hrefs.includes("/settings/slack-settings"));
   assert.ok(hrefs.includes("/settings/teams-settings"));

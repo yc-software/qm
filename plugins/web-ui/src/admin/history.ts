@@ -16,7 +16,7 @@ const KIND_LABEL: Record<string, string> = {
 const PAGE_SIZE = 50;
 const labels = new Map<string, string>();
 
-export async function loadScopeLabels(page: AdminPage, ids: string[]) {
+export async function loadAdminScopeLabels(page: AdminPage, ids: string[]) {
   const missing = [...new Set(ids)].filter((id) => id && scopeKind(id) !== "org" && !labels.has(id));
   if (!missing.length || !page.fullAdmin) return;
   const query = missing.map((id) => "&scope=" + encodeURIComponent(id)).join("");
@@ -182,9 +182,9 @@ export async function mount(page: AdminPage) {
     render(html`${header}${body ?? rows}`, page.host);
   };
   draw(null, skeleton("Loading " + KIND_LABEL[kind]!.toLowerCase() + "…", bareCard(skeletonList(14))));
-  const [result] = await Promise.all([page.api("GET", path), loadScopeLabels(page, [page.scope])]);
+  const [result] = await Promise.all([page.api("GET", path), loadAdminScopeLabels(page, [page.scope])]);
   if (result.ok && orgWide)
-    await loadScopeLabels(
+    await loadAdminScopeLabels(
       page,
       (result.data?.sessions || []).map((row: Row) => row.scopeId),
     );

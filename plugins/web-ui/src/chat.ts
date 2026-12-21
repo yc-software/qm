@@ -117,7 +117,7 @@ import {
   unresolvedApprovals,
   type RunPoll,
   TAIL_TURNS,
-  type ApprovalDecision,
+  type ApprovalAnswer,
   type ApprovalSubmission,
   type AssistantWork,
   type CoreSession,
@@ -135,6 +135,7 @@ import {
   deleteEphemeralSession,
   onChatPrefsChange,
   pinLatestPrompt,
+  sleep,
   switchedDefault,
 } from "./core-bridge";
 import { withBase, api, fileContentUrl } from "./core-fetch";
@@ -313,8 +314,6 @@ function nextChatCta(): string {
 }
 const connectedConnectors = new Set<string>();
 const redrawHooks = new Set<() => void>();
-
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 export function markConnectorConnected(provider: string): void {
   if (!provider) return;
@@ -947,7 +946,7 @@ export function createChatSurface(
 
   async function decideInPlace(
     agent: Agent,
-    decision: ApprovalDecision,
+    decision: ApprovalAnswer,
     landed?: (submitted: ApprovalSubmission) => void,
   ): Promise<ApprovalSubmission | undefined> {
     if (chatState.resolvingApprovals.has(decision.requestId)) return undefined;
@@ -968,7 +967,7 @@ export function createChatSurface(
     return undefined;
   }
 
-  async function approveCommand(agent: Agent, decision: ApprovalDecision): Promise<void> {
+  async function approveCommand(agent: Agent, decision: ApprovalAnswer): Promise<void> {
     if (agent !== chatState.agent || !chatState.threadRef) return;
     if (agent.state.isStreaming) {
       if (activePendingApprovals().some((approval) => approval.requestId === decision.requestId))
@@ -1033,7 +1032,7 @@ export function createChatSurface(
     }
   }
 
-  async function resolveCommandApproval(decision: ApprovalDecision): Promise<void> {
+  async function resolveCommandApproval(decision: ApprovalAnswer): Promise<void> {
     const agent = chatState.agent;
     if (agent && subagentUi.approvals.some((a) => a.requestId === decision.requestId))
       return resolveSubagentApproval(agent, decision);
@@ -3120,7 +3119,7 @@ export function createChatSurface(
     if (sessionId) void loadApprovals(sessionId).then(() => drawActiveChat());
   }
 
-  async function resolveSubagentApproval(agent: Agent, decision: ApprovalDecision): Promise<void> {
+  async function resolveSubagentApproval(agent: Agent, decision: ApprovalAnswer): Promise<void> {
     const submitted = await decideInPlace(agent, decision, ({ status }) => {
       if (status === "gone") ctx.composer.state.error = APPROVAL_GONE_MESSAGE;
       subagentUi.approvals = subagentUi.approvals.filter((a) => a.requestId !== decision.requestId);

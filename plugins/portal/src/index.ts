@@ -109,9 +109,9 @@ import { coreClaimStore, claimOnce, ClaimStoreUnavailableError } from "../../cha
 import { coreEmailAdmission } from "../../chassis/src/external-members.ts";
 import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../chassis/src/portal-identity.ts";
 import { errMessage } from "../../chassis/src/errors.ts";
+import { escapeHtml } from "../../chassis/src/html-escape.ts";
 import {
   json,
-  escapeHtml,
   sendBuffered,
   serveFavicon,
   readBody,
