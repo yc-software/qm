@@ -443,6 +443,11 @@ export interface OverheardMessage {
   mentions?: Record<string, string>;
 }
 
+export interface WatchBinding {
+  id: string;
+  sourceHash: string;
+}
+
 export type TurnOrigin =
   | { kind: "human"; id?: string; messageTs?: string; entryTs?: string }
   | { kind: "ambient"; id?: string; entryTs?: string; live?: boolean }
@@ -450,7 +455,7 @@ export type TurnOrigin =
       kind: "automation";
       mixedAmbientBatch?: true;
       requiredGrantId?: string;
-      watch?: { id: string; sourceHash: string };
+      watch?: WatchBinding;
       screenData?: string;
       destination?: Destination;
       fire?: true;

@@ -109,21 +109,37 @@ export function inboxConnection(deps: ConnectionContext["deps"], config: PushCon
           await save({ expiresAt });
         }
         async function deliver(page: GmailMessage[]) {
-          const messages: { id: string; refs: object }[] = [];
-          await forEachConcurrent(page, config.workers, async (ref) => {
-            const message = ref.labelIds && ref.threadId ? ref : await gmailMessage(request, ref.id, "minimal");
-            if (!message?.labelIds?.includes("INBOX") || message.labelIds.includes("SENT")) return;
-            if (!message.id || !message.threadId) throw new Error("Missing Gmail message or thread ID");
-            messages.push({ id: message.id, refs: { messageId: message.id, threadId: message.threadId } });
-          });
-          if (messages.length) await emit(messages);
+          if (!page.length) return;
+          await emit(
+            page.map(({ id, threadId }) => {
+              if (!id || !threadId) throw new Error("Missing Gmail message or thread ID");
+              return { id, refs: { messageId: id, threadId } };
+            }),
+          );
         }
         if (cursor !== profile.historyId) {
-          const latest = await gmailHistory(request, cursor, deliver, {
-            historyType: "messageAdded",
-            checkpoint: (cursor) => save({ cursor }),
-          });
-          if (latest === null) await gmailInbox(request, deliver, state.lastCheckedAt ?? state.createdAt);
+          const latest = await gmailHistory(
+            request,
+            cursor,
+            async (page) => {
+              const inbox: GmailMessage[] = [];
+              await forEachConcurrent(page, config.workers, async (ref) => {
+                const message = ref.labelIds && ref.threadId ? ref : await gmailMessage(request, ref.id, "minimal");
+                if (message?.labelIds?.includes("INBOX") && !message.labelIds.includes("SENT")) inbox.push(message);
+              });
+              await deliver(inbox);
+            },
+            {
+              historyType: "messageAdded",
+              checkpoint: (cursor) => save({ cursor }),
+            },
+          );
+          if (latest === null)
+            await gmailInbox(
+              request,
+              deliver,
+              `after:${Math.floor((state.lastCheckedAt ?? state.createdAt) / 1000)} -in:sent`,
+            );
           cursor = latest ?? historyCursor(profile.historyId);
         }
         const repairAt = (Math.floor(now / 60_000) + checkMinutes) * 60_000;

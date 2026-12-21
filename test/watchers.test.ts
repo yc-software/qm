@@ -264,8 +264,9 @@ test("sync renews without skipping pages, recovers expired history and rejects a
     }
     const q = url.searchParams;
     if (url.pathname.endsWith("messages")) {
-      assert.ok(q.get("q")?.startsWith("after:"));
-      return Response.json({ messages: [message, { ...message, id: "m2" }] });
+      assert.equal(q.get("labelIds"), "INBOX");
+      assert.ok(q.get("q")?.startsWith("after:") && q.get("q")?.endsWith(" -in:sent"));
+      return Response.json({ messages: ["m1", "m2"].map((id) => ({ id, threadId: "t" })) });
     }
     assert.equal(q.get("startHistoryId"), expired ? "11" : "10");
     assert.equal(q.get("historyTypes"), "messageAdded");
@@ -305,7 +306,7 @@ test("sync renews without skipping pages, recovers expired history and rejects a
   assert.equal(ok?.cursor, "30", ok?.lastError);
   assert.ok(ok.lastCheckedAt && !ok.lastReceivedAt && !ok.lastError);
   const wakes = await b.runs.list({ limit: 10 });
-  assert.equal(wakes.length, 2);
+  assert.equal(wakes.length, 1);
   for (const { request } of wakes) assert.ok(!request.text.includes(gmailPubSub.topic));
   assert.equal(wakes.filter((r) => r.request.text.includes("m1")).length, 1);
   assert.equal(wakes.filter((r) => r.request.text.includes("m2")).length, 1);

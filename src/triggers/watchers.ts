@@ -19,7 +19,7 @@ import { rosterAdmits, type CurrentScopeMembers } from "../resolution/scope-memb
 import type { PgPool } from "../persistence/pg-pool.ts";
 import { claimRows, inTenant, type ClaimedRow } from "../tenants/claim.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { parseScopeId, personalScope, type ScopeId } from "../types.ts";
+import { parseScopeId, personalScope, type ScopeId, type WatchBinding } from "../types.ts";
 import { forEachConcurrent } from "../util/async.ts";
 import { hashId } from "../util/crypto.ts";
 import { errMessage, reportFailureAs } from "../util/errors.ts";
@@ -132,7 +132,6 @@ export function createWatchers(deps: {
       if (!(await deps.active(owner))) return;
       await conversation(owner, ownerScopeId);
       const subscription = await open?.(tenant, owner, ownerScopeId);
-      const drain = () => batches.drain(id, subscription?.context ?? source, wake);
       async function wake(key: string, payload: string) {
         if (allowed && !(await allowed(tenant, owner))) {
           await batches.discard(id);
@@ -175,13 +174,12 @@ export function createWatchers(deps: {
         if (result.status === "refused" || result.status === "failed")
           throw new Error(`Watch wake ${result.status}`, { cause: new Error(result.reason ?? result.errorCode) });
       }
-      if (subscription && watch.lastError) await drain();
       const progress = await subscription?.sync(
         watch,
         (messages) => batches.add(watch.route, messages, id),
         (patch) => store.merge(id, patch),
       );
-      await drain();
+      await batches.drain(id, subscription?.context ?? source, wake);
       await store.merge(id, { ...progress, ...receipt, lastCheckedAt: now, lastError: undefined });
     } catch (error) {
       const message = `${id}: ${redactSecrets(errDetail(error))}`;
@@ -222,7 +220,7 @@ export function createWatchers(deps: {
       tenant: Tenant,
       owner: string,
       scope: ScopeId,
-      expected: { id: string; sourceHash: string },
+      expected: WatchBinding,
       grants: Awaited<ReturnType<typeof turnScopeGrants>>,
     ) {
       const watch = await store.get(expected.id);

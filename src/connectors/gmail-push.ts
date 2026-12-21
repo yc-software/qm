@@ -54,12 +54,12 @@ export async function registerGmailWatch(request: GmailRequest, topicName: strin
 export async function gmailInbox(
   request: GmailRequest,
   consume: (messages: Message[]) => Promise<void>,
-  since?: number,
+  filter?: string,
 ) {
   let pageToken: string | undefined;
   do {
     const query = new URLSearchParams({ labelIds: "INBOX" });
-    if (since !== undefined) query.set("q", `after:${Math.floor(since / 1000)}`);
+    if (filter) query.set("q", filter);
     if (pageToken) query.set("pageToken", pageToken);
     const page = await request<{ nextPageToken?: string; messages?: Message[] }>(`messages?${query}`);
     await consume(page.messages ?? []);

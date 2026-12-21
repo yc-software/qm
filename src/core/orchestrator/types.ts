@@ -1,4 +1,3 @@
-import type { createWatchers } from "../../triggers/watchers.ts";
 import type { AutoPilotTurn } from "../../auto-pilot/service.ts";
 import type { PersonaService } from "../../personas/persona-service.ts";
 import type { UiStateStore } from "../../surfaces/ui-state.ts";
@@ -18,6 +17,8 @@ import type {
   PendingApprovalRecord,
   TurnRequestFields,
   TurnResult,
+  ScopeId,
+  WatchBinding,
 } from "../../types.ts";
 import type { SurfaceClient } from "../../../plugins/chassis/src/client-surface.ts";
 import type { SurfaceContextQuery, SurfaceContextResult } from "../../reach/reach.ts";
@@ -39,7 +40,12 @@ import type { ProcessRegistry } from "../../processes/process-registry.ts";
 import type { MonitorStore } from "../../monitors/monitor-store.ts";
 import type { CronStore } from "../../cron/cron-store.ts";
 import type { WebhookStore } from "../../webhooks/webhook-store.ts";
-import type { ConnectorTokenStore, Keychain, ServiceCredentialStore } from "../../credentials/keychain.ts";
+import type {
+  ConnectorTokenStore,
+  Keychain,
+  ServiceCredentialStore,
+  turnScopeGrants,
+} from "../../credentials/keychain.ts";
 import type { FeatureFlagStore } from "../../feature-flags.ts";
 import type { TeamStore } from "../../teams/teams.ts";
 import type { CredentialUsageSink } from "../../admin/credential-usage-sink.ts";
@@ -103,7 +109,13 @@ interface OrchestratorInputFields extends Omit<
 }
 
 export interface OrchestratorDeps {
-  admitWatch?: ReturnType<typeof createWatchers>["admit"];
+  admitWatch?: (
+    tenant: Tenant,
+    owner: string,
+    scope: ScopeId,
+    binding: WatchBinding,
+    grants: Awaited<ReturnType<typeof turnScopeGrants>>,
+  ) => Promise<boolean>;
   admittedWork: AdmittedWork;
   externalSlackPolicies?: ExternalSlackPolicies;
   swarms?: SwarmService;
@@ -176,7 +188,7 @@ export interface OrchestratorDeps {
   control?: ControlService;
   runtime?: RuntimeService;
   validateScheduledRuntime?: (
-    scope: import("../../types.ts").ScopeId,
+    scope: ScopeId,
     choice: import("../../agent/agent.ts").RuntimeChoice,
     purpose?: import("../../resolution/config-store.ts").TurnRuntimePurpose,
   ) => Promise<string | null>;
