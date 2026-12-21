@@ -1,3 +1,4 @@
+import { MAX_PROVIDER_ERROR_BODY_CHARS, truncateErrorText } from "@earendil-works/pi-ai/utils/error-body";
 import { errDetail } from "../../plugins/chassis/src/errors.ts";
 import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 import type { ErrorLog } from "../admin/error-log.ts";
@@ -20,7 +21,7 @@ import { forEachConcurrent } from "../util/async.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { AdmittedWork } from "../util/admitted-work.ts";
 import { hashId } from "../util/crypto.ts";
-import { errMessage, reportFailure, reportFailureAs } from "../util/errors.ts";
+import { errMessage, reportFailureAs } from "../util/errors.ts";
 import { buildEventWakeEnvelope } from "../wake/wake-envelope.ts";
 
 interface Setup extends GmailMailbox {
@@ -125,14 +126,14 @@ export function createGmailWatches(deps: {
           lastError: undefined,
         };
       } catch (error) {
-        reportFailure("Gmail watch check", error, id);
+        const detail = truncateErrorText(redactSecrets(errDetail(error)), MAX_PROVIDER_ERROR_BODY_CHARS);
         deps.errors.record(
           tenant,
           {
             category: "gmail",
             code: "watch_check",
             scopeLabel: personalScope(current.owner),
-            message: `${id}: ${redactSecrets(errDetail(error))}`,
+            message: `${id}: ${detail}`,
           },
           error,
         );
