@@ -308,10 +308,10 @@ export class OnboardingWelcome extends LitElement {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           accountId: account.id,
-          replacementId: replacementId ?? null,
+          ...(account.toolkit === "gmail" ? { replacementId: replacementId ?? null } : {}),
         }),
       });
-      if (replacementId && response.status === 409) {
+      if (replacementId && account.toolkit === "gmail" && response.status === 409) {
         const failure = await response.json();
         if (failure?.error === "gmail_replacement_unverified") {
           this.connectionError = failure.message ?? "Could not verify the switch. Both connections are still listed.";

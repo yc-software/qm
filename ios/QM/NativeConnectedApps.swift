@@ -173,9 +173,8 @@ final class ConnectedAppsModel {
     error = nil
     defer { disconnecting = nil }
     do {
-      let body: [String: Any] = [
-        "accountId": account.id, "replacementId": replacementId as Any? ?? NSNull(),
-      ]
+      var body: [String: Any] = ["accountId": account.id]
+      if account.toolkit == "gmail" { body["replacementId"] = replacementId as Any? ?? NSNull() }
       if account.toolkit == "gmail", let replacementId {
         struct SwitchResult: Decodable {
           let disconnected: String?
