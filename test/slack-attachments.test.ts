@@ -8,10 +8,9 @@ import {
   processInboundFiles,
   uploadAttachments,
   uploadFailureNote,
-  MAX_ATTACHMENT_BYTES,
-  MAX_ATTACHMENTS_PER_TURN,
   type SlackFile,
 } from "../src/slack/lib.ts";
+import { MAX_ATTACHMENT_BYTES, MAX_INBOUND_FILES } from "../src/core/attachments.ts";
 
 function fakeFetch(opts: {
   ok?: boolean;
@@ -172,9 +171,9 @@ test("processInboundFiles skips an oversize file by declared size WITHOUT downlo
 });
 
 test("processInboundFiles caps the number of files per turn", async () => {
-  const files = Array.from({ length: MAX_ATTACHMENTS_PER_TURN + 3 }, (_, i) => ({ name: `f${i}.txt` }));
+  const files = Array.from({ length: MAX_INBOUND_FILES + 3 }, (_, i) => ({ name: `f${i}.txt` }));
   const r = await processInboundFiles(files, async () => new Uint8Array(Buffer.from("x")), fakeStage, at);
-  assert.equal(r.attachments.length, MAX_ATTACHMENTS_PER_TURN);
+  assert.equal(r.attachments.length, MAX_INBOUND_FILES);
   assert.ok(r.issues.some((i) => /too many files/.test(i)));
 });
 

@@ -17,6 +17,7 @@ import {
   UploadPartCommand,
   type LifecycleRule,
 } from "@aws-sdk/client-s3";
+import { BLOB_ID } from "../auth/capability-token.ts";
 import { swallow, swallowAs } from "../util/errors.ts";
 import { asChunks, collectBytes, type ByteSource } from "../util/bytes.ts";
 import { bodyToReadable, isNoSuchKey, isNoSuchLifecycleConfiguration, s3Client, type S3Send } from "./s3.ts";
@@ -65,8 +66,6 @@ export class BlobHashMismatchError extends Error {
     this.name = "BlobHashMismatchError";
   }
 }
-
-const BLOB_ID = /^[0-9a-f]{32}$/;
 
 function newBlobId(): string {
   return randomBytes(16).toString("hex");

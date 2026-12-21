@@ -4,7 +4,7 @@ import type { TemplateResult, nothing } from "lit";
 import type { DensityTier } from "./density";
 import type { Attachment } from "@earendil-works/pi-web-ui";
 import type {
-  ApprovalDecision,
+  ApprovalAnswer,
   CoreSession,
   PendingApproval,
   QueuedRun,
@@ -115,7 +115,7 @@ export interface ChatSurface {
   requestBackgroundPanel(sessionId: string | null, threadRef: string | null): void;
   activePendingApprovals(): PendingApproval[];
   decidedTogether(approval: PendingApproval): boolean;
-  resolveCommandApproval(decision: ApprovalDecision): Promise<void>;
+  resolveCommandApproval(decision: ApprovalAnswer): Promise<void>;
   notePendingSessionOnSend(): void;
   syncPaneState(): void;
   onDelivery(threadRef: string): void;

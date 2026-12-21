@@ -1,3 +1,4 @@
+import { channelPair, privateRoom, seedMembers, storeChannels, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { testTenant } from "./support/test-tenant.ts";
 
@@ -514,13 +515,11 @@ test("an admin edit's destination audience follows its target and cannot be supp
 test("an admin edit cannot aim a cron at a channel its owner can't see by labelling it the cron's home", async () => {
   const s = start();
   try {
-    await s.built.app.upsertDirectory([{ principalId: "U1", displayName: "Una", type: "internal" }]);
-    await s.built.directory.replaceChannels(
-      [
-        { channelId: "C-home", name: "home", isPrivate: true },
-        { channelId: "C-secret", name: "secret", isPrivate: true },
-      ],
-      [{ channelId: "C-home", principalId: "U1" }],
+    await seedMembers(s.built.app, [testMember("U1", "Una")]);
+    await storeChannels(
+      s.built.directory,
+      [privateRoom("C-home", "home"), privateRoom("C-secret", "secret")],
+      [channelPair("C-home", "U1")],
     );
     const homes = [
       {

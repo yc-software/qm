@@ -1,3 +1,4 @@
+import { nextIntervalSlot } from "../../plugins/chassis/src/cron.ts";
 import { Cron as Croner } from "croner";
 import type { CronSchedule } from "../triggers/types.ts";
 import { isObj } from "../util/objects.ts";
@@ -14,6 +15,7 @@ export interface NormalizedSchedule {
 }
 
 function scheduleComboError(has: (key: keyof CronSchedule) => boolean): string | undefined {
+  if (has("until") && !has("everyMs")) return "schedule.until requires schedule.everyMs";
   if (has("cron"))
     return has("everyMs") || has("firstFireAt")
       ? "schedule.cron cannot be combined with everyMs or firstFireAt"
@@ -34,11 +36,21 @@ export function userScheduleFromBody(
   }
   if (!has("everyMs") && !has("firstFireAt")) return null;
   if (has("everyMs") && typeof value.everyMs !== "number") return null;
+  if (has("until") && typeof value.until !== "number") return null;
   if (has("firstFireAt") && typeof value.firstFireAt !== "number") return null;
   return {
     ...(has("everyMs") ? { everyMs: value.everyMs as number } : {}),
+    ...(has("until") ? { until: value.until as number } : {}),
     ...(has("firstFireAt") ? { firstFireAt: value.firstFireAt as number } : {}),
   };
+}
+
+export function intervalEnd(schedule: CronSchedule): string {
+  return schedule.until === undefined ? "" : ` until ${new Date(schedule.until).toISOString()}`;
+}
+
+export function isOneShotSchedule(schedule: CronSchedule): boolean {
+  return schedule.everyMs == null && schedule.cron == null;
 }
 
 export function isCalendarSchedule(schedule: CronSchedule): boolean {
@@ -127,7 +139,14 @@ export function normalizeSchedule(
   const everyMs = finitePositiveMs(input.everyMs, "schedule.everyMs");
   const firstFireAt =
     finiteEpochMs(input.firstFireAt, "schedule.firstFireAt") ?? (everyMs !== undefined ? now + everyMs : now);
-  const schedule = { ...(everyMs !== undefined ? { everyMs } : {}), firstFireAt };
+  const until = finiteEpochMs(input.until, "schedule.until");
+  if (until !== undefined && (until < firstFireAt || !Number.isFinite(new Date(until).getTime())))
+    throw new Error("schedule.until must be a valid timestamp at or after the first run");
+  const schedule = {
+    ...(everyMs !== undefined ? { everyMs } : {}),
+    firstFireAt,
+    ...(until !== undefined ? { until } : {}),
+  };
   return { schedule, nextFireAt: firstFireAt };
 }
 
@@ -153,12 +172,12 @@ export function recoverNextFireAt(
   if (nextFireAt !== undefined) return finiteEpochMs(nextFireAt, "nextFireAt");
   if (isCalendarSchedule(schedule)) return nextCalendarFireAfter(schedule, lastFiredAt ?? createdAt);
   if (lastFiredAt === undefined) return finiteEpochMs(schedule.firstFireAt, "schedule.firstFireAt") ?? createdAt;
-  const everyMs = finitePositiveMs(schedule.everyMs, "schedule.everyMs");
-  return everyMs === undefined ? undefined : lastFiredAt + everyMs;
+  return advanceNextFireAt(schedule, lastFiredAt);
 }
 
 export function advanceNextFireAt(schedule: CronSchedule, firedAt: number): number | undefined {
   if (isCalendarSchedule(schedule)) return nextCalendarFireAfter(schedule, firedAt);
   const everyMs = finitePositiveMs(schedule.everyMs, "schedule.everyMs");
-  return everyMs === undefined ? undefined : firedAt + everyMs;
+  if (everyMs === undefined) return undefined;
+  return nextIntervalSlot(schedule, firedAt);
 }

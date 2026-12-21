@@ -13,6 +13,7 @@
     "installer:background": "\"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\" --headless --user-data-dir=/tmp/qm-installer-background --hide-scrollbars --force-device-scale-factor=2 --window-size=512,320 --screenshot=/tmp/qm-installer-background.png \"file://$PWD/installer/background.html\" && sips -s format jpeg -s formatOptions 90 -s dpiWidth 144 -s dpiHeight 144 /tmp/qm-installer-background.png --out installer/background.jpg",
     "test:electron": "electron test/navigation.electron.mjs",
     "test:runtime": "electron test/runtime.electron.mjs",
+    "test:live": "electron --use-fake-device-for-media-stream test/live.electron.mjs",
     "test:meetings": "electron test/meetings.electron.mjs"
   },
   "devDependencies": {
@@ -22,6 +23,7 @@
   },
   "dependencies": {
     "jose": "6.2.4",
-    "update-electron-app": "3.3.0"
+    "update-electron-app": "3.3.0",
+    "zod": "4.6.7"
   }
 }

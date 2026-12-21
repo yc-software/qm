@@ -21,6 +21,7 @@ function svc(
     apply?: DeployProvider["apply"];
     rotationDue?: DeployProvider["rotationDue"];
     park?: DeployProvider["park"];
+    destroy?: DeployProvider["destroy"];
   } = {},
 ) {
   const deployStore = createDeployStore(testDeployBackings());
@@ -33,7 +34,7 @@ function svc(
       if (opts.apply) return opts.apply(d, version);
       return { host: "127.0.0.1", port: 5000 };
     },
-    destroy: async () => {},
+    destroy: opts.destroy ?? (async () => {}),
     ...(opts.setAlwaysOn ? { setAlwaysOn: opts.setAlwaysOn } : {}),
     ...(opts.rotationDue ? { rotationDue: opts.rotationDue } : {}),
     ...(opts.park ? { park: opts.park } : {}),
@@ -146,23 +147,12 @@ test("deployOrUpdate carries alwaysOn on create and on update", async () => {
 });
 
 test("alwaysOn is visible to the provider at first launch (not applied after the fact)", async () => {
-  const deployStore = createDeployStore(testDeployBackings());
   const seen: Array<boolean | undefined> = [];
-  const provider: DeployProvider = {
-    profile: { managedScaleToZero: true },
+  const { deploy } = svc({
     apply: async (d) => {
       seen.push(d.alwaysOn);
       return { host: "127.0.0.1", port: 5000 };
     },
-    destroy: async () => {},
-  };
-  const deploy = createDeployService({
-    ...singleProcessDeps(),
-    deployStore,
-    provider,
-    auditLog: { record() {}, events: async () => [], tail: async () => [] },
-    acl: createAclStore(createPostgresGrantStore(testDatabaseUrl())),
-    deployDir: mkdtempSync(join(tmpdir(), "always-on-")),
   });
   await deploy.deployOrUpdate({ ...owner, name: "warm-launch", entrypoint: "x", files: [], alwaysOn: true });
   assert.deepEqual(seen, [true]);
@@ -188,22 +178,12 @@ test("rename and rollback branches carry alwaysOn too", async () => {
 });
 
 test("reaper re-checks alwaysOn under the deploy lock (no stale-snapshot destroy)", async () => {
-  const deployStore = createDeployStore(testDeployBackings());
   let destroys = 0;
-  const provider: DeployProvider = {
-    profile: { managedScaleToZero: false },
-    apply: async () => ({ host: "127.0.0.1", port: 5000 }),
+  const { deploy, deployStore } = svc({
+    managedScaleToZero: false,
     destroy: async () => {
       destroys++;
     },
-  };
-  const deploy = createDeployService({
-    ...singleProcessDeps(),
-    deployStore,
-    provider,
-    auditLog: { record() {}, events: async () => [], tail: async () => [] },
-    acl: createAclStore(createPostgresGrantStore(testDatabaseUrl())),
-    deployDir: mkdtempSync(join(tmpdir(), "always-on-")),
   });
   const d = await deploy.deploy({ ...owner, entrypoint: "x", files: [] });
 
@@ -222,7 +202,7 @@ test("reaper re-checks alwaysOn under the deploy lock (no stale-snapshot destroy
 test("maintainApps re-ensures a live endpoint only for running always-on apps", async () => {
   const ctx = svc({ resolve: async () => ({ host: "127.0.0.1", port: 5001 }) });
   const { deploy } = ctx;
-  const cold = await deploy.deploy({ ...owner, entrypoint: "x", files: [] });
+  await deploy.deploy({ ...owner, entrypoint: "x", files: [] });
   const warm = await deploy.deploy({ ...owner, entrypoint: "x", files: [] });
   await deploy.setAppAlwaysOn(warm.id, true);
   const resolvesBefore = ctx.resolves;
@@ -230,7 +210,6 @@ test("maintainApps re-ensures a live endpoint only for running always-on apps", 
   const warmed = await deploy.maintainApps();
   assert.equal(warmed, 1);
   assert.equal(ctx.resolves, resolvesBefore + 1);
-  assert.ok(cold.id !== warm.id);
 });
 
 test("maintainApps skips an app whose flag was turned off after it was claimed", async () => {

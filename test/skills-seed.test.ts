@@ -7,7 +7,8 @@ import { mkdtempSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileS
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createHmac } from "node:crypto";
-import { parseSeedSkill, readSeedSkills, upsertSeedSkill } from "../src/skills/seed.ts";
+import { parseSkillFrontmatter } from "../cli/src/frontmatter.ts";
+import { readSeedSkills, upsertSeedSkill } from "../src/skills/seed.ts";
 import { materializeSkillTree } from "../src/skills/materialize.ts";
 import { createSkillStore, safeSkillFilePath } from "../src/skills/skill-store.ts";
 import type { Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
@@ -18,7 +19,7 @@ import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { testAdvisoryLock, testMap } from "./support/test-database.ts";
 
 test("seed skill parser reads the repo frontmatter subset", () => {
-  const manifest = parseSeedSkill(
+  const manifest = parseSkillFrontmatter(
     `---
 name: demo
 description: demo skill

@@ -30,6 +30,7 @@ import {
 import { isWebThread, type SessionStore } from "../sessions/session-store.ts";
 import { chatContainer, parseGenericChatRef } from "../surfaces/generic-chat/protocol.ts";
 import { reportFailureAs, swallowAs } from "../util/errors.ts";
+import { WAKE_TRIGGERS } from "./provenance.ts";
 
 const MEMBERSHIP_SKIP_NOTE = "the acting person is no longer a member of this trigger's home scope — run skipped";
 const UNKNOWN_HOME_SKIP_NOTE =
@@ -89,7 +90,8 @@ export interface TriggerSpec extends Pick<
   thinkingLevel?: string;
   readOnly?: boolean;
   turnWallClockMs?: number;
-  errorNotice?: (noteOrStatus: string) => string;
+  errorNotice?: (noteOrStatus: string, terminal: boolean) => string | undefined;
+  requiresReport?: () => Promise<boolean>;
   redrivesHandOff?: boolean;
   onClaimed?: () => Promise<void>;
 }
@@ -108,19 +110,8 @@ export interface TriggerOutcome {
   heldForApproval?: true;
 }
 
-function isTriggerFailure(outcome: TriggerOutcome): boolean {
-  return (
-    outcome.ran &&
-    outcome.status !== undefined &&
-    outcome.status !== "ok" &&
-    outcome.status !== "silent" &&
-    outcome.status !== "pending_approval"
-  );
-}
-
-const POLL_SURFACES = new Set(["cron", "webhook", "monitor"]);
-export const firedByPoll = (turn: { origin?: Pick<TurnOrigin, "kind">; surface?: string }): boolean =>
-  turn.origin?.kind === "automation" && !!turn.surface && POLL_SURFACES.has(turn.surface);
+export const firedByWakeTrigger = (turn: { origin?: Pick<TurnOrigin, "kind">; surface?: string }): boolean =>
+  turn.origin?.kind === "automation" && !!turn.surface && WAKE_TRIGGERS.has(turn.surface);
 
 function deliveryProvenance(spec: TriggerSpec, threadRef: string, res?: TurnResult): DeliveryProvenance {
   return {
@@ -449,17 +440,19 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
   let sessionId: string | undefined;
   let heldForApproval = false;
   let scriptVerdict: string | undefined;
-  const sendErrorNotice = async (reason: string): Promise<void> => {
+  const sendErrorNotice = async (reason: string, terminal = false): Promise<void> => {
     if (!spec.errorNotice || !spec.destination || !deliverable) return;
+    const text = spec.errorNotice(reason, terminal);
+    if (!text) return;
     await deps.deliveries.enqueue({
       destination: spec.destination,
-      text: spec.errorNotice(reason),
+      text,
       idempotencyKey: `${spec.fireKey}:err`,
       provenance: deliveryProvenance(spec, threadRef),
       ...(spec.shadow ? { shadow: true } : {}),
     });
   };
-  const ran = await deps.idempotency.once(spec.fireKey, async () => {
+  const runOnce = async () => {
     await spec.onClaimed?.();
     if (runsAsScope && !homeAccess.ok) {
       status = "refused";
@@ -487,6 +480,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       return;
     }
     if (!homeAccess.ok) {
+      if (spec.requiresReport) status = "refused";
       note = homeAccess.note ?? MEMBERSHIP_SKIP_NOTE;
       return;
     }
@@ -535,6 +529,14 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
     sessionId = res.sessionId;
     heldForApproval = res.pendingApprovals?.some((approval) => !releasesQuarantinedContent(approval)) === true;
     scriptVerdict = res.scriptVerdict;
+    if (
+      (res.status === "silent" || (res.status === "ok" && !res.reply && !res.attachments?.length)) &&
+      (await spec.requiresReport?.())
+    ) {
+      note = "The check returned no result.";
+      await sendErrorNotice(note, true);
+      return;
+    }
     if (res.status === "silent") return;
     if (res.status === "pending_approval") {
       const reasons = (res.pendingApprovals ?? []).map((approval) => approval.reason).join("; ");
@@ -566,6 +568,15 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       note = res.reason ? `${res.status}: ${res.reason}` : res.status;
       userNote = userFacingFailureClause(res);
     }
+  };
+  let deferredNotice: string | undefined;
+  const ran = await deps.idempotency.once(spec.fireKey, async () => {
+    await runOnce();
+    if (status && status !== "ok" && status !== "silent" && status !== "pending_approval") {
+      const reason = userNote ?? note ?? status;
+      if (await spec.requiresReport?.()) await sendErrorNotice(reason, true);
+      else deferredNotice = reason;
+    }
   });
 
   if (!ran) {
@@ -573,8 +584,9 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
     return { authzFailed: false, ran: false, ...(inFlight ? { inFlight: true as const } : {}) };
   }
 
+  if (deferredNotice) await sendErrorNotice(deferredNotice);
   const loggedNote = scriptVerdict && note ? `${scriptVerdict}; ${note}` : (scriptVerdict ?? note);
-  const outcome: TriggerOutcome = {
+  return {
     authzFailed: false,
     ran,
     ...(status ? { status } : {}),
@@ -585,8 +597,4 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
     ...(sessionId ? { sessionId } : {}),
     ...(heldForApproval ? { heldForApproval: true as const } : {}),
   };
-
-  if (isTriggerFailure(outcome)) await sendErrorNotice(userNote ?? note ?? status!);
-
-  return outcome;
 }

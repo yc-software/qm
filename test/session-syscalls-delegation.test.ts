@@ -1,7 +1,8 @@
 import { wireRunResultDeliveries, runResultDelivery } from "../src/delivery/run-result-delivery.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { createControlService } from "../src/api/control-service.ts";
-import { deliveryCandidatesFor } from "../src/core/orchestrator/turn-helpers.ts";
+import { candidateDestinationsFor } from "../src/core/orchestrator/turn-helpers.ts";
 import { jsonbStringify } from "../src/util/text.ts";
 import { createSessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
 import { test } from "node:test";
@@ -756,7 +757,7 @@ test("nested delegated work retains the reminder destination without exposing su
   const grandchild = await freshSession(r.sessions, second.sessionId);
   const request = (await r.runs.inFlightForThread(grandchild.threadRef))[0]!.request;
   assert.equal(request.surfaceTools, undefined);
-  const destinations = deliveryCandidatesFor(request, scope);
+  const destinations = candidateDestinationsFor(request, scope);
   const control = createControlService({
     isOpenScopeMember: async () => false,
     authorizesCapabilityScope: async () => true,
@@ -764,6 +765,7 @@ test("nested delegated work retains the reminder destination without exposing su
     createCron: async (input: unknown) => ({ id: "reminder", ...(input as object) }),
   } as never);
   const reminder = await control.createCron(
+    testTenant,
     { schedule: { firstFireAt: Date.now() + 60_000 }, text: "the result" },
     {
       actorId: actor.id,
@@ -780,7 +782,7 @@ test("nested delegated work retains the reminder destination without exposing su
 for (const status of ["ok", "pending_approval"] as const) {
   test(`child ${status} forwards files once without creating approval deliveries`, async () => {
     const r = await rig();
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const out = await r.syscallsFor(r.room).open({ task: "prepare the report" });
     assert.ok(out.ok);
     const child = await freshSession(r.sessions, out.sessionId);
@@ -808,7 +810,7 @@ for (const status of ["ok", "pending_approval"] as const) {
 
 test("file-only child completion is a result", async () => {
   const r = await rig();
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const out = await r.syscallsFor(r.room).open({ task: "make a chart" });
   assert.ok(out.ok);
   const child = await freshSession(r.sessions, out.sessionId);
@@ -871,7 +873,7 @@ for (const surface of ["slack", "web"] as const) {
   for (const nested of [false, true]) {
     test(`${surface}: ${nested ? "nested child" : "child"} results stay internal while files and parent replies deliver once`, async () => {
       const r = await rig();
-      const deliveries = createDeliveryStore();
+      const deliveries = createMemoryDeliveryStore();
       wireRunResultDeliveries(r.runs, deliveries);
       const request: OrchestratorInput = {
         surface,
@@ -1131,12 +1133,14 @@ test("stopping a session tree tells its root who stopped it and its descendants 
   } as unknown as Session;
   const stopped = await stopSessionTree(
     {
-      sessions: { childrenOf: async (id: string) => (id === "root" ? [child] : []) },
+      sessions: {
+        descendantsOf: async () => [{ id: child.id, rootId: root.id, threadRef: child.threadRef, parentId: root.id }],
+        getMany: async () => [child],
+      },
       runs: {
-        inFlightForThread: async (threadRef: string) =>
-          [{ id: `run-${threadRef}`, status: "running" }] as unknown as Run[],
+        inFlightForThreads: async (threadRefs: readonly string[]) =>
+          threadRefs.map((threadRef) => ({ id: `run-${threadRef}`, sessionId: threadRef, status: "running" })) as Run[],
         withdraw: async () => true,
-        get: async () => null,
       },
       signals: {
         send: async (runId: string, signal: unknown) => {

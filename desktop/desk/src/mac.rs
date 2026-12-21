@@ -102,6 +102,7 @@ const POPUPS: &[&str] = &["AXSheet", "AXPopover", "AXDrawer", "AXMenu"];
 const INVALID_ELEMENT: i32 = -25202;
 const NO_VALUE: i32 = -25212;
 const ATTRIBUTE_UNSUPPORTED: i32 = -25205;
+const ACTION_UNSUPPORTED: i32 = -25206;
 const FETCH: &[&str] = &[
     "AXRole",
     "AXSubrole",
@@ -467,9 +468,17 @@ fn set_attr(e: &El, name: &str, v: &CFType) -> i32 {
     unsafe { AXUIElementSetAttributeValue(e.as_CFTypeRef(), cfs(name).as_concrete_TypeRef(), v.as_CFTypeRef()) }
 }
 
-fn perform(host: &El, e: &El, action: &str) -> Result<(), Failure> {
+fn perform_status(host: &El, e: &El, action: &str) -> Result<i32, Failure> {
     input::register_action_target(host, e)?;
-    match unsafe { AXUIElementPerformAction(e.as_CFTypeRef(), cfs(action).as_concrete_TypeRef()) } {
+    Ok(unsafe { AXUIElementPerformAction(e.as_CFTypeRef(), cfs(action).as_concrete_TypeRef()) })
+}
+
+fn perform(host: &El, e: &El, action: &str) -> Result<(), Failure> {
+    action_result(action, perform_status(host, e, action)?)
+}
+
+fn action_result(action: &str, status: i32) -> Result<(), Failure> {
+    match status {
         0 => Ok(()),
         n => Err(fail(ErrorCode::ActionFailed, format!("{action} failed (AXError {n})"))),
     }

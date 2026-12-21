@@ -1,11 +1,7 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { text, outboundFilesSchema, outboundSandboxSchema, type ToolKit } from "./kit.ts";
-import { MAX_TOOL_RESULT_CHARS } from "./record.ts";
-
-function capText(t: string): string {
-  return t.length > MAX_TOOL_RESULT_CHARS ? `${t.slice(0, MAX_TOOL_RESULT_CHARS)}…[truncated]` : t;
-}
+import { capResultText } from "./record.ts";
 
 export function surfaceTool(kit: ToolKit) {
   const { ref, opts, recordCall, recordResult, recordExternalResult } = kit;
@@ -159,7 +155,7 @@ export function surfaceTool(kit: ToolKit) {
             tool: surfaceName,
             action: "post",
             ...opts,
-            text: capText(params.text),
+            text: capResultText(params.text),
             ...(params.files?.length ? { files: params.files } : {}),
           });
           const r = await tc.post(params.text, opts, params.files, params.sandbox_id);
@@ -254,7 +250,7 @@ export function surfaceTool(kit: ToolKit) {
             tool: surfaceName,
             action: "edit",
             ref: params.ref,
-            text: capText(params.text),
+            text: capResultText(params.text),
             ...routing,
           });
           const r = await tc.edit({ ref: params.ref, text: params.text, ...routing });

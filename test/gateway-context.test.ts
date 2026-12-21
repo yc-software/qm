@@ -158,8 +158,8 @@ test("automated destination turns tell the agent to return the deliverable, not 
 });
 
 test("a web turn's default delivery destination is its own web session", async () => {
-  const { deliveryCandidatesFor } = await import("../src/core/orchestrator/turn-helpers.ts");
-  const delivery = deliveryCandidatesFor(
+  const { candidateDestinationsFor } = await import("../src/core/orchestrator/turn-helpers.ts");
+  const delivery = candidateDestinationsFor(
     { surface: "web", deliveryTarget: "web:session-1" },
     scopeId("personal", "a@example.com"),
   );

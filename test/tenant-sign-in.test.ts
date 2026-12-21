@@ -119,7 +119,6 @@ function start(
     directory: {
       tenantsForEmail: tenants,
       tenantsForPrincipal: (principal: string) => directory.tenantsForPrincipal!(principal),
-      tenantForAppHost: (label: string) => directory.tenantForAppHost!(label),
     } as unknown as DirectoryStore,
   });
   server.listen(0);

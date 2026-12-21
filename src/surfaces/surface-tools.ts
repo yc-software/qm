@@ -325,7 +325,7 @@ export async function replayRecordedSurfaceAnswer(ctx: {
   const items = itemsForRun(ctx.turnItems, input.runId);
   const { posts, enqueues, settled } = await resolveRunPosts({
     deliveries: deps.deliveries,
-    runPosts: sessionDeliveries.filter((d) => keys.isFinalPostKey(d.idempotencyKey)),
+    runPosts: sessionDeliveries.filter((d) => keys.postSlot(d.idempotencyKey) !== undefined),
     turnItems: items,
     sinceSeq: ctx.pendingSince ?? ctx.userSeq,
     surfaceName: ctx.surfaceName,
@@ -458,7 +458,8 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
           ? {
               openGroup: (parts: readonly string[]) =>
                 openGroupViaSurface((query) => surfaceContext.pull(SLACK, query), parts),
-              registerGroup: (g: string, parts: readonly string[]) => deps.directory.upsertGroup(g, parts, SLACK),
+              registerGroup: (g: string, parts: readonly string[]) =>
+                deps.directory.upsertGroup(tenant, g, parts, SLACK),
             }
           : {}),
       },

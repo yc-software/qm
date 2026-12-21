@@ -1,3 +1,4 @@
+import { channelPair, privateRoom, storeChannels } from "./support/directory-fixtures.ts";
 import type { Agent, AgentTurnInput } from "../src/agent/agent.ts";
 import { postTurn } from "../src/api/routes/turns.ts";
 import type { ApiCtx } from "../src/api/routes/route.ts";
@@ -270,10 +271,7 @@ test("Open keeps unclassified personal memory out of rooms, loads room memory in
   });
   const setMember = async (present: boolean) => {
     member = present;
-    await directory.replaceChannels(
-      [{ channelId: "C1", name: "room", isPrivate: true }],
-      present ? [{ channelId: "C1", principalId: actor.id }] : [],
-    );
+    await storeChannels(directory, [privateRoom("C1", "room")], present ? [channelPair("C1", actor.id)] : []);
   };
   await setMember(true);
   const personal = scopeId("personal", actor.id);

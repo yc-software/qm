@@ -1,3 +1,4 @@
+import { seedMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -44,10 +45,7 @@ test("getSessionForViewer withholds metadata from a non-participant (no session-
 
 test("the single-session read applies the shared-chat membership check the session list applies", async () => {
   const built = freshApp();
-  await built.app.upsertDirectory([
-    { principalId: "owner", displayName: "Owner", type: "internal" },
-    { principalId: "member", displayName: "Member", type: "internal" },
-  ]);
+  await seedMembers(built.app, [testMember("owner", "Owner"), testMember("member", "Member")]);
   await configureCommandRules(built.config);
   const chat = (await built.app.spawnSession("owner", { scopeId: personalScope("owner") }))!.session;
   assert.equal(
@@ -103,10 +101,7 @@ test("the single-session read applies the shared-chat membership check the sessi
 
 test("a dropped shared-chat member cannot discard or retitle a session they can no longer read", async () => {
   const built = freshApp();
-  await built.app.upsertDirectory([
-    { principalId: "owner", displayName: "Owner", type: "internal" },
-    { principalId: "member", displayName: "Member", type: "internal" },
-  ]);
+  await seedMembers(built.app, [testMember("owner", "Owner"), testMember("member", "Member")]);
   const spawned = await built.app.spawnSession("owner", { scopeId: personalScope("owner") });
   const sessionId = spawned!.session.id;
   assert.equal(

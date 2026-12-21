@@ -19,6 +19,7 @@ import {
   attemptSnapshot,
   createHomeSnapshotOps,
   HOME_SNAPSHOT_PRUNE,
+  homeRestoreFor,
   snapshotDue,
   type HomeSnapshotStore,
   type SnapshotBookkeeping,
@@ -73,6 +74,7 @@ interface MachineExecResponse {
 
 export interface StoredSmolmachinesSandbox extends SnapshotBookkeeping {
   initializationPending?: boolean;
+  hydrationPending?: boolean;
   snapshotError?: string;
 }
 
@@ -224,8 +226,8 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
     return found.id;
   }
 
-  async function deleteMachine(name: string): Promise<void> {
-    const found = (await findMachine(name))?.id;
+  async function deleteMachine(name: string, id?: string): Promise<void> {
+    const found = id ?? (await findMachine(name))?.id;
     if (!found) {
       idByName.delete(name);
       return;
@@ -284,10 +286,12 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
   const filesUrl = (id: string, absPath: string): string =>
     `${machinePath(id)}/files${absPath.split("/").map(encodeURIComponent).join("/")}`;
 
-  async function execRaw(name: string, script: string, timeoutSec: number): Promise<ExecResult> {
+  async function execRaw(name: string, script: string, timeoutSec: number, snapshot = false): Promise<ExecResult> {
     const guarded = `timeout ${timeoutSec} sh -c ${shq(script)}`;
     if (timeoutSec <= EXEC_SYNC_MAX_SEC) return postExec(name, guarded, timeoutSec);
-    return execDetached("smolmachines", postExec, HOME_DIR, name, guarded, timeoutSec);
+    return execDetached("smolmachines", postExec, snapshot ? "/tmp" : HOME_DIR, name, guarded, timeoutSec, {
+      atomicCompletion: snapshot,
+    });
   }
 
   async function writeAbsBytes(name: string, absPath: string, data: Uint8Array): Promise<void> {
@@ -347,6 +351,7 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
         label: "smolmachines",
         homeDir: HOME_DIR,
         homeTarPath: HOME_TAR,
+        network: opts,
         prunePaths: [
           ...HOME_SNAPSHOT_PRUNE,
           ...ephemeralCredLinkPaths(opts.credentialPaths ?? []).map(({ rel }) => `./${rel}`),
@@ -354,7 +359,7 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
         store: opts.snapshots,
         io: {
           runCommand: async (name, script, timeoutMs) => {
-            const r = await execRaw(name, script, Math.ceil(timeoutMs / 1000));
+            const r = await execRaw(name, script, Math.ceil(timeoutMs / 1000), true);
             return { exitCode: r.code, stdout: r.stdout, stderr: r.stderr };
           },
           readFileBytes: readAbsBytes,
@@ -394,19 +399,34 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
     const stored = await store.get(scope);
     if (idByName.has(name) && !stored?.initializationPending) return { coldStart: false };
     const existing = await findMachine(name);
-    if (existing && !stored?.initializationPending) {
+    const restore = homeRestoreFor(
+      scope,
+      homeSnapshots,
+      stored?.initializationPending ? stored.hydrationPending : undefined,
+      !!existing && stored?.initializationPending,
+    );
+    if (existing && (!stored?.initializationPending || !restore)) {
       idByName.set(name, existing.id);
       if (!isRunning(existing)) await startMachine(existing.id);
-      return { coldStart: false };
+      if (stored?.initializationPending)
+        await mergeStored(scope, { initializationPending: undefined, hydrationPending: undefined });
+      return { coldStart: !!stored?.initializationPending };
     }
-    await mergeStored(scope, { initializationPending: true });
+    idByName.delete(name);
+    if (existing) await deleteMachine(name, existing.id);
+    await mergeStored(scope, { initializationPending: true, hydrationPending: !!restore });
     onStatus?.("Preparing the sandbox…");
     try {
-      const info = existing ?? (await createMachine(name, false, scope)).info;
+      const { info, created } = await createMachine(name, false, scope);
+      if (!created && restore && stored?.initializationPending)
+        throw new Error(`smolmachines ${name}: replacement name still in use after incomplete initialization`);
       idByName.set(name, info.id);
-      if (existing && !isRunning(existing)) await startMachine(existing.id);
-      const hydrated = homeSnapshots ? await homeSnapshots.hydrateHome(scope, name) : false;
-      await mergeStored(scope, { initializationPending: undefined, ...(hydrated ? { homeDirty: false } : {}) });
+      const hydrated = restore ? await restore(name) : false;
+      await mergeStored(scope, {
+        initializationPending: undefined,
+        hydrationPending: undefined,
+        ...(hydrated ? { homeDirty: false } : {}),
+      });
       return { coldStart: !hydrated };
     } catch (e) {
       if (idByName.has(name))

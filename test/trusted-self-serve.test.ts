@@ -1,3 +1,4 @@
+import { seedMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -152,7 +153,10 @@ test("cofounders signing in at once share one new workspace and every one of the
   const told = await withTenant(tenant, async (token) => {
     await s.built.identity.refresh(true);
     const onChat = ["f0@acme.test", "f1@acme.test"];
-    await s.built.app.upsertDirectory(onChat.map((id) => ({ principalId: id, displayName: id, type: "internal" })));
+    await seedMembers(
+      s.built.app,
+      onChat.map((id) => testMember(id, id)),
+    );
     const deps = { ...s.built, chatWebUrl: "https://qm.example.test" };
     const asker = s.built.identity.classify(onChat[1]!);
     const reply = await handleModelBudgetCap(deps, token, { kind: "dm" }, asker, false, undefined);

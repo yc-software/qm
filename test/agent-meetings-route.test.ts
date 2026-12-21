@@ -1,3 +1,4 @@
+import { channelPair, privateRoom, seedChannels, seedMembers } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { before, after, test } from "node:test";
 import assert from "node:assert/strict";
@@ -102,23 +103,18 @@ before(async () => {
     featureFlags: { enabled: async (name: string) => name === "meeting_recorder" },
   } as unknown as Parameters<typeof createServer>[1]);
   await new Promise<void>((resolve) => server.listen(0, resolve));
-  await built.app.upsertDirectory(
+  await seedMembers(
+    built.app,
     ["U1", "U2", "U3", "U4"].map((principalId) => ({
       principalId,
       displayName: principalId,
       type: "internal" as const,
     })),
   );
-  await built.app.upsertChannels(
-    [
-      { channelId: "C1", name: "sync", isPrivate: true },
-      { channelId: "C2", name: "other", isPrivate: true },
-    ],
-    [
-      { channelId: "C1", principalId: "U1" },
-      { channelId: "C1", principalId: "U4" },
-      { channelId: "C2", principalId: "U4" },
-    ],
+  await seedChannels(
+    built.app,
+    [privateRoom("C1", "sync"), privateRoom("C2", "other")],
+    [channelPair("C1", "U1"), channelPair("C1", "U4"), channelPair("C2", "U4")],
   );
   base = `http://localhost:${(server.address() as AddressInfo).port}`;
   await record(SYNC, "U1", START, "Onboarding sync", [

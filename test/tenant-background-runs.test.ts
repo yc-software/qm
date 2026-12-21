@@ -12,6 +12,7 @@ import { boundTenant, currentTenant, withTenant } from "../src/tenants/context.t
 import type { LeaderLease } from "../src/persistence/leader-lease.ts";
 import type { Principal } from "../src/types.ts";
 import { describeTwoTenants } from "./support/two-tenants.ts";
+import { settle } from "./support/settle.ts";
 
 const actor: Principal = { id: "internal:U1", type: "internal" };
 const turn = (text: string): OrchestratorInput => ({
@@ -21,14 +22,6 @@ const turn = (text: string): OrchestratorInput => ({
   text,
 });
 const leaderLease: LeaderLease = { hold: async (_key, fn) => fn(new Promise<never>(() => {})) };
-
-async function until(check: () => Promise<boolean> | boolean): Promise<void> {
-  for (let i = 0; i < 1_000; i++) {
-    if (await check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  assert.fail("condition never held");
-}
 
 describeTwoTenants("runs claim then bind, as the app login", (db) => {
   let store: PostgresRuntime;
@@ -68,7 +61,7 @@ describeTwoTenants("runs claim then bind, as the app login", (db) => {
     } as unknown as Orchestrator;
     const worker = createWorker({ runs: store.runs, orchestrator, leaseTtlMs: 5_000, pollMs: 5, slots: 2 });
     worker.start();
-    await until(() => ran.length === 2);
+    await settle(() => ran.length === 2);
     await worker.stop(5_000);
     assert.deepEqual(
       ran.sort(),

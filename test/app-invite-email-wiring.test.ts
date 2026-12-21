@@ -1,3 +1,4 @@
+import { seedMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -32,7 +33,7 @@ companyTest("inviting by email to a published app sends through the configured R
     emailFrom: "Apps <apps@example.com>",
     awsDeploy: { ...config.awsDeploy, appsDomain: "apps.example.com" },
   });
-  await built.app.upsertDirectory([{ principalId: "invitee@example.com", displayName: "Invitee", type: "internal" }]);
+  await seedMembers(built.app, [testMember("invitee@example.com", "Invitee")]);
   const owner = { ownerScopeId: personalScope("U1"), createdBy: "U1" };
   const app = await createDeployStore(backings).create({
     ...owner,

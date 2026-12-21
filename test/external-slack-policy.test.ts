@@ -1,3 +1,4 @@
+import { testTenant } from "./support/test-tenant.ts";
 import { createSlackCoreClient, type SlackCoreClientDeps } from "../src/api/slack-core-client.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -123,6 +124,7 @@ test("external account directory lookups admit only company workspace DMs", asyn
       users: { info: async () => ({ user }) },
     };
     const directory = createDirectory({
+      tenant: testTenant,
       core: {} as SlackCoreClient,
       ids,
       externalAccess: policy,

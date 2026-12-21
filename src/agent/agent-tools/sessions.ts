@@ -5,6 +5,7 @@ import { openGoal } from "../goal.ts";
 import { renderSubagentActivity } from "../../sessions/subagent-status.ts";
 import { isolationLabel } from "../../sessions/child-isolation.ts";
 import type { ChildIsolationMode } from "../../types.ts";
+import { searchFailure } from "../../search/core-search.ts";
 
 function deliveryOutcome(
   result: { title: string; delivered: string; busy?: boolean; notWoken?: string },
@@ -278,7 +279,7 @@ export function sessionTools(kit: ToolKit) {
     label: "sessions",
     description:
       "Work with sessions, other conversations you can access (subagents are not sessions). " +
-      "search: entries across conversations visible to everyone here, with sessionId/seq references. list: sessions you can see here, or pinned sessions for a given scope. read: a session's recent transcript. " +
+      "search: entries across conversations visible to everyone here, best match first, with sessionId/seq references and each chat's match count; page with offset. list: sessions you can see here, or pinned sessions for a given scope. read: a session's recent transcript. " +
       "pin/unpin: pin or unpin a session on a scope (default: this session, this conversation's scope; pass scope like persona:<id> for a bot). " +
       "send_message: a private note delivered to another session as internal context. wake:true (default) hands over work that needs a turn: it wakes the session if idle, otherwise the session gets it at its next step as a task. Send replies, status reports and completion notes with wake:false, an FYI that wakes nothing. " +
       "new: a clean session starting with `text`. fork: copy this conversation's visible history into a new session, optionally running `text` there. " +
@@ -319,6 +320,11 @@ export function sessionTools(kit: ToolKit) {
         }),
       ),
       limit: Type.Optional(Type.Integer({ description: "read: default 30. search: default 20, max 100." })),
+      offset: Type.Optional(
+        Type.Integer({
+          description: "search: hits to skip, for the next page; conversations page through their best 100.",
+        }),
+      ),
     }),
     async execute(callId, params) {
       const syscalls = ref.current?.sessionSyscalls;
@@ -330,6 +336,7 @@ export function sessionTools(kit: ToolKit) {
         text?: string;
         title?: string;
         limit?: number;
+        offset?: number;
         wake?: boolean;
       };
       await recordCall(callId, {
@@ -345,11 +352,17 @@ export function sessionTools(kit: ToolKit) {
       if (p.action === "search") {
         if (!p.query?.trim()) return fail("search requires `query`.");
         if (!syscalls?.search) return fail("session search isn't available on this turn.");
-        const result = await syscalls.search({ query: p.query, ...(p.limit !== undefined ? { limit: p.limit } : {}) });
+        const result = await syscalls.search({
+          query: p.query,
+          ...(p.limit !== undefined ? { limit: p.limit } : {}),
+          ...(p.offset !== undefined ? { offset: p.offset } : {}),
+        });
+        const failure = searchFailure(result.failedBackends);
         return recordResult(
           callId,
           { tool: "sessions", action: "search", count: result.hits.length, failedBackends: result.failedBackends },
-          text(JSON.stringify(result)),
+          text(failure ? `[error] ${failure} Partial results: ${JSON.stringify(result)}` : JSON.stringify(result)),
+          Boolean(failure),
         );
       }
       if (!syscalls?.list || !syscalls.start) return fail("sessions aren't available on this turn.");
@@ -364,7 +377,11 @@ export function sessionTools(kit: ToolKit) {
         return recordResult(
           callId,
           { tool: "sessions", action: "list", count: result.sessions.length, ...(p.scope ? { scope: p.scope } : {}) },
-          text(lines.length ? lines.join("\n") : empty),
+          text(
+            lines.length
+              ? [...lines, ...(result.omitted ? [`[${result.omitted} older sessions not shown]`] : [])].join("\n")
+              : empty,
+          ),
         );
       }
       if (p.action === "pin" || p.action === "unpin") {

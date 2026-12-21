@@ -11,6 +11,32 @@ export class GmailApiError extends Error {
   }
 }
 
+export interface GmailPart {
+  mimeType?: string;
+  filename?: string;
+  body?: { data?: string };
+  headers?: { name: string; value: string }[];
+  parts?: GmailPart[];
+}
+
+export interface GmailMessage {
+  id: string;
+  threadId: string;
+  snippet?: string;
+  internalDate?: string;
+  labelIds?: string[];
+  payload?: GmailPart;
+}
+
+export function gmailHeader(part: GmailPart | undefined, name: string): string | undefined {
+  const wanted = name.toLowerCase();
+  return part?.headers?.find((header) => header.name.toLowerCase() === wanted)?.value;
+}
+
+export function walkParts(part: GmailPart | undefined): GmailPart[] {
+  return part ? [part, ...(part.parts ?? []).flatMap(walkParts)] : [];
+}
+
 export function gmailApi(token: string, fetchImpl: typeof fetch = fetch) {
   return async <T>(path: string, { body, timeoutMs = 20_000 }: { body?: unknown; timeoutMs?: number } = {}) => {
     const response = await fetchImpl(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, {

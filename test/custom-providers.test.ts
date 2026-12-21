@@ -10,12 +10,7 @@ import {
 } from "../src/model/custom-providers.ts";
 import { builtInModelCatalog } from "../src/model/model-catalog.ts";
 import { createCustomProviderStore, type StoredCustomProvider } from "../src/model/model-credential-store.ts";
-import {
-  modelSupported,
-  modelServiceable,
-  modelSupportsForcedToolChoice,
-  resolveModel,
-} from "../src/model/pi-models.ts";
+import { modelServiceable, modelSupportsForcedToolChoice, resolveModel } from "../src/model/pi-models.ts";
 import { testMap } from "./support/test-database.ts";
 
 afterEach(() => setCustomProviders([]));
@@ -93,11 +88,6 @@ test("custom models resolve in their own namespace, so they never shadow a built
   assert.equal(resolveModel("custom/acme-gateway/acme-large")?.provider, "acme-gateway");
   assert.equal(resolveModel("custom/acme-gateway/claude-opus-5")?.name, "impostor");
   assert.equal(String(resolveModel("claude-opus-5")?.provider), "anthropic");
-});
-
-test("custom models are gated to the agent", () => {
-  setCustomProviders([GATEWAY]);
-  assert.equal(modelSupported("custom/acme-gateway/acme-large"), true);
 });
 
 test("a registered custom model is serviceable regardless of built-in key availability", () => {

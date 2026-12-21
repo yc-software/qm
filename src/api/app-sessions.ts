@@ -8,7 +8,7 @@ import { notifyAppShared } from "../deploy/share-notice.ts";
 import { appShareScope } from "../deploy/email-access.ts";
 import { DeployAccessError } from "../deploy/deploy-service.ts";
 import { isSubagentThreadRef, LAST_SAID_SCAN, workingSessionThreadRefs } from "../sessions/session-syscalls.ts";
-import { ownsMainChat } from "../sessions/main-chat.ts";
+import { MAIN_CHAT_CLEARED, ownsMainChat, sinceCleared } from "../sessions/main-chat.ts";
 import { latestShownReply } from "../sessions/message-revisions.ts";
 import { isSharedChatScope } from "../sessions/shared-chat.ts";
 import { sessionVisibleTo } from "../sessions/session-rows.ts";
@@ -20,7 +20,7 @@ import { orgId as orgIdOf } from "../config.ts";
 import { actsAsScope, canonicalScopeId, isSystemActor, parseScopeId, personalScope, scopeId } from "../types.ts";
 import { accountOf } from "../surfaces/contract.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { uuidSchema } from "../util/ids.ts";
+import { isUuid } from "../../plugins/chassis/src/uuid.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { reportFailure } from "../util/errors.ts";
 import { snippet } from "../util/text.ts";
@@ -94,7 +94,12 @@ async function readTailWindow(
 ): Promise<TranscriptRead> {
   let limit = tailWindowLimit(window);
   let current = await read({ limit, beforeSeq: window?.beforeSeq, sinceSeq: window?.sinceSeq });
-  while (limit !== undefined && current.earlier > 0 && current.items.filter(isUserItem).length < window!.tailTurns!) {
+  while (
+    limit !== undefined &&
+    current.earlier > 0 &&
+    current.items.length >= limit &&
+    current.items.filter(isUserItem).length < window!.tailTurns!
+  ) {
     limit *= 2;
     current = await read({ limit, beforeSeq: window?.beforeSeq });
   }
@@ -164,6 +169,7 @@ export function createSessionMethods(
   | "pinScopeSession"
   | "unpinScopeSession"
   | "detachSession"
+  | "clearMainChat"
   | "cancelSessionGoal"
   | "resumeSessionGoal"
   | "regenerateTitle"
@@ -550,8 +556,9 @@ export function createSessionMethods(
     botActor: boolean | undefined,
     room?: SessionSearchRoom,
     shared = false,
+    signal?: AbortSignal,
   ): Promise<SessionSearchHit[]> => {
-    const matches = await deps.sessions.searchSessionTitles(principalId, query, capped, botActor, room, shared);
+    const matches = await deps.sessions.searchSessionTitles(principalId, query, capped, botActor, room, shared, signal);
     if (!matches.length) return [];
     const allowed = await managedGroupMemberships(
       matches.map((s) => s.scopeId),
@@ -748,10 +755,13 @@ export function createSessionMethods(
       if (!found || !sessionVisibleTo(viewer, found) || isPrivateWebRoomSession(found, audience)) return null;
       if (!audience.inOwnPrivate && found.scopeId !== audience.roomScope) return null;
       if (!(await allowedInRoomAudience(found, audience))) return null;
-      const readTranscript = (opts: { limit?: number; beforeSeq?: number; sinceSeq?: number }) =>
-        participantSession
+      const sinceClear = window?.beforeSeq === undefined && ownsMainChat(principalId, found, found.personaId);
+      const readTranscript = (given: { limit?: number; beforeSeq?: number; sinceSeq?: number }) => {
+        const opts = { ...given, sinceClear };
+        return participantSession
           ? transcripts.forViewer(sessionId, principalId, opts)
           : transcripts.forRender(sessionId, opts);
+      };
       const [read, pinRecords, goals, latestPromptAt, run] = await Promise.all([
         readTailWindow(readTranscript, window),
         deps.sessions.listPins(sessionId),
@@ -1073,10 +1083,10 @@ export function createSessionMethods(
       );
       return allowed.map(({ id }) => {
         const items = tails.get(id) ?? [];
-        const { items: preview, earlier } = windowedTranscript(items.slice(-ENTRIES_PER_TURN_ESTIMATE), {
+        const { items: preview, earlier } = windowedTranscript(sinceCleared(items).slice(-ENTRIES_PER_TURN_ESTIMATE), {
           tailTurns: 1,
         });
-        return { id, preview, hasEarlier: earlier > 0 || items.length > ENTRIES_PER_TURN_ESTIMATE };
+        return { id, preview, hasEarlier: earlier > 0 || items.length > preview.length };
       });
     },
 
@@ -1107,15 +1117,14 @@ export function createSessionMethods(
       const sessions = (await decorateSessions(principalId, await viewable(principalId, rows))).filter(
         (s) => overview.has(s.id) || s.working || s.awaitingInput || s.subagents?.running || s.subagents?.waiting,
       );
-      const mains = sessions.filter((s) => ownsMainChat(principalId, s, s.personaId));
       const recent = await deps.sessions.visibleItemsMany(
-        mains.map((s) => s.id),
+        sessions.filter((s) => overview.has(s.id)).map((s) => s.id),
         principalId,
         LAST_SAID_SCAN,
       );
       return sessions.map((s) => {
-        const said = mains.includes(s) ? latestShownReply(recent.get(s.id) ?? []) : undefined;
-        return said ? { ...s, mainChatPreview: snippet(said, 200) } : s;
+        const said = latestShownReply(sinceCleared(recent.get(s.id) ?? []));
+        return said ? { ...s, replyPreview: snippet(said, 200) } : s;
       });
     },
 
@@ -1184,14 +1193,20 @@ export function createSessionMethods(
     async searchSessions(
       viewer,
       query,
-      { limit = SEARCH_HIT_LIMIT, titlesOnly = false, room, shared = false }: Parameters<App["searchSessions"]>[2] = {},
+      {
+        limit = SEARCH_HIT_LIMIT,
+        titlesOnly = false,
+        room,
+        shared = false,
+        signal,
+      }: Parameters<App["searchSessions"]>[2] = {},
     ) {
       const principalId = viewer.actorId;
       const capped = Math.max(1, Math.min(Math.floor(limit), 100));
-      if (titlesOnly) return titleSearchHits(principalId, query, capped, viewer.botActor, room, shared);
+      if (titlesOnly) return titleSearchHits(principalId, query, capped, viewer.botActor, room, shared, signal);
       const [hits, titleHits] = await Promise.all([
-        deps.sessions.searchEntries(principalId, query, capped, viewer.botActor, room, shared),
-        titleSearchHits(principalId, query, capped, viewer.botActor, room, shared),
+        deps.sessions.searchEntries(principalId, query, capped, viewer.botActor, room, shared, signal),
+        titleSearchHits(principalId, query, capped, viewer.botActor, room, shared, signal),
       ]);
       const allowed = await managedGroupMemberships(
         hits.map((hit) => hit.scopeId),
@@ -1212,11 +1227,15 @@ export function createSessionMethods(
             snippet: searchSnippet(hit.text, searchTerms(query)),
             createdAt: hit.createdAt,
             ...(hit.archived ? { archived: true } : {}),
+            score: hit.score,
+            chatMatches: hit.chatMatches,
           },
         ];
       });
       const bySession = Map.groupBy(entryHits, (hit) => hit.sessionId);
-      const ranked = titleHits.flatMap((hit) => bySession.get(hit.sessionId) ?? [hit]);
+      const ranked = titleHits.flatMap(
+        (hit) => bySession.get(hit.sessionId) ?? [{ ...hit, score: hits[0]?.score ?? 0 }],
+      );
       const rest = entryHits.filter((hit) => !titleHits.some((t) => t.sessionId === hit.sessionId));
       return [...ranked, ...rest].slice(0, capped);
     },
@@ -1441,6 +1460,32 @@ export function createSessionMethods(
         return { detached: true as const };
       };
       return deps.advisoryLock.withLock("session-tree-admission", detach);
+    },
+
+    async clearMainChat(tenant, sessionId, principalId) {
+      const session = await sessionForViewer(sessionId, principalId);
+      if (!session || !ownsMainChat(principalId, session, session.personaId)) return null;
+      const busy = async () => {
+        const [runs, approvals, goals] = await Promise.all([
+          deps.runs.inFlightForThread(session.threadRef),
+          deps.approvals?.selectEntries({ where: { field: "sessionId", anyOfFold: [session.id] } }),
+          deps.sessions.goals([session.id]),
+        ]);
+        return Boolean(runs.length || approvals?.length || openGoal(goals.get(session.id)));
+      };
+      const carry = async () => {
+        const { speakers, credentials, lastUserAt } = await deps.sessions.screeningState(tenant, session.id, true);
+        return {
+          ...(speakers.length || credentials.length ? { environmentLabels: { speakers, credentials } } : {}),
+          ...(lastUserAt !== undefined ? { lastUserAt } : {}),
+        };
+      };
+      const result = await deps.sessions.appendClear(
+        tenant,
+        { sessionId: session.id },
+        { text: MAIN_CHAT_CLEARED, busy, carry },
+      );
+      return { cleared: result === "cleared" };
     },
 
     async cancelSessionGoal(sessionId, principalId) {
@@ -1750,9 +1795,7 @@ export function createSessionMethods(
           : null;
       }
       if (type === "meeting") {
-        const m = uuidSchema.safeParse(idOrName).success
-          ? await deps.sessions.getMeeting(tenant, idOrName.toLowerCase())
-          : null;
+        const m = isUuid(idOrName) ? await deps.sessions.getMeeting(tenant, idOrName.toLowerCase()) : null;
         const event = m?.calendar.calendar === "found" ? m.calendar.event : null;
         return m
           ? {

@@ -1,3 +1,4 @@
+import { groupPair, storeGroups } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -93,10 +94,7 @@ test("personal picker keeps org restrictions and shared-scope caller isolation",
     await s.built.userModelCredentials.setApiKey("U2", "anthropic", "synthetic-anthropic");
     await s.built.config.setPersonalModelAuth("U1", true, "openai");
     await s.built.config.setPersonalModelAuth("U2", true, "anthropic");
-    await s.built.directory.replaceGroups([
-      { groupId: "room", principalId: "U1" },
-      { groupId: "room", principalId: "U2" },
-    ]);
+    await storeGroups(s.built.directory, [groupPair("room", "U1"), groupPair("room", "U2")]);
     assert.ok((await s.get("U1", "group:room")).models.includes("gpt-5.6-terra"));
     assert.ok(!(await s.get("U2", "group:room")).models.includes("gpt-5.6-terra"));
     await s.built.config.setRuntimeSelection(personalScope("U1"), { modelId: "gpt-5.6-terra" });

@@ -8,9 +8,23 @@ import { audit, isObj, orgScope, personalCapability, resolveSelfRead } from "./s
 import { swallowAs } from "../../util/errors.ts";
 import { selfReadAudience } from "../../auth/self-read-audience.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
-import { trimTrailingSlashes } from "../../util/text.ts";
 
 const numOrUndef = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+const strings = (v: unknown): string[] | undefined =>
+  Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : undefined;
+const memberPairs = <K extends string>(v: unknown, key: K): Array<Record<K | "principalId", string>> | undefined =>
+  Array.isArray(v)
+    ? v.filter(
+        (m): m is Record<K | "principalId", string> =>
+          isObj(m) && typeof m[key] === "string" && typeof m.principalId === "string",
+      )
+    : undefined;
+
+function httpsOrigin(value: unknown): string | undefined | null {
+  if (value === undefined || value === null || value === "") return undefined;
+  const url = typeof value === "string" && URL.canParse(value) ? new URL(value) : undefined;
+  return url?.protocol === "https:" && url.href === `${url.origin}/` ? url.origin : null;
+}
 
 async function deactivatePrincipal(ctx: ApiCtx): Promise<void> {
   const { res, deps } = ctx;
@@ -101,9 +115,11 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
       message: `member type must be one of: ${PRINCIPAL_TYPES.join(", ")}`,
     });
   }
-  const workspaceUrl = typeof b.workspaceUrl === "string" ? trimTrailingSlashes(b.workspaceUrl) : "";
-  if (/^https:\/\/[^\s/]+$/.test(workspaceUrl))
-    await app.setDirectoryWorkspace({
+  const workspaceUrl = httpsOrigin(b.workspaceUrl);
+  if (workspaceUrl === null)
+    return sendJson(res, 400, { error: "bad_request", message: "workspaceUrl must be an https origin" });
+  if (workspaceUrl)
+    await app.setDirectoryWorkspace(tenantOf(ctx), {
       workspaceUrl,
       appIconUrl: typeof b.appIconUrl === "string" ? b.appIconUrl : null,
     });
@@ -131,27 +147,12 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
       (c): c is { channelId: string; name: string; isPrivate?: boolean; isExternal?: boolean } =>
         isObj(c) && typeof c.channelId === "string" && typeof c.name === "string",
     );
-    const channelMembers = Array.isArray(b.channelMembers)
-      ? b.channelMembers.filter(
-          (m): m is { channelId: string; principalId: string } =>
-            isObj(m) && typeof m.channelId === "string" && typeof m.principalId === "string",
-        )
-      : undefined;
-    const channelRosterIds = Array.isArray(b.channelRosterIds)
-      ? b.channelRosterIds.filter((channelId): channelId is string => typeof channelId === "string")
-      : undefined;
-    const channelRevocations = Array.isArray(b.channelRevocations)
-      ? b.channelRevocations.filter(
-          (m): m is { channelId: string; principalId: string } =>
-            isObj(m) && typeof m.channelId === "string" && typeof m.principalId === "string",
-        )
-      : undefined;
     const applied = await app.upsertChannels(
       channels,
-      channelMembers,
+      memberPairs(b.channelMembers, "channelId"),
       numOrUndef(b.channelsSyncedAt),
-      channelRosterIds,
-      channelRevocations,
+      strings(b.channelRosterIds),
+      memberPairs(b.channelRevocations, "channelId"),
       b.partialChannels === true,
     );
     if (b.partialChannels && !applied) return sendJson(res, 409, { error: "stale_directory_observation" });
@@ -159,20 +160,14 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
   }
   let groupMemberCount: number | undefined;
   if (Array.isArray(b.groupMembers)) {
-    const groupMembers = b.groupMembers.filter(
-      (m): m is { groupId: string; principalId: string } =>
-        isObj(m) && typeof m.groupId === "string" && typeof m.principalId === "string",
+    const groupMembers = memberPairs(b.groupMembers, "groupId") ?? [];
+    await app.upsertGroups(
+      groupMembers,
+      numOrUndef(b.groupsSyncedAt),
+      strings(b.groupIds),
+      strings(b.groupRosterIds),
+      strings(b.groupObservedIds),
     );
-    const groupIds = Array.isArray(b.groupIds)
-      ? b.groupIds.filter((groupId): groupId is string => typeof groupId === "string")
-      : undefined;
-    const groupRosterIds = Array.isArray(b.groupRosterIds)
-      ? b.groupRosterIds.filter((groupId): groupId is string => typeof groupId === "string")
-      : undefined;
-    const observed = Array.isArray(b.groupObservedIds)
-      ? b.groupObservedIds.filter((id): id is string => typeof id === "string")
-      : undefined;
-    await app.upsertGroups(groupMembers, numOrUndef(b.groupsSyncedAt), groupIds, groupRosterIds, observed);
     groupMemberCount = groupMembers.length;
   }
   return sendJson(res, 200, {
@@ -191,7 +186,7 @@ async function directoryMeta(ctx: ApiCtx): Promise<void> {
 const SLACK_ID_RE = /^[UW][A-Z0-9]{8,}$/;
 async function resolveDirectory(ctx: ApiCtx): Promise<void> {
   const { res, app, url } = ctx;
-  const q = (url.searchParams.get("q") ?? "").trim().slice(0, 80);
+  const q = (url.searchParams.get("q") ?? "").trim();
   if (!q) return sendJson(res, 400, { error: "bad_request", message: "q (a name to resolve) required" });
   const r = await app.resolveRecipient(q);
   let found: DirectoryMember[] = [];

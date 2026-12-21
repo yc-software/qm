@@ -1,4 +1,4 @@
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { Readable } from "node:stream";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import { test } from "node:test";
@@ -109,7 +109,7 @@ test("fresh shares freeze messages and authorized attachments with separate audi
     },
   };
   const identity = createIdentityService(testMap(), { externalMembers: testMap() });
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const original = [
     ...transcript,
     at({ kind: "UserMessage", text: "File", body: { attachments: [{ artifactId: "f1", secret: "SECRET" }] } }, 12),

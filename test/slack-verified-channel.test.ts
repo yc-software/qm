@@ -1,3 +1,4 @@
+import { testTenant } from "./support/test-tenant.ts";
 import { createHmac } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import type { SocketModeClient } from "@slack/socket-mode";
@@ -39,6 +40,7 @@ function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite
     },
   };
   const directory = createDirectory({
+    tenant: testTenant,
     core: {
       holdDirectorySync: async () => null,
       pushDirectory: async (body: Parameters<SlackCoreClient["pushDirectory"]>[0]) => {
@@ -54,9 +56,14 @@ function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite
           body.partialChannels,
         );
       },
-      registerGroupRoster: async (groupId: string, principalIds: readonly string[] | undefined, at: number) => {
+      registerGroupRoster: async (
+        tenant: typeof testTenant,
+        groupId: string,
+        principalIds: readonly string[] | undefined,
+        at: number,
+      ) => {
         state.groupRosters.push({ groupId, principalIds: [...(principalIds ?? [])] });
-        return store.upsertGroup(groupId, principalIds, "slack", at);
+        return store.upsertGroup(tenant, groupId, principalIds, "slack", at);
       },
     } as unknown as SlackCoreClient,
     coreSingleton: !options.secondary,
@@ -145,7 +152,7 @@ test("a group DM records its verified roster as a group, not a channel", async (
 
 test("a rejected group observation is not published", async () => {
   const { store, observe } = fixture();
-  await store.upsertGroup("C_ONE", undefined, "slack", Date.now() + 1000);
+  await store.upsertGroup(testTenant, "C_ONE", undefined, "slack", Date.now() + 1000);
   await assert.rejects(observe({ is_mpim: true }), /not persisted/);
 });
 

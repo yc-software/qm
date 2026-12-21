@@ -11,11 +11,13 @@ export function welcomeLayout(view: { me: Me | null; threadRef: string | null; e
   show: boolean;
   hideSuggestions: boolean;
   hideComposer: boolean;
+  variant: "seeded" | "generic";
 } {
   const { me, threadRef, empty } = view;
-  if (!me) return { show: false, hideSuggestions: false, hideComposer: false };
+  const variant = me?.welcome ? "seeded" : "generic";
+  if (!me) return { show: false, hideSuggestions: false, hideComposer: false, variant };
   const show = isWelcomeThread(me.user, threadRef) && empty;
-  return { show, hideSuggestions: show, hideComposer: show && Boolean(me.welcome) && !view.draft };
+  return { show, hideSuggestions: show, hideComposer: show && Boolean(me.welcome) && !view.draft, variant };
 }
 
 export const getStartedKey = (user: string): string => `qm:get-started-dismissed:${user}`;

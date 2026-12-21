@@ -1,11 +1,11 @@
 import type { PoolClient } from "pg";
 import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
-import { authoredUserTurn, msOf } from "../sessions/items.ts";
+import { authoredUserTurn, msOf, tsOf } from "../sessions/items.ts";
 import { foldPrincipalId } from "../directory/person.ts";
 import { orgId } from "../config.ts";
 import type { DirectoryMember } from "../directory/directory-store.ts";
 import { APP_IS_NOT_A_PERSON, PrincipalLinkError } from "./principal-links.ts";
-import { fold, ts } from "./user-tenancy.ts";
+import { fold } from "./user-tenancy.ts";
 import { isUuid } from "../../plugins/chassis/src/uuid.ts";
 import { foundingUserId } from "../directory/person-refs.ts";
 import { movePersonalScope } from "./personal-scopes.ts";
@@ -13,8 +13,6 @@ import { scopeId } from "../types.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { markBotWork, unlessSlackListsAPerson } from "../triggers/trigger-store.ts";
 import { holdBotLoopShips } from "../loops/loop-store.ts";
-
-export { fold };
 
 type UserSource = "turn" | "invite" | "admin";
 type UserKind = "person" | "app";
@@ -192,7 +190,10 @@ async function linkedUsers(q: Query, aliases: readonly string[]): Promise<Map<st
 
 async function ensureUsersIn(client: PoolClient, aliases: readonly string[]): Promise<Map<string, string>> {
   const q = onClient(client);
-  const users = await linkedUsers(q, aliases);
+  return createMissingIn(q, aliases, await linkedUsers(q, aliases));
+}
+
+async function createMissingIn(q: Query, aliases: readonly string[], users: Map<string, string>) {
   const missing = [...new Set(aliases)].filter((alias) => !users.has(alias)).sort();
   if (!missing.length) return users;
   await q(`LOCK TABLE user_links IN ROW EXCLUSIVE MODE`);
@@ -301,7 +302,7 @@ async function linkInTransaction(client: PoolClient, link: Omit<UserLink, "userI
   }
   const linkedBy = link.linkedBy ? await ensureUserIn(client, foldPrincipalId(link.linkedBy)) : null;
   await q(
-    `INSERT INTO user_links(alias_id, user_id, evidence, linked_by, created_at, origin) VALUES ($1, $2, $3, $4, ${ts("$5")}, $6)`,
+    `INSERT INTO user_links(alias_id, user_id, evidence, linked_by, created_at, origin) VALUES ($1, $2, $3, $4, ${tsOf("$5")}, $6)`,
     [link.principalId, target, link.evidence, linkedBy, link.createdAt, link.origin ?? null],
   );
   const joined = (await q(`SELECT id, kind FROM users WHERE id = $1 FOR SHARE`, [target]))[0]!;
@@ -316,10 +317,8 @@ export function createPostgresUserStore(connectionString: string): UserStore {
     withPgTransaction(await pg.pool(), fn);
   const ensureUsers = async (aliases: readonly string[]): Promise<Map<string, string>> => {
     const users = await linkedUsers(q, aliases);
-    const missing = aliases.filter((alias) => !users.has(alias));
-    if (!missing.length) return users;
-    for (const [alias, user] of await transaction((client) => ensureUsersIn(client, missing))) users.set(alias, user);
-    return users;
+    if (aliases.every((alias) => users.has(alias))) return users;
+    return transaction((client) => createMissingIn(onClient(client), aliases, users));
   };
   const ensureUser = async (alias: string): Promise<string> => (await ensureUsers([alias])).get(alias)!;
   return {
@@ -357,7 +356,7 @@ export function createPostgresUserStore(connectionString: string): UserStore {
     },
     async record({ id, source, at }) {
       const alias = foldPrincipalId(id);
-      const seen = `UPDATE users u SET first_seen_at = ${ts("$2")}, source = $3
+      const seen = `UPDATE users u SET first_seen_at = ${tsOf("$2")}, source = $3
                      WHERE u.id = $1 AND u.first_seen_at IS NULL RETURNING u.id`;
       const known = (await linkedUsers(q, [alias])).get(alias);
       if (known) return (await q(seen, [known, at, source])).length > 0;
