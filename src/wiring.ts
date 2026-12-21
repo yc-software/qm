@@ -1831,9 +1831,10 @@ export function buildApp(
       "[wiring] aws deploy: no data bucket resolved (AWS_DEPLOY_DATA_BUCKET unset, sandbox is not aws) — deployed apps have NO durable /data",
     );
   }
+  const isBootTenant = (tenant: Tenant) => tenant.id === bootTenant();
   const adminGrantStore = createAdminGrantStore(createPostgresAdminGrantStore(databaseUrl), {
     seed: parseAdminGrants(config.adminGrants, config.orgId) ?? [],
-    seedsTenant: (tenant) => tenant.id === bootTenant(),
+    seedsTenant: isBootTenant,
     beforeSeed: (grants) =>
       Promise.all(grants.map((g) => users.record({ id: g.principalId, source: "admin", at: Date.now() }))),
   });
@@ -1913,7 +1914,11 @@ export function buildApp(
           suggestModel: (system, prompt) => agent.oneShot!(system, prompt, "persona_suggest"),
         }
       : {}),
-    hasApp: (personaId) => slackInstallation.hasPersonaApp(personaId),
+    hasApp: (personaId, tenant) =>
+      slackInstallation.hasPersonaApp(
+        personaId,
+        tenant && { tenant, ...(isBootTenant(tenant) && config.slack ? { envBotToken: config.slack.botToken } : {}) },
+      ),
   });
   const personaHandover = createPersonaHandover({
     store: personaStore,

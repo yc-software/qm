@@ -134,6 +134,7 @@ export interface PersonaService {
     actorId: string,
     contextScope: ScopeId,
     consultation?: { tenant: Tenant; via: readonly string[]; scopes: readonly ScopeId[] },
+    tenant?: Tenant,
   ): Promise<PersonaForTurn | string | null>;
 }
 
@@ -224,7 +225,7 @@ export function createPersonaService(deps: {
   config?: Pick<ScopedConfigStore, "getRuntimeSelectionDurable" | "getBrandingDurable">;
   settingModelId?: (scope: ScopeId) => Promise<string | undefined>;
   suggestModel?: SuggestModel;
-  hasApp?: (personaId: string) => Promise<boolean>;
+  hasApp?: (personaId: string, tenant?: Tenant) => Promise<boolean>;
 }): PersonaService {
   const { store } = deps;
   const pickIcon = async (fields: Pick<Persona, "name" | "description" | "instructions">) =>
@@ -521,7 +522,7 @@ export function createPersonaService(deps: {
     startOnDefaultModel,
     adopt,
     pinnedIn: (scopes) => store.pinnedIn(scopes),
-    async forTurn(personaId, actorId, contextScope, consultation) {
+    async forTurn(personaId, actorId, contextScope, consultation, tenant) {
       if (consultation) {
         if (!personaId) return "This consultation no longer has a target bot.";
         let sources = consultation.scopes;
@@ -542,7 +543,9 @@ export function createPersonaService(deps: {
       if (!persona) return "This conversation's persona was deleted, so this turn runs without one.";
       if (!consultation && !own && !(await role(actorId, personaId, contextScope)))
         return `This conversation uses the persona "${persona.name}", but the person who sent this message has no access to it, so this turn runs without it.`;
-      const app = (await deps.hasApp?.(personaId)) ? personaSlackAccount(personaId) : undefined;
+      const app = (await deps.hasApp?.(personaId, consultation?.tenant ?? tenant))
+        ? personaSlackAccount(personaId)
+        : undefined;
       return { persona, scope: personaScope(personaId), ...(app ? { app } : {}), ...(pinned ? { pinned: true } : {}) };
     },
   };
@@ -603,6 +606,7 @@ export async function routedPersonaTurn(
   current: PersonaForTurn | string | null,
   actorId: string,
   contextScope: ScopeId,
+  tenant?: Tenant,
 ): Promise<{ turn: PersonaForTurn | string | null; note?: string }> {
   const currentId = current && typeof current === "object" ? current.persona.id : personaId;
   if (!routed?.persona || routed.persona === currentId) return { turn: current };
@@ -611,7 +615,7 @@ export async function routedPersonaTurn(
       turn: current,
       note: `The decision rule ${routed.ruleId} picked the persona ${routed.persona} for this message, but this conversation already wears ${current.persona.name}${current.pinned ? ", pinned here," : ""} which takes precedence. PUT /v1/sessions/:id/persona switches to another persona.`,
     };
-  const picked = await personas.forTurn(routed.persona, actorId, contextScope);
+  const picked = await personas.forTurn(routed.persona, actorId, contextScope, undefined, tenant);
   if (picked && typeof picked === "object")
     return {
       turn: { ...picked, routedBy: routed.ruleId },

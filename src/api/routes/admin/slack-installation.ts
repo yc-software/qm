@@ -5,7 +5,7 @@ import { errMessage, reportFailure } from "../../../util/errors.ts";
 import { validateSlackInstallation } from "../../../surfaces/slack-installation.ts";
 import { SlackInstallStartError } from "../../../surfaces/slack-managed.ts";
 import { slackBotManifestCreationUrl } from "../../../surfaces/slack-manifest.ts";
-import { envSlackEligible } from "../../../slack/web-client.ts";
+import { envSlackEligible, slackWorkspaceSource } from "../../../slack/web-client.ts";
 import { resolveBranding } from "../../../resolution/branding.ts";
 
 async function outranked(ctx: ApiCtx, actor: AuthorizedAdmin): Promise<boolean> {
@@ -217,7 +217,11 @@ export async function slackOAuthCallback(ctx: ApiCtx): Promise<void> {
   const code = ctx.url.searchParams.get("code") ?? "";
   if (!code || !state) return redirectTo("slack_error=missing_oauth_params");
   try {
-    await ctx.deps.slackInstallation.completeOAuth({ code, state });
+    await ctx.deps.slackInstallation.completeOAuth({
+      code,
+      state,
+      workspace: slackWorkspaceSource(ctx.deps, tenantOf(ctx)),
+    });
     return redirectTo("slack=connected");
   } catch (error) {
     return redirectTo(`slack_error=${encodeURIComponent(errMessage(error))}`);

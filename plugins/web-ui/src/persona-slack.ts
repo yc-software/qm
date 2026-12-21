@@ -68,7 +68,7 @@ export function personaSlackSection(
 ): TemplateResult | typeof nothing {
   if (!state || state.personaId !== personaId) return nothing;
   const current = state;
-  const isOrgAdmin = can("admin") || can("owner");
+  const isOrgAdmin = can("admin");
 
   const runCreate = async (body: Record<string, unknown> = {}) => {
     current.busy = true;
@@ -182,6 +182,8 @@ export function personaSlackSection(
   };
 
   const status = current.status;
+  const canAdd = isOrgAdmin || (status?.hasOrgConfigToken && status.publicUrlConfigured);
+  if (status?.status === "unconnected" && !canAdd && !current.notice && !current.error) return nothing;
 
   const bodyTpl = (): TemplateResult => {
     if (current.loading) return html`<div class="hint">Loading…</div>`;
@@ -302,7 +304,7 @@ export function personaSlackSection(
     <div class="persona-section-head">
       <h3>Slack app</h3>
       ${
-        status?.status === "unconnected"
+        status?.status === "unconnected" && canAdd
           ? html`<button class="btn persona-action" type="button" ?disabled=${current.busy} @click=${onAddClick}>
               ${current.showSetup ? "Cancel" : "Add Slack app"}
             </button>`

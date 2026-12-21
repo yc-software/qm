@@ -40,7 +40,7 @@ In web chat, when someone asks to link or connect their Slack, call the `card` t
 
 ## Dedicated Slack apps for personas
 
-Org admins and persona owners can give any persona its own Slack app (bot user, avatar, DM thread, and @handle) via HTTP Events and Slack's App Manifest API. This works on **any Slack plan** (Free, Pro, Business+, or Enterprise Grid; Enterprise Grid is only needed if passing `orgDeploy: true`).
+Connect the organization's Slack workspace first. A persona owner can create an app there using the saved org configuration token. Only org admins may supply credentials or attach an existing app. The install must identify the same workspace and enterprise; an enterprise-wide install without a workspace won't work.
 
 ### First-time setup: Slack App Configuration Token
 
@@ -49,11 +49,11 @@ Creating persona Slack apps in one click requires a workspace **App Configuratio
 - Check if one is saved: `GET /v1/personas/:id/slack` (`hasOrgConfigToken`) or (org admins) `GET /v1/admin/slack-config-token`.
 - **Where the user can find it:** open `https://api.slack.com/apps`, scroll to the bottom section **Your App Configuration Tokens**, click **Generate Token**, pick their Slack workspace, and copy the **Refresh Token** (`xoxe-1-…`, preferred so QM auto-rotates it) or **Access Token** (`xoxe.xoxp-…`).
 - **Getting it with a live browser:** if the user asks QM to set it up and a browser (`browse` skill) is available, open `https://api.slack.com/apps` in the user's browser profile (routing any Slack sign-in wall through the live view), scroll to **Your App Configuration Tokens → Generate Token**, select the workspace, capture the Refresh Token (`xoxe-1-…`) and Access Token (`xoxe.xoxp-…`) without printing them in chat, and save them immediately via `PUT /v1/admin/slack-config-token` with `{"refreshToken":"…","accessToken":"…"}`.
-- **Without a config token (manual fallback):** `GET /v1/personas/:id/slack` also returns `manifestCreateUrl` (pre-filled Slack app manifest link). The user can create/install the app in Slack and attach it with `PUT /v1/personas/:id/slack` (`{"botToken":"xoxb-…","signingSecret":"…"}`).
+- **Without a config token (manual fallback):** `GET /v1/personas/:id/slack` also returns `manifestCreateUrl` (pre-filled Slack app manifest link). An org admin can create/install the app in Slack and attach it with `PUT /v1/personas/:id/slack` (`{"botToken":"xoxb-…","signingSecret":"…"}`).
 
 ### Creating and installing a persona's Slack app
 
-1. Call `POST /v1/personas/:id/slack/create` (empty body `{}` uses the saved org config token, or pass `{"refreshToken":"…"}` / `{"configToken":"…"}` for a one-off token; add `"orgDeploy":true` only for Enterprise Grid org-wide apps).
+1. Call `POST /v1/personas/:id/slack/create` (empty body `{}` uses the saved org config token, or an org admin can pass `{"refreshToken":"…"}` / `{"configToken":"…"}` for a one-off token).
 2. The response returns `oauthAuthorizeUrl` (`status: "pending_install"`). Give the user that exact link — one click on **Allow** in Slack completes OAuth, saves the bot token, and starts the persona's Slack bot automatically.
 3. To remove it later, call `DELETE /v1/personas/:id/slack` (pass `{"deleteRemote":true}` to also delete the app in Slack).
 

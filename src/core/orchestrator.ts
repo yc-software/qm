@@ -791,6 +791,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               actor.id,
               scopeId,
               via && { tenant, via, scopes: await consultationScopes() },
+              tenant,
             );
       const [rosterMembers, rosterItem, screeningState, keychainView, boundPersona] = await Promise.all([
         hasRoster
@@ -1050,6 +1051,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               boundPersona,
               actor.id,
               scopeId,
+              tenant,
             );
       const persona = personaTurn && typeof personaTurn === "object" ? personaTurn : null;
       if (persona && !notebookOnly) {

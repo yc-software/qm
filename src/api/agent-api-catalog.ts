@@ -156,12 +156,13 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/personas/:id/slack/create",
         summary:
-          "{configToken?,refreshToken?,orgDeploy?} creates a dedicated HTTP-Events Slack app via Slack's App Manifest API (uses saved org config token if omitted), automatically applies the persona's icon (emoji, custom emoji or image, resized to 512px) via apps.icon.set if set, and returns oauthAuthorizeUrl for one-click install (org admin or persona owner)",
+          "{configToken?,refreshToken?,orgDeploy?} creates a dedicated HTTP-Events Slack app via Slack's App Manifest API (persona owners use the saved org token; only org admins may supply tokens), automatically applies the persona's icon (emoji, custom emoji or image, resized to 512px) via apps.icon.set if set, and returns oauthAuthorizeUrl for one-click install (org admin or persona owner)",
       },
       {
         method: "PUT",
         path: "/v1/personas/:id/slack",
-        summary: "{botToken,signingSecret} attaches an existing Slack app to this persona (org admin or persona owner)",
+        summary:
+          "{botToken,signingSecret} attaches an existing Slack app in the organization's workspace (org admin only)",
       },
       {
         method: "DELETE",

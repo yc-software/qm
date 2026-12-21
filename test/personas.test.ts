@@ -2030,6 +2030,10 @@ test("persona HTTP routes scope room-bound capabilities and keep management in p
       ["PATCH", `/v1/personas/${priv.id}`, { description: "dm-ok" }, 200],
       ["POST", `/v1/personas/${priv.id}/versions/1/restore`, {}, 200],
       ["GET", `/v1/personas/${priv.id}/slack`, undefined, 200],
+      ["PUT", `/v1/personas/${priv.id}/slack`, { botToken: "t", signingSecret: "s" }, 403],
+      ["POST", `/v1/personas/${priv.id}/slack/create`, { configToken: "t" }, 403],
+      ["POST", `/v1/personas/${priv.id}/slack/create`, { refreshToken: "t" }, 403],
+      ["POST", `/v1/personas/${priv.id}/slack/create`, {}, 400],
     ]);
     await check(undefined, [["PATCH", `/v1/personas/${priv.id}`, { principalId: ALICE, description: "api-ok" }, 200]]);
   } finally {

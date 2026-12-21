@@ -57,6 +57,18 @@ export function envSlackEligible(deps: { slackEnvTenant?: string }, tenant?: Ten
   return Boolean(deps.slackEnvTenant && id && deps.slackEnvTenant === id);
 }
 
+export interface SlackWorkspaceSource {
+  tenant: Tenant;
+  envBotToken?: string;
+}
+
+export function slackWorkspaceSource(deps: WorkspaceSlackDeps, tenant: Tenant): SlackWorkspaceSource {
+  return {
+    tenant,
+    ...(envSlackEligible(deps, tenant) && deps.slackEnvBotToken ? { envBotToken: deps.slackEnvBotToken } : {}),
+  };
+}
+
 export async function workspaceSlackBotToken(deps: WorkspaceSlackDeps, tenant?: Tenant | string): Promise<string> {
   const managed = await deps.slackInstallation.get();
   if (managed?.botToken) return managed.botToken;
