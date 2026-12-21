@@ -1,6 +1,6 @@
 ---
 name: google-workspace
-description: Read and act on the user's Gmail, Google Calendar, and Google Tasks through their own Google connection.
+description: Read and act on the user's Gmail, Google Calendar, and Google Tasks through their own Google connection. Load it before writing any email draft, reply or send, including over IMAP/SMTP with an app password.
 requiredCapabilities:
   - egress:gmail.googleapis.com
   - egress:www.googleapis.com
@@ -88,6 +88,12 @@ bulk`) below personal mail, but never suppress transactional notices (DocuSign,
   write a fresh body file and `update-draft`
   (it refuses drafts with attachments — those get edited in Gmail).
 - Never construct raw MIME or call the drafts/send endpoints with hand-built payloads.
+- No Gmail API, only IMAP/SMTP (an app password or another library)? Still let the helper
+  build the message: save the raw RFC822 of the message you answer, run
+  `gmail.py eml-reply ORIGINAL.eml --from 'Name <address>' --body-file body.txt --out reply.eml`
+  (or `eml-draft` for a new message), then IMAP-APPEND `reply.eml` to Drafts or send it
+  unchanged. A message you build yourself goes out as plain text, which Gmail hard-wraps
+  and quotes as `>` lines.
 - Never write styled HTML email — no font-family/size/color declarations, no CSS-styled
   buttons or layout markup. Styled HTML screams automated blast and overrides the
   recipient's client fonts. The helper's generated HTML mirror (bare `<div dir="ltr">`,

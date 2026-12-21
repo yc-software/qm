@@ -20,6 +20,11 @@ Usage:
   gmail.py update-draft DRAFT_ID --body-file FILE      # keeps recipients/threading/quote
   gmail.py send-draft DRAFT_ID
 
+Without the Gmail API (IMAP/SMTP with an app password), build the same message offline
+and APPEND or send the file unchanged:
+  gmail.py eml-reply ORIGINAL.eml --from 'Name <me@x.com>' --body-file FILE [--all] [--out reply.eml]
+  gmail.py eml-draft --from 'Name <me@x.com>' --to EMAIL --subject TEXT --body-file FILE [--out new.eml]
+
 Body files are plain text. Lines that look hard-wrapped (long lines inside a
 paragraph) are rejoined into flowing prose; short lines (sign-offs, lists) keep
 their breaks. Blank lines separate paragraphs.
@@ -37,10 +42,10 @@ import subprocess
 import tempfile
 import sys
 import urllib.parse
-from email import message_from_string
+from email import message_from_binary_file, message_from_string
 from email.message import EmailMessage
-from email.policy import SMTP
-from email.utils import formataddr, getaddresses, parseaddr, parsedate_to_datetime
+from email.policy import SMTP, default as default_policy
+from email.utils import formataddr, formatdate, getaddresses, make_msgid, parseaddr, parsedate_to_datetime
 from html.parser import HTMLParser
 
 HOST = "https://gmail.googleapis.com"
@@ -306,8 +311,7 @@ def compose(body: str, original: dict | None = None) -> dict:
     return {"text": f"{body}\n\n{text}" if text else body, "html": html_mirror(body) + markup}
 
 
-def build_raw(headers: dict[str, str], body: str, thread_id: str | None = None,
-              original: dict | None = None) -> dict:
+def build_mime(headers: dict[str, str], body: str, original: dict | None = None) -> EmailMessage:
     msg = EmailMessage(policy=SMTP)
     for k, v in headers.items():
         if v:
@@ -315,8 +319,54 @@ def build_raw(headers: dict[str, str], body: str, thread_id: str | None = None,
     parts = compose(body, original)
     msg.set_content(parts["text"], cte="quoted-printable")
     msg.add_alternative(parts["html"], subtype="html", cte="quoted-printable")
-    raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()
+    return msg
+
+
+def build_raw(headers: dict[str, str], body: str, thread_id: str | None = None,
+              original: dict | None = None) -> dict:
+    raw = base64.urlsafe_b64encode(build_mime(headers, body, original).as_bytes()).decode()
     return {"raw": raw, **({"threadId": thread_id} if thread_id else {})}
+
+
+def eml_payload(msg) -> dict:
+    """Shape a parsed RFC822 message like the Gmail API's format=full payload."""
+    payload = {"mimeType": msg.get_content_type(),
+               "headers": [{"name": k, "value": str(v)} for k, v in msg.items()]}
+    if msg.is_multipart():
+        payload["parts"] = [eml_payload(p) for p in msg.get_payload()]
+    elif msg.get_content_maintype() == "text" and not msg.get_filename():
+        data = msg.get_payload(decode=True) or b""
+        text = data.decode(msg.get_content_charset() or "utf-8", errors="replace")
+        payload["body"] = {"data": base64.urlsafe_b64encode(text.encode()).decode()}
+    return payload
+
+
+def write_eml(msg: EmailMessage, sender: str, out: str) -> None:
+    msg["From"] = sender
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid(domain=parseaddr(sender)[1].partition("@")[2] or None)
+    data = msg.as_bytes()
+    if out == "-":
+        sys.stdout.buffer.write(data)
+    else:
+        with open(out, "wb") as f:
+            f.write(data)
+
+
+def reply_headers(h: dict[str, str], me: str, reply_all: bool) -> dict[str, str]:
+    subject = h.get("subject", "")
+    sender = h.get("reply-to") or h.get("from", "")
+    if strip_addrs(sender, me) == "":
+        sender = h.get("to", "")
+    headers = {
+        "To": sender,
+        "Subject": subject if subject.lower().startswith("re:") else f"Re: {subject}",
+        "In-Reply-To": h.get("message-id", ""),
+        "References": f"{h.get('references', '')} {h.get('message-id', '')}".strip(),
+    }
+    if reply_all:
+        headers["Cc"] = strip_addrs(f"{h.get('to', '')}, {h.get('cc', '')}", f"{me}, {headers['To']}")
+    return headers
 
 
 def replied_message(thread_id: str | None, in_reply_to: str) -> dict | None:
@@ -404,6 +454,17 @@ def main() -> None:
     u.add_argument("--body-file", required=True)
     sd = sub.add_parser("send-draft")
     sd.add_argument("draft_id")
+    er = sub.add_parser("eml-reply")
+    er.add_argument("original", help="raw RFC822 file of the message being answered")
+    ed = sub.add_parser("eml-draft")
+    ed.add_argument("--to", required=True)
+    ed.add_argument("--subject", required=True)
+    ed.add_argument("--cc")
+    for e in (er, ed):
+        e.add_argument("--from", dest="sender", required=True, help="'Name <address>' of the mailbox owner")
+        e.add_argument("--body-file", required=True)
+        e.add_argument("--out", default="-")
+    er.add_argument("--all", action="store_true", help="reply-all (keep every recipient)")
     a = p.parse_args()
     ACCOUNT = a.account
 
@@ -460,21 +521,7 @@ def main() -> None:
         latest = sent_messages(call("GET", f"threads/{orig['threadId']}",
                                     query={"format": "metadata"}))
         orig = call("GET", f"messages/{(latest[-1] if latest else orig)['id']}", query={"format": "full"})
-        h = headers_of(orig["payload"])
-        subject = h.get("subject", "")
-        me = own_address()
-
-        sender = h.get("reply-to") or h.get("from", "")
-        if strip_addrs(sender, me) == "":
-            sender = h.get("to", "")
-        headers = {
-            "To": sender,
-            "Subject": subject if subject.lower().startswith("re:") else f"Re: {subject}",
-            "In-Reply-To": h.get("message-id", ""),
-            "References": f"{h.get('references', '')} {h.get('message-id', '')}".strip(),
-        }
-        if a.all:
-            headers["Cc"] = strip_addrs(f"{h.get('to', '')}, {h.get('cc', '')}", f"{me}, {headers['To']}")
+        headers = reply_headers(headers_of(orig["payload"]), own_address(), a.all)
         message = build_raw(headers, read_body(a.body_file), orig["threadId"], orig)
         print(json.dumps(call("POST", "drafts", {"message": message})))
     elif a.cmd == "update-draft":
@@ -490,6 +537,14 @@ def main() -> None:
         print(json.dumps(call("PUT", f"drafts/{a.draft_id}", {"message": message})))
     elif a.cmd == "send-draft":
         print(json.dumps(call("POST", "drafts/send", {"id": a.draft_id})))
+    elif a.cmd == "eml-reply":
+        with open(a.original, "rb") as f:
+            orig = {"payload": eml_payload(message_from_binary_file(f, policy=default_policy))}
+        headers = reply_headers(headers_of(orig["payload"]), parseaddr(a.sender)[1].lower(), a.all)
+        write_eml(build_mime(headers, read_body(a.body_file), orig), a.sender, a.out)
+    elif a.cmd == "eml-draft":
+        headers = {"To": a.to, "Cc": a.cc or "", "Subject": a.subject}
+        write_eml(build_mime(headers, read_body(a.body_file)), a.sender, a.out)
 
 
 if __name__ == "__main__":

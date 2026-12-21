@@ -121,6 +121,58 @@ test(
   },
 );
 
+test("eml-reply builds an IMAP-ready threaded reply with an html part and a Gmail quote", { skip: !havePython }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "gmail-eml-"));
+  const long =
+    "Your point that engineers want material selection inside their CAD tools is one I will keep coming back to.";
+  writeFileSync(
+    join(dir, "orig.eml"),
+    [
+      "From: Amir A <amir@x.test>",
+      "To: Peri D <peri@y.test>",
+      "Cc: Bo <bo@x.test>",
+      "Subject: Next steps",
+      "Message-ID: <m1@x.test>",
+      "Date: Fri, 18 Dec 2026 18:59:23 +0000",
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      `Hi Peri,\r\n\r\n${long}`,
+    ].join("\r\n"),
+  );
+  writeFileSync(join(dir, "body.txt"), `Hi Amir,\n\n${long}\n\nThanks,\nPeri\n`);
+  const out = execFileSync(
+    "python3",
+    [
+      SCRIPT,
+      "eml-reply",
+      join(dir, "orig.eml"),
+      "--from",
+      "Peri D <peri@y.test>",
+      "--body-file",
+      join(dir, "body.txt"),
+      "--all",
+    ],
+    { env: { ...process.env, TZ: "America/Los_Angeles" } },
+  );
+  const read =
+    `import email,json,sys\nfrom email.policy import default\nm=email.message_from_bytes(sys.stdin.buffer.read(),policy=default)\n` +
+    `print(json.dumps({"h":{k:str(v) for k,v in m.items()},"type":m.get_content_type(),` +
+    `"parts":{p.get_content_type():p.get_content().replace("\\r\\n","\\n") for p in m.walk() if not p.is_multipart()}}))`;
+  const msg = JSON.parse(execFileSync("python3", ["-c", read], { input: out, encoding: "utf8" }));
+  assert.equal(msg.type, "multipart/alternative");
+  assert.equal(msg.h.From, "Peri D <peri@y.test>");
+  assert.equal(msg.h.To, "Amir A <amir@x.test>");
+  assert.equal(msg.h.Cc, "Bo <bo@x.test>");
+  assert.equal(msg.h.Subject, "Re: Next steps");
+  assert.equal(msg.h["In-Reply-To"], "<m1@x.test>");
+  assert.ok(msg.h["Message-ID"]?.endsWith("@y.test>") && msg.h.Date, "APPEND-ready Message-ID and Date");
+  assert.ok(msg.parts["text/plain"].includes(`Hi Amir,\n\n${long}\n`), "paragraph stays one unbroken line");
+  assert.ok(msg.parts["text/plain"].includes("On Fri, Dec 18, 2026 at 10:59\u202fAM Amir A <amir@x.test> wrote:"));
+  assert.ok(
+    msg.parts["text/html"].includes(`<blockquote class="gmail_quote"`) && msg.parts["text/html"].includes(long),
+  );
+});
+
 test(
   "api calls go through curl, which can tunnel the sandbox's https CONNECT egress proxy",
   { skip: !havePython },
