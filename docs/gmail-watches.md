@@ -11,6 +11,10 @@ Create a wrapped push subscription to `https://QM_HOST/v1/gmail/push`. Set `GMAI
 
 Apply the database migration and deploy core, the portal and workers before routing events. Existing Loop endpoints, watches and settings are unchanged. A managed watch never changes topics on its own. To switch, disable the old watch and approve a replacement for the same address. This keeps the saved history cursor.
 
+## Failed checks
+
+A successful check clears `lastError`. The [watch checker](../src/triggers/gmail.ts) keeps the redacted diagnostic in the owner's error log. It uses `MAX_PROVIDER_ERROR_BODY_CHARS` (4,000) to keep a 200-row page of repeated failures manageable. In a test with a synthetic 503 and 62,899 bytes of diagnostic data, the page went from 12.2 MiB to 0.8 MiB. The log marks how much it cut. When external error reporting is enabled, it also receives the original exception.
+
 ## Agent API
 
 - `GET /v1/gmail/watches` returns `{configured,topic?,watches}`. Use `?accounts=1` to explicitly fetch `{accounts:[{accountId,email}],errors:[{accountId?,message,status?}]}`. Check for errors even when there are matches.
