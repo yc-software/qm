@@ -10,8 +10,8 @@ export interface MemorableProviderDeps {
   env: NodeJS.ProcessEnv;
   loadItems: (sessionId: string) => Promise<Item[]>;
   mask?: (text: string) => string;
-  injectTimeoutMs?: number;
-  recordTimeoutMs?: number;
+  injectTimeoutMs: number;
+  recordTimeoutMs: number;
   inject?: typeof memorableInject;
   relay?: typeof relayRecord;
 }
