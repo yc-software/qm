@@ -151,3 +151,62 @@ test("out of time, the scan says the lists are partial, where to resume, and sti
   });
   assert.deepEqual(more.group("env"), { "code/.env": "~/code · 2 files" });
 });
+
+test("a pack comes back as its pushed checkout's remote, or else as one tar of its skills without key files", () => {
+  writeFileSync(path.join(home, ".claude/skills/tool-a/.env"), env);
+  writeFileSync(path.join(home, ".claude/skills/tool-a/notes.md"), "x");
+  const temp = mkdtempSync(path.join(tmpdir(), "slurp-tmp-"));
+  const run = (dir: string, args: string[]) =>
+    spawnSync("sh", [script, ...args], { env: { ...process.env, HOME: dir, TMPDIR: temp }, encoding: "utf8" });
+  const tar = path.join(temp, "slurp-tool.tar");
+  const [row, ...rest] = run(home, ["pack", "pack:tool", "skill:mine"]).stdout.split("\n").filter(Boolean);
+  assert.deepEqual(rest, []);
+  assert.match(row!, new RegExp(`^pack\tpack:tool\tupload\t${tar}\t\\d+\t\\S+$`));
+  const listed = spawnSync("tar", ["-tf", tar], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
+  assert.deepEqual(listed.filter((entry) => !entry.endsWith("/")).sort(), [
+    "./tool-a/SKILL.md",
+    "./tool-a/notes.md",
+    ...["b", "c", "d", "e"].map((n) => `./tool-${n}/SKILL.md`),
+  ]);
+
+  const kit = mkdtempSync(path.join(tmpdir(), "slurp-kit-"));
+  const git = (...args: string[]) =>
+    spawnSync("git", args, {
+      cwd: path.join(kit, "kit"),
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "t",
+        GIT_AUTHOR_EMAIL: "t@t",
+        GIT_COMMITTER_NAME: "t",
+        GIT_COMMITTER_EMAIL: "t@t",
+      },
+      encoding: "utf8",
+    }).stdout.trim();
+  for (const name of ["kit", "kit/ship"]) {
+    mkdirSync(path.join(kit, name), { recursive: true });
+    writeFileSync(path.join(kit, name, "SKILL.md"), "x");
+  }
+  mkdirSync(path.join(kit, ".claude/skills"), { recursive: true });
+  symlinkSync(path.join(kit, "kit"), path.join(kit, ".claude/skills/kit"));
+  symlinkSync(path.join(kit, "kit/ship"), path.join(kit, ".claude/skills/ship"));
+  git("init", "-q");
+  git("remote", "add", "origin", "git@github.com:acme/kit.git");
+  git("add", "-A");
+  git("commit", "-qm", "kit");
+  const head = git("rev-parse", "HEAD");
+  assert.equal(run(kit, ["pack", "pack:kit"]).stdout.split("\t")[2], "upload");
+  git("update-ref", "refs/remotes/origin/main", head);
+  assert.equal(
+    run(kit, ["pack", "pack:kit"]).stdout,
+    `pack\tpack:kit\tgit\thttps://github.com/acme/kit.git\t${head}\n`,
+  );
+  assert.equal(run(kit, ["bundle", "pack:kit"]).stdout.split("\t")[2], "upload");
+  const files = spawnSync("tar", ["-tf", path.join(temp, "slurp-kit.tar")], { encoding: "utf8" }).stdout;
+  assert.deepEqual(
+    files
+      .split("\n")
+      .filter((entry) => entry.endsWith("SKILL.md"))
+      .sort(),
+    ["./kit/SKILL.md", "./kit/ship/SKILL.md"],
+  );
+});

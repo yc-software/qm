@@ -81,8 +81,22 @@ files):
   `Name — one-line description || body`. Skip what memory already holds. Hundreds of notes
   are still a few subjects: sort them by name and first line before reading any in full.
 - **Skills**: run `sh "$TMPDIR/slurp-detect.sh" skills '<id>' '<id>'` with this group's
-  checked ids. It prints one line per skill, name and the SKILL.md to read, once per skill
-  however many tools hold it; a `pack:` id lists every skill in the pack. Save them as below.
+  checked `skill:` ids. It prints one line per skill, name and the SKILL.md to read, once per
+  skill however many tools hold it. Save them as below.
+- **Skill packs**: each checked `pack:` id becomes one QM skill pack, not one skill per
+  member. Run `sh "$TMPDIR/slurp-detect.sh" pack '<id>' '<id>'`. A pack whose checkout is
+  pushed prints `pack`, id, `git`, its https remote and commit: register it with
+  `POST /v1/admin/skill-packs {url, ref: <commit>}`. Any other pack prints `pack`, id,
+  `upload`, then a tar of its checkout or its skills with key and env files left out, its
+  size and checksums: upload that tar exactly as Files below, then register it with
+  `POST /v1/admin/skill-packs {kind: "upload", url: <file id>}`. When a git pack comes back
+  with `lastImport.status` `error` (QM cannot fetch the remote), `DELETE` it and run
+  `bundle '<id>'` instead of `pack` for its upload line. Then read
+  `GET /v1/admin/skill-packs/:id/catalog` and import its eligible skills into their own scope
+  only, `personal:` and the pack's `createdBy`:
+  `POST /v1/admin/skill-packs/:id/import {selected: "all", scopeIds: ["personal:<createdBy>"]}`. The wrap-up names what the catalog left out and why. Registering a
+  pack needs an org admin: on a 403, save the pack's members one by one from
+  `skills '<id>'` as below and say in the wrap-up that only an admin can add it as a pack.
 - **Commands, prompts, subagents and those skills**: save each as a QM skill (the `skills` tool's
   save), keeping its name and instructions. Skip any that only make sense on their Mac, and
   save one that sits in several tools once.

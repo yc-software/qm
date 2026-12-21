@@ -31,7 +31,7 @@ const GROUPS: Record<Group, { title: string; glyph: IconNode; does: string }> = 
   skills: {
     title: "Skills",
     glyph: Blocks,
-    does: "Saved as your skills. A pack comes over whole, and a skill in several tools comes over once.",
+    does: "Saved as your skills. A pack comes over as one skill pack, and a skill in several tools comes over once.",
   },
   repos: {
     title: "Repos",

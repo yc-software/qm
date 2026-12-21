@@ -12,6 +12,7 @@ import { createInsecureTestServer } from "../src/api/server.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { personalScope } from "../src/types.ts";
+import { makeTar } from "../src/sandbox/tar.ts";
 
 const ADMIN = { "x-admin-actor": "admin-alice@default-org", "content-type": "application/json" };
 const json = async (r: Response): Promise<any> => r.json();
@@ -1026,6 +1027,57 @@ test("a pack skill whose name collides with a native skill in ANOTHER scope stil
     assert.equal(orgNative?.status, "published", "the org native skill is untouched");
   } finally {
     rmSync(dir, { recursive: true, force: true });
+    await s.close();
+  }
+});
+
+test("an uploaded tar of skill folders registers and imports as an upload pack", async () => {
+  const s = start();
+  const upload = async (id: string, owner: string, entries: Array<{ path: string; data: Uint8Array }>) =>
+    s.built.files.put({
+      id,
+      ownerScopeId: personalScope(owner),
+      createdBy: owner,
+      name: `${id}.tar`,
+      path: `${id}.tar`,
+      mimetype: "application/x-tar",
+      data: await makeTar(entries),
+      direction: "in",
+    });
+  const enc = (text: string) => Buffer.from(text);
+  try {
+    await upload("pack-tar", "admin-alice", [
+      { path: "up-alpha/SKILL.md", data: enc(md("name: up-alpha\ndescription: a")) },
+      { path: "up-alpha/scripts/run.sh", data: enc("echo hi") },
+      { path: "up-beta/SKILL.md", data: enc(md("name: up-beta\ndescription: b")) },
+      { path: "._up-beta", data: enc("mac metadata") },
+      { path: "../escape/SKILL.md", data: enc(md("name: escape\ndescription: e")) },
+    ]);
+    await upload("not-mine", "bob", [{ path: "x/SKILL.md", data: enc(md("name: x\ndescription: x")) }]);
+    const register = (body: object) =>
+      fetch(`${s.base}/v1/admin/skill-packs`, { method: "POST", headers: ADMIN, body: JSON.stringify(body) });
+    assert.equal((await register({ kind: "upload", url: "not-mine" })).status, 400);
+    assert.equal((await register({ kind: "upload", url: "pack-tar", ref: "main" })).status, 400);
+    const reg = await json(await register({ kind: "upload", url: "pack-tar" }));
+    assert.equal(reg.pack.kind, "upload");
+    assert.equal(reg.pack.available, 2);
+    const mine = personalScope("admin-alice");
+    const imp = await json(
+      await fetch(`${s.base}/v1/admin/skill-packs/${reg.pack.id}/import`, {
+        method: "POST",
+        headers: ADMIN,
+        body: JSON.stringify({ selected: "all", scopeIds: [mine] }),
+      }),
+    );
+    assert.deepEqual(imp.imported.sort(), ["up-alpha", "up-beta"]);
+    assert.deepEqual(await packSkillsIn(s.base, mine, reg.pack.id), ["up-alpha", "up-beta"]);
+    const patched = await fetch(`${s.base}/v1/admin/skill-packs/${reg.pack.id}`, {
+      method: "PATCH",
+      headers: ADMIN,
+      body: JSON.stringify({ url: "not-mine" }),
+    });
+    assert.equal(patched.status, 400);
+  } finally {
     await s.close();
   }
 });

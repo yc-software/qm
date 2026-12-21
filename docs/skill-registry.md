@@ -97,6 +97,20 @@ screening, sync, removal) is the same as for a git pack.
   pack reads every listed skill when it is fetched, which the extension otherwise asks
   hosts not to do. Sync works as for git packs.
 
+## Packs from an upload
+
+A pack with no remote QM can fetch, such as a local checkout or a set of skill folders on a
+laptop, is uploaded to Files as one uncompressed tar of its folders and registered with
+`"kind": "upload"` and that file's id as `url`; the registering admin must be able to read the
+file. Catalog, import, screening and removal are the same as for a git pack. The pack's
+version is a hash of the tar, it has no `ref`, and only regular files are read: links,
+absolute or `..` paths and macOS `._` metadata entries are skipped. The onboarding slurp skill
+uses this for skill packs it finds on a Mac.
+
+```json
+{ "kind": "upload", "url": "<Files id of the tar>" }
+```
+
 ## Loading published skills
 
 The skill index lists each visible skill. The agent's `skills` tool resolves the currently

@@ -62,6 +62,43 @@ pack() {
   case $1 in "$base"/*) rest=${1#"$base"/} && rest=${rest%%/*} && echo "${rest#.}" ;; *) dir=${1%/*} && echo "${dir##*/}" ;; esac
 }
 
+checkout() {
+  root=$1
+  while [ -n "$root" ] && [ "$root" != / ] && [ ! -e "$root/.git" ]; do root=${root%/*}; done
+  [ -e "$root/.git" ] && [ "$root" != "$base" ] || { root="" && return 1; }
+  for top in $tops; do case $top in "$root" | "$root"/*) root="" && return 1 ;; esac done
+  [ "$mode" = pack ] || return 1
+  remote=$(git -C "$root" remote get-url origin 2>/dev/null) || return 1
+  case $remote in
+    https://*@*) return 1 ;;
+    https://*) ;;
+    ssh://git@*) remote=${remote#ssh://git@} && remote=https://$remote ;;
+    git@*:*) remote=${remote#git@} && remote=https://${remote%%:*}/${remote#*:} ;;
+    *) return 1 ;;
+  esac
+  head=$(git -C "$root" rev-parse HEAD 2>/dev/null) || return 1
+  [ -n "$(git -C "$root" branch -r --contains "$head" 2>/dev/null)" ] || return 1
+  printf 'pack\t%s\tgit\t%s\t%s\n' "$2" "$remote" "$head"
+}
+
+bundle() {
+  stage="$work/stage"
+  rm -rf "$stage" && mkdir "$stage"
+  if [ -n "$root" ]; then
+    printf '%s\t%s/SKILL.md\n' "${root##*/}" "$root" >"$work/members"
+  fi
+  while IFS="$tab" read -r name file; do
+    mkdir "$stage/$name"
+    (cd -P "$(real "${file%/SKILL.md}")" && tar -cf - --exclude .git --exclude node_modules --exclude '.env*' \
+      --exclude '*.env' --exclude '*.pem' --exclude '*.key' --exclude '*.p12' --exclude 'id_rsa*' \
+      --exclude '*secret*' --exclude '*password*' --exclude '*credential*' .) | (cd "$stage/$name" && tar -xf -)
+  done <"$work/members"
+  out="${TMPDIR:-/tmp}/slurp-${1#pack:}.tar"
+  (cd "$stage" && COPYFILE_DISABLE=1 tar -cf "$out" ./*) || return
+  printf 'pack\t%s\tupload\t' "$1"
+  printf '%s\n' "$out" | sized
+}
+
 census() {
   base=$(pwd -P)
   places="Claude_Code:.claude/skills Codex:.codex/skills Codex:.agents/skills Cursor:.cursor/skills"
@@ -425,6 +462,18 @@ case $1 in
   skills)
     shift
     census "$(printf '\t%s' "$@")$tab"
+    exit 0
+    ;;
+  pack | bundle)
+    mode=$1
+    shift
+    for id in "$@"; do
+      case $id in pack:?*) ;; *) echo "$id: not a pack row" >&2 && continue ;; esac
+      census "$tab$id$tab" >"$work/members"
+      [ -s "$work/members" ] || { echo "$id: no skills in this pack" >&2 && continue; }
+      checkout "$(real "$(head -1 "$work/members" | cut -f2 | sed 's|/SKILL.md$||')")" "$id" && continue
+      bundle "$id"
+    done
     exit 0
     ;;
   envs)
