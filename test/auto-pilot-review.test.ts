@@ -301,12 +301,10 @@ test("an oversized range records nothing but its stacked PRs can each be reviewe
   sh("seq 1 1500 >first.txt && git add -A && git commit -qm first && git switch -qc second");
   sh("seq 1 1500 >second.txt && git add -A && git commit -qm second");
   const tools = createAgentTools({ current: { ...fakeToolContext(), autoPilot } });
-  const result = await call(
-    tools.find((t) => t.name === "auto_pilot"),
-    { action: "review", dir, base: "main" },
-  );
-  assert.match(textOut(result), /too large to review: at least \d+ tokens, and the reviewer reads at most 20000/);
-  assert.match(textOut(result), /stacked PRs/);
+  const tool = tools.find((t) => t.name === "auto_pilot");
+  const result = textOut(await call(tool, { action: "review", dir, base: "main" }));
+  assert.match(result, /too large to review: at least \d+ tokens, and the reviewer reads at most 20000/);
+  assert.match(result, /stacked PRs/);
   assert.equal(records.size, 0);
   sh("git switch -q change");
   const parent = await autoPilot.review({ dir, base: "main" });
