@@ -70,6 +70,17 @@ test("Render appRegion changes the app creation default without moving deploymen
   assert.ok(renderConfigErrors(d.ctx.config, []).some((error) => /RENDER_APP_REGION.*secretEnv/.test(error.message)));
 });
 
+test("Render doctor checks Sandboxes and Shared Filesystems permissions", async (t) => {
+  const { d, c } = fakeRender(t);
+  for (const blocked of ["/owners/tea-acme", "/sandbox-groups", "/shared-filesystems"]) {
+    c.intercept = (call) =>
+      call.path === blocked ? Response.json({ message: "forbidden" }, { status: 403 }) : undefined;
+    await assert.rejects(async () => d.backend.doctor!(), /Sandboxes and Shared Filesystems read\/write permissions/);
+  }
+  c.intercept = undefined;
+  await d.backend.doctor!();
+});
+
 test("Render rejects a non-array list with a clear error", async (t) => {
   const { d, c } = fakeRender(t);
   c.intercept = (call) =>

@@ -943,6 +943,16 @@ CREATE FUNCTION public.claim_render_sandbox_cleanup_tenants() RETURNS TABLE(tena
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'render_sandbox_cleanup'::text FROM render_sandbox_cleanup WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
+CREATE FUNCTION public.claim_render_sandbox_namespace() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM render_sandbox_namespace WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
+
+CREATE FUNCTION public.claim_render_sandbox_namespace_tenants() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'render_sandbox_namespace'::text FROM render_sandbox_namespace WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
 CREATE FUNCTION public.claim_render_scratch_bodies() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -3247,6 +3257,12 @@ CREATE TABLE public.render_sandbox_cleanup (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
 
+CREATE TABLE public.render_sandbox_namespace (
+    id text NOT NULL,
+    json jsonb NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
+
 CREATE TABLE public.render_scratch_bodies (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -4108,6 +4124,9 @@ ALTER TABLE ONLY public.render_sandbox_bodies
 
 ALTER TABLE ONLY public.render_sandbox_cleanup
     ADD CONSTRAINT render_sandbox_cleanup_pkey PRIMARY KEY (tenant_id, id);
+
+ALTER TABLE ONLY public.render_sandbox_namespace
+    ADD CONSTRAINT render_sandbox_namespace_pkey PRIMARY KEY (tenant_id, id);
 
 ALTER TABLE ONLY public.render_scratch_bodies
     ADD CONSTRAINT render_scratch_bodies_pkey PRIMARY KEY (tenant_id, id);
@@ -5069,6 +5088,9 @@ ALTER TABLE ONLY public.render_sandbox_bodies
 ALTER TABLE ONLY public.render_sandbox_cleanup
     ADD CONSTRAINT render_sandbox_cleanup_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.render_sandbox_namespace
+    ADD CONSTRAINT render_sandbox_namespace_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.render_scratch_bodies
     ADD CONSTRAINT render_scratch_bodies_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
@@ -5465,6 +5487,8 @@ ALTER TABLE public.render_sandbox_bodies ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.render_sandbox_cleanup ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.render_sandbox_namespace ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.render_scratch_bodies ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.run_activity ENABLE ROW LEVEL SECURITY;
@@ -5773,6 +5797,8 @@ CREATE POLICY tenant_isolation ON public.render_sandbox_bodies USING ((tenant_id
 
 CREATE POLICY tenant_isolation ON public.render_sandbox_cleanup USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.render_sandbox_namespace USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.render_scratch_bodies USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.run_activity USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5962,3 +5988,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0061-t
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0062-claim-pending-reports', 'e8b670c3216c1be84605cb65eecab8a757f5d52f8e41e9d41e52eca5eb5535ff');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0063-run-pending-reports-index', 'e82612378799481bd2367c4ab2bb61af75b1c7f7e6a6765bc6c78ca8720bbc9d');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0064-fold-soul-history', '807b5334f7014449c5a306fc462ef3055efa6a3ae5956bd1e72cf4275f580cbe');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0065-render-sandbox-namespace', '64f63219ed46f66e047b8add2564e0305010a03527ffe482174860673784ad2b');

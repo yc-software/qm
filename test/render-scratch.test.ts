@@ -37,7 +37,7 @@ function setup(t: TestContext) {
   const advisoryLock = testAdvisoryLock();
   const errors: string[] = [];
   const ref = `ghcr.io/acme/sandbox-base:${"0".repeat(40)}@sha256:${"a".repeat(64)}`;
-  const golden = { ref, snapshotId: fake.seedGolden(ref) };
+  const golden = fake.seedGolden(ref);
   const make = (backing = scratchStore, lock = advisoryLock) =>
     createRenderSandbox({
       client: fake.client,

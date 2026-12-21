@@ -242,6 +242,52 @@ async function inventory(ctx: DeployContext, request: RenderRequest, state: Stat
   }
   return { services, postgres, environmentIds: project?.environmentIds ?? [] };
 }
+async function checkWorkspaceAccess(request: RenderRequest, workspaceId: string): Promise<void> {
+  const ownerQuery = new URLSearchParams({ ownerId: workspaceId });
+  try {
+    await request(`/owners/${workspaceId}`);
+    await requestArray(request, `/sandbox-groups?${ownerQuery}`);
+    await requestArray(request, `/shared-filesystems?${ownerQuery}`);
+  } catch (error) {
+    if (error instanceof RenderApiError && error.status === 403)
+      throw new CliError(
+        `RENDER_API_KEY requires workspace access plus Sandboxes and Shared Filesystems read/write permissions: ${error.message}`,
+        { cause: error },
+      );
+    throw error;
+  }
+}
+
+async function warnActiveSandboxes(request: RenderRequest, workspaceId: string): Promise<void> {
+  try {
+    const ownerQuery = new URLSearchParams({ ownerId: workspaceId });
+    const groups = await list<{ id: string; name?: string; isDefault?: boolean }>(
+      request,
+      `/sandbox-groups?${ownerQuery}`,
+      "sandboxGroup",
+    );
+    const defaultGroup = groups.find((group) => group.isDefault);
+    if (!defaultGroup) return;
+    const query = new URLSearchParams({ ownerId: workspaceId, sandboxGroupId: defaultGroup.id });
+    for (const status of ["creating", "running", "resuming"]) query.append("status", status);
+    const active = await list<{ id: string; name?: string }>(request, `/sandboxes?${query}`, "sandbox");
+    if (!active.length) return;
+    const sample = active
+      .slice(0, 5)
+      .map((item) => item.id)
+      .join(", ");
+    const plural = active.length !== 1;
+    note(
+      `${active.length} active Render sandbox${plural ? "es" : ""} remain${plural ? "" : "s"} running in the workspace default sandbox group (${sample}${active.length > 5 ? ", ..." : ""}) and continue${plural ? "" : "s"} incurring compute charges until suspended or terminated`,
+    );
+  } catch (error) {
+    if (error instanceof RenderApiError && (error.status === 403 || error.status === 404)) {
+      note(`Could not check active Render sandboxes (${error.message})`);
+      return;
+    }
+    throw error;
+  }
+}
 async function assertAvailable(
   request: RenderRequest,
   path: string,
@@ -685,7 +731,7 @@ export function createRenderBackend(ctx: DeployContext): Backend {
         requireSecrets(ctx, values);
         await doctorCommon(ctx.config, values, { configDir: ctx.configDir });
         const request = api(ctx);
-        await request(`/owners/${state.workspaceId}`);
+        await checkWorkspaceAccess(request, state.workspaceId);
         await recoverPendingCreate(ctx, request, state, desired);
         const bound = await inventory(ctx, request, state);
         for (const name of Object.keys(state.services))
@@ -977,10 +1023,16 @@ export function createRenderBackend(ctx: DeployContext): Backend {
             environmentId: state.environmentId,
             services: {},
           });
+          await warnActiveSandboxes(request, state.workspaceId);
           note(
-            "QM services, Postgres, and the MinIO disk are deleted. The project and production environment are retained for future deployment",
+            "QM services, Postgres, and the MinIO disk are deleted. The project, production environment, workspace sandboxes, and shared filesystems are retained",
           );
-        } else note("Postgres, persistent disks, and stored objects are retained. Storage charges continue");
+        } else {
+          await warnActiveSandboxes(request, state.workspaceId);
+          note(
+            "Postgres, persistent disks, stored objects, and workspace sandboxes are retained. Storage and any running sandbox compute charges continue",
+          );
+        }
       }),
     rollback: async (to) =>
       locked(ctx, async () => {
@@ -1039,7 +1091,7 @@ export function createRenderBackend(ctx: DeployContext): Backend {
       await doctorCommon(ctx.config, values, { configDir: ctx.configDir });
       const render = coordinates(ctx.config);
       const request = api(ctx);
-      await request(`/owners/${render.workspaceId}`);
+      await checkWorkspaceAccess(request, render.workspaceId);
       workloads(ctx);
       if (existsSync(statePath(ctx))) await inventory(ctx, request, readState(ctx));
       ok(`Render workspace: ${render.workspaceId}`);

@@ -7,7 +7,16 @@ import { deployedRender, writes } from "./render-fixture.ts";
 
 test("Render stops services and resumes them while retaining database and disk", async (t) => {
   const { d, c } = await deployedRender(t);
+  c.intercept = (call) =>
+    call.path === "/sandboxes" && call.method === "GET"
+      ? Response.json([{ sandbox: { id: "sbx-active-1", name: "qm-app-1", status: "running" } }])
+      : undefined;
   await d.backend.down({});
+  c.intercept = undefined;
+  assert.equal(
+    c.calls.some((call) => call.path === "/sandboxes" && call.method === "GET"),
+    true,
+  );
   assert.equal(c.services.get("srv-acme-minio")!.suspended, "suspended");
   assert.ok(c.database);
   assert.equal(c.services.size, 2);
