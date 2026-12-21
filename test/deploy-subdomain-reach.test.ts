@@ -9,7 +9,8 @@ import { verifyPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal
 import { viewerIdentityKey } from "../src/deploy/access-token.ts";
 import type { AuditEvent } from "../src/audit/audit-log.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
-import { deriveKey, seal } from "../plugins/portal/src/session.ts";
+import { seal } from "../plugins/chassis/src/sealed.ts";
+import { deriveKey } from "../plugins/portal/src/session.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { orgId } from "../src/config.ts";
 import { testCore } from "./support/build-app.ts";

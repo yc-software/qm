@@ -18,7 +18,7 @@ test("memory index links notebooks and the editor adds and edits facts", async (
     "GET /memory": { facts },
     "POST /memory": ({ body }) => ({ facts: [...facts, { id: "f2", text: body.facts[0] }] }),
     "PATCH /memory": ({ body }) => ({ facts: body.facts }),
-    "DELETE /memory": { status: 403, body: { message: "Read-only scope." } },
+    "DELETE /memory": Response.json({ message: "Read-only scope." }, { status: 403 }),
   });
   await f.settle();
   assert.equal(
