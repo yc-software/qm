@@ -43,12 +43,29 @@ for (const file of [
   "Documents/Notes/deep/b.pdf",
   "Documents/Locked/x.bin",
   "Desktop/site/.git/HEAD",
-  "Desktop/site/README.md",
+  "Documents/Harbor Line/deck.pdf",
+  "Documents/Notes/hbl-q3.md",
+  "Library/CloudStorage/GoogleDrive-a@example.com/x",
   "cloudflare_worker.env",
-  ".zsh_history",
+  ".claude/CLAUDE.md",
+  ".claude/projects/p/s.jsonl",
+  ".claude/projects/p/api_key.jsonl",
 ]) {
   mkdirSync(path.join(home, path.dirname(file)), { recursive: true });
   writeFileSync(path.join(home, file), file.endsWith(".env") ? env : "x");
+}
+const files = {
+  "code/README.md":
+    "# Code\n[![ci](https://ci/b.svg)](https://ci)\n<p>hi</p>\n```\nnpm i\n```\n> **Ships** freight quotes for every dock in the harbor, priced live from carrier rates, with the long tail of small ports too.\n",
+  "Desktop/site/README.md": "Site\n====\n\nThe marketing site.\n",
+  ".zsh_history":
+    ": 1:0;git status\n: 1:0;sudo A=1 git push\n: 1:0;./secret.sh\n: 1:0;./secret.sh\n: 1:0;cd a\n: 1:0;cd b\n: 1:0;npm i\n",
+  ".bash_history": "#17\ngit log\nnpm test\ndocker ps\n",
+  ".local/share/fish/fish_history": "- cmd: kubectl get pods\n  when: 1\n- cmd: kubectl apply\n",
+};
+for (const [file, text] of Object.entries(files)) {
+  mkdirSync(path.join(home, path.dirname(file)), { recursive: true });
+  writeFileSync(path.join(home, file), text);
 }
 writeFileSync(
   path.join(home, "code/.git/config"),
@@ -70,15 +87,27 @@ function detect(args: string[] = [], bin = "") {
   const lines = run.stdout.split("\n").filter(Boolean);
   const group = (name: string) =>
     Object.fromEntries(
-      lines.map((line) => line.split("\t")).flatMap(([in_, id, , detail]) => (in_ === name ? [[id, detail]] : [])),
+      lines
+        .map((line) => line.split("\t"))
+        .flatMap(([in_, id, , ...rest]) => (in_ === name ? [[id, rest.join("\t")]] : [])),
     );
   return { lines: lines.sort(), group, stderr: run.stderr };
 }
 
-test("the scan lists a dev home by name, stops at repos and keeps key files out of Files", () => {
-  const { group, lines, stderr } = detect();
-  assert.ok(!lines.join("\n").includes("s3cret"));
-  assert.equal(stderr, `${locked}env files: looked at each repo root and two folders below it\n`);
+function clock() {
+  const bin = mkdtempSync(path.join(tmpdir(), "slurp-bin-"));
+  const date = '#!/bin/sh\nn=$(cat "$0.n" 2>/dev/null || echo 0)\necho $((n + 1000)) >"$0.n"\necho "$n"\n';
+  writeFileSync(path.join(bin, "date"), date, { mode: 0o755 });
+  return bin;
+}
+
+test("the scan works out each repo's purpose, the tools, services and company files, and why each app", () => {
+  const { group, lines, stderr } = detect(["for", "Harbor Line", "hbl", "hl"]);
+  for (const leak of ["s3cret", "sk_live", "API_URL", "Qx7", "secret.sh"]) assert.ok(!lines.join("\n").includes(leak));
+  assert.equal(
+    stderr,
+    `${locked}env files: looked at each repo root and two folders below it; 4 variable names matched no known service\n`,
+  );
   assert.deepEqual(group("skills"), {
     "skill:mine": "~/.claude/skills/mine · also Codex",
     "pack:gstack": "2 skills · Claude Code",
@@ -89,67 +118,56 @@ test("the scan lists a dev home by name, stops at repos and keeps key files out 
     "review\t.claude/skills/review/SKILL.md",
   ]);
   assert.deepEqual(group("repos"), {
-    code: "~/code · CLAUDE.md · 3 checkouts",
+    code: "Ships freight quotes for every dock in the harbor, priced live from carrier rates, with the long… · ~/code · CLAUDE.md · 3 checkouts",
     gstack: "~/gstack",
-    "Desktop/site": "~/Desktop/site",
+    "Desktop/site": "The marketing site. · ~/Desktop/site",
     "trees/a": "~/trees/a",
     "one/two/three/four/five": "~/one/two/three/four/five",
   });
+  assert.deepEqual(group("shell"), { "tool:git": "3 runs", "tool:kubectl": "2 runs", "tool:npm": "2 runs" });
   assert.deepEqual(group("env"), {
-    "Documents/openai_api_key.txt": "~/Documents",
-    "Documents/ssh key.txt": "~/Documents",
-    "cloudflare_worker.env": "~",
-    "Desktop/railwayenv.txt": "~/Desktop",
-    "code/.env": "~/code · 2 files · 2 checkouts have them",
+    "service:stripe": "STRIPE_… in code, cloudflare_worker.env",
+    "service:openai": "OPENAI_… in openai_api_key.txt",
   });
   assert.deepEqual(group("files"), {
-    "Documents/Applications": "~/Documents/Applications · 1 document",
-    "Documents/Notes": "~/Documents/Notes · 2 documents",
-    "Documents/plan.md": "~/Documents",
-    "Documents/tokenizer.md": "~/Documents",
+    "Documents/Harbor Line": "~/Documents/Harbor Line · 1 document",
+    "Documents/Notes/hbl-q3.md": "~/Documents/Notes",
+    "Documents/Applications": "~/Documents/Applications · 1 document\toff",
+    "Documents/Notes": "~/Documents/Notes · 3 documents\toff",
+    "Documents/plan.md": "~/Documents\toff",
+    "Documents/tokenizer.md": "~/Documents\toff",
   });
-  assert.deepEqual(group("shell"), { ".zsh_history": "~/.zsh_history" });
+  assert.deepEqual(group("apps"), {
+    "Google a@example.com": "Google Drive syncs a@example.com",
+    GitHub: "1 project has a github.com remote",
+    Stripe: "your projects use it (STRIPE_…)",
+    OpenAI: "your projects use it (OPENAI_…)",
+  });
 });
 
-test("the upload list never carries a key file, an env file, a repo or anything outside Files", () => {
-  const rows = ["Documents/Notes", "Documents/plan.md", "Documents/openai_api_key.txt"];
+test("the upload list never carries a key file, an env file, a repo or anything outside Files, and each file once", () => {
+  const rows = ["Documents/Notes", "Documents/Notes/hbl-q3.md", "Documents/plan.md", "Documents/openai_api_key.txt"];
   const others = ["code/.env", "code", ".claude/skills", "Desktop/site"];
   const { lines, stderr } = detect(["documents", ...rows, ...others]);
   const sum = createHash("sha256").update("x").digest("base64");
   assert.deepEqual(
     lines,
-    ["Documents/Notes/a.txt", "Documents/Notes/deep/b.pdf", "Documents/plan.md"].map((file) => `${file}\t1\t${sum}`),
+    ["Documents/Notes/a.txt", "Documents/Notes/deep/b.pdf", "Documents/Notes/hbl-q3.md", "Documents/plan.md"].map(
+      (file) => `${file}\t1\t${sum}`,
+    ),
   );
   assert.match(stderr, /Documents\/openai_api_key\.txt: left out/);
   for (const id of others) assert.ok(stderr.includes(`${id}: not a Files row`));
-  const names = detect(["envs", "code/.env", "cloudflare_worker.env", ...rows]);
-  assert.deepEqual(
-    names.lines,
-    ["cloudflare_worker.env", "code/.env"].flatMap((file) =>
-      ["API_URL", "PEM", "STRIPE_KEY", "last"].map((name) => `${file}\t${name}`),
-    ),
-  );
-  for (const id of rows) assert.ok(names.stderr.includes(`${id}: not an env file`));
 });
 
-test("out of time, the scan says the lists are partial, where to resume, and still returns the rest", () => {
-  const bin = mkdtempSync(path.join(tmpdir(), "slurp-bin-"));
-  const clock = '#!/bin/sh\nn=$(cat "$0.n" 2>/dev/null || echo 0)\necho $((n + 1000)) >"$0.n"\necho "$n"\n';
-  writeFileSync(path.join(bin, "date"), clock, { mode: 0o755 });
-  const { group, stderr } = detect([], bin);
+test("out of time, the scan says the lists are partial and what it did not reach, and still returns the rest", () => {
+  const { group, stderr } = detect([], clock());
   assert.equal(
     stderr,
     "stopped after 30 seconds to fit one desktop call, nearest folders first, so the lists are partial\nnot reached: ~ (1 folder)\n",
   );
   assert.deepEqual(group("repos"), {});
-  assert.deepEqual(group("shell"), { ".zsh_history": "~/.zsh_history" });
-  const more = detect(["from", "one", "trees", "code"]);
-  assert.deepEqual(more.group("repos"), {
-    code: "~/code · CLAUDE.md",
-    "one/two/three/four/five": "~/one/two/three/four/five",
-    "trees/a": "~/trees/a",
-  });
-  assert.deepEqual(more.group("env"), { "code/.env": "~/code · 2 files" });
+  assert.equal(Object.keys(group("shell")).length, 3);
 });
 
 test("a pack is its pushed checkout's remote, or else one tar of its checkout or its own skill folders without key files", () => {
@@ -157,7 +175,10 @@ test("a pack is its pushed checkout's remote, or else one tar of its checkout or
     writeFileSync(path.join(home, ".claude/skills/tool-a", file), file === ".env" ? env : "x");
   const temp = mkdtempSync(path.join(tmpdir(), "slurp-tmp-"));
   const run = (dir: string, args: string[]) =>
-    spawnSync("sh", [script, ...args], { env: { ...process.env, HOME: dir, TMPDIR: temp }, encoding: "utf8" });
+    spawnSync("sh", [script, ...args], {
+      env: { ...process.env, HOME: dir, TMPDIR: temp, PATH: `${clock()}:${process.env.PATH}` },
+      encoding: "utf8",
+    });
   const listed = (name: string) =>
     spawnSync("tar", ["-tf", path.join(temp, `slurp-${name}.tar`)], { encoding: "utf8" })
       .stdout.split("\n")
@@ -241,4 +262,23 @@ test("a pack is its pushed checkout's remote, or else one tar of its checkout or
   const over = run(other, ["pack", "pack:mono"]);
   assert.equal(over.stdout, "");
   assert.match(over.stderr, /pack:mono: 5002 files in 1 bytes, over the skill pack limit of 5000 files and 32 MiB/);
+
+  const archive = run(home, ["archive", ".claude/projects", ".claude/CLAUDE.md", ".claude/skills"]);
+  const tar = path.join(temp, "slurp-from-this-mac.tar");
+  assert.match(archive.stdout, new RegExp(`^archive\t${tar}\t\\d+\t\\S+\n$`));
+  assert.equal(
+    archive.stderr,
+    ".claude/projects: left out .claude/projects/p/api_key.jsonl, named like a key or password\n.claude/skills: not an agents row\n",
+  );
+  assert.deepEqual(spawnSync("tar", ["-tf", tar], { encoding: "utf8" }).stdout.split("\n").filter(Boolean).sort(), [
+    "from-this-mac/.claude/CLAUDE.md",
+    "from-this-mac/.claude/projects/p/s.jsonl",
+    "from-this-mac/README.md",
+  ]);
+  const readme = spawnSync("tar", ["-xOf", tar, "from-this-mac/README.md"], { encoding: "utf8" }).stdout;
+  assert.match(readme, /None of it is QM memory, and none of the sessions in it happened in QM\./);
+  assert.match(
+    readme,
+    /- Claude Code past sessions \(~\/\.claude\/projects\): 1 file\n- Claude Code memory \(~\/\.claude\/CLAUDE\.md\): 1 file\n$/,
+  );
 });
