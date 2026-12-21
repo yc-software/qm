@@ -58,18 +58,17 @@ A person can connect more than one account of an app, such as work and personal 
 Each account in `connections` lists `missingScopes`: permissions the app's configuration now requests that this connection was never asked for. Providers like X can't upgrade a token in place, so only a fresh consent fixes it.
 
 - When a tool fails with 403 or an insufficient-scope error and that account's `missingScopes` is non-empty, say so in one sentence and offer to reconnect instead of retrying.
+- In web chat, call `card` with kind `apps` and toolkit `twitter`. For a connected app it offers Reconnect and Disconnect, and removes the replaced account itself after a verified reconnect.
+- Elsewhere, `authorize` a new link (step 3 below) with `replaces` set to the old account ID, so it isn't announced as an added account. Once the new account ID is listed in `connections`, remove the old one with `apps("disconnect", {accountId})`, never before.
+- When asked to remove or reset a connection, call `apps("disconnect", {accountId})`; it raises an approval card to the user, only removes their own connections and can't be undone.
 
-### Gmail
+### Gmail reconnects and removals
+
+For Gmail, use these steps in place of the general reconnect and disconnect instructions above.
 
 - In web chat, call `card` with kind `apps` and toolkit `gmail`.
 - Elsewhere, call `authorize` with the old ID in `replaces`. Keep the returned `accountId` and `replaces` together across consent. Call `apps("disconnect", {accountId: oldId, replacementId: newId})`. QM verifies the Google identity and probes only the replacement inbox before requesting approval. Keep both accounts on failure. Follow `recovery` by retrying the pair for `retry`, getting fresh consent for `reconnect`, or leaving removal to the user for `manual`.
 - Only use `apps("disconnect", {accountId, replacementId: null})` when the user explicitly requests removal without replacement. Removal requires approval and cannot be undone.
-
-### Other apps
-
-- In web chat, call `card` with kind `apps` and the affected toolkit, such as `twitter` for X. For a connected app it offers Reconnect and Disconnect, and removes the replaced account itself after a verified reconnect.
-- Elsewhere, `authorize` a new link (step 3 below) with `replaces` set to the old account ID, so it isn't announced as an added account. Once the new account ID is listed in `connections`, remove the old one with `apps("disconnect", {accountId})`, never before.
-- When asked to remove or reset a connection, call `apps("disconnect", {accountId})`; it raises an approval card to the user, only removes their own connections and can't be undone.
 
 ## Backend API
 
