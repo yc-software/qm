@@ -9,6 +9,7 @@ import { builtInCredentialPaths, type CredentialPathSpec } from "./resident-path
 import {
   credentialFileHashes,
   fileCredentialEnvironment,
+  grantedFilesKey,
   KeychainError,
   MAX_CREDENTIAL_BYTES,
   MAX_CREDENTIAL_FILES,
@@ -27,11 +28,14 @@ export interface ExecutionFileCredential {
 
 export interface ExecutionFilePlan {
   directory: string;
-  credentials: Array<{ paths: string[]; roots: CredentialPathSpec[] }>;
+  credentials: Array<{ paths: string[] }>;
 }
 
 export interface ProcessCredentialFiles {
-  plan: ExecutionFilePlan;
+  plan: {
+    directory: string;
+    credentials: Array<{ paths: string[]; roots: CredentialPathSpec[] }>;
+  };
   sources: Array<FileCredentialSource & { fileHashes: Record<string, string> }>;
 }
 
@@ -40,7 +44,13 @@ export function processCredentialFiles(
   credentials: readonly ExecutionFileCredential[],
 ): ProcessCredentialFiles {
   return {
-    plan,
+    plan: {
+      directory: plan.directory,
+      credentials: plan.credentials.map(({ paths }) => ({
+        paths,
+        roots: paths.map((path) => ({ path, kind: "file" })),
+      })),
+    },
     sources: credentials.map((credential) => {
       if (!credential.source) throw new Error("Background credentials need a keychain source");
       return { ...credential.source, fileHashes: credentialFileHashes(credential.files) };
@@ -96,16 +106,19 @@ export async function prepareExecutionFiles(
   handle: SandboxHandle,
   credentials: ExecutionFileCredential[],
 ): Promise<{ env: Record<string, string>; plan: ExecutionFilePlan; finish(): Promise<string | undefined> }> {
-  const files = credentials
-    .flatMap((credential) => credential.files)
-    .map((file) => ({
-      ...file,
-      path: homeRelativePath(file.path),
-    }));
+  const groups = credentials.map(({ files, source }, index) => {
+    const pointer = source?.grantId && !source.writeback ? grantedFilesKey(source.credentialId) : undefined;
+    return {
+      pointer,
+      folder: pointer ? `grant-${index}` : "home",
+      files: files.map((file) => ({ ...file, path: homeRelativePath(file.path) })),
+    };
+  });
+  const files = groups.flatMap((group) => (group.pointer ? [] : group.files));
   if (new Set(files.map((file) => file.path)).size !== files.length)
     throw new Error("Requested credentials contain overlapping file paths");
-  const roots = credentials.map((credential) =>
-    credential.files.map((file) => {
+  const roots = groups.map((group) =>
+    (group.pointer ? [] : group.files).map((file) => {
       const path = homeRelativePath(file.path);
       return (
         builtInCredentialPaths().find((root) => root.kind === "directory" && pathUnder(path, root.path)) ?? {
@@ -129,20 +142,29 @@ export async function prepareExecutionFiles(
     throw new Error(`Unexpected credential directory suffix: ${JSON.stringify(suffix)}`);
   const directory = `${prefix}${suffix}`;
   const home = `${directory}/home`;
-  const rooted = { ...handle, rootDir: home };
+  const env = fileCredentialEnvironment(files, home);
+  const staged = groups.flatMap(({ pointer, folder, files }) => {
+    const rootDir = `${directory}/${folder}`;
+    if (pointer) env[pointer] = rootDir;
+    return files.map((file) => ({ ...file, rootDir }));
+  });
   try {
     await runOrThrow(
       sandbox,
       handle,
-      `umask 077; mkdir -p ${files.map((file) => shq(`${home}/${file.path.split("/").slice(0, -1).join("/")}`)).join(" ")}`,
+      `umask 077; mkdir -p ${shq(home)} ${staged.map((file) => shq(`${file.rootDir}/${file.path.split("/").slice(0, -1).join("/")}`)).join(" ")}`,
       "Could not prepare command credential files",
     );
-    for (const file of files) {
-      await sandbox.writeFileBytes(rooted, file.path, Buffer.from(file.contentBase64, "base64"));
+    for (const file of staged) {
+      await sandbox.writeFileBytes(
+        { ...handle, rootDir: file.rootDir },
+        file.path,
+        Buffer.from(file.contentBase64, "base64"),
+      );
       await runOrThrow(
         sandbox,
         handle,
-        `chmod ${restoredFileMode(file.mode).toString(8)} ${shq(`${home}/${file.path}`)}`,
+        `chmod ${restoredFileMode(file.mode).toString(8)} ${shq(`${file.rootDir}/${file.path}`)}`,
         "Could not protect command credential file",
       );
     }
@@ -154,13 +176,10 @@ export async function prepareExecutionFiles(
   }
   const plan = {
     directory,
-    credentials: credentials.map((credential, index) => ({
-      paths: credential.files.map((file) => homeRelativePath(file.path)),
-      roots: roots[index]!,
-    })),
+    credentials: groups.map((group) => ({ paths: group.pointer ? [] : group.files.map((file) => file.path) })),
   };
   return {
-    env: fileCredentialEnvironment(files, home),
+    env,
     plan,
     finish: () =>
       finishExecutionFiles(
@@ -190,17 +209,19 @@ async function finishExecutionFiles(
     retry = [];
     return new Error(message);
   };
-  const roots = [...new Set(plan.credentials.flatMap((credential) => credential.roots.map((root) => root.path)))];
+  const roots = [...new Set(plan.credentials.flatMap((credential) => credential.paths))];
   const archiveLimit = MAX_CREDENTIAL_BYTES + MAX_CREDENTIAL_FILES * 1024;
   const work = async () => {
+    if (!roots.length) {
+      retry = [];
+      return;
+    }
     const captured = await sandbox.run(
       handle,
-      `cd ${shq(home)} && [ ! -L ${shq(home)} ] && set -- && ` +
-        `for p in ${roots.map((root) => shq(`./${root}`)).join(" ")}; do if [ -e "$p" ] || [ -L "$p" ]; then set -- "$@" "$p"; fi; done && ` +
-        `: > ${shq(`${directory}/paths`)} && { [ $# -eq 0 ] || find "$@" -type f -print0 > ${shq(`${directory}/paths`)}; } && ` +
+      `cd ${shq(home)} && [ ! -L ${shq(home)} ] && ` +
         `printf '\\0' > ${shq(`${directory}/links`)} && for p in ${roots.map((root) => shq(`./${root}`)).join(" ")}; do ` +
-        `q=$(dirname "$p"); while [ "$q" != . ]; do if [ -L "$q" ]; then printf '%s\\0' "$q" >> ${shq(`${directory}/links`)}; fi; q=$(dirname "$q"); done; done && ` +
-        `{ [ $# -eq 0 ] || find "$@" -type l -print0 >> ${shq(`${directory}/links`)}; } && ` +
+        `q=$p; while [ "$q" != . ]; do if [ -L "$q" ]; then printf '%s\\0' "$q" >> ${shq(`${directory}/links`)} || exit 1; continue 2; fi; q=\${q%/*}; done; ` +
+        `if [ -f "$p" ]; then printf '%s\\0' "$p" || exit 1; fi; done > ${shq(`${directory}/paths`)} && ` +
         `COPYFILE_DISABLE=1 tar --null -T ${shq(`${directory}/paths`)} -cf ${shq(`${directory}/files.tar`)} && ` +
         `size=$(wc -c < ${shq(`${directory}/files.tar`)}) && { [ "$size" -le ${archiveLimit} ] || ` +
         `{ echo "credential files archive is $size bytes, over the ${archiveLimit}-byte cap" >&2; exit 1; }; }`,
@@ -226,8 +247,10 @@ async function finishExecutionFiles(
       throw permanent("Credential files were replaced with symlinks during execution");
     const notes: string[] = [];
     const results = await Promise.allSettled(
-      plan.credentials.map(async ({ paths, roots }, index) => {
-        const remaining = refreshed.filter((file) => belongsTo(file.path, roots));
+      plan.credentials.map(async ({ paths }, index) => {
+        if (!paths.length) return;
+        const expected = new Set(paths);
+        const remaining = refreshed.filter((file) => expected.has(file.path));
         const deleted = paths.filter((path) => !refreshed.some((entry) => entry.path === path));
         if (deleted.length && !remaining.length) {
           notes.push(`deleted all of its credential files (${deleted.join(", ")}); the saved login was left unchanged`);
