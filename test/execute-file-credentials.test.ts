@@ -507,12 +507,13 @@ test("background credentials stay staged until the job exits, then refreshes are
 test("background start output masks the command's credential values", async (t) => {
   const f = await fixture(t);
   const bg = background(f);
-  const started = await bg.ctx().backgroundStart('echo "early $API_TOKEN"; sleep 0.3', {
+  const started = await bg.ctx().backgroundStart('echo "early $API_TOKEN"; printf %s $API_TOKEN | base64; sleep 0.3', {
     purpose: "Print a token",
     credentials: ["token"],
   });
   assert.match(started.output, /early <redacted:credential>/);
   assert.ok(!started.output.includes(SECRET_TOKEN));
+  assert.ok(!started.output.includes(btoa(SECRET_TOKEN)));
   assert.ok(!JSON.stringify(await bg.registry.get(started.processId)).includes(SECRET_TOKEN));
 });
 

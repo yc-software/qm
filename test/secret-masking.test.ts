@@ -79,6 +79,11 @@ test("exact masking preserves surrounding output, handles overlapping values and
   assert.equal(createExactSecretValueMasker(["secret"])("c2VjcmV0"), "c2VjcmV0");
 });
 
+test("explicit secret fields are masked at any length, environment values only from eight characters", () => {
+  const mask = createSecretValueMasker({ PIN: "4821", PASS: "short" }, [{ key: "PIN", value: "4821" }], "x");
+  assert.equal(mask("4821 short NDgyMQ"), "<redacted:x> short NDgyMQ");
+});
+
 test("explicit secret fields override configuration names while public fields stay public", () => {
   const env = { AWS_REGION: "credential", USERNAME: "a", PASSWORD: "short", TOKEN: "" };
   const secrets = executionSecretEnv(env, [

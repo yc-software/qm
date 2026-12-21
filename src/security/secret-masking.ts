@@ -21,24 +21,32 @@ const nonSecret = (key: string, value: string) =>
 
 const MIN_MASKABLE_LENGTH = 8;
 
-export function createSecretValueMasker(env: Record<string, string> | undefined): (text: string) => string {
-  const variants: Array<{ needle: string; label: string }> = [];
-  for (const [key, value] of Object.entries(env ?? {})) {
-    if (nonSecret(key, value) || value.length < MIN_MASKABLE_LENGTH) continue;
-    variants.push({ needle: value, label: key });
-    const uri = encodeURIComponent(value);
-    if (uri !== value) variants.push({ needle: uri, label: key });
-    variants.push({ needle: Buffer.from(value, "utf8").toString("base64").replace(/=+$/, ""), label: key });
-    variants.push({ needle: Buffer.from(value, "utf8").toString("base64url"), label: key });
+type SecretField = { key: string; value: string; secret?: boolean };
+
+export function createSecretValueMasker(
+  env: Record<string, string> | undefined,
+  fields: readonly SecretField[] = [],
+  label?: string,
+): (text: string) => string {
+  const explicit = new Set(fields.filter((f) => f.secret !== false && env?.[f.key] === f.value).map((f) => f.key));
+  const labels = new Map<string, string>();
+  for (const [key, value] of Object.entries(executionSecretEnv(env, fields))) {
+    const short = value.length < MIN_MASKABLE_LENGTH;
+    if (!value || (short && !explicit.has(key))) continue;
+    labels.set(value, label ?? key);
+    if (short) continue;
+    labels.set(encodeURIComponent(value), label ?? key);
+    labels.set(Buffer.from(value, "utf8").toString("base64").replace(/=+$/, ""), label ?? key);
+    labels.set(Buffer.from(value, "utf8").toString("base64url"), label ?? key);
   }
-  if (!variants.length) return (text) => text;
-  variants.sort((a, b) => b.needle.length - a.needle.length);
-  return (text) => {
-    for (const { needle, label } of variants) {
-      if (text.includes(needle)) text = text.split(needle).join(`<redacted:${label}>`);
-    }
-    return text;
-  };
+  return replaceSecrets(labels);
+}
+
+function replaceSecrets(labels: Map<string, string>): (text: string) => string {
+  if (!labels.size) return (text) => text;
+  const needles = [...labels.keys()].sort((a, b) => b.length - a.length);
+  const pattern = new RegExp(needles.map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
+  return (text) => text.replace(pattern, (needle) => `<redacted:${labels.get(needle)}>`);
 }
 
 export class MaskedExecutionError extends Error {
@@ -53,15 +61,12 @@ export class MaskedExecutionError extends Error {
 }
 
 export function createExactSecretValueMasker(values: Iterable<string>): (text: string) => string {
-  const secrets = [...new Set(values)].filter(Boolean).sort((a, b) => b.length - a.length);
-  if (!secrets.length) return (text) => text;
-  const pattern = new RegExp(secrets.map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
-  return (text) => text.replace(pattern, () => "<redacted:credential>");
+  return replaceSecrets(new Map([...values].filter(Boolean).map((value) => [value, "credential"])));
 }
 
 export function executionSecretEnv(
   env: Record<string, string> | undefined,
-  fields: readonly { key: string; value: string; secret?: boolean }[] = [],
+  fields: readonly SecretField[] = [],
 ): Record<string, string> {
   const secrets = Object.fromEntries(Object.entries(env ?? {}).filter(([key, value]) => !nonSecret(key, value)));
   const injected = fields.filter((field) => env?.[field.key] === field.value);
