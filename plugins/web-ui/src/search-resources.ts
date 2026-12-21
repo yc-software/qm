@@ -12,7 +12,7 @@ export interface ResourceHit {
 export interface ResourceSearchResponse {
   hits: Array<{
     id: string;
-    kind: "skills" | "crons" | "apps" | "webhooks" | "contexts";
+    kind: "skills" | "crons" | "apps" | "webhooks" | "contexts" | "memory";
     title: string;
     snippet: string;
   }>;
@@ -25,7 +25,14 @@ const kinds: Record<string, { group: string; glyph: IconNode }> = {
   apps: { group: "Apps", glyph: Rocket },
   webhooks: { group: "Webhooks", glyph: Webhook },
   contexts: { group: "Contexts", glyph: Boxes },
+  memory: { group: "Memory", glyph: Brain },
 };
+
+function hitPath(base: string, hit: ResourceSearchResponse["hits"][number]): string {
+  if (hit.kind === "contexts") return deepLinkPath(base, "contexts", null, hit.id);
+  if (hit.kind === "memory") return `${deepLinkPath(base, "memory", null)}?fact=${encodeURIComponent(hit.id)}`;
+  return deepLinkPath(base, hit.kind, null, null, hit.id);
+}
 
 export function resourceResults(
   result: ResourceSearchResponse,
@@ -36,13 +43,7 @@ export function resourceResults(
       title: hit.title,
       description: hit.snippet,
       ...kinds[hit.kind]!,
-      href: deepLinkPath(
-        base,
-        hit.kind,
-        null,
-        hit.kind === "contexts" ? hit.id : null,
-        hit.kind === "contexts" ? null : hit.id,
-      ),
+      href: hitPath(base, hit),
     })),
     failed: result.failed.map((kind) => kinds[kind]?.group ?? kind),
   };
@@ -67,20 +68,6 @@ export function matchBots(
     })),
     named: named.length > 0,
   };
-}
-
-export function matchFacts(facts: ReadonlyArray<{ text: string }>, query: string, base: string): ResourceHit[] {
-  const terms = searchTerms(query);
-  if (!terms.length) return [];
-  return facts
-    .filter((fact) => matchesTerms(fact.text, terms))
-    .map((fact) => ({
-      title: fact.text,
-      description: "",
-      group: "Memory",
-      glyph: Brain,
-      href: `${deepLinkPath(base, "memory", null)}?q=${encodeURIComponent(fact.text)}`,
-    }));
 }
 
 export function matchResources(hits: ResourceHit[], query: string): ResourceHit[] {

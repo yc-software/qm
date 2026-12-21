@@ -151,12 +151,13 @@ export async function renderMemory(): Promise<void> {
   if (editing) return void drawMemory();
   const seq = appState.viewRenderSeq;
   notice = "";
-  search = new URLSearchParams(location.search).get("q") ?? search;
+  const linked = new URLSearchParams(location.search).get("fact");
   drawMemory(true);
   try {
     const r = await api<{ facts?: Fact[] }>("/api/memory");
     if (seq !== appState.viewRenderSeq || appState.currentView !== "memory") return;
     facts = r.facts ?? [];
+    search = facts.find((fact) => fact.id === linked)?.text ?? search;
   } catch (e) {
     if (seq !== appState.viewRenderSeq || appState.currentView !== "memory") return;
     notice = errMessage(e, "Failed to load memory.");
