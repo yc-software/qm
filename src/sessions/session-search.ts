@@ -2,7 +2,7 @@ import { likeContains } from "../persistence/like.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import { personalScope, type ScopeId, type Session } from "../types.ts";
 import type { EntrySearchHit, SessionSearchRoom, SessionStore } from "./session-store.ts";
-import { queryTerms, tsPhraseQuery, tsPrefixQuery } from "./entry-search.ts";
+import { tsPhraseQuery, tsPrefixQuery } from "./entry-search.ts";
 import { msOf, SEARCHABLE_ITEM, searchTypeExpr, TENANT, USER_KINDS } from "./items.ts";
 import { participantSessionsSql, preferredParticipant } from "./session-participants.ts";
 import { BOT_VISIBLE, OWN_CHAT, rowToParticipantSession, SHARED_ROOM_SESSION_SQL } from "./session-rows.ts";
@@ -10,42 +10,17 @@ import { rosterIds } from "../directory/person.ts";
 
 const SEARCH_TIMEOUT_MS = 10_000;
 const RECENCY_HALF_WEIGHT_DAYS = 30;
-const INDEX_MATCH_COST = 7;
 const sessionTitleExpr = (sharedTitle: boolean): string => (sharedTitle ? "s.title" : "COALESCE(p.title, s.title)");
-
-const RAREST_TERM_MATCHES = `
-  SELECT COALESCE(min(c.reltuples * (st.freqs[cardinality(st.words) + 1] + COALESCE((
-           SELECT sum(e.freq) FROM unnest(st.words, st.freqs) AS e(word, freq)
-            WHERE e.word = t.term OR (t.prefix AND starts_with(e.word, t.term))), 0))), 0)
-    FROM (SELECT most_common_elems::text::text[] AS words, most_common_elem_freqs AS freqs
-            FROM pg_stats WHERE schemaname = current_schema() AND tablename = 'items' AND attname = 'search') st
-   CROSS JOIN pg_class c
-   CROSS JOIN unnest($6::text[], $7::boolean[]) AS t(term, prefix)
-   WHERE c.oid = 'items'::regclass`;
-
-const score = (col: string): string =>
-  `(ts_rank_cd(${col}.search, to_tsquery('simple', $2), 33) + (${col}.search @@ to_tsquery('simple', $3))::int)
-   / (1 + EXTRACT(EPOCH FROM now() - ${col}.created_at) / ${RECENCY_HALF_WEIGHT_DAYS * 86_400})`;
-
-const MATCH_COLUMNS = (col: string) => `${col}.session_id, ${col}.seq, ${score(col)} AS score`;
 
 const rankedEntries = (visibleChats: string): string => `
   WITH visible AS MATERIALIZED (${visibleChats}),
-  plan AS MATERIALIZED (
-    SELECT (${RAREST_TERM_MATCHES}) * ${INDEX_MATCH_COST} < (SELECT sum(v.item_count) FROM visible v) AS by_index),
   matches AS MATERIALIZED (
-    SELECT ${MATCH_COLUMNS("m")} FROM (
-      SELECT i.session_id, i.seq, i.search, i.created_at FROM items i
-       WHERE i.tenant_id = ${TENANT} AND i.search @@ to_tsquery('simple', $2) AND ${SEARCHABLE_ITEM("i")}
-      OFFSET 0) m
-     WHERE (SELECT by_index FROM plan) AND m.session_id IN (SELECT v.id FROM visible v)
-    UNION ALL
-    SELECT i.* FROM visible c
-     CROSS JOIN LATERAL (
-       SELECT ${MATCH_COLUMNS("i")} FROM items i
-        WHERE i.tenant_id = ${TENANT} AND i.session_id = c.id AND ${SEARCHABLE_ITEM("i")}
-          AND ts_match_vq(i.search, to_tsquery('simple', $2))) i
-     WHERE NOT (SELECT by_index FROM plan)),
+    SELECT i.session_id, i.seq,
+           (ts_rank_cd(i.search, to_tsquery('simple', $2), 33) + (i.search @@ to_tsquery('simple', $3))::int)
+           / (1 + EXTRACT(EPOCH FROM now() - i.created_at) / ${RECENCY_HALF_WEIGHT_DAYS * 86_400}) AS score
+      FROM items i
+     WHERE i.tenant_id = ${TENANT} AND i.search @@ to_tsquery('simple', $2) AND ${SEARCHABLE_ITEM("i")}
+       AND i.session_id IN (SELECT v.id FROM visible v)),
   placed AS (
     SELECT m.*, row_number() OVER (PARTITION BY m.session_id ORDER BY m.score DESC, m.seq DESC) AS place,
            count(*) OVER (PARTITION BY m.session_id) AS chat_matches
@@ -128,12 +103,11 @@ export function createSessionSearch(q: PgPool["q"]): Pick<SessionStore, "searchS
       const ts = tsPrefixQuery(query);
       const phrase = tsPhraseQuery(query);
       if (!ts || !phrase) return [];
-      const terms = queryTerms(query);
-      const filter = roomFilter(room, 8);
+      const filter = roomFilter(room, 6);
       const title = sessionTitleExpr(shared || room !== undefined);
       const rows = await q(
         rankedEntries(
-          `SELECT s.id, s.scope_id, ${title} AS title, s.channel_name, s.surface, p.archived, COALESCE(s.messages, 0) AS item_count
+          `SELECT s.id, s.scope_id, ${title} AS title, s.channel_name, s.surface, p.archived
              FROM participants p
              JOIN sessions s ON s.tenant_id = p.tenant_id AND s.id = p.session_id AND ${OWN_CHAT("s")}${BOT_VISIBLE(botActor)}
             WHERE p.tenant_id = ${TENANT} AND p.principal_id = ANY($1::text[]) AND ${preferredParticipant("p", "$1")}${filter.sql}`,
@@ -144,8 +118,6 @@ export function createSessionSearch(q: PgPool["q"]): Pick<SessionStore, "searchS
           phrase,
           Math.max(1, Math.floor(limit)),
           Math.max(0, Math.floor(offset)),
-          terms.map((t) => t.term),
-          terms.map((t) => t.prefix),
           ...filter.args,
         ],
         { timeoutMs: SEARCH_TIMEOUT_MS, jit: false },

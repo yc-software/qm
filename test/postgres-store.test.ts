@@ -2070,7 +2070,7 @@ test("pg search: globally limits indexed hits across sessions", { skip }, async 
   assert.deepEqual(
     (await store.searchEntries("ULIMITSEARCH", "doc lim", 20)).map(({ sessionId, seq }) => ({ sessionId, seq })),
     expected,
-    "once the words are known to be common, walking the viewer's chats ranks the same rows",
+    "once the words are known to be common, the planner's walk ranks the same rows",
   );
 });
 

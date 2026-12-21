@@ -14,7 +14,7 @@ export function searchTerms(query: string): string[] {
 
 const MIN_PREFIX_LEN = 3;
 
-export function queryTerms(query: string): { term: string; prefix: boolean }[] {
+function queryTerms(query: string): { term: string; prefix: boolean }[] {
   return searchTerms(query).map((term) => ({ term, prefix: term.length >= MIN_PREFIX_LEN }));
 }
 
