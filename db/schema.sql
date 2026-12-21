@@ -984,6 +984,16 @@ CREATE FUNCTION public.claim_render_sandbox_cleanup_tenants() RETURNS TABLE(tena
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'render_sandbox_cleanup'::text FROM render_sandbox_cleanup WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
+CREATE FUNCTION public.claim_render_sandbox_namespace() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM render_sandbox_namespace WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
+
+CREATE FUNCTION public.claim_render_sandbox_namespace_tenants() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'render_sandbox_namespace'::text FROM render_sandbox_namespace WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
 CREATE FUNCTION public.claim_render_scratch_bodies() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -3307,6 +3317,12 @@ CREATE TABLE public.render_sandbox_cleanup (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
 
+CREATE TABLE public.render_sandbox_namespace (
+    id text NOT NULL,
+    json jsonb NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
+
 CREATE TABLE public.render_scratch_bodies (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -4176,6 +4192,9 @@ ALTER TABLE ONLY public.render_sandbox_bodies
 
 ALTER TABLE ONLY public.render_sandbox_cleanup
     ADD CONSTRAINT render_sandbox_cleanup_pkey PRIMARY KEY (tenant_id, id);
+
+ALTER TABLE ONLY public.render_sandbox_namespace
+    ADD CONSTRAINT render_sandbox_namespace_pkey PRIMARY KEY (tenant_id, id);
 
 ALTER TABLE ONLY public.render_scratch_bodies
     ADD CONSTRAINT render_scratch_bodies_pkey PRIMARY KEY (tenant_id, id);
@@ -5153,6 +5172,9 @@ ALTER TABLE ONLY public.render_sandbox_bodies
 ALTER TABLE ONLY public.render_sandbox_cleanup
     ADD CONSTRAINT render_sandbox_cleanup_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.render_sandbox_namespace
+    ADD CONSTRAINT render_sandbox_namespace_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.render_scratch_bodies
     ADD CONSTRAINT render_scratch_bodies_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
@@ -5554,6 +5576,8 @@ ALTER TABLE public.render_sandbox_bodies ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.render_sandbox_cleanup ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.render_sandbox_namespace ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.render_scratch_bodies ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.run_activity ENABLE ROW LEVEL SECURITY;
@@ -5866,6 +5890,8 @@ CREATE POLICY tenant_isolation ON public.render_sandbox_bodies USING ((tenant_id
 
 CREATE POLICY tenant_isolation ON public.render_sandbox_cleanup USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.render_sandbox_namespace USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.render_scratch_bodies USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.run_activity USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -6062,3 +6088,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0066-b
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0067-participants-tenant-principal', 'b5e93bdf96326931ea29a2fa203a824f51baf11276e3eb44601b101444177bfa');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0068-session-counts', '26f8b75e1792e2a6e0505e6d88492f2b250a115fd2f95d4a62a7d7d8e9b4cbcd');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0069-backfill-session-counts', 'c3f7a184315d39ffe29a8a7913685735cd66815739052c4c2a93666aca2d0329');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0070-render-sandbox-namespace', '64f63219ed46f66e047b8add2564e0305010a03527ffe482174860673784ad2b');

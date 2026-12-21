@@ -242,6 +242,22 @@ async function inventory(ctx: DeployContext, request: RenderRequest, state: Stat
   }
   return { services, postgres, environmentIds: project?.environmentIds ?? [] };
 }
+async function checkWorkspaceAccess(request: RenderRequest, workspaceId: string): Promise<void> {
+  const ownerQuery = new URLSearchParams({ ownerId: workspaceId });
+  try {
+    await request(`/owners/${workspaceId}`);
+    await requestArray(request, `/sandbox-groups?${ownerQuery}`);
+    await requestArray(request, `/shared-filesystems?${ownerQuery}`);
+  } catch (error) {
+    if (error instanceof RenderApiError && error.status === 403)
+      throw new CliError(
+        `RENDER_API_KEY requires workspace access plus Sandboxes and Shared Filesystems read/write permissions: ${error.message}`,
+        { cause: error },
+      );
+    throw error;
+  }
+}
+
 async function assertAvailable(
   request: RenderRequest,
   path: string,
@@ -498,9 +514,6 @@ function serviceEnv(
     {
       ...connections,
       coreUrl: core ? renderInternalUrl(core) : "http://127.0.0.1:8080",
-      projectId: state.projectId,
-      environmentId: state.environmentId,
-      minioServiceId: state.services.minio?.id,
     },
     workload.plugin,
   );
@@ -625,17 +638,8 @@ export function renderConfigErrors(
   for (const key of [...Object.keys(managed), ...derived]) {
     if (config.secretEnv?.core?.[key]) add(`Render derives core ${key}; remove its secretEnv entry`);
   }
-  for (const key of [
-    "RENDER_DEPLOY_REPO",
-    "RENDER_DEPLOY_BRANCH",
-    "GIT_SHA",
-    "RENDER_PROJECT_ID",
-    "RENDER_ENVIRONMENT_ID",
-    "RENDER_MINIO_SERVICE_ID",
-  ]) {
-    if (config.env.core?.[key] !== undefined || config.secretEnv?.core?.[key] !== undefined)
-      add(`Render derives core ${key}; remove its env or secretEnv entry`);
-  }
+  if (config.env.core?.GIT_SHA !== undefined || config.secretEnv?.core?.GIT_SHA !== undefined)
+    add("Render derives core GIT_SHA; remove its env or secretEnv entry");
   for (const key of [...Object.keys(renderStorageEnv()), ...renderMinioSecretNames]) {
     if (config.env.core?.[key] !== undefined || config.secretEnv?.core?.[key] !== undefined)
       add(`Render manages core ${key}; remove its env or secretEnv entry`);
@@ -685,7 +689,7 @@ export function createRenderBackend(ctx: DeployContext): Backend {
         requireSecrets(ctx, values);
         await doctorCommon(ctx.config, values, { configDir: ctx.configDir });
         const request = api(ctx);
-        await request(`/owners/${state.workspaceId}`);
+        await checkWorkspaceAccess(request, state.workspaceId);
         await recoverPendingCreate(ctx, request, state, desired);
         const bound = await inventory(ctx, request, state);
         for (const name of Object.keys(state.services))
@@ -978,9 +982,13 @@ export function createRenderBackend(ctx: DeployContext): Backend {
             services: {},
           });
           note(
-            "QM services, Postgres, and the MinIO disk are deleted. The project and production environment are retained for future deployment",
+            "QM services, Postgres, and the MinIO disk are deleted. The project, production environment, workspace sandboxes, and shared filesystems are retained. Storage and any running sandbox compute charges continue",
           );
-        } else note("Postgres, persistent disks, and stored objects are retained. Storage charges continue");
+        } else {
+          note(
+            "Postgres, persistent disks, stored objects, and workspace sandboxes are retained. Storage and any running sandbox compute charges continue",
+          );
+        }
       }),
     rollback: async (to) =>
       locked(ctx, async () => {
@@ -1039,7 +1047,7 @@ export function createRenderBackend(ctx: DeployContext): Backend {
       await doctorCommon(ctx.config, values, { configDir: ctx.configDir });
       const render = coordinates(ctx.config);
       const request = api(ctx);
-      await request(`/owners/${render.workspaceId}`);
+      await checkWorkspaceAccess(request, render.workspaceId);
       workloads(ctx);
       if (existsSync(statePath(ctx))) await inventory(ctx, request, readState(ctx));
       ok(`Render workspace: ${render.workspaceId}`);
