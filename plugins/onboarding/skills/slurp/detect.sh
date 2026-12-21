@@ -25,39 +25,6 @@ built() {
   return 1
 }
 
-origin() {
-  git=$1/.git
-  main=$1
-  lead=1
-  if [ -f "$git" ]; then
-    lead=0
-    dir=$(sed -n 's/^gitdir: *//p' "$git" | head -n 1)
-    case $dir in /*) ;; *) dir=$1/$dir ;; esac
-    case $dir in */.git/worktrees/*) main=${dir%%/.git/worktrees/*} && git=$main/.git ;; esac
-  fi
-  main=$(cd -P "$main" 2>/dev/null && pwd -P) || main=$1
-  url=""
-  [ -f "$git/config" ] && url=$(awk '
-    /^[ \t]*\[/ { inside = $0 ~ /^[ \t]*\[remote "origin"\]/; next }
-    inside && /^[ \t]*url[ \t]*=/ {
-      u = $0
-      sub(/^[^=]*=[ \t]*/, "", u)
-      sub(/[ \t\r]+$/, "", u)
-      sub(/^[A-Za-z+]+:\/\//, "", u)
-      s = index(u, "/")
-      host = s ? substr(u, 1, s - 1) : u
-      n = split(host, at, "@")
-      u = at[n] (s ? substr(u, s) : "")
-      if (match(u, /^[^\/]*:/)) u = substr(u, 1, RLENGTH - 1) "/" substr(u, RLENGTH + 1)
-      sub(/\/+$/, "", u)
-      sub(/\.git$/, "", u)
-      print tolower(u)
-      exit
-    }
-  ' "$git/config")
-  printf '%s\t%s\n' "${url:-$main}" "$lead"
-}
-
 repo() {
   printf 'open\t%s\n' "$1"
   for file in "$1"/.env*; do [ -f "$file" ] && printf 'env\t%s\t%s\n' "$1" "$file"; done
@@ -67,7 +34,9 @@ repo() {
   done
   rules=""
   for file in CLAUDE.md AGENTS.md .cursorrules .cursor/rules; do [ -e "$1/$file" ] && rules="$rules $file"; done
-  printf 'repo\t%s\t%s\t%s\n' "$1" "$rules" "$(origin "$1")"
+  linked=0
+  [ -f "$1/.git" ] && linked=1
+  printf 'repo\t%s\t%s\t%s\n' "$1" "$rules" "$linked"
 }
 
 real() {
@@ -258,7 +227,7 @@ look() {
   shift
   timed "$work/found" "$@" || echo "stopped after $limit seconds to fit one desktop call, nearest folders first, so the lists are partial" >&2
   [ -e "$work/next" ] || : >"$work/next"
-  awk -v list="$list" '
+  awk -v list="$list" -v base="$(pwd -P)" '
     BEGIN {
       FS = OFS = "\t"
       split("md txt pdf docx pages pptx xlsx csv", types, " ")
@@ -286,6 +255,34 @@ look() {
     function ends(text, tail) {
       return substr(text, length(text) - length(tail) + 1) == tail
     }
+    function origin(repo, linked,   line, main, at, inside, url, s, n, host) {
+      main = repo
+      leads = !linked
+      if (linked && (getline line <(repo "/.git")) > 0 && index(line, "gitdir:") == 1) {
+        sub(/^gitdir:[ \t]*/, "", line)
+        if (substr(line, 1, 1) != "/") line = repo "/" line
+        at = index(line, "/.git/worktrees/")
+        if (at) main = substr(line, 1, at - 1)
+      }
+      close(repo "/.git")
+      while ((getline line <(main "/.git/config")) > 0) {
+        if (line ~ /^[ \t]*\[/) inside = line ~ /^[ \t]*\[remote "origin"\]/
+        else if (inside && url == "" && line ~ /^[ \t]*url[ \t]*=/) {
+          sub(/^[^=]*=[ \t]*/, "", line)
+          sub(/[ \t\r]+$/, "", line)
+          sub(/^[A-Za-z+]+:\/\//, "", line)
+          s = index(line, "/")
+          n = split(s ? substr(line, 1, s - 1) : line, host, "@")
+          url = host[n] (s ? substr(line, s) : "")
+          if (match(url, /^[^\/]*:/)) url = substr(url, 1, RLENGTH - 1) "/" substr(url, RLENGTH + 1)
+          sub(/\/+$/, "", url)
+          sub(/\.git$/, "", url)
+        }
+      }
+      close(main "/.git/config")
+      if (url != "") return tolower(url)
+      return substr(main, 1, 1) == "/" ? main : base "/" main
+    }
     function holds_key(file,   lower, tail, i) {
       lower = tolower(file)
       if (suffix(file) == "example" || suffix(file) == "sample" || suffix(file) == "template") return 0
@@ -310,12 +307,17 @@ look() {
     $1 == "repo" {
       repos[++r] = $2
       detail[$2] = home($2) ($3 == "" ? "" : " ·" $3)
-      if (!($4 in first)) {
-        same[++g] = $4
-        first[$4] = $2
-      } else if ($5 > lead[$4] || ($5 == lead[$4] && length($2) < length(first[$4]))) first[$4] = $2
-      if ($5 > lead[$4]) lead[$4] = $5
-      copies[$4]++
+      if (list) next
+      key = origin($2, $4 + 0)
+      if (!(key in first)) {
+        same[++g] = key
+        first[key] = $2
+        lead[key] = leads
+      } else if (leads > lead[key] || (leads == lead[key] && length($2) < length(first[key]))) {
+        first[key] = $2
+        lead[key] = leads
+      }
+      copies[key]++
     }
     $1 == "env" && holds_key(name($3)) {
       if (list == "envs") print $3
