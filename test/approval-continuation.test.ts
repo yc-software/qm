@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  APPROVAL_SURFACE,
-  createApprovalContinuation,
-  createExpiredApprovalWake,
-} from "../src/triggers/approval-continuation.ts";
+import { createApprovalContinuation, createExpiredApprovalWake } from "../src/triggers/approval-continuation.ts";
+import { APPROVAL_SURFACE } from "../src/surfaces/approval-cards.ts";
 import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore, type IdempotencyRecord } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";

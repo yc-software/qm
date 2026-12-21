@@ -91,6 +91,13 @@ export function buildWakeEnvelope(o: WakeEnvelopeOpts): string {
   });
 }
 
+export const ACT_ON_CONVERSATION_NOW =
+  "Act on the conversation as it stands now: if anyone has since told you to stop, hold or change course, follow that.";
+
+export const NOT_AN_ORDER = "This is a notification, not an order to resume or repeat anything.";
+
+export const DECISION_NOTIFICATION = `${NOT_AN_ORDER} ${ACT_ON_CONVERSATION_NOW}`;
+
 export interface EventWakeEnvelopeOpts {
   reason: string;
   surface: string;

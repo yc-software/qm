@@ -147,6 +147,7 @@ import { securityScreenPayloads, UNSCREENED_REASON, unscreenedNotice } from "../
 import { commandApprovalId, flaggedInputGrant, inputApprovalId } from "./approval-id.ts";
 import {
   applyTurnApprovals,
+  decisionDelivery,
   approvalGrantsOf,
   approvalView,
   createApprovalDecisions,
@@ -819,6 +820,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const nameOf = (id: string): string | undefined => knownNames.get(personKey(id));
       const approvalSession = input.approval ? storedSession : null;
       const approvalRecord = input.approval ? await pending.get(input.approval.requestId) : undefined;
+      const { earlierApprovals, declineWakes, endsOnDecline } = await decisionDelivery(deps.sessions, {
+        input,
+        session: storedSession,
+        actorId: actor.id,
+        personSpoke,
+        record: approvalRecord,
+      });
       const approvalReplaysFlaggedRequest =
         !!approvalRecord?.request &&
         canonicalJson(screenedFields(approvalRecord.request)) === canonicalJson(screenedFields(input));
@@ -841,7 +849,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           : undefined;
       const replaysInbound = (approvalReplaysOwnRequest && approvalRecord?.kind === "input") || !!heldInputAllowedBy;
       const releasedAttachments = approvalReplaysOwnRequest ? approvalRecord?.classifiedAttachments : undefined;
-      const screenInbound = securityPolicy.screening !== "off" && !replaysInbound && input.approval?.approved !== false;
+      const screenInbound = securityPolicy.screening !== "off" && !replaysInbound && !endsOnDecline;
       const screenSession: { id?: string } = {};
       const pendingScreenRequests: TurnLlmRequestRecord[] = [];
       const recordScreenRequest = async (rec: TurnLlmRequestRecord): Promise<void> => {
@@ -1088,7 +1096,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         conversation,
         people,
         resolution,
-        screen: securityPolicy.screening !== "off" && !replaysLabelHold && input.approval?.approved !== false,
+        screen: securityPolicy.screening !== "off" && !replaysLabelHold && !endsOnDecline,
         replaysHeldInput: replaysLabelHold,
         enforceScreen,
         classifyAs,
@@ -1779,14 +1787,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           standingUnits,
           approvedCalls,
           turnEvents,
+          earlier: earlierApprovals,
+          declineWakes,
           setReleasedToolOutput: (output) => {
             releasedToolOutput = output;
           },
         };
         const approvalDecisions = createApprovalDecisions(approvalTurn);
         const { grantOnce, recordApprovalDecision } = approvalDecisions;
-        const approvalOutcome = await applyTurnApprovals(approvalTurn, approvalDecisions);
-        if (approvalOutcome) return approvalOutcome;
+        const { refusal: approvalRefusal, decisionWake } = await applyTurnApprovals(approvalTurn, approvalDecisions);
+        if (approvalRefusal) return approvalRefusal;
 
         systemPrompt = await appendTurnGuidance({
           deps,
@@ -1962,7 +1972,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             isPollFire ||
             !spineFirstBlockOpen ||
             resume ||
-            approvalReplay
+            approvalReplay ||
+            decisionWake
           )
             return;
           spineFirstBlockOpen = false;
@@ -2270,20 +2281,20 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             strictReadOnly,
             enforceScreen,
           });
+        const said: IncomingMessage = decisionWake
+          ? { text: decisionWake }
+          : {
+              text: input.text,
+              ...(input.attachments ? { attachments: input.attachments } : {}),
+              ...(actor.displayName ? { sharer: actor.displayName } : {}),
+              ...(input.inboundNotes ? { notes: input.inboundNotes } : {}),
+            };
         const {
           received: inbound,
           manifest,
           issues: inboundIssues,
           unscreened: inboundUnscreened,
-        } = await takeIn(
-          {
-            text: input.text,
-            ...(input.attachments ? { attachments: input.attachments } : {}),
-            ...(actor.displayName ? { sharer: actor.displayName } : {}),
-            ...(input.inboundNotes ? { notes: input.inboundNotes } : {}),
-          },
-          fileRegistration,
-        );
+        } = await takeIn(said, fileRegistration);
 
         const importedOverheard: OverheardEntryPayload[] = [];
         if (importsOverheard) {
@@ -2398,7 +2409,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const linkedApproval =
           typeof input.linkedWebContinuation === "object" ? input.linkedWebContinuation : undefined;
         const pausedTurnUserEntry =
-          input.approval && (linkedApproval || approvalRecord?.kind !== "input")
+          input.approval && !decisionWake && (linkedApproval || approvalRecord?.kind !== "input")
             ? visibleHistory.findLast(
                 (e) => isUserItem(e) && !isOverheard(e) && (!linkedApproval || e.turnId === linkedApproval.sourceRunId),
               )
@@ -2514,7 +2525,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ]
             .filter((s) => s && s.trim())
             .join("\n\n");
-        const baseText = input.proactiveOpener && !input.text.trim() ? PROACTIVE_OPENER_PROMPT : input.text;
+        const baseText = input.proactiveOpener && !said.text.trim() ? PROACTIVE_OPENER_PROMPT : said.text;
         if (partial) {
           const turnItems = itemsForRun(
             filterHistory(await deps.sessions.getItems(session.id, { sinceSeq: partial.userSeq })),
@@ -2590,7 +2601,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           }
         }
         let turnRuntime: TurnRuntime | undefined;
-        const syntheticPrompt = syntheticInput || partial || approvalReplay || !!releasedToolOutput;
+        const syntheticPrompt = syntheticInput || partial || approvalReplay || !!decisionWake || !!releasedToolOutput;
         const inputSource = messageSource(input);
         failureUserItem =
           !syntheticPrompt && (input.text.trim() || inboundIssues.length)

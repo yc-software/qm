@@ -139,7 +139,9 @@ export function createMockAgent(): Agent {
       const firstLine = turn.input.split("\n")[0]?.trim() ?? "";
       const whyCmd = /<why>\s*(![^<\n]+)/.exec(turn.input)?.[1]?.trim();
       const addressedCmd = /<addressed-messages[^>]*>\s*<message[^>]*>\s*(![^<\n]+)/.exec(turn.input)?.[1]?.trim();
-      const cmd = firstLine.startsWith("<") ? (whyCmd ?? addressedCmd ?? turn.input) : turn.input;
+      const reattempt = /^<wake reason="approval"[^>]*status="approved"/.test(firstLine) && /not run:/.test(turn.input);
+      const asked = reattempt ? turn.history.findLast((e) => isUserItem(e) && !e.hidden)?.text : undefined;
+      const cmd = asked ?? (firstLine.startsWith("<") ? (whyCmd ?? addressedCmd ?? turn.input) : turn.input);
       const command0 = cmd.split("\n")[0]?.trim() ?? "";
       const cacheMiss = command0 === "!cachemiss";
       const systemPromptTokens = countTokens(turn.systemPrompt);
