@@ -5,6 +5,7 @@ import { openGoal } from "../goal.ts";
 import { renderSubagentActivity } from "../../sessions/subagent-status.ts";
 import { isolationLabel } from "../../sessions/child-isolation.ts";
 import type { ChildIsolationMode } from "../../types.ts";
+import { searchFailure } from "../../search/core-search.ts";
 
 function deliveryOutcome(
   result: { title: string; delivered: string; busy?: boolean; notWoken?: string },
@@ -356,10 +357,12 @@ export function sessionTools(kit: ToolKit) {
           ...(p.limit !== undefined ? { limit: p.limit } : {}),
           ...(p.offset !== undefined ? { offset: p.offset } : {}),
         });
+        const failure = searchFailure(result.failedBackends);
         return recordResult(
           callId,
           { tool: "sessions", action: "search", count: result.hits.length, failedBackends: result.failedBackends },
-          text(JSON.stringify(result)),
+          text(failure ? `[error] ${failure} Partial results: ${JSON.stringify(result)}` : JSON.stringify(result)),
+          Boolean(failure),
         );
       }
       if (!syscalls?.list || !syscalls.start) return fail("sessions aren't available on this turn.");
