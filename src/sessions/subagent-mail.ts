@@ -231,6 +231,7 @@ async function parentTurn(
     "proactiveOpener",
     "redeliveryKey",
     "attachments",
+    "spoken",
     "inboundNotes",
     "priorTurns",
     "overheard",

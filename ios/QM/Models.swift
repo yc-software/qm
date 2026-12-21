@@ -258,6 +258,7 @@ struct RunInput: Decodable {
   let text: String
   let createdAt: Double
   let attachments: [Attachment]?
+  var spoken: Bool?
 
   func isRecorded(in items: [Item]) -> Bool {
     items.contains {
@@ -269,7 +270,7 @@ struct RunInput: Decodable {
     ChatMessage(
       id: "input:\(runId)", role: "user", text: text,
       files: (attachments ?? []).map { DeliveredFile(name: $0.name, artifactId: nil) },
-      runID: runId, sequence: seq, createdAt: createdAt)
+      runID: runId, sequence: seq, createdAt: createdAt, spoken: spoken == true)
   }
 }
 

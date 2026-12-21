@@ -42,6 +42,7 @@ final class NativeVoiceBridge {
   static var greeting: String { prompt("greeting") }
   static var resumed: String { prompt("resumed") }
   static var approval: String { prompt("approval") }
+  static var utteranceBreak: String { voice.forProperty("utteranceBreak").toString() }
 
   static func briefing(_ messages: [(user: Bool, text: String)], working: Bool) -> String? {
     let list = messages.map { ["user": $0.user, "text": $0.text] }

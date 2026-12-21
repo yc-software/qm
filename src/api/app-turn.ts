@@ -1,6 +1,6 @@
 import { isSystemActor, personaSlackAccount } from "../types.ts";
 import { AUTOMATION_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
-import { surfaceClient } from "../../plugins/chassis/src/client-surface.ts";
+import { messageSource, surfaceClient } from "../../plugins/chassis/src/client-surface.ts";
 import { externalSlackRequestAllowed } from "../resolution/external-slack.ts";
 import { createPersonNames } from "../identity/person-names.ts";
 import { cleanDisplayName } from "../identity/user-store.ts";
@@ -534,6 +534,7 @@ export function createTurnMethods(
         ...(req.envelopeWrapped ? { envelopeWrapped: true } : {}),
         ...(req.liveReplies ? { liveReplies: true } : {}),
         ...(typeof req.displayText === "string" && req.displayText ? { displayText: req.displayText } : {}),
+        ...(req.spoken ? { spoken: true } : {}),
         ...(req.addressed || origin.kind === "human" ? { addressed: true } : {}),
         ...(typeof req.turnWallClockMs === "number" ? { turnWallClockMs: req.turnWallClockMs } : {}),
         ...(typeof req.timezone === "string" && req.timezone ? { timezone: req.timezone } : {}),
@@ -876,6 +877,7 @@ export function createTurnMethods(
                 runId: run.id,
                 seq: run.turnUserSeq,
                 text: run.request.displayText ?? run.request.text ?? "",
+                ...(messageSource(run.request)?.spoken ? { spoken: true } : {}),
                 createdAt: run.createdAt,
                 ...(personSpokeTurn(run.request, run.request.conversation.kind)
                   ? { speakerId: run.request.actor.id }
@@ -937,6 +939,7 @@ export function createTurnMethods(
         .map((run) => ({
           runId: run.id,
           text: run.request.displayText ?? run.request.text ?? "",
+          ...(messageSource(run.request)?.spoken ? { spoken: true } : {}),
           ...(run.request.attachments?.length ? { hasAttachments: true } : {}),
         }));
       return { runId: live.id, ...(queued.length ? { queued } : {}) };
@@ -1032,7 +1035,13 @@ export function createTurnMethods(
           text,
           ts: queuedKey,
           dedupeKey: queuedKey,
-          request: { ...signal.request, text, attachments: queued.request.attachments, idempotencyKey: queuedKey },
+          request: {
+            ...signal.request,
+            text,
+            attachments: queued.request.attachments,
+            spoken: queued.request.spoken,
+            idempotencyKey: queuedKey,
+          },
         };
       }
       if (signal.request && signal.request.conversation.threadRef !== run.request.conversation.threadRef) {

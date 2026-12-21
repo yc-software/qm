@@ -532,6 +532,7 @@ export interface TurnRequestFields {
   liveReplies?: boolean;
   envelopeWrapped?: boolean;
   displayText?: string;
+  spoken?: boolean;
   turnWallClockMs?: number;
   timezone?: string;
   approval?: { requestId: string; approved: boolean; scope?: ApprovalScope; also?: string[] };
