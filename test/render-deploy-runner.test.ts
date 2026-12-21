@@ -526,7 +526,7 @@ require("node:http").createServer((_req, res) => res.end("v2:" + process.env.POR
       ).stdout;
     assert.equal(await reloadState(), "2".repeat(43));
     const unhealthyRun = runCmd(["reload", m3, linkedRoot]);
-    for (const until = Date.now() + 4000; (await reloadState()) !== "reloading"; await delay(20))
+    for (const until = Date.now() + 4000; (await reloadState()) !== "reloading"; await delay(200))
       assert.ok(Date.now() < until);
     const unhealthy = await unhealthyRun;
     assert.equal(await reloadState(), "2".repeat(43));
