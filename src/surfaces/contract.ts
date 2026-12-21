@@ -35,6 +35,7 @@ export type TurnSurfaceOrigin = {
   workspace: string;
   policyNamespace?: string;
   replyThread?: string;
+  outboxOnly?: true;
 } & (
   | { audience: "internal" }
   | { audience: "external"; access: ExternalAudienceAccess; guests?: true; connectorSource?: ConnectorSource }

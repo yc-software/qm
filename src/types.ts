@@ -305,6 +305,7 @@ export interface Destination {
   persona?: WornPersona;
   threadTs?: string;
   editRef?: string;
+  outboxOnly?: true;
   unfurlLinks?: boolean;
   react?: { messageTs: string; emoji: string };
   delete?: { messageTs: string };
