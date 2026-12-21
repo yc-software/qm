@@ -291,14 +291,14 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
     },
     async listBySourceSession(sourceSessionId, sourceThreadRef, opts) {
       const key = opts?.idempotencyKey;
+      const source = `SELECT * FROM deliveries WHERE provenance IS NOT NULL
+        AND (provenance->>'sourceSessionId' = $1 OR provenance->>'sourceThreadRef' = $2)`;
       const rows = await q(
         key
-          ? `SELECT * FROM deliveries
-              WHERE (provenance->>'sourceSessionId' = $1 OR provenance->>'sourceThreadRef' = $2)
+          ? `${source}
                 AND (starts_with(idempotency_key, $3) OR idempotency_key = $4)
               ORDER BY created_at ASC, seq ASC`
-          : `SELECT * FROM deliveries
-              WHERE provenance->>'sourceSessionId' = $1 OR provenance->>'sourceThreadRef' = $2
+          : `${source}
               ORDER BY created_at DESC, seq DESC
               LIMIT $3`,
         key

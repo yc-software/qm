@@ -9,7 +9,7 @@ import {
   type SessionSummary,
   windowedTranscript,
 } from "../../../sessions/session-store.ts";
-import { createTranscriptSource } from "../../../sessions/transcript-source.ts";
+import { transcriptPage } from "../../../sessions/transcript-source.ts";
 import { isUserItem, type Item } from "../../../sessions/items.ts";
 import { sendJson } from "../../http.ts";
 import { actionApproved } from "../../action-approval.ts";
@@ -100,14 +100,13 @@ async function deliveryProvenanceSidecars(
     for (const d of group) out.set(d.id, { provenance: d.provenance! });
     return sourceSession && (orgWide || sourceSession.scopeId === requestedScope) ? [{ group, sourceSession }] : [];
   });
-  const ranges = new Map<string, number>();
-  for (const { group, sourceSession } of allowed)
-    for (const d of group) {
-      const seq = d.provenance!.sourceUserSeq;
-      if (seq !== undefined) ranges.set(sourceSession.id, Math.min(ranges.get(sourceSession.id) ?? Infinity, seq));
-    }
-  const entries =
-    (await deps.sessions.userItemSeqs([...ranges].map(([sessionId, sinceSeq]) => ({ sessionId, sinceSeq })))) ?? [];
+  const ranges = allowed.flatMap(({ group, sourceSession }) =>
+    group.flatMap((d) => {
+      const { sourceUserSeq: sinceSeq, sourceAssistantEntrySeq: throughSeq } = d.provenance!;
+      return sinceSeq === undefined ? [] : [{ sessionId: sourceSession.id, sinceSeq, throughSeq }];
+    }),
+  );
+  const entries = (await deps.sessions.userItemSeqs(ranges)) ?? [];
   const perDelivery = allowed.flatMap(({ group, sourceSession }) =>
     group.map((d) => {
       const p = d.provenance!;
@@ -308,9 +307,7 @@ export async function getAdminSession(ctx: ApiCtx): Promise<void> {
   const want = Math.max(1, Math.floor(Number(url.searchParams.get("limit"))) || TRANSCRIPT_LIMIT_DEFAULT);
   const all = want >= TRANSCRIPT_LIMIT_MAX;
   const limit = Math.min(want, TRANSCRIPT_LIMIT_MAX);
-  const raw = deps.sessions
-    ? (await createTranscriptSource(deps.sessions).forRender(id, all ? undefined : { limit: limit + 1 })).items
-    : [];
+  const raw = deps.sessions ? await transcriptPage(deps.sessions, id, all ? undefined : { limit: limit + 1 }) : [];
   const hasMore = !all && raw.length > limit;
   const items = await labelTranscriptItems(
     app,
@@ -328,9 +325,12 @@ export async function getAdminSession(ctx: ApiCtx): Promise<void> {
     session.threadRef,
     ...[...recipientDeliveries, ...sourceDeliveries].map((d) => d.provenance?.fireKey ?? d.idempotencyKey),
   ]);
-  const sidecars = await deliveryProvenanceSidecars(deps, recipientDeliveries, scope);
+  const sidecars =
+    url.searchParams.get("view") === "transcript"
+      ? undefined
+      : await deliveryProvenanceSidecars(deps, recipientDeliveries, scope);
   const recipientDeliveryEvents = recipientDeliveries.map((d) => {
-    const provenance = sidecars.get(d.id) ?? null;
+    const provenance = sidecars?.get(d.id);
     return {
       type: "principal_delivery",
       deliveryId: d.id,

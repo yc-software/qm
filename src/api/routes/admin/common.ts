@@ -1,6 +1,7 @@
 import type { App } from "../../app.ts";
 import type { ServerDeps } from "../../deps.ts";
 import { parseScopeId, scopeId as makeScopeId } from "../../../types.ts";
+import type { DistinctScope } from "../../../sessions/session-store.ts";
 import type { Tenant } from "../../../tenants/context.ts";
 import { foldPrincipalId, personIds } from "../../../directory/person.ts";
 import { sendJson } from "../../http.ts";
@@ -71,7 +72,7 @@ export async function discoverScopes(
   deps: ServerDeps,
   tenant: Tenant,
   extraScopeIds: Iterable<string> = [],
-  { flagTargets = false }: { flagTargets?: boolean } = {},
+  { flagTargets = false, sessionScopes }: { flagTargets?: boolean; sessionScopes?: DistinctScope[] } = {},
 ): Promise<Map<string, string>> {
   const include = (id: string) => {
     const { kind } = parseScopeId(id);
@@ -79,7 +80,7 @@ export async function discoverScopes(
   };
   const labels = new Map<string, string>([[orgScope(deps), "org-wide"]]);
   const [scopes, participants, grants] = await Promise.all([
-    deps.sessions.distinctScopes(),
+    sessionScopes ?? deps.sessions.distinctScopes(),
     flagTargets ? [] : deps.sessions.distinctParticipants(),
     flagTargets ? [] : deps.admin.listGrants(tenant),
   ]);
