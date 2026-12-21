@@ -1,5 +1,6 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import type { Config } from "../config.ts";
+import { batchSize as pageSize } from "../triggers/watch-batches.ts";
 import { swallow } from "../util/errors.ts";
 import { GmailApiError, type gmailApi, type GmailMessage as Message } from "./gmail-api.ts";
 
@@ -51,14 +52,18 @@ export async function registerGmailWatch(request: GmailRequest, topicName: strin
   return { historyId: historyCursor(watch.historyId), expiresAt };
 }
 
-export async function gmailInbox(request: GmailRequest, consume: (message: Message) => Promise<void>, since?: number) {
+export async function gmailInbox(
+  request: GmailRequest,
+  consume: (messages: Message[]) => Promise<void>,
+  since?: number,
+) {
   let pageToken: string | undefined;
   do {
-    const query = new URLSearchParams({ labelIds: "INBOX", maxResults: "100" });
+    const query = new URLSearchParams({ labelIds: "INBOX", maxResults: String(pageSize) });
     if (since !== undefined) query.set("q", `after:${Math.floor(since / 1000)}`);
     if (pageToken) query.set("pageToken", pageToken);
     const page = await request<{ nextPageToken?: string; messages?: Message[] }>(`messages?${query}`);
-    for (const message of page.messages ?? []) await consume(message);
+    await consume(page.messages ?? []);
     pageToken = page.nextPageToken;
   } while (pageToken);
 }
@@ -66,13 +71,13 @@ export async function gmailInbox(request: GmailRequest, consume: (message: Messa
 export async function gmailHistory(
   request: GmailRequest,
   startHistoryId: string,
-  consume: (message: Message) => Promise<void>,
+  consume: (messages: Message[]) => Promise<void>,
   options?: { historyType: "messageAdded"; checkpoint: (historyId: string) => Promise<unknown> },
 ) {
   let pageToken: string | undefined;
   let latest: string;
   do {
-    const query = new URLSearchParams({ startHistoryId, maxResults: "100" });
+    const query = new URLSearchParams({ startHistoryId, maxResults: String(pageSize) });
     if (options) query.set("historyTypes", options.historyType);
     if (pageToken) query.set("pageToken", pageToken);
     const page = await request<{
@@ -99,7 +104,7 @@ export async function gmailHistory(
       for (const { message, labelIds } of entry.labelsAdded ?? [])
         if (labelIds.includes("INBOX")) messages.set(message.id, message);
     }
-    for (const message of messages.values()) await consume(message);
+    await consume([...messages.values()]);
     pageToken = page.nextPageToken;
     const last = page.history?.at(-1);
     if (pageToken && last && options) await options.checkpoint(historyCursor(last.id));

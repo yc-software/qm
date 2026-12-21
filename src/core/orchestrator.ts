@@ -208,6 +208,7 @@ import {
   turnFailureMessage,
   turnFailureItem,
 } from "./turn-error.ts";
+import { hasChannelAccess } from "../directory/directory-store.ts";
 import { ownPrivateConversation, personKey, samePerson } from "../directory/person.ts";
 import { carriesPersonAuthority } from "../api/artifact-share.ts";
 import { sleep } from "../util/async.ts";
@@ -653,6 +654,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const sharedRefusal = admitSharedChat(conversation, storedSession);
       if (sharedRefusal) return sharedRefusal;
       if (!(await managedRosterIsCurrent())) return rosterChanged();
+      if (
+        input.origin.kind === "automation" &&
+        input.origin.requiredChannelId &&
+        !(await hasChannelAccess(deps.directory, tenant, input.origin.requiredChannelId, actor.id))
+      )
+        return rosterChanged();
       const surface = input.surface ? deps.surfaces.get(input.surface) : undefined;
       const capabilities = turnCapabilities(surface, input);
       const liveReplies = capabilities?.liveReplies === true;

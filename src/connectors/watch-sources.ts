@@ -1,13 +1,12 @@
 import { z } from "zod";
 import type { Tenant } from "../tenants/context.ts";
-import type { DirectoryStore } from "../directory/directory-store.ts";
-import { rosterIds } from "../directory/person.ts";
+import { hasChannelAccess, type DirectoryStore } from "../directory/directory-store.ts";
 import type { IngestEvent } from "../surface-cache/types.ts";
 import { shouldProcessMessage } from "../slack/message-gating.ts";
 import type { ScopeId } from "../types.ts";
 import type { ConnectionContext } from "../api/routes/composio.ts";
 import { mailbox, inboxConnection } from "./gmail-watch.ts";
-import type { GmailPushConfig } from "./gmail-push.ts";
+import type { Config } from "../config.ts";
 
 const channel = z.strictObject({ kind: z.literal("slack"), teamId: z.string().min(1), channelId: z.string().min(1) });
 export const watchSource = z.union([mailbox, channel]);
@@ -26,20 +25,17 @@ export interface WatchState {
 }
 
 export interface Subscription {
-  start(cursor?: string): Promise<Partial<WatchState>>;
+  context: object;
+  authorize?: () => Promise<void>;
+  start(cursor?: string): Promise<Partial<WatchState> & { route?: string }>;
   sync(
     state: WatchState,
-    emit: (id: string, refs: object) => Promise<void>,
+    emit: (messages: Pick<WatchEvent, "id" | "refs">[]) => Promise<void>,
     save: (patch: Partial<WatchState>) => Promise<unknown>,
   ): Promise<Partial<WatchState>>;
 }
 
-export interface WatchEvent {
-  route: string;
-  id: string;
-  at: number;
-  refs: object;
-}
+export type WatchEvent = { route: string; id: string; refs: object } & ({ at: number } | { watch: string });
 
 export function channelEvent(event: IngestEvent): WatchEvent | undefined {
   if (event.kind !== "channel" || !event.source || !event.authorId) return;
@@ -57,19 +53,19 @@ export function channelEvent(event: IngestEvent): WatchEvent | undefined {
   return {
     route: channelRoute(teamId, channelId),
     id: event.ts,
-    at: Number(event.ts) * 1000,
-    refs: { kind: "slack", teamId, channelId, ts: event.ts, threadTs: event.sub, authorId: event.authorId },
+    at: Math.floor(Number(event.ts) * 1000),
+    refs: { ts: event.ts, threadTs: event.sub, authorId: event.authorId },
   };
 }
 
 export interface WatchConnector {
   open?(tenant: Tenant, owner: string, scope: ScopeId): Promise<Subscription>;
-  members?(tenant: Tenant, owners: string[]): Promise<(owner: string) => boolean>;
+  allowed?(tenant: Tenant, owner: string): Promise<boolean>;
 }
 
 export function watchConnectors(
   deps: ConnectionContext["deps"] & { directory: Pick<DirectoryStore, "channelRosters"> },
-  config?: GmailPushConfig,
+  config: Config,
 ) {
   const inbox = inboxConnection(deps, config);
   return (source: WatchSource): WatchConnector => {
@@ -77,16 +73,7 @@ export function watchConnectors(
       case "gmail":
         return { open: (tenant, owner, scope) => inbox(tenant, owner, source, scope) };
       case "slack":
-        return {
-          async members(tenant, owners) {
-            const roster = (await deps.directory.channelRosters?.(tenant, [source.channelId], owners))?.get(
-              source.channelId,
-            );
-            if (!roster) throw new Error("Slack channel roster unavailable");
-            const ids = new Set(roster);
-            return (owner) => rosterIds(owner).some((id) => ids.has(id));
-          },
-        };
+        return { allowed: (tenant, owner) => hasChannelAccess(deps.directory, tenant, source.channelId, owner) };
     }
   };
 }

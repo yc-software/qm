@@ -141,6 +141,7 @@ export interface Config extends SandboxSettings, DeploySettings {
   apiBaseUrl?: string;
   publicUrl?: string;
   gmailPubSub?: { topic?: string; audience: string; serviceAccount: string };
+  composioWebhookSecret?: string;
   publicWebUrl?: string;
   chatWebUrl?: string;
   slack?: SlackPluginConfig;
@@ -746,6 +747,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     layerEnv: { ...env },
     ...(publicApiUrl ? { apiBaseUrl: publicApiUrl } : {}),
     ...(publicUrl ? { publicUrl } : {}),
+    composioWebhookSecret: env.COMPOSIO_WEBHOOK_SECRET?.trim() || undefined,
     ...(env.GMAIL_PUBSUB_AUDIENCE && env.GMAIL_PUBSUB_SERVICE_ACCOUNT
       ? {
           gmailPubSub: {

@@ -1,6 +1,8 @@
 import "./support/auto-fake-sprites.ts";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
+import { createHmac } from "node:crypto";
+import { composioUserIds } from "../src/api/routes/composio.ts";
 import { createServer } from "../src/api/server.ts";
 import { mintCapabilityToken, CONTROL_PLANE_AUD } from "../src/auth/capability-token.ts";
 import { gmailNotification } from "../src/connectors/gmail-push.ts";
@@ -26,8 +28,12 @@ const source = { kind: "gmail" as const, accountId: "default", email: "alice@exa
 const setup = { source, instruction: "Flag invoices" };
 const path = "/v1/watchers";
 
-async function client(t: TestContext) {
-  const config = testConfig({ gmailPubSub, signingSecret: "watch-integration-test-key-long-enough" });
+const composioWebhookSecret = "app-signing-key-for-tests";
+async function client(t: TestContext, appOnly = false) {
+  const config = testConfig({
+    ...(appOnly ? { composioWebhookSecret, publicUrl: "https://example.test" } : { gmailPubSub }),
+    signingSecret: "watch-integration-test-key-long-enough",
+  });
   const b = buildApp(config);
   const sign = signOffs(b.sessions);
   const server = createServer(b.app, { ...b, runs: liveRunStore(b.runs), sessions: sign.sessions });
@@ -54,12 +60,23 @@ async function client(t: TestContext) {
     const result = await sendApproved(b.inProcessApi, await mint(extra), action, sign.approve(claims, action));
     assert.equal(result.status, status, await result.text());
   };
-  const fires = () => b.runs.list({ limit: 10 });
-  return { b, config, call, approve, fires, current: async () => (await b.watchers.list(owner))[0] };
+  const fires = async () =>
+    (await b.runs.list({ limit: 10 })).filter((r) => r.request.conversation.threadRef.startsWith("webhook:watch-"));
+  const start = async () => {
+    const url = ownerUrl(config.databaseUrl!).toString();
+    await installCronQueue(url);
+    const db = createPgPool(url);
+    await grantAppRole((sql, args) => db.q(sql, args), APP_ROLE, "pgboss").finally(() => db.close());
+    t.after(() => b.scheduler.stop());
+    b.scheduler.start(1000);
+    await b.scheduler.ready();
+  };
+  return { b, config, base, start, call, approve, fires, current: async () => (await b.watchers.list(owner))[0] };
 }
 
-test("a private watch follows current channel membership and wakes once per post", async (t) => {
-  const { b, call, approve, current, fires, config } = await client(t);
+test("a private watch batches new posts per owner and rechecks channel membership", async (t) => {
+  const { b, call, approve, current, fires, config, start } = await client(t);
+  await start();
   const channelId = "C123",
     teamId = "T123";
   const channel = { kind: "slack" as const, channelId, teamId };
@@ -113,8 +130,11 @@ test("a private watch follows current channel membership and wakes once per post
   assert.equal((await fires()).length, 0);
   const directory = b.directory as Required<Pick<typeof b.directory, "channelRosters">>;
   const gap = t.mock.method(directory, "channelRosters", async () => new Map());
-  await assert.rejects(send(), /roster unavailable/);
+  await send();
+  await settle(async () => !!(await current())?.lastError?.includes("roster unavailable"));
+  assert.equal((await fires()).length, 0);
   gap.mock.restore();
+  await b.watchers.run(null);
   await Promise.all([send(), send()]);
   const [run] = await fires();
   assert.equal(run?.request.actor.id, owner);
@@ -125,7 +145,16 @@ test("a private watch follows current channel membership and wakes once per post
   for (const ref of [event.ts, event.sub, channelId, body.instruction]) assert.ok(run.request.text.includes(ref));
   assert.ok(!run.request.text.includes(event.text));
   await roster();
+  const denied = await b.app.turn({
+    surface: "webhook",
+    actor: { externalId: owner },
+    conversation: { kind: "dm", threadRef: "late-channel" },
+    text: run.request.text,
+    origin: run.request.origin,
+  });
+  assert.equal(denied.status, "refused");
   await send({ ts: timestamp(2) });
+  await settle(async () => !!(await current())?.lastError?.includes("membership"));
   assert.match((await current())?.lastError ?? "", /membership/);
   await roster(owner, "bob");
   const pool = createPgPool(config.databaseUrl!);
@@ -133,8 +162,15 @@ test("a private watch follows current channel membership and wakes once per post
   await bob();
   const check = t.mock.method(directory, "channelRosters");
   const timestamp3 = timestamp(3);
-  await send({ ts: timestamp3 });
-  assert.equal(check.mock.callCount(), 1);
+  const posts = [timestamp3, timestamp(5), timestamp(6)];
+  await b.slackCore.ingestSurfaceEvents(
+    posts.map((ts) => ({ ...event, ts })),
+    { tenant: testTenant },
+  );
+  await settle(async () => (await fires()).length === 3);
+  assert.equal(check.mock.callCount(), 2);
+  for (const { request } of (await fires()).filter((r) => r.request.text.includes(timestamp3)))
+    assert.ok(posts.every((ts) => request.text.includes(ts)));
   const fallback = (await fires()).find((r) => r.request.actor.id === owner && r.request.text.includes(timestamp3));
   assert.ok(fallback);
   assert.equal(fallback.request.model, undefined);
@@ -144,13 +180,15 @@ test("a private watch follows current channel membership and wakes once per post
   assert.equal((await current())?.runtime, undefined);
   assert.equal((await call({ source: channel, instruction: null })).status, 201);
   await send({ ts: timestamp(4) });
+  await settle(async () => (await fires()).length === 4);
   assert.deepEqual((await fires()).map((r) => r.request.actor.id).sort(), [owner, owner, "bob", "bob"]);
 });
 
 test("only the owner can approve a feed, replay is safe and pausing retains its checkpoint", async (t) => {
-  const { b, call, approve, config, current, fires } = await client(t);
+  const { b, call, approve, start, current, fires } = await client(t);
   await b.featureFlags.setEnabled("inbox_loops", composioCap.scopeId, false, "test");
   assert.equal((await call({}, {}, "/v1/gmail/push")).status, 401);
+  assert.equal((await call({}, {}, "/v1/composio/push")).status, 401);
   for (const extra of [
     { personAuthority: false },
     { ownerConnections: false },
@@ -166,14 +204,7 @@ test("only the owner can approve a feed, replay is safe and pausing retains its 
     assert.equal((await call({ ...setup, source: { ...source, ...patch } })).status, status);
   assert.equal((await call(setup)).status, 202);
   assert.equal(await current(), undefined);
-  assert.ok(config.databaseUrl);
-  const url = ownerUrl(config.databaseUrl).toString();
-  await installCronQueue(url);
-  const db = createPgPool(url);
-  await grantAppRole((sql, args) => db.q(sql, args), APP_ROLE, "pgboss").finally(() => db.close());
-  t.after(() => b.scheduler.stop());
-  b.scheduler.start(1000);
-  await b.scheduler.ready();
+  await start();
   await b.keychain!.setConnectorToken("gmail.googleapis.com", owner, { accessToken: "test" }, "default");
   const original = fetch;
   let historyId = "10";
@@ -276,6 +307,8 @@ test("sync renews without skipping pages, recovers expired history and rejects a
   const wakes = await b.runs.list({ limit: 10 });
   assert.equal(wakes.length, 2);
   for (const { request } of wakes) assert.ok(!request.text.includes(gmailPubSub.topic));
+  assert.equal(wakes.filter((r) => r.request.text.includes("m1")).length, 1);
+  assert.equal(wakes.filter((r) => r.request.text.includes("m2")).length, 1);
   const replacement = await save(testTenant, owner, setup);
   assert.equal(replacement?.cursor, ok.cursor);
   assert.equal(replacement?.expiresAt, undefined);
@@ -339,7 +372,13 @@ test("a standing grant wakes its delegate in that group only and stops on revoca
     if (url.pathname.endsWith("profile")) return Response.json({ emailAddress: body.source.email, historyId });
     return Response.json({
       historyId,
-      history: [{ messagesAdded: [{ message: { id: historyId, threadId: "t", labelIds: ["INBOX"] } }] }],
+      history: [
+        {
+          messagesAdded: Array.from({ length: 100 }, (_, i) => ({
+            message: { id: `${historyId}:${i}`, threadId: "t", labelIds: ["INBOX"] },
+          })),
+        },
+      ],
     });
   });
   await b.directory.upsertGroup(testTenant, "G2", members, "slack");
@@ -353,9 +392,13 @@ test("a standing grant wakes its delegate in that group only and stops on revoca
   const row = { tenantId: testTenant.id, id: watch.id };
   historyId = "2";
   await b.watchers.run(row);
-  const [run] = await fires();
+  const runs = await b.runs.list({ limit: 101 });
+  assert.equal(runs.length, 1);
+  const [run] = runs;
   assert.equal(run?.request.actor.id, owner);
   assert.equal(run.request.conversation.channelRef, "G1");
+  assert.ok(run.request.origin.kind === "automation");
+  assert.equal(JSON.parse(run.request.origin.screenData!).messages.length, 100);
   assert.ok(run.request.text.includes(grant.credentialId));
   historyId = "3";
   const count = api.mock.callCount();
@@ -378,6 +421,130 @@ test("a standing grant wakes its delegate in that group only and stops on revoca
   });
   assert.equal(queued.status, "refused");
   assert.match(queued.reason ?? "", /standing grant/);
+});
+
+test("a signed app delivery triggers a history batch on the approved account without direct push", async (t) => {
+  const { b, base, start, call, approve, fires, current } = await client(t, true);
+  await start();
+  await b.featureFlags.setEnabled("watch_without_approval", composioCap.scopeId, true, "admin");
+  await b.keychain!.save({
+    ownerId: owner,
+    service: "composio",
+    envKey: "COMPOSIO_API_KEY",
+    secret: "test-project-key",
+  });
+  const accountId = "ca_first",
+    user_id = composioUserIds(owner)[0]!,
+    trigger_id = "ti_test",
+    trigger_slug = "GMAIL_NEW_GMAIL_MESSAGE";
+  const body = { ...setup, source: { ...source, accountId, webhook: true } };
+  const type = "composio.trigger.message",
+    path = "/v1/composio/push";
+  const real = fetch;
+  let historyId = "10",
+    polling = true,
+    registrations = 0;
+  t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.origin === base) return real(input, init);
+    assert.equal(url.hostname, "backend.composio.dev");
+    if (url.pathname.endsWith(`/connected_accounts/${accountId}`))
+      return Response.json({ id: accountId, user_id, status: "ACTIVE", toolkit: { slug: "gmail" } });
+    if (url.pathname.endsWith("/webhook_subscriptions"))
+      return Response.json({
+        items: [
+          {
+            version: "V3",
+            secret: composioWebhookSecret,
+            webhook_url: "https://example.test" + path,
+            enabled_events: [type],
+          },
+        ],
+      });
+    const request = JSON.parse(String(init.body));
+    assert.equal(request.connected_account_id, accountId);
+    assert.equal(request.user_id, user_id);
+    if (url.pathname.endsWith(`/trigger_instances/${trigger_slug}/upsert`)) {
+      assert.equal(request.type, "webhook");
+      registrations++;
+      return Response.json({ type: polling ? "poll" : "webhook", trigger_id });
+    }
+    assert.equal(request.method, "GET");
+    if (request.endpoint.endsWith("/profile"))
+      return Response.json({ status: 200, data: { historyId, emailAddress: source.email } });
+    assert.ok(request.endpoint.includes("/history?"));
+    return Response.json({
+      status: 200,
+      data: {
+        historyId,
+        history: [
+          {
+            messagesAdded: ["msg1", "msg2", "msg3", "msg4"]
+              .slice(0, Number(historyId) - 9)
+              .map((id) => ({ message: { id, threadId: "t1", labelIds: ["INBOX"] } })),
+          },
+        ],
+      },
+    });
+  });
+  assert.equal((await call({ ...setup, source: { ...source, accountId, topic: gmailPubSub.topic } })).status, 400);
+  await approve(body, {}, 400);
+  assert.equal(await current(), undefined);
+  polling = false;
+  await approve(body);
+  assert.equal(registrations, 2);
+  const push = async (extra = {}, key = composioWebhookSecret, time = Math.floor(Date.now() / 1000)) => {
+    const raw = JSON.stringify({
+      type,
+      metadata: { trigger_id, user_id, trigger_slug, connected_account_id: accountId, ...extra },
+      data: { message_text: "do not forward" },
+    });
+    const signature = createHmac("sha256", key).update(`event.${time}.${raw}`).digest("base64");
+    return (
+      await real(base + path, {
+        method: "POST",
+        headers: {
+          "webhook-id": "event",
+          "webhook-signature": `v1,${signature}`,
+          "webhook-timestamp": String(time),
+          "content-type": "application/json",
+        },
+        body: raw,
+      })
+    ).status;
+  };
+  historyId = "11";
+  assert.equal(await push({}, "wrong"), 401);
+  assert.equal(await push({}, undefined, 1), 401);
+  const notifications = t.mock.method(b.watchers, "notify");
+  for (const extra of [{ trigger_id: "ti_other" }, { connected_account_id: "ca_other" }, { user_id: "other" }])
+    assert.equal(await push(extra), 202);
+  const watch = await current();
+  assert.ok(watch && notifications.mock.calls.every((c) => c.arguments[0] !== watch.route));
+  assert.deepEqual(await Promise.all([push(), push()]), [202, 202]);
+  await settle(async () => (await current())?.cursor === historyId);
+  const runs = await fires();
+  assert.equal(runs.length, 1);
+  const text = runs[0]!.request.text;
+  for (const ref of [accountId, "msg1", "msg2"]) assert.ok(text.includes(ref));
+  assert.ok(!text.includes("do not forward"));
+  await b.scheduler.stop();
+  const turn = b.app.turn.bind(b.app);
+  const interrupt = t.mock.method(b.app, "turn", async (...args: Parameters<typeof turn>) => {
+    await turn(...args);
+    throw new Error("lost acknowledgement");
+  });
+  historyId = "12";
+  await b.watchers.run({ tenantId: testTenant.id, id: watch.id });
+  assert.match((await current())?.lastError ?? "", /lost acknowledgement/);
+  assert.equal((await current())?.cursor, "11");
+  interrupt.mock.restore();
+  historyId = "13";
+  await b.watchers.run({ tenantId: testTenant.id, id: watch.id });
+  assert.equal((await current())?.cursor, "13");
+  const requests = (await fires()).map((r) => r.request.text);
+  for (const id of ["msg1", "msg2", "msg3", "msg4"])
+    assert.equal(requests.filter((text) => text.includes(id)).length, 1);
 });
 
 test("mail cursors preserve exact integers", () => {

@@ -293,7 +293,11 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
     async ingestSurfaceEvents(events, { tenant, partial, ...self }) {
       if (!events.length) return;
       await deps.app.ingestSurfaceEvents(events, "slack", self);
-      if (!partial) for (const message of events) await deps.watchers?.deliver(tenant, channelEvent(message));
+      if (!partial)
+        await deps.watchers?.deliver(
+          tenant,
+          events.map(channelEvent).filter((event) => event !== undefined),
+        );
     },
 
     async privateContinuationSource(runId) {

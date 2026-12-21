@@ -54,7 +54,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/watchers",
         summary:
-          'One wake per message. {source,instruction:string|null,runtime?:{modelId,effortLevel?,fastMode?}|null}. Replace the instruction (null pauses), preserve other requests. Omit runtime to keep it, null resets. Private: {kind:"slack",teamId,channelId} for an internal channel you and QM belong to, or {kind:"gmail",accountId,email,topic?}. Group DM: {kind:"gmail",grantId,email} with a standing grant here. See google-workspace.',
+          'One wake per batch. {source,instruction:string|null,runtime?:{modelId,effortLevel?,fastMode?}|null}. Replace the instruction (null pauses), preserve other requests. Omit runtime to keep it, null resets. Private: {kind:"slack",teamId,channelId} for an internal channel you and QM belong to, or {kind:"gmail",accountId,email,topic? (direct),webhook?:true (app)}. Group DM: {kind:"gmail",grantId,email} with a standing grant here. See google-workspace.',
       },
     ],
   },

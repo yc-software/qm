@@ -75,9 +75,12 @@ export function createGmailPushClient(tokens: ConnectorTokenSource, config: Gmai
           },
         ]);
       };
-      const latest = await gmailHistory(request, cursor.historyId, importMessage);
+      const importPage = async (messages: { id: string }[]) => {
+        for (const message of messages) await importMessage(message);
+      };
+      const latest = await gmailHistory(request, cursor.historyId, importPage);
       if (latest) return latest;
-      await gmailInbox(request, importMessage);
+      await gmailInbox(request, importPage);
       return historyCursor(profile.historyId);
     },
   };

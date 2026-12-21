@@ -1,6 +1,18 @@
+import { rosterIds } from "./person.ts";
 import type { TeamsBot } from "../surfaces/teams/ids.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { PrincipalType, ScopeId } from "../types.ts";
+
+export async function hasChannelAccess(
+  directory: Pick<DirectoryStore, "channelRosters"> | undefined,
+  tenant: Tenant,
+  channelId: string,
+  owner: string,
+) {
+  const roster = (await directory?.channelRosters?.(tenant, [channelId], [owner]))?.get(channelId);
+  if (!roster) throw new Error("Slack channel roster unavailable");
+  return rosterIds(owner).some((id) => roster.includes(id));
+}
 
 export interface MemberRecallRoom {
   label: string;

@@ -6,24 +6,36 @@ import { activePrincipal } from "../api/routes/shared.ts";
 import { appConnection, isProxyAccount } from "../api/routes/composio-proxy.ts";
 import type { ConnectionContext } from "../api/routes/composio.ts";
 import { gmailApi, gmailProfile, gmailMessage, type GmailMessage } from "./gmail-api.ts";
-import { gmailHistory, gmailInbox, historyCursor, registerGmailWatch, type GmailPushConfig } from "./gmail-push.ts";
+import { gmailHistory, gmailInbox, historyCursor, registerGmailWatch } from "./gmail-push.ts";
+import type { Config } from "../config.ts";
+import { subscribeInbox } from "./app-push.ts";
+import { forEachConcurrent } from "../util/async.ts";
 import type { Subscription } from "./watch-sources.ts";
 
 const address = { kind: z.literal("gmail"), email: z.email().toLowerCase() };
 export const mailbox = z.union([
   z.strictObject({
     ...address,
-    accountId: z.union([z.enum(["default", "personal"]), z.string().refine(isProxyAccount)]),
+    accountId: z.enum(["default", "personal"]),
     topic: z.string().min(1).optional(),
   }),
+  z.strictObject({ ...address, accountId: z.string().refine(isProxyAccount), webhook: z.literal(true).optional() }),
   z.strictObject({ ...address, grantId: z.string().min(1) }),
 ]);
 export const checkMinutes = 10;
 const renewAhead = 86_400_000;
 const host = "gmail.googleapis.com";
 
-export const feedAvailable = (config: GmailPushConfig | undefined, topic?: string) =>
-  Boolean(config && (!topic || config.topic === topic));
+type PushConfig = Pick<Config, "gmailPubSub" | "composioWebhookSecret" | "publicUrl" | "workers">;
+export const feedAvailable = (
+  config: Pick<PushConfig, "gmailPubSub" | "composioWebhookSecret">,
+  source: z.infer<typeof mailbox>,
+) =>
+  "webhook" in source && source.webhook
+    ? Boolean(config.composioWebhookSecret)
+    : Boolean(
+        config.gmailPubSub && (!("topic" in source) || !source.topic || config.gmailPubSub.topic === source.topic),
+      );
 
 async function grantedInbox(
   deps: ConnectionContext["deps"],
@@ -50,7 +62,7 @@ async function grantedInbox(
   return { access: materialized.env[0].value, credential: credentialHandle(credential), commit };
 }
 
-export function inboxConnection(deps: ConnectionContext["deps"], config?: GmailPushConfig) {
+export function inboxConnection(deps: ConnectionContext["deps"], config: PushConfig) {
   return async (
     tenant: Tenant,
     owner: string,
@@ -59,26 +71,35 @@ export function inboxConnection(deps: ConnectionContext["deps"], config?: GmailP
   ): Promise<Subscription> => {
     const { email, kind } = source;
     const topic = "topic" in source ? source.topic : undefined;
-    if (!feedAvailable(config, topic)) throw new Error("Gmail push is not configured for this feed.");
+    if (!feedAvailable(config, source)) throw new Error("Gmail push is not configured for this feed.");
     const grant = "grantId" in source ? await grantedInbox(deps, tenant, owner, scope, source.grantId) : undefined;
     const accountId = "accountId" in source ? source.accountId : undefined;
-    let access: Parameters<typeof gmailApi>[0] | null | undefined = grant?.access;
-    if (accountId)
-      access = isProxyAccount(accountId)
-        ? await appConnection(deps, tenant, owner, accountId, "gmail")
-        : await deps.keychain?.connectorAccessToken(host, owner, accountId);
+    const app = isProxyAccount(accountId) ? await appConnection(deps, tenant, owner, accountId, "gmail") : null;
+    const access =
+      accountId === "default" || accountId === "personal"
+        ? await deps.keychain?.connectorAccessToken(host, owner, accountId)
+        : (grant?.access ?? app?.send);
     if (!access) throw new Error("Reconnect the Gmail account used by this watch.");
     const request = gmailApi(access);
     const profile = await gmailProfile(request, email);
     return {
       async start(cursor) {
         const watch = topic ? await registerGmailWatch(request, topic) : undefined;
+        let route;
+        if ("webhook" in source && source.webhook) {
+          if (!app || !config.publicUrl || !config.composioWebhookSecret)
+            throw new Error("Public URL and signing secret required for app triggers");
+          route = await subscribeInbox(app, source.accountId, config.composioWebhookSecret, config.publicUrl);
+        }
         return {
+          ...(route && { route }),
           cursor: cursor ?? watch?.historyId ?? historyCursor(profile.historyId),
           expiresAt: watch?.expiresAt,
           nextCheckAt: 0,
         };
       },
+      context: { kind, email, accountId, credential: grant?.credential },
+      authorize: grant?.commit,
       async sync(state, emit, save) {
         const now = Date.now();
         let { cursor, expiresAt } = state;
@@ -87,19 +108,15 @@ export function inboxConnection(deps: ConnectionContext["deps"], config?: GmailP
           ({ expiresAt } = await registerGmailWatch(request, topic));
           await save({ expiresAt });
         }
-        async function deliver(ref: GmailMessage) {
-          const message = ref.labelIds && ref.threadId ? ref : await gmailMessage(request, ref.id, "minimal");
-          if (!message?.labelIds?.includes("INBOX") || message.labelIds.includes("SENT")) return;
-          if (!message.id || !message.threadId) throw new Error("Missing Gmail message or thread ID");
-          await grant?.commit();
-          await emit(message.id, {
-            kind,
-            email,
-            accountId,
-            credential: grant?.credential,
-            messageId: message.id,
-            threadId: message.threadId,
+        async function deliver(page: GmailMessage[]) {
+          const messages: { id: string; refs: object }[] = [];
+          await forEachConcurrent(page, config.workers, async (ref) => {
+            const message = ref.labelIds && ref.threadId ? ref : await gmailMessage(request, ref.id, "minimal");
+            if (!message?.labelIds?.includes("INBOX") || message.labelIds.includes("SENT")) return;
+            if (!message.id || !message.threadId) throw new Error("Missing Gmail message or thread ID");
+            messages.push({ id: message.id, refs: { messageId: message.id, threadId: message.threadId } });
           });
+          if (messages.length) await emit(messages);
         }
         if (cursor !== profile.historyId) {
           const latest = await gmailHistory(request, cursor, deliver, {

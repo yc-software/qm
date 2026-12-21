@@ -233,7 +233,10 @@ test("lookup ignores other owners' or inactive accounts and asks the agent to co
 
 test("a watch uses the selected active app account for history, never another connection", async () => {
   const { calls, replies, audits, deps } = await composioFixture();
-  const open = inboxConnection(deps as ServerDeps, { audience: "test", serviceAccount: "test" });
+  const open = inboxConnection(deps as ServerDeps, {
+    gmailPubSub: { audience: "test", serviceAccount: "test" },
+    workers: 2,
+  });
   const mailbox = { kind: "gmail" as const, accountId: gmail.id, email: "alice@example.com" };
   const profile = proxied({ emailAddress: mailbox.email, historyId: "101" });
   const foreign = { ...gmail, user_id: composioUserId(orgId(), "bob") };

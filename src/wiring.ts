@@ -547,6 +547,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   loopIngress: LoopIngressService;
   watchers: ReturnType<typeof createWatchers>;
   gmailPubSub?: Config["gmailPubSub"];
+  composioWebhookSecret?: string;
   budget: BudgetTracker | undefined;
   credentialUsage: CredentialUsageSink;
   idempotency: IdempotencyStore;
@@ -2597,7 +2598,7 @@ export function buildApp(
   const jobQueue = createPgBossCronQueue(databaseUrl, undefined, config.cronFireConcurrency, {
     name: "watch-check",
     cron: `*/${checkMinutes} * * * *`,
-    run: config.gmailPubSub && ((row): Promise<void> => admittedWork.run(() => watchers.run(row))),
+    run: (row): Promise<void> => admittedWork.run(() => watchers.run(row)),
   });
   const watchers = createWatchers({
     workers: config.workers,
@@ -2607,7 +2608,7 @@ export function buildApp(
     errors,
     completeMembers,
     runtimeError: (scope, runtime) => availableRuntimeError({ deps: runtimeDeps }, scope, runtime),
-    connector: watchConnectors({ directory, keychain, identity, acl, serviceCreds, auditLog }, config.gmailPubSub),
+    connector: watchConnectors({ directory, keychain, identity, acl, serviceCreds, auditLog }, config),
     active: (owner) => activePrincipal({ identity }, owner),
     lock: advisoryLock,
     app,
@@ -3395,6 +3396,7 @@ export function buildApp(
     loopIngress,
     watchers,
     gmailPubSub: config.gmailPubSub,
+    composioWebhookSecret: config.composioWebhookSecret,
     credentialUsage,
     egressAudit,
     principalLinks,

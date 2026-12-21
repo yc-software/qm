@@ -276,7 +276,7 @@ export async function appConnection(
   };
   const owned = await activeOwnedAccount(ctx, access, accountId).catch(fail);
   if (owned?.toolkit !== toolkit) return null;
-  return (url: string, body: unknown) => {
+  const send = (url: string, body: unknown) => {
     const input = parse({ url, body, method: body === undefined ? "GET" : "POST" });
     if (typeof input === "string" || !toolkitsFor(input.url).includes(toolkit)) throw new Error("Invalid app request");
     return executeProxy(ctx, access, owned.account, input, ({ status, binary_data, data, headers }) => {
@@ -286,6 +286,11 @@ export async function appConnection(
         headers: headers as Record<string, string>,
       });
     }).catch(fail);
+  };
+  return {
+    send,
+    userId: owned.account.user_id,
+    request: (path: string, body?: unknown) => request(ctx, key, path, body).catch(fail),
   };
 }
 
