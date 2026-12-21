@@ -53,8 +53,9 @@ async function setup() {
     const res = await built.app.turn({
       surface,
       ...(surface === "web" ? { origin: { kind: "human" } } : {}),
+      ...(surface === "cron" ? { origin: { kind: "automation", fire: true } } : {}),
       actor,
-      conversation: { kind: "dm", threadRef: "dm:U1:git" },
+      conversation: { kind: "dm", threadRef: surface === "cron" ? "cron:job:fire:123" : "dm:U1:git" },
       text: `!execute ${JSON.stringify({ command: "echo git", credentials: [handle] })}`,
     } as TurnRequest);
     assert.equal(res.status, "ok", res.reason);
@@ -1424,14 +1425,11 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
     resolve: async () => ({ env: [], files: { files: [{ path: "h", contentBase64: hosts }] } as never }),
   });
   await assert.rejects(guarded.resolve!(), /auto-pilot keeps raw GitHub tokens off this computer, and gh:1 holds one/);
-  const ghLogin = credentialHandle(
-    await built.keychain!.save({
-      ownerId: "U1",
-      service: "gh",
-      target: ".config/gh/hosts.yml",
-      secret: "github.com:\n  oauth_token: gho-login-token\n",
-    }),
-  );
+  const saveLogin = async (secret: string) =>
+    credentialHandle(
+      await built.keychain!.save({ ownerId: "U1", service: "gh", target: ".config/gh/hosts.yml", secret }),
+    );
+  const ghLogin = await saveLogin("github.com:\n  oauth_token: gho-login-token\n");
   const loginEnv = await execute(ghLogin);
   assert.ok(!JSON.stringify(loginEnv).includes("gho-login-token"));
   const loginClaims = (await verifyCapabilityToken(loginEnv.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!;
@@ -1446,13 +1444,7 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
     },
   } as unknown as ServerDeps;
   const broker = async (method: string, url: string, body?: string, credential = github, capability = claims) => {
-    let status = 0;
-    const res = {
-      writeHead: (s: number) => (status = s),
-      getHeader: () => undefined,
-      setHeader: () => {},
-      end: () => {},
-    };
+    const { res, out } = fakeRes();
     await credentialRoutes[0]!.handle({
       res,
       deps,
@@ -1460,27 +1452,35 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
       capability,
       body: { credential, method, url, ...(body ? { body } : {}) },
     } as unknown as ApiCtx);
-    return status;
+    return out.status;
   };
   assert.equal(await broker("GET", "https://api.github.com/user"), 200);
   const merge = "https://api.github.com/repos/acme/repo/pulls/1/merge";
   assert.equal(await broker("PUT", merge, JSON.stringify({ sha: "c".repeat(40) })), 403);
   assert.equal(await broker("GET", "https://api.github.com/user", undefined, ghLogin, loginClaims), 200);
   assert.equal(await broker("PUT", merge, JSON.stringify({ sha: "c".repeat(40) }), ghLogin, loginClaims), 403);
-  const broken = credentialHandle(
-    await built.keychain!.save({
-      ownerId: "U1",
-      service: "gh",
-      target: ".config/gh/hosts.yml",
-      secret: "github.com:\n  oauth_token: gho-dup-a\n  oauth_token: gho-dup-b\n",
-    }),
-  );
-  const brokenClaims = { ...loginClaims, credentials: [broken] };
-  assert.equal(await broker("GET", "https://api.github.com/user", undefined, broken, brokenClaims), 422);
-  assert.deepEqual(fetched, [
+  const expected = [
     "GET https://api.github.com/user Bearer ghp-owner-token",
     "GET https://api.github.com/user Bearer gho-login-token",
-  ]);
+  ];
+  assert.deepEqual(fetched.splice(0), expected);
+  for (const handle of [github, ghLogin]) {
+    const fire = await execute(handle, "cron");
+    const token = (await verifyCapabilityToken(fire.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!;
+    assert.ok(token.autoPilot && token.threadRef === "cron:job:fire:123" && !token.chatReplyRunId);
+    assert.equal(fire.GITHUB_TOKEN, undefined);
+    const session = (await built.sessions.getByThread(token.threadRef))!;
+    const request = (await built.sessions.listLlmRequests(session.id)).at(-1)!;
+    const { system } = request.promptEnvelope as { system: string };
+    const line = system.split("\n").find((row) => row.includes(`\`${handle}\``));
+    assert.ok(line?.includes("/v1/credentials/broker"));
+    assert.ok(!line?.includes("env `GITHUB_TOKEN`") && !line?.includes("files in $HOME"));
+    assert.equal(await broker("GET", "https://api.github.com/user", undefined, handle, token), 200);
+  }
+  const broken = await saveLogin("github.com:\n  oauth_token: gho-dup-a\n  oauth_token: gho-dup-b\n");
+  const brokenClaims = { ...loginClaims, credentials: [broken] };
+  assert.equal(await broker("GET", "https://api.github.com/user", undefined, broken, brokenClaims), 422);
+  assert.deepEqual(fetched, expected);
 });
 
 test("an armed turn serves the person's own GitHub token through the broker when it is also granted to their own scope", async () => {
