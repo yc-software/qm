@@ -317,8 +317,11 @@ export class OnboardingWelcome extends LitElement {
           return "unverified";
         }
       }
-      if (!response.ok && response.status !== 404)
-        throw new Error(`Could not disconnect ${name} (HTTP ${response.status}). Please try again.`);
+      if (!response.ok && response.status !== 404) {
+        if (replacementId && account.toolkit === "gmail")
+          throw new Error(`Gmail switch failed (HTTP ${response.status})`);
+        throw new Error(`Could not disconnect ${name}. Please try again.`);
+      }
       this.connections = this.connections.filter((candidate) => candidate.id !== account.id);
       return true;
     } catch (error) {

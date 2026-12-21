@@ -48,7 +48,7 @@ final class ConnectedAppsModel {
   var loading = false
   var connecting = false
   var disconnecting: String?
-  var retrySwitch: (original: String, replacement: String)?
+  var pendingSwitches: [String: (replacement: String, reconnect: Bool)] = [:]
   var busy: Bool { loading || connecting || disconnecting != nil }
   var loadingMore: Bool { loading && loadingCursor != nil }
   var loaded = false
@@ -182,11 +182,11 @@ final class ConnectedAppsModel {
           let message: String?
           let reconnect: Bool?
         }
-        retrySwitch = (account.id, replacementId)
+        pendingSwitches[account.id] = (replacementId, false)
         let result: SwitchResult = try await client.fetch(
           "api/composio/disconnect", body: body, accepting: [404, 409])
         guard result.disconnected == account.id || result.error == "connection_not_found" else {
-          if result.reconnect == true { retrySwitch = nil }
+          pendingSwitches[account.id]?.reconnect = result.reconnect == true
           throw QMError.message(
             result.message ?? "Could not verify Gmail. Both connections were kept.")
         }
@@ -194,8 +194,8 @@ final class ConnectedAppsModel {
         let _: MutationReceipt = try await client.fetch(
           "api/composio/disconnect", body: body, accepting: [404])
       }
-      if retrySwitch?.original == account.id || retrySwitch?.replacement == account.id {
-        retrySwitch = nil
+      pendingSwitches = pendingSwitches.filter {
+        $0.key != account.id && $0.value.replacement != account.id
       }
       accounts.removeAll { $0.id == account.id }
     } catch {
@@ -287,16 +287,19 @@ struct NativeConnectedApps: View {
         Section("Connected") {
           ForEach(model.accounts) { account in
             let toolkit = model.toolkit(for: account)
+            let pending = model.pendingSwitches[account.id]
+            let reconnect = pending?.reconnect ?? account.needsReconnect
+            let detail = reconnect ? "Reconnect to grant access" : "Connected"
             NativeConnectionRow(
               service: toolkit.id, logo: toolkit.logo, name: toolkit.name,
-              detail: account.needsReconnect ? "Reconnect to grant access" : "Connected",
-              needsAttention: account.needsReconnect
+              detail: pending?.reconnect == false ? "Verification pending" : detail,
+              needsAttention: pending != nil || reconnect
             ) {
-              if let retry = model.retrySwitch, retry.original == account.id {
+              if let retry = pending, !retry.reconnect {
                 Button("Check again") {
                   Task { await model.disconnect(account, replacementId: retry.replacement) }
                 }.primaryConnectionAction()
-              } else if account.needsReconnect {
+              } else if reconnect {
                 Button("Reconnect") { Task { await model.reconnect(account) } }
                   .primaryConnectionAction()
               }

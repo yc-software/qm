@@ -53,8 +53,7 @@ export async function gmailReplacementFailure(
     const reconnect = Boolean(originalKnown) && (after.status === 401 || after.insufficient);
     let message = "Could not verify the new Google account. Both connections were kept. Try again.";
     if (!originalKnown)
-      message =
-        "Could not verify the original Google account. Both connections were kept. You can disconnect the original manually.";
+      message = "Could not verify the original Google account. Both connections were kept. Try again.";
     else if (reconnect) message = "Could not verify the new Google account. Reconnect and try again.";
     return {
       reason: "identity_unavailable",
