@@ -17,7 +17,6 @@ import { sleep } from "../src/util/async.ts";
 import { createNoopLeaderLease } from "../src/persistence/leader-lease.ts";
 import { databaseUrl, smokeMap } from "./smoke-map.ts";
 import { createNoopAdvisoryLock } from "../src/persistence/advisory-lock.ts";
-import { sleep } from "../src/util/async.ts";
 
 if (!process.env.SPRITES_TOKEN) {
   console.error("set SPRITES_TOKEN (mint one with `sprite login`)");
