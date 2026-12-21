@@ -20,6 +20,7 @@ const nonSecret = (key: string, value: string) =>
   NON_SECRET_ENV_KEYS.has(key) || Object.entries(REVIEW_GATE_ENV).some(([k, v]) => k === key && v === value);
 
 const MIN_MASKABLE_LENGTH = 8;
+const BASE64_LINE = 76;
 
 type SecretField = { key: string; value: string; secret?: boolean };
 
@@ -32,12 +33,18 @@ export function createSecretValueMasker(
   const labels = new Map<string, string>();
   for (const [key, value] of Object.entries(executionSecretEnv(env, fields))) {
     const short = value.length < MIN_MASKABLE_LENGTH;
+    const name = label ?? key;
     if (!value || (short && !explicit.has(key))) continue;
-    labels.set(value, label ?? key);
+    labels.set(value, name);
     if (short) continue;
-    labels.set(encodeURIComponent(value), label ?? key);
-    labels.set(Buffer.from(value, "utf8").toString("base64").replace(/=+$/, ""), label ?? key);
-    labels.set(Buffer.from(value, "utf8").toString("base64url"), label ?? key);
+    labels.set(encodeURIComponent(value), name);
+    const bytes = Buffer.from(value, "utf8");
+    labels.set(bytes.toString("base64").replace(/=+$/, ""), name);
+    labels.set(bytes.toString("base64url"), name);
+    const aligned = bytes.subarray(0, bytes.length - (bytes.length % 3)).toString("base64");
+    for (let i = 0; i < aligned.length; i += BASE64_LINE) {
+      if (aligned.length - i >= MIN_MASKABLE_LENGTH) labels.set(aligned.slice(i, i + BASE64_LINE), name);
+    }
   }
   return replaceSecrets(labels);
 }

@@ -84,6 +84,13 @@ test("explicit secret fields are masked at any length, environment values only f
   assert.equal(mask("4821 short NDgyMQ"), "<redacted:x> short NDgyMQ");
 });
 
+test("a token piped through echo and a line-wrapping base64 is masked on every line", () => {
+  const value = `tok_${"abcdefghij".repeat(7)}`;
+  const encoded = Buffer.from(`${value}\n`).toString("base64");
+  const out = createSecretValueMasker({ TOKEN: value })(`${encoded.slice(0, 76)}\n${encoded.slice(76)}`);
+  assert.equal(out, `<redacted:TOKEN>\n<redacted:TOKEN>${encoded.slice(96)}`);
+});
+
 test("explicit secret fields override configuration names while public fields stay public", () => {
   const env = { AWS_REGION: "credential", USERNAME: "a", PASSWORD: "short", TOKEN: "" };
   const secrets = executionSecretEnv(env, [
