@@ -149,15 +149,16 @@ export function createPostgresAuditLog(connectionString: string, cursorSecret?: 
       }
     }
     await Promise.allSettled(pendingWrites);
+    const pattern = likeContains(resource);
     const rows = await pg.forTenant(tenant).q(
       `SELECT * FROM (
          SELECT id, ${COLS}, row_number() OVER (ORDER BY at DESC, id DESC) AS pos
          FROM audit_log WHERE tenant_id = $1 AND ($2::text IS NULL OR scope_label = $2)
            AND ($3::bigint IS NULL OR (at, id) <= ($3, $4))
          ORDER BY at DESC, id DESC LIMIT $5
-       ) page WHERE pos = $5 OR (($6::text IS NULL OR action = $6) AND strpos(resource, $7) > 0)
+       ) page WHERE pos = $5 OR (($6::text IS NULL OR action = $6) AND resource LIKE $7 ESCAPE '\\')
        ORDER BY at DESC, id DESC LIMIT $8`,
-      [tenant.id, scopeLabel, before[0], before[1], AUDIT_FILTERED_LIMIT + 1, action, resource, limit + 1],
+      [tenant.id, scopeLabel, before[0], before[1], AUDIT_FILTERED_LIMIT + 1, action, pattern, limit + 1],
     );
     const next = rows.at(-1);
     const more = next && (rows.length > limit || Number(next.pos) > AUDIT_FILTERED_LIMIT);
