@@ -467,5 +467,6 @@ final class AppModel {
     contextsLoaded = false
     hasLoadedConversations = false
     updatingConversationIDs = []
+    notifiedConversation = nil
   }
 }

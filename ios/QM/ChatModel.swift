@@ -200,6 +200,10 @@ final class ChatModel {
     }
   }
   var pending: PendingSend?
+  var blank: Bool {
+    conversation.localOnly == true && !sending && pending == nil && activeRunID == nil
+      && runPresentations.isEmpty
+  }
   var readingSequence: Int?
   var sending = false
   private(set) var deciding = false
@@ -305,6 +309,12 @@ final class ChatModel {
     } catch {
       self.error = "Could not save your draft on this device."
     }
+  }
+
+  func adopt(_ row: Conversation) {
+    guard !knownSession, row.localOnly != true else { return }
+    conversation = row
+    knownSession = true
   }
 
   @discardableResult
