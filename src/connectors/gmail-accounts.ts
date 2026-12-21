@@ -4,6 +4,10 @@ import { errMessage, reportFailure } from "../util/errors.ts";
 import { isObj } from "../util/objects.ts";
 import { gmailApi, gmailProfile, type GmailAccess } from "./gmail-api.ts";
 import type { ownerAppConnections } from "./app-proxy.ts";
+import { ACCOUNT_TYPES } from "./oauth.ts";
+import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
+
+export const mailboxAccounts = ACCOUNT_TYPES.filter((type) => type !== "company");
 
 export interface GmailMailbox {
   email: string;
@@ -17,7 +21,7 @@ export function gmailAccounts(
   async function resolve(tenant: Tenant, owner: string, id: string, known?: GmailAccess) {
     const access =
       known ??
-      (id === "personal" || id === "default"
+      (mailboxAccounts.some((type) => type === id)
         ? await keychain?.connectorAccessToken("gmail.googleapis.com", owner, id)
         : (await apps(tenant, owner, "gmail", id)).find((a) => a.accountId === id)?.request);
     return access ? gmailApi(access) : null;
@@ -37,7 +41,7 @@ export function gmailAccounts(
         errors.push({
           ...(accountId ? { accountId } : {}),
           ...(isObj(error) && typeof error.status === "number" ? { status: error.status } : {}),
-          message: errMessage(error),
+          message: redactSecrets(errMessage(error)),
         });
       }
       async function probe(accountId: string, known?: GmailAccess) {
@@ -56,8 +60,7 @@ export function gmailAccounts(
         return [];
       });
       const results = await Promise.all([
-        probe("personal"),
-        probe("default"),
+        ...mailboxAccounts.map((type) => probe(type)),
         ...connected.map((a) => probe(a.accountId, a.request)),
       ]);
       return { accounts: results.filter((a) => a !== null), errors };

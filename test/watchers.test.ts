@@ -118,7 +118,11 @@ test("an installed workspace wakes only the approving channel member, once per n
     { ts: "1.000001" },
   ])
     await send(other);
+  await b.slackCore.ingestSurfaceEvents([event], { tenant: testTenant, partial: true });
   assert.equal((await fires()).length, 0);
+  const gap = t.mock.method(b.directory, "channelMemberIds", async () => undefined);
+  await assert.rejects(send(), /roster unavailable/);
+  gap.mock.restore();
   await Promise.all([send(), send()]);
   const [fire] = await fires();
   assert.equal(fire?.request.actor.id, owner);
@@ -128,10 +132,15 @@ test("an installed workspace wakes only the approving channel member, once per n
   await roster([]);
   await send({ ts: event.ts.replace(".000123", ".000456") });
   assert.match((await b.watchers.get(owner, watch.id))?.lastError ?? "", /membership/);
-  await roster([owner]);
+  await roster([owner, "bob"]);
+  await b.watchers.create(testTenant, "bob", body);
+  const membership = t.mock.method(b.directory, "channelMemberIds");
+  await send({ ts: event.ts.replace(".000123", ".000678") });
+  assert.equal(membership.mock.callCount(), 1);
+  assert.deepEqual((await fires()).map((r) => r.request.actor.id).sort(), [owner, owner, "bob"]);
   await b.watchers.disable(testTenant, owner, watch.id);
   await send({ ts: event.ts.replace(".000123", ".000789") });
-  assert.equal((await fires()).length, 1);
+  assert.deepEqual((await fires()).map((r) => r.request.actor.id).sort(), [owner, owner, "bob", "bob"]);
 });
 
 test("a private inbox wake needs approval, not a Loop, and only queues new inbound messages", async (t) => {

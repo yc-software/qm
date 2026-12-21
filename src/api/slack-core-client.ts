@@ -107,7 +107,7 @@ export interface SlackCoreClient {
   readSurfaceMessages?(container: string, opts?: ReadMessagesOpts): Promise<CachedMessage[]>;
   ingestSurfaceEvents(
     events: IngestEvent[],
-    self: { tenant: Tenant; name?: string; mentionId?: string },
+    self: { tenant: Tenant; partial?: boolean; name?: string; mentionId?: string },
   ): Promise<void>;
   holdRoom?(container: string, source: SurfaceSource, left?: string): Promise<void>;
   submitTurn(body: CoreTurnBody): Promise<TurnResult>;
@@ -290,9 +290,10 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       await deps.app.holdSurfaceRoom(container, source, left);
     },
 
-    async ingestSurfaceEvents(events, { tenant, ...self }) {
+    async ingestSurfaceEvents(events, { tenant, partial, ...self }) {
       if (!events.length) return;
       await deps.app.ingestSurfaceEvents(events, "slack", self);
+      if (partial) return;
       for (const message of events) {
         const watch = slackWatchEvent(message);
         if (watch) await deps.watchers?.deliver(tenant, watch.route, watch.event);

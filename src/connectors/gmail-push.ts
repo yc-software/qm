@@ -6,14 +6,18 @@ export type GmailPushConfig = NonNullable<Config["gmailPubSub"]>;
 export type GmailRequest = ReturnType<typeof gmailApi>;
 const keys = createRemoteJWKSet(new URL("https://www.googleapis.com/oauth2/v3/certs"));
 
-export async function verifyGmailPush(authorization: string | undefined, config: GmailPushConfig): Promise<boolean> {
+export async function verifyGmailPush(
+  authorization: string | undefined,
+  config: GmailPushConfig,
+  requiredClaims?: string[],
+): Promise<boolean> {
   if (!authorization?.startsWith("Bearer ")) return false;
   try {
     const { payload } = await jwtVerify(authorization.slice(7), keys, {
       issuer: ["https://accounts.google.com", "accounts.google.com"],
       audience: config.audience,
       algorithms: ["RS256"],
-      requiredClaims: ["exp"],
+      requiredClaims,
     });
     return payload.email === config.serviceAccount && payload.email_verified === true;
   } catch {

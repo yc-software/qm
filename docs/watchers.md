@@ -27,6 +27,4 @@ Apply the database migration and deploy core, workers and the portal before rout
 
 ## Failed checks
 
-`lastCheckedAt` is not proof of push delivery. Check `lastReceivedAt` and `lastError`. A successful check clears `lastError`. The [watch checker](../src/triggers/watchers.ts) keeps a redacted copy in the owner's error log. It reuses the provider library's `MAX_PROVIDER_ERROR_BODY_CHARS` (4,000) to limit how much one recurring failure can add to an error page. Truncation is marked with the number of omitted characters.
-
-Sizing test, not a typical response: with external reporting off, we serialized 200 copies of the same error row as JSON. For a synthetic 503 with 62,899 bytes of diagnostic data, the page was 12,769,012 bytes without the limit and 839,212 bytes with it.
+`lastCheckedAt` is not proof of push delivery. Check `lastReceivedAt` and `lastError`. A successful check clears `lastError`. The [watch checker](../src/triggers/watchers.ts) keeps the redacted diagnostic details in the owner's error log. The agent sees the cause chain, not a stack trace.

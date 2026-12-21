@@ -2,7 +2,7 @@ import { z } from "zod";
 import { INBOX_PUSH } from "../../../plugins/chassis/src/inbox-push.ts";
 import { canManageWatchers } from "../../auth/self-read-audience.ts";
 import { gmailNotification, verifyGmailPush } from "../../connectors/gmail-push.ts";
-import { mailboxNotice, watchSource } from "../../connectors/watch-sources.ts";
+import { feedAvailable, mailboxNotice, watchSource } from "../../connectors/watch-sources.ts";
 import { errMessage, reportFailure } from "../../util/errors.ts";
 import { actionApproved } from "../action-approval.ts";
 import { PayloadTooLargeError, readRawBody, sendJson } from "../http.ts";
@@ -48,7 +48,7 @@ async function manage(ctx: ApiCtx) {
     const parsed = setup.safeParse(ctx.body);
     if (!parsed.success) return sendJson(res, 400, { error: "bad_request" });
     const { source } = parsed.data;
-    if (source.kind === "gmail" && (!gmailPubSub || (source.topic && source.topic !== gmailPubSub.topic)))
+    if (source.kind === "gmail" && !feedAvailable(gmailPubSub, source.topic))
       return sendJson(res, 409, { error: "gmail_push_unavailable" });
     if (source.kind === "slack" && source.teamId !== (await workspaceTeamId(ctx)))
       return sendJson(res, 409, { error: "wrong_workspace" });
@@ -76,7 +76,7 @@ export const gmailPushRoute: Route<BaseCtx> = {
   tenant: "none",
   async handle({ deps, req, res }) {
     const config = deps.gmailPubSub;
-    if (!config || !(await verifyGmailPush(req.headers.authorization, config)))
+    if (!config || !(await verifyGmailPush(req.headers.authorization, config, ["exp"])))
       return sendJson(res, 401, { error: "unauthorized" });
     let event;
     try {

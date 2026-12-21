@@ -1,4 +1,3 @@
-import { MAX_PROVIDER_ERROR_BODY_CHARS, truncateErrorText } from "@earendil-works/pi-ai/utils/error-body";
 import { errDetail } from "../../plugins/chassis/src/errors.ts";
 import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 import type { ErrorLog } from "../admin/error-log.ts";
@@ -12,7 +11,7 @@ import {
 } from "../connectors/watch-sources.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
-import { claimThenBind, inTenant } from "../tenants/claim.ts";
+import { claimThenBind, inTenant, type ClaimedRow } from "../tenants/claim.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { personalScope } from "../types.ts";
 import type { AdmittedWork } from "../util/admitted-work.ts";
@@ -46,6 +45,7 @@ export interface Watcher extends TriggerBase, Setup {
 
 export function createWatchers(deps: {
   store: DurableMap<Watcher>;
+  claimPage: (after?: ClaimedRow) => Promise<ClaimedRow[]>;
   errors: Pick<ErrorLog, "record">;
   connect: ReturnType<typeof watchConnections>;
   lock: AdvisoryLock;
@@ -56,7 +56,10 @@ export function createWatchers(deps: {
 }) {
   const { store } = deps;
   const lockKey = (tenant: Tenant, id: string) => `watch:${tenant.id}:${id}`;
-  const matching = (route: string) => store.select({ where: { field: "route", anyOfFold: [route] } });
+  const change = <T>(tenant: Tenant, route: string, id: string, fn: () => Promise<T>) =>
+    deps.lock.withLock(lockKey(tenant, route), () => deps.lock.withLock(lockKey(tenant, id), fn));
+  const matching = (route: string) =>
+    store.select({ where: { field: "route", anyOfFold: [route] }, omit: ["tasks", "source", "lastError"] });
 
   async function wake({ id, owner, source, tasks }: Watcher, event: WatchEvent) {
     const payload = JSON.stringify({ ...source, ...event.refs });
@@ -84,40 +87,42 @@ export function createWatchers(deps: {
       throw new Error(`Watch wake ${result.status}`, { cause: new Error(result.reason ?? result.errorCode) });
   }
 
-  async function check(tenant: Tenant, id: string, signal?: WatchEvent | Notice) {
+  async function check(tenant: Tenant, current: Watcher, open: ReturnType<typeof deps.connect>, event?: WatchEvent) {
+    const { id, owner, source, cursor } = current;
+    if (event?.at !== undefined && event.at < current.createdAt) return;
+    const now = Date.now();
+    try {
+      if (!(await deps.active(owner))) return;
+      const connection = await open(owner);
+      if (event) {
+        await wake(current, event);
+        await store.merge(id, { lastReceivedAt: now, lastCheckedAt: now, lastError: undefined });
+      } else if (connection && cursor) {
+        const next = await connection.sync(
+          { cursor, expiresAt: current.expiresAt },
+          current.lastCheckedAt ?? current.createdAt,
+          (message) => wake(current, message),
+          (patch) => store.merge(id, patch),
+        );
+        await store.merge(id, { cursor: next, lastCheckedAt: now, lastError: undefined });
+      }
+    } catch (error) {
+      const detail = redactSecrets(errDetail(error));
+      deps.errors.record(
+        tenant,
+        { category: source.kind, code: "watch_check", scopeLabel: current.ownerScopeId, message: `${id}: ${detail}` },
+        error,
+      );
+      await store.merge(id, { lastError: redactSecrets(errMessage(error)) });
+      if (event && !(error instanceof WatchAccessDenied)) throw error;
+    }
+  }
+
+  async function sync(tenant: Tenant, id: string, notice?: Notice) {
     await deps.lock.withLock(lockKey(tenant, id), async () => {
       const current = await store.get(id);
-      if (!current?.enabled) return;
-      const { owner, source, cursor } = current;
-      const event = signal && "id" in signal ? signal : undefined;
-      if (event?.at !== undefined && event.at < current.createdAt) return;
-      if (signal && "newerThan" in signal && cursor && !signal.newerThan(cursor)) return;
-      const now = Date.now();
-      try {
-        if (!(await deps.active(owner))) return;
-        const connection = await deps.connect(tenant, owner, source);
-        if (event) {
-          await wake(current, event);
-          await store.merge(id, { lastReceivedAt: now, lastCheckedAt: now, lastError: undefined });
-        } else if (connection && cursor) {
-          const next = await connection.sync(
-            { cursor, expiresAt: current.expiresAt },
-            current.lastCheckedAt ?? current.createdAt,
-            (message) => wake(current, message),
-            (patch) => store.merge(id, patch),
-          );
-          await store.merge(id, { cursor: next, lastCheckedAt: now, lastError: undefined });
-        }
-      } catch (error) {
-        const detail = truncateErrorText(redactSecrets(errDetail(error)), MAX_PROVIDER_ERROR_BODY_CHARS);
-        deps.errors.record(
-          tenant,
-          { category: source.kind, code: "watch_check", scopeLabel: current.ownerScopeId, message: `${id}: ${detail}` },
-          error,
-        );
-        await store.merge(id, { lastError: redactSecrets(errMessage(error)) });
-        if (event && !(error instanceof WatchAccessDenied)) throw error;
-      }
+      if (!current?.enabled || !current.cursor || (notice && !notice.newerThan(current.cursor))) return;
+      await check(tenant, current, deps.connect(tenant, current.source));
     });
   }
 
@@ -132,13 +137,13 @@ export function createWatchers(deps: {
     async create(tenant: Tenant, owner: string, setup: Setup) {
       const route = watchRoute(setup.source);
       const id = hashId([owner, route], 32);
-      return deps.lock.withLock(lockKey(tenant, id), async () => {
+      return change(tenant, route, id, async () => {
         const previous = await store.get(id);
         if (previous && (previous.owner !== owner || previous.route !== route)) throw new Error("Watch conflict");
         if (previous?.enabled && contentPart(previous.source) !== contentPart(setup.source))
           throw new Error("Disable the existing watch before changing its connection or feed.");
         if (!(await deps.active(owner))) throw new Error("Inactive connection owner");
-        const connection = await deps.connect(tenant, owner, setup.source);
+        const connection = await deps.connect(tenant, setup.source)(owner);
         if (previous?.enabled) return store.merge(id, { tasks: setup.tasks });
         const watch: Watcher = {
           ...buildTriggerBase(
@@ -148,20 +153,29 @@ export function createWatchers(deps: {
           ),
           ...setup,
           route,
-          ...(connection && { ...(await connection.start(previous?.cursor)), lastCheckedAt: previous?.lastCheckedAt }),
+          ...(connection && {
+            ...(await connection.start(previous?.cursor)),
+            lastCheckedAt: previous?.lastCheckedAt,
+          }),
         };
         await store.put(id, watch);
         return watch;
       });
     },
     async disable(tenant: Tenant, owner: string, id: string) {
-      return deps.lock.withLock(lockKey(tenant, id), async () =>
-        (await get(owner, id)) ? store.merge(id, { enabled: false }) : null,
-      );
+      const current = await get(owner, id);
+      if (!current) return null;
+      return change(tenant, current.route, id, () => store.merge(id, { enabled: false }));
     },
     async deliver(tenant: Tenant, route: string, event: WatchEvent) {
-      const targets = (await matching(route)).filter((w) => w.enabled && w.route === route);
-      await forEachConcurrent(targets, deps.workers, ({ id }) => check(tenant, id, event));
+      const ids = (await matching(route)).filter((w) => w.enabled && w.route === route).map((w) => w.id);
+      if (!ids.length) return;
+      await deps.lock.withSharedLock(lockKey(tenant, route), async () => {
+        const targets = (await store.getMany(ids)).filter((w) => w.enabled && w.route === route);
+        if (!targets.length) return;
+        const open = deps.connect(tenant, targets[0]!.source);
+        await forEachConcurrent(targets, deps.workers, (watch) => check(tenant, watch, open, event));
+      });
     },
     async notify(notice: Notice) {
       const { route, cursor, newerThan } = notice;
@@ -184,14 +198,20 @@ export function createWatchers(deps: {
             })),
           );
           for (const { id } of pending)
-            void deps.work.run(() => check(tenant, id, notice)).catch(reportFailureAs("Watch push", undefined, id));
+            void deps.work.run(() => sync(tenant, id, notice)).catch(reportFailureAs("Watch push", undefined, id));
         },
       );
     },
     async maintain() {
-      await forEachConcurrent(await store.claimIds(), deps.workers, ({ id, tenantId }) =>
-        inTenant(tenantId, (tenant) => check(tenant, id)).catch(reportFailureAs("Watch maintenance", undefined, id)),
-      );
+      let after: ClaimedRow | undefined;
+      for (;;) {
+        const page = await deps.claimPage(after);
+        if (!page.length) return;
+        await forEachConcurrent(page, deps.workers, ({ id, tenantId }) =>
+          inTenant(tenantId, (tenant) => sync(tenant, id)).catch(reportFailureAs("Watch maintenance", undefined, id)),
+        );
+        after = page.at(-1);
+      }
     },
   };
 }
