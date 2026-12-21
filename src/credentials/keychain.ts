@@ -1748,6 +1748,8 @@ export function createKeychain(deps: {
   };
 }
 
+export const grantedFilesKey = (credentialId: string) => `QM_GRANTED_FILES_${credentialId}`;
+
 export function fileCredentialEnvironment(files: CredentialFile[], home: string): Record<string, string> {
   const env: Record<string, string> = { HOME: home };
   const pointers: Array<[RegExp, string, boolean?]> = [
@@ -1809,6 +1811,7 @@ export function renderAskNotice(
 }
 
 export interface KeychainManifestInput {
+  actorId?: string;
   members: Array<{ id: string; displayName?: string }>;
   entriesByOwner: Map<string, KeychainCredentialMeta[]>;
   connectorsByOwner?: Map<string, ConnectorMeta[]>;
@@ -1861,13 +1864,15 @@ export function visibleCredentialLabel(c: KeychainCredentialMeta): string | unde
   return account ? `${service} (${account})` : service;
 }
 
-function credentialLine(c: KeychainCredentialMeta, now: number): CredentialLine {
+function credentialLine(c: KeychainCredentialMeta, now: number, actorId?: string): CredentialLine {
   if (c.managed === "connector") {
     const meta = connectorMeta(c, now);
     return connectorLine(meta.host, meta.accountType, meta.needsReconnect, meta.refreshError);
   }
   if (isBackendCredential(c))
     return { label: "Composio backend access", use: "use the composio skill", expired: false };
+  const fileUse =
+    actorId && !samePerson(c.ownerId, actorId) ? `data only: $${grantedFilesKey(c.id)}` : "files in $HOME";
   const use =
     c.kind === "env"
       ? `env ${(c.fields?.map((f) => f.envKey) ?? [c.envKey])
@@ -1875,7 +1880,7 @@ function credentialLine(c: KeychainCredentialMeta, now: number): CredentialLine 
           .sort()
           .map((key) => `\`${key}\``)
           .join(" + ")}`
-      : "files in $HOME";
+      : fileUse;
   const git = personalGitRemote(c);
   return {
     label: visibleCredentialLabel(c) ?? c.service,
@@ -2028,7 +2033,7 @@ export function renderKeychainManifest(
     const label = visibleCredentialLabel(credential);
     rows.set(credential.id, {
       ownerId: credential.ownerId,
-      line: credentialLine(credential, now),
+      line: credentialLine(credential, now, input.actorId),
       ...(label ? { screened: { id: credential.id, ownerId: credential.ownerId, label } } : {}),
     });
   }
