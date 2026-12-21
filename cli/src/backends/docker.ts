@@ -87,8 +87,8 @@ interface DockerCtx {
 }
 
 const dockerPrefix = (config: QmConfig): string => `qm-${safe(config.orgId)}`;
-const cname = (ctx: DockerCtx, name: string): string => `${ctx.prefix}-${name}`;
-const pgVolume = (ctx: DockerCtx): string => `${ctx.prefix}-pgdata`;
+const cname = (ctx: { prefix: string }, name: string): string => `${ctx.prefix}-${name}`;
+const pgVolume = (ctx: { prefix: string }): string => cname(ctx, "pgdata");
 
 const localSandboxImage = (config: QmConfig): string =>
   config.sandbox?.image ?? `${dockerPrefix(config).toLowerCase()}-sandbox-local:latest`;
@@ -400,38 +400,33 @@ export function dockerServiceEnv(config: QmConfig, service: ServiceName): Record
   return out;
 }
 
+function coreEnv(ctx: DockerCtx): Record<string, string> {
+  const { config } = ctx;
+  return {
+    DATA_DIR: "/data",
+    ...(config.model ? { PI_MODEL: config.model } : {}),
+    ...(config.modelProvider ? { MODEL_PROVIDER: config.modelProvider } : {}),
+    ...(existingLayerSubdirs(ctx).length ? { DEPLOYMENT_LAYER: "/layer" } : {}),
+    ...ctx.sandboxEnv,
+    ...virtualServiceEnv(config.services, config.env),
+  };
+}
+
 function serviceEnv(ctx: DockerCtx, service: ServiceName): Record<string, string> {
   const { config } = ctx;
-  const out: Record<string, string> = {};
-  if (ctx.signingSecret) out.CORE_SIGNING_SECRET = ctx.signingSecret;
-  Object.assign(out, dockerServiceEnv(config, service));
-  if (service === "core") {
-    out.DATA_DIR = "/data";
-    out.DATABASE_URL = ctx.databaseUrl;
-    if (config.model) out.PI_MODEL = config.model;
-    if (config.modelProvider) out.MODEL_PROVIDER = config.modelProvider;
-    const layerSubs = existingLayerSubdirs(ctx);
-    if (layerSubs.length) out.DEPLOYMENT_LAYER = "/layer";
-    Object.assign(out, ctx.sandboxEnv);
-  }
-  const virtualEnv = service === "core" ? virtualServiceEnv(config.services, config.env) : {};
-  const env = {
-    ...out,
-    ...virtualEnv,
+  const core = service === "core";
+  const env: Record<string, string> = {
+    ...dockerServiceEnv(config, service),
+    ...(core ? coreEnv(ctx) : {}),
     ...hostedServiceEnv(config.services, config.env, service),
-    ...(service === "core" ? securityScreenEnv(config) : {}),
+    ...(core ? securityScreenEnv(config) : {}),
     ...secretValues(ctx, service),
+    ...(ctx.signingSecret ? { CORE_SIGNING_SECRET: ctx.signingSecret } : {}),
   };
-  if (ctx.signingSecret) env.CORE_SIGNING_SECRET = ctx.signingSecret;
-  if (service === "core") {
-    env.DATABASE_URL = ctx.databaseUrl;
-    for (const key of ctx.sandboxSecretKeys) {
-      const value = out[key];
-      if (value !== undefined) env[key] = value;
-      else delete env[key];
-    }
-  }
-  return env;
+  if (!core) return env;
+  for (const key of ctx.sandboxSecretKeys) delete env[key];
+  const sandboxSecrets = Object.entries(ctx.sandboxEnv).filter(([key]) => ctx.sandboxSecretKeys.has(key));
+  return { ...env, DATABASE_URL: ctx.databaseUrl, ...Object.fromEntries(sandboxSecrets) };
 }
 
 function secretEnvKeys(ctx: DockerCtx, service: string): Set<string> {
@@ -591,7 +586,6 @@ function buildCtx(
     buildFrom: boolean;
     buildFromPath?: string;
     envFile?: string;
-    localSandboxImage?: string;
   },
 ): DockerCtx {
   const prefix = dockerPrefix(config);
@@ -616,7 +610,7 @@ function buildCtx(
   const sb = sandboxCoreEnv(config, lookup);
   ctx.sandboxEnv = {
     ...sb.env,
-    ...(opts.localSandboxImage ? { LOCAL_SANDBOX_IMAGE: opts.localSandboxImage } : {}),
+    ...(localSandboxActive(config) ? { LOCAL_SANDBOX_IMAGE: localSandboxImage(config) } : {}),
   };
   ctx.missingSandboxSecrets = sb.missingSecrets;
   if (opts.buildFrom) ctx.repoRoot = resolveBuildRepoRoot(opts.buildFromPath, runnableServices(config.services));
@@ -659,14 +653,13 @@ export async function dockerUp(
 ): Promise<void> {
   requireFrontDoorPort(config);
   if (!opts.dryRun) requireDocker();
-  const resolvedLocalImage = localSandboxActive(config) ? localSandboxImage(config) : undefined;
   const ctx = buildCtx(config, configDir, {
     sandboxDir: opts.sandboxDir,
     buildFrom: opts.buildFrom ?? false,
     buildFromPath: opts.buildFromPath,
     envFile: opts.envFile,
-    ...(resolvedLocalImage ? { localSandboxImage: resolvedLocalImage } : {}),
   });
+  const resolvedLocalImage = ctx.sandboxEnv.LOCAL_SANDBOX_IMAGE;
   const plugins = discoverPlugins(configDir, config).plugins;
 
   header(`qm up — ${config.orgId} (target: docker${opts.buildFrom ? ", build-from-source" : ""})`);
@@ -807,8 +800,8 @@ export function dockerStatus(config: QmConfig): void {
   if (config.services.includes("slack")) note("slack: virtual service running in the core container");
 }
 
-function psNames(args: string[]): string[] {
-  return docker(["ps", ...args, "--format", "{{.Names}}"])
+function psNames(args: string[], format = "{{.Names}}"): string[] {
+  return docker(["ps", ...args, "--format", format])
     .split("\n")
     .map((s) => s.trim())
     .filter(Boolean);
@@ -819,21 +812,13 @@ function listDeploymentContainers(orgId: string): string[] {
 }
 
 function listOrgServiceContainers(orgId: string): string[] {
-  return docker([
-    "ps",
-    "-a",
-    "--filter",
-    `label=${ORG_LABEL_KEY}=${orgId}`,
-    "--format",
+  return psNames(
+    ["-a", "--filter", `label=${ORG_LABEL_KEY}=${orgId}`],
     `{{.Names}}\t{{.Label "${SANDBOX_LABEL_KEY}"}}`,
-  ])
-    .split("\n")
-    .flatMap((line) => {
-      const trimmed = line.trim();
-      if (!trimmed) return [];
-      const [name = "", sandbox = ""] = trimmed.split("\t");
-      return name && !sandbox.trim() ? [name.trim()] : [];
-    });
+  ).flatMap((line) => {
+    const [name = "", sandbox = ""] = line.split("\t");
+    return name && !sandbox.trim() ? [name.trim()] : [];
+  });
 }
 
 function desiredServiceContainers(ctx: DockerCtx, plugins: readonly ResolvedPlugin[]): Set<string> {
@@ -883,7 +868,7 @@ export async function dockerLogs(config: QmConfig, service: string | undefined, 
   if (service) {
     const resolved = serviceHost(service);
     if (resolved !== service) note(`${service} runs in ${resolved}; showing ${resolved} logs`);
-    const name = `${prefix}-${resolved}`;
+    const name = cname({ prefix }, resolved);
     if (!containerExists(name)) die(`no container ${name} (is the stack up? services: ${config.services.join(", ")})`);
     const args = ["logs", "--tail", tail];
     if (opts.follow) args.push("-f");
@@ -911,13 +896,14 @@ function streamPrefixedLogs(names: string[], prefix: string, opts: { follow: boo
 export async function dockerDown(config: QmConfig, opts: { purge?: boolean } = {}): Promise<void> {
   requireDocker();
   const prefix = dockerPrefix(config);
+  const owner = { prefix };
   header(`qm down — ${config.orgId}`);
-  const serviceNames = teardownOrdered(runnableServices(config.services)).map((d) => `${prefix}-${d.name}`);
-  const pgName = `${prefix}-pg`;
+  const serviceNames = teardownOrdered(runnableServices(config.services)).map((d) => cname(owner, d.name));
+  const pgName = cname(owner, "pg");
   const known = new Set([...serviceNames, pgName]);
   const pluginNames = [
     ...new Set([
-      ...config.plugins.map((p) => `${prefix}-${p.name}`),
+      ...config.plugins.map((p) => cname(owner, p.name)),
       ...listDeploymentContainers(config.orgId).filter((n) => !known.has(n)),
     ]),
   ];
@@ -932,7 +918,7 @@ export async function dockerDown(config: QmConfig, opts: { purge?: boolean } = {
     warn("purging the network and Postgres volume (durable data will be lost)");
     docker(["network", "rm", prefix], /not found|No such/);
     const volumes = new Set(capture("docker", ["volume", "ls", "-q", "--filter", `name=${prefix}-`]).split("\n"));
-    const purge = [`${prefix}-pgdata`, `${prefix}-coredata`].filter((name) => volumes.has(name));
+    const purge = [pgVolume(owner), cname(owner, "coredata")].filter((name) => volumes.has(name));
     if (purge.length) docker(["volume", "rm", ...purge]);
   }
   ok("down.");
