@@ -11,6 +11,7 @@ import { isObj } from "./shared.ts";
 import { withActor, withInternalAudience, type ApiCtx, type Route } from "./route.ts";
 import {
   requireLoopAuthority,
+  requireLoopOwner,
   loadAdministrable,
   loadLoopForWork,
   readableItems,
@@ -140,13 +141,16 @@ async function ingestItems(ctx: ApiCtx): Promise<void> {
   sendJson(ctx.res, 200, await deps.items.ingest(entries));
 }
 
-async function loadItem(ctx: ApiCtx): Promise<{
+async function loadItem(
+  ctx: ApiCtx,
+  loadLoop: typeof loadAdministrable,
+): Promise<{
   deps: LoopServiceDeps;
   loop: Loop;
   item: LoopItem;
   actorId: string;
 } | null> {
-  const loaded = await loadLoopForWork(ctx);
+  const loaded = await loadLoop(ctx);
   if (!loaded) return null;
   if (!readableItems(ctx, loaded.loop)) return null;
   const item = await loaded.deps.items.get(ctx.params.itemId ?? "");
@@ -183,7 +187,7 @@ function slackFileUrl(url: string): boolean {
 }
 
 async function serveItemImage(ctx: ApiCtx): Promise<void> {
-  const loaded = await loadItem(ctx);
+  const loaded = await loadItem(ctx, loadAdministrable);
   if (!loaded) return;
   const { loop, item } = loaded;
   const ctxIndex = Number.parseInt(ctx.url.searchParams.get("ctx") ?? "", 10);
@@ -195,6 +199,7 @@ async function serveItemImage(ctx: ApiCtx): Promise<void> {
   if (!url) return sendJson(ctx.res, 404, { error: "not_found", message: "no such image on this item" });
   let authHeader: Record<string, string> = {};
   if (slackFileUrl(url)) {
+    if (!(await requireLoopOwner(ctx, loop, loaded.actorId))) return;
     const tokens = ctx.deps.keychain;
     const token = tokens
       ? ((await tokens.connectorAccessToken("slack.com", loop.owner, "personal")) ??
@@ -228,7 +233,7 @@ async function serveItemImage(ctx: ApiCtx): Promise<void> {
 }
 
 async function getItem(ctx: ApiCtx): Promise<void> {
-  const loaded = await loadItem(ctx);
+  const loaded = await loadItem(ctx, loadAdministrable);
   if (!loaded) return;
   sendJson(
     ctx.res,
@@ -257,7 +262,7 @@ function proposalFrom(item: LoopItem, raw: unknown): LoopSourcePayload | null {
 }
 
 async function actOnItem(ctx: ApiCtx): Promise<void> {
-  const loaded = await loadItem(ctx);
+  const loaded = await loadItem(ctx, loadLoopForWork);
   if (!loaded) return;
   if (ctx.capability && !carriesPersonAuthority(ctx.capability)) return refuseWithoutPerson(ctx.res);
   const { deps, loop, actorId } = loaded;
@@ -414,7 +419,7 @@ const followUpOptionsSchema = z.object({
 });
 
 async function followUpOnItem(ctx: ApiCtx): Promise<void> {
-  const loaded = await loadItem(ctx);
+  const loaded = await loadItem(ctx, loadLoopForWork);
   if (!loaded) return;
   const { deps, loop, item } = loaded;
   if (!(await requireLoopAuthority(ctx, deps, loop))) return;

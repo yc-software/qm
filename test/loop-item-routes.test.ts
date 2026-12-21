@@ -809,7 +809,11 @@ test("loop administration does not authorize another person's ledger actions", a
   const path = `/v1/loops/${loop.id}/items`;
   const ada = { ...CAP, actorId: "ada", scopeId: personalScope("ada"), audienceScopeId: personalScope("ada") };
   assert.equal((await call(w, { method: "GET", path, capability: ada, admin: true })).status, 403);
-  for (const capability of [ada, PORTAL, { ...CAP, personAuthority: false }]) {
+  const detail = `${path}/${item.id}`;
+  const reader = { ...CAP, personAuthority: false };
+  assert.equal((await call(w, { method: "GET", path: detail, capability: reader })).status, 200);
+  assert.equal((await call(w, { method: "GET", path: detail, capability: ada, admin: true })).status, 403);
+  for (const capability of [ada, PORTAL, reader]) {
     for (const kind of ["edit", "send", "react"]) {
       const body = { kind, args: { name: "eyes", proposal: { body: "revision" } } };
       const action = `${path}/${item.id}/action?principalId=ada`;

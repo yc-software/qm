@@ -73,18 +73,19 @@ export function readableItems(ctx: ApiCtx, loop: Loop): boolean {
   return false;
 }
 
-export async function loadOwnedLoop(ctx: ApiCtx) {
-  const loaded = await loadAdministrable(ctx);
-  if (!loaded) return null;
+export async function requireLoopOwner(ctx: ApiCtx, loop: Loop, actorId: string): Promise<boolean> {
   if (ctx.actor?.imp) {
     refuseImpersonated(ctx.res);
-    return null;
+    return false;
   }
-  if (!(await ctx.app.samePerson(loaded.loop.owner, loaded.acting.actorId))) {
-    sendJson(ctx.res, 403, { error: "forbidden", message: "Only the loop owner can direct its work." });
-    return null;
-  }
-  return loaded;
+  if (await ctx.app.samePerson(loop.owner, actorId)) return true;
+  sendJson(ctx.res, 403, { error: "forbidden", message: "Only the loop owner can direct its work." });
+  return false;
+}
+
+export async function loadOwnedLoop(ctx: ApiCtx) {
+  const loaded = await loadAdministrable(ctx);
+  return loaded && (await requireLoopOwner(ctx, loaded.loop, loaded.acting.actorId)) ? loaded : null;
 }
 
 export async function loadLoopForWork(ctx: ApiCtx) {

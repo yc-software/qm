@@ -7,6 +7,7 @@ import { createServer } from "../src/api/server.ts";
 import { CAPABILITY_TTL_MS, CONTROL_PLANE_AUD, mintCapabilityToken } from "../src/auth/capability-token.ts";
 import { scopeId } from "../src/types.ts";
 import { buildApp, stopAtEnd } from "./support/build-app.ts";
+import { storeMembers, testMember } from "./support/directory-fixtures.ts";
 import { testConfig } from "./support/test-config.ts";
 import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 
@@ -96,10 +97,12 @@ test("the flag alone opens inbox and loops to a person", async () => {
 });
 
 test("agents keep using loops through their capability without the person flag", async () => {
+  await storeMembers(built.directory, [testMember("hal")]);
   const cap = await mintCapabilityToken(
     {
       actorId: "hal",
       scopeId: scopeId("personal", "hal"),
+      audienceScopeId: scopeId("personal", "hal"),
       aud: CONTROL_PLANE_AUD,
       internalAudience: true,
       personAuthority: true,
@@ -129,10 +132,12 @@ test("loop grants and decisions refuse an impersonating admin and a token with n
       path,
     );
   }
+  await storeMembers(built.directory, [testMember("fay")]);
   const unbound = await mintCapabilityToken(
     {
       actorId: "fay",
       scopeId: scopeId("personal", "fay"),
+      audienceScopeId: scopeId("personal", "fay"),
       aud: CONTROL_PLANE_AUD,
       internalAudience: true,
       personAuthority: true,
@@ -159,7 +164,9 @@ test("an inbox item image is served only as a sandboxed image, sending the Slack
   const png = Buffer.from("89504e470d0a1a0a", "hex");
   const file = "https://files.slack.com/files-pri/T1-F1/a.png";
   const api = "https://slack.com/api/chat.postMessage?text=hi";
-  itemImages.set(file, () => new Response(png, { headers: { "content-type": "image/png" } }));
+  const photo = "https://example.org/photo.png";
+  for (const url of [file, photo])
+    itemImages.set(url, () => new Response(png, { headers: { "content-type": "image/png" } }));
   itemImages.set(api, () => new Response("<h1>admin</h1>", { status: 403, headers: { "content-type": "text/html" } }));
   await flag("ivy", true);
   await built.keychain!.setConnectorToken("slack.com", "ivy", { accessToken: "xoxp-ivy" }, "personal");
@@ -171,12 +178,18 @@ test("an inbox item image is served only as a sandboxed image, sending the Slack
       sourcePayload: {
         title: "Photo",
         snippet: "see attached",
-        images: [file, api],
+        images: [file, api, photo],
       },
       proposal: { data: {}, by: "agent" },
     },
   ]);
   const [item] = await built.loops.items.byLoop(loopId);
+  await flag("admin-alice", true);
+  const path = `/api/loops/${loopId}/items/${item!.id}`;
+  assert.equal((await browser("admin-alice", "GET", path)).status, 200);
+  assert.equal((await browser("admin-alice", "GET", `${path}/image?ctx=-1&i=0`)).status, 403);
+  assert.equal(imageAuth.size, 0);
+  assert.equal((await browser("admin-alice", "GET", `${path}/image?ctx=-1&i=2`)).status, 200);
   const image = await browser("ivy", "GET", `/api/loops/${loopId}/items/${item!.id}/image?ctx=-1&i=0`);
   assert.equal(image.status, 200, await image.clone().text());
   assert.equal(image.headers.get("content-type"), "image/png");
@@ -185,6 +198,6 @@ test("an inbox item image is served only as a sandboxed image, sending the Slack
   assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
   const refused = await browser("ivy", "GET", `/api/loops/${loopId}/items/${item!.id}/image?ctx=-1&i=1`);
   assert.deepEqual([refused.status, await refused.json()], [502, { error: "upstream" }]);
-  assert.deepEqual(Object.fromEntries(imageAuth), { [file]: "Bearer xoxp-ivy", [api]: null });
+  assert.deepEqual(Object.fromEntries(imageAuth), { [file]: "Bearer xoxp-ivy", [api]: null, [photo]: null });
   await flag("ivy", false);
 });

@@ -541,6 +541,12 @@ test("turning on autopilot raises an approval card, then enables every gate and 
   cardRaised(
     await call(deps, "POST", `/v1/loops/${loop.id}/autopilot`, { enabled: true }, "josh", "capability", unsigned),
   );
+  cardRaised(
+    await call(deps, "POST", `/v1/loops/${loop.id}/autopilot`, { enabled: true }, "josh", "capability", {
+      ...unsigned,
+      noAuthority: true,
+    }),
+  );
   assert.ok((await deps.store.get(loop.id))?.shipActions.every((policy) => policy.gate === "hold"));
 
   const enabled = await call(deps, "POST", `/v1/loops/${loop.id}/autopilot`, { enabled: true });
@@ -570,7 +576,7 @@ test("an agent can disable autopilot and revoke every active grant", async () =>
     { enabled: false },
     "josh",
     "capability",
-    unsigned,
+    { ...unsigned, noAuthority: true },
   );
   assert.equal(disabled.status, 200);
   const body = disabled.body as { loop: Loop; grants: ShipGrant[] };
