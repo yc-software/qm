@@ -40,7 +40,7 @@ group, id, label, detail, and `off` as a fifth field when the row starts uncheck
 
 - `agents`: coding-agent memory, commands, rules and past sessions, by name and count, unopened.
   Past sessions carry their size and are `off`; a set too large to copy in one call is not
-  offered, and stderr names it.
+  offered: stderr names it with its size, and you say so in your reply.
 - `skills`: a skill in several tools is one row, and a pack of skills (linked from one
   checkout, or five or more sharing a name prefix) is one `pack:` row.
 - `repos`: one row per project, copies and worktrees counted, with the first prose line of
