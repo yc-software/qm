@@ -9,6 +9,7 @@ import { CONFIG_DEFAULTS } from "../../config.ts";
 import { NeedsApproval, CommandDenied } from "../../tools/primitives.ts";
 import { errMessage, swallow } from "../../util/errors.ts";
 import { withAbort } from "../../util/async.ts";
+import { sizeOf, type SizedBackend } from "../../sandbox/sandbox.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { SANDBOX_CAPABILITY_TTL_MS } from "../../auth/capability-token.ts";
 import { text, type ToolKit } from "./kit.ts";
@@ -202,7 +203,24 @@ export function computerTools(kit: ToolKit) {
   });
 
   const sandboxActions = ["status", "restart", "list", "create", ...(opts?.botActor ? [] : ["set_default"]), "retire"];
-  const memorySizedBackends = opts?.memorySizedBackends ?? [];
+  const sizedBackends = opts?.sizedBackends ?? [];
+  const sizedWhere = (match: (sizing: SizedBackend) => boolean): string[] =>
+    sizedBackends.filter(match).map((backend) => backend.name);
+  const resizeRules = (
+    [
+      [
+        sizedWhere((b) => b.restartKeeps === "running"),
+        "restart resizes it live without rebooting, keeping disk and running processes",
+      ],
+      [sizedWhere((b) => b.restartKeeps === "disk"), "restart reboots it at the new size and keeps the disk"],
+      [sizedWhere((b) => b.restartKeeps === "home"), "restart resizes onto a fresh machine that keeps only $HOME"],
+      [sizedWhere((b) => !b.restartKeeps), "size is fixed when created"],
+    ] as const
+  )
+    .filter(([names]) => names.length)
+    .map(([names, rule]) => `${names.join(", ")}: ${rule}`)
+    .join("; ");
+  const cpuSizedBackends = sizedWhere((b) => !!b.cpus);
   const sandboxImages = opts?.sandboxImages ?? [];
   const sandboxManagement = defineTool({
     name: "sandbox",
@@ -222,12 +240,22 @@ export function computerTools(kit: ToolKit) {
           description: "create: true: the worn persona owns it (needs write on it).",
         }),
       ),
-      ...(memorySizedBackends.length
+      ...(sizedBackends.length
         ? {
             memory_gib: Type.Optional(
               Type.Integer({
                 minimum: 1,
-                description: `create/restart: GiB of memory; ${memorySizedBackends.join(", ")} only. Omit for the default size; restart keeps the computer's size.`,
+                description: `create/restart: GiB of memory. Omit to keep the computer's size. ${resizeRules}.`,
+              }),
+            ),
+          }
+        : {}),
+      ...(cpuSizedBackends.length
+        ? {
+            cpus: Type.Optional(
+              Type.Integer({
+                minimum: 1,
+                description: `create/restart: vCPUs; ${cpuSizedBackends.join(", ")} only, resized as for memory_gib.`,
               }),
             ),
           }
@@ -249,6 +277,8 @@ export function computerTools(kit: ToolKit) {
       const tc = ref.current;
       if (!tc) return text("[error] no active tool context");
       const memoryGib = (params as { memory_gib?: number }).memory_gib;
+      const cpus = (params as { cpus?: number }).cpus;
+      const size = sizeOf({ memoryGb: memoryGib, cpus });
       const image = (params as { image?: string }).image;
       await recordCall(callId, {
         tool: "sandbox",
@@ -258,6 +288,7 @@ export function computerTools(kit: ToolKit) {
         ...(params.backend ? { backend: params.backend } : {}),
         ...(params.name ? { name: params.name } : {}),
         ...(memoryGib !== undefined ? { memory_gib: memoryGib } : {}),
+        ...(cpus !== undefined ? { cpus } : {}),
         ...(image !== undefined ? { image } : {}),
       });
       try {
@@ -269,7 +300,7 @@ export function computerTools(kit: ToolKit) {
               backend: params.backend,
               name: params.name,
               sandboxId: params.sandbox_id,
-              ...(memoryGib !== undefined ? { memoryGb: memoryGib } : {}),
+              ...(size ? { size } : {}),
               ...(image !== undefined ? { image } : {}),
               ...(params.persona ? { persona: true } : {}),
             },
@@ -278,7 +309,7 @@ export function computerTools(kit: ToolKit) {
         }
         if (params.sandbox_id === null) throw new Error("null only clears a default");
         if (params.action === "restart") {
-          await tc.restartComputer(params.sandbox_id, memoryGib);
+          await tc.restartComputer(params.sandbox_id, size);
           return recordResult(
             callId,
             { tool: "sandbox", action: "restart", restarted: true },
@@ -631,9 +662,9 @@ export function computerTools(kit: ToolKit) {
 const operationFields: Record<string, Record<string, string[]>> = {
   sandbox: {
     status: ["sandbox_id"],
-    restart: ["sandbox_id", "memory_gib"],
+    restart: ["sandbox_id", "memory_gib", "cpus"],
     list: [],
-    create: ["backend", "name", "memory_gib", "image", "persona"],
+    create: ["backend", "name", "memory_gib", "cpus", "image", "persona"],
     set_default: ["sandbox_id"],
     retire: ["sandbox_id"],
   },

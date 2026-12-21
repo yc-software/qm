@@ -34,6 +34,7 @@ import {
 import type { LayerInstallFile } from "../deployment/load-layer.ts";
 import type {
   AgentComputerProfile,
+  ComputerSize,
   ComputerStatus,
   ExecResult,
   Sandbox,
@@ -321,6 +322,15 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
     appliedSize.set(name, memoryGb);
   }
 
+  async function rebootSprite(name: string): Promise<void> {
+    await attempt(`restart ${name}`, () => sprite(name).restart());
+    await retryOperation(() => execRaw(name, "true", GUEST_PROBE_TIMEOUT_SEC), "idempotent", {
+      attempts: Number.POSITIVE_INFINITY,
+      statusOf: () => undefined,
+      networkError: (e) => e instanceof Error && e.message.includes("(script not submitted)"),
+    });
+  }
+
   async function spriteExists(name: string): Promise<boolean> {
     try {
       await retrySpritesControl(() => client.getSprite(name));
@@ -465,6 +475,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
         const restore = homeRestoreFor(scope, homeSnapshots, stored?.hydrationPending, exists && pending);
         if (exists && (!pending || !restore)) {
           await applyResources(name);
+          if (pending && sizeByName.has(name)) await rebootSprite(name);
           if (pending) await initializationStore.delete(name);
           ensured.add(name);
           return { coldStart: !!pending };
@@ -478,6 +489,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
         try {
           await attempt(`create ${name}`, () => client.createSprite(name, { waitForCapacity: true }));
           await applyResources(name);
+          if (sizeByName.has(name)) await rebootSprite(name);
           const hydrated = restore ? await restore(name) : false;
           await initializationStore.delete(name);
           ensured.add(name);
@@ -506,7 +518,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
 
   const profile: AgentComputerProfile = {
     backend: "sprites",
-    sizesMemory: true,
+    sizing: { restartKeeps: "disk" },
     writablePersistence: "resident_disk",
     processSessions: true,
     egressEnforcement: opts.egressProxyUrl ? "domain" : "none",
@@ -582,7 +594,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
     async provision(scope, provOpts) {
       if (!provOpts?.scratch) {
         const name = nameFor(scope);
-        if (provOpts?.memoryGb) sizeByName.set(name, provOpts.memoryGb);
+        if (provOpts?.size?.memoryGb) sizeByName.set(name, provOpts.size.memoryGb);
         else sizeByName.delete(name);
       }
       return base.provision(scope, provOpts);
@@ -659,8 +671,9 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
       };
     },
 
-    async restartComputer(scopeId: string, memoryGb?: number): Promise<void> {
+    async restartComputer(scopeId: string, size?: ComputerSize): Promise<void> {
       const name = nameFor(scopeId);
+      const memoryGb = size?.memoryGb;
       return base.provisionQueue(`restart:${name}`, () =>
         withLifecycle(name, async () => {
           await requireInitialized(name);

@@ -782,6 +782,20 @@ test("Render reports a write that finishes during a restart instead of losing it
   assert.match(String(await writing), /was restarted or stopped while the command ran/);
 });
 
+test("Render creates a sized computer on the smallest plan that fits and moves it to a new plan on restart", async (t) => {
+  const { make, fake, scope } = setup(t);
+  const sandbox = make();
+  const handle = await sandbox.provision(scope, { size: { memoryGb: 3 } });
+  await sandbox.writeFile(handle, "keep.txt", "kept");
+  await sandbox.restartComputer!(scope, { cpus: 8, memoryGb: 12 });
+  await assert.rejects(sandbox.restartComputer!(scope, { memoryGb: 32 }), /no plan with any vCPU and 32 GiB/);
+  assert.deepEqual(fake.createdPlans.slice(-2), ["2c-4g", "8c-16g"]);
+  assert.equal(
+    await sandbox.readFile(await sandbox.provision(scope, { size: { cpus: 8, memoryGb: 12 } }), "keep.txt"),
+    "kept",
+  );
+});
+
 test("Render keeps a write that finishes before a restart takes its snapshot", async (t) => {
   const { make, fake, store, scope } = setup(t);
   const sandbox = make();

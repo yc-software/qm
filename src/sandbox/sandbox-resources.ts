@@ -26,7 +26,16 @@ import {
   type SandboxBackendName,
   type SandboxBackends,
 } from "./sandbox-routing.ts";
-import type { Sandbox, AgentComputerSpec, ProvisionOptions, ComputerStatus, EgressEnforcement } from "./sandbox.ts";
+import {
+  sizeOf,
+  type Sandbox,
+  type AgentComputerSpec,
+  type ProvisionOptions,
+  type ComputerSize,
+  type ComputerSizing,
+  type ComputerStatus,
+  type EgressEnforcement,
+} from "./sandbox.ts";
 import type { SandboxImages } from "./sandbox-settings.ts";
 import { JOB_COMPUTER_SCOPE_PREFIX } from "./home-snapshot.ts";
 import { claimThenBind } from "../tenants/claim.ts";
@@ -51,6 +60,7 @@ export interface SandboxResource {
   error?: string;
   jobOnly?: boolean;
   memoryGb?: number;
+  cpus?: number;
   image?: string;
   swarmId?: string;
   personUsed?: true;
@@ -73,7 +83,7 @@ interface SandboxProviderProfile {
   name: string;
   spec?: AgentComputerSpec;
   egressEnforcement?: EgressEnforcement;
-  sizesMemory?: boolean;
+  sizing?: ComputerSizing;
   images?: string[];
   actions: string[];
 }
@@ -98,7 +108,7 @@ export interface SandboxResources {
     name?: string,
     reservationId?: string,
     jobOnly?: boolean,
-    machine?: { memoryGb?: number; image?: string },
+    machine?: ComputerSize & { image?: string },
     swarmId?: string,
     personUsed?: boolean,
   ): Promise<SandboxResource>;
@@ -106,7 +116,7 @@ export interface SandboxResources {
   retireJobComputer(id: string, seenState: SandboxResource["state"]): Promise<void>;
   access(actorId: string, id: string): Promise<SandboxResource>;
   status(actorId: string, id: string): Promise<ComputerStatus>;
-  restart(actorId: string, id: string, memoryGb?: number): Promise<void>;
+  restart(actorId: string, id: string, size?: ComputerSize): Promise<void>;
   imageFor(backingScopeId: string): Promise<string | undefined>;
   ownerOf(backingScopeId: string): Promise<ScopeId>;
   creatorOf(backingScopeId: string): Promise<string | undefined>;
@@ -304,7 +314,7 @@ export function createSandboxResources(opts: {
         name,
         ...(backend.profile.spec ? { spec: backend.profile.spec } : {}),
         ...(backend.profile.egressEnforcement ? { egressEnforcement: backend.profile.egressEnforcement } : {}),
-        ...(backend.profile.sizesMemory ? { sizesMemory: true } : {}),
+        ...(backend.profile.sizing ? { sizing: backend.profile.sizing } : {}),
         ...(offered(name).length ? { images: offered(name) } : {}),
         actions: actionsFor(backend),
       }));
@@ -312,9 +322,24 @@ export function createSandboxResources(opts: {
   const refOn = (image: string, backend: string): string | undefined =>
     Object.entries(images[image] ?? {}).find(([name]) => name === backend)?.[1];
   const offered = (backend: string): string[] => Object.keys(images).filter((name) => refOn(name, backend));
-  const checkMemory = (backend: Sandbox, memoryGb: number | undefined): void => {
-    if (memoryGb === undefined) return;
-    if (!backend.profile.sizesMemory) throw new Error(`${backend.profile.backend} computers take no memory size`);
+  const sizers = (want: (sizing: ComputerSizing) => unknown): string =>
+    profiles()
+      .filter((profile) => profile.sizing && want(profile.sizing))
+      .map((profile) => profile.name)
+      .join(", ") || "none here";
+  const checkSize = (backend: Sandbox, size: ComputerSize | undefined, restart: boolean): void => {
+    if (!size) return;
+    const { backend: name, sizing } = backend.profile;
+    if (!sizing)
+      throw new Error(`${name} computers come in one size; providers that take memory_gib: ${sizers(() => true)}`);
+    if (size.cpus && !sizing.cpus)
+      throw new Error(
+        `${name} computers take memory_gib but not cpus; providers that take cpus: ${sizers((s) => s.cpus)}`,
+      );
+    if (restart && !sizing.restartKeeps)
+      throw new Error(
+        `${name} sets a computer's size only when it is created: create a new ${name} computer at the size you need and move work over through git or Files; providers that resize on restart: ${sizers((s) => s.restartKeeps)}`,
+      );
   };
   const imageRef = ({ backend, image }: Pick<SandboxResource, "backend" | "image">): string | undefined => {
     if (image === undefined) return undefined;
@@ -432,18 +457,22 @@ export function createSandboxResources(opts: {
       if (!backend?.computerStatus) throw new Error(`sandbox status unavailable: ${record.backend}`);
       return use(id, () => backend.computerStatus!(record.backingScopeId));
     },
-    async restart(actorId, id, memoryGb) {
+    async restart(actorId, id, size) {
       await initialize();
       const record = await agentRecord(actorId, id);
       if (record.state === "retired") throw new Error("sandbox has been retired");
       const backend = provider(record.backend);
-      if (!backend?.restartComputer) throw new Error(`sandbox restart unavailable: ${record.backend}`);
-      checkMemory(backend, memoryGb);
+      if (!backend) throw new Error(`sandbox restart unavailable: ${record.backend}`);
+      checkSize(backend, size, true);
+      const resizeLive = size && backend.resizeComputer;
+      if (!resizeLive && !backend.restartComputer) throw new Error(`sandbox restart unavailable: ${record.backend}`);
+      const resized = size ? sizeOf({ ...record, ...size }) : sizeOf(record);
       await use(
         id,
         async () => {
-          await backend.restartComputer!(record.backingScopeId, memoryGb ?? record.memoryGb);
-          if (memoryGb !== undefined) await opts.records.update(id, (current) => ({ ...current, memoryGb }));
+          if (resizeLive && resized) await resizeLive(record.backingScopeId, resized);
+          else await backend.restartComputer!(record.backingScopeId, resized);
+          if (size) await opts.records.update(id, (current) => ({ ...current, ...size }));
         },
         "exclusive",
       );
@@ -485,8 +514,9 @@ export function createSandboxResources(opts: {
       const actsAsCreator = sandbox.profile.actsAsCreator === true;
       if (actsAsCreator && (!attestableAudience(actorId, scopeId) || jobOnly || swarmId))
         throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
-      const { memoryGb, image } = machine ?? {};
-      checkMemory(sandbox, memoryGb);
+      const { image, ...requested } = machine ?? {};
+      const size = sizeOf(requested);
+      checkSize(sandbox, size, false);
       imageRef({ backend, image });
       if (jobOnly && !sandbox.destroyScope)
         throw new Error(
@@ -505,7 +535,7 @@ export function createSandboxResources(opts: {
         legacy: false,
         state: "provisioning",
         ...(jobOnly ? { jobOnly } : {}),
-        ...(memoryGb ? { memoryGb } : {}),
+        ...size,
         ...(image ? { image } : {}),
         ...(swarmId ? { swarmId } : {}),
         ...(personUsed ? { personUsed } : {}),
@@ -534,7 +564,7 @@ export function createSandboxResources(opts: {
         try {
           await sandbox.provision(record.backingScopeId, {
             ...(await opts.provisionOptions?.(scopeId)),
-            ...(memoryGb ? { memoryGb } : {}),
+            ...(size ? { size } : {}),
           });
           return (await opts.records.update(id, (current) => ({
             ...current,

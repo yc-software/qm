@@ -226,19 +226,21 @@ test("with a home backup store, teardown backs up the home and takes no checkpoi
   assert.equal(fake.pauseCalls().length, 1);
 });
 
-test("with a home backup store, restart backs up the home and replaces the session", async () => {
+test("with a home backup store, restart backs up the home and replaces the session at the new size", async () => {
   const store: DurableMap<StoredManagedAgentsSandbox> = testMap<StoredManagedAgentsSandbox>();
   sandbox = make({ store });
-  const h = await sandbox.provision(scope);
+  const h = await sandbox.provision(scope, { size: { memoryGb: 2 } });
+  assert.equal(fake.current(scopeName())?.sizeSlug, "mars-2vcpu-2gb");
   await sandbox.run(h, "echo before > ~/kept.txt");
   await sandbox.teardown(h, { keepWarm: true });
   await sandbox.run(h, "echo after > ~/kept.txt");
   const before = await store.get(scope);
-  await sandbox.restartComputer!(scope);
+  await sandbox.restartComputer!(scope, { memoryGb: 6 });
   assert.equal(fake.rollbackCalls().length, 0);
   assert.equal((await store.get(scope))?.checkpointId, undefined);
-  const again = await sandbox.provision(scope);
+  const again = await sandbox.provision(scope, { size: { memoryGb: 6 } });
   assert.equal(fake.createdCount(scopeName()), 2);
+  assert.equal(fake.current(scopeName())?.sizeSlug, "mars-4vcpu-8gb");
   assert.notEqual((await store.get(scope))?.sessionId, before?.sessionId);
   assert.equal(again.coldStart, false);
   assert.equal((await sandbox.run(again, "cat ~/kept.txt")).stdout.trim(), "after");

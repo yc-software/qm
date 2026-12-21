@@ -21,7 +21,7 @@ import {
   type LegacyRoute,
   type SandboxResourceUpgradeMarker,
 } from "../src/sandbox/sandbox-resource-upgrade.ts";
-import type { Sandbox } from "../src/sandbox/sandbox.ts";
+import type { ComputerSize, ComputerSizing, Sandbox } from "../src/sandbox/sandbox.ts";
 import { createPostgresProcessRegistry } from "../src/processes/process-registry.ts";
 import { testAdvisoryLock, testCountedAdvisoryLock, testDatabaseUrl, testMap } from "./support/test-database.ts";
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
@@ -276,20 +276,20 @@ test("a person's use of a computer outlasts a failed first boot and a retry it r
   assert.equal((await resources.create("alice", "channel:team", "local", "computer", "c2")).personUsed, true);
 });
 
-const sizedBackend = (sizes: Array<number | undefined>) => (backend: Sandbox) => {
-  backend.profile.sizesMemory = true;
+const sizedBackend = (sizes: Array<ComputerSize | undefined>) => (backend: Sandbox) => {
+  backend.profile.sizing = { cpus: true, restartKeeps: "disk" };
   const provision = backend.provision.bind(backend);
   backend.provision = async (id, opts) => {
-    sizes.push(opts?.memoryGb);
+    sizes.push(opts?.size);
     return provision(id, opts);
   };
-  backend.restartComputer = async (_scopeId, memoryGb) => {
-    sizes.push(memoryGb);
+  backend.restartComputer = async (_scopeId, size) => {
+    sizes.push(size);
   };
 };
 
 test("a computer's memory size is stored and reaches every later provision and restart", async () => {
-  const sizes: Array<number | undefined> = [];
+  const sizes: Array<ComputerSize | undefined> = [];
   const { resources, router } = fixture(sizedBackend(sizes));
   const computer = await resources.create("alice", "personal:alice", "local", "big", undefined, undefined, {
     memoryGb: 6,
@@ -297,18 +297,39 @@ test("a computer's memory size is stored and reaches every later provision and r
   await resources.setDefault("alice", "personal:alice", computer.id);
   await router.provision("personal:alice");
   await router.restartComputer!("personal:alice");
-  await resources.restart("alice", computer.id, 8);
+  await resources.restart("alice", computer.id, { cpus: 4 });
   await router.provision("personal:alice");
   await resources.restart("alice", computer.id);
-  assert.deepEqual(sizes, [6, 6, 6, 8, 8, 8]);
+  const six = { memoryGb: 6 };
+  const bigger = { memoryGb: 6, cpus: 4 };
+  assert.deepEqual(sizes, [six, six, six, bigger, bigger, bigger]);
+});
+
+test("a sized restart on a live-resizing provider resizes without rebooting and records the new size", async () => {
+  const calls: string[] = [];
+  const { resources, records } = fixture((backend) => {
+    backend.profile.sizing = { cpus: true, restartKeeps: "running" };
+    backend.restartComputer = async () => void calls.push("reboot");
+    backend.resizeComputer = async (_scopeId, size) => void calls.push(`resize ${JSON.stringify(size)}`);
+  });
+  const computer = await resources.create("alice", "personal:alice", "local", "big");
+  await resources.restart("alice", computer.id, { memoryGb: 16 });
+  await resources.restart("alice", computer.id);
+  assert.deepEqual(calls, ['resize {"memoryGb":16}', "reboot"]);
+  assert.equal((await records.get(computer.id))?.memoryGb, 16);
 });
 
 test("a resize the backend refuses keeps the computer's old size", async () => {
   const sizes: Array<number | undefined> = [];
   const { resources, router } = fixture((backend) => {
-    sizedBackend(sizes)(backend);
-    backend.restartComputer = async (_scopeId, memoryGb) => {
-      sizes.push(memoryGb);
+    sizedBackend([])(backend);
+    const provision = backend.provision.bind(backend);
+    backend.provision = async (id, opts) => {
+      sizes.push(opts?.size?.memoryGb);
+      return provision(id, opts);
+    };
+    backend.restartComputer = async (_scopeId, size) => {
+      sizes.push(size?.memoryGb);
       throw new Error("memory must not exceed 1Ti");
     };
   });
@@ -316,7 +337,7 @@ test("a resize the backend refuses keeps the computer's old size", async () => {
     memoryGb: 6,
   });
   await resources.setDefault("alice", "personal:alice", computer.id);
-  await assert.rejects(resources.restart("alice", computer.id, 2000), /must not exceed 1Ti/);
+  await assert.rejects(resources.restart("alice", computer.id, { memoryGb: 2000 }), /must not exceed 1Ti/);
   await router.provision("personal:alice");
   assert.deepEqual(sizes, [6, 2000, 6]);
 });
@@ -350,18 +371,39 @@ test("a named image is stored on the computer, resolved for its provider, and re
   await assert.rejects(create("local", "nope"), /^Error: unknown image nope; configured images: toolchain, gpu$/);
 });
 
-test("a memory size is refused on a backend that takes none", async () => {
-  const { resources, records } = fixture();
+test("a size is refused where the backend cannot honor it, naming the providers that can", async () => {
+  const { options, backend, records } = fixture();
+  const sized = (name: string, sizing: ComputerSizing) => ({
+    ...backend,
+    profile: { ...backend.profile, backend: name, sizing },
+  });
+  const resources = createSandboxResources({
+    ...options,
+    backends: {
+      local: backend,
+      sprites: sized("sprites", { restartKeeps: "disk" }),
+      e2b: sized("e2b", { cpus: true }),
+    },
+  });
   await assert.rejects(
     resources.create("alice", "personal:alice", "local", "big", undefined, undefined, { memoryGb: 4 }),
-    /local computers take no memory size/,
+    /^Error: local computers come in one size; providers that take memory_gib: sprites, e2b$/,
+  );
+  await assert.rejects(
+    resources.create("alice", "personal:alice", "sprites", "big", undefined, undefined, { cpus: 4 }),
+    /^Error: sprites computers take memory_gib but not cpus; providers that take cpus: e2b$/,
+  );
+  const fixed = await resources.create("alice", "personal:alice", "e2b", "fixed", undefined, undefined, { cpus: 4 });
+  await assert.rejects(
+    resources.restart("alice", fixed.id, { memoryGb: 8 }),
+    /size only when it is created: .*; providers that resize on restart: sprites$/,
   );
   assert.equal(
     (await records.all()).some((record) => record.name === "big"),
     false,
   );
   const computer = await resources.create("alice", "personal:alice", "local");
-  await assert.rejects(resources.restart("alice", computer.id, 4), /local computers take no memory size/);
+  await assert.rejects(resources.restart("alice", computer.id, { memoryGb: 4 }), /local computers come in one size/);
   assert.equal((await records.get(computer.id))?.memoryGb, undefined);
 });
 

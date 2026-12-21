@@ -4,6 +4,7 @@ import { Check } from "typebox/value";
 import { createAgentTools, type ToolContextRef } from "../src/agent/agent-tools.ts";
 import { NeedsApproval, type ToolContext } from "../src/tools/primitives.ts";
 import { personalScope } from "../src/types.ts";
+import type { SizedBackend } from "../src/sandbox/sandbox.ts";
 import { type Emitted, call, fakeToolContext, sink, textOut } from "./support/agent-tools-fixtures.ts";
 
 function guestLoad(ioFull60: number, load1: number) {
@@ -217,15 +218,21 @@ test("an exec under io pressure carries a [pressure] warning; a calm one doesn't
   assert.doesNotMatch(calm.content[0]!.text!, /\[pressure\]/);
 });
 
-test("sandbox offers memory_gib only when a configured provider sizes memory, and names those providers", async () => {
-  const schema = (memorySizedBackends?: string[]) =>
+test("sandbox offers memory_gib and cpus only when a configured provider sizes them, and names those providers", async () => {
+  const schema = (sizedBackends?: SizedBackend[]) =>
     createAgentTools(
       { current: fakeToolContext(), emit: async () => undefined, scopeLabel: personalScope("U1") },
-      memorySizedBackends ? { memorySizedBackends } : {},
+      sizedBackends ? { sizedBackends } : {},
     ).find((t) => t.name === "sandbox")!.parameters as { properties: Record<string, { description?: string }> };
   assert.equal(schema().properties.memory_gib, undefined);
   assert.equal(schema([]).properties.memory_gib, undefined);
-  assert.match(schema(["porter", "modal"]).properties.memory_gib?.description ?? "", /porter, modal only/);
+  const memoryOnly = schema([{ name: "porter", restartKeeps: "home" }]).properties;
+  assert.match(memoryOnly.memory_gib?.description ?? "", /porter/);
+  assert.equal(memoryOnly.cpus, undefined);
+  assert.match(
+    schema([{ name: "porter" }, { name: "modal", cpus: true }]).properties.cpus?.description ?? "",
+    /modal only/,
+  );
 });
 
 test("sandbox memory_gib reaches create and restart only", async () => {
@@ -243,16 +250,19 @@ test("sandbox memory_gib reaches create and restart only", async () => {
   };
   const tools = createAgentTools(
     { current: tc, emit: async () => undefined, scopeLabel: personalScope("U1") },
-    { memorySizedBackends: ["porter"] },
+    { sizedBackends: [{ name: "porter", cpus: true }] },
   );
   const sandbox = tools.find((t) => t.name === "sandbox")!;
-  await call(sandbox, { action: "create", backend: "porter", name: "big", memory_gib: 6, purpose: "p" });
+  await call(sandbox, { action: "create", backend: "porter", name: "big", memory_gib: 6, cpus: 4, purpose: "p" });
   await call(sandbox, { action: "restart", sandbox_id: "box-a", memory_gib: 8, purpose: "p" });
   await call(sandbox, { action: "retire", sandbox_id: "box-a", memory_gib: 8, purpose: "p" });
   assert.deepEqual(operations, [
-    { action: "create", input: { backend: "porter", name: "big", sandboxId: undefined, memoryGb: 6 } },
+    {
+      action: "create",
+      input: { backend: "porter", name: "big", sandboxId: undefined, size: { memoryGb: 6, cpus: 4 } },
+    },
   ]);
-  assert.deepEqual(restarts, [["box-a", 8]]);
+  assert.deepEqual(restarts, [["box-a", { memoryGb: 8 }]]);
 });
 
 test("sandbox offers image only when images are configured and passes it to create", async () => {

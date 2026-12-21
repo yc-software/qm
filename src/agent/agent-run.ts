@@ -40,6 +40,7 @@ import { CONFIG_DEFAULTS, type Config } from "../config.ts";
 import { currentModelRequestContext } from "../model/request-context.ts";
 import type { ConversationTurn, StopScope } from "../types.ts";
 import type { Item } from "../sessions/items.ts";
+import type { SizedBackend } from "../sandbox/sandbox.ts";
 import type { LlmCallUsage } from "../sessions/session-store.ts";
 import { NonRetryableTurnError, ProviderTurnError } from "../core/turn-error.ts";
 import { TITLE_GENERATION_PROMPT, TITLE_MODEL_ID, sanitizeTitle, titleUserPrompt } from "./session-title-prompt.ts";
@@ -147,7 +148,7 @@ export interface AgentOptions {
   tempDirPrefix?: string;
   captureRequests?: boolean;
   controlTools?: boolean;
-  memorySizedBackends?: string[];
+  sizedBackends?: () => SizedBackend[];
   sandboxImages?: string[];
   turnWallClockMs?: number;
   execTimeoutMs?: number;
@@ -365,6 +366,7 @@ export function createAgent(opts?: AgentOptions): Agent {
   const defaultTurnWallClockMs = opts?.turnWallClockMs ?? CONFIG_DEFAULTS.turnWallClockSec * 1000;
   const signals = opts?.signals;
   function createTurnTools(ref: ToolContextRef, turn: AgentTurnInput): ToolDefinition[] {
+    const sizedBackends = opts?.sizedBackends?.() ?? [];
     return createAgentTools(ref, {
       sessionTools: Boolean(turn.tools.sessionSyscalls),
       delegateWork: turn.delegateWork === true,
@@ -382,7 +384,7 @@ export function createAgent(opts?: AgentOptions): Agent {
       ...(opts?.execTimeoutCeilingMs !== undefined ? { execTimeoutCeilingMs: opts.execTimeoutCeilingMs } : {}),
       ...(opts?.backgroundJobTtlMs !== undefined ? { backgroundJobTtlMs: opts.backgroundJobTtlMs } : {}),
       ...(opts?.backgroundJobTtlMaxMs !== undefined ? { backgroundJobTtlMaxMs: opts.backgroundJobTtlMaxMs } : {}),
-      ...(opts?.memorySizedBackends?.length ? { memorySizedBackends: opts.memorySizedBackends } : {}),
+      ...(sizedBackends.length ? { sizedBackends } : {}),
       ...(opts?.sandboxImages?.length ? { sandboxImages: opts.sandboxImages } : {}),
     });
   }

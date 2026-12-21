@@ -11,7 +11,7 @@ import {
   type BlobStagingOptions,
 } from "./exec-file-ops.ts";
 import { ephemeralCredLinkPaths, type CredentialPathSpec } from "../credentials/resident-paths.ts";
-import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
+import { sizeMb, visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import { execDetached } from "./exec-detached.ts";
 import { createExecSandboxBase, sandboxScopeName } from "./exec-sandbox-base.ts";
 import { createLayerToolInstaller } from "./layer-tool-install.ts";
@@ -27,6 +27,7 @@ import {
 import type { LayerInstallFile } from "../deployment/load-layer.ts";
 import type {
   AgentComputerProfile,
+  ComputerSize,
   ComputerStatus,
   ExecResult,
   Sandbox,
@@ -60,7 +61,13 @@ interface MachineInfo {
   ready?: boolean;
   error?: string | null;
   network?: MachineNetwork;
+  resources?: { cpus?: number; memoryMb?: number };
 }
+
+const RESIZE_REFUSALS: Record<number, string> = {
+  409: "smolmachines resizes only a started, stopped or paused machine whose node has room; retry once it settles, or create a new computer at this size",
+  422: "that size is over the smolmachines plan's per-machine limit",
+};
 
 interface MachineExecResponse {
   stdout: string;
@@ -113,7 +120,7 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
   const defaultTimeoutSec = opts.defaultTimeoutSec ?? 600;
   const snapshotIntervalMs = opts.snapshotIntervalMs ?? 0;
   const store = opts.store;
-  const sizeByName = new Map<string, number>();
+  const sizeByName = new Map<string, ComputerSize>();
   const advisoryLock = opts.advisoryLock;
   const lifecycleKey = (scope: string): string => `smolmachines-provision:${prefix}:${scope}`;
   const egressProxyHost = opts.egressProxyUrl ? new URL(opts.egressProxyUrl).hostname : undefined;
@@ -183,8 +190,7 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
     ephemeral: boolean,
     scope?: string,
   ): Promise<{ info: MachineInfo; created: boolean }> {
-    const memoryGb = ephemeral ? undefined : sizeByName.get(name);
-    const sized = { ...resources, ...(memoryGb ? { memoryMb: memoryGb * 1024 } : {}) };
+    const sized = { ...resources, ...sizeMb((!ephemeral && sizeByName.get(name)) || {}) };
     const res = await api("POST", "/v1/machines", {
       name,
       source: { type: "image", reference: (scope && (await opts.imageFor?.(scope))) || image },
@@ -475,7 +481,7 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
   const idleNote = opts.autoStopSec ? `; stops after ${opts.autoStopSec}s idle and restarts on the next command` : "";
   const profile: AgentComputerProfile = {
     backend: "smolmachines",
-    sizesMemory: true,
+    sizing: { cpus: true, restartKeeps: "running" },
     writablePersistence: "resident_disk",
     processSessions: true,
     egressEnforcement: egressProxyHost ? "domain" : "none",
@@ -544,7 +550,7 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
     provision(scope, provOpts) {
       if (!provOpts?.scratch) {
         const name = sandboxScopeName(prefix, scope);
-        if (provOpts?.memoryGb) sizeByName.set(name, provOpts.memoryGb);
+        if (provOpts?.size) sizeByName.set(name, provOpts.size);
         else sizeByName.delete(name);
       }
       return base.provision(scope, provOpts);
@@ -609,6 +615,30 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
         guestResponsive,
         ...(probeError ? { probeError } : {}),
       };
+    },
+
+    async resizeComputer(scopeId: string, size: ComputerSize): Promise<void> {
+      const name = sandboxScopeName(prefix, scopeId);
+      const wanted = sizeMb(size);
+      await base.provisionQueue(scopeId, () =>
+        advisoryLock.withLock(lifecycleKey(scopeId), async () => {
+          const machine = await findMachine(name);
+          if (!machine) return;
+          const res = await api("POST", `${machinePath(machine.id)}/resize`, wanted);
+          if (!res.ok) {
+            const refusal = RESIZE_REFUSALS[res.status];
+            throw new Error(`smolmachines resize ${name}: ${await httpFailure(res)}${refusal ? `; ${refusal}` : ""}`);
+          }
+          const applied = ((await res.json()) as MachineInfo).resources ?? {};
+          if (
+            applied.cpus !== (wanted.cpus ?? applied.cpus) ||
+            applied.memoryMb !== (wanted.memoryMb ?? applied.memoryMb)
+          )
+            throw new Error(
+              `smolmachines resize ${name}: asked for ${JSON.stringify(wanted)} but the machine reports ${JSON.stringify(applied)}`,
+            );
+        }),
+      );
     },
 
     async destroyScope(scopeId: string): Promise<void> {
