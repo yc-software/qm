@@ -36,7 +36,9 @@ const REPAIR_INTERVAL_MS = 60_000;
 
 type FireResult = { authzFailed: boolean; inFlight?: boolean; advanced?: boolean };
 
-export type ScriptTrialCron = Pick<Cron, "owner" | "ownerScopeId" | "botActor">;
+export type ScriptTrialCron = Pick<Cron, "owner" | "ownerScopeId" | "botActor" | "sessionRef" | "sharedFrom">;
+export type CronOriginTarget = Pick<Cron, "owner" | "ownerScopeId" | "sessionRef" | "sharedFrom"> &
+  Partial<Pick<Cron, "id" | "message">>;
 
 type RunNowResult =
   | { started: true; fireKey: string; settled: Promise<void> }
@@ -91,7 +93,7 @@ export interface SchedulerDeps {
   jobQueue?: CronJobQueue;
   personas?: TriggerDeps["personas"];
   sessions?: NonNullable<TriggerDeps["sessions"]>;
-  cronOrigin?: (cron: Cron) => Promise<CronOrigin>;
+  cronOrigin?: (cron: CronOriginTarget) => Promise<CronOrigin>;
   resolveRecipient?: TriggerDeps["resolveRecipient"];
   skipFire?: (cron: Cron) => Promise<string | undefined>;
   notebookOnlyMemory?: (cron: Cron) => Promise<boolean>;
@@ -673,6 +675,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       }
     },
     async trialScript(cron, script) {
+      const { personaId } = (await deps.cronOrigin?.(cron)) ?? {};
       let result: TurnResult | undefined;
       const outcome = await runTrigger(
         { ...triggerDeps, run: async (req) => (result = await deps.run(req)) },
@@ -681,6 +684,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           input: script.command,
           fireKey: `cron:trial-${randomUUID()}`,
           surface: "cron",
+          ...(personaId ? { personaId } : {}),
           cronScript: script,
           cronScriptTrial: true,
         },
