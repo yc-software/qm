@@ -378,6 +378,10 @@ test("clearing quarantine raises an approval card and the approved clearance is 
   const created = await call(deps, "POST", "/v1/loops", CREATE);
   const id = (created.body as { loop: Loop }).loop.id;
   await call(deps, "PATCH", `/v1/loops/${id}`, { state: "quarantined" }, "josh", "capability", unsigned);
+  for (const state of ["paused", "archived"]) {
+    const stopped = await call(deps, "PATCH", `/v1/loops/${id}`, { state }, "ada", "source", { isAdmin: true });
+    assert.equal(stopped.status, 409);
+  }
   cardRaised(await call(deps, "PATCH", `/v1/loops/${id}`, { state: "enabled" }, "josh", "capability", unsigned));
   assert.equal((await deps.store.get(id))?.state, "quarantined");
   const cleared = await call(deps, "PATCH", `/v1/loops/${id}`, { state: "enabled" });
@@ -786,6 +790,7 @@ test("re-enabling an archived loop raises an approval card and applies once appr
   const loop = (created.body as { loop: Loop }).loop;
   const archived = await call(deps, "PATCH", `/v1/loops/${loop.id}`, { state: "archived" });
   assert.equal(archived.status, 200);
+  assert.equal((await call(deps, "PATCH", `/v1/loops/${loop.id}`, { state: "paused" })).status, 409);
   cardRaised(await call(deps, "PATCH", `/v1/loops/${loop.id}`, { state: "enabled" }, "josh", "capability", unsigned));
   assert.equal((await deps.store.get(loop.id))?.state, "archived");
   const revived = await call(deps, "PATCH", `/v1/loops/${loop.id}`, { state: "enabled" });

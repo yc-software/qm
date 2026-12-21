@@ -296,6 +296,10 @@ async function getLoop(ctx: ApiCtx): Promise<void> {
 
 const STATES = new Set<LoopState>(["enabled", "paused", "quarantined", "archived"]);
 
+function requiresReactivation(state: LoopState): boolean {
+  return state === "quarantined" || state === "archived";
+}
+
 async function patchLoop(ctx: ApiCtx): Promise<void> {
   const b = isObj(ctx.body) ? ctx.body : {};
   const stopping = Object.keys(b).length === 1 && (b.state === "paused" || b.state === "archived");
@@ -332,7 +336,9 @@ async function patchLoop(ctx: ApiCtx): Promise<void> {
         message: "state must be enabled|paused|quarantined|archived",
       });
     patch.state = b.state as LoopState;
-    if (patch.state === "enabled" && (loop.state === "quarantined" || loop.state === "archived")) {
+    if (requiresReactivation(loop.state) && patch.state !== loop.state) {
+      if (patch.state !== "enabled")
+        return sendJson(ctx.res, 409, { error: "conflict", message: `Loop is ${loop.state}.` });
       if (!(await requireSignOff(ctx, `Re-enable loop "${loop.name}"`))) return;
       if (loop.state === "quarantined") {
         patch.quarantineClearedBy = acting.actorId;
@@ -559,7 +565,7 @@ async function setAutopilot(ctx: ApiCtx): Promise<void> {
     return sendJson(ctx.res, 400, { error: "bad_request", message: "enabled must be a boolean" });
   if (b.enabled) {
     if (!(await requireSignOff(ctx, `Turn on autopilot for loop "${loop.name}"`))) return;
-    if (loop.state === "quarantined" || loop.state === "archived")
+    if (requiresReactivation(loop.state))
       return sendJson(ctx.res, 409, {
         error: "conflict",
         message: `cannot enable autopilot while loop is ${loop.state}`,
