@@ -1,6 +1,6 @@
 import type { ConnectorTokenSource } from "./sources/adapter.ts";
 import { conversationChanged, type IngressEntry } from "./ingress.ts";
-import { GmailApiError, gmailApi, gmailHeader, gmailProfile, type GmailMessage } from "../connectors/gmail-api.ts";
+import { gmailMessage, gmailApi, gmailHeader, gmailProfile } from "../connectors/gmail-api.ts";
 import {
   gmailHistory,
   gmailInbox,
@@ -38,13 +38,8 @@ export function createGmailPushClient(tokens: ConnectorTokenSource, config: Gmai
       const request = await client(owner);
       const profile = await gmailProfile(request, cursor.email);
       const importMessage = async ({ id }: { id: string }) => {
-        let message: GmailMessage;
-        try {
-          message = await request<GmailMessage>(`messages/${encodeURIComponent(id)}?format=metadata`);
-        } catch (error) {
-          if (error instanceof GmailApiError && error.status === 404) return;
-          throw error;
-        }
+        const message = await gmailMessage(request, id, "metadata");
+        if (!message) return;
         const sent = message.labelIds?.includes("SENT") === true;
         if (!sent && !message.labelIds?.includes("INBOX")) return;
         const header = (name: string) => gmailHeader(message.payload, name);

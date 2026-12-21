@@ -2,6 +2,7 @@ import { PgBoss, type ConstructorOptions } from "pg-boss";
 import pgBossPackage from "pg-boss/package.json" with { type: "json" };
 import { createPgPool, type PgPool } from "../persistence/pg-pool.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
+import type { ClaimedRow } from "../tenants/claim.ts";
 
 export interface CronFireJob {
   tenantId: string;
@@ -74,8 +75,8 @@ export function createPgBossCronQueue(
   databaseUrl: string,
   schema: string = "pgboss",
   fireConcurrency: number = 1,
-  periodic?: { name: string; cron: string; run?: () => Promise<void> },
-): CronJobQueue {
+  periodic?: { name: string; cron: string; run?: (target: ClaimedRow | null) => Promise<void> },
+): CronJobQueue & { enqueueCheck(target: ClaimedRow): Promise<void> } {
   let pg: PgPool | null = null;
   const boss = poolBoss(
     () => {
@@ -114,13 +115,16 @@ export function createPgBossCronQueue(
           await boss.start();
           initialized = true;
         }
+        const localConcurrency = Math.min(32, Math.max(1, Math.trunc(fireConcurrency)));
         if (periodic?.run) {
-          await boss.createQueue(periodic.name, { policy: "exclusive" });
-          await boss.schedule(periodic.name, periodic.cron);
-          await boss.work(periodic.name, periodic.run);
+          const { name, cron, run } = periodic;
+          await boss.createQueue(name, FIRE_QUEUE_OPTIONS);
+          await boss.schedule(name, cron, null, { group: { id: name } });
+          await boss.work<ClaimedRow | null>(name, { groupConcurrency: 1, localConcurrency }, async (jobs) => {
+            for (const job of jobs) await run(job.data);
+          });
         } else if (periodic) await boss.unschedule(periodic.name);
         await boss.createQueue(FIRE_QUEUE, FIRE_QUEUE_OPTIONS);
-        const localConcurrency = Math.min(32, Math.max(1, Math.trunc(fireConcurrency)));
         await boss.work<CronFireJob>(
           FIRE_QUEUE,
           { pollingIntervalSeconds: 1, batchSize: 1, localConcurrency },
@@ -141,6 +145,11 @@ export function createPgBossCronQueue(
       }
       started = true;
       lastErrorAt = 0;
+    },
+    async enqueueCheck(target) {
+      if (!started || !periodic?.run) throw new Error("Check worker unavailable");
+      const id = `${target.tenantId}:${target.id}`;
+      await boss.send(periodic.name, target, { singletonKey: id, group: { id } });
     },
     async enqueueFire(job) {
       if (!started) return;

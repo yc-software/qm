@@ -1,6 +1,6 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import type { Config } from "../config.ts";
-import { GmailApiError, type gmailApi } from "./gmail-api.ts";
+import { GmailApiError, type gmailApi, type GmailMessage as Message } from "./gmail-api.ts";
 
 export type GmailPushConfig = NonNullable<Config["gmailPubSub"]>;
 export type GmailRequest = ReturnType<typeof gmailApi>;
@@ -51,12 +51,6 @@ export async function registerGmailWatch(request: GmailRequest, topicName: strin
   const expiresAt = Number(watch.expiration);
   if (!Number.isFinite(expiresAt)) throw new Error("Gmail returned an invalid watch response");
   return { historyId: historyCursor(watch.historyId), expiresAt };
-}
-
-export interface Message {
-  id: string;
-  threadId: string;
-  labelIds?: string[];
 }
 
 export async function gmailInbox(request: GmailRequest, consume: (message: Message) => Promise<void>, since?: number) {

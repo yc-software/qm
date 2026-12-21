@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "./support/unbound-test.ts";
-import { composioUserId, composioUserIds } from "../src/connectors/composio.ts";
+import { composioUserId, composioUserIds } from "../src/api/routes/composio.ts";
 import { orgId } from "../src/config.ts";
 import { bindBootTenant } from "../src/tenants/boot.ts";
 import { withTenant } from "../src/tenants/context.ts";

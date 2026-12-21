@@ -49,7 +49,6 @@ import { modelDisplayName } from "../model/pi-models.ts";
 import type { ConversationEvent } from "../loops/sources/adapter.ts";
 import { slackConversationRef } from "../loops/sources/slack.ts";
 import { ambientTenant, type Tenant } from "../tenants/context.ts";
-import { slackWatchEvent } from "../connectors/watch-sources.ts";
 import type { createWatchers } from "../triggers/watchers.ts";
 import type { DeliveryLane, SlackDeliveryJobs } from "../slack/delivery-jobs.ts";
 
@@ -293,11 +292,7 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
     async ingestSurfaceEvents(events, { tenant, partial, ...self }) {
       if (!events.length) return;
       await deps.app.ingestSurfaceEvents(events, "slack", self);
-      if (partial) return;
-      for (const message of events) {
-        const watch = slackWatchEvent(message);
-        if (watch) await deps.watchers?.deliver(tenant, watch.route, watch.event);
-      }
+      if (!partial) for (const message of events) await deps.watchers?.deliver(tenant, message);
     },
 
     async privateContinuationSource(runId) {

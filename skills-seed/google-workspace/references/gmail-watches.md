@@ -1,9 +1,9 @@
 # Watch an inbox
 
-In the owner's private chat, check `GET /v1/watchers` and `GET /v1/watchers?accounts=gmail` on the self API. Reuse existing connections. If there are multiple matches or errors, confirm the intended account. If `gmail.configured` is false, tell the owner. Don't create a Loop or polling job.
+In the owner's private chat, `GET /v1/watchers` for current instructions, health and `gmail.configured`. If unavailable, explain why. Don't create a Loop or polling job.
 
-`POST /v1/watchers` with `{source:{kind:"gmail",email,accountId},tasks:["..."]}` listens to an existing feed. Confirm the feed covers this inbox. To have QM register and renew a watch, include the exact `gmail.topic` from GET as `source.topic`. The OAuth client must belong to the topic's project. Registration may replace another watch. Explain this before requesting approval.
+Reuse the listed direct Gmail credentials (`default` or `personal`) and the owner's Gmail accounts from `GET /v1/composio/connections` (follow `nextCursor`). Check the address with `gmail.py profile` using just the matching direct credential or `gmail.py --account ca_… profile` for that app ID. If unclear, ask which mailbox. Never substitute an account.
 
-One approved list per mailbox. Read the current list before changing it and preserve unrelated tasks. Posting the complete list replaces the instructions without restarting the feed. `POST /v1/watchers/:id/disable` disables it. Submit the full setup to resume from the saved cursor. To switch connections or feeds, disable first. All changes require approval.
+`POST /v1/watchers` with `{source:{kind:"gmail",email,accountId},instruction:"…"}` listens to an existing feed. Confirm it covers the inbox. Only include `source.topic` (exact `gmail.topic` from GET) for QM to register and renew. The OAuth client and topic must share a project. Explain that registration may replace a watch before requesting approval.
 
-Check `lastReceivedAt` for actual push. `lastCheckedAt` also covers reconciliation. Check `lastError` before reporting success.
+One instruction per mailbox. Preserve unrelated requests when editing. Post the same source with `instruction:null` to pause. Submit the full setup to resume from the saved checkpoint. Pause before switching a connection or feed. Changes require approval. Check `lastError` and `lastReceivedAt` before claiming push works. `lastCheckedAt` includes scheduled checks.

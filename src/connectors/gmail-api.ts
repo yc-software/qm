@@ -53,7 +53,16 @@ export async function gmailProfile(
   return { email, historyId: profile.historyId };
 }
 
-export type GmailAccess = string | ((url: string, body: unknown) => Promise<Response>);
+export async function gmailMessage(request: ReturnType<typeof gmailApi>, id: string, format: "minimal" | "metadata") {
+  try {
+    return await request<GmailMessage>(`messages/${encodeURIComponent(id)}?format=${format}`);
+  } catch (error) {
+    if (error instanceof GmailApiError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+type GmailAccess = string | ((url: string, body: unknown) => Promise<Response>);
 
 export function gmailApi(token: GmailAccess, fetchImpl: typeof fetch = fetch) {
   return async <T>(path: string, { body, timeoutMs = 20_000 }: { body?: unknown; timeoutMs?: number } = {}) => {

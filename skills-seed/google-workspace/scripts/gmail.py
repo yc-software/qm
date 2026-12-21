@@ -382,6 +382,7 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--account", help="app connection id (ca_...) when several Gmail connections match")
     sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("profile")
     s = sub.add_parser("search")
     s.add_argument("query")
     s.add_argument("--limit", type=lambda v: max(1, int(v)), default=10)
@@ -409,7 +410,9 @@ def main() -> None:
         p.error("--account requires an app connection id (ca_...)")
     ACCOUNT = a.account
 
-    if a.cmd == "search":
+    if a.cmd == "profile":
+        print(own_address())
+    elif a.cmd == "search":
         msgs, page = [], None
         while len(msgs) < a.limit:
             q = {"q": a.query, "maxResults": min(a.limit - len(msgs), 100),

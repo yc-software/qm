@@ -5,8 +5,7 @@ import { sendJson } from "../http.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { createExactSecretValueMasker } from "../../security/secret-masking.ts";
 import { errMessage, reportFailure } from "../../util/errors.ts";
-import { ACCOUNT_ID, composioUserId, request } from "../../connectors/composio.ts";
-import { credential, wakeComposioLink } from "./composio.ts";
+import { ACCOUNT_ID, composioUserId, credential, request, wakeComposioLink } from "./composio.ts";
 import { audit } from "./shared.ts";
 import type { ApiCtx, Route } from "./route.ts";
 

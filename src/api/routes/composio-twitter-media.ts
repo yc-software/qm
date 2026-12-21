@@ -1,11 +1,4 @@
-import {
-  ACCOUNT_ID,
-  composioUserIds,
-  activeOwnedAccount,
-  type OwnedAccount,
-  request,
-} from "../../connectors/composio.ts";
-import { credential } from "./composio.ts";
+import { ACCOUNT_ID, composioUserIds, credential, activeOwnedAccount, type OwnedAccount, request } from "./composio.ts";
 import { sendJson } from "../http.ts";
 import { sniffImageDimensions } from "../../core/image-downscale.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";

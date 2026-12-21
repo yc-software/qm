@@ -53,10 +53,8 @@ import { createSessionMailbox, type SessionMessage } from "./sessions/session-ma
 import type { TaskAckState } from "./slack/task-ack.ts";
 import { createLoopIngress, type LoopIngressService, type LoopIngress, type IngressDelivery } from "./loops/ingress.ts";
 import { createGmailPushClient } from "./loops/gmail-push.ts";
-import { gmailAccounts } from "./connectors/gmail-accounts.ts";
-import { ownerAppConnections } from "./connectors/app-proxy.ts";
 import { createWatchers, type Watcher } from "./triggers/watchers.ts";
-import { renewBefore, watchConnections } from "./connectors/watch-sources.ts";
+import { checkMinutes, inboxConnection } from "./connectors/watch-sources.ts";
 import { activePrincipal } from "./api/routes/shared.ts";
 import { createGatewayCatalog } from "./model/gateway-catalog.ts";
 import { createSuggestedActivityService, type SuggestedActivityProfile } from "./suggestions/activities.ts";
@@ -547,7 +545,6 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   connectionWake: ConnectionWake;
   loopIngress: LoopIngressService;
   watchers: ReturnType<typeof createWatchers>;
-  gmailAccounts: ReturnType<typeof gmailAccounts>;
   gmailPubSub?: Config["gmailPubSub"];
   budget: BudgetTracker | undefined;
   credentialUsage: CredentialUsageSink;
@@ -2595,26 +2592,22 @@ export function buildApp(
     deliveries,
     resume: (ask, grant) => askResolution(ask, grant),
   });
-  const mailboxes = gmailAccounts(keychain, ownerAppConnections({ keychain, identity, acl, serviceCreds, auditLog }));
-  const watchIntervalMinutes = 10;
+  const jobQueue = createPgBossCronQueue(databaseUrl, undefined, config.cronFireConcurrency, {
+    name: "watch-check",
+    cron: `*/${checkMinutes} * * * *`,
+    run: config.gmailPubSub && ((row): Promise<void> => admittedWork.run(() => watchers.run(row))),
+  });
   const watchers = createWatchers({
     workers: config.workers,
     store: artifactMap<Watcher>("watchers", ["route"]),
-    claimPage: (now, after) => {
-      const checkedBefore = (Math.floor(now / 60_000) + 1 - watchIntervalMinutes) * 60_000;
-      return claimRows(pgArtifactMap.pool, "claim_watchers", [
-        after?.tenantId,
-        after?.id,
-        config.workers,
-        checkedBefore,
-        renewBefore(now),
-      ]);
-    },
+    claim: (route, after) =>
+      claimRows(pgArtifactMap.pool, "claim_watchers", [route, after?.tenantId, after?.id, config.workers]),
+    enqueue: jobQueue.enqueueCheck,
     errors,
-    connect: watchConnections(directory, mailboxes, config.gmailPubSub),
+    directory,
+    inbox: inboxConnection({ keychain, identity, acl, serviceCreds, auditLog }, config.gmailPubSub),
     active: (owner) => activePrincipal({ identity }, owner),
     lock: advisoryLock,
-    work: admittedWork,
     app,
   });
   const slackCore = createSlackCoreClient({
@@ -2962,11 +2955,7 @@ export function buildApp(
     leaderLease,
     fireLoop: (loopId, fireKey, cronId, onClaimed) =>
       loopFire.fire(loopId, fireKey, cronId, onClaimed ? { onClaimed } : undefined),
-    jobQueue: createPgBossCronQueue(databaseUrl, undefined, config.cronFireConcurrency, {
-      name: "watch-reconcile",
-      cron: `*/${watchIntervalMinutes} * * * *`,
-      run: config.gmailPubSub && (() => admittedWork.run(watchers.maintain)),
-    }),
+    jobQueue,
     sweepAsks: async (now) => {
       if (!ingressMaintenance)
         ingressMaintenance = admittedWork
@@ -3403,7 +3392,6 @@ export function buildApp(
     teamsActivities: teamsInbound.handle,
     loopIngress,
     watchers,
-    gmailAccounts: mailboxes,
     gmailPubSub: config.gmailPubSub,
     credentialUsage,
     egressAudit,
