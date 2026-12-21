@@ -1473,7 +1473,8 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
     const request = (await built.sessions.listLlmRequests(session.id)).at(-1)!;
     const { system } = request.promptEnvelope as { system: string };
     const line = system.split("\n").find((row) => row.includes(`\`${handle}\``));
-    assert.ok(line?.includes("/v1/credentials/broker"));
+    assert.ok(line?.includes("broker-only"));
+    assert.equal(system.split("/v1/credentials/broker").length, 2);
     assert.ok(!line?.includes("env `GITHUB_TOKEN`") && !line?.includes("files in $HOME"));
     assert.equal(await broker("GET", "https://api.github.com/user", undefined, handle, token), 200);
   }

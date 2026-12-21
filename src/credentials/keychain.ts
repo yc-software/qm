@@ -1883,10 +1883,7 @@ function credentialLine(c: KeychainCredentialMeta, now: number, access?: GitAcce
           .join(" + ")}`
       : "files in $HOME";
   const git = personalGitRemote(c);
-  const use =
-    access === "broker"
-      ? "no local gh login or raw token; use AGENT_CREDENTIAL_TOKEN with /v1/credentials/broker (auto-pilot skill)"
-      : local;
+  const use = access === "broker" ? "broker-only" : local;
   return {
     label,
     expired,
@@ -2075,6 +2072,10 @@ export function renderKeychainManifest(
     "## Credentials",
     "Select handles in execute.credentials. Send tokens yourself (connectors as `Authorization: Bearer`); proxy handles via the use-shared-credential skill.",
   ];
+  if (execution.some((entry) => entry.gitAccess === "broker"))
+    lines.push(
+      "Broker-only GitHub: no local gh login or raw token; use AGENT_CREDENTIAL_TOKEN with /v1/credentials/broker (auto-pilot skill).",
+    );
   const manifestEntries: KeychainManifestEntry[] = [];
   const owners = [...groups.keys()].sort(
     (a, b) => Number(b === ORGANIZATION_OWNER_KEY) - Number(a === ORGANIZATION_OWNER_KEY) || a.localeCompare(b),
