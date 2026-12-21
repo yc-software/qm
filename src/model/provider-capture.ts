@@ -9,6 +9,7 @@ import {
 import { createParser, type EventSourceMessage } from "eventsource-parser";
 import { MAX_PROVIDER_ERROR_BODY_CHARS, truncateErrorText } from "@earendil-works/pi-ai/utils/error-body";
 import { isRecord } from "../agent/provider-payload.ts";
+import { errMessage, reportFailure } from "../util/errors.ts";
 
 export interface ProviderErrorInfo {
   status?: number;
@@ -105,12 +106,16 @@ export function captureProviderResponse<T extends CaptureOptions | undefined>(
   let servedTier: string | undefined;
   const baseFetch = options?.fetch;
   const fetch: typeof globalThis.fetch = async (input, init) => {
+    failure = undefined;
     const response = await (baseFetch ?? globalThis.fetch)(input, init);
     if (!response.ok) {
-      failure = errorInfo(response.status, parseBody(await response.clone().text()));
+      const body = await response
+        .clone()
+        .text()
+        .catch((error: unknown) => `unreadable error body: ${errMessage(error)}`);
+      failure = errorInfo(response.status, parseBody(body));
       return response;
     }
-    failure = undefined;
     if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) return response;
     return new Response(
       watchEventStream(response.body, (info) => (failure = info)),
@@ -119,7 +124,7 @@ export function captureProviderResponse<T extends CaptureOptions | undefined>(
   };
   const captured = {
     ...options,
-    fetch,
+    ...(api === "bedrock-converse-stream" ? {} : { fetch }),
     onPayload: async (payload: unknown, payloadModel: Model<Api>) => {
       try {
         return options?.onPayload ? await options.onPayload(payload, payloadModel) : undefined;
@@ -148,8 +153,9 @@ export function captureProviderResponse<T extends CaptureOptions | undefined>(
         if (failure) message.providerError = failure;
         out.push(event);
       }
-      out.end();
-    })();
+    })()
+      .catch((error: unknown) => reportFailure("pi: provider capture stream", error, api))
+      .finally(() => out.end());
     return out;
   };
   return { options: captured, annotate };

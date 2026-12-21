@@ -182,7 +182,10 @@ type ReplayUserMessage = Omit<UserMessage, "content"> & {
 };
 export type PiReplayMessage = ReplayUserMessage | AssistantMessage | ToolResultMessage;
 
-export type ReplayStep = Pick<AssistantMessage, "api" | "provider" | "model" | "stopReason"> & {
+export type ReplayStep = Pick<
+  AssistantMessage,
+  "api" | "provider" | "model" | "stopReason" | "providerThinkingLevel"
+> & {
   id: string;
   index?: number;
 };
@@ -377,6 +380,7 @@ export function reconstructMessagesFromHistory(
           api: step.api,
           provider: step.provider,
           model: step.model,
+          ...(step.providerThinkingLevel ? { providerThinkingLevel: step.providerThinkingLevel } : {}),
           timestamp: e.createdAt,
           stopReason: step.stopReason,
           usage: zeroUsage(),

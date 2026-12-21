@@ -1,4 +1,5 @@
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import { toToolDeclaration } from "@earendil-works/pi-ai/utils/transcript";
 import { legacyAssistant, type PiReplayMessage, type SeededMessage } from "./replay.ts";
 
 export function continuableContext<M extends { role?: unknown }>(messages: readonly M[]): M[] | null {
@@ -26,7 +27,9 @@ export function seedRawMessagesIntoSession(session: AgentSession, messages: read
     ...internals._baseSystemPromptOptions,
     selectedTools: session.getActiveToolNames(),
   });
-  for (const message of system ? [system, ...messages] : messages)
+  const tools = session.agent.state.tools.map(toToolDeclaration);
+  const opening = system && tools.length ? { ...system, toolsAdded: tools } : system;
+  for (const message of opening ? [opening, ...messages] : messages)
     session.sessionManager.appendMessage(message as Parameters<typeof session.sessionManager.appendMessage>[0]);
   session.refreshContext();
 }
