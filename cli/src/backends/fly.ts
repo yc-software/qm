@@ -87,7 +87,7 @@ function flyCoreMachineId(app: string): string {
     classifyFlyReachability(app, errMessage(error));
   }
   if (FLY_APP_NOT_FOUND.test(raw)) classifyFlyReachability(app, raw);
-  let parsed: { Machines?: Array<{ id?: string; ID?: string; state?: string }> };
+  let parsed: { Machines?: FlyMachine[] };
   try {
     parsed = JSON.parse(raw) as typeof parsed;
   } catch {
@@ -559,10 +559,14 @@ function flyOrgApps(flyOrg: string): Set<string> {
   );
 }
 
+function flyMachines(app: string): FlyMachine[] {
+  const machines = (JSON.parse(fly(["status", "-a", app, "--json"])) as { Machines?: unknown }).Machines;
+  return Array.isArray(machines) ? machines.filter((machine): machine is FlyMachine => !!machine) : [];
+}
+
 function appHasMachines(app: string): boolean {
   try {
-    const parsed = JSON.parse(fly(["status", "-a", app, "--json"])) as { Machines?: unknown[] };
-    return (parsed.Machines?.length ?? 0) > 0;
+    return flyMachines(app).length > 0;
   } catch {
     return false;
   }
@@ -711,9 +715,7 @@ function flyImageDetails(app: string): FlyImageDetail[] {
 }
 
 function currentImage(app: string): string {
-  const out = fly(["status", "-a", app, "--json"]);
-  const machine = (JSON.parse(out) as { Machines?: Array<{ id?: string; ID?: string; config?: { image?: string } }> })
-    .Machines?.[0];
+  const machine = flyMachines(app)[0];
   const image = machine?.config?.image;
   if (!image) throw new CliError(`no running machine/image found on ${app}`);
   if (/@sha256:[a-f0-9]{64}$/.test(image)) return image;
@@ -1009,35 +1011,25 @@ function runFlyDeploy(args: string[], cwd: string): Promise<void> {
   });
 }
 
-function unsetDisabledSecurityScreenToken(config: QmConfig, appPrefix: string): void {
-  if (config.securityScreen?.classifier === "proxy") return;
-  const app = `${appPrefix}-core`;
-  if (!secretNames(app)?.has("SECURITY_SCREEN_PROXY_TOKEN")) return;
-  fly(["secrets", "unset", "--stage", "-a", app, "SECURITY_SCREEN_PROXY_TOKEN"]);
-  note(`removed the disabled security screen token from ${app}`);
+function unsetSecrets(app: string, names: string[], message: string): void {
+  const existing = secretNames(app);
+  const present = names.filter((name) => existing?.has(name));
+  if (!present.length) return;
+  fly(["secrets", "unset", "--stage", "-a", app, ...present]);
+  note(`${message} ${app}`);
 }
 
-function unsetDisabledFlyPublisherToken(config: QmConfig, appPrefix: string): void {
-  if (config.env.core?.DEPLOY_PROVIDER === "fly") return;
-  const app = `${appPrefix}-core`;
-  if (!secretNames(app)?.has("FLY_DEPLOY_API_TOKEN")) return;
-  fly(["secrets", "unset", "--stage", "-a", app, "FLY_DEPLOY_API_TOKEN"]);
-  note(`removed the disabled Fly app publisher token from ${app}`);
-}
-
-function unsetCorelessPluginCoreSecrets(plugins: ResolvedPlugin[], appPrefix: string): string[] {
-  const changed: string[] = [];
-  for (const plugin of plugins) {
-    if (plugin.coreAccess !== false) continue;
-    const app = `${appPrefix}-${plugin.name}`;
-    const existing = secretNames(app);
-    const names = ["CORE_API_URL", "CORE_SIGNING_SECRET"].filter((name) => existing?.has(name));
-    if (!names.length) continue;
-    fly(["secrets", "unset", "--stage", "-a", app, ...names]);
-    changed.push(app);
-    note(`removed core access from ${app}`);
+function unsetDisabledSecrets(config: QmConfig, plugins: ResolvedPlugin[], appPrefix: string, core: boolean): void {
+  const coreApp = `${appPrefix}-core`;
+  if (core && config.securityScreen?.classifier !== "proxy") {
+    unsetSecrets(coreApp, ["SECURITY_SCREEN_PROXY_TOKEN"], "removed the disabled security screen token from");
   }
-  return changed;
+  if (core && config.env.core?.DEPLOY_PROVIDER !== "fly") {
+    unsetSecrets(coreApp, ["FLY_DEPLOY_API_TOKEN"], "removed the disabled Fly app publisher token from");
+  }
+  for (const plugin of plugins.filter((entry) => entry.coreAccess === false)) {
+    unsetSecrets(`${appPrefix}-${plugin.name}`, ["CORE_API_URL", "CORE_SIGNING_SECRET"], "removed core access from");
+  }
 }
 
 function onlyServices(config: QmConfig, allPlugins: ResolvedPlugin[], only: readonly string[]): ServiceName[] {
@@ -1176,11 +1168,7 @@ export async function flyUp(config: QmConfig, configDir: string, opts: FlyUpOpts
     if (missingAny) {
       die("\naborting `up`: set the missing secrets above first (use --stage, the deploy applies them)");
     }
-    if (services.includes("core")) {
-      unsetDisabledSecurityScreenToken(config, ctx.appPrefix);
-      unsetDisabledFlyPublisherToken(config, ctx.appPrefix);
-    }
-    unsetCorelessPluginCoreSecrets(plugins, ctx.appPrefix);
+    unsetDisabledSecrets(config, plugins, ctx.appPrefix, services.includes("core"));
 
     for (const service of services) await deployService(ctx, service, imageSource, timing);
     await deployPlugins(ctx, plugins, imageSource, timing);
@@ -1221,19 +1209,7 @@ function listRunningApps(
       markerFailure = errMessage(error);
     }
     try {
-      const parsed = JSON.parse(fly(["status", "-a", name, "--json"])) as { Machines?: unknown };
-      const machines = parsed.Machines;
-      const owned =
-        Array.isArray(machines) &&
-        machines.some((machine) => {
-          if (!machine || typeof machine !== "object") return false;
-          const config = (machine as { config?: unknown }).config;
-          if (!config || typeof config !== "object") return false;
-          const env = (config as { env?: unknown }).env;
-          return (
-            !!env && typeof env === "object" && (env as Record<string, unknown>)[FLY_DEPLOYMENT_ID_ENV] === expectedId
-          );
-        });
+      const owned = flyMachines(name).some((machine) => machine.config?.env?.[FLY_DEPLOYMENT_ID_ENV] === expectedId);
       return owned
         ? { owned: true }
         : {
@@ -1559,14 +1535,13 @@ export async function flyCheckLive(
       failures.push(`${app}: not present in configured Fly organization ${ctx.flyOrg}`);
       continue;
     }
-    let parsed: { Machines?: FlyMachine[] };
+    let machines: FlyMachine[];
     try {
-      parsed = JSON.parse(fly(["status", "-a", app, "--json"])) as typeof parsed;
+      machines = flyMachines(app);
     } catch (error) {
       failures.push(`${app}: ${errMessage(error)}`);
       continue;
     }
-    const machines = parsed.Machines ?? [];
     if (!machines.length) {
       failures.push(`${app}: no deployed machine`);
       continue;
@@ -1698,9 +1673,7 @@ export async function flySecretsPush(config: QmConfig, configDir: string, envFil
   for (const workload of runnableServices(config.services))
     ensureApp(`${prefix}-${workload}`, ctx.flyOrg, ctx.orgId, ctx.appPrefix);
   for (const plugin of pluginNames) ensureApp(`${prefix}-${plugin}`, ctx.flyOrg, ctx.orgId, ctx.appPrefix);
-  unsetDisabledSecurityScreenToken(config, prefix);
-  unsetDisabledFlyPublisherToken(config, prefix);
-  unsetCorelessPluginCoreSecrets(plugins, prefix);
+  unsetDisabledSecrets(config, plugins, prefix, true);
   const stagedApps = new Set<string>();
   for (const secret of operatorSecrets) {
     const supplied = deploymentSecretValue(secret.name, values.get(secret.name));
