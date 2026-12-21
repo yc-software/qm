@@ -388,6 +388,24 @@ test("activity is one row per user across every linked sign-in, counting only th
   assert.deepEqual(remaining?.days, [Math.floor(first.createdAt / 86_400_000)]);
 });
 
+const blockedQueries =
+  "SELECT pid FROM pg_locks JOIN pg_stat_activity USING (pid) WHERE datname = current_database() AND NOT granted";
+
+test("session cleanup doesn't hold the tenant count lock while deleting participants", async (t) => {
+  const sessions = createPostgresSessionStore(url);
+  const db = createPgPool(url).forTenant(ambientTenant());
+  const { id } = await sessions.getOrCreateByThread(`dm:${randomUUID()}`, "dm", scopeId("personal", "reader"));
+  await sessions.addParticipant(id, "reader");
+  const { deletion } = await db.transaction(async (client) => {
+    await client.query("SELECT 1 FROM participants WHERE session_id = $1 FOR UPDATE", [id]);
+    const deletion = sessions.deleteSession(id);
+    await t.waitFor(async () => assert.equal((await db.q(blockedQueries)).length, 1));
+    await client.query("SELECT 1 FROM session_counts FOR UPDATE NOWAIT");
+    return { deletion };
+  });
+  assert.equal(await deletion, true);
+});
+
 test("forks with authors in opposite order can update the same daily counts together", async (t) => {
   const sessions = createPostgresSessionStore(url);
   const db = createPgPool(url).forTenant(ambientTenant());
@@ -404,12 +422,7 @@ test("forks with authors in opposite order can update the same daily counts toge
       sessions.appendCopies({ sessionId: left.id }, items),
       sessions.appendCopies({ sessionId: right.id }, items.toReversed()),
     ]);
-    await t.waitFor(async () => {
-      const blocked = await db.q(
-        "SELECT pid FROM pg_locks JOIN pg_stat_activity USING (pid) WHERE datname = current_database() AND NOT granted",
-      );
-      assert.equal(blocked.length, 2);
-    });
+    await t.waitFor(async () => assert.equal((await db.q(blockedQueries)).length, 2));
     return { forks };
   });
   await forks;

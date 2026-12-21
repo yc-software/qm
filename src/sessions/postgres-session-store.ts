@@ -112,7 +112,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
 
   async function deleteSessions(
     sessionIds: readonly string[],
-    opts?: { scopeId?: ScopeId },
+    opts?: { scopeId?: ScopeId; emptyOnly?: boolean },
   ): Promise<{ outcome: "deleted" | "in_flight" | "not_found"; deleted: number }> {
     const sorted = [...new Set(sessionIds)].sort();
     if (!sorted.length) return { outcome: "not_found", deleted: 0 };
@@ -134,12 +134,13 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       const threadRefs = found.rows.map((r) => r.thread_ref);
       await lockThreadsRuns(client, tenantId, threadRefs);
       const busy = await client.query<{ busy: boolean }>(
-        "SELECT EXISTS (SELECT 1 FROM runs WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND status IN ('pending', 'running')) AS busy",
-        [tenantId, threadRefs],
+        `SELECT EXISTS (SELECT 1 FROM runs WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND status IN ('pending', 'running'))
+             OR EXISTS (SELECT 1 FROM items WHERE tenant_id = $1 AND session_id = ANY($3::text[])) AS busy`,
+        [tenantId, threadRefs, opts?.emptyOnly ? foundIds : []],
       );
       if (busy.rows[0]?.busy) return { outcome: "in_flight", deleted: 0 };
-      await client.query("DELETE FROM sessions WHERE tenant_id = $1 AND id = ANY($2::text[])", [tenantId, foundIds]);
       await purgeSessionRows(client, tenantId, foundIds, threadRefs);
+      await client.query("DELETE FROM sessions WHERE tenant_id = $1 AND id = ANY($2::text[])", [tenantId, foundIds]);
       return { outcome: "deleted", deleted: foundIds.length };
     });
   }
@@ -451,31 +452,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     },
 
     async deleteSessionIfEmpty(sessionId): Promise<boolean> {
-      return withPgTransaction(await pool(), async (client) => {
-        await lockSession(client, sessionId);
-        const found = await client.query<{ tenant_id: string; thread_ref: string }>(
-          `SELECT tenant_id, thread_ref FROM sessions WHERE tenant_id = ${TENANT} AND id = $1 FOR UPDATE`,
-          [sessionId],
-        );
-        if (!found.rows.length) return false;
-        const { tenant_id: tenantId, thread_ref: threadRef } = found.rows[0]!;
-        await lockThreadsRuns(client, tenantId, [threadRef]);
-        const gone = await client.query<{ id: string }>(
-          `DELETE FROM sessions
-            WHERE tenant_id = $1
-              AND id = $2
-              AND NOT EXISTS (SELECT 1 FROM items WHERE tenant_id = $1 AND session_id = $2)
-              AND NOT EXISTS (
-                SELECT 1 FROM runs
-                 WHERE tenant_id = $1 AND session_id = $3 AND status IN ('pending', 'running')
-              )
-           RETURNING id`,
-          [tenantId, sessionId, threadRef],
-        );
-        if (gone.rowCount === 0) return false;
-        await purgeSessionRows(client, tenantId, [sessionId], [threadRef]);
-        return true;
-      });
+      return (await deleteSessions([sessionId], { emptyOnly: true })).outcome === "deleted";
     },
 
     async descendantsOf(rootIds): Promise<SessionDescendant[]> {
