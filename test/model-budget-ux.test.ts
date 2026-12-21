@@ -58,30 +58,27 @@ test("cap hit in DM tailors copy for admin vs member, notifies admins once per d
     assert.doesNotMatch(extMsg, /qm\.example\.com/);
   }));
 
-test("cap hit after the workspace's own key also failed names the provider and why, and DMs admins with the fix link", () =>
+test("cap hit after the workspace's own key also failed names the provider and why, DMs every admin the fix link, and links nowhere in host chat", () =>
   withTenant(TEST_TENANT, async (tenant) => {
     const deliveries = createMemoryDeliveryStore();
+    const deps = { admin: fakeAdmin, deliveries, chatWebUrl: URL, ownModelProviders: async () => new Set(["openai"]) };
     const cause = {
       ownKeyFailure: { provider: "openai", code: "account" as const, message: "You exceeded your current quota." },
       supportUrl: "https://example.slack.com/archives/C1",
     };
-    const msg = await handleModelBudgetCap(
-      { admin: fakeAdmin, deliveries, chatWebUrl: URL, ownModelProviders: async () => new Set(["openai"]) },
-      tenant,
-      { kind: "dm" },
-      member,
-      false,
-      undefined,
-      cause,
-    );
-    assert.equal(
-      msg,
-      "This workspace's included model budget is used up, and its OpenAI API key is out of quota or credits. Pick another model, or check the OpenAI key.",
-    );
+    const inHostChat = (who: Principal) =>
+      handleModelBudgetCap(deps, tenant, { kind: "dm" }, who, false, undefined, { ...cause, hostChat: true });
+    const plain = "I've reached the usage limit for your team, so I can't reply right now.";
+    assert.equal(await inHostChat(admin1), plain);
     const dms = await deliveries.claimPending("principal", 60_000);
     assert.equal(dms.length, 3);
     assert.equal(
       dms[0]!.text,
       "This workspace's included model budget is used up, and its OpenAI API key is out of quota or credits. OpenAI said: You exceeded your current quota.\nFix or replace the key: https://qm.example.com/settings/onboarding Questions: https://example.slack.com/archives/C1",
+    );
+    assert.equal(await inHostChat(member), plain);
+    assert.equal(
+      await handleModelBudgetCap(deps, tenant, { kind: "dm" }, member, false, undefined, cause),
+      "This workspace's included model budget is used up, and its OpenAI API key is out of quota or credits. Pick another model, or check the OpenAI key.",
     );
   }));

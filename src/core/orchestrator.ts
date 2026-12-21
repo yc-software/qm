@@ -3390,6 +3390,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ? await handleModelBudgetCap(deps, tenant, conversation, actor, external, wornPersona, {
               ownKeyFailure: err.ownKeyFailure,
               supportUrl: branding.supportSlackUrl,
+              hostChat: (destinationSurface ?? effectiveSurface)?.capabilities.hostSignIn,
             })
           : turnFailureMessage(err);
         const setupCard = budget && ownWorkTurn && modelAccount === "company" ? "model_connect" : undefined;
