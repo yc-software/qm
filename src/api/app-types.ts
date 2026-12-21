@@ -762,8 +762,9 @@ export interface App {
   failDelivery(id: string, reason: string): Promise<Delivery | null>;
   ackDeliveryByKey(idempotencyKey: string): Promise<void>;
   setRunDeliveryState(runId: string, state: RunDeliveryState): Promise<boolean>;
-  upsertDirectory(members: DirectoryMember[], syncedAt?: number): Promise<boolean>;
+  upsertDirectory(tenant: Tenant, members: DirectoryMember[], syncedAt?: number): Promise<boolean>;
   upsertChannels(
+    tenant: Tenant,
     channels: DirectoryChannel[],
     channelMembers?: ChannelMembership[],
     syncedAt?: number,
@@ -772,6 +773,7 @@ export interface App {
     partial?: boolean,
   ): Promise<boolean>;
   upsertGroups(
+    tenant: Tenant,
     groupMembers: GroupMembership[],
     syncedAt?: number,
     groupIds?: string[],

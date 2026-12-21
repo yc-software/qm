@@ -522,19 +522,13 @@ test("passive capture pages past >100 deferred rooms, advances past failing room
     [testTenant.id, "a@example.com", "U05ALICE5", "Alice", "Alpha codename is Orion", 5000],
     [tenantB, "b@example.com", "U06BOB006", "Bob", "Beta codename is Polaris", 1000],
   ] as const) {
-    await withTenant(tid, async () => {
-      await storeMembers(
-        directory,
-        [{ principalId: principal, displayName: author, type: "internal", slackId }],
-        syncedAt,
-      );
-      await storeChannels(
-        directory,
-        [publicRoom("C_BAD", "bad"), publicRoom("C_SHARED", "shared")],
-        [channelPair("C_BAD", principal), channelPair("C_SHARED", principal)],
-        syncedAt,
-        ["C_BAD", "C_SHARED"],
-      );
+    await withTenant(tid, async (tenant) => {
+      const member = { principalId: principal, displayName: author, type: "internal" as const, slackId };
+      assert.equal(await directory.replace(tenant, [member], syncedAt), true);
+      const rooms = [publicRoom("C_BAD", "bad"), publicRoom("C_SHARED", "shared")];
+      const ids = rooms.map((room) => room.channelId);
+      const roster = ids.map((id) => channelPair(id, principal));
+      assert.equal(await directory.replaceChannels(tenant, rooms, roster, syncedAt, ids), true);
       await surfaceCache.ingest([
         msg("C_BAD", "200.1", "Poison batch", { authorId: slackId, authorName: author, createdAt: 100 }),
         msg("C_SHARED", "300.1", text, { authorId: slackId, authorName: author, createdAt: 100 }),
