@@ -989,11 +989,11 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
       const tReg = h.t(h.tenants[0]!);
       const regSc = ps("p-reg");
       await tReg.tx(`${dmSql([A])} INSERT INTO public.projects(id,json) VALUES ('p-reg','${projJ("p-reg", A, [A])}');`);
-      for (const [recall, capture] of [
-        [true, "off"],
-        [false, "explicit"],
-        [false, "all"],
-        [false, "off"],
+      for (const [recall, capture, refused] of [
+        [true, "off", true],
+        [false, "explicit", true],
+        [false, "all", true],
+        [false, "off", false],
       ] as const) {
         await tReg.kv("memory_registry", "org", {
           schema: 3,
@@ -1013,7 +1013,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
             },
           ],
         });
-        if (recall || capture !== "off") await mustRefuse(h, tReg, "p-reg", 1);
+        if (refused) await mustRefuse(h, tReg, "p-reg", 1);
       }
       await h.migrate();
       await tReg.assertSql(
