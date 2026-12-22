@@ -46,6 +46,8 @@ test("bot-first shows each bot's last reply, lists the main chat's work with the
     },
   });
   try {
+    const viewport = Object.assign(new env.dom.window.EventTarget(), { matches: false });
+    Object.defineProperty(window, "matchMedia", { value: () => viewport });
     const shell = await env.vite.ssrLoadModule("/src/shell.ts");
     const sidebar = await env.vite.ssrLoadModule("/src/sessions.ts");
     const { personasState } = await env.vite.ssrLoadModule("/src/shell-state.ts");
@@ -101,6 +103,11 @@ test("bot-first shows each bot's last reply, lists the main chat's work with the
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.equal(panel.hasAttribute("hidden"), false);
     assert.ok(panel.querySelector(".bot-main-chat.current"));
+    document.querySelector<HTMLButtonElement>('.sidebar-toggle[aria-label="Hide bots"]')!.click();
+    viewport.matches = true;
+    viewport.dispatchEvent(Object.assign(new env.dom.window.Event("change"), { matches: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(document.querySelector(".mobile-menu-btn")?.ariaLabel, "Show sidebar");
   } finally {
     await env.close();
   }
