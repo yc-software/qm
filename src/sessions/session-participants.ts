@@ -434,9 +434,10 @@ export function createSessionParticipants(
       const rows = only
         ? await forTenant(only.tenant).q(
             `SELECT id AS principal_id FROM unnest($2::text[]) ids(id)
-             WHERE EXISTS (SELECT FROM participants WHERE tenant_id = $1 AND principal_id = ids.id)
+             WHERE (SELECT true FROM participants WHERE tenant_id = $1 AND principal_id = ids.id LIMIT 1)
              UNION
              SELECT principal_id FROM participants WHERE tenant_id = $1 AND cardinality($3::text[]) > 0
+               AND strpos(principal_id, '@') > 0 AND principal_id <> lower(principal_id)
                AND lower(principal_id) = ANY($3)
              ORDER BY principal_id`,
             [only.tenant.id, only.ids, only.ids.filter((id) => id.includes("@"))],
