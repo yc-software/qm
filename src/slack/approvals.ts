@@ -7,6 +7,7 @@ import { personalSettingsUrl } from "../util/admin-links.ts";
 import { repliesOffSlack, turnFailureText } from "../surfaces/turn-flow.ts";
 import type { PendingApproval, TurnResult, WornPersona } from "../types.ts";
 import { slackSectionBlocks } from "./mrkdwn.ts";
+import { SLACK_TEXT_LIMIT } from "./delivery.ts";
 import { safeClip } from "./safe-cut.ts";
 import {
   approvalDecisionMessage,
@@ -23,7 +24,13 @@ import {
   uploadFailureNote,
   withOrigin,
 } from "./lib.ts";
-import { alwaysCovers, approvalReviewNotice, approvalReviewView, parseApprovalReviewAt } from "./approval-cards.ts";
+import {
+  approvalOffer,
+  approvalReviewNotice,
+  approvalReviewView,
+  parseApprovalReviewAt,
+  storedApprovalCalls,
+} from "./approval-cards.ts";
 import {
   APPROVAL_ACTION_IDS,
   APPROVAL_REQUESTER_ONLY,
@@ -45,6 +52,10 @@ import { applyAndLogReactions, cleanAgentReplyForSlack, updateSlackMessage } fro
 const RESULTS_RETURN = "Results will return to the original conversation.";
 const RESULTS_DELIVERED = "Results will be delivered to the destination.";
 const STALE_CARD = "This card was out of date. Review the request and choose again.";
+function withApprovalNotice(text: string, notice: string): string {
+  return notice && notice.length + 1 + text.length <= SLACK_TEXT_LIMIT ? `${notice}\n${text}` : text;
+}
+
 const CARD_NOT_READY = {
   busy: "This approval is being resolved right now — give it a moment.",
   unavailable: "I couldn't check on that approval just now — try the button again in a moment.",
@@ -169,7 +180,6 @@ export function createApprovals(deps: {
   interface ReadyCard {
     state: "ready";
     ctx: SlackApprovalContext;
-    own: PendingApproval;
     calls: PendingApproval[];
   }
   type Resolved = { state: "busy" | "unavailable" | "gone" | "foreign" } | ReadyCard;
@@ -179,12 +189,13 @@ export function createApprovals(deps: {
     cardId: string,
     clickerId: string,
     at: { channel: string; threadTs?: string },
-    fromMemory: boolean,
+    declineShown?: string,
   ): Promise<Resolved> {
     if (pendingSlackApprovals.busy(cardId)) return { state: "busy" };
     let ctx = pendingSlackApprovals.get(cardId);
     const fetched = at.channel ? await fetchStoredApproval(cardId) : ({ state: "unavailable" } as const);
-    if (fetched.state === "unavailable" && !(ctx && fromMemory)) return { state: "unavailable" };
+    if (fetched.state === "unavailable" && (!ctx || declineShown !== approvalsShown([{ requestId: cardId, ...ctx }])))
+      return { state: "unavailable" };
     if (fetched.state === "gone") {
       pendingSlackApprovals.settle(cardId);
       return { state: "gone" };
@@ -205,9 +216,8 @@ export function createApprovals(deps: {
       (ctx.recovered === true &&
         samePerson((await directory.classifyActor(client, clickerId)).externalId, ctx.requesterId));
     if (!requesterMatches) return { state: "foreign" };
-    const own: PendingApproval = { requestId: cardId, ...ctx };
-    const batch = fetched.state === "found" ? fetched.stored.batch : undefined;
-    return { state: "ready", ctx, own, calls: batch && batch.length > 1 ? batch : [own] };
+    const calls = storedApprovalCalls({ ...(fetched.state === "found" ? fetched.stored : ctx), requestId: cardId });
+    return { state: "ready", ctx, calls };
   }
 
   interface PostedCard {
@@ -218,11 +228,11 @@ export function createApprovals(deps: {
     messageBlocks: Array<Record<string, unknown>>;
   }
 
-  async function redrawCard(posted: PostedCard, calls: readonly PendingApproval[]): Promise<void> {
+  async function redrawCard(posted: PostedCard, calls: readonly PendingApproval[], notice = STALE_CARD): Promise<void> {
     const { client, cardId, channel, messageTs, messageBlocks } = posted;
     const card = approvalMessage(calls, cardId);
-    const blocks = withOrigin([...slackSectionBlocks(STALE_CARD), ...card.blocks], messageBlocks);
-    await updateSlackMessage(client, channel, messageTs, `${STALE_CARD}\n${card.text}`, blocks).catch(
+    const blocks = withOrigin(notice ? [...slackSectionBlocks(notice), ...card.blocks] : card.blocks, messageBlocks);
+    await updateSlackMessage(client, channel, messageTs, withApprovalNotice(card.text, notice), blocks).catch(
       swallowAs("slack: redraw approval card", undefined),
     );
   }
@@ -267,10 +277,10 @@ export function createApprovals(deps: {
       messageBlocks: click.messageBlocks,
     };
     const resolved = await byApproval(at.card, async () => {
-      const now = await resolveCard(client, at.card, click.clickerId, at, false);
+      const now = await resolveCard(client, at.card, click.clickerId, at);
       if (!card) return now;
       if (now.state === "gone") await deleteInactiveCard(posted);
-      const stale = now.state === "ready" && card.shown !== approvalsShown(now.calls.map((c) => c.requestId));
+      const stale = now.state === "ready" && card.shown !== approvalsShown(now.calls);
       if (stale) await redrawCard(posted, now.calls);
       return now;
     });
@@ -295,28 +305,34 @@ export function createApprovals(deps: {
     const posted = { client, cardId, channel, messageTs, messageBlocks };
     const pressed = approvalDecision(decide.actionId);
     const clicked = pressed === "session" ? null : pressed;
-    const showsItself = shown === approvalsShown([cardId]);
     const turn = await byApproval(
       cardId,
       async (): Promise<{ say: string } | (ReadyCard & { displayed: PendingApproval[] }) | null> => {
         const at = { channel, ...(messageThreadTs ? { threadTs: messageThreadTs } : {}) };
-        const resolved = await resolveCard(client, cardId, clickerId, at, showsItself);
+        const resolved = await resolveCard(client, cardId, clickerId, at, clicked === "deny" ? shown : undefined);
         if (resolved.state === "gone") await deleteInactiveCard(posted);
         if (resolved.state === "gone") return null;
         if (resolved.state !== "ready") return { say: CARD_NOT_READY[resolved.state] };
         const displayed = resolved.calls;
-        const stale = shown !== approvalsShown(displayed.map((call) => call.requestId));
-        const outdated = !clicked || (clicked !== "deny" && stale);
-        const unoffered = clicked === "always" && !alwaysCovers(displayed);
-        if (outdated || unoffered) await redrawCard(posted, resolved.calls);
-        if (outdated || unoffered) return null;
+        if (clicked !== "deny") {
+          if (!clicked || shown !== approvalsShown(displayed)) {
+            await redrawCard(posted, displayed);
+            return null;
+          }
+          const { refusal, always } = approvalOffer(displayed);
+          if (refusal || (clicked === "always" && !always)) {
+            const notice = refusal ? "" : "Always allow is unavailable for this request.";
+            await redrawCard(posted, displayed, notice);
+            return null;
+          }
+        }
         return pendingSlackApprovals.begin(cardId).state === "ready" ? { ...resolved, displayed } : null;
       },
     );
     if (!turn || !clicked) return;
     if ("say" in turn) return tellClicker(client, channel, clickerId, turn.say);
 
-    const { ctx, own, displayed } = turn;
+    const { ctx, displayed } = turn;
     const requestIds = displayed.map((call) => call.requestId);
     const [first = cardId, ...also] = requestIds;
     const approval = {
@@ -347,7 +363,7 @@ export function createApprovals(deps: {
       const now = await fetchStoredApproval(cardId);
       if (now.state === "gone") return null;
       if (now.state === "unavailable") return displayed;
-      return now.stored.batch && now.stored.batch.length > 1 ? now.stored.batch : [own];
+      return storedApprovalCalls({ ...now.stored, requestId: cardId });
     };
     const reopen = async (
       text: string,
@@ -356,9 +372,10 @@ export function createApprovals(deps: {
       modes?: PendingApproval["grantModes"],
     ): Promise<boolean> => {
       const calls = modes ? left.map((call) => ({ ...call, grantModes: modes })) : left;
+      const card = approvalMessage(calls, cardId);
       const shownAgain = await draw({
-        text,
-        blocks: [...slackSectionBlocks(lead), ...approvalMessage(calls, cardId).blocks],
+        text: withApprovalNotice(card.text, text),
+        blocks: [...slackSectionBlocks(lead), ...card.blocks],
       })
         .then(() => true)
         .catch(swallowAs("slack: update approval message", false));
