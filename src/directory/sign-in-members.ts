@@ -19,14 +19,11 @@ export interface SignInMemberSources {
 type MemberSelection = { tenant: Tenant; ids: readonly string[] };
 
 export async function mergedDirectoryMembers(
-  src: SignInMemberSources & { directory: Pick<DirectoryStore, "list" | "getMany"> },
+  src: SignInMemberSources & { directory: Pick<DirectoryStore, "list"> },
   only?: MemberSelection,
 ): Promise<DirectoryMember[]> {
   const ids = only && [...new Set(only.ids.flatMap((id) => [...rosterIds(id), knownUserId(id) ?? id]))];
-  const [stored, roster] = await Promise.all([
-    ids ? src.directory.getMany(ids).then((matches) => [...matches.values()]) : src.directory.list(),
-    only ? undefined : signInMembers(src),
-  ]);
+  const [stored, roster] = await Promise.all([src.directory.list(ids), only ? undefined : signInMembers(src)]);
   const seen = new Set(stored.map((member) => personKey(member.principalId)));
   const missing = ids?.filter((id) => !seen.has(personKey(id)));
   const extra =

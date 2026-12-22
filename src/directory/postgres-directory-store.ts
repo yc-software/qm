@@ -503,7 +503,12 @@ export function createPostgresDirectoryStore(connectionString: string): Director
 
     memberRecallRooms: createMemberRecallRooms({ pg, orgId }),
 
-    async list() {
+    async list(principalIds) {
+      if (principalIds) {
+        if (!principalIds.length) return [];
+        const matches = await membersMatching(principalIds);
+        return matches.sort((a, b) => Number(a.principalId > b.principalId) - Number(a.principalId < b.principalId));
+      }
       const rows = await q(`SELECT ${MEMBER_COLS} FROM directory_members WHERE org_id = $1`, [orgId]);
       return rows.map(memberRow);
     },

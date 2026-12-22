@@ -37,23 +37,29 @@ test("audit names only the people on the page, including thread owners", async (
   await built.sessions.addParticipants(["chat"], [email, "unrelated"]);
   await built.users.setDisplayName(email, "Blair");
   await built.principalLinks.link({ principalId: owner, canonicalId: email, evidence: "qa", linkedBy: "" });
-  await seedMembers(built.app, [testMember("ann", "Ann")]);
+  const actors = [testMember("Ann@example.com", "Ann"), testMember("ann@example.com", "Annie")];
+  await seedMembers(built.app, [...actors, testMember("other")]);
   const participants = t.mock.method(built.sessions, "distinctParticipants");
   const directory = t.mock.method(built.directory, "list");
-  built.auditLog.record(testTenant, {
-    at: Date.now(),
-    principalId: "ann",
-    action: "read",
-    resource: `web:${owner}:chat`,
-    scopeLabel: personalScope("ann"),
-  });
+  for (const { principalId } of actors) {
+    built.auditLog.record(testTenant, {
+      at: Date.now(),
+      principalId,
+      action: "read",
+      resource: `web:${owner}:chat`,
+      scopeLabel: personalScope(principalId),
+    });
+  }
   const path = "/v1/admin/audit?scope=org:default-org&resource=";
   assert.deepEqual((await getJson(base, path + "missing")).events, []);
   assert.equal(participants.mock.callCount(), 0);
   const { events } = await getJson(base, path + "chat");
-  assert.equal(events[0].displayName, "Ann");
+  const single = await getJson(base, path + "chat&limit=1");
+  assert.equal(events[0].displayName, single.events[0].displayName);
+  assert.equal(events[0].displayName, "Annie");
+  assert.equal(events[1].displayName, "Annie");
   assert.equal(events[0].resourceLabel, "web:Blair:chat");
-  assert.equal(directory.mock.callCount(), 0);
+  assert.equal((await directory.mock.calls[1]?.result)?.length, 2);
   assert.deepEqual(await participants.mock.calls[0]?.result, [email]);
 });
 
