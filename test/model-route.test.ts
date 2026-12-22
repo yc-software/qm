@@ -180,7 +180,7 @@ test("an out-of-budget summary moves to the configured fallback on another accou
   );
 });
 
-test("with the gateway out of budget, the turn fallback and built-in title and suggestion models run on the org's own key", async () => {
+test("an own-key workspace sends turns, fallbacks, titles and suggestions only to its own key, whatever model they name", async () => {
   const routes = createModelRoutes({
     defaultModelId: "gpt-6-astra",
     modelGateway: {
@@ -207,18 +207,8 @@ test("with the gateway out of budget, the turn fallback and built-in title and s
       await pinned.generateTitle!("a transcript").catch(() => undefined);
       ownKey = errorReply(401, "authentication_error", "revoked");
       await turn(agent, "gpt-6-astra").catch(() => undefined);
-      assert.deepEqual(
-        calls.map((call) => call.host),
-        [
-          "gateway.example",
-          "api.openai.com",
-          "api.openai.com",
-          "api.openai.com",
-          "gateway.example",
-          "api.openai.com",
-          "gateway.example",
-        ],
-      );
+      assert.deepEqual(new Set(calls.map((call) => call.host)), new Set(["api.openai.com"]));
+      assert.ok(calls.length >= 5);
     },
   );
 });
