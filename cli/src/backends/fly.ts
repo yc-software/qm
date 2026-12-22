@@ -14,6 +14,7 @@ import {
   readEnvFile,
   settleAll,
   streamLabeled,
+  templatePath,
   which,
 } from "../util.ts";
 import {
@@ -333,7 +334,7 @@ const flyOwnershipMarker = (flyOrg: string, orgId: string, appPrefix: string): s
 
 function deriveToml(ctx: FlyCtx, service: ServiceName): string {
   const spec = serviceDef(service).fly!;
-  const base = readFileSync(join(flyTemplateRoot(), `${service}.toml`), "utf8");
+  const base = readFileSync(templatePath(`fly/${service}.toml`), "utf8");
   const sandboxEnv = service === "core" ? sandboxCoreEnv(ctx.config).env : {};
   const virtualEnv = service === "core" ? virtualServiceEnv(ctx.config.services, ctx.config.env) : {};
   const modelEnv: Record<string, string> =
@@ -798,12 +799,6 @@ function sourceRootFor(configDir: string, explicit?: string): string | undefined
       existsSync(join(root, "src", "index.ts")) &&
       existsSync(join(root, "deploy", "core", "Dockerfile")),
   );
-}
-
-function flyTemplateRoot(): string {
-  const source = fileURLToPath(new URL("../../templates/fly", import.meta.url));
-  if (existsSync(source)) return source;
-  return fileURLToPath(new URL("../../../templates/fly", import.meta.url));
 }
 
 function buildCtx(config: QmConfig, configDir: string, opts: Pick<FlyUpOpts, "buildFrom" | "buildFromPath">): FlyCtx {

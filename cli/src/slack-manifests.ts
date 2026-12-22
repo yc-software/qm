@@ -1,11 +1,8 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import type { QmConfig } from "./config.ts";
+import { templatePath } from "./util.ts";
 
-function template(name: string): string {
-  const source = new URL(`../templates/${name}`, import.meta.url);
-  const packaged = new URL(`../../templates/${name}`, import.meta.url);
-  return readFileSync(existsSync(source) ? source : packaged, "utf8");
-}
+const template = (name: string): string => readFileSync(templatePath(name), "utf8");
 
 function toYaml(value: unknown, indent = 0): string {
   const pad = "  ".repeat(indent);

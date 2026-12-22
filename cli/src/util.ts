@@ -1,7 +1,13 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { CliError, errMessage } from "./log.ts";
+
+export function templatePath(rel: string): string {
+  const source = fileURLToPath(new URL(`../templates/${rel}`, import.meta.url));
+  return existsSync(source) ? source : fileURLToPath(new URL(`../../templates/${rel}`, import.meta.url));
+}
 
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 

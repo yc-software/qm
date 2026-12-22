@@ -58,7 +58,7 @@
       ]
     },
     "cli": {
-      "entry": ["bin/qm.ts", "src/contract.ts"]
+      "entry": ["bin/qm.ts", "src/contract.ts", "templates/aws/microvm-agent/agent.mjs"]
     },
     "plugins/*": {},
     "plugins/portal": {
