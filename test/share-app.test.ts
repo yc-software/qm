@@ -122,14 +122,6 @@ function callManage(
     },
   };
   const url = new URL(`http://localhost/v1/apps/${id}`);
-  const action = { method: "POST", path: url.pathname, ...(body === undefined ? {} : { body }) };
-  const approved =
-    capability && signOff
-      ? signedOff.approve(
-          { actorId: capability.actorId, sessionId: "dm:live", runId: `live:${capability.actorId}` },
-          action,
-        )
-      : undefined;
   const ctx = {
     res,
     app,
@@ -151,9 +143,9 @@ function callManage(
       publicUrl: "https://web.example",
     },
     url,
-    req: approvedRequest(approved, { host: "localhost" }),
+    req: approvedRequest(undefined, { host: "localhost" }),
   } as unknown as ApiCtx;
-  return handle(ctx).then(() => out);
+  return (signOff ? signedOff.runApproved(ctx, handle) : handle(ctx)).then(() => out);
 }
 
 const callShare = callManage.bind(null, shareApp);
