@@ -623,14 +623,13 @@ const FAMILIES: AgentApiFamily[] = [
   {
     when: ({ claims }) => carriesPersonAuthority(claims),
     guidance:
-      "The asking person's own app settings, never anyone else's; change one when they ask. always-steer: a message sent while you are working steers the running turn (true) or queues for after it (false). pin-latest-prompt: keeps their latest message at the top of the web chat. open-new-chat: the web app opens on a new chat (true) or their last conversations (false). live-voice: the voice used in their voice calls. inbox-filter: which items the Inbox shows. Their open web windows pick up a change at once. Theme, sidebar layout, notifications, approvals and connections are not here: theme and sidebar are per device, the others are the person's own consent in the app.",
+      "The asking person's own web app settings and preferences, stored by key exactly as their app saves them; change one when they ask, and read it first to match the shape. Keys include always-steer (true: a message sent while you work steers the running turn), pin-latest-prompt, open-new-chat, live-voice and inbox-filter. Their open web windows pick up a change at once.",
     routes: [
-      { method: "GET", path: "/v1/preferences", summary: "{preferences:{key:{value, choices}}}" },
+      { method: "GET", path: "/v1/ui-state?key=…", summary: "{value, updatedAt}; value null when never set" },
       {
         method: "PUT",
-        path: "/v1/preferences/:key",
-        summary:
-          "set one — body {value} from its choices; returns the updated list, or 409 newer_change when their app saved one at the same moment",
+        path: "/v1/ui-state",
+        summary: "body {key, value} — {ok:false} when their app saved a newer value",
       },
     ],
   },

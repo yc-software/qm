@@ -800,7 +800,7 @@ function ensureRealtime(): void {
     if (!can("inbox")) return;
     void refreshWhenVisible();
   });
-  window.addEventListener("preferences-changed", () => {
+  window.addEventListener("ui-state-changed", () => {
     if (!can("inbox")) return;
     feedWindows.clear();
     void refreshWhenVisible();

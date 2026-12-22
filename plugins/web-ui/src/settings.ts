@@ -586,7 +586,7 @@ function drawSettings(): void {
 
 onNotificationStateChange(drawSettings);
 onChatPrefsChange(drawSettings);
-window.addEventListener("preferences-changed", () => {
+window.addEventListener("ui-state-changed", () => {
   void loadOpenNewChat();
   if (voiceSetting.requested) void loadVoiceSetting();
 });

@@ -14,13 +14,13 @@ import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { liveRun, liveRunBinding } from "./support/live-run.ts";
 
-const SECRET = "preferences-test-secret-value!".repeat(2);
+const SECRET = "ui-state-agent-test-secret!!!!".repeat(2);
 
-test("the agent reads and sets only the asking person's own preferences, and tells their open app", async () => {
+test("an agent reads and sets only the asking person's own ui-state, and tells their open app", async () => {
   const built = buildApp(testConfig({ signingSecret: SECRET }));
   const runs = new Map([
-    ["run-1", { ...liveRun("U1", "web:U1:prefs"), id: "run-1" }],
-    ["run-2", { ...liveRun("U2", "web:U2:prefs"), id: "run-2" }],
+    ["run-1", { ...liveRun("U1", "web:U1:ui"), id: "run-1" }],
+    ["run-2", { ...liveRun("U2", "web:U2:ui"), id: "run-2" }],
   ]);
   const server = createServer(built.app, {
     ...testCore(built),
@@ -41,7 +41,7 @@ test("the agent reads and sets only the asking person's own preferences, and tel
       personAuthority: true,
       ...liveRunBinding(who),
       runId: who === "U1" ? "run-1" : "run-2",
-      threadRef: `web:${who}:prefs`,
+      threadRef: `web:${who}:ui`,
       sessionId: `s-${who}`,
       ...extra,
     };
@@ -53,23 +53,21 @@ test("the agent reads and sets only the asking person's own preferences, and tel
     return { status: r.status, body: (await r.json()) as any };
   };
   try {
-    const before = await call("U1", "GET", "/v1/preferences");
-    assert.deepEqual(before.body.preferences["always-steer"], { value: false, choices: [false, true] });
-
-    const set = await call("U1", "PUT", "/v1/preferences/always-steer", { value: true });
-    assert.equal(set.status, 200);
-    assert.equal(set.body.preferences["always-steer"].value, true);
+    assert.deepEqual((await call("U1", "GET", "/v1/ui-state?key=always-steer&principalId=U2")).body, {
+      value: null,
+      updatedAt: 0,
+    });
+    const set = await call("U1", "PUT", "/v1/ui-state", { principalId: "U2", key: "always-steer", value: true });
+    assert.equal(set.body.ok, true);
     assert.equal((await built.uiState.get(uiStateId("U1", "always-steer")))?.value, true);
+    assert.equal(await built.uiState.get(uiStateId("U2", "always-steer")), null);
+    assert.equal((await call("U1", "GET", "/v1/ui-state?key=always-steer")).body.value, true);
     assert.deepEqual(
       events.map((e) => [e.participants, e.ui]),
-      [[["U1"], { kind: "preferences" }]],
+      [[["U1"], { kind: "ui-state", key: "always-steer" }]],
     );
-
-    assert.equal((await call("U2", "GET", "/v1/preferences")).body.preferences["always-steer"].value, false);
-    assert.equal((await call("U1", "PUT", "/v1/preferences/always-steer", { value: "yes" })).status, 400);
-    assert.equal((await call("U1", "PUT", "/v1/preferences/split-canvas", { value: {} })).status, 404);
     for (const extra of [{ personAuthority: false }, { botActor: true }])
-      assert.equal((await call("U1", "PUT", "/v1/preferences/always-steer", { value: false }, extra)).status, 403);
+      assert.equal((await call("U1", "PUT", "/v1/ui-state", { key: "always-steer", value: false }, extra)).status, 403);
     assert.equal((await built.uiState.get(uiStateId("U1", "always-steer")))?.value, true);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

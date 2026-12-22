@@ -26,6 +26,7 @@ import { sessionParticipantRoutes } from "./session-participants.ts";
 import { SHARE_ERROR_STATUS } from "./sharing.ts";
 import type { ScopeId, Session } from "../../types.ts";
 import { parseScopeId, personalScope, scopeId as makeScopeId } from "../../types.ts";
+import { signalClient } from "../../surfaces/client-relay.ts";
 import { botFirstEnabled } from "../../sessions/main-chat.ts";
 import {
   BOT_OVERVIEW,
@@ -796,7 +797,7 @@ async function listScopeResources(ctx: ApiCtx): Promise<void> {
 
 async function getUiState(ctx: ApiCtx): Promise<void> {
   const { res, deps, url } = ctx;
-  const principalId = url.searchParams.get("principalId");
+  const principalId = ctx.capability?.actorId ?? url.searchParams.get("principalId");
   const key = url.searchParams.get("key") ?? "";
   if (!principalId || !UI_STATE_KEY_PATTERN.test(key))
     return sendJson(res, 400, { error: "bad_request", message: "principalId and a valid key required" });
@@ -806,8 +807,9 @@ async function getUiState(ctx: ApiCtx): Promise<void> {
 
 async function putUiState(ctx: ApiCtx): Promise<void> {
   const { res, deps, body } = ctx;
+  if (!requirePersonAuthority(ctx)) return;
   const b = body as { principalId?: unknown; key?: unknown; value?: unknown; updatedAt?: unknown };
-  const principalId = typeof b.principalId === "string" ? b.principalId : "";
+  const principalId = ctx.capability?.actorId ?? (typeof b.principalId === "string" ? b.principalId : "");
   const key = typeof b.key === "string" ? b.key : "";
   if (!principalId || !UI_STATE_KEY_PATTERN.test(key))
     return sendJson(res, 400, { error: "bad_request", message: "principalId and a valid key required" });
@@ -817,6 +819,17 @@ async function putUiState(ctx: ApiCtx): Promise<void> {
   const claimed = typeof b.updatedAt === "number" && Number.isFinite(b.updatedAt) ? b.updatedAt : Date.now();
   const updatedAt = Math.min(claimed, Date.now() + UI_STATE_MAX_FUTURE_SKEW_MS);
   const result = await storeUiState(deps.uiState, uiStateId(principalId, key), { value: b.value, updatedAt });
+  if (result.ok && ctx.capability) {
+    audit(ctx, {
+      principalId,
+      action: "ui_state.update",
+      resource: key,
+      scopeLabel: makeScopeId("personal", principalId),
+    });
+    const { threadRef, sessionId } = ctx.capability;
+    if (threadRef && sessionId)
+      signalClient(deps.sessionStateBus, { actorId: principalId, threadRef, sessionId }, { kind: "ui-state", key });
+  }
   return sendJson(res, 200, result);
 }
 
@@ -1674,7 +1687,7 @@ export const surfaceRoutes: ReadonlyArray<Route<ApiCtx>> = [
   { method: "GET", path: "/v1/soul", actor: "query.principalId", auth: "either", handle: getSoul },
   { method: "POST", path: "/v1/soul", actor: "body.actorId", auth: "either", handle: postSoul },
   ...withActor("body.principalId", [
-    { method: "PUT", path: "/v1/ui-state", browser: true, auth: "source", handle: putUiState },
+    { method: "PUT", path: "/v1/ui-state", browser: true, auth: "either", handle: putUiState },
     { method: "PUT", path: "/v1/runtime-config", browser: true, auth: "either", handle: putRuntimeConfig },
     { method: "PUT", path: "/v1/channel-header-pin", browser: true, auth: "either", handle: putChannelHeaderPin },
     { method: "POST", path: "/v1/sessions/:id/title", browser: true, auth: "source", handle: regenerateSessionTitle },
@@ -1704,7 +1717,7 @@ export const surfaceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     },
   ]),
   ...withActor("query.principalId", [
-    { method: "GET", path: "/v1/ui-state", browser: true, auth: "source", handle: getUiState },
+    { method: "GET", path: "/v1/ui-state", browser: true, auth: "either", handle: getUiState },
     { method: "GET", path: "/v1/runtime-config", browser: true, auth: "either", handle: getRuntimeConfig },
     { method: "GET", path: "/v1/channel-header-pin", browser: true, auth: "either", handle: getChannelHeaderPin },
     { method: "GET", path: "/v1/sessions/:id/side-chats", browser: true, auth: "source", handle: listSideChats },
