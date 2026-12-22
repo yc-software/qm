@@ -318,7 +318,11 @@ test("a fresh and recovered sign-off offers only its exact action, not command e
           );
         } else {
           assert.ok(pending.incompleteInput);
-          if (pending.summary === "Register webhook") assert.match(msg.text, /masked.*\nAction: Register webhook/);
+          if (pending.summary === "Register webhook") {
+            const reason = pending.incompleteInput === "omitted" ? /details are missing/ : /masked/;
+            assert.match(msg.text.split("\n")[0]!, reason);
+            assert.match(msg.text, /\nAction: Register webhook/);
+          }
           assert.equal(cardLines(msg).at(-1), "Decline");
           assert.equal(
             approvalDecisionMessage([pending], { decision: "deny", state: "done" }).text,
