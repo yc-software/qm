@@ -24,7 +24,13 @@ function cardLines(msg: { blocks: Array<Record<string, any>> }): string[] {
 }
 
 test("a card offers Allow, Always allow with no dialog, and Decline, and says what Always covers", () => {
-  const card = { requestId: "req-1", command: "git push", reason: "force push", grantCovers: "Commands matching git*" };
+  const card = {
+    requestId: "req-1",
+    completeText: "command" as const,
+    command: "git push",
+    reason: "force push",
+    grantCovers: "Commands matching git*",
+  };
   const value = approvalCardValue("req-1", ["req-1"]);
   assert.deepEqual(parseApprovalCardValue(value), { cardId: "req-1", shown: value.slice(6) });
   const open = approvalMessage([card]);
@@ -51,7 +57,12 @@ test("a card offers Allow, Always allow with no dialog, and Decline, and says wh
 });
 
 test("a huge command and request stay within Slack's limits on the card, which can still be allowed", () => {
-  const huge = { requestId: "req-1", command: "x".repeat(60000), reason: "writes files" };
+  const huge = {
+    requestId: "req-1",
+    completeText: "command" as const,
+    command: "x".repeat(60000),
+    reason: "writes files",
+  };
   const msg = approvalMessage([{ ...huge, purpose: "because ".repeat(2000), summary: "y".repeat(5000) }]);
   const texts = (value: unknown): string[] => {
     if (typeof value === "string") return [value];
@@ -65,7 +76,12 @@ test("a huge command and request stay within Slack's limits on the card, which c
 });
 
 test("a command card leads with what the agent said it is for, then QM's reading, the command and why it was flagged", () => {
-  const push = { requestId: "req-1", command: "git push --force origin main", reason: "force push" };
+  const push = {
+    requestId: "req-1",
+    completeText: "command" as const,
+    command: "git push --force origin main",
+    reason: "force push",
+  };
   const purpose = "Overwrite the stale main after rebasing the hotfix";
   const summary = "Force-pushes local main over the remote branch.";
   const fact = "`git push --force origin main` · Flagged as: force push";

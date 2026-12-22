@@ -474,6 +474,7 @@ test("delegated approvals recover native buttons from durable records", async ()
   const approval = {
     requestId: "A1",
     command: "publish",
+    completeText: "command" as const,
     reason: "approval",
     grantModes: { session: false, always: false },
     request: { actor: { externalId: "U1" } },
@@ -502,7 +503,13 @@ for (const target of ["U9", "person@example.com"])
   test(`an approval addressed to ${target} is posted to the Slack user who asked`, async () => {
     const surfaceOrigin = { author: { surface: "slack", account: "default", id: "U9" }, workspace: "T1" };
     const request = { actor: { externalId: "person@example.com" }, surfaceOrigin };
-    const approval = { requestId: "A1", command: "publish", reason: "approval", request };
+    const approval = {
+      requestId: "A1",
+      command: "publish",
+      completeText: "command" as const,
+      reason: "approval",
+      request,
+    };
     const destination = { type: "principal", target, commandApprovalId: "A1" };
     const { posts, conversationsOpened } = await deliver(destination, undefined, undefined, "Approval", { approval });
     assert.deepEqual(conversationsOpened, [{ users: "U9" }]);
@@ -514,7 +521,7 @@ test("calls held together reach Slack as one card, posted under the request it w
     requestId,
     command: `t {"n":"${requestId}"}`,
     summary: "t",
-    call: { tool: "t", input: { n: requestId } },
+    call: { tool: "t", input: { n: requestId }, complete: true as const },
     reason: "asks before each call",
   });
   const approval = { ...call("A2"), request: { actor: { externalId: "U1" } }, batch: [call("A1"), call("A2")] };
@@ -533,7 +540,14 @@ test("calls held together reach Slack as one card, posted under the request it w
 
 test("an approval asked outside the requester's DM links where it was asked; one asked in the DM does not", async () => {
   const card = async (request: Record<string, unknown>, chatWebLinks = true) => {
-    const approval = { requestId: "A1", sessionId: "S1", command: "publish", reason: "approval", request };
+    const approval = {
+      requestId: "A1",
+      sessionId: "S1",
+      command: "publish",
+      completeText: "command" as const,
+      reason: "approval",
+      request,
+    };
     const destination = { type: "principal", target: "U1", commandApprovalId: "A1" };
     const row = { approval, chatWebLinks };
     const out = await deliver(destination, undefined, "https://qm.example.com", "Approval needed", row);
