@@ -800,6 +800,12 @@ function ensureRealtime(): void {
     if (!can("inbox")) return;
     void refreshWhenVisible();
   });
+  window.addEventListener("ui-state-changed", (event) => {
+    const key = (event as CustomEvent<string>).detail;
+    if (!can("inbox") || (key !== "inbox-filter" && key !== "inbox-loops")) return;
+    feedWindows.clear();
+    void refreshWhenVisible();
+  });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible" || !anySurfaceVisible()) return;
     void refreshInbox({ ifStaleMs: 30_000, silent: true });

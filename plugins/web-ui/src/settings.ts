@@ -5,6 +5,7 @@ import "./model-connect";
 import {
   alwaysSteer,
   fetchUiState,
+  onChatPrefsChange,
   pinLatestPrompt,
   putUiState,
   setAlwaysSteer,
@@ -191,12 +192,12 @@ function themeRow(): TemplateResult {
 
 const OPEN_NEW_CHAT_KEY = "open-new-chat";
 let openNewChat = false;
-let openNewChatTouched = false;
+let openNewChatChosenAt = 0;
 
 export async function loadOpenNewChat(timeoutMs = 2000): Promise<boolean> {
   const fetched = fetchUiState(OPEN_NEW_CHAT_KEY).then(
     (rec) => {
-      if (!openNewChatTouched) {
+      if (rec.updatedAt >= openNewChatChosenAt) {
         openNewChat = rec.value === true;
         drawSettings();
       }
@@ -216,10 +217,10 @@ export async function loadOpenNewChat(timeoutMs = 2000): Promise<boolean> {
 }
 
 function setOpenNewChat(value: boolean): void {
-  openNewChatTouched = true;
+  openNewChatChosenAt = Date.now();
   openNewChat = value;
   drawSettings();
-  void putUiState(OPEN_NEW_CHAT_KEY, value, Date.now()).catch(
+  void putUiState(OPEN_NEW_CHAT_KEY, value, openNewChatChosenAt).catch(
     swallowAs("web-ui: save open-new-chat setting", undefined),
   );
 }
@@ -584,6 +585,12 @@ function drawSettings(): void {
 }
 
 onNotificationStateChange(drawSettings);
+onChatPrefsChange(drawSettings);
+window.addEventListener("ui-state-changed", (event) => {
+  const key = (event as CustomEvent<string>).detail;
+  if (key === OPEN_NEW_CHAT_KEY) void loadOpenNewChat();
+  if (key === "live-voice" && voiceSetting.requested) void loadVoiceSetting();
+});
 
 function revealLinkedSection(): void {
   const id = hashTarget(location.hash);

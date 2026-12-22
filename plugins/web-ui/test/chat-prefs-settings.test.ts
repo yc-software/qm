@@ -6,6 +6,7 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
   const saved: Array<{ key: string; value: unknown }> = [];
   const stored = new Map<string, unknown>();
   let holdReads: Promise<void> = Promise.resolve();
+  let serverStamp = 1;
   const { dom, vite, close } = await browserEnv({
     dom: { url: "http://localhost/settings" },
     html: '<!doctype html><div id="app"></div>',
@@ -20,7 +21,7 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
         }
         await holdReads;
         const key = url.searchParams.get("key")!;
-        return Response.json({ value: stored.get(key) ?? null, updatedAt: stored.has(key) ? 1 : 0 });
+        return Response.json({ value: stored.get(key) ?? null, updatedAt: stored.has(key) ? serverStamp : 0 });
       }
       return Response.json(url.pathname.endsWith("/api/approval-grants") ? { grants: [], sessions: [] } : {});
     },
@@ -124,6 +125,14 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
       choice("Pin my last message", "Off").click();
       assert.deepEqual(saved.at(-1), { key: "pin-latest-prompt", value: false });
       assert.equal(localStorage.getItem("chat-pref:pin-latest-prompt"), "0");
+    });
+
+    await t.test("a newer change saved elsewhere reaches the open page on reload", async () => {
+      stored.set("always-steer", true);
+      serverStamp = Date.now() + 1000;
+      await prefs.loadChatPrefs();
+      assert.equal(prefs.alwaysSteer(), true);
+      assert.deepEqual(checked("Sending while QM is working"), ["Steer"]);
     });
 
     await t.test("a link to a section scrolls to it once the page has drawn", async () => {

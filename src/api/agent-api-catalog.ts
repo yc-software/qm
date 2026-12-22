@@ -621,6 +621,23 @@ const FAMILIES: AgentApiFamily[] = [
     ],
   },
   {
+    when: ({ claims }) => carriesPersonAuthority(claims),
+    guidance:
+      "The asking person's own app settings; change one when they ask. Their open web windows pick up a change at once.",
+    routes: [
+      {
+        method: "GET",
+        path: "/v1/ui-state",
+        summary: "{settings:[{key, kind, values?, default, label, value}]}; value absent when never set",
+      },
+      {
+        method: "PUT",
+        path: "/v1/ui-state",
+        summary: "body {key, value} — {ok:false} when their app saved a newer value",
+      },
+    ],
+  },
+  {
     when: (v) => !!v.claims.memory,
     guidance: "Memory bodies and curation rules are documented in the memory skill.",
     routes: [
