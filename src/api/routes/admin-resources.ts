@@ -1056,9 +1056,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       const injectionError = credentialInjectionError(b.injection);
       if (injectionError) return { error: injectionError };
       const injection = b.injection as CredentialInjection | undefined;
-      const priorEnv = existing?.delivery === "env" ? existing : undefined;
-      const brokerInjection = injection ?? existing?.injection;
-      const effectiveInjection = delivery === "env" ? priorEnv?.injection : brokerInjection;
+      const effectiveInjection = b.injection === undefined ? existing?.injection : injection;
       let brokerMethods: { allowedMethods?: string[] } = {};
       if (methods) brokerMethods = { allowedMethods: methods };
       else if (existing?.allowedMethods) brokerMethods = { allowedMethods: existing.allowedMethods };
@@ -1070,9 +1068,11 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         name,
         delivery,
         ...(delivery === "env" ? { envKey } : {}),
-        host: delivery === "env" ? (priorEnv?.host ?? "") : host,
+        host: delivery === "env" ? "" : host,
         ...(secret ? { secret } : {}),
-        ...(effectiveInjection && Object.keys(effectiveInjection).length ? { injection: effectiveInjection } : {}),
+        ...(delivery === "broker" && effectiveInjection && Object.keys(effectiveInjection).length
+          ? { injection: effectiveInjection }
+          : {}),
         ...(delivery === "broker" ? brokerMethods : {}),
         ...(delivery === "broker" ? brokerPaths : {}),
         deployments: typeof b.deployments === "boolean" ? b.deployments : (existing?.deployments ?? true),

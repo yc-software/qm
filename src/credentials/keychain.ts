@@ -195,12 +195,12 @@ export function sameServiceCredentialDestination(
   prior: PublicServiceCredential,
   next: ServiceCredentialInput,
 ): boolean {
+  if (prior.delivery !== (next.delivery ?? "broker")) return false;
+  if (prior.delivery === "env") return prior.envKey === next.envKey;
   const before = credentialAuthFields(prior.injection);
   const after = credentialAuthFields(next.injection);
   return (
     prior.host === next.host &&
-    prior.delivery === (next.delivery ?? "broker") &&
-    prior.envKey === next.envKey &&
     before.header.toLowerCase() === after.header.toLowerCase() &&
     before.scheme === after.scheme
   );
@@ -827,11 +827,11 @@ export function createKeychain(deps: {
       orgId: orgIdOf(orgScopeId),
       service: input.slug,
       kind: "broker",
-      host: input.host,
+      host: delivery === "broker" ? input.host : "",
       broker: {
         name: input.name,
         ...(delivery === "env" ? { delivery, envKey: input.envKey! } : {}),
-        ...(input.injection ? { injection: input.injection } : {}),
+        ...(delivery === "broker" && input.injection ? { injection: input.injection } : {}),
         ...(input.allowedMethods ? { allowedMethods: input.allowedMethods.map((m) => m.toUpperCase()) } : {}),
         ...(input.allowedPathPrefixes ? { allowedPathPrefixes: input.allowedPathPrefixes } : {}),
         ...(input.deployments === false ? { deployments: false } : {}),

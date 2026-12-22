@@ -95,7 +95,11 @@ test("stored secrets stay bound to their delivery settings across both update pa
   }
   assert.ok(await cfg.setServiceCredentialIfCurrent(ORG, { ...env, secret: "new" }, version));
   await assert.rejects(cfg.setServiceCredential(ORG, { ...env, envKey: "SECOND_KEY" }), /secret/);
-  assert.equal((await cfg.getServiceCredentialSecret(ORG, "k"))?.secret, "new");
+  await cfg.setServiceCredential(ORG, { ...env, host: "ignored.example", injection: { header: "X-Key" } });
+  const saved = await cfg.getServiceCredentialSecret(ORG, "k");
+  assert.equal(saved?.host, "");
+  assert.equal(saved?.injection, undefined);
+  assert.equal(saved?.secret, "new");
 });
 
 test("an explicit new secret REPLACES the stored one", async () => {
