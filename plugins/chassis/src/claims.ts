@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { signedHeaders, withSourceAuthNonce } from "./core-client.ts";
+import { signedCoreFetch } from "./core-client.ts";
 import { errMessage } from "./errors.ts";
 
 export interface ClaimStore {
@@ -7,22 +7,15 @@ export interface ClaimStore {
 }
 
 const CLAIM_PATH = "/v1/auth/broker/claim";
-const CLAIM_TIMEOUT_MS = 4_000;
 
 export class ClaimStoreUnavailableError extends Error {}
 
 export function coreClaimStore(coreApiUrl: string, signingSecret: string | undefined, label = "chassis"): ClaimStore {
   return {
     async claimFirst(ids, expiresAtMs) {
-      const path = withSourceAuthNonce(CLAIM_PATH, signingSecret);
       const body = JSON.stringify({ ids, expiresAtMs });
       try {
-        const r = await fetch(`${coreApiUrl}${path}`, {
-          method: "POST",
-          headers: signedHeaders(signingSecret, "POST", path, body),
-          body,
-          signal: AbortSignal.timeout(CLAIM_TIMEOUT_MS),
-        });
+        const r = await signedCoreFetch(coreApiUrl, signingSecret, "POST", CLAIM_PATH, body);
         if (r.status >= 500) {
           throw new ClaimStoreUnavailableError(`core answered the claim endpoint with HTTP ${r.status}`);
         }
@@ -33,11 +26,10 @@ export function coreClaimStore(coreApiUrl: string, signingSecret: string | undef
         const parsed = (await r.json()) as { claimed?: unknown };
         return typeof parsed.claimed === "string" ? parsed.claimed : null;
       } catch (e) {
-        if (e instanceof ClaimStoreUnavailableError) {
-          console.error(`[${label}] ${e.message} — failing closed, this is a core outage, not a rate limit`);
-          throw e;
-        }
-        const unavailable = new ClaimStoreUnavailableError(`core claim store unreachable: ${errMessage(e)}`);
+        const unavailable =
+          e instanceof ClaimStoreUnavailableError
+            ? e
+            : new ClaimStoreUnavailableError(`core claim store unreachable: ${errMessage(e)}`);
         console.error(`[${label}] ${unavailable.message} — failing closed, this is a core outage, not a rate limit`);
         throw unavailable;
       }

@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { destroyIfRequestFailed, json, logUnansweredCloses } from "../../chassis/src/http.ts";
 import { bootProblems, readConfig } from "./config.ts";
 import { coreClaimStore } from "../../chassis/src/claims.ts";
-import { coreEmailAllowed } from "../../chassis/src/external-members.ts";
+import { coreEmailAdmission } from "../../chassis/src/external-members.ts";
 import { signedHeaders, withSourceAuthNonce } from "../../chassis/src/core-client.ts";
 import { createBrandingCache } from "../../chassis/src/branding.ts";
 import { mailerFor } from "./email.ts";
@@ -49,7 +49,8 @@ export async function startServer(options: {
     sessions: coreRememberedSessions(CFG.coreApiUrl, CFG.coreSigningSecret),
     claims: coreClaimStore(CFG.coreApiUrl, CFG.coreSigningSecret, "auth"),
     mailer,
-    emailAllowed: (email) => coreEmailAllowed(CFG.coreApiUrl, CFG.coreSigningSecret, email, "auth"),
+    emailAllowed: async (email) =>
+      (await coreEmailAdmission(CFG.coreApiUrl, CFG.coreSigningSecret, email, "auth")).allowed,
     brandName: () => {
       void branding.forRender();
       return branding.current().selfLabel || CFG.brandName;
