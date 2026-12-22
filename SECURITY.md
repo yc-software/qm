@@ -241,6 +241,13 @@ The cooldown gates `npm install`/`npm update`; CI installs with `npm ci` from th
 committed lockfiles and is unaffected. Urgent security fixes can be pulled in ahead of
 the window by installing the exact version explicitly.
 
+## Production dependency audit
+
+The required `Core` check needs a fresh `npm run audit:prod` result even when the
+merge queue reuses a tested image. New advisories can block an unchanged lockfile,
+including transitive dependencies such as [`cron-parser` through `pg-boss`](https://github.com/advisories/GHSA-r9w7-75q6-r884).
+Update the affected dependency to a patched release and rerun the audit.
+
 ## Supported versions
 
 Security fixes are made on the latest release and the `main` branch. Older releases
