@@ -9,7 +9,7 @@ import { createIdentityService } from "../src/identity/identity-service.ts";
 import type { ProcessSandbox } from "../src/sandbox/sandbox.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { createApprovalStore } from "../src/surfaces/approval-store.ts";
-import { slackApprovalCardRoute } from "../src/slack/approval-cards.ts";
+import { planSlackApprovalCards, slackApprovalCardRoute } from "../src/slack/approval-cards.ts";
 import { createSkillPackStore, type SkillPack } from "../src/skills/skill-pack-store.ts";
 import { createSkillSyncEngine } from "../src/skills/skill-sync-engine.ts";
 import { createSwarmStore, type SwarmStorage } from "../src/swarms/swarm-store.ts";
@@ -155,13 +155,14 @@ describeTwoTenants("monitor, approval, skill and swarm sweeps bind each row's te
     const approvals = createApprovalStore(
       backing,
       {
-        enqueue: async (delivery) => {
-          enqueued.push([delivery.destination.commandApprovalId, currentTenant()]);
-          return { id: "d1" } as never;
+        enqueueMany: async (batch) => {
+          for (const delivery of batch) enqueued.push([delivery.destination.commandApprovalId, currentTenant()]);
+          return [];
         },
       },
       { slack: slackApprovalCardRoute },
       { get: async () => null, updateParticipantView: async () => {} },
+      planSlackApprovalCards,
     );
     await approvals.deliverPending();
     const [a, b] = db.tenants;

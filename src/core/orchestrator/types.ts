@@ -14,6 +14,7 @@ import type {
   CommandApprovalGrant,
   Conversation,
   Principal,
+  PendingApproval,
   PendingApprovalRecord,
   TurnRequestFields,
   TurnResult,
@@ -156,7 +157,7 @@ export interface OrchestratorDeps {
   skillBundles?: SkillBundleStore;
   skillsReady: () => Promise<void>;
   approvals: DurableMap<PendingApprovalRecord> & {
-    putTurn(records: Map<string, PendingApprovalRecord>): Promise<void>;
+    putTurn(records: Map<string, PendingApprovalRecord>, views: ReadonlyMap<string, PendingApproval>): Promise<void>;
   };
   approvalGrants: DurableMap<CommandApprovalGrant>;
   promptSnapshots: DurableMap<PromptSnapshot>;

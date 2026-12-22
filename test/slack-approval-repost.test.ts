@@ -35,6 +35,7 @@ function fixture() {
     hold: Promise<void> | null;
     fetchFails: boolean;
     batch?: PendingApproval[];
+    afterSubmit?: PendingApproval[];
   } = {
     stored: { requesterId: "U2", text: "please run it" },
     result: { status: "ok", reply: "done" },
@@ -44,6 +45,7 @@ function fixture() {
   const core = {
     submitTurn: async (body: any) => {
       submitted.push(body);
+      if (state.afterSubmit) state.batch = state.afterSubmit;
       if (state.hold) await state.hold;
       return state.result;
     },
@@ -195,6 +197,27 @@ test("a card that no longer shows what core holds is redrawn with what it holds,
   await f.click("U2", "hilo_deny", showing(three));
   assert.deepEqual(f.submitted.at(-1).approval, { requestId: "req-bo", approved: false, also: ["req-1"] });
   assert.equal(f.updates.at(-1).text.split("\n")[0], "Declined · slack_send_message × 2");
+});
+
+test("a stale redraw and pending retry keep the whole proposal when the notice fits only in blocks", async () => {
+  const f = fixture();
+  const prefix = `Command: ${single.command}\nFlagged as: destructive\n\n`;
+  const command = "x".repeat(40_000 - prefix.length - "Command: \nFlagged as: destructive".length);
+  const batch = [
+    { ...single, requestId: "req-2" },
+    { ...single, command },
+  ];
+  f.state.batch = batch;
+  await f.click("U2", "hilo_allow_once", showing([single]));
+  assert.equal(f.submitted.length, 0);
+  assert.match(JSON.stringify(f.updates.at(-1).blocks), /out of date/);
+  f.state.result = { status: "pending_approval", pendingApprovals: batch, reason: "still held" };
+  await f.click("U2", "hilo_allow_once", showing(batch));
+  assert.match(JSON.stringify(f.updates.at(-1).blocks), /still held/);
+  for (const update of [f.updates[0], f.updates.at(-1)]) {
+    assert.equal(update.text, `${prefix}Command: ${command}\nFlagged as: destructive`);
+    assert.match(JSON.stringify(update.blocks), /hilo_allow_once/);
+  }
 });
 
 test("neither Allow action accepts incomplete details or a changed call with the same request ID", async () => {
@@ -382,6 +405,63 @@ test("a decision core hands back as still pending preserves the same approval ca
   assert.match(last, /hilo_allow_once/);
   assert.doesNotMatch(last, /needs approval; its card will arrive separately/);
   assert.equal(f.posts.length, 0);
+});
+
+test("retry notices use the remaining blocks, continuing privately only when the card is full", async () => {
+  const reason = "x".repeat(6200) + "still waiting";
+  for (const size of [1, 47]) {
+    const f = fixture();
+    const batch = Array.from({ length: size }, (_, i) => ({ ...single, requestId: `req-${i + 1}` }));
+    f.state.batch = batch;
+    f.state.result = { status: "pending_approval", pendingApprovals: batch, reason };
+    await f.click("U2", "hilo_allow_once", showing(batch));
+    const { blocks } = f.updates.at(-1);
+    assert.equal(blocks.length, Math.min(size + 4, 50));
+    assert.equal(blocks.at(-1).type, "actions");
+    assert.deepEqual(
+      f.ephemerals.map((e) => e.user),
+      size === 1 ? [] : ["U2"],
+    );
+    assert.equal([...blocks, ...f.ephemerals.flatMap((e) => e.blocks)].map((b) => b.text?.text).join(""), reason);
+  }
+});
+
+test("a narrowed batch reopens with each stored choice and Allow works after recovery", async () => {
+  const f = fixture();
+  f.state.batch = three;
+  const left = three.map((call, i) => ({ ...call, grantModes: { session: i === 0, always: false } }));
+  f.state.result = { status: "pending_approval", pendingApprovals: [left[0]!], reason: "approve once or decline" };
+  f.state.afterSubmit = left;
+  await f.click("U2", "hilo_allow_always", showing(three));
+  const { text, blocks } = f.updates.at(-1);
+  assert.match(text, /^approve once or decline\n/);
+  const buttons = blocks.at(-1).elements;
+  assert.deepEqual(
+    buttons.map((b: any) => b.action_id),
+    ["hilo_allow_once", "hilo_deny"],
+  );
+  const recovered = fixture();
+  recovered.state.batch = left;
+  await recovered.click("U2", "hilo_allow_once", buttons[0].value);
+  assert.equal(recovered.submitted[0]?.approval.scope, "once");
+});
+
+test("a failed refresh preserves each returned choice until the next click reaches core", async () => {
+  const f = fixture();
+  f.state.batch = three;
+  const left = three.map((call, i) => ({ ...call, grantModes: { session: i !== 0, always: false } }));
+  f.state.result = { status: "pending_approval", pendingApprovals: left };
+  f.state.hold = new Promise<void>((resume) => setImmediate(() => ((f.state.fetchFails = true), resume())));
+  await f.click("U2", "hilo_allow_always", showing(three));
+  const buttons = f.updates.at(-1).blocks.at(-1).elements;
+  assert.deepEqual(
+    buttons.map((b: any) => b.action_id),
+    ["hilo_allow_once", "hilo_deny"],
+  );
+  const recovered = fixture();
+  recovered.state.batch = left;
+  await recovered.click("U2", "hilo_allow_once", buttons[0].value);
+  assert.equal(recovered.submitted[0]?.approval.scope, "once");
 });
 
 test("a deny click replaces the buttons before the resumed turn runs, then records the denial", async () => {
