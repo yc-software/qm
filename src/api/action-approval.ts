@@ -13,6 +13,7 @@ interface ApiAction {
   method: string;
   path: string;
   body?: unknown;
+  decision?: unknown;
 }
 
 function requestAction(ctx: ApiCtx): ApiAction {
@@ -27,10 +28,7 @@ function sameAction(a: unknown, b: ApiAction): boolean {
   return canonicalJson(a ?? null) === canonicalJson(b);
 }
 
-export async function actionApproved(
-  ctx: ApiCtx,
-  card: { summary: string; shownBody?: unknown; decision?: unknown },
-): Promise<boolean> {
+export async function actionApproved(ctx: ApiCtx, card: { summary: string; decision?: unknown }): Promise<boolean> {
   const claims = ctx.capability;
   if (!claims) return true;
   const { deps, res } = ctx;
@@ -50,7 +48,7 @@ export async function actionApproved(
     });
     return false;
   }
-  const command = approvalCallText(`${action.method} ${action.path}`, card.decision ?? card.shownBody ?? action.body);
+  const command = approvalCallText(`${action.method} ${action.path}`, card.decision ?? action.body);
   const approvalKey = toolCallApprovalKey(API_ACTION_TOOL, action);
   const requestId = commandApprovalId(claims.sessionId, command, approvalKey);
   if (!(await deps.approvals.get(requestId))) {
