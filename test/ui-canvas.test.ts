@@ -201,6 +201,16 @@ describe("ui canvas and ui observe", () => {
     assert.equal(await built.uiState.get(uiStateId("U2", "always-steer")), null);
     assert.equal((await body(agent("GET", "/v1/ui-state?key=always-steer&principalId=U2"))).value, true);
     assert.deepEqual(events.at(-1)!.ui, { kind: "ui-state", key: "always-steer" });
+    const { settings } = await body(agent("GET", "/v1/ui-state"));
+    assert.deepEqual(settings.map((s: { key: string; value?: unknown }) => [s.key, s.value]).slice(0, 2), [
+      ["always-steer", true],
+      ["pin-latest-prompt", undefined],
+    ]);
+    for (const bad of [
+      { key: "always-steer", value: "yes" },
+      { key: "split-canvas", value: {} },
+    ])
+      assert.equal((await agent("PUT", "/v1/ui-state", bad)).status, 400);
     for (const extra of [{ personAuthority: false }, { botActor: true }]) {
       assert.equal((await agent("PUT", "/v1/ui-state", { key: "always-steer", value: false }, extra)).status, 403);
       assert.equal((await agent("GET", "/v1/ui-state?key=always-steer", undefined, extra)).status, 403);

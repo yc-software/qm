@@ -80,6 +80,7 @@ import {
   type SkillEditor,
   splitToScope,
 } from "../artifact-share.ts";
+import { USER_SETTINGS, userSettingError } from "../../surfaces/user-settings.ts";
 
 function sharedSkillCreateBlock(capability: ApiCtx["capability"]): string | null {
   if (!capability) return null;
@@ -800,6 +801,12 @@ async function getUiState(ctx: ApiCtx): Promise<void> {
   if (!requirePersonAuthority(ctx)) return;
   const principalId = ctx.capability?.actorId ?? url.searchParams.get("principalId");
   const key = url.searchParams.get("key") ?? "";
+  if (principalId && ctx.capability && !key) {
+    const settings = await Promise.all(
+      USER_SETTINGS.map(async (s) => ({ ...s, value: (await deps.uiState.get(uiStateId(principalId, s.key)))?.value })),
+    );
+    return sendJson(res, 200, { settings });
+  }
   if (!principalId || !UI_STATE_KEY_PATTERN.test(key))
     return sendJson(res, 400, { error: "bad_request", message: "principalId and a valid key required" });
   const rec = await deps.uiState.get(uiStateId(principalId, key));
@@ -815,6 +822,8 @@ async function putUiState(ctx: ApiCtx): Promise<void> {
   if (!principalId || !UI_STATE_KEY_PATTERN.test(key))
     return sendJson(res, 400, { error: "bad_request", message: "principalId and a valid key required" });
   if (b.value === undefined) return sendJson(res, 400, { error: "bad_request", message: "value required" });
+  const invalid = ctx.capability && userSettingError(key, b.value);
+  if (invalid) return sendJson(res, 400, { error: "invalid_setting", message: invalid });
   if (Buffer.byteLength(JSON.stringify(b.value)) > UI_STATE_MAX_BYTES)
     return sendJson(res, 413, { error: "payload_too_large", message: "ui state too large" });
   const claimed = typeof b.updatedAt === "number" && Number.isFinite(b.updatedAt) ? b.updatedAt : Date.now();

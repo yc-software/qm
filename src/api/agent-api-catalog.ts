@@ -623,9 +623,13 @@ const FAMILIES: AgentApiFamily[] = [
   {
     when: ({ claims }) => carriesPersonAuthority(claims),
     guidance:
-      "The asking person's own web app settings and preferences, stored by key exactly as their app saves them; change one when they ask, and read it first to match the shape. Keys include always-steer (true: a message sent while you work steers the running turn), pin-latest-prompt, open-new-chat, live-voice and inbox-filter. Their open web windows pick up a change at once.",
+      "The asking person's own app settings; change one when they ask. Their open web windows pick up a change at once.",
     routes: [
-      { method: "GET", path: "/v1/ui-state?key=…", summary: "{value, updatedAt}; value null when never set" },
+      {
+        method: "GET",
+        path: "/v1/ui-state",
+        summary: "{settings:[{key, kind, values?, default, label, value}]}; value absent when never set",
+      },
       {
         method: "PUT",
         path: "/v1/ui-state",
