@@ -135,7 +135,6 @@ export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
         return sendJson(ctx.res, 409, {
           error: "slack_files_unsupported",
           message: "Reconnect Slack to attach files.",
-          reconnect: await nativeSlackConfigured(ctx),
         });
       const uploads = [];
       for (const file of files) {
