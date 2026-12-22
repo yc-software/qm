@@ -15,7 +15,7 @@ import { buildApp, testCore } from "./support/build-app.ts";
 import { INVITE_EMAIL_NOT_CONFIGURED, renderInviteEmail } from "../src/admin/invite-email.ts";
 import type { Mailer } from "../plugins/chassis/src/resend.ts";
 import { adminStatusFromGrants } from "../src/admin/admin-service.ts";
-import { coreEmailAdmission, coreEmailAllowed } from "../plugins/chassis/src/external-members.ts";
+import { coreEmailAdmission } from "../plugins/chassis/src/external-members.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, CONTROL_PLANE_AUD } from "../src/auth/capability-token.ts";
 import { scopeId, type TurnRequest, personalScope } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
@@ -515,16 +515,20 @@ test("expiry classifies an external as guest, and the signed broker check answer
     assert.equal(s.built.identity.classify("live@partner.example").type, "internal");
     assert.equal(s.built.identity.classify("Gone@Partner.example").type, "guest");
 
-    assert.equal(await coreEmailAllowed(s.base, SECRET, "Live@Partner.example", "test"), true);
-    assert.equal(await coreEmailAllowed(s.base, SECRET, "gone@partner.example", "test"), false);
-    assert.equal(await coreEmailAllowed(s.base, SECRET, "stranger@partner.example", "test"), false);
-    assert.equal(await coreEmailAllowed(s.base, "wrong-secret".repeat(4), "live@partner.example", "test"), false);
-    assert.equal(await coreEmailAllowed("http://127.0.0.1:1", SECRET, "live@partner.example", "test"), false);
+    assert.deepEqual(await coreEmailAdmission(s.base, SECRET, "Live@Partner.example"), { allowed: true });
+    assert.deepEqual(await coreEmailAdmission(s.base, SECRET, "gone@partner.example"), { allowed: false });
+    assert.deepEqual(await coreEmailAdmission(s.base, SECRET, "stranger@partner.example"), { allowed: false });
+    assert.deepEqual(await coreEmailAdmission(s.base, "wrong-secret".repeat(4), "live@partner.example"), {
+      allowed: false,
+    });
+    assert.deepEqual(await coreEmailAdmission("http://127.0.0.1:1", SECRET, "live@partner.example"), {
+      allowed: false,
+    });
     const unsigned = await fetch(`${s.base}/v1/auth/broker/email-allowed?email=live%40partner.example`);
     assert.equal(unsigned.status, 401);
 
     await s.built.identity.deactivate("live@partner.example");
-    assert.equal(await coreEmailAllowed(s.base, SECRET, "live@partner.example", "test"), false);
+    assert.deepEqual(await coreEmailAdmission(s.base, SECRET, "live@partner.example"), { allowed: false });
     await s.built.identity.reactivate("live@partner.example");
 
     const list = await roster(s.base, { "x-agent-capability": await capFor("admin-alice") });
@@ -625,12 +629,12 @@ test("teammates receive permanent access and appear before their first session",
     const list = await roster(s.base);
     assert.ok(list.users.some((u: any) => u.principalId === "engineer@corp.example" && u.sessionCount === 0));
     assert.equal(list.externalUsers[0].status, "active");
-    assert.equal(await coreEmailAllowed(s.base, undefined, "engineer@corp.example", "test"), true);
+    assert.deepEqual(await coreEmailAdmission(s.base, undefined, "engineer@corp.example"), { allowed: true });
     assert.equal((await inviteTeammate(s.base, { email: "engineer@corp.example" })).status, 200);
     assert.equal(sent.length, 2);
     assert.equal((await roster(s.base)).externalUsers.length, 1);
     assert.equal((await revoke(s.base, "engineer@corp.example")).status, 200);
-    assert.equal(await coreEmailAllowed(s.base, undefined, "engineer@corp.example", "test"), false);
+    assert.deepEqual(await coreEmailAdmission(s.base, undefined, "engineer@corp.example"), { allowed: false });
     assert.equal(s.built.identity.classify("engineer@corp.example").type, "guest");
   } finally {
     await s.close();
