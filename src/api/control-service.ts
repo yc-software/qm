@@ -53,8 +53,15 @@ import {
   shareOffers,
   ARTIFACT_NOUN,
 } from "./artifact-share.ts";
-import { actsAsScope, parseScopeId, scopeId, type Permission, type ScopeId } from "../types.ts";
-import { administersCron, canAdministerCron, ownsCron, retiresCron } from "./cron-administration.ts";
+import { parseScopeId, scopeId, type Permission, type ScopeId } from "../types.ts";
+import {
+  administersCron,
+  canAdministerCron,
+  cronTaskRewrite,
+  cronTrialAudience,
+  ownsCron,
+  retiresCron,
+} from "./cron-administration.ts";
 import { deliversToOwner, withSharing } from "./app-cron-share.ts";
 import type { App, VisibleCron } from "./app.ts";
 import { ambientTenant, explicitTenantId, type Tenant } from "../tenants/context.ts";
@@ -252,7 +259,7 @@ function soulWriteFailureCode(e: unknown): SoulWriteFailureCode {
   return "soul_update_failed";
 }
 
-export { administersCron, canAdministerCron, retiresCron };
+export { administersCron, canAdministerCron, cronTaskRewrite, retiresCron };
 
 async function inShareAudience(
   app: App,
@@ -299,19 +306,6 @@ export async function administersWebhook(
   actor: Pick<CapabilityClaims, "actorId" | "botActor">,
 ): Promise<boolean> {
   return (await canAdministerWebhook(app, webhook, actor)) || asOrgAdmin(app, actor);
-}
-
-export async function cronTaskRewrite(
-  app: Pick<
-    App,
-    "samePerson" | "isCurrentSharedScopeMember" | "membershipControlsScope" | "managesScope" | "isOrgAdmin"
-  >,
-  cron: Cron,
-  editorId: string,
-): Promise<Pick<CronPatch, "owner" | "script">> {
-  if (actsAsScope(cron.owner, cron.ownerScopeId) || (await ownsCron(app, cron, editorId))) return {};
-  if (await asOrgAdmin(app, { actorId: editorId })) return {};
-  return { owner: editorId, ...(cron.script ? { script: null } : {}) };
 }
 
 const WEBHOOK_OWNER_ONLY =
@@ -398,7 +392,7 @@ function conversationSessionRef(
 
 function cronPatchChanges(before: Cron, patch: CronPatch): boolean {
   return (Object.entries(patch) as Array<[keyof CronPatch, unknown]>).some(
-    ([key, value]) => !isDeepStrictEqual(before[key as keyof Cron], value),
+    ([key, value]) => key !== "expectedAuthority" && !isDeepStrictEqual(before[key as keyof Cron], value),
   );
 }
 
@@ -479,13 +473,12 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     (cron: ScriptTrialCron, capability: CapabilityClaims) =>
     async (script: CronScript): Promise<string | undefined> => {
       if (!scheduler) return "the scheduler isn't running here, so a cron's script can't be tried";
+      const audience = cronTrialAudience(cron, capability);
+      if (audience === "wrong_room") return "change this script in the cron's own room";
+      if (audience === "wrong_persona") return "change this script in your DM or an internal room using this persona";
       const run = await scheduler.trialScript(cron, script);
       if (run.status === "silent" && run.scriptVerdict) return undefined;
-      const { inOwnPrivate, roomScope } = selfReadAudience(capability, capability.actorId);
-      return scriptTrialRefusal(
-        run.reason ?? run.status,
-        inOwnPrivate || roomScope === cron.ownerScopeId ? run.reply : undefined,
-      );
+      return scriptTrialRefusal(run.reason ?? run.status, audience === "show" ? run.reply : undefined);
     };
   const inInternalRoom = async (capability: CapabilityClaims) =>
     (await app.authorizesCapabilityScope(scopeAuthorizationClaims(capability))) &&
@@ -764,25 +757,29 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async patchCron(id, req, capability) {
-      const auth = await authorizedCron(id, capability);
+      const rewritesTask = req.action !== undefined || req.text !== undefined;
+      const changesInstructions = rewritesTask || req.script !== undefined;
+      const auth = await authorizedCron(
+        id,
+        capability,
+        false,
+        changesInstructions ? canAdministerCron : administersCron,
+      );
       if (!auth.ok) return auth;
       const before = auth.cron;
       const patch = patchFromCronPatchRequest(before, req, capability);
       if ("ok" in patch) return patch;
-      const owner = await ownsCron(app, before, capability.actorId);
-      const adminOverOwner = !owner && (await asOrgAdmin(app, capability));
-      if (req.script !== undefined && !owner && !adminOverOwner)
+      if (req.script !== undefined && !(await ownsCron(app, before, capability.actorId)))
         return { ok: false, code: "forbidden", message: "only the cron's owner can change its script" };
       if (req.script) {
         const script = cronScriptFrom(req.script, before, req);
         if (typeof script === "string") return { ok: false, code: "bad_request", message: script };
         patch.script = script;
       } else if (before.script && (req.script === null || req.text !== undefined)) patch.script = null;
-      const rewritesTask = req.action !== undefined || req.text !== undefined;
-      if (rewritesTask || patch.script) Object.assign(patch, await cronTaskRewrite(app, before, capability.actorId));
+      if (changesInstructions) Object.assign(patch, await cronTaskRewrite(app, before, capability));
       if (!cronPatchChanges(before, patch)) return { ok: true, cron: before };
       try {
-        const cron = await app.updateCron(id, patch, capability, trialIn({ ...before, ...patch }, capability));
+        const cron = await app.updateCron(id, patch, capability, trialIn(before, capability));
         if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
         const changeSummary: string[] = [];
         if (req.runtime !== undefined) changeSummary.push("runtime");

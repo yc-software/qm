@@ -144,6 +144,35 @@ test("a watch cannot be granted or moved outside its session even by its owner",
   }
 });
 
+test("an admin capability can pause another person's cron but cannot change its instructions or trial a script", async (t) => {
+  const { built, control } = setup();
+  const made = await control.createCron({ schedule: { everyMs: 60_000 }, action: "digest" }, claims("U1"));
+  assert.ok(made.ok);
+  const admin = claims("admin-alice", personalScope("admin-alice"), { personAuthority: true });
+  const patch = control.patchCron.bind(control, made.cron.id);
+  assert.ok((await patch({ enabled: false }, admin)).ok);
+  const trial = t.mock.method(built.scheduler, "trialScript", async () => ({ status: "failed" }));
+  for (const edit of [{ script: { command: "true" } }, { action: "summary" }, { text: "done" }, { script: null }]) {
+    const result = await patch(edit, admin);
+    assert.equal(result.ok ? "saved" : result.code, "forbidden");
+  }
+  assert.equal(trial.mock.callCount(), 0);
+  assert.deepEqual(await built.app.getCron(made.cron.id), { ...made.cron, enabled: false });
+});
+
+test("an owner's private chat does not receive a channel script's trial output", async (t) => {
+  const { built, control } = setup();
+  await joinC9(built, "U1");
+  const made = await control.createCron({ schedule: { everyMs: 60_000 }, action: "digest" }, chanClaims("U1"));
+  assert.ok(made.ok);
+  t.mock.method(built.scheduler, "trialScript", async () => ({ status: "failed", reply: "room output" }));
+  const patch = (actor: CapabilityClaims) => control.patchCron(made.cron.id, { script: { command: "false" } }, actor);
+  const dm = await patch(claims("U1"));
+  const room = await patch(chanClaims("U1"));
+  assert.ok(!dm.ok && !room.ok);
+  assert.equal(room.message, `${dm.message}. Output:\nroom output`);
+});
+
 test("a write grantee who rewrites a shared cron's task becomes its owner, and the previous owner hears about it", async () => {
   const { built, control } = setup();
   await seedMembers(built.app, [testMember("U1", "Una"), testMember("U2", "Mia")]);
@@ -1102,7 +1131,7 @@ test("a Slack bot's turn can't change a channel cron or webhook it doesn't own, 
   assert.ok((await control.disableWebhook(hook.webhook.id, chanClaims("U2"))).ok);
 });
 
-test("a persona's owner gives it a cron from any conversation; it runs as the persona and others are refused", async () => {
+test("a persona's owner gives it a cron from any conversation; it runs as the persona and others are refused", async (t) => {
   const { built, control } = setup();
   const created = await built.app.personas!.create("U1", { name: "Ada" });
   const personaId = (created as { value: { id: string } }).value.id;
@@ -1172,6 +1201,26 @@ test("a persona's owner gives it a cron from any conversation; it runs as the pe
   });
   assert.equal((await control.setCronEnabled(sys.id, false, claims("U2"))).ok, true);
   assert.equal((await control.setCronEnabled(sys.id, true, claims("U3"))).ok, false);
+  const trial = t.mock.method(built.scheduler, "trialScript", async () => ({
+    status: "refused",
+    reason: "exit 7",
+    reply: "private",
+  }));
+  const patch = (actor: CapabilityClaims) => control.patchCron(sys.id, { script: { command: "false" } }, actor);
+  const active = { personAuthority: true, personaScope: sys.ownerScopeId };
+  for (const actor of [
+    claims("U3", undefined, active),
+    claims("U1"),
+    chanClaims("U1", { personAuthority: true }),
+    claims("U1", sys.ownerScopeId, active),
+  ])
+    assert.equal((await patch(actor)).ok, false);
+  assert.equal(trial.mock.callCount(), 0);
+  for (const actor of [claims("U2", undefined, { personAuthority: true }), chanClaims("U1", active)]) {
+    const result = await patch(actor);
+    assert.ok(!result.ok && result.message.includes("exit 7") && !result.message.includes("private"));
+  }
+  assert.equal(trial.mock.callCount(), 2);
   const f = await built.files.put({
     id: "fp",
     ownerScopeId: personalScope("U3"),
