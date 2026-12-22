@@ -80,7 +80,6 @@ import {
   type SkillEditor,
   splitToScope,
 } from "../artifact-share.ts";
-import { canonicalPerson } from "../../directory/person.ts";
 
 function sharedSkillCreateBlock(capability: ApiCtx["capability"]): string | null {
   if (!capability) return null;
@@ -799,7 +798,7 @@ async function listScopeResources(ctx: ApiCtx): Promise<void> {
 async function getUiState(ctx: ApiCtx): Promise<void> {
   const { res, deps, url } = ctx;
   if (!requirePersonAuthority(ctx)) return;
-  const principalId = ctx.capability ? canonicalPerson(ctx.capability.actorId) : url.searchParams.get("principalId");
+  const principalId = ctx.capability?.actorId ?? url.searchParams.get("principalId");
   const key = url.searchParams.get("key") ?? "";
   if (!principalId || !UI_STATE_KEY_PATTERN.test(key))
     return sendJson(res, 400, { error: "bad_request", message: "principalId and a valid key required" });
@@ -811,11 +810,7 @@ async function putUiState(ctx: ApiCtx): Promise<void> {
   const { res, deps, body } = ctx;
   if (!requirePersonAuthority(ctx)) return;
   const b = body as { principalId?: unknown; key?: unknown; value?: unknown; updatedAt?: unknown };
-  const principalId = ctx.capability
-    ? canonicalPerson(ctx.capability.actorId)
-    : typeof b.principalId === "string"
-      ? b.principalId
-      : "";
+  const principalId = ctx.capability?.actorId ?? (typeof b.principalId === "string" ? b.principalId : "");
   const key = typeof b.key === "string" ? b.key : "";
   if (!principalId || !UI_STATE_KEY_PATTERN.test(key))
     return sendJson(res, 400, { error: "bad_request", message: "principalId and a valid key required" });
