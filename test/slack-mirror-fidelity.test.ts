@@ -1,5 +1,4 @@
 import { test } from "node:test";
-import { testTenant } from "./support/test-tenant.ts";
 import assert from "node:assert/strict";
 import { createPostgresSurfaceCache } from "../src/surface-cache/surface-cache.ts";
 import { createMirror, slackMessageToIngestEvent } from "../src/slack/mirror.ts";
@@ -160,7 +159,7 @@ test("fallback prefers fresh live duplicates and replaces removed files", async 
 test("event mirroring preserves mention IDs for current-context rendering", async () => {
   const cache = createPostgresSurfaceCache(testDatabaseUrl());
   const core = {
-    ingestSurfaceEvents: async (events, _self) => {
+    ingestSurfaceEvents: async (events) => {
       await cache.ingest(events);
     },
     readSurfaceMessages: cache.readMessages,
@@ -169,7 +168,6 @@ test("event mirroring preserves mention IDs for current-context rendering", asyn
     classifyUserCached: async () => ({ actor: { displayName: "Old name" } }),
   } as unknown as Directory;
   const mirror = createMirror({
-    tenant: testTenant,
     account: "default",
     core,
     ids,

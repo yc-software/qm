@@ -23,7 +23,9 @@ Both push paths request a history check. An expired cursor triggers an Inbox sca
 
 Mail and channels use the same pg-boss `watch-check` queue. A check collects pending channel posts or inbox changes across history pages. A single post doesn't wait for a timer. Larger batches split at the same input budget as ambient turns. The normal security screen handles chunking. The worker checks the original source and access again before running the model.
 
-The queue deduplicates pending checks, not individual messages. An inbox scan can return A and B after a turn already handled A. The `watch_messages` primary key admits only B in that case. The `claimed` bit freezes the set for the run key if a process dies between enqueue and checkpoint. It isn't a lease. Once queued, the row drops the references and links to the run. Deleting the run or watch removes its receipts.
+A channel post, its files and the `watch_receipts` rows for all matching watches commit together. Each receipt identifies the watch and message. The worker reads the author and parent from `channel_messages` and skips deleted posts. The queue gets the watch ID after commit. If that step fails, the repair pass finds the pending receipts.
+
+The queue deduplicates pending checks, not individual messages. If an inbox scan returns A and B after a turn already handled A, the receipt key admits only B. A pending mail receipt also holds the thread ID until handoff. The `claimed` bit freezes the batch for retries. Handoff links each receipt to the run. Deleting the run or watch removes its receipts.
 
 ## Agent API
 
@@ -31,6 +33,6 @@ The queue deduplicates pending checks, not individual messages. An inbox scan ca
 
 Use the exact source and `instruction:null` to pause. Queued turns may finish. One instruction per creator, scope and resource. Replacing a private connection keeps the verified mailbox checkpoint. A different grant starts at the current position. Set `runtime:{modelId,effortLevel?,fastMode?}` to pin a model. Omit it to keep the pin or pass `null` to clear it. If the model becomes unavailable the turn gets the default model and a note. The pin stays in place.
 
-To add a source, declare its schema and routing key in `connectors/watch-sources.ts`. A receiver can deliver a list of `WatchEvent` references with a batch access check. A feed can instead open a `Subscription` with `start` and `sync` for registration, renewal and checkpointing. The watcher owns locking and turn delivery.
+To add a source, declare its schema, routing key and reference lookup in `connectors/watch-sources.ts`. A receiver records receipts in the same transaction as its messages. A feed can instead open a `Subscription` with `start` and `sync` for registration, renewal and checkpointing. The watcher owns locking and turn delivery.
 
 `lastReceivedAt` indicates push processing. `lastCheckedAt` also includes scheduled checks. Inspect `lastError` and the owner's error log for failures. Apply the migration and deploy core, workers and portal before routing push. Existing Loop endpoints don't change.

@@ -245,7 +245,6 @@ export async function startSlackPlugin(
   const mirror = cfg.externalAccess
     ? { mirrorMessageEvent: async () => {}, mirrorDeletionEvent: async () => {}, present: async () => {} }
     : createMirror({
-        tenant,
         account: ACCOUNT_LABEL,
         core,
         ids,

@@ -2615,7 +2615,7 @@ export function buildApp(
     app,
   });
   const slackCore = createSlackCoreClient({
-    watchers,
+    enqueueCheck: jobQueue.enqueueCheck,
     shutdown: () => turnWaitShutdown.signal,
     identity,
     memory,

@@ -145,7 +145,8 @@ export function createPostgresSurfaceCache(
   }
 
   return {
-    async ingest(events, { rooms = [], backfill = false } = {}) {
+    async ingest(events, opts) {
+      const { rooms = [], backfill = false, beforeCommit } = opts ?? {};
       if (!events.length && !rooms.length) return { upserted: 0 };
       const now = Date.now();
       let upserted = 0;
@@ -155,7 +156,8 @@ export function createPostgresSurfaceCache(
             `INSERT INTO channel_state(org_id, container, updated_at, surface, account, source)
              VALUES ($1,$2,$3,$4,$5,$6::jsonb)
              ON CONFLICT (tenant_id, org_id, surface, account, container) DO UPDATE SET source = EXCLUDED.source
-             WHERE channel_state.source IS NULL OR channel_state.source->>'assistant' = $7`,
+             WHERE channel_state.source IS NULL OR (channel_state.source->>'assistant' = $7
+               AND channel_state.source->>'workspace' = EXCLUDED.source->>'workspace')`,
             [orgId, room.container, now, ...keyOf(undefined), JSON.stringify(room.source), room.left ?? null],
           );
         for (const event of events) {
@@ -252,7 +254,7 @@ export function createPostgresSurfaceCache(
               );
             }
           }
-          await client.query(
+          const room = await client.query(
             `INSERT INTO channel_state(org_id, container, last_ts, oldest_ts, name, kind, members, updated_at, surface, account, source)
              VALUES ($1,$2,$3,$3,$4,$5,$6::jsonb,$7,$8,$9,$10::jsonb)
              ON CONFLICT (tenant_id, org_id, surface, account, container) DO UPDATE SET
@@ -264,7 +266,9 @@ export function createPostgresSurfaceCache(
                kind = COALESCE(EXCLUDED.kind, channel_state.kind),
                members = CASE WHEN EXCLUDED.members = '[]'::jsonb THEN channel_state.members ELSE EXCLUDED.members END,
                source = COALESCE(channel_state.source, EXCLUDED.source),
-               updated_at = EXCLUDED.updated_at`,
+               updated_at = EXCLUDED.updated_at
+             WHERE EXCLUDED.source IS NULL OR channel_state.source IS NULL
+                OR channel_state.source->>'workspace' = EXCLUDED.source->>'workspace'`,
             [
               orgId,
               e.container,
@@ -278,7 +282,9 @@ export function createPostgresSurfaceCache(
               e.source ? JSON.stringify(e.source) : null,
             ],
           );
+          if (!room.rowCount) throw new Error("Channel belongs to a different workspace");
         }
+        await beforeCommit?.(client);
       });
       return { upserted };
     },

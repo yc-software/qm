@@ -10,7 +10,6 @@ import { botIdentityArgs } from "./delivery.ts";
 import { slackBotName, slackCustomBotName, type SlackMessageEvent } from "./payloads.ts";
 import { MAX_NAME_LOOKUPS } from "./conversation-view.ts";
 import type { ConversationKind } from "../types.ts";
-import type { Tenant } from "../tenants/context.ts";
 
 export interface Mirror {
   mirrorMessageEvent(
@@ -87,7 +86,6 @@ export function slackMessageToIngestEvent(
 }
 
 export function createMirror(deps: {
-  tenant: Tenant;
   account: string;
   core: SlackCoreClient;
   ids: BotIdentity;
@@ -109,7 +107,6 @@ export function createMirror(deps: {
     if (!events.length) return;
     const source = sourceOf();
     await core.ingestSurfaceEvents(source ? events.map((e) => ({ ...e, source })) : events, {
-      tenant: deps.tenant,
       partial,
       name: ids.botHandle,
       mentionId: ids.botUserId,

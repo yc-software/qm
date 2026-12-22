@@ -49,8 +49,8 @@ import { modelDisplayName } from "../model/pi-models.ts";
 import type { ConversationEvent } from "../loops/sources/adapter.ts";
 import { slackConversationRef } from "../loops/sources/slack.ts";
 import { ambientTenant, type Tenant } from "../tenants/context.ts";
-import type { createWatchers } from "../triggers/watchers.ts";
-import { channelEvent } from "../connectors/watch-sources.ts";
+import type { ClaimedRow } from "../tenants/claim.ts";
+import { channelReceipts } from "../connectors/watch-sources.ts";
 import type { DeliveryLane, SlackDeliveryJobs } from "../slack/delivery-jobs.ts";
 
 export interface StoredApprovalView extends Omit<PendingApproval, "reason"> {
@@ -107,7 +107,7 @@ export interface SlackCoreClient {
   readSurfaceMessages?(container: string, opts?: ReadMessagesOpts): Promise<CachedMessage[]>;
   ingestSurfaceEvents(
     events: IngestEvent[],
-    self: { tenant: Tenant; partial?: boolean; name?: string; mentionId?: string },
+    self?: { partial?: boolean; name?: string; mentionId?: string },
   ): Promise<void>;
   holdRoom?(container: string, source: SurfaceSource, left?: string): Promise<void>;
   submitTurn(body: CoreTurnBody): Promise<TurnResult>;
@@ -185,7 +185,7 @@ export interface SlackCoreClientDeps {
   surfaceCache?: SurfaceCache;
   memory?: MemoryService;
   inboxEvent?(event: ConversationEvent): Promise<void>;
-  watchers?: Pick<ReturnType<typeof createWatchers>, "deliver">;
+  enqueueCheck?(rows: ClaimedRow[]): Promise<void>;
 }
 
 export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClient {
@@ -290,14 +290,13 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       await deps.app.holdSurfaceRoom(container, source, left);
     },
 
-    async ingestSurfaceEvents(events, { tenant, partial, ...self }) {
+    async ingestSurfaceEvents(events, { partial = false, ...self } = {}) {
       if (!events.length) return;
-      await deps.app.ingestSurfaceEvents(events, "slack", self);
-      if (!partial)
-        await deps.watchers?.deliver(
-          tenant,
-          events.map(channelEvent).filter((event) => event !== undefined),
-        );
+      let checks: ClaimedRow[] = [];
+      await deps.app.ingestSurfaceEvents(events, "slack", self, async (client) => {
+        if (!partial) checks = await channelReceipts(client, events);
+      });
+      if (checks.length) await deps.enqueueCheck?.(checks);
     },
 
     async privateContinuationSource(runId) {

@@ -76,7 +76,6 @@ async function client(t: TestContext, appOnly = false) {
 
 test("a private watch batches new posts per owner and rechecks channel membership", async (t) => {
   const { b, call, approve, current, fires, config, start } = await client(t);
-  await start();
   const channelId = "C123",
     teamId = "T123";
   const channel = { kind: "slack" as const, channelId, teamId };
@@ -113,20 +112,38 @@ test("a private watch batches new posts per owner and rechecks channel membershi
     sub: "100.123",
     source: { workspace: teamId, account: "default", assistant: "B1" },
   };
-  const send = (patch = {}, partial = false) =>
-    b.slackCore.ingestSurfaceEvents([{ ...event, ...patch }], { tenant: testTenant, partial });
+  const send = (patch = {}, partial = false) => b.slackCore.ingestSurfaceEvents([{ ...event, ...patch }], { partial });
+  const admin = createPgPool(ownerUrl(config.databaseUrl!).toString());
+  t.after(() => admin.close());
+  await admin.q("ALTER TABLE watch_receipts ADD CONSTRAINT reject_receipt CHECK (false) NOT VALID");
+  try {
+    await assert.rejects(send({ files: [{ fileId: "F" }] }), /reject_receipt/);
+    assert.deepEqual(await admin.q("SELECT ts FROM channel_messages WHERE ts=$1", [event.ts]), []);
+    assert.deepEqual(await admin.q("SELECT ts FROM channel_files WHERE ts=$1", [event.ts]), []);
+  } finally {
+    await admin.q("ALTER TABLE watch_receipts DROP CONSTRAINT reject_receipt");
+  }
+  const removed = timestamp(7);
+  await assert.rejects(send({ ts: removed }), /Check worker unavailable/);
+  assert.deepEqual(await admin.q("SELECT id FROM watch_receipts"), [{ id: removed }]);
+  await send({ ts: removed, deleted: true });
+  await send({ ts: removed });
+  await b.watchers.run(null);
+  assert.deepEqual(await admin.q("SELECT id FROM watch_receipts"), []);
+  await start();
   for (const patch of [
-    { source: { ...event.source, workspace: "T2" } },
     { container: "C2" },
-    { bot: true },
-    { handled: true },
-    { editedAt: 1 },
-    { deleted: true },
-    { kind: "dm" },
+    { ts: timestamp(8), bot: true },
+    { ts: timestamp(9), handled: true },
+    { ts: "999999999999999999999.0" },
     { ts: "1.0" },
+    { kind: "dm" },
+    { editedAt: 1 },
   ])
     await send(patch);
   await send({}, true);
+  await assert.rejects(send({ source: { ...event.source, workspace: "T2" } }), /different workspace/);
+  assert.deepEqual(await admin.q("SELECT id FROM watch_receipts"), []);
   assert.equal((await fires()).length, 0);
   const directory = b.directory as Required<Pick<typeof b.directory, "channelRosters">>;
   const gap = t.mock.method(directory, "channelRosters", async () => new Map());
@@ -134,7 +151,12 @@ test("a private watch batches new posts per owner and rechecks channel membershi
   await settle(async () => !!(await current())?.lastError?.includes("roster unavailable"));
   assert.equal((await fires()).length, 0);
   gap.mock.restore();
+  assert.deepEqual(await admin.q("SELECT id,thread_id FROM watch_receipts"), [{ id: event.ts, thread_id: null }]);
+  await send({ editedAt: 2, sub: "100.456", authorId: "U3" }, true);
   await b.watchers.run(null);
+  assert.deepEqual(await admin.q("SELECT id,thread_id,claimed FROM watch_receipts WHERE run_key IS NOT NULL"), [
+    { id: event.ts, thread_id: null, claimed: false },
+  ]);
   await Promise.all([send(), send()]);
   const [run] = await fires();
   assert.equal(run?.request.actor.id, owner);
@@ -142,7 +164,8 @@ test("a private watch batches new posts per owner and rechecks channel membershi
   assert.equal(run.request.model, runtime.modelId);
   assert.equal(run.request.thinkingLevel, runtime.effortLevel);
   assert.equal(run.request.fastMode, false);
-  for (const ref of [event.ts, event.sub, channelId, body.instruction]) assert.ok(run.request.text.includes(ref));
+  for (const ref of [event.ts, "100.456", "U3", channelId, body.instruction]) assert.ok(run.request.text.includes(ref));
+  assert.ok(!run.request.text.includes(event.sub));
   assert.ok(!run.request.text.includes(event.text));
   await roster();
   const denied = await b.app.turn({
@@ -157,18 +180,16 @@ test("a private watch batches new posts per owner and rechecks channel membershi
   await settle(async () => !!(await current())?.lastError?.includes("membership"));
   assert.match((await current())?.lastError ?? "", /membership/);
   await roster(owner, "bob");
-  const pool = createPgPool(config.databaseUrl!);
-  await pool.q(`UPDATE watchers SET json=jsonb_set(json,'{runtime,modelId}','"retired"')`).finally(() => pool.close());
+  await admin.q(`UPDATE watchers SET json=jsonb_set(json,'{runtime,modelId}','"retired"')`);
   await bob();
   const check = t.mock.method(directory, "channelRosters");
   const timestamp3 = timestamp(3);
   const posts = [timestamp3, timestamp(5), timestamp(6)];
-  await b.slackCore.ingestSurfaceEvents(
-    posts.map((ts) => ({ ...event, ts })),
-    { tenant: testTenant },
-  );
+  await b.slackCore.ingestSurfaceEvents(posts.map((ts) => ({ ...event, ts })));
   await settle(async () => (await fires()).length === 3);
   assert.equal(check.mock.callCount(), 2);
+  assert.equal((await admin.q("SELECT ts FROM channel_messages WHERE ts=ANY($1)", [posts])).length, posts.length);
+  assert.equal((await admin.q("SELECT id FROM watch_receipts WHERE id=ANY($1)", [posts])).length, posts.length * 2);
   for (const { request } of (await fires()).filter((r) => r.request.text.includes(timestamp3)))
     assert.ok(posts.every((ts) => request.text.includes(ts)));
   const fallback = (await fires()).find((r) => r.request.actor.id === owner && r.request.text.includes(timestamp3));

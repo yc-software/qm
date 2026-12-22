@@ -4,13 +4,7 @@ import type { ErrorLog } from "../admin/error-log.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
 import type { App } from "../api/app.ts";
 import { validateRuntimeChoice } from "../api/runtime-config.ts";
-import {
-  watchRoute,
-  type WatchConnector,
-  type WatchEvent,
-  type WatchSource,
-  type WatchState,
-} from "../connectors/watch-sources.ts";
+import { watchRoute, type WatchConnector, type WatchSource, type WatchState } from "../connectors/watch-sources.ts";
 import { KeychainError, type turnScopeGrants } from "../credentials/keychain.ts";
 import { runtimeForFire, type RuntimeCheck } from "../cron/runtime.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
@@ -176,10 +170,10 @@ export function createWatchers(deps: {
       }
       const progress = await subscription?.sync(
         watch,
-        (messages) => batches.add(watch.route, messages, id),
+        (messages) => batches.add(id, messages),
         (patch) => store.merge(id, patch),
       );
-      await batches.drain(id, subscription?.context ?? source, wake);
+      await batches.drain(id, source, subscription?.context ?? source, wake);
       await store.merge(id, { ...progress, ...receipt, lastCheckedAt: now, lastError: undefined });
     } catch (error) {
       const message = `${id}: ${redactSecrets(errDetail(error))}`;
@@ -191,11 +185,6 @@ export function createWatchers(deps: {
         ...(error instanceof KeychainError && error.status === 410 && { enabled: false }),
       });
     }
-  }
-  async function deliver(tenant: Tenant, events: WatchEvent[]) {
-    const batches = watchBatches(deps.pg, tenant);
-    for (const [route, group] of Map.groupBy(events, (e) => e.route))
-      await deps.enqueue(await batches.add(route, group));
   }
   const sync = ({ tenantId, id }: ClaimedRow, received: boolean) =>
     inTenant(tenantId, (tenant) =>
@@ -267,7 +256,6 @@ export function createWatchers(deps: {
       return rows.filter((w) => w.ownerScopeId === scope && w.owner === owner);
     },
     save,
-    deliver,
     notify: (route: string) => scan(route),
     run: (row: ClaimedRow | null) => (row ? sync(row, true) : scan()),
   };

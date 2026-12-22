@@ -8,7 +8,10 @@ import type { ConnectionContext } from "../api/routes/composio.ts";
 import type { ApiCtx } from "../api/routes/route.ts";
 import { workspaceTeamId } from "../api/routes/slack-native.ts";
 import { gmailOptions, gmailSetup, inboxConnection, mailbox, mailboxRoute } from "./gmail-watch.ts";
-import type { Config } from "../config.ts";
+import { orgId, type Config } from "../config.ts";
+import type { PoolClient } from "pg";
+import type { Rows, TenantDb } from "../persistence/pg-pool.ts";
+import type { ClaimedRow } from "../tenants/claim.ts";
 
 const channel = z.strictObject({ kind: z.literal("slack"), teamId: z.string().min(1), channelId: z.string().min(1) });
 export const watchSource = z.union([mailbox, channel]);
@@ -43,20 +46,14 @@ export interface Subscription {
   start(cursor?: string): Promise<Partial<WatchState> & { route?: string }>;
   sync(
     state: WatchState,
-    emit: (messages: Pick<WatchEvent, "id" | "refs">[]) => Promise<unknown>,
+    emit: (messages: { id: string; threadId: string }[]) => Promise<unknown>,
     save: (patch: Partial<WatchState>) => Promise<unknown>,
   ): Promise<Partial<WatchState>>;
 }
 
-export interface WatchEvent {
-  route: string;
-  id: string;
-  refs: object;
-  at: number;
-}
-
-export function channelEvent(event: IngestEvent): WatchEvent | undefined {
+function channelEvent(event: IngestEvent) {
   if (event.kind !== "channel" || !event.source || !event.authorId) return;
+  if (event.account || (event.surface ?? "slack") !== "slack") return;
   if (
     event.deleted ||
     event.editedAt ||
@@ -66,14 +63,40 @@ export function channelEvent(event: IngestEvent): WatchEvent | undefined {
     !shouldProcessMessage(event, event.source.assistant)
   )
     return;
-  const teamId = event.source.workspace,
-    channelId = event.container;
-  return {
-    route: channelRoute(teamId, channelId),
-    id: event.ts,
-    at: Math.floor(Number(event.ts) * 1000),
-    refs: { ts: event.ts, threadTs: event.sub, authorId: event.authorId },
-  };
+  const at = Math.floor(Number(event.ts) * 1000);
+  if (!Number.isSafeInteger(at)) return;
+  return { route: channelRoute(event.source.workspace, event.container), container: event.container, id: event.ts, at };
+}
+
+export async function channelReceipts(client: PoolClient, events: IngestEvent[]) {
+  const posts = events.map(channelEvent).filter((post) => post !== undefined);
+  if (!posts.length) return [];
+  const { rows } = await client.query<ClaimedRow>(
+    `WITH added AS (
+       INSERT INTO watch_receipts (tenant_id,watch_id,id)
+       SELECT w.tenant_id,w.id,p.id FROM jsonb_to_recordset($1) p(route text,container text,id text,at bigint)
+       JOIN watchers w ON w.json->>'route'=p.route AND w.json->>'enabled'='true'
+       JOIN channel_messages m ON m.tenant_id=w.tenant_id AND m.org_id=$2 AND m.surface='slack' AND m.account=''
+         AND m.container=p.container AND m.ts=p.id AND NOT m.deleted AND NOT m.bot AND NOT m.self
+       WHERE w.tenant_id=qm_bound_tenant() AND p.at >= (w.json->>'createdAt')::bigint
+       ORDER BY w.id,p.id ON CONFLICT DO NOTHING RETURNING tenant_id, watch_id
+     ) SELECT DISTINCT tenant_id AS "tenantId", watch_id AS id FROM added`,
+    [JSON.stringify(posts), orgId()],
+  );
+  return rows;
+}
+
+export async function watchReferences(db: TenantDb, source: WatchSource, rows: Rows) {
+  if (source.kind === "gmail") return rows.map(({ id, thread_id }) => ({ messageId: id, threadId: thread_id }));
+  const messages = await db.q(
+    `SELECT ts, sub AS "threadTs", author_id AS "authorId" FROM channel_messages
+     JOIN channel_state USING (tenant_id,org_id,surface,account,container)
+     WHERE tenant_id=qm_bound_tenant() AND org_id=$1 AND surface='slack' AND account='' AND container=$2
+       AND ts=ANY($3) AND NOT deleted AND source->>'workspace'=$4`,
+    [orgId(), source.channelId, rows.map((row) => row.id), source.teamId],
+  );
+  const byId = new Map(messages.map((m) => [m.ts, m]));
+  return rows.map((row) => byId.get(row.id));
 }
 
 export interface WatchConnector {

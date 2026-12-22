@@ -128,7 +128,7 @@ export function inboxConnection(deps: ConnectionContext["deps"], config: PushCon
           await emit(
             page.map(({ id, threadId }) => {
               if (!id || !threadId) throw new Error("Missing Gmail message or thread ID");
-              return { id, refs: { messageId: id, threadId } };
+              return { id, threadId };
             }),
           );
         }
