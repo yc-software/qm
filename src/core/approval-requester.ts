@@ -108,7 +108,7 @@ export function screenApprovalInput(
   return { visible, json };
 }
 
-export function visibleCall(
+function visibleCall(
   record: Pick<PendingApprovalRecord, "call" | "incompleteInput">,
 ): Pick<PendingApproval, "call" | "incompleteInput"> {
   if (!record.call) return {};
