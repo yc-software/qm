@@ -218,7 +218,7 @@ export function createSurfaceContextFulfiller(deps: {
         if (isExternallyShared(info)) return post({ error: "that channel is externally shared, so I won't read it" });
         if (!isSameWorkspaceChannel(info, directory.ownTeamId || undefined))
           return post({ error: "that channel is shared outside this workspace, so I won't read it" });
-        if (!(await directory.isAllInternalRoom(client, channel, { info, authz: "surface-context" })))
+        if (!(await directory.isAllInternalRoom(client, channel, { info })))
           return post({ error: "that channel has external participants or guests, so I won't read it" });
         return fulfillLiveSearch(
           client,
@@ -261,10 +261,7 @@ export function createSurfaceContextFulfiller(deps: {
       }
       if (
         !(await deps.externalParticipantsEnabled()) &&
-        !(await directory.isAllInternalRoom(client, channel, {
-          ...(info ? { info } : {}),
-          authz: "surface-context",
-        }))
+        !(await directory.isAllInternalRoom(client, channel, info ? { info } : {}))
       ) {
         return post({ error: "that channel has external participants or guests, so I won't read it" });
       }
