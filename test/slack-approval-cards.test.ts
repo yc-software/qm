@@ -14,12 +14,7 @@ import {
   recoveredApprovalContext,
   createApprovalRegistry,
 } from "../src/slack/lib.ts";
-import {
-  approvalAskedIn,
-  approvalOriginBlock,
-  approvalReviewView,
-  withOrigin,
-} from "../src/slack/approval-cards.ts";
+import { approvalAskedIn, approvalOriginBlock, approvalReviewView, withOrigin } from "../src/slack/approval-cards.ts";
 import { approvalCardValue, parseApprovalCardValue } from "../src/surfaces/approval-cards.ts";
 
 const buttons = (msg: { blocks: Array<Record<string, any>> }): any[] => msg.blocks.at(-1)!.elements;
