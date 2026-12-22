@@ -504,6 +504,19 @@ test("Slack posts one card for a turn's sends and replays only the displayed cal
   assert.equal((await deliveries.pending("principal")).length, 1);
 });
 
+test("a tool proposal changed by JSONB storage stays marked incomplete after recovery", async () => {
+  const { app } = freshApp();
+  const first = await app.turn(dm(`!declared ${JSON.stringify({ to: "a\u0000b" })}`, { surface: "slack" }));
+  const initial = first.pendingApprovals![0]!;
+  const core = createSlackCoreClient({ app } as unknown as SlackCoreClientDeps);
+  const stored = await core.getApproval(initial.requestId);
+  assert.equal(stored?.call?.input.to, "ab");
+  for (const call of [initial, stored!]) {
+    assert.equal(call.incompleteInput, "serialization");
+    assert.equal(call.call?.complete, undefined);
+  }
+});
+
 test("an undeliverable Slack batch declines every held call without posting replacement cards", async () => {
   const { app, deliveries } = freshApp();
   const first = await app.turn(dm("!batch ada ben cy", { surface: "slack" }));

@@ -185,10 +185,8 @@ export async function selectTurnResult(turn: {
     const issued = new Map<string, Fields>();
     const turnApprovals: Array<
       NonNullable<AgentTurnResult["pendingApprovals"]>[number] & {
-        summary?: string;
         summaryDetail?: string;
         screenedOutput?: PendingApprovalRecord["screenedOutput"];
-        grantModes?: { session: boolean; always: boolean };
       }
     > = [...(result.pendingApprovals ?? []), ...quarantineReleaseApprovals];
     for (const pa of turnApprovals) {
@@ -206,6 +204,9 @@ export async function selectTurnResult(turn: {
         reason: pa.reason,
         blocksInput: approvalBlocksInput(pa.kind, outcome),
         grantModes: pa.grantModes,
+        completeText: pa.completeText,
+        incompleteInput: pa.incompleteInput,
+        strictToolGrant: pa.strictToolGrant,
         matched: pa.matched,
         purpose: pa.purpose,
         summary: pa.summary ?? (await approvalSummary(scopeId, pa.command, pa.reason, pa.purpose)),

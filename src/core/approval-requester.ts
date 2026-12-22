@@ -15,6 +15,7 @@ import {
 import { deleteApprovalCards } from "../surfaces/approval-store.ts";
 import type { ExpiredApprovalWake } from "../triggers/approval-continuation.ts";
 import { reportFailure, swallowAs } from "../util/errors.ts";
+import { pgTextSafe } from "../util/text.ts";
 import { redactCommand } from "../sandbox/exec-process-session.ts";
 import { isSensitiveKey, maskSecretLiterals } from "../../plugins/chassis/src/redact-secrets.ts";
 
@@ -60,30 +61,72 @@ export const expiredApprovalNote = (): string =>
 const stepOf = (record: PendingApprovalRecord): string =>
   record.screenedOutput ? record.command : (record.summary ?? record.command);
 
-export const visibleText = (value: string): string => redactCommand(maskSecretLiterals(value));
-
-function redactedValue(value: unknown): unknown {
-  if (typeof value === "string") return visibleText(value);
-  if (Array.isArray(value)) return value.map(redactedValue);
-  if (value && typeof value === "object")
-    return Object.fromEntries(
-      Object.entries(value).map(([k, v]) => [k, isSensitiveKey(k) ? "[redacted]" : redactedValue(v)]),
-    );
-  return value;
+export function screenApprovalText(text: string): string {
+  return redactCommand(maskSecretLiterals(text));
 }
 
-function visibleCall(record: Pick<PendingApprovalRecord, "call">): Pick<PendingApproval, "call"> {
+function projectInput(input: Record<string, unknown>) {
+  let masked: "sensitive_key" | "secret_pattern" | undefined;
+  let changed = false;
+  function checkText(text: string) {
+    if (pgTextSafe(text) !== text) changed = true;
+  }
+  function project(value: unknown, sensitive = false): unknown {
+    if (sensitive) {
+      masked ??= "sensitive_key";
+      return "[redacted]";
+    }
+    if (typeof value === "string") {
+      checkText(value);
+      const safe = screenApprovalText(value);
+      if (safe !== value) masked ??= "secret_pattern";
+      return safe;
+    }
+    if (Array.isArray(value)) return value.map((item) => project(item));
+    if (value && typeof value === "object")
+      return Object.fromEntries(
+        Object.entries(value).map(([k, v]) => {
+          checkText(k);
+          return [k, project(v, isSensitiveKey(k))];
+        }),
+      );
+    return value;
+  }
+  return { visible: project(input) as Record<string, unknown>, masked, changed };
+}
+
+export function screenApprovalInput(
+  input: Record<string, unknown>,
+  incompleteInput?: PendingApproval["incompleteInput"],
+) {
+  const { visible, masked, changed } = projectInput(input);
+  if (masked) return { visible, incompleteInput: masked };
+  const json = JSON.stringify(input);
+  if (screenApprovalText(json) !== json) return { visible, incompleteInput: "rescreen" as const };
+  if (incompleteInput) return { visible, incompleteInput };
+  if (changed || JSON.stringify(visible) !== json) return { visible, incompleteInput: "serialization" as const };
+  return { visible, json };
+}
+
+export function visibleCall(
+  record: Pick<PendingApprovalRecord, "call" | "incompleteInput">,
+): Pick<PendingApproval, "call" | "incompleteInput"> {
   if (!record.call) return {};
-  return { call: { tool: record.call.tool, input: redactedValue(record.call.input) as Record<string, unknown> } };
+  const { tool, input } = record.call;
+  const { visible, incompleteInput } = screenApprovalInput(input, record.incompleteInput);
+  const call = { tool, input: visible };
+  return incompleteInput ? { call, incompleteInput } : { call: { ...call, complete: true } };
 }
 
-export function visibleApproval(
-  record: Pick<PendingApprovalRecord, "command" | "matched" | "summary" | "call">,
-): Pick<PendingApproval, "command" | "matched" | "summary" | "call"> {
+export function visibleApproval(record: PendingApprovalRecord) {
+  const command = screenApprovalText(record.command);
+  const incompleteInput: PendingApproval["incompleteInput"] =
+    record.incompleteInput ?? (record.completeText && command !== record.command ? "secret_pattern" : undefined);
   return {
-    command: visibleText(record.command),
-    ...(record.matched ? { matched: visibleText(record.matched) } : {}),
-    ...(record.summary ? { summary: visibleText(record.summary) } : {}),
+    command,
+    ...(record.matched ? { matched: screenApprovalText(record.matched) } : {}),
+    ...(record.summary ? { summary: screenApprovalText(record.summary) } : {}),
+    ...(incompleteInput ? { incompleteInput } : {}),
     ...visibleCall(record),
   };
 }
@@ -93,7 +136,7 @@ export const approvalStepBody = (record: PendingApprovalRecord): Record<string, 
   return {
     command,
     ...(record.purpose ? { purpose: record.purpose } : {}),
-    ...(call ? { call, ...(summary ? { summary } : {}) } : {}),
+    ...(call ? { call: { tool: call.tool, input: call.input }, ...(summary ? { summary } : {}) } : {}),
   };
 };
 
