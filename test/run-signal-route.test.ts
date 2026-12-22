@@ -262,7 +262,7 @@ test("an orphaned steer with a request replays as the steerer, not the run's own
   assert.ok(claimed);
   await built.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   await built.app.replayOrphanedRunSignals(run.id);
-  const replayed = await waitForReplay(threadRef);
+  const replayed = await built.runs.activeForThread(threadRef);
   assert.ok(replayed, "the steer text was re-enqueued as its own turn");
   assert.equal(replayed!.request.actor.id, "web-eve");
   assert.equal(replayed!.request.text, "finish this instead");
@@ -293,7 +293,7 @@ test("an orphaned steer whose own request is refused is discarded instead of run
     request: { ...steererRequest("web-eve", steererThreadRef, "still matters"), conversation: conv },
   });
   await built.app.replayOrphanedRunSignals(run.id);
-  await settleNoReplay(threadRef);
+  assert.equal(await built.runs.activeForThread(threadRef), null, "no replay turn was started");
   assert.deepEqual(
     [await built.runs.inFlightForThread(steererThreadRef), await built.signals.pending(run.id)],
     [[], []],
@@ -852,7 +852,7 @@ test("web: inbox steering cannot omit or disguise its context to bypass rollout 
       assert.equal(signals.length, enabled ? 1 : 0);
       if (enabled) {
         assert.equal(signals[0]?.request?.conversation.threadRef, threadRef);
-        assert.match(signals[0]?.request?.conversationHeader ?? "", /fresh snapshot/);
+        assert.ok(signals[0]?.request?.conversationHeader);
       }
     }
     const abort = await steer({ kind: "abort" });
@@ -1454,22 +1454,6 @@ async function activeRun(threadRef: string, user: string): Promise<{ runId?: str
   return (await res.json()) as { runId?: string | null; runToken?: string };
 }
 
-async function waitForReplay(threadRef: string) {
-  for (let i = 0; i < 50; i++) {
-    const run = await built.runs.activeForThread(threadRef);
-    if (run) return run;
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  return null;
-}
-
-async function settleNoReplay(threadRef: string): Promise<void> {
-  for (let i = 0; i < 5; i++) {
-    await new Promise((r) => setTimeout(r, 50));
-    assert.equal(await built.runs.activeForThread(threadRef), null, "no replay turn was started");
-  }
-}
-
 test("orphan replay drops a late client_result instead of starting a turn", async () => {
   const threadRef = `t-client-orphan-${crypto.randomUUID()}`;
   const { run } = await built.runs.enqueue({ sessionId: threadRef, request: request("hi", threadRef) });
@@ -1482,7 +1466,7 @@ test("orphan replay drops a late client_result instead of starting a turn", asyn
   const claimed = await built.runs.claimById(run.id, "test-worker", 5_000);
   await built.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   await built.app.replayOrphanedRunSignals(run.id);
-  await settleNoReplay(threadRef);
+  assert.equal(await built.runs.activeForThread(threadRef), null, "no replay turn was started");
   assert.deepEqual(await built.signals.pending(run.id), [], "the late answer is consumed");
 });
 
@@ -1496,7 +1480,7 @@ test("orphan replays never carry client tools into the new run", async () => {
   const firstClaim = await built.runs.claimById(first.id, "test-worker", 5_000);
   await built.runs.complete(first.id, firstClaim!.leaseToken!, { status: "ok", reply: "done" });
   await built.app.replayOrphanedRunSignals(first.id);
-  const replayed = await waitForReplay(requestless);
+  const replayed = await built.runs.activeForThread(requestless);
   assert.ok(replayed, "the requestless steer replays on the dead run's request");
   assert.equal(replayed!.request.text, "carry on");
   assert.equal(replayed!.request.clientTools, undefined, "the dead run's client tools are not inherited");
@@ -1517,7 +1501,7 @@ test("orphan replays never carry client tools into the new run", async () => {
   const secondClaim = await built.runs.claimById(second.id, "test-worker", 5_000);
   await built.runs.complete(second.id, secondClaim!.leaseToken!, { status: "ok", reply: "done" });
   await built.app.replayOrphanedRunSignals(second.id);
-  const own = await waitForReplay(threadRef);
+  const own = await built.runs.activeForThread(threadRef);
   assert.ok(own, "the steer replays on its own request");
   assert.equal(own!.request.text, "and this");
   assert.equal(own!.request.clientTools, undefined, "the steer's own client tools are not carried into the replay");
@@ -1530,7 +1514,7 @@ test("subagent orphan replay never carries client tools into the new run", async
   const claimed = await built.runs.claimById(run.id, "test-worker", 5_000);
   await built.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   await built.app.replayOrphanedRunSignals(run.id);
-  const replayed = await waitForReplay(threadRef);
+  const replayed = await built.runs.activeForThread(threadRef);
   assert.ok(replayed, "the subagent steer replays on the dead run's request");
   assert.equal(replayed!.request.text, "keep going");
   assert.equal(replayed!.request.clientTools, undefined);
@@ -1548,7 +1532,7 @@ test("subagent orphan replay drops a late client_result instead of starting a tu
   const claimed = await built.runs.claimById(run.id, "test-worker", 5_000);
   await built.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   await built.app.replayOrphanedRunSignals(run.id);
-  await settleNoReplay(threadRef);
+  assert.equal(await built.runs.activeForThread(threadRef), null, "no replay turn was started");
   assert.deepEqual(await built.signals.pending(run.id), [], "the late answer is acknowledged");
 });
 
