@@ -1,11 +1,10 @@
 import type { Tenant } from "../../tenants/context.ts";
 import type { AgentTurnResult } from "../../agent/agent.ts";
-import type { MemoryPolicy } from "../../memory/policy.ts";
 import type { OverheardEntryPayload } from "../../agent/replay.ts";
 import type { MemoryChannelMessage, MemoryStrategy } from "../../memory/strategy.ts";
 import { resolveMentions } from "../../slack/mrkdwn.ts";
 import { isAgentReply, type Item } from "../../sessions/items.ts";
-import type { createSurfaceToolDeps, SpineState } from "../../surfaces/surface-tools.ts";
+import type { createSurfaceToolDeps } from "../../surfaces/surface-tools.ts";
 import type { PendingApproval, PendingApprovalRecord, ScopeId, Session, TurnResult } from "../../types.ts";
 import { hashId } from "../../util/crypto.ts";
 import { errMessage, swallowAs } from "../../util/errors.ts";
@@ -24,95 +23,44 @@ function humanOverheard(overheard: readonly OverheardEntryPayload[] | undefined)
     }));
 }
 
+type CaptureContext = Parameters<NonNullable<MemoryStrategy["onTurnEnd"]>>[0];
+
 export function startMemoryCapture(turn: {
   tenant: Tenant;
-  deps: OrchestratorDeps;
-  input: OrchestratorInput;
-  actor: OrchestratorInput["actor"];
-  session: Session;
-  scopeId: ScopeId;
-  memoryScopeId: ScopeId;
-  audienceScopeId: ScopeId | undefined;
-  shownRoomSources?: ReadonlySet<ScopeId>;
-  memoryPolicy: MemoryPolicy;
+  errors: OrchestratorDeps["errors"];
+  onTurnEnd: (ctx: CaptureContext) => Promise<void>;
   pendingCaptures: Map<ScopeId, Promise<void>>;
-  onTurnEnd: MemoryStrategy["onTurnEnd"];
-  pausing: boolean;
-  cancelStopped: boolean;
-  personConversationTurn: boolean;
-  useMemory: boolean;
-  turnInput: string;
-  reply: string;
+  shownRoomSources?: ReadonlySet<ScopeId>;
   overheard?: readonly OverheardEntryPayload[];
-  spine: SpineState;
+  capture: Omit<CaptureContext, "sources" | "overheard"> & { conversationScopeId: ScopeId; sessionId: string };
 }): void {
-  const {
-    tenant,
-    deps,
-    input,
-    actor,
-    session,
-    scopeId,
-    memoryScopeId,
-    audienceScopeId,
-    shownRoomSources,
-    memoryPolicy,
-    pendingCaptures,
-    onTurnEnd,
-    pausing,
-    cancelStopped,
-    personConversationTurn,
-    useMemory,
-    turnInput,
-    reply,
-    overheard,
-    spine,
-  } = turn;
-  if (
-    !pausing &&
-    !cancelStopped &&
-    personConversationTurn &&
-    useMemory &&
-    memoryPolicy.capture !== "off" &&
-    onTurnEnd
-  ) {
-    const sources = shownRoomSources?.size ? [...shownRoomSources] : undefined;
-    const capturedOverheard = humanOverheard(overheard);
-    const prior = pendingCaptures.get(memoryScopeId);
-    const capture = (async () => {
-      if (prior) await prior.catch(swallowAs("prior memory capture", undefined));
-      try {
-        await onTurnEnd({
-          scopeId: memoryScopeId,
-          conversationScopeId: scopeId,
-          ...(sources ? { sources } : {}),
-          ...(audienceScopeId ? { audienceScopeId } : {}),
-          input: turnInput,
-          reply,
-          ...(capturedOverheard.length ? { overheard: capturedOverheard } : {}),
-          actorId: actor.id,
-          sessionId: session.id,
-          idempotencyKey: input.runId ?? `${session.id}:${spine.turnUserEntrySeq ?? "turn"}`,
-        });
-      } catch (e) {
-        deps.errors.record(
-          tenant,
-          {
-            category: "memory",
-            code: "capture_failed",
-            message: errMessage(e),
-            scopeLabel: scopeId,
-            sessionId: session.id,
-          },
-          e,
-        );
-      }
-    })();
-    pendingCaptures.set(memoryScopeId, capture);
-    void capture.finally(() => {
-      if (pendingCaptures.get(memoryScopeId) === capture) pendingCaptures.delete(memoryScopeId);
-    });
-  }
+  const { tenant, errors, onTurnEnd, pendingCaptures, shownRoomSources } = turn;
+  const { scopeId: memoryScopeId, conversationScopeId, sessionId } = turn.capture;
+  const sources = shownRoomSources?.size ? [...shownRoomSources] : undefined;
+  const overheard = humanOverheard(turn.overheard);
+  const prior = pendingCaptures.get(memoryScopeId);
+  const capture = (async () => {
+    if (prior) await prior.catch(swallowAs("prior memory capture", undefined));
+    try {
+      await onTurnEnd({ ...turn.capture, ...(sources ? { sources } : {}), ...(overheard.length ? { overheard } : {}) });
+    } catch (e) {
+      errors.record(
+        tenant,
+        {
+          category: "memory",
+          code: "capture_failed",
+          message: errMessage(e),
+          scopeLabel: conversationScopeId,
+          sessionId,
+        },
+        e,
+      );
+    }
+  })();
+  pendingCaptures.set(memoryScopeId, capture);
+  void capture.finally(() => {
+    if (pendingCaptures.get(memoryScopeId) === capture) pendingCaptures.delete(memoryScopeId);
+  });
 }
 
 export async function selectTurnResult(turn: {

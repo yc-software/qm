@@ -679,8 +679,9 @@ test("a reply revised by the reply check carries a plain-text edit note footer",
   });
 });
 
-test("a posted delivery acks with the Slack ts of the message it created", async () => {
-  const { ackBodies } = await deliver();
+test("a queued DM reply acknowledges the new message without threading files under it", async () => {
+  const { ackBodies, uploads } = await deliver({ target: "D9", outboxOnly: true });
+  assert.equal(uploads[0]!.thread_ts, undefined);
   assert.equal(ackBodies.length, 1);
   assert.equal(ackBodies[0]!.messageTs, "separate-message", "the ack carries the new message's ts");
 });

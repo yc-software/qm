@@ -222,15 +222,17 @@ export async function stopPid(pid: number | undefined, graceSec = 5): Promise<vo
   killTree(pid!, "SIGKILL");
 }
 
-export function waitForLog(file: string, pattern: RegExp, timeoutSec: number): Promise<boolean> {
-  return pollUntil(() => {
-    if (!existsSync(file)) return false;
+export async function waitForLog(file: string, pattern: RegExp, timeoutSec: number): Promise<string[] | undefined> {
+  let match: string[] | null = null;
+  await pollUntil(() => {
     try {
-      return pattern.test(readFileSync(file, "utf8"));
+      match = readFileSync(file, "utf8").match(pattern);
     } catch {
       return false;
     }
+    return match !== null;
   }, timeoutSec);
+  return match ?? undefined;
 }
 
 export const tailString = (s: string, lines: number): string => s.split("\n").slice(-lines).join("\n");

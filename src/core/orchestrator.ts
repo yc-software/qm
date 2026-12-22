@@ -772,12 +772,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           isCurrentSharedScopeMember: live ? deps.isCurrentSharedScopeMember : isCurrentSharedScopeMember,
         })),
       ];
+      const { watch, requiredGrantId } = input.origin.kind === "automation" ? input.origin : {};
       const grantReads = new Map<ScopeId | undefined, ReturnType<CredentialCatalogTurn["scopeKeychainGrants"]>>();
       const credentialGrants = (personaScope: ScopeId | undefined) => {
         const read =
           grantReads.get(personaScope) ??
           (deps.keychain
-            ? turnScopeGrants(deps.keychain, scopeId, personaScope, input.botActor === true)
+            ? turnScopeGrants(deps.keychain, scopeId, personaScope, input.botActor === true, requiredGrantId)
             : Promise.resolve([]));
         grantReads.set(personaScope, read);
         return read;
@@ -1058,6 +1059,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       }
       const scopeKeychainGrants = () => credentialGrants(persona?.scope);
       const grants = strictReadOnly || external ? [] : await scopeKeychainGrants();
+      if (
+        (requiredGrantId && !watch) ||
+        (watch && !(await deps.admitWatch?.(tenant, actor.id, scopeId, watch, grants)))
+      )
+        return {
+          status: "refused",
+          reason: "Could not verify access to the watched connection or its standing grant.",
+        };
       const preScreenedAskNotice =
         storedSession && securityPolicy.screening !== "off" && keychainView
           ? await resolveAskNotice(
@@ -3267,34 +3276,32 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const pausing = outcome.paused;
         if (input.runId && !pausing && reply && reply.trim()) deps.turnStream.markReplyDone(input.runId);
         const turnUserSeq = partial?.userSeq ?? emittedEntries.find(isUserItem)?.seq;
-        const onTurnEnd = ephemeral ? undefined : memoryStrategy.onTurnEnd?.bind(memoryStrategy);
-        startMemoryCapture({
-          tenant,
-          deps,
-          input,
-          actor,
-          session,
-          scopeId,
-          memoryScopeId: notebookScopeId,
-          audienceScopeId,
-          shownRoomSources: context.shownRoomSources,
-          memoryPolicy,
-          pendingCaptures,
-          onTurnEnd,
-          pausing,
-          cancelStopped,
-          personConversationTurn,
-          useMemory,
-          turnInput,
-          reply,
-          ...(!external &&
-          isSharedScope(notebookScopeId) &&
-          !effectiveSurface?.capabilities.mirrored &&
-          importedOverheard.length
-            ? { overheard: importedOverheard }
-            : {}),
-          spine,
-        });
+        const captures = !ephemeral && !pausing && !cancelStopped && personConversationTurn && useMemory;
+        const onTurnEnd = captures && memoryPolicy.capture !== "off" && memoryStrategy.onTurnEnd?.bind(memoryStrategy);
+        if (onTurnEnd)
+          startMemoryCapture({
+            tenant,
+            errors: deps.errors,
+            onTurnEnd,
+            pendingCaptures,
+            shownRoomSources: context.shownRoomSources,
+            ...(!external &&
+            isSharedScope(notebookScopeId) &&
+            !effectiveSurface?.capabilities.mirrored &&
+            importedOverheard.length
+              ? { overheard: importedOverheard }
+              : {}),
+            capture: {
+              scopeId: notebookScopeId,
+              conversationScopeId: scopeId,
+              ...(audienceScopeId ? { audienceScopeId } : {}),
+              input: turnInput,
+              reply,
+              actorId: actor.id,
+              sessionId: session.id,
+              idempotencyKey: input.runId ?? `${session.id}:${spine.turnUserEntrySeq ?? "turn"}`,
+            },
+          });
 
         const tail = async (): Promise<void> => {
           try {

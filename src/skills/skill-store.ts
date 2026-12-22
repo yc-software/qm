@@ -27,14 +27,14 @@ export function safeSkillFilePath(path: string): string {
   return safeRelativePath(path, "skill file path");
 }
 
+export function byPath(a: { path: string }, b: { path: string }): number {
+  return Number(a.path > b.path) - Number(a.path < b.path);
+}
+
 function canonicalFiles(files: SkillFile[] | undefined): Array<[string, string, boolean]> {
   return [...(files ?? [])]
-    .map((f): [string, string, boolean] => [f.path, f.content, f.executable === true])
-    .sort((a, b) => {
-      if (a[0] < b[0]) return -1;
-      if (a[0] > b[0]) return 1;
-      return 0;
-    });
+    .sort(byPath)
+    .map((f): [string, string, boolean] => [f.path, f.content, f.executable === true]);
 }
 
 export interface Skill {

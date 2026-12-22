@@ -475,12 +475,12 @@ export function createApprovalDecisions(turn: ApprovalDecisionTurn) {
     await mirrorRunActivity(decisionEntry);
     return true;
   };
-  const alreadyDecided = (requestId: string): TurnResult => {
+  const expiredRefusal = (requestId: string, decision = "decide", approvalOutcome = "already_decided"): TurnResult => {
     audit({
-      action: "command_approval.decide",
+      action: `command_approval.${decision}`,
       resource: requestId,
       status: "refused",
-      detail: JSON.stringify({ approvalOutcome: "already_decided" }),
+      detail: JSON.stringify({ approvalOutcome }),
     });
     return {
       status: "refused",
@@ -489,7 +489,7 @@ export function createApprovalDecisions(turn: ApprovalDecisionTurn) {
       refusalKind: "approval_expired",
     };
   };
-  return { grantOnce, recordApprovalDecision, alreadyDecided };
+  return { grantOnce, recordApprovalDecision, expiredRefusal };
 }
 
 export async function applyTurnApprovals(
@@ -560,25 +560,13 @@ async function decideApproval(
 ): Promise<TurnResult | undefined> {
   const { deps, actor, session, writer, audit, withManagedRosterVersion } = turn;
   const declined = told?.declined;
-  const { recordApprovalDecision, alreadyDecided } = decisions;
+  const { recordApprovalDecision, expiredRefusal } = decisions;
   const pending = deps.approvals;
   const p = await pending.get(approval.requestId);
   const decision = approval.approved ? "approve" : "deny";
   const refusal = approvalRefusal(p, session.id, actor.id);
-  if (!p || refusal === "expired" || refusal === "foreign_session") {
-    audit({
-      action: `command_approval.${decision}`,
-      resource: approval.requestId,
-      status: "refused",
-      detail: JSON.stringify({ approvalOutcome: refusal }),
-    });
-    return {
-      status: "refused",
-      sessionId: session.id,
-      reason: "that approval request expired — ask again if you still want it to run",
-      refusalKind: "approval_expired",
-    };
-  }
+  if (!p || refusal === "expired" || refusal === "foreign_session")
+    return expiredRefusal(approval.requestId, decision, refusal);
   const requesterId = p.request?.actor.externalId;
   if (refusal === "not_requester") {
     audit({
@@ -598,7 +586,7 @@ async function decideApproval(
     if (p.approvalKey?.startsWith(messagePrefix))
       await deps.sessionSyscalls.rejectMessage?.(session.id, p.approvalKey.slice(messagePrefix.length));
     if (!(await recordApprovalDecision(approval.requestId, p, { approved: false }, actor.id)))
-      return alreadyDecided(approval.requestId);
+      return expiredRefusal(approval.requestId);
     const wakeSays = declined && heldCallSummary(p);
     if (wakeSays) declined.push(wakeSays);
     else if (p.kind !== "input" && !p.screenedOutput)
@@ -636,7 +624,7 @@ async function approveDecision(
   const { deps, input, actor, conversation, session, scopeId, resolution, writer, audit, withManagedRosterVersion } =
     turn;
   const { commandUses, standingUnits, approvedCalls, turnEvents, setReleasedToolOutput } = turn;
-  const { recordApprovalDecision, alreadyDecided } = decisions;
+  const { recordApprovalDecision, expiredRefusal } = decisions;
   const approvalGrants = deps.approvalGrants;
   const scope = approval.scope ?? "once";
   const quarantineRelease = p.approvalKey?.startsWith(SCREEN_RELEASE_PREFIX) === true;
@@ -699,7 +687,7 @@ async function approveDecision(
   const allows = !call && !!allowed && !quarantineRelease && p.kind !== "input";
   const decided = { approved: true, scope };
   if (!(await recordApprovalDecision(approval.requestId, p, decided, actor.id, call, allows ? useKey : undefined)))
-    return alreadyDecided(approval.requestId);
+    return expiredRefusal(approval.requestId);
   if (p.screenedOutput && quarantineRelease) {
     setReleasedToolOutput(p.screenedOutput);
     audit({

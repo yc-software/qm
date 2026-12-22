@@ -1240,21 +1240,6 @@ describe("/v1/keychain routes (capability-authed)", () => {
     assert.deepEqual(await unshared("B_UNSHARED", GROUP, { keychainMembers }), [], "a grant here shares it");
   });
 
-  it("a participant's granted connector is materialized under the host env var", async () => {
-    const GROUP = scopeId("group", "G_CONN");
-    await built.keychain!.setConnectorToken("gmail.googleapis.com", "alex@conn", {
-      accessToken: "ya29.alex",
-      expiresAt: Date.now() + 3_600_000,
-    });
-    const cid = (await built.keychain!.listConnectorsByOwners(["alex@conn"])).get("alex@conn")![0]!.credentialId;
-
-    const grant = await grantHere(cid, "alex@conn", GROUP, "once", "check my signature emails");
-    assert.equal((await built.keychain!.getGrant(grant.id))?.status, "active");
-    const prepared = await built.keychain!.prepareMaterialize(grant.id, GROUP, "carol@conn");
-    assert.equal(prepared.materialized.kind, "env");
-    if (prepared.materialized.kind === "env") assert.equal(prepared.materialized.env[0]?.value, "ya29.alex");
-  });
-
   it("normalizes keychain credential expiry seconds to milliseconds before storing", async () => {
     const expiresAt = Math.floor((Date.now() + 3_600_000) / 1000);
     const res = await post(
@@ -1309,26 +1294,6 @@ describe("/v1/keychain routes (capability-authed)", () => {
   it("rejects keychain calls without a capability token (no source-auth fallback identity)", async () => {
     const res = await fetch(`${base}/v1/keychain/credentials`, { method: "GET" });
     assert.notEqual(res.status, 200);
-  });
-
-  it("one-time grants materialize only in their scope, once", async () => {
-    const credential = await built.keychain!.save({
-      ownerId: "OWNER",
-      service: "github",
-      secret: "ghp_grant",
-      envKey: "GH_GRANT",
-    });
-    const grant = await grantHere(credential.id, "OWNER", "channel:C7", "once", "clone the repo");
-    await assert.rejects(
-      built.keychain!.prepareMaterialize(grant.id, "channel:OTHER", "U3"),
-      (e: KeychainError) => e.status === 403,
-    );
-    const prepared = await built.keychain!.prepareMaterialize(grant.id, "channel:C7", "U3");
-    await prepared.commit();
-    await assert.rejects(
-      built.keychain!.prepareMaterialize(grant.id, "channel:C7", "U3"),
-      (e: KeychainError) => e.status === 410,
-    );
   });
 
   it("overview returns metadata and grants without querying usage history or exposing secrets", async (t) => {

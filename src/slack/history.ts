@@ -119,7 +119,7 @@ export function createSlackHistoryReader(deps: {
   async function canPersistChannel(client: any, channel: string): Promise<boolean> {
     if (await deps.externalParticipantsEnabled()) return true;
     try {
-      return await deps.directory.isAllInternalRoom(client, channel, { authz: "history-mirror" });
+      return await deps.directory.isAllInternalRoom(client, channel);
     } catch (error) {
       swallow("slack: history room gate", error);
       return false;

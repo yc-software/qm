@@ -24,7 +24,7 @@ import {
   withThread,
   type ReachResolution,
 } from "../reach/reach.ts";
-import { signInMembers } from "../directory/sign-in-members.ts";
+import { mergedDirectoryMembers, signInMembers } from "../directory/sign-in-members.ts";
 import { hasRevisionEvents, recordMessageRevisions } from "../slack/message-revisions.ts";
 import { availableRuntimeError, validateRuntimeChoice } from "./runtime-config.ts";
 import { assertWatch, verifiedWatchSession } from "../cron/watch.ts";
@@ -160,19 +160,6 @@ export function createMessagingMethods(
   const contextRequests = deps.contextRequests;
   const contextRequestListeners = tenantListeners<[SurfaceContextRequest]>("context request");
   const contextRequestTokens = new Map<string, string>();
-  const identityMembers = () =>
-    signInMembers({
-      identity: deps.identity,
-      sessions: deps.sessions,
-      ...(deps.users ? { users: deps.users } : {}),
-      ...(deps.emailAuthMembers ? { emailAuthMembers: deps.emailAuthMembers } : {}),
-    });
-  const mergedDirectoryMembers = async () => {
-    const [stored, viaEmail] = await Promise.all([deps.directory.list(), identityMembers()]);
-    const seen = new Set(stored.map((member) => personKey(member.principalId)));
-    return [...stored, ...viaEmail.filter((member) => !seen.has(personKey(member.principalId)))];
-  };
-
   const directoryMembersFor = async (principalIds: readonly string[]): Promise<Map<string, DirectoryMember>> => {
     const found = new Map<string, DirectoryMember>();
     for (const [id, member] of await deps.directory.getMany(principalIds)) found.set(id, member);
@@ -196,7 +183,7 @@ export function createMessagingMethods(
     }
     const unresolved = unknown.filter((id) => !found.has(id));
     if (!unresolved.length) return found;
-    const roster = new Map((await identityMembers()).map((member) => [personKey(member.principalId), member]));
+    const roster = new Map((await signInMembers(deps)).map((member) => [personKey(member.principalId), member]));
     for (const id of unresolved) {
       const member = roster.get(personKey(id));
       if (member) found.set(id, member);
@@ -388,11 +375,11 @@ export function createMessagingMethods(
         .list()
         .map(({ kind, label, mark, url }) => ({ kind, label, ...(mark ? { mark } : {}), ...(url ? { url } : {}) }));
     },
-    async ingestSurfaceEvents(events, surface = "slack", self) {
+    async ingestSurfaceEvents(events, surface = "slack", self, beforeCommit) {
       if (!deps.surfaceCache || !events.length) return { upserted: 0 };
       if (self && (self.name || self.mentionId))
         ambientSelf.set(`${orgIdOf()}:${surface}:${events[0]?.source?.account ?? ""}`, self);
-      const out = await deps.surfaceCache.ingest(events);
+      const out = await deps.surfaceCache.ingest(events, { beforeCommit });
       if (surface === "slack" && hasRevisionEvents(events)) {
         void recordMessageRevisions(deps.sessions, deps.runs, events).catch(
           reportFailureAs("revisions: surface revision record", undefined),
@@ -576,7 +563,7 @@ export function createMessagingMethods(
       return deps.directory.resolveChannel(query);
     },
     directoryMembers() {
-      return mergedDirectoryMembers();
+      return mergedDirectoryMembers(deps);
     },
     directoryChannels() {
       return deps.directory.listChannels();

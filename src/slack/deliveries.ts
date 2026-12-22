@@ -393,7 +393,7 @@ export function createSlackDeliverer(deps: {
               res.ts,
               by,
             );
-          if (!res.reused) await replayAttachments(root);
+          if (!res.reused) await replayAttachments(d.destination.outboxOnly ? threadTs : root);
           return res.ts === undefined ? undefined : { messageTs: String(res.ts) };
         } finally {
           slackApiMs = Math.round(performance.now() - tPost);

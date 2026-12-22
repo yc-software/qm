@@ -272,13 +272,14 @@ test("Slack uses oauth.v2.access and keeps the USER token, scopes in user_scope"
   assert.deepEqual(token.grantedScopes, ["users:read", "chat:write"]);
 });
 
-test("Slack consent requests the canvas scopes so fresh connections can edit canvases", async () => {
+test("Slack consent requests user permissions to edit canvases and create public and private channels", async () => {
   const url = new URL(
     authorizeUrl("slack", { redirectUri: "https://app/cb", state: "s", client: await resolve("slack", {}) }),
   );
   const scopes = (url.searchParams.get("user_scope") ?? "").split(" ");
-  assert.ok(scopes.includes("canvases:read"), "canvases:read missing from Slack user_scope");
-  assert.ok(scopes.includes("canvases:write"), "canvases:write missing from Slack user_scope");
+  for (const scope of ["canvases:read", "canvases:write", "channels:write", "groups:write"]) {
+    assert.ok(scopes.includes(scope), `${scope} missing from Slack user_scope`);
+  }
 });
 
 test("Slack surfaces a provider-side oauth error", async () => {

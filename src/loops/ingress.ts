@@ -17,7 +17,8 @@ import { claimThenBind } from "../tenants/claim.ts";
 import { withTenant } from "../tenants/context.ts";
 import { slackConversationRef } from "./sources/slack.ts";
 import { isDirectChannelType } from "../slack/payloads.ts";
-import { createGmailPushClient, verifyGmailPush, type GmailCursor, type GmailPushConfig } from "./gmail-push.ts";
+import { createGmailPushClient, type GmailCursor } from "./gmail-push.ts";
+import { gmailNotification, verifyGmailPush, type GmailPushConfig } from "../connectors/gmail-push.ts";
 import { personalScope } from "../types.ts";
 
 export interface LoopIngress {
@@ -354,18 +355,13 @@ export function createLoopIngress(deps: LoopIngressDeps) {
           ))
         )
           return { status: 401, body: "Invalid Pub/Sub identity" };
-        let notification: Record<string, unknown>;
+        let notification;
         try {
-          const envelope = JSON.parse(request.rawBody);
-          if (typeof envelope.message?.data !== "string") throw new Error("Missing data");
-          notification = JSON.parse(Buffer.from(envelope.message.data, "base64").toString());
-          if (typeof notification.emailAddress !== "string" || !/^\d+$/.test(String(notification.historyId)))
-            throw new Error("Invalid notification");
+          notification = gmailNotification(request.rawBody);
         } catch {
           return { status: 400, body: "Invalid Gmail notification" };
         }
-        const email = String(notification.emailAddress).toLowerCase();
-        const historyId = String(notification.historyId);
+        const { email, historyId } = notification;
         for (const tenant of await deps.tenants.gmailTenants(email))
           await inTenant(tenant, async () => {
             for (const source of await deps.sources.all())

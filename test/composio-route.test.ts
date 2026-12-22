@@ -1601,7 +1601,7 @@ test("native Slack links without files:write are asked to reconnect", async () =
   f.nativeReplies.push(f.nativeIdentity, { ok: true }, { ok: false, error: "missing_scope" });
   const result = await f.invoke("/v1/composio/slack/reply", { ...f.message, attachments: [{ name: "a.txt", blobId }] });
   assert.equal(result.status, 409);
-  assert.equal(result.data.error, "slack_files_scope");
+  assert.deepEqual([result.data.error, result.data.reconnect], ["slack_files_scope", true]);
   assert.equal(
     f.nativeCalls.some((c) => c.method === "chat.postMessage" || c.method === "files.completeUploadExternal"),
     false,

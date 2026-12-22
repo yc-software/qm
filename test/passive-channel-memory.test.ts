@@ -18,7 +18,6 @@ import { rosterCoverageKey } from "../src/directory/directory-store.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { createNotebookMemory } from "../src/memory/memory-service.ts";
 import { createPassiveChannelCapture } from "../src/memory/passive-channel-capture.ts";
-import { DEFAULT_MEMORY_POLICY } from "../src/memory/policy.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
 import { createRoutedMemoryService } from "../src/memory/provider-router.ts";
 import { createRegistryMemoryService } from "../src/memory/registry-memory.ts";
@@ -85,28 +84,9 @@ test("startMemoryCapture uses shared-room prompt and captures unmirrored human o
 
   startMemoryCapture({
     tenant: testTenant,
-    deps: { errors: { record() {} } } as unknown as Parameters<typeof startMemoryCapture>[0]["deps"],
-    input: {
-      surface: "api",
-      origin: { kind: "human" },
-      actor,
-      conversation: { kind: "channel", channelRef: "C_OVERHEARD", threadRef: "C_OVERHEARD:1.0" },
-      text: "Any updates?",
-    } as Parameters<typeof startMemoryCapture>[0]["input"],
-    actor,
-    session: { id: "sess-overheard" } as Parameters<typeof startMemoryCapture>[0]["session"],
-    scopeId: room,
-    memoryScopeId: room,
-    audienceScopeId: room,
-    memoryPolicy: DEFAULT_MEMORY_POLICY,
+    errors: { record() {} } as never,
     pendingCaptures: pending,
-    onTurnEnd: strategy.onTurnEnd,
-    pausing: false,
-    cancelStopped: false,
-    personConversationTurn: true,
-    useMemory: true,
-    turnInput: "Any updates?",
-    reply: "All clear.",
+    onTurnEnd: strategy.onTurnEnd!,
     overheard: [
       { overheard: true, ts: "100.2", sourceRole: "bot", name: "DeployBot", text: "Bot build noise" },
       {
@@ -117,7 +97,16 @@ test("startMemoryCapture uses shared-room prompt and captures unmirrored human o
         mentions: { U01MAYA01: "Maya" },
       },
     ],
-    spine: { turnUserEntrySeq: 1 } as Parameters<typeof startMemoryCapture>[0]["spine"],
+    capture: {
+      scopeId: room,
+      conversationScopeId: room,
+      audienceScopeId: room,
+      input: "Any updates?",
+      reply: "All clear.",
+      actorId: actor.id,
+      sessionId: "sess-overheard",
+      idempotencyKey: "sess-overheard:1",
+    },
   });
 
   await Promise.all(pending.values());
