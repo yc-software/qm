@@ -35,6 +35,12 @@ export function watchBatches(pg: Pick<PgPool, "forTenant">, tenant: Tenant) {
         );
         if (!rows.length) return;
         const refs = await watchReferences(db, source, rows);
+        const retry = rows.some((row, i) => row.claimed && refs[i]);
+        const missing = rows.flatMap((row, i) => (!refs[i] && !(retry && row.claimed) ? [String(row.id)] : []));
+        if (missing.length) {
+          await discard(id, missing);
+          continue;
+        }
         const sizes = refs.map((ref) => (ref ? JSON.stringify(ref).length + 1 : 0));
         for (let i = 0; i < rows.length;) {
           const count = rows[i]!.claimed
@@ -43,17 +49,9 @@ export function watchBatches(pg: Pick<PgPool, "forTenant">, tenant: Tenant) {
           if (!count) throw new Error("Message reference exceeds the turn input budget");
           if (i && i + count === rows.length && rows.length === MAX_SCREEN_CHARS) break;
           const batch = rows.slice(i, i + count);
-          const selected = refs.slice(i, i + count);
-          const messages = selected.filter(Boolean);
+          const messages = refs.slice(i, i + count).filter(Boolean);
           i += count;
-          const missing = batch.filter((row, j) => !selected[j] && (!row.claimed || !messages.length));
-          if (missing.length)
-            await discard(
-              id,
-              missing.map((row) => String(row.id)),
-            );
-          if (!messages.length) continue;
-          const ids = batch.filter((row, j) => row.claimed || selected[j]).map((row) => String(row.id));
+          const ids = batch.map((row) => String(row.id));
           const key = `webhook:watch-${id}:${hashId(ids, 32)}`;
           if (!batch[0]!.claimed)
             await q(`UPDATE watch_receipts SET claimed=true WHERE tenant_id=$1 AND watch_id=$2 AND id=ANY($3)`, [
