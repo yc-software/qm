@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { renderSource, type EmailTransport, type ModelProvider, type QmConfig } from "./config.ts";
 import type { Target } from "./providers.ts";
 import { declaredVariables, terraformVars } from "./terraform.ts";
+import { templatePath } from "./util.ts";
 
 interface ScaffoldFile {
   segments: string[];
@@ -102,11 +103,7 @@ function clusterName(orgId: string): string {
     : `${orgId.slice(0, 40).replace(/-+$/, "")}-${createHash("sha256").update(full).digest("hex").slice(0, 8)}`;
 }
 
-function template(rel: string): string {
-  const source = new URL(`../templates/${rel}`, import.meta.url);
-  const packaged = new URL(`../../templates/${rel}`, import.meta.url);
-  return readFileSync(existsSync(source) ? source : packaged, "utf8");
-}
+const template = (rel: string): string => readFileSync(templatePath(rel), "utf8");
 
 const AWS_AGENTS_APPENDIX = `
 ## Bootstrapping the AWS target

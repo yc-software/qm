@@ -65,7 +65,7 @@ All are reached from `cli/src/cli.ts#dispatch` unless noted.
 - AWS CLI wrappers differ by file: `cli/src/util.ts#capture` (used by `infra.ts`), the local `cli/src/commands/ui.ts#awsOk` (adds region and endpoint, accepts stdin), and `cli/src/aws-lease.ts#awsText`.
 - Two uploaders of a web UI release: see `cli/src/INDEX.md` (Traps, Web UI assets). Both take keys, the pointer format and the release id from `cli/src/web-release.ts#releaseKey` and its neighbours.
 - Two readers of the live deployment layer: the inline GET in `cli/src/commands/conformance.ts#runConformance` and `cli/src/deployment-layer.ts#currentDeploymentLayerState`.
-- Template and package-file resolvers: see `cli/INDEX.md` (Already here).
+- Template and package-file resolvers: see `cli/INDEX.md` (Already here). `init` and `infra` both read templates through `cli/src/util.ts#templatePath`.
 
 ## Files
 
