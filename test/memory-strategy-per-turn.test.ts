@@ -167,30 +167,23 @@ test("automatic capture unions shown room sources across bursts, dedupes, and sn
   const shown = new Set(["channel:eng", "channel:lineage"]);
   const base = {
     tenant: testTenant,
-    deps: { errors: { record() {} } } as never,
-    actor: { id: "U1", type: "internal" as const },
-    session: { id: "s1" } as never,
-    scopeId: dm,
-    memoryScopeId: dm,
-    audienceScopeId: dm,
-    memoryPolicy: { recall: "visible" as const, capture: "writable" as const, card: "on" as const },
+    errors: { record() {} } as never,
     pendingCaptures,
-    onTurnEnd: strategy.onTurnEnd,
-    pausing: false,
-    cancelStopped: false,
-    personConversationTurn: true,
-    useMemory: true,
-    reply: "ok",
-    spine: {} as never,
+    onTurnEnd: strategy.onTurnEnd!,
   };
-  startMemoryCapture({ ...base, input: { runId: "t1" } as never, turnInput: "t1", shownRoomSources: shown });
-  shown.add("channel:after");
-  startMemoryCapture({
-    ...base,
-    input: { runId: "t2" } as never,
-    turnInput: "t2",
-    shownRoomSources: new Set(["group:ops"]),
+  const capture = (runId: string) => ({
+    scopeId: dm,
+    conversationScopeId: dm,
+    audienceScopeId: dm,
+    input: runId,
+    reply: "ok",
+    actorId: "U1",
+    sessionId: "s1",
+    idempotencyKey: runId,
   });
+  startMemoryCapture({ ...base, capture: capture("t1"), shownRoomSources: shown });
+  shown.add("channel:after");
+  startMemoryCapture({ ...base, capture: capture("t2"), shownRoomSources: new Set(["group:ops"]) });
   await settle(async () => (await memory.facts!(dm)).length === 2);
   const byText = new Map((await memory.facts!(dm)).map((fact) => [fact.text, fact.sources]));
   assert.deepEqual(byText.get("Yard lead is Sam"), [dm, "channel:eng", "channel:lineage", "group:ops"]);
