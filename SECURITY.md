@@ -244,11 +244,9 @@ the window by installing the exact version explicitly.
 ## Production dependency audit
 
 The required `Core` check needs a fresh `npm run audit:prod` result even when the
-merge queue reuses a tested image. A new advisory can block an unchanged lockfile.
-For example, [GHSA-r9w7-75q6-r884](https://github.com/advisories/GHSA-r9w7-75q6-r884)
-flagged `cron-parser` 5.6.2 through `pg-boss` in December 2026. The first fixed
-version, 5.10.1, was [published on September 12, 2026](https://registry.npmjs.org/cron-parser)
-and satisfied the seven-day cooldown without an exception.
+merge queue reuses a tested image. New advisories can block an unchanged lockfile,
+including transitive dependencies such as [`cron-parser` through `pg-boss`](https://github.com/advisories/GHSA-r9w7-75q6-r884).
+Update the affected dependency to a patched release and rerun the audit.
 
 ## Supported versions
 
