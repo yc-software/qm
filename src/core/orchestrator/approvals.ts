@@ -338,7 +338,7 @@ export async function createApprovalLedger(turn: {
     commandUses.set(key, uses - 1);
     return true;
   };
-  const authorizeToolCall = (tool: string): boolean => consumeApproval(`tool:${tool}`);
+  const authorizeToolCall = (tool: string): boolean => commandUses.get(`tool:${tool}`) === Infinity;
   const authorizeGatedCall = (callKey: string, grant?: ApprovalGrantOffer): boolean => {
     if (consumeApproval(callKey)) return true;
     if (!grant || !standingUnits.has(grant.key)) return false;

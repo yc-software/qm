@@ -492,7 +492,7 @@ test("execute keeps strict approval and quarantined output associated with the c
   };
   const tool = createAgentTools(ref).find((t) => t.name === "execute")!;
   await call(tool, { background: true, command: "test", purpose: "Run background tests" });
-  assert.equal(ref.pendingApprovals?.[0]?.approvalKey, "tool:execute");
+  assert.equal(ref.pendingApprovals?.[0]?.grant?.key, "tool:execute");
   assert.deepEqual(
     entries.map((e) => [e.tool, e.action]),
     [
@@ -574,7 +574,7 @@ test("sandbox strict approvals stay action-scoped", async () => {
       textOut(await call(execute, { background, command: "echo ok", purpose: "Verify the build" })),
       /needs human approval/,
     );
-    assert.equal(ref.pendingApprovals?.at(-1)?.approvalKey, "tool:execute");
+    assert.equal(ref.pendingApprovals?.at(-1)?.grant?.key, "tool:execute");
     assert.equal(ref.pendingApprovals?.at(-1)?.command, "execute");
     assert.equal(ref.pendingApprovals?.at(-1)?.purpose, "Verify the build");
   }
@@ -588,7 +588,7 @@ test("sandbox strict approvals stay action-scoped", async () => {
     textOut(await call(sandbox, { action: "retire", sandbox_id: "box-a", purpose: "Retire finished work" })),
     /needs human approval/,
   );
-  assert.equal(ref.pendingApprovals?.at(-1)?.approvalKey, "tool:sandbox:retire");
+  assert.equal(ref.pendingApprovals?.at(-1)?.grant?.key, "tool:sandbox:retire");
 });
 
 for (const outcome of ["unscreened", "quarantine"] as const)
