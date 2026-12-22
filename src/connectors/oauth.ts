@@ -53,7 +53,7 @@ export interface OAuthProviderConfig {
   clientSecretEnv: string;
   redirectPath: string;
   consentMode: ConsentMode;
-  egressRule: string[];
+  hostedDomainEnv?: string;
   setupGuide: OAuthSetupGuide;
   scopeParam?: string;
   authParams?: Record<string, string>;
@@ -263,17 +263,9 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     ],
     clientIdEnv: "GOOGLE_OAUTH_CLIENT_ID",
     clientSecretEnv: "GOOGLE_OAUTH_CLIENT_SECRET",
+    hostedDomainEnv: "GOOGLE_WORKSPACE_DOMAIN",
     redirectPath: "google/callback",
     consentMode: "standard",
-    egressRule: [
-      "gmail.googleapis.com",
-      "www.googleapis.com",
-      "sheets.googleapis.com",
-      "docs.googleapis.com",
-      "slides.googleapis.com",
-      "oauth2.googleapis.com",
-      "accounts.google.com",
-    ],
     authParams: { access_type: "offline", prompt: "consent" },
     exchange: googleExchange,
     setupGuide: {
@@ -301,7 +293,6 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     clientSecretEnv: "MICROSOFT_OAUTH_CLIENT_SECRET",
     redirectPath: "microsoft/callback",
     consentMode: "standard",
-    egressRule: ["graph.microsoft.com", "login.microsoftonline.com"],
     setupGuide: {
       console: "Microsoft Entra admin center → App registrations",
       url: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
@@ -346,7 +337,6 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     clientSecretEnv: "SLACK_OAUTH_CLIENT_SECRET",
     redirectPath: "slack/callback",
     consentMode: "standard",
-    egressRule: ["slack.com"],
     scopeParam: "user_scope",
     exchange: slackExchange,
     refresh: null,
@@ -375,7 +365,6 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     clientSecretEnv: "NOTION_OAUTH_CLIENT_SECRET",
     redirectPath: "notion/callback",
     consentMode: "standard",
-    egressRule: ["api.notion.com"],
     authParams: { owner: "user" },
     exchange: notionExchange,
     refresh: null,
@@ -402,7 +391,6 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     clientSecretEnv: "LINEAR_OAUTH_CLIENT_SECRET",
     redirectPath: "linear/callback",
     consentMode: "standard",
-    egressRule: ["api.linear.app"],
     setupGuide: {
       console: "Linear → Settings → API → OAuth applications",
       url: "https://linear.app/settings/api/applications",
@@ -433,7 +421,6 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     clientSecretEnv: "DROPBOX_OAUTH_CLIENT_SECRET",
     redirectPath: "dropbox/callback",
     consentMode: "standard",
-    egressRule: ["api.dropboxapi.com", "content.dropboxapi.com", "www.dropbox.com"],
     authParams: { token_access_type: "offline" },
     setupGuide: {
       console: "Dropbox App Console → Create app",
@@ -459,7 +446,6 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     clientSecretEnv: "GITHUB_OAUTH_CLIENT_SECRET",
     redirectPath: "github/callback",
     consentMode: "github_app",
-    egressRule: ["api.github.com", "github.com"],
     exchange: github.exchange,
     refresh: github.refresh,
     setupGuide: {
@@ -485,7 +471,6 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     clientSecretEnv: "X_OAUTH_CLIENT_SECRET",
     redirectPath: "x/callback",
     consentMode: "standard",
-    egressRule: ["api.x.com"],
     pkce: true,
     exchange: x.exchange,
     refresh: x.refresh,
@@ -513,7 +498,6 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     clientSecretEnv: "ZOOM_OAUTH_CLIENT_SECRET",
     redirectPath: "zoom/callback",
     consentMode: "standard",
-    egressRule: ["api.zoom.us"],
     exchange: zoom.exchange,
     refresh: zoom.refresh,
     setupGuide: {
@@ -596,7 +580,6 @@ export function setPublicOAuthClients(clients: PublicOAuthClient[]): void {
       clientSecretEnv: "",
       redirectPath: `${c.name}/callback`,
       consentMode: "standard",
-      egressRule: [],
       pkce: true,
       mcpLabel: c.label,
       ...(c.resource ? { authParams: { resource: c.resource } } : {}),
@@ -639,7 +622,7 @@ export function createSecretClientResolver(secrets: SecretSource = createEnvSecr
     const [id, secret, hostedDomain] = await Promise.all([
       secrets.get(p.clientIdEnv),
       secrets.get(p.clientSecretEnv),
-      providerName === "google" ? secrets.get("GOOGLE_WORKSPACE_DOMAIN") : undefined,
+      p.hostedDomainEnv ? secrets.get(p.hostedDomainEnv) : undefined,
     ]);
     if (!id || !secret) throw new Error(`provider not configured — set ${p.clientIdEnv} and ${p.clientSecretEnv}`);
     return { id, secret, clientRef: `env:${providerName}`, ...(hostedDomain ? { hostedDomain } : {}) };
