@@ -196,6 +196,7 @@ export interface SpawnMeta extends Pick<
   | "model"
   | "thinkingLevel"
   | "fastMode"
+  | "reportTo"
 > {
   personaVia?: string[];
   openFingerprint?: string;
@@ -236,10 +237,12 @@ export interface Session {
   runtime?: TurnRuntime;
   personaId?: string;
   meetingId?: string;
+  replyPreview?: string;
   lastActivityAt?: number;
   hasEntries?: boolean;
   working?: boolean;
   awaitingInput?: boolean;
+  approvals?: { pending: number; latestAt: number };
   lastTurnFailed?: boolean;
   canContinue?: boolean;
   backgroundJobs?: number;
@@ -278,8 +281,10 @@ export interface Grant {
   grantedBy: string;
 }
 
+export type GrantedHandleSource = "acl_grant" | "open_posture" | "persona";
+
 export interface GrantedHandle {
-  carried?: true;
+  source: GrantedHandleSource;
   handlePath: string;
   ownerScopeId: ScopeId;
   fileId: string;
@@ -300,6 +305,7 @@ export interface Destination {
   persona?: WornPersona;
   threadTs?: string;
   editRef?: string;
+  outboxOnly?: true;
   unfurlLinks?: boolean;
   react?: { messageTs: string; emoji: string };
   delete?: { messageTs: string };
@@ -437,11 +443,19 @@ export interface OverheardMessage {
   mentions?: Record<string, string>;
 }
 
+export interface WatchBinding {
+  id: string;
+  sourceHash: string;
+}
+
 export type TurnOrigin =
   | { kind: "human"; id?: string; messageTs?: string; entryTs?: string }
   | { kind: "ambient"; id?: string; entryTs?: string; live?: boolean }
   | {
       kind: "automation";
+      mixedAmbientBatch?: true;
+      requiredGrantId?: string;
+      watch?: WatchBinding;
       screenData?: string;
       destination?: Destination;
       fire?: true;
@@ -455,6 +469,7 @@ export interface ClientToolDeclaration {
   timeoutMs?: number;
   needsApproval?: (params: unknown) => boolean;
   approvalReason?: string;
+  approvalGrant?: (params: unknown, context?: ApprovalGrantContext) => ApprovalGrantUnit | Promise<ApprovalGrantUnit>;
 }
 
 export interface ClientToolResult {
@@ -469,10 +484,12 @@ export type TurnRequest = TurnRequestFields & { surface: string } & SurfaceClien
 export interface TurnRequestFields {
   linkedWebContinuation?: true | { sourceRunId: string };
   desktopClientId?: string;
+  typedOn?: { desktopApp: true; window: string; installationId?: string } | { desktopApp: false };
   desktopName?: string;
   midTurn?: "steer" | "queue";
   surfaceOrigin?: TurnSurfaceOrigin;
   sessionSenderId?: string;
+  reportTo?: string;
   delegatingRunId?: string;
   privateSessionMessage?: true;
   sessionMessageDepth?: number;
@@ -550,6 +567,9 @@ export interface PendingApproval {
   kind?: "approval" | "input";
   executesOnApprove?: boolean;
   call?: ApprovedToolCallSpec;
+  grantCovers?: string;
+  grantCaution?: string;
+  subagent?: string;
 }
 
 export interface ApprovedToolCallSpec {
@@ -560,6 +580,7 @@ export interface ApprovedToolCallSpec {
 export const APPROVAL_LIFETIME_MS = 60 * 60_000;
 
 export interface PendingApprovalRecord {
+  cardBatch?: { leader: string; members?: string[] };
   screenedOutput?: { tool: string; text: string; sourceScopeId?: ScopeId };
   sessionId: string;
   command: string;
@@ -580,10 +601,35 @@ export interface PendingApprovalRecord {
   blocksInput?: boolean;
   kind?: "approval" | "input";
   call?: ApprovedToolCallSpec;
+  grant?: ApprovalGrantOffer;
   cardTo?: string;
 }
 
 type ApprovalScope = "once" | "session" | "always";
+
+export interface ApprovalGrantContext {
+  desktopInstallation?: (machine?: string) => Promise<DesktopInstallation | undefined>;
+}
+
+export interface DesktopInstallation {
+  id: string;
+  name?: string;
+  implied?: true;
+}
+
+export interface ApprovalGrantUnit {
+  unit: string;
+  covers?: string;
+  caution?: string;
+  widest: Exclude<ApprovalScope, "once">;
+  params?: Record<string, unknown>;
+}
+
+export interface ApprovalGrantOffer {
+  key: string;
+  covers: string;
+  caution?: string;
+}
 
 export interface ApprovalGrantModes {
   session: boolean;
@@ -596,7 +642,7 @@ export interface CommandApprovalGrant {
   scope: Exclude<ApprovalScope, "once">;
   createdAt: number;
   sessionId?: string;
-  approvalKey?: string;
+  approvalKey: string;
 }
 
 export interface TurnRuntime {
@@ -618,6 +664,7 @@ export interface TurnResult {
     | "security_quarantine"
     | "model_budget"
     | "approval_denied"
+    | "approval_expired"
     | "internal_only"
     | "linked_bot"
     | "persona_access"

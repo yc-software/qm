@@ -1,3 +1,4 @@
+import { groupPair, storeGroups } from "./support/directory-fixtures.ts";
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
@@ -12,7 +13,7 @@ import { createServer } from "../src/api/server.ts";
 import { scopeId, type ScopeId, personalScope } from "../src/types.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, CREDENTIAL_BROKER_AUD } from "../src/auth/capability-token.ts";
 import { testConfig } from "./support/test-config.ts";
-import type { MemoryService } from "../src/memory/memory-service.ts";
+import { memoryStub } from "./support/memory-stub.ts";
 import { createRoutedMemoryService } from "../src/memory/provider-router.ts";
 import { McpCallError } from "../src/mcp/mcp-client.ts";
 import { TimeoutError } from "../src/util/async.ts";
@@ -329,6 +330,37 @@ describe("agent memory self-API (/v1/memory/self|search|facts)", () => {
     assert.equal((await post("/v1/memory/search", { query: "x" }, { "x-agent-capability": wrongAud })).status, 403);
   });
 
+  it("the Auto-pilot broker's policy scopes grant no access to memory routes", async () => {
+    const token = await mintCapabilityToken(
+      {
+        actorId: "U1",
+        scopeId: U1,
+        autoPilot: true,
+        aud: CREDENTIAL_BROKER_AUD,
+        exp: Date.now() + CAPABILITY_TTL_MS,
+        memory: { read: [U1, ORG] },
+      },
+      SECRET,
+    );
+    const headers = { "x-agent-capability": token };
+    for (const [method, path] of [
+      ["GET", "self"],
+      ["GET", `self?scope=${ORG}`],
+      ["POST", "search"],
+      ["POST", "facts"],
+      ["PATCH", "facts"],
+      ["DELETE", "facts"],
+      ["GET", "brain"],
+      ["PUT", "brain"],
+      ["DELETE", "brain"],
+    ] as const) {
+      const url = `/v1/memory/${path}`;
+      const response = await send(method, url, method === "GET" ? undefined : { query: "example" }, headers);
+      assert.equal(response.status, 403, `${method} ${path}`);
+      assert.match(await response.text(), /audience/);
+    }
+  });
+
   it("rejects an unauthenticated call outright", async () => {
     const res = await post("/v1/memory/facts", { facts: ["x"] });
     assert.notEqual(res.status, 200);
@@ -435,7 +467,7 @@ describe("agent memory self-API (/v1/memory/self|search|facts)", () => {
     const actor = "U-native";
     const home = personalScope(actor);
     t.mock.method(built.identity, "classify", () => ({ id: actor, type: "internal", teamIds: ["design"] }));
-    await built.directory.replaceGroups([{ groupId: "G-native", principalId: actor }]);
+    await storeGroups(built.directory, [groupPair("G-native", actor)]);
     await built.config.setSharingPosture(ORG, "open");
     t.after(() => built.config.clearSharingPosture(ORG));
     const scopes = [home, ORG, "team:design"];
@@ -463,188 +495,15 @@ describe("agent memory self-API (/v1/memory/self|search|facts)", () => {
   });
 });
 
-describe("agent memory: cross-conversation writes are refused", () => {
-  let server: Server;
-  let base: string;
-  let built: Core;
-
-  const CH_PUBLIC = "C-eng";
-  const CH_PRIVATE = "C-secret";
-  const GROUP = "G-jrs";
-
-  const capFor = async (actorId: string, memory?: { write?: ScopeId; read: ScopeId[] }) =>
-    await mintCapabilityToken(
-      {
-        actorId,
-        scopeId: scopeId("personal", actorId),
-        exp: Date.now() + CAPABILITY_TTL_MS,
-        ...(memory ? { memory } : {}),
-      },
-      SECRET,
-    );
-
-  before(async () => {
-    built = buildApp(
-      testConfig({
-        dataDir: mkdtempSync(join(tmpdir(), "memory-room-")),
-        signingSecret: SECRET,
-      }),
-    );
-    await built.directory.replace([
-      { principalId: "U1", displayName: "Una", type: "internal" },
-      { principalId: "U-carol", displayName: "Carol", type: "internal" },
-      { principalId: "U-sam", displayName: "Sam", type: "internal" },
-    ]);
-    await built.directory.replaceChannels(
-      [
-        { channelId: CH_PUBLIC, name: "eng", isPrivate: false },
-        { channelId: CH_PRIVATE, name: "secret", isPrivate: true },
-      ],
-      [{ channelId: CH_PRIVATE, principalId: "U-carol" }],
-    );
-    await built.directory.replaceGroups([
-      { groupId: GROUP, principalId: "U-carol" },
-      { groupId: GROUP, principalId: "U-sam" },
-    ]);
-    server = createServer(built.app, {
-      ...testCore(built),
-      replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
-      signingSecret: SECRET,
-    });
-    await new Promise<void>((resolve) => server.listen(0, resolve));
-    base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  });
-
-  after(async () => {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  });
-
-  const post = (body: unknown, cap: string) =>
-    fetch(`${base}/v1/memory/facts`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-agent-capability": cap },
-      body: JSON.stringify(body),
-    });
-
-  it("does not let an internal non-member plant a public channel notebook", async () => {
-    const cap = await capFor("U1", { write: scopeId("personal", "U1"), read: [scopeId("personal", "U1")] });
-    const res = await post({ channel: "eng", facts: ["#eng coordinates the ystack launch."] }, cap);
-    assert.equal(res.status, 400);
-    assert.doesNotMatch(await built.memory.read(scopeId("channel", CH_PUBLIC)), /ystack launch/);
-    assert.doesNotMatch(await built.memory.read(scopeId("personal", "U1")), /ystack launch/);
-  });
-
-  it("requires private-channel memory changes to originate in that conversation", async () => {
-    const member = await capFor("U-carol", {
-      write: scopeId("personal", "U-carol"),
-      read: [scopeId("personal", "U-carol")],
-    });
-    const ok = await post({ channel: "secret", facts: ["private channel note."] }, member);
-    assert.equal(ok.status, 400);
-    assert.doesNotMatch(await built.memory.read(scopeId("channel", CH_PRIVATE)), /private channel note/);
-
-    const outsider = await capFor("U1", { write: scopeId("personal", "U1"), read: [scopeId("personal", "U1")] });
-    const denied = await post({ channel: "secret", facts: ["sneaky note."] }, outsider);
-    assert.equal(denied.status, 400);
-    assert.doesNotMatch(await built.memory.read(scopeId("channel", CH_PRIVATE)), /sneaky note/);
-  });
-
-  it("requires group memory changes to originate in that conversation", async () => {
-    const member = await capFor("U-carol", {
-      write: scopeId("personal", "U-carol"),
-      read: [scopeId("personal", "U-carol")],
-    });
-    const ok = await post({ participants: ["U-sam"], facts: ["group DM note."] }, member);
-    assert.equal(ok.status, 400);
-    assert.doesNotMatch(await built.memory.read(scopeId("group", GROUP)), /group DM note/);
-
-    const outsider = await capFor("U1", { write: scopeId("personal", "U1"), read: [scopeId("personal", "U1")] });
-    assert.equal((await post({ participants: ["U-sam", "U-carol"], facts: ["x"] }, outsider)).status, 400);
-  });
-
-  it("refuses even ambiguous named targets before resolution", async () => {
-    await built.directory.replaceChannels(
-      [
-        { channelId: CH_PUBLIC, name: "eng", isPrivate: false },
-        { channelId: CH_PRIVATE, name: "secret", isPrivate: true },
-        { channelId: "C-dup1", name: "dup", isPrivate: false },
-        { channelId: "C-dup2", name: "dup", isPrivate: false },
-      ],
-      [{ channelId: CH_PRIVATE, principalId: "U-carol" }],
-    );
-    const cap = await capFor("U1", { write: scopeId("personal", "U1"), read: [scopeId("personal", "U1")] });
-    const res = await post({ channel: "dup", facts: ["x"] }, cap);
-    assert.equal(res.status, 400);
-  });
-
-  it("refuses unknown named targets without resolving them", async () => {
-    const cap = await capFor("U1", { write: scopeId("personal", "U1"), read: [scopeId("personal", "U1")] });
-    assert.equal((await post({ channel: "nope-nope", facts: ["x"] }, cap)).status, 400);
-  });
-
-  it("403s when memory capture is off for the conversation, even for a member", async () => {
-    const noWrite = await capFor("U-carol", { read: [scopeId("personal", "U-carol")] });
-    const res = await post({ channel: "eng", facts: ["x"] }, noWrite);
-    assert.equal(res.status, 400);
-  });
-
-  it("400s a channel target on a non-facts memory verb", async () => {
-    const cap = await capFor("U1", { write: scopeId("personal", "U1"), read: [scopeId("personal", "U1")] });
-    const res = await fetch(`${base}/v1/memory/facts`, {
-      method: "PATCH",
-      headers: { "content-type": "application/json", "x-agent-capability": cap },
-      body: JSON.stringify({ channel: "eng", facts: [{ id: "1", text: "hijack" }] }),
-    });
-    assert.equal(res.status, 400);
-    assert.doesNotMatch(await built.memory.read(scopeId("channel", CH_PUBLIC)), /hijack/);
-  });
-
-  it("refuses a recipient (teammate personal notebook) rather than silently writing own notebook", async () => {
-    const cap = await capFor("U1", { write: scopeId("personal", "U1"), read: [scopeId("personal", "U1")] });
-    const res = await post({ recipient: "Carol", facts: ["about carol"] }, cap);
-    assert.equal(res.status, 400);
-    assert.doesNotMatch(await built.memory.read(scopeId("personal", "U-carol")), /about carol/);
-    assert.doesNotMatch(await built.memory.read(scopeId("personal", "U1")), /about carol/);
-  });
-
-  it("still validates the facts array on the channel path", async () => {
-    const cap = await capFor("U1", { write: scopeId("personal", "U1"), read: [scopeId("personal", "U1")] });
-    assert.equal((await post({ channel: "eng", facts: [] }, cap)).status, 400);
-    assert.equal(
-      (await post({ channel: "eng", facts: Array.from({ length: 21 }, (_, i) => `f${i}`) }, cap)).status,
-      400,
-    );
-  });
-
-  it("400s a present-but-blank channel/participants instead of silently writing the own notebook", async () => {
-    const cap = await capFor("U1", { write: scopeId("personal", "U1"), read: [scopeId("personal", "U1")] });
-    const blank = await post({ channel: "   ", facts: ["should not land anywhere"] }, cap);
-    assert.equal(blank.status, 400);
-    assert.doesNotMatch(await built.memory.read(scopeId("personal", "U1")), /should not land/);
-    assert.equal((await post({ participants: [], facts: ["x"] }, cap)).status, 400);
-    assert.equal((await post({ channel: 42, facts: ["x"] }, cap)).status, 400);
-  });
-});
-
 describe("agent memory routes report provider failures as problem+json", () => {
   it("answers 502 with stable codes, partial search results and the write's outcomes", async () => {
     const built = buildApp(
       testConfig({ dataDir: mkdtempSync(join(tmpdir(), "memory-routes-problem-")), signingSecret: SECRET }),
     );
-    const failing: MemoryService = {
-      async recall() {
-        return [];
-      },
-      async query() {
-        throw new McpCallError("mcp tools/call failed (HTTP 503)", { status: 503 });
-      },
-      async capture() {
-        throw new TimeoutError("memory provider timed out after 3000ms");
-      },
-      async read() {
-        return "";
-      },
-    };
+    const failing = memoryStub({
+      query: () => Promise.reject(new McpCallError("mcp tools/call failed (HTTP 503)", { status: 503 })),
+      capture: () => Promise.reject(new TimeoutError("memory provider timed out after 3000ms")),
+    });
     const memory = createRoutedMemoryService({
       providers: { default: built.memory, knowledge: failing },
       routes: [

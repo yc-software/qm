@@ -8,11 +8,15 @@ const PENDING_RETURNS = `SELECT * FROM (
            SELECT * FROM runs WHERE status IN ('done','failed') AND returned_at IS NULL
            AND session_id LIKE '${SUBAGENT_THREAD_PREFIX}%' AND id > $2
            UNION
+           SELECT * FROM runs WHERE status IN ('done','failed') AND returned_at IS NULL
+           AND (request::jsonb ->> 'reportTo') IS NOT NULL AND id > $2
+           UNION
            SELECT child.* FROM runs wake JOIN runs child
            ON child.tenant_id = wake.tenant_id AND child.id = substring(wake.idempotency_key FROM length('subagent-return:') + 1)
            WHERE wake.status = 'pending' AND wake.attempts = 0 AND wake.turn_user_seq IS NULL
            AND wake.idempotency_key LIKE 'subagent-return:%'
-           AND child.status IN ('done','failed') AND child.session_id LIKE '${SUBAGENT_THREAD_PREFIX}%'
+           AND child.status IN ('done','failed')
+           AND (child.session_id LIKE '${SUBAGENT_THREAD_PREFIX}%' OR (child.request::jsonb ->> 'reportTo') IS NOT NULL)
            AND child.id > $2
          ) pending`;
 
@@ -26,16 +30,10 @@ export function createRunReturns(
   const { query: q } = pg;
   return {
     async setDeliveryState(runId: string, leaseToken: string | null, state: RunDeliveryState): Promise<boolean> {
-      const { rowCount } =
-        leaseToken === null
-          ? await q(
-              "UPDATE runs SET delivery_state=(COALESCE(delivery_state, '{}')::jsonb || $1::jsonb)::text WHERE id=$2",
-              [JSON.stringify(state), runId],
-            )
-          : await q(
-              "UPDATE runs SET delivery_state=(COALESCE(delivery_state, '{}')::jsonb || $1::jsonb)::text WHERE id=$2 AND lease_token=$3",
-              [JSON.stringify(state), runId, leaseToken],
-            );
+      const { rowCount } = await q(
+        "UPDATE runs SET delivery_state=(COALESCE(delivery_state, '{}')::jsonb || $1::jsonb)::text WHERE id=$2 AND ($3::text IS NULL OR lease_token=$3)",
+        [JSON.stringify(state), runId, leaseToken],
+      );
       return rowCount > 0;
     },
 

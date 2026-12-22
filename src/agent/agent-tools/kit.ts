@@ -5,7 +5,7 @@ import { Type, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { NeedsApproval } from "../../tools/primitives.ts";
 import { isObj } from "../../util/objects.ts";
-import { swallowAs } from "../../util/errors.ts";
+import { swallow } from "../../util/errors.ts";
 import { APPROVAL_LIFETIME_MS } from "../../types.ts";
 import type { ToolContextRef, AgentToolsOptions } from "../agent-tools.ts";
 
@@ -63,6 +63,7 @@ export function createToolKit(ref: ToolContextRef, opts?: AgentToolsOptions) {
       ...(purpose ? { purpose } : {}),
       ...(e.approvalKey ? { approvalKey: e.approvalKey } : {}),
       ...(e.grantModes ? { grantModes: e.grantModes } : {}),
+      ...(e.grant ? { grant: e.grant } : {}),
     });
     ref.pausedOnApproval = true;
     return recordResult(
@@ -83,6 +84,18 @@ export function createToolKit(ref: ToolContextRef, opts?: AgentToolsOptions) {
     );
   const isUnavailable = (r: unknown): r is { ok: false; code: "control_unavailable" } =>
     isObj(r) && r.code === "control_unavailable";
+  type Settled = { ok: true } | { ok: false; code: string; message: string };
+  const settled = <R extends Settled, Out>(
+    callId: string,
+    tool: string,
+    r: R,
+    done: (r: Extract<R, { ok: true }>) => Out,
+  ) => {
+    if (r.ok) return done(r as Extract<R, { ok: true }>);
+    const e = r as Extract<Settled, { ok: false }>;
+    if (isUnavailable(e)) return unavailable(callId, tool);
+    return recordResult(callId, { tool, error: e.code }, text(`[error] ${e.message}`), true);
+  };
   function requiredSuffix(operation: ToolDefinition): string {
     const required = ((operation.parameters as { required?: string[] }).required ?? []).filter(
       (key) => key !== "action",
@@ -142,9 +155,13 @@ export function createToolKit(ref: ToolContextRef, opts?: AgentToolsOptions) {
     const tc = ref.current;
     if (ref.codingSkillShown || !tc) return none;
     ref.codingSkillShown = true;
-    const { content } = await tc
-      .skill("coding", ref.abortSignal ? { signal: ref.abortSignal } : {})
-      .catch(swallowAs("load coding skill", { content: null }));
+    let content;
+    try {
+      ({ content } = await tc.skill("coding", ref.abortSignal ? { signal: ref.abortSignal } : {}));
+    } catch (error) {
+      swallow("load coding skill", error);
+      return none;
+    }
     if (!content) return none;
     const id = `skill coding sha256:${createHash("sha256").update(content).digest("hex").slice(0, 12)}`;
     if (ref.guideInContext?.(id)) return none;
@@ -163,6 +180,7 @@ export function createToolKit(ref: ToolContextRef, opts?: AgentToolsOptions) {
     approvalUnavailableResult,
     unavailable,
     isUnavailable,
+    settled,
     resourceTool,
   };
 }

@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import https from "node:https";
 import { EventEmitter } from "node:events";
@@ -10,17 +10,51 @@ import { CONFIG_FILENAME, loadConfigAt } from "../src/config.ts";
 import { main } from "../src/cli.ts";
 import { renderTaskDefinition } from "../src/backends/aws.ts";
 import { computedSecrets } from "../src/secrets.ts";
+import { AWS, AWS_CORE } from "./config-fixture.ts";
+import { captureConsole } from "./console-capture.ts";
+import { withEnv } from "./deployment-layer-fixture.ts";
+
+const DOCKER = {
+  contract: 1,
+  orgId: "acme",
+  publicUrl: "http://localhost:8082",
+  target: "docker",
+  services: ["core"],
+  sandbox: { app: "acme-sandboxes" },
+};
+
+const LIVE_AWS = {
+  target: "aws",
+  env: { core: { AWS_DEPLOY_IMAGE: "acme-microvm-app", AWS_DEPLOY_IMAGE_VERSION: "1" } },
+  sandbox: { backend: "sprites", app: "acme-sandboxes" },
+  aws: {
+    ...AWS,
+    cluster: "c",
+    services: { core: { ecrRepository: "repo", ecsService: "s", cpu: 256, memory: 512, architecture: "arm64" } },
+  },
+};
+
+const dirs: string[] = [];
+after(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "qm-dispatch-"));
+  dirs.push(dir);
+  return dir;
+}
+
+function configDir(extra: Record<string, unknown> = {}): string {
+  const dir = tempDir();
+  writeFileSync(join(dir, CONFIG_FILENAME), JSON.stringify({ ...DOCKER, ...extra }));
+  return dir;
+}
 
 async function run(argv: string[], cwd?: string): Promise<{ out: string; exitCode: number | null }> {
-  const lines: string[] = [];
-  const log = console.log,
-    error = console.error,
-    exit = process.exit;
+  const { lines, restore } = captureConsole();
+  const exit = process.exit;
   const previousExitCode = process.exitCode;
   const prevCwd = process.cwd();
   let exitCode: number | null = null;
-  console.log = (...a: unknown[]): void => void lines.push(a.join(" "));
-  console.error = (...a: unknown[]): void => void lines.push(a.join(" "));
   (process as { exit: (c?: number) => never }).exit = ((c?: number) => {
     exitCode = c ?? 0;
     throw new Error(`__exit_${exitCode}`);
@@ -33,8 +67,7 @@ async function run(argv: string[], cwd?: string): Promise<{ out: string; exitCod
   } finally {
     if (exitCode === null && typeof process.exitCode === "number") exitCode = process.exitCode;
     process.exitCode = previousExitCode;
-    console.log = log;
-    console.error = error;
+    restore();
     process.exit = exit;
     process.chdir(prevCwd);
   }
@@ -71,139 +104,63 @@ test("help lists every deploy + develop command and the deploy-wide options", as
 });
 
 test("layer sync exposes deployment-layer reconciliation", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-dispatch-layer-"));
-  writeFileSync(
-    join(dir, CONFIG_FILENAME),
-    JSON.stringify({
-      contract: 1,
-      orgId: "acme",
-      publicUrl: "http://localhost:8082",
-      target: "docker",
-      services: ["core"],
-      sandbox: { app: "acme-sandboxes" },
-    }),
-  );
-  try {
-    const result = await run(["layer", "sync", "--sandbox-dir", join(dir, "missing")], dir);
-    assert.equal(result.exitCode, null, result.out);
-    assert.match(result.out, /deployment layer: skipped/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = configDir();
+  const result = await run(["layer", "sync", "--sandbox-dir", join(dir, "missing")], dir);
+  assert.equal(result.exitCode, null, result.out);
+  assert.match(result.out, /deployment layer: skipped/);
 });
 
 test("check --json reports failures under a stable contract clause id", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-dispatch-"));
-  writeFileSync(
-    join(dir, CONFIG_FILENAME),
-    JSON.stringify({
-      contract: 2,
-      orgId: "acme",
-      publicUrl: "http://localhost:8082",
-      target: "docker",
-      services: ["core"],
-    }),
-  );
-  try {
-    const { out, exitCode } = await run(["check", "--json"], dir);
-    assert.equal(exitCode, 1);
-    const result = JSON.parse(out) as { valid: boolean; clauses: Record<string, unknown> };
-    assert.equal(result.valid, false);
-    assert.deepEqual(Object.keys(result.clauses), ["config.v1"]);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = configDir({ contract: 2, sandbox: undefined });
+  const { out, exitCode } = await run(["check", "--json"], dir);
+  assert.equal(exitCode, 1);
+  const result = JSON.parse(out) as { valid: boolean; clauses: Record<string, unknown> };
+  assert.equal(result.valid, false);
+  assert.deepEqual(Object.keys(result.clauses), ["config.v1"]);
 });
 
 test("check --json treats malformed contract JSON as a contract failure", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-dispatch-"));
+  const dir = tempDir();
   writeFileSync(join(dir, CONFIG_FILENAME), "{ not json");
-  try {
-    const { out, exitCode } = await run(["check", "--json"], dir);
-    assert.equal(exitCode, 1);
-    const result = JSON.parse(out) as { valid: boolean };
-    assert.equal(result.valid, false);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const { out, exitCode } = await run(["check", "--json"], dir);
+  assert.equal(exitCode, 1);
+  const result = JSON.parse(out) as { valid: boolean };
+  assert.equal(result.valid, false);
 });
 
 test("check --json reserves exit 2 for an unsupported live invocation", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-dispatch-"));
-  writeFileSync(
-    join(dir, CONFIG_FILENAME),
-    JSON.stringify({
-      contract: 1,
-      orgId: "acme",
-      publicUrl: "http://localhost:8082",
-      target: "docker",
-      services: ["core"],
-      sandbox: { app: "acme-sandboxes" },
-    }),
-  );
-  try {
-    const { out, exitCode } = await run(["check", "--json", "--live"], dir);
-    assert.equal(exitCode, 2, out);
-    const result = JSON.parse(out) as { clauses: Record<string, { status: string }> };
-    assert.equal(result.clauses["cli.invocation"]?.status, "error");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = configDir();
+  const { out, exitCode } = await run(["check", "--json", "--live"], dir);
+  assert.equal(exitCode, 2, out);
+  const result = JSON.parse(out) as { clauses: Record<string, { status: string }> };
+  assert.equal(result.clauses["cli.invocation"]?.status, "error");
 });
 
 test("check flag typos are invocation errors and never print a success first", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-dispatch-"));
-  writeFileSync(
-    join(dir, CONFIG_FILENAME),
-    JSON.stringify({
-      contract: 1,
-      orgId: "acme",
-      publicUrl: "http://localhost:8082",
-      target: "docker",
-      services: ["core"],
-      sandbox: { app: "acme-sandboxes" },
-    }),
-  );
-  try {
-    const json = await run(["check", "--json", "--jsno"], dir);
-    assert.equal(json.exitCode, 2, json.out);
-    const parsed = JSON.parse(json.out) as { clauses: Record<string, { status: string }> };
-    assert.equal(parsed.clauses["cli.invocation"]?.status, "error");
-    const buildFrom = await run(["check", "--build-from", "/tmp/checkout"], dir);
-    assert.equal(buildFrom.exitCode, 2, buildFrom.out);
-    assert.match(buildFrom.out, /unknown option: --build-from/);
-    const live = await run(["check", "--live"], dir);
-    assert.equal(live.exitCode, 2, live.out);
-    assert.doesNotMatch(live.out, /check passed/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = configDir();
+  const json = await run(["check", "--json", "--jsno"], dir);
+  assert.equal(json.exitCode, 2, json.out);
+  const parsed = JSON.parse(json.out) as { clauses: Record<string, { status: string }> };
+  assert.equal(parsed.clauses["cli.invocation"]?.status, "error");
+  const buildFrom = await run(["check", "--build-from", "/tmp/checkout"], dir);
+  assert.equal(buildFrom.exitCode, 2, buildFrom.out);
+  assert.match(buildFrom.out, /unknown option: --build-from/);
 });
 
 test("non-JSON check --live fails when the target has no live drift implementation (exit 2, like --json)", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-dispatch-"));
-  writeFileSync(
-    join(dir, CONFIG_FILENAME),
-    JSON.stringify({
-      contract: 1,
-      orgId: "acme",
-      publicUrl: "http://localhost:8082",
-      target: "docker",
-      services: ["core"],
-      sandbox: { app: "acme-sandboxes" },
-    }),
-  );
-  try {
-    const { out, exitCode } = await run(["check", "--live"], dir);
-    assert.equal(exitCode, 2, out);
-    assert.match(out, /check --live is not implemented for target docker/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = configDir();
+  const { out, exitCode } = await run(["check", "--live"], dir);
+  assert.equal(exitCode, 2, out);
+  assert.match(out, /check --live is not implemented for target docker/);
+  assert.doesNotMatch(out, /check passed/);
 });
 
 test("check --live on aws runs live drift checks in plain and JSON modes", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-dispatch-"));
+  const dir = configDir({
+    ...LIVE_AWS,
+    publicUrl: "https://agent.acme.example",
+    imageOverrides: { core: `ghcr.io/acme/core@sha256:${"a".repeat(64)}` },
+  });
   const aws = join(dir, "aws-fake");
   writeFileSync(
     aws,
@@ -216,30 +173,7 @@ else console.log("{}");
 `,
   );
   chmodSync(aws, 0o755);
-  const config = {
-    contract: 1,
-    orgId: "acme",
-    publicUrl: "https://agent.acme.example",
-    target: "aws",
-    services: ["core"],
-    env: { core: { AWS_DEPLOY_IMAGE: "acme-microvm-app", AWS_DEPLOY_IMAGE_VERSION: "1" } },
-    imageOverrides: { core: `ghcr.io/acme/core@sha256:${"a".repeat(64)}` },
-    sandbox: { backend: "sprites", app: "acme-sandboxes" },
-    aws: {
-      accountId: "123456789012",
-      region: "us-west-2",
-      cluster: "c",
-      deployRoleArn: "arn:aws:iam::123456789012:role/d",
-      secretsPrefix: "p/",
-      imageLabel: "release",
-      networking: { cloudMapNamespace: "n" },
-      services: { core: { ecrRepository: "repo", ecsService: "s", cpu: 256, memory: 512, architecture: "arm64" } },
-    },
-  };
-  writeFileSync(join(dir, CONFIG_FILENAME), JSON.stringify(config));
-  const previousAwsBin = process.env.AWS_BIN;
-  process.env.AWS_BIN = aws;
-  try {
+  await withEnv({ AWS_BIN: aws }, async () => {
     const plain = await run(["check", "--live"], dir);
     assert.equal(plain.exitCode, 1, plain.out);
     assert.match(plain.out, /live drift detected/);
@@ -247,40 +181,18 @@ else console.log("{}");
     assert.equal(json.exitCode, 1, json.out);
     const result = JSON.parse(json.out) as { clauses: Record<string, { status: string }> };
     assert.equal(result.clauses["aws.live-drift"]?.status, "fail");
-  } finally {
-    if (previousAwsBin === undefined) delete process.env.AWS_BIN;
-    else process.env.AWS_BIN = previousAwsBin;
-    rmSync(dir, { recursive: true, force: true });
-  }
+  });
 });
 
 test("successful check --json --live reports the live-drift clause", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-dispatch-"));
-  const aws = join(dir, "aws-fake");
   const digest = `sha256:${"a".repeat(64)}`;
-  const raw = {
-    contract: 1,
-    orgId: "acme",
+  const dir = configDir({
+    ...LIVE_AWS,
     publicUrl: "https://acme.example.com",
-    target: "aws",
-    services: ["core"],
-    env: { core: { AWS_DEPLOY_IMAGE: "acme-microvm-app", AWS_DEPLOY_IMAGE_VERSION: "1" } },
     imageOverrides: { core: `ghcr.io/acme/core@${digest}` },
-    sandbox: { backend: "sprites", app: "acme-sandboxes" },
-    aws: {
-      accountId: "123456789012",
-      region: "us-west-2",
-      cluster: "c",
-      deployRoleArn: "arn:aws:iam::123456789012:role/d",
-      secretsPrefix: "p/",
-      imageLabel: "release",
-      networking: { cloudMapNamespace: "n" },
-      services: { core: { ecrRepository: "repo", ecsService: "s", cpu: 256, memory: 512, architecture: "arm64" } },
-    },
-  };
-  const configPath = join(dir, CONFIG_FILENAME);
-  writeFileSync(configPath, JSON.stringify(raw));
-  const config = loadConfigAt(configPath).config;
+  });
+  const aws = join(dir, "aws-fake");
+  const config = loadConfigAt(join(dir, CONFIG_FILENAME)).config;
   const arns = Object.fromEntries(computedSecrets(config).map((secret) => [secret.name, "arn"]));
   const image = `123456789012.dkr.ecr.us-west-2.amazonaws.com/repo@${digest}`;
   const task = renderTaskDefinition(config, "core", image, arns);
@@ -324,18 +236,13 @@ else console.log("{}");
 `,
   );
   chmodSync(aws, 0o755);
-  const previousAwsBin = process.env.AWS_BIN;
-  const previousSha = process.env.GITHUB_SHA;
-  const previousFetch = globalThis.fetch;
-  process.env.AWS_BIN = aws;
-  delete process.env.GITHUB_SHA;
   const layerResponse = JSON.stringify({
     bundle: JSON.parse(layerBody),
     contentHash: layerHash,
     status: "applied",
     runtimeContentHash: layerHash,
   });
-  globalThis.fetch = async () => new Response(layerResponse, { status: 200 });
+  t.mock.method(globalThis, "fetch", async () => new Response(layerResponse, { status: 200 }));
   let layerRequests = 0;
   t.mock.method(https, "request", (url: URL, options: https.RequestOptions, callback: (response: unknown) => void) => {
     assert.equal(url.pathname, "/v1/deployment-layer");
@@ -353,21 +260,14 @@ else console.log("{}");
       });
     return request;
   });
-  try {
+  await withEnv({ AWS_BIN: aws, GITHUB_SHA: undefined }, async () => {
     const checked = await run(["check", "--json", "--live"], dir);
     assert.equal(checked.exitCode, null, checked.out);
     const result = JSON.parse(checked.out) as { valid: boolean; clauses: Record<string, { status: string }> };
     assert.equal(result.valid, true);
     assert.equal(result.clauses["aws.live-drift"]?.status, "pass");
     assert.equal(layerRequests, 1);
-  } finally {
-    if (previousAwsBin === undefined) delete process.env.AWS_BIN;
-    else process.env.AWS_BIN = previousAwsBin;
-    if (previousSha === undefined) delete process.env.GITHUB_SHA;
-    else process.env.GITHUB_SHA = previousSha;
-    globalThis.fetch = previousFetch;
-    rmSync(dir, { recursive: true, force: true });
-  }
+  });
 });
 
 test("version prints a semver", async () => {
@@ -384,74 +284,26 @@ test("an unknown command errors (exit 1) and shows help", async () => {
 });
 
 test("--tail must be a non-negative integer", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-dispatch-"));
-  writeFileSync(
-    join(dir, CONFIG_FILENAME),
-    JSON.stringify({
-      contract: 1,
-      orgId: "acme",
-      publicUrl: "http://localhost:8082",
-      target: "docker",
-      services: ["core"],
-      sandbox: { app: "acme-sandboxes" },
-    }),
-  );
-  try {
-    const { out, exitCode } = await run(["logs", "--tail", "abc"], dir);
-    assert.equal(exitCode, 2);
-    assert.match(out, /--tail must be a non-negative integer/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = configDir();
+  const { out, exitCode } = await run(["logs", "--tail", "abc"], dir);
+  assert.equal(exitCode, 2);
+  assert.match(out, /--tail must be a non-negative integer/);
 });
 
 test("--env-file that does not exist is an error", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-dispatch-"));
-  writeFileSync(
-    join(dir, CONFIG_FILENAME),
-    JSON.stringify({
-      contract: 1,
-      orgId: "acme",
-      publicUrl: "http://localhost:8082",
-      target: "docker",
-      services: ["core"],
-      sandbox: { app: "acme-sandboxes" },
-    }),
-  );
-  const xdg = mkdtempSync(join(tmpdir(), "qm-xdg-"));
-  const prevXdg = process.env.XDG_CONFIG_HOME;
-  process.env.XDG_CONFIG_HOME = xdg;
-  try {
+  const dir = configDir();
+  await withEnv({ XDG_CONFIG_HOME: tempDir() }, async () => {
     const { out, exitCode } = await run(["plan", "--env-file", join(dir, "nope.env")], dir);
     assert.equal(exitCode, 1);
     assert.match(out, /--env-file not found/);
-  } finally {
-    if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
-    else process.env.XDG_CONFIG_HOME = prevXdg;
-    rmSync(dir, { recursive: true, force: true });
-    rmSync(xdg, { recursive: true, force: true });
-  }
+  });
 });
 
 test("docker --only is rejected explicitly instead of silently restarting the full stack", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-dispatch-"));
-  writeFileSync(
-    join(dir, CONFIG_FILENAME),
-    JSON.stringify({
-      contract: 1,
-      orgId: "acme",
-      publicUrl: "http://localhost:8082",
-      target: "docker",
-      services: ["core"],
-    }),
-  );
-  try {
-    const result = await run(["plan", "--only", "core"], dir);
-    assert.equal(result.exitCode, 2, result.out);
-    assert.match(result.out, /--only is not supported for target docker/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = configDir({ sandbox: undefined });
+  const result = await run(["plan", "--only", "core"], dir);
+  assert.equal(result.exitCode, 2, result.out);
+  assert.match(result.out, /--only is not supported for target docker/);
 });
 
 test("destructive commands reject unknown flags before resolving a deployment", async () => {
@@ -471,38 +323,16 @@ test("destructive commands reject unknown flags before resolving a deployment", 
 });
 
 test("infra delete-task-definitions requires explicit destructive confirmation", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-dispatch-"));
-  writeFileSync(
-    join(dir, CONFIG_FILENAME),
-    JSON.stringify({
-      contract: 1,
-      orgId: "acme",
-      publicUrl: "https://agent.acme.example",
-      target: "aws",
-      services: ["core"],
-      plugins: [],
-      skills: [],
-      env: { core: { AWS_DEPLOY_IMAGE: "acme-sandbox" } },
-      imageOverrides: {},
-      aws: {
-        accountId: "123456789012",
-        region: "us-west-2",
-        cluster: "acme-qm",
-        deployRoleArn: "arn:aws:iam::123456789012:role/deploy",
-        secretsPrefix: "acme/qm/",
-        imageLabel: "release",
-        networking: { cloudMapNamespace: "acme.internal" },
-        services: { core: { ecrRepository: "acme-core", ecsService: "acme-core", cpu: 2048, memory: 4096 } },
-      },
-    }),
-  );
-  try {
-    const result = await run(["infra", "delete-task-definitions"], dir);
-    assert.equal(result.exitCode, 2, result.out);
-    assert.match(result.out, /infra delete-task-definitions requires --yes/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = configDir({
+    publicUrl: "https://agent.acme.example",
+    target: "aws",
+    sandbox: undefined,
+    env: { core: { AWS_DEPLOY_IMAGE: "acme-sandbox" } },
+    aws: AWS,
+  });
+  const result = await run(["infra", "delete-task-definitions"], dir);
+  assert.equal(result.exitCode, 2, result.out);
+  assert.match(result.out, /infra delete-task-definitions requires --yes/);
 });
 
 test("destructive commands reject extra positionals and boolean flags never consume them", async () => {
@@ -540,196 +370,104 @@ test("unknown dev subcommands validate flags and extra arguments before reportin
 });
 
 test("conformance honors the deploy-wide --config and --sandbox-dir flags", async () => {
-  const deployDir = mkdtempSync(join(tmpdir(), "qm-dispatch-"));
-  const sandboxDir = mkdtempSync(join(tmpdir(), "qm-dispatch-sb-"));
-  const elsewhere = mkdtempSync(join(tmpdir(), "qm-dispatch-cwd-"));
-  writeFileSync(
-    join(deployDir, CONFIG_FILENAME),
-    JSON.stringify({
-      contract: 1,
-      orgId: "flagged",
-      publicUrl: "http://localhost:8082",
-      target: "docker",
-      services: ["core"],
-      sandbox: { app: "acme-sandboxes" },
-    }),
-  );
+  const deployDir = configDir({ orgId: "flagged" });
+  const sandboxDir = tempDir();
+  const elsewhere = tempDir();
   mkdirSync(join(sandboxDir, "skills", "greet"), { recursive: true });
   writeFileSync(join(sandboxDir, "skills", "greet", "SKILL.md"), "---\nname: greet\ndescription: says hi\n---\nbody\n");
-  try {
-    const positional = await run(["conformance", deployDir, "--static"], elsewhere);
-    assert.equal(positional.exitCode, null, positional.out);
-    assert.match(positional.out, /conformance — flagged/);
+  const positional = await run(["conformance", deployDir, "--static"], elsewhere);
+  assert.equal(positional.exitCode, null, positional.out);
+  assert.match(positional.out, /conformance — flagged/);
 
-    const viaConfig = await run(["conformance", "--static", "--config", join(deployDir, CONFIG_FILENAME)], elsewhere);
-    assert.equal(viaConfig.exitCode, null, viaConfig.out);
-    assert.match(viaConfig.out, /conformance — flagged/);
-    assert.match(viaConfig.out, /0 tools, 0 skills/, "layer defaults to <configDir>/sandbox, not cwd");
+  const viaConfig = await run(["conformance", "--static", "--config", join(deployDir, CONFIG_FILENAME)], elsewhere);
+  assert.equal(viaConfig.exitCode, null, viaConfig.out);
+  assert.match(viaConfig.out, /conformance — flagged/);
+  assert.match(viaConfig.out, /0 tools, 0 skills/, "layer defaults to <configDir>/sandbox, not cwd");
 
-    const flagBeatsPositional = await run(
-      ["conformance", elsewhere, "--static", "--config", join(deployDir, CONFIG_FILENAME)],
-      elsewhere,
-    );
-    assert.equal(flagBeatsPositional.exitCode, null, flagBeatsPositional.out);
-    assert.match(flagBeatsPositional.out, /conformance — flagged/);
+  const flagBeatsPositional = await run(
+    ["conformance", elsewhere, "--static", "--config", join(deployDir, CONFIG_FILENAME)],
+    elsewhere,
+  );
+  assert.equal(flagBeatsPositional.exitCode, null, flagBeatsPositional.out);
+  assert.match(flagBeatsPositional.out, /conformance — flagged/);
 
-    const viaSandbox = await run(
-      ["conformance", "--static", "--config", join(deployDir, CONFIG_FILENAME), "--sandbox-dir", sandboxDir],
-      elsewhere,
-    );
-    assert.equal(viaSandbox.exitCode, null, viaSandbox.out);
-    assert.match(viaSandbox.out, /0 tools, 1 skills/);
-  } finally {
-    for (const d of [deployDir, sandboxDir, elsewhere]) rmSync(d, { recursive: true, force: true });
-  }
+  const viaSandbox = await run(
+    ["conformance", "--static", "--config", join(deployDir, CONFIG_FILENAME), "--sandbox-dir", sandboxDir],
+    elsewhere,
+  );
+  assert.equal(viaSandbox.exitCode, null, viaSandbox.out);
+  assert.match(viaSandbox.out, /0 tools, 1 skills/);
 });
 
 test("config get prints raw scalars and JSON objects, honors --target, and fails loudly on unset paths", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-dispatch-cfg-"));
-  writeFileSync(
-    join(dir, CONFIG_FILENAME),
-    JSON.stringify({
-      contract: 1,
-      orgId: "acme",
-      publicUrl: "http://localhost:8082",
-      target: "docker",
-      services: ["core"],
-      sandbox: { app: "acme-sandboxes" },
-    }),
-  );
-  try {
-    const scalar = await run(["config", "get", "orgId"], dir);
-    assert.equal(scalar.exitCode, null, scalar.out);
-    assert.equal(scalar.out, "acme", "scalars print raw, with no quotes");
+  const dir = configDir();
+  const scalar = await run(["config", "get", "orgId"], dir);
+  assert.equal(scalar.exitCode, null, scalar.out);
+  assert.equal(scalar.out, "acme", "scalars print raw, with no quotes");
 
-    const nested = await run(["config", "get", "sandbox.app"], dir);
-    assert.equal(nested.out, "acme-sandboxes");
+  const nested = await run(["config", "get", "sandbox.app"], dir);
+  assert.equal(nested.out, "acme-sandboxes");
 
-    const object = await run(["config", "get", "sandbox"], dir);
-    assert.deepEqual(JSON.parse(object.out), { app: "acme-sandboxes" }, "objects print as JSON");
+  const object = await run(["config", "get", "sandbox"], dir);
+  assert.deepEqual(JSON.parse(object.out), { app: "acme-sandboxes" }, "objects print as JSON");
 
-    const overridden = await run(["config", "get", "target", "--target", "fly"], dir);
-    assert.equal(overridden.out, "fly", "--target overrides the config's durable value, same as every deploy command");
+  const overridden = await run(["config", "get", "target", "--target", "fly"], dir);
+  assert.equal(overridden.out, "fly", "--target overrides the config's durable value, same as every deploy command");
 
-    const missing = await run(["config", "get", "aws.deployRoleArn"], dir);
-    assert.equal(missing.exitCode, 1);
-    assert.match(missing.out, /"aws\.deployRoleArn" is not set/);
+  const missing = await run(["config", "get", "aws.deployRoleArn"], dir);
+  assert.equal(missing.exitCode, 1);
+  assert.match(missing.out, /"aws\.deployRoleArn" is not set/);
 
-    const usage = await run(["config", "get"], dir);
-    assert.equal(usage.exitCode, 2);
-    assert.match(usage.out, /usage: qm config get/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const usage = await run(["config", "get"], dir);
+  assert.equal(usage.exitCode, 2);
+  assert.match(usage.out, /usage: qm config get/);
 });
 
 test("--target revalidates the effective provider config", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-dispatch-target-validation-"));
-  writeFileSync(
-    join(dir, CONFIG_FILENAME),
-    JSON.stringify({
-      contract: 1,
-      orgId: "acme",
-      publicUrl: "http://localhost:8082",
-      target: "docker",
-      services: ["core"],
-      sandbox: { backend: "sprites", app: "acme-sandboxes" },
-    }),
-  );
-  try {
-    const result = await run(["check", "--target", "aws"], dir);
-    assert.equal(result.exitCode, 1);
-    assert.match(result.out, /target "aws" requires an "aws" block/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = configDir({ sandbox: { backend: "sprites", app: "acme-sandboxes" } });
+  const result = await run(["check", "--target", "aws"], dir);
+  assert.equal(result.exitCode, 1);
+  assert.match(result.out, /target "aws" requires an "aws" block/);
 });
 
 test("check --json routes failures on structured clause data, not message sniffing", async () => {
-  const base = {
-    contract: 1,
-    orgId: "acme",
-    publicUrl: "http://localhost:8082",
-    target: "docker",
-    services: ["core"],
-    sandbox: { app: "acme-sandboxes" },
-  };
-  const sandboxDir = mkdtempSync(join(tmpdir(), "qm-dispatch-"));
-  writeFileSync(join(sandboxDir, CONFIG_FILENAME), JSON.stringify(base));
+  const sandboxDir = configDir();
   mkdirSync(join(sandboxDir, "sandbox", "tools", "bad"), { recursive: true });
   writeFileSync(join(sandboxDir, "sandbox", "tools", "bad", "tool.json"), "{ nope");
-  const awsDir = mkdtempSync(join(tmpdir(), "qm-dispatch-"));
-  writeFileSync(
-    join(awsDir, CONFIG_FILENAME),
-    JSON.stringify({
-      ...base,
-      target: "aws",
-      sandbox: { backend: "sprites", app: "acme-sandboxes" },
-      aws: {
-        accountId: "123456789012",
-        region: "us-west-2",
-        cluster: "c",
-        deployRoleArn: "arn:aws:iam::123456789012:role/d",
-        secretsPrefix: "p/",
-        imageLabel: "release",
-        networking: { cloudMapNamespace: "n" },
-        services: {
-          core: { ecrRepository: "repo", ecsService: "s", cpu: 256, memory: 512 },
-          ghost: { ecrRepository: "r2", ecsService: "s2", cpu: 256, memory: 512 },
-        },
-      },
-    }),
-  );
-  const secretDir = mkdtempSync(join(tmpdir(), "qm-dispatch-"));
-  writeFileSync(join(secretDir, CONFIG_FILENAME), JSON.stringify({ ...base, env: { core: { MY_API_KEY: "x" } } }));
-  try {
-    for (const [dir, clause] of [
-      [sandboxDir, "sandbox.descriptors"],
-      [awsDir, "config.v1"],
-      [secretDir, "config.no-secret-values"],
-    ] as const) {
-      const { out, exitCode } = await run(["check", "--json"], dir);
-      assert.equal(exitCode, 1, out);
-      const result = JSON.parse(out) as { clauses: Record<string, unknown> };
-      assert.deepEqual(Object.keys(result.clauses), [clause], out);
-    }
-  } finally {
-    for (const dir of [sandboxDir, awsDir, secretDir]) rmSync(dir, { recursive: true, force: true });
+  const awsDir = configDir({
+    target: "aws",
+    sandbox: { backend: "sprites", app: "acme-sandboxes" },
+    aws: { ...AWS, services: { core: AWS_CORE, ghost: { ...AWS_CORE, ecrRepository: "ghost", ecsService: "ghost" } } },
+  });
+  const secretDir = configDir({ env: { core: { MY_API_KEY: "x" } } });
+  for (const [dir, clause] of [
+    [sandboxDir, "sandbox.descriptors"],
+    [awsDir, "config.v1"],
+    [secretDir, "config.no-secret-values"],
+  ] as const) {
+    const { out, exitCode } = await run(["check", "--json"], dir);
+    assert.equal(exitCode, 1, out);
+    const result = JSON.parse(out) as { clauses: Record<string, unknown> };
+    assert.deepEqual(Object.keys(result.clauses), [clause], out);
   }
 });
 
 test("check --json groups a multi-clause failure under each error's own clause, without a header line", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-dispatch-"));
-  writeFileSync(
-    join(dir, CONFIG_FILENAME),
-    JSON.stringify({
-      contract: 1,
-      orgId: "acme",
-      publicUrl: "http://localhost:8082",
-      target: "docker",
-      services: ["core"],
-      sandbox: { app: "acme-sandboxes" },
-      env: { core: { MY_API_KEY: "x" } },
-    }),
-  );
+  const dir = configDir({ env: { core: { MY_API_KEY: "x" } } });
   mkdirSync(join(dir, "sandbox", "tools", "bad"), { recursive: true });
   writeFileSync(join(dir, "sandbox", "tools", "bad", "tool.json"), "{ nope");
-  try {
-    const { out, exitCode } = await run(["check", "--json"], dir);
-    assert.equal(exitCode, 1, out);
-    const result = JSON.parse(out) as { valid: boolean; clauses: Record<string, { status: string; errors: string[] }> };
-    assert.equal(result.valid, false);
-    assert.deepEqual(Object.keys(result.clauses).sort(), ["config.no-secret-values", "sandbox.descriptors"]);
-    assert.match(result.clauses["config.no-secret-values"]!.errors.join("\n"), /core\.MY_API_KEY/);
-    assert.match(result.clauses["sandbox.descriptors"]!.errors.join("\n"), /not valid JSON/);
-    for (const clause of Object.values(result.clauses)) {
-      assert.equal(clause.status, "fail");
-      assert.ok(
-        clause.errors.every((message) => !message.includes("check failed")),
-        out,
-      );
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+  const { out, exitCode } = await run(["check", "--json"], dir);
+  assert.equal(exitCode, 1, out);
+  const result = JSON.parse(out) as { valid: boolean; clauses: Record<string, { status: string; errors: string[] }> };
+  assert.equal(result.valid, false);
+  assert.deepEqual(Object.keys(result.clauses).sort(), ["config.no-secret-values", "sandbox.descriptors"]);
+  assert.match(result.clauses["config.no-secret-values"]!.errors.join("\n"), /core\.MY_API_KEY/);
+  assert.match(result.clauses["sandbox.descriptors"]!.errors.join("\n"), /not valid JSON/);
+  for (const clause of Object.values(result.clauses)) {
+    assert.equal(clause.status, "fail");
+    assert.ok(
+      clause.errors.every((message) => !message.includes("check failed")),
+      out,
+    );
   }
 });

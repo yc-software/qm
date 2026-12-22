@@ -1,11 +1,10 @@
 import { html, nothing } from "lit";
-import { classMap } from "lit/directives/class-map.js";
-import { settingsSection } from "../settings-layout.ts";
 import { createModelPicker, type ModelCatalog } from "../model-picker.ts";
 import { runtimeModelOptions, type EffortLevel, type ModelOption } from "../model-options.ts";
 import { fieldSelect } from "../ui.ts";
 import { loadoutActions, type LoadoutEntry } from "../composer-loadout.ts";
 import { BUDGET, COMPACTION, RECALL, states, type SettingsState } from "./settings.ts";
+import { savedSection } from "./setting-controls.ts";
 
 const runtimeRows: [key: string, label: string, note: string, inherit?: string][] = [
   ["runtime", "Conversations", "The default model for conversations."],
@@ -182,47 +181,12 @@ const budgetRow = () =>
       `Ceiling in tokens on the conversation history each model sees; empty uses the default of ${fallback}. The budget never exceeds half of a model's usable context window. Lower makes long conversations cheaper on per-token providers but the model remembers less verbatim. Applies to every model.`,
   );
 
-function savedSection(
-  title: string,
-  id: string,
-  note: string,
-  keys: string[],
-  labels: Record<string, string>,
-  body: unknown,
-) {
-  const shown = keys.map((key) => states.get(key)!).filter((s) => s.available);
-  if (!shown.length) return nothing;
-  const dirty = shown.filter((s) => s.dirty);
-  const saving = shown.some((s) => s.saving);
-  const failed = shown.filter((s) => s.tone === "err");
-  const status = failed.length
-    ? { tone: "err", message: failed.map((s) => `${labels[s.key]}: ${s.message}`).join(" · ") }
-    : (shown.find((s) => s.saving) ?? shown.find((s) => s.message));
-  return settingsSection(title, body, {
-    id,
-    note: status?.message
-      ? html`<span class=${classMap({ status: true, [status.tone || "idle"]: true })} role="status"
-          >${status.message}</span
-        >`
-      : note,
-    action: html`<button
-      type="button"
-      class="btn primary settings-section-save"
-      data-save=${id}
-      ?disabled=${saving || !dirty.length}
-      @click=${() => Promise.all(dirty.map((s) => s.save()))}
-    >
-      Save
-    </button>`,
-  });
-}
-
 export const defaultModelsSection = () =>
   savedSection(
     "Default models",
     "default-models",
     "The model each kind of work uses unless someone picks another.",
-    runtimeRows.map(([key]) => key),
+    runtimeRows.map(([key]) => states.get(key)!),
     Object.fromEntries(runtimeRows.map(([key, label]) => [key, label])),
     runtimeRows.map(([key, label, note, inherit]) => runtimeRow(key, label, note, inherit)),
   );
@@ -232,7 +196,7 @@ export const memorySection = () =>
     "Memory and history",
     "memory-history",
     "How a chat finds saved facts and how much of its history each turn keeps.",
-    [RECALL, COMPACTION, BUDGET],
+    [RECALL, COMPACTION, BUDGET].map((key) => states.get(key)!),
     { [RECALL]: RECALL_LABEL, [COMPACTION]: COMPACTION_LABEL, [BUDGET]: BUDGET_LABEL },
     html`${recallRow()}${compactionRow()}${budgetRow()}`,
   );

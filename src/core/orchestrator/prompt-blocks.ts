@@ -65,6 +65,11 @@ function rosterChanges<M extends { principalId: string }>(roster: readonly M[], 
 }
 
 const pairKey = (id: string, value: string): string => `${id}\0${value}`;
+const trimmed = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+const byIdThen =
+  <K extends "name" | "label">(field: K) =>
+  (a: { id: string } & Record<K, string>, b: { id: string } & Record<K, string>): number =>
+    a.id.localeCompare(b.id) || a[field].localeCompare(b[field]);
 
 function validScreenedPairs<K extends "name" | "label">(
   list: unknown,
@@ -72,12 +77,8 @@ function validScreenedPairs<K extends "name" | "label">(
 ): Array<{ id: string } & Record<K, string>> {
   if (!Array.isArray(list)) return [];
   return list.flatMap((entry) => {
-    if (!entry || typeof entry !== "object") return [];
-    const id = (entry as Record<string, unknown>).id;
-    const value = (entry as Record<string, unknown>)[field];
-    return typeof id === "string" && id.trim() && typeof value === "string" && value.trim()
-      ? ([{ id, [field]: value.trim() }] as Array<{ id: string } & Record<K, string>>)
-      : [];
+    const value = trimmed(entry?.[field]);
+    return trimmed(entry?.id) && value ? [{ id: entry.id, [field]: value } as { id: string } & Record<K, string>] : [];
   });
 }
 
@@ -96,7 +97,7 @@ function mergeScreenedPairs<K extends "name" | "label">(
     if (value && keep.has(key) && !byKey.has(key))
       byKey.set(key, { id: entry.id, [field]: value } as { id: string } & Record<K, string>);
   }
-  return [...byKey.values()].sort((a, b) => a.id.localeCompare(b.id) || a[field].localeCompare(b[field]));
+  return [...byKey.values()].sort(byIdThen(field));
 }
 
 export function unscreenedCredentialLabels(
@@ -164,27 +165,23 @@ function createEnvironmentLabelsCollector() {
   const credsByKey = new Map<string, { id: string; ownerId: string; label: string }>();
   return {
     addSpeaker(id: unknown, name: unknown): void {
-      const trimmedId = typeof id === "string" ? id.trim() : "";
-      const trimmedName = typeof name === "string" ? name.trim() : "";
+      const trimmedId = trimmed(id);
+      const trimmedName = trimmed(name);
       if (!trimmedId || !trimmedName || isSystemActor(trimmedId) || samePerson(trimmedId, "Organization")) return;
       const key = pairKey(personKey(trimmedId), trimmedName);
       if (!speakersByKey.has(key)) speakersByKey.set(key, { id: trimmedId, name: trimmedName });
     },
     addCredential(id: unknown, ownerId: unknown, label: unknown): void {
-      const trimmedId = typeof id === "string" ? id.trim() : "";
-      const trimmedOwner = typeof ownerId === "string" ? ownerId.trim() : "";
-      const trimmedLabel = typeof label === "string" ? label.trim() : "";
+      const trimmedId = trimmed(id);
+      const trimmedOwner = trimmed(ownerId);
+      const trimmedLabel = trimmed(label);
       if (!trimmedId || !trimmedOwner || !trimmedLabel) return;
       const key = pairKey(trimmedId, trimmedLabel);
       if (!credsByKey.has(key)) credsByKey.set(key, { id: trimmedId, ownerId: trimmedOwner, label: trimmedLabel });
     },
     build(): EnvironmentLabels | undefined {
-      const speakers = [...speakersByKey.values()].sort(
-        (a, b) => a.id.localeCompare(b.id) || a.name.localeCompare(b.name),
-      );
-      const credentials = [...credsByKey.values()].sort(
-        (a, b) => a.id.localeCompare(b.id) || a.label.localeCompare(b.label),
-      );
+      const speakers = [...speakersByKey.values()].sort(byIdThen("name"));
+      const credentials = [...credsByKey.values()].sort(byIdThen("label"));
       if (!speakers.length && !credentials.length) return undefined;
       return { ...(speakers.length ? { speakers } : {}), ...(credentials.length ? { credentials } : {}) };
     },
@@ -621,38 +618,45 @@ export function renderSystemContext(blocks: SystemContextBlocks): string {
     .join("\n\n");
 }
 
-const LOAD_STALE_MS = 60_000;
+const LOAD_STALE_MS = 10 * 60_000;
 const LOAD_FULL_SIGNAL = 0.85;
+const LOAD_PER_CPU_SIGNAL = 2;
 
-const ageText = (ms: number): string => {
-  const sec = Math.max(0, Math.round(ms / 1000));
-  if (sec < 60) return `${sec}s`;
-  if (sec < 3600) return `${Math.round(sec / 60)}m`;
-  return `${Math.round(sec / 3600)}h`;
+const strainFindings = (sample: LoadSample): string[] => {
+  const memShare = sample.memUsedMb / sample.memTotalMb;
+  return [
+    ...(memShare >= LOAD_FULL_SIGNAL ? [`memory ${Math.round(memShare * 100)}% used`] : []),
+    ...(sample.cpus && sample.load1 >= sample.cpus * LOAD_PER_CPU_SIGNAL
+      ? [`load ${sample.load1} on ${sample.cpus} ${sample.cpus === 1 ? "CPU" : "CPUs"}`]
+      : []),
+    ...((sample.ioFull60 ?? 0) >= IO_SATURATED_FULL60 ? ["disk is stalling, so disk-heavy work will crawl"] : []),
+  ];
 };
 
-const gb = (mb: number): string => (mb / 1024).toFixed(1);
+const diskFinding = (sample: LoadSample): string[] => {
+  const share = sample.diskUsedGb / sample.diskTotalGb;
+  if (share < LOAD_FULL_SIGNAL) return [];
+  const free = Math.max(0, sample.diskTotalGb - sample.diskUsedGb).toFixed(1);
+  return [
+    `disk ${Math.round(share * 100)}% full, ${free} GB free: clear build output or work elsewhere before big installs`,
+  ];
+};
 
 export function sandboxLoadLine(
-  resource: Pick<SandboxResource, "id" | "name" | "backend" | "holders">,
+  resource: Pick<SandboxResource, "id" | "name">,
   sample: LoadSample | null,
   nowMs: number,
+  runId?: string,
 ): string {
-  const sessions = resource.holders?.length ?? 0;
-  const memShare = sample ? sample.memUsedMb / sample.memTotalMb : 0;
-  const diskShare = sample ? sample.diskUsedGb / sample.diskTotalGb : 0;
-  const signal =
-    sessions >= 2 ||
-    (sample?.ioFull60 ?? 0) >= IO_SATURATED_FULL60 ||
-    diskShare >= LOAD_FULL_SIGNAL ||
-    memShare >= LOAD_FULL_SIGNAL;
-  if (!signal) return "";
-  const head = `Sandboxes: default "${resource.name || resource.id.slice(0, 8)}" (${resource.backend}) — ${sessions} ${sessions === 1 ? "session" : "sessions"} active`;
-  if (!sample) return `${head} (no load sample yet). Scratch: available.`;
-  const age = nowMs - sample.sampledAt;
-  const io = sample.ioFull60 === null ? "" : `, io ${Math.round(sample.ioFull60)}% saturated`;
-  const when = `${age > LOAD_STALE_MS ? "stale, " : ""}sampled ${ageText(age)} ago`;
-  return `${head}${io}, load ${sample.load1}, mem ${gb(sample.memUsedMb)}/${gb(sample.memTotalMb)} GB, disk ${Math.round(diskShare * 100)}% full (${when}). Scratch: available.`;
+  if (!sample || nowMs - sample.sampledAt > LOAD_STALE_MS) return "";
+  const strain = strainFindings(sample);
+  const findings = [...strain, ...diskFinding(sample)];
+  if (!findings.length) return "";
+  const others = sample.liveRuns?.filter((id) => id !== runId).length ?? 0;
+  const cause =
+    others > 0 ? ` (${others} other ${others === 1 ? "agent is" : "agents are"} running commands here now)` : "";
+  const advice = strain.length ? " Put big builds or long jobs on a sandbox of your own." : "";
+  return `Sandboxes: default computer "${resource.name || resource.id.slice(0, 8)}": ${findings.join("; ")}${cause}.${advice}`;
 }
 
 export async function defaultSandboxLoadLine(
@@ -662,6 +666,5 @@ export async function defaultSandboxLoadLine(
 ): Promise<string> {
   const resource = await resources.resolve(scopeId);
   if (!resource) return "";
-  const holders = [...new Set([...(resource.holders ?? []), ...(runId ? [runId] : [])])];
-  return sandboxLoadLine({ ...resource, holders }, await resources.load(resource.id), Date.now());
+  return sandboxLoadLine(resource, await resources.load(resource.id), Date.now(), runId);
 }

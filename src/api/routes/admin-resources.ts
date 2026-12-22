@@ -48,6 +48,7 @@ import { parseEgressPolicy } from "../../resolution/egress-policy.ts";
 import { teamFlagTarget, FEATURE_NAMES, FEATURES, type FeatureName } from "../../feature-flags.ts";
 import { parseSharingPosture, SHARING_POSTURES, type SharingPosture } from "../../resolution/sharing-posture.ts";
 import { appHandleResource } from "./admin/app-handle.ts";
+import { personNamer } from "./admin/common.ts";
 import type { Tenant } from "../../tenants/context.ts";
 import { COMPACT_KEEP_PERCENT } from "../../agent/context-compaction.ts";
 
@@ -57,12 +58,34 @@ type AdminResourceKind = "boolean" | "string" | "text" | "string-list" | "enum" 
 
 type ApplyResult = { ok: true } | { error: string; code?: string; status?: number };
 
+function flagChange(body: unknown): { feature: FeatureName; target: ScopeId; on: boolean } | { error: string } {
+  const {
+    featureName,
+    scopeId: target,
+    on,
+  } = (body ?? {}) as { featureName?: unknown; scopeId?: unknown; on?: unknown };
+  if (typeof featureName !== "string" || !(FEATURE_NAMES as readonly string[]).includes(featureName)) {
+    return { error: `feature-flags requires featureName: ${FEATURE_NAMES.join(" | ")}` };
+  }
+  if (typeof target !== "string" || !target.trim()) return { error: "feature-flags requires scopeId" };
+  return { feature: featureName as FeatureName, target: target as ScopeId, on: on === true };
+}
+
+async function flagTargetName(ctx: ApiCtx, target: ScopeId): Promise<string> {
+  if (target === orgScope(ctx.deps)) return "the whole organization";
+  const { kind, ref } = parseScopeId(target);
+  if (kind === "personal") return (await personNamer(ctx.app, ctx.deps, [ref]))(ref) ?? target;
+  if (kind === "team") return (await ctx.deps.teams?.namesByIds(tenantOf(ctx), [ref]))?.get(ref) ?? target;
+  return target;
+}
+
 export interface AdminResource {
   id: string;
   kind: AdminResourceKind;
   readKey?: string;
   get?: (deps: ServerDeps, scope: string, tenant: Tenant) => unknown | Promise<unknown>;
   apply: (ctx: ApiCtx, actor: Actor, scope: string) => Promise<ApplyResult>;
+  signOffSummary?: (ctx: ApiCtx) => Promise<string | undefined>;
   target?: "org" | "any";
   secret?: boolean;
   clearable?: boolean;
@@ -90,7 +113,8 @@ function generic<V>(
 const orgOnly = (scope: string, label: string): { error: string } | null =>
   parseScopeId(scope).kind === "org" ? null : { error: `${label}; target an org scope` };
 
-const boolBody = (body: unknown): { value: boolean } => ({ value: !!(body as { on?: unknown }).on });
+const orgBoolean = (label: string, set: (deps: ServerDeps, scope: string, on: boolean) => Promise<void>) =>
+  generic<boolean>((body, { scope }) => orgOnly(scope, label) ?? { value: !!(body as { on?: unknown }).on }, set);
 
 function clearableInt(
   raw: unknown,
@@ -311,18 +335,17 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         ...(rows.find((row) => row.featureName === featureName) ?? { featureName, enabledScopes: [] }),
       }));
     },
+    signOffSummary: async (ctx) => {
+      const change = flagChange(ctx.body);
+      if ("error" in change) return undefined;
+      const state = change.on ? "on" : "off";
+      return `Turn ${state} ${FEATURES[change.feature].label} for ${await flagTargetName(ctx, change.target)}`;
+    },
     apply: async (ctx, actor, scope) => {
       if (scope !== orgScope(ctx.deps)) return { error: "feature flags are organization settings" };
-      const body = (ctx.body ?? {}) as { featureName?: unknown; scopeId?: unknown; on?: unknown };
-      if (typeof body.featureName !== "string" || !(FEATURE_NAMES as readonly string[]).includes(body.featureName)) {
-        return { error: `feature-flags requires featureName: ${FEATURE_NAMES.join(" | ")}` };
-      }
-      if (typeof body.scopeId !== "string" || !body.scopeId.trim()) {
-        return { error: "feature-flags requires scopeId" };
-      }
-      const feature = body.featureName as FeatureName;
-      const target = body.scopeId as ScopeId;
-      const on = body.on === true;
+      const change = flagChange(ctx.body);
+      if ("error" in change) return change;
+      const { feature, target, on } = change;
       const parsed = parseScopeId(target);
       if (on && "orgOnly" in FEATURES[feature] && target !== scope)
         return { error: "this feature must target the organization" };
@@ -374,13 +397,8 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       "Supports external Slack participants: internal members may chat with the agent in Slack rooms whose audience includes an external user (Connect member or guest). Externals themselves still can't interact.",
     readKey: "externalSlackParticipants",
     get: (deps, scope) => deps.config.getExternalSlackParticipantsDurable(scope),
-    apply: generic<boolean>(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "the external-Slack-participants toggle is org-wide");
-        if (bad) return bad;
-        return boolBody(body);
-      },
-      (deps, scope, on) => deps.config.setExternalSlackParticipants(scope, on),
+    apply: orgBoolean("the external-Slack-participants toggle is org-wide", (deps, scope, on) =>
+      deps.config.setExternalSlackParticipants(scope, on),
     ),
   },
   {
@@ -391,13 +409,8 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       "Channel pinned-header default: on means the agent posts and pins its header message (naming the model in use) in every Slack channel unless a channel explicitly turns it off.",
     readKey: "channelHeaderPinDefault",
     get: (deps, scope) => (parseScopeId(scope).kind === "org" ? deps.config.getChannelHeaderPin(scope) : undefined),
-    apply: generic<boolean>(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "the channel pinned-header default is org-wide");
-        if (bad) return bad;
-        return boolBody(body);
-      },
-      (deps, scope, on) => deps.config.setChannelHeaderPin(scope, on),
+    apply: orgBoolean("the channel pinned-header default is org-wide", (deps, scope, on) =>
+      deps.config.setChannelHeaderPin(scope, on),
     ),
   },
   {
@@ -408,14 +421,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       "Ambient behavior org-wide: off means the agent never acts on overheard messages anywhere, regardless of per-channel settings.",
     readKey: "orgAmbient",
     get: (deps, scope) => (parseScopeId(scope).kind === "org" ? deps.config.getOrgAmbient() : undefined),
-    apply: generic<boolean>(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "the ambient switch here is org-wide");
-        if (bad) return bad;
-        return boolBody(body);
-      },
-      (deps, _scope, on) => deps.config.setOrgAmbient(on),
-    ),
+    apply: orgBoolean("the ambient switch here is org-wide", (deps, _scope, on) => deps.config.setOrgAmbient(on)),
   },
   {
     id: "interactive-fast-mode",
@@ -425,13 +431,8 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       "Fast mode for interactive turns org-wide: on means human turns run in fast mode on fast-capable models unless the turn asks otherwise. Requires fast-mode quota with the provider.",
     readKey: "interactiveFastMode",
     get: (deps, scope) => (parseScopeId(scope).kind === "org" ? deps.config.getInteractiveFastMode() : undefined),
-    apply: generic<boolean>(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "the interactive fast-mode switch is org-wide");
-        if (bad) return bad;
-        return boolBody(body);
-      },
-      (deps, _scope, on) => deps.config.setInteractiveFastMode(on),
+    apply: orgBoolean("the interactive fast-mode switch is org-wide", (deps, _scope, on) =>
+      deps.config.setInteractiveFastMode(on),
     ),
   },
   {
@@ -442,13 +443,8 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       "Individual authorization for AI usage org-wide: on means each user must connect their own Claude or Codex account (API key or subscription login) before using the assistant; the org's shared model credentials are not used for their turns.",
     readKey: "individualModelAuth",
     get: (deps, scope) => (parseScopeId(scope).kind === "org" ? deps.config.getIndividualModelAuth() : undefined),
-    apply: generic<boolean>(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "the individual-authorization switch is org-wide");
-        if (bad) return bad;
-        return boolBody(body);
-      },
-      (deps, _scope, on) => deps.config.setIndividualModelAuth(on),
+    apply: orgBoolean("the individual-authorization switch is org-wide", (deps, _scope, on) =>
+      deps.config.setIndividualModelAuth(on),
     ),
   },
   {
@@ -934,7 +930,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
           }
           if (!credentialRestored) return false;
           const grantsRestored =
-            (await deps.acl.replaceGrantsIfCurrent(tenant, scope, ref, grantsWritten, grantsBefore, actor.id)) ||
+            (await deps.acl.replaceGrantsIfCurrent(tenant, scope, ref, grantsWritten, grantsBefore)) ||
             grantShape(await deps.acl.grantsFor(tenant, scope, ref)) === grantShape(grantsBefore);
           if (!grantsRestored) return false;
           const restored = (await deps.serviceCreds.listServiceCredentials(scope)).find(
@@ -947,7 +943,8 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
             (restoredSecret?.secret ?? null) === (secretBefore?.secret ?? null) &&
             grantShape(restoredGrants) === grantShape(grantsBefore)
           );
-        } catch {
+        } catch (e) {
+          reportFailure("admin: credential rollback", e);
           return false;
         }
       };
@@ -983,7 +980,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
           );
           const replacement: Grant[] = fallsBack ? grantsBefore : [];
           grantsWritten = replacement;
-          if (!(await deps.acl.replaceGrantsIfCurrent(tenant, scope, ref, grantsBefore, replacement, actor.id)))
+          if (!(await deps.acl.replaceGrantsIfCurrent(tenant, scope, ref, grantsBefore, replacement)))
             return mutationFailed("delete");
           auditGrantChanges(grantChanges(replacement));
           return { ok: true };
@@ -1091,7 +1088,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       );
       grantsWritten = replacement;
       try {
-        if (!(await deps.acl.replaceGrantsIfCurrent(tenant, scope, ref, grantsBefore, replacement, actor.id)))
+        if (!(await deps.acl.replaceGrantsIfCurrent(tenant, scope, ref, grantsBefore, replacement)))
           return mutationFailed(existing ? "update" : "create");
         auditGrantChanges(grantChanges(replacement));
         return { ok: true };

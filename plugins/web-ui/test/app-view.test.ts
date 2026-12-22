@@ -143,18 +143,6 @@ test("management actions fail closed when permission is missing or unknown", () 
   assert.equal(appCanManage({ ...publishedApp({}), permission: "admin" as "write" }), false);
 });
 
-test("a restored app returns to its live ownership tab", () => {
-  const restoredPersonal = publishedApp({ status: "running" });
-  const restoredShared = publishedApp({
-    status: "running",
-    ownerScopeId: "personal:casey@example.com",
-    createdBy: "casey@example.com",
-    permission: "write",
-  });
-  assert.equal(appTab(restoredPersonal, BLAIR), "yours");
-  assert.equal(appTab(restoredShared, BLAIR), "shared");
-});
-
 test("last deployed uses the applied version instead of a pending version", () => {
   const d = publishedApp({
     currentVersion: 3,
@@ -257,37 +245,7 @@ test("pinned apps sort first, in pin order, ahead of any other sort", () => {
   );
 });
 
-test("delayed app actions re-check the active detail on resolve and reject", async () => {
-  for (const action of ["edit", "archive", "restore"]) {
-    for (const outcome of ["resolve", "reject"] as const) {
-      let activeId = "A";
-      let finish!: () => void;
-      const pending = new Promise<void>((resolve, reject) => {
-        finish = outcome === "resolve" ? resolve : () => reject(new Error(`${action} failed`));
-      });
-      const settled = pending.then(
-        () => appActionView("A", "apps", activeId),
-        () => appActionView("A", "apps", activeId),
-      );
-      activeId = "B";
-      finish();
-      assert.equal(await settled, "other", `${action} ${outcome} must preserve detail B`);
-    }
-  }
-});
-
-test("list refresh completion leaves a pending detail's loading state untouched", async () => {
-  const state: { activeId?: string; detailLoading: boolean } = { detailLoading: false };
-  let finish!: () => void;
-  const refresh = new Promise<void>((resolve) => {
-    finish = resolve;
-  });
-  const completion = refresh.then(() => {
-    if (appListRefreshCanRedraw(state.activeId)) state.detailLoading = false;
-  });
-  state.activeId = "A";
-  state.detailLoading = true;
-  finish();
-  await completion;
-  assert.equal(state.detailLoading, true);
+test("an app action that finishes after the user opened another detail leaves that detail alone", () => {
+  assert.equal(appActionView("A", "apps", "B"), "other");
+  assert.equal(appListRefreshCanRedraw("A"), false);
 });

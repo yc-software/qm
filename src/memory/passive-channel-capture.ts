@@ -114,7 +114,7 @@ function coverageRoom(room: PassiveMemoryRoom): RosterCoverageRoom | undefined {
       ...(room.kind === "channel" || room.kind === "group" ? { kind: room.kind } : {}),
     };
   if (room.surface !== GENERIC_CHAT) return undefined;
-  const parsed = parseGenericChatRef(room.container);
+  const parsed = parseGenericChatRef(GENERIC_CHAT, room.container);
   if (!parsed || parsed.kind !== "group" || parsed.thread !== undefined) return undefined;
   return { surface: GENERIC_CHAT, id: room.container, kind: "group" };
 }
@@ -420,13 +420,9 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
     if (!items.length || signal.aborted) return;
     await forEachConcurrent([...items].reverse(), ROOM_CAPTURE_CONCURRENCY, async (item) => {
       if (signal.aborted) return;
-      await inTenant(item.tenantId, async (tenant) => {
-        try {
-          await processBatch(tenant, item.batch, item.scope, item.cache, item.memory, signal);
-        } catch (error) {
-          if (!signal.aborted) onError(error, item.scope);
-        }
-      }).catch((error) => {
+      await inTenant(item.tenantId, (tenant) =>
+        processBatch(tenant, item.batch, item.scope, item.cache, item.memory, signal),
+      ).catch((error) => {
         if (!signal.aborted) onError(error, item.scope);
       });
     });
@@ -451,16 +447,11 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
           for (const state of activeTenants) {
             if (controller.signal.aborted) return;
             if (unconfiguredTenants.has(state.tenantId)) continue;
-            const page = await inTenant(state.tenantId, async (tenant) => {
-              try {
-                return await discoverTenantPage(tenant, state.cursor, PASSIVE_PAGE_SIZE, controller.signal);
-              } catch (error) {
-                if (!controller.signal.aborted) onError(error);
-                return { nextCursor: undefined as PassiveMemoryCursor | undefined, work: [] as ReadyRoomWork[] };
-              }
-            }).catch((error) => {
+            const page = await inTenant(state.tenantId, (tenant) =>
+              discoverTenantPage(tenant, state.cursor, PASSIVE_PAGE_SIZE, controller.signal),
+            ).catch((error): { nextCursor?: PassiveMemoryCursor; work: ReadyRoomWork[] } => {
               if (!controller.signal.aborted) onError(error);
-              return { nextCursor: undefined as PassiveMemoryCursor | undefined, work: [] as ReadyRoomWork[] };
+              return { work: [] };
             });
             if (page.nextCursor && !unconfiguredTenants.has(state.tenantId)) {
               nextRound.push({ tenantId: state.tenantId, cursor: page.nextCursor });

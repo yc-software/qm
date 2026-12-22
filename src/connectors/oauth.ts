@@ -74,7 +74,7 @@ export type FetchLike = (
 
 const realFetch: FetchLike = (url, init) => publicFetch(url, { ...init, signal: AbortSignal.timeout(15_000) });
 
-function parseScopes(raw: unknown): string[] | undefined {
+function grantedScopesOf(raw: unknown): string[] | undefined {
   if (Array.isArray(raw)) return raw.map(String);
   if (typeof raw === "string" && raw.trim()) return raw.trim().split(/\s+/);
   return undefined;
@@ -89,7 +89,7 @@ function toToken(
   const access = String(raw.access_token ?? "");
   const refresh = raw.refresh_token ? String(raw.refresh_token) : fallbackRefresh;
   const expiresIn = typeof raw.expires_in === "number" ? raw.expires_in : undefined;
-  const scopes = grantedScopes ?? parseScopes(raw.scope);
+  const scopes = grantedScopes ?? grantedScopesOf(raw.scope);
   return {
     accessToken: access,
     ...(refresh ? { refreshToken: refresh } : {}),
@@ -222,7 +222,7 @@ const slackExchange: OAuthExchangeAdapter = async ({ provider, client, code, red
   const authedUser = (raw.authed_user ?? {}) as Record<string, unknown>;
   const access = String(authedUser.access_token ?? raw.access_token ?? "");
   if (!access) throw new Error("slack oauth returned no usable token (no user or bot token granted)");
-  const grantedScopes = parseScopes(authedUser.scope) ?? parseScopes(raw.scope);
+  const grantedScopes = grantedScopesOf(authedUser.scope) ?? grantedScopesOf(raw.scope);
   return { hosts: provider.hosts, token: { accessToken: access, ...(grantedScopes ? { grantedScopes } : {}) } };
 };
 
@@ -288,6 +288,32 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
       ],
       scopesRationale:
         "gmail.modify/calendar/drive/spreadsheets/tasks back the Google Workspace skills; openid+email identify the account.",
+    },
+  },
+
+  microsoft: {
+    label: "Microsoft 365",
+    hosts: ["graph.microsoft.com"],
+    authUrl: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+    tokenUrl: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+    scopes: ["offline_access", "User.Read", "Mail.ReadWrite", "Mail.Send", "Files.ReadWrite.All"],
+    clientIdEnv: "MICROSOFT_OAUTH_CLIENT_ID",
+    clientSecretEnv: "MICROSOFT_OAUTH_CLIENT_SECRET",
+    redirectPath: "microsoft/callback",
+    consentMode: "standard",
+    egressRule: ["graph.microsoft.com", "login.microsoftonline.com"],
+    setupGuide: {
+      console: "Microsoft Entra admin center → App registrations",
+      url: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
+      steps: [
+        "Open the app registration people sign in with (or create a Web app registration).",
+        "Under Authentication, add the redirect URI shown below as a Web redirect URI.",
+        "Under API permissions, add the Microsoft Graph delegated permissions offline_access, User.Read, Mail.ReadWrite, Mail.Send and Files.ReadWrite.All.",
+        "Choose Grant admin consent so people connect at sign-in without a consent prompt.",
+        "Under Certificates & secrets, create a client secret, then paste the Application (client) ID + secret below.",
+      ],
+      scopesRationale:
+        "Mail.ReadWrite/Mail.Send back Outlook mail, Files.ReadWrite.All backs OneDrive and SharePoint files, offline_access keeps the connection after the session ends.",
     },
   },
 

@@ -4,6 +4,7 @@ import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { isOwnScopeBotWork } from "../../resolution/context-filter.ts";
+import { searchFailure } from "../../search/core-search.ts";
 async function search(ctx: ApiCtx): Promise<void> {
   if (!ctx.capability)
     return sendJson(ctx.res, 401, { error: "capability_required", message: "agent capability token required" });
@@ -44,6 +45,8 @@ async function search(ctx: ApiCtx): Promise<void> {
       failedBackends: result.failedBackends,
     }),
   });
+  const failure = searchFailure(result.failedBackends);
+  if (failure) return sendJson(ctx.res, 502, { error: "search_backend_failed", message: failure, ...result });
   return sendJson(ctx.res, 200, result);
 }
 export const searchRoutes: ReadonlyArray<Route<ApiCtx>> = [

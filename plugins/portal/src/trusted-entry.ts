@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { verifiedEmail, type ExternalOrg } from "./tenant-choice.ts";
 import { buildAuthorizeUrl, exchangeCode, fetchUserinfo, pkcePair, verifyIdToken, type OidcConfig } from "./oidc.ts";
-import { deriveKey, openTmp, randomToken, safeEqual, seal, type TmpClaims } from "./session.ts";
+import { safeEqual, seal } from "../../chassis/src/sealed.ts";
+import { deriveKey, openTmp, randomToken, type TmpClaims } from "./session.ts";
 
 export function trustedEntryConfig(env: NodeJS.ProcessEnv, publicUrl: string): OidcConfig | null {
   const raw = env.PORTAL_TRUSTED_OIDC;
@@ -114,6 +115,7 @@ export function createTrustedEntry(
         email: verifiedEmail(info),
         orgs: trustedOrgs(info, claims),
         returnTo: tmp.returnTo,
+        freshAuth: typeof claims.auth_time === "number" && claims.auth_time >= tmp.iat,
       };
     },
   };

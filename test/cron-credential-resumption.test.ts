@@ -2,7 +2,7 @@ import type { TurnOrigin } from "../src/types.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createCronStore } from "../src/cron/cron-store.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { fireAskResolution, type AskResolutionDeps } from "../src/triggers/keychain-ask.ts";
@@ -33,13 +33,14 @@ async function fixture() {
     action: "read the dummy account and report the result",
     destination: recipient,
   });
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const requests: TurnRequest[] = [];
   const deps: AskResolutionDeps = {
     deliveries,
     idempotency: createIdempotencyStore(testMap()),
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     getCron: (id) => crons.get(id),
+    sessionTree: { getByThread: async () => null, sameScopeAncestors: async () => [] },
     run: async (request) => {
       requests.push(request);
       return { status: "ok", reply: "dummy scheduled result" };

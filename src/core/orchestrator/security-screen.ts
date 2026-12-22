@@ -34,12 +34,13 @@ import type { resolveTurnContext } from "../../resolution/turn-context.ts";
 import { securityScreenChunks } from "../../security/security-posture.ts";
 import type { SkillResolution } from "../../skills/skill-store.ts";
 import { hashId } from "../../util/crypto.ts";
+import { flaggedInputGrant } from "../approval-id.ts";
 import { filterAvailableSkills, loadActiveBundles } from "./turn-helpers.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import type { Session } from "../../types.ts";
 import { SECURITY_TOOL_RESULT_QUARANTINE } from "../../audit/audit-log.ts";
 import {
-  quarantineReleaseKey,
+  screenReleaseKey,
   toolLabelOf,
   type ToolResultScreen,
   type ToolResultScreenInput,
@@ -275,7 +276,7 @@ export interface InboundScreenTurn {
   classifyAs: ClassifyAs;
   recordScreenRequest: (rec: TurnLlmRequestRecord) => Promise<void>;
   audit: (event: Omit<AuditEvent, "at" | "principalId" | "scopeLabel">) => void;
-  approvalGrantsFor: (actorId: string) => Promise<CommandApprovalGrant[]>;
+  approvalGrantsFor: (actorId: string, session: Session | null) => Promise<CommandApprovalGrant[]>;
 }
 
 export function screenedFields(
@@ -500,11 +501,10 @@ async function runSecurityScreen(
   }
   if (flaggedScreenedInput && !flaggedScreenedInput.onceOnly) {
     const existing = await turn.deps.sessions.getByThread(turn.conversation.threadRef);
-    const flagGrantKey = `security-screen:${turn.input.surface ?? "unknown"}`;
-    for (const grant of await turn.approvalGrantsFor(turn.actor.id)) {
+    const flagGrant = flaggedInputGrant(existing, turn.input.surface);
+    for (const grant of await turn.approvalGrantsFor(turn.actor.id, existing)) {
       if (!turn.resolution.approvalGrantModes[grant.scope]) continue;
-      if (grant.scope === "session" && grant.sessionId !== existing?.id) continue;
-      if ((grant.approvalKey ?? grant.command) !== flagGrantKey && grant.command !== "security-screen") continue;
+      if (grant.approvalKey !== flagGrant.key) continue;
       turn.audit({
         action: "security_posture.flag_allowed_by_grant",
         resource: turn.input.surface ?? "unknown",
@@ -704,15 +704,6 @@ export function createToolResultScreen(turn: ToolResultScreenTurn) {
         await Promise.all(securityScreenChunks(`tool_result:${toolLabel}${sourceLabel}`, result).map(screenChunk));
       return { outcome: "allow" };
     }
-    if (authorizeCommand(quarantineReleaseKey(tool), quarantineReleaseKey(tool))) {
-      audit({
-        action: "security_posture.tool_result_released",
-        resource: input.surface ?? "unknown",
-        status: "allowed",
-        detail: JSON.stringify({ reason: "human_release", tool: toolLabel }),
-      });
-      return { outcome: "unscreened" };
-    }
     const verdict = unscreenable
       ? undefined
       : await screenChunks(securityScreenChunks(`tool_result:${toolLabel}${sourceLabel}`, result), screenChunk, {
@@ -720,7 +711,7 @@ export function createToolResultScreen(turn: ToolResultScreenTurn) {
         });
     if (cleanVerdict(verdict)) return { outcome: "allow" };
     if (verdict?.decision === "strict") {
-      const releaseKey = `security-screen-release:${toolLabel}`;
+      const releaseKey = screenReleaseKey(tool);
       if (authorizeCommand(releaseKey)) {
         audit({
           action: "security_posture.tool_result_release",

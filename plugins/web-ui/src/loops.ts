@@ -3,7 +3,7 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { CheckCircle2, ChevronDown, ChevronRight, CornerUpLeft, Pause, Play, Zap } from "lucide";
 import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
-import { fieldSelect } from "./ui";
+import { fieldSelect, relTime } from "./ui";
 import { icon } from "./icons";
 import { listBackLink, listPageTpl } from "./list-page";
 import { appState, can } from "./shell";
@@ -127,15 +127,7 @@ function healthBadge(loop: LoopView): TemplateResult {
   return html`<span class="loop-health loop-health-${label}" title=${loop.healthReason ?? ""}>${label}</span>`;
 }
 
-function ago(ts?: number): string {
-  if (!ts) return "never";
-  const mins = Math.round((Date.now() - ts) / 60_000);
-  if (mins < 1) return "just now";
-  if (mins < 60) return `${mins}m ago`;
-  const hours = Math.round(mins / 60);
-  if (hours < 48) return `${hours}h ago`;
-  return `${Math.round(hours / 24)}d ago`;
-}
+const ago = (ts?: number): string => (ts ? relTime(ts) : "never");
 
 async function refreshLoops(): Promise<void> {
   loopsLoading = true;

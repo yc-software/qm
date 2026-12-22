@@ -1,12 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { continuableContext, createAgent } from "../src/agent/agent-run.ts";
+import { createAgent } from "../src/agent/agent-run.ts";
+import { continuableContext } from "../src/agent/pi-context.ts";
 import { createModelRoutes } from "../src/model/model-route.ts";
 import type { AgentTurnInput } from "../src/agent/agent.ts";
 import { INTERRUPTED_TOOL_RESULT } from "../src/agent/context-compaction.ts";
 import { storedItem, type Item, type NewItem } from "../src/sessions/items.ts";
 import type { ToolContext } from "../src/tools/primitives.ts";
 import { personalScope } from "../src/types.ts";
+import { sse, textReplyEvents } from "./support/gateway-stream.ts";
 
 type Sink = {
   entries: Item[];
@@ -52,30 +54,6 @@ function turnInput(sink: Sink, overrides: Partial<AgentTurnInput>): AgentTurnInp
   };
 }
 
-function sse(text: string): Response {
-  const events: Array<Record<string, unknown>> = [
-    {
-      type: "message_start",
-      message: {
-        id: "msg_1",
-        type: "message",
-        role: "assistant",
-        content: [],
-        model: "claude-test",
-        stop_reason: null,
-        usage: { input_tokens: 5, output_tokens: 0 },
-      },
-    },
-    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
-    { type: "content_block_stop", index: 0 },
-    { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 3 } },
-    { type: "message_stop" },
-  ];
-  const body = events.map((event) => `event: ${event.type as string}\ndata: ${JSON.stringify(event)}\n\n`).join("");
-  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
-}
-
 async function runResume(history: Item[], overrides: Partial<AgentTurnInput> = {}) {
   const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }) });
   const sink: Sink = { entries: [] };
@@ -84,7 +62,7 @@ async function runResume(history: Item[], overrides: Partial<AgentTurnInput> = {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
     requests.push(JSON.parse(String(init?.body ?? "{}")) as RequestBody);
-    return sse("done: two files");
+    return sse(textReplyEvents("done: two files"));
   }) as typeof globalThis.fetch;
   try {
     const result = await agent.runTurn(

@@ -17,6 +17,8 @@ import type {
   PendingApprovalRecord,
   TurnRequestFields,
   TurnResult,
+  ScopeId,
+  WatchBinding,
 } from "../../types.ts";
 import type { SurfaceClient } from "../../../plugins/chassis/src/client-surface.ts";
 import type { SurfaceContextQuery, SurfaceContextResult } from "../../reach/reach.ts";
@@ -38,7 +40,12 @@ import type { ProcessRegistry } from "../../processes/process-registry.ts";
 import type { MonitorStore } from "../../monitors/monitor-store.ts";
 import type { CronStore } from "../../cron/cron-store.ts";
 import type { WebhookStore } from "../../webhooks/webhook-store.ts";
-import type { ConnectorTokenStore, Keychain, ServiceCredentialStore } from "../../credentials/keychain.ts";
+import type {
+  ConnectorTokenStore,
+  Keychain,
+  ServiceCredentialStore,
+  turnScopeGrants,
+} from "../../credentials/keychain.ts";
 import type { FeatureFlagStore } from "../../feature-flags.ts";
 import type { TeamStore } from "../../teams/teams.ts";
 import type { CredentialUsageSink } from "../../admin/credential-usage-sink.ts";
@@ -73,6 +80,7 @@ import type { ChannelPolicyStore } from "../../surface-cache/channel-policy-stor
 import type { SurfaceCache } from "../../surface-cache/types.ts";
 import type { SurfaceRegistry } from "../../surfaces/registry.ts";
 import type { Tenant } from "../../tenants/context.ts";
+import type { InProcessApi } from "../../tools/self-api.ts";
 
 export type OrchestratorInput = OrchestratorInputFields & SurfaceClient;
 
@@ -101,6 +109,13 @@ interface OrchestratorInputFields extends Omit<
 }
 
 export interface OrchestratorDeps {
+  admitWatch?: (
+    tenant: Tenant,
+    owner: string,
+    scope: ScopeId,
+    binding: WatchBinding,
+    grants: Awaited<ReturnType<typeof turnScopeGrants>>,
+  ) => Promise<boolean>;
   admittedWork: AdmittedWork;
   externalSlackPolicies?: ExternalSlackPolicies;
   swarms?: SwarmService;
@@ -111,6 +126,7 @@ export interface OrchestratorDeps {
   config: ScopedConfigStore;
   defaultTurnWallClockMs: number;
   userModelCredentials?: UserModelCredentialStore;
+  ownModelProviders?: () => Promise<ReadonlySet<string>>;
   brandingDefault?: OrgBranding;
   surfaces: SurfaceRegistry;
   resolveSessionRuntime: (route: SessionRoute) => Promise<RuntimeChoice>;
@@ -120,7 +136,7 @@ export interface OrchestratorDeps {
   sessionSyscalls: SessionSyscallsFactory;
   files: FileArtifactStore;
   toolOutput: ToolOutputStore;
-  autoPilot?: Pick<AutoPilotTurn, "store" | "ask">;
+  autoPilot: Pick<AutoPilotTurn, "store" | "ask">;
   sandbox: Sandbox;
   sandboxResources?: SandboxResources;
   advisoryLock: AdvisoryLock;
@@ -139,6 +155,7 @@ export interface OrchestratorDeps {
   capabilitySecret?: string;
   capabilityTokenCompression?: boolean;
   apiBaseUrl?: string;
+  inProcessApi?: InProcessApi;
   publicWebUrl?: string;
   chatWebUrl?: string;
   webhookPublicUrl?: string;
@@ -146,13 +163,15 @@ export interface OrchestratorDeps {
   acl: AclStore;
   admin?: AdminService;
   memory: MemoryService;
-  mcp?: McpToolService;
+  mcp: McpToolService;
   memoryPolicy?: MemoryPolicy;
   memoryStrategy?: MemoryStrategy;
   skills?: SkillStore;
   skillBundles?: SkillBundleStore;
-  skillsReady?: () => Promise<void>;
-  approvals: DurableMap<PendingApprovalRecord>;
+  skillsReady: () => Promise<void>;
+  approvals: DurableMap<PendingApprovalRecord> & {
+    putTurn(records: Map<string, PendingApprovalRecord>): Promise<void>;
+  };
   approvalGrants: DurableMap<CommandApprovalGrant>;
   promptSnapshots: DurableMap<PromptSnapshot>;
   errors: ErrorLog;
@@ -169,7 +188,7 @@ export interface OrchestratorDeps {
   control?: ControlService;
   runtime?: RuntimeService;
   validateScheduledRuntime?: (
-    scope: import("../../types.ts").ScopeId,
+    scope: ScopeId,
     choice: import("../../agent/agent.ts").RuntimeChoice,
     purpose?: import("../../resolution/config-store.ts").TurnRuntimePurpose,
   ) => Promise<string | null>;
@@ -189,7 +208,7 @@ export interface OrchestratorDeps {
   environments?: EnvironmentStore;
   layerBrokerFor?: (tool: BrokeredLayerTool) => AwsRoleBroker | undefined;
   brokeredTools?: readonly BrokeredLayerTool[];
-  deploymentLayer?: DeploymentLayerRuntime;
+  deploymentLayer: DeploymentLayerRuntime;
   surfaceContext?: SurfaceContextPuller;
   surfaceCache?: SurfaceCache;
   channelPolicy?: ChannelPolicyStore;

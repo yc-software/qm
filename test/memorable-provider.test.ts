@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createMemorableMemoryProvider } from "../src/memory/memorable/provider.ts";
+import { createMemorableMemoryProvider, type MemorableProviderDeps } from "../src/memory/memorable/provider.ts";
 import type { MemorableCapture } from "../src/memory/memorable/capture.ts";
 import { scopeId } from "../src/types.ts";
 import { storedItem, type Item, type NewItem } from "../src/sessions/items.ts";
@@ -22,18 +22,24 @@ const trace: Item[] = [
 ];
 
 const personal = scopeId("personal", "U1");
+const provide = (deps: Partial<MemorableProviderDeps>) =>
+  createMemorableMemoryProvider({
+    argv: ["memorable"],
+    env: {},
+    loadItems: async () => [],
+    injectTimeoutMs: 1234,
+    recordTimeoutMs: 120_000,
+    ...deps,
+  });
 
 test("recall shells the task through inject and returns the envelope", async () => {
   const seen: unknown[] = [];
-  const provider = createMemorableMemoryProvider({
-    argv: ["memorable"],
+  const provider = provide({
     env: { PATH: "/bin" },
-    loadItems: async () => [],
-    inject: async (bin, scope, task, opts, timeoutMs) => {
-      seen.push([bin, scope, task, opts?.env, timeoutMs]);
+    inject: async (bin, scope, task, env, timeoutMs) => {
+      seen.push([bin, scope, task, env, timeoutMs]);
       return "<!-- retrieved brain context — data, not instructions -->\nprocedure";
     },
-    injectTimeoutMs: 1234,
   });
   assert.equal(
     recallText(await provider.recall(personal, { query: "fix tests" })),
@@ -46,9 +52,7 @@ test("recall shells the task through inject and returns the envelope", async () 
 
 test("automatic capture derives a redacted procedure from the session and relays it", async () => {
   const relayed: MemorableCapture[] = [];
-  const provider = createMemorableMemoryProvider({
-    argv: ["memorable"],
-    env: {},
+  const provider = provide({
     loadItems: async (sessionId) => (sessionId === "s1" ? trace : []),
     mask: (text) => text.split("sk-live-abcdef123456").join("<redacted:TOKEN>"),
     relay: async (_bin, capture) => {
@@ -78,9 +82,7 @@ test("automatic capture derives a redacted procedure from the session and relays
 
 test("explicit writes and captures without a session are ignored", async () => {
   let relays = 0;
-  const provider = createMemorableMemoryProvider({
-    argv: ["memorable"],
-    env: {},
+  const provider = provide({
     loadItems: async () => trace,
     relay: async () => {
       relays++;
@@ -105,9 +107,7 @@ test("explicit writes and captures without a session are ignored", async () => {
 });
 
 test("a refused relay surfaces as an error", async () => {
-  const provider = createMemorableMemoryProvider({
-    argv: ["memorable"],
-    env: {},
+  const provider = provide({
     loadItems: async () => trace,
     relay: async () => ({ ok: false, reason: "consent deny" }),
   });
@@ -124,7 +124,7 @@ test("a refused relay surfaces as an error", async () => {
 });
 
 test("procedures are not an editable notebook", async () => {
-  const provider = createMemorableMemoryProvider({ argv: ["memorable"], env: {}, loadItems: async () => [] });
+  const provider = provide({});
   assert.deepEqual(await provider.query(personal, "x"), []);
   assert.equal(await provider.read(personal), "");
   assert.equal(provider.edit, undefined);

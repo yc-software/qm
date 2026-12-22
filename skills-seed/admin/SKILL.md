@@ -94,8 +94,8 @@ fails, treat it as unknown, not absent, and do not offer setup. Only when both a
 confirmed absent, send one short message:
 
 - Composio (recommended): one project key covers most apps. Add it in Settings → Credentials
-  as an org service credential with env key `COMPOSIO_API_KEY`, and set up callback
-  verification as described in QM's `docs/composio.md`. If they would rather paste the
+  as an org service credential with env key `COMPOSIO_API_KEY`, and set Composio's project
+  callback verifier URL to `https://<QM web origin>/api/composio/callback`. If they would rather paste the
   key now, mint a one-time link with the `secret-drop` skill (service `composio`, envKey
   `COMPOSIO_API_KEY`) and share its `url`.
   A dropped key enables Composio only for them; teammates need the org credential.
@@ -217,6 +217,10 @@ GET /v1/admin/audit?scope=     GET /v1/admin/errors?scope=    GET /v1/admin/egre
 GET /v1/admin/retention
 GET /v1/admin/users            → roster + admin status (org-wide)
 ```
+
+Audit accepts `action` (exact, `auditAction` on the tool) and `resource` (literal substring).
+With `resource`, each call searches up to 2,000 events in scope. An empty page can have older
+matches. Keep the same filters and pass `nextCursor` as `cursor` until it is absent or you have enough.
 
 Users lists the `users` table, the people and apps QM has met: someone joins on their own first
 message (not a non-person actor; a Slack id is recorded as the person the directory maps it to),

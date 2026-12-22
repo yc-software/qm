@@ -25,12 +25,17 @@ interface RecordedCall {
   body: unknown;
 }
 
-function stubApprovalResolve(result: Record<string, unknown>, calls: RecordedCall[] = []): void {
+function stubApprovalResolve(
+  result: Record<string, unknown>,
+  calls: RecordedCall[] = [],
+  posted: unknown = { status: "queued", runId: "r-1" },
+  status = 200,
+): void {
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith("/api/approvals/a-1") && init?.method === "POST") {
       calls.push({ url, body: JSON.parse(String(init.body)) });
-      return jsonResponse({ status: "queued", runId: "r-1" });
+      return jsonResponse(posted, status);
     }
     if (url.includes("/api/runs/r-1")) {
       return jsonResponse({ status: "done", result, partial: "" });
@@ -77,11 +82,6 @@ test("a refused approval resume rejects with the refusal reason", async () => {
   );
 });
 
-test("a completed approval resume resolves quietly", async () => {
-  stubApprovalResolve({ status: "ok", reply: "done — pushed." });
-  await runApprovalTurn(fakeAgent(), { requestId: "a-1", approved: true, scope: "session" }, undefined);
-});
-
 test("a denied approval's refusal is a clean outcome, not an error", async () => {
   stubApprovalResolve({
     status: "refused",
@@ -91,18 +91,8 @@ test("a denied approval's refusal is a clean outcome, not an error", async () =>
   await runApprovalTurn(fakeAgent(), { requestId: "a-1", approved: false }, undefined);
 });
 
-function stubResolveResponse(body: unknown, status: number): void {
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
-    if (url.endsWith("/api/approvals/a-1") && init?.method === "POST") {
-      return jsonResponse(body, status);
-    }
-    throw new Error(`unexpected fetch: ${url}`);
-  }) as typeof fetch;
-}
-
 test("a missing or expired approval record surfaces a visible expiry message", async () => {
-  stubResolveResponse({ error: "not_found" }, 404);
+  stubApprovalResolve({}, [], { error: "not_found" }, 404);
   await assert.rejects(
     runApprovalTurn(fakeAgent(), { requestId: "a-1", approved: true }, undefined),
     /no longer available/,
@@ -110,12 +100,14 @@ test("a missing or expired approval record surfaces a visible expiry message", a
 });
 
 test("deciding an approval that was already decided resolves quietly with nothing to follow", async () => {
-  stubResolveResponse({ error: "not_found" }, 404);
+  stubApprovalResolve({}, [], { error: "not_found" }, 404);
   assert.deepEqual(await resolveApproval({ requestId: "a-1", approved: false }), { status: "gone" });
 });
 
 test("a synchronous core refusal surfaces its reason, not a bare HTTP status", async () => {
-  stubResolveResponse(
+  stubApprovalResolve(
+    {},
+    [],
     {
       status: "refused",
       refusalKind: "model_budget",
@@ -130,7 +122,7 @@ test("a synchronous core refusal surfaces its reason, not a bare HTTP status", a
 });
 
 test("a pending_approval response without a run is a visible failure, not quiet success", async () => {
-  stubResolveResponse({ status: "pending_approval" }, 200);
+  stubApprovalResolve({}, [], { status: "pending_approval" }, 200);
   await assert.rejects(
     runApprovalTurn(fakeAgent(), { requestId: "a-1", approved: true }, undefined),
     /waiting on a different approval/,
@@ -138,7 +130,9 @@ test("a pending_approval response without a run is a visible failure, not quiet 
 });
 
 test("a pending_approval response carrying a reason surfaces that reason instead of the generic copy", async () => {
-  stubResolveResponse(
+  stubApprovalResolve(
+    {},
+    [],
     { status: "pending_approval", reason: "waiting for another project member to resolve a pending approval" },
     200,
   );

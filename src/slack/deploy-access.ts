@@ -2,12 +2,12 @@ import type { App } from "../api/app-types.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import { principalDestination } from "../reach/reach.ts";
-import { parseScopeId, scopeId, type ActorAssertion, type Destination } from "../types.ts";
+import { scopeId, type ActorAssertion, type Destination } from "../types.ts";
 import type { Directory } from "./directory.ts";
 import { parseBlockAction, parseInteractionBody } from "./payloads.ts";
 import { updateSlackMessage } from "./messaging.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
-import { uuidSchema } from "../util/ids.ts";
+import { isUuid } from "../../plugins/chassis/src/uuid.ts";
 import type { Tenant } from "../tenants/context.ts";
 
 const ACTIONS = ["deploy_access_approve", "deploy_access_decline"] as const;
@@ -20,7 +20,7 @@ export function parseDeployAccess(value: string): Request {
     !r ||
     Object.keys(r).length !== 2 ||
     typeof r.deploymentId !== "string" ||
-    !uuidSchema.safeParse(r.deploymentId).success ||
+    !isUuid(r.deploymentId) ||
     typeof r.requesterId !== "string" ||
     !/^[^\s\p{Cc}<>|:]{1,320}$/u.test(r.requesterId)
   )
@@ -63,15 +63,10 @@ export async function decideAppAccess(
   const { deploymentId: publishedAppId, requesterId } = parseDeployAccess(value);
   await identity.refresh(true);
   const actor = identity.resolve(assertion);
-  if (!identity.isInternal(actor)) throw new Error("Only the app's owner can decide this request.");
-  const home = await app.getArtifactHome("deploy", publishedAppId);
-  if (
-    !home ||
-    !(await (parseScopeId(home.ownerScopeId).kind === "personal"
-      ? app.belongsToScope(actor.id, home.ownerScopeId)
-      : app.canManageArtifactHome(home.ownerScopeId, home.createdBy, actor.id)))
-  )
-    throw new Error("Only the app's owner can decide this request.");
+  if (!identity.isInternal(actor)) throw new Error("Only someone who manages the app can decide this request.");
+  const home = await app.getArtifactHome(tenant, "deploy", publishedAppId);
+  if (!home || !(await app.canManageApp(publishedAppId, { actorId: actor.id })))
+    throw new Error("Only someone who manages the app can decide this request.");
   const d = await app.getApp(publishedAppId);
   if (!d) throw new Error("That app no longer exists.");
   const label = d.displayName ?? d.name ?? d.id;

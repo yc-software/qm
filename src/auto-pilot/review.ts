@@ -35,6 +35,7 @@ export interface ReviewRecord {
   findings: Finding[];
   waivers?: Waiver[];
   tier?: Tier;
+  approvalRevision?: string;
   answer: string;
   model: string;
   by: string;
@@ -56,6 +57,10 @@ export interface ReviewSource {
 }
 
 const document = ({ name, body }: Document) => `<document name="${name}">\n${body.trimEnd()}\n</document>`;
+
+export function tierPrompt(repo: string, change: Document, organizationOverrides: string[]) {
+  return JSON.stringify({ repo: repo.toLowerCase(), organizationOverrides, change });
+}
 
 export function reviewPrompt(source: ReviewSource): string {
   return [
@@ -79,7 +84,9 @@ export function endingJson(answer: string, key: string): Record<string, unknown>
       continue;
     }
   }
-  throw new Error(`the reviewer's answer does not end with a JSON object carrying ${key}: ${answer}`);
+  throw new Error(
+    `the reviewer's answer does not end with a JSON object carrying ${key} (${answer.length} characters)`,
+  );
 }
 
 const str = (value: unknown) => (typeof value === "string" ? value : "");

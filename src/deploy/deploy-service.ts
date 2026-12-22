@@ -11,6 +11,7 @@ import { isManageableCreationScope, parseScopeId, scopeId, personalScope } from 
 import type { AclStore } from "../acl/acl-store.ts";
 import { deployRef, encodeRef } from "../acl/resource-ref.ts";
 import { bytes, normalizeRelPath } from "./deploy-fs.ts";
+import { deployCurrentGitRef } from "./deploy-git-store.ts";
 import { samePerson } from "../directory/person.ts";
 import type { Icon } from "../util/icon.ts";
 import { asOrgAdmin, personOrOwningBot, type CapabilityClaims } from "../auth/capability-token.ts";
@@ -19,7 +20,6 @@ import { recordAuditInBinding, type AuditEvent, type AuditLog } from "../audit/a
 import {
   appUrlOf,
   currentVersionOf,
-  deployCurrentGitRef,
   inPublisherLibrary,
   isPersonalOwnerScope,
   isPublicApp,
@@ -35,7 +35,7 @@ import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createKeyedQueue } from "../util/async.ts";
 import { errMessage, reportFailure, swallow } from "../util/errors.ts";
 import { pgTextSafe } from "../util/text.ts";
-import { uuidSchema } from "../util/ids.ts";
+import { isUuid } from "../../plugins/chassis/src/uuid.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { assertAppLabelFits } from "../tenants/settings.ts";
 import { createLiveEdits, type LiveEditSaved } from "./live-edits.ts";
@@ -186,7 +186,6 @@ export interface DeployService {
     actor: AppActor,
     opts?: { notify?: boolean },
   ): Promise<AppGrantee[]>;
-  assertAppOwner(d: PublishedApp, actor: AppActor): Promise<void>;
   assertShareAllowed(
     d: PublishedApp,
     grantee: ScopeId,
@@ -257,7 +256,7 @@ const fileSizes = (files: readonly DeployFile[] | undefined): number[] =>
   (files ?? []).map((f) => (typeof f.data === "string" ? Buffer.byteLength(f.data) : f.data.byteLength));
 
 function validateName(name: string): void {
-  if (uuidSchema.safeParse(name).success) throw new Error(`invalid app name (looks like an id): ${name}`);
+  if (isUuid(name)) throw new Error(`invalid app name (looks like an id): ${name}`);
   if (!NAME_RE.test(name)) {
     throw new Error(
       `invalid app name "${name}": use 2-40 chars, lowercase letters/digits/hyphens, no leading/trailing hyphen`,
@@ -351,8 +350,8 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     const d = alwaysOn === undefined ? stored : { ...stored, alwaysOn };
     version = await withAppEnv(d, version);
     let endpoint: DeployEndpoint;
-    if (deps.provider.reconcile && version.commit) {
-      endpoint = await deps.provider.reconcile(d, version, await deps.deployStore.bundleOf(id, version.commit));
+    if (deps.provider.applyBundle && version.commit) {
+      endpoint = await deps.provider.applyBundle(d, version, await deps.deployStore.bundleOf(id, version.commit));
     } else {
       let materialized = version;
       if (version.commit) {
@@ -877,7 +876,8 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
 
     async setAppPublic(idOrName, isPublic, actor) {
       return withLockedApp(idOrName, async (d) => {
-        await this.assertAppOwner(d, actor);
+        if (!(await isAppOwner(d, actor)))
+          throw new DeployAccessError("forbidden", `only the owner can make "${d.name ?? d.id}" public or private`);
         if (isPublic && !(await externalSharingAllowed(d.ownerScopeId)))
           throw new DeployAccessError("external_sharing_disabled", EXTERNAL_APP_SHARING_OFF);
         const blocker = isPublic ? publicLinkBlocker(d) : null;
@@ -1117,11 +1117,6 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       );
     },
 
-    async assertAppOwner(d, actor) {
-      if (!(await isAppOwner(d, actor)))
-        throw new DeployAccessError("forbidden", `only the owner can change who can reach "${d.name ?? d.id}"`);
-    },
-
     async canManageApp(idOrName, caller, actingScopeId) {
       const d = await getApp(idOrName);
       if (!d) return false;
@@ -1137,12 +1132,11 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     async shareApp(idOrName, grantee, permission, actor, opts) {
       const d = await getApp(idOrName);
       if (!d) throw new DeployAccessError("not_found", `no such app: ${idOrName}`);
-      await this.assertAppOwner(d, actor);
       grantee = await appShareScope(grantee, permission, deps.canManageEmail);
       await assertShareAllowed(d, grantee, permission, actor.createdBy);
       const ref = appRef(d.id);
       const tenant = ambientTenant();
-      await deps.acl.revoke(tenant, d.ownerScopeId, ref, grantee, actor.createdBy);
+      await deps.acl.revoke(tenant, d.ownerScopeId, ref, grantee);
       if (permission === null) {
         deps.auditLog.record(tenant, {
           at: Date.now(),
@@ -1187,16 +1181,17 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         const tenant = ambientTenant();
         const prior = await grantsOn(tenant, d);
         const newOwnerId = parseScopeId(toScope).kind === "personal" ? parseScopeId(toScope).ref! : actor.callerId;
-        const oldOwnerId = parseScopeId(fromScope).kind === "personal" ? parseScopeId(fromScope).ref! : actor.callerId;
         for (const g of prior) {
           if (g.granteeScopeId === toScope) continue;
-          await deps.acl.grant(tenant, { ...g, ownerScopeId: toScope, grantedBy: newOwnerId }, d.createdBy);
+          await deps.acl.grant(tenant, { ...g, ownerScopeId: toScope, grantedBy: newOwnerId });
         }
-        await deps.acl.grant(
-          tenant,
-          { ownerScopeId: toScope, ref, granteeScopeId: fromScope, permission: "write", grantedBy: newOwnerId },
-          d.createdBy,
-        );
+        await deps.acl.grant(tenant, {
+          ownerScopeId: toScope,
+          ref,
+          granteeScopeId: fromScope,
+          permission: "write",
+          grantedBy: newOwnerId,
+        });
         const clearedPublic = isPublicApp(d) && !isPersonalOwnerScope(toScope);
         await deps.deployStore.setOwnerScope(d.id, toScope);
         if (clearedPublic) {
@@ -1209,7 +1204,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
             detail: "cleared: the app moved to a non-personal owner",
           });
         }
-        for (const g of prior) await deps.acl.revoke(tenant, fromScope, ref, g.granteeScopeId, oldOwnerId, d.createdBy);
+        for (const g of prior) await deps.acl.revoke(tenant, fromScope, ref, g.granteeScopeId);
         deps.auditLog.record(tenant, {
           at: Date.now(),
           principalId: actor.callerId,

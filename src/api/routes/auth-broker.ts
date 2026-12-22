@@ -60,7 +60,7 @@ function multitenant(): boolean {
   return !bootTenant();
 }
 
-async function rosterAdmits(ctx: ApiCtx, email: string, listed: boolean): Promise<boolean> {
+async function signInAdmits(ctx: ApiCtx, email: string, listed: boolean): Promise<boolean> {
   const { deps } = ctx;
   const tenant = ctx.tenant?.id;
   if (tenant && multitenant()) {
@@ -83,7 +83,7 @@ async function admission(ctx: ApiCtx, email: string, listed = false): Promise<Ad
   await deps.identity.refresh();
   if (deps.identity.deactivationSource(email) === "manual") return { allowed: false };
   const member = deps.identity.externalMember(email);
-  const configured = await rosterAdmits(ctx, email, listed);
+  const configured = await signInAdmits(ctx, email, listed);
   const allowed =
     deps.identity.classify(email).type === "internal" && (member ? externalMemberActive(member) : configured);
   if (allowed) return { allowed: true, expiresAt: member?.expiresAt };
@@ -146,9 +146,25 @@ async function principalTenants(ctx: ApiCtx): Promise<void> {
   });
 }
 
+async function orgTenant(ctx: ApiCtx): Promise<void> {
+  const [issuer, org, principal] = ["issuer", "org", "principal"].map((key) =>
+    (ctx.url.searchParams.get(key) ?? "").trim(),
+  );
+  if (!issuer || !org || !principal)
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "issuer, org and principal required" });
+  const email = (ctx.url.searchParams.get("email") ?? "").trim().toLowerCase();
+  const tenant = await ctx.deps.sessions.tenantLookup.externalOrgTenant(issuer, org);
+  const memberships = async () => [
+    ...((await ctx.deps.directory.tenantsForPrincipal?.(principal)) ?? []),
+    ...(email ? ((await ctx.deps.directory.tenantsForEmail?.(email)) ?? []) : []),
+  ];
+  const member = tenant !== undefined && (await memberships()).some(({ id }) => id === tenant);
+  return sendJson(ctx.res, 200, { tenant: member ? tenant : null });
+}
+
 async function appHostTenant(ctx: ApiCtx, host: string): Promise<string | undefined> {
   const label = labelOfAppHost(host, ctx.deps.deployAppsDomain);
-  return label && !label.includes(".") ? ctx.deps.directory.tenantForAppHost?.(label) : undefined;
+  return label && !label.includes(".") ? ctx.deps.sessions.tenantLookup.tenantFor("app_host", label) : undefined;
 }
 
 async function hostTenant(ctx: ApiCtx): Promise<void> {
@@ -176,8 +192,7 @@ async function brokerSession(ctx: ApiCtx): Promise<void> {
       return sendJson(res, 400, { error: "invalid_token" });
     return sendJson(res, 200, { session: await deps.brokerSessions.use(b.token) });
   }
-  if (typeof b.email !== "string" || b.email.length > 254 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(b.email))
-    return sendJson(res, 400, { error: "invalid_email" });
+  if (typeof b.email !== "string" || !validEmail(b.email)) return sendJson(res, 400, { error: "invalid_email" });
   const email = b.email.trim().toLowerCase();
   if (ctx.pathname.endsWith("/revoke")) {
     if (ctx.actor?.p.toLowerCase() !== email && !(await authorizeAdmin(ctx, orgScope()))) return;
@@ -439,6 +454,7 @@ export const authBrokerRoutes: ReadonlyArray<Route<ApiCtx>> = [
     tenant: "none",
     handle: principalTenants,
   },
+  { method: "GET", path: "/v1/auth/broker/org-tenant", auth: "source", tenant: "none", handle: orgTenant },
   { method: "GET", path: "/v1/auth/broker/host-tenant", auth: "source", tenant: "none", handle: hostTenant },
   { method: "GET", path: "/v1/auth/broker/link-tenant", auth: "source", tenant: "none", handle: linkTenant },
 ];

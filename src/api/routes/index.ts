@@ -7,6 +7,8 @@ import { composioAuthorizeRoutes } from "./composio-authorize.ts";
 import { composioCallbackRoutes } from "./composio-callback.ts";
 import { composioTwitterMediaRoutes } from "./composio-twitter-media.ts";
 import { composioProxyRoutes } from "./composio-proxy.ts";
+import { watcherRoutes } from "./watchers.ts";
+import { gmailPushRoutes } from "./gmail-push.ts";
 import { loopIngressRoutes, loopIngressRawRoutes } from "./loop-ingress.ts";
 import { sendJson } from "../http.ts";
 import { type ApiCtx, type BaseCtx, type Route } from "./route.ts";
@@ -22,6 +24,7 @@ import { webhookRawRoutes, webhookRoutes } from "./webhooks.ts";
 import { runEventRoutes } from "./run-events.ts";
 import { turnRoutes } from "./turns.ts";
 import { webTurnRoutes } from "./web-turns.ts";
+import { approvalGrantRoutes } from "./approval-grants.ts";
 import { webEventRoutes } from "./web-events.ts";
 import { webMeRoutes } from "./web-me.ts";
 import { pushDeviceRoutes } from "./push-devices.ts";
@@ -106,6 +109,7 @@ export const rawRoutes: ReadonlyArray<Route<BaseCtx>> = [
   { match: (_m, p) => p.startsWith(GIT_HTTP_BROKER_PREFIX), auth: { aud: "credential-broker" }, handle: brokerGitHttp },
   ...appRawRoutes,
   ...blobRoutes,
+  ...gmailPushRoutes,
   ...webhookRawRoutes,
   ...loopIngressRawRoutes,
 ];
@@ -117,7 +121,7 @@ function closedToNotebookOnly(routes: ReadonlyArray<Route<ApiCtx>>): Route<ApiCt
       ctx.method !== "GET" && ctx.capability?.memory?.notebookOnly
         ? sendJson(ctx.res, 403, {
             error: "forbidden",
-            message: "a notebook-only turn can't create or change crons, loops or webhooks",
+            message: "a notebook-only turn can't create or change automations",
           })
         : route.handle(ctx),
   }));
@@ -134,6 +138,7 @@ export const apiRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...deploymentLiveSmokeRoutes,
   ...turnRoutes,
   ...webTurnRoutes,
+  ...approvalGrantRoutes,
   ...webEventRoutes,
   ...webMeRoutes,
   ...pushDeviceRoutes,
@@ -157,7 +162,14 @@ export const apiRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...surfaceRoutes,
   ...contextPolicyRoutes,
   ...reachRoutes,
-  ...closedToNotebookOnly([...cronRoutes, ...loopItemRoutes, ...loopRoutes, ...webhookRoutes, ...loopIngressRoutes]),
+  ...closedToNotebookOnly([
+    ...watcherRoutes,
+    ...cronRoutes,
+    ...loopItemRoutes,
+    ...loopRoutes,
+    ...webhookRoutes,
+    ...loopIngressRoutes,
+  ]),
   ...directoryRoutes,
   ...contextRoutes,
   ...pinRoutes,

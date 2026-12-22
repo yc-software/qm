@@ -4,7 +4,7 @@ import type { TemplateResult, nothing } from "lit";
 import type { DensityTier } from "./density";
 import type { Attachment } from "@earendil-works/pi-web-ui";
 import type {
-  ApprovalDecision,
+  ApprovalAnswer,
   CoreSession,
   PendingApproval,
   QueuedRun,
@@ -108,16 +108,14 @@ export interface ChatSurface {
   mountMeeting(s: CoreSession, draw: (host: HTMLElement, inPane: boolean) => void): void;
   mountLoadError(retry: () => void): void;
   scrollToBottom(): void;
+  holdTranscript(element?: HTMLElement): void;
   revealEntry(seq: number): boolean;
   drawActiveChat(agent?: Agent | null, opts?: { forceScroll?: boolean }): void;
   setTranscriptWindow(page: import("./core-bridge").TranscriptPage): void;
-  setPins(pins: import("./core-bridge").SessionPin[]): void;
-  setGoal(goal: import("./goal-strip").GoalStripState | null): void;
-  setTurnRuntime(runtime: TurnRuntime | null): void;
   requestBackgroundPanel(sessionId: string | null, threadRef: string | null): void;
   activePendingApprovals(): PendingApproval[];
   decidedTogether(approval: PendingApproval): boolean;
-  resolveCommandApproval(decision: ApprovalDecision): Promise<void>;
+  resolveCommandApproval(decision: ApprovalAnswer): Promise<void>;
   notePendingSessionOnSend(): void;
   syncPaneState(): void;
   onDelivery(threadRef: string): void;
@@ -151,13 +149,10 @@ interface ComposerState {
 export type SteeringRun = QueuedRun & { attachments?: Attachment[] };
 
 export interface ComposerSurface {
-  composerApprovalPanel(
-    approvals: PendingApproval[],
-    resolve?: (decision: ApprovalDecision) => void | Promise<void>,
-    docked?: boolean,
-  ): TemplateResult;
+  composerApprovalPanel(approvals: PendingApproval[], docked?: boolean): TemplateResult;
   submit(instruction?: string): Promise<void>;
   restageAttachments(attachments: Attachment[], note: string): void;
+  restoreDraft(text: string, staged: Attachment[]): void;
   state: ComposerState;
   composerForm(agent: Agent, header?: TemplateResult | typeof nothing): TemplateResult;
   queuedStrip(agent: Agent): TemplateResult | typeof import("lit").nothing;

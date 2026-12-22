@@ -8,6 +8,8 @@ import type { SessionOrigin } from "../sessions/session-store.ts";
 import type { UserStore } from "../identity/user-store.ts";
 import { mintSignedPayload, verifySignedPayload } from "./signed-token.ts";
 
+export const BLOB_ID = /^[0-9a-f]{32}$/;
+
 export const CAPABILITY_TTL_MS = 60 * 60_000;
 export const APP_CREDENTIAL_TTL_MS = 10 * 365 * 24 * 60 * 60_000;
 const DEFAULT_SANDBOX_CAPABILITY_TTL_HOURS = 48;
@@ -138,6 +140,7 @@ export interface CapabilityClaims {
   ownerConnections?: boolean;
   members?: Principal[];
   keychainMembers?: Principal[];
+  personaScope?: ScopeId;
   egress?: EgressPolicy;
   blob?: BlobGrant;
   drop?: string;
@@ -245,6 +248,7 @@ export async function verifyCapabilityToken(
   if (claims.ownerConnections !== undefined && typeof claims.ownerConnections !== "boolean") return null;
   if (claims.credentials !== undefined && !Array.isArray(claims.credentials)) return null;
   if (claims.keychainMembers !== undefined && !Array.isArray(claims.keychainMembers)) return null;
+  if (claims.personaScope !== undefined && typeof claims.personaScope !== "string") return null;
   if (claims.memory !== undefined && !Array.isArray(claims.memory?.read)) return null;
   if (claims.internalAudience !== undefined && typeof claims.internalAudience !== "boolean") return null;
   if (claims.personAuthority !== undefined && typeof claims.personAuthority !== "boolean") return null;
@@ -277,8 +281,6 @@ export async function verifyCapabilityToken(
   } else if (!Number.isSafeInteger(claims.exp) || now >= claims.exp) return null;
   return claims;
 }
-
-const BLOB_ID = /^[0-9a-f]{32}$/;
 
 export async function verifyBlobTransferCapability(
   token: string,

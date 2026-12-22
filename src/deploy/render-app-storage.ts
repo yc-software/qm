@@ -8,7 +8,7 @@ import {
 } from "../credentials/secret-store.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { sleep } from "../util/async.ts";
-import { uuidSchema } from "../util/ids.ts";
+import { isUuid } from "../../plugins/chassis/src/uuid.ts";
 import { shq } from "../util/shell.ts";
 import { createRenderApi, type RenderApi } from "./render-api.ts";
 
@@ -139,7 +139,7 @@ printf 'QM app storage enable applied\\n'
 
   return {
     async ensure(appId, repair = false) {
-      if (!uuidSchema.lowercase().safeParse(appId).success) throw new Error("Render app storage requires an app UUID");
+      if (!isUuid(appId) || appId !== appId.toLowerCase()) throw new Error("Render app storage requires an app UUID");
       let record = await opts.store.get(appId);
       if (!record) {
         const secretKeyEnc = await secrets.put(`render-app-storage/${appId}`, randomBytes(30).toString("base64url"));

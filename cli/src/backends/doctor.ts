@@ -50,16 +50,34 @@ export function requiredSlackScopes(configDir?: string): string[] {
   return scopes;
 }
 
+async function reach(
+  target: string,
+  url: string,
+  init: { method?: string; headers: Record<string, string> },
+): Promise<Response> {
+  try {
+    return await fetch(url, { ...init, signal: AbortSignal.timeout(10_000) });
+  } catch (e) {
+    throw new CliError(`could not reach ${target}: ${errMessage(e)} — check network access (and any proxy) and retry`);
+  }
+}
+
+async function probeApi(
+  service: string,
+  url: string,
+  headers: Record<string, string>,
+  rejected: string,
+): Promise<void> {
+  const res = await reach(`the ${service} API`, url, { headers });
+  if (res.status === 401 || res.status === 403) throw new CliError(rejected);
+  if (!res.ok) throw new CliError(`the ${service} API returned HTTP ${res.status}; retry when it recovers`);
+}
+
 async function slackApi(
   url: string,
   init: { method?: string; headers: Record<string, string> },
 ): Promise<{ res: Response; body: { ok?: boolean; error?: string } }> {
-  let res: Response;
-  try {
-    res = await fetch(url, { ...init, signal: AbortSignal.timeout(10_000) });
-  } catch (e) {
-    throw new CliError(`could not reach ${url}: ${errMessage(e)} — check network access (and any proxy) and retry`);
-  }
+  const res = await reach(url, url, init);
   try {
     return { res, body: (await res.json()) as { ok?: boolean; error?: string } };
   } catch {
@@ -183,7 +201,13 @@ async function baseModelCheck(config: QmConfig, secrets: Map<string, string>): P
     warn(`${name} is not available locally — skipping the live ${provider} check`);
     return;
   }
-  await modelProviderCheck(provider, key);
+  const probe = MODEL_PROVIDER_PROBES[provider];
+  await probeApi(
+    provider,
+    probe.url,
+    probe.headers(key),
+    `${provider} rejected ${name} — the deployment would start but could not serve a single agent turn`,
+  );
   step(`base model provider ${provider}: ${name} accepted`);
 }
 
@@ -197,41 +221,6 @@ const MODEL_PROVIDER_PROBES: Readonly<
   openai: { url: "https://api.openai.com/v1/models", headers: (key) => ({ authorization: `Bearer ${key}` }) },
   openrouter: { url: "https://openrouter.ai/api/v1/key", headers: (key) => ({ authorization: `Bearer ${key}` }) },
 };
-
-async function modelProviderCheck(provider: ModelProvider, apiKey: string): Promise<void> {
-  const probe = MODEL_PROVIDER_PROBES[provider];
-  let res: Response;
-  try {
-    res = await fetch(probe.url, { headers: probe.headers(apiKey), signal: AbortSignal.timeout(10_000) });
-  } catch (e) {
-    throw new CliError(
-      `could not reach the ${provider} API: ${errMessage(e)} — check network access (and any proxy) and retry`,
-    );
-  }
-  if (res.status === 401 || res.status === 403) {
-    throw new CliError(
-      `${provider} rejected ${MODEL_PROVIDER_KEYS[provider]} — the deployment would start but could not serve a single agent turn`,
-    );
-  }
-  if (!res.ok) throw new CliError(`the ${provider} API returned HTTP ${res.status}; retry when it recovers`);
-}
-
-async function resendCheck(apiKey: string): Promise<void> {
-  let res: Response;
-  try {
-    res = await fetch("https://api.resend.com/domains", {
-      headers: { authorization: `Bearer ${apiKey}` },
-      signal: AbortSignal.timeout(10_000),
-    });
-  } catch (e) {
-    throw new CliError(
-      `could not reach the Resend API: ${errMessage(e)} — check network access (and any proxy) and retry`,
-    );
-  }
-  if (res.status === 401 || res.status === 403)
-    throw new CliError("Resend rejected RESEND_API_KEY — mint a key with send access at https://resend.com/api-keys");
-  if (!res.ok) throw new CliError(`the Resend API returned HTTP ${res.status}; retry when it recovers`);
-}
 
 async function authBrokerCheck(config: QmConfig, secrets: Map<string, string>, haveValues: boolean): Promise<void> {
   if (haveValues && !emailTransportConfigured(config, secrets)) {
@@ -256,7 +245,12 @@ async function authBrokerCheck(config: QmConfig, secrets: Map<string, string>, h
       warn("RESEND_API_KEY is not available locally — skipping the live Resend check");
       return;
     }
-    await resendCheck(key);
+    await probeApi(
+      "Resend",
+      "https://api.resend.com/domains",
+      { authorization: `Bearer ${key}` },
+      "Resend rejected RESEND_API_KEY — mint a key with send access at https://resend.com/api-keys",
+    );
     step("Resend API key: ok (verify the sending domain under https://resend.com/domains)");
     return;
   }

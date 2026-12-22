@@ -1,3 +1,4 @@
+import { groupPair, seedGroups, seedMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -21,8 +22,8 @@ test("session search reuses indexed search with participant intersection and bou
     testConfig({ dataDir: mkdtempSync(join(tmpdir(), "session-search-tool-")), publicWebUrl: "https://qm.example" }),
   );
   const scope = scopeId("group", "room");
-  await app.upsertDirectory([{ principalId: alice.id, displayName: "Alice", type: "internal" }]);
-  await app.upsertGroups([{ groupId: "room", principalId: alice.id }], Date.now(), ["room"], ["room"]);
+  await seedMembers(app, [testMember(alice.id, "Alice")]);
+  await seedGroups(app, [groupPair("room", alice.id)], Date.now(), ["room"], ["room"]);
   const current = await sessions.getOrCreateByThread("web:room", "group", scope);
   const source = await sessions.getOrCreateByThread("slack:room:source", "group", scope, undefined, "slack");
   await sessions.addParticipant(source.id, alice.id);

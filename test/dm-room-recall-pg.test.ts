@@ -1,3 +1,4 @@
+import { channelPair, privateRoom, storeChannels } from "./support/directory-fixtures.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import pg from "pg";
@@ -7,7 +8,7 @@ import { createPostgresDirectoryStore } from "../src/directory/postgres-director
 import { withSignInMembers } from "../src/directory/sign-in-members.ts";
 import type { FileArtifactStore } from "../src/files/file-artifact-store.ts";
 import { renderRecall } from "../src/memory/cross-scope.ts";
-import { factHash } from "../src/memory/facts.ts";
+import { hashId } from "../src/util/crypto.ts";
 import type { MemoryService } from "../src/memory/memory-service.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
 import { createPostgresVectorStore } from "../src/memory/postgres-vector-store.ts";
@@ -87,7 +88,7 @@ function fixture() {
       actor,
       audience: ov.audience ?? [actor],
       audienceScopeId: ov.audienceScopeId ?? targetScope,
-      acl: { sharedOfKindForAudience: async () => [] },
+      acl: { sharedOfKindForAudience: async () => [], find: async () => [] },
       targetScope,
       personAuthority: ov.personAuthority ?? true,
       sessions: { listByParticipant: async () => [] as Session[] },
@@ -188,7 +189,10 @@ test("v2 DM room recall outcomes, prior delta, freshness, and no external routin
   `);
 
   let readable = ["ops", "other"];
-  const personas = { summaries: async () => readable.map((id) => ({ id, name: id, description: "" })) };
+  const personas = {
+    summaries: async () => readable.map((id) => ({ id, name: id, description: "" })),
+    forTurn: async () => null,
+  };
   await f.seed(
     `INSERT INTO project_bot_map(project_id,bot_id,action) VALUES ('old-ops','ops','create');
     INSERT INTO memory_facts(scope_id,text,sensitivity,sources,source_unknown,created_at,updated_at) VALUES
@@ -211,7 +215,7 @@ test("v2 DM room recall outcomes, prior delta, freshness, and no external routin
   assert.doesNotMatch((await botDm.readMemory(ALICE_PERSONAL)) ?? "", /FROM_OPS/);
 
   const t1 = await f.runTurn(routed, "yard", {
-    personas: { summaries: () => Promise.reject(new Error("Bot list unavailable")) },
+    personas: { summaries: () => Promise.reject(new Error("Bot list unavailable")), forTurn: async () => null },
   });
   const dm = t1.ctx;
   assert.deepEqual(dm.memoryAccess?.read, [ALICE_PERSONAL, ORG_SCOPE]);
@@ -292,12 +296,13 @@ test("v2 DM room recall outcomes, prior delta, freshness, and no external routin
   lacks(t4.out, "CPUB_MSG", "deleted");
   assert.ok(t4.delta.text.includes("earlier fact was consolidated or removed"));
 
-  await f.directoryRaw.replaceChannels(
-    [{ channelId: "CPRIV", name: "priv", isPrivate: true }],
+  await storeChannels(
+    f.directoryRaw,
+    [privateRoom("CPRIV", "priv")],
     [],
     AT + 500,
     ["CPRIV"],
-    [{ channelId: "CPRIV", principalId: ALICE }],
+    [channelPair("CPRIV", ALICE)],
     true,
   );
   assert.equal(await t4.ctx.readMemory("channel:CPRIV"), null);
@@ -332,7 +337,7 @@ test("1/10/100 distractor rooms preserve personal facts and bound feature SQL (<
       scope: String(r.scope_id),
       model: "scale",
       factId: String(r.id),
-      hash: factHash(String(r.text)),
+      hash: hashId([String(r.text)], 64),
       vector: String(r.text).includes("TARGET_ROOM_NOTE") || String(r.text).includes("ALICE_") ? [1, 0] : [0, 1],
     })),
   );

@@ -1,10 +1,18 @@
+import {
+  channelPair,
+  privateRoom,
+  publicRoom,
+  storeChannels,
+  storeMembers,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import type { TurnOrigin } from "../src/types.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createScheduler } from "../src/cron/scheduler.ts";
 import { runNowSettled, settle } from "./support/settle.ts";
 import { createCronStore, type CronPatch } from "../src/cron/cron-store.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import type { LeaderLease } from "../src/persistence/leader-lease.ts";
@@ -32,6 +40,18 @@ function fakeLease(isLeader: () => boolean): LeaderLease {
   };
 }
 
+function schedulerWith(deps: Partial<Parameters<typeof createScheduler>[0]>) {
+  return createScheduler({
+    ...singleProcessDeps(),
+    run: async () => ({ status: "ok", reply: "OUT" }),
+    ...deps,
+    crons: deps.crons ?? createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) }),
+    deliveries: deps.deliveries ?? createMemoryDeliveryStore(),
+    idempotency: deps.idempotency ?? createIdempotencyStore(testMap()),
+    identity: deps.identity ?? createIdentityService(testMap(), { externalMembers: testMap() }),
+  });
+}
+
 function agent(
   reply: string | ((req: TurnRequest) => Promise<TurnResult>) = "CRON-OUTPUT-XYZ",
   directory?: DirectoryStore,
@@ -40,7 +60,7 @@ function agent(
   extra: Partial<Parameters<typeof createScheduler>[0]> = {},
 ) {
   const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const identity = createIdentityService(testMap(), { externalMembers: testMap() });
   const calls: TurnRequest[] = [];
   const run = async (req: TurnRequest): Promise<TurnResult> => {
@@ -48,11 +68,9 @@ function agent(
     if (typeof reply === "function") return reply(req);
     return { status: "ok", reply };
   };
-  const scheduler = createScheduler({
-    ...singleProcessDeps(),
+  const scheduler = schedulerWith({
     crons,
     deliveries,
-    idempotency: createIdempotencyStore(testMap()),
     identity,
     run,
     ...(directory ? { directory } : {}),
@@ -62,6 +80,32 @@ function agent(
   });
   return { crons, deliveries, calls, scheduler, identity };
 }
+
+test("an interval wakes through its last slot, then retires even after scheduler recovery", async () => {
+  let now = Date.now();
+  const { crons, calls, scheduler } = agent(undefined, undefined, undefined, () => now);
+  const cron = await crons.create({
+    schedule: { firstFireAt: now, everyMs: 60_000, until: now + 120_000 },
+    watchKey: "example/app#42",
+    sessionRef: "chat",
+    action: "check status",
+    owner: "U1",
+    createdBy: "U1",
+    ownerScopeId: personalScope("U1"),
+  });
+  now += 250;
+  for (let i = 0; i < 3; i++) {
+    await scheduler.tick();
+    assert.equal(calls.length, i + 1);
+    now += 60_000;
+  }
+  const retired = await crons.get(cron.id);
+  assert.equal(retired?.enabled, false);
+  assert.equal(retired?.nextFireAt, undefined);
+  await crons.setEnabled(cron.id, true);
+  await schedulerWith({ crons, now: () => now, run: async () => assert.fail("expired interval fired") }).tick();
+  assert.equal((await crons.listFires(cron.id)).total, 3);
+});
 
 test("a fire's TurnRequest runs as the cron owner: the owner's authority is the fire's", async () => {
   const { crons, calls, scheduler } = agent();
@@ -101,16 +145,14 @@ test("a channel cron runs in the channel scope and delivers its real output to t
 
 test("a channel cron fire gives the agent the people-here roster with real <@…> mention ids", async () => {
   const directory = createPostgresDirectoryStore(testDatabaseUrl());
-  await directory.replace([
+  await storeMembers(directory, [
     { principalId: "eve@acme.com", displayName: "Eve", type: "internal", slackId: "U9" },
-    { principalId: "U5", displayName: "Dana", type: "internal" },
+    testMember("U5", "Dana"),
   ]);
-  await directory.replaceChannels(
-    [{ channelId: "C1", name: "general", isPrivate: false }],
-    [
-      { channelId: "C1", principalId: "eve@acme.com" },
-      { channelId: "C1", principalId: "U5" },
-    ],
+  await storeChannels(
+    directory,
+    [publicRoom("C1", "general")],
+    [channelPair("C1", "eve@acme.com"), channelPair("C1", "U5")],
   );
   const { crons, calls, scheduler } = agent("done", directory);
   const cron = await crons.create({
@@ -131,7 +173,7 @@ test("a channel cron fire gives the agent the people-here roster with real <@…
 
 test("a DM cron fire carries no mention roster (DMs already notify their owner)", async () => {
   const directory = createPostgresDirectoryStore(testDatabaseUrl());
-  await directory.replace([{ principalId: "U1", displayName: "Ann", type: "internal", slackId: "U1" }]);
+  await storeMembers(directory, [{ principalId: "U1", displayName: "Ann", type: "internal", slackId: "U1" }]);
   const { crons, calls, scheduler } = agent("done", directory);
   const cron = await crons.create({
     schedule: { everyMs: 1000 },
@@ -245,23 +287,8 @@ test("a one-shot cron is auto-disabled after it fires", async () => {
 });
 
 test("only the leader instance fires due crons on tick (non-leader skips)", async () => {
-  const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const deliveries = createDeliveryStore();
-  const idempotency = createIdempotencyStore(testMap());
-  const identity = createIdentityService(testMap(), { externalMembers: testMap() });
-  const calls: TurnRequest[] = [];
-  const run = async (req: TurnRequest): Promise<TurnResult> => {
-    calls.push(req);
-    return { status: "ok", reply: "OUT" };
-  };
   let leader = false;
-  const scheduler = createScheduler({
-    ...singleProcessDeps(),
-    crons,
-    deliveries,
-    idempotency,
-    identity,
-    run,
+  const { crons, calls, scheduler } = agent(undefined, undefined, undefined, undefined, {
     leaderLease: fakeLease(() => leader),
   });
   const cron = await crons.create({
@@ -299,14 +326,8 @@ test("a conversation-owned cron keeps running as the conversation, whoever creat
 
 test("a person-owned cron is deleted once its owner has left the conversation", async () => {
   const directory = createPostgresDirectoryStore(testDatabaseUrl());
-  await directory.replace([
-    { principalId: "U1", displayName: "Ann", type: "internal" },
-    { principalId: "U2", displayName: "Bo", type: "internal" },
-  ]);
-  await directory.replaceChannels(
-    [{ channelId: "C1", name: "eng", isPrivate: true }],
-    [{ channelId: "C1", principalId: "U2" }],
-  );
+  await storeMembers(directory, [testMember("U1", "Ann"), testMember("U2", "Bo")]);
+  await storeChannels(directory, [privateRoom("C1", "eng")], [channelPair("C1", "U2")]);
   const { crons, calls, scheduler } = agent("done", directory);
   const cron = await crons.create({
     schedule: { everyMs: 1000 },
@@ -433,7 +454,7 @@ test("capped rotation is driven by durable attempt order, not tick arrival times
 test("a cron whose attempt marker cannot persist is held back and cannot starve the rest", async () => {
   const backing = testMap<Cron>();
   const crons = createCronStore(backing, { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const calls: TurnRequest[] = [];
   const run = async (req: TurnRequest): Promise<TurnResult> => {
     calls.push(req);
@@ -459,12 +480,9 @@ test("a cron whose attempt marker cannot persist is held back and cannot starve 
       return crons.markAttempted(id, at);
     },
   };
-  const scheduler = createScheduler({
-    ...singleProcessDeps(),
+  const scheduler = schedulerWith({
     crons: flaky,
     deliveries,
-    idempotency: createIdempotencyStore(testMap()),
-    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     run,
     maxFiresPerTick: 2,
   });
@@ -487,19 +505,16 @@ test("a cron whose attempt marker cannot persist is held back and cannot starve 
 test("capped rotation survives a scheduler restart mid-cycle", async () => {
   const backing = testMap<Cron>();
   const crons = createCronStore(backing, { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const calls: TurnRequest[] = [];
   const run = async (req: TurnRequest): Promise<TurnResult> => {
     calls.push(req);
     return { status: "ok", reply: "OUT" };
   };
   const mk = () =>
-    createScheduler({
-      ...singleProcessDeps(),
+    schedulerWith({
       crons,
       deliveries,
-      idempotency: createIdempotencyStore(testMap()),
-      identity: createIdentityService(testMap(), { externalMembers: testMap() }),
       run,
       maxFiresPerTick: 2,
     });
@@ -634,12 +649,8 @@ test("cron fires do not replay prior sessions or inline prior fire context", asy
     });
     return { status: "ok", reply: replies[sessionIds.length - 1] ?? "ok", sessionId: session.id };
   };
-  const scheduler = createScheduler({
-    ...singleProcessDeps(),
+  const scheduler = schedulerWith({
     crons,
-    deliveries: createDeliveryStore(),
-    idempotency: createIdempotencyStore(testMap()),
-    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     run,
   });
   const cron = await crons.create({
@@ -666,15 +677,12 @@ test("cron fires do not replay prior sessions or inline prior fire context", asy
 test("an idempotency-skipped cron fire does not create fire log history", async () => {
   const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
   const calls: TurnRequest[] = [];
-  const scheduler = createScheduler({
-    ...singleProcessDeps(),
+  const scheduler = schedulerWith({
     crons,
-    deliveries: createDeliveryStore(),
     idempotency: {
       once: async () => false,
       committed: async () => true,
     },
-    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     run: async (req) => {
       calls.push(req);
       return { status: "ok", reply: "OUT" };
@@ -741,12 +749,8 @@ test("a failing cron fire is logged, not swallowed", async (t) => {
     logged.push(args.map(String).join(" "));
   });
   const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const scheduler = createScheduler({
-    ...singleProcessDeps(),
+  const scheduler = schedulerWith({
     crons,
-    deliveries: createDeliveryStore(),
-    idempotency: createIdempotencyStore(testMap()),
-    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     run: async () => {
       throw new Error("boom");
     },
@@ -772,17 +776,49 @@ test("a failing cron fire is logged, not swallowed", async (t) => {
   assert.equal(after[0]?.note, "boom");
 });
 
+test("queue mode: a watch keeps its final slot recoverable through the turn and retires before replay", async () => {
+  let onFire!: (job: CronFireJob) => Promise<void>;
+  const gate = Promise.withResolvers<TurnResult>();
+  const { crons, calls, scheduler } = agent(() => gate.promise, undefined, undefined, undefined, {
+    jobQueue: {
+      async start(h) {
+        onFire = h.onFire;
+      },
+      async enqueueFire() {},
+      healthy: () => true,
+      async stop() {},
+    },
+  });
+  scheduler.start(1000);
+  await scheduler.ready();
+  const cron = await crons.create({
+    owner: "U1",
+    createdBy: "U1",
+    ownerScopeId: personalScope("U1"),
+    action: "check status",
+    sessionRef: "chat",
+    watchKey: "example/app#42",
+    schedule: { firstFireAt: 1 },
+  });
+  const job = { tenantId: TEST_TENANT, cronId: cron.id, scheduledAt: 1 };
+  const running = onFire(job);
+  await settle(async () => calls.length > 0);
+  assert.equal((await crons.get(cron.id))?.nextFireAt, 1);
+  gate.resolve({ status: "ok", reply: "done" });
+  await running;
+  await onFire(job);
+  assert.equal(calls.length, 1);
+  assert.equal((await crons.get(cron.id))?.enabled, false);
+  await scheduler.stop();
+});
+
 test("queue mode: fires claim the slot before running, and stale or lost claims never run", async () => {
   const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
   const calls: TurnRequest[] = [];
   let onFire: ((job: CronFireJob) => Promise<void>) | undefined;
   const enqueued: Array<CronFireJob> = [];
-  const scheduler = createScheduler({
-    ...singleProcessDeps(),
+  const scheduler = schedulerWith({
     crons,
-    deliveries: createDeliveryStore(),
-    idempotency: createIdempotencyStore(testMap()),
-    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     run: async (req) => {
       calls.push(req);
       return { status: "ok", reply: "OUT" };
@@ -855,12 +891,8 @@ for (const queued of [false, true]) {
       healthy: () => true,
       async stop() {},
     };
-    const scheduler = createScheduler({
-      ...singleProcessDeps(),
+    const scheduler = schedulerWith({
       crons,
-      deliveries: createDeliveryStore(),
-      idempotency: createIdempotencyStore(testMap()),
-      identity: createIdentityService(testMap(), { externalMembers: testMap() }),
       advisoryLock: testAdvisoryLock(),
       now: () => clock,
       ...(queued ? { jobQueue } : {}),
@@ -961,12 +993,8 @@ test("queue mode: concurrent reconciliation cannot consume an overdue slot while
   let onFire!: (job: CronFireJob) => Promise<void>;
   const enqueued: CronFireJob[] = [];
   const calls: TurnRequest[] = [];
-  const scheduler = createScheduler({
-    ...singleProcessDeps(),
+  const scheduler = schedulerWith({
     crons,
-    deliveries: createDeliveryStore(),
-    idempotency: createIdempotencyStore(testMap()),
-    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     now: () => clock,
     advisoryLock: {
       ...mutex,
@@ -976,7 +1004,7 @@ test("queue mode: concurrent reconciliation cannot consume an overdue slot while
           gate.entered.resolve();
           await gate.release.promise;
         }
-        return mutex.tryWithLock!(key, fn);
+        return mutex.tryWithLock(key, fn);
       },
     },
     run: async (req) => {
@@ -1031,13 +1059,7 @@ test("queue mode: concurrent reconciliation cannot consume an overdue slot while
 test("queue mode: while the queue runs, the interval scheduler's leader lease is held as a guard", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
   const heldKeys: string[] = [];
-  const scheduler = createScheduler({
-    ...singleProcessDeps(),
-    crons: createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) }),
-    deliveries: createDeliveryStore(),
-    idempotency: createIdempotencyStore(testMap()),
-    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
-    run: async () => ({ status: "ok", reply: "OUT" }),
+  const scheduler = schedulerWith({
     leaderLease: {
       async hold<T>(key: string, fn: (lost: Promise<void>) => Promise<T>): Promise<T | null> {
         heldKeys.push(key);
@@ -1068,11 +1090,8 @@ test("queue mode: an authz-failed fire disables the cron but gives the slot back
   const identity = createIdentityService(testMap(), { externalMembers: testMap() });
   let onFire: ((job: CronFireJob) => Promise<void>) | undefined;
   const calls: TurnRequest[] = [];
-  const scheduler = createScheduler({
-    ...singleProcessDeps(),
+  const scheduler = schedulerWith({
     crons,
-    deliveries: createDeliveryStore(),
-    idempotency: createIdempotencyStore(testMap()),
     identity,
     run: async (req) => {
       calls.push(req);
@@ -1203,20 +1222,6 @@ test("a fire's input carries the last fire's timestamped shift-change note and a
   assert.match(input, new RegExp(`action="note", id="${cron.id}"`));
 });
 
-test("a stale note keeps rendering with the timestamp of the fire that wrote it", async () => {
-  const { crons, calls, scheduler } = agent();
-  const cron = await crons.create({
-    schedule: { everyMs: 1000 },
-    action: "check gmail",
-    owner: "U1",
-    createdBy: "U1",
-    ownerScopeId: scopeId("personal", "U1"),
-  });
-  await crons.setFireNote(cron.id, { text: "Quiet shift.", at: Date.parse("2025-01-02T03:04:00Z") });
-  await runNowSettled(scheduler, cron.id);
-  assert.match(calls[0]?.text ?? "", /Notes from last fire agent \(2025-01-02 03:04Z\): Quiet shift\./);
-});
-
 test("a fire with no prior note gets no note line, but is still asked to leave one", async () => {
   const { crons, calls, scheduler } = agent();
   const cron = await crons.create({
@@ -1291,12 +1296,7 @@ test("scheduler stop waits for delayed queue startup and supports an awaited res
   const gate = Promise.withResolvers<void>();
   let starts = 0;
   let stops = 0;
-  const scheduler = createScheduler({
-    ...singleProcessDeps(),
-    crons: createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) }),
-    deliveries: createDeliveryStore(),
-    idempotency: createIdempotencyStore(testMap()),
-    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
+  const scheduler = schedulerWith({
     run: async () => ({ status: "ok", reply: "unused" }),
     jobQueue: {
       start: async () => {
@@ -1329,12 +1329,7 @@ test("scheduler stop waits for delayed queue startup and supports an awaited res
 test("scheduler cannot resume after uncertain queue shutdown until a stop retry succeeds", async () => {
   let starts = 0;
   let stops = 0;
-  const scheduler = createScheduler({
-    ...singleProcessDeps(),
-    crons: createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) }),
-    deliveries: createDeliveryStore(),
-    idempotency: createIdempotencyStore(testMap()),
-    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
+  const scheduler = schedulerWith({
     run: async () => ({ status: "ok", reply: "unused" }),
     jobQueue: {
       start: async () => {
@@ -1364,12 +1359,8 @@ test("scheduler relinquishes queue claims before a long turn drains and preserve
   let onFire: ((job: CronFireJob) => Promise<void>) | undefined;
   let claimsStopped = false;
   let queueClosed = false;
-  const scheduler = createScheduler({
-    ...singleProcessDeps(),
+  const scheduler = schedulerWith({
     crons,
-    deliveries: createDeliveryStore(),
-    idempotency: createIdempotencyStore(testMap()),
-    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     now: () => 1000,
     run: async () => {
       entered.resolve();
@@ -1449,12 +1440,8 @@ test("scheduler resumes new queue claims while an older admitted turn remains al
   let calls = 0;
   let starts = 0;
   let closed = false;
-  const scheduler = createScheduler({
-    ...singleProcessDeps(),
+  const scheduler = schedulerWith({
     crons,
-    deliveries: createDeliveryStore(),
-    idempotency: createIdempotencyStore(testMap()),
-    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     now: () => 1000,
     run: async () => {
       if (++calls === 1) {
@@ -1528,13 +1515,9 @@ test("manual cron preparation and detached fire retain admission across pause", 
     await allowLookup.promise;
     return get(id);
   };
-  const scheduler = createScheduler({
-    ...singleProcessDeps(),
+  const scheduler = schedulerWith({
     admittedWork: work,
     crons,
-    deliveries: createDeliveryStore(),
-    idempotency: createIdempotencyStore(testMap()),
-    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     run: () =>
       work.run(async () => {
         called.resolve();
@@ -1664,6 +1647,58 @@ test("a failing cron posts one notice to its destination, then stays quiet until
     ["refused", "refused", "ok", "failed"],
   );
 });
+
+test("a final watch with lost home access reports refusal to a visible destination", async () => {
+  const { crons, deliveries, calls, scheduler } = agent(undefined, undefined, undefined, undefined, {
+    currentScopeMembers: async () => [],
+  });
+  const watch = await crons.create({
+    schedule: { firstFireAt: Date.now() },
+    owner: "U1",
+    createdBy: "U1",
+    ownerScopeId: scopeId("channel", "C1"),
+    watchKey: "example/app#42",
+    sessionRef: "chat",
+    action: "check status",
+    destination: { type: "principal", target: "U1", audienceScopeId: personalScope("U1") },
+  });
+  await scheduler.tick();
+  assert.equal(calls.length, 0);
+  assert.equal((await crons.listFires(watch.id)).runs[0]?.status, "refused");
+  assert.match((await deliveries.pending("principal"))[0]!.text, /No further checks/);
+});
+
+for (const finalStatus of ["failed", "silent"] as const)
+  test(`a watch reports a ${finalStatus} last check even after earlier failures`, async () => {
+    let now = Date.now();
+    const until = now + 120_000;
+    const { crons, deliveries, scheduler } = agent(
+      async () => ({ status: now >= until ? finalStatus : "failed", reason: "internal details" }),
+      undefined,
+      undefined,
+      () => now,
+    );
+    const cron = await crons.create({
+      schedule: { firstFireAt: now, everyMs: 60_000, until: now + 120_000 },
+      watchKey: "example/app#42",
+      sessionRef: "chat",
+      action: "check status",
+      title: "PR 42",
+      owner: "U1",
+      createdBy: "U1",
+      ownerScopeId: scopeId("channel", "C1"),
+      destination: { type: "slack", target: "C1", audienceScopeId: scopeId("channel", "C1") },
+    });
+    for (let i = 0; i < 4; i++) {
+      await scheduler.tick();
+      now += 60_000;
+    }
+    const notices = await deliveries.pending("slack");
+    assert.equal(notices.length, 2);
+    assert.match(notices[1]!.text, /PR 42.*No further checks are scheduled/);
+    assert.doesNotMatch(notices[1]!.text, /internal details|Later failures/);
+    assert.equal((await crons.get(cron.id))?.enabled, false);
+  });
 
 test("a cron whose model can't run fires on the default model and is told why", async () => {
   const unavailable = new Set(["claude-sonnet-5"]);

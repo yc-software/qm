@@ -102,10 +102,9 @@ the tokens, core simply runs without Slack.
 
 ## 3. Use it
 
-- **DM the bot** anything → it replies in the DM (one continuous session per DM). While it's
-  working on your reply you'll see a **⚙ Working…** status message; once the agent starts
-  producing text, the reply streams in place by editing that same message — so the wait is
-  never blank and there's never a duplicate post.
+- **DM the bot** anything → it replies in the DM. Top-level DM messages share one session per
+  DM; a reply in a DM thread is its own session. Long work shows the activity card described
+  above.
 - **@mention it in a channel** → it replies in a thread (one session per thread). After
   a real Slack mention in that thread, **just keep talking in the thread — no need to
   re-@mention.** The bot then _listens_
@@ -124,7 +123,7 @@ the tokens, core simply runs without Slack.
   files are ingested** — externally-hosted ("remote") files are refused, since fetching an
   off-Slack URL from the plugin host would be an SSRF / token-leak vector.
 - **Replies render natively.** The agent emits standard Markdown; the plugin translates it
-  to Slack "mrkdwn" before posting (`toSlackMrkdwn` in [`lib.ts`](./lib.ts)) so `**bold**`,
+  to Slack "mrkdwn" before posting (`toSlackMrkdwn` in [`mrkdwn.ts`](./mrkdwn.ts)) so `**bold**`,
   `[links](url)`, `# headers`, and `- bullets` show as Slack styling instead of raw markup.
 - **The agent can react with emoji — a Slack-only feature with two paths.**
   For explicit reaction requests inside a normal assistant turn, the plugin teaches the agent the
@@ -133,7 +132,7 @@ the tokens, core simply runs without Slack.
   **just the directive with no other text** — the agent then reacts silently, the way a human drops a 👍
   without typing anything (no "(no response)" placeholder, and the streamed status is torn down
   cleanly rather than flashing an empty bubble). The plugin parses the directive out of the reply
-  (`extractReactions` in [`lib.ts`](./lib.ts)), removes it from the text, and applies the emoji
+  (`extractReactions` in [`surfaces/reactions.ts`](../surfaces/reactions.ts)), removes it from the text, and applies the emoji
   with `reactions.add` to the message that triggered the turn — or, when the directive carries an
   `@ <id>` target (`[[react: tada @ ~abc123]]`), to that _specific_ earlier message instead. So the
   agent can resolve a phrase like "react to Alice's last message," each channel turn
@@ -165,29 +164,75 @@ the tokens, core simply runs without Slack.
   `reactions:read` scope and the `reaction_added` / `reaction_removed` events, a reaction the bot has
   a **stake** in is surfaced to the agent: a reaction on its **own** message, a reaction in a **DM**
   with it, or one on a **thread root it's following** (`shouldSurfaceReaction` in
-  [`lib.ts`](./lib.ts)). Everything else — a stray reaction in a channel it merely sits in —
+  [`surfaces/reactions.ts`](../surfaces/reactions.ts)). Everything else — a stray reaction in a channel it merely sits in —
   is ignored, so a busy channel never floods the agent. A relevant reaction is delivered as an
   **unprompted turn** (exactly like a thread-follow message): the core runs **turn detection**, so a
   passing 👍 stays silent while a ✅ on the bot's "shall I deploy?" gets acted on. The reacted message
   is read once via `reactions.get` so the agent sees its text **and its full current emoji set** —
   e.g. _"Alice reacted with :white_check_mark: on your message: …(it now has :white_check_mark: :eyes:)"_
   (`buildReactionTurnText`). The bot's own reactions never loop back, and the same emoji the agent can
-  read on recent messages are appended to the reaction-targeting list (`buildRecentMessages`), so it
+  read on recent messages are appended to the reaction-targeting list, so it
   can read the slackmojis there too. The reactor is classified and the channel audience is computed
   exactly as for a message — so a reaction in a Slack-Connect / guest-containing context never makes
   the bot respond — and that full audience is resolved (stake → dedup → coalesce → membership) **before**
-  any message content is read, so a non-internal channel's content is never fetched. A burst of reactions on
-  one message is **collapsed** to a single turn while one is in flight (`reactionsInFlight` guard), so an
-  emoji-pile can't wake the agent once per emoji. _(Bounded by design: a reaction on someone else's non-root reply
+  any message content is read, so a non-internal channel's content is never fetched. A repeat of the same
+  reaction by the same person on one message is dropped while its turn is in flight (`reactionsInFlight` guard);
+  different emoji or reactors each start their own turn. _(Bounded by design: a reaction on someone else's non-root reply
   inside a followed thread isn't surfaced — the message thread-follow path owns that conversation.)_
 - **Commands matching a configured approval rule ask for approval in Slack.** No command-policy
-  rules ship by default. When a tool call hits an administrator-configured `require_approval`
-  rule, the bot posts buttons for **Allow once**, **Allow session**, **Allow always**, and
-  **Deny**. Each grant covers the matched rule, not only the exact command text; deny rules
-  still cannot be bypassed. This works whether the turn _paused_ awaiting
-  approval (`pending_approval`) or _finished with a reply but skipped_ the gated command
-  (collect-mode `ok` + `pendingApprovals`, what the real agent does) — in the latter case
-  the buttons are posted alongside the reply. Clicking re-runs the turn with the command approved.
+  rules ship by default. Every approval card has the same shape: **the agent asks, QM shows
+  the facts.** The first line is the request in the agent's own words, as plain text that
+  cannot carry Slack formatting, links or mentions. Under it one small line holds what QM
+  itself knows about the request, which the agent cannot word, and then up to four buttons:
+  **Allow**, **Always allow**, **Decline** and **Review details**. There is no heading, no
+  argument list and no confirm dialog.
+  For a command that hits an administrator-configured `require_approval` rule, the request is
+  the purpose the agent gave the command (else core's one-line summary of it), and the small
+  line is core's summary when both exist, the first line of the command and why it was flagged. A command the card cannot show whole gets **Review details**.
+  For a tool call that asks for approval, the request is the `purpose` the agent wrote on the
+  call: one sentence asking for what it wants to do. Core refuses a call that needs approval
+  and has no `purpose`, so the agent asks again with one; `mcp_call` takes `purpose` beside
+  `args`. The small line names the tool as core knows it: what a standing grant for it would
+  cover (`Server / tool`), else the tool's identifier. The arguments stay behind **Review
+  details**, read from the structured call core stores with the approval, not from the
+  approval's command text, which core cuts at 500 characters. A held message or a quarantined
+  tool output the security screen flagged shows the screen's own question and why it was
+  flagged.
+  **Allow** covers only what the card shows. **Always allow** appears only when core offers a
+  standing grant for every call on the card and they all name the same grant, and it grants
+  on the click. For a tool call the small line already names what the grant covers; for any
+  other card, and whenever core sent a caution with the grant, one more small line above the
+  buttons says what **Always allow** covers and carries the caution. Each grant covers the
+  matched rule, not only the exact command text; deny rules still cannot be bypassed. This
+  works whether the turn _paused_ awaiting approval (`pending_approval`) or _finished with a
+  reply but skipped_ the gated command (collect-mode `ok` + `pendingApprovals`, what the real
+  agent does) — in the latter case the card is posted alongside the reply.
+  **Calls core holds together arrive as one card.** When core reports a batch for an approval
+  (independent calls to the same tool held in one turn), Slack posts a single card for all of
+  them: the request once when the calls share it (one line per distinct request when they do
+  not), and the tool with how many calls, as `Server / tool × 12`. One click decides exactly the calls the card shows, in the order shown, in one turn with one reply; **Decline** runs none of them. Core files calls under one card wherever the card goes to a person (a turn in Slack, an automation fire, a card sent to someone's DM from a web session); a chat host still gets one card per call, and a tool that offers no standing grant never shares a card. The system prompt asks, once and only when a connector tool can ask for approval, for such calls to be sent together with one shared `purpose`.
+  The buttons carry the card's request and a digest of the requests it shows. If core holds a
+  different set when an **Allow** or **Always allow** click arrives (some were decided
+  elsewhere), nothing is decided and the card is redrawn with what core holds now.
+  **Review details** opens a Slack modal
+  with every call: the tool, every argument in full, and each call's own request when they
+  differ or the card had to cut it; for a command, the whole command and why it was flagged. The
+  modal is read from core when it opens, shows only to the person who asked, and pages with
+  **Previous** / **Next** when the calls do not fit one view. It opens with a placeholder first
+  because Slack honours a click's trigger for three seconds; opening and paging need no scope
+  beyond the interactivity the buttons already use. A long call is split across the modal's pages, each within Slack's limits for a view (100 blocks, 250 kB), so every call can be read whole and allowed in Slack.
+  The card settles to one small line once core accepts the decision and stays that way: **✅ Allowed
+  ·** the tool and how many calls, then the request when the calls share one; a command shows
+  its request alone, or the command when it has neither purpose nor summary. A standing grant adds what it covers and a link to the Approvals
+  section of web Settings, where it can be revoked. The agent's reply
+  arrives as a new message. A card posted away from where the request was made (asked in a
+  channel or group DM, by a subagent or an automation, or on another surface) carries one
+  small line saying where it came from, linked to the Slack thread when there is one, else to
+  the conversation on the web when chat web links are on, and plain words otherwise. The card
+  is posted with link previews off. The line stays on the card through every redraw and under
+  the decision. When core refuses the turn and still holds the
+  approval, the buttons come back with the reason; when core reports the approval expired,
+  the card reads no longer active. A card that is out of date (its calls changed since it was posted, or it offers a grant core no longer offers) is redrawn on an **Allow** or **Always allow** click with what core holds now, and the next click decides; **Decline** needs no match and declines whatever core still holds under the card. The credential card has the same buttons and receipt: **Allow** is one-time access, **Always allow** is ongoing access, and **Decline**; it asks in QM's own words and never shows the requester's purpose text.
 - **Hand-offs are plain DMs.** When channel work needs another member's own logins, files or
   memory, the agent follows the `hand-off` skill: in Open conversations it uses the requester's own
   access; otherwise it sends that person a DM through `POST /v1/reach` with the full request, and
@@ -263,10 +308,10 @@ your per-dev name + tokens live only in your local app and your gitignored `.env
 | `reaction_added` / `reaction_removed` on a message the bot has a stake in (DM / own message / followed root)     | `reactions.get` to read the message + its emoji → `POST /v1/turns` with `origin: {kind: "ambient"}` → core runs turn detection; `status: "silent"` ⇒ post nothing; `status: "react"` ⇒ add reactions and post nothing                                                                                                                                                                                                                                                                                                                                                  |
 | user id + `users.info` (guest/restricted/other-team → guest)                                                     | `actor` + `isExternalGuest`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `conversations.info.is_ext_shared`                                                                               | audience contains a non-internal member → core refuses                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| DM channel                                                                                                       | `threadRef` = `dm:<channel>` (one continuous session per DM — channel-scoped; the assistant `thread_ts` only routes the reply + native typing status, never session identity)                                                                                                                                                                                                                                                                                                                                                                                          |
+| DM channel                                                                                                       | `threadRef` = `dm:<channel>` for top-level messages, `dm:<channel>:<thread_ts>` for a DM thread (one session each)                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | channel `thread_ts` (root)                                                                                       | `threadRef` = `ch:<channel>:<root>` (one session per thread)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `TurnResult.reply`                                                                                               | posted in-thread; unprompted `refused` (`security_quarantine` included) → silent, addressed `refused` → requester-only (ephemeral in channels) except addressed `security_quarantine` → fixed in-thread acknowledgement; `pending_approval` (or `ok` + `pendingApprovals`, collect-mode) → Block Kit approval buttons                                                                                                                                                                                                                                                  |
-| Block Kit approval button (`block_actions`)                                                                      | `POST /v1/turns` with `approval` (`once` / `session` / `always` / deny)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Block Kit approval button (`block_actions`)                                                                      | `POST /v1/turns` with `approval` (`once` / `always` / deny; `also` names the card's other calls)                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | Pending `/v1/surface-context` request (hanging long-poll, source-authed)                                         | The agent's mid-turn context pull: core resolved the target (current conversation via the capability's opaque destination, or a directory-resolved public channel) and parked the request; the plugin enforces visibility (public, bot-member, not externally shared — or the current conversation itself, even private), fetches history with `before` paging + `match` filtering, and POSTs the messages back (`buildContextWindow`). The default injected window is small (`MAX_RECENT_MESSAGES`, env `SLACK_RECENT_MESSAGES`); context beyond it is pull, not push |
 
 ## Notes / next
@@ -280,7 +325,7 @@ your per-dev name + tokens live only in your local app and your gitignored `.env
   footers and the status card's "Open in QM". Each message keeps its text. Links stay where the
   next step only happens on the web, such as approving a command too long for Slack, and links
   the agent writes itself, such as published apps, are unaffected. Links are on by default.
-- Channel audience is enumerated per-member: `computeChannelAudience` (lib.ts) resolves
+- Channel audience is enumerated per-member: `computeChannelAudience` (identity.ts) resolves
   the full member list (with a Slack-Connect / guest external marker, and an actor-only
   fallback when membership is unreadable) so the core's audience-floor is fine-grained.
 

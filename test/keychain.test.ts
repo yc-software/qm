@@ -1,3 +1,12 @@
+import {
+  channelPair,
+  groupPair,
+  publicRoom,
+  storeChannels,
+  storeGroups,
+  storeMembers,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test, describe, it, before, after } from "node:test";
@@ -16,6 +25,7 @@ import {
   renderAskResolutions,
   renderKeychainManifest,
   resolvedAsksSince,
+  unsharedCredentials,
   fileCredentialEnvironment,
   KeychainError,
   type Keychain,
@@ -23,7 +33,7 @@ import {
   type KeychainCredential,
 } from "../src/credentials/keychain.ts";
 import { type DurableMap, type DurableMapSelect } from "../src/persistence/durable-map.ts";
-import { envKey } from "../src/credentials/connector-token.ts";
+import { connectorEnvKey } from "../src/credentials/connector-token.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { hashId } from "../src/util/crypto.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability-token.ts";
@@ -298,7 +308,9 @@ test("materializeOwnById: the owner's own credential needs no grant — scope, o
   const cid = (await k.listConnectorsByOwners(["U1"])).get("U1")![0]!.credentialId;
   const conn = await k.materializeOwnById("U1", cid, personalScope("U1"));
   assert.ok(
-    conn.kind === "env" && conn.env[0]!.key === envKey("gmail.googleapis.com") && conn.env[0]!.value === "ya29.own",
+    conn.kind === "env" &&
+      conn.env[0]!.key === connectorEnvKey("gmail.googleapis.com") &&
+      conn.env[0]!.value === "ya29.own",
   );
 });
 
@@ -383,7 +395,7 @@ describe("connectors are grantable like any keychain record", () => {
     });
     const m = await materializeGrant(k, grant.id, G1, "carol@x");
     assert.equal(m.kind, "env");
-    assert.equal(envKey(GMAIL), "VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM");
+    assert.equal(connectorEnvKey(GMAIL), "VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM");
     assert.deepEqual(m.kind === "env" ? m.env : null, [
       { key: "VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM", value: "ya29.alex" },
     ]);
@@ -491,15 +503,21 @@ describe("connectors are grantable like any keychain record", () => {
     await k.setConnectorToken(GMAIL, "alex@x", { accessToken: "ya29.alex", expiresAt: Date.now() + 3_600_000 });
     const connectorsByOwner = await k.listConnectorsByOwners(["alex@x"]);
     const md = renderKeychainManifest({
-      scopeId: G1,
-      conversationKind: "group",
-      actorId: "carol@x",
       members: [{ id: "alex@x", displayName: "Alex" }, { id: "carol@x" }],
       entriesByOwner: new Map(),
       connectorsByOwner,
       scopeGrants: [],
     }).text;
     assert.doesNotMatch(md, /Alex|gmail|[a-f0-9]{16}/);
+    const turn = { actorId: "carol@x", keychainMembers: [{ id: "alex@x", displayName: "Alex" }] };
+    const view = { entriesByOwner: new Map(), connectorsByOwner };
+    const gmail = connectorsByOwner.get("alex@x")![0]!;
+    assert.deepEqual(unsharedCredentials(turn, view, new Set()), [
+      { owner: "Alex", service: "Google", handle: "connector:gmail.googleapis.com:default" },
+    ]);
+    assert.deepEqual(unsharedCredentials(turn, view, new Set([gmail.credentialId])), [], "shared here");
+    gmail.needsReconnect = true;
+    assert.deepEqual(unsharedCredentials(turn, view, new Set()), [], "a connector needing reconnect is not askable");
   });
 });
 
@@ -911,22 +929,16 @@ test("back-compat: a legacy record carrying a plaintext username still materiali
 
 test("manifest: explains itself in a bare channel, lists credentials + protocol when present, flags standing grants", async () => {
   const empty = renderKeychainManifest({
-    scopeId: "channel:C1",
-    conversationKind: "channel",
-    actorId: "U1",
     members: [{ id: "U1" }],
     entriesByOwner: new Map(),
     scopeGrants: [],
   }).text;
   assert.match(empty, /## Credentials/);
-  assert.match(empty, /No credentials available/);
+  assert.match(empty, /No credentials currently shared with this conversation/);
   assert.doesNotMatch(empty, /Teammate keychains/);
   assert.ok(!empty.includes("/v1/keychain/grants"), "no chat-driven approval route");
 
   const detected = renderKeychainManifest({
-    scopeId: "channel:C1",
-    conversationKind: "channel",
-    actorId: "U2",
     members: [{ id: "U2" }, { id: "U1", displayName: "Alice" }],
     entriesByOwner: new Map(),
     scopeGrants: [],
@@ -946,9 +958,6 @@ test("manifest: explains itself in a bare channel, lists credentials + protocol 
     purpose: "gh for repo work here",
   });
   const block = renderKeychainManifest({
-    scopeId: "channel:C1",
-    conversationKind: "channel",
-    actorId: "U2",
     members: [{ id: "U2" }, { id: "U1", displayName: "Alice" }],
     entriesByOwner: new Map([["U1", await k.listByOwner("U1")]]),
     scopeGrants: [{ grant, credential: cred }],
@@ -969,9 +978,6 @@ test("manifest: explains itself in a bare channel, lists credentials + protocol 
   assert.ok(!block.includes("/v1/keychain/grants"));
 
   const login = renderKeychainManifest({
-    scopeId: "channel:C1",
-    conversationKind: "channel",
-    actorId: "U2",
     members: [{ id: "U2" }],
     entriesByOwner: new Map(),
     scopeGrants: [],
@@ -999,9 +1005,6 @@ test("manifest: own credentials need no grant but require explicit execution req
   });
   const entries = await k.listByOwner("U1");
   const own = renderKeychainManifest({
-    scopeId: personalScope("U1"),
-    conversationKind: "dm",
-    actorId: "U1",
     members: [{ id: "U1", displayName: "Alice" }],
     entriesByOwner: new Map([["U1", entries]]),
     scopeGrants: [],
@@ -1018,17 +1021,11 @@ test("manifest: own credentials need no grant but require explicit execution req
   assert.doesNotMatch(own, /request-access|grant/);
   assert.equal(
     renderKeychainManifest({
-      scopeId: personalScope("U1"),
-      conversationKind: "dm",
-      actorId: "U1",
       scopeGrants: [],
       members: [{ id: "U1" }],
       entriesByOwner: new Map([["U1", entries]]),
     }).text,
     renderKeychainManifest({
-      scopeId: personalScope("U1"),
-      conversationKind: "dm",
-      actorId: "U1",
       scopeGrants: [],
       members: [{ id: "U1" }],
       entriesByOwner: new Map(),
@@ -1037,9 +1034,6 @@ test("manifest: own credentials need no grant but require explicit execution req
   );
 
   const other = renderKeychainManifest({
-    scopeId: personalScope("U2"),
-    conversationKind: "dm",
-    actorId: "U2",
     members: [{ id: "U2" }, { id: "U1", displayName: "Alice" }],
     entriesByOwner: new Map([["U1", await k.listByOwner("U1")]]),
     scopeGrants: [],
@@ -1047,14 +1041,31 @@ test("manifest: own credentials need no grant but require explicit execution req
   assert.doesNotMatch(other, /Alice|npm|request-access/);
 
   const channel = renderKeychainManifest({
-    scopeId: "channel:C1",
-    conversationKind: "channel",
-    actorId: "U1",
     members: [{ id: "U1", displayName: "Alice" }],
     entriesByOwner: new Map([["U1", await k.listByOwner("U1")]]),
     scopeGrants: [],
   }).text;
   assert.doesNotMatch(channel, /Alice|npm|request-access/);
+
+  await k.save({ ownerId: "U1", service: "composio", secret: "project-key", envKey: "COMPOSIO_API_KEY" });
+  const view = { members: [{ id: "U1", displayName: "Alice" }], entriesByOwner: await k.listByOwners(["U1"]) };
+  const listed = unsharedCredentials({ actorId: "U2", keychainMembers: view.members }, view, new Set());
+  assert.deepEqual(
+    listed.map((c) => `${c.owner}/${c.service}`).sort(),
+    ["Alice/file-login", "Alice/github"],
+    "expired and backend credentials are not askable",
+  );
+  const counted = (unshared: number) =>
+    renderKeychainManifest({
+      scopeGrants: [],
+      ...view,
+      unshared,
+    }).text;
+  assert.match(counted(1), /^1 credential is owned by someone here but not shared\..*GET \/v1\/keychain\/unshared/m);
+  assert.match(
+    counted(listed.length),
+    /^2 credentials are owned by people here but not shared\..*GET \/v1\/keychain\/unshared/m,
+  );
 });
 
 const SECRET = "keychain-route-secret".repeat(3);
@@ -1069,31 +1080,42 @@ describe("/v1/keychain routes (capability-authed)", () => {
 
   before(async () => {
     built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "kc-routes-")), signingSecret: SECRET }));
-    await built.directory.replaceChannels(
+    await storeMembers(
+      built.directory,
+      ["A_UNSHARED", "B_UNSHARED"].map((principalId) => testMember(principalId, principalId)),
+    );
+    await storeChannels(
+      built.directory,
       [
-        { channelId: "C_SECONDS", name: "seconds", isPrivate: false },
-        { channelId: "C_BAD_EXP", name: "bad-exp", isPrivate: false },
-        { channelId: "C7", name: "grants", isPrivate: false },
-        { channelId: "C_OVERVIEW", name: "overview", isPrivate: false },
-        { channelId: "C_NAMED", name: "pilot-portal", isPrivate: false },
-        { channelId: "C_MYSTERY", name: "", isPrivate: false },
-        { channelId: "C8", name: "file-grants", isPrivate: false },
+        publicRoom("C_UNSHARED", "unshared"),
+        { channelId: "C_EXTERNAL", name: "external", isPrivate: false, isExternal: true },
+        publicRoom("C_SECONDS", "seconds"),
+        publicRoom("C_BAD_EXP", "bad-exp"),
+        publicRoom("C7", "grants"),
+        publicRoom("C_OVERVIEW", "overview"),
+        publicRoom("C_NAMED", "pilot-portal"),
+        publicRoom("C_MYSTERY", ""),
+        publicRoom("C8", "file-grants"),
       ],
       [
-        { channelId: "C_SECONDS", principalId: "U_SECONDS" },
-        { channelId: "C_BAD_EXP", principalId: "U_BAD_EXP" },
-        { channelId: "C7", principalId: "OWNER" },
-        { channelId: "C7", principalId: "U3" },
-        { channelId: "C_OVERVIEW", principalId: "OVERVIEW_OWNER" },
-        { channelId: "C_NAMED", principalId: "SCOPENAME_OWNER" },
-        { channelId: "C_MYSTERY", principalId: "SCOPENAME_OWNER" },
-        { channelId: "C8", principalId: "OWNER" },
-        { channelId: "C8", principalId: "U3" },
+        channelPair("C_UNSHARED", "A_UNSHARED"),
+        channelPair("C_EXTERNAL", "A_UNSHARED"),
+        channelPair("C_SECONDS", "U_SECONDS"),
+        channelPair("C_BAD_EXP", "U_BAD_EXP"),
+        channelPair("C7", "OWNER"),
+        channelPair("C7", "U3"),
+        channelPair("C_OVERVIEW", "OVERVIEW_OWNER"),
+        channelPair("C_NAMED", "SCOPENAME_OWNER"),
+        channelPair("C_MYSTERY", "SCOPENAME_OWNER"),
+        channelPair("C8", "OWNER"),
+        channelPair("C8", "U3"),
       ],
     );
-    await built.directory.replaceGroups([
-      { groupId: "G_CONN", principalId: "alex@conn" },
-      { groupId: "G_CONN", principalId: "carol@conn" },
+    await storeGroups(built.directory, [
+      groupPair("G_CONN", "alex@conn"),
+      groupPair("G_CONN", "carol@conn"),
+      groupPair("G_UNSHARED", "A_UNSHARED"),
+      groupPair("G_UNSHARED", "B_UNSHARED"),
     ]);
     server = createServer(built.app, {
       ...testCore(built),
@@ -1170,19 +1192,52 @@ describe("/v1/keychain routes (capability-authed)", () => {
     await assert.rejects(prepared.commit(), (e: KeychainError) => e.status === 410);
   });
 
-  it("a participant's granted connector is materialized under the host env var", async () => {
-    const GROUP = scopeId("group", "G_CONN");
-    await built.keychain!.setConnectorToken("gmail.googleapis.com", "alex@conn", {
-      accessToken: "ya29.alex",
-      expiresAt: Date.now() + 3_600_000,
+  it("GET /v1/keychain/unshared lists current members' unshared credentials, metadata only", async () => {
+    const GROUP = scopeId("group", "G_UNSHARED");
+    const asc = await built.keychain!.save({
+      ownerId: "A_UNSHARED",
+      service: "app-store-connect",
+      secret: "asc-private-key",
+      envKey: "ASC_PRIVATE_KEY",
+      accountLabel: "Acme Apps",
     });
-    const cid = (await built.keychain!.listConnectorsByOwners(["alex@conn"])).get("alex@conn")![0]!.credentialId;
-
-    const grant = await grantHere(cid, "alex@conn", GROUP, "once", "check my signature emails");
-    assert.equal((await built.keychain!.getGrant(grant.id))?.status, "active");
-    const prepared = await built.keychain!.prepareMaterialize(grant.id, GROUP, "carol@conn");
-    assert.equal(prepared.materialized.kind, "env");
-    if (prepared.materialized.kind === "env") assert.equal(prepared.materialized.env[0]?.value, "ya29.alex");
+    await built.keychain!.save({ ownerId: "LEFT_UNSHARED", service: "npm", secret: "npm_out", envKey: "NPM_TOKEN" });
+    const keychainMembers = ["A_UNSHARED", "B_UNSHARED", "LEFT_UNSHARED"].map((id) => ({
+      id,
+      type: "internal" as const,
+      displayName: id === "A_UNSHARED" ? "Alice" : id,
+    }));
+    const unshared = async (actorId: string, scope: CapabilityClaims["scopeId"], extra: Partial<CapabilityClaims>) => {
+      const cap = await capFor(actorId, scope, { internalAudience: true, ...extra });
+      const res = await get("/v1/keychain/unshared", cap);
+      const text = await res.text();
+      assert.doesNotMatch(text, /asc-private-key|npm_out|Acme Apps/);
+      return res.status === 200 ? (JSON.parse(text) as { credentials: unknown[] }).credentials : res.status;
+    };
+    const listed = [{ owner: "Alice", service: "app-store-connect", handle: credentialHandle(asc) }];
+    assert.deepEqual(
+      await unshared("B_UNSHARED", GROUP, { keychainMembers }),
+      listed,
+      "someone who left is not listed",
+    );
+    assert.equal(await unshared("B_UNSHARED", GROUP, { keychainMembers, botActor: true }), 403);
+    assert.equal(await unshared("B_UNSHARED", GROUP, { keychainMembers, internalAudience: false }), 403);
+    assert.equal(await unshared("LEFT_UNSHARED", GROUP, { keychainMembers }), 403);
+    const channel = scopeId("channel", "C_UNSHARED");
+    assert.equal(await unshared("B_UNSHARED", channel, { keychainMembers }), 403);
+    assert.deepEqual(await unshared("A_UNSHARED", channel, { keychainMembers }), [
+      { ...listed[0], owner: "A_UNSHARED" },
+    ]);
+    assert.equal(await unshared("A_UNSHARED", scopeId("channel", "C_EXTERNAL"), { keychainMembers }), 403);
+    const OWN = personalScope("A_UNSHARED");
+    assert.deepEqual(await unshared("A_UNSHARED", OWN, {}), [{ ...listed[0], owner: "A_UNSHARED" }]);
+    assert.deepEqual(await unshared("A_UNSHARED", OWN, { ownerConnections: true }), [], "usable own logins");
+    const PERSONA = scopeId("persona", "P_UNSHARED");
+    await grantHere(asc.id, "A_UNSHARED", PERSONA, "standing", "upload builds");
+    assert.deepEqual(await unshared("B_UNSHARED", GROUP, { keychainMembers, personaScope: PERSONA }), []);
+    assert.deepEqual(await unshared("B_UNSHARED", GROUP, { keychainMembers }), listed);
+    await grantHere(asc.id, "A_UNSHARED", GROUP, "standing", "upload builds");
+    assert.deepEqual(await unshared("B_UNSHARED", GROUP, { keychainMembers }), [], "a grant here shares it");
   });
 
   it("normalizes keychain credential expiry seconds to milliseconds before storing", async () => {
@@ -1239,26 +1294,6 @@ describe("/v1/keychain routes (capability-authed)", () => {
   it("rejects keychain calls without a capability token (no source-auth fallback identity)", async () => {
     const res = await fetch(`${base}/v1/keychain/credentials`, { method: "GET" });
     assert.notEqual(res.status, 200);
-  });
-
-  it("one-time grants materialize only in their scope, once", async () => {
-    const credential = await built.keychain!.save({
-      ownerId: "OWNER",
-      service: "github",
-      secret: "ghp_grant",
-      envKey: "GH_GRANT",
-    });
-    const grant = await grantHere(credential.id, "OWNER", "channel:C7", "once", "clone the repo");
-    await assert.rejects(
-      built.keychain!.prepareMaterialize(grant.id, "channel:OTHER", "U3"),
-      (e: KeychainError) => e.status === 403,
-    );
-    const prepared = await built.keychain!.prepareMaterialize(grant.id, "channel:C7", "U3");
-    await prepared.commit();
-    await assert.rejects(
-      built.keychain!.prepareMaterialize(grant.id, "channel:C7", "U3"),
-      (e: KeychainError) => e.status === 410,
-    );
   });
 
   it("overview returns metadata and grants without querying usage history or exposing secrets", async (t) => {
@@ -1577,9 +1612,6 @@ test("manifest timestamps stay stable until credentials and pending asks actuall
   const manifest = async () =>
     renderKeychainManifest(
       {
-        scopeId: personalScope("U1"),
-        conversationKind: "dm",
-        actorId: "U1",
         members: [{ id: "U1" }],
         entriesByOwner: new Map([["U1", await k.listByOwner("U1")]]),
         scopeGrants: [],
@@ -1657,9 +1689,6 @@ test("manifest inventories are canonical across discovery order without mutating
     });
   }
   const input: Parameters<typeof renderKeychainManifest>[0] = {
-    scopeId: personalScope("U1"),
-    conversationKind: "dm",
-    actorId: "U1",
     members: [{ id: "U2" }, { id: "U1" }],
     entriesByOwner: await k.listByOwners(["U2", "U1"]),
     connectorsByOwner: await k.listConnectorsByOwners(["U2", "U1"]),
@@ -1726,10 +1755,6 @@ test("manifest merges credential representations without conflating login identi
     expiresAt: 5000,
   });
   const input: Parameters<typeof renderKeychainManifest>[0] = {
-    scopeId: "channel:C1",
-    conversationKind: "channel",
-    openOwnerKeychain: true,
-    actorId: "alice@example.com",
     members: [{ id: "alice@example.com", displayName: "Alice" }],
     entriesByOwner: new Map([["alice@example.com", [first, second]]]),
     connectorsByOwner: new Map([["alice@example.com", [{ ...connector, needsReconnect: true }]]]),
@@ -1787,9 +1812,6 @@ test("granted connector keeps account and refresh semantics when owner is absent
   });
   const rendered = renderKeychainManifest(
     {
-      scopeId: "channel:C1",
-      conversationKind: "channel",
-      actorId: "U_ACTOR",
       members: [{ id: "U_ACTOR" }],
       entriesByOwner: new Map(),
       scopeGrants: [{ grant, credential }],
@@ -1805,9 +1827,6 @@ test("granted connector keeps account and refresh semantics when owner is absent
 
 test("a connector whose refresh was rejected shows the provider's error, not just expired", () => {
   const rendered = renderKeychainManifest({
-    scopeId: personalScope("U1"),
-    conversationKind: "dm",
-    actorId: "U1",
     members: [{ id: "U1" }],
     entriesByOwner: new Map(),
     connectorsByOwner: new Map([

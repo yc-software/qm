@@ -13,7 +13,7 @@ import { listOrder, pageOf, previewText } from "./listing.ts";
 const WEBHOOK_ACTION_PREVIEW_CHARS = 2000;
 
 export function controlPlaneTools(kit: ToolKit) {
-  const { ref, recordCall, recordResult, unavailable, isUnavailable, resourceTool } = kit;
+  const { ref, recordCall, recordResult, unavailable, isUnavailable, settled, resourceTool } = kit;
   const webhook = defineTool({
     name: "webhook",
     label: "webhook",
@@ -73,6 +73,14 @@ export function controlPlaneTools(kit: ToolKit) {
       const tc = ref.current;
       if (!tc) return text("[error] no active tool context");
       await recordCall(callId, { tool: "webhook", action: params.action, ...(params.id ? { id: params.id } : {}) });
+      const id = params.id ?? "";
+      if (!id && (params.action === "disable" || params.action === "update"))
+        return recordResult(
+          callId,
+          { tool: "webhook", error: "id required" },
+          text(`[error] webhook ${params.action} requires \`id\`.`),
+          true,
+        );
       switch (params.action) {
         case "create": {
           if (!params.verification || typeof params.task !== "string") {
@@ -85,20 +93,20 @@ export function controlPlaneTools(kit: ToolKit) {
               true,
             );
           }
-          const r = await tc
-            .webhookCreate({
-              ...(params.title !== undefined ? { title: params.title } : {}),
+          let r;
+          try {
+            r = await tc.webhookCreate({
+              title: params.title,
               action: params.task,
               verification: params.verification,
               ...(params.filters?.length ? { filters: params.filters } : {}),
-              ...(params.destinationKey !== undefined ? { destinationKey: params.destinationKey } : {}),
-              ...(params.persona !== undefined ? { persona: params.persona } : {}),
-            })
-            .catch((e: unknown) => {
-              if (e instanceof NeedsApproval) return e;
-              throw e;
+              destinationKey: params.destinationKey,
+              persona: params.persona,
             });
-          if (r instanceof NeedsApproval) return kit.blockOnApproval(callId, r, undefined, { tool: "webhook" });
+          } catch (e) {
+            if (e instanceof NeedsApproval) return kit.blockOnApproval(callId, e, undefined, { tool: "webhook" });
+            throw e;
+          }
           if (isUnavailable(r)) return unavailable(callId, "webhook");
           if (!r.ok)
             return recordResult(callId, { tool: "webhook", error: r.code }, text(`[error] ${r.message}`), true);
@@ -132,42 +140,22 @@ export function controlPlaneTools(kit: ToolKit) {
             text([...lines, ...(note ? [`(${note})`] : [])].join("\n")),
           );
         }
-        case "disable": {
-          const id = typeof params.id === "string" && params.id ? params.id : null;
-          if (!id)
-            return recordResult(
-              callId,
-              { tool: "webhook", error: "id required" },
-              text("[error] webhook disable requires `id`."),
-              true,
-            );
-          const r = await tc.webhookDisable(id);
-          if (isUnavailable(r)) return unavailable(callId, "webhook");
-          if (!r.ok)
-            return recordResult(callId, { tool: "webhook", error: r.code }, text(`[error] ${r.message}`), true);
-          return recordResult(callId, { tool: "webhook", id, enabled: false }, text(`Disabled webhook ${id}.`));
-        }
+        case "disable":
+          return settled(callId, "webhook", await tc.webhookDisable(id), () =>
+            recordResult(callId, { tool: "webhook", id, enabled: false }, text(`Disabled webhook ${id}.`)),
+          );
         case "update": {
-          const id = typeof params.id === "string" && params.id ? params.id : null;
-          if (!id)
-            return recordResult(
-              callId,
-              { tool: "webhook", error: "id required" },
-              text("[error] webhook update requires `id` and a new `title`, `task` and/or `filters`."),
-              true,
-            );
           const r = await tc.webhookUpdate(id, {
             ...(params.title !== undefined ? { title: params.title } : {}),
             ...(params.task !== undefined ? { action: params.task } : {}),
             ...(params.filters !== undefined ? { filters: params.filters } : {}),
           });
-          if (isUnavailable(r)) return unavailable(callId, "webhook");
-          if (!r.ok)
-            return recordResult(callId, { tool: "webhook", error: r.code }, text(`[error] ${r.message}`), true);
-          return recordResult(
-            callId,
-            { tool: "webhook", id, updated: true },
-            text(`Updated webhook ${id}. The next delivery uses the change; URL and secret are unchanged.`),
+          return settled(callId, "webhook", r, () =>
+            recordResult(
+              callId,
+              { tool: "webhook", id, updated: true },
+              text(`Updated webhook ${id}. The next delivery uses the change; URL and secret are unchanged.`),
+            ),
           );
         }
       }
@@ -344,40 +332,43 @@ export function controlPlaneTools(kit: ToolKit) {
     },
   });
 
-  const ARTIFACT_ID_DESCRIPTIONS = {
-    file: "Artifact ID.",
-    skill: "Skill id from skills list or search.",
-    deploy: "App ID or handle.",
-    cron: "Artifact ID.",
+  const SHARING = {
+    file: {
+      tool: "files",
+      id: "Artifact ID.",
+      description:
+        "Share a Files record by ID (upload a sandbox path with the helper from GET /v1/files/upload-client first).",
+    },
+    skill: {
+      tool: "skills",
+      id: "Skill id from skills list or search.",
+      description: "Grant access to an artifact you manage; view-only grantees cannot reshare.",
+    },
+    deploy: {
+      tool: "apps",
+      id: "App ID or handle.",
+      description:
+        "Change access to an app you manage: `public` (owner only), or toScope/email for signed-in access (external emails view-only).",
+    },
+    cron: {
+      tool: "cron",
+      id: "Artifact ID.",
+      description:
+        "Share a cron you own or manage. Unless it posts to a channel or group, a teammate (name or personal:<id>) gets a paused linked copy that runs as them, posts to their DM and keeps its persona until they turn it on (accept) or delete it (decline). Later edits update every unedited copy and pause it until its owner turns it back on. Channel/group crons, permission=write, or other scopes grant access to this cron itself.",
+    },
   };
   function sharingTool(type: "file" | "skill" | "deploy" | "cron"): ToolDefinition {
-    const tool = { file: "files", skill: "skills", deploy: "apps", cron: "cron" }[type];
-    let description = "Grant access to an artifact you own; grantees cannot reshare.";
-    if (type === "cron")
-      description =
-        "Share a cron you own or manage via its persona. Unless it posts to a channel or group, a teammate (name or personal:<id>) gets a paused linked copy that runs as them, posts to their DM and keeps its persona until they turn it on (accept) or delete it (decline). Later edits update every unedited copy and pause it until its owner turns it back on. Channel/group crons, permission=write, or other scopes grant access to this cron itself.";
-    if (type === "file")
-      description =
-        "Share a Files record by ID (upload a sandbox path with the helper from GET /v1/files/upload-client first).";
-    if (type === "deploy")
-      description =
-        "Change access to an app you own: `public`, or toScope/email for signed-in access (external emails view-only).";
+    const { tool, description } = SHARING[type];
+    const toScope = Type.String({
+      description: '"org", channel:<id>, team:<id>, personal:<id>, persona:<id>, or a teammate name.',
+    });
     return defineTool({
       name: "share",
       label: "share",
       description,
       parameters: Type.Object({
-        id: Type.String({ description: ARTIFACT_ID_DESCRIPTIONS[type] }),
-        toScope:
-          type === "deploy"
-            ? Type.Optional(
-                Type.String({
-                  description: '"org", channel:<id>, team:<id>, personal:<id>, persona:<id>, or a teammate name.',
-                }),
-              )
-            : Type.String({
-                description: '"org", channel:<id>, team:<id>, personal:<id>, persona:<id>, or a teammate name.',
-              }),
+        id: Type.String({ description: SHARING[type].id }),
+        toScope: type === "deploy" ? Type.Optional(toScope) : toScope,
         ...(type === "deploy"
           ? {
               email: Type.Optional(
@@ -465,16 +456,18 @@ export function controlPlaneTools(kit: ToolKit) {
             true,
           );
         }
-        let invitationNote = "";
-        if (params.notify === false) invitationNote = " No DM or invitation email sent.";
-        else if (r.invitation?.emailSent) invitationNote = " App invitation email sent.";
-        else if (r.invitation?.alreadyShared) invitationNote = " Already shared; no duplicate email sent.";
-        else if (r.invitation)
-          invitationNote = ` Access granted, but invitation email was not sent: ${r.invitation.emailProblem ?? "delivery unavailable"}`;
-        if (r.invitation?.appUrl) invitationNote += ` App link: ${r.invitation.appUrl}`;
-        if (r.copy?.existed) invitationNote = ` They already have linked copy ${r.copy.id}.`;
-        else if (r.copy)
-          invitationNote = ` Their linked copy ${r.copy.id} waits, paused, until they accept it; they were told in their DM.${r.copy.note ? ` ${r.copy.note}` : ""}`;
+        const invitationNote = (() => {
+          if (r.copy?.existed) return ` They already have linked copy ${r.copy.id}.`;
+          if (r.copy)
+            return ` Their linked copy ${r.copy.id} waits, paused, until they accept it; they were told in their DM.${r.copy.note ? ` ${r.copy.note}` : ""}`;
+          const link = r.invitation?.appUrl ? ` App link: ${r.invitation.appUrl}` : "";
+          if (params.notify === false) return ` No DM or invitation email sent.${link}`;
+          if (r.invitation?.emailSent) return ` App invitation email sent.${link}`;
+          if (r.invitation?.alreadyShared) return ` Already shared; no duplicate email sent.${link}`;
+          if (r.invitation)
+            return ` Access granted, but invitation email was not sent: ${r.invitation.emailProblem ?? "delivery unavailable"}${link}`;
+          return "";
+        })();
         return recordResult(
           callId,
           { tool, action: "share", verb: r.verb, type: r.type, id: r.id, target: r.target.scope },

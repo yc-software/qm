@@ -260,6 +260,8 @@ export function workspaceTools(kit: ToolKit) {
         sourceScopeId,
         shared,
         outsideWorkspace: outside,
+        error,
+        errorCode,
       } = await tc.read(params.path, signal, params.sandbox_id);
       signal?.throwIfAborted();
       return recordResult(
@@ -270,11 +272,12 @@ export function workspaceTools(kit: ToolKit) {
           path: params.path,
           found: content !== null,
           ...(content !== null ? { bytes: content.length, sourceScopeId } : {}),
+          ...(errorCode ? { errorCode } : {}),
         },
-        text(content ?? (outside ? outsideWorkspace(params.path) : `[no such file: ${params.path}]`)),
+        text(content ?? error ?? (outside ? outsideWorkspace(params.path) : `[no such file: ${params.path}]`)),
         content === null,
         sourceScopeId,
-        false,
+        errorCode !== undefined,
         shared ? { provenance: "external", source: "shared file" } : undefined,
       );
     },
@@ -403,9 +406,7 @@ export function workspaceTools(kit: ToolKit) {
         const embedNote = r.embedAncestors?.length ? `\nEmbeddable by: ${r.embedAncestors.join(", ")}` : "";
         const thumbnailNote = params.thumbnail !== undefined ? "\nThumbnail saved." : "";
         const publicNote = r.public ? "\nAccess: public — anyone with the link can open it without signing in." : "";
-        const dataNote = r.dataDir
-          ? `\nDurable data: runtime state written under ${r.dataDir} ($DATA_DIR) survives restarts and redeploys — keep SQLite at ${r.dataDir}/app.db (it gets the strongest durability the runtime offers). If this app writes runtime state anywhere else on disk, migrate it there (data deliberately baked into the repo stays where it is).`
-          : "";
+        const dataNote = r.dataDir ? `\nDurable data: ${r.dataDir} ($DATA_DIR)` : "";
         return recordResult(
           callId,
           {

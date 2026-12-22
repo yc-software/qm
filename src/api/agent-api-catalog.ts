@@ -1,5 +1,5 @@
 import type { CapabilityClaims } from "../auth/capability-token.ts";
-import { selfReadAudience } from "../auth/self-read-audience.ts";
+import { canManageWatchers, selfReadAudience } from "../auth/self-read-audience.ts";
 import { carriesPersonAuthority } from "./artifact-share.ts";
 import { matchesSearchTerms, searchTerms } from "../sessions/entry-search.ts";
 
@@ -41,6 +41,23 @@ const GRANT_ROUTES: AgentApiRoute[] = [
 ];
 
 const FAMILIES: AgentApiFamily[] = [
+  {
+    when: ({ claims }) => canManageWatchers(claims),
+    routes: [
+      {
+        method: "GET",
+        path: "/v1/watchers",
+        summary:
+          "Your Gmail and Slack watches in this chat and their health. In private use ?accounts=slack for the workspace ID.",
+      },
+      {
+        method: "POST",
+        path: "/v1/watchers",
+        summary:
+          'One wake per batch. {source,instruction:string|null,runtime?:{modelId,effortLevel?,fastMode?}|null}. Replace the instruction (null pauses), preserve other requests. Omit runtime to keep it, null resets. Private: {kind:"slack",teamId,channelId} for an internal channel you and QM belong to, or {kind:"gmail",accountId,email,topic? (direct),webhook?:true (app)}. Group DM: {kind:"gmail",grantId,email} with a standing grant here. See google-workspace.',
+      },
+    ],
+  },
   {
     guidance:
       "Use the composio skill for backend app access. Never load a Composio project key or call its SDK directly. Execution binds accounts to your identity and sharing permissions.",
@@ -400,6 +417,24 @@ const FAMILIES: AgentApiFamily[] = [
     ],
   },
   {
+    guidance:
+      "Meeting recordings are calls the QM meeting recorder captured: a transcript of what was said, the post-meeting write-up and follow-ups, and the person's own notes. In the person's own private conversation these cover their own recordings and ones shared with them; elsewhere only recordings shared with this conversation's audience (share one with POST /v1/shares/meeting/:id). Search first, then read a meeting by id. In a transcript, speaker `me` is the recording owner's microphone and `others` everyone else on the call.",
+    routes: [
+      {
+        method: "GET",
+        path: "/v1/meetings?q=&from=&to=&before=&limit=10",
+        summary:
+          "list or search the asking person's meeting recordings, newest first; q matches words in the calendar event (title, attendees) and the transcript, returning every matching transcript line as matches; from/to bound the start time (ISO or epoch ms); each has id, sessionId, title, startedAt, endedAt (epoch ms), attendees; when nextBefore is set, pass it as before for older ones",
+      },
+      {
+        method: "GET",
+        path: "/v1/meetings/:id?beforeSeq=&limit=200",
+        summary:
+          "read one meeting recording: its event, transcript lines (seq, at in epoch ms, speaker, text), pre-meeting brief, write-up, follow-ups and the person's saved notes; a long transcript returns its latest part first, so pass earlierBeforeSeq back as beforeSeq for the earlier lines until it is null (limit counts every conversation item, so a page can hold fewer transcript lines); 404 for a meeting they cannot see",
+      },
+    ],
+  },
+  {
     routes: [
       {
         method: "POST",
@@ -501,13 +536,13 @@ const FAMILIES: AgentApiFamily[] = [
         method: "GET",
         path: "/v1/shares/:type/:id",
         summary:
-          "inspect who can reach a resource you may share (:type deploy|cron|skill|file; an app's :id is its name or id) — returns {owner, offers, grantees[{scope, permission, status?}]}, plus {public, externalSharing} for apps",
+          "inspect who can reach a resource you may share (:type deploy|cron|skill|file|meeting; an app's :id is its name or id) — returns {owner, offers, grantees[{scope, permission, status?}]}, plus {public, externalSharing} for apps",
       },
       {
         method: "POST",
         path: "/v1/shares/:type/:id",
         summary:
-          'change who can reach a resource you may share (:type deploy|cron|skill|file). Target ONE of: `scope` — "org" or a scope id like personal:<id> or channel:<id>; `recipient` — a teammate\'s name; or (apps only) `email` — an exact address, view-only. `access`: view (default), manage, or none (stop sharing). Apps only: pass just `public` (boolean) for anonymous link access. `offers` from GET says which of these the resource allows. Apps: owner-only, on a turn you sent',
+          'change who can reach a resource you may share (:type deploy|cron|skill|file|meeting). Target ONE of: `scope` — "org" or a scope id like personal:<id> or channel:<id>; `recipient` — a teammate\'s name; or (apps only) `email` — an exact address, view-only. `access`: view (default), manage, or none (stop sharing). Apps only: pass just `public` (boolean) for anonymous link access. `offers` from GET says which of these the resource allows. Apps: owner-only, on a turn you sent',
       },
       {
         method: "POST",
@@ -633,7 +668,13 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST|GET",
         path: "/v1/keychain/credentials",
         summary:
-          "register a login to the user's keychain (secret, files[], or a multi-input fields[] of [{envKey,value,secret?}]); saving a service the user already has replaces that login / list participants' registered logins (metadata)",
+          "register a login to the user's keychain (secret, files[], or a multi-input fields[] of [{envKey,value,secret?}]); saving a service the user already has replaces that login / list your own registered logins (metadata)",
+      },
+      {
+        method: "GET",
+        path: "/v1/keychain/unshared",
+        summary:
+          "list credentials owned by people in this conversation that aren't shared here (owner, service and handle), to pick what to ask for",
       },
       {
         method: "POST|DELETE",

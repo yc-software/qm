@@ -48,6 +48,7 @@ function conversationBackend(
             snippet: hit.snippet,
             ...(url ? { url } : {}),
             createdAt: hit.createdAt,
+            ...(hit.score !== undefined ? { score: hit.score } : {}),
             metadata: {
               sessionId: hit.sessionId,
               seq: hit.seq,
@@ -56,6 +57,7 @@ function conversationBackend(
               ...(hit.surface ? { surface: hit.surface } : {}),
               ...(hit.channelName ? { channelName: hit.channelName } : {}),
               ...(hit.author ? { author: hit.author } : {}),
+              ...(hit.chatMatches ? { chatMatches: hit.chatMatches } : {}),
             },
           };
         }),

@@ -5,7 +5,17 @@ import { orgId as configOrgId } from "./config.ts";
 import { parseScopeId, scopeId, type ScopeId } from "./types.ts";
 
 export const FEATURES = {
+  "bot-first": {
+    label: "Bot-first sidebar",
+    personalOnly: true,
+    hint: "Each bot opens a private main chat that can work directly or start separate sessions. Phone widths keep the sessions sidebar. Turning this off restores the ordinary sidebar on reload and ordinary chat behavior on the next turn. Trial: review by 2027-01-15 and remove the flag when the layout is settled.",
+  },
   inbox_loops: { label: "Inbox Loops", personalOnly: true },
+  watch_without_approval: {
+    label: "Allow private watches without an approval card",
+    personalOnly: true,
+    hint: "Skip confirmation for private watches on existing feeds. Shared watches, feed registration and connection changes still require approval. This does not grant access to any account.",
+  },
   meeting_recorder: {
     label: "Meeting recorder",
     personalOnly: true,
@@ -30,9 +40,9 @@ export const FEATURES = {
     hint: "Offers the selected people desktop app notifications in web conversations they aren't viewing: mentions, approvals, and replies after long work. iPhone app notifications don't need this flag. Turning it off stops their desktop notifications at the next one; the prompt and setting disappear on their next page load.",
   },
   web_voice: {
-    label: "Dictation and Talk to QM on web and desktop (experimental)",
+    label: "Web and desktop voice and Mac Live Control (experimental)",
     personalOnly: true,
-    hint: "Shows the selected people dictation and Talk to QM in the web UI and the desktop app. Their microphone audio goes to OpenAI with the instance's OpenAI key, and neither appears without that key. The iPhone app offers both without this flag. Turning it off hides them on their next page load. Temporary, for rollout: by 2027-01-15 the flag is deleted and both appear for everyone on an instance with an OpenAI key.",
+    hint: "Shows the selected people dictation and Talk to QM on web and desktop. Also enables Mac Live Control, including text-only requests. OpenAI receives microphone audio if enabled and, for Live Control, snapshots of the selected window and its pop-ups. All require an OpenAI credential. On iPhone, dictation and Talk to QM do not require this flag. Turning it off blocks new Live Control sessions and hides web voice controls on reload. Temporary rollout through 2027-01-15.",
   },
 } as const satisfies Record<string, { label: string; personalOnly?: boolean; orgOnly?: boolean; hint?: string }>;
 export type FeatureName = keyof typeof FEATURES;

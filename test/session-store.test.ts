@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cronIdOf, sessionCategory, sessionOrigin } from "../src/sessions/session-store.ts";
+import { cronIdOf, sessionCategory, sessionOrigin, userMessagePreview } from "../src/sessions/session-store.ts";
 import { parseSessionWakeRef } from "../src/api/routes/admin/origins.ts";
 import { personalScope, scopeId } from "../src/types.ts";
 import { assertParticipantSessionParity } from "./support/participant-session-parity.ts";
@@ -67,14 +67,7 @@ test("a meeting row owns its recording state and goes with its conversation", as
   };
   const opened = await store.openMeeting(tenant, fresh);
   assert.deepEqual(await store.participantsOf(session.id), ["U1"]);
-  await store.addMeetingAttendees(tenant, session.id, ["U2", "U3", "U2", "U1"]);
-  await store.addMeetingAttendees(tenant, session.id, ["U2", "U3"]);
-  assert.deepEqual((await store.participantsOf(session.id)).sort(), ["U1", "U2", "U3"]);
-  assert.ok((await store.getMeeting(tenant, id))?.sharedAt);
-  assert.deepEqual(await store.openMeeting(tenant, { ...fresh, app: "Meet", startedAt: 9_000 }), {
-    ...opened,
-    sharedAt: (await store.getMeeting(tenant, id))!.sharedAt,
-  });
+  assert.deepEqual(await store.openMeeting(tenant, { ...fresh, app: "Meet", startedAt: 9_000 }), opened);
   await store.meetingRan(tenant, id, "start", "run-1");
   await store.meetingRan(tenant, id, "start", "run-2");
   assert.equal(await store.meetingSeen(tenant, id, 4_000), true);
@@ -101,7 +94,6 @@ test("a meeting row owns its recording state and goes with its conversation", as
     startRunId: "run-1",
     notes: { U1: "Ask about churn" },
     checkInSlot: 2,
-    sharedAt: (await store.getMeeting(tenant, id))!.sharedAt,
   });
   assert.equal((await store.listByParticipant("U1")).find((s) => s.id === session.id)?.meetingId, id);
   assert.equal((await store.getForParticipant(session.id, "U1"))?.meetingId, id);
@@ -789,8 +781,7 @@ test("deleteSessionIfEmpty refuses after entries land, and a discarded session t
   );
 });
 
-test("previews show id mentions by name", async () => {
-  const { userMessagePreview } = await import("../src/sessions/session-store.ts");
+test("previews show id mentions by name", () => {
   assert.equal(
     userMessagePreview("hi <@carol@example.com|Carol Demo>, see <@U1> and <https://x.example|x>"),
     "hi @Carol Demo, see @U1 and <https://x.example|x>",

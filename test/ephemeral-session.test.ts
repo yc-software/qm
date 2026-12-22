@@ -13,10 +13,11 @@ import { createPostgresSessionStore } from "../src/sessions/postgres-session-sto
 import { ambientTenant } from "../src/tenants/context.ts";
 import { scopeId } from "../src/types.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { fakeToolContext } from "./support/agent-tools-fixtures.ts";
 import { testCore } from "./support/build-app.ts";
 
 test("ephemeral tools expose read-only memory/files/skills, scratch-only execute, and omit durable tools", () => {
-  const tools = createAgentTools({ current: null }, { ephemeral: true, controlTools: true });
+  const tools = createAgentTools({ current: fakeToolContext() }, { ephemeral: true, controlTools: true });
   const byName = new Map(tools.map((t) => [t.name, t]));
   for (const omitted of [
     "apps",

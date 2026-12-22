@@ -5,6 +5,7 @@ import type { ResumableToolCall } from "../core/turn-resume.ts";
 import type { DocumentInput } from "../core/documents.ts";
 import type { RuntimeControl, TurnHandoff } from "./runtime-types.ts";
 import type {
+  ApprovalGrantOffer,
   ApprovedToolCallSpec,
   AttachmentMeta,
   ClientToolDeclaration,
@@ -59,14 +60,17 @@ export interface TurnLlmRequestRecord {
   usage?: LlmCallUsage | null;
 }
 
-export interface ScreenSecurityInput {
-  payload: string;
-  signal: AbortSignal;
+interface ModelCallRecorder {
   recordModelCall(rec: { model: string; inputTokens: number; entryCount: number }): void;
   recordLlmRequest?(rec: TurnLlmRequestRecord): void | Promise<void>;
 }
 
-export interface AgentTurnInput {
+export interface ScreenSecurityInput extends ModelCallRecorder {
+  payload: string;
+  signal: AbortSignal;
+}
+
+export interface AgentTurnInput extends ModelCallRecorder {
   loadImage?: ReplayImageLoader;
   session: Session;
   runId?: string;
@@ -124,7 +128,7 @@ export interface AgentTurnInput {
   goalInbox?: import("./goal.ts").GoalInbox;
   tools: ToolContext;
   mcpTools?: McpToolDescriptor[];
-  toolApprovalGate?(tool: string, callKey?: string): boolean;
+  toolApprovalGate?(tool: string, callKey?: string, grant?: ApprovalGrantOffer): boolean;
   approvalUnavailable?: string;
   emit(item: NewItem): Promise<Item>;
   resumeToolCall?: ResumableToolCall;
@@ -136,8 +140,6 @@ export interface AgentTurnInput {
   runtimePinned?: boolean;
   turnStart?: () => Promise<import("../decisions/decisions.ts").DecisionResult[]>;
   onRuntime?(runtime: TurnRuntime): void;
-  recordModelCall(rec: { model: string; inputTokens: number; entryCount: number }): void;
-  recordLlmRequest?(rec: TurnLlmRequestRecord): void | Promise<void>;
   onProgress?(p: { toolCalls: number; tokens?: number }): void;
   onModelRequest?(): void;
   onDelta?(chunk: string): void;
@@ -183,13 +185,14 @@ export interface AgentTurnResult {
     approvalKey?: string;
     grantModes?: { session: boolean; always: boolean };
     call?: ApprovedToolCallSpec;
+    grant?: ApprovalGrantOffer;
   }>;
   pausedOnApproval?: boolean;
   modelCalls?: number;
   cacheUsage?: { cacheRead: number; cacheWrite: number; uncachedInput: number };
 }
 
-export interface DetectInput extends SessionRoute {
+export interface DetectInput extends SessionRoute, ModelCallRecorder {
   session: Session;
   message: string;
   recentContext: string;
@@ -198,8 +201,6 @@ export interface DetectInput extends SessionRoute {
   systemPrompt: string;
   reactionGuidance?: string;
   history: Item[];
-  recordModelCall(rec: { model: string; inputTokens: number; entryCount: number }): void;
-  recordLlmRequest?(rec: TurnLlmRequestRecord): void | Promise<void>;
 }
 
 export interface DetectResult {
@@ -212,10 +213,9 @@ export type SessionRoute = Partial<
   Pick<AgentTurnInput, "scopeLabel" | "runtime" | "runtimePurpose" | "runtimePinned" | "providerKeys" | "session">
 >;
 
-export interface CompactInput extends SessionRoute {
+export interface CompactInput extends SessionRoute, Pick<ModelCallRecorder, "recordModelCall"> {
   session: Session;
   history: Item[];
-  recordModelCall(rec: { model: string; inputTokens: number; entryCount: number }): void;
 }
 
 export interface ModelUtilities {

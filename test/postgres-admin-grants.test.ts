@@ -1,4 +1,4 @@
-import { beforeEach, test } from "node:test";
+import { test } from "node:test";
 import { withTenant } from "../src/tenants/context.ts";
 import { TEST_TENANT } from "./support/test-tenant.ts";
 import assert from "node:assert/strict";
@@ -7,13 +7,6 @@ import { createAdminGrantStore, type AdminGrant } from "../src/admin/admin-grant
 import { scopeId } from "../src/types.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
-
-let URL = process.env.DATABASE_URL;
-const skip = URL ? false : "set DATABASE_URL (a Postgres) to run the Postgres admin-grant tests";
-
-beforeEach(() => {
-  if (URL) URL = testDatabaseUrl();
-});
 
 const org = scopeId("org", "default-org");
 const grant = (over: Partial<AdminGrant> = {}): AdminGrant => ({
@@ -25,8 +18,8 @@ const grant = (over: Partial<AdminGrant> = {}): AdminGrant => ({
   ...over,
 });
 
-test("pg admin-grant persistence: put is an idempotent upsert; remove is key-scoped", { skip }, async () => {
-  const store = createPostgresAdminGrantStore(URL!);
+test("pg admin-grant persistence: put is an idempotent upsert; remove is key-scoped", async () => {
+  const store = createPostgresAdminGrantStore(testDatabaseUrl());
 
   await store.put(tenant, grant());
   await store.put(tenant, grant());
@@ -47,11 +40,12 @@ test("pg admin-grant persistence: put is an idempotent upsert; remove is key-sco
   );
 });
 
-test("pg admin grants survive a restart: a promotion is read back through a SEPARATE store", { skip }, async () => {
-  const boot1 = createPostgresAdminGrantStore(URL!);
+test("pg admin grants survive a restart: a promotion is read back through a SEPARATE store", async () => {
+  const url = testDatabaseUrl();
+  const boot1 = createPostgresAdminGrantStore(url);
   await boot1.put(tenant, grant({ principalId: "U-durable" }));
 
-  const boot2 = createPostgresAdminGrantStore(URL!);
+  const boot2 = createPostgresAdminGrantStore(url);
   assert.equal(
     (await boot2.all(tenant)).some((g) => g.principalId === "U-durable"),
     true,
@@ -59,10 +53,11 @@ test("pg admin grants survive a restart: a promotion is read back through a SEPA
   );
 });
 
-test("pg-backed AdminGrantStore: seed applies once, then a redeploy never clobbers runtime grants", { skip }, () =>
+test("pg-backed AdminGrantStore: seed applies once, then a redeploy never clobbers runtime grants", () =>
   withTenant(TEST_TENANT, async () => {
+    const url = testDatabaseUrl();
     const seed = [grant({ principalId: "seed-admin" })];
-    const s1 = createAdminGrantStore(createPostgresAdminGrantStore(URL!), {
+    const s1 = createAdminGrantStore(createPostgresAdminGrantStore(url), {
       seed,
       seedsTenant: (t) => t.id === TEST_TENANT,
     });
@@ -73,22 +68,22 @@ test("pg-backed AdminGrantStore: seed applies once, then a redeploy never clobbe
     );
     await s1.add(tenant, grant({ principalId: "promoted-at-runtime" }));
 
-    const s2 = createAdminGrantStore(createPostgresAdminGrantStore(URL!), {
+    const s2 = createAdminGrantStore(createPostgresAdminGrantStore(url), {
       seed,
       seedsTenant: (t) => t.id === TEST_TENANT,
     });
     const ids = (await s2.list(tenant)).map((g) => g.principalId).sort();
     assert.deepEqual(ids, ["promoted-at-runtime", "seed-admin"], "redeploy preserves both seed + runtime grants");
-  }),
-);
+  }));
 
-test("concurrent administrator provisioning preserves the first grant", { skip }, async () => {
-  const store = createPostgresAdminGrantStore(URL!);
+test("concurrent administrator provisioning preserves the first grant", async () => {
+  const url = testDatabaseUrl();
+  const store = createPostgresAdminGrantStore(url);
   const candidates = Array.from({ length: 8 }, (_, i) => grant({ createdAt: i, grantedBy: `issuer-${i}` }));
   const inserted = await Promise.all(candidates.map((g) => store.insertIfAbsent(tenant, g)));
   assert.equal(inserted.filter(Boolean).length, 1);
   const winner = candidates[inserted.indexOf(true)]!;
   assert.deepEqual(await store.all(tenant), [winner]);
-  assert.equal(await createPostgresAdminGrantStore(URL!).insertIfAbsent(tenant, grant({ createdAt: 999 })), false);
+  assert.equal(await createPostgresAdminGrantStore(url).insertIfAbsent(tenant, grant({ createdAt: 999 })), false);
   assert.deepEqual(await store.all(tenant), [winner]);
 });

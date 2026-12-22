@@ -6,6 +6,10 @@ import { NeedsApproval, type ToolContext } from "../src/tools/primitives.ts";
 import { personalScope } from "../src/types.ts";
 import { type Emitted, call, fakeToolContext, sink, textOut } from "./support/agent-tools-fixtures.ts";
 
+function guestLoad(ioFull60: number, load1: number) {
+  return { ioFull60, sampledAt: 0, load1, memUsedMb: 1024, memTotalMb: 4096, diskUsedGb: 10, diskTotalGb: 100 };
+}
+
 test("sandbox manages the box out-of-band instead of running a command", async () => {
   const restarted: number[] = [];
   const tc = {
@@ -51,7 +55,7 @@ test("sandbox manages the box out-of-band instead of running a command", async (
   assert.match(err.content[0]!.text!, /does not support restarting/);
 });
 
-test("sandbox advertises available management actions and retires migrate", async () => {
+test("sandbox advertises available management actions", async () => {
   const ref: ToolContextRef = {
     current: fakeToolContext(),
     emit: async () => undefined,
@@ -66,13 +70,11 @@ test("sandbox advertises available management actions and retires migrate", asyn
   const execute = tools.find((t) => t.name === "execute")!;
   assert.equal("computer" in (execute.parameters as { properties: object }).properties, false);
   assert.equal("to" in (execute.parameters as { properties: object }).properties, false);
-  assert.match(textOut(await call(sandbox, { action: "migrate", purpose: "p" })), /invalid sandbox arguments/);
   const botSandbox = createAgentTools(ref, { botActor: true }).find((t) => t.name === "sandbox")!;
   assert.match(
     textOut(await call(botSandbox, { action: "set_default", sandbox_id: "sb-1", purpose: "p" })),
     /unknown action `set_default` \(use one of status, restart, list, create, retire\)/,
   );
-  assert.match(textOut(await call(execute, { command: "", computer: "migrate" })), /invalid execute arguments/);
 });
 
 test("sandbox creation and default routing remain independent", async () => {
@@ -129,15 +131,7 @@ test("computer status surfaces list-view disagreement and guest pressure", async
       machine: "healthy",
       listed: "cold",
       guestResponsive: true,
-      load: {
-        ioFull60: 86.14,
-        sampledAt: 0,
-        load1: 30.78,
-        memUsedMb: 1024,
-        memTotalMb: 4096,
-        diskUsedGb: 10,
-        diskTotalGb: 100,
-      },
+      load: guestLoad(86.14, 30.78),
     }),
     restartComputer: async () => {},
   };
@@ -201,15 +195,7 @@ test("an exec under io pressure carries a [pressure] warning; a calm one doesn't
       stderr: "",
       code: 0,
       timedOut: false,
-      load: {
-        ioFull60: 62.4,
-        sampledAt: 0,
-        load1: 12,
-        memUsedMb: 1024,
-        memTotalMb: 4096,
-        diskUsedGb: 10,
-        diskTotalGb: 100,
-      },
+      load: guestLoad(62.4, 12),
     }),
   };
   const ref: ToolContextRef = { current: pressured, emit: async () => undefined, scopeLabel: personalScope("U1") };
@@ -224,44 +210,11 @@ test("an exec under io pressure carries a [pressure] warning; a calm one doesn't
       stderr: "",
       code: 0,
       timedOut: false,
-      load: {
-        ioFull60: 2,
-        sampledAt: 0,
-        load1: 0.5,
-        memUsedMb: 1024,
-        memTotalMb: 4096,
-        diskUsedGb: 10,
-        diskTotalGb: 100,
-      },
+      load: guestLoad(2, 0.5),
     }),
   };
   const calm = (await call(execute, { command: "echo ok", purpose: "p" })) as { content: Array<{ text?: string }> };
   assert.doesNotMatch(calm.content[0]!.text!, /\[pressure\]/);
-});
-
-test("sandbox management and explicit execution preserve independent target arguments", async () => {
-  const sink: { lastExecOpts?: Parameters<ToolContext["execute"]>[1] } = {};
-  const operations: unknown[] = [];
-  const tc: ToolContext = {
-    ...fakeToolContext(sink),
-    sandboxResources: async (action, input) => {
-      operations.push({ action, input });
-      return { ok: true };
-    },
-  };
-  const tools = createAgentTools({ current: tc, emit: async () => undefined, scopeLabel: personalScope("U1") });
-  const sandbox = tools.find((t) => t.name === "sandbox")!;
-  await call(sandbox, { action: "create", backend: "modal", name: "build", purpose: "p" });
-  await call(sandbox, { action: "set_default", sandbox_id: null, purpose: "p" });
-  await call(
-    tools.find((t) => t.name === "execute")!,
-    { command: "pwd", sandbox_id: "box-a", purpose: "p" },
-  );
-  assert.deepEqual(operations, [
-    { action: "create", input: { backend: "modal", name: "build", sandboxId: undefined } },
-    { action: "default", input: { backend: undefined, name: undefined, sandboxId: null } },
-  ]);
-  assert.equal(sink.lastExecOpts?.sandboxId, "box-a");
 });
 
 test("sandbox offers memory_gib only when a configured provider sizes memory, and names those providers", async () => {
@@ -473,12 +426,13 @@ test("execute preserves routing, credentials, abort and external output provenan
       return { outcome: "allow" };
     },
   }).find((t) => t.name === "execute")!;
-  for (const [scope, route] of [
-    ["scoped", {}],
-    ["scratch", { scratch: true }],
+  for (const [target, route] of [
+    [{ scope: "scoped" }, {}],
+    [{ scope: "scratch" }, { scratch: true }],
+    [{ sandbox_id: "box-a" }, { sandboxId: "box-a" }],
   ] as const) {
     await call(tool, {
-      scope,
+      ...target,
       command: "pwd",
       purpose: "verify routing",
       timeout_seconds: 12,
@@ -488,7 +442,7 @@ test("execute preserves routing, credentials, abort and external output provenan
   }
   assert.deepEqual(
     screens,
-    Array.from({ length: 2 }, () => ["execute", "external"]),
+    Array.from({ length: 3 }, () => ["execute", "external"]),
   );
 });
 

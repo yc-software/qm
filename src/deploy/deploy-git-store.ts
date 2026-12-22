@@ -60,7 +60,8 @@ export interface DeployGitStoreOptions {
   archiveBytes?: DurableByteStore;
 }
 
-const CURRENT_REF = "refs/heads/current";
+export const deployCurrentGitRef = "refs/heads/current";
+export const deployCommitRef = (sha: string): string => `refs/deploy-commits/${sha}`;
 const DEFAULT_REPO_ROOT = join(tmpdir(), "qm-deploy-git");
 const GIT_AUTHOR = ["-c", "user.name=QM", "-c", "user.email=deployments@qm.local"];
 const ARCHIVE_ETAG_FILE = "qm-archive-etag";
@@ -136,7 +137,7 @@ export function createDeployGitStore(opts: DeployGitStoreOptions = {}): DeployGi
       await mkdir(repoRoot, { recursive: true });
       await writeFile(bundle, data);
       await git(["init", "--bare", repo]);
-      await git(["--git-dir", repo, "symbolic-ref", "HEAD", CURRENT_REF]);
+      await git(["--git-dir", repo, "symbolic-ref", "HEAD", deployCurrentGitRef]);
       await git(["--git-dir", repo, "fetch", bundle, "+refs/*:refs/*"]);
       await writeFile(join(repo, ARCHIVE_ETAG_FILE), `${archive.etag}\n`, "utf8");
       return repo;
@@ -206,7 +207,7 @@ export function createDeployGitStore(opts: DeployGitStoreOptions = {}): DeployGi
     if (existsSync(join(repo, "HEAD"))) return repo;
     await mkdir(repoRoot, { recursive: true });
     await git(["init", "--bare", repo]);
-    await git(["--git-dir", repo, "symbolic-ref", "HEAD", CURRENT_REF]);
+    await git(["--git-dir", repo, "symbolic-ref", "HEAD", deployCurrentGitRef]);
     return repo;
   }
 
@@ -300,7 +301,7 @@ export function createDeployGitStore(opts: DeployGitStoreOptions = {}): DeployGi
         );
         const sha = (await git(["rev-parse", "HEAD"], { cwd: workdir })).toString("utf8").trim();
         await git(
-          ["push", "--quiet", repo, `HEAD:refs/deploy-commits/${sha}`, ...(input.ref ? [`+HEAD:${input.ref}`] : [])],
+          ["push", "--quiet", repo, `HEAD:${deployCommitRef(sha)}`, ...(input.ref ? [`+HEAD:${input.ref}`] : [])],
           { cwd: workdir },
         );
         await persistArchive(input.deploymentId, repo);
@@ -321,7 +322,7 @@ export function createDeployGitStore(opts: DeployGitStoreOptions = {}): DeployGi
       const tmp = await mkdtemp(join(tmpdir(), "qm-deploy-git-bundle-"));
       try {
         const bundle = join(tmp, "repo.bundle");
-        await git(["--git-dir", repo, "bundle", "create", bundle, `refs/deploy-commits/${commitSha}`]);
+        await git(["--git-dir", repo, "bundle", "create", bundle, deployCommitRef(commitSha)]);
         return await readFile(bundle);
       } finally {
         await rm(tmp, { recursive: true, force: true });

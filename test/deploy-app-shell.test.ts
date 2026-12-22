@@ -1,3 +1,4 @@
+import { channelPair, privateRoom, storeChannels } from "./support/directory-fixtures.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -12,7 +13,8 @@ import { createDeployService } from "../src/deploy/deploy-service.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { createCanReadScope, createCanWriteAnyScope } from "../src/resolution/scope-membership.ts";
-import { createHmac } from "node:crypto";
+import { seal } from "../plugins/chassis/src/sealed.ts";
+import { deriveKey } from "../plugins/portal/src/session.ts";
 import { scopeId, personalScope } from "../src/types.ts";
 
 import { createFeatureFlagStore, type FeatureFlagRecord } from "../src/feature-flags.ts";
@@ -117,12 +119,9 @@ async function widgetFixture(upstreamHandler?: Parameters<typeof createHttpServe
 
 const HOST = "mysite.apps.example.com";
 function mintPortalSession(sub: string, expiresInSeconds = 3600): string {
-  const key = createHmac("sha256", "portal-session-secret").update("portal.session.v1").digest();
   const now = Math.floor(Date.now() / 1000);
-  const body = Buffer.from(
-    JSON.stringify({ k: "session", sub, org: orgId(), iat: now, exp: now + expiresInSeconds }),
-  ).toString("base64url");
-  return `${body}.${createHmac("sha256", key).update(body).digest("base64url")}`;
+  const session = { k: "session", sub, org: orgId(), iat: now, exp: now + expiresInSeconds };
+  return seal(session, deriveKey("portal-session-secret", "portal.session.v1"));
 }
 const viewerCookie = () => `portal_session=${mintPortalSession("U-viewer")}`;
 test("app shell: a normal signed-in manager gets the shell without an edit link", async () => {
@@ -367,11 +366,8 @@ test("app shell: manage grants are checked on every navigation and version reque
 test("app shell: a manager from the creation scope can load the app and its assets without a read grant", async () => {
   const f = await widgetFixture();
   try {
-    await f.acl.revoke(tenant, f.d.ownerScopeId, `deployment:${f.d.id}`, scopeId("channel", "CBUILT"), "U1");
-    await f.directory.replaceChannels(
-      [{ channelId: "CBUILT", name: "builders", isPrivate: true }],
-      [{ channelId: "CBUILT", principalId: "U2" }],
-    );
+    await f.acl.revoke(tenant, f.d.ownerScopeId, `deployment:${f.d.id}`, scopeId("channel", "CBUILT"));
+    await storeChannels(f.directory, [privateRoom("CBUILT", "builders")], [channelPair("CBUILT", "U2")]);
     assert.equal(await f.app.canManageApp("mysite", { actorId: "U2" }), true);
     assert.equal((await f.app.reachApp("mysite", "U2")).status, "denied");
     const headers = { Host: HOST, Cookie: `portal_session=${mintPortalSession("U2")}` };
@@ -382,7 +378,7 @@ test("app shell: a manager from the creation scope can load the app and its asse
       assert.equal(resource.status, 200);
       assert.equal(resource.body, "<html><body>APP</body></html>");
     }
-    await f.directory.replaceChannels([{ channelId: "CBUILT", name: "builders", isPrivate: true }], []);
+    await storeChannels(f.directory, [privateRoom("CBUILT", "builders")], []);
     const denied = await httpGet(f.port, "/", headers);
     assert.equal(denied.status, 403);
   } finally {

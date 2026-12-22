@@ -15,7 +15,7 @@ import type { UserLink, UserLinkStore } from "../src/identity/user-store.ts";
 import { configStoreMaps, createConfigStore } from "../src/resolution/config-store.ts";
 import { createSpendLimits } from "../src/ratelimit/spend-limits.ts";
 import { createAdminGrantStore, type AdminGrant } from "../src/admin/admin-grant-store.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createEngagedRegistry } from "../src/wake/engaged-registry.ts";
 import { scopeId } from "../src/types.ts";
 import { partition, tenantMap } from "./support/tenant-map.ts";
@@ -59,6 +59,20 @@ function tenantLinks(): UserLinkStore {
       const row = own().get(aliasId) ?? null;
       own().delete(aliasId);
       return row;
+    },
+    async linksFor(_tenant, aliasIds) {
+      return aliasIds.flatMap((id) => own().get(id) ?? []);
+    },
+    async linksWithOrigin(_tenant, origin) {
+      return [...own().values()].filter((row) => row.origin === origin);
+    },
+    async relink(_tenant, unlink, links) {
+      for (const id of unlink) own().delete(id);
+      return links.map((link) => {
+        const row = { ...link, userId: randomUUID() };
+        own().set(link.principalId, row);
+        return row;
+      });
     },
   };
 }
@@ -128,7 +142,7 @@ test("a failing listener does not stop the others", () => {
 });
 
 test("delivery enqueue listeners hear only their own tenant's deliveries", async () => {
-  const store = createDeliveryStore();
+  const store = createMemoryDeliveryStore();
   const heard: string[] = [];
   withTenant(A, () => store.onEnqueue((type) => heard.push(`a:${type}`)));
   withTenant(B, () => store.onEnqueue((type) => heard.push(`b:${type}`)));

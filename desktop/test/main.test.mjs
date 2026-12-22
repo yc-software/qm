@@ -10,6 +10,8 @@ mock.module("../permissions.mjs", {
     registerComputerPermissions() {},
     async showComputerPermissions() {},
     focusComputerPermissions: () => false,
+    requestPermission: async () => "unknown",
+    permissionNames: {},
   },
 });
 
@@ -45,6 +47,7 @@ test(
       quit() {},
       whenReady: async () => {},
       getPath: () => directory,
+      getAppPath: () => directory,
       setAsDefaultProtocolClient() {},
     });
     let prepareUpdate;
@@ -136,6 +139,7 @@ test(
             Object.assign(template, {
               popup: ({ window }) => (contextMenu = { template, window }),
             }),
+          getApplicationMenu: () => ({ getMenuItemById: (id) => menu[0].submenu.find((item) => item.id === id) }),
           setApplicationMenu: (template) => {
             menu = template;
           },
@@ -147,6 +151,7 @@ test(
           },
         },
         session: { fromPartition: () => session },
+        safeStorage: {},
         systemPreferences: { getMediaAccessStatus: () => "denied", askForMediaAccess: async () => false },
         screen: {},
         dialog: { showErrorBox: (...args) => errors.push(args), showMessageBox: async (...args) => errors.push(args) },

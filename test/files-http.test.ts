@@ -609,7 +609,7 @@ test("file grants name one Files record, not its path or another generation", as
     );
   assert.deepEqual(await acl.find(tenant, { ownerScopeId }), []);
   await app.grant(tenant, { ...grant, ref: original.id });
-  const metadata = await app.getArtifactHome("file", original.id);
+  const metadata = await app.getArtifactHome(tenant, "file", original.id);
   assert.equal(metadata?.grantRef, original.id);
   assert.deepEqual(
     (await app.listFilesForViewer(tenant, "U2")).shared.map((file) => file.id),

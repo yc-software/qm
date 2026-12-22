@@ -1,6 +1,5 @@
 import {
   externalSlackNamespace,
-  extractPrivateContinuation,
   PRIVATE_CONTINUATION_INSTRUCTION,
   type ExternalSlackAccess,
 } from "./external-access.ts";
@@ -40,7 +39,7 @@ import {
   stageSlackFiles,
 } from "./lib.ts";
 import { isOwnSlackMessage } from "./message-gating.ts";
-import type { GatewayContext } from "../types.ts";
+import type { ConversationKind, GatewayContext } from "../types.ts";
 import type { AckGate } from "./deferred-ack.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { TurnFlow } from "../surfaces/turn-flow.ts";
@@ -54,7 +53,7 @@ import type { SlackHistoryMessage, SlackMessageEvent, SlackReactionEvent } from 
 import { slackMessageContent } from "./message-content.ts";
 import type { AckEmojiPicker } from "./ack-emoji.ts";
 import { slackSurfaceOrigin } from "../surfaces/slack/adapter.ts";
-import { type SlackConversationKind, conversationPlaceLabel } from "./messaging.ts";
+import { conversationPlaceLabel } from "./messaging.ts";
 import { personalScope } from "../types.ts";
 import type { SlackStatusCard } from "./session-status.ts";
 
@@ -68,6 +67,7 @@ interface Incoming {
   rawText: string;
   subtype?: string;
   files: SlackFile[];
+  content?: () => Promise<{ text: string; files: SlackFile[] }>;
   threadTs?: string;
   ts: string;
   unprompted?: boolean;
@@ -106,16 +106,12 @@ export function botAuthoredActor(
   return inc.botAuthored && unresolved && !actor.isBot ? { ...actor, isBot: true } : actor;
 }
 
-function channelType(kind: SlackConversationKind, conversationKind: SlackConversationKind): string {
+function channelType(kind: ConversationKind, conversationKind: ConversationKind): string {
   if (kind === "dm") return "im";
   return conversationKind === "group" ? "mpim" : "channel";
 }
 
-function channelLocation(
-  conversationKind: SlackConversationKind,
-  channelName: string | undefined,
-  channel: string,
-): string {
+function channelLocation(conversationKind: ConversationKind, channelName: string | undefined, channel: string): string {
   if (conversationKind === "group") return "a group direct message";
   return channelName ? `#${channelName}` : `channel ${channel}`;
 }
@@ -125,7 +121,6 @@ export function createTurnHandler(deps: {
   personaId?: string;
   siblings?(): (BotIdentity & { client?: any })[];
   externalAccess?: ExternalSlackAccess;
-  continuePrivate?: (runId: string, task: string) => Promise<void>;
   rateLimitNotice?: SlackRateLimitNotice;
   onEngaged?: (runId: string, channel: string, threadTs?: string) => void;
   onSettled?: () => void;
@@ -134,7 +129,7 @@ export function createTurnHandler(deps: {
   flow: TurnFlow;
   directory: Directory;
   mirror: Mirror;
-  readHistory?: SlackHistoryReader;
+  readHistory: SlackHistoryReader;
   serializer: ConversationSerializer;
   ackEmoji: AckEmojiPicker;
   ackEmojiCandidates?: () => readonly string[] | null;
@@ -177,16 +172,7 @@ export function createTurnHandler(deps: {
           core.readSurfaceMessages?.(channel, { ...where, before, engaged: true, limit: 1 });
         if (!(await ours({ sub: threadTs }))?.length && !(await ours({ at: threadTs }))?.length) return undefined;
       }
-      const messages = deps.readHistory
-        ? (await deps.readHistory(client, channel, threadTs, before)).raw
-        : ((
-            await client.conversations.replies({
-              channel,
-              ts: threadTs,
-              limit: 200,
-              ...(before ? { latest: before, inclusive: false } : {}),
-            })
-          ).messages ?? []);
+      const messages = (await deps.readHistory(client, channel, threadTs, before)).raw;
       const stake = (bot: BotIdentity & { client?: any }) => {
         const own = (m: SlackHistoryMessage) => isOwnSlackMessage(m, bot.botUserId, bot.ownBotId);
         const last = messages.reduce(
@@ -213,6 +199,7 @@ export function createTurnHandler(deps: {
 
   async function handleIncoming(inc: Incoming, client: any): Promise<void> {
     deps.markEvent?.();
+    const content = inc.content?.();
     let classified: { actor: ActorAssertion; timezone?: string };
     if (inc.actor) classified = { actor: inc.actor };
     else if (inc.prefetched)
@@ -231,10 +218,12 @@ export function createTurnHandler(deps: {
     if (deps.allowActor && !deps.allowActor(classified.actor)) return;
     const actor = botAuthoredActor(classified.actor, inc, ids.identityMode);
     const timezone = classified.timezone;
-    const text = resolveMentions(
-      decodeSlackEntities(inc.rawText).trim(),
-      ids.botUserId && ids.botHandle ? new Map([[ids.botUserId, ids.botHandle]]) : undefined,
-    );
+    const plainText = (raw: string): string =>
+      resolveMentions(
+        decodeSlackEntities(raw).trim(),
+        ids.botUserId && ids.botHandle ? new Map([[ids.botUserId, ids.botHandle]]) : undefined,
+      );
+    const text = plainText(inc.rawText);
     if (!hasContent(text, inc.files)) return;
 
     let audience: ActorAssertion[] = [actor];
@@ -248,7 +237,7 @@ export function createTurnHandler(deps: {
     let channelInfo: ChannelMeta | undefined;
     let channelObservedAt: number | undefined;
     let slackIdsByPrincipal: Map<string, string> | undefined;
-    let conversationKind: SlackConversationKind = inc.kind;
+    let conversationKind: ConversationKind = inc.kind;
     let allowedTs: Set<string> = new Set();
 
     if (inc.kind === "dm") {
@@ -346,7 +335,6 @@ export function createTurnHandler(deps: {
     const pickAckEmoji = (): Promise<string | undefined> =>
       ackEmoji.requestAckEmoji(text, ackEmoji.ackPickCandidates(client), { channel: inc.channel, ts: inc.ts });
     const taskAcks = !inc.unprompted && !actor.isBot && inc.kind === "dm" ? core.taskAcknowledgements : undefined;
-    const continuePrivate = deps.externalAccess && inc.kind === "channel" ? deps.continuePrivate : undefined;
 
     const prepare = async (): Promise<SurfaceTurnBody | undefined> => {
       if (inc.message) {
@@ -400,7 +388,9 @@ export function createTurnHandler(deps: {
         nameById = serialized.view.nameById;
       }
 
-      const ownFiles = [...inc.files, ...threadFiles].map((f) =>
+      const unfurled = await content;
+      const turnText = unfurled ? plainText(unfurled.text) : text;
+      const ownFiles = [...(unfurled?.files ?? inc.files), ...threadFiles].map((f) =>
         f.user || !inc.userId ? f : { ...f, user: inc.userId },
       );
       const { attachments, issues } = await stageSlackFiles(client, ownFiles, {
@@ -411,13 +401,14 @@ export function createTurnHandler(deps: {
         directory,
       });
 
-      if (inc.unprompted && !text.trim() && attachments.length === 0) return;
+      if (inc.unprompted && !turnText.trim() && attachments.length === 0) return;
 
       const turn: SurfaceTurnBody = {
         actor,
         ...(inc.userId
           ? {
               surfaceOrigin: slackSurfaceOrigin({
+                outboxOnly: true,
                 accountId: deps.accountId ?? "default",
                 teamId: ids.ownTeamId,
                 userId: inc.userId,
@@ -444,7 +435,7 @@ export function createTurnHandler(deps: {
           const candidates = deliveryCandidatesFor(conversationKind, inc.channel, replyThreadTs, channelName);
           return candidates ? { deliveryCandidates: candidates } : {};
         })(),
-        text: resolveMentions(text, nameById),
+        text: resolveMentions(turnText, nameById),
         gatewayContext,
         ...(deps.personaId ? { personaId: deps.personaId } : {}),
         ...(actor.isBot ? { botActor: true } : {}),
@@ -489,15 +480,6 @@ export function createTurnHandler(deps: {
                     .move(client, runId, inc.channel, inc.ts, first ? pickAckEmoji : undefined)
                     .catch(swallowAs("slack: task ack move", undefined)),
                 finish: (runId) => taskAcks.finish(client, runId),
-              },
-            }
-          : {}),
-        ...(continuePrivate
-          ? {
-              handOff: async (runId, reply) => {
-                const task = extractPrivateContinuation(reply).task;
-                if (task) await continuePrivate(runId, task);
-                return !!task;
               },
             }
           : {}),

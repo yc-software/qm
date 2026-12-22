@@ -1,4 +1,5 @@
 import { toolSummary, TRUNCATED_MARK, type McpToolDescriptor } from "../mcp/mcp-tool-service.ts";
+import { CHARS_PER_TOKEN } from "../util/tokens.ts";
 
 const SEARCH_LIMIT = 5;
 
@@ -70,7 +71,6 @@ export function searchMcpTools(tools: readonly McpToolDescriptor[], query: strin
 }
 
 const LINE_DESCRIPTION_CHARS = 120;
-const CHARS_PER_TOKEN = 4;
 export const CONNECTORS_TOKENS = 2_000;
 
 function summary(tool: McpToolDescriptor): string {
@@ -155,6 +155,11 @@ export function connectorToolsNote(tools: readonly McpToolDescriptor[]): string 
       ...s.listings.filter((listing) => s.shown.has(listing)).map((listing) => listing.line),
     ]),
   ].join("\n");
+}
+
+export function connectorApprovalsNote(tools: readonly McpToolDescriptor[]): string {
+  if (!tools.some((tool) => tool.needsApproval || tool.catalog)) return "";
+  return "When several independent connector calls need the person's approval, send them together as parallel tool calls in one message, and give each the same `purpose`: one question asking for the whole set.";
 }
 
 export function connectorInstructionsNote(tools: readonly McpToolDescriptor[]): string {

@@ -3,7 +3,8 @@ import { GENERIC_FAILURE_CLAUSE } from "../../plugins/chassis/src/failure-copy.t
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { NonRetryableTurnError } from "../core/turn-error.ts";
 import type { TurnRuntimePurpose } from "../resolution/config-store.ts";
-import { resolveRuntimeChoice } from "../agent/runtime-choice.ts";
+import { usesModelPicker } from "../core/turn-options.ts";
+import { resolveRuntimeChoice, storedChoice } from "../agent/runtime-choice.ts";
 import { resolveIndividualAuthRouting } from "../core/individual-auth-routing.ts";
 import { gatewayModelCatalog } from "../model/gateway-models.ts";
 import type { AppDeps } from "./app-types.ts";
@@ -108,14 +109,6 @@ export async function userRuntimeConfigBody(ctx: { deps: RuntimeDeps }, scope: S
 function effectiveChoice(choice: RuntimeChoice): RuntimeChoice {
   const effortLevel = supportedEffortLevel(choice.modelId, choice.effortLevel ?? "auto") ?? "auto";
   return { ...storedChoice(choice), ...(choice.effortLevel ? { effortLevel } : {}) };
-}
-
-function storedChoice(stored: RuntimeChoice): RuntimeChoice {
-  return {
-    modelId: stored.modelId,
-    ...(stored.effortLevel ? { effortLevel: stored.effortLevel } : {}),
-    ...(typeof stored.fastMode === "boolean" ? { fastMode: stored.fastMode } : {}),
-  };
 }
 
 export async function runtimeConfigBody(
@@ -305,7 +298,7 @@ export async function turnModelRefusal(
     const error = await requestedRuntimeError({ deps }, scope, requested, purpose);
     if (error) return error;
   }
-  if (req.surface !== "web") return null;
+  if (!usesModelPicker(req)) return null;
   if (individualAuth) {
     if (!req.model) return null;
     const available = await userRuntimeConfigBody({ deps }, scope, actorId);

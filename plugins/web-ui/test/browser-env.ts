@@ -46,7 +46,9 @@ export async function browserEnv(
     HTMLElement: win.HTMLElement,
     HTMLAnchorElement: win.HTMLAnchorElement,
     HTMLDetailsElement: win.HTMLDetailsElement,
+    HTMLInputElement: win.HTMLInputElement,
     HTMLTextAreaElement: win.HTMLTextAreaElement,
+    HTMLButtonElement: win.HTMLButtonElement,
     Element: win.Element,
     Node: win.Node,
     Event: win.Event,
@@ -89,11 +91,11 @@ export async function browserEnv(
   }
   const restore = () => {
     for (const id of timers) clearTimeout(id);
+    dom.window.close();
     for (const [key, descriptor] of descriptors) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
       else Reflect.deleteProperty(globalThis, key);
     }
-    dom.window.close();
   };
   let vite: TestViteServer;
   try {

@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CONFIG_FILENAME, loadConfigAt } from "../src/config.ts";
 import { dockerUp } from "../src/backends/docker.ts";
+import { captureOutputAsync } from "./console-capture.ts";
+import { withEnv } from "./deployment-layer-fixture.ts";
 
 const ENV = [
   "PUBLIC_API_URL=http://qm-acme-core:8080",
@@ -45,10 +47,6 @@ process.exit(0);
 
 async function up(logs: string, publicUrl = "http://localhost:8082"): Promise<{ calls: string[][]; error?: unknown }> {
   const dir = mkdtempSync(join(tmpdir(), "qm-docker-front-door-"));
-  const priorPath = process.env.PATH;
-  const priorDb = process.env.DATABASE_URL;
-  const log = console.log;
-  const warn = console.warn;
   try {
     writeFileSync(
       join(dir, CONFIG_FILENAME),
@@ -64,27 +62,20 @@ async function up(logs: string, publicUrl = "http://localhost:8082"): Promise<{ 
     );
     writeFileSync(join(dir, ".env"), ENV);
     const argvLog = fakeDocker(dir, logs);
-    process.env.PATH = `${dir}:${priorPath}`;
-    process.env.DATABASE_URL = "postgres://external/db";
-    console.log = () => {};
-    console.warn = () => {};
     let error: unknown;
-    try {
-      await dockerUp(loadConfigAt(join(dir, CONFIG_FILENAME)).config, dir, {});
-    } catch (caught) {
-      error = caught;
-    }
+    await withEnv({ PATH: `${dir}:${process.env.PATH}`, DATABASE_URL: "postgres://external/db" }, () =>
+      captureOutputAsync(() =>
+        dockerUp(loadConfigAt(join(dir, CONFIG_FILENAME)).config, dir, {}).catch((caught: unknown) => {
+          error = caught;
+        }),
+      ),
+    );
     const calls = readFileSync(argvLog, "utf8")
       .split("\n")
       .filter(Boolean)
       .map((line) => JSON.parse(line) as string[]);
     return { calls, ...(error === undefined ? {} : { error }) };
   } finally {
-    console.log = log;
-    console.warn = warn;
-    process.env.PATH = priorPath;
-    if (priorDb === undefined) delete process.env.DATABASE_URL;
-    else process.env.DATABASE_URL = priorDb;
     rmSync(dir, { recursive: true, force: true });
   }
 }

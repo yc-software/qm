@@ -1,12 +1,16 @@
-import { cardClass, choiceGroup, settingStatus, saveFooter, textField, toggleField } from "./setting-controls.ts";
+import { reviewChange, savedSection, settingStatus, textField, toggleField } from "./setting-controls.ts";
+import { settingsChoice, settingsSection } from "../settings-layout.ts";
+import { switchTrack } from "../switch.ts";
+import { icon } from "../icons.ts";
+import { Check } from "lucide";
 import { badge, skeletonCards } from "./shared.ts";
 import { html, nothing, render } from "lit";
 import type { AdminPage } from "./sections.ts";
 import { putSetting } from "./setting-state.ts";
-import { reviewChange } from "./setting-controls.ts";
 import { classMap } from "lit/directives/class-map.js";
 import { slackMark } from "../slack-mark.ts";
 import { connectorLogo } from "../connector-logo.ts";
+import { connectorName } from "../keychain-state.ts";
 import { repeat } from "lit/directives/repeat.js";
 import {
   states,
@@ -14,7 +18,6 @@ import {
   installation,
   emoji,
   context,
-  connectorName,
   loadScope,
   type SlackSetting,
 } from "./integrations-state.ts";
@@ -37,8 +40,10 @@ export async function mount(next: AdminPage) {
     if (next.current()) loading = false;
     return draw();
   }
-  void installation.load();
-  const r = await next.api("GET", "/api/scopes/" + encodeURIComponent(next.orgScope) + "?view=slack-settings");
+  const [r] = await Promise.all([
+    next.api("GET", "/api/scopes/" + encodeURIComponent(next.orgScope) + "?view=slack-settings"),
+    installation.load(),
+  ]);
   if (!next.current()) return;
   loading = false;
   if (!r.ok) failure = r.status === 403 ? "You don't administer this scope." : r.data?.message || "Failed to load.";
@@ -78,144 +83,132 @@ function template() {
     return page.view === "connectors"
       ? html`<div id="view-connectors">${skeletonCards("Loading connectors…")}</div>`
       : html`<div id="view-governance">${skeletonCards("Loading Slack settings…", 4)}</div>`;
+  const problem = failure || (installation.data.configured === undefined ? installation.message : "");
   return page.view === "connectors"
     ? html`<div id="view-connectors">${connectorsCard()}${builtIns()}</div>`
     : html`<div id="view-governance">
-        <div class="governance-content">
-          ${failure ? html`<p class="hint" role="status">${failure}</p>` : nothing}${installationCard()}${externalCard()}${pinCard()}${ackCard()}
+        <div class="settings-sections">
+          ${problem ? html`<p class="hint" role="status">${problem}</p>` : nothing}${slackSections()}
         </div>
       </div>`;
 }
 
-function externalCard() {
-  const s = states.get("external-slack-participants")!;
-  return html`<section class=${cardClass(s, "sv-slack-settings", { "setting-row": true })} id="card-external-slack">
-    <div class="head">
-      <h2>External Slack audience</h2>
-      <p>
-        Org-wide, default off. When on, internal members may chat with the agent in Slack rooms whose audience includes
-        an external user (Connect member or guest). Its replies, and anything it reads there, are visible to those
-        externals. Externals themselves still can't interact.
-      </p>
-    </div>
-    <div class="body">
-      <input
-        type="checkbox"
-        id="external-slack-participants"
-        .checked=${!!s.draft.on}
-        @change=${(e: Event) => s.change({ on: (e.target as HTMLInputElement).checked })}
-        hidden
-      />
-      ${choiceGroup(
-        {
-          name: "external-slack-choice",
-          value: ({ true: "on", false: "off" } as Record<string, string>)[String(s.draft.on)] || "",
-          checkboxFor: "external-slack-participants",
-          onChange: (event: Event) => s.change({ on: (event.target as HTMLInputElement).value === "on" }),
-        },
-        [
-          ["off", "Internal only", "Default. The agent stays silent in Slack rooms that include an external user."],
-          [
-            "on",
-            "Allow mixed rooms",
-            "Internal members can use the agent where externals are present. Externals still cannot interact.",
-          ],
-        ],
-      )}
-    </div>
-    ${saveFooter(s, "Apply", !s.available)}
-  </section>`;
+function slackSections() {
+  const { configured } = installation.data;
+  if (configured === undefined) return nothing;
+  return configured ? [workspaceSection(), audienceSection(), appearanceSection()] : connectSection();
 }
-function pinCard() {
-  const s = states.get("channel-header-pin-default")!;
-  return html`<section
-    class=${cardClass(s, "sv-slack-settings", { "setting-row": true })}
-    id="card-channel-header-pin-default"
-  >
-    <div class="head">
-      <h2>Pinned channel message</h2>
-      <p>
+
+function audienceSection() {
+  const s = states.get("external-slack-participants")!;
+  return savedSection(
+    "Audience",
+    "audience",
+    "Whether the agent answers in Slack rooms that include people from outside the organization.",
+    [s],
+    { [s.key]: "External Slack audience" },
+    html`<div class="settings-row">
+      <div class="settings-row-copy">
+        <div class="settings-row-title">External Slack audience</div>
+        <div class="settings-row-note">
+          Org-wide, default off. When on, internal members may chat with the agent in Slack rooms whose audience
+          includes an external user (Connect member or guest). Its replies, and anything it reads there, are visible to
+          those externals. Externals themselves still can't interact.
+        </div>
+      </div>
+      ${settingsChoice(
+        "External Slack audience",
+        [
+          { value: false, label: "Internal only" },
+          { value: true, label: "Allow mixed rooms" },
+        ],
+        !!s.draft.on,
+        (on) => s.change({ on }),
+      )}
+    </div>`,
+  );
+}
+function appearanceSection() {
+  const pin = states.get("channel-header-pin-default")!,
+    ack = states.get("ack-emoji")!;
+  return savedSection(
+    "How QM shows up",
+    "how-qm-shows-up",
+    "What the bot posts and reacts with in Slack.",
+    [pin, ack],
+    { [pin.key]: "Pinned channel message", [ack.key]: "Acknowledgment emoji" },
+    html`${pin.available ? pinRow(pin) : nothing}${ack.available ? ackRow(ack) : nothing}`,
+  );
+}
+function pinRow(s: SlackSetting) {
+  return html`<div class="settings-row">
+    <div class="settings-row-copy">
+      <div class="settings-row-title">Pinned channel message</div>
+      <div class="settings-row-note">
         When QM joins an internal Slack channel, it can post and pin a message showing the active model and a link to
         that channel’s settings. Turn this off to remove QM’s pinned message from channels using this default.
         Individual channels can override it on their settings page.
-      </p>
-    </div>
-    <div class="body">
-      <label class="setting-toggle">
-        <input
-          type="checkbox"
-          id="channel-header-pin-default"
-          .checked=${!!s.draft.on}
-          @change=${(e: Event) => s.change({ on: (e.target as HTMLInputElement).checked })}
-        />
-        <span class="setting-switch" aria-hidden="true"></span>
-        <span class="setting-copy"
-          ><strong>Post and pin this message by default</strong
-          ><small
-            >Applies to channels without an explicit choice; flipping this updates existing channels within a
-            moment.</small
-          ></span
-        >
-      </label>
-      <figure class="slack-message-example">
-        <figcaption>Example · pinned in #product</figcaption>
-        <div class="slack-example-message">
-          <span class="slack-example-avatar" aria-hidden="true">Q</span>
-          <div>
-            <strong>QM</strong> <span class="muted">APP</span>
-            <p>Using Sonnet here. <span class="slack-example-link">More settings</span></p>
-          </div>
-        </div>
-        <p class="hint">
-          “More settings” opens this channel’s settings page. The model name follows the channel’s selected model.
-        </p>
-      </figure>
-    </div>
-    ${saveFooter(s, "Apply", !s.available)}
-  </section>`;
-}
-function ackCard() {
-  const s = states.get("ack-emoji")!;
-  return html`<section class=${cardClass(s, "sv-slack-settings")} id="card-ack-emoji">
-    <div class="head">
-      <h2>Acknowledgment emoji</h2>
-      <p>
-        The emoji the bot may react with to acknowledge a Slack message, org-wide. Add names from the workspace's emoji
-        (custom and standard). Remove every chip to restore the built-in rotation.
-      </p>
-    </div>
-    <div class="body">
-      <div id="ack-emoji-chips" style="display: flex; flex-wrap: wrap; gap: 6px; align-items: center">
-        ${emojiChips(s)}<span style="position: relative; display: inline-block">
-          <button
-            type="button"
-            id="ack-emoji-open"
-            @click=${() => toggleEmoji(s)}
-            class="btn ghost"
-            aria-haspopup="true"
-          >
-            + Add emoji
-          </button>
-          <div class=${classMap({ "emoji-picker": true, hidden: !emoji.open })} id="ack-emoji-picker">
-            <input
-              type="text"
-              id="ack-emoji-search"
-              .value=${emoji.query}
-              @input=${(e: Event) => {
-                emoji.query = (e.target as HTMLInputElement).value;
-                s.render();
-              }}
-              @keydown=${(e: KeyboardEvent) => emojiKey(e, s)}
-              placeholder="Search emoji"
-              autocomplete="off"
-            />
-            <div class="emoji-picker-scroll" id="ack-emoji-results">${emojiResults(s)}</div>
-          </div>
-        </span>
       </div>
     </div>
-    ${saveFooter(s, "Save", !s.available)}
-  </section>`;
+    <label class="setting-toggle"
+      ><input
+        type="checkbox"
+        role="switch"
+        id="channel-header-pin-default"
+        aria-label="Post and pin this message by default"
+        .checked=${!!s.draft.on}
+        @change=${(e: Event) => s.change({ on: (e.target as HTMLInputElement).checked })}
+      />${switchTrack(!!s.draft.on)}</label
+    >
+    <figure class="slack-message-example">
+      <figcaption>Example · pinned in #product</figcaption>
+      <div class="slack-example-message">
+        <span class="slack-example-avatar" aria-hidden="true">Q</span>
+        <div>
+          <strong>QM</strong> <span class="muted">APP</span>
+          <p>Using Sonnet here. <span class="slack-example-link">More settings</span></p>
+        </div>
+      </div>
+      <p class="hint">
+        “More settings” opens this channel’s settings page. The model name follows the channel’s selected model.
+      </p>
+    </figure>
+  </div>`;
+}
+function ackRow(s: SlackSetting) {
+  return html`<div class="settings-row">
+    <div class="settings-row-copy">
+      <div class="settings-row-title">Acknowledgment emoji</div>
+      <div class="settings-row-note">
+        The emoji the bot may react with to acknowledge a Slack message, org-wide. Add names from the workspace's emoji
+        (custom and standard). Remove every chip to restore the built-in rotation.
+      </div>
+    </div>
+    <div id="ack-emoji-chips" class="ack-emoji-control">
+      ${s.draft.names?.length ? emojiChips(s) : html`<span class="muted">Built-in rotation</span>`}<span
+        class="ack-emoji-add"
+      >
+        <button type="button" id="ack-emoji-open" @click=${() => toggleEmoji(s)} class="btn ghost" aria-haspopup="true">
+          + Add emoji
+        </button>
+        <div class=${classMap({ "emoji-picker": true, hidden: !emoji.open })} id="ack-emoji-picker">
+          <input
+            type="text"
+            id="ack-emoji-search"
+            .value=${emoji.query}
+            @input=${(e: Event) => {
+              emoji.query = (e.target as HTMLInputElement).value;
+              s.render();
+            }}
+            @keydown=${(e: KeyboardEvent) => emojiKey(e, s)}
+            placeholder="Search emoji"
+            autocomplete="off"
+          />
+          <div class="emoji-picker-scroll" id="ack-emoji-results">${emojiResults(s)}</div>
+        </div>
+      </span>
+    </div>
+  </div>`;
 }
 function connectorsCard() {
   const s = connectors;
@@ -285,123 +278,162 @@ function connectorsCard() {
     </div>
   </section>`;
 }
-function installationCard() {
+function workspaceSection() {
   const s = installation,
     d = s.data;
-  return html`<section class="card sv-slack-settings" id="card-slack-installation">
-    <div class="head">
-      <h2>Workspace</h2>
-    </div>
-    <div class="body">
-      <div class="slack-connection">
-        <div class="slack-connection-info">
-          <h3 id="slack-installation-state">${installationTitle(d)}</h3>
-          <p class="hint" id="slack-installation-description">${installationDescription(d)}</p>
+  return settingsSection(
+    "Workspace",
+    html`<div class="settings-card" id="card-slack-installation">
+        <div class="settings-row">
+          <div class="settings-row-copy">
+            <div class="settings-row-title slack-workspace-name">
+              <span id="slack-installation-state">${installationTitle(d)}</span
+              >${s.connected ? badge(html`${icon(Check, 12)}Connected`, "ok slack-connected-badge") : nothing}
+            </div>
+            <div class="settings-row-note" id="slack-installation-description">${installationDescription(d)}</div>
+          </div>
+          <div class="slack-connection-actions">
+            ${
+              d.installAvailable
+                ? html`<button
+                    class="btn"
+                    id="slack-installation-start"
+                    ?disabled=${!!s.busy || d.source === "admin"}
+                    title=${d.source === "admin" ? "Remove your current connection before switching to the hosted app." : ""}
+                    @click=${() => s.start()}
+                  >
+                    ${slackMark(20)}<span>Re-add to Slack</span>
+                  </button>`
+                : nothing
+            }
+            <button class="btn danger" id="slack-installation-delete" ?disabled=${!!s.busy} @click=${() => s.remove()}>
+              Disconnect
+            </button>
+          </div>
         </div>
-        <div class="slack-connection-actions">
-          <button
-            class=${d.installAvailable ? "btn" : "btn hidden"}
-            id="slack-installation-start"
-            ?disabled=${!!s.busy || (d.configured && d.source === "admin")}
-            title=${d.configured && d.source === "admin" ? "Remove your current connection before switching to the hosted app." : ""}
-            @click=${() => s.start()}
-          >
-            ${slackMark(20)}
-            <span id="slack-installation-start-label">${d.configured ? "Re-add to Slack" : "Add to Slack"}</span>
-          </button>
-          <button
-            class=${classMap({ btn: true, danger: true, hidden: !d.configured })}
-            id="slack-installation-delete"
-            ?disabled=${!d.configured || !!s.busy}
-            @click=${() => s.remove()}
-          >
-            Disconnect
-          </button>
-        </div>
+        ${ownAppGuide(
+          d.source === "service" ? "Use your own Slack app" : "Replace this Slack app",
+          html`<p class="slack-own-app-note">
+              Replacing a connected app changes the bot identity. Invite the new bot to your channels and start a new DM
+              with it. The old app stays installed until a workspace admin removes
+              it.${
+                d.installAvailable && d.source !== "service"
+                  ? " To switch back to the QM app, disconnect here first, then choose Connect Slack."
+                  : ""
+              }
+            </p>
+            ${ownAppSteps()}`,
+        )}
       </div>
-      <details
-        id="slack-own-app-guide"
-        .open=${s.guide}
-        @toggle=${(e: Event) => {
-          s.guide = (e.target as HTMLDetailsElement).open;
-        }}
+      ${installationStatus()}`,
+    { id: "workspace", card: false, note: "Where QM’s bot lives." },
+  );
+}
+function connectSection() {
+  const s = installation,
+    d = s.data;
+  return html`<section class="settings-section" id="workspace">
+    <div class="settings-card slack-connect" id="card-slack-installation">
+      <div class="slack-connect-hero">
+        ${slackMark(40)}
+        <div class="slack-connect-copy">
+          <h3 id="slack-installation-state">${installationTitle(d)}</h3>
+          <p id="slack-installation-description">${installationDescription(d)}</p>
+        </div>
+        ${
+          d.installAvailable
+            ? html`<button
+                class="btn primary slack-connect-btn"
+                id="slack-installation-start"
+                ?disabled=${!!s.busy}
+                @click=${() => s.start()}
+              >
+                ${slackMark(18)}Connect Slack
+              </button>`
+            : nothing
+        }
+      </div>
+      ${d.installAvailable ? ownAppGuide("Use your own Slack app instead", ownAppSteps()) : ownAppSteps()}
+    </div>
+    ${installationStatus()}
+  </section>`;
+}
+function ownAppGuide(label: string, body: unknown) {
+  return html`<details
+    class="slack-own-app"
+    id="slack-own-app-guide"
+    .open=${installation.guide}
+    @toggle=${(e: Event) => {
+      installation.guide = (e.target as HTMLDetailsElement).open;
+    }}
+  >
+    <summary>
+      <span id="slack-own-app-label">${label}</span><span class="slack-guide-arrow" aria-hidden="true">›</span>
+    </summary>
+    ${body}
+  </details>`;
+}
+function ownAppSteps() {
+  const s = installation,
+    d = s.data,
+    ready = !!(s.botToken.trim() && s.appToken.trim());
+  return html`<ol class="slack-steps">
+    <li>
+      ${step(
+        "Create the app from QM’s manifest",
+        html`Choose your company workspace, review the permissions and click <strong>Create</strong>. The manifest sets
+          up the bot, message events, buttons and Socket Mode.`,
+      )}
+      <a
+        class="btn"
+        id="slack-installation-create"
+        href=${d.createUrl || "https://api.slack.com/apps?new_app=1"}
+        target="_blank"
+        rel="noopener noreferrer"
+        >Create Slack app ↗</a
       >
-        <summary>
-          <span id="slack-own-app-label">${d.installAvailable ? "Use your own Slack app" : "Set up Slack"}</span>
-          <span class="slack-guide-arrow" aria-hidden="true">›</span>
-        </summary>
-        <p>
-          Give your bot its own name and identity. Start with our preconfigured manifest, then connect your app below.
-        </p>
-        <ol>
-          <li>
-            <a
-              id="slack-installation-create"
-              href=${d.createUrl || "https://api.slack.com/apps?new_app=1"}
-              target="_blank"
-              rel="noopener noreferrer"
-              >Create your preconfigured Slack app ↗</a
-            >. Choose your company workspace, review the permissions, and click <strong>Create</strong>. The manifest
-            sets up the bot, message events, buttons, and Socket Mode for you.
-          </li>
-          <li>
-            In <strong>OAuth &amp; Permissions</strong>, click <strong>Install to Workspace</strong> and approve access.
-            Copy the <strong>Bot User OAuth Token</strong> starting with <code>xoxb-</code>.
-          </li>
-          <li>
-            In <strong>Basic Information → App-Level Tokens</strong>, click <strong>Generate Token and Scopes</strong>.
-            Name it <strong>QM connection</strong>, add <code>connections:write</code>, and generate it. Copy the token
-            starting with <code>xapp-</code>.
-          </li>
-          <li>
-            Paste both tokens below and click <strong>Validate and connect</strong>. Keep this page open while you work
-            in Slack. Tokens must come from the same app.
-          </li>
-          <li>
-            Invite your new bot to a channel, mention it, then send it a DM to check both surfaces. It only sees
-            conversations it can access; older history may be incomplete.
-          </li>
-        </ol>
-        <p class="hint">
-          Replacing a connected app changes the bot identity. Invite the new bot to your channels and start a new DM
-          with it. The old app stays installed until a workspace admin removes it.
-          <span id="slack-hosted-switch" class=${d.installAvailable ? "" : "hidden"}
-            >To switch back to the QM app, disconnect here first, then choose Add to Slack.</span
-          >
-        </p>
-        <button
-          class="btn"
-          type="button"
-          id="slack-enter-tokens"
-          @click=${() => {
-            s.editor = true;
-            s.render();
-            document.getElementById("slack-bot-token")?.focus();
-            document.getElementById("card-slack-installation")?.scrollIntoView({ behavior: "smooth", block: "start" });
-          }}
-        >
-          I have both tokens
-        </button>
-        <div class=${s.editor ? "" : "hidden"} id="slack-token-editor">
+    </li>
+    <li>
+      ${step(
+        "Install it to your workspace",
+        html`In <strong>OAuth &amp; Permissions</strong>, click <strong>Install to Workspace</strong> and approve
+          access. Copy the <strong>Bot User OAuth Token</strong>, which starts with <code>xoxb-</code>.`,
+      )}
+    </li>
+    <li>
+      ${step(
+        "Make an app-level token",
+        html`In <strong>Basic Information → App-Level Tokens</strong>, click <strong>Generate Token and Scopes</strong>.
+          Name it <strong>QM connection</strong>, add <code>connections:write</code> and copy the token, which starts
+          with <code>xapp-</code>.`,
+      )}
+    </li>
+    <li>
+      ${step(
+        "Paste both tokens",
+        "They must come from the same app. QM checks them before it connects.",
+        html`<div class="slack-token-fields">
           ${tokenField(s, "botToken", "Bot User OAuth Token", "slack-bot-token", "xoxb-…")}
           ${tokenField(s, "appToken", "App-Level Token", "slack-app-token", "xapp-…")}
-          <p class="field-hint">
-            Use an app-level token with <code>connections:write</code>. Saving activates or reloads the Slack surface
-            within a few seconds.
-          </p>
-          <button
-            class=${classMap({ btn: true, primary: true, hidden: !s.editor })}
-            id="slack-installation-save"
-            ?disabled=${!!s.busy}
-            @click=${() => s.save()}
-          >
-            Validate and connect
-          </button>
-        </div>
-      </details>
-      <span class=${"status " + s.tone} role="status" id="st-slack-installation">${s.message}</span>
-    </div>
-  </section>`;
+        </div>`,
+      )}
+      <button class="btn primary" id="slack-installation-save" ?disabled=${!ready || !!s.busy} @click=${() => s.save()}>
+        Validate and connect
+      </button>
+    </li>
+  </ol>`;
+}
+function step(title: string, note: unknown, extra: unknown = nothing) {
+  return html`<div class="slack-step-copy">
+    <div class="settings-row-title">${title}</div>
+    <div class="settings-row-note">${note}</div>
+    ${extra}
+  </div>`;
+}
+function installationStatus() {
+  return html`<span class=${"status " + installation.tone} role="status" id="st-slack-installation"
+    >${installation.message}</span
+  >`;
 }
 function tokenField(
   s: typeof installation,
@@ -413,6 +445,7 @@ function tokenField(
   const set = (value: string) => {
     s[key] = value;
     s.revision++;
+    s.render();
   };
   return textField(label, 12, id, s[key], set, { type: "password", auto: "off", placeholder });
 }
@@ -485,10 +518,6 @@ function builtIns() {
     </div>
   </section>`;
 }
-function emojiChanged(s: SlackSetting, names: string[]) {
-  s.change({ names });
-  if (s.available && !s.saving) void s.save();
-}
 function emojiChips(s: SlackSetting) {
   return repeat(
     s.draft.names || [],
@@ -504,11 +533,7 @@ function emojiChips(s: SlackSetting) {
           type="button"
           aria-label=${"Remove " + name}
           style="border:0;background:none;cursor:pointer;padding:0;font-size:14px;line-height:1"
-          @click=${() =>
-            emojiChanged(
-              s,
-              s.draft.names.filter((v: string) => v !== name),
-            )}
+          @click=${() => s.change({ names: s.draft.names.filter((v: string) => v !== name) })}
         >
           ×
         </button></span
@@ -548,7 +573,7 @@ function emojiResults(s: SlackSetting) {
                 aria-label=${name}
                 @click=${() => {
                   emoji.open = false;
-                  emojiChanged(s, [...s.draft.names, name]);
+                  s.change({ names: [...s.draft.names, name] });
                 }}
               >
                 ${emoji.catalog[name] ? html`<img src=${emoji.catalog[name]} alt=${name} loading="lazy" />` : glyph}
@@ -583,11 +608,11 @@ document.addEventListener("mousedown", (event) => {
 
 function installationTitle(data: Record<string, any>) {
   if (data.configured) return data.teamName || data.teamId || "Slack workspace";
-  return data.source === "invalid_environment" ? "Finish connecting your app" : "Connect your workspace";
+  return data.source === "invalid_environment" ? "Finish connecting your app" : "Connect Slack";
 }
 function installationDescription(data: Record<string, any>) {
   if (data.configured) return data.source === "service" ? "QM app" : "Custom app";
   return data.installAvailable
-    ? "Add the QM app or connect your own below."
-    : "Create a Slack app from our manifest, then connect it here.";
+    ? "Add QM to your workspace so people can mention it in channels and message it directly."
+    : "Create a Slack app from QM’s manifest and paste its two tokens. People can then mention QM in channels and message it directly.";
 }

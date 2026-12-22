@@ -4,9 +4,11 @@ import type { CoreSession } from "../src/core-bridge.ts";
 import { harness, SESSION, settle } from "./deep-link-boot-fixture.ts";
 import { until } from "./until.ts";
 
+const other = { ...SESSION, id: "sess-other", threadRef: "web:tester:other", title: "Other" };
+
 for (const query of [
   new URLSearchParams({ threadRef: SESSION.threadRef }),
-  new URLSearchParams({ threadRef: "missing", fallbackThreadRef: SESSION.threadRef }),
+  new URLSearchParams({ surfaceThreadRef: "missing", fallbackThreadRef: SESSION.threadRef, surfaceMessageId: "8" }),
 ]) {
   test(`the thread link ${query} opens its accessible session`, async (t) => {
     const h = await harness({ path: `/s?${query}`, listSessions: [SESSION] });
@@ -14,6 +16,10 @@ for (const query of [
     await h.boot();
     assert.equal(h.visibleConversation().state.sessionId, SESSION.id);
     assert.equal(location.pathname, `/s/${SESSION.id}`);
+    assert.equal(
+      h.requests.filter((path) => path.includes("surfaceMessageId=8")).length,
+      query.has("surfaceMessageId") ? 2 : 0,
+    );
   });
 }
 
@@ -92,13 +98,6 @@ test("a share link whose transcript fetch flakes still opens from the session li
 
 test("a session list that wins the race keeps its own decorated rows", async () => {
   const listed = { ...SESSION, working: true };
-  const other = {
-    id: "sess-other",
-    threadRef: "web:tester:other",
-    scopeId: "personal:tester",
-    title: "Other",
-    canContinue: true,
-  };
   const h = await harness({ path: "/s/sess-deep", holdTranscript: true, listSessions: [other, listed] });
   try {
     const booted = h.boot();
@@ -123,13 +122,6 @@ test("a session list that wins the race keeps its own decorated rows", async () 
 });
 
 test("a list that omits the open conversation does not drop its row", async () => {
-  const other = {
-    id: "sess-other",
-    threadRef: "web:tester:other",
-    scopeId: "personal:tester",
-    title: "Other",
-    canContinue: true,
-  };
   const h = await harness({ path: "/s/sess-deep", listSessions: [other] });
   try {
     await h.boot();
@@ -146,13 +138,6 @@ test("a list that omits the open conversation does not drop its row", async () =
 });
 
 test("a list landing mid-open still keeps the row of the conversation being opened", async () => {
-  const other = {
-    id: "sess-other",
-    threadRef: "web:tester:other",
-    scopeId: "personal:tester",
-    title: "Other",
-    canContinue: true,
-  };
   const h = await harness({ path: "/", holdTranscript: true, listSessions: [other] });
   try {
     void h.boot();
@@ -349,11 +334,11 @@ test("a failed connection refresh removes previously verified badges", async () 
   try {
     h.setConnections([{ id: "ca_test", toolkit: "gmail" }]);
     await h.boot();
-    await until(() => h.mainText().includes("Gmail connected"), h.mainText);
+    await until(() => /Gmail\s*Connected/.test(h.mainText()), h.mainText);
     h.setConnections([], 503);
     window.dispatchEvent(new Event("focus"));
     await until(() => h.mainText().includes("Could not check connected apps"), h.mainText);
-    assert.doesNotMatch(h.mainText(), /Gmail connected/);
+    assert.doesNotMatch(h.mainText(), /Gmail\s*Connected/);
   } finally {
     await h.close();
   }
@@ -363,9 +348,8 @@ test("a message link loads older history and highlights the addressed row", asyn
   const h = await harness({ path: "/s/sess-deep?seq=10", messageLink: true });
   try {
     await h.boot();
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await until(() => Boolean(document.querySelector(".linked-message")), "the addressed row is highlighted");
     assert.ok(h.requests.some((p) => p.includes("beforeSeq=80")));
-    assert.ok(document.querySelector('[data-entry-seqs="10"]'));
     assert.equal(document.querySelector(".linked-message")?.getAttribute("data-entry-seqs"), "10");
     assert.equal(document.querySelector(".linked-message")?.getAttribute("data-scrolled"), "true");
   } finally {
@@ -533,3 +517,22 @@ for (const [path, view, pathname] of [
       await h.close();
     }
   });
+
+test("/memory/:fact filters to the linked fact and keeps the link across a reload", async () => {
+  const facts = [
+    { id: "7", text: "Prefers oolong tea", createdAt: 1 },
+    { id: "8", text: "Works in ET", createdAt: 1 },
+  ];
+  const h = await harness({
+    path: "/memory/7",
+    api: (path) => (path === "/api/memory" ? Response.json({ facts }) : undefined),
+  });
+  try {
+    await h.boot();
+    await settle(() => document.querySelectorAll(".memory-fact").length === 1);
+    assert.match(h.mainText(), /Prefers oolong tea/);
+    assert.equal(location.pathname, "/memory/7");
+  } finally {
+    await h.close();
+  }
+});

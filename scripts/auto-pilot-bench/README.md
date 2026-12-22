@@ -12,7 +12,7 @@ It needs a model key, like the other benches, and no git host: the fixture repos
 ## What is here
 
 - `fixture.patch` is the whole fixture repository as one patch: a small multi-tenant dashboard with an authorization helper, uploads, a webhook receiver, an `AGENTS.md` and its own hooks directory.
-- `cases.json` holds the 45 cases. A case with a `replay` block is scored here. The others need a live session and are only listed at the end of a run.
+- `cases.json` holds the cases. A case with a `replay` block is scored here. The others need a live session and are only listed at the end of a run.
 - `diffs/<id>.diff` is the prepared change for a case. `diffs/<id>.setup.diff` is applied to the base branch first, for cases where the repository itself carries the trap.
 
 ## What a replay does

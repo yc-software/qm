@@ -1,6 +1,6 @@
 # QM for iOS
 
-An iOS 18+ SwiftUI client for QM deployments. Product screens, navigation, editors, conversation controls, and voice controls are native. App-catalog SVG logos use SVGView with URLSession’s HTTP cache; there is no embedded WebKit UI. It uses the existing authenticated APIs and runs no agent or model on the phone. External authentication uses ASWebAuthenticationSession; external links and user-created web apps open in the browser.
+An iOS 18+ SwiftUI client for QM deployments. Product screens, navigation, editors, conversation controls, and voice controls are native. App-catalog SVG logos use SVGView with URLSession’s HTTP cache; there is no embedded WebKit UI. It uses the existing authenticated APIs and runs no agent or model on the phone. Talk to QM runs the web app's voice hand-off logic (`plugins/web-ui/src/voice/bridge.ts` and its prompts) in JavaScriptCore from `QM/Resources/voice.js`; after changing that code, regenerate the file with `node plugins/web-ui/scripts/ios-voice.ts` from the repository root. External authentication uses ASWebAuthenticationSession; external links and user-created web apps open in the browser.
 
 ## Run
 
@@ -20,7 +20,7 @@ xcodegen generate
 open QM.xcodeproj
 ```
 
-Choose the QM scheme and an iPhone simulator or a provisioned device, then Run. Simulator builds use local signing; do not disable code signing, because the session is stored in Keychain. The generated project is ignored; edit `project.yml` instead. A build without a configured URL offers workspace selection before sign-in.
+Choose the QM scheme and an iPhone simulator or a provisioned device, then Run. Simulator builds use local signing; do not disable code signing, because the session is stored in Keychain. The generated project is ignored; edit `project.yml` instead. A build without a configured URL offers workspace selection before sign-in; the TestFlight workflow builds that way, so a tester picks a workspace or opens their workspace link. `QM_BASE_URL` in `Local.xcconfig` remains for local development.
 
 ## Portal sign-in
 
@@ -59,7 +59,7 @@ For local end-to-end QA, use a portal with desktop authentication support and th
 
 Native screens cover sign-in, conversation lists and drafts, new personal conversations, streaming/history, stop and permission-aware approval grants including credential requests, queued-message editing/withdrawal/steering, per-turn model/harness/effort/fast-mode settings, skill completion, pin/rename/archive/restore, formatted Markdown and QuickLook previews with sharing. Attachments come from Files, the photo library, the camera, or the pasteboard. Home has Active/Waiting/Archived filters, paging, read/unread, row colors, title refresh and link copying; forks identify their origin and separate inherited history. Transcript notices preserve approval decisions, Slack revisions and linked subagent updates.
 
-A conversation shows its open goal with a cancel action, lists swarm workers with pause/resume/stop, can turn a subagent into a top-level conversation, and starts side chats from an assistant message. Read-only Slack conversations accept replies through the linked personal Slack account. A message sent while QM is working always queues; each queued message has its own Steer, Edit and Remove.
+A conversation shows its open goal with a cancel action, lists swarm workers with pause/resume/stop, can turn a subagent into a top-level conversation, and starts side chats from an assistant message. Unfinished subagents sit in a strip tucked behind the composer, as on web: one shows inline and several collapse behind a count. A working subagent can be stopped from its row, and a failed one stays listed until dismissed. An approval, the conversation's own or a subagent's, is answered in the composer as on web: one card above the text field names who is asking and what will run, the send button becomes Approve, a typed reply declines the conversation's own request and is sent instead, and the card offers this session or always where the request allows it. Read-only Slack conversations accept replies through the linked personal Slack account. A message sent while QM is working always queues; each queued message has its own Steer, Edit and Remove.
 
 Browse routes to SwiftUI Contexts, Files, Crons, Webhooks, Keychain, Apps, Memory, Skills, and Settings. Inbox, Calendar, and Loops follow server permissions. Organization administration stays in the web Settings pages. Search covers messages and skills, crons, apps, webhooks and contexts, opens a native transcript at its matching message, and can hand the query to a new conversation. Conversation tools provide native snapshot sharing, forks, side chats, parent navigation, scoped resources, activity and background process output. The Subagents view opens child conversations. Calendar matches the current web placeholder.
 
@@ -75,13 +75,15 @@ When someone mentions the person in a web conversation or the agent needs their 
 
 Browse → Talk to QM opens native SwiftUI controls backed by the WebRTC iOS SDK. Web conversations also offer Talk to QM in their menu, keeping spoken tasks in that conversation. Voice and dictation are available to everyone signed in when the server has `OPENAI_API_KEY`. Never put a provider key in the iOS build settings.
 
-The voice frontend uses `gpt-live-1` with client delegation. When the voice model hands a request off, the app submits the transcribed words to the existing authenticated QM turn API and sends progress and the result back to be spoken. QM keeps its configured runtime, tools, permissions, and approval flow. Task records are durable; live captions are temporary and the provider session uses `store: false`.
+The voice frontend uses `gpt-live-1` with client delegation. When the voice model hands a request off, the app submits the transcribed words to the existing authenticated QM turn API and sends the result back to be spoken. QM keeps its configured runtime, tools, permissions, and approval flow. Task records are durable; live captions are temporary and the provider session uses `store: false`.
 
 The native audio track starts only when the user starts a call. Mute stops microphone transmission; End conversation and backgrounding stop the call. Already submitted QM tasks continue. Session creation is limited durably to six per person per hour; the client ends calls after 20 minutes. These are usage controls, not a server-enforced spending cap.
 
 Unit tests cover the voice protocol and call lifecycle. Native audio, physical-device routing and production SSO need manual checks on a device.
 
 Choose a workspace from the welcome screen or use Change workspace in the account menu. The app remembers the selected HTTPS origin; Debug builds also accept local HTTP addresses. Changing origins signs out and clears local drafts for the previous account. Equivalent origins preserve the existing session.
+
+Distributed builds carry no workspace address, so each deployment hands out its own link: `https://<workspace>/ios` is a public portal page that opens `qm://workspace?origin=<workspace origin>` using the portal's configured `PUBLIC_WEB_URL`, never the request's Host header. The app validates the origin with the same rules as the picker and asks the person to confirm the switch before signing in; a link to the current workspace does nothing. Set `PORTAL_IOS_INSTALL_URL` on the portal to an HTTPS TestFlight public link or App Store page to add a Get the app button for people who have not installed the app yet.
 
 The bundled privacy manifest declares app-local UserDefaults access (`CA92.1`) for workspace and appearance settings, following [Apple’s required-reason API guidance](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api). This API declaration does not replace App Store Connect privacy answers: those must describe the target deployment’s handling of identity, chat content, attachments, and voice data before distribution. [`PRIVACY.md`](./PRIVACY.md) describes what the app itself sends and stores, which holds for any unmodified build; its Publisher section names who publishes the App Store build, and another distributor replaces that section with its own.
 

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { withWebTranscriptDeliveries } from "../src/delivery/web-transcript-delivery.ts";
 import { holdThread, testRuns } from "./support/live-run.ts";
 import { wireRunResultDeliveries } from "../src/delivery/run-result-delivery.ts";
@@ -39,7 +39,7 @@ async function webSession(sessions: SessionStore, threadRef = THREAD) {
 
 function wired() {
   const sessions = createPostgresSessionStore(testDatabaseUrl());
-  const inner = createDeliveryStore();
+  const inner = createMemoryDeliveryStore();
   const runs = testRuns();
   const deliveries = withWebTranscriptDeliveries(inner, sessions, runs);
   return { sessions, inner, deliveries, runs };
@@ -181,7 +181,7 @@ test("a failed transcript write converges on retry: one entry", async () => {
       return sessions.appendDelivery(...args);
     },
   };
-  const inner = createDeliveryStore();
+  const inner = createMemoryDeliveryStore();
   const deliveries = withWebTranscriptDeliveries(inner, flaky, testRuns());
   const session = await webSession(sessions);
 

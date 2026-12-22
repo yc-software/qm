@@ -56,17 +56,10 @@ test("agent mail is screened separately, logged privately, and delivered once ac
 
 test("a peer task arrives mid-turn as handed-off work while other mail keeps the routine banner", async () => {
   const tc = fakeToolContext();
-  const mail = (id: string, text: string, peerDepth?: number) => ({
-    id,
-    senderId: "other",
-    recipientId: "here",
-    actor: { id: "U1", type: "internal" as const },
-    audience: [],
-    text,
-    createdAt: 1,
-    ...(peerDepth === undefined ? {} : { peerDepth }),
-  });
-  let pending = [mail("task", "please migrate the table", 1), mail("fyi", "build is green")];
+  let pending = [
+    childMail("please migrate the table", { id: "task", peerDepth: 1 }),
+    childMail("build is green", { id: "fyi" }),
+  ];
   tc.sessionSyscalls = {
     ...unusedSessionSyscalls(),
     receive: async () => pending,
@@ -475,8 +468,12 @@ test("sessions search forwards a bounded query and preserves source references a
   const tool = createAgentTools({ current: tc }, { surfaceName: "web" }).find((t) => t.name === "sessions")!;
   assert.match(textOut(await call(tool, { action: "search" })), /requires `query`/);
   assert.deepEqual(seen, []);
-  const output = JSON.parse(textOut(await call(tool, { action: "search", query: "memo", limit: 3 })));
+  const [message, partial] = textOut(await call(tool, { action: "search", query: "memo", limit: 3 })).split(
+    " Partial results: ",
+  );
   assert.deepEqual(seen, [{ query: "memo", limit: 3 }]);
+  assert.match(message!, /^\[error\] search failed in: conversations\. .*not evidence that nothing exists/);
+  const output = JSON.parse(partial!);
   assert.deepEqual(output.hits[0].metadata, { sessionId: "source", seq: 7 });
   assert.deepEqual(output.failedBackends, ["conversations"]);
 });

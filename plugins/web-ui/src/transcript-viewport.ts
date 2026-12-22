@@ -1,3 +1,5 @@
+import { messageEntrySeqs } from "./message-link.ts";
+
 const READING_BLOCKS = "qm-markdown :is(p, h1, h2, h3, h4, h5, h6, pre, li, table, blockquote)";
 
 interface ReadingAnchor {
@@ -170,22 +172,23 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
     const disclosure = target.closest("a, button")
       ? null
       : target.closest<HTMLElement>(":is(.thinking-row, .work-fold, .stopped-work, .tool-expandable) > summary");
-    if (disclosure && stack?.contains(disclosure) && scroller) {
-      cancelFollow();
-      anchor = {
-        element: disclosure,
-        text: "",
-        row: rowKey(disclosure),
-        offset: disclosure.getBoundingClientRect().top - viewportTop(),
-      };
-      return;
-    }
+    if (disclosure) return hold(disclosure);
     const toggle = target.closest<HTMLButtonElement>(".pin-toggle");
     if (!toggle || !prompt?.contains(toggle)) return;
     cancelFollow();
     expanded = !expanded;
     if (!expanded && content) content.scrollTop = 0;
     syncSticky();
+  }
+
+  function hold(element?: HTMLElement): void {
+    if (!scroller || !stack) return;
+    if (element && !stack.contains(element)) return;
+    cancelFollow();
+    lastTop = scroller.scrollTop;
+    if (element)
+      anchor = { element, text: "", row: rowKey(element), offset: element.getBoundingClientRect().top - viewportTop() };
+    else captureAnchor();
   }
 
   function distanceToBottom(): number {
@@ -375,7 +378,7 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
   }
 
   function earlierButton(): HTMLButtonElement | null {
-    return scroller?.querySelector<HTMLButtonElement>(".earlier-messages-btn:not(:disabled)") ?? null;
+    return scroller?.querySelector<HTMLButtonElement>(".earlier-messages-btn:not(:disabled, [data-manual])") ?? null;
   }
 
   function loadEarlier(): void {
@@ -575,5 +578,26 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
     if (scroller) sync(scroller);
   }
 
-  return { sync, refresh, follow, cancelFollow, beforeRender, afterRender, dispose };
+  let openingTurn: number | undefined;
+
+  function open(messages: readonly { role: string }[]): void {
+    const prompt = messages.findLast((message) => message.role === "user");
+    openingTurn = prompt && messageEntrySeqs(prompt)[0];
+  }
+
+  function start(messages: readonly { role: string }[]): number {
+    if (openingTurn === undefined) return 0;
+    return Math.max(
+      0,
+      messages.findLastIndex((m) => m.role === "user" && messageEntrySeqs(m)[0] === openingTurn),
+    );
+  }
+
+  function reveal(seq: number): boolean {
+    if (openingTurn === undefined || seq >= openingTurn) return false;
+    openingTurn = undefined;
+    return true;
+  }
+
+  return { open, start, reveal, sync, refresh, follow, cancelFollow, hold, beforeRender, afterRender, dispose };
 }

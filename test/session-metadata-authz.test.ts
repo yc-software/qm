@@ -1,3 +1,4 @@
+import { seedMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -36,14 +37,15 @@ test("getSessionForViewer withholds metadata from a non-participant (no session-
 
   const asCarol = await app.getSessionForViewer(sessionId, { actorId: "carol" });
   assert.equal(asCarol, null, "a non-participant cannot read the session row");
+  assert.deepEqual(await app.sessionTails("carol", [sessionId]), []);
+  assert.deepEqual(await app.sessionTails("alice", [sessionId]), [
+    { id: sessionId, preview: asAlice.items, hasEarlier: false },
+  ]);
 });
 
 test("the single-session read applies the shared-chat membership check the session list applies", async () => {
   const built = freshApp();
-  await built.app.upsertDirectory([
-    { principalId: "owner", displayName: "Owner", type: "internal" },
-    { principalId: "member", displayName: "Member", type: "internal" },
-  ]);
+  await seedMembers(built.app, [testMember("owner", "Owner"), testMember("member", "Member")]);
   await configureCommandRules(built.config);
   const chat = (await built.app.spawnSession("owner", { scopeId: personalScope("owner") }))!.session;
   assert.equal(
@@ -63,7 +65,7 @@ test("the single-session read applies the shared-chat membership check the sessi
   assert.ok(await built.sessions.getForParticipant(sessionId, "member"), "the member is a participant of the row");
   assert.ok(await built.app.getSessionForViewer(sessionId, asMember), "a shared-chat member reads the session");
   assert.ok(
-    (await built.app.listSessionApprovals(sessionId, "member")).length,
+    (await built.app.listSessionApprovals(testTenant, sessionId, "member")).length,
     "and reads the pending approval while membership stands",
   );
   assert.ok(
@@ -99,10 +101,7 @@ test("the single-session read applies the shared-chat membership check the sessi
 
 test("a dropped shared-chat member cannot discard or retitle a session they can no longer read", async () => {
   const built = freshApp();
-  await built.app.upsertDirectory([
-    { principalId: "owner", displayName: "Owner", type: "internal" },
-    { principalId: "member", displayName: "Member", type: "internal" },
-  ]);
+  await seedMembers(built.app, [testMember("owner", "Owner"), testMember("member", "Member")]);
   const spawned = await built.app.spawnSession("owner", { scopeId: personalScope("owner") });
   const sessionId = spawned!.session.id;
   assert.equal(

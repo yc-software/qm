@@ -52,7 +52,7 @@ test(
     try {
       const firstSweep = fixture.service.sweep();
       await readyWritten.promise;
-      assert.equal(await fixture.serviceOptions.lock.tryWithLock!(resourceLock, async () => true), null);
+      assert.equal(await fixture.serviceOptions.lock.tryWithLock(resourceLock, async () => true), null);
       await second.sweep();
       const delivered = (await fixture.store.get(fixture.root.id))!;
       const notification = delivered.messages[0]!.notifications[worker!.id]!;
@@ -62,7 +62,7 @@ test(
       assert.ok(await second.binding(testTenant, { ...run.request, runId: run.id }));
       context.mock.timers.tick(SWARM_LIMITS.reconcileMs + 1);
       await firstSweep;
-      assert.equal(await fixture.serviceOptions.lock.tryWithLock!(resourceLock, async () => true), null);
+      assert.equal(await fixture.serviceOptions.lock.tryWithLock(resourceLock, async () => true), null);
       acknowledgment.resolve();
       context.mock.timers.reset();
       await fixture.serviceOptions.lock.withLock(resourceLock, async () => undefined);
@@ -103,7 +103,7 @@ test("Postgres pending selection retains one live query across sweep timeouts", 
   const waiting = async (): Promise<number> => {
     const result = await observer.query<{ count: number }>(
       "SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE $1",
-      ["SELECT tenant_id::text AS tenant_id, id FROM claim_swarms_tenants(%"],
+      ['SELECT tenant_id::text AS tenant_id, id FROM "claim_swarms_tenants"(%'],
     );
     return result.rows[0]!.count;
   };

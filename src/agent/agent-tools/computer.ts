@@ -22,10 +22,12 @@ function fmtStatus(s: { state: "running" } | { state: "exited"; code: number }):
 
 export function computerTools(kit: ToolKit) {
   const { ref, opts, logResult, recordCall, recordResult, blockOnApproval } = kit;
-  const execTimeoutSec = Math.round((opts?.execTimeoutMs ?? CONFIG_DEFAULTS.execTimeoutDefaultSec * 1000) / 1000);
-  const execCeilingSec = Math.round((opts?.execTimeoutCeilingMs ?? CONFIG_DEFAULTS.execTimeoutMaxSec * 1000) / 1000);
-  const bgTtlSec = Math.round((opts?.backgroundJobTtlMs ?? CONFIG_DEFAULTS.backgroundJobTtlSec * 1000) / 1000);
-  const bgTtlMaxSec = Math.round((opts?.backgroundJobTtlMaxMs ?? CONFIG_DEFAULTS.backgroundJobTtlMaxSec * 1000) / 1000);
+  const scratchAvailable = ref.current?.scratchAvailable;
+  const sec = (ms: number | undefined, fallback: number) => (ms === undefined ? fallback : Math.round(ms / 1000));
+  const execTimeoutSec = sec(opts?.execTimeoutMs, CONFIG_DEFAULTS.execTimeoutDefaultSec);
+  const execCeilingSec = sec(opts?.execTimeoutCeilingMs, CONFIG_DEFAULTS.execTimeoutMaxSec);
+  const bgTtlSec = sec(opts?.backgroundJobTtlMs, CONFIG_DEFAULTS.backgroundJobTtlSec);
+  const bgTtlMaxSec = sec(opts?.backgroundJobTtlMaxMs, CONFIG_DEFAULTS.backgroundJobTtlMaxSec);
   const bgTtlMin = Math.round(bgTtlSec / 60);
   const bgTtlMaxMin = Math.round(bgTtlMaxSec / 60);
   const capabilityTtlMs = opts?.sandboxCapabilityTtlMs ?? SANDBOX_CAPABILITY_TTL_MS;
@@ -67,8 +69,9 @@ export function computerTools(kit: ToolKit) {
 
     credentials: Type.Optional(
       Type.Array(Type.String(), {
-        description:
-          "Exact authorized credential handles to materialize for this command only (for a background job, until it exits). Newly granted handles are accepted. In a shared conversation, credentials other than brokered org services run on this turn's scratch computer instead, even with sandbox_id (no conversation workspace files: fetch scripts from Files or git in the command), and so does a saved file login in any conversation; a background job naming them gets its own computer that nothing else can reach.",
+        description: scratchAvailable
+          ? "Exact authorized credential handles to materialize for this command only (for a background job, until it exits). Newly granted handles are accepted. In a shared conversation, credentials other than brokered org services run on this turn's scratch computer instead, even with sandbox_id (no conversation workspace files: fetch scripts from Files or git in the command), and so does a saved file login in any conversation; a background job naming them gets its own computer that nothing else can reach."
+          : "Exact authorized credential handles for this command.",
       }),
     ),
   };
@@ -115,7 +118,7 @@ export function computerTools(kit: ToolKit) {
       const localExec = !route?.scratch && !scratchReroute;
       const pressureNote =
         localExec && r.load && (r.load.ioFull60 ?? 0) >= IO_SATURATED_FULL60
-          ? `\n[pressure] this computer's disk is saturated (io ${r.load.ioFull60}%, load ${r.load.load1}) — sequence heavy work, move self-contained runs to scope:"scratch", or check sandbox action=status`
+          ? `\n[pressure] this computer's disk is saturated (io ${r.load.ioFull60}%, load ${r.load.load1}) — sequence heavy work, ${scratchAvailable ? 'move self-contained runs to scope:"scratch", or ' : ""}check sandbox action=status`
           : "";
       const skill = await kit.codingSkill();
       return recordResult(
@@ -166,32 +169,11 @@ export function computerTools(kit: ToolKit) {
   const scopeDescription =
     "Run a shell command and return stdout/stderr/exit code. `scope` picks the computer:\n" +
     scopedLine +
-    scratchLine +
+    (scratchAvailable ? scratchLine : "") +
     FILE_SEND_GUIDANCE +
     EXECUTE_TIMEOUT_GUIDANCE;
 
-  const runScopedExecute = async (
-    callId: string,
-    params: {
-      command: string;
-      timeout_seconds?: number;
-      purpose?: string;
-      scope?: string;
-      credentials?: string[];
-    },
-  ) => {
-    const scratch = opts?.ephemeral === true || (params.scope ?? "scoped").trim().toLowerCase() === "scratch";
-    return runExecute(callId, params, { scratch });
-  };
-
-  const runCommand = async (
-    callId: string,
-    params: Parameters<typeof runScopedExecute>[1] & { background?: boolean; sandbox_id?: string },
-  ) => {
-    return params.background && !opts?.ephemeral
-      ? runBackgroundExecute(callId, params)
-      : runScopedExecute(callId, params);
-  };
+  type CommandParams = Parameters<typeof runExecute>[1] & { background?: boolean; scope?: "scoped" | "scratch" };
 
   const { background: _bg, sandbox_id: _sb, ...ephemeralExecParams } = executeBaseParams;
   const execute = defineTool({
@@ -206,12 +188,17 @@ export function computerTools(kit: ToolKit) {
       : Type.Object({
           ...executeBaseParams,
           scope: Type.Optional(
-            Type.Union([Type.Literal("scoped"), Type.Literal("scratch")], {
-              description: "Which computer runs this; see the tool description.",
-            }),
+            scratchAvailable
+              ? Type.Union([Type.Literal("scoped"), Type.Literal("scratch")], {
+                  description: "Which computer runs this; see the tool description.",
+                })
+              : Type.Literal("scoped"),
           ),
         }),
-    execute: (callId, params) => runCommand(callId, params as Parameters<typeof runCommand>[1]),
+    execute: (callId, params: CommandParams) =>
+      params.background && !opts?.ephemeral
+        ? runBackgroundExecute(callId, params)
+        : runExecute(callId, params, { scratch: opts?.ephemeral === true || params.scope === "scratch" }),
   });
 
   const sandboxActions = ["status", "restart", "list", "create", ...(opts?.botActor ? [] : ["set_default"]), "retire"];
@@ -338,11 +325,11 @@ export function computerTools(kit: ToolKit) {
     },
   });
 
-  const runBackgroundExecute = async (callId: string, params: Parameters<typeof runCommand>[1]) => {
+  const runBackgroundExecute = async (callId: string, params: CommandParams) => {
     const tc = ref.current;
     if (!tc) return text("[error] no active tool context");
     await recordCall(callId, { ...params, tool: "execute", background: true });
-    if ((params.scope ?? "scoped").trim().toLowerCase() !== "scoped")
+    if (params.scope === "scratch")
       return recordResult(
         callId,
         { tool: "execute", background: true },
@@ -638,7 +625,7 @@ export function computerTools(kit: ToolKit) {
     },
   });
 
-  return { execute, sandboxManagement, background };
+  return { execute: opts?.ephemeral && !scratchAvailable ? undefined : execute, sandboxManagement, background };
 }
 
 const operationFields: Record<string, Record<string, string[]>> = {

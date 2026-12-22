@@ -20,18 +20,12 @@ import {
   serviceSecretLookup,
   type ComputedSecret,
 } from "../secrets.ts";
-import { isInvalidSecret, isMissingOrPlaceholder, readEnvFile } from "../util.ts";
+import { adminGrantEntries, isInvalidSecret, isMissingOrPlaceholder, readEnvFile } from "../util.ts";
 import { runInit } from "./init.ts";
 
 export function adminGrantEmails(adminGrants: string | undefined): string {
-  return (adminGrants ?? "")
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter(Boolean)
-    .map((entry) => {
-      const separator = entry.lastIndexOf(":");
-      return (separator === -1 ? entry : entry.slice(0, separator)).trim();
-    })
+  return adminGrantEntries(adminGrants)
+    .map((entry) => entry.principal)
     .filter(validEmailAddress)
     .join(",");
 }
@@ -125,6 +119,7 @@ const PLAYBOOKS: Readonly<Record<string, readonly string[]>> = {
   ],
   GOOGLE_OAUTH_CLIENT_SECRET: ["From your Google Cloud OAuth client (APIs & Services -> Credentials)."],
   DROPBOX_OAUTH_CLIENT_SECRET: ["From your Dropbox app console (https://www.dropbox.com/developers/apps)."],
+  MICROSOFT_OAUTH_CLIENT_SECRET: ["From your Microsoft Entra app registration (Certificates & secrets)."],
   LINEAR_OAUTH_CLIENT_SECRET: ["From your Linear OAuth application settings."],
 };
 

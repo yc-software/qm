@@ -1,12 +1,14 @@
 import type { AuditEvent } from "../../audit/audit-log.ts";
 import { CREDENTIAL_BROKER_AUD, mintCapabilityToken, type CapabilityClaims } from "../../auth/capability-token.ts";
 import { CONNECTOR_HOSTS } from "../../connectors/oauth.ts";
-import { envKey } from "../../credentials/connector-token.ts";
+import { connectorEnvKey } from "../../credentials/connector-token.ts";
 import {
   connectorHandle,
   connectorLine,
   credentialHandle,
   credentialLineText,
+  grantable,
+  liveConnector,
   isBackendCredential,
   type KeychainManifestInput,
   type CredentialFile,
@@ -48,6 +50,7 @@ export interface CredentialCatalogTurn {
   grantedServiceCredSlugs: (records: readonly PublicServiceCredential[]) => Promise<ServiceCredGrants>;
   orgWideAudience: boolean;
   reviewGate: boolean;
+  approvalMemory?: CapabilityClaims["memory"];
   chatReplyRunId: string | undefined;
 }
 
@@ -223,7 +226,7 @@ export async function registerKeychainCredentials(
   const own = ownCredentialsAllowed ? await keychain.listByOwner(actor.id) : [];
   const ownIds = new Set(own.map((credential) => credential.id));
   for (const { grant, credential, grantScope } of await scopeKeychainGrants()) {
-    if (credential.kind === "broker" || isBackendCredential(credential)) continue;
+    if (!grantable(credential)) continue;
     if (grantScope === scopeId && ownIds.has(credential.id)) continue;
     addCredential(
       {
@@ -247,7 +250,7 @@ export async function registerKeychainCredentials(
     );
   }
   for (const credential of own) {
-    if (credential.kind === "broker" || isBackendCredential(credential)) continue;
+    if (!grantable(credential)) continue;
     const gitBroker = personalGitRemote(credential) ? brokerToken : undefined;
     addCredential(
       {
@@ -291,7 +294,7 @@ export async function registerConnectorCredentials(
                 credential.host === host && (credential.accountType ?? "default") === (accountType ?? "default"),
             )
           : await tokens.connectorTokenStatus(host, actor.id, accountType);
-        const healthy = status?.connected && !status.needsReconnect;
+        const healthy = liveConnector(status);
         const operatorFallback =
           accountType === undefined &&
           tokens.operatorFallbackHosts?.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
@@ -304,11 +307,11 @@ export async function registerConnectorCredentials(
               await authorizeOwnerCredentials();
               const token = await tokens.connectorAccessToken(host, actor.id, accountType);
               if (!token) throw new Error(`Connector is no longer available: ${host}`);
-              return { env: [{ key: envKey(host), value: token }] };
+              return { env: [{ key: connectorEnvKey(host), value: token }] };
             },
           },
           !healthy && operatorFallback
-            ? `${host}, configured operator fallback${status?.refreshError ? ` (own connection's refresh failed: ${status.refreshError})` : ""}; availability checked on use; env \`${envKey(host)}\``
+            ? `${host}, configured operator fallback${status?.refreshError ? ` (own connection's refresh failed: ${status.refreshError})` : ""}; availability checked on use; env \`${connectorEnvKey(host)}\``
             : credentialLineText(connectorLine(host, accountType)),
           healthy && status && "credentialId" in status ? status.credentialId : undefined,
           actor.id,
@@ -385,6 +388,7 @@ export async function registerServiceCredentials(
           ...(reviewGate
             ? {
                 autoPilot: true as const,
+                ...(catalog.approvalMemory ? { memory: catalog.approvalMemory } : {}),
                 threadRef: conversation.threadRef,
                 runId: input.runId,
                 runLeaseToken: input.runLeaseToken,
@@ -465,7 +469,7 @@ export function registerBrokeredTools(catalog: CredentialCatalog): void {
             let aws;
             try {
               aws = await broker.credsForActor(actor.id);
-            } catch {
+            } catch (e) {
               deps.credentialUsage?.record(tenant, {
                 slug: tool.service,
                 host: "sts.amazonaws.com",
@@ -473,7 +477,7 @@ export function registerBrokeredTools(catalog: CredentialCatalog): void {
                 scopeLabel: scopeId,
                 principalId: actor.id,
               });
-              throw new Error(`Could not vend credentials for ${tool.service}`);
+              throw new Error(`Could not vend credentials for ${tool.service}`, { cause: e });
             }
             deps.credentialUsage?.record(tenant, {
               slug: tool.service,

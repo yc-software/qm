@@ -15,7 +15,6 @@ struct ChatView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.qmIdentity) private var identity
   @Environment(AppModel.self) private var app: AppModel?
-  @State private var approvalToConfirm: Approval?
   @State private var showingRuntime = false
   @State private var showingAgents = false
   @State private var openedConversation: Conversation?
@@ -36,11 +35,12 @@ struct ChatView: View {
   @State private var stopping = false
   @State private var retryingHistory = false
   @State private var forkingMessageID: String?
-  @State private var approvalSubmission: (id: String, approved: Bool)?
   @State private var showingWorkers = false
   @State private var swarm: SwarmModel?
   @State private var composerFocused = false
   @State private var micPressed = false
+  @State private var widenedApproval = "once"
+  @State private var approvalReceipt: NativeApprovalReceipt?
   @Environment(\.shellNavRoom) private var navRoom
 
   init(
@@ -64,7 +64,37 @@ struct ChatView: View {
 
   private var canSend: Bool {
     hasDraft && !dictation.busy && !model.sending && !model.uploading
-      && !model.approvals.contains(where: \.blocksComposer)
+  }
+
+  private var approvals: [Approval] { model.conversation.canReply ? model.approvals : [] }
+
+  private var approvalsDocked: Bool {
+    !approvals.isEmpty && model.activeRunID == nil && !model.settling
+  }
+
+  private var declinedByReply: [Approval] {
+    approvalsDocked ? approvals.filter { model.blocksThisChat($0) } : []
+  }
+
+  var composerApproves: Bool { approvalsDocked && !hasDraft && !dictation.busy }
+
+  private var approvalScope: Binding<String> {
+    Binding {
+      Approval.offeredScopes(approvals).contains(widenedApproval) ? widenedApproval : "once"
+    } set: {
+      widenedApproval = $0
+    }
+  }
+
+  private func decide(_ decided: [Approval], approved: Bool, scope: String) {
+    let whole = decided.count == approvals.count
+    let docked = approvalsDocked
+    Task {
+      guard await model.decide(decided, approved: approved, scope: scope), docked, whole else {
+        return
+      }
+      approvalReceipt = NativeApprovalReceipt(decided, approved: approved, scope: scope)
+    }
   }
 
   private func transcriptScroll(width: CGFloat, proxy: ScrollViewProxy) -> some View {
@@ -159,7 +189,7 @@ struct ChatView: View {
         .offset(y: liftsTranscript ? -dictationLift : 0)
         .animation(reduceMotion ? nil : liftMotion, value: dictationLift)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-          bottomBar(proxy)
+          bottomBar(proxy, viewport: geometry.size.height)
             .fixedSize(horizontal: false, vertical: dictation.busy)
             .onGeometryChange(for: CGFloat.self) {
               $0.size.height
@@ -203,16 +233,6 @@ struct ChatView: View {
         swarm = SwarmModel(client: model.client, sessionID: model.conversation.id)
       }
       await swarm?.load()
-    }
-    .confirmationDialog(
-      approvalToConfirm?.isCredential == true ? "Share this credential?" : "Allow this action?",
-      isPresented: Binding(
-        get: { approvalToConfirm != nil }, set: { if !$0 { approvalToConfirm = nil } }),
-      presenting: approvalToConfirm
-    ) { approval in
-      approvalChoices(approval)
-    } message: { approval in
-      Text(approval.command)
     }
     .task {
       if model.conversation.canReply { await model.loadRuntime() }
@@ -260,6 +280,11 @@ struct ChatView: View {
     }
     .onChange(of: model.draft) { _, _ in model.saveDraft() }
     .onChange(of: model.attachments) { _, _ in model.saveDraft() }
+    .onChange(of: model.approvals.map(\.id)) { widenedApproval = "once" }
+    .task(id: approvalReceipt?.id) {
+      do { try await Task.sleep(for: .milliseconds(2600)) } catch { return }
+      approvalReceipt = nil
+    }
     .task(id: phase == .background) {
       if phase != .background { await model.resume() } else { model.pause() }
     }
@@ -373,23 +398,6 @@ struct ChatView: View {
   }
 
   @ViewBuilder
-  private func approvalChoices(_ approval: Approval) -> some View {
-    Button("Approve once") { Task { await decide(approval, approved: true) } }
-    if approval.grantModes?.session == true {
-      Button("Allow for this session") {
-        Task { await decide(approval, approved: true, scope: "session") }
-      }
-    }
-    if approval.grantModes?.always == true {
-      Button(
-        approval.isCredential ? "Always allow this credential" : "Always allow matching actions"
-      ) {
-        Task { await decide(approval, approved: true, scope: "always") }
-      }
-    }
-  }
-
-  @ViewBuilder
   private var pinsSection: some View {
     if !model.pins.isEmpty {
       NativeDisclosureRow(expanded: pinsExpanded) {
@@ -451,37 +459,6 @@ struct ChatView: View {
     }
   }
 
-  private func approvalCard(_ approval: Approval) -> some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Label(
-        approval.isCredential ? "Credential request" : "Approval needed",
-        systemImage: approval.isCredential ? "key.fill" : "hand.raised.fill"
-      ).font(.headline)
-      if let summary = approval.summary ?? approval.purpose ?? approval.reason {
-        Text(summary)
-      }
-      Text(approval.command).font(.system(.footnote, design: .monospaced)).textSelection(
-        .enabled)
-      HStack {
-        Button(role: .destructive) {
-          Task { await decide(approval, approved: false) }
-        } label: {
-          NativeActionLabel(
-            title: "Deny", busyTitle: "Denying…",
-            busy: approvalSubmission?.id == approval.id && approvalSubmission?.approved == false)
-        }
-        Spacer()
-        Button {
-          approvalToConfirm = approval
-        } label: {
-          NativeActionLabel(
-            title: "Approve once", busyTitle: "Approving…",
-            busy: approvalSubmission?.id == approval.id && approvalSubmission?.approved == true)
-        }.buttonStyle(.borderedProminent)
-      }.disabled(model.sending)
-    }.padding().background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
-  }
-
   @State private var workDisclosure = NativeWorkDisclosureState()
 
   private func stop() async {
@@ -489,13 +466,6 @@ struct ChatView: View {
     stopping = true
     defer { stopping = false }
     await model.stop()
-  }
-
-  private func decide(_ approval: Approval, approved: Bool, scope: String = "once") async {
-    guard !model.sending else { return }
-    approvalSubmission = (approval.id, approved)
-    defer { approvalSubmission = nil }
-    await model.decide(approval, approved: approved, scope: scope)
   }
 
   private func fork(from messageID: String) async {
@@ -621,9 +591,6 @@ struct ChatView: View {
             MessageMarkdown(text: model.displayedPartial, client: model.client)
           }.accessibilityIdentifier("streamingResponse")
         }
-        if model.conversation.canReply {
-          ForEach(model.approvals) { approval in approvalCard(approval) }
-        }
       }
       .padding(.horizontal, 16)
     }
@@ -668,34 +635,21 @@ struct ChatView: View {
     }
   }
 
-  private func bottomBar(_ proxy: ScrollViewProxy) -> some View {
-    VStack(spacing: 0) {
-      if model.conversation.localOnly != true {
-        NativeAgentTrail(
-          client: model.client, user: model.user, conversationID: model.conversation.id,
-          promptStartedAt: model.latestPromptAt,
-          agentActivity: model.agentActivity,
-          isExpanded: $showingAgents,
-          onOpen: { conversation in
-            showingAgents = false
-            composerFocused = false
-            openedConversation = conversation
-          }
-        )
-        .disabled(dictation.busy)
-      }
-      bottomControls(proxy)
-    }
-    .padding(.horizontal, 16).padding(.vertical, 12)
-    .padding(.bottom, navRoom)
-    .frame(maxWidth: QMTheme.conversationWidth)
-    .frame(maxWidth: .infinity)
-    // Leave the bar's 12pt top padding plus a 16pt overlap clear so, as on web, the
-    // transcript runs 16pt behind the composer's top edge before the bar turns opaque.
-    .background(QMTheme.paper.padding(.top, 12 + 16).ignoresSafeArea(.container, edges: .bottom))
+  private func bottomBar(_ proxy: ScrollViewProxy, viewport: CGFloat) -> some View {
+    bottomControls(proxy, viewport: viewport)
+      .padding(.horizontal, 16).padding(.vertical, 12)
+      .padding(.bottom, navRoom)
+      .frame(maxWidth: QMTheme.conversationWidth)
+      .frame(maxWidth: .infinity)
+      // Leave the bar's 12pt top padding plus a 16pt overlap clear so, as on web, the
+      // transcript runs 16pt behind the composer's top edge before the bar turns opaque.
+      .background(
+        QMTheme.paper.padding(.top, 12 + 16).ignoresSafeArea(.container, edges: .bottom)
+      )
+      .coordinateSpace(.conversationBar)
   }
 
-  private func bottomControls(_ proxy: ScrollViewProxy) -> some View {
+  private func bottomControls(_ proxy: ScrollViewProxy, viewport: CGFloat) -> some View {
     VStack(spacing: 0) {
       if let parent = model.conversation.parentSessionId, !parent.isEmpty {
         NavigationLink {
@@ -798,8 +752,24 @@ struct ChatView: View {
         }
         .padding(.bottom, 10)
       }
+      if model.conversation.localOnly != true {
+        NativeAgentTrail(
+          client: model.client, user: model.user, conversationID: model.conversation.id,
+          promptStartedAt: model.latestPromptAt,
+          agentActivity: model.agentActivity,
+          tucked: model.conversation.canReply, listLimit: viewport * 0.42,
+          isExpanded: $showingAgents,
+          onOpen: { conversation in
+            showingAgents = false
+            composerFocused = false
+            openedConversation = conversation
+          },
+          onAsking: { Task { await model.loadApprovals() } }
+        )
+        .disabled(dictation.busy)
+      }
       if model.conversation.canReply {
-        composer(proxy)
+        composer(proxy, viewport: viewport)
       } else if !model.conversation.isSubagent {
         NativeSlackReplyBar(client: model.client, conversation: model.conversation) {
           if let url = model.conversation.slackURL(workspaceURL: identity?.slackWorkspaceUrl) {
@@ -836,16 +806,75 @@ struct ChatView: View {
     dictation.busy ? .smooth(duration: 0.26) : .smooth(duration: 0.5)
   }
 
-  private func send(_ proxy: ScrollViewProxy) {
+  private func send(_ proxy: ScrollViewProxy, declining declined: [Approval] = []) {
     showingAgents = false
     composerFocused = false
     targetSequence = nil
     proxy.scrollTo("transcript", anchor: .bottom)
-    Task { await model.send() }
+    Task {
+      guard await model.send(decliningApprovals: !declined.isEmpty), !declined.isEmpty else {
+        return
+      }
+      approvalReceipt = NativeApprovalReceipt(declined, approved: false, scope: "once")
+    }
   }
 
-  private func composer(_ proxy: ScrollViewProxy) -> some View {
+  @ViewBuilder private func composerApprovals(viewport: CGFloat) -> some View {
+    if !approvals.isEmpty {
+      NativeApprovalCard(
+        approvals: approvals, scope: approvalScope, viewport: viewport,
+        approves: !composerApproves && declinedByReply.isEmpty,
+        declining: hasDraft && !declinedByReply.isEmpty, busy: model.sending
+      ) { decided, approved, scope in
+        decide(decided, approved: approved, scope: scope)
+      }
+      .padding(.horizontal, 8).padding(.top, 6).padding(.bottom, 4)
+      Rectangle().fill(QMTheme.border).frame(height: 1).padding(.horizontal, -8)
+    } else if let approvalReceipt {
+      NativeApprovalReceiptRow(receipt: approvalReceipt)
+        .padding(.horizontal, 8).padding(.top, 6)
+        .transition(.opacity)
+    }
+  }
+
+  private var approveButton: some View {
+    let shown = approvals
+    let scope = approvalScope.wrappedValue
+    return Button {
+      decide(shown, approved: true, scope: scope)
+    } label: {
+      NativeApprovalPill(title: Approval.approveLabel(shown.count, scope: scope, short: true))
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(Approval.approveLabel(shown.count, scope: scope))
+    .accessibilityIdentifier("approvalApprove")
+    .disabled(model.sending || model.uploading)
+  }
+
+  private func declineAndSendButton(_ proxy: ScrollViewProxy) -> some View {
+    let declined = declinedByReply
+    return Button {
+      send(proxy, declining: declined)
+    } label: {
+      NativeApprovalPill(
+        title: declined.count > 1
+          ? "Decline all \(declined.count), send reply" : "Decline, send reply",
+        prominent: false)
+    }
+    .buttonStyle(.plain)
+    .accessibilityIdentifier("approvalDeclineSend")
+    .disabled(!canSend)
+  }
+
+  private var composerPlaceholder: String {
+    if model.deciding { return "Sending your decision…" }
+    if !declinedByReply.isEmpty { return "Or say what to change" }
+    return model.activeRunID == nil ? "Message QM" : "Queue a message"
+  }
+
+  private func composer(_ proxy: ScrollViewProxy, viewport: CGFloat) -> some View {
     VStack(alignment: .leading, spacing: 6) {
+      if !dictation.busy { composerApprovals(viewport: viewport) }
       // Only the content above the button row swaps; bottom-aligned so the outgoing view
       // stays on the row while the chrome resizes.
       ZStack(alignment: .bottom) {
@@ -900,7 +929,9 @@ struct ChatView: View {
           }
           .disabled(model.sending)
           .transition(.opacity)
-          if !dictation.busy, model.activeRunID != nil,
+          if composerApproves {
+            approveButton.transition(.opacity)
+          } else if !dictation.busy, model.activeRunID != nil,
             model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             model.attachments.isEmpty
           {
@@ -916,12 +947,14 @@ struct ChatView: View {
             .accessibilityLabel(stopping ? "Stopping response" : "Stop response")
             .disabled(stopping)
             .transition(.opacity)
+          } else if !dictation.busy, hasDraft, !declinedByReply.isEmpty {
+            declineAndSendButton(proxy).transition(.opacity)
           } else if !dictation.busy, hasDraft || model.sending {
             // Hidden until there is something to send, so an empty composer shows no dead button.
             Button {
               send(proxy)
             } label: {
-              ComposerSendLabel(enabled: canSend, sending: model.sending)
+              ComposerSendLabel(enabled: canSend, sending: model.sending && !model.deciding)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.sending)
             }
             .accessibilityLabel(model.activeRunID == nil ? "Send message" : "Queue message")
@@ -952,12 +985,16 @@ struct ChatView: View {
       guard let text else { return }
       model.draft = NativeDictationModel.appending(text, to: model.draft)
       model.saveDraft()
-      if dictation.sendsWhenDone, canSend { send(proxy) } else { composerFocused = true }
+      if dictation.sendsWhenDone, canSend, declinedByReply.isEmpty {
+        send(proxy)
+      } else {
+        composerFocused = true
+      }
     }
   }
 
   private var composerTextField: some View {
-    let placeholder = model.activeRunID == nil ? "Message QM" : "Queue a message"
+    let placeholder = composerPlaceholder
     return ComposerField(
       text: $model.draft, focused: $composerFocused, placeholder: placeholder,
       maxLines: verticalSizeClass == .compact ? 1 : dynamicTypeSize.isAccessibilitySize ? 3 : 8,

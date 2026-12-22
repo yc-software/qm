@@ -47,10 +47,7 @@ function modelInputSchema(schema: Record<string, unknown>): Record<string, unkno
   return { ...schema, properties: kept };
 }
 
-function mcpToolNeedsApproval(
-  server: Pick<McpServer, "approval">,
-  annotations: { readOnlyHint?: boolean; destructiveHint?: boolean } | undefined,
-): boolean {
+function mcpToolNeedsApproval(server: Pick<McpServer, "approval">, annotations: McpRemoteTool["annotations"]): boolean {
   const policy = server.approval ?? "annotations";
   if (policy !== "annotations") return policy === "all";
   return annotations?.destructiveHint === true && annotations.readOnlyHint !== true;
@@ -141,7 +138,6 @@ export interface McpToolService {
 
 class SignInRequired extends Error {}
 
-type RemoteTool = NonNullable<McpServer["tools"]>[number];
 type SharedListing = { listing?: McpListing; error?: unknown };
 
 function shared(server: McpServer): boolean {
@@ -197,9 +193,16 @@ function catalogDescriptor(server: McpServer): McpToolDescriptor {
   };
 }
 
+export function calledTool(
+  def: Pick<McpToolDescriptor, "catalog" | "remoteName">,
+  args: Record<string, unknown>,
+): string {
+  if (!def.catalog) return def.remoteName;
+  return typeof args.tool === "string" ? args.tool : String(args.operation);
+}
+
 function callResource(def: McpToolDescriptor, args: Record<string, unknown>): string {
-  if (!def.catalog) return `${def.serverId}/${def.remoteName}`;
-  return `${def.serverId}/${typeof args.tool === "string" ? args.tool : String(args.operation)}`;
+  return `${def.serverId}/${calledTool(def, args)}`;
 }
 
 function servesTurn(
@@ -256,7 +259,7 @@ export function toolSummary(description: string, maxChars: number): string {
   return whole.length <= maxChars ? whole : `${snippet(whole, maxChars)} ${TRUNCATED_MARK}`;
 }
 
-function catalogSearch(server: McpServer, tools: RemoteTool[], query: string): string {
+function catalogSearch(server: McpServer, tools: McpRemoteTool[], query: string): string {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const hits = tools.filter((t) => {
     const text = `${t.name} ${t.description}`.toLowerCase();
@@ -402,7 +405,7 @@ export function createMcpToolService(opts: {
     });
   }
 
-  async function catalogTools(server: McpServer, principalId?: string): Promise<RemoteTool[]> {
+  async function catalogTools(server: McpServer, principalId?: string): Promise<McpRemoteTool[]> {
     return (await catalogListing(server, principalId, { allowStale: false }))?.tools ?? [];
   }
 
@@ -446,7 +449,11 @@ export function createMcpToolService(opts: {
     return listing;
   }
 
-  async function catalogEntry(server: McpServer, principalId: string | undefined, name: unknown): Promise<RemoteTool> {
+  async function catalogEntry(
+    server: McpServer,
+    principalId: string | undefined,
+    name: unknown,
+  ): Promise<McpRemoteTool> {
     if (typeof name !== "string" || !name) throw new Error("tool is required");
     const entry = (await catalogTools(server, principalId)).find((t) => t.name === name);
     if (!entry) throw new Error(`Unknown ${server.name} tool: ${name}. Search for it first.`);
@@ -512,7 +519,7 @@ export function createMcpToolService(opts: {
     state.snapshot = uniqueTools([...state.snapshot.filter((t) => t.serverId !== server.id), ...tools]);
   }
 
-  async function storeCallerTools(server: McpServer, client: McpClient): Promise<RemoteTool[]> {
+  async function storeCallerTools(server: McpServer, client: McpClient): Promise<McpRemoteTool[]> {
     const { tools, about, instructions } = await client.listTools();
     await opts.servers.merge(server.id, { tools, about, instructions });
     return tools;

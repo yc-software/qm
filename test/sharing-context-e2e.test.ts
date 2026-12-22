@@ -1,3 +1,12 @@
+import {
+  channelPair,
+  groupPair,
+  privateRoom,
+  storeChannels,
+  storeGroups,
+  storeMembers,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
@@ -31,9 +40,10 @@ async function fixture(t: TestContext, config: Partial<Config> = {}) {
   });
   let members = ["U1", "U2", "U3"];
   const roster = async () => {
-    await built.directory.replaceChannels(
-      [{ channelId: "C1", name: "engineering", isPrivate: true }],
-      members.map((principalId) => ({ channelId: "C1", principalId })),
+    await storeChannels(
+      built.directory,
+      [privateRoom("C1", "engineering")],
+      members.map((principalId) => channelPair("C1", principalId)),
     );
   };
   await roster();
@@ -158,11 +168,13 @@ test("sharing e2e: personal files follow the speaker into Open rooms but persona
     ["org.txt", "org:default-org"],
   ] as const) {
     const ref = await b.file(personalScope("U2"), name, `GRANTED_${name}`);
-    await b.acl.grant(
-      tenant,
-      { ownerScopeId: personalScope("U2"), ref, granteeScopeId, permission: "read", grantedBy: "U2" },
-      "U2",
-    );
+    await b.acl.grant(tenant, {
+      ownerScopeId: personalScope("U2"),
+      ref,
+      granteeScopeId,
+      permission: "read",
+      grantedBy: "U2",
+    });
   }
   const ownFile = await b.file(personalScope("U1"), "own.txt", "OWN_FILE_U1");
   assert.equal(await b.turn(`!attach file_id:${ownFile}`, false, "U1"), "");
@@ -185,8 +197,9 @@ test("sharing e2e: personal files follow the speaker into Open rooms but persona
     await b.config.setSoul(personalScope("U1"), `OWN_SOUL_U1\nEDIT_${origin.kind}`);
     assert.doesNotMatch(await b.turn("!sysprompt", false, "U1", bot), /EDIT_/);
   }
-  await b.directory.replace(
-    ["U1", "U2", "U3"].map((principalId) => ({ principalId, displayName: principalId, type: "internal" })),
+  await storeMembers(
+    b.directory,
+    ["U1", "U2", "U3"].map((principalId) => testMember(principalId, principalId)),
   );
   await b.memory.capture("channel:C1", ["ROOM_FROM_U1"], Date.now(), undefined, {
     mode: "automatic",
@@ -207,7 +220,7 @@ test("sharing e2e: personal files follow the speaker into Open rooms but persona
     granteeScopeId: personalScope("U2"),
     permission: "read",
   } as const;
-  await b.acl.grant(tenant, { ...roomGrant, grantedBy: "U1" }, "U1");
+  await b.acl.grant(tenant, { ...roomGrant, grantedBy: "U1" });
   assert.equal(await b.turn("!read shared/room.txt", true, "U1", { botActor: true }), "ROOM_FILE");
   assert.equal(await b.turn(`!attach file_id:${roomFile}`, true, "U1", { botActor: true }), "");
 });
@@ -386,21 +399,17 @@ test("sharing e2e: Isolated preserves local skills and explicit grants without i
   await b.skill(personalScope("U1"), "personal-helper", "PERSONAL");
   const s = await b.skill(personalScope("U2"), "explicit-helper", "EXPLICIT");
   await b.config.setSharingPosture("org:default-org", "isolated");
-  await b.acl.grant(
-    tenant,
-    {
-      ownerScopeId: personalScope("U2"),
-      ref: `skill:${s.id}`,
-      granteeScopeId: personalScope("U1"),
-      permission: "read",
-      grantedBy: "U2",
-    },
-    "U2",
-  );
+  await b.acl.grant(tenant, {
+    ownerScopeId: personalScope("U2"),
+    ref: `skill:${s.id}`,
+    granteeScopeId: personalScope("U1"),
+    permission: "read",
+    grantedBy: "U2",
+  });
   assert.match(await b.turn("!sysprompt"), /personal-helper/);
   await assert.equal(await b.turn("!skill-run explicit-helper python3 {dir}/scripts/value.py"), "EXPLICIT");
   assert.doesNotMatch(await b.turn("!sysprompt", true), /personal-helper|explicit-helper/);
-  await b.acl.revoke(tenant, personalScope("U2"), `skill:${s.id}`, personalScope("U1"), "U2", "U2");
+  await b.acl.revoke(tenant, personalScope("U2"), `skill:${s.id}`, personalScope("U1"));
   assert.match(await b.turn("!skill explicit-helper"), /no skill file/);
   assert.equal(await b.turn("!run sh -c \"find . -name value.py | wc -l | tr -d ' '\""), "0");
 });
@@ -476,21 +485,17 @@ test("sharing e2e: explicit text-file grants survive Isolated and revoke without
     data: Buffer.from("EXPLICIT_TEXT"),
     direction: "out",
   });
-  await b.acl.grant(
-    tenant,
-    {
-      ownerScopeId: personalScope("U2"),
-      ref: "shared-note",
-      granteeScopeId: personalScope("U1"),
-      permission: "read",
-      grantedBy: "U2",
-    },
-    "U2",
-  );
+  await b.acl.grant(tenant, {
+    ownerScopeId: personalScope("U2"),
+    ref: "shared-note",
+    granteeScopeId: personalScope("U1"),
+    permission: "read",
+    grantedBy: "U2",
+  });
   await b.config.setSharingPosture("org:default-org", "isolated");
   assert.equal(await b.turn("!read shared/shared-note.txt"), "EXPLICIT_TEXT");
   assert.match(await b.turn("!read shared/shared-note.txt", true), /no file/);
-  await b.acl.revoke(tenant, personalScope("U2"), "shared-note", personalScope("U1"), "U2", "U2");
+  await b.acl.revoke(tenant, personalScope("U2"), "shared-note", personalScope("U1"));
   assert.match(await b.turn("!read shared/shared-note.txt"), /no file/);
 });
 
@@ -635,10 +640,7 @@ test("Open speaker keychain uses a disposable computer, follows the speaker, and
   assert.match(ambientPrompt, /### U2\n(?:(?!###)[\s\S])*`npm:/);
   assert.doesNotMatch(ambientPrompt, /### U1\n|Removed/);
   assert.match(await b.turn(`!run ${probe}`, true, "U2"), /^unset\|unset\|absent\|/);
-  await b.directory.replaceGroups([
-    { groupId: "G1", principalId: "U1" },
-    { groupId: "G1", principalId: "U2" },
-  ]);
+  await storeGroups(b.directory, [groupPair("G1", "U1"), groupPair("G1", "U2")]);
   for (const origin of [{ kind: "human" }, { kind: "ambient", live: true }] as const) {
     assert.equal(
       await b.turn(selected(), true, "U1", {

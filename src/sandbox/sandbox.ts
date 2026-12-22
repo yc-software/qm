@@ -13,6 +13,7 @@ export interface SandboxHandle {
   scratch?: boolean;
   backend?: string;
   scopeId?: string;
+  runId?: string;
 }
 
 export class SandboxProvisionCleanupError extends AggregateError {

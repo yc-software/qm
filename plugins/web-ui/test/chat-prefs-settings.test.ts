@@ -1,33 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { JSDOM } from "jsdom";
-import { testViteServer } from "./vite-server.ts";
+import { browserEnv } from "./browser-env.ts";
 
 test("chat preference rows persist to per-user ui-state", async (t) => {
-  const dom = new JSDOM('<!doctype html><div id="app"></div>', { url: "http://localhost/settings" });
-  Object.defineProperty(dom.window, "matchMedia", {
-    value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-  });
   const saved: Array<{ key: string; value: unknown }> = [];
   const stored = new Map<string, unknown>();
   let holdReads: Promise<void> = Promise.resolve();
-  const globals = {
-    window: dom.window,
-    document: dom.window.document,
-    location: dom.window.location,
-    history: dom.window.history,
-    navigator: dom.window.navigator,
-    localStorage: dom.window.localStorage,
-    HTMLElement: dom.window.HTMLElement,
-    Element: dom.window.Element,
-    Node: dom.window.Node,
-    customElements: dom.window.customElements,
-    Event: dom.window.Event,
-    CustomEvent: dom.window.CustomEvent,
-    requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0),
-    cancelAnimationFrame: clearTimeout,
-    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  const { dom, vite, close } = await browserEnv({
+    dom: { url: "http://localhost/settings" },
+    html: '<!doctype html><div id="app"></div>',
     fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), "http://localhost");
       if (url.pathname.endsWith("/api/ui-state")) {
@@ -41,29 +22,21 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
         const key = url.searchParams.get("key")!;
         return Response.json({ value: stored.get(key) ?? null, updatedAt: stored.has(key) ? 1 : 0 });
       }
-      return Response.json({});
+      return Response.json(url.pathname.endsWith("/api/approval-grants") ? { grants: [], sessions: [] } : {});
     },
-  };
-  const descriptors = new Map<string, PropertyDescriptor | undefined>();
-  for (const [key, value] of Object.entries(globals)) {
-    descriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  }
-  const vite = await testViteServer({
-    root: fileURLToPath(new URL("..", import.meta.url)),
     plugins: [
       {
         name: "settings-shell-boundary",
         enforce: "pre",
         resolveId(source, importer) {
-          if (!importer?.endsWith("/src/settings.ts")) return;
+          if (!["/src/settings.ts", "/src/approval-grants.ts"].some((file) => importer?.endsWith(file))) return;
           if (source === "./shell" || source === "./sessions") return `\0settings-test:${source}`;
         },
         load(id) {
           if (id === "\0settings-test:./shell")
             return 'export { appState, can } from "/src/shell-state.ts"; export const ADMIN_HOME_URL = "/admin"; export function signOut() {}';
           if (id === "\0settings-test:./sessions")
-            return "export const sessionsState = { webOnly: false }; export function setWebOnly(value) { sessionsState.webOnly = value; }";
+            return "export const sessionsState = { webOnly: false }; export function setWebOnly(value) { sessionsState.webOnly = value; } export const sessionTitle = (session) => session.title;";
         },
       },
     ],
@@ -90,13 +63,27 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
       renderSettings();
       assert.deepEqual(
         [...document.querySelectorAll(".settings-nav-item")].map((el) => el.textContent?.trim()),
-        ["General", "My spend"],
+        ["General", "My connections", "My spend"],
         "people who aren't admins see their own spend next to General",
       );
       assert.deepEqual(checked("Pin my last message"), ["Pinned"]);
       assert.deepEqual(checked("Sending while QM is working"), ["Queue"]);
       assert.equal(prefs.pinLatestPrompt(), true);
       assert.equal(prefs.alwaysSteer(), false);
+    });
+
+    await t.test("owners see Connectors only when the deployment has no app connections", () => {
+      const navHas = (title: string) =>
+        [...document.querySelectorAll(".settings-nav-item")].some((el) => el.textContent?.trim() === title);
+      appState.me = { ...appState.me, permissions: ["owner"] };
+      renderSettings();
+      assert.equal(navHas("Connectors"), true);
+      appState.me = { ...appState.me, appConnections: true };
+      renderSettings();
+      assert.equal(navHas("Connectors"), false);
+      assert.equal(navHas("My connections"), true);
+      appState.me = { user: "alice", personalScope: "personal:alice", org: "acme" };
+      renderSettings();
     });
 
     await t.test("the server value loads at boot unless the user already chose this session", async () => {
@@ -139,15 +126,22 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
       assert.equal(localStorage.getItem("chat-pref:pin-latest-prompt"), "0");
     });
 
+    await t.test("a link to a section scrolls to it once the page has drawn", async () => {
+      const scrolled: string[] = [];
+      dom.window.HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+        scrolled.push(this.id);
+      };
+      history.replaceState(null, "", "/settings#approvals");
+      renderSettings();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      assert.deepEqual(scrolled, ["approvals"]);
+      history.replaceState(null, "", "/settings");
+    });
+
     stop();
     appState.currentView = "chats";
     appState.mainEl = null;
   } finally {
-    await vite.close();
-    dom.window.close();
-    for (const [key, descriptor] of descriptors) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else delete (globalThis as Record<string, unknown>)[key];
-    }
+    await close();
   }
 });

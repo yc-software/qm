@@ -5,7 +5,7 @@ import { orgId as configOrgId } from "../config.ts";
 import { createKeyedQueue } from "../util/async.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
-import { commandScript, turnEnv } from "./sandbox-env.ts";
+import { commandScript, turnEnv, WORKSPACE_BASENAME } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import { withConnectorSdk, type ConnectorSdkBundle } from "./connector-sdk.ts";
 import { createLayerToolInstaller } from "./layer-tool-install.ts";
@@ -36,6 +36,7 @@ import {
   attemptSnapshot,
   createHomeSnapshotOps,
   HOME_SNAPSHOT_PRUNE,
+  ROTATION_HOLD_MS,
   isJobComputerScope,
   snapshotDue,
   type HomeSnapshotStore,
@@ -56,7 +57,6 @@ import type {
 } from "./sandbox.ts";
 
 const HOME_DIR = "/root";
-const WORKSPACE_BASENAME = "workspace";
 const HOME_TAR = `${HOME_DIR}/.qm-home.tar`;
 const HYDRATED_MARKER = `${HOME_DIR}/.qm-hydrated`;
 const ACTIVITY_TOUCH_INTERVAL_MS = 10 * 60_000;
@@ -65,6 +65,14 @@ const activeSince = (row: StoredModalSandbox | null | undefined, cutoffMs: numbe
   !row?.lastActivityMs || row.lastActivityMs > cutoffMs;
 const swallowGone = (error: unknown): void => {
   if (!(error instanceof ModalSandboxGoneError)) throw error;
+};
+const unlessGone = async (step: () => Promise<unknown>): Promise<{ error: unknown } | undefined> => {
+  try {
+    await step();
+  } catch (error) {
+    if (!(error instanceof ModalSandboxGoneError)) return { error };
+  }
+  return undefined;
 };
 const SNAPSHOT_PRUNE = ["./.qm-hydrated", ...HOME_SNAPSHOT_PRUNE];
 
@@ -95,7 +103,6 @@ export interface ModalSandboxOptions extends BlobStagingOptions {
   credentialPaths?: CredentialPathSpec[];
   connectorSdk?: () => Promise<ConnectorSdkBundle>;
   layerToolFiles?: () => readonly LayerInstallFile[];
-  fileChunkBytes?: number;
   rotationHoldMs?: number;
   lifetimeMarginMs?: number;
   checkpointRenewMarginMs?: number;
@@ -113,8 +120,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
   const snapshotIntervalMs = opts.nativeSnapshotIntervalMs ?? 5 * 60_000;
   const rotateAfterMs = opts.rotateAfterMs ?? 20 * 3600_000;
   const reapIdleMs = opts.reapIdleMs ?? 6 * 3600_000;
-  const fileChunkBytes = opts.fileChunkBytes ?? 64 * 1024 * 1024;
-  const rotationHoldMs = opts.rotationHoldMs ?? 10 * 60_000;
+  const rotationHoldMs = opts.rotationHoldMs ?? ROTATION_HOLD_MS;
   const lifetimeMarginMs = opts.lifetimeMarginMs ?? 30 * 60_000;
   const checkpointRenewMarginMs = opts.checkpointRenewMarginMs ?? 7 * 24 * 3600_000;
   const orphanGraceMs = opts.orphanGraceMs ?? 10 * 60_000;
@@ -141,6 +147,13 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
     const session = sessionByName.get(name);
     return session && session.sandboxId === sandboxId ? session : undefined;
   };
+  const forgetGone = async (scope: string, name: string, rec: StoredModalSandbox): Promise<void> => {
+    sessionByName.delete(name);
+    if (rec.nativeSnapshotId) return;
+    await store
+      .deleteIf(scope, (current) => current.sandboxId === rec.sandboxId && !current.nativeSnapshotId)
+      .catch(swallowAs("modal-sandbox: forget retired sandbox", undefined));
+  };
 
   const reportError = (category: string, code: string, message: string, scopeLabel?: string): void => {
     opts.onError?.({ category, code, message, ...(scopeLabel ? { scopeLabel } : {}) });
@@ -151,6 +164,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
         label: "modal",
         homeDir: HOME_DIR,
         homeTarPath: HOME_TAR,
+        network: opts,
         prunePaths: [
           ...SNAPSHOT_PRUNE,
           ...ephemeralCredLinkPaths(opts.credentialPaths ?? []).map(({ rel }) => `./${rel}`),
@@ -161,7 +175,6 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
           readFileBytes: (session, abs) => session.readFileBytes(abs),
           writeFileBytes: (session, abs, data) => session.writeFileBytes(abs, data),
         },
-        partBytes: fileChunkBytes,
       })
     : undefined;
 
@@ -171,6 +184,22 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
       throw new Error(
         "modal snapshot refused: this sandbox never finished hydrating, its home is not a trustworthy source",
       );
+  }
+
+  async function adoptByName(scope: string, name: string): Promise<ModalSession | null> {
+    const found = await client.fromName(name);
+    if (!found) return null;
+    await assertHydrated(found);
+    sessionByName.set(name, found);
+    const now = Date.now();
+    if (!(await store.merge(scope, { sandboxId: found.sandboxId, lastActivityMs: now })))
+      await store.put(scope, {
+        sandboxId: found.sandboxId,
+        createdAtMs: now,
+        lastActivityMs: now,
+        orgId: configOrgId(),
+      });
+    return found;
   }
 
   async function snapshotHome(scope: string, session: ModalSession): Promise<void> {
@@ -231,21 +260,10 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
       });
     } catch (err) {
       if (!(err instanceof ModalNameConflictError)) throw err;
-      const adopted = await client.fromName(name);
-      if (!adopted) throw err;
-      if ((await store.get(scope))?.hydrationPending)
+      if (previous?.hydrationPending)
         throw new Error("Modal home hydration is incomplete; refusing to adopt the replacement", { cause: err });
-      await assertHydrated(adopted);
-      sessionByName.set(name, adopted);
-      const merged = await store.merge(scope, { sandboxId: adopted.sandboxId, lastActivityMs: Date.now() });
-      if (!merged) {
-        await store.put(scope, {
-          sandboxId: adopted.sandboxId,
-          createdAtMs: Date.now(),
-          lastActivityMs: Date.now(),
-          orgId: configOrgId(),
-        });
-      }
+      const adopted = await adoptByName(scope, name);
+      if (!adopted) throw err;
       return { session: adopted, coldStart: false };
     }
     await store.put(scope, {
@@ -325,11 +343,10 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
         } catch (err) {
           if (!(err instanceof ModalSandboxGoneError)) throw err;
         }
-        const found = await client.fromName(name);
-        if (found) {
-          await store.merge(scope, { sandboxId: found.sandboxId });
-          return adopt(found);
-        }
+      }
+      if (!stale) {
+        const found = await adoptByName(scope, name);
+        if (found) return { session: found, coldStart: false };
       }
 
       if (stored && stale) {
@@ -340,48 +357,22 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
           if (!(err instanceof ModalSandboxGoneError)) throw err;
         }
         if (session) {
-          await assertHydrated(session);
-          try {
-            await snapshotHome(scope, session);
-          } catch (e) {
-            if (!(e instanceof ModalSandboxGoneError)) {
-              reportError("sandbox_snapshot", "rotate_snapshot_failed", errMessage(e), scope);
-              rotationHoldUntil.set(scope, Date.now() + rotationHoldMs);
-              sessionByName.set(name, session);
-              await store.merge(scope, { lastActivityMs: Date.now() });
-              return { session, coldStart: false };
-            }
-          }
-          try {
-            await session.terminate({ wait: true });
-          } catch (e) {
-            if (!(e instanceof ModalSandboxGoneError)) {
-              reportError("sandbox_teardown", "rotate_terminate_failed", errMessage(e), scope);
-              rotationHoldUntil.set(scope, Date.now() + rotationHoldMs);
-              sessionByName.set(name, session);
-              await store.merge(scope, { lastActivityMs: Date.now() });
-              return { session, coldStart: false };
-            }
+          const live = session;
+          await assertHydrated(live);
+          const snapshotFailed = await unlessGone(() => snapshotHome(scope, live));
+          const failed = snapshotFailed ?? (await unlessGone(() => live.terminate({ wait: true })));
+          if (failed) {
+            const [category, code] = snapshotFailed
+              ? ["sandbox_snapshot", "rotate_snapshot_failed"]
+              : ["sandbox_teardown", "rotate_terminate_failed"];
+            reportError(category, code, errMessage(failed.error), scope);
+            rotationHoldUntil.set(scope, Date.now() + rotationHoldMs);
+            sessionByName.set(name, live);
+            await store.merge(scope, { lastActivityMs: Date.now() });
+            return { session: live, coldStart: false };
           }
         }
-        sessionByName.delete(name);
-        if (!(await store.get(scope))?.nativeSnapshotId)
-          await store.delete(scope).catch(swallowAs("modal-sandbox: forget retired sandbox", undefined));
-      }
-
-      if (!stored) {
-        const found = await client.fromName(name);
-        if (found) {
-          await assertHydrated(found);
-          await store.put(scope, {
-            sandboxId: found.sandboxId,
-            createdAtMs: Date.now(),
-            lastActivityMs: Date.now(),
-            orgId: configOrgId(),
-          });
-          sessionByName.set(name, found);
-          return { session: found, coldStart: false };
-        }
+        await forgetGone(scope, name, stored);
       }
 
       onStatus?.("Creating the sandbox…");
@@ -546,13 +537,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
     const stored = await store.get(scope);
     const cached = sessionByName.get(name);
     const ids = new Set([stored?.sandboxId, cached?.sandboxId].filter((id): id is string => !!id));
-    for (const id of ids) {
-      try {
-        await client.terminate(id);
-      } catch (error) {
-        if (!(error instanceof ModalSandboxGoneError)) throw error;
-      }
-    }
+    for (const id of ids) await client.terminate(id).catch(swallowGone);
     await store.delete(scope);
     sessionByName.delete(name);
     scopeByName.delete(name);
@@ -629,13 +614,8 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
           sessionByName.delete(name);
           return 1;
         } catch (e) {
-          if (e instanceof ModalSandboxGoneError) {
-            sessionByName.delete(name);
-            if (!(await store.get(scope))?.nativeSnapshotId)
-              await store.delete(scope).catch(swallowAs("modal-sandbox: forget retired sandbox", undefined));
-          } else {
-            reportError("sandbox_reap", "deep_idle_reap_failed", errMessage(e), scope);
-          }
+          if (e instanceof ModalSandboxGoneError) await forgetGone(scope, name, rec);
+          else reportError("sandbox_reap", "deep_idle_reap_failed", errMessage(e), scope);
           return 0;
         }
       }),
@@ -656,12 +636,8 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
       }
     }
     if (!session) {
-      sessionByName.delete(name);
-      if (!rec.nativeSnapshotId)
-        await store
-          .deleteIf(scope, (current) => current.sandboxId === rec.sandboxId && !current.nativeSnapshotId)
-          .catch(swallowAs("modal-sandbox: forget retired sandbox", undefined));
-      else if (checkpointRenewalDue(rec, now)) await renewCheckpoint(scope, name, rec);
+      await forgetGone(scope, name, rec);
+      if (checkpointRenewalDue(rec, now)) await renewCheckpoint(scope, name, rec);
       return 0;
     }
     if (rec.expiresAtMs && rec.expiresAtMs - now <= lifetimeMarginMs) {
@@ -675,15 +651,8 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
         const live = await createExecProcessSessions(directProcIo(session)).listProcesses(handle);
         busy = live.some((p) => p.status.state === "running");
       } catch (e) {
-        if (e instanceof ModalSandboxGoneError) {
-          sessionByName.delete(name);
-          if (!rec.nativeSnapshotId)
-            await store
-              .deleteIf(scope, (current) => current.sandboxId === rec.sandboxId && !current.nativeSnapshotId)
-              .catch(swallowAs("modal-sandbox: forget retired sandbox", undefined));
-        } else {
-          reportError("sandbox_reap", "deep_idle_probe_failed", errMessage(e), scope);
-        }
+        if (e instanceof ModalSandboxGoneError) await forgetGone(scope, name, rec);
+        else reportError("sandbox_reap", "deep_idle_probe_failed", errMessage(e), scope);
         return 0;
       }
       if (!busy) return retire(scope, name, rec, session, cutoff);
@@ -841,13 +810,8 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
           if (!(error instanceof ModalSandboxGoneError)) throw error;
         }
         if (session) {
-          if (!stored.hydrationPending)
-            await snapshotHome(scopeId, session).catch((error: unknown) => {
-              if (!(error instanceof ModalSandboxGoneError)) throw error;
-            });
-          await session.terminate({ wait: true }).catch((error: unknown) => {
-            if (!(error instanceof ModalSandboxGoneError)) throw error;
-          });
+          if (!stored.hydrationPending) await snapshotHome(scopeId, session).catch(swallowGone);
+          await session.terminate({ wait: true }).catch(swallowGone);
         }
         sessionByName.delete(name);
         await store.merge(scopeId, { hydrationPending: false, recoveryError: undefined });
@@ -904,7 +868,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
         return {
           expiresAtMs: stored.expiresAtMs,
           recovery,
-          machine: `${machine} (${errMessage(e).slice(0, 120)})`,
+          machine: `${machine} (${errMessage(e)})`,
           provisioned: !(e instanceof ModalSandboxGoneError),
           guestResponsive: false,
         };

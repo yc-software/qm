@@ -4,6 +4,7 @@ import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
 import { appState, replacePanePreservingFocus } from "./shell";
+import { deepLinkPath, parseDeepLink, UI_BASE } from "./deep-link";
 import { tip } from "./tooltip";
 
 interface Fact {
@@ -17,6 +18,11 @@ let notice = "";
 let busy = false;
 let search = "";
 let editing: { id: string; text: string } | null = null;
+
+export function linkedMemoryFact(): string | null {
+  const linked = parseDeepLink(UI_BASE, location.pathname, location.search);
+  return linked.view === "memory" ? linked.item : null;
+}
 
 export function resetMemoryState(): void {
   facts = [];
@@ -124,6 +130,7 @@ function drawMemory(loading = false): void {
             .value=${search}
             @input=${(e: Event) => {
               search = (e.target as HTMLInputElement).value;
+              if (linkedMemoryFact()) history.replaceState(null, "", deepLinkPath(UI_BASE, "memory", null));
               drawMemory();
             }}
         /></label>
@@ -151,11 +158,13 @@ export async function renderMemory(): Promise<void> {
   if (editing) return void drawMemory();
   const seq = appState.viewRenderSeq;
   notice = "";
+  const linked = linkedMemoryFact();
   drawMemory(true);
   try {
     const r = await api<{ facts?: Fact[] }>("/api/memory");
     if (seq !== appState.viewRenderSeq || appState.currentView !== "memory") return;
     facts = r.facts ?? [];
+    search = facts.find((fact) => fact.id === linked)?.text ?? search;
   } catch (e) {
     if (seq !== appState.viewRenderSeq || appState.currentView !== "memory") return;
     notice = errMessage(e, "Failed to load memory.");
