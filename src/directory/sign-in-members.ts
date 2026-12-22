@@ -1,5 +1,7 @@
 import { pickMatch, type DirectoryMember, type DirectoryStore } from "./directory-store.ts";
-import { personKey } from "./person.ts";
+import { personKey, rosterIds } from "./person.ts";
+import { knownUserId } from "./person-refs.ts";
+import type { Tenant } from "../tenants/context.ts";
 import { externalMemberActive } from "../identity/external-members.ts";
 import { personLabel } from "../identity/person-names.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
@@ -14,10 +16,28 @@ export interface SignInMemberSources {
   emailAuthMembers?: DirectoryMember[];
 }
 
-export async function signInMembers(src: SignInMemberSources): Promise<DirectoryMember[]> {
+type MemberSelection = { tenant: Tenant; ids: readonly string[] };
+
+export async function mergedDirectoryMembers(
+  src: SignInMemberSources & { directory: Pick<DirectoryStore, "list" | "getMany"> },
+  only?: MemberSelection,
+): Promise<DirectoryMember[]> {
+  const ids = only && [...new Set(only.ids.flatMap((id) => [...rosterIds(id), knownUserId(id) ?? id]))];
+  const [stored, roster] = await Promise.all([
+    ids ? src.directory.getMany(ids).then((matches) => [...matches.values()]) : src.directory.list(),
+    only ? undefined : signInMembers(src),
+  ]);
+  const seen = new Set(stored.map((member) => personKey(member.principalId)));
+  const missing = ids?.filter((id) => !seen.has(personKey(id)));
+  const extra =
+    only && missing?.length ? await signInMembers(src, { tenant: only.tenant, ids: missing }) : (roster ?? []);
+  return [...stored, ...extra.filter((member) => !seen.has(personKey(member.principalId)))];
+}
+
+export async function signInMembers(src: SignInMemberSources, only?: MemberSelection): Promise<DirectoryMember[]> {
   const [externals, participants] = await Promise.all([
     src.identity.listExternalMembers(),
-    src.sessions?.distinctParticipants() ?? [],
+    src.sessions?.distinctParticipants(only) ?? [],
   ]);
   const users = await src.users
     ?.resolve(participants)

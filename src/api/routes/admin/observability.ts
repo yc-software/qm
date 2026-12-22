@@ -3,7 +3,8 @@ import { AUDIT_FILTERED_LIMIT } from "../../../admin/postgres-audit-log.ts";
 import { sendJson } from "../../http.ts";
 import { audit, requireScopedAdmin } from "../shared.ts";
 import { tenantOf, type ApiCtx } from "../route.ts";
-import { personNamer, threadRefLabel } from "./common.ts";
+import { mergedDirectoryMembers } from "../../../directory/sign-in-members.ts";
+import { memberNamer, threadRefLabel, threadRefOwner } from "./common.ts";
 
 const EGRESS_LIST_LIMIT = 1000;
 const ERRORS_LIST_LIMIT = 200;
@@ -96,7 +97,13 @@ export async function listAdminAudit(ctx: ApiCtx): Promise<void> {
     page = await deps.auditResourcePage(tenantOf(ctx), resourceContains, opts, cursor);
   else if (cursor === null) page = { events: await deps.auditLog.tail(tenantOf(ctx), opts) };
   if (!page) return sendJson(res, 400, { error: "bad_request", message: "Invalid audit cursor" });
-  const nameOf = await personNamer(ctx.app, deps);
+  const ids = new Set<string>();
+  for (const { principalId, resource } of page.events) {
+    ids.add(principalId);
+    const owner = threadRefOwner(resource);
+    if (owner) ids.add(owner);
+  }
+  const nameOf = memberNamer(await mergedDirectoryMembers(deps, { tenant: tenantOf(ctx), ids: [...ids] }));
   const events = page.events.map((e) => {
     const displayName = nameOf(e.principalId);
     const resourceLabel = threadRefLabel(e.resource, nameOf);

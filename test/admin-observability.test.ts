@@ -1,5 +1,6 @@
 import "./support/auto-fake-sprites.ts";
 import { testTenant } from "./support/test-tenant.ts";
+import { seedMembers, testMember } from "./support/directory-fixtures.ts";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -27,6 +28,34 @@ const ALICE = { "x-admin-actor": "admin-alice@default-org" };
 const get = (base: string, path: string, headers: Record<string, string> = ALICE) => fetch(base + path, { headers });
 const getJson = async (base: string, path: string, headers: Record<string, string> = ALICE): Promise<any> =>
   (await get(base, path, headers)).json();
+
+test("audit names only the people on the page, including thread owners", async (t) => {
+  const { built, base, close } = start();
+  t.after(close);
+  const owner = "oidc:issuer:owner";
+  const email = "Blair@example.com";
+  await built.sessions.addParticipants(["chat"], [email, "unrelated"]);
+  await built.users.setDisplayName(email, "Blair");
+  await built.principalLinks.link({ principalId: owner, canonicalId: email, evidence: "qa", linkedBy: "" });
+  await seedMembers(built.app, [testMember("ann", "Ann")]);
+  const participants = t.mock.method(built.sessions, "distinctParticipants");
+  const directory = t.mock.method(built.directory, "list");
+  built.auditLog.record(testTenant, {
+    at: Date.now(),
+    principalId: "ann",
+    action: "read",
+    resource: `web:${owner}:chat`,
+    scopeLabel: personalScope("ann"),
+  });
+  const path = "/v1/admin/audit?scope=org:default-org&resource=";
+  assert.deepEqual((await getJson(base, path + "missing")).events, []);
+  assert.equal(participants.mock.callCount(), 0);
+  const { events } = await getJson(base, path + "chat");
+  assert.equal(events[0].displayName, "Ann");
+  assert.equal(events[0].resourceLabel, "web:Blair:chat");
+  assert.equal(directory.mock.callCount(), 0);
+  assert.deepEqual(await participants.mock.calls[0]?.result, [email]);
+});
 
 test("audit resource search resumes past empty pages and splits timestamp ties without dropping matches", async () => {
   const s = start();
