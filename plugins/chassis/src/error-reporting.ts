@@ -491,9 +491,5 @@ export function startDispatchTrace(): DispatchTrace {
 }
 
 export async function flushErrorReporting(): Promise<void> {
-  try {
-    await client?.flush(FLUSH_MS);
-  } catch {
-    return;
-  }
+  await client?.flush(FLUSH_MS).catch((e: unknown) => swallow("error-reporting", e));
 }
