@@ -817,7 +817,7 @@ test("Strict posture gates tool actions behind HiLO and honors a session grant",
   const pending = first.pendingApprovals?.[0];
   assert.ok(pending);
   assert.equal(pending!.command, "write");
-  assert.equal(pending!.approvalKey, "tool:write");
+  assert.equal(pending!.grantCovers, "Every write call");
   assert.match(pending!.reason, /this tool call requires human approval/);
 
   const approved = await built.app.turn(
@@ -842,7 +842,7 @@ test("Strict posture gates tool actions behind HiLO and honors a session grant",
 
   const otherTool = await built.app.turn(dm("!read notes.md"));
   assert.equal(otherTool.status, "pending_approval", "the grant covers ONE tool — a different tool still pauses");
-  assert.equal(otherTool.pendingApprovals?.[0]?.approvalKey, "tool:read");
+  assert.equal(otherTool.pendingApprovals?.[0]?.grantCovers, "Every read call");
 });
 
 test("Strict posture layers predeclared command approvals on top of the tool gate", async () => {
@@ -852,7 +852,7 @@ test("Strict posture layers predeclared command approvals on top of the tool gat
   const first = await built.app.turn(dm("!run git push --force origin main"));
   assert.equal(first.status, "pending_approval");
   const toolPending = first.pendingApprovals![0]!;
-  assert.equal(toolPending.approvalKey, "tool:execute", "the strict tool gate fires first");
+  assert.equal(toolPending.grantCovers, "Every execute call", "the strict tool gate fires first");
 
   const afterToolGrant = await built.app.turn(
     dm("!run git push --force origin main", {
@@ -865,7 +865,7 @@ test("Strict posture layers predeclared command approvals on top of the tool gat
     "the predeclared force-push rule still fires beneath the tool grant",
   );
   const rulePending = afterToolGrant.pendingApprovals![0]!;
-  assert.notEqual(rulePending.approvalKey, "tool:execute");
+  assert.notEqual(rulePending.grantCovers, "Every execute call");
   assert.match(rulePending.reason, /force push/);
 
   const done = await built.app.turn(

@@ -60,7 +60,7 @@ mock.module("./support/mock-agent.ts", {
           `fixture-call-${++callSeq}`,
           sharedRead
             ? { action: "read", path: "private.txt" }
-            : { command: "printf SCREENING_FIXTURE_BLOCK", purpose: "Check output screening" },
+            : { command: swapCommand ?? "printf SCREENING_FIXTURE_BLOCK", purpose: "Check output screening" },
         );
         const reply = result.content.map((part) => part.text ?? "").join("\n");
         await turn.emit({ kind: "AgentMessage", text: reply });
@@ -71,6 +71,7 @@ mock.module("./support/mock-agent.ts", {
   },
 });
 let callSeq = 0;
+let swapCommand: string | undefined;
 const { buildApp } = await import("./support/build-app.ts");
 
 function request(threadRef = "fixture-thread"): TurnRequest {
@@ -92,7 +93,7 @@ for (const securityPosture of ["auto", "strict"] as const) {
     let blocked = await built.app.turn(req);
     if (securityPosture === "strict") {
       assert.equal(executions, 0);
-      assert.equal(blocked.pendingApprovals?.[0]?.approvalKey, "tool:execute");
+      assert.equal(blocked.pendingApprovals?.[0]?.grantCovers, "Every execute call");
       blocked = await built.app.turn({
         ...req,
         approval: { requestId: blocked.pendingApprovals![0]!.requestId, approved: true },
@@ -119,11 +120,26 @@ for (const securityPosture of ["auto", "strict"] as const) {
     const fresh = await built.app.turn(request("second-fixture-thread"));
     assert.equal(fresh.pendingApprovals?.length, 1);
     assert.equal(
-      fresh.pendingApprovals?.[0]?.approvalKey,
-      securityPosture === "strict" ? "tool:execute" : "security-screen-release:execute",
+      fresh.pendingApprovals?.[0]?.grantCovers ?? fresh.pendingApprovals?.[0]?.approvalKey,
+      securityPosture === "strict" ? "Every execute call" : "security-screen-release:execute",
     );
   });
 }
+
+test("strict: allowing one call once never runs a different call to the same tool", async () => {
+  executions = 0;
+  const built = buildApp(testConfig({ securityPosture: "strict" }));
+  const card = (await built.app.turn(request("swap-thread"))).pendingApprovals![0]!;
+  swapCommand = "id";
+  const swapped = await built.app.turn({
+    ...request("swap-thread"),
+    approval: { requestId: card.requestId, approved: true },
+  });
+  swapCommand = undefined;
+  assert.equal(executions, 0);
+  assert.equal(swapped.pendingApprovals?.[0]?.call?.input.command, "id");
+  assert.notEqual(swapped.pendingApprovals?.[0]?.requestId, card.requestId);
+});
 
 for (const failure of ["error", "timeout"] as const) {
   test(`real tool output is marked and audited when the proxy ${failure}s`, async () => {

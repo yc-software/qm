@@ -386,7 +386,7 @@ test("background read approval cannot authorize process input or termination", a
       textOut(await call(background, { action, process_id: "bg-1", data: "danger" })),
       /needs human approval/,
     );
-    assert.equal(ref.pendingApprovals?.at(-1)?.approvalKey, `tool:background:${action}`);
+    assert.equal(ref.pendingApprovals?.at(-1)?.grant?.key, `tool:background:${action}`);
   }
   assert.equal(mutations, 0);
 });

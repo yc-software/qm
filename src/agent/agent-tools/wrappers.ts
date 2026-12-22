@@ -229,9 +229,12 @@ export function withToolApprovalGate(
         ...(grantUnit.caution ? { caution: grantUnit.caution } : {}),
       };
       const grant = grantUnit?.covers ? standing : undefined;
+      const strictKey = toolCallApprovalKey(approvalIdentity, params);
       if (
         !approvedAsWritten &&
-        (callKey ? !gate?.(approvalIdentity, callKey, standing) : gate && !gate(approvalIdentity))
+        (callKey
+          ? !gate?.(approvalIdentity, callKey, standing)
+          : gate && !gate(approvalIdentity) && !gate(approvalIdentity, strictKey))
       ) {
         const reason = declaredReason ?? STRICT_TOOL_APPROVAL_REASON;
         if (ref.approvalUnavailable) {
@@ -273,7 +276,8 @@ export function withToolApprovalGate(
                 command: commandLabel,
                 reason,
                 kind: "approval",
-                approvalKey: `tool:${approvalIdentity}`,
+                approvalKey: strictKey,
+                ...(isObj(params) ? { call: { tool: tool.name, input: params } } : {}),
                 grant: { key: `tool:${approvalIdentity}`, covers: `Every ${commandLabel} call` },
                 ...(params === undefined ? {} : { summary: redactCommand(maskSecretLiterals(JSON.stringify(params))) }),
                 ...(label ? { purpose: label } : {}),
@@ -299,8 +303,9 @@ export function withToolApprovalGate(
             content: [
               {
                 type: "text" as const,
-                text:
-                  callKey && isObj(params) ? keyedApprovalBlockedText(reason, callKey) : blockedForApprovalText(reason),
+                text: isObj(params)
+                  ? keyedApprovalBlockedText(reason, callKey ?? strictKey)
+                  : blockedForApprovalText(reason),
               },
             ],
             details: {},
