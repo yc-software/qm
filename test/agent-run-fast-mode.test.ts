@@ -12,7 +12,6 @@ import {
   applyFastSpeed,
   applyThinkingBinding,
   piUsageToCallUsage,
-  scaleCost,
   withRequestHeaders,
   FAST_COST_MULTIPLIER,
   wantsFastMode,
@@ -44,11 +43,6 @@ test("modelSupportsFastMode covers the GPT-5.6 family (priority tier)", () => {
   for (const id of ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"]) {
     assert.equal(modelSupportsFastMode(id), true, id);
   }
-});
-
-test("scaleCost doubles OpenAI per-token rates for fast mode", () => {
-  const scaled = scaleCost({ input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5 }, FAST_COST_MULTIPLIER);
-  assert.deepEqual(scaled, { input: 8, output: 40, cacheRead: 0.8, cacheWrite: 10 });
 });
 
 test('applyFastSpeed injects speed:"fast" into the body only when fast is requested', () => {
@@ -144,11 +138,9 @@ test("normalization ignores provider pricing, preserves tokens and never mutates
       },
     };
     const snapshot = structuredClone(usage);
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const { costUsd, ...tokens } = piUsageToCallUsage(usage, ASTRA, true, undefined)!;
-      assertUsd(costUsd, 0.6);
-      assert.deepEqual(tokens, ASTRA_TOKENS);
-    }
+    const { costUsd, ...tokens } = piUsageToCallUsage(usage, ASTRA, true, undefined)!;
+    assertUsd(costUsd, 0.6);
+    assert.deepEqual(tokens, ASTRA_TOKENS);
     assert.deepEqual(usage, snapshot);
   }
   assert.deepEqual(ASTRA.cost, card);

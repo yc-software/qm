@@ -307,7 +307,7 @@ const THINKING_BINDING = { prefix_mismatch_behavior: "drop_block" } as const;
 
 export const FAST_COST_MULTIPLIER = 2;
 
-export function scaleCost<T>(cost: T, factor: number): T {
+function scaleCost<T>(cost: T, factor: number): T {
   if (!cost || typeof cost !== "object") return cost;
   const out: Record<string, unknown> = { ...(cost as Record<string, unknown>) };
   for (const key of ["input", "output", "cacheRead", "cacheWrite"]) {
