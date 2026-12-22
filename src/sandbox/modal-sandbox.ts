@@ -147,10 +147,11 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
     const session = sessionByName.get(name);
     return session && session.sandboxId === sandboxId ? session : undefined;
   };
-  const forgetGone = async (scope: string, name: string, sandboxId: string): Promise<void> => {
+  const forgetGone = async (scope: string, name: string, rec: StoredModalSandbox): Promise<void> => {
     sessionByName.delete(name);
+    if (rec.nativeSnapshotId) return;
     await store
-      .deleteIf(scope, (current) => current.sandboxId === sandboxId && !current.nativeSnapshotId)
+      .deleteIf(scope, (current) => current.sandboxId === rec.sandboxId && !current.nativeSnapshotId)
       .catch(swallowAs("modal-sandbox: forget retired sandbox", undefined));
   };
 
@@ -371,7 +372,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
             return { session: live, coldStart: false };
           }
         }
-        await forgetGone(scope, name, stored.sandboxId);
+        await forgetGone(scope, name, stored);
       }
 
       onStatus?.("Creating the sandbox…");
@@ -613,7 +614,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
           sessionByName.delete(name);
           return 1;
         } catch (e) {
-          if (e instanceof ModalSandboxGoneError) await forgetGone(scope, name, rec.sandboxId);
+          if (e instanceof ModalSandboxGoneError) await forgetGone(scope, name, rec);
           else reportError("sandbox_reap", "deep_idle_reap_failed", errMessage(e), scope);
           return 0;
         }
@@ -635,7 +636,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
       }
     }
     if (!session) {
-      await forgetGone(scope, name, rec.sandboxId);
+      await forgetGone(scope, name, rec);
       if (checkpointRenewalDue(rec, now)) await renewCheckpoint(scope, name, rec);
       return 0;
     }
@@ -650,7 +651,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
         const live = await createExecProcessSessions(directProcIo(session)).listProcesses(handle);
         busy = live.some((p) => p.status.state === "running");
       } catch (e) {
-        if (e instanceof ModalSandboxGoneError) await forgetGone(scope, name, rec.sandboxId);
+        if (e instanceof ModalSandboxGoneError) await forgetGone(scope, name, rec);
         else reportError("sandbox_reap", "deep_idle_probe_failed", errMessage(e), scope);
         return 0;
       }
