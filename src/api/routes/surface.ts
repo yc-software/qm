@@ -1414,7 +1414,7 @@ export async function shareArtifact(ctx: ApiCtx): Promise<void> {
       ...(typeof b.notify === "boolean" ? { notify: b.notify } : {}),
     },
     capability,
-    ({ summary }) => actionApproved(ctx, { summary }),
+    (step) => actionApproved(ctx, step),
   );
   if (res.writableEnded) return;
   if (!result.ok) {

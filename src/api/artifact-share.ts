@@ -1,4 +1,6 @@
-import type { DeployAccessErrorCode } from "../deploy/deploy-service.ts";
+import { appTransferPolicy, type DeployAccessErrorCode } from "../deploy/deploy-service.ts";
+import type { App } from "./app.ts";
+import type { SignOffStep } from "../tools/sign-off.ts";
 import type { AppInvitation } from "../deploy/email-access.ts";
 import { validEmail } from "../identity/external-members.ts";
 import { swallowAs } from "../util/errors.ts";
@@ -184,3 +186,62 @@ export type ShareArtifactResult =
       message: string;
       candidates?: Array<{ id: string; label: string }>;
     };
+
+export async function shareSignOff(
+  app: Pick<App, "channelName">,
+  req: ShareArtifactRequest,
+  home: ArtifactHome,
+  toScope: ScopeId,
+  label: string,
+  permission: Permission,
+  orgSkillCede: boolean,
+): Promise<SignOffStep> {
+  const noun = ARTIFACT_NOUN[req.type];
+  const artifact = {
+    artifact: `${noun} ${home.name || home.id}`,
+    from: scopeLabel(home.ownerScopeId),
+    to: scopeLabel(toScope),
+  };
+  let decision: typeof artifact &
+    (
+      | { operation: "promote"; rights: "publish or replace org-owned copy" }
+      | ({ operation: "move" } & ReturnType<typeof appTransferPolicy>["disclosure"])
+      | { operation: "share"; rights: Permission; notify: boolean; invite?: string }
+    );
+  if (orgSkillCede) decision = { ...artifact, operation: "promote", rights: "publish or replace org-owned copy" };
+  else if (req.move)
+    decision = {
+      ...artifact,
+      operation: "move",
+      ...appTransferPolicy(home, toScope).disclosure,
+    };
+  else
+    decision = {
+      ...artifact,
+      operation: "share",
+      rights: permission,
+      notify: req.notify !== false,
+      ...(req.email && permission === "read" ? { invite: req.email } : {}),
+    };
+  const summary = orgSkillCede
+    ? `Promote ${decision.artifact} org-wide`
+    : await shareSummary(app, req, home, toScope, label);
+  const key = `share:${JSON.stringify([req, home.id, home.ownerScopeId, toScope, decision])}`;
+  return { summary, key, decision };
+}
+
+async function shareSummary(
+  app: Pick<App, "channelName">,
+  req: ShareArtifactRequest,
+  home: ArtifactHome,
+  toScope: ScopeId,
+  label: string,
+): Promise<string> {
+  const subject = `${ARTIFACT_NOUN[req.type]} ${home.name ? JSON.stringify(home.name) : home.id}`;
+  const { kind, ref } = parseScopeId(toScope);
+  const audience =
+    kind === "channel" || kind === "group"
+      ? ((await app.channelName(ref).catch(swallowAs(`share card channel name ${toScope}`, undefined))) ?? label)
+      : label;
+  return `${req.move ? "Move" : "Share"} ${subject} ${req.move ? "to" : "with"} ${audience}`;
+}
