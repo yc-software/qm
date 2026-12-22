@@ -97,10 +97,17 @@ const sig = (name: string, caps: string[] = []) =>
   createHmac("sha256", "synthetic-skill-secret")
     .update(JSON.stringify({ name, description: name, requiredCapabilities: [...caps].sort(), body: name }))
     .digest("hex");
-const sb = (id: string, backend: string, sc: string, legacy = true) =>
-  JSON.parse(
-    `{"id":"${id}","backend":"${backend}","ownerScopeId":"${sc}","backingScopeId":"${legacy ? sc : `sandbox-${id}`}","name":"${id}","createdBy":"system","createdAt":"${ISO}","legacy":${legacy},"state":"ready"}`,
-  ) as Record<string, unknown>;
+const sb = (id: string, backend: string, sc: string, legacy = true): Record<string, unknown> => ({
+  id,
+  backend,
+  ownerScopeId: sc,
+  backingScopeId: legacy ? sc : `sandbox-${id}`,
+  name: id,
+  createdBy: "system",
+  createdAt: ISO,
+  legacy,
+  state: "ready",
+});
 const projJ = (id: string, ow: string, ms: string[], x: Record<string, unknown> = {}) =>
   js({ id, orgId: "acme", name: id, ownerId: ow, memberIds: ms, createdAt: PAST, updatedAt: PAST, ...x });
 const skJ = (id: string, sc: string, name: string, s: string, by: string, caps: string[] = []) =>
@@ -146,6 +153,8 @@ const userSql = (specs: Array<[string, string[]?, boolean?]>) =>
       ];
     })
     .join("\n");
+const dmSql = (principals: string[], org = "acme") =>
+  `INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ${principals.map((p) => `('${org}','${p}','${p}','${p}','internal',false)`).join(",")};`;
 const grantSql = (cid: string, gid: string, cOw: string, sc: string, svc: string, gOw = cOw) =>
   `INSERT INTO public.keychain_credentials(id,json) VALUES ('${cid}','${js({ id: cid, ownerId: cOw, orgId: "acme", service: svc, kind: "env", envKey: `${svc.toUpperCase()}_KEY`, secretEnc: encryptSecret(`s-${cid}`, KC_KEY), fingerprint: `fp-${cid}`, createdAt: PAST, updatedAt: PAST })}'); INSERT INTO public.keychain_grants(id,json) VALUES ('${gid}','${js({ id: gid, credentialId: cid, ownerId: gOw, orgId: "acme", audienceScopeId: sc, mode: "standing", purpose: svc, status: "active", createdAt: PAST })}');`;
 
@@ -229,6 +238,22 @@ async function withEnv<T>(run: (h: TestEnv) => Promise<T>, opts?: Parameters<typ
   }
 }
 
+const botService = (
+  h: TestEnv,
+  access: Pick<Parameters<typeof createPersonaService>[0], "isActive" | "memberOf" | "teams">,
+) =>
+  createPersonaService({
+    store: createPostgresPersonaStore(h.appDb),
+    sessions: createPostgresSessionStore(h.appDb),
+    orgScope: "org:acme",
+    ...access,
+  });
+
+const identity = (maps: ReturnType<typeof createPostgresMapFactory>) =>
+  createIdentityService(maps.map<DeactivationRecord>("deactivated_principals"), {
+    externalMembers: maps.map<ExternalMember>("external_members"),
+  });
+
 async function assertClean(
   owner: PgPool,
   tid?: string,
@@ -271,9 +296,8 @@ async function assertClean(
 
 describe("0037-migrate-projects-to-bots", () => {
   it("preserves project assets, conversation policies, participants and immutable records", async () => {
-    const h = await mkEnv();
-    const t = h.t(h.tenants[0]!);
-    try {
+    await withEnv(async (h) => {
+      const t = h.t(h.tenants[0]!);
       const [pid, old, pCh] = ["proj-plain", ps("proj-plain"), "web-project-proj-plain"];
       const [rRef, cRef, sRef, nRef, hcRef] = [
         `web:${A}:r1`,
@@ -464,13 +488,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
       assert.deepEqual(await t.hashes(byteSpec), before);
       await h.boundLinks(t.tid, async () => {
         const sessions = createPostgresSessionStore(h.appDb);
-        const bots = createPersonaService({
-          store: createPostgresPersonaStore(h.appDb),
-          sessions,
-          orgScope: "org:acme",
-          isActive: () => true,
-          memberOf: async () => [],
-        });
+        const bots = botService(h, { isActive: () => true, memberOf: async () => [] });
         const listed = await bots.list("U01BOBLINK");
         assert.ok(listed.status === "ok" && listed.value.some((bot) => bot.id === pid && bot.role === "write"));
         const detail = await bots.detail(A, pid);
@@ -482,9 +500,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
         tables: { e2b_sandbox_bodies: [old], sandbox_routing: [old] },
         sbRes: ["legacy-e2b-1"],
       });
-    } finally {
-      await h.close();
-    }
+    });
   });
 
   it("fences old writers and records a tenant-isolated lookup on cutover", async () => {
@@ -536,9 +552,8 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
   });
 
   it("creates fresh Bots for every active project without altering existing Bots or widening access", async () => {
-    const h = await mkEnv();
-    const t = h.t(h.tenants[0]!);
-    try {
+    await withEnv(async (h) => {
+      const t = h.t(h.tenants[0]!);
       const [aU, cU, dSig] = [foundingUserId(A), foundingUserId(C), sig("deploy-check")];
       const [pinSc, chASc, chBSc] = ["p-pin", "p-ch-a", "p-ch-b"].map(ps) as [ScopeId, ScopeId, ScopeId];
       const ch = (id: string) => ({
@@ -660,11 +675,8 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
       assert.deepEqual(await t.hashes(existingSpec), beforeExisting);
       await h.boundLinks(t.tid, async () => {
         const teams = createPostgresTeamStore(h.appDb, { enabled: async () => true }, "org:acme");
-        const bots = createPersonaService({
-          store: createPostgresPersonaStore(h.appDb),
+        const bots = botService(h, {
           teams,
-          sessions: createPostgresSessionStore(h.appDb),
-          orgScope: "org:acme",
           isActive: (p) => p !== EXT,
           memberOf: async (p, s) => (p === EXT ? s.filter((x) => x === "channel:C_LINK") : []),
         });
@@ -686,9 +698,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
         assert.equal(await bots.role(B, "p-pin"), "write");
       });
       await assertClean(h.owner, t.tid);
-    } finally {
-      await h.close();
-    }
+    });
   });
 
   it("matches live external invite, deactivation and guest precedence at cutover", async () => {
@@ -725,7 +735,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
           INSERT INTO public.persona_access(persona_id,grantee_scope_id,role,granted_by,granted_at,pinned) VALUES ('${id}','${personalScope(A)}','owner','${aU}',now(),false),('${id}','org:acme','read','${aU}',now(),false),('${id}','${ps(projId)}','read','${aU}',now(),true);`;
         await tLive.tx(`
           ${userSql([[A], [B], [timedOwner, ["U01TOWNER"]], [matePerm, ["U01MPERM"]]])}
-          INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('acme','${A}','a','${A}','internal',false),('acme','${B}','b','${B}','internal',false);
+          ${dmSql([A, B])}
           INSERT INTO public.external_members(id,json) VALUES
             ('${timedOwner}','${extJ(timedOwner, FUT)}'),
             ('${matePerm}','${extJ(matePerm, null, "teammate")}'),
@@ -787,16 +797,10 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
           SELECT grantee_scope_id||':'||role FROM public.persona_access WHERE tenant_id=$1 AND persona_id='p-org-ok' => channel:C_GCH:read | ${personalScope(A)}:owner | ${personalScope(B)}:write
           SELECT id||'='||owner_scope_id FROM public.file_artifacts WHERE tenant_id=$1 => f-ok=persona:p-org-ok
         `);
-        const maps = createPostgresMapFactory(h.appDb);
-        const idSvc = createIdentityService(maps.map<DeactivationRecord>("deactivated_principals"), {
-          externalMembers: maps.map<ExternalMember>("external_members"),
-        });
+        const idSvc = identity(createPostgresMapFactory(h.appDb));
         await h.boundLinks(tLive.tid, async () => {
           await idSvc.refresh(true);
-          const bots = createPersonaService({
-            store: createPostgresPersonaStore(h.appDb),
-            sessions: createPostgresSessionStore(h.appDb),
-            orgScope: "org:acme",
+          const bots = botService(h, {
             isActive: (p) => idSvc.isInternal(idSvc.classify(p)),
             memberOf: async () => [],
           });
@@ -807,10 +811,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
         });
         await h.boundLinks(tInactive.tid, async () => {
           await idSvc.refresh(true);
-          const bots = createPersonaService({
-            store: createPostgresPersonaStore(h.appDb),
-            sessions: createPostgresSessionStore(h.appDb),
-            orgScope: "org:acme",
+          const bots = botService(h, {
             isActive: (p) => idSvc.isInternal(idSvc.classify(p)),
             memberOf: async (p, s) => (p === guestTimed ? s.filter((x) => x === "channel:C_GCH") : []),
           });
@@ -846,7 +847,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
         const [cU, s4a] = [foundingUserId(C), ps("p-4a")];
         await tAdm.tx(`
           ${userSql([["admin@acme.test"], [B], [C], ["off@acme.test", [], true]])}
-          INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('acme','admin@acme.test','ad','admin@acme.test','internal',false),('acme','${B}','b','${B}','internal',false);
+          ${dmSql(["admin@acme.test", B])}
           INSERT INTO public.admin_grants(principal_id,scope_id,role,granted_by,created_at) VALUES ('admin@acme.test','org:acme','org_admin','admin@acme.test',${PAST});
           INSERT INTO public.personas(id,name,description,instructions,created_by,created_at,updated_at) VALUES ('bot-stray','bot-stray','','','${cU}',now(),now());
           INSERT INTO public.persona_versions(persona_id,version,name,description,instructions,edited_by,edited_at) VALUES ('bot-stray',1,'bot-stray','','','${cU}',now());
@@ -859,7 +860,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
         `);
         await tNoAdm.tx(`
           ${userSql([["off-beta@acme.test", [], true]])}
-          INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('beta','erin-beta@acme.test','e','erin-beta@acme.test','internal',false),('beta','frank-beta@acme.test','f','frank-beta@acme.test','internal',false);
+          ${dmSql(["erin-beta@acme.test", "frank-beta@acme.test"], "beta")}
           INSERT INTO public.projects(id,json) VALUES ('p-4b-na','${projJ("p-4b-na", "off-beta@acme.test", ["off-beta@acme.test", "erin-beta@acme.test", "frank-beta@acme.test"], { orgId: "beta" })}');
           INSERT INTO public.file_artifacts(id,owner_scope_id,path,name,mimetype,size_bytes,direction,created_by,created_in_scope,created_at,updated_at) VALUES ('f-4bn','${ps("p-4b-na")}','/b.md','b.md','text/plain',16,'inbound','erin-beta@acme.test','${ps("p-4b-na")}',${PAST},${PAST});
         `);
@@ -891,7 +892,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
       const tCap = h.t(h.tenants[0]!);
       const [capSc, cap4a] = [ps("p-cap"), ps("p-4a-cap")];
       await tCap.tx(
-        `INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('acme','${A}','a','${A}','internal',false); INSERT INTO public.deactivated_principals(id,json) VALUES ('gone@acme.test','{"principalId":"gone@acme.test","source":"admin","at":${PAST}}'); INSERT INTO public.projects(id,json) VALUES ('p-cap','${projJ("p-cap", A, [A])}'),('p-col','${projJ("p-col", A, [A])}'),('p-4a-cap','${projJ("p-4a-cap", "gone@acme.test", ["gone@acme.test"])}'); INSERT INTO public.spend_limit_configs(id,json) VALUES ('${cap4a}','{"scopeId":"${cap4a}","limit":{"dailyUsd":50}}');`,
+        `${dmSql([A])} INSERT INTO public.deactivated_principals(id,json) VALUES ('gone@acme.test','{"principalId":"gone@acme.test","source":"admin","at":${PAST}}'); INSERT INTO public.projects(id,json) VALUES ('p-cap','${projJ("p-cap", A, [A])}'),('p-col','${projJ("p-col", A, [A])}'),('p-4a-cap','${projJ("p-4a-cap", "gone@acme.test", ["gone@acme.test"])}'); INSERT INTO public.spend_limit_configs(id,json) VALUES ('${cap4a}','{"scopeId":"${cap4a}","limit":{"dailyUsd":50}}');`,
       );
       for (const limit of [{ dailyUsd: 25 }, { monthlyUsd: 100 }]) {
         await tCap.kv("spend_limit_configs", capSc, { scopeId: capSc, limit });
@@ -907,7 +908,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
       const tSb = h.t(h.tenants[0]!);
       const sbSc = ps("p-unadopted");
       await tSb.tx(
-        `INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('acme','${A}','a','${A}','internal',false); INSERT INTO public.projects(id,json) VALUES ('p-unadopted','${projJ("p-unadopted", A, [A])}'); INSERT INTO public.e2b_sandbox_bodies(id,json) VALUES ('${sbSc}','{"sandboxId":"e2b-live-99","lastActivityMs":${PAST}}');`,
+        `${dmSql([A])} INSERT INTO public.projects(id,json) VALUES ('p-unadopted','${projJ("p-unadopted", A, [A])}'); INSERT INTO public.e2b_sandbox_bodies(id,json) VALUES ('${sbSc}','{"sandboxId":"e2b-live-99","lastActivityMs":${PAST}}');`,
       );
       const sbSpec = `body | e2b_sandbox_bodies | id='${sbSc}' | id||':'||json::text`;
       const sbBefore = await tSb.hashes(sbSpec);
@@ -933,7 +934,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
       const tSw = h.t(h.tenants[0]!);
       const swSc = ps("p-swarm");
       await tSw.tx(
-        `INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('acme','${A}','a','${A}','internal',false); INSERT INTO public.projects(id,json) VALUES ('p-swarm','${projJ("p-swarm", A, [A])}');`,
+        `${dmSql([A])} INSERT INTO public.projects(id,json) VALUES ('p-swarm','${projJ("p-swarm", A, [A])}');`,
       );
       const child = (id: string, x: Record<string, unknown>) => ({
         id,
@@ -987,13 +988,12 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
     await withEnv(async (h) => {
       const tReg = h.t(h.tenants[0]!);
       const regSc = ps("p-reg");
-      await tReg.tx(
-        `INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('acme','${A}','a','${A}','internal',false); INSERT INTO public.projects(id,json) VALUES ('p-reg','${projJ("p-reg", A, [A])}');`,
-      );
+      await tReg.tx(`${dmSql([A])} INSERT INTO public.projects(id,json) VALUES ('p-reg','${projJ("p-reg", A, [A])}');`);
       for (const [recall, capture] of [
         [true, "off"],
         [false, "explicit"],
         [false, "all"],
+        [false, "off"],
       ] as const) {
         await tReg.kv("memory_registry", "org", {
           schema: 3,
@@ -1013,26 +1013,8 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
             },
           ],
         });
-        await mustRefuse(h, tReg, "p-reg", 1);
+        if (recall || capture !== "off") await mustRefuse(h, tReg, "p-reg", 1);
       }
-      await tReg.kv("memory_registry", "org", {
-        schema: 3,
-        brains: [],
-        bindings: [
-          {
-            id: "b1",
-            brain: "main",
-            scope: regSc,
-            sourceId: "b",
-            capture: "off",
-            recall: false,
-            failOpen: true,
-            label: "B",
-            updatedAt: PAST,
-            updatedBy: A,
-          },
-        ],
-      });
       await h.migrate();
       await tReg.assertSql(
         "SELECT id FROM public.personas WHERE tenant_id=$1 => p-reg\nSELECT json->'bindings'->0->>'scope' FROM public.memory_registry WHERE tenant_id=$1 AND id='org' => persona:p-reg",
@@ -1043,7 +1025,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
     await withEnv(async (h) => {
       const tBadOw = h.t(h.tenants[0]!);
       await tBadOw.tx(
-        `INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('acme','${A}','a','${A}','internal',false); INSERT INTO public.projects(id,json) VALUES ('p-eo-bad','${projJ("p-eo-bad", "   ", [A])}'); INSERT INTO public.file_artifacts(id,owner_scope_id,path,name,mimetype,size_bytes,direction,created_by,created_in_scope,created_at,updated_at) VALUES ('f-eob','${ps("p-eo-bad")}','/x.md','x.md','text/plain',16,'inbound','${A}','${ps("p-eo-bad")}',${PAST},${PAST});`,
+        `${dmSql([A])} INSERT INTO public.projects(id,json) VALUES ('p-eo-bad','${projJ("p-eo-bad", "   ", [A])}'); INSERT INTO public.file_artifacts(id,owner_scope_id,path,name,mimetype,size_bytes,direction,created_by,created_in_scope,created_at,updated_at) VALUES ('f-eob','${ps("p-eo-bad")}','/x.md','x.md','text/plain',16,'inbound','${A}','${ps("p-eo-bad")}',${PAST},${PAST});`,
       );
       await mustRefuse(h, tBadOw, "p-eo-bad", 1);
       await tBadOw.kv("projects", "p-eo-bad", JSON.parse(projJ("p-eo-bad", A, [A])));
@@ -1054,11 +1036,10 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
   });
 
   it("preserves implicit environment homes, backing IDs and existing Bot defaults", async () => {
-    const h = await mkEnv();
-    const t = h.t(h.tenants[0]!);
-    const store = createPostgresEnvironmentStore(h.appDb);
-    const author = foundingUserId(A);
-    try {
+    await withEnv(async (h) => {
+      const t = h.t(h.tenants[0]!);
+      const store = createPostgresEnvironmentStore(h.appDb);
+      const author = foundingUserId(A);
       await t.tx(userSql([[A], [B, [], true]]));
       await withTenant(t.tid, async () => {
         for (const [id, owner] of [
@@ -1101,15 +1082,12 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
       await t.assertSql(
         `SELECT project_id||':'||action||':'||bot_id FROM public.project_bot_map WHERE tenant_id=$1 => attached-env:create:attached-env | named-env:create:named-env | orphan-env:create:orphan-env`,
       );
-    } finally {
-      await h.close();
-    }
+    });
   });
 
   it("keeps retired computers reachable until provider cleanup completes", async () => {
-    const h = await mkEnv();
-    const t = h.t(h.tenants[0]!);
-    try {
+    await withEnv(async (h) => {
+      const t = h.t(h.tenants[0]!);
       await t.tx(userSql([[A, [], true], [B]]));
       for (const [id, state] of [
         ["pending", { cleanupPending: true }],
@@ -1126,22 +1104,19 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
         SELECT id FROM public.sandbox_resources WHERE tenant_id=$1 => pending | error
       `);
       await assertClean(h.owner, t.tid, { sbRes: ["pending", "error"] });
-    } finally {
-      await h.close();
-    }
+    });
   });
 
   it("adopts project computers the one-shot upgrade missed, then moves them with the project", async () => {
-    const h = await mkEnv();
-    const t = h.t(h.tenants[0]!);
-    const adopt = async () => withPgTransaction(await h.owner.pool(), (c) => c.query(MIGRATION_0036_UPGRADE));
-    const [one, two] = [ps("one"), ps("two")];
-    const [e2bOne, awsTwo, spritesTwo] = [
-      legacySandboxId(one, "e2b"),
-      legacySandboxId(two, "aws"),
-      legacySandboxId(two, "sprites"),
-    ];
-    try {
+    await withEnv(async (h) => {
+      const t = h.t(h.tenants[0]!);
+      const adopt = async () => withPgTransaction(await h.owner.pool(), (c) => c.query(MIGRATION_0036_UPGRADE));
+      const [one, two] = [ps("one"), ps("two")];
+      const [e2bOne, awsTwo, spritesTwo] = [
+        legacySandboxId(one, "e2b"),
+        legacySandboxId(two, "aws"),
+        legacySandboxId(two, "sprites"),
+      ];
       await t.tx(
         `${userSql([[A]])} INSERT INTO public.projects(id,json) VALUES ('one','${projJ("one", A, [A])}'),('two','${projJ("two", A, [A])}'); INSERT INTO public.e2b_sandbox_bodies(id,json) VALUES ('${one}','{"sandboxId":"e2b-1"}'),('group:elsewhere','{"sandboxId":"e2b-2"}'); INSERT INTO public.aws_sandbox_bodies(id,json) VALUES ('${two}','{"instanceId":"i-2"}'); INSERT INTO public.sprites_initialization(id,json) VALUES ('${two}','{"name":"s-2"}'); INSERT INTO public.sandbox_routing(id,json) VALUES ('${two}','{"backend":"aws"}');`,
       );
@@ -1161,22 +1136,19 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
         await t.col("SELECT json::text FROM public.sandbox_resources WHERE tenant_id=$1 ORDER BY id"),
         after,
       );
-    } finally {
-      await h.close();
-    }
+    });
   });
 
   it("adopts a routed backend whose legacy ID already holds another backend's computer", async () => {
-    const h = await mkEnv();
-    const t = h.t(h.tenants[0]!);
-    const [taken, unrecorded] = [ps("taken"), ps("unrecorded")];
-    const held = legacySandboxId(taken, "sprites");
-    const adopt = async () =>
-      withPgTransaction(await h.owner.pool(), async (c) => {
-        await c.query(MIGRATION_0036_UPGRADE);
-        await c.query(MIGRATION_0036_ROUTES);
-      });
-    try {
+    await withEnv(async (h) => {
+      const t = h.t(h.tenants[0]!);
+      const [taken, unrecorded] = [ps("taken"), ps("unrecorded")];
+      const held = legacySandboxId(taken, "sprites");
+      const adopt = async () =>
+        withPgTransaction(await h.owner.pool(), async (c) => {
+          await c.query(MIGRATION_0036_UPGRADE);
+          await c.query(MIGRATION_0036_ROUTES);
+        });
       await t.tx(
         `${userSql([[A]])} INSERT INTO public.projects(id,json) VALUES ('taken','${projJ("taken", A, [A])}'); INSERT INTO public.modal_sandbox_bodies(id,json) VALUES ('${taken}','{"sandboxId":"sb-m"}'); INSERT INTO public.sandbox_routing(id,json) VALUES ('${taken}','{"backend":"sprites"}');`,
       );
@@ -1202,9 +1174,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
         SELECT id||':'||(json->>'backend')||':'||(json->>'ownerScopeId')||':'||(json->>'state') FROM public.sandbox_resources WHERE tenant_id=$1 AND id<>'other' => ${held}:modal:persona:taken:ready | ${route}:sprites:persona:taken:unverified
         SELECT id||':'||(json->>'sandboxId') FROM public.sandbox_defaults WHERE tenant_id=$1 => persona:taken:${held}
       `);
-    } finally {
-      await h.close();
-    }
+    });
   });
 
   it("hands over only when no eligible admin remains", async () => {
@@ -1259,13 +1229,12 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
   });
 
   it("keeps project automations outside the original owner’s personal memory and credentials", async () => {
-    const h = await mkEnv();
-    const t = h.t(h.tenants[0]!);
-    try {
+    await withEnv(async (h) => {
+      const t = h.t(h.tenants[0]!);
       const [pid, old, wRef] = ["p-trig", ps("p-trig"), `web:${A}:troot`];
       const [oPid, oOld, oRef] = ["p-other", ps("p-other"), `web:${C}:oroot`];
       await t.tx(`
-        INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('acme','${A}','a','${A}','internal',false),('acme','${B}','b','${B}','internal',false),('acme','${C}','c','${C}','internal',false);
+        ${dmSql([A, B, C])}
         INSERT INTO public.directory_channels(org_id,channel_id,name,name_lc,is_private) VALUES ('acme','C_UNREL','unrel','unrel',true);
         INSERT INTO public.projects(id,json) VALUES ('${pid}','${projJ(pid, A, [A, B], { slackChannel: { channelId: "C_TRIG", channelName: "trig", linkedBy: A, linkedAt: PAST } })}'),('${oPid}','${projJ(oPid, C, [C], { slackChannel: { channelId: "C_OTHERP", channelName: "otherp", linkedBy: C, linkedAt: PAST } })}');
         INSERT INTO public.sessions(id,type,scope_id,thread_ref,created_at,fire_and_forget,surface) VALUES ('s-tw','group','${old}','${wRef}',${PAST},true,'web'),('s-ow','group','${oOld}','${oRef}',${PAST},true,'web');
@@ -1387,14 +1356,9 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
         key: KC_KEY,
         lock: createPostgresAdvisoryLock(h.app),
       });
-      const idSvc = createIdentityService(maps.map<DeactivationRecord>("deactivated_principals"), {
-        externalMembers: maps.map<ExternalMember>("external_members"),
-      });
+      const idSvc = identity(maps);
       await withTenant(t.tid, async () => {
-        const personas = createPersonaService({
-          store: createPostgresPersonaStore(h.appDb),
-          sessions: createPostgresSessionStore(h.appDb),
-          orgScope: "org:acme",
+        const personas = botService(h, {
           isActive: (p) => idSvc.isInternal(idSvc.classify(p)),
           memberOf: async () => [],
         });
@@ -1476,9 +1440,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
       );
       await maps.pool.close();
       await assertClean(h.owner, t.tid);
-    } finally {
-      await h.close();
-    }
+    });
   });
 
   it("migrates project automations without preflight refusal while preserving human owners over createdBy", async () => {
@@ -1518,17 +1480,9 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
         SELECT id||':'||(json->>'ownerScopeId')||':'||(json->>'owner')||':'||(json->>'enabled') FROM public.webhooks WHERE tenant_id=$1 AND id IN ('w-rev','w-sys') => w-rev:persona:${pAuto}:U01REV:true | w-sys:persona:${pAuto}:system:persona:${pAuto}:true
       `);
       const maps = createPostgresMapFactory(h.appDb);
-      const idSvc = createIdentityService(maps.map<DeactivationRecord>("deactivated_principals"), {
-        externalMembers: maps.map<ExternalMember>("external_members"),
-      });
+      const idSvc = identity(maps);
       await withTenant(t.tid, async () => {
-        const personas = createPersonaService({
-          store: createPostgresPersonaStore(h.appDb),
-          sessions: createPostgresSessionStore(h.appDb),
-          orgScope: "org:acme",
-          isActive: (p) => p !== rev && p !== "U01REV",
-          memberOf: async () => [],
-        });
+        const personas = botService(h, { isActive: (p) => p !== rev && p !== "U01REV", memberOf: async () => [] });
         const out = await runTrigger(
           {
             deliveries: { enqueue: async () => ({ id: "d1", deduped: false }) } as never,
@@ -1558,38 +1512,37 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
   });
 
   it("refuses malformed access and lifecycle metadata without changing application data", async () => {
-    const h = await mkEnv();
-    const t = h.t(h.tenants[0]!);
-    const id = "shape-project",
-      scope = ps(id),
-      project = JSON.parse(projJ(id, A, [A]));
-    const record = swarm("sw", scope, []);
-    const cases: Array<[string, string, string, Record<string, unknown>]> = [
-      ["projects", id, "memberIds", { ...project, memberIds: null }],
-      ["projects", id, "memberIds", { ...project, memberIds: [A, {}] }],
-      ["projects", id, "memberIds", { ...project, memberIds: ["  "] }],
-      ["projects", id, "slackChannel.channelId", { ...project, slackChannel: { channelId: null } }],
-      ["deployments", "app", "defaultAudience", { ownerScopeId: scope, defaultAudience: null }],
-      [
-        "deployments",
-        "app",
-        "defaultAudience",
-        { ownerScopeId: scope, defaultAudience: { sourceScopeId: scope, granteeScopeIds: [null] } },
-      ],
-      ["memory_registry", "org", "bindings", { schema: 3, brains: [], bindings: null }],
-      ["memory_registry", "org", "bindings", { schema: 3, brains: [], bindings: [{ scope, brain: null }] }],
-      ["swarms", "sw", "members", { ...record, members: null }],
-      ["swarms", "sw", "messages.notifications", { ...record, messages: [{ notifications: null }] }],
-      [
-        "swarms",
-        "sw",
-        "messages.notifications",
-        { ...record, messages: [{ notifications: { worker: { state: "queued" } } }] },
-      ],
-      ["skills", "skill", "approvals", { scopeId: scope, approvals: [{}] }],
-      ["feature_flags", "flag", "enabledScopes", { enabledScopes: {} }],
-    ];
-    try {
+    await withEnv(async (h) => {
+      const t = h.t(h.tenants[0]!);
+      const id = "shape-project",
+        scope = ps(id),
+        project = JSON.parse(projJ(id, A, [A]));
+      const record = swarm("sw", scope, []);
+      const cases: Array<[string, string, string, Record<string, unknown>]> = [
+        ["projects", id, "memberIds", { ...project, memberIds: null }],
+        ["projects", id, "memberIds", { ...project, memberIds: [A, {}] }],
+        ["projects", id, "memberIds", { ...project, memberIds: ["  "] }],
+        ["projects", id, "slackChannel.channelId", { ...project, slackChannel: { channelId: null } }],
+        ["deployments", "app", "defaultAudience", { ownerScopeId: scope, defaultAudience: null }],
+        [
+          "deployments",
+          "app",
+          "defaultAudience",
+          { ownerScopeId: scope, defaultAudience: { sourceScopeId: scope, granteeScopeIds: [null] } },
+        ],
+        ["memory_registry", "org", "bindings", { schema: 3, brains: [], bindings: null }],
+        ["memory_registry", "org", "bindings", { schema: 3, brains: [], bindings: [{ scope, brain: null }] }],
+        ["swarms", "sw", "members", { ...record, members: null }],
+        ["swarms", "sw", "messages.notifications", { ...record, messages: [{ notifications: null }] }],
+        [
+          "swarms",
+          "sw",
+          "messages.notifications",
+          { ...record, messages: [{ notifications: { worker: { state: "queued" } } }] },
+        ],
+        ["skills", "skill", "approvals", { scopeId: scope, approvals: [{}] }],
+        ["feature_flags", "flag", "enabledScopes", { enabledScopes: {} }],
+      ];
       await t.kv("projects", id, project);
       for (const [table, row, field, json] of cases) {
         await t.kv(table, row, json);
@@ -1605,9 +1558,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
       await t.kv("deployments", "unrelated", { ownerScopeId: personalScope(A) });
       await h.migrate();
       await t.assertSql(`SELECT id FROM public.personas WHERE tenant_id=$1 => ${id}`);
-    } finally {
-      await h.close();
-    }
+    });
   });
 
   it("isolates tenants, checks stale organizations and supports optional database tables", async () => {
@@ -1616,10 +1567,10 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
         const [tA, tB, tIdle] = h.tenants.toSorted().map((id) => h.t(id)) as [TenantHandle, TenantHandle, TenantHandle];
         const sh = ps("shared-proj");
         await tA.tx(
-          `INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('org-real','${A}','a','${A}','internal',false); INSERT INTO public.projects(id,json) VALUES ('shared-proj','${projJ("shared-proj", A, [A], { orgId: "org-real", name: "Tenant A" })}'),('p-stale-e','${projJ("p-stale-e", A, [A], { orgId: "org-stale" })}'),('p-stale-a','${projJ("p-stale-a", A, [A], { orgId: "org-stale" })}'); INSERT INTO public.acl_grants(owner_scope_id,path,grantee_scope_id,permission,granted_by) VALUES ('${sh}','/a.txt','channel:C_A','read','${A}'); INSERT INTO public.file_artifacts(id,owner_scope_id,path,name,mimetype,size_bytes,direction,created_by,created_in_scope,created_at,updated_at) VALUES ('f-st','${ps("p-stale-a")}','/k.txt','k.txt','text/plain',16,'inbound','${A}','${ps("p-stale-a")}',${PAST},${PAST});`,
+          `${dmSql([A], "org-real")} INSERT INTO public.projects(id,json) VALUES ('shared-proj','${projJ("shared-proj", A, [A], { orgId: "org-real", name: "Tenant A" })}'),('p-stale-e','${projJ("p-stale-e", A, [A], { orgId: "org-stale" })}'),('p-stale-a','${projJ("p-stale-a", A, [A], { orgId: "org-stale" })}'); INSERT INTO public.acl_grants(owner_scope_id,path,grantee_scope_id,permission,granted_by) VALUES ('${sh}','/a.txt','channel:C_A','read','${A}'); INSERT INTO public.file_artifacts(id,owner_scope_id,path,name,mimetype,size_bytes,direction,created_by,created_in_scope,created_at,updated_at) VALUES ('f-st','${ps("p-stale-a")}','/k.txt','k.txt','text/plain',16,'inbound','${A}','${ps("p-stale-a")}',${PAST},${PAST});`,
         );
         await tB.tx(
-          `INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('org-beta','bob-beta@acme.test','b','bob-beta@acme.test','internal',false); INSERT INTO public.projects(id,json) VALUES ('shared-proj','${projJ("shared-proj", "bob-beta@acme.test", ["bob-beta@acme.test"], { orgId: "org-beta", name: "Tenant B" })}'),('p-block','${projJ("p-block", "   ", ["bob-beta@acme.test"], { orgId: "org-beta" })}'); INSERT INTO public.acl_grants(owner_scope_id,path,grantee_scope_id,permission,granted_by) VALUES ('${sh}','/b.txt','channel:C_B','read','bob-beta@acme.test'); INSERT INTO public.file_artifacts(id,owner_scope_id,path,name,mimetype,size_bytes,direction,created_by,created_in_scope,created_at,updated_at) VALUES ('f-blk','${ps("p-block")}','/blk.txt','blk.txt','text/plain',16,'inbound','bob-beta@acme.test','${ps("p-block")}',${PAST},${PAST});`,
+          `${dmSql(["bob-beta@acme.test"], "org-beta")} INSERT INTO public.projects(id,json) VALUES ('shared-proj','${projJ("shared-proj", "bob-beta@acme.test", ["bob-beta@acme.test"], { orgId: "org-beta", name: "Tenant B" })}'),('p-block','${projJ("p-block", "   ", ["bob-beta@acme.test"], { orgId: "org-beta" })}'); INSERT INTO public.acl_grants(owner_scope_id,path,grantee_scope_id,permission,granted_by) VALUES ('${sh}','/b.txt','channel:C_B','read','bob-beta@acme.test'); INSERT INTO public.file_artifacts(id,owner_scope_id,path,name,mimetype,size_bytes,direction,created_by,created_in_scope,created_at,updated_at) VALUES ('f-blk','${ps("p-block")}','/blk.txt','blk.txt','text/plain',16,'inbound','bob-beta@acme.test','${ps("p-block")}',${PAST},${PAST});`,
         );
         await tIdle.tx(
           "INSERT INTO public.acl_grants(owner_scope_id,path,grantee_scope_id,permission,granted_by) VALUES ('channel:C_IDLE','/i.txt','channel:C_OTHER','read','idle@acme.test')",
@@ -1672,7 +1623,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
       { tenants: 3 },
     );
 
-    await withEnv(
+    const vector = await withEnv(
       async (bare) => {
         const bt = bare.t(bare.tenants[0]!);
         await bt.assertSql(
@@ -1686,18 +1637,19 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
           "SELECT name FROM public.personas WHERE tenant_id=$1 AND id='p-min' => Minimal\nSELECT scope_id||':'||session_id FROM public.pinned_sessions WHERE tenant_id=$1 => persona:p-pin:s-pin",
         );
         await assertClean(bare.owner, bt.tid);
+        return pgvectorAvailable(bare.ownerDb);
       },
       { bare: true, vector: false },
     );
 
-    if (await pgvectorAvailable(process.env.DATABASE_URL ?? "postgres://postgres@127.0.0.1:5432/postgres")) {
-      const vec = await mkEnv({ bare: true, vector: true });
-      const vt = vec.t(vec.tenants[0]!);
-      try {
-        const [aU, vs] = [foundingUserId(A), ps("p-vec")];
-        await vt.tx(`
+    if (vector) {
+      await withEnv(
+        async (vec) => {
+          const vt = vec.t(vec.tenants[0]!);
+          const [aU, vs] = [foundingUserId(A), ps("p-vec")];
+          await vt.tx(`
           ${userSql([[A]])}
-          INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('acme','${A}','a','${A}','internal',false);
+          ${dmSql([A])}
           INSERT INTO public.personas(id,name,description,instructions,created_by,created_at,updated_at) VALUES ('bot-vec','bot-vec','','','${aU}',now(),now());
           INSERT INTO public.persona_versions(persona_id,version,name,description,instructions,edited_by,edited_at) VALUES ('bot-vec',1,'bot-vec','','','${aU}',now());
           INSERT INTO public.persona_access(persona_id,grantee_scope_id,role,granted_by,granted_at,pinned) VALUES ('bot-vec','${personalScope(A)}','owner','${aU}',now(),false),('bot-vec','${vs}','read','${aU}',now(),true);
@@ -1705,14 +1657,14 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
           INSERT INTO public.memory_facts(scope_id,text,sensitivity,sources,source_unknown,created_at,updated_at) VALUES ('persona:bot-vec','Shared vec','ordinary',ARRAY['persona:bot-vec'],false,${PAST},${PAST}),('${vs}','Shared vec','ordinary',ARRAY['${vs}'],false,${PAST},${PAST}),('${vs}','Unique vec','ordinary',ARRAY['${vs}'],false,${PAST},${PAST});
           INSERT INTO public.memory_fact_vectors(scope_id,model,fact_id,fact_hash,dimensions,embedding) SELECT scope_id,'e',id,text_hash,3,'[0.1,0.2,0.3]'::vector FROM public.memory_facts WHERE tenant_id=public.qm_bound_tenant();
         `);
-        await vec.migrate();
-        await vt.assertSql(
-          `SELECT v.scope_id||':'||f.text FROM public.memory_fact_vectors v JOIN public.memory_facts f ON f.tenant_id=v.tenant_id AND f.id=v.fact_id WHERE v.tenant_id=$1 => persona:bot-vec:Shared vec | persona:p-vec:Shared vec | persona:p-vec:Unique vec`,
-        );
-        await assertClean(vec.owner, vt.tid);
-      } finally {
-        await vec.close();
-      }
+          await vec.migrate();
+          await vt.assertSql(
+            `SELECT v.scope_id||':'||f.text FROM public.memory_fact_vectors v JOIN public.memory_facts f ON f.tenant_id=v.tenant_id AND f.id=v.fact_id WHERE v.tenant_id=$1 => persona:bot-vec:Shared vec | persona:p-vec:Shared vec | persona:p-vec:Unique vec`,
+          );
+          await assertClean(vec.owner, vt.tid);
+        },
+        { bare: true, vector: true },
+      );
     }
   });
 
@@ -1728,8 +1680,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
       const [pid, old, wRef] = ["p-uuid", ps("p-uuid"), `web:${A}:uroot`];
       await t.tx(`
         ${userSql([[A], [B], [D], ["eve@acme.test"]])}
-        INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES
-          ('acme','${A}','a','${A}','internal',false),('acme','${B}','b','${B}','internal',false),('acme','${D}','d','${D}','internal',false);
+        ${dmSql([A, B, D])}
         INSERT INTO public.deactivated_principals(id,json) VALUES ('${eUid.toUpperCase()}','{"principalId":"${eUid.toUpperCase()}","source":"manual","at":${PAST}}');
         INSERT INTO public.directory_channels(org_id,channel_id,name,name_lc,is_private,is_external,roster_known,observed_at) VALUES
           ('acme','C_UUID','uuid','uuid',true,false,true,${PAST});
