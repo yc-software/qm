@@ -1205,7 +1205,7 @@ export function createAgent(opts?: AgentOptions): Agent {
       if (!text.trim() || candidates.length === 0) return undefined;
       const route = await utilityRoute();
       if (!route) return undefined;
-      const prompt = `Candidates: ${candidates.join(", ")}\n\nMessage: ${text.slice(0, 2000)}`;
+      const prompt = `Candidates: ${candidates.join(", ")}\n\nMessage: ${text}`;
       const runtime = await buildModelRuntime(route.keys, route.gateway, "ack_emoji");
       const reply = await runtime.completeSimple(
         route.model,
@@ -1258,7 +1258,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         purpose ? `Agent's stated purpose: ${purpose}` : "",
         "",
         "Command:",
-        command.slice(0, 4000),
+        command,
       ].join("\n");
       const out = (
         await oneShot("pi-approval-summary", route.model, route.keys, APPROVAL_SUMMARY_PROMPT, prompt, {
@@ -1267,7 +1267,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         })
       )?.trim();
       if (!out || out === "NONE") return undefined;
-      return out.replace(/^["']|["']$/g, "").slice(0, 300);
+      return out.replace(/^["']|["']$/g, "");
     },
 
     async summarizeCronEdit(change: string, signal?: AbortSignal): Promise<string | undefined> {
