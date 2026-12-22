@@ -1,5 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import type { ApiCtx } from "../../src/api/routes/route.ts";
+import { approvalCardId } from "../../src/core/approval-id.ts";
+import type { PendingApprovalRecord } from "../../src/types.ts";
 import { API_ACTION_TOOL, approvedReplays } from "../../src/api/contract.ts";
 import type { Item } from "../../src/sessions/items.ts";
 import { createSelfApiCall, type InProcessApi, type SelfApiCall } from "../../src/tools/self-api.ts";
@@ -8,6 +10,13 @@ export interface ApiAction {
   method: string;
   path: string;
   body?: unknown;
+  decision?: unknown;
+}
+
+export function issuedDecision(records: PendingApprovalRecord[], card: string) {
+  const record = records.find((item) => item.approvalKey && approvalCardId(item.approvalKey) === card);
+  if (record?.call?.tool !== API_ACTION_TOOL || !record.call.input.decision) throw new Error("Missing issued decision");
+  return record.call.input.decision;
 }
 
 interface ItemSource {

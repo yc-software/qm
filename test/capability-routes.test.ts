@@ -27,11 +27,10 @@ import { testConfig } from "./support/test-config.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { liveRunBinding, liveRunStore } from "./support/live-run.ts";
-import { sendApproved, signOffs } from "./support/signed-off-action.ts";
+import { issuedDecision, sendApproved, signOffs } from "./support/signed-off-action.ts";
 import { testMap } from "./support/test-database.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
 import { approvalView } from "../src/core/orchestrator/approvals.ts";
-import { approvalCardId } from "../src/core/approval-id.ts";
 
 const SECRET = "route-test-secret".repeat(3);
 
@@ -132,11 +131,7 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     const response = await post(path, body, { "x-agent-capability": token });
     if (response.status !== 202) return response;
     const { card } = (await response.json()) as { card: string };
-    const record = (await approvals.all()).find(
-      (item) => item.approvalKey && approvalCardId(item.approvalKey) === card,
-    );
-    assert.ok(record?.call?.input.decision);
-    const action = { method: "POST", path, body, decision: record.call.input.decision };
+    const action = { method: "POST", path, body, decision: issuedDecision(await approvals.all(), card) };
     const run = { actorId, sessionId: SESSION, runId: liveRunBinding(actorId).runId };
     return sendApproved(built.inProcessApi, token, action, signOff.approve(run, action));
   };
