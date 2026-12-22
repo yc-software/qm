@@ -14,6 +14,7 @@ interface ApiAction {
   path: string;
   body?: unknown;
   approvalContext?: unknown;
+  decision?: unknown;
 }
 
 function requestAction(ctx: ApiCtx): ApiAction {
@@ -30,12 +31,13 @@ function sameAction(a: unknown, b: ApiAction): boolean {
 
 export async function actionApproved(
   ctx: ApiCtx,
-  card: { summary: string | (() => Promise<string>); shownBody?: unknown; approvalContext?: unknown },
+  card: { summary: string | (() => Promise<string>); decision?: unknown; approvalContext?: unknown },
 ): Promise<boolean> {
   const claims = ctx.capability;
   if (!claims) return true;
   const { deps, res } = ctx;
   const action = requestAction(ctx);
+  if (card.decision !== undefined) action.decision = card.decision;
   if (card.approvalContext !== undefined) action.approvalContext = card.approvalContext;
   const presented = approvedReplays.get(ctx.req);
   if (presented && claims.sessionId && claims.runId && deps.sessions) {
@@ -52,7 +54,7 @@ export async function actionApproved(
     });
     return false;
   }
-  const command = approvalCallText(`${action.method} ${action.path}`, card.shownBody ?? action.body);
+  const command = approvalCallText(`${action.method} ${action.path}`, card.decision ?? action.body);
   const approvalKey = toolCallApprovalKey(API_ACTION_TOOL, action);
   const requestId = commandApprovalId(claims.sessionId, command, approvalKey);
   if (!(await deps.approvals.get(requestId))) {

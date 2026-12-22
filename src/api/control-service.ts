@@ -939,7 +939,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       const auth = await authorizedWebhook(id, viewer, enabled ? "enable" : "disable");
       if (!auth.ok) return auth;
       const summary = `${enabled ? "Enable" : "Disable"} webhook ${id}`;
-      if (!(await signOff({ summary, key: summary })))
+      if (!(await signOff({ summary, key: summary, decision: summary })))
         return { ok: false, code: "approval_required", message: SIGN_OFF_PENDING };
       await app.setWebhookEnabled(
         id,
@@ -955,7 +955,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       const auth = await authorizedWebhook(id, viewer, "update");
       if (!auth.ok) return auth;
       const summary = `Update webhook ${id}`;
-      if (!(await signOff({ summary, key: `${summary}:${JSON.stringify(patch)}`, shown: patch })))
+      if (!(await signOff({ summary, key: `${summary}:${JSON.stringify(patch)}`, decision: { ...patch } })))
         return { ok: false, code: "approval_required", message: SIGN_OFF_PENDING };
       const webhook = await app.updateWebhook(id, patch);
       return webhook ? { ok: true, webhook } : { ok: false, code: "not_found", message: `no webhook ${id}` };
