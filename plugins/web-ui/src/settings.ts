@@ -586,9 +586,10 @@ function drawSettings(): void {
 
 onNotificationStateChange(drawSettings);
 onChatPrefsChange(drawSettings);
-window.addEventListener("ui-state-changed", () => {
-  void loadOpenNewChat();
-  if (voiceSetting.requested) void loadVoiceSetting();
+window.addEventListener("ui-state-changed", (event) => {
+  const key = (event as CustomEvent<string>).detail;
+  if (key === OPEN_NEW_CHAT_KEY) void loadOpenNewChat();
+  if (key === "live-voice" && voiceSetting.requested) void loadVoiceSetting();
 });
 
 function revealLinkedSection(): void {

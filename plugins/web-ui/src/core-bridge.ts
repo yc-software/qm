@@ -927,6 +927,10 @@ export function setAlwaysSteer(value: boolean): void {
   writeChatPref(ALWAYS_STEER_KEY, value);
 }
 
+export function reloadChatPref(key: string | undefined): void {
+  if (key && Object.hasOwn(CHAT_PREF_DEFAULTS, key)) void loadChatPrefs();
+}
+
 export function onChatPrefsChange(listener: () => void): () => void {
   chatPrefListeners.add(listener);
   return () => chatPrefListeners.delete(listener);

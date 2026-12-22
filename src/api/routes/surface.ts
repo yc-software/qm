@@ -797,6 +797,7 @@ async function listScopeResources(ctx: ApiCtx): Promise<void> {
 
 async function getUiState(ctx: ApiCtx): Promise<void> {
   const { res, deps, url } = ctx;
+  if (!requirePersonAuthority(ctx)) return;
   const principalId = ctx.capability?.actorId ?? url.searchParams.get("principalId");
   const key = url.searchParams.get("key") ?? "";
   if (!principalId || !UI_STATE_KEY_PATTERN.test(key))
