@@ -83,6 +83,18 @@ test("an agent request without an approval raises one card for that exact reques
   assert.equal((await approvals.entries()).length, 1);
 });
 
+test("HTTP sign-off displays and binds the resolved rights without changing the request body", async () => {
+  const card = { summary: "Move app", decision: { to: "personal:a", rights: "ownership", previousOwner: "write" } };
+  const { ctx, approvals } = harness();
+  await actionApproved(ctx, card);
+  const [id, record] = (await approvals.entries())[0]!;
+  assert.match(record.command, /ownership/);
+  assert.deepEqual(record.call?.input, { method: "PUT", path: PATH, body: BODY, decision: card.decision });
+  const replay = () => harness(decided(id, record.call!.input), id).ctx;
+  assert.equal(await actionApproved(replay(), card), true);
+  assert.equal(await actionApproved(replay(), { ...card, decision: { ...card.decision, to: "personal:b" } }), false);
+});
+
 test("the approved request runs once and only for the exact approved body", async () => {
   const action = { method: "PUT", path: PATH, body: BODY };
   const ok = harness(decided("A1", action), "A1");
