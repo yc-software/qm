@@ -204,7 +204,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     kind: "custom",
     target: "any",
     label:
-      'Which standing HiLO approval options are offered: "Allow session" and "Allow always". Composes tighten-only with the org value; disabling a mode also suspends existing grants of that mode until re-enabled.',
+      'Which standing HiLO approval options are offered: "Allow session" and "Always allow". Composes tighten-only with the org value; disabling a mode also suspends existing grants of that mode until re-enabled.',
     readKey: "approvalGrantModes",
     get: (deps, scope) => deps.config.getApprovalGrantModesDurable(scope),
     apply: generic<ApprovalGrantModes>(

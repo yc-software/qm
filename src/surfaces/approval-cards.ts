@@ -19,22 +19,26 @@ export interface CardButton {
   actionId: string;
   value: string;
   label: string;
-  style?: "primary" | "danger";
+  style?: "primary";
 }
+
+const ALLOW_ONCE = "Allow once";
+const ALWAYS_ALLOW = "Always allow";
+const DENY = "Deny";
 
 const STANDING_CHOICES = [
   { mode: "session", actionId: "hilo_allow_session", label: "Allow session", where: "in this conversation" },
-  { mode: "always", actionId: "hilo_allow_always", label: "Allow always", where: "in any conversation" },
+  { mode: "always", actionId: "hilo_allow_always", label: ALWAYS_ALLOW, where: "in any conversation" },
 ] as const;
 
 const standingChoices = (p: Pick<PendingApproval, "grantModes">) =>
   STANDING_CHOICES.filter((choice) => p.grantModes?.[choice.mode] !== false);
 
-export function approvalButtons(p: Pick<PendingApproval, "requestId" | "grantModes">): CardButton[] {
+export function approvalButtons(value: string, p: Pick<PendingApproval, "grantModes">): CardButton[] {
   return [
-    { actionId: "hilo_allow_once", value: p.requestId, label: "Allow once", style: "primary" },
-    ...standingChoices(p).map(({ actionId, label }) => ({ actionId, value: p.requestId, label })),
-    { actionId: "hilo_deny", value: p.requestId, label: "Deny", style: "danger" },
+    { actionId: "hilo_allow_once", value, label: ALLOW_ONCE, style: "primary" },
+    ...standingChoices(p).map(({ actionId, label }) => ({ actionId, value, label })),
+    { actionId: "hilo_deny", value, label: DENY },
   ];
 }
 
@@ -92,7 +96,13 @@ export const APPROVAL_DECISION_LABEL: Record<ApprovalDecision, string> = {
   deny: "Denied",
   once: "Allowed once",
   session: "Allowed for this conversation",
-  always: "Allowed always",
+  always: "Always allowed",
+};
+
+export const APPROVAL_DECIDING_LABEL: Record<ApprovalDecisionRecord["decision"], string> = {
+  deny: "Denying",
+  once: "Allowing once",
+  always: "Always allowing",
 };
 
 export interface ToolCallView {
@@ -119,8 +129,14 @@ export function toolCallView(p: {
   return { label: p.summary, args: params };
 }
 
-export function argText(value: unknown): string {
-  return typeof value === "string" ? value : (JSON.stringify(value) ?? String(value));
+export function argLines(
+  args: Record<string, unknown>,
+  code: { key: (text: string) => string; inline: (text: string) => string; block: (text: string) => string },
+): string[] {
+  return Object.entries(args).map(([key, value]) => {
+    const text = typeof value === "string" ? value : (JSON.stringify(value) ?? String(value));
+    return text.includes("\n") ? `${code.key(key)}:\n${code.block(text)}` : `${code.key(key)}: ${code.inline(text)}`;
+  });
 }
 
 export function approvalDeliveryKey(id: string, record: Pick<PendingApprovalRecord, "createdAt">): string {
@@ -128,13 +144,12 @@ export function approvalDeliveryKey(id: string, record: Pick<PendingApprovalReco
 }
 
 export function keychainButtons(ask: { id: string; requestedMode?: "once" | "standing" }): CardButton[] {
-  const once: CardButton = { actionId: "keychain_allow_once", value: ask.id, label: "Allow once" };
-  const always: CardButton = { actionId: "keychain_allow_always", value: ask.id, label: "Allow" };
-  const [first, second] = ask.requestedMode === "once" ? [once, always] : [always, once];
+  const primary = (mode: "once" | "standing") =>
+    (ask.requestedMode ?? "standing") === mode ? { style: "primary" as const } : {};
   return [
-    { ...first!, style: "primary" },
-    second!,
-    { actionId: "keychain_deny", value: ask.id, label: "Deny", style: "danger" },
+    { actionId: "keychain_allow_once", value: ask.id, label: ALLOW_ONCE, ...primary("once") },
+    { actionId: "keychain_allow_always", value: ask.id, label: ALWAYS_ALLOW, ...primary("standing") },
+    { actionId: "keychain_deny", value: ask.id, label: DENY },
   ];
 }
 

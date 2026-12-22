@@ -155,7 +155,7 @@ test("an approved resume that succeeds leaves no pin behind, and its reply is a 
   );
   assert.deepEqual(
     f.events.filter((e) => !e.startsWith("ack:")),
-    ["card:⏳ Allowing · rm -rf /tmp/x…", "card:✅ Allowed · rm -rf /tmp/x", "post:done"],
+    ["card:⏳ Allowing once · rm -rf /tmp/x…", "card:✅ Allowed once · rm -rf /tmp/x", "post:done"],
     "the card settles once core accepts the decision and is never rewritten into the reply",
   );
 });
@@ -211,7 +211,7 @@ test("a card's redraw that lands after the decision never puts the buttons back"
     release();
     await Promise.all([redraw, decide]);
     assert.equal(f.submitted.length, 1);
-    assert.equal(f.updates.at(-1).text, "✅ Allowed · rm -rf /tmp/x", `slow redraw ${slow}`);
+    assert.equal(f.updates.at(-1).text, "✅ Allowed once · rm -rf /tmp/x", `slow redraw ${slow}`);
   }
 });
 
@@ -244,14 +244,14 @@ test("a reply that cannot be posted leaves the decision on the card", async () =
   const f = fixture({ submit: { status: "queued", runId: "R8" }, wait: { status: "ok", reply: "done" } });
   f.client.chat.postMessage = () => Promise.reject(new Error("channel_not_found"));
   await f.clickApprove();
-  assert.match(f.updates.at(-1).text, /^✅ Allowed · rm -rf \/tmp\/x\n⚠️ /);
+  assert.match(f.updates.at(-1).text, /^✅ Allowed once · rm -rf \/tmp\/x\n⚠️ /);
   assert.deepEqual([f.events.includes("ack:R8"), f.flow.inFlightRuns.has("R8")], [false, false], "the poller posts it");
 });
 
 test("a denied card whose turn continues, as a subagent's does, keeps the denial and posts nothing", async () => {
   const f = fixture({ submit: { status: "queued", runId: "R11" }, wait: { status: "ok", reply: "noted" } });
   await f.click({ action_id: "hilo_deny" });
-  assert.equal(f.updates.at(-1).text, "Declined · rm -rf /tmp/x");
+  assert.equal(f.updates.at(-1).text, "Denied · rm -rf /tmp/x");
   assert.equal(f.posts.length, 0);
 });
 
@@ -262,7 +262,10 @@ test("a helper's card is complete when core queues the turn: it already says whe
     await f.clickApprove();
     assert.deepEqual(
       f.updates.map((update) => update.text),
-      ["⏳ Allowing · rm -rf /tmp/x…", "✅ Allowed · rm -rf /tmp/x\nResults will return to the original conversation."],
+      [
+        "⏳ Allowing once · rm -rf /tmp/x…",
+        "✅ Allowed once · rm -rf /tmp/x\nResults will return to the original conversation.",
+      ],
       "a helper's results return to its parent, also when the parent runs for an automation",
     );
     assert.equal(f.posts.length, 0);
@@ -273,14 +276,14 @@ test("a card raised by an automation fire says its results go to the destination
   const origin = { kind: "automation", destination: { type: "slack", target: "C9" } };
   const f = fixture({ submit: { status: "queued" }, wait: null, origin });
   await f.clickApprove();
-  assert.equal(f.updates.at(-1).text, "✅ Allowed · rm -rf /tmp/x\nResults will be delivered to the destination.");
+  assert.equal(f.updates.at(-1).text, "✅ Allowed once · rm -rf /tmp/x\nResults will be delivered to the destination.");
   assert.equal(f.posts.length, 0);
 });
 
 test("an approved resume answered with a reaction settles the card", async () => {
   const f = fixture({ submit: { status: "queued", runId: "R10" }, wait: { status: "react", reactions: ["eyes"] } });
   await f.clickApprove();
-  assert.equal(f.updates.at(-1).text, "✅ Allowed · rm -rf /tmp/x");
+  assert.equal(f.updates.at(-1).text, "✅ Allowed once · rm -rf /tmp/x");
 });
 
 test("an approved resume that ends without a reply settles the card and posts nothing", async () => {
@@ -352,5 +355,5 @@ test("a recovered approval for a web-started turn settles on its card and posts 
   await click("hilo_allow_once", "req-9");
   assert.match(JSON.stringify(calls.at(-1)?.[1]), /Results will return to the original conversation\./);
   await click("hilo_deny", "req-10");
-  assert.match(JSON.stringify(calls.at(-1)?.[1]), /declined/i);
+  assert.match(JSON.stringify(calls.at(-1)?.[1]), /denied/i);
 });

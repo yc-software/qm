@@ -22,7 +22,7 @@ import {
   grantCoverageNote,
   approvalDecision,
   approvalDeliveryKey,
-  argText,
+  argLines,
   keychainButtons,
   keychainCardWording,
   keychainDecision,
@@ -105,12 +105,7 @@ function commandDetail(p: ApprovalSubject): string {
   if (p.kind === "input") return "";
   const view = toolCallView(p);
   if (!view) return `**Command:**\n${block(p.command)}`;
-  return Object.entries(view.args)
-    .map(([key, value]) => {
-      const text = argText(value);
-      return text.includes("\n") ? `${key}:\n${block(text)}` : `${key}: ${inline(text)}`;
-    })
-    .join("\n");
+  return argLines(view.args, { key: (key) => key, inline, block }).join("\n");
 }
 
 function commandApprovalCard(p: PendingApproval, userIds: string[] | undefined): Card {
@@ -127,7 +122,7 @@ function commandApprovalCard(p: PendingApproval, userIds: string[] | undefined):
   ];
   return {
     body: lines.filter(Boolean).join("\n\n"),
-    actions: approvalButtons(p).map((b) => surfaceAction(b, userIds)),
+    actions: approvalButtons(p.requestId, p).map((b) => surfaceAction(b, userIds)),
   };
 }
 

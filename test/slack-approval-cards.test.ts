@@ -23,7 +23,7 @@ function cardLines(msg: { blocks: Array<Record<string, any>> }): string[] {
   });
 }
 
-test("a card offers Allow, Always allow with no dialog, and Decline, and says what Always covers", () => {
+test("a card offers Allow once, Always allow with no dialog, and Deny, and says what Always covers", () => {
   const card = { requestId: "req-1", command: "git push", reason: "force push", grantCovers: "Commands matching git*" };
   const value = approvalCardValue("req-1", ["req-1"]);
   assert.deepEqual(parseApprovalCardValue(value), { cardId: "req-1", shown: value.slice(6) });
@@ -31,9 +31,9 @@ test("a card offers Allow, Always allow with no dialog, and Decline, and says wh
   assert.deepEqual(
     buttons(open).map((b) => [b.text.text, b.action_id, b.value, b.style, b.confirm]),
     [
-      ["Allow", "hilo_allow_once", value, "primary", undefined],
+      ["Allow once", "hilo_allow_once", value, "primary", undefined],
       ["Always allow", "hilo_allow_always", value, undefined, undefined],
-      ["Decline", "hilo_deny", value, undefined, undefined],
+      ["Deny", "hilo_deny", value, undefined, undefined],
     ],
   );
   assert.equal(cardLines(open)[1], "Always allow covers Commands matching git*.");
@@ -70,11 +70,11 @@ test("a command card leads with what the agent said it is for, then QM's reading
   const summary = "Force-pushes local main over the remote branch.";
   const fact = "`git push --force origin main` · Flagged as: force push";
   const purposed = approvalMessage([{ ...push, purpose, summary }]);
-  assert.deepEqual(cardLines(purposed), [`# ${purpose}`, summary, fact, "Allow | Decline"]);
+  assert.deepEqual(cardLines(purposed), [`# ${purpose}`, summary, fact, "Allow once | Deny"]);
   assert.equal(purposed.text, purpose);
-  assert.deepEqual(cardLines(approvalMessage([{ ...push, summary }])), [`# ${summary}`, fact, "Allow | Decline"]);
+  assert.deepEqual(cardLines(approvalMessage([{ ...push, summary }])), [`# ${summary}`, fact, "Allow once | Deny"]);
   const bare = approvalMessage([push]);
-  assert.deepEqual(cardLines(bare), [fact, "Allow | Decline"]);
+  assert.deepEqual(cardLines(bare), [fact, "Allow once | Deny"]);
   assert.equal(bare.text, fact);
 });
 
@@ -204,7 +204,7 @@ test("createApprovalRegistry: begin marks in-flight (busy on double-click), sett
   assert.deepEqual(reg.begin("r1"), { state: "missing" }, "settled (core call succeeded) → deleted");
 });
 
-test("a quarantine-release card offers only Allow and Decline, with the screen reason and preview", () => {
+test("a quarantine-release card offers only Allow once and Deny, with the screen reason and preview", () => {
   const msg = approvalMessage([
     {
       requestId: "req-q1",
@@ -265,7 +265,7 @@ const catalogCall = invoked(
 );
 
 const purposedCall = { ...catalogCall, purpose: "Put the team sync on the calendar" };
-const closedButtons = "Allow | Decline | Review details";
+const closedButtons = "Allow once | Deny | Review details";
 
 test("a tool call card is the agent's request in its own words, then the tool QM will really run", () => {
   const purposed = approvalMessage([purposedCall]);
@@ -282,7 +282,7 @@ test("a tool call card is the agent's request in its own words, then the tool QM
     "# Install jq on your Mac?",
     "Ada's Mac",
     "Always allow covers every later one too. Full access to files &amp; network.",
-    "Allow | Always allow | Decline | Review details",
+    "Allow once | Always allow | Deny | Review details",
   ]);
   assert.equal(cardLines(approvalMessage([granted])).length, 3, "the tool line already names what Always covers");
 });
@@ -327,7 +327,7 @@ test("calls held together share one card: the request once, the tool and how man
   ]);
 
   const huge = invoked("slack_send_message", { text: "&".repeat(15_000) }, { requestId: "req-huge" });
-  assert.equal(cardLines(approvalMessage([dm("bo"), huge])).at(-1), closedButtons, "a long call keeps Allow");
+  assert.equal(cardLines(approvalMessage([dm("bo"), huge])).at(-1), closedButtons, "a long call keeps Allow once");
 });
 
 test("Review shows the tool and every argument whole, for every call, a page at a time", () => {
@@ -422,20 +422,20 @@ test("the decision card is one quiet line: what was decided and what it was", ()
   const receipt = (msg: { blocks: unknown[] }) => msg.blocks.map((b: any) => b.text?.text ?? b.elements[0].text);
   const decided = (decision: "deny" | "once" | "always", state: "pending" | "done" | "inactive", p = catalogCall) =>
     receipt(approvalDecisionMessage([p], { decision, state }));
-  assert.deepEqual(decided("deny", "done"), ["Declined · tools / calendar_create_event"]);
+  assert.deepEqual(decided("deny", "done"), ["Denied · tools / calendar_create_event"]);
   assert.deepEqual(decided("once", "done", purposedCall), [
-    `✅ Allowed · tools / calendar_create_event · ${purposedCall.purpose}`,
+    `✅ Allowed once · tools / calendar_create_event · ${purposedCall.purpose}`,
   ]);
-  assert.deepEqual(decided("once", "pending"), ["⏳ Allowing · tools / calendar_create_event…"]);
-  assert.deepEqual(decided("deny", "pending"), ["⏳ Declining · tools / calendar_create_event…"]);
+  assert.deepEqual(decided("once", "pending"), ["⏳ Allowing once · tools / calendar_create_event…"]);
+  assert.deepEqual(decided("deny", "pending"), ["⏳ Denying · tools / calendar_create_event…"]);
   assert.deepEqual(decided("always", "inactive"), ["No longer active · tools / calendar_create_event"]);
   const batch = [dm("ann", { purpose: "Tell the team" }), dm("bo", { purpose: "Tell the team" })];
   assert.deepEqual(receipt(approvalDecisionMessage(batch, { decision: "once", state: "done" })), [
-    "✅ Allowed · tools / slack_send_message × 2 · Tell the team",
+    "✅ Allowed once · tools / slack_send_message × 2 · Tell the team",
   ]);
   const each = [dm("ann", { purpose: "Tell Ann" }), dm("bo", { purpose: "Tell Bo" })];
   assert.deepEqual(receipt(approvalDecisionMessage(each, { decision: "deny", state: "done" })), [
-    "Declined · tools / slack_send_message × 2",
+    "Denied · tools / slack_send_message × 2",
   ]);
 
   const covered = { ...catalogCall, grantCovers: "Example / mail" };
@@ -457,5 +457,5 @@ test("the decision card is one quiet line: what was decided and what it was", ()
   assert.equal(shell.text, "✅ Always allowed · rm *.log &lt;!here&gt;\nOk.");
 
   const screened = approvalDecisionMessage([{ command: "x", kind: "input" }], { decision: "once", state: "done" });
-  assert.deepEqual(receipt(screened), ["✅ Allowed · flagged message"]);
+  assert.deepEqual(receipt(screened), ["✅ Allowed once · flagged message"]);
 });
