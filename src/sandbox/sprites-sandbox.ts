@@ -86,7 +86,7 @@ const isMissing = (e: unknown): boolean => e instanceof APIError && e.statusCode
 
 const describeCheck = (check: SpriteCheck): string => `${check.status}${check.reason ? ` (${check.reason})` : ""}`;
 
-export function processKeepaliveScript(processId: string): string {
+function processKeepaliveScript(processId: string): string {
   const task = `qm-proc-${processId}`;
   const api = "curl -sf --unix-socket /.sprite/api.sock -H 'Content-Type: application/json'";
   const loop = [
