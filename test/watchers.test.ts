@@ -598,5 +598,7 @@ test("mail cursors preserve exact integers", () => {
       }),
     );
   for (const id of ["1e3", "+12", "-1", "0x10", " 1", ""]) assert.throws(() => parse(JSON.stringify(id)));
+  for (const id of ["1e3", "1.00000000000000001", "-0"]) assert.throws(() => parse(id));
+  assert.equal(parse('"00123"').historyId, "00123");
   assert.equal(parse("9007199254740993").historyId, "9007199254740993");
 });

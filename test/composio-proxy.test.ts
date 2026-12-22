@@ -276,6 +276,7 @@ test("the agent cannot supply credentials or extra fields", async () => {
     { url, user_id: "bob" },
     { url, connected_account_id: "ca_bob" },
     { url, method: "TRACE" },
+    { url, accountId: "" },
     { url, accountId: "../connected_accounts" },
     { url, body: {}, bodyBase64: "AA==" },
     { url, bodyBase64: "not base64!" },

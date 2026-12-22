@@ -73,7 +73,7 @@ def send(method: str, url: str, what: str, body: dict | str | None = None,
         payload = json.dumps({"method": method, "url": url,
                               **({"body": body} if body is not None else {}),
                               **({"headers": {"Content-Type": content_type}} if isinstance(body, str) else {}),
-                              **({"accountId": ACCOUNT} if ACCOUNT else {})})
+                              **({"accountId": ACCOUNT} if ACCOUNT is not None else {})})
     else:
         sys.exit("no Gmail connection: ask the user to connect Gmail")
     if payload is not None:
@@ -406,8 +406,6 @@ def main() -> None:
     sd = sub.add_parser("send-draft")
     sd.add_argument("draft_id")
     a = p.parse_args()
-    if a.account is not None and not a.account.startswith("ca_"):
-        p.error("--account requires an app connection id (ca_...)")
     ACCOUNT = a.account
 
     if a.cmd == "profile":
