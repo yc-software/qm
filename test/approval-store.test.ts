@@ -206,6 +206,14 @@ test("calls filed under one card share its delivery wherever the card goes to a 
     await store.putTurn(records, new Map(Array.from(records, ([id, row]) => [id, approvalView(id, row)])));
     const posted = [...(await deliveries.pending("principal")), ...(await deliveries.pending(GENERIC_CHAT))];
     const shared = (await Promise.all(["b1", "b2"].map((id) => store.get(id)))).some((held) => held?.cardBatch);
+    if (shared) {
+      const sibling = (await store.take("b1"))!;
+      await store.put("b1", sibling);
+      assert.equal((await store.get("b1"))!.cardBatch?.leader, "b2");
+      const leader = (await store.take("b2"))!;
+      await store.put("b2", leader);
+      for (const id of ["b1", "b2"]) assert.equal((await store.get(id))!.cardBatch, undefined);
+    }
     return [posted.map((d) => d.destination.commandApprovalId).sort(), shared];
   };
   const asked = withoutClient(record("dm:D1").request!);

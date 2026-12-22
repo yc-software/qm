@@ -131,8 +131,8 @@ export function createApprovalStore(
     ...backing,
     putTurn,
     async put(id: string, record: PendingApprovalRecord) {
-      if (record.cardBatch) throw new Error("A batched approval must be stored with its turn");
-      await putTurn(new Map([[id, record]]), new Map());
+      const { cardBatch, ...single } = record;
+      await putTurn(new Map([[id, cardBatch?.members ? single : record]]), new Map());
     },
     async take(id: string) {
       const record = await backing.take(id);
