@@ -31,6 +31,7 @@ import { sendApproved, signOffs } from "./support/signed-off-action.ts";
 import { testMap } from "./support/test-database.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
 import { approvalView } from "../src/core/orchestrator/approvals.ts";
+import { approvalCardId } from "../src/core/approval-id.ts";
 import { approvalMessage } from "../src/slack/approval-cards.ts";
 
 const SECRET = "route-test-secret".repeat(3);
@@ -127,8 +128,16 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     });
   const get = (path: string, headers: Record<string, string> = {}) => fetch(`${base}${path}`, { headers });
   const capHeader = async (token: Promise<string>) => ({ "x-agent-capability": await token });
-  const registerWebhook = (actorId: string, body: unknown, token: string) => {
-    const action = { method: "POST", path: "/v1/webhooks", body };
+  const registerWebhook = async (actorId: string, body: unknown, token: string) => {
+    const path = "/v1/webhooks";
+    const response = await post(path, body, { "x-agent-capability": token });
+    if (response.status !== 202) return response;
+    const { card } = (await response.json()) as { card: string };
+    const record = (await approvals.all()).find(
+      (item) => item.approvalKey && approvalCardId(item.approvalKey) === card,
+    );
+    assert.ok(record?.call?.input.decision);
+    const action = { method: "POST", path, body, decision: record.call.input.decision };
     const run = { actorId, sessionId: SESSION, runId: liveRunBinding(actorId).runId };
     return sendApproved(built.inProcessApi, token, action, signOff.approve(run, action));
   };
