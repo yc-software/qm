@@ -185,7 +185,10 @@ test("a mid-run send with the steer preference asks core to steer and queues onl
       document.body.append(formHost);
       const placeholder = (): string => {
         render(composer!.composerForm(agent), formHost);
-        return formHost.querySelector("textarea")!.placeholder;
+        const input = formHost.querySelector("textarea")!;
+        assert.equal(input.ariaLabel, "Ask anything");
+        assert.equal(input.ariaDescription, input.placeholder);
+        return input.placeholder;
       };
       assert.equal(placeholder(), `Steer the running task… (${modKey}↵ to queue)`);
       setAlwaysSteer(false);
