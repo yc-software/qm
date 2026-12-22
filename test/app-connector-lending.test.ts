@@ -29,7 +29,7 @@ import { testTenant } from "./support/test-tenant.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
-import { sendApproved, signOffs } from "./support/signed-off-action.ts";
+import { issuedDecision, sendApproved, signOffs } from "./support/signed-off-action.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
 import { createControlService } from "../src/api/control-service.ts";
 import { testCore } from "./support/build-app.ts";
@@ -84,11 +84,12 @@ async function agent(
   const upstream: Array<{ url: string; method: string; headers: Record<string, string>; body?: string }> = [];
   const signOff = signOffs({ getItems: async () => [] });
   const inProcessApi = {};
+  const approvals = testMap<PendingApprovalRecord>();
   const server = createServer(app, {
     ...testCore(),
     inProcessApi,
     sessions: signOff.sessions as never,
-    approvals: testMap<PendingApprovalRecord>(),
+    approvals,
     replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
     signingSecret: SIGNING,
     auditLog,
@@ -127,7 +128,13 @@ async function agent(
     SIGNING,
   );
   const broker = (body: Record<string, unknown>) => call("/v1/credentials/broker", appToken, body);
-  const control = async (path: string, body: unknown, claims: object = {}, actorId = PUBLISHER, approved = false) =>
+  const control = async (
+    path: string,
+    body: unknown,
+    claims: object = {},
+    actorId = PUBLISHER,
+    approved: boolean | string = false,
+  ) =>
     call(
       path,
       await mintCapabilityToken(
@@ -145,7 +152,15 @@ async function agent(
       ),
       body,
       approved
-        ? signOff.approve({ actorId, sessionId: "dm:live", runId: `live:${actorId}` }, { method: "POST", path, body })
+        ? signOff.approve(
+            { actorId, sessionId: "dm:live", runId: `live:${actorId}` },
+            {
+              method: "POST",
+              path,
+              body,
+              ...(typeof approved === "string" ? { decision: issuedDecision(await approvals.all(), approved) } : {}),
+            },
+          )
         : undefined,
     );
   const lend = (actorId: string, connectors: unknown, approved = true) =>
@@ -238,9 +253,12 @@ test("only the publisher can lend, with a signed-off card, per app and per conne
   ] as const) {
     const before = await h.app.appGrantees(h.d.id);
     assert.equal((await h.control(path, body, claims)).status, 403);
-    assert.equal((await h.control(path, body)).json.error, "approval_required");
+    const held = await h.control(path, body);
+    assert.equal(held.json.error, "approval_required");
+    assert.ok(typeof held.json.card === "string");
+    assert.equal((await h.control(path, body, {}, PUBLISHER, true)).json.error, "approval_mismatch");
     assert.deepEqual(await h.app.appGrantees(h.d.id), before);
-    assert.equal((await h.control(path, body, {}, PUBLISHER, true)).status, 200);
+    assert.equal((await h.control(path, body, {}, PUBLISHER, held.json.card)).status, 200);
     assert.notDeepEqual(await h.app.appGrantees(h.d.id), before);
   }
 });
