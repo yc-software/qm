@@ -213,6 +213,9 @@ test("calls filed under one card share its delivery wherever the card goes to a 
       const leader = (await store.take("b2"))!;
       await store.put("b2", leader);
       for (const id of ["b1", "b2"]) assert.equal((await store.get(id))!.cardBatch, undefined);
+      await store.put("b1", sibling);
+      await store.deliverPending();
+      assert.equal((await store.get("b1"))!.cardBatch, undefined);
     }
     return [posted.map((d) => d.destination.commandApprovalId).sort(), shared];
   };

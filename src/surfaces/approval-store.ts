@@ -147,9 +147,13 @@ export function createApprovalStore(
       await claimThenBind(backing.claimTenants, async () => {
         const entries = new Map(await backing.entries());
         const orphaned = new Map<string, string>();
+        const members = new Map<string, Set<string>>();
+        for (const [id, record] of entries) {
+          if (record.cardBatch?.members) members.set(id, new Set(record.cardBatch.members));
+        }
         for (const [id, record] of entries) {
           const leader = record.cardBatch?.leader;
-          if (leader && !entries.has(leader)) orphaned.set(id, leader);
+          if (leader && leader !== id && !members.get(leader)?.has(id)) orphaned.set(id, leader);
         }
         await deliver(entries);
         if (orphaned.size) await rehome(orphaned);
