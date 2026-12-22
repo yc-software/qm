@@ -274,7 +274,7 @@ class FakeCore implements SlackCoreClient {
     this.publishedEmojiCatalogs.push(emoji);
   }
   async surfaceHeaderFacts(): Promise<{ agentLabel?: string; modelName: string }> {
-    return { agentLabel: "Quartermaster", modelName: "Claude Opus 4.8" };
+    return { agentLabel: "Assistant", modelName: "Claude Opus 4.8" };
   }
   onScopeModelChanged(listener: (scope: any) => void): void {
     this.modelChangeListeners.push(listener);
