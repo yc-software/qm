@@ -4,6 +4,8 @@ import { errMessage } from "../../chassis/src/errors";
 import { can } from "./shell-state";
 
 interface PersonaSlackStatus {
+  workspaceRequired?: true;
+  inactive?: true;
   status: "unconnected" | "pending_install" | "connected";
   appId?: string;
   botUserId?: string;
@@ -68,7 +70,7 @@ export function personaSlackSection(
 ): TemplateResult | typeof nothing {
   if (!state || state.personaId !== personaId) return nothing;
   const current = state;
-  const isOrgAdmin = can("admin") || can("owner");
+  const isOrgAdmin = can("admin");
 
   const runCreate = async (body: Record<string, unknown> = {}) => {
     current.busy = true;
@@ -182,6 +184,10 @@ export function personaSlackSection(
   };
 
   const status = current.status;
+  const canAdd =
+    !status?.workspaceRequired && (isOrgAdmin || (status?.hasOrgConfigToken && status.publicUrlConfigured));
+  if (status?.status === "unconnected" && !status.inactive && !canAdd && !current.notice && !current.error)
+    return nothing;
 
   const bodyTpl = (): TemplateResult => {
     if (current.loading) return html`<div class="hint">Loading…</div>`;
@@ -229,6 +235,17 @@ export function personaSlackSection(
           </button>
         </div>
       </div>`;
+    }
+    if (status?.inactive && !current.showSetup) {
+      const reconnect = canAdd
+        ? "Reconnect this app in your organization's Slack workspace."
+        : "Ask an org admin to reconnect this Slack app.";
+      return html`<div class="hint">
+          ${status.workspaceRequired ? "Connect the organization's Slack workspace first." : reconnect}
+        </div>
+        <button class="btn small" type="button" ?disabled=${current.busy} @click=${() => void disconnect(false)}>
+          Disconnect
+        </button>`;
     }
     if (!current.showSetup || !status)
       return html`<div class="hint">Give this bot its own Slack bot user and @handle.</div>`;
@@ -302,7 +319,7 @@ export function personaSlackSection(
     <div class="persona-section-head">
       <h3>Slack app</h3>
       ${
-        status?.status === "unconnected"
+        status?.status === "unconnected" && canAdd
           ? html`<button class="btn persona-action" type="button" ?disabled=${current.busy} @click=${onAddClick}>
               ${current.showSetup ? "Cancel" : "Add Slack app"}
             </button>`

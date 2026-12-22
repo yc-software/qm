@@ -2,6 +2,15 @@ import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { App as BoltApp, Receiver } from "@slack/bolt";
 import { isValidSlackRequest } from "@slack/bolt";
+import {
+  createWorkspacePolicy,
+  isActiveConnected,
+  isInstallationRecord,
+  matchesWorkspace,
+  workspaceEventError,
+  type SlackWorkspace,
+} from "./slack-workspace.ts";
+import type { SlackWorkspaceSource } from "../slack/web-client.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { deriveConnectorKey } from "../connectors/connector-client-store.ts";
 import {
@@ -27,6 +36,7 @@ const CONFIG_TOKEN_REFRESH_BUFFER_MS = 5 * 60_000;
 const BASE_TARGET = "base";
 
 interface ActiveSlackInstallation {
+  personaWorkspace?: SlackWorkspace;
   kind?: "installation";
   serviceBlocked?: boolean;
   orgId: string;
@@ -107,6 +117,8 @@ interface SlackConfigTokenStatus {
 }
 
 interface SlackAppProvisionStatus {
+  workspaceRequired?: true;
+  inactive?: true;
   status: "unconnected" | "pending_install" | "connected";
   appId?: string;
   teamId?: string;
@@ -154,8 +166,9 @@ export interface SlackInstallationStore {
   }): Promise<SlackConfigTokenStatus>;
   deleteConfigToken(): Promise<void>;
 
-  appStatus(personaId?: string, displayName?: string): Promise<SlackAppProvisionStatus>;
+  appStatus(personaId?: string, displayName?: string, source?: SlackWorkspaceSource): Promise<SlackAppProvisionStatus>;
   createApp(input: {
+    workspace?: SlackWorkspaceSource;
     personaId?: string;
     name: string;
     description?: string;
@@ -166,31 +179,40 @@ export interface SlackInstallationStore {
     updatedBy: string;
   }): Promise<{ status: SlackAppProvisionStatus; oauthAuthorizeUrl: string; appId: string; iconWarning?: string }>;
   setAppIcon(input: {
+    workspace?: SlackWorkspaceSource;
     personaId?: string;
     iconUrl: string;
     updatedBy: string;
   }): Promise<{ ok: true } | { ok: false; error: string } | null>;
   completeOAuth(input: {
+    workspace?: SlackWorkspaceSource;
     code: string;
     state: string;
   }): Promise<{ personaId?: string; appId?: string; teamId?: string; teamName?: string }>;
   attachHttpApp(input: {
+    workspace?: SlackWorkspaceSource;
     personaId?: string;
     botToken: string;
     signingSecret: string;
     updatedBy: string;
   }): Promise<SlackAppProvisionStatus>;
   deleteApp(input: {
+    workspace?: SlackWorkspaceSource;
     personaId?: string;
     updatedBy: string;
     deleteRemote?: boolean;
     configToken?: string;
   }): Promise<void>;
-  listPersonaApps(): Promise<SlackInstallation[]>;
-  hasPersonaApp(personaId: string): Promise<boolean>;
+  listPersonaApps(source?: SlackWorkspaceSource): Promise<SlackInstallation[]>;
+  hasPersonaApp(personaId: string, source?: SlackWorkspaceSource): Promise<boolean>;
 
-  receiver(target: string, signingSecret: string, staging?: EnvelopeStaging): Receiver;
-  handleHttpEvent(target: string, req: IncomingMessage, res: ServerResponse): Promise<void>;
+  receiver(target: string, signingSecret: string, staging?: EnvelopeStaging, version?: string): Receiver;
+  handleHttpEvent(
+    target: string,
+    req: IncomingMessage,
+    res: ServerResponse,
+    source?: SlackWorkspaceSource,
+  ): Promise<void>;
 }
 
 interface SlackApiResult {
@@ -209,19 +231,11 @@ interface SlackApiResult {
   access_token?: string;
   team?: { id?: string; name?: string } | string;
   team_id?: string;
+  enterprise_id?: string;
+  enterprise?: { id?: string };
   oauth_authorize_url?: string;
   bot_id?: string;
   bot?: { app_id?: string };
-}
-
-function isInstallationRecord(
-  record: StoredSlackInstallation | null | undefined,
-): record is ActiveSlackInstallation | DisabledSlackInstallation {
-  return Boolean(record && record.kind !== "config-token");
-}
-
-function isActiveConnected(record: StoredSlackInstallation | null | undefined): record is ActiveSlackInstallation {
-  return isInstallationRecord(record) && !record.disabled && !record.pending && Boolean(record.botTokenEnc);
 }
 
 function formatSlackError(method: string, data: SlackApiResult): string {
@@ -288,7 +302,13 @@ export function createSlackInstallationStore(
   };
 
   const pendingVerifications = new Set<string>();
-  type ActiveReceiver = { app: BoltApp; signingSecret: string; staging?: EnvelopeStaging };
+  type ActiveReceiver = {
+    app: BoltApp;
+    signingSecret: string;
+    staging?: EnvelopeStaging;
+    version?: string;
+    lastRejection?: string;
+  };
   const activeReceivers = new Map<string, ActiveReceiver>();
 
   const callSlack = async (
@@ -315,6 +335,13 @@ export function createSlackInstallationStore(
     if (!res.ok || !data.ok) throw Object.assign(new Error(formatSlackError(method, data)), { code: data.error });
     return data;
   };
+
+  const { requireWorkspace, personaRecord, eligiblePersonas } = createWorkspacePolicy(
+    map,
+    keyFor,
+    (key) => secrets.get(key),
+    (token) => callSlack("auth.test", token),
+  );
 
   const formCall = (method: string, token: string, formBody?: string) =>
     callSlack(method, token, formBody, formBody !== undefined);
@@ -748,8 +775,16 @@ export function createSlackInstallationStore(
       await deleteReplacedSecrets(secrets, liveConfigSecrets(prior), []);
     },
 
-    async appStatus(personaId, displayName) {
-      return toProvisionStatus(await map.get(keyFor(personaId)), displayName);
+    async appStatus(personaId, displayName, source) {
+      if (!personaId) return toProvisionStatus(await map.get(orgId), displayName);
+      const { record, inactive, workspace } = await personaRecord(personaId, source, "status");
+      const status = await toProvisionStatus(record, displayName);
+      if (record) return status;
+      return {
+        ...status,
+        ...(inactive ? { inactive: true as const } : {}),
+        ...(workspace ? {} : { workspaceRequired: true as const }),
+      };
     },
 
     async createApp(input) {
@@ -758,6 +793,7 @@ export function createSlackInstallationStore(
       if (!eventsUrl || !redirectUri) {
         throw new Error("PUBLIC_WEB_URL must be configured to create Slack apps automatically.");
       }
+      const personaWorkspace = input.personaId ? await requireWorkspace(input.workspace) : undefined;
       const accessToken = await resolveConfigAccessToken(
         input.configToken,
         Boolean(input.saveOrgConfigToken),
@@ -798,6 +834,7 @@ export function createSlackInstallationStore(
         ...(input.personaId ? { personaId: input.personaId } : {}),
         disabled: false,
         pending: true,
+        ...(personaWorkspace ? { personaWorkspace } : {}),
         serviceBlocked: true,
         appId,
         clientId: creds.client_id,
@@ -816,7 +853,10 @@ export function createSlackInstallationStore(
     },
 
     async setAppIcon(input) {
-      const rec = await map.get(keyFor(input.personaId));
+      const { record: rec, reason } = input.personaId
+        ? await personaRecord(input.personaId, input.workspace)
+        : { record: await map.get(orgId), reason: undefined };
+      if (reason) return { ok: false, error: reason };
       if (!isInstallationRecord(rec) || rec.disabled || !rec.appId) return null;
       if (!(await getStoredConfigToken())) return null;
       const accessToken = resolveConfigAccessToken(undefined, false, input.updatedBy);
@@ -843,6 +883,8 @@ export function createSlackInstallationStore(
       ) {
         throw new Error("OAuth state mismatch or no pending Slack app install found.");
       }
+      if (personaId && (!rec.personaWorkspace || rec.personaId !== personaId))
+        throw new Error("Re-create the persona app for this workspace.");
       const exchanged = await callSlack(
         "oauth.v2.access",
         undefined,
@@ -860,6 +902,15 @@ export function createSlackInstallationStore(
       }
       const teamObj = typeof exchanged.team === "object" && exchanged.team ? exchanged.team : undefined;
       const teamId = teamObj?.id ?? exchanged.team_id;
+      if (personaId) {
+        const workspace = await requireWorkspace(input.workspace);
+        const enterpriseId = exchanged.enterprise?.id ?? exchanged.enterprise_id;
+        if (
+          !matchesWorkspace(workspace, teamId, enterpriseId) ||
+          !matchesWorkspace(rec.personaWorkspace, teamId, enterpriseId)
+        )
+          throw new Error("Slack OAuth did not install in the organization's workspace.");
+      }
       const teamName = teamObj?.name ?? (typeof exchanged.team === "string" ? exchanged.team : undefined);
       const updatedAt = Date.now();
       const botTokenEnc = await secrets.put(secretName("bot", personaId), botToken);
@@ -891,6 +942,9 @@ export function createSlackInstallationStore(
       if (!signingSecret) throw new Error("Signing secret is required.");
       const auth = await callSlack("auth.test", botToken);
       const teamId = auth.team_id;
+      const personaWorkspace = input.personaId ? await requireWorkspace(input.workspace) : undefined;
+      if (personaWorkspace && !matchesWorkspace(personaWorkspace, teamId, auth.enterprise_id))
+        throw new Error("The Slack app must belong to the organization's workspace.");
       const teamName = typeof auth.team === "string" ? auth.team : undefined;
       const appId = await slackBotAppId(formCall, botToken, auth).catch(
         swallowAs("slack-app: app id for an attached bot", undefined),
@@ -908,6 +962,7 @@ export function createSlackInstallationStore(
         ...(input.personaId ? { personaId: input.personaId } : {}),
         disabled: false,
         pending: false,
+        ...(personaWorkspace ? { personaWorkspace } : {}),
         serviceBlocked: true,
         botTokenEnc,
         signingSecretEnc,
@@ -926,7 +981,12 @@ export function createSlackInstallationStore(
 
     async deleteApp(input) {
       const storageKey = keyFor(input.personaId);
-      const rec = await map.get(storageKey);
+      const { record: rec, reason } =
+        input.personaId && input.deleteRemote
+          ? await personaRecord(input.personaId, input.workspace)
+          : { record: await map.get(storageKey) };
+      if (reason)
+        throw new Error(`Cannot delete an inactive Slack app remotely (${reason}). Disconnect it locally instead.`);
       if (input.deleteRemote && isInstallationRecord(rec) && !rec.disabled && rec.appId) {
         const accessToken = await resolveConfigAccessToken(input.configToken, false, input.updatedBy);
         await callSlack("apps.manifest.delete", accessToken, { app_id: rec.appId });
@@ -940,23 +1000,20 @@ export function createSlackInstallationStore(
       notifySet();
     },
 
-    async listPersonaApps() {
-      const entries = await map.entries();
-      const active = entries
-        .filter(([k, rec]) => k.startsWith(personaPrefix) && isActiveConnected(rec))
-        .map(([, rec]) => rec as ActiveSlackInstallation);
-      return Promise.all(active.map(decryptInstallation));
+    async listPersonaApps(source) {
+      const eligible = await eligiblePersonas(source);
+      return Promise.all(eligible.map(decryptInstallation));
     },
 
-    async hasPersonaApp(personaId) {
-      return isActiveConnected(await map.get(keyFor(personaId)));
+    async hasPersonaApp(personaId, source) {
+      return isActiveConnected((await personaRecord(personaId, source)).record);
     },
 
-    receiver(target, signingSecret, staging) {
+    receiver(target, signingSecret, staging, version) {
       let instance: ActiveReceiver | undefined;
       return {
         init(app) {
-          instance = { app, signingSecret, staging };
+          instance = { app, signingSecret, staging, version };
         },
         async start() {
           if (instance) activeReceivers.set(target, instance);
@@ -967,7 +1024,7 @@ export function createSlackInstallationStore(
       } as Receiver;
     },
 
-    async handleHttpEvent(target, req, res) {
+    async handleHttpEvent(target, req, res, source) {
       let rawBody: string;
       try {
         rawBody = await readRawBody(req);
@@ -1016,6 +1073,19 @@ export function createSlackInstallationStore(
         return sendJson(res, 200, { challenge: payload.challenge });
       }
       if (!active) return sendJson(res, 503, { error: "slack_app_not_ready" });
+      if (target !== BASE_TARGET) {
+        const reject = (error: string, status = 403) => {
+          if (active.lastRejection !== error) console.warn(`[slack] persona=${target} rejected event: ${error}`);
+          active.lastRejection = error;
+          return sendJson(res, status, { error });
+        };
+        const { record, reason } = await personaRecord(target, source, "event");
+        if (!isActiveConnected(record))
+          return reject(reason ?? "unbound_persona", reason === "workspace_unverified" ? 503 : 403);
+        const error = workspaceEventError(record, active.version, payload);
+        if (error) return reject(error, error === "stale_receiver" ? 503 : 403);
+        delete active.lastRejection;
+      }
       const retryNumHeader = req.headers["x-slack-retry-num"];
       const retryNum = typeof retryNumHeader === "string" && retryNumHeader !== "" ? Number(retryNumHeader) : undefined;
       const retryReason =

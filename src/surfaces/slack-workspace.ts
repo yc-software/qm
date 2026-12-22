@@ -1,0 +1,166 @@
+import type { DurableMap } from "../persistence/durable-map.ts";
+import type { StoredSlackInstallation } from "./slack-installation.ts";
+import { isObj } from "../util/objects.ts";
+import { swallowAs } from "../util/errors.ts";
+import { tenantKeyed } from "../tenants/cache.ts";
+import { workspaceFallbackToken, type SlackWorkspaceSource } from "../slack/web-client.ts";
+
+export interface SlackWorkspace {
+  teamId: string;
+  enterpriseId?: string;
+}
+
+export function matchesWorkspace(
+  workspace: SlackWorkspace | undefined,
+  teamId: unknown,
+  enterpriseId: unknown,
+): boolean {
+  return Boolean(workspace && workspace.teamId === teamId && workspace.enterpriseId === (enterpriseId ?? undefined));
+}
+
+function personaBindingError(
+  record: { personaWorkspace?: SlackWorkspace; teamId?: string; pending?: boolean },
+  workspace: SlackWorkspace | "unverified" | undefined,
+): string | undefined {
+  const binding = record.personaWorkspace;
+  if (!binding) return "missing_workspace_binding";
+  if (!workspace) return "workspace_not_configured";
+  if (workspace === "unverified") return "workspace_unverified";
+  if (!record.pending && record.teamId !== binding.teamId) return "installation_team_mismatch";
+  if (!matchesWorkspace(workspace, binding.teamId, binding.enterpriseId)) return "workspace_changed";
+  return undefined;
+}
+
+export function workspaceEventError(
+  record: { version: string; personaWorkspace?: SlackWorkspace },
+  version: string | undefined,
+  payload: Record<string, unknown>,
+) {
+  if (record.version !== version) return "stale_receiver";
+  const nestedTeam = isObj(payload.team) ? payload.team : undefined;
+  const team = payload.team_id ?? nestedTeam?.id;
+  if (nestedTeam?.id != null && nestedTeam.id !== team) return "invalid_workspace";
+  if (payload.type === "view_submission" || payload.type === "view_closed") {
+    const installed = isObj(payload.view) ? payload.view.app_installed_team_id : undefined;
+    if (installed != null && installed !== team) return "invalid_workspace";
+  }
+  const nestedEnterprise = isObj(payload.enterprise) ? payload.enterprise.id : undefined;
+  let enterprise: unknown = payload.enterprise_id ?? nestedEnterprise ?? nestedTeam?.enterprise_id;
+  if (nestedEnterprise != null && nestedEnterprise !== enterprise) return "invalid_workspace";
+  if (nestedTeam?.enterprise_id != null && nestedTeam.enterprise_id !== enterprise) return "invalid_workspace";
+  if (payload.type === "event_callback" && payload.authorizations !== undefined) {
+    const authorization: unknown = Array.isArray(payload.authorizations) ? payload.authorizations[0] : undefined;
+    if (!isObj(authorization) || (authorization.team_id !== null && authorization.team_id !== team))
+      return "invalid_workspace";
+    if (enterprise != null && authorization.enterprise_id !== enterprise) return "invalid_workspace";
+    enterprise = authorization.enterprise_id;
+  }
+  if (!matchesWorkspace(record.personaWorkspace, team, enterprise)) return "invalid_workspace";
+}
+
+type Installation = Exclude<StoredSlackInstallation, { kind: "config-token" }>;
+type Base = Extract<Installation, { disabled: false }>;
+
+export function isInstallationRecord(record: StoredSlackInstallation | null | undefined): record is Installation {
+  return Boolean(record && record.kind !== "config-token");
+}
+
+export function isActiveConnected(record: StoredSlackInstallation | null | undefined): record is Base {
+  return isInstallationRecord(record) && !record.disabled && !record.pending && Boolean(record.botTokenEnc);
+}
+
+export function createWorkspacePolicy(
+  map: DurableMap<StoredSlackInstallation>,
+  keyFor: (personaId?: string) => string,
+  readToken: (ciphertext: string) => Promise<string>,
+  authenticate: (token: string) => Promise<{ team_id?: string; enterprise_id?: string }>,
+) {
+  const cached = tenantKeyed<{
+    version?: string;
+    result?: Promise<SlackWorkspace | undefined>;
+    ready?: SlackWorkspace;
+  }>(() => ({}));
+  async function resolve(base: Base | null, fallback: string) {
+    const token = base?.botTokenEnc ? await readToken(base.botTokenEnc) : fallback;
+    if (!token) return undefined;
+    const auth = await authenticate(token);
+    if (!auth.team_id) throw new Error("Slack auth.test returned no workspace for the organization.");
+    if (base?.teamId && base.teamId !== auth.team_id)
+      throw new Error("Slack auth.test disagrees with the organization's saved workspace.");
+    return { teamId: auth.team_id, ...(auth.enterprise_id ? { enterpriseId: auth.enterprise_id } : {}) };
+  }
+  const approvedWorkspace = async (
+    source?: SlackWorkspaceSource,
+    snapshot?: StoredSlackInstallation | null,
+    cachedOnly = false,
+  ): Promise<SlackWorkspace | "unverified" | undefined> => {
+    const stored = snapshot === undefined ? await map.get(keyFor()) : snapshot;
+    const base = isActiveConnected(stored) ? stored : null;
+    const fallback = workspaceFallbackToken(!!stored, source?.envBotToken);
+    if (!base && !fallback) return undefined;
+    if (!source) return cachedOnly ? undefined : resolve(base, fallback);
+    const cache = cached(source.tenant);
+    const version = base?.version ?? "environment";
+    if (cachedOnly) {
+      if (cache.version === version && cache.ready) return cache.ready;
+      void approvedWorkspace(source, stored).catch(swallowAs("slack: verify workspace after rotation", undefined));
+      return "unverified";
+    }
+    if (cache.version === version && cache.result) return cache.result;
+    const result = resolve(base, fallback);
+    cache.version = version;
+    delete cache.ready;
+    cache.result = result;
+    try {
+      const workspace = await result;
+      if (cache.result === result && workspace) cache.ready = workspace;
+      return workspace;
+    } catch (error) {
+      if (cache.result === result) delete cache.result;
+      throw error;
+    }
+  };
+  const reports = tenantKeyed(() => new Map<string, string>());
+  return {
+    async requireWorkspace(source?: SlackWorkspaceSource) {
+      const workspace = await approvedWorkspace(source);
+      if (!workspace || workspace === "unverified")
+        throw new Error("Connect the organization's Slack workspace first.");
+      return workspace;
+    },
+    async personaRecord(personaId: string, source?: SlackWorkspaceSource, purpose?: "status" | "event") {
+      const rows = await map.getMany([keyFor(), keyFor(personaId)]);
+      const record = rows.find((item) => isInstallationRecord(item) && item.personaId === personaId);
+      const base = rows.find((item) => isInstallationRecord(item) && !item.personaId);
+      const app = isInstallationRecord(record) && !record.disabled ? record : null;
+      const workspace =
+        purpose === "status" || app?.personaWorkspace
+          ? await approvedWorkspace(source, base ?? null, purpose === "event")
+          : undefined;
+      const reason = app && personaBindingError(app, workspace);
+      return { record: reason ? null : app, reason, inactive: Boolean(reason), workspace };
+    },
+    async eligiblePersonas(source?: SlackWorkspaceSource) {
+      const entries = await map.entries();
+      const active = entries.flatMap(([key, rec]) =>
+        isActiveConnected(rec) && rec.personaId && key === keyFor(rec.personaId) ? [rec] : [],
+      );
+      const workspace = active.some((record) => record.personaWorkspace)
+        ? await approvedWorkspace(source, entries.find(([k]) => k === keyFor())?.[1] ?? null)
+        : undefined;
+      const reported = source && reports(source.tenant);
+      const inactive = new Map<string, string>();
+      const eligible = active.filter((record) => {
+        const reason = personaBindingError(record, workspace);
+        if (!reason) return true;
+        const id = record.personaId!;
+        if (reported?.get(id) !== reason) console.warn(`[slack] persona=${id} inactive: ${reason}`);
+        inactive.set(id, reason);
+        return false;
+      });
+      reported?.clear();
+      inactive.forEach((reason, id) => reported?.set(id, reason));
+      return eligible;
+    },
+  };
+}

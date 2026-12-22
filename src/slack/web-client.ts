@@ -57,17 +57,36 @@ export function envSlackEligible(deps: { slackEnvTenant?: string }, tenant?: Ten
   return Boolean(deps.slackEnvTenant && id && deps.slackEnvTenant === id);
 }
 
+export interface SlackWorkspaceSource {
+  tenant: Tenant;
+  envBotToken?: string;
+}
+
+export function slackWorkspaceSource(
+  deps: Pick<WorkspaceSlackDeps, "slackEnvTenant" | "slackEnvBotToken">,
+  tenant: Tenant,
+): SlackWorkspaceSource {
+  return {
+    tenant,
+    ...(envSlackEligible(deps, tenant) && deps.slackEnvBotToken ? { envBotToken: deps.slackEnvBotToken } : {}),
+  };
+}
+
+export function workspaceFallbackToken(managed: boolean, envToken?: string): string {
+  return managed ? "" : (envToken ?? "");
+}
+
 export async function workspaceSlackBotToken(deps: WorkspaceSlackDeps, tenant?: Tenant | string): Promise<string> {
-  const managed = await deps.slackInstallation.get();
-  if (managed?.botToken) return managed.botToken;
-  if (!deps.slackEnvBotToken || !envSlackEligible(deps, tenant)) return "";
-  if ((await deps.slackInstallation.status()).managed) return "";
-  return deps.slackEnvBotToken;
+  const installation = await deps.slackInstallation.get();
+  const envToken = envSlackEligible(deps, tenant) ? deps.slackEnvBotToken : undefined;
+  if (installation?.botToken || !envToken) return installation?.botToken ?? "";
+  return workspaceFallbackToken((await deps.slackInstallation.status()).managed, envToken);
 }
 
 export async function workspaceSlackConfigured(deps: WorkspaceSlackDeps, tenant?: Tenant | string): Promise<boolean> {
   const status = await deps.slackInstallation.status();
-  if (status.configured) return true;
-  if (status.managed) return false;
-  return Boolean(deps.slackEnvBotToken && envSlackEligible(deps, tenant));
+  return (
+    status.configured ||
+    Boolean(workspaceFallbackToken(status.managed, deps.slackEnvBotToken) && envSlackEligible(deps, tenant))
+  );
 }

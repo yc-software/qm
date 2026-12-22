@@ -1,6 +1,7 @@
 import { sendJson } from "../http.ts";
 import { errMessage, swallowAs } from "../../util/errors.ts";
-import { audit, isObj, isOrgAdmin, orgScope, requirePersonAuthority } from "./shared.ts";
+import { audit, isObj, isOrgAdmin, orgScope, requireOrgAdmin, requirePersonAuthority } from "./shared.ts";
+import { slackWorkspaceSource } from "../../slack/web-client.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 import { samePerson } from "../../directory/person.ts";
 import { selfReadAudience } from "../../auth/self-read-audience.ts";
@@ -386,7 +387,12 @@ async function syncPersonaSlackIcon(
 ): Promise<string | undefined> {
   const iconUrl = await resolvePersonaIconUrl(ctx, icon);
   if (!iconUrl) return undefined;
-  const outcome = await ctx.deps.slackInstallation?.setAppIcon({ personaId, iconUrl, updatedBy });
+  const outcome = await ctx.deps.slackInstallation?.setAppIcon({
+    personaId,
+    iconUrl,
+    updatedBy,
+    workspace: slackWorkspaceSource(ctx.deps, tenantOf(ctx)),
+  });
   return outcome && !outcome.ok ? outcome.error : undefined;
 }
 
@@ -612,7 +618,19 @@ async function getPersonaSlack(ctx: ApiCtx): Promise<void> {
   if (!principalId) return;
   const persona = await authorizePersonaSlack(ctx, principalId);
   if (!persona) return;
-  sendJson(ctx.res, 200, await ctx.deps.slackInstallation.appStatus(persona.id, persona.name));
+  sendJson(
+    ctx.res,
+    200,
+    await ctx.deps.slackInstallation.appStatus(persona.id, persona.name, slackWorkspaceSource(ctx.deps, tenantOf(ctx))),
+  );
+}
+
+async function authorizeSlackCredentials(ctx: ApiCtx, principalId: string): Promise<boolean> {
+  const actor = await requireOrgAdmin(ctx);
+  if (!actor) return false;
+  if (samePerson(actor.id, principalId)) return true;
+  sendJson(ctx.res, 403, { error: "forbidden", message: "Slack credentials require your own admin identity" });
+  return false;
 }
 
 async function createPersonaSlack(ctx: ApiCtx): Promise<void> {
@@ -624,10 +642,12 @@ async function createPersonaSlack(ctx: ApiCtx): Promise<void> {
   let configToken: string | undefined;
   if (typeof body.refreshToken === "string" && body.refreshToken.trim()) configToken = body.refreshToken;
   else if (typeof body.configToken === "string") configToken = body.configToken;
+  if (configToken && !(await authorizeSlackCredentials(ctx, principalId))) return;
   try {
     const iconUrl = await resolvePersonaIconUrl(ctx, persona.icon);
     const created = await ctx.deps.slackInstallation.createApp({
       personaId: persona.id,
+      workspace: slackWorkspaceSource(ctx.deps, tenantOf(ctx)),
       name: persona.name,
       description: persona.description,
       ...(iconUrl ? { iconUrl } : {}),
@@ -655,13 +675,14 @@ async function putPersonaSlack(ctx: ApiCtx): Promise<void> {
   const principalId = requestingPrincipal(ctx, "body");
   if (!principalId) return;
   const persona = await authorizePersonaSlack(ctx, principalId);
-  if (!persona) return;
+  if (!persona || !(await authorizeSlackCredentials(ctx, principalId))) return;
   const body = isObj(ctx.body) ? ctx.body : {};
   const botToken = typeof body.botToken === "string" ? body.botToken : "";
   const signingSecret = typeof body.signingSecret === "string" ? body.signingSecret : "";
   try {
     const status = await ctx.deps.slackInstallation.attachHttpApp({
       personaId: persona.id,
+      workspace: slackWorkspaceSource(ctx.deps, tenantOf(ctx)),
       botToken,
       signingSecret,
       updatedBy: principalId,
@@ -688,6 +709,7 @@ async function deletePersonaSlack(ctx: ApiCtx): Promise<void> {
   try {
     await ctx.deps.slackInstallation.deleteApp({
       personaId: persona.id,
+      workspace: slackWorkspaceSource(ctx.deps, tenantOf(ctx)),
       updatedBy: principalId,
       deleteRemote,
     });
@@ -697,7 +719,15 @@ async function deletePersonaSlack(ctx: ApiCtx): Promise<void> {
       resource: "persona-slack",
       scopeLabel: scopeId("persona", persona.id),
     });
-    sendJson(ctx.res, 200, await ctx.deps.slackInstallation.appStatus(persona.id, persona.name));
+    sendJson(
+      ctx.res,
+      200,
+      await ctx.deps.slackInstallation.appStatus(
+        persona.id,
+        persona.name,
+        slackWorkspaceSource(ctx.deps, tenantOf(ctx)),
+      ),
+    );
   } catch (error) {
     sendJson(ctx.res, 400, { error: "slack_app_delete_failed", message: errMessage(error) });
   }
