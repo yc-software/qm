@@ -3,7 +3,7 @@ import type { Receiver } from "@slack/bolt";
 import type { EnvelopeStaging } from "./envelope-staging.ts";
 import { botIdentityFromEnv } from "./delivery.ts";
 import { normalizeAllowFrom, parseAllowFrom } from "./allow-from.ts";
-import { trimTrailing, trimTrailingSlashes } from "../util/text.ts";
+import { trimTrailingSlashes } from "../util/text.ts";
 import { errMessage } from "../util/errors.ts";
 
 function parseSlackHistoryLimit(value: string | undefined): number | undefined {
@@ -47,18 +47,17 @@ export interface SlackPluginConfig {
   devIntrospection?: { port: number };
 }
 
-export function parseAckEmoji(raw: string | undefined): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const part of (raw ?? "").split(/[\s,]+/)) {
-    const name = trimTrailing(part.replace(/^:+/, ""), (char) => char === ":")
-      .trim()
-      .toLowerCase();
-    if (!name || seen.has(name) || !/^[a-z0-9_+-]+$/.test(name)) continue;
-    seen.add(name);
-    out.push(name);
+export function parseAckEmoji(raw: unknown[]): string[] | null {
+  const names = new Set<string>();
+  for (const value of raw) {
+    if (typeof value !== "string") return null;
+    const typed = value.trim().toLowerCase();
+    if (!typed) continue;
+    const name = typed.startsWith(":") && typed.endsWith(":") ? typed.slice(1, -1) : typed;
+    if (!/^[a-z0-9_+-]+$/.test(name)) return null;
+    names.add(name);
   }
-  return out;
+  return [...names];
 }
 
 export function slackPluginConfigFromEnv(

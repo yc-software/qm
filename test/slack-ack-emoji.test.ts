@@ -9,25 +9,15 @@ import { testConfigStore } from "./support/test-database.ts";
 
 const ORG = "org:test" as const;
 
-test("parseAckEmoji: normalizes colons/case, splits on commas and spaces, drops junk, dedupes", () => {
-  assert.deepEqual(parseAckEmoji(":custom_thinking:, CUSTOM_OK  custom_ok\n:+1:"), [
+test("parseAckEmoji normalizes colons and case, dedupes, and rejects anything that is not an emoji name", () => {
+  assert.deepEqual(parseAckEmoji([":custom_thinking:", " CUSTOM_OK ", "custom_ok", ":+1:", " "]), [
     "custom_thinking",
     "custom_ok",
     "+1",
   ]);
-  assert.deepEqual(parseAckEmoji("bad name!, :also bad:"), ["bad", "also"]);
-  assert.deepEqual(parseAckEmoji(""), []);
-  assert.deepEqual(parseAckEmoji(undefined), []);
-  assert.deepEqual(parseAckEmoji(" , ::, !!"), []);
-});
-
-test("parseAckEmoji strips a long run of trailing colons promptly", () => {
-  assert.deepEqual(parseAckEmoji(":smile::"), ["smile"]);
-  const started = performance.now();
-  const names = parseAckEmoji(`smile${":".repeat(100_000)}x`);
-  const elapsedMs = performance.now() - started;
-  assert.deepEqual(names, []);
-  assert.ok(elapsedMs < 1_000, `parseAckEmoji took ${Math.round(elapsedMs)} ms`);
+  assert.deepEqual(parseAckEmoji([]), []);
+  for (const bad of ["bad name!", ":also bad:", "a,b", "::", ":smile::", `smile${":".repeat(100_000)}x`, 7])
+    assert.equal(parseAckEmoji([bad]), null);
 });
 
 test("config store: ack emoji set/get/clear roundtrip, durable read included", async () => {
