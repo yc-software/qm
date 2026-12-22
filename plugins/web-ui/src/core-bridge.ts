@@ -869,7 +869,7 @@ const CHAT_PREF_DEFAULTS: Record<ChatPrefKey, boolean> = {
 const CHAT_PREF_CACHE_PREFIX = "chat-pref:";
 
 const chatPrefValues = new Map<ChatPrefKey, boolean>();
-const chatPrefTouched = new Set<ChatPrefKey>();
+const chatPrefChosenAt = new Map<ChatPrefKey, number>();
 const chatPrefListeners = new Set<() => void>();
 
 function cachedChatPref(key: ChatPrefKey): boolean {
@@ -905,9 +905,10 @@ function applyChatPref(key: ChatPrefKey, value: boolean): void {
 }
 
 function writeChatPref(key: ChatPrefKey, value: boolean): void {
-  chatPrefTouched.add(key);
+  const at = Date.now();
+  chatPrefChosenAt.set(key, at);
   applyChatPref(key, value);
-  void putUiState(key, value, Date.now()).catch((error: unknown) => reportHandledError("web:save_chat_pref", error));
+  void putUiState(key, value, at).catch((error: unknown) => reportHandledError("web:save_chat_pref", error));
 }
 
 export function pinLatestPrompt(): boolean {
@@ -936,7 +937,7 @@ export async function loadChatPrefs(): Promise<void> {
     (Object.keys(CHAT_PREF_DEFAULTS) as ChatPrefKey[]).map(async (key) => {
       try {
         const rec = await fetchUiState(key);
-        if (chatPrefTouched.has(key)) return;
+        if (rec.updatedAt < (chatPrefChosenAt.get(key) ?? 0)) return;
         applyChatPref(key, typeof rec.value === "boolean" ? rec.value : CHAT_PREF_DEFAULTS[key]);
       } catch (error) {
         reportHandledError("web:load_chat_pref", error);

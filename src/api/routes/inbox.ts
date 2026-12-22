@@ -25,7 +25,8 @@ function reply(status: number, body: Record<string, unknown>): InboxView {
   return { status, body };
 }
 
-type InboxFilter = "human" | "all" | "triaged";
+export const INBOX_FILTERS = ["human", "all", "triaged"] as const;
+type InboxFilter = (typeof INBOX_FILTERS)[number];
 
 function inboxItemVisible(item: Pick<LoopItemSummary, "verdict" | "sourcePayload">, filter: InboxFilter): boolean {
   const state = item.verdict?.state;
@@ -110,7 +111,7 @@ export async function inboxView(ctx: ApiCtx): Promise<InboxView | null> {
     });
   }
   const requestedFilter = ctx.url.searchParams.get("filter");
-  if (requestedFilter !== null && !["all", "human", "triaged"].includes(requestedFilter))
+  if (requestedFilter !== null && !(INBOX_FILTERS as readonly string[]).includes(requestedFilter))
     return reply(400, { error: "invalid_filter" });
   const savedFilter = requestedFilter ?? (await preferences.get(uiStateId(acting.actorId, "inbox-filter")))?.value;
   const inboxFilter: InboxFilter = savedFilter === "all" || savedFilter === "triaged" ? savedFilter : "human";

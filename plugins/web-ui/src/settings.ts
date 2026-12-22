@@ -5,6 +5,7 @@ import "./model-connect";
 import {
   alwaysSteer,
   fetchUiState,
+  onChatPrefsChange,
   pinLatestPrompt,
   putUiState,
   setAlwaysSteer,
@@ -584,6 +585,7 @@ function drawSettings(): void {
 }
 
 onNotificationStateChange(drawSettings);
+onChatPrefsChange(drawSettings);
 
 function revealLinkedSection(): void {
   const id = hashTarget(location.hash);

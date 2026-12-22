@@ -340,7 +340,10 @@ export function createChatSurface(
   const sideChats = createSideChatController(ctx);
   let pendingFork: { index: number } | null = null;
   const transcriptViewport = createTranscriptViewport({ pinPrompt: pinLatestPrompt });
-  const stopPrefsWatch = onChatPrefsChange(() => transcriptViewport.refresh());
+  const stopPrefsWatch = onChatPrefsChange(() => {
+    transcriptViewport.refresh();
+    drawActiveChat();
+  });
   let preserveConnectionScroll = isConnectionReturn();
   let connectionReturnMessageCount: number | null = null;
   const transcriptFetcher = dependencies.fetchTranscript ?? fetchTranscript;

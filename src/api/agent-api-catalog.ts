@@ -621,6 +621,20 @@ const FAMILIES: AgentApiFamily[] = [
     ],
   },
   {
+    when: ({ claims }) => carriesPersonAuthority(claims),
+    guidance:
+      "The asking person's own app settings, never anyone else's; change one when they ask. always-steer: a message sent while you are working steers the running turn (true) or queues for after it (false). pin-latest-prompt: keeps their latest message at the top of the web chat. open-new-chat: the web app opens on a new chat (true) or their last conversations (false). live-voice: the voice used in their voice calls. inbox-filter: which items the Inbox shows. Their open app windows apply always-steer and pin-latest-prompt at once; the rest apply the next time they are used. Theme, sidebar layout, notifications, approvals and connections are not here: theme and sidebar are per device, the others are the person's own consent in the app.",
+    routes: [
+      { method: "GET", path: "/v1/preferences", summary: "{preferences:{key:{value, choices}}}" },
+      {
+        method: "PUT",
+        path: "/v1/preferences/:key",
+        summary:
+          "set one — body {value} from its choices; returns the updated list, or 409 newer_change when their app just saved a newer one",
+      },
+    ],
+  },
+  {
     when: (v) => !!v.claims.memory,
     guidance: "Memory bodies and curation rules are documented in the memory skill.",
     routes: [
