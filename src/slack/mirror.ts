@@ -103,10 +103,11 @@ export function createMirror(deps: {
   const sourceOf = () =>
     ids.ownTeamId && ids.botUserId ? { account, workspace: ids.ownTeamId, assistant: ids.botUserId } : undefined;
 
-  async function pushSurfaceEvents(events: IngestEvent[]): Promise<void> {
+  async function pushSurfaceEvents(events: IngestEvent[], partial?: boolean): Promise<void> {
     if (!events.length) return;
     const source = sourceOf();
     await core.ingestSurfaceEvents(source ? events.map((e) => ({ ...e, source })) : events, {
+      partial,
       name: ids.botHandle,
       mentionId: ids.botUserId,
     });
@@ -158,7 +159,7 @@ export function createMirror(deps: {
     }
     const event = slackMessageToIngestEvent(m, ids, { ...opts, kind, siblings: deps.siblings?.() });
     const mentions = await resolveMentionNames(client, event.text ?? "");
-    await pushSurfaceEvents([Object.keys(mentions).length ? { ...event, mentions } : event]);
+    await pushSurfaceEvents([Object.keys(mentions).length ? { ...event, mentions } : event], opts.partial);
   }
 
   async function mirrorDeletionEvent(

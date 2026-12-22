@@ -1932,7 +1932,7 @@ export async function turnScopeGrants(
   scopeId: ScopeId,
   personaScope: ScopeId | undefined,
   botActor: boolean,
-  keep: (row: Awaited<ReturnType<Keychain["grantsForScope"]>>[number]) => boolean = () => true,
+  requiredGrantId?: string,
 ): Promise<Array<Awaited<ReturnType<Keychain["grantsForScope"]>>[number] & { grantScope: ScopeId }>> {
   const rows = (
     await Promise.all(
@@ -1942,10 +1942,26 @@ export async function turnScopeGrants(
         ).map((row) => ({ ...row, grantScope })),
       ),
     )
-  )
-    .flat()
-    .filter(keep);
+  ).flat();
+  const required = requiredGrantId && rows.find((row) => row.grant.id === requiredGrantId);
+  if (required) rows.unshift(required);
   return rows.filter((row, i) => rows.findIndex((r) => r.credential.id === row.credential.id) === i);
+}
+
+export async function standingConnectorGrant(
+  keychain: Pick<Keychain, "grantsForScope">,
+  scope: ScopeId,
+  host: string,
+  grantId?: string,
+) {
+  const grants = await keychain.grantsForScope(scope, { includePersonGrants: true });
+  return grants.find(
+    ({ grant, credential }) =>
+      grant.mode === "standing" &&
+      credential.managed === "connector" &&
+      credential.host === host &&
+      (grantId === undefined || grant.id === grantId),
+  );
 }
 
 export const mayListUnshared = (turn: { botActor?: boolean; internalAudience?: boolean }): boolean =>

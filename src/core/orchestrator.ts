@@ -772,12 +772,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           isCurrentSharedScopeMember: live ? deps.isCurrentSharedScopeMember : isCurrentSharedScopeMember,
         })),
       ];
+      const { watch, requiredGrantId } = input.origin.kind === "automation" ? input.origin : {};
       const grantReads = new Map<ScopeId | undefined, ReturnType<CredentialCatalogTurn["scopeKeychainGrants"]>>();
       const credentialGrants = (personaScope: ScopeId | undefined) => {
         const read =
           grantReads.get(personaScope) ??
           (deps.keychain
-            ? turnScopeGrants(deps.keychain, scopeId, personaScope, input.botActor === true)
+            ? turnScopeGrants(deps.keychain, scopeId, personaScope, input.botActor === true, requiredGrantId)
             : Promise.resolve([]));
         grantReads.set(personaScope, read);
         return read;
@@ -1058,6 +1059,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       }
       const scopeKeychainGrants = () => credentialGrants(persona?.scope);
       const grants = strictReadOnly || external ? [] : await scopeKeychainGrants();
+      if (
+        (requiredGrantId && !watch) ||
+        (watch && !(await deps.admitWatch?.(tenant, actor.id, scopeId, watch, grants)))
+      )
+        return {
+          status: "refused",
+          reason: "Could not verify access to the watched connection or its standing grant.",
+        };
       const preScreenedAskNotice =
         storedSession && securityPolicy.screening !== "off" && keychainView
           ? await resolveAskNotice(

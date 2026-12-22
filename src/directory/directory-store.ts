@@ -1,6 +1,18 @@
+import { rosterIds } from "./person.ts";
 import type { TeamsBot } from "../surfaces/teams/ids.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { PrincipalType, ScopeId } from "../types.ts";
+
+export async function hasChannelAccess(
+  directory: Pick<DirectoryStore, "channelRosters"> | undefined,
+  tenant: Tenant,
+  channelId: string,
+  owner: string,
+) {
+  const roster = (await directory?.channelRosters?.(tenant, [channelId], [owner]))?.get(channelId);
+  if (!roster) throw new Error("Slack channel roster unavailable");
+  return rosterIds(owner).some((id) => roster.includes(id));
+}
 
 export interface MemberRecallRoom {
   label: string;
@@ -109,7 +121,11 @@ export interface DirectoryStore {
   channelMembership(channelId: string, principalId: string): Promise<boolean | undefined>;
   channelMemberships(channelIds: readonly string[], principalId: string): Promise<Map<string, ChannelMembershipFacts>>;
   channelMemberIds(channelId: string): Promise<string[] | undefined>;
-  channelRosters?(tenant: Tenant, channelIds: readonly string[]): Promise<Map<string, string[]>>;
+  channelRosters?(
+    tenant: Tenant,
+    channelIds: readonly string[],
+    principals?: readonly string[],
+  ): Promise<Map<string, string[]>>;
   rosterPrincipalIds(kind: "channel" | "group", id: string): Promise<string[]>;
   channelPrivacy(channelId: string): Promise<boolean | undefined>;
   channelsByIds(tenant: Tenant, channelIds: readonly string[]): Promise<Map<string, DirectoryChannel>>;

@@ -17,7 +17,7 @@ import { externalOrgId } from "../../tenants/external-org.ts";
 import { entitledOrgWide, entitledScopes } from "../../resolution/context-filter.ts";
 import { refuseImpersonated, sendJson } from "../http.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
-import { createExactSecretValueMasker } from "../../security/secret-masking.ts";
+import { createExactSecretValueMasker, MaskedExecutionError } from "../../security/secret-masking.ts";
 import { errMessage, httpFailure, reportFailure, reportFailureAs, swallow } from "../../util/errors.ts";
 import { activePrincipal, audit, requirePersonAuthority } from "./shared.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
@@ -88,31 +88,39 @@ export async function credential(
     return null;
   }
   if (await capabilityRefused(ctx, principal)) return null;
+  const result = await connectionKey(ctx, principal);
+  if (typeof result === "string") return { key: result, principal };
+  if (!result && optional) return { key: null, principal };
+  if (!result || result.error === "composio_unavailable") composioUnavailable(ctx, result?.status ?? 403);
+  else sendJson(ctx.res, result.status, { error: result.error, message: result.message });
+  return null;
+}
+
+export type ConnectionContext = Pick<ApiCtx, "tenant" | "capability"> & {
+  deps: Pick<ApiCtx["deps"], "keychain" | "identity" | "acl" | "serviceCreds" | "composioFetch" | "auditLog">;
+};
+
+export async function connectionKey(ctx: ConnectionContext, principal: string) {
   const personal = scopeId("personal", principal);
   const own = (await ctx.deps.keychain?.listByOwner(principal)) ?? [];
   const candidates = own.filter(
     (c) => c.kind === "env" && isBackendCredential(c) && (!c.expiresAt || c.expiresAt > Date.now()),
   );
-  if (candidates.length > 1) {
-    sendJson(ctx.res, 409, {
+  if (candidates.length > 1)
+    return {
+      status: 409,
       error: "ambiguous_credential",
       message: "Choose a single Composio credential in your keychain.",
-    });
-    return null;
-  }
+    };
   if (candidates.length === 1) {
     const key = await ctx.deps.keychain!.composioKey(principal, candidates[0]!.id);
-    if (key) return { key, principal };
-    sendJson(ctx.res, 503, { error: "credential_unavailable" });
-    return null;
+    return key || { status: 503, error: "credential_unavailable" };
   }
   const org = scopeId("org", orgId());
   const identity = ctx.deps.identity.classify(principal);
   const audience = ctx.capability && ctx.capability.scopeId !== personal ? ctx.capability.keychainMembers : [identity];
-  if (!audience?.length || audience.some((member) => member.type !== "internal")) {
-    sendJson(ctx.res, 403, { error: "unknown_audience" });
-    return null;
-  }
+  if (!audience?.length || audience.some((member) => member.type !== "internal"))
+    return { status: 403, error: "unknown_audience" };
   const grants = await ctx.deps.acl.grantsOfKind(
     tenantOf(ctx),
     "service-cred",
@@ -127,23 +135,19 @@ export async function credential(
     (c) => isUsableComposioKey(c) && (allowed.has(c.slug) || (orgWide && c.source === "deployment")),
   );
 
-  if (!records.length && optional) return { key: null, principal };
-  if (records.length !== 1) {
-    composioUnavailable(ctx, records.length ? 409 : 403);
-    return null;
-  }
+  if (!records.length) return null;
+  if (records.length !== 1) return { status: 409, error: "composio_unavailable" };
   const record = await ctx.deps.serviceCreds.getServiceCredentialSecret(org, records[0]!.slug);
   if (!record?.enabled || record.delivery !== "env" || record.envKey !== COMPOSIO_ENV_KEY || !record.secret) {
-    sendJson(ctx.res, 403, { error: "composio_unavailable" });
-    return null;
+    return { status: 403, error: "composio_unavailable" };
   }
-  return { key: record.secret, principal };
+  return record.secret;
 }
 
 export class ComposioHttpError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
-    super(message);
+  constructor(status: number, message: string, options?: ErrorOptions) {
+    super(message, options);
     this.status = status;
   }
 }
@@ -203,7 +207,7 @@ export function sendExecutionFailure(ctx: ApiCtx, error: unknown, mask: (text: s
 export const EXECUTE_TIMEOUT_MS = 90_000;
 
 export async function request(
-  ctx: ApiCtx,
+  ctx: ConnectionContext,
   key: string,
   path: string,
   body?: unknown,
@@ -226,8 +230,11 @@ export async function externalApps(ctx: ApiCtx): Promise<ConnectorApp[]> {
   return connectorApps(await ctx.deps.mcpServers.list());
 }
 
-function maskedError(key: string, error: unknown): Error {
-  return new Error(createExactSecretValueMasker([key])(redactSecrets(errMessage(error))));
+export function maskedError(key: string, error: unknown): Error {
+  const mask = createExactSecretValueMasker([key]);
+  const scrub = (text: string) => mask(redactSecrets(text));
+  const cause = new MaskedExecutionError(error, scrub, scrub(errMessage(error)));
+  return error instanceof ComposioHttpError ? new ComposioHttpError(error.status, cause.message, { cause }) : cause;
 }
 
 export function nullIfNotFound(key: string, lookup: string): (error: unknown) => null {
@@ -322,7 +329,7 @@ async function catalog(ctx: ApiCtx): Promise<void> {
   }
 }
 
-async function ownedAccount(ctx: ApiCtx, access: { key: string; principal: string }, accountId: string) {
+async function ownedAccount(ctx: ConnectionContext, access: { key: string; principal: string }, accountId: string) {
   const account = await request(ctx, access.key, `/connected_accounts/${encodeURIComponent(accountId)}`);
   const toolkit = (account.toolkit as { slug?: string } | undefined)?.slug;
   return account.id === accountId &&
@@ -333,7 +340,11 @@ async function ownedAccount(ctx: ApiCtx, access: { key: string; principal: strin
     : null;
 }
 
-export async function activeOwnedAccount(ctx: ApiCtx, access: { key: string; principal: string }, accountId: string) {
+export async function activeOwnedAccount(
+  ctx: ConnectionContext,
+  access: { key: string; principal: string },
+  accountId: string,
+) {
   const owned = await ownedAccount(ctx, access, accountId).catch(nullIfNotFound(access.key, `account ${accountId}`));
   return owned && owned.account.status === "ACTIVE" && owned.account.is_disabled !== true ? owned : null;
 }

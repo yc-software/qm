@@ -53,6 +53,10 @@ import { createSessionMailbox, type SessionMessage } from "./sessions/session-ma
 import type { TaskAckState } from "./slack/task-ack.ts";
 import { createLoopIngress, type LoopIngressService, type LoopIngress, type IngressDelivery } from "./loops/ingress.ts";
 import { createGmailPushClient } from "./loops/gmail-push.ts";
+import { createWatchers, type Watcher } from "./triggers/watchers.ts";
+import { watchConnectors } from "./connectors/watch-sources.ts";
+import { checkMinutes } from "./connectors/gmail-watch.ts";
+import { activePrincipal } from "./api/routes/shared.ts";
 import { createGatewayCatalog } from "./model/gateway-catalog.ts";
 import { createSuggestedActivityService, type SuggestedActivityProfile } from "./suggestions/activities.ts";
 import { createTodoService, type TodoProfile } from "./suggestions/todos.ts";
@@ -541,6 +545,9 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   baseModelDefault: string;
   connectionWake: ConnectionWake;
   loopIngress: LoopIngressService;
+  watchers: ReturnType<typeof createWatchers>;
+  gmailPubSub?: Config["gmailPubSub"];
+  composioWebhookSecret?: string;
   budget: BudgetTracker | undefined;
   credentialUsage: CredentialUsageSink;
   idempotency: IdempotencyStore;
@@ -1932,6 +1939,7 @@ export function buildApp(
     canManageScope,
   );
   const currentScopeMembers = createCurrentScopeMembers({ managedGroups, directory, identity });
+  const completeMembers = createCurrentScopeMembers({ managedGroups, directory, identity }, true);
   const isCurrentSharedScopeMember = Object.assign(
     createIsCurrentSharedScopeMember({ managedGroups, directory, identity }),
     { many: currentSharedScopes },
@@ -2278,6 +2286,7 @@ export function buildApp(
   });
   const inProcessApi: InProcessApi = {};
   const orchestratorDeps: OrchestratorDeps = {
+    admitWatch: (...args) => watchers.admit(...args),
     advisoryLock,
     admittedWork,
     sessionStateBus,
@@ -2355,7 +2364,7 @@ export function buildApp(
     resolveSessionRuntime,
     directory,
     isCurrentSharedScopeMember,
-    currentScopeMembers: createCurrentScopeMembers({ managedGroups, directory, identity }, true),
+    currentScopeMembers: completeMembers,
     managedGroups,
     personas,
     ...(config.surfaceDebugFooter ? { surfaceDebugFooter: true } : {}),
@@ -2587,7 +2596,26 @@ export function buildApp(
     deliveries,
     resume: (ask, grant) => askResolution(ask, grant),
   });
+  const jobQueue = createPgBossCronQueue(databaseUrl, undefined, config.cronFireConcurrency, {
+    name: "watch-check",
+    cron: `*/${checkMinutes} * * * *`,
+    run: (row): Promise<void> => admittedWork.run(() => watchers.run(row)),
+  });
+  const watchers = createWatchers({
+    workers: config.workers,
+    store: createPostgresMap<Watcher>(pgArtifactMap.pool, "watchers", [], { versioned: false }),
+    pg: pgArtifactMap.pool,
+    enqueue: jobQueue.enqueueCheck,
+    errors,
+    completeMembers,
+    runtimeError: (scope, runtime) => availableRuntimeError({ deps: runtimeDeps }, scope, runtime),
+    connector: watchConnectors({ directory, keychain, identity, acl, serviceCreds, auditLog }, config),
+    active: (owner) => activePrincipal({ identity }, owner),
+    lock: advisoryLock,
+    app,
+  });
   const slackCore = createSlackCoreClient({
+    enqueueCheck: jobQueue.enqueueCheck,
     shutdown: () => turnWaitShutdown.signal,
     identity,
     memory,
@@ -2883,7 +2911,7 @@ export function buildApp(
     fire: loopFire,
     lock: advisoryLock,
     tenants: sessions.tenantLookup,
-    ...(config.gmailPubSub
+    ...(config.gmailPubSub?.topic
       ? { gmailConfig: config.gmailPubSub, gmailClient: createGmailPushClient(keychain, config.gmailPubSub) }
       : {}),
   });
@@ -2931,7 +2959,7 @@ export function buildApp(
     leaderLease,
     fireLoop: (loopId, fireKey, cronId, onClaimed) =>
       loopFire.fire(loopId, fireKey, cronId, onClaimed ? { onClaimed } : undefined),
-    jobQueue: createPgBossCronQueue(databaseUrl, undefined, config.cronFireConcurrency),
+    jobQueue,
     sweepAsks: async (now) => {
       if (!ingressMaintenance)
         ingressMaintenance = admittedWork
@@ -3367,6 +3395,9 @@ export function buildApp(
     andoEvents: andoInbound.handle,
     teamsActivities: teamsInbound.handle,
     loopIngress,
+    watchers,
+    gmailPubSub: config.gmailPubSub,
+    composioWebhookSecret: config.composioWebhookSecret,
     credentialUsage,
     egressAudit,
     principalLinks,

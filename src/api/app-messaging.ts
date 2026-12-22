@@ -388,11 +388,11 @@ export function createMessagingMethods(
         .list()
         .map(({ kind, label, mark, url }) => ({ kind, label, ...(mark ? { mark } : {}), ...(url ? { url } : {}) }));
     },
-    async ingestSurfaceEvents(events, surface = "slack", self) {
+    async ingestSurfaceEvents(events, surface = "slack", self, beforeCommit) {
       if (!deps.surfaceCache || !events.length) return { upserted: 0 };
       if (self && (self.name || self.mentionId))
         ambientSelf.set(`${orgIdOf()}:${surface}:${events[0]?.source?.account ?? ""}`, self);
-      const out = await deps.surfaceCache.ingest(events);
+      const out = await deps.surfaceCache.ingest(events, { beforeCommit });
       if (surface === "slack" && hasRevisionEvents(events)) {
         void recordMessageRevisions(deps.sessions, deps.runs, events).catch(
           reportFailureAs("revisions: surface revision record", undefined),

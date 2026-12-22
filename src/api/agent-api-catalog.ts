@@ -1,5 +1,5 @@
 import type { CapabilityClaims } from "../auth/capability-token.ts";
-import { selfReadAudience } from "../auth/self-read-audience.ts";
+import { canManageWatchers, selfReadAudience } from "../auth/self-read-audience.ts";
 import { carriesPersonAuthority } from "./artifact-share.ts";
 import { matchesSearchTerms, searchTerms } from "../sessions/entry-search.ts";
 
@@ -41,6 +41,23 @@ const GRANT_ROUTES: AgentApiRoute[] = [
 ];
 
 const FAMILIES: AgentApiFamily[] = [
+  {
+    when: ({ claims }) => canManageWatchers(claims),
+    routes: [
+      {
+        method: "GET",
+        path: "/v1/watchers",
+        summary:
+          "Your Gmail and Slack watches in this chat and their health. In private use ?accounts=slack for the workspace ID.",
+      },
+      {
+        method: "POST",
+        path: "/v1/watchers",
+        summary:
+          'One wake per batch. {source,instruction:string|null,runtime?:{modelId,effortLevel?,fastMode?}|null}. Replace the instruction (null pauses), preserve other requests. Omit runtime to keep it, null resets. Private: {kind:"slack",teamId,channelId} for an internal channel you and QM belong to, or {kind:"gmail",accountId,email,topic? (direct),webhook?:true (app)}. Group DM: {kind:"gmail",grantId,email} with a standing grant here. See google-workspace.',
+      },
+    ],
+  },
   {
     guidance:
       "Use the composio skill for backend app access. Never load a Composio project key or call its SDK directly. Execution binds accounts to your identity and sharing permissions.",
