@@ -630,7 +630,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "PUT",
         path: "/v1/preferences/:key",
         summary:
-          "set one — body {value} from its choices; returns the updated list, or 409 newer_change when their app just saved a newer one",
+          "set one — body {value} from its choices; returns the updated list, or 409 newer_change when their app saved one at the same moment",
       },
     ],
   },

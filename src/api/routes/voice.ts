@@ -238,7 +238,7 @@ async function dictate(ctx: ApiCtx): Promise<void> {
   return text === null ? sendJson(ctx.res, 400, { error: "empty_audio" }) : sendJson(ctx.res, 200, { text });
 }
 
-const VOICE_PREFERENCE_KEY = "live-voice";
+export const VOICE_PREFERENCE_KEY = "live-voice";
 
 async function savedVoice(ctx: ApiCtx): Promise<string | undefined> {
   try {

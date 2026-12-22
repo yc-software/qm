@@ -114,7 +114,7 @@ export async function inboxView(ctx: ApiCtx): Promise<InboxView | null> {
   if (requestedFilter !== null && !(INBOX_FILTERS as readonly string[]).includes(requestedFilter))
     return reply(400, { error: "invalid_filter" });
   const savedFilter = requestedFilter ?? (await preferences.get(uiStateId(acting.actorId, "inbox-filter")))?.value;
-  const inboxFilter: InboxFilter = savedFilter === "all" || savedFilter === "triaged" ? savedFilter : "human";
+  const inboxFilter = INBOX_FILTERS.find((filter) => filter === savedFilter) ?? INBOX_FILTERS[0];
   const loopsById = new Map(selected.map((loop) => [loop.id, loop]));
   const handled = ctx.url.searchParams.get("view") === "handled";
   const sent = ctx.url.searchParams.get("view") === "sent";

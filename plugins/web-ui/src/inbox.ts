@@ -800,6 +800,11 @@ function ensureRealtime(): void {
     if (!can("inbox")) return;
     void refreshWhenVisible();
   });
+  window.addEventListener("preferences-changed", () => {
+    if (!can("inbox")) return;
+    feedWindows.clear();
+    void refreshWhenVisible();
+  });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible" || !anySurfaceVisible()) return;
     void refreshInbox({ ifStaleMs: 30_000, silent: true });

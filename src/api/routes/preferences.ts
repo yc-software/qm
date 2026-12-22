@@ -5,6 +5,7 @@ import { DEFAULT_LIVE_VOICE, LIVE_VOICES } from "../../voice/voice.ts";
 import { carriesPersonAuthority } from "../artifact-share.ts";
 import { sendJson } from "../http.ts";
 import { INBOX_FILTERS } from "./inbox.ts";
+import { VOICE_PREFERENCE_KEY } from "./voice.ts";
 import { audit, isObj } from "./shared.ts";
 import type { ApiCtx, Route } from "./route.ts";
 
@@ -12,8 +13,8 @@ const PREFERENCES = new Map<string, { default: unknown; choices: readonly unknow
   ["always-steer", { default: false, choices: [false, true] }],
   ["pin-latest-prompt", { default: true, choices: [true, false] }],
   ["open-new-chat", { default: false, choices: [false, true] }],
-  ["live-voice", { default: DEFAULT_LIVE_VOICE, choices: LIVE_VOICES.map((voice) => voice.id) }],
-  ["inbox-filter", { default: "human", choices: INBOX_FILTERS }],
+  [VOICE_PREFERENCE_KEY, { default: DEFAULT_LIVE_VOICE, choices: LIVE_VOICES.map((voice) => voice.id) }],
+  ["inbox-filter", { default: INBOX_FILTERS[0], choices: INBOX_FILTERS }],
 ]);
 
 function personOf(ctx: ApiCtx): string | undefined {
@@ -43,7 +44,7 @@ async function setPreference(ctx: ApiCtx): Promise<void> {
   if (ctx.capability && !carriesPersonAuthority(ctx.capability))
     return sendJson(ctx.res, 403, {
       error: "authority_required",
-      message: "Only a turn the person sent can change their preferences.",
+      message: "Only work acting with the person's own authority can change their preferences.",
     });
   const key = ctx.params.key ?? "";
   const preference = PREFERENCES.get(key);
@@ -58,7 +59,12 @@ async function setPreference(ctx: ApiCtx): Promise<void> {
       error: "invalid_value",
       message: `${key} takes one of ${JSON.stringify(preference.choices)}.`,
     });
-  const stored = await storeUiState(ctx.deps.uiState, uiStateId(person, key), { value, updatedAt: Date.now() });
+  const id = uiStateId(person, key);
+  const current = await ctx.deps.uiState.get(id);
+  const stored = await storeUiState(ctx.deps.uiState, id, {
+    value,
+    updatedAt: Math.max(Date.now(), (current?.updatedAt ?? 0) + 1),
+  });
   if (!stored.ok)
     return sendJson(ctx.res, 409, {
       error: "newer_change",

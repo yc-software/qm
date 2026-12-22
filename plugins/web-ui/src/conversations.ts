@@ -199,7 +199,10 @@ export function ensureDeliveryStream(): void {
       const ui = event.ui as { kind?: string; callId?: string; stop?: boolean; list?: boolean } | undefined;
       if (event.state === "ui" && ui?.kind === "desktop")
         return handleDesktopSignal(ui, (path, body) => api(path, { method: "POST", body: JSON.stringify(body) }));
-      if (event.state === "ui" && ui?.kind === "preferences") return void loadChatPrefs();
+      if (event.state === "ui" && ui?.kind === "preferences") {
+        window.dispatchEvent(new CustomEvent("preferences-changed"));
+        return void loadChatPrefs();
+      }
       if (event.state === "ui") {
         handleUiSignal(event as Parameters<typeof handleUiSignal>[0], [...live], sessionsState.list);
         return;
