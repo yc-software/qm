@@ -16,8 +16,13 @@ const send = (to: string, requestId = `req-${to}`): PendingApproval => ({
   grantCovers: "Slack / send message",
 });
 const three = [send("ann"), send("bo"), send("cy", "req-1")];
-const ids = (calls: PendingApproval[]) => calls.map((call) => call.requestId);
-const showing = (calls: PendingApproval[]) => approvalCardValue("req-1", ids(calls));
+const single = {
+  completeText: "command" as const,
+  requestId: "req-1",
+  command: "rm -rf /tmp/x",
+  reason: "destructive",
+};
+const showing = (calls: PendingApproval[]) => approvalCardValue("req-1", calls);
 
 type ActionHandler = (args: any) => Promise<void>;
 
@@ -48,9 +53,7 @@ function fixture() {
       if (state.fetchFails) throw new Error("core unreachable");
       return state.stored
         ? {
-            requestId: "req-1",
-            command: "rm -rf /tmp/x",
-            reason: "destructive",
+            ...single,
             ...(state.batch ? { batch: state.batch } : {}),
             request: {
               actor: { externalId: state.stored.requesterId },
@@ -103,11 +106,7 @@ function fixture() {
       },
     },
   };
-  const click = async (
-    clickerId: string,
-    actionId = "hilo_allow_once",
-    value = showing([three[2]!]),
-  ): Promise<void> => {
+  const click = async (clickerId: string, actionId = "hilo_allow_once", value = showing([single])): Promise<void> => {
     const hilo = handlers.find((h) => h.pattern.test(actionId))!;
     const on = actionId.startsWith("hilo_review_")
       ? { view: { id: "V1", private_metadata: value } }
@@ -120,7 +119,7 @@ function fixture() {
     });
   };
   const rememberStale = (requesterId: string, text: string): void => {
-    approvals.rememberSlackApprovals([{ requestId: "req-1", command: "rm -rf /tmp/x", reason: "destructive" }], {
+    approvals.rememberSlackApprovals([single], {
       requesterId,
       channel: "C1",
       approvalChannel: "C1",
@@ -138,9 +137,9 @@ function fixture() {
 
 test("one click decides every call the card shows, in the order shown, in one turn with one reply", async () => {
   for (const [actionId, approved, line] of [
-    ["hilo_allow_once", true, "✅ Allowed · Slack / send message × 3"],
-    ["hilo_allow_always", true, "✅ Always allowed · Slack / send message × 3"],
-    ["hilo_deny", false, "Declined · Slack / send message × 3"],
+    ["hilo_allow_once", true, "✅ Allowed · slack_send_message × 3"],
+    ["hilo_allow_always", true, "✅ Always allowed · slack_send_message × 3"],
+    ["hilo_deny", false, "Declined · slack_send_message × 3"],
   ] as const) {
     const f = fixture();
     f.state.batch = three;
@@ -174,8 +173,13 @@ test("a card that no longer shows what core holds is redrawn with what it holds,
     assert.equal(f.submitted.length, 0);
     const redrawn = f.updates.at(-1);
     assert.match(redrawn.text, /^This card was out of date\. Review the request and choose again\./);
-    const shown = held ? ids(held) : ["req-1"];
-    assert.equal(redrawn.blocks.at(-1).elements[0].value, approvalCardValue("req-1", shown));
+    assert.match(
+      redrawn.text,
+      held
+        ? /channel: "cy".*Always allow covers Slack \/ send message with any arguments/s
+        : /Command: rm -rf \/tmp\/x/,
+    );
+    assert.equal(redrawn.blocks.at(-1).elements[0].value, showing(held ?? [single]));
   }
   f.state.fetchFails = true;
   const redraws = f.updates.length;
@@ -190,23 +194,40 @@ test("a card that no longer shows what core holds is redrawn with what it holds,
   f.state.batch = three.slice(1);
   await f.click("U2", "hilo_deny", showing(three));
   assert.deepEqual(f.submitted.at(-1).approval, { requestId: "req-bo", approved: false, also: ["req-1"] });
-  assert.equal(f.updates.at(-1).text.split("\n")[0], "Declined · Slack / send message × 2");
+  assert.equal(f.updates.at(-1).text.split("\n")[0], "Declined · slack_send_message × 2");
+});
+
+test("neither Allow action accepts incomplete details or a changed call with the same request ID", async () => {
+  const f = fixture();
+  for (const action of ["hilo_allow_once", "hilo_allow_always"]) {
+    f.state.batch = [send("dee", "req-ann"), ...three.slice(1)];
+    await f.click("U2", action, showing(three));
+    assert.match(JSON.stringify(f.updates.at(-1).blocks), /dee/);
+    f.state.batch = [send("x".repeat(45_000), "req-ann"), ...three.slice(1)];
+    await f.click("U2", action, showing(f.state.batch));
+    assert.doesNotMatch(JSON.stringify(f.updates.at(-1).blocks), /hilo_allow/);
+    assert.match(f.updates.at(-1).text, /^Decline all 3 requests. The request exceeds Slack's message text limit/);
+    assert.equal(f.submitted.length, 0);
+  }
 });
 
 test("Review opens Slack's modal at once, then fills it from core, for the person who asked", async () => {
   const f = fixture();
-  f.state.batch = Array.from({ length: 40 }, (_, i) => send(`C${i}`, i === 39 ? "req-1" : `req-${i}`));
+  f.state.batch = Array.from({ length: 105 }, (_, i) => ({
+    ...send(`C${i}`, i === 104 ? "req-1" : `req-call-${i}`),
+    purpose: `Notify C${i} about ${"the schedule ".repeat(30)}`,
+  }));
   await f.click("U2", "hilo_review", showing(f.state.batch));
   const [[opened, loading], [, filled]] = f.views as [[string, any], [string, any]];
   assert.deepEqual([opened, loading.trigger_id, loading.view.blocks[0].text.text], ["open", "T1", "Loading…"]);
   assert.equal(filled.view_id, "V1");
-  assert.match(JSON.stringify(filled.view.blocks), /channel: `C0`.*channel: `C8`/);
+  assert.match(JSON.stringify(filled.view.blocks), /channel: \\"C0\\".*channel: \\"C8\\"/);
   assert.equal(f.updates.length + f.submitted.length, 0, "looking decides and redraws nothing");
 
   await f.click("U2", "hilo_review_next", filled.view.private_metadata);
   const next = f.views.at(-1)![1];
   assert.deepEqual([next.view_id, JSON.parse(next.view.private_metadata).page], ["V1", 1]);
-  assert.match(JSON.stringify(next.view.blocks), /channel: `C39`/);
+  assert.match(JSON.stringify(next.view.blocks), /channel: \\"C104\\"/);
   for (const page of [0.5, "1", undefined])
     await f.click("U2", "hilo_review_next", JSON.stringify({ card: "req-1", channel: "C1", page }));
   await f.click("U2", "hilo_review_next", "{");
@@ -298,11 +319,11 @@ test("an approval sealed behind another pending approval keeps an honest, live c
   f.state.fetchFails = true;
   f.state.result = { status: "ok", reply: "done" };
   await f.click("U2");
-  assert.equal(
-    f.submitted.length,
-    2,
-    "sealedOut re-registered the card, so it resolves even while the record fetch is failing",
-  );
+  assert.equal(f.submitted.length, 1, "a cached card cannot authorize a call while core is unavailable");
+  assert.match(f.ephemerals.at(-1).text, /couldn't check on that approval/);
+  f.state.fetchFails = false;
+  await f.click("U2");
+  assert.equal(f.submitted.length, 2);
   assert.match(String(f.posts.at(-1)?.text ?? ""), /done/);
 });
 
@@ -350,6 +371,7 @@ test("a decision core hands back as still pending preserves the same approval ca
       {
         requestId: "req-1",
         command: "publish",
+        completeText: "command" as const,
         reason: "only once allowed",
         grantModes: { session: false, always: false },
       },
@@ -410,6 +432,7 @@ test("a refused turn leaves the card saying what became of the decision", async 
   await f.click("U2", "hilo_allow_once");
   const reopened = f.updates.at(-1);
   assert.match(reopened.text, /model budget — the approval is still pending/);
+  assert.match(reopened.text, /Command: rm -rf \/tmp\/x\nFlagged as: destructive/);
   assert.match(JSON.stringify(reopened.blocks), /hilo_allow_once/);
   assert.doesNotMatch(JSON.stringify(f.updates), /✅/, "core still holds the approval, so nothing was allowed");
 

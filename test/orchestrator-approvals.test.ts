@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { freshApp, internalActor, dm, channel } from "./support/orchestrator-app.ts";
 import { mockHeldTurns } from "./support/mock-agent.ts";
 import { createSlackCoreClient, type SlackCoreClientDeps } from "../src/api/slack-core-client.ts";
+import { approvalMessage } from "../src/slack/approval-cards.ts";
 import { approvalCardId } from "../src/core/approval-id.ts";
 import {
   BOT_REQUESTER_APPROVAL_NOTE,
@@ -428,6 +429,8 @@ test("disabling a grant mode suspends existing grants until it is re-enabled", a
   assert.equal(first.status, "pending_approval");
   const rule = first.pendingApprovals![0]!.grantCovers;
   assert.match(rule ?? "", /^Commands matching .*push/, "the card names the rule a wider grant covers");
+  const card = approvalMessage(first.pendingApprovals!);
+  assert.ok(card.text.endsWith(`Always allow covers ${rule} in every conversation.`));
   const done = await app.turn(
     dm("!run git push --force origin main", {
       approval: { requestId: first.pendingApprovals![0]!.requestId, approved: true, scope: "always" },
@@ -495,6 +498,7 @@ test("Slack posts one card for a turn's sends and replays only the displayed cal
     ["ada", "ben", "cy"],
   );
   const [requestId, ...also] = card!.batch!.map((p) => p.requestId);
+  assert.match(JSON.stringify(approvalMessage(card!.batch!)), /hilo_allow_once/);
   await app.turn({ ...request, approval: { requestId: requestId!, approved: true, also } });
   const sent = (await sessions.getItems(first.sessionId!)).filter((item) => item.kind === "ToolResult");
   assert.deepEqual(
@@ -697,6 +701,13 @@ test("a tool that declares approval runs once for the exact approved arguments",
   assert.equal(first.status, "pending_approval");
   const pending = first.pendingApprovals![0]!;
   assert.match(pending.approvalKey ?? "", /^tool-call:[0-9a-f]{64}$/);
+  assert.equal(pending.call?.input.token, "[redacted]");
+  const safe = { requestId: "other", command: "ls", completeText: "command" as const, reason: "review" };
+  for (const batch of [[pending], [safe, pending]]) {
+    const message = JSON.stringify(approvalMessage(batch));
+    assert.match(message, /hilo_deny/);
+    assert.doesNotMatch(message, /hilo_allow|s3cret/);
+  }
 
   const always = await app.turn(
     dm(call, { approval: { requestId: pending.requestId, approved: true, scope: "always" } }),
@@ -750,6 +761,7 @@ test("a session or always grant on a declared call covers its unit, where grante
   const other = (await send("mail", "c", elsewhere)).pendingApprovals![0]!;
   assert.ok(other, "another conversation still asks");
 
+  const before = approvalMessage([other]);
   await send("mail", "c", { ...elsewhere, ...grant(other.requestId, "always") });
   const third = { conversation: { kind: "dm" as const, threadRef: "dm:U1:t3" } };
   assert.match((await send("mail", "d", third)).reply ?? "", /"to":"d"/, "always covers every conversation");
@@ -782,10 +794,16 @@ test("a session or always grant on a declared call covers its unit, where grante
   assert.equal(refused.status, "pending_approval", "a unit capped at the session refuses an always grant");
 
   await sessions.deleteSessions([granted.sessionId!]);
+  const saved = await approvalGrants.all();
   assert.deepEqual(
-    (await approvalGrants.all()).map((g) => g.scope),
+    saved.map((g) => g.scope),
     ["always"],
     "a deleted session takes its grants with it",
+  );
+  assert.ok(
+    JSON.stringify(before.blocks.slice(0, -1)).includes(
+      `Always allow covers ${saved[0]!.command} with any arguments in every conversation.`,
+    ),
   );
   await approvalGrants.deleteMany((await approvalGrants.entries()).map(([id]) => id));
   assert.equal((await send("mail", "e", third)).status, "pending_approval", "a revoked grant asks again");
@@ -1005,6 +1023,7 @@ test("a HiLO approval carries a plain-English summary, persisted durably alongsi
 
   const recovered = await app.getApproval(pending.requestId);
   assert.equal(recovered?.summary, pending.summary);
+  assert.match(JSON.stringify(approvalMessage([pending]).blocks), /hilo_allow_once/);
   const listed = await app.listSessionApprovals(tenant, first.sessionId!, internalActor.externalId);
   assert.equal(listed.find((a) => a.requestId === pending.requestId)?.summary, pending.summary);
 });

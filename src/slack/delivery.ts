@@ -575,6 +575,8 @@ export function recoveryVerifyOldest(createdAt: number | undefined, editRef: str
 }
 
 export const SLACK_TEXT_LIMIT = 40000;
+const SLACK_BLOCK_FALLBACK_LIMIT = 39_000;
+export const SLACK_MESSAGE_MAX_BLOCKS = 50;
 
 export const SLACK_POST_SPLIT_LIMIT = 3_800;
 
@@ -589,14 +591,12 @@ function splitPostKey(idempotencyKey: string, partIndex: number): string {
   return partIndex === 0 ? idempotencyKey : `${idempotencyKey}#p${partIndex + 1}`;
 }
 
-const SLACK_MESSAGE_BLOCKS_MAX = 50;
-
 export function batchPostMessageArgs(args: PostMessageArgs): PostMessageArgs[] {
   const fullText = typeof args.text === "string" ? args.text : "";
-  if (Array.isArray(args.blocks) && args.blocks.length > SLACK_MESSAGE_BLOCKS_MAX) {
+  if (Array.isArray(args.blocks) && args.blocks.length > SLACK_MESSAGE_MAX_BLOCKS) {
     const batches: PostMessageArgs[] = [];
-    for (let offset = 0; offset < args.blocks.length; offset += SLACK_MESSAGE_BLOCKS_MAX) {
-      const blocks = args.blocks.slice(offset, offset + SLACK_MESSAGE_BLOCKS_MAX);
+    for (let offset = 0; offset < args.blocks.length; offset += SLACK_MESSAGE_MAX_BLOCKS) {
+      const blocks = args.blocks.slice(offset, offset + SLACK_MESSAGE_MAX_BLOCKS);
       const text = blocks
         .filter((block) => block.type === "section" && typeof block.text?.text === "string")
         .map((block) => block.text.text)
@@ -604,7 +604,7 @@ export function batchPostMessageArgs(args: PostMessageArgs): PostMessageArgs[] {
       batches.push({
         ...args,
         blocks,
-        text: text.length > SLACK_TEXT_LIMIT - 1_000 ? safeClip(text, SLACK_TEXT_LIMIT - 1_000) : text,
+        text: text.length > SLACK_BLOCK_FALLBACK_LIMIT ? safeClip(text, SLACK_BLOCK_FALLBACK_LIMIT) : text,
       });
     }
     return batches;
@@ -612,17 +612,24 @@ export function batchPostMessageArgs(args: PostMessageArgs): PostMessageArgs[] {
   if (!args.blocks && fullText.length > SLACK_POST_SPLIT_LIMIT) {
     return safeChunks(fullText, SLACK_POST_SPLIT_LIMIT).map((text) => ({ ...args, text }));
   }
-  if (args.blocks && fullText.length > SLACK_TEXT_LIMIT - 1_000) {
-    return [{ ...args, text: safeClip(fullText, SLACK_TEXT_LIMIT - 1_000) }];
+  if (args.blocks && fullText.length > SLACK_BLOCK_FALLBACK_LIMIT) {
+    return [{ ...args, text: safeClip(fullText, SLACK_BLOCK_FALLBACK_LIMIT) }];
   }
   return [args];
+}
+
+interface VerifyOptions {
+  attempts?: number;
+  verifyFirst?: boolean;
+  verifyOldest?: string;
+  verifyBestEffort?: boolean;
 }
 
 export async function postWithVerify(
   client: PostVerifyClient,
   args: PostMessageArgs,
   idempotencyKey: string,
-  opts?: { attempts?: number; verifyFirst?: boolean; verifyOldest?: string; verifyBestEffort?: boolean },
+  opts?: VerifyOptions,
 ): Promise<{ ts: string | undefined; channel: string; reused?: boolean; parts?: PostedPart[] }> {
   const batched = batchPostMessageArgs(args);
   if (batched.length > 1) {
@@ -650,7 +657,31 @@ export async function postWithVerify(
       parts,
     };
   }
-  args = batched[0]!;
+  return postSingleWithVerify(client, batched[0]!, idempotencyKey, opts);
+}
+
+export async function postApprovalWithVerify(
+  client: PostVerifyClient,
+  args: PostMessageArgs,
+  idempotencyKey: string,
+  opts?: VerifyOptions,
+) {
+  if (
+    !Array.isArray(args.blocks) ||
+    args.blocks.length > SLACK_MESSAGE_MAX_BLOCKS ||
+    typeof args.text !== "string" ||
+    args.text.length > SLACK_TEXT_LIMIT
+  )
+    throw new Error("Approval card exceeds Slack's single-message limits");
+  return postSingleWithVerify(client, args, idempotencyKey, opts);
+}
+
+async function postSingleWithVerify(
+  client: PostVerifyClient,
+  args: PostMessageArgs,
+  idempotencyKey: string,
+  opts?: VerifyOptions,
+): Promise<{ ts: string | undefined; channel: string; reused?: boolean }> {
   const maxAttempts = opts?.attempts ?? 3;
   const verifyOldest = opts?.verifyOldest ?? String((Date.now() - 5_000) / 1000);
   args.metadata = deliveryMetadata(idempotencyKey);

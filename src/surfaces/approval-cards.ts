@@ -1,5 +1,5 @@
+import { canonicalJson } from "../../cli/src/canonical-json.ts";
 import { hashId } from "../util/crypto.ts";
-import { isObj } from "../util/objects.ts";
 import { parseScopeId, type PendingApproval, type PendingApprovalRecord } from "../types.ts";
 import type { KeychainApprovalView } from "../credentials/keychain-approval.ts";
 
@@ -57,12 +57,13 @@ export function approvalButtons(p: Pick<PendingApproval, "requestId" | "grantMod
   ];
 }
 
-export function approvalsShown(requestIds: readonly string[]): string {
-  return hashId(requestIds, 12);
+export function approvalsShown(calls: readonly PendingApproval[]): string {
+  const details = calls.map((p) => canonicalJson({ requestId: p.requestId, ...approvalFields(p) }));
+  return hashId(details, 32);
 }
 
-export function approvalCardValue(cardId: string, requestIds: readonly string[]): string {
-  return `${cardId}:${approvalsShown(requestIds)}`;
+export function approvalCardValue(cardId: string, calls: readonly PendingApproval[]): string {
+  return `${cardId}:${approvalsShown(calls)}`;
 }
 
 export function parseApprovalCardValue(value: string): { cardId: string; shown?: string } {
@@ -113,30 +114,6 @@ export const APPROVAL_DECISION_LABEL: Record<ApprovalDecision, string> = {
   session: "Allowed for this conversation",
   always: "Allowed always",
 };
-
-export interface ToolCallView {
-  label: string;
-  tool?: string;
-  args: Record<string, unknown>;
-}
-
-export function toolCallView(p: {
-  command: string;
-  summary?: string;
-  kind?: string;
-  call?: PendingApproval["call"];
-}): ToolCallView | null {
-  if (p.kind === "input" || !p.call || !p.summary || !p.command.startsWith(`${p.summary} {`)) return null;
-  const params = p.call.input;
-  if (
-    params.operation === "invoke" &&
-    typeof params.tool === "string" &&
-    isObj(params.arguments ?? {}) &&
-    !Array.isArray(params.arguments)
-  )
-    return { label: p.summary, tool: params.tool, args: (params.arguments ?? {}) as Record<string, unknown> };
-  return { label: p.summary, args: params };
-}
 
 export function argText(value: unknown): string {
   return typeof value === "string" ? value : (JSON.stringify(value) ?? String(value));

@@ -12,6 +12,7 @@ import {
   type TurnRequest,
 } from "../../types.ts";
 import { errMessage } from "../../util/errors.ts";
+import { incompleteApprovalInput, toolCallView } from "../../core/approval-disclosure.ts";
 import {
   APPROVAL_ACTION_IDS,
   APPROVAL_DECISION_LABEL,
@@ -27,7 +28,6 @@ import {
   keychainCardWording,
   keychainDecision,
   replayableTurn,
-  toolCallView,
   type ApprovalDecision,
   type CardButton,
 } from "../approval-cards.ts";
@@ -37,7 +37,10 @@ import type { GenericChatClient } from "./client.ts";
 import { deleteGenericChatMessage, editGenericChatMessage, postGenericChatMessage } from "./messages.ts";
 import { genericChatUserIds, parseGenericChatAccount, parseGenericChatRef } from "./protocol.ts";
 
-type ApprovalSubject = Pick<PendingApproval, "command" | "summary" | "kind" | "call">;
+type ApprovalSubject = Pick<
+  PendingApproval,
+  "command" | "summary" | "kind" | "call" | "completeText" | "strictToolGrant" | "incompleteInput"
+>;
 
 interface Card {
   body: string;
@@ -95,44 +98,63 @@ function block(text: string): string {
   return `${fence}\n${text}\n${fence}`;
 }
 
-function toolTitle(p: ApprovalSubject): string | undefined {
-  const view = toolCallView(p);
+function toolTitle(view: ReturnType<typeof toolCallView>): string | undefined {
   if (!view) return undefined;
   return view.tool ? `${view.label} · ${inline(view.tool)}` : inline(view.label);
 }
 
-function commandDetail(p: ApprovalSubject): string {
+function commandDetail(p: ApprovalSubject, view: ReturnType<typeof toolCallView>): string {
   if (p.kind === "input") return "";
-  const view = toolCallView(p);
+  if (p.completeText === "signoff") return `**Sign-off:**\n${block(p.command)}`;
+  if (p.strictToolGrant?.proposedInput)
+    return `**One ${inline(p.strictToolGrant.tool)} call with any arguments this turn. Proposed arguments:**\n${block(JSON.stringify(p.strictToolGrant.proposedInput))}`;
   if (!view) return `**Command:**\n${block(p.command)}`;
-  return Object.entries(view.args)
-    .map(([key, value]) => {
-      const text = argText(value);
-      return text.includes("\n") ? `${key}:\n${block(text)}` : `${key}: ${inline(text)}`;
-    })
-    .join("\n");
+  const options = view.options ? `Call options:\n${block(JSON.stringify(view.options))}\n` : "";
+  return (
+    options +
+    Object.entries(view.args)
+      .map(([key, value]) => {
+        const text = argText(value);
+        return text.includes("\n") || text.includes("`") || text.trim() !== text
+          ? `${key}:\n${block(text)}`
+          : `${key}: ${inline(text)}`;
+      })
+      .join("\n")
+  );
 }
 
 function commandApprovalCard(p: PendingApproval, userIds: string[] | undefined): Card {
-  const title = toolTitle(p);
-  let heading = title ? `🔒 **Approval needed:** ${title}` : "🔒 **Approval needed.**";
-  if (p.kind === "input") heading = "🔒 **My security screen flagged part of this message. Allow it?**";
+  const view = toolCallView(p);
+  const problem = incompleteApprovalInput(p, view);
+  const title = toolTitle(view);
+  const status = problem ? "Deny only" : "Approval needed";
+  const heading = title ? `🔒 **${status}:** ${title}` : `🔒 **${status}.**`;
+  const includesSummary =
+    p.kind !== "input" && (p.completeText === "signoff" || (p.incompleteInput && p.summary === p.command));
   const lines = [
     heading,
-    p.summary && !title ? p.summary : "",
+    p.summary && p.summary !== view?.label && !p.strictToolGrant && !includesSummary ? p.summary : "",
     p.purpose ? `**Why:** ${p.purpose}` : "",
-    commandDetail(p),
+    commandDetail(p, view),
     `**Flagged as:** ${p.reason}`,
-    grantCoverageNote(p, inline),
+    problem ?? grantCoverageNote(p, inline),
   ];
   return {
     body: lines.filter(Boolean).join("\n\n"),
-    actions: approvalButtons(p).map((b) => surfaceAction(b, userIds)),
+    actions: approvalButtons(p)
+      .filter((b) => !problem || b.actionId === "hilo_deny")
+      .map((b) => surfaceAction(b, userIds)),
   };
 }
 
 function commandDecisionBody(p: ApprovalSubject, decision: ApprovalDecision, by?: string): string {
-  const subject = p.kind === "input" ? "flagged message" : (toolTitle(p) ?? inline(p.command));
+  const view = toolCallView(p);
+  let subject: string;
+  if (p.kind === "input") subject = "flagged message";
+  else if (incompleteApprovalInput(p, view)) subject = toolTitle(view) ?? "incomplete request";
+  else if (p.completeText === "signoff") subject = inline(p.summary || "sign-off");
+  else if (p.strictToolGrant) subject = inline(p.strictToolGrant.tool);
+  else subject = toolTitle(view) ?? inline(p.command);
   const who = by ? ` by ${by}` : "";
   return `${decision === "deny" ? "" : "✅ "}${APPROVAL_DECISION_LABEL[decision]}${who} · ${subject}`;
 }
@@ -243,6 +265,10 @@ export function createGenericChatApprovals(deps: {
         return deleteGenericChatMessage(deps, where, click.messageId);
       if (!samePerson(request.actor.externalId, click.actor.externalId)) return tell(APPROVAL_REQUESTER_ONLY);
       const decision = approvalDecision(command);
+      if (decision !== "deny") {
+        const problem = incompleteApprovalInput(record, toolCallView(record));
+        if (problem) return tell(problem);
+      }
       const { clientSurface: _client, ...replayed } = replayableTurn(request);
       const queued = await deps.app.turn({
         ...replayed,

@@ -516,6 +516,25 @@ for (const target of ["U9", "person@example.com"])
     assert.match(JSON.stringify(posts[0]!.blocks), /hilo_allow_once/);
   });
 
+test("approval delivery preserves the full escaped fallback through Slack's 40,000 character boundary", async () => {
+  const destination = { type: "principal", target: "U1", commandApprovalId: "A1" };
+  for (const size of [39_000, 39_001, 40_000, 40_001]) {
+    const command = "x".repeat(size - "Command: &amp;\nFlagged as: end".length) + "&";
+    const approval = {
+      requestId: "A1",
+      command,
+      completeText: "command",
+      reason: "end",
+      request: { actor: { externalId: "U1" } },
+    };
+    const { posts } = await deliver(destination, undefined, undefined, "Approval", { approval });
+    assert.equal(posts.length, 1);
+    assert.equal(JSON.stringify(posts[0]!.blocks).includes("hilo_allow_once"), size <= 40_000);
+    if (size <= 40_000) assert.equal(posts[0]!.text, `Command: ${command}amp;\nFlagged as: end`);
+    else assert.match(String(posts[0]!.text), /exceeds Slack/);
+  }
+});
+
 test("calls held together reach Slack as one card, posted under the request it was queued for", async () => {
   const call = (requestId: string) => ({
     requestId,
@@ -529,12 +548,12 @@ test("calls held together reach Slack as one card, posted under the request it w
   const { posts } = await deliver(destination, undefined, undefined, "Approval needed", { approval });
   assert.deepEqual(
     posts.map((post) => post.text),
-    ["t × 2"],
+    ['Tool: t\nn: "A1"\nFlagged as: asks before each call\n\nTool: t\nn: "A2"\nFlagged as: asks before each call'],
   );
   const controls = (posts[0]!.blocks as Array<Record<string, any>>).at(-1)!.elements;
   assert.deepEqual(
     controls.map((button: any) => [button.text.text, button.value]),
-    ["Allow", "Decline", "Review details"].map((label) => [label, approvalCardValue("A2", ["A1", "A2"])]),
+    ["Allow all", "Decline all"].map((label) => [label, approvalCardValue("A2", approval.batch)]),
   );
 });
 

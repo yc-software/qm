@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { Check } from "typebox/value";
 import { createAgentTools, type ToolContextRef } from "../src/agent/agent-tools.ts";
 import { NeedsApproval, type ToolContext } from "../src/tools/primitives.ts";
+import { approvalDecisionMessage, approvalMessage } from "../src/slack/approval-cards.ts";
 import { personalScope } from "../src/types.ts";
 import { type Emitted, call, fakeToolContext, sink, textOut } from "./support/agent-tools-fixtures.ts";
 
@@ -534,6 +535,9 @@ test("strict approval records carry the gated call's redacted arguments", async 
   ] as const) {
     assert.ok(pending);
     assert.deepEqual(pending.strictToolGrant, { tool: name });
+    const receipt = approvalDecisionMessage([pending], { decision: "deny", state: "done" });
+    assert.equal(receipt.text, `Declined · ${name}`);
+    assert.equal((receipt.blocks[0] as any).elements[0].text, receipt.text);
   }
   assert.equal(b?.incompleteInput, "secret_pattern");
   assert.equal(c?.incompleteInput, "sensitive_key");
@@ -560,6 +564,10 @@ test("strict grants show the full proposal without turning it into an executable
     assert.equal(pending.completeText, undefined);
     assert.deepEqual(pending.strictToolGrant, { tool: name, proposedInput: input });
     assert.equal(pending.summary, JSON.stringify(input));
+    const msg = approvalMessage([{ requestId: "held", ...pending, grantCovers: pending.grant!.covers }]);
+    assert.ok(msg.text.includes(`one ${name} call with any arguments`));
+    for (const value of Object.values(input)) assert.ok(msg.text.includes(value));
+    assert.match(JSON.stringify(msg.blocks), /hilo_allow_once/);
   }
 });
 

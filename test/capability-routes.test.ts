@@ -31,6 +31,7 @@ import { sendApproved, signOffs } from "./support/signed-off-action.ts";
 import { testMap } from "./support/test-database.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
 import { approvalView } from "../src/core/orchestrator/approvals.ts";
+import { approvalMessage } from "../src/slack/approval-cards.ts";
 
 const SECRET = "route-test-secret".repeat(3);
 
@@ -804,7 +805,7 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     }
   });
 
-  it("HTTP webhook sign-off retains the exact request for replay but masks the displayed secret", async () => {
+  it("HTTP webhook sign-off retains the exact request for replay but is masked and decline-only in Slack", async () => {
     const before = await built.app.listWebhooks();
     const res = await post(
       "/v1/webhooks",
@@ -823,7 +824,9 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     });
     const pending = approvalView(id, record);
     assert.equal(pending.incompleteInput, "sensitive_key");
-    assert.doesNotMatch(JSON.stringify(pending), /card-secret/);
+    const card = approvalMessage([pending]);
+    assert.match(JSON.stringify(card), /hilo_deny/);
+    assert.doesNotMatch(JSON.stringify([pending, card]), /card-secret|hilo_allow/);
   });
 
   it("registers a webhook as the TOKEN's actor, ignoring a forged owner in the body", async () => {
