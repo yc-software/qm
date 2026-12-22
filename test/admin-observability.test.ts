@@ -346,6 +346,13 @@ test("recipient delivery rows expose origin provenance and gated origin context"
     assert.equal(event.llmRequests[0].turnSeq, sourceUser.seq);
     assert.deepEqual(event.llmRequests[0].promptEnvelope.messages, [{ role: "user", content: "post the digest" }]);
     assert.equal(event.llmRequests[1].turnSeq, sourceResume.seq);
+    const transcript = await get(
+      s.base,
+      `/v1/admin/sessions/${encodeURIComponent(recipient!.id)}?scope=org:default-org&view=transcript`,
+    );
+    const { llmRequests, sourceSession, ...visible } = event;
+    assert.ok(llmRequests && sourceSession);
+    assert.deepEqual(((await transcript.json()) as any).deliveryEvents, [visible]);
 
     const scopedRead = await get(
       s.base,
@@ -780,7 +787,7 @@ async function eventually(base: string, path: string, ready: (body: any) => bool
   return body;
 }
 
-test("conversation listing pages by keyset cursor; counts come from the background snapshot; offset is ignored", async () => {
+test("conversation listing pages by keyset cursor; counts come from the background snapshot", async () => {
   const s = start();
   try {
     for (let i = 0; i < 5; i++) {
@@ -798,7 +805,6 @@ test("conversation listing pages by keyset cursor; counts come from the backgrou
     assert.equal(p1.sessions.length, 2, "limit bounds the returned slice");
     assert.equal(p1.total, undefined, "the listing computes no live totals");
     assert.equal(p1.limit, 2);
-    assert.equal(p1.offset, undefined, "the listing no longer reports an offset");
 
     const p2 = await getJson(s.base, `${path}&cursor=${encodeURIComponent(p1.nextCursor)}`);
     const p3 = await getJson(s.base, `${path}&cursor=${encodeURIComponent(p2.nextCursor)}`);
@@ -813,13 +819,6 @@ test("conversation listing pages by keyset cursor; counts come from the backgrou
     const counted = await eventually(s.base, path, (body) => body.counts !== undefined);
     assert.deepEqual(counted.counts, { conversation: 5, cron: 0, background: 0 }, "tab counts span the org");
     assert.equal(typeof counted.countsAsOf, "number");
-
-    const ignored = await getJson(s.base, `${path}&offset=4`);
-    assert.deepEqual(
-      ignored.sessions.map((x: { id: string }) => x.id),
-      p1.sessions.map((x: { id: string }) => x.id),
-      "an offset parameter cannot push the database into skipping rows",
-    );
   } finally {
     await s.close();
   }
@@ -1098,41 +1097,6 @@ test("the files listing filters by name server-side with q", async () => {
     assert.equal((all.files as unknown[]).length, 3, "a blank q lists everything");
   } finally {
     await s.close();
-  }
-});
-
-test("a saved document is read and downloaded by artifact id", async () => {
-  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "admin-obs-doc-")) }));
-  const scope = personalScope("U1");
-  await built.files.put({
-    id: "csv-1",
-    ownerScopeId: scope,
-    createdBy: "U1",
-    name: "report.csv",
-    path: "reports/report.csv",
-    mimetype: "text/csv",
-    data: Buffer.from("a,b\n1,2"),
-    direction: "out",
-  });
-  const server = createInsecureTestServer(built.app, { ...testCore(built), sandboxBackend: "sprites" });
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  try {
-    const list = await getJson(base, `/v1/admin/files?scope=${encodeURIComponent(scope)}`);
-    const f = (list.files as { id: string; name: string }[]).find((x) => x.name === "report.csv")!;
-    assert.ok(f, "the document is listed for its owning scope");
-    const read = await getJson(base, `/v1/admin/files/read?id=${encodeURIComponent(f.id)}`);
-    assert.equal(read.content, "a,b\n1,2", "content is served from the document store");
-    const download = await get(base, `/v1/admin/files/download?id=${encodeURIComponent(f.id)}`);
-    assert.equal(download.status, 200);
-    assert.match(download.headers.get("content-disposition") ?? "", /report\.csv/);
-    assert.equal(
-      Buffer.from(await download.arrayBuffer()).toString("utf8"),
-      "a,b\n1,2",
-      "bytes are downloadable by id",
-    );
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()).closeAllConnections());
   }
 });
 

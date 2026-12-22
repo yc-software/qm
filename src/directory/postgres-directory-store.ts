@@ -58,12 +58,7 @@ function groupMembershipOf(row: Record<string, unknown>): boolean | undefined {
 export function createPostgresDirectoryStore(connectionString: string): DirectoryStore {
   const orgId = configOrgId();
   const pg = createPgPool(connectionString);
-  const { q, pool } = pg;
-
-  async function tenantFrom(lookup: "qm_tenant_for_app_handle" | "qm_tenant_for_app_host", key: string) {
-    const rows = await q(`SELECT ${lookup}($1)::text AS id`, [key]);
-    return typeof rows[0]?.id === "string" ? rows[0].id : undefined;
-  }
+  const { q } = pg;
 
   async function membersMatching(ids: readonly string[]): Promise<DirectoryMember[]> {
     const emails = ids.map(foldPrincipalId).filter((id) => id.includes("@"));
@@ -246,7 +241,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
   }
 
   return {
-    ...createDirectorySync({ q, pool, orgId }),
+    ...createDirectorySync(pg, orgId),
     async meta() {
       const rows = await q("SELECT workspace_url, app_icon_url FROM directory_meta WHERE org_id = $1", [orgId]);
       return {
@@ -266,8 +261,6 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       ]);
       return branded(rows);
     },
-
-    tenantForAppHost: (label) => tenantFrom("qm_tenant_for_app_host", label),
 
     async setTeamsBot(tenant, bot) {
       const db = pg.forTenant(tenant);

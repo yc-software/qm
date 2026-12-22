@@ -4,7 +4,7 @@ import { WEBHOOK_SCHEMES } from "../../webhooks/verifiers.ts";
 import type { CreateWebhookInput, WebhookPatch } from "../../webhooks/webhook-store.ts";
 import { errMessage } from "../../util/errors.ts";
 import { administersWebhook, editWebhook } from "../control-service.ts";
-import { PayloadTooLargeError, readRawBody, sendJson } from "../http.ts";
+import { readRawBody, sendJson } from "../http.ts";
 import { bearerToken } from "../request-tenant.ts";
 import { isObj } from "./shared.ts";
 import { withInternalAudience, type ApiCtx, type BaseCtx, type Route } from "./route.ts";
@@ -46,14 +46,7 @@ export function redactWebhook(w: Webhook): Webhook {
 async function incomingWebhook(ctx: BaseCtx): Promise<void> {
   const { req, res, deps, params, url } = ctx;
   const id = params.id!;
-  let rawBody: string;
-  try {
-    rawBody = await readRawBody(req);
-  } catch (e) {
-    if (e instanceof PayloadTooLargeError)
-      return sendJson(res, 413, { error: "payload_too_large", message: errMessage(e) });
-    throw e;
-  }
+  const rawBody = await readRawBody(req);
   const out = await deps.webhookReceiver.deliver(id, {
     headers: req.headers,
     rawBody,

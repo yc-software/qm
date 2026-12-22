@@ -14,10 +14,22 @@ export function searchTerms(query: string): string[] {
 
 const MIN_PREFIX_LEN = 3;
 
-export function tsPrefixQuery(query: string): string | null {
-  const terms = searchTerms(query);
+function queryTerms(query: string): { term: string; prefix: boolean }[] {
+  return searchTerms(query).map((term) => ({ term, prefix: term.length >= MIN_PREFIX_LEN }));
+}
+
+function tsQuery(query: string, operator: string): string | null {
+  const terms = queryTerms(query);
   if (!terms.length) return null;
-  return terms.map((t) => (t.length >= MIN_PREFIX_LEN ? `${t}:*` : t)).join(" & ");
+  return terms.map(({ term, prefix }) => (prefix ? `${term}:*` : term)).join(` ${operator} `);
+}
+
+export function tsPrefixQuery(query: string): string | null {
+  return tsQuery(query, "&");
+}
+
+export function tsPhraseQuery(query: string): string | null {
+  return tsQuery(query, "<->");
 }
 
 export function itemSearchAuthor(item: Pick<Item, "kind" | "body">): string | undefined {

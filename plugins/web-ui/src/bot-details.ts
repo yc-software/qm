@@ -1,6 +1,6 @@
 import "./bot-details.css";
 import { html, nothing, render, type TemplateResult } from "lit";
-import { Clock, Lock, MessagesSquare, Pause, Settings2, X } from "lucide";
+import { ChevronDown, ChevronRight, Clock, Lock, MessagesSquare, Settings2, X } from "lucide";
 import { errMessage, swallow } from "../../chassis/src/errors";
 import { BOT_STATE_LABELS, botAvatarTpl, botState, type BotState } from "./bot-presence";
 import { ROLE_LABELS, type PersonaView } from "./bot-types";
@@ -30,14 +30,22 @@ import { descendantsOf } from "./subagent-activity";
 import { appState, personasState } from "./shell-state";
 import { focusedPaneConversation, singlePaneSessionId, splitState } from "./split";
 import { tip } from "./tooltip";
+import { warmTranscripts } from "./transcript-cache";
 import { brandMark, brandName } from "./ui";
 
-import { mainChatThreadRef, mainChatBot, PERSONAL_BOT } from "../../chassis/src/main-chat";
+import {
+  MAIN_CHAT_TITLE,
+  mainChatThreadRef,
+  mainChatBot,
+  PERSONAL_BOT,
+  RECENT_BOT_SESSIONS,
+} from "../../chassis/src/main-chat";
 import { startPrivateChat } from "./new-chat";
 export { PERSONAL_BOT };
-const PRIMARY_THREAD_TITLE = "Main chat";
 const PANEL_AVATAR = 36;
+const HEADER_AVATAR = 30;
 let personalRoutines: CronView[] | null = null;
+let routinesOpen = false;
 
 export interface RailBot {
   key: string;
@@ -58,12 +66,10 @@ export function railBots(): RailBot[] {
   ];
 }
 
-export function railAvatar(bot: RailBot, size: number, state: BotState | null = null): TemplateResult {
-  if (bot.persona) return botAvatarTpl(bot.persona, size, state);
-  if (!document.documentElement.hasAttribute("data-brand-mark")) return botAvatarTpl({ id: PERSONAL_BOT }, size, state);
-  return html`<span class="bot-avatar bot-contact-brand" data-state=${state ?? "none"} style=${`--bot-size:${size}px`}
-    >${brandMark()}${state ? html`<span class="bot-presence" aria-hidden="true"></span>` : nothing}</span
-  >`;
+export function railAvatar(bot: RailBot, size: number): TemplateResult {
+  if (bot.persona) return botAvatarTpl(bot.persona, size);
+  if (!document.documentElement.hasAttribute("data-brand-mark")) return botAvatarTpl({ id: PERSONAL_BOT }, size);
+  return html`<span class="bot-avatar bot-contact-brand" style=${`--bot-size:${size}px`}>${brandMark()}</span>`;
 }
 
 export function railPresence(bot: RailBot, sessions: readonly CoreSession[], live: ReadonlySet<string>): BotState {
@@ -101,11 +107,7 @@ export function subagentsByBot(): Map<string, CoreSession[]> {
   return found;
 }
 
-export function botAbout(bot: RailBot): string {
-  return bot.persona ? (bot.persona.description ?? "") : privateNote();
-}
-
-function privateNote(): string {
+export function privateNote(): string {
   const surfaces = (appState.me?.chatSurfaces ?? []).map((surface) => surface.label);
   const own = `Your personal ${brandName()}. Everything here is private to you`;
   if (!surfaces.length) return `${own}.`;
@@ -127,6 +129,7 @@ export function resetBotRail(): void {
   closeBotDetails();
   detailsOpen = true;
   personalRoutines = null;
+  routinesOpen = false;
   opening = null;
   openError = "";
   landed = false;
@@ -165,11 +168,47 @@ export function returnToMainChat(session: CoreSession): boolean {
   return true;
 }
 
+export function sessionBot(session: CoreSession): RailBot | undefined {
+  if (!botRailLayout()) return undefined;
+  const delegated = [...subagentsByBot()].find(([, rows]) => rows.some((row) => row.id === session.id))?.[0];
+  const key = delegated ?? botKeyOf(session, new Set(personasState.list.map((persona) => persona.id)));
+  return railBots().find((bot) => bot.key === key);
+}
+
+export const isMainChat = (session: CoreSession): boolean =>
+  botRailLayout() && mainChatBot(session.threadRef, appState.me?.user) !== null;
+
+export function botDetailsShown(): boolean {
+  return detailsOpen;
+}
+
+export function botHeaderTpl(bot: RailBot): TemplateResult {
+  return html`<button
+    class="pane-bot"
+    type="button"
+    aria-label=${`${bot.name} details`}
+    aria-expanded=${detailsOpen ? "true" : "false"}
+    aria-controls="bot-details"
+    ${tip(detailsOpen ? "Hide details" : "Show details")}
+    @pointerdown=${(e: Event) => e.stopPropagation()}
+    @click=${(e: Event) => {
+      e.stopPropagation();
+      setDetails(!detailsOpen);
+    }}
+  >
+    ${railAvatar(bot, HEADER_AVATAR)}
+    <span class="pane-bot-name"><span dir="auto">${bot.name}</span>${icon(ChevronRight, 12)}</span>
+  </button>`;
+}
+
 export async function openBot(bot: RailBot, replacing?: CoreSession): Promise<void> {
   if (opening) return;
   opening = bot.key;
   openError = "";
-  detailsOpen = true;
+  if (!replacing) {
+    detailsOpen = true;
+    routinesOpen = false;
+  }
   renderList();
   try {
     const user = appState.me?.user;
@@ -206,7 +245,7 @@ export async function landOnMainChat(): Promise<void> {
   }
 }
 
-export function waitingSessions(sessions: readonly CoreSession[], live: ReadonlySet<string>): CoreSession[] {
+function waitingSessions(sessions: readonly CoreSession[], live: ReadonlySet<string>): CoreSession[] {
   return sessions.filter((session) => {
     const ind = rowIndicators(session, live);
     return Boolean(session.id) && !ind.working && ind.awaiting;
@@ -215,8 +254,8 @@ export function waitingSessions(sessions: readonly CoreSession[], live: Readonly
 
 function sessionRows(sessions: readonly CoreSession[], live: ReadonlySet<string>): TemplateResult[] {
   const waiting = new Set(waitingSessions(sessions, live));
-  return [...sessions]
-    .sort((a, b) => Number(waiting.has(b)) - Number(waiting.has(a)) || activityOf(b) - activityOf(a))
+  return sessions
+    .toSorted((a, b) => Number(waiting.has(b)) - Number(waiting.has(a)))
     .map((session) => sessionRow(session));
 }
 
@@ -228,7 +267,7 @@ function mainChatTpl(bot: RailBot, main: CoreSession | undefined, live: Readonly
     aria-current=${current ? "page" : nothing}
     @click=${() => void openBot(bot)}
   >
-    ${icon(MessagesSquare, 15)}<span>${PRIMARY_THREAD_TITLE}</span>${
+    ${icon(MessagesSquare, 15)}<span>${MAIN_CHAT_TITLE}</span>${
       main ? rowLead(main, rowIndicators(main, live), false) : nothing
     }
   </button>`;
@@ -246,34 +285,47 @@ function routinesTpl(bot: RailBot): TemplateResult | typeof nothing {
       })
       .catch((error: unknown) => swallow("web-ui: load personal routines", error));
   }
-  const routines = bot.persona ? bot.persona.crons : personalRoutines;
+  const routines = (bot.persona ? bot.persona.crons : personalRoutines)?.filter((cron) => cron.enabled);
   if (!routines?.length) return nothing;
-  return html`<section class="bot-details-section">
-    <h3>Routines</h3>
-    ${[...routines]
-      .sort((a, b) => Number(b.enabled) - Number(a.enabled))
-      .map(
-        (cron) =>
-          html`<div class="session-row">
-            <button
-              type="button"
-              class="session"
-              ${tip(`${describeSchedule(cron.schedule)} · ${cron.enabled ? cronRunSummary(cron) : "Paused"}`)}
-              @click=${() => {
-                openCronById(cron.id);
-                switchView("crons");
-              }}
-            >
-              <span class="row-lead">${icon(cron.enabled ? Clock : Pause, 14)}</span>
-              <span class="tl" dir="auto">${cronTitle(cron)}</span>
-            </button>
-          </div>`,
-      )}
-  </section>`;
+  return html`<button
+      class="archived-toggle"
+      type="button"
+      aria-expanded=${routinesOpen ? "true" : "false"}
+      @click=${() => {
+        routinesOpen = !routinesOpen;
+        renderList();
+      }}
+    >
+      ${icon(routinesOpen ? ChevronDown : ChevronRight, 14)}<span>Routines</span
+      ><span class="archived-count">${routines.length}</span>
+    </button>
+    ${
+      routinesOpen
+        ? routines
+            .sort((a, b) => (cronNextFire(a) ?? Infinity) - (cronNextFire(b) ?? Infinity))
+            .map(
+              (cron) =>
+                html`<div class="session-row">
+                  <button
+                    type="button"
+                    class="session"
+                    ${tip(`${describeSchedule(cron.schedule)} · ${cronRunSummary(cron)}`)}
+                    @click=${() => {
+                      openCronById(cron.id);
+                      switchView("crons");
+                    }}
+                  >
+                    <span class="row-lead">${icon(Clock, 14)}</span>
+                    <span class="tl" dir="auto">${cronTitle(cron)}</span>
+                  </button>
+                </div>`,
+            )
+        : nothing
+    }`;
 }
 
-function hideDetails(): void {
-  detailsOpen = false;
+function setDetails(open: boolean): void {
+  detailsOpen = open;
   renderList();
 }
 
@@ -281,17 +333,19 @@ function detailsTpl(bot: RailBot, sessions: readonly CoreSession[], live: Readon
   const persona = bot.persona;
   const waiting = waitingSessions(sessions, live);
   const main = mainChatOf(bot.key, sessions);
-  const work = sessions.filter(
+  const listed = sessions.filter(
     (session) =>
       session.id &&
       session !== main &&
       !session.archived &&
       (!session.parentSessionId || session.parentSessionId === main?.id),
   );
+  listed.sort((a, b) => activityOf(b) - activityOf(a));
+  void warmTranscripts(listed.slice(0, RECENT_BOT_SESSIONS).map((s) => s.id));
   const presence = railPresence(bot, sessions, live);
   return html`
     <div class="bot-details-top">
-      ${railAvatar(bot, PANEL_AVATAR, presence)}
+      ${railAvatar(bot, PANEL_AVATAR)}
       <h2 dir="auto">
         <span class="bot-details-name">${bot.name}</span>
         <span class="bot-details-role"
@@ -313,7 +367,7 @@ function detailsTpl(bot: RailBot, sessions: readonly CoreSession[], live: Readon
               </button>`
             : nothing
         }
-        <button class="session-menu-btn" type="button" aria-label="Hide details" @click=${hideDetails}>
+        <button class="session-menu-btn" type="button" aria-label="Hide details" @click=${() => setDetails(false)}>
           ${icon(X, 16)}
         </button>
       </span>
@@ -327,10 +381,10 @@ function detailsTpl(bot: RailBot, sessions: readonly CoreSession[], live: Readon
     }
     ${mainChatTpl(bot, main, live)}
     ${
-      work.length
+      listed.length
         ? html`<section class="bot-details-section">
             <h3>Sessions</h3>
-            ${sessionRows(work, live)}
+            ${sessionRows(listed, live)}
           </section>`
         : nothing
     }

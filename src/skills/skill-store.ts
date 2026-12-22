@@ -5,7 +5,7 @@ import { parseScopeId } from "../types.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { assertSafeSkillName, isSafeSkillName } from "./skill-name.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
-import { trimTrailingSlashes } from "../util/text.ts";
+import { safeRelativePath } from "../util/text.ts";
 
 type SkillStatus = "draft" | "reviewed" | "published" | "archived";
 
@@ -24,16 +24,7 @@ export interface SkillManifest {
 }
 
 export function safeSkillFilePath(path: string): string {
-  const p = trimTrailingSlashes(path.replace(/\\/g, "/").replace(/^\.\/+/, ""));
-  const parts = p.split("/").filter(Boolean);
-  if (
-    !parts.length ||
-    path.startsWith("/") ||
-    parts.some((part) => part === "." || part === ".." || part.includes("\0"))
-  ) {
-    throw new Error(`invalid skill file path: ${path}`);
-  }
-  return parts.join("/");
+  return safeRelativePath(path, "skill file path");
 }
 
 function canonicalFiles(files: SkillFile[] | undefined): Array<[string, string, boolean]> {

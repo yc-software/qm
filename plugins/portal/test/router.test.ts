@@ -149,7 +149,8 @@ process.env.CORE_API_URL = upstreamUrl;
 const SESSION_TTL_S = 28800;
 process.env.PORTAL_SESSION_TTL_S = String(SESSION_TTL_S);
 
-const { deriveKey, seal, open } = await import("../src/session.ts");
+const { deriveKey } = await import("../src/session.ts");
+const { seal, open } = await import("../../chassis/src/sealed.ts");
 const { base, hits, close } = await startWithFakeCore((method, pathname) => pathname.startsWith("/api/aliased/"));
 
 const sessionKey = deriveKey("router-test-portal-secret", "portal.session.v1");
@@ -585,6 +586,9 @@ test("new human path /drop/:id: form GET reaches the core /v1 drop form as the s
   assert.match(ob.url, /^\/v1\/keychain\/drops\/drop-1(\?|$)/);
   assert.match(ob.url, /[?&]t=link-token-1/, "the submit leg forwards the token too — the redeem check depends on it");
   assert.equal(principalOf(ob.headers["x-portal-identity"]), "owner@acme");
+  const headers = { origin: PUBLIC, cookie: sessionCookie("owner@acme") };
+  const wide = await fetch(`${base}/drop/drop-1`, { method: "POST", headers, body: "é".repeat(40_000) });
+  assert.equal(wide.status, 413, "the 64 KB cap counts bytes, not characters");
 });
 
 test("/d/ proxies to core for a signed-in session", async () => {
@@ -648,6 +652,7 @@ test("capability-authenticated agent memory and blob requests reach core with on
   const memory = await fetch(`${base}/v1/memory/self?scope=org`, {
     headers: {
       "x-agent-capability": VALID_AGENT_CAPABILITY,
+      "x-approved-action": "approval-1",
       "x-signature": "must-not-cross",
       "x-timestamp": "123",
       "x-as-principal": "spoofed",
@@ -657,7 +662,7 @@ test("capability-authenticated agent memory and blob requests reach core with on
   assert.equal(memory.status, 200);
   const memoryBody = (await memory.json()) as { url: string; headers: Record<string, string> };
   assert.equal(memoryBody.url, "/v1/memory/self?scope=org");
-  assert.equal(memoryBody.headers["x-agent-capability"], VALID_AGENT_CAPABILITY);
+  assert.equal(memoryBody.headers["x-approved-action"], "approval-1");
   assert.equal(memoryBody.headers["x-signature"], undefined);
   assert.equal(memoryBody.headers["x-timestamp"], undefined);
   assert.equal(memoryBody.headers["x-as-principal"], undefined);

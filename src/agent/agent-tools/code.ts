@@ -167,18 +167,18 @@ export function codeTools(kit: ToolKit) {
     return `base64 -d < ${shq(`${tmp}.b64`)}`;
   }
 
-  async function replaceFile(path: string, before: Buffer, after: Buffer, sandboxId: string | undefined) {
+  async function stagedWrite(path: string, data: Buffer, sandboxId: string | undefined, before?: Buffer) {
     const tmp = tempPathBeside(path);
-    const content = await stage(after, tmp, sandboxId);
-    const f = shq(path);
-    const t = shq(tmp);
-    await shOk(
-      [
-        `if [ "$(sha256sum < ${f} | cut -c1-64)" != ${shq(sha256(before))} ]; then rm -f ${shq(`${tmp}.b64`)}; echo ${shq(`${path} changed on the computer after it was read; read it again and redo the edit`)} >&2; exit 4; fi`,
-        `${content} > ${t} && cat ${t} > ${f}; rc=$?; rm -f ${t} ${shq(`${tmp}.b64`)}; exit $rc`,
-      ].join("\n"),
-      sandboxId,
-    );
+    const [f, t, b64] = [shq(path), shq(tmp), shq(`${tmp}.b64`)];
+    const content = await stage(data, tmp, sandboxId);
+    return [
+      before
+        ? `if [ "$(sha256sum < ${f} | cut -c1-64)" != ${shq(sha256(before))} ]; then rm -f ${b64}; echo ${shq(`${path} changed on the computer after it was read; read it again and redo the edit`)} >&2; exit 4; fi`
+        : `mkdir -p ${shq(posix.dirname(path))} || exit $?`,
+      `${content} > ${t} || { rc=$?; rm -f ${t} ${b64}; exit $rc; }`,
+      `rm -f ${b64}`,
+      `if [ -e ${f} ]; then cat ${t} > ${f}; rc=$?; rm -f ${t}; exit $rc; else mv ${t} ${f}; fi`,
+    ].join("\n");
   }
 
   const bytesScript = (f: string) => `sha256sum < ${f} | cut -c1-64\nbase64 < ${f}`;
@@ -340,7 +340,7 @@ export function codeTools(kit: ToolKit) {
             .catch((e: unknown) => Promise.reject(new CodeError(errMessage(e))));
           if (!after) throw new CodeError(`nothing changed in ${params.path}`);
           const saved = await checkpoint(params.path, params.sandbox_id);
-          await replaceFile(params.path, before, after, params.sandbox_id);
+          await shOk(await stagedWrite(params.path, after, params.sandbox_id, before), params.sandbox_id);
           const diff = (done.details as { diff?: string } | undefined)?.diff ?? "";
           return {
             body: { bytes: after.length },
@@ -364,16 +364,8 @@ export function codeTools(kit: ToolKit) {
       settle(callId, { tool: "code", action: "write", path: params.path }, async (attached) => {
         const data = Buffer.from(params.content);
         const saved = await checkpoint(params.path, params.sandbox_id);
-        const tmp = tempPathBeside(params.path);
-        const f = shq(params.path);
-        const t = shq(tmp);
         const r = await runAction(
-          [
-            `mkdir -p ${shq(posix.dirname(params.path))} || exit $?`,
-            `${await stage(data, tmp, params.sandbox_id)} > ${t} || { rc=$?; rm -f ${t} ${shq(`${tmp}.b64`)}; exit $rc; }`,
-            `rm -f ${shq(`${tmp}.b64`)}`,
-            `if [ -e ${f} ]; then cat ${t} > ${f}; rc=$?; rm -f ${t}; exit $rc; else mv ${t} ${f}; fi`,
-          ].join("\n"),
+          await stagedWrite(params.path, data, params.sandbox_id),
           posix.dirname(params.path),
           params.sandbox_id,
           attached,
@@ -416,9 +408,8 @@ export function codeTools(kit: ToolKit) {
               `p=${shq(path)}`,
               `if [ -d "$p" ]; then cd "$p" || exit 3; spec=${spec}; else cd "$(dirname "$p")" || exit 3; spec=$(basename "$p"); fi`,
               `if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then mode=--untracked; else mode=--no-index; fi`,
-              `out=$(git grep -n -I --no-color "$mode" --exclude-standard ${flags} -e ${shq(params.pattern)} -- "$spec" 2>/tmp/.qm-grep-err.$$); rc=$?`,
-              `err=$(cat /tmp/.qm-grep-err.$$); rm -f /tmp/.qm-grep-err.$$`,
-              `[ $rc -le 1 ] || { echo "$err" >&2; exit $rc; }`,
+              `out=$(git grep -n -I --no-color "$mode" --exclude-standard ${flags} -e ${shq(params.pattern)} -- "$spec"); rc=$?`,
+              `[ $rc -le 1 ] || exit $rc`,
               `printf '%s\\n' "$out" | head -n ${DEFAULT_MAX_LINES + 1}`,
             ].join("\n"),
             path,

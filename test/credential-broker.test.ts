@@ -8,8 +8,11 @@ import { brokerConnectorCall } from "../src/api/connector-broker.ts";
 import type { CapabilityClaims } from "../src/auth/capability-token.ts";
 import type { DecryptedServiceCredential, ServiceCredentialReader } from "../src/credentials/keychain.ts";
 import { createPostgresCredentialUsageSink } from "../src/admin/postgres-credential-usage-sink.ts";
-import { testDatabaseUrl } from "./support/test-database.ts";
-import type { ReviewRecord } from "../src/auto-pilot/review.ts";
+import { testDatabaseUrl, testMap } from "./support/test-database.ts";
+import { createCronStore } from "../src/cron/cron-store.ts";
+import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
+import type { CronSchedule } from "../src/triggers/types.ts";
+import { check, clearedReview, githubPull, rollup } from "./support/reviewed-pull.ts";
 
 import { installPrincipalLinks } from "../src/directory/person.ts";
 import { personalScope } from "../src/types.ts";
@@ -131,6 +134,7 @@ test("WHAT scheme normalization: a scheme missing its trailing space still emits
     }),
   );
   assert.equal(cap2.calls[0]!.headers["X-Api-Key"], SECRET);
+  assert.equal(cap2.calls[0]!.headers["Authorization"], undefined);
 });
 
 test("WHO: a slug NOT in the token's signed set is refused (no record read, no fetch)", async () => {
@@ -282,22 +286,6 @@ test("caller-supplied headers cannot override the injected auth header or smuggl
   assert.equal(h["Host"], undefined);
   assert.equal(h["Cookie"], undefined);
   assert.equal(h["Accept"], "application/json");
-});
-
-test("a custom injection header + scheme is honored", async () => {
-  const cap = captureFetch();
-  await brokerCredentialCall(
-    base({
-      reader: reader({
-        slug: "x-firehose",
-        injection: { header: "X-Api-Key", scheme: "" },
-        allowedPathPrefixes: ["/"],
-      }),
-      fetchImpl: cap.fetch,
-    }),
-  );
-  assert.equal(cap.calls[0]!.headers["X-Api-Key"], SECRET);
-  assert.equal(cap.calls[0]!.headers["Authorization"], undefined);
 });
 
 test("an upstream fetch error is reported generically (never leaks the URL/headers) + recorded", async () => {
@@ -653,9 +641,18 @@ test("a daily cap admits that many outbound calls per UTC day, then refuses with
   assert.equal(cap.calls.length, 3);
 });
 
-test("a capped credential refuses closed when no usage ledger can count its calls", async () => {
+test("a capped credential refuses closed when no usage ledger can count its calls", async (t) => {
   const capped = { reader: reader({ slug: "x-firehose", allowedPathPrefixes: ["/2/"], maxRequestsPerDay: 3 }) };
   assert.equal((await brokerCredentialCall(base(capped))).status, 503);
+  const log = t.mock.method(console, "error", () => {});
+  const usage = createPostgresCredentialUsageSink(testDatabaseUrl());
+  t.mock.method(usage, "admitDailyCall", async () => {
+    throw new TypeError("private failure", { cause: new Error("private cause") });
+  });
+  assert.equal((await brokerCredentialCall(base({ ...capped, usage }))).status, 503);
+  const output = JSON.stringify(log.mock.calls.map((c) => c.arguments));
+  assert.match(output, /TypeError/);
+  assert.doesNotMatch(output, /private/);
 });
 
 test("realBrokerFetch uses publicFetch and refuses private addresses before connecting", async (t) => {
@@ -744,51 +741,6 @@ test("realBrokerFetch uses publicFetch and refuses private addresses before conn
   assert.doesNotMatch(connAudited[0]!, /conn-part1|conn-part2/);
 });
 
-const clearedReview = (cleared: string, from: string) => ({
-  get: async (id: string): Promise<ReviewRecord | null> =>
-    id === cleared
-      ? {
-          id,
-          subject: { kind: "commit", repo: "o/r", base: "main", from },
-          verdict: "accept",
-          findings: [],
-          approvalRevision: "current",
-          tier: { label: "review", decision: "low-risk", reasons: [] },
-          answer: "",
-          model: "test",
-          by: "U1",
-          at: 0,
-        }
-      : null,
-});
-
-function check(conclusion = "SUCCESS", runNumber = 1, id = "build", runAttempt = 1, event = "pull_request") {
-  const workflowRun = { workflow: { id }, event, runNumber, runAttempt };
-  return { __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion, checkSuite: { workflowRun } };
-}
-
-function rollup(oid: string, ...nodes: object[]) {
-  return { commit: { oid }, contexts: { nodes, pageInfo: { hasNextPage: false, endCursor: null } } };
-}
-
-const githubPull = (headRefOid: string, baseRefOid: string, isMergeQueueEnabled = false) => ({
-  data: {
-    repository: {
-      pullRequest: {
-        id: "pr-from-github",
-        state: "OPEN",
-        headRefOid,
-        baseRefOid,
-        isMergeQueueEnabled,
-        isInMergeQueue: false,
-        mergeStateStatus: "CLEAN",
-        statusCheckRollup: rollup(headRefOid, check()),
-        reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
-      },
-    },
-  },
-});
-
 test("an armed turn merges through the broker only the head core cleared", async () => {
   const cleared = "a".repeat(40);
   const from = "c".repeat(40);
@@ -839,31 +791,76 @@ test("an armed turn merges through the broker only the head core cleared", async
   assert.deepEqual(await call("linear", "POST", "https://api.linear.app/graphql", '{"query":"mutation { a }"}'), ok);
 });
 
-test("a scheduled merge must clear its current watch after GitHub checks and before the write", async () => {
+const pendingCheck = { ...check(), status: "IN_PROGRESS", conclusion: null };
+const reviewedMerge = (sha: string, from: string, threadRef?: string) => ({
+  claims: { ...claims(["github"]), autoPilot: true as const, threadRef },
+  body: {
+    credential: "github",
+    method: "PUT",
+    url: "https://api.github.com/repos/o/r/pulls/7/merge",
+    body: JSON.stringify({ sha }),
+  },
+  reader: reader({ slug: "github", host: "api.github.com", allowedMethods: ["GET", "POST", "PUT"] }),
+  reviews: clearedReview(sha, from),
+});
+
+async function scheduledWatch(watchSubmitSha?: string, schedule: CronSchedule = { firstFireAt: Date.now() }) {
+  const store = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
+  const watch = await store.create({
+    action: "Check",
+    owner: "U1",
+    createdBy: "U1",
+    ownerScopeId: personalScope("U1"),
+    sessionRef: "chat",
+    watchKey: "github.com/o/r#7",
+    watchSubmitSha,
+    schedule,
+  });
+  return { store, watch };
+}
+
+test("a scheduled merge waits for green CI and writes once even on concurrent retries or timeout", async () => {
   const sha = "a".repeat(40),
     from = "c".repeat(40);
-  const cap = captureFetch(JSON.stringify(githubPull(sha, from)));
-  const result = await brokerCredentialCall(
-    base({
-      claims: { ...claims(["github"]), autoPilot: true, threadRef: "cron:abc:fire:123" },
-      body: {
-        credential: "github",
-        method: "PUT",
-        url: "https://api.github.com/repos/o/r/pulls/7/merge",
-        body: JSON.stringify({ sha }),
-      },
-      reader: reader({ slug: "github", host: "api.github.com", allowedMethods: ["GET", "POST", "PUT"] }),
-      fetchImpl: cap.fetch,
-      reviews: clearedReview(sha, from),
-      scheduledSubmission: async (id, target) => {
-        assert.equal(id, "abc");
-        assert.equal(target.number, 7);
-        return "Watch stopped";
-      },
-    }),
-  );
-  assert.equal(result.status, 403);
-  assert.equal(cap.calls.length, 1);
+  const first = await scheduledWatch(sha);
+  const run = async ({ store, watch }: typeof first, state?: "pending" | "queue" | "timeout") => {
+    const pull = githubPull(sha, from, state === "queue");
+    if (state === "pending") pull.data.repository.pullRequest.statusCheckRollup = rollup(sha, pendingCheck);
+    const cap = captureFetch(JSON.stringify(pull));
+    const result = await brokerCredentialCall(
+      base({
+        ...reviewedMerge(sha, from, `cron:${watch.id}:fire:${watch.nextFireAt}`),
+        fetchImpl: async (url, init) => {
+          const result = await cap.fetch(url, init);
+          if (state === "timeout" && init.method === "PUT") throw new Error("timeout");
+          return result;
+        },
+        scheduledSubmission: async (id, target, mode) => {
+          assert.equal(id, watch.id);
+          assert.equal(target.number, 7);
+          return (await store.admitWatchWrite(watch, mode)) || "held";
+        },
+      }),
+    );
+    if (state === "pending") assert.match(JSON.stringify(result.json), /IN_PROGRESS/);
+    return [result.status, cap.calls.map((call) => call.method)];
+  };
+  const held = [403, ["POST"]];
+  assert.deepEqual(await run(await scheduledWatch()), held);
+  const stopped = await scheduledWatch(sha);
+  await stopped.store.setEnabled(stopped.watch.id, false);
+  assert.deepEqual(await run(stopped), held);
+  assert.deepEqual(await run(first, "queue"), held);
+  assert.equal((await first.store.get(first.watch.id))?.directMergeClaimed, undefined);
+  const raced = await Promise.all([run(first, "timeout"), run(first, "timeout")]);
+  assert.deepEqual(raced.sort(), [held, [502, ["POST", "PUT"]]]);
+  assert.deepEqual(await run(first), held);
+  const { store, watch } = await scheduledWatch(sha, { everyMs: 60_000, until: Date.now() + 180_000 });
+  assert.deepEqual(await run({ store, watch }, "pending"), held);
+  await store.markFired(watch, watch.nextFireAt!);
+  const next = async () => run({ store, watch: (await store.get(watch.id))! });
+  assert.deepEqual(await next(), [200, ["POST", "PUT"]]);
+  assert.deepEqual(await next(), held);
 });
 
 test("an armed merge is held with GitHub's reason unless the pull request is open at the reviewed head and base", async () => {
@@ -882,19 +879,7 @@ test("an armed merge is held with GitHub's reason unless the pull request is ope
       return reply(200, url.includes("/compare/") ? { merge_base_commit: { sha: mergeBase } } : pull);
     };
     const result = await brokerCredentialCall(
-      base({
-        claims: { ...claims(["github"]), autoPilot: true as const },
-        body: {
-          credential: "github",
-          method: "PUT",
-          url: "https://api.github.com/repos/o/r/pulls/7/merge",
-          body: JSON.stringify({ sha: head }),
-        },
-        reader: reader({ slug: "github", host: "api.github.com", allowedMethods: ["GET", "PUT", "POST"] }),
-        fetchImpl,
-        reviews: clearedReview(head, from),
-        approvalRevision: async () => revision,
-      }),
+      base({ ...reviewedMerge(head, from), fetchImpl, approvalRevision: async () => revision }),
     );
     return {
       merged: urls.some((url) => url.endsWith("/merge")),
@@ -914,7 +899,7 @@ test("an armed merge is held with GitHub's reason unless the pull request is ope
   assert.equal((await merge(checks(failure, check("SUCCESS", 2)))).merged, true);
   assert.equal((await merge(checks(check("SUCCESS", 1, "build", 2), failure))).merged, true);
   const holds: Array<[Record<string, unknown> | number, RegExp, string?]> = [
-    [checks({ ...check(), status: "IN_PROGRESS", conclusion: null }), /IN_PROGRESS/],
+    [checks(pendingCheck), /IN_PROGRESS/],
     [checks(check(), check("FAILURE", 2)), /FAILURE/],
     [checks(failure, check("SUCCESS", 2, "other")), /FAILURE/],
     [
@@ -1045,17 +1030,11 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
     assert.deepEqual(sent.variables, { input: { pullRequestId: "pr-from-github", expectedHeadOid: sha } });
     return reply(200, queueAnswer);
   };
+  const merge = reviewedMerge(sha, from);
   const options = base({
-    body: {
-      credential: "github",
-      method: "PUT",
-      url,
-      body: JSON.stringify({ sha, jump: true, pullRequestId: "fake" }),
-    },
-    claims: { ...claims(["github"]), autoPilot: true },
-    reader: reader({ slug: "github", host: "api.github.com", allowedMethods: ["GET", "PUT", "POST"] }),
+    ...merge,
+    body: { ...merge.body, body: JSON.stringify({ sha, jump: true, pullRequestId: "fake" }) },
     fetchImpl,
-    reviews: clearedReview(sha, from),
   });
   for (const approvalRevision of [
     async () => "different",
@@ -1117,7 +1096,20 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
   });
   assert.equal((await brokerCredentialCall({ ...options, reader: restricted })).status, 403);
   assert.equal((await queue(false)).status, 403);
+  const scheduled = async (until: number) => {
+    const { store, watch } = await scheduledWatch(sha, { firstFireAt: Date.now(), everyMs: 60000, until });
+    const result = await brokerCredentialCall({
+      ...options,
+      claims: { ...options.claims, threadRef: `cron:${watch.id}:fire:123` },
+      scheduledSubmission: async (_id, _target, mode) => (await store.admitWatchWrite(watch, mode)) || "held",
+    });
+    assert.equal((await store.get(watch.id))?.directMergeClaimed, undefined);
+    return result;
+  };
+  assert.equal((await scheduled(Date.now() + 30000)).status, 403);
   assert.deepEqual(writes, []);
+  assert.equal(((await scheduled(Date.now() + 120000)).json as { status: number }).status, 202);
+  assert.deepEqual(writes.splice(0), [graphql]);
   assert.deepEqual(await upstream(), { status: 202, body: { merged: false, state: "queued", entryId: "entry" } });
   const status = async () => {
     const result = await brokerCredentialCall({

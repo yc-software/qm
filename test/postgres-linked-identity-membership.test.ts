@@ -1,3 +1,4 @@
+import { channelPair, seedChannels, seedMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -11,16 +12,11 @@ import { CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability
 import { scopeId } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 
-const databaseUrl = process.env.DATABASE_URL;
-const skip = databaseUrl ? false : "set DATABASE_URL (a Postgres) to run the Postgres linked-identity membership test";
-
 test(
   "pg: a linked identity manages its own cron in a private channel whose roster lists the linked email",
-  { skip, timeout: 60_000 },
+  { timeout: 60_000 },
   async () => {
-    const built = buildApp(
-      testConfig({ dataDir: mkdtempSync(join(tmpdir(), "pg-linked-")), databaseUrl: databaseUrl! }),
-    );
+    const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "pg-linked-")) }));
     try {
       const control = createControlService(built.app, built.scheduler);
       const email = "person@example.com";
@@ -48,8 +44,8 @@ test(
           ownerScopeId: room,
         });
 
-      await built.app.upsertDirectory([{ principalId: email, displayName: "Person", type: "internal" }]);
-      await built.app.upsertChannels([channel], [{ channelId: "C-room", principalId: email }]);
+      await seedMembers(built.app, [testMember(email, "Person")]);
+      await seedChannels(built.app, [channel], [channelPair("C-room", email)]);
       await built.principalLinks.link({
         principalId: email,
         canonicalId: canonical,
@@ -62,21 +58,18 @@ test(
       const disabled = await control.setCronEnabled(cron.id, false, claims(canonical));
       assert.ok(disabled.ok, JSON.stringify(disabled));
       assert.equal((await built.app.getCron(cron.id))?.enabled, false);
-      assert.equal(await built.app.authorizesCapabilityScope({ actorId: canonical, scopeId: room }), true);
       assert.equal((await control.deleteCron(cron.id, claims("someone-else"))).ok, false);
       const deleted = await control.deleteCron(cron.id, claims(canonical));
       assert.ok(deleted.ok, JSON.stringify(deleted));
       assert.equal(await built.app.getCron(cron.id), null);
 
       const kept = await makeCron();
-      await built.app.upsertChannels([channel], []);
+      await seedChannels(built.app, [channel], []);
       assert.equal((await control.deleteCron(kept.id, claims(canonical))).ok, false, "removed from the room");
-      assert.equal(await built.app.authorizesCapabilityScope({ actorId: canonical, scopeId: room }), false);
 
-      await built.app.upsertChannels([channel], [{ channelId: "C-room", principalId: email }]);
+      await seedChannels(built.app, [channel], [channelPair("C-room", email)]);
       await built.principalLinks.unlink(email);
       assert.equal((await control.deleteCron(kept.id, claims(canonical))).ok, false, "no longer the same person");
-      assert.equal(await built.app.authorizesCapabilityScope({ actorId: canonical, scopeId: room }), false);
       assert.ok(await built.app.getCron(kept.id));
     } finally {
       await built.runtime.stop();

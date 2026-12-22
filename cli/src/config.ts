@@ -15,13 +15,13 @@ import {
   type ServiceName,
 } from "./services.ts";
 import {
+  type DeployableSandboxBackend,
   hostingProviderChoices,
-  isSandboxBackendId,
+  isDeployableSandboxBackend,
   isTarget,
-  type SandboxBackendId,
   type Target,
   SANDBOX_BACKEND_POLICY,
-  SANDBOX_BACKENDS,
+  sandboxBackendChoices,
   targetsAllowingSandboxBackend,
 } from "./providers.ts";
 import { githubRepoUrl, isGitBranchName } from "./render-source.ts";
@@ -53,7 +53,7 @@ export interface PluginEntry {
 }
 
 export interface SandboxConfig {
-  backend?: SandboxBackendId;
+  backend?: DeployableSandboxBackend;
   app?: string;
   image?: string;
   baseImage?: string;
@@ -1531,9 +1531,8 @@ function validateSandbox(raw: unknown, path: string, target: Target): SandboxCon
   };
   const out: SandboxConfig = target === "render" ? { backend: "render" } : {};
   if (o["backend"] !== undefined) {
-    if (!isSandboxBackendId(o["backend"])) {
-      const choices = Object.entries(SANDBOX_BACKENDS).map(([id, label]) => (label ? `"${id}" (${label})` : `"${id}"`));
-      throw new CliError(`${path}: "sandbox.backend" must be ${choices.slice(0, -1).join(", ")}, or ${choices.at(-1)}`);
+    if (!isDeployableSandboxBackend(o["backend"])) {
+      throw new CliError(`${path}: "sandbox.backend" must be ${sandboxBackendChoices()}`);
     }
     out.backend = o["backend"];
   }

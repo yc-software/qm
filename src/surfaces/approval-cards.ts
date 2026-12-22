@@ -15,7 +15,7 @@ export type KeychainActionId = (typeof KEYCHAIN_ACTION_IDS)[number];
 export const APPROVAL_REQUESTER_ONLY = "Only the person who requested this command can approve or deny it.";
 export const AWAITING_APPROVAL = "This conversation is waiting on a pending approval.";
 
-export type { PendingApproval } from "../types.ts";
+export const APPROVAL_SURFACE = "approval";
 
 export function approvalFields(p: Partial<PendingApproval> & { command: string }): Omit<PendingApproval, "requestId"> {
   return {
@@ -174,7 +174,7 @@ type Disclosure = Pick<
   PendingApproval,
   "command" | "kind" | "completeText" | "incompleteInput" | "call" | "strictToolGrant"
 >;
-const masked = "Some arguments were masked as possible secrets. This can include commit IDs.";
+const masked = "Some arguments were masked as possible secrets.";
 const disclosureProblems = {
   sensitive_key: masked,
   secret_pattern: masked,

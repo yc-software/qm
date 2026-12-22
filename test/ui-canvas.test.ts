@@ -1,3 +1,4 @@
+import { publicRoom, seedChannels, seedMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -195,8 +196,8 @@ describe("ui canvas and ui observe", () => {
 
   it("restricts canvas and observe routes to the person's own web conversations", async () => {
     await agent("POST", "/v1/ui/canvas", { alwaysOn: true, html: "<p>mine</p>", js: "1" });
-    await built.app.upsertDirectory([{ principalId: "U1", displayName: "U1", type: "internal" }]);
-    await built.app.upsertChannels([{ channelId: "C1", name: "shared", isPrivate: false }]);
+    await seedMembers(built.app, [testMember("U1")]);
+    await seedChannels(built.app, [publicRoom("C1", "shared")]);
     const t = "web:C1:shared";
     runs.set("run-shared", { ...liveRun("U1", t), id: "run-shared" });
     const shared = await built.sessions.getOrCreateByThread(t, "channel", scopeId("channel", "C1"), "s", "web");

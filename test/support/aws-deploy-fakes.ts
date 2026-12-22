@@ -31,12 +31,6 @@ export function fakeApi() {
     async findImage(name) {
       return { name, imageArn: "arn:img", state: "ACTIVE", latestActiveImageVersion: "1" };
     },
-    async createImage() {
-      throw new Error("createImage unused in deploy provider");
-    },
-    async updateImage() {
-      throw new Error("updateImage unused in deploy provider");
-    },
     async runMicrovm(input) {
       counts.run++;
       launches.push(input);

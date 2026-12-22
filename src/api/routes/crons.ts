@@ -1,4 +1,5 @@
 import { isCommit } from "../../util/git.ts";
+import { INVALID_WATCH_IDS, validDistinctWatchIds } from "../../auto-pilot/pull-watch.ts";
 import { isCronRuntime } from "../../cron/runtime.ts";
 import { CRON_SCRIPT_TOOL_ONLY } from "../../cron/script.ts";
 import type { Cron } from "../../triggers/types.ts";
@@ -25,6 +26,8 @@ function isCreateCron(b: unknown): b is CreateCronInput {
   return (
     isObj(b) &&
     isCronRuntime(b.runtime) &&
+    b.watchCreatedAt === undefined &&
+    b.distinctFromWatchIds === undefined &&
     b.watchKey === undefined &&
     b.watchSubmitSha === undefined &&
     userScheduleFromBody(b.schedule) !== null &&
@@ -165,6 +168,10 @@ async function createCron(ctx: ApiCtx): Promise<void> {
   const { res, app, body, capability } = ctx;
   if (isObj(body) && body.script !== undefined)
     return sendJson(res, 400, { error: "bad_request", message: CRON_SCRIPT_TOOL_ONLY });
+  if (isObj(body) && body.directMergeClaimed !== undefined)
+    return sendJson(res, 400, { error: "bad_request", message: "directMergeClaimed is broker-managed" });
+  if (isObj(body) && body.watchedHeadSha !== undefined)
+    return sendJson(res, 400, { error: "bad_request", message: "watchedHeadSha is managed by automatic enrollment" });
   const watchKey = isObj(body) ? body.watchKey : undefined;
   const watchSubmitSha = isObj(body) ? body.watchSubmitSha : undefined;
   if (watchSubmitSha !== undefined && !isCommit(watchSubmitSha))
@@ -172,6 +179,12 @@ async function createCron(ctx: ApiCtx): Promise<void> {
   if (watchKey !== undefined && !validWatchKey(watchKey))
     return sendJson(res, 400, { error: "bad_request", message: INVALID_WATCH_KEY });
   if (capability) {
+    const distinctFromWatchIds = isObj(body) ? body.distinctFromWatchIds : undefined;
+    if (distinctFromWatchIds !== undefined && !validDistinctWatchIds(distinctFromWatchIds))
+      return sendJson(res, 400, {
+        error: "bad_request",
+        message: INVALID_WATCH_IDS,
+      });
     const b = body as CapabilityCronBody;
     const schedule = userScheduleFromBody(b.schedule, defaultTimezoneFor(capability));
     const task = taskText(b);
@@ -185,8 +198,10 @@ async function createCron(ctx: ApiCtx): Promise<void> {
     }
     if (!isCronRuntime(b.runtime)) return sendJson(res, 400, { error: "bad_request", message: "invalid cron runtime" });
     const result = await ctx.deps.control.createCron(
+      tenantOf(ctx),
       {
         schedule,
+        ...(distinctFromWatchIds !== undefined ? { distinctFromWatchIds } : {}),
         ...(watchKey !== undefined ? { watchKey } : {}),
         ...(watchSubmitSha !== undefined ? { watchSubmitSha } : {}),
         ...(b.runtime !== undefined ? { runtime: b.runtime } : {}),
@@ -345,6 +360,10 @@ const CRON_PATCH_BAD_REQUEST =
 async function cronById(ctx: ApiCtx): Promise<void> {
   const { res, app, url, pathname, method, body, capability } = ctx;
   const id = decodeURIComponent(pathname.slice("/v1/crons/".length));
+  if (method === "PATCH" && isObj(body) && body.directMergeClaimed !== undefined)
+    return sendJson(res, 400, { error: "bad_request", message: "directMergeClaimed is broker-managed" });
+  if (method === "PATCH" && isObj(body) && body.watchedHeadSha !== undefined)
+    return sendJson(res, 400, { error: "bad_request", message: "watchedHeadSha cannot be edited" });
   if (method === "PATCH" && isObj(body) && body.script !== undefined)
     return sendJson(res, 400, { error: "bad_request", message: CRON_SCRIPT_TOOL_ONLY });
   if (capability) {
@@ -430,7 +449,7 @@ async function patchCronAsPerson(ctx: ApiCtx, cron: Cron, body: unknown): Promis
     return sendJson(res, 400, { error: "bad_request", message: PERSON_CRON_PATCH_BAD_REQUEST });
   const schedule = body.schedule !== undefined ? userScheduleFromBody(body.schedule)! : undefined;
   const editor = url.searchParams.get("principalId")!;
-  const rewrite = body.task !== undefined ? await cronTaskRewrite(app, cron, editor) : {};
+  const rewrite = body.task !== undefined ? await cronTaskRewrite(app, cron, { actorId: editor }) : {};
   const patch: CronPatch = {
     ...rewrite,
     ...(body.runtime !== undefined ? { runtime: body.runtime } : {}),

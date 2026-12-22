@@ -123,7 +123,7 @@ export interface OrchestratorDeps {
   sessionSyscalls: SessionSyscallsFactory;
   files: FileArtifactStore;
   toolOutput: ToolOutputStore;
-  autoPilot?: Pick<AutoPilotTurn, "store" | "ask">;
+  autoPilot: Pick<AutoPilotTurn, "store" | "ask">;
   sandbox: Sandbox;
   sandboxResources?: SandboxResources;
   advisoryLock: AdvisoryLock;
@@ -150,12 +150,12 @@ export interface OrchestratorDeps {
   acl: AclStore;
   admin?: AdminService;
   memory: MemoryService;
-  mcp?: McpToolService;
+  mcp: McpToolService;
   memoryPolicy?: MemoryPolicy;
   memoryStrategy?: MemoryStrategy;
   skills?: SkillStore;
   skillBundles?: SkillBundleStore;
-  skillsReady?: () => Promise<void>;
+  skillsReady: () => Promise<void>;
   approvals: DurableMap<PendingApprovalRecord> & {
     putTurn(records: Map<string, PendingApprovalRecord>, views: ReadonlyMap<string, PendingApproval>): Promise<void>;
   };
@@ -195,7 +195,7 @@ export interface OrchestratorDeps {
   environments?: EnvironmentStore;
   layerBrokerFor?: (tool: BrokeredLayerTool) => AwsRoleBroker | undefined;
   brokeredTools?: readonly BrokeredLayerTool[];
-  deploymentLayer?: DeploymentLayerRuntime;
+  deploymentLayer: DeploymentLayerRuntime;
   surfaceContext?: SurfaceContextPuller;
   surfaceCache?: SurfaceCache;
   channelPolicy?: ChannelPolicyStore;

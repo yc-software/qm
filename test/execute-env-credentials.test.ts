@@ -1,3 +1,4 @@
+import { channelPair, privateRoom, storeChannels } from "./support/directory-fixtures.ts";
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -120,9 +121,10 @@ test("role broker sessions in a shared conversation reach only the turn's scratc
     },
   );
   const members = [actor, { externalId: "U_ENV_PEER" }];
-  await built.directory.replaceChannels(
-    [{ channelId: "C_BROKER", name: "broker-room", isPrivate: true }],
-    members.map(({ externalId }) => ({ channelId: "C_BROKER", principalId: externalId })),
+  await storeChannels(
+    built.directory,
+    [privateRoom("C_BROKER", "broker-room")],
+    members.map(({ externalId }) => channelPair("C_BROKER", externalId)),
   );
   await selectDefaultSandbox(built, actor.externalId, scopeId("channel", "C_BROKER"));
   const scratchBoxes = new Set<string>();

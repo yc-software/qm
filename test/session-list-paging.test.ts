@@ -166,8 +166,11 @@ test("bot=overview returns each bot's latest, unread, main and working rows past
     assert.ok(!ids.includes(idle.id));
     assert.equal(body.nextCursor, null);
     assert.deepEqual(
-      body.sessions.filter((s) => s.mainChatPreview).map((s) => [s.id, s.mainChatPreview]),
-      [[main.id, "final"]],
+      new Map(body.sessions.filter((s) => s.replyPreview).map((s) => [s.id, s.replyPreview])),
+      new Map([
+        [main.id, "final"],
+        [unread.id, "hi"],
+      ]),
     );
   });
 });

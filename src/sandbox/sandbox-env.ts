@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ProvisionOptions, SandboxHandle } from "./sandbox.ts";
 import { shq } from "../util/shell.ts";
+export const WORKSPACE_BASENAME = "workspace";
 export const NONINTERACTIVE_ENV: ReadonlyArray<readonly [string, string]> = [
   ["PAGER", "cat"],
   ["GIT_PAGER", "cat"],

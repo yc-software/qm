@@ -1,10 +1,18 @@
+import {
+  channelPair,
+  privateRoom,
+  publicRoom,
+  storeChannels,
+  storeMembers,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import type { TurnOrigin } from "../src/types.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createScheduler } from "../src/cron/scheduler.ts";
 import { runNowSettled, settle } from "./support/settle.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import type { LeaderLease } from "../src/persistence/leader-lease.ts";
@@ -37,7 +45,7 @@ function schedulerWith(deps: Partial<Parameters<typeof createScheduler>[0]>) {
     run: async () => ({ status: "ok", reply: "OUT" }),
     ...deps,
     crons: deps.crons ?? createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) }),
-    deliveries: deps.deliveries ?? createDeliveryStore(),
+    deliveries: deps.deliveries ?? createMemoryDeliveryStore(),
     idempotency: deps.idempotency ?? createIdempotencyStore(testMap()),
     identity: deps.identity ?? createIdentityService(testMap(), { externalMembers: testMap() }),
   });
@@ -51,7 +59,7 @@ function agent(
   extra: Partial<Parameters<typeof createScheduler>[0]> = {},
 ) {
   const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const identity = createIdentityService(testMap(), { externalMembers: testMap() });
   const calls: TurnRequest[] = [];
   const run = async (req: TurnRequest): Promise<TurnResult> => {
@@ -136,16 +144,14 @@ test("a channel cron runs in the channel scope and delivers its real output to t
 
 test("a channel cron fire gives the agent the people-here roster with real <@…> mention ids", async () => {
   const directory = createPostgresDirectoryStore(testDatabaseUrl());
-  await directory.replace([
+  await storeMembers(directory, [
     { principalId: "eve@acme.com", displayName: "Eve", type: "internal", slackId: "U9" },
-    { principalId: "U5", displayName: "Dana", type: "internal" },
+    testMember("U5", "Dana"),
   ]);
-  await directory.replaceChannels(
-    [{ channelId: "C1", name: "general", isPrivate: false }],
-    [
-      { channelId: "C1", principalId: "eve@acme.com" },
-      { channelId: "C1", principalId: "U5" },
-    ],
+  await storeChannels(
+    directory,
+    [publicRoom("C1", "general")],
+    [channelPair("C1", "eve@acme.com"), channelPair("C1", "U5")],
   );
   const { crons, calls, scheduler } = agent("done", directory);
   const cron = await crons.create({
@@ -166,7 +172,7 @@ test("a channel cron fire gives the agent the people-here roster with real <@…
 
 test("a DM cron fire carries no mention roster (DMs already notify their owner)", async () => {
   const directory = createPostgresDirectoryStore(testDatabaseUrl());
-  await directory.replace([{ principalId: "U1", displayName: "Ann", type: "internal", slackId: "U1" }]);
+  await storeMembers(directory, [{ principalId: "U1", displayName: "Ann", type: "internal", slackId: "U1" }]);
   const { crons, calls, scheduler } = agent("done", directory);
   const cron = await crons.create({
     schedule: { everyMs: 1000 },
@@ -280,22 +286,8 @@ test("a one-shot cron is auto-disabled after it fires", async () => {
 });
 
 test("only the leader instance fires due crons on tick (non-leader skips)", async () => {
-  const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const deliveries = createDeliveryStore();
-  const idempotency = createIdempotencyStore(testMap());
-  const identity = createIdentityService(testMap(), { externalMembers: testMap() });
-  const calls: TurnRequest[] = [];
-  const run = async (req: TurnRequest): Promise<TurnResult> => {
-    calls.push(req);
-    return { status: "ok", reply: "OUT" };
-  };
   let leader = false;
-  const scheduler = schedulerWith({
-    crons,
-    deliveries,
-    idempotency,
-    identity,
-    run,
+  const { crons, calls, scheduler } = agent(undefined, undefined, undefined, undefined, {
     leaderLease: fakeLease(() => leader),
   });
   const cron = await crons.create({
@@ -333,14 +325,8 @@ test("a conversation-owned cron keeps running as the conversation, whoever creat
 
 test("a person-owned cron is deleted once its owner has left the conversation", async () => {
   const directory = createPostgresDirectoryStore(testDatabaseUrl());
-  await directory.replace([
-    { principalId: "U1", displayName: "Ann", type: "internal" },
-    { principalId: "U2", displayName: "Bo", type: "internal" },
-  ]);
-  await directory.replaceChannels(
-    [{ channelId: "C1", name: "eng", isPrivate: true }],
-    [{ channelId: "C1", principalId: "U2" }],
-  );
+  await storeMembers(directory, [testMember("U1", "Ann"), testMember("U2", "Bo")]);
+  await storeChannels(directory, [privateRoom("C1", "eng")], [channelPair("C1", "U2")]);
   const { crons, calls, scheduler } = agent("done", directory);
   const cron = await crons.create({
     schedule: { everyMs: 1000 },
@@ -467,7 +453,7 @@ test("capped rotation is driven by durable attempt order, not tick arrival times
 test("a cron whose attempt marker cannot persist is held back and cannot starve the rest", async () => {
   const backing = testMap<Cron>();
   const crons = createCronStore(backing, { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const calls: TurnRequest[] = [];
   const run = async (req: TurnRequest): Promise<TurnResult> => {
     calls.push(req);
@@ -518,7 +504,7 @@ test("a cron whose attempt marker cannot persist is held back and cannot starve 
 test("capped rotation survives a scheduler restart mid-cycle", async () => {
   const backing = testMap<Cron>();
   const crons = createCronStore(backing, { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const calls: TurnRequest[] = [];
   const run = async (req: TurnRequest): Promise<TurnResult> => {
     calls.push(req);

@@ -23,10 +23,9 @@ import {
   type SandboxResources,
 } from "../sandbox/sandbox-resources.ts";
 import type { SwarmService } from "../swarms/swarm-service.ts";
-import { buildEventWakeEnvelope, capForEscaping } from "../wake/wake-envelope.ts";
+import { buildEventWakeEnvelope, capWakeEvent } from "../wake/wake-envelope.ts";
 
 const TICK_LEASE_KEY = "monitor:poller:tick";
-const MAX_EVENT_CHARS = 16_000;
 const MAX_TAIL_CHARS = 4_096;
 const MAX_READ_BYTES = 64 * 1024;
 const DEFAULT_HEARTBEAT_MS = 180_000;
@@ -115,8 +114,7 @@ function replyGuidance(ev: MonitorEvent): string {
 
 function renderEvent(m: Monitor, output: string, ev: MonitorEvent): { input: string; securityScreenData: string } {
   const what = describeEvent(ev);
-  const kept = capForEscaping(output, MAX_EVENT_CHARS, "tail");
-  const capped = kept.length < output.length ? `…[truncated]\n${kept}` : kept;
+  const capped = capWakeEvent(output, "tail");
   return {
     input: buildEventWakeEnvelope({
       reason: "monitor",

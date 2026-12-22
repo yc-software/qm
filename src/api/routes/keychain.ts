@@ -28,6 +28,7 @@ import {
 } from "./shared.ts";
 import { swallowAs } from "../../util/errors.ts";
 import { cronIdOf } from "../../sessions/session-store.ts";
+import { decisionRecipient } from "../../triggers/keychain-ask.ts";
 import { connectorHostLabel } from "../../connectors/oauth.ts";
 import type { DirectoryMember } from "../../directory/directory-store.ts";
 
@@ -95,12 +96,7 @@ const keychainRoute =
         error: "unauthorized",
         message: "keychain routes require an agent capability token",
       });
-    try {
-      return await handle(ctx, deps.keychain, capability);
-    } catch (e) {
-      if (e instanceof KeychainError) return sendJson(res, e.status, { error: "keychain", message: e.message });
-      throw e;
-    }
+    return handle(ctx, deps.keychain, capability);
   };
 
 const saveCredential = keychainRoute(async (ctx, kc, { actorId, scopeId, botActor }) => {
@@ -222,10 +218,14 @@ const listCredentials = keychainRoute(async ({ res }, kc, { actorId }) => {
 });
 
 const keychainOverview = keychainRoute(async ({ res, app, deps }, kc, { actorId }) => {
-  const credentials = await kc.listByOwner(actorId);
-  const connectorCredentials = (await kc.listConnectorsByOwners([actorId])).get(actorId) ?? [];
-  const grants = await kc.listGrants({ ownerId: actorId });
-  const asks = (await kc.listAsks({ ownerId: actorId })).filter((ask) => ask.status === "pending");
+  const [credentials, connectorsByOwner, grants, allAsks] = await Promise.all([
+    kc.listByOwner(actorId),
+    kc.listConnectorsByOwners([actorId]),
+    kc.listGrants({ ownerId: actorId }),
+    kc.listAsks({ ownerId: actorId }),
+  ]);
+  const connectorCredentials = connectorsByOwner.get(actorId) ?? [];
+  const asks = allAsks.filter((ask) => ask.status === "pending");
   const scopeNames = await resolveScopeNames(app, deps, [
     ...grants.map((grant) => grant.audienceScopeId),
     ...asks.map((ask) => ask.requesterScopeId),
@@ -244,8 +244,10 @@ const deleteCredential = keychainRoute(async (ctx, kc, { actorId, scopeId }) => 
 }, true);
 
 const listGrants = keychainRoute(async ({ res }, kc, { actorId, scopeId }) => {
-  const mine = await kc.listGrants({ ownerId: actorId });
-  const here = await kc.listGrants({ audienceScopeId: scopeId });
+  const [mine, here] = await Promise.all([
+    kc.listGrants({ ownerId: actorId }),
+    kc.listGrants({ audienceScopeId: scopeId }),
+  ]);
   const byId = new Map([...mine, ...here].map((g) => [g.id, g]));
   return sendJson(res, 200, { grants: [...byId.values()] });
 });
@@ -459,7 +461,23 @@ const createAsk = keychainRoute(async (ctx, kc, capability) => {
       scopeLabel: capability.scopeId,
     });
   }
-  return sendJson(res, 200, { ask, existing });
+  const recipient = ask.status === "pending" && (await decisionRecipient(deps.sessions, ask.requesterThreadRef));
+  const told =
+    recipient === null
+      ? "No session is woken when the owner approves or denies."
+      : "When the owner approves or denies, the main conversation is told, not this session.";
+  return sendJson(res, 200, {
+    ask,
+    existing,
+    ...(ask.status === "pending"
+      ? {
+          message:
+            recipient && !recipient.subagent
+              ? "Requested. Don't wait for it: carry on with anything that doesn't need this credential, or end your turn. You'll be woken in this session when the owner approves or denies."
+              : `Requested. Don't wait for it: finish what doesn't need this credential and report back. ${told}`,
+        }
+      : {}),
+  });
 });
 
 const listAsks = keychainRoute(async ({ res }, kc, { actorId, scopeId }) => {
@@ -477,18 +495,13 @@ async function handleApproval(ctx: ApiCtx): Promise<void> {
     return sendJson(res, 404, { error: "not_found" });
   if (ctx.actor?.imp)
     return sendJson(res, 403, { error: "forbidden", message: "Sign in as yourself to decide on credential use." });
-  try {
-    if (b.decision !== "once" && b.decision !== "standing" && b.decision !== "deny")
-      return sendJson(res, 400, {
-        error: "bad_request",
-        message: 'expected { principalId, decision: "once"|"standing"|"deny" }',
-      });
-    const view = await deps.keychainApprovals.decide(params.id!, { externalId: b.principalId }, b.decision);
-    return sendJson(res, 200, view);
-  } catch (e) {
-    if (e instanceof KeychainError) return sendJson(res, e.status, { error: "keychain", message: e.message });
-    throw e;
-  }
+  if (b.decision !== "once" && b.decision !== "standing" && b.decision !== "deny")
+    return sendJson(res, 400, {
+      error: "bad_request",
+      message: 'expected { principalId, decision: "once"|"standing"|"deny" }',
+    });
+  const view = await deps.keychainApprovals.decide(params.id!, { externalId: b.principalId }, b.decision);
+  return sendJson(res, 200, view);
 }
 
 export const keychainRoutes: ReadonlyArray<Route<ApiCtx>> = [

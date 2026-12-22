@@ -1,3 +1,11 @@
+import {
+  channelPair,
+  privateRoom,
+  publicRoom,
+  storeChannels,
+  storeMembers,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import { mkdtempSync } from "node:fs";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -89,20 +97,17 @@ const capFor = (actorId: string, scope = scopeId("personal", actorId)) =>
     SECRET,
   );
 
-const gitPerm = async (base: string, id: string, actor: string): Promise<{ status: number; permission?: string }> => {
+const gitPerm = async (
+  base: string,
+  id: string,
+  actor: string,
+): Promise<{ status: number; permission?: string; url?: string }> => {
   const r = await fetch(`${base}/v1/apps/${encodeURIComponent(id)}/git-url`, {
     headers: { "x-agent-capability": await capFor(actor) },
   });
   if (r.status !== 200) return { status: r.status };
-  return { status: 200, permission: ((await r.json()) as { permission: string }).permission };
-};
-
-const gitUrl = async (base: string, id: string, actor: string): Promise<string> => {
-  const r = await fetch(`${base}/v1/apps/${encodeURIComponent(id)}/git-url`, {
-    headers: { "x-agent-capability": await capFor(actor) },
-  });
-  if (r.status !== 200) assert.fail(`git URL failed (${r.status}): ${await r.text()}`);
-  return ((await r.json()) as { url: string }).url;
+  const { permission, url } = (await r.json()) as { permission: string; url: string };
+  return { status: 200, permission, url };
 };
 
 async function pushStatus(url: string): Promise<number> {
@@ -122,17 +127,10 @@ async function pushStatus(url: string): Promise<number> {
 
 async function setup() {
   const f = await fixture();
-  await f.directory.replaceChannels(
-    [
-      { channelId: CH, name: "built", isPrivate: true },
-      { channelId: CH_OTHER, name: "shared", isPrivate: true },
-    ],
-    [
-      { channelId: CH, principalId: "U1" },
-      { channelId: CH, principalId: "U2" },
-      { channelId: CH_OTHER, principalId: "U2" },
-      { channelId: CH_OTHER, principalId: "U3" },
-    ],
+  await storeChannels(
+    f.directory,
+    [privateRoom(CH, "built"), privateRoom(CH_OTHER, "shared")],
+    [channelPair(CH, "U1"), channelPair(CH, "U2"), channelPair(CH_OTHER, "U2"), channelPair(CH_OTHER, "U3")],
   );
   const d = await f.app.deploy({
     ownerScopeId: scopeId("personal", "U1"),
@@ -152,11 +150,11 @@ test("principalGitPermission: a member of the channel the app was created in get
     assert.equal((await gitPerm(f.base, d.id, "U2")).permission, "write");
     const headers = { "x-agent-capability": await capFor("U1", scopeId("channel", CH)) };
     const mk = (id: string, type: "internal" | "guest" = "internal") => ({ principalId: id, displayName: id, type });
-    await f.directory.replace([mk("U1"), mk("U2")]);
+    await storeMembers(f.directory, [mk("U1"), mk("U2")]);
     assert.equal(((await (await fetch(`${f.base}/v1/apps`, { headers })).json()) as any).apps.length, 1);
-    await f.directory.replace([mk("U1"), mk("U2"), mk("G1", "guest")]);
+    await storeMembers(f.directory, [mk("U1"), mk("U2"), mk("G1", "guest")]);
     const chRoster = ["U1", "U2", "G1"].map((principalId) => ({ channelId: CH, principalId }));
-    await f.directory.replaceChannels([{ channelId: CH, name: "built", isPrivate: true }], chRoster);
+    await storeChannels(f.directory, [privateRoom(CH, "built")], chRoster);
     assert.equal((await fetch(`${f.base}/v1/apps`, { headers })).status, 403);
     assert.equal((await fetch(`${f.base}/v1/apps/${d.id}/git-url`, { headers })).status, 403);
     assert.equal((await fetch(`${f.base}/v1/apps/${d.id}/archive`, { method: "POST", headers })).status, 403);
@@ -176,8 +174,6 @@ test("principalGitPermission: a member of a channel it was only SHARED into gets
       grantedBy: "U1",
     });
     assert.equal((await gitPerm(f.base, d.id, "U3")).permission, "read");
-
-    assert.notEqual((await gitPerm(f.base, d.id, "U3")).permission, "write");
   } finally {
     await f.close();
   }
@@ -211,7 +207,7 @@ test("an explicit public-channel write grant retains write permission", async ()
   const f = await fixture();
   try {
     const publicScope = scopeId("channel", "CPUBLIC");
-    await f.directory.replaceChannels([{ channelId: "CPUBLIC", name: "public", isPrivate: false }], []);
+    await storeChannels(f.directory, [publicRoom("CPUBLIC", "public")], []);
     const session = await f.sessions.getOrCreateByThread("public-history", "channel", publicScope);
     await f.sessions.addParticipant(session.id, "U2");
     const d = await f.app.deploy({
@@ -301,7 +297,7 @@ test("an org write grant gives active org members git write and manage authority
       permission: "write",
       grantedBy: "U1",
     });
-    assert.deepEqual(await gitPerm(f.base, d.id, "U9"), { status: 200, permission: "write" });
+    assert.equal((await gitPerm(f.base, d.id, "U9")).permission, "write");
     assert.equal(await f.deploy.canManageApp(d.id, { actorId: "U9" }, scopeId("personal", "U9")), true);
   } finally {
     await f.close();
@@ -313,16 +309,11 @@ test("removed channel members keep stale-session read reach but lose write and m
   try {
     const session = await f.sessions.getOrCreateByThread("stale-channel-session", "channel", scopeId("channel", CH));
     await f.sessions.addParticipant(session.id, "U2");
-    const beforeRemovalUrl = await gitUrl(f.base, d.id, "U2");
-    await f.directory.replaceChannels(
-      [
-        { channelId: CH, name: "built", isPrivate: true },
-        { channelId: CH_OTHER, name: "shared", isPrivate: true },
-      ],
-      [
-        { channelId: CH, principalId: "U1" },
-        { channelId: CH_OTHER, principalId: "U3" },
-      ],
+    const beforeRemovalUrl = (await gitPerm(f.base, d.id, "U2")).url!;
+    await storeChannels(
+      f.directory,
+      [privateRoom(CH, "built"), privateRoom(CH_OTHER, "shared")],
+      [channelPair(CH, "U1"), channelPair(CH_OTHER, "U3")],
     );
 
     assert.equal((await gitPerm(f.base, d.id, "U2")).status, 403);
@@ -363,12 +354,14 @@ test("canManage: the creator may still rename", async () => {
 test("a Slack bot's turn in the creation channel gets neither git write nor manage authority over a person's app", async () => {
   const { f, d } = await setup();
   try {
-    await f.directory.replace(
-      ["U1", "U2", "release-bot"].map((principalId) => ({ principalId, displayName: principalId, type: "internal" })),
+    await storeMembers(
+      f.directory,
+      ["U1", "U2", "release-bot"].map((principalId) => testMember(principalId, principalId)),
     );
-    await f.directory.replaceChannels(
-      [{ channelId: CH, name: "built", isPrivate: true }],
-      ["U1", "U2", "release-bot"].map((principalId) => ({ channelId: CH, principalId })),
+    await storeChannels(
+      f.directory,
+      [privateRoom(CH, "built")],
+      ["U1", "U2", "release-bot"].map((principalId) => channelPair(CH, principalId)),
     );
     const bot = {
       "content-type": "application/json",

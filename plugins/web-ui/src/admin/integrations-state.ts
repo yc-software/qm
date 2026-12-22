@@ -1,5 +1,7 @@
 import { openDesktopBrowser } from "../../../chassis/src/desktop-browser.ts";
+import { errMessage } from "../../../chassis/src/errors.ts";
 import { returnToHost } from "../host-return.ts";
+import { connectorName } from "../keychain-state.ts";
 import { SettingState } from "./setting-state.ts";
 
 const SLACK_ERRORS: Record<string, string> = {
@@ -14,7 +16,6 @@ export type Api = (
   body?: unknown,
 ) => Promise<{ ok: boolean; status?: number; data?: any }>;
 export const context = { api: (async () => ({ ok: false })) as Api, orgScope: () => "" };
-export const connectorName = (id: string) => (id === "x" ? "X" : id.charAt(0).toUpperCase() + id.slice(1));
 export class SlackSetting extends SettingState {
   scope = "";
   collect() {
@@ -68,8 +69,6 @@ class Status {
     this.render();
   }
 }
-const denied = (result: { status?: number; data?: any }, fallback: string) =>
-  result.status === 403 ? "Only an org admin can manage connectors." : result.data?.message || fallback;
 class ConnectorsState extends Status {
   catalog: Connector[] = [];
   list: Connector[] = [];
@@ -116,7 +115,7 @@ class ConnectorsState extends Status {
     if (request !== this.request || scope !== context.orgScope()) return;
     if (!catalog.ok) return this.setStatus(catalog.data?.message || "Failed to load connector setup.", "err");
     this.catalog = catalog.data.catalog || [];
-    if (!result.ok) return this.setStatus(denied(result, "Failed to load."), "err");
+    if (!result.ok) return this.setStatus(result.data?.message || "Failed to load.", "err");
     this.list = result.data.connectors || [];
     if (!this.editing && !this.catalog.some((c) => c.provider === this.draft.provider))
       this.draft.provider = this.catalog[0]?.provider || "";
@@ -135,12 +134,12 @@ class ConnectorsState extends Status {
     try {
       const result = await context.api("PUT", "/api/scopes/" + encodeURIComponent(scope) + "/connectors", body);
       if (scope !== context.orgScope()) return;
-      if (!result.ok) return this.setStatus(denied(result, "Save failed."), "err");
+      if (!result.ok) return this.setStatus(result.data?.message || `Save failed (${result.status}).`, "err");
       if (revision === this.revision) this.reset();
       await this.load();
       this.setStatus(revision + 1 === this.revision ? "Saved" : "Saved. Your newer edits are not saved.", "ok");
-    } catch {
-      this.setStatus("Save failed. Please try again.", "err");
+    } catch (error) {
+      this.setStatus(errMessage(error, "Save failed."), "err");
     } finally {
       this.saving = false;
       this.render();

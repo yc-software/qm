@@ -20,11 +20,10 @@ import {
   type AmbientDecision,
 } from "../surface-cache/ambient-judge.ts";
 import type { AmbientJudgmentStore } from "../surface-cache/ambient-judgment-store.ts";
-import { errMessage, reportFailureAs } from "../util/errors.ts";
+import { errMessage, reportFailureAs, swallow, swallowAs } from "../util/errors.ts";
 import { buildWakeEnvelope, type WakeMessage } from "../wake/wake-envelope.ts";
 import { liveTurnOf, routeIncoming } from "../wake/route-incoming.ts";
 import type { AppHelpers } from "./app-helpers.ts";
-import { swallow, swallowAs } from "../util/errors.ts";
 import { withModelRequestContext } from "../model/request-context.ts";
 
 import type { App, AppDeps } from "./app-types.ts";
@@ -221,12 +220,21 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     const member = roster.find((r) => samePerson(r.principalId, authorId) || samePerson(r.slackId, authorId));
     if (!member) return undefined;
     if (batch.kind === "group") {
-      const inGroup = await deps.directory.groupMember(batch.container, member.principalId).catch(() => false);
+      const inGroup = await deps.directory
+        .groupMember(batch.container, member.principalId)
+        .catch(reportFailureAs("ambient: asker group membership", false));
       return inGroup ? { message: asking, member } : undefined;
     }
-    const isPrivate = await deps.directory.channelPrivacy(batch.container).catch(() => undefined);
+    const isPrivate = await deps.directory
+      .channelPrivacy(batch.container)
+      .catch(reportFailureAs("ambient: channel privacy", undefined));
     if (isPrivate === undefined) return undefined;
-    if (isPrivate && !(await deps.directory.channelMember(batch.container, member.principalId).catch(() => false)))
+    if (
+      isPrivate &&
+      !(await deps.directory
+        .channelMember(batch.container, member.principalId)
+        .catch(reportFailureAs("ambient: asker channel membership", false)))
+    )
       return undefined;
     return { message: asking, member };
   }
@@ -247,7 +255,7 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
   async function conversationAudience(batch: AmbientBatch): Promise<ActorAssertion[] | undefined> {
     const members = await deps.directory
       .conversationMembers(batch.kind === "group" ? "group" : "channel", batch.container)
-      .catch(() => undefined);
+      .catch(reportFailureAs("ambient: conversation members", undefined));
     if (!members?.length) return undefined;
     return members.map((member) => ({
       externalId: member.principalId,
@@ -439,7 +447,9 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
 
   async function addressedWakeText(input: OrchestratorInput): Promise<string> {
     const container = input.conversation.channelRef ?? input.conversation.threadRef;
-    const policy = deps.channelPolicy ? await deps.channelPolicy.get(container).catch(() => undefined) : undefined;
+    const policy = deps.channelPolicy
+      ? await deps.channelPolicy.get(container).catch(reportFailureAs("ambient: addressed channel policy", undefined))
+      : undefined;
     const orders = policy?.orders;
     const sender = personLabel(input.actor.id, { displayName: input.actor.displayName });
     const surface = input.surface ?? "slack";

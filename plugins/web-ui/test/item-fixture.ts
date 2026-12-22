@@ -1,5 +1,6 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { activityItems, type Item, type ItemColumns, type ItemKind, type RunActivityEntry } from "../src/items.ts";
+import type { ItemColumns } from "../../chassis/src/session-items.ts";
+import { activityItems, type Item, type ItemKind, type RunActivityEntry } from "../src/items.ts";
 
 type ItemFields = Partial<ItemColumns> & { seq?: number; createdAt?: number; sessionId?: string; truncated?: true };
 

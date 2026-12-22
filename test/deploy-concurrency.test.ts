@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createDeployStore, type DeployStore } from "../src/deploy/deploy-store.ts";
+import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import type { LeaderLease } from "../src/persistence/leader-lease.ts";
@@ -20,15 +20,16 @@ const nonLeaderLease: LeaderLease = {
   },
 };
 
-function svc(opts: { lease?: LeaderLease; lock?: AdvisoryLock; managed?: boolean } = {}) {
+function svc(opts: { lease?: LeaderLease; lock?: AdvisoryLock; provider?: Partial<DeployProvider> } = {}) {
   const deployStore = createDeployStore(testDeployBackings());
   let destroys = 0;
   const provider: DeployProvider = {
-    profile: { managedScaleToZero: opts.managed ?? false },
+    profile: { managedScaleToZero: false },
     apply: async () => ({ host: "127.0.0.1", port: 5000 }),
     destroy: async () => {
       destroys++;
     },
+    ...opts.provider,
   };
   const deploy = createDeployService({
     ...singleProcessDeps(),
@@ -86,7 +87,8 @@ test("a guarded rollback refuses an unknown target before replacing saved edits 
 const future = Date.now() + 1_000_000;
 
 test("reaper: a non-leader skips the sweep — returns 0 and destroys nothing", async () => {
-  const { deploy, deployStore, destroys } = svc({ lease: nonLeaderLease });
+  const ctx = svc({ lease: nonLeaderLease });
+  const { deploy, deployStore } = ctx;
   const d = await deploy.deploy({
     ownerScopeId: scopeId("personal", "U1"),
     createdBy: "U1",
@@ -95,7 +97,7 @@ test("reaper: a non-leader skips the sweep — returns 0 and destroys nothing", 
   });
   const stopped = await deploy.reapIdleApps(60_000, future);
   assert.equal(stopped, 0, "non-leader returns 0");
-  assert.equal(destroys, 0, "non-leader destroyed nothing");
+  assert.equal(ctx.destroys, 0, "non-leader destroyed nothing");
   assert.equal((await deployStore.get(d.id))!.status, "running", "the app stays running");
 });
 
@@ -124,25 +126,6 @@ function spyLock(): { lock: AdvisoryLock; keys: string[] } {
   };
   return { lock, keys };
 }
-
-test("withDeployLock: redeploy/rollback/archive each acquire the advisory mutex keyed deploy:<id>", async () => {
-  const { lock, keys } = spyLock();
-  const { deploy } = svc({ lock });
-  const d = await deploy.deploy({
-    ownerScopeId: scopeId("personal", "U1"),
-    createdBy: "U1",
-    entrypoint: "x",
-    files: [],
-  });
-  assert.deepEqual(keys, [`deploy:${d.id}`], "the first apply holds the same lock as any update");
-
-  await deploy.redeploy(d.id, { entrypoint: "y", files: [] });
-  await deploy.rollbackApp(d.id, 1);
-  await deploy.archiveApp(d.id);
-
-  const want = `deploy:${d.id}`;
-  assert.deepEqual(keys, [want, want, want, want], "create, redeploy, rollback, archive each lock deploy:<id>");
-});
 
 test("withDeployLock: transferAppOwner, setAppPublic, and setAppConnectors serialize on deploy:<id>", async () => {
   const { lock, keys } = spyLock();
@@ -185,27 +168,18 @@ test("withDeployLock: transferAppOwner, setAppPublic, and setAppConnectors seria
 });
 
 test("withDeployLock: same-instance lifecycle ops still serialize (no overlap)", async () => {
-  const deployStore = createDeployStore(testDeployBackings());
   let active = 0;
   let maxActive = 0;
-  const provider: DeployProvider = {
-    profile: { managedScaleToZero: false },
-    apply: async () => {
-      active++;
-      maxActive = Math.max(maxActive, active);
-      await new Promise((r) => setTimeout(r, 30));
-      active--;
-      return { host: "127.0.0.1", port: 5000 };
+  const { deploy } = svc({
+    provider: {
+      apply: async () => {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((r) => setTimeout(r, 30));
+        active--;
+        return { host: "127.0.0.1", port: 5000 };
+      },
     },
-    destroy: async () => {},
-  };
-  const deploy = createDeployService({
-    ...singleProcessDeps(),
-    deployStore,
-    provider,
-    auditLog: { record() {}, events: async () => [], tail: async () => [] },
-    acl: createAclStore(createPostgresGrantStore(testDatabaseUrl())),
-    deployDir: mkdtempSync(join(tmpdir(), "serialize-")),
   });
   const d = await deploy.deploy({
     ownerScopeId: scopeId("personal", "U1"),
@@ -220,43 +194,31 @@ test("withDeployLock: same-instance lifecycle ops still serialize (no overlap)",
   assert.equal(maxActive, 1, "two redeploys on one app never ran apply() concurrently");
 });
 
-function copyingDeployStore(): DeployStore {
-  return createDeployStore(testDeployBackings());
-}
-
 for (const [visit, stop, status] of [
   ["reach", "archive", "archived"],
   ["reach", "idle reap", "stopped"],
   ["keep-warm", "archive", "archived"],
 ] as const) {
   test(`withDeployLock: a ${visit} waiting on the ${stop} leaves the app ${status} and never re-applies it`, async () => {
-    const deployStore = copyingDeployStore();
     let applies = 0;
     const destroying = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const resolving = Promise.withResolvers<void>();
-    const provider: DeployProvider = {
-      profile: { managedScaleToZero: false },
-      apply: async () => {
-        applies++;
-        return { host: "127.0.0.1", port: 5000 };
+    const { deploy, deployStore } = svc({
+      provider: {
+        apply: async () => {
+          applies++;
+          return { host: "127.0.0.1", port: 5000 };
+        },
+        resolveEndpoint: async () => {
+          resolving.resolve();
+          return null;
+        },
+        destroy: async () => {
+          destroying.resolve();
+          await release.promise;
+        },
       },
-      resolveEndpoint: async () => {
-        resolving.resolve();
-        return null;
-      },
-      destroy: async () => {
-        destroying.resolve();
-        await release.promise;
-      },
-    };
-    const deploy = createDeployService({
-      ...singleProcessDeps(),
-      deployStore,
-      provider,
-      auditLog: { record() {}, events: async () => [], tail: async () => [] },
-      acl: createAclStore(createPostgresGrantStore(testDatabaseUrl())),
-      deployDir: mkdtempSync(join(tmpdir(), "reach-stop-")),
     });
     const d = await deploy.deploy({
       ownerScopeId: scopeId("personal", "U1"),

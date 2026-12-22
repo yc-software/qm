@@ -11,6 +11,7 @@ import { isManageableCreationScope, parseScopeId, scopeId, personalScope } from 
 import type { AclStore } from "../acl/acl-store.ts";
 import { deployRef, encodeRef } from "../acl/resource-ref.ts";
 import { bytes, normalizeRelPath } from "./deploy-fs.ts";
+import { deployCurrentGitRef } from "./deploy-git-store.ts";
 import { samePerson } from "../directory/person.ts";
 import type { Icon } from "../util/icon.ts";
 import { asOrgAdmin, personOrOwningBot, type CapabilityClaims } from "../auth/capability-token.ts";
@@ -19,7 +20,6 @@ import { recordAuditInBinding, type AuditEvent, type AuditLog } from "../audit/a
 import {
   appUrlOf,
   currentVersionOf,
-  deployCurrentGitRef,
   inPublisherLibrary,
   isPersonalOwnerScope,
   isPublicApp,
@@ -35,7 +35,7 @@ import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createKeyedQueue } from "../util/async.ts";
 import { errMessage, reportFailure, swallow } from "../util/errors.ts";
 import { pgTextSafe } from "../util/text.ts";
-import { uuidSchema } from "../util/ids.ts";
+import { isUuid } from "../../plugins/chassis/src/uuid.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { assertAppLabelFits } from "../tenants/settings.ts";
 import { createLiveEdits, type LiveEditSaved } from "./live-edits.ts";
@@ -256,7 +256,7 @@ const fileSizes = (files: readonly DeployFile[] | undefined): number[] =>
   (files ?? []).map((f) => (typeof f.data === "string" ? Buffer.byteLength(f.data) : f.data.byteLength));
 
 function validateName(name: string): void {
-  if (uuidSchema.safeParse(name).success) throw new Error(`invalid app name (looks like an id): ${name}`);
+  if (isUuid(name)) throw new Error(`invalid app name (looks like an id): ${name}`);
   if (!NAME_RE.test(name)) {
     throw new Error(
       `invalid app name "${name}": use 2-40 chars, lowercase letters/digits/hyphens, no leading/trailing hyphen`,
@@ -367,8 +367,8 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     const d = alwaysOn === undefined ? stored : { ...stored, alwaysOn };
     version = await withAppEnv(d, version);
     let endpoint: DeployEndpoint;
-    if (deps.provider.reconcile && version.commit) {
-      endpoint = await deps.provider.reconcile(d, version, await deps.deployStore.bundleOf(id, version.commit));
+    if (deps.provider.applyBundle && version.commit) {
+      endpoint = await deps.provider.applyBundle(d, version, await deps.deployStore.bundleOf(id, version.commit));
     } else {
       let materialized = version;
       if (version.commit) {

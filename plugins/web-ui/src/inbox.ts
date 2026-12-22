@@ -43,7 +43,7 @@ import type { DensityTier } from "./density";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 import { appState, can } from "./shell-state";
 import { renderSidebarTop, switchView } from "./shell";
-import { openSession, sessionsState } from "./sessions";
+import { openSession, sessionsState, storedFlag, storeFlag } from "./sessions";
 import { splitMentions } from "./linkify";
 import { splitSlackWire } from "./slack-text";
 import { openLoop } from "./loops";
@@ -56,7 +56,7 @@ import { slackMark } from "./slack-mark";
 import { icon } from "./icons";
 import { assistantSidebar, assistantMessage } from "./assistant-sidebar";
 import { inboxChat } from "./inbox-chat";
-import { errChain, errMessage } from "../../chassis/src/errors";
+import { errChain, errMessage, swallow } from "../../chassis/src/errors";
 
 export type InboxSource = "gmail" | "slack" | "generic";
 
@@ -466,21 +466,10 @@ export function toInboxItem(entry: LedgerItem): InboxItem {
   };
 }
 
-let pollTimer: number | null = null;
-
 function anySurfaceVisible(): boolean {
   if (!can("inbox")) return false;
   if (appState.currentView === "inbox") return true;
   return [...surfaces].some((s) => s.pane && s.host.isConnected);
-}
-
-function ensurePolling(): void {
-  if (!can("inbox")) return;
-  if (pollTimer !== null) return;
-  pollTimer = window.setInterval(() => {
-    if (document.visibilityState !== "visible" || !anySurfaceVisible()) return;
-    void refreshInbox({ silent: true });
-  }, 120_000);
 }
 
 const feedWindows = new Map<string, { limit: number; nextCursor: string | null }>();
@@ -565,8 +554,6 @@ export async function refreshInbox(
       const entry = inboxState.items.find((item) => item.id === openId);
       if (entry) void loadDetail(entry.id, entry.loopId);
     }
-    const localItems = await fetchLocalInboxItems();
-    if (localItems.length) inboxState.items = localItems;
     inboxState.loaded = true;
     inboxState.error = null;
     inboxState.fetchedAt = Date.now();
@@ -780,26 +767,6 @@ function reviewTpl(item: InboxItem, withChat = true): TemplateResult {
   </div>`;
 }
 
-async function fetchLocalInboxItems(): Promise<InboxItem[]> {
-  if (!["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) return [];
-  try {
-    const response = await fetch("/inbox-seed.local.json", { cache: "no-store" });
-    if (!response.ok) return [];
-    const payload = (await response.json()) as { items?: unknown };
-    if (!Array.isArray(payload.items)) return [];
-    return payload.items.filter(
-      (item): item is InboxItem =>
-        typeof item === "object" &&
-        item !== null &&
-        typeof (item as InboxItem).id === "string" &&
-        typeof (item as InboxItem).sourceKey === "string" &&
-        ((item as InboxItem).source === "gmail" || (item as InboxItem).source === "slack"),
-    );
-  } catch {
-    return [];
-  }
-}
-
 let realtimeWired = false;
 
 const enqueueRealtimeEvent = createInboxEventCoalescer(
@@ -945,7 +912,8 @@ async function refetchItem(item: InboxItem): Promise<void> {
     updateSentChat(fresh);
     replaceItem({ ...toInboxItem(fresh), outputs, detailLoaded: true });
     drawAll();
-  } catch {
+  } catch (error) {
+    swallow("web-ui: refetch inbox item", error);
     void refreshInbox({ silent: true });
   }
 }
@@ -1745,13 +1713,7 @@ function syncLoops(viewId: string) {
 }
 
 const ASSISTANT_HIDDEN_KEY = "web-ui:inbox-assistant-hidden";
-let assistantHidden = ((): boolean => {
-  try {
-    return localStorage.getItem(ASSISTANT_HIDDEN_KEY) === "1";
-  } catch {
-    return false;
-  }
-})();
+let assistantHidden = storedFlag(ASSISTANT_HIDDEN_KEY);
 
 function assistantToggleTpl(): TemplateResult {
   const label = assistantHidden ? "Show assistant" : "Hide assistant";
@@ -1763,11 +1725,7 @@ function assistantToggleTpl(): TemplateResult {
     ${tip(label)}
     @click=${() => {
       assistantHidden = !assistantHidden;
-      try {
-        localStorage.setItem(ASSISTANT_HIDDEN_KEY, assistantHidden ? "1" : "0");
-      } catch {
-        void 0;
-      }
+      storeFlag(ASSISTANT_HIDDEN_KEY, assistantHidden);
       drawAll();
     }}
   >
@@ -2302,7 +2260,6 @@ export function selectInboxView(viewId: string, push = false): void {
 }
 
 export async function renderInbox(): Promise<void> {
-  ensurePolling();
   ensureRealtime();
   drawFull();
   await refreshInbox({ ifStaleMs: 30_000, silent: true });
@@ -2325,7 +2282,6 @@ export function mountInboxPane(opts: {
   surfaces.add(surface);
   opts.host.classList.add("inbox-pane-host");
   opts.onDensityChange(() => drawSurface(surface));
-  ensurePolling();
   ensureRealtime();
   drawSurface(surface);
   void refreshInbox({ ifStaleMs: 30_000, silent: true });

@@ -6,19 +6,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   createDeployStore,
-  deployCurrentGitRef,
   deployTouchDebounceMs,
   publicUrlOf,
   type PublishedApp,
 } from "../src/deploy/deploy-store.ts";
-import { createDeployService } from "../src/deploy/deploy-service.ts";
-import { createAclStore } from "../src/acl/acl-store.ts";
-import type { DeployGitArchive } from "../src/deploy/deploy-git-store.ts";
+import { deployCurrentGitRef, type DeployGitArchive } from "../src/deploy/deploy-git-store.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import { scopeId } from "../src/types.ts";
-import { singleProcessDeps } from "./support/single-process.ts";
-import { testMap, testDeployBackings, testDatabaseUrl } from "./support/test-database.ts";
-import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
+import { testMap, testDeployBackings } from "./support/test-database.ts";
+import { stubDeployProvider, testDeployService } from "./support/deploy-service.ts";
+
+function pushCommit(repo: string, work: string, data: string): void {
+  execFileSync("git", ["clone", "--quiet", repo, work]);
+  writeFileSync(join(work, "server.js"), data);
+  execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@t", "commit", "-aqm", data], { cwd: work });
+  execFileSync("git", ["push", "--quiet", repo, "HEAD:current"], { cwd: work });
+}
 
 test("deploy versions are immutable and rollback flips the pointer", async () => {
   const s = createDeployStore(testDeployBackings());
@@ -65,10 +68,7 @@ test("addVersionFromCommit registers a pushed commit as a new version inheriting
 
   const work = mkdtempSync(join(tmpdir(), "from-commit-work-"));
   const repo = await s.repoUrl(d.id);
-  execFileSync("git", ["clone", "--quiet", repo, work]);
-  writeFileSync(join(work, "server.js"), "2");
-  execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@t", "commit", "-aqm", "v2"], { cwd: work });
-  execFileSync("git", ["push", "--quiet", repo, "HEAD:current"], { cwd: work });
+  pushCommit(repo, work, "2");
   const pushed = execFileSync("git", ["rev-parse", "HEAD"], { cwd: work }).toString().trim();
   assert.notEqual(pushed, v1commit);
 
@@ -86,24 +86,20 @@ test("addVersionFromCommit registers a pushed commit as a new version inheriting
   assert.equal((await s.get(d.id))!.versions.length, 2);
 });
 
-test("a provider without reconcile receives durable Git contents after a push", async () => {
+test("a provider without applyBundle receives durable Git contents after a push", async () => {
   const root = mkdtempSync(join(tmpdir(), "from-commit-apply-"));
   const deployStore = createDeployStore(testDeployBackings({ git: { repoRoot: join(root, "repos") } }));
   const applied: string[] = [];
-  const deploy = createDeployService({
-    ...singleProcessDeps(),
+  const { deploy } = testDeployService({
     deployStore,
     provider: {
-      profile: { managedScaleToZero: false },
+      ...stubDeployProvider(),
       apply: async (_publishedApp, version) => {
         applied.push(readFileSync(join(version.snapshotDir, "server.js"), "utf8"));
         return { host: "127.0.0.1", port: 8080 };
       },
-      destroy: async () => {},
     },
     deployDir: join(root, "snapshots"),
-    auditLog: { record() {}, events: async () => [], tail: async () => [] },
-    acl: createAclStore(createPostgresGrantStore(testDatabaseUrl())),
   });
   const d = await deploy.deploy({
     ownerScopeId: scopeId("personal", "U1"),
@@ -112,11 +108,7 @@ test("a provider without reconcile receives durable Git contents after a push", 
     files: [{ path: "server.js", data: "v1" }],
   });
   const work = mkdtempSync(join(tmpdir(), "from-commit-apply-work-"));
-  const repo = await deploy.gitRepoPath(d.id);
-  execFileSync("git", ["clone", "--quiet", repo!, work]);
-  writeFileSync(join(work, "server.js"), "v2");
-  execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@t", "commit", "-aqm", "v2"], { cwd: work });
-  execFileSync("git", ["push", "--quiet", repo!, "HEAD:current"], { cwd: work });
+  pushCommit((await deploy.gitRepoPath(d.id))!, work, "v2");
   await deploy.pushGit(d.id, async () => ({ result: true, ok: true }));
   assert.deepEqual(applied, ["v1", "v2"]);
 });
@@ -563,21 +555,7 @@ test("publicUrlOf strips a stale access token from any query position, and leave
 
 test("resident home files are held to the same path rules as app files", async () => {
   const repoRoot = mkdtempSync(join(tmpdir(), "deploy-git-homefiles-"));
-  const deployDir = mkdtempSync(join(tmpdir(), "deploy-home-snap-"));
-  const s = createDeployStore(testDeployBackings({ git: { repoRoot } }));
-  const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
-  const deploy = createDeployService({
-    ...singleProcessDeps(),
-    deployStore: s,
-    provider: {
-      profile: { managedScaleToZero: false },
-      apply: async () => ({ host: "127.0.0.1", port: 20000 }),
-      destroy: async () => {},
-    },
-    auditLog: { record() {}, events: async () => [], tail: async () => [] },
-    acl,
-    deployDir,
-  });
+  const { deploy } = testDeployService({ deployStore: createDeployStore(testDeployBackings({ git: { repoRoot } })) });
   await assert.rejects(
     deploy.deployOrUpdate({
       ownerScopeId: scopeId("personal", "U1"),

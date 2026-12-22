@@ -345,7 +345,7 @@ export interface ToolContext extends SurfaceToolDeps {
   backgroundUnwatch(monitorId: string): Promise<BackgroundUnwatchResult>;
   cronCreate(req: CronCreateRequest): Promise<CronCreateResult | ControlUnavailable>;
   cronList(): Promise<{ crons: Cron[]; visible: VisibleCron[] } | ControlUnavailable>;
-  cronGet(id: string): Promise<ControlOk<{ cron: Cron }> | ControlErr<"not_found" | "forbidden"> | ControlUnavailable>;
+  cronGet(id: string): Promise<Awaited<ReturnType<ControlService["getCron"]>> | ControlUnavailable>;
   cronRuns(
     id: string,
     req?: CronRunsRequest,
@@ -1543,7 +1543,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       return deps.monitorBroker!.unwatch(monitorId);
     },
 
-    cronCreate: (req) => controlOp((c, cl) => c.createCron(req, cl)),
+    cronCreate: (req) => controlOp((c, cl) => c.createCron(deps.tenant, req, cl)),
     cronList: () => controlOp((c, cl) => c.listCrons(cl, deps.tenant)),
     cronGet: (id) => controlOp((c, cl) => c.getCron(id, cl)),
     cronRuns: (id, req) => controlOp((c, cl) => c.getCronRuns(id, req ?? {}, cl)),

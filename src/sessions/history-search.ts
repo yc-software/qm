@@ -1,22 +1,10 @@
 import { isOverheard, itemFields, type Item, proseText } from "./items.ts";
-import { itemSearchAuthor } from "./entry-search.ts";
+import { itemSearchAuthor, matchesSearchTerms, searchSnippet, searchTerms } from "./entry-search.ts";
 import { headSlice, tailSlice } from "../util/text.ts";
 
 const MAX_HIT_CHARS = 500;
-const MATCH_LEAD_CHARS = 100;
 
-function clipHit(text: string, terms: string[]): string {
-  if (text.length <= MAX_HIT_CHARS) return text;
-  const lower = text.toLowerCase();
-  const positions = terms.map((t) => lower.indexOf(t)).filter((i) => i >= 0);
-  const first = positions.length ? Math.min(...positions) : 0;
-  if (first + MATCH_LEAD_CHARS <= MAX_HIT_CHARS) return `${text.slice(0, MAX_HIT_CHARS)}…`;
-  const start = first - MATCH_LEAD_CHARS;
-  const end = start + MAX_HIT_CHARS;
-  return `…${text.slice(start, end)}${end < text.length ? "…" : ""}`;
-}
-
-function itemText(item: Item): string {
+function searchableText(item: Item): string {
   const text = proseText(item);
   return text?.trim() ? text : JSON.stringify(itemFields(item));
 }
@@ -37,7 +25,7 @@ function itemLabel(item: Item): string {
 export function openSessionItem(items: Item[], seq: number): string | null {
   const item = items.find((e) => e.seq === seq);
   if (!item) return null;
-  const text = itemText(item).trim();
+  const text = searchableText(item).trim();
   const body =
     text.length <= MAX_OPEN_CHARS
       ? text
@@ -46,17 +34,15 @@ export function openSessionItem(items: Item[], seq: number): string | null {
 }
 
 export function searchSessionItems(items: Item[], query: string, limit = 20): string[] {
-  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const terms = searchTerms(query);
   if (!terms.length) return [];
   const hits: string[] = [];
   for (let i = items.length - 1; i >= 0 && hits.length < limit; i--) {
     const item = items[i]!;
-    const text = itemText(item).trim();
+    const text = searchableText(item).trim();
     const author = itemSearchAuthor(item);
-    const haystack = `${author ? `${author} ` : ""}${text}`.toLowerCase();
-    if (!terms.every((t) => haystack.includes(t))) continue;
-    const clipped = clipHit(text, terms);
-    hits.push(`${itemLabel(item)} ${clipped}`);
+    if (!matchesSearchTerms(`${author ?? ""} ${text}`, terms)) continue;
+    hits.push(`${itemLabel(item)} ${searchSnippet(text, terms, MAX_HIT_CHARS)}`);
   }
   return hits;
 }

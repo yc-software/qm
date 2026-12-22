@@ -222,10 +222,18 @@ test("quotes, comments, and line continuations are read the way the shell reads 
     "ba\\\n\\\nsh -c 'rm -rf /tmp/x'",
     "echo 'rm -rf /tmp/x' | ba\\\n\\\nsh",
     "bash <<\\\n< 'rm -rf /tmp/x'",
+    "bash <<EOF\nrm -rf /\nEOF",
+    "cat <<EOF | bash\nrm -rf /\nEOF",
+    'echo "$(rm -rf /tmp/x)"',
   ]) {
     assert.equal(evaluateCommand(command, p).decision, "require_approval", command);
   }
-  for (const command of ["ls # rm -rf /", "git push origin main # --force", "cat > x <<END-OF\nrm -rf /\nEND-OF"]) {
+  for (const command of [
+    "ls # rm -rf /",
+    "git push origin main # --force",
+    "cat > x <<END-OF\nrm -rf /\nEND-OF",
+    "cat > /tmp/s.sh <<EOF\nrm -rf /\nEOF",
+  ]) {
     assert.equal(evaluateCommand(command, p).decision, "allow", command);
   }
 });
@@ -236,18 +244,6 @@ test("a real dangerous command is still gated even when the turn also writes a h
   const r = evaluateCommand(cmd, p);
   assert.equal(r.decision, "require_approval");
   assert.equal(r.reason, "force push");
-});
-
-test("command substitution that runs a dangerous command is still gated, even inside quotes", () => {
-  const p = operatorPolicy();
-  assert.equal(evaluateCommand('echo "$(rm -rf /tmp/x)"', p).decision, "require_approval");
-});
-
-test("a heredoc body fed to a shell stays gated (executed, not a file write)", () => {
-  const p = operatorPolicy();
-  assert.equal(evaluateCommand("bash <<EOF\nrm -rf /\nEOF", p).decision, "require_approval");
-  assert.equal(evaluateCommand("cat <<EOF | bash\nrm -rf /\nEOF", p).decision, "require_approval");
-  assert.equal(evaluateCommand("cat > /tmp/s.sh <<EOF\nrm -rf /\nEOF", p).decision, "allow");
 });
 
 test("evaluateCommand surfaces the exact substring that tripped the rule", () => {

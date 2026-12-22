@@ -1,3 +1,12 @@
+import {
+  channelPair,
+  groupPair,
+  privateRoom,
+  publicRoom,
+  storeChannels,
+  storeGroups,
+  storeMembers,
+} from "./support/directory-fixtures.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";
@@ -128,42 +137,30 @@ test("passive capture extracts verified Slack channels, Slack groups, and Generi
   const directory = createPostgresDirectoryStore(url);
   const memory = createPostgresMemoryService(url);
 
-  assert.equal(
-    await directory.replace(
-      [
-        { principalId: "maya@example.com", displayName: "Maya Chen", type: "internal", slackId: "U01MAYA01" },
-        { principalId: "sam@example.com", displayName: "Sam Patel", type: "internal", slackId: "U02SAM002" },
-      ],
-      1000,
-    ),
-    true,
+  await storeMembers(
+    directory,
+    [
+      { principalId: "maya@example.com", displayName: "Maya Chen", type: "internal", slackId: "U01MAYA01" },
+      { principalId: "sam@example.com", displayName: "Sam Patel", type: "internal", slackId: "U02SAM002" },
+    ],
+    1000,
   );
-  assert.equal(
-    await directory.replaceChannels(
-      [{ channelId: "C_ENG", name: "eng", isPrivate: false }],
-      [
-        { channelId: "C_ENG", principalId: "maya@example.com" },
-        { channelId: "C_ENG", principalId: "sam@example.com" },
-      ],
-      1000,
-      ["C_ENG"],
-    ),
-    true,
+  await storeChannels(
+    directory,
+    [publicRoom("C_ENG", "eng")],
+    [channelPair("C_ENG", "maya@example.com"), channelPair("C_ENG", "sam@example.com")],
+    1000,
+    ["C_ENG"],
   );
-  assert.equal(
-    await directory.replaceGroups(
-      [
-        { groupId: "G_OPS", principalId: "maya@example.com" },
-        { groupId: "G_OPS", principalId: "sam@example.com" },
-      ],
-      1000,
-      ["G_OPS"],
-    ),
-    true,
-  );
+  await storeGroups(directory, [groupPair("G_OPS", "maya@example.com"), groupPair("G_OPS", "sam@example.com")], 1000, [
+    "G_OPS",
+  ]);
 
   const gcGroup = chatContainer({ surface: GENERIC_CHAT, account: "acc1", kind: "group", chat: "team-ops" });
-  assert.equal(await directory.upsertGroup(gcGroup, ["maya@example.com", "sam@example.com"], GENERIC_CHAT, 1000), true);
+  assert.equal(
+    await directory.upsertGroup(testTenant, gcGroup, ["maya@example.com", "sam@example.com"], GENERIC_CHAT, 1000),
+    true,
+  );
   await surfaceCache.ingest([
     msg("C_ENG", "1700000001.000100", "Heads up <@U02SAM002>, staging deploys move to Friday 2pm PT", {
       authorId: "U01MAYA01",
@@ -241,34 +238,30 @@ test("passive capture excludes bots, DMs, external/unverified rooms, disabled-pe
   const directory = createPostgresDirectoryStore(url);
   const memory = createPostgresMemoryService(url);
 
-  assert.equal(
-    await directory.replace(
-      [
-        { principalId: "maya@example.com", displayName: "Maya", type: "internal", slackId: "U01MAYA01" },
-        {
-          principalId: "bot@example.com",
-          displayName: "HelperBot",
-          type: "internal",
-          slackId: "U04BOT004",
-          isBot: true,
-        },
-      ],
-      2000,
-    ),
-    true,
+  await storeMembers(
+    directory,
+    [
+      { principalId: "maya@example.com", displayName: "Maya", type: "internal", slackId: "U01MAYA01" },
+      {
+        principalId: "bot@example.com",
+        displayName: "HelperBot",
+        type: "internal",
+        slackId: "U04BOT004",
+        isBot: true,
+      },
+    ],
+    2000,
   );
-  assert.equal(
-    await directory.replaceChannels(
-      [
-        { channelId: "C_INT", name: "int", isPrivate: false },
-        { channelId: "C_EXT", name: "ext", isPrivate: false, isExternal: true },
-        { channelId: "C_UNVER", name: "unver", isPrivate: true },
-      ],
-      [{ channelId: "C_INT", principalId: "maya@example.com" }],
-      2000,
-      ["C_INT"],
-    ),
-    true,
+  await storeChannels(
+    directory,
+    [
+      publicRoom("C_INT", "int"),
+      { channelId: "C_EXT", name: "ext", isPrivate: false, isExternal: true },
+      privateRoom("C_UNVER", "unver"),
+    ],
+    [channelPair("C_INT", "maya@example.com")],
+    2000,
+    ["C_INT"],
   );
 
   await disabledCache.ingest([msg("C_INT", "0.1", "Ingested while capture disabled")]);
@@ -278,9 +271,10 @@ test("passive capture excludes bots, DMs, external/unverified rooms, disabled-pe
   const gcDm = chatContainer({ surface: GENERIC_CHAT, account: "acc1", kind: "dm", chat: "dm1" });
   const gcGuest = chatContainer({ surface: GENERIC_CHAT, account: "acc1", kind: "group", chat: "guest-grp" });
   const gcThread = `${chatContainer({ surface: GENERIC_CHAT, account: "acc1", kind: "group", chat: "ok-grp" })}:t1`;
-  assert.equal(await directory.upsertGroup(gcGuest, undefined, GENERIC_CHAT, 2000), true);
+  assert.equal(await directory.upsertGroup(testTenant, gcGuest, undefined, GENERIC_CHAT, 2000), true);
   assert.equal(
     await directory.upsertGroup(
+      testTenant,
       chatContainer({ surface: GENERIC_CHAT, account: "acc1", kind: "group", chat: "ok-grp" }),
       ["maya@example.com"],
       GENERIC_CHAT,
@@ -332,15 +326,13 @@ test("passive capture excludes bots, DMs, external/unverified rooms, disabled-pe
   assert.equal((await surfaceCache.readMessages(gcThread, { surface: GENERIC_CHAT }))[0]!.memoryClaimed, true);
   assert.equal((await surfaceCache.readMessages("C_NEW"))[0]!.memoryClaimed, undefined);
 
-  assert.equal(
-    await directory.replaceChannels(
-      [{ channelId: "C_NEW", name: "new", isPrivate: false }],
-      [{ channelId: "C_NEW", principalId: "maya@example.com" }],
-      3000,
-      ["C_NEW"],
-      undefined,
-      true,
-    ),
+  await storeChannels(
+    directory,
+    [publicRoom("C_NEW", "new")],
+    [channelPair("C_NEW", "maya@example.com")],
+    3000,
+    ["C_NEW"],
+    undefined,
     true,
   );
   await capture.tick();
@@ -371,27 +363,17 @@ test("uniform quiet window, malformed retry, mid-flight edit guard, atomic TX ro
   const directory = createPostgresDirectoryStore(url);
   const memory = createPostgresMemoryService(url);
 
-  assert.equal(
-    await directory.replace(
-      [{ principalId: "maya@example.com", displayName: "Maya", type: "internal", slackId: "U01MAYA01" }],
-      4000,
-    ),
-    true,
+  await storeMembers(
+    directory,
+    [{ principalId: "maya@example.com", displayName: "Maya", type: "internal", slackId: "U01MAYA01" }],
+    4000,
   );
-  assert.equal(
-    await directory.replaceChannels(
-      [
-        { channelId: "C_CAS", name: "cas", isPrivate: false },
-        { channelId: "C_QUIET50", name: "quiet50", isPrivate: false },
-      ],
-      [
-        { channelId: "C_CAS", principalId: "maya@example.com" },
-        { channelId: "C_QUIET50", principalId: "maya@example.com" },
-      ],
-      4000,
-      ["C_CAS", "C_QUIET50"],
-    ),
-    true,
+  await storeChannels(
+    directory,
+    [publicRoom("C_CAS", "cas"), publicRoom("C_QUIET50", "quiet50")],
+    [channelPair("C_CAS", "maya@example.com"), channelPair("C_QUIET50", "maya@example.com")],
+    4000,
+    ["C_CAS", "C_QUIET50"],
   );
   await surfaceCache.ingest([
     msg("C_CAS", "200.1", "Launch on Tuesday", { authorName: "Maya", createdAt: 10_000 }),
@@ -540,26 +522,13 @@ test("passive capture pages past >100 deferred rooms, advances past failing room
     [testTenant.id, "a@example.com", "U05ALICE5", "Alice", "Alpha codename is Orion", 5000],
     [tenantB, "b@example.com", "U06BOB006", "Bob", "Beta codename is Polaris", 1000],
   ] as const) {
-    await withTenant(tid, async () => {
-      assert.equal(
-        await directory.replace([{ principalId: principal, displayName: author, type: "internal", slackId }], syncedAt),
-        true,
-      );
-      assert.equal(
-        await directory.replaceChannels(
-          [
-            { channelId: "C_BAD", name: "bad", isPrivate: false },
-            { channelId: "C_SHARED", name: "shared", isPrivate: false },
-          ],
-          [
-            { channelId: "C_BAD", principalId: principal },
-            { channelId: "C_SHARED", principalId: principal },
-          ],
-          syncedAt,
-          ["C_BAD", "C_SHARED"],
-        ),
-        true,
-      );
+    await withTenant(tid, async (tenant) => {
+      const member = { principalId: principal, displayName: author, type: "internal" as const, slackId };
+      assert.equal(await directory.replace(tenant, [member], syncedAt), true);
+      const rooms = [publicRoom("C_BAD", "bad"), publicRoom("C_SHARED", "shared")];
+      const ids = rooms.map((room) => room.channelId);
+      const roster = ids.map((id) => channelPair(id, principal));
+      assert.equal(await directory.replaceChannels(tenant, rooms, roster, syncedAt, ids), true);
       await surfaceCache.ingest([
         msg("C_BAD", "200.1", "Poison batch", { authorId: slackId, authorName: author, createdAt: 100 }),
         msg("C_SHARED", "300.1", text, { authorId: slackId, authorName: author, createdAt: 100 }),
@@ -665,55 +634,44 @@ test("passive capture binds tenant in onError, bounds batch size safely, separat
   assert.equal(nonTxAdded, 0);
 
   await withTenant(testTenant.id, async () => {
+    await storeMembers(
+      directory,
+      [{ principalId: "alice@example.com", displayName: "Alice", type: "internal", slackId: "U07ALICE7" }],
+      7000,
+    );
+    await storeChannels(
+      directory,
+      [
+        publicRoom("C_SIZE", "size"),
+        publicRoom("C_POISON", "poison"),
+        publicRoom("C_EMPTY", "empty"),
+        { channelId: "C_OVERLAP", name: "overlap", isPrivate: true, isExternal: true },
+      ],
+      [
+        channelPair("C_SIZE", "alice@example.com"),
+        channelPair("C_POISON", "alice@example.com"),
+        channelPair("C_EMPTY", "alice@example.com"),
+      ],
+      7000,
+      ["C_SIZE", "C_POISON", "C_EMPTY"],
+    );
+    await storeChannels(
+      directory,
+      [
+        publicRoom("C_SIZE", "size"),
+        publicRoom("C_POISON", "poison"),
+        publicRoom("C_EMPTY", "empty"),
+        { channelId: "C_OVERLAP", name: "overlap", isPrivate: true, isExternal: true },
+        publicRoom("C_PENDING_ROSTER", "pending"),
+      ],
+      undefined,
+      7500,
+    );
+    await storeGroups(directory, [groupPair("C_OVERLAP", "alice@example.com")], 7000, ["C_OVERLAP"], ["C_OVERLAP"]);
     assert.equal(
-      await directory.replace(
-        [{ principalId: "alice@example.com", displayName: "Alice", type: "internal", slackId: "U07ALICE7" }],
-        7000,
-      ),
+      await directory.upsertGroup(testTenant, "G_NON_SLACK", ["alice@example.com"], GENERIC_CHAT, 7000),
       true,
     );
-    assert.equal(
-      await directory.replaceChannels(
-        [
-          { channelId: "C_SIZE", name: "size", isPrivate: false },
-          { channelId: "C_POISON", name: "poison", isPrivate: false },
-          { channelId: "C_EMPTY", name: "empty", isPrivate: false },
-          { channelId: "C_OVERLAP", name: "overlap", isPrivate: true, isExternal: true },
-        ],
-        [
-          { channelId: "C_SIZE", principalId: "alice@example.com" },
-          { channelId: "C_POISON", principalId: "alice@example.com" },
-          { channelId: "C_EMPTY", principalId: "alice@example.com" },
-        ],
-        7000,
-        ["C_SIZE", "C_POISON", "C_EMPTY"],
-      ),
-      true,
-    );
-    assert.equal(
-      await directory.replaceChannels(
-        [
-          { channelId: "C_SIZE", name: "size", isPrivate: false },
-          { channelId: "C_POISON", name: "poison", isPrivate: false },
-          { channelId: "C_EMPTY", name: "empty", isPrivate: false },
-          { channelId: "C_OVERLAP", name: "overlap", isPrivate: true, isExternal: true },
-          { channelId: "C_PENDING_ROSTER", name: "pending", isPrivate: false },
-        ],
-        undefined,
-        7500,
-      ),
-      true,
-    );
-    assert.equal(
-      await directory.replaceGroups(
-        [{ groupId: "C_OVERLAP", principalId: "alice@example.com" }],
-        7000,
-        ["C_OVERLAP"],
-        ["C_OVERLAP"],
-      ),
-      true,
-    );
-    assert.equal(await directory.upsertGroup("G_NON_SLACK", ["alice@example.com"], GENERIC_CHAT, 7000), true);
   });
 
   const cov = await directory.rosterCoverage(testTenant, [

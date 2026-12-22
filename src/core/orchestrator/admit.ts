@@ -1,6 +1,6 @@
 import type { AuditEvent } from "../../audit/audit-log.ts";
 import { orgId } from "../../config.ts";
-import { createSpendLimits, spendLimitRefusal } from "../../ratelimit/spend-limits.ts";
+import { createSpendLimits, spendLimitRefusal, type SpendLimitStatus } from "../../ratelimit/spend-limits.ts";
 import { personKey } from "../../directory/person.ts";
 import { createCanWriteScope, rosterAdmits, rosterAudience } from "../../resolution/scope-membership.ts";
 import { withAmbientWakes } from "../../resolution/ambient-wake.ts";
@@ -13,7 +13,6 @@ import type { Tenant } from "../../tenants/context.ts";
 
 export class ProjectRosterChanged extends Error {}
 
-type SpendLimitStatus = Awaited<ReturnType<ReturnType<typeof createSpendLimits>["status"]>>;
 type Actor = OrchestratorInput["actor"];
 type Conversation = OrchestratorInput["conversation"];
 

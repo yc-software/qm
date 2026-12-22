@@ -1,6 +1,12 @@
 export const PERSONAL_BOT = "personal";
 export const SHARED_BOT = "shared";
 export const BOT_OVERVIEW = "overview";
+export const RECENT_BOT_SESSIONS = 10;
+export const MAIN_CHAT_TITLE = "Main chat";
+export const CLEARED = { mode: "cleared" } as const;
+
+export const clearsChat = (item: { kind: string; body: Record<string, unknown> }): boolean =>
+  item.kind === "ContextCompaction" && item.body.mode === CLEARED.mode;
 
 export function mainChatThreadRef(user: string, bot: string): string {
   return `web:${user}:main:${bot}`;

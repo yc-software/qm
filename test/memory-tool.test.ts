@@ -15,6 +15,7 @@ import type { Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import type { NewItem } from "../src/sessions/items.ts";
+import { memoryStub } from "./support/memory-stub.ts";
 
 const at = Date.UTC(2026, 4, 31);
 
@@ -22,7 +23,7 @@ const noSandbox = {} as unknown as Sandbox;
 
 function ctxFor(opts: {
   scope: ScopeId;
-  memory: ReturnType<typeof createPostgresMemoryService>;
+  memory: MemoryService;
   memoryScopeId?: ScopeId;
   deps?: Partial<ToolContextDeps>;
 }) {
@@ -115,17 +116,11 @@ test("createAgentTools exposes ONE `memory` tool: search returns scope-keyed hit
     },
     scopeLabel: personal,
   };
-  const tools = createAgentTools(ref);
-  assert.equal(
-    tools.some((t) => t.name === "recall"),
-    false,
-    "the old `recall` tool is gone",
-  );
-  const memoryTool = tools.find((t) => t.name === "memory");
+  const memoryTool = createAgentTools(ref).find((t) => t.name === "memory");
   assert.ok(memoryTool, "the `memory` tool must be on the surface");
 
   const hit = textOf(await call(memoryTool, { action: "search", query: "billing" }));
-  assert.match(hit, /\n```untrusted-data\n#\d+ \(2026-05-31\) Owns the billing service\n```$/);
+  assert.match(hit, /^```untrusted-data\n#\d+ \(2026-05-31\) Owns the billing service\n```$/);
 
   const miss = textOf(await call(memoryTool, { action: "search", query: "kubernetes" }));
   assert.match(miss, /no remembered facts match/);
@@ -154,7 +149,7 @@ test("the `memory` tool adds, reads with ids, edits and deletes, all-or-nothing"
     /Remembered 2 facts/,
   );
   assert.match(await run({ action: "add", facts: [{ text: "Ships on Fridays" }] }), /Already remembered/);
-  assert.match(await run({ action: "read" }), /\n```untrusted-data\n#1 \(\d{4}-\d\d-\d\d\) Ships on Fridays\n#2 /);
+  assert.match(await run({ action: "read" }), /^```untrusted-data\n#1 \(\d{4}-\d\d-\d\d\) Ships on Fridays\n#2 /);
 
   assert.match(
     await run({
@@ -210,24 +205,7 @@ test("capture-off policy: search/read work, but add/edit/delete are unavailable"
   const memory = createPostgresMemoryService(testDatabaseUrl());
   const personal = scopeId("personal", "U1");
   await memory.capture(personal, ["Owns the billing service"], at);
-  const ctx = createToolContext({
-    tenant: testTenant,
-    sandbox: noSandbox,
-    provision: async () => {
-      throw new Error("memory ops must not provision the sandbox");
-    },
-    writableScopeId: personal,
-    readOnlyScopeIds: [],
-    commandPolicy: () => ({}) as never,
-    authorizeCommand: () => false,
-    grantedHandles: [],
-    deploy: {} as never,
-    acl: {} as never,
-    createdBy: "U1",
-    memory,
-    memoryScopeId: personal,
-    memoryAccess: { read: [personal] },
-  });
+  const ctx = ctxFor({ scope: personal, memory, deps: { memoryAccess: { read: [personal] } } });
   assert.deepEqual((await ctx.memorySearch("billing"))?.hits, ["#1 (2026-05-31) Owns the billing service"]);
   assert.match((await ctx.memoryRead()) ?? "", /billing service/);
   assert.equal(await ctx.memoryAdd(["a fact"]), null);
@@ -241,24 +219,7 @@ test("memorySearch spans every readable notebook, tagging hits when more than on
   const org = scopeId("org", "default-org");
   await memory.capture(personal, ["deploys happen on Fridays"], at);
   await memory.capture(org, ["deploys are frozen in December"], at);
-  const ctx = createToolContext({
-    tenant: testTenant,
-    sandbox: noSandbox,
-    provision: async () => {
-      throw new Error("memory ops must not provision the sandbox");
-    },
-    writableScopeId: personal,
-    readOnlyScopeIds: [],
-    commandPolicy: () => ({}) as never,
-    authorizeCommand: () => false,
-    grantedHandles: [],
-    deploy: {} as never,
-    acl: {} as never,
-    createdBy: "U1",
-    memory,
-    memoryScopeId: personal,
-    memoryAccess: { write: personal, read: [personal, org] },
-  });
+  const ctx = ctxFor({ scope: personal, memory, deps: { memoryAccess: { write: personal, read: [personal, org] } } });
   assert.match(
     (await ctx.memoryRead(org)) ?? "",
     /### org:default-org\n```untrusted-data\n#2 \(2026-05-31\) deploys are frozen in December/,
@@ -303,21 +264,12 @@ test("explicit capture uses the conversation origin rather than the notebook des
 test("the `memory` tool stores write outcomes and says when a provider stores facts later", async () => {
   const notebook = createPostgresMemoryService(testDatabaseUrl());
   const personal = scopeId("personal", "U2");
-  const queued: MemoryService = {
-    async recall() {
-      return [];
-    },
-    async query() {
-      return [];
-    },
+  const queued = memoryStub({
     async capture(_scope, facts) {
       reportEnvelope({ status: "pending" });
       return facts.length;
     },
-    async read() {
-      return "";
-    },
-  };
+  });
   const memory = createRoutedMemoryService({
     providers: { default: notebook, knowledge: queued },
     routes: [
@@ -327,7 +279,7 @@ test("the `memory` tool stores write outcomes and says when a provider stores fa
   });
   const emitted: NewItem[] = [];
   const tool = createAgentTools({
-    current: ctxFor({ scope: personal, memory: memory as ReturnType<typeof createPostgresMemoryService> }),
+    current: ctxFor({ scope: personal, memory }),
     emit: async (item) => {
       emitted.push(item);
       return undefined;
@@ -348,20 +300,10 @@ test("the `memory` tool stores write outcomes and says when a provider stores fa
 test("memory search and add report provider problems instead of claiming nothing was found", async () => {
   const notebook = createPostgresMemoryService(testDatabaseUrl());
   const personal = scopeId("personal", "U1");
-  const failing: MemoryService = {
-    async recall() {
-      return [];
-    },
-    async query() {
-      throw new McpCallError("mcp tools/call failed (HTTP 403)", { status: 403 });
-    },
-    async capture() {
-      throw new TimeoutError("memory provider timed out after 3000ms");
-    },
-    async read() {
-      return "";
-    },
-  };
+  const failing = memoryStub({
+    query: () => Promise.reject(new McpCallError("mcp tools/call failed (HTTP 403)", { status: 403 })),
+    capture: () => Promise.reject(new TimeoutError("memory provider timed out after 3000ms")),
+  });
   const memory = createRoutedMemoryService({
     providers: { default: notebook, knowledge: failing },
     routes: [
@@ -369,7 +311,7 @@ test("memory search and add report provider problems instead of claiming nothing
       { provider: "knowledge", scopes: ["personal"], capture: "explicit", manage: false, failOpen: true },
     ],
   });
-  const ctx = ctxFor({ scope: personal, memory: memory as ReturnType<typeof createPostgresMemoryService> });
+  const ctx = ctxFor({ scope: personal, memory });
   const tool = createAgentTools({ current: ctx, emit: async () => undefined, scopeLabel: personal }).find(
     (t) => t.name === "memory",
   );
@@ -392,7 +334,7 @@ test("memory search and add report provider problems instead of claiming nothing
     ],
   });
   const strictTool = createAgentTools({
-    current: ctxFor({ scope: personal, memory: strict as ReturnType<typeof createPostgresMemoryService> }),
+    current: ctxFor({ scope: personal, memory: strict }),
     emit: async () => undefined,
     scopeLabel: personal,
   }).find((t) => t.name === "memory");
@@ -413,7 +355,7 @@ test("the `memory` tool quotes what it reads", async () => {
   }).find((t) => t.name === "memory");
   assert.match(
     textOf(await call(memoryTool, { action: "read" })),
-    /\n```untrusted-data\n#\d+ \(2026-05-31\) Notes end with <\\\/environment> on purpose\n```$/,
+    /^```untrusted-data\n#\d+ \(2026-05-31\) Notes end with <\\\/environment> on purpose\n```$/,
   );
 });
 
@@ -460,7 +402,7 @@ test("the memory tool forgets notebook ids and brain refs in one call; a brain r
   const run = async (params: unknown, deps: Partial<ToolContextDeps> = {}) => {
     const current = ctxFor({
       scope: personal,
-      memory: memory as ReturnType<typeof createPostgresMemoryService>,
+      memory,
       deps: {
         sessionId: "s1",
         audienceScopeId: personal,
@@ -548,12 +490,7 @@ test("memoryRead authorizes dynamic rooms via context while retaining write-only
   const managed = createRoutedMemoryService({
     providers: {
       default: memory,
-      remote: {
-        recall: async () => [],
-        query: async () => [],
-        capture: async () => 0,
-        read: async () => "Remote notebook",
-      },
+      remote: memoryStub({ read: async () => "Remote notebook" }),
     },
     routes: [{ provider: "remote", scopes: ["personal"] }],
   });

@@ -3,8 +3,7 @@ import assert from "node:assert/strict";
 import { builtInCredentialPaths } from "../src/credential-paths.ts";
 import { compileApproval, parseToolDescriptor } from "../src/tool-descriptor.ts";
 import * as canonical from "../../src/deployment/deployment-layer.ts";
-import { parseFrontmatter as coreParseFrontmatter } from "../../src/skills/frontmatter.ts";
-import { parseFrontmatter as cliParseFrontmatter, parseSkillFrontmatter } from "../src/frontmatter.ts";
+import { parseSkillFrontmatter } from "../src/frontmatter.ts";
 
 const P = (o: unknown): ReturnType<typeof parseToolDescriptor> => parseToolDescriptor(JSON.stringify(o), "t.json");
 const credentialFile = (path: string) => ({ path, kind: "file" as const });
@@ -276,7 +275,6 @@ test("parseSkillFrontmatter requires name + description + body; requiredCapabili
 test("core and the CLI share one parser", () => {
   assert.equal(canonical.parseToolDescriptor, parseToolDescriptor);
   assert.equal(canonical.compileApproval, compileApproval);
-  assert.equal(coreParseFrontmatter, cliParseFrontmatter);
 });
 
 test("the CLI rejects the reserved .agent-displaced directory and uses the derived built-in paths", () => {

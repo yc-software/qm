@@ -196,6 +196,7 @@ export interface SpawnMeta extends Pick<
   | "model"
   | "thinkingLevel"
   | "fastMode"
+  | "reportTo"
 > {
   personaVia?: string[];
   openFingerprint?: string;
@@ -236,7 +237,7 @@ export interface Session {
   runtime?: TurnRuntime;
   personaId?: string;
   meetingId?: string;
-  mainChatPreview?: string;
+  replyPreview?: string;
   lastActivityAt?: number;
   hasEntries?: boolean;
   working?: boolean;
@@ -304,6 +305,7 @@ export interface Destination {
   persona?: WornPersona;
   threadTs?: string;
   editRef?: string;
+  outboxOnly?: true;
   unfurlLinks?: boolean;
   react?: { messageTs: string; emoji: string };
   delete?: { messageTs: string };
@@ -480,6 +482,7 @@ export interface TurnRequestFields {
   midTurn?: "steer" | "queue";
   surfaceOrigin?: TurnSurfaceOrigin;
   sessionSenderId?: string;
+  reportTo?: string;
   delegatingRunId?: string;
   privateSessionMessage?: true;
   sessionMessageDepth?: number;

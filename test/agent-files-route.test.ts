@@ -1,3 +1,13 @@
+import {
+  channelPair,
+  groupPair,
+  privateRoom,
+  publicRoom,
+  seedChannels,
+  seedGroups,
+  seedMembers,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { after, before, describe, it } from "node:test";
@@ -169,26 +179,23 @@ describe("agent files self-API", async () => {
     const room = scopeId("channel", "C-AUD");
     const other = scopeId("channel", "C-OTHER");
     const u1 = scopeId("personal", "U1");
-    await built.app.upsertDirectory([
-      { principalId: "U1", displayName: "Alice", type: "internal" },
-      { principalId: "U2", displayName: "Bob", type: "internal" },
-      { principalId: "U3", displayName: "Carol", type: "internal" },
+    await seedMembers(built.app, [
+      testMember("U1", "Alice"),
+      testMember("U2", "Bob"),
+      testMember("U3", "Carol"),
       { principalId: "G1", displayName: "Guest", type: "guest" },
       { principalId: "B1", displayName: "Bot", type: "internal", isBot: true },
     ]);
     const pubRoom = scopeId("channel", "C-PUB");
-    await built.app.upsertChannels(
+    await seedChannels(
+      built.app,
+      [privateRoom("C-AUD", "aud"), privateRoom("C-OTHER", "other"), publicRoom("C-PUB", "pub")],
       [
-        { channelId: "C-AUD", name: "aud", isPrivate: true },
-        { channelId: "C-OTHER", name: "other", isPrivate: true },
-        { channelId: "C-PUB", name: "pub", isPrivate: false },
-      ],
-      [
-        { channelId: "C-AUD", principalId: "U1" },
-        { channelId: "C-AUD", principalId: "U2" },
-        { channelId: "C-OTHER", principalId: "U1" },
-        { channelId: "C-PUB", principalId: "U1" },
-        { channelId: "C-PUB", principalId: "U2" },
+        channelPair("C-AUD", "U1"),
+        channelPair("C-AUD", "U2"),
+        channelPair("C-OTHER", "U1"),
+        channelPair("C-PUB", "U1"),
+        channelPair("C-PUB", "U2"),
       ],
     );
     const seed = async (k: string, ownerScopeId: string, createdInScope?: string) => {
@@ -300,7 +307,7 @@ describe("agent files self-API", async () => {
     });
     assert.deepEqual(await listIds(botForeign), []);
     assert.equal((await get(`/v1/files/${otherId}`, botForeign)).status, 404);
-    await built.app.upsertGroups([{ groupId: "G-AUD", principalId: "U1" }]);
+    await seedGroups(built.app, [groupPair("G-AUD", "U1")]);
     const groupScope = scopeId("group", "G-AUD");
     const groupFile = await seed("group-owned", groupScope, groupScope);
     const crossGroup = await capFor("U1", {
@@ -341,26 +348,21 @@ describe("agent files self-API", async () => {
     assert.deepEqual(await listIds(sysChTok), [owned, granted, orgGranted, memberGranted, orgId].sort());
     assert.equal((await get(`/v1/files/${mineId}`, sysChTok)).status, 404);
     const staleRosterTok = await capFor("U1", { ...rb, members: roster2 });
-    await built.app.upsertChannels(
-      [{ channelId: "C-AUD", name: "aud", isPrivate: true }],
-      [
-        { channelId: "C-AUD", principalId: "U1" },
-        { channelId: "C-AUD", principalId: "U2" },
-        { channelId: "C-AUD", principalId: "U3" },
-      ],
+    await seedChannels(
+      built.app,
+      [privateRoom("C-AUD", "aud")],
+      [channelPair("C-AUD", "U1"), channelPair("C-AUD", "U2"), channelPair("C-AUD", "U3")],
     );
     assert.equal((await get(`/v1/files/${memberGranted}`, staleRosterTok)).status, 404);
-    await built.app.upsertChannels(
+    await seedChannels(
+      built.app,
+      [privateRoom("C-AUD", "aud"), publicRoom("C-PUB", "pub")],
       [
-        { channelId: "C-AUD", name: "aud", isPrivate: true },
-        { channelId: "C-PUB", name: "pub", isPrivate: false },
-      ],
-      [
-        { channelId: "C-AUD", principalId: "U1" },
-        { channelId: "C-AUD", principalId: "U2" },
-        { channelId: "C-AUD", principalId: "G1" },
-        { channelId: "C-PUB", principalId: "U1" },
-        { channelId: "C-PUB", principalId: "G1" },
+        channelPair("C-AUD", "U1"),
+        channelPair("C-AUD", "U2"),
+        channelPair("C-AUD", "G1"),
+        channelPair("C-PUB", "U1"),
+        channelPair("C-PUB", "G1"),
       ],
     );
     assert.equal((await get(`/v1/files/${orgId}`, staleRosterTok)).status, 404);
@@ -369,10 +371,7 @@ describe("agent files self-API", async () => {
       404,
     );
     const groupRoom = scopeId("group", "G-AUD");
-    await built.app.upsertGroups([
-      { groupId: "G-AUD", principalId: "U1" },
-      { groupId: "G-AUD", principalId: "G1" },
-    ]);
+    await seedGroups(built.app, [groupPair("G-AUD", "U1"), groupPair("G-AUD", "G1")]);
     assert.equal(
       (await get(`/v1/files/${orgId}`, await capFor("U1", { scopeId: groupRoom, audienceScopeId: groupRoom }))).status,
       404,

@@ -1,13 +1,15 @@
-import { clip, inlineCode } from "./util.ts";
-import { escapeSlackText, plainContext } from "./mrkdwn.ts";
+import { safeClip } from "./safe-cut.ts";
+import { escapeSlackText, inlineCode, plainContext } from "./mrkdwn.ts";
 import {
   isSystemActor,
   wornOn,
   type Destination,
+  type PendingApproval,
   type PendingApprovalRecord,
   type Session,
   type TurnRequest,
 } from "../types.ts";
+import type { StoredApprovalView } from "../api/slack-core-client.ts";
 import { automationDestination } from "../core/turn-origin.ts";
 import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 import { swallowAs } from "../util/errors.ts";
@@ -21,11 +23,9 @@ import { turnSurface } from "../surfaces/turn-flow.ts";
 import {
   type ApprovalDecisionRecord,
   type CardButton,
-  type PendingApproval,
   type ToolCallView,
   approvalCardValue,
   replayableTurn,
-  approvalFields,
   fileApprovalBatch,
   incompleteApprovalInput,
   toolCallView,
@@ -45,7 +45,9 @@ const SLACK_VIEW_MAX_BLOCKS = 100;
 const SLACK_VIEW_MAX_BYTES = 250_000;
 
 export function slackLink(url: string | undefined, words: string): string {
-  return url && /^https?:\/\//.test(url) ? `<${url.replaceAll("|", "%7C").replaceAll(">", "%3E")}|${words}>` : words;
+  const parsed = url ? URL.parse(url) : null;
+  if (parsed?.protocol !== "http:" && parsed?.protocol !== "https:") return words;
+  return `<${parsed.href.replaceAll("|", "%7C").replaceAll(">", "%3E")}|${words}>`;
 }
 
 export function slackButton(b: CardButton): Record<string, unknown> {
@@ -156,17 +158,6 @@ export function withOrigin(
   return blocks.toSpliced(controls < 0 ? blocks.length : controls, 0, origin);
 }
 
-export interface ApprovalCardDestination {
-  toDm: boolean;
-  channelPointer: string;
-}
-
-export function approvalCardDestination(threadOnly: boolean): ApprovalCardDestination {
-  return threadOnly
-    ? { toDm: true, channelPointer: "I sent you a DM to approve before I run that." }
-    : { toDm: false, channelPointer: "" };
-}
-
 type Block = Record<string, unknown>;
 
 type ShownApproval = Pick<PendingApproval, "command"> & Partial<PendingApproval>;
@@ -219,7 +210,7 @@ function shownCall(p: ShownApproval): ShownCall {
 }
 
 function withinSlackText(text: string): string {
-  return clip(text, SLACK_TEXT_MAX_CHARS - 2);
+  return safeClip(text, SLACK_TEXT_MAX_CHARS - 2);
 }
 
 function counted(names: readonly string[]): string {
@@ -552,7 +543,7 @@ export function approvalDecisionMessage(
   const covering = (what: string) => withRevoke(`Covers ${inlineCode(what)} in every conversation.`, settingsUrl);
   const coverage =
     record.decision === "always" && covers && record.state === "done"
-      ? [covering(clip(escapeSlackText(covers), SLACK_TEXT_MAX_CHARS - covering("…").length))]
+      ? [covering(safeClip(escapeSlackText(covers), SLACK_TEXT_MAX_CHARS - covering("…").length))]
       : [];
   return {
     text: [escapeSlackText(line), ...coverage, ...extra].join("\n"),
@@ -564,31 +555,26 @@ export function approvalDecisionMessage(
   };
 }
 
-export interface StoredApproval extends Omit<PendingApproval, "reason"> {
-  reason?: string;
-  request?: Record<string, unknown>;
-  batch?: PendingApproval[];
+export function storedApprovalCalls(stored: StoredApprovalView): PendingApproval[] {
+  const { batch, request: _request, createdAt: _createdAt, ...own } = stored;
+  return batch && batch.length > 1 ? batch : [{ ...own, reason: own.reason ?? NO_REASON }];
 }
 
-export function storedApprovalCalls(stored: StoredApproval): PendingApproval[] {
-  const { batch, requestId } = stored;
-  return batch && batch.length > 1 ? batch : [{ requestId, ...approvalFields(stored) }];
-}
-
-export interface RecoveredApprovalContext extends Omit<PendingApproval, "requestId"> {
+export type RecoveredApprovalContext = Omit<PendingApproval, "requestId"> & {
   requesterId: string;
   channel: string;
   replyThreadTs?: string;
   threadOnly: boolean;
   approvalChannel: string;
   turn: Record<string, unknown>;
-}
+};
 
 export function recoveredApprovalContext(
-  stored: Omit<StoredApproval, "requestId" | "batch">,
+  stored: Omit<StoredApprovalView, "requestId"> & { requestId?: string },
   click: { channel: string; threadTs?: string },
 ): RecoveredApprovalContext | null {
-  const req = stored.request as
+  const { requestId: _requestId, batch: _batch, createdAt: _createdAt, request, ...approval } = stored;
+  const req = request as
     | (Record<string, unknown> & {
         actor?: { externalId?: unknown };
         conversation?: { kind?: unknown };
@@ -610,7 +596,8 @@ export function recoveredApprovalContext(
     ...(origin.threadTs ? { replyThreadTs: origin.threadTs } : {}),
     threadOnly: kind === "channel",
     approvalChannel: click.channel,
-    ...approvalFields(stored),
+    ...approval,
+    reason: approval.reason ?? NO_REASON,
     turn,
   };
 }

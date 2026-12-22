@@ -150,7 +150,8 @@ export async function listAdminScopes(ctx: ApiCtx): Promise<void> {
   const view = ctx.url.searchParams.get("view");
   if (view === "picker") return pickScopes(ctx);
   const flagTargets = view === "flag-targets";
-  const [crons, publishedApps, skills, environmentRows, environmentScopes] = await Promise.all([
+  const [sessionScopes, crons, publishedApps, skills, environmentRows, environmentScopes] = await Promise.all([
+    deps.sessions.distinctScopes(),
     app.listCrons(),
     app.listApps(),
     app.listSkills(),
@@ -171,7 +172,7 @@ export async function listAdminScopes(ctx: ApiCtx): Promise<void> {
     ...environments.flatMap((environment) => environment.attachedScopes),
     ...(environmentScopes ?? []),
   ];
-  const labels = await discoverScopes(app, deps, tenantOf(ctx), owners, { flagTargets });
+  const labels = await discoverScopes(app, deps, tenantOf(ctx), owners, { flagTargets, sessionScopes });
   if (flagTargets)
     return sendJson(res, 200, {
       scopes: [...labels].map(([scopeId, label]) => ({ scopeId, label: label || scopeId })),

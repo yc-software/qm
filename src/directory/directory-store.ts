@@ -85,8 +85,9 @@ export type ChannelResolution =
   { kind: "one"; channel: DirectoryChannel } | { kind: "ambiguous"; candidates: DirectoryChannel[] } | { kind: "none" };
 
 export interface DirectoryStore {
-  replace(members: DirectoryMember[], syncedAt?: number): Promise<boolean>;
+  replace(tenant: Tenant, members: DirectoryMember[], syncedAt?: number): Promise<boolean>;
   replaceChannels(
+    tenant: Tenant,
     channels: DirectoryChannel[],
     channelMembers?: ChannelMembership[],
     syncedAt?: number,
@@ -115,6 +116,7 @@ export interface DirectoryStore {
   rosterCoversAudience(id: string, kind?: "channel" | "group"): Promise<boolean | undefined>;
   rosterCoverage(tenant: Tenant, rooms: readonly RosterCoverageRoom[]): Promise<RosterCoverageResult>;
   replaceGroups(
+    tenant: Tenant,
     groupMembers: GroupMembership[],
     syncedAt?: number,
     groupIds?: string[],
@@ -122,6 +124,7 @@ export interface DirectoryStore {
     groupObservedIds?: string[],
   ): Promise<boolean>;
   upsertGroup(
+    tenant: Tenant,
     groupId: string,
     principalIds: readonly string[] | undefined,
     surface: string,
@@ -142,13 +145,12 @@ export interface DirectoryStore {
     isActiveMember?: (principalId: string) => boolean,
     readableBots?: readonly { id: string; name: string }[],
   ): Promise<Map<ScopeId, MemberRecallRoom>>;
-  setWorkspace(meta: DirectoryMeta): Promise<void>;
+  setWorkspace(tenant: Tenant, meta: DirectoryMeta): Promise<void>;
   meta(): Promise<DirectoryMeta>;
   tenantsForEmail?(email: string): Promise<SignInTenant[]>;
   tenantsForPrincipal?(principal: string): Promise<SignInTenant[]>;
   setAppHandle?(handle: string): Promise<"ok" | "taken" | "app_taken">;
   setTeamsBot?(tenant: Tenant, bot: TeamsBot | null): Promise<"ok" | "taken">;
-  tenantForAppHost?(label: string): Promise<string | undefined>;
 }
 
 export const MAX_CANDIDATES = 10;

@@ -1,7 +1,7 @@
 import { githubRepoUrl, isGitBranchName } from "../../cli/src/render-source.ts";
 import { porterLocatorPresent, porterApiBaseUrl } from "../sandbox/sandbox-settings.ts";
 import { numEnvStrict, optNum } from "../util/env.ts";
-import { commitShaSchema } from "../util/ids.ts";
+import { isCommit } from "../util/git.ts";
 import { isDnsName } from "../../plugins/chassis/src/dns-label.ts";
 
 export interface DeploySettings {
@@ -42,7 +42,7 @@ function renderDeployEnv(env: NodeJS.ProcessEnv): RenderDeployEnv {
   if (rawRepo && !repo)
     throw new Error("RENDER_DEPLOY_REPO must be an HTTPS GitHub repository URL without credentials");
   if (branch && !isGitBranchName(branch)) throw new Error("RENDER_DEPLOY_BRANCH must be a valid Git branch name");
-  if (env.DEPLOY_PROVIDER === "render" && (!repo || !branch || !commitShaSchema.safeParse(commit).success))
+  if (env.DEPLOY_PROVIDER === "render" && (!repo || !branch || !isCommit(commit)))
     throw new Error("DEPLOY_PROVIDER=render requires RENDER_DEPLOY_REPO, RENDER_DEPLOY_BRANCH, and GIT_SHA");
   if (env.DEPLOY_PROVIDER === "render" && !/^srv-[a-z0-9]+$/.test(minioServiceId))
     throw new Error("DEPLOY_PROVIDER=render requires RENDER_MINIO_SERVICE_ID");

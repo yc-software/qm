@@ -3,7 +3,7 @@ import { createKeyedQueue } from "../util/async.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
 import { shortHash } from "../util/crypto.ts";
-import { forcesEgress, turnEnv, commandScript } from "./sandbox-env.ts";
+import { forcesEgress, turnEnv, commandScript, WORKSPACE_BASENAME } from "./sandbox-env.ts";
 import type { LayerToolInstaller } from "./layer-tool-install.ts";
 import { posixJoin } from "./exec-file-ops.ts";
 import { ephemeralCredLinkScript, type CredentialPathSpec } from "../credentials/resident-paths.ts";
@@ -12,7 +12,6 @@ import { execFailureDetail } from "./sandbox.ts";
 import { TenantKeyedMap } from "./tenant-sandbox-shape.ts";
 import type { ExecOptions, ExecResult, ProvisionOptions, SandboxHandle, TeardownOptions } from "./sandbox.ts";
 
-const WORKSPACE_BASENAME = "workspace";
 const PREP_TIMEOUT_SEC = 60;
 
 const MAX_SANDBOX_NAME = 63;
@@ -185,7 +184,7 @@ export function createExecSandboxBase(deps: ExecSandboxBaseDeps): ExecSandboxBas
       } else {
         const prep = await deps.exec(name, prepare, PREP_TIMEOUT_SEC);
         if (prep.code !== 0)
-          throw new Error(`${label} provision prep failed: ${execFailureDetail(prep, PREP_TIMEOUT_SEC).slice(0, 200)}`);
+          throw new Error(`${label} provision prep failed: ${execFailureDetail(prep, PREP_TIMEOUT_SEC)}`);
       }
 
       if (!deps.combineLayerToolPrep) await deps.installLayerTools?.(toolIo);

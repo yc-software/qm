@@ -133,6 +133,10 @@ export async function isOrgAdmin(ctx: Pick<ApiCtx, "deps" | "tenant">, principal
   return standing === "org_admin" || standing === "owner";
 }
 
+export function requireOrgAdmin(ctx: ApiCtx): Promise<AuthorizedAdmin | null> {
+  return authorizeAdmin(ctx, orgScope(ctx.deps));
+}
+
 export async function authorizeAdmin(
   ctx: Pick<ApiCtx, "req" | "res" | "deps" | "capability" | "actor" | "tenant" | "adminAccess">,
   scope: string,

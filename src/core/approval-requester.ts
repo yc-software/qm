@@ -16,8 +16,8 @@ import { deleteApprovalCards } from "../surfaces/approval-store.ts";
 import type { ExpiredApprovalWake } from "../triggers/approval-continuation.ts";
 import { reportFailure, swallowAs } from "../util/errors.ts";
 import { pgTextSafe } from "../util/text.ts";
-import { redactCommandSecrets } from "../sandbox/exec-process-session.ts";
-import { isSensitiveKey, redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
+import { redactCommand } from "../sandbox/exec-process-session.ts";
+import { isSensitiveKey, maskSecretLiterals } from "../../plugins/chassis/src/redact-secrets.ts";
 
 export const BOT_REQUESTER_APPROVAL_NOTE =
   "This request came from a bot or app, not a person. Only the person who asked can approve a step that needs approval, so no approval was requested and the step did not run. Continue without it, and tell the thread that a person has to ask for this step themselves.";
@@ -62,7 +62,7 @@ const stepOf = (record: PendingApprovalRecord): string =>
   record.screenedOutput ? record.command : (record.summary ?? record.command);
 
 export function screenApprovalText(text: string): string {
-  return redactCommandSecrets(redactSecrets(text));
+  return redactCommand(maskSecretLiterals(text));
 }
 
 function projectInput(input: Record<string, unknown>) {
@@ -118,19 +118,27 @@ export function visibleCall(
   return incompleteInput ? { call, incompleteInput } : { call: { ...call, complete: true } };
 }
 
-export function approvalStepBody(record: PendingApprovalRecord): Record<string, unknown> {
-  const { call } = record;
+export function visibleApproval(record: PendingApprovalRecord) {
+  const command = screenApprovalText(record.command);
+  const incompleteInput: PendingApproval["incompleteInput"] =
+    record.incompleteInput ?? (record.completeText && command !== record.command ? "secret_pattern" : undefined);
   return {
-    command: record.command,
-    ...(record.purpose ? { purpose: record.purpose } : {}),
-    ...(call
-      ? {
-          call: { tool: call.tool, input: projectInput(call.input).visible },
-          ...(record.summary ? { summary: record.summary } : {}),
-        }
-      : {}),
+    command,
+    ...(record.matched ? { matched: screenApprovalText(record.matched) } : {}),
+    ...(record.summary ? { summary: screenApprovalText(record.summary) } : {}),
+    ...(incompleteInput ? { incompleteInput } : {}),
+    ...visibleCall(record),
   };
 }
+
+export const approvalStepBody = (record: PendingApprovalRecord): Record<string, unknown> => {
+  const { command, summary, call } = visibleApproval(record);
+  return {
+    command,
+    ...(record.purpose ? { purpose: record.purpose } : {}),
+    ...(call ? { call: { tool: call.tool, input: call.input }, ...(summary ? { summary } : {}) } : {}),
+  };
+};
 
 async function appendDeclinedResponse(
   sessions: Pick<SessionStore, "append">,

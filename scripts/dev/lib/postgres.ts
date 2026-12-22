@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
-import type { Pool } from "pg";
 import { run } from "./proc.ts";
 import { sleep } from "./util.ts";
 
 const POSTGRES_IMAGE =
   "pgvector/pgvector:0.8.1-pg16@sha256:33198da2828a14c30348d2ccb4750833d5ed9a44c88d840a0e523d7417120337";
+const POSTGRES_VOLUME = "qm-dev-postgres-data";
+const POSTGRES_PORT = "55432";
+const POSTGRES_PASSWORD = "qm-dev";
 
 function docker(
   args: string[],
@@ -25,76 +27,54 @@ export async function ensureDockerDaemon(log: (msg: string) => void): Promise<bo
 
 export function localPostgresConfig(worktree: string) {
   const dbName = `qm_dev_${createHash("sha1").update(worktree).digest("hex").slice(0, 12)}`;
-  const port = process.env.DEV_INSTANCE_POSTGRES_PORT || "55432";
-  const password = process.env.DEV_INSTANCE_POSTGRES_PASSWORD || "qm-dev";
-  return { dbName, port, password, url: `postgres://postgres:${password}@127.0.0.1:${port}/${dbName}` };
+  return { dbName, url: `postgres://postgres:${POSTGRES_PASSWORD}@127.0.0.1:${POSTGRES_PORT}/${dbName}` };
 }
 
-async function pgQuery(
-  databaseUrl: string,
-  sql: string,
-  params: unknown[] = [],
-): Promise<Array<Record<string, unknown>>> {
+export async function readAdminGrants(url: string): Promise<{ count: number; firstPrincipal: string }> {
   const pg = (await import("pg")).default;
-  const pool: Pool = new pg.Pool({ connectionString: databaseUrl });
-  pool.on("error", () => {});
+  const client = new pg.Client({ connectionString: url });
+  await client.connect();
   try {
-    return (await pool.query(sql, params)).rows;
+    const [table] = (await client.query("SELECT to_regclass('public.admin_grants') AS name")).rows;
+    if (!table?.name) return { count: 0, firstPrincipal: "" };
+    const [row] = (
+      await client.query(
+        "SELECT COUNT(*)::int AS n, (SELECT principal_id FROM admin_grants WHERE role = 'org_admin' ORDER BY created_at NULLS LAST, principal_id LIMIT 1) AS principal FROM admin_grants",
+      )
+    ).rows;
+    return { count: Number(row?.n ?? 0), firstPrincipal: String(row?.principal ?? "") };
   } finally {
-    await pool.end();
+    await client.end();
   }
 }
-
-export const checkPostgres = async (_worktree: string, url: string): Promise<void> => {
-  await pgQuery(url, "SELECT 1");
-};
-
-export const adminGrantCount = async (_worktree: string, url: string): Promise<number> => {
-  const [table] = await pgQuery(url, "SELECT to_regclass($1) AS name", ["public.admin_grants"]);
-  if (!table?.name) return 0;
-  const [count] = await pgQuery(url, "SELECT COUNT(*)::int AS n FROM admin_grants");
-  return Number(count?.n ?? 0);
-};
-
-export const firstAdminPrincipal = async (_worktree: string, url: string): Promise<string> => {
-  const [table] = await pgQuery(url, "SELECT to_regclass($1) AS name", ["public.admin_grants"]);
-  if (!table?.name) return "";
-  const [row] = await pgQuery(
-    url,
-    "SELECT principal_id FROM admin_grants WHERE role = $1 ORDER BY created_at NULLS LAST, principal_id LIMIT 1",
-    ["org_admin"],
-  );
-  return String(row?.principal_id ?? "");
-};
 
 export interface LocalPostgres {
   url: string;
 }
 
 export async function ensureLocalPostgres(worktree: string, log: (msg: string) => void): Promise<LocalPostgres> {
-  const container = process.env.DEV_INSTANCE_POSTGRES_CONTAINER || "qm-dev-postgres";
-  const image = process.env.DEV_INSTANCE_POSTGRES_IMAGE || POSTGRES_IMAGE;
-  const volume = process.env.DEV_INSTANCE_POSTGRES_VOLUME || "qm-dev-postgres-data";
-  const { dbName, port, password, url } = localPostgresConfig(worktree);
+  const container = "qm-dev-postgres";
+  const { dbName, url } = localPostgresConfig(worktree);
 
   if (!(await ensureDockerDaemon(log))) throw new Error("docker daemon unavailable");
   const exists = (
     await docker(["ps", "-a", "--filter", `name=^/${container}$`, "--format", "{{.Names}}"])
   ).stdout.trim();
   if (!exists) {
-    if ((await docker(["volume", "create", volume])).code !== 0) throw new Error("docker volume create failed");
+    if ((await docker(["volume", "create", POSTGRES_VOLUME])).code !== 0)
+      throw new Error("docker volume create failed");
     const result = await docker([
       "run",
       "-d",
       "--name",
       container,
       "-e",
-      `POSTGRES_PASSWORD=${password}`,
+      `POSTGRES_PASSWORD=${POSTGRES_PASSWORD}`,
       "-p",
-      `127.0.0.1:${port}:5432`,
+      `127.0.0.1:${POSTGRES_PORT}:5432`,
       "-v",
-      `${volume}:/var/lib/postgresql/data`,
-      image,
+      `${POSTGRES_VOLUME}:/var/lib/postgresql/data`,
+      POSTGRES_IMAGE,
     ]);
     if (result.code !== 0) throw new Error(`docker run failed: ${result.stderr.trim()}`);
   } else if ((await docker(["inspect", "-f", "{{.State.Running}}", container])).stdout.trim() !== "true") {
@@ -115,7 +95,7 @@ export async function ensureLocalPostgres(worktree: string, log: (msg: string) =
     await docker([
       "exec",
       "-e",
-      `PGPASSWORD=${password}`,
+      `PGPASSWORD=${POSTGRES_PASSWORD}`,
       container,
       "psql",
       "-U",
@@ -127,7 +107,8 @@ export async function ensureLocalPostgres(worktree: string, log: (msg: string) =
   ).stdout.trim();
   if (
     existsDb !== "1" &&
-    (await docker(["exec", "-e", `PGPASSWORD=${password}`, container, "createdb", "-U", "postgres", dbName])).code !== 0
+    (await docker(["exec", "-e", `PGPASSWORD=${POSTGRES_PASSWORD}`, container, "createdb", "-U", "postgres", dbName]))
+      .code !== 0
   ) {
     throw new Error(`createdb ${dbName} failed`);
   }
