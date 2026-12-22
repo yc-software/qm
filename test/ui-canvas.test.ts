@@ -194,6 +194,17 @@ describe("ui canvas and ui observe", () => {
     }
   });
 
+  it("lets the agent read and set only its person's own ui-state and tells their open app", async () => {
+    const own = { principalId: "U2", key: "always-steer", value: true };
+    assert.equal((await body(agent("PUT", "/v1/ui-state", own, { sessionId }))).ok, true);
+    assert.equal((await built.uiState.get(uiStateId("U1", "always-steer")))?.value, true);
+    assert.equal(await built.uiState.get(uiStateId("U2", "always-steer")), null);
+    assert.equal((await body(agent("GET", "/v1/ui-state?key=always-steer&principalId=U2"))).value, true);
+    assert.deepEqual(events.at(-1)!.ui, { kind: "ui-state", key: "always-steer" });
+    for (const extra of [{ personAuthority: false }, { botActor: true }])
+      assert.equal((await agent("PUT", "/v1/ui-state", { key: "always-steer", value: false }, extra)).status, 403);
+  });
+
   it("restricts canvas and observe routes to the person's own web conversations", async () => {
     await agent("POST", "/v1/ui/canvas", { alwaysOn: true, html: "<p>mine</p>", js: "1" });
     await seedMembers(built.app, [testMember("U1")]);
