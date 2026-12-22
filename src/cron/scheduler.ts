@@ -2,7 +2,6 @@ import { cronTriggerAuthority } from "./authority.ts";
 import { runtimeForFire, type RuntimeCheck } from "./runtime.ts";
 import { WorkAdmissionClosed, type AdmittedWork } from "../util/admitted-work.ts";
 import { randomUUID } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
 import { wornOn, type TurnRequest, type TurnResult } from "../types.ts";
 import type { Cron, CronFireLogEntry, CronFireNote, CronOrigin, CronScript } from "../triggers/types.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
@@ -19,13 +18,7 @@ import { createSweeper } from "../util/sweeper.ts";
 import { claimThenBind, inTenant } from "../tenants/claim.ts";
 import { currentTenant, withTenant } from "../tenants/context.ts";
 import type { RunStore } from "../runs/run-store.ts";
-import {
-  advanceNextFireAt,
-  firesAtMostDaily,
-  isOneShotSchedule,
-  recoverFirstFireAt,
-  recoverNextFireAt,
-} from "./schedule.ts";
+import { advanceNextFireAt, firesAtMostDaily, isOneShotSchedule, recoverNextFireAt } from "./schedule.ts";
 import { cronQueueMisconfigured, fireJobStartsAt, type CronFireJob, type CronJobQueue } from "./job-queue.ts";
 import { hashId } from "../util/crypto.ts";
 import { utcMinute } from "../util/time.ts";
@@ -259,58 +252,40 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     });
   }
 
-  async function fire(
-    cronId: string,
-    t: number,
-    fireKey: string,
-    scheduledAt?: number,
-    opts?: { selectedSchedule?: Cron["schedule"]; redrive?: boolean },
-  ): Promise<FireResult> {
-    const current = await deps.crons.get(cronId);
+  async function fire(cron: Cron, t: number, fireKey: string, scheduledAt?: number): Promise<FireResult> {
+    const current = await deps.crons.get(cron.id);
     if (!cronEnabled(current)) {
-      await recordEnded(cronId, fireKey, t, undefined, { status: "silent", note: "Cron is no longer enabled" });
+      await recordEnded(cron.id, fireKey, t, undefined, { status: "silent", note: "Cron is no longer enabled" });
       return { authzFailed: true };
     }
-    if (opts?.selectedSchedule && !isDeepStrictEqual(current.schedule, opts.selectedSchedule))
-      return { authzFailed: false };
     if (scheduledAt !== undefined && finalWatchSlot(current, t) && nextSlot(current) !== scheduledAt)
       return { authzFailed: false, advanced: true };
-    const originalRuns = opts?.redrive
-      ? await deps.runs?.list({ threadRef: cronFireThreadRef(cronId, fireKey), surface: "cron", limit: 1 })
-      : undefined;
-    const reattachRun = !!originalRuns?.length;
-    if (
-      opts?.redrive &&
-      !reattachRun &&
-      isOneShotSchedule(current.schedule) &&
-      scheduledAt !== undefined &&
-      scheduledAt !== recoverFirstFireAt(current.schedule, current.createdAt)
-    ) {
-      await recordEnded(cronId, fireKey, t, scheduledAt, {
-        status: "silent",
-        note: "Cron schedule changed before fire ran",
-      });
-      return { authzFailed: false };
-    }
     const skipped =
       scheduledAt !== undefined
-        ? await deps.skipFire?.(current).catch(reportFailureAs(`scheduler: skip check for cron ${cronId}`, undefined))
+        ? await deps.skipFire?.(current).catch(reportFailureAs(`scheduler: skip check for cron ${cron.id}`, undefined))
         : undefined;
     if (skipped) {
-      await recordEnded(cronId, fireKey, t, scheduledAt, { status: "silent", note: skipped });
+      await recordEnded(cron.id, fireKey, t, scheduledAt, { status: "silent", note: skipped });
       return { authzFailed: false };
     }
-    return fireEnabled(current, t, fireKey, scheduledAt, reattachRun);
+    const moved =
+      isOneShotSchedule(current.schedule) &&
+      scheduledAt !== undefined &&
+      scheduledAt !== (current.schedule.firstFireAt ?? current.createdAt);
+    if (moved) {
+      const threadRef = cronFireThreadRef(cron.id, fireKey);
+      if (!(await deps.runs?.list({ threadRef, surface: "cron", limit: 1 }))?.length) {
+        const note = "Cron was moved before this fire ran";
+        await recordEnded(cron.id, fireKey, t, scheduledAt, { status: "silent", note });
+        return { authzFailed: false };
+      }
+    }
+    return fireEnabled(current, t, fireKey, scheduledAt, moved);
   }
 
-  async function fireEnabled(
-    cron: Cron,
-    t: number,
-    fireKey: string,
-    scheduledAt?: number,
-    reattachRun = false,
-  ): Promise<FireResult> {
-    const retire = isOneShotSchedule(cron.schedule) || (scheduledAt !== undefined && finalWatchSlot(cron, t));
+  async function fireEnabled(cron: Cron, t: number, fireKey: string, scheduledAt?: number, moved = false) {
+    const retire =
+      !moved && (isOneShotSchedule(cron.schedule) || (scheduledAt !== undefined && finalWatchSlot(cron, t)));
     const threadRef = cronFireThreadRef(cron.id, fireKey);
     const runningEntry: CronFireLogEntry = {
       fireKey,
@@ -339,7 +314,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           ...(result.note ? { note: truncate(result.note, CRON_FIRE_REPLY_MAX_CHARS) } : {}),
         });
       }
-      if (retire) await deps.crons.retireCompleted(cron, scheduledAt);
+      if (retire) await deps.crons.retireCompleted(cron);
       return { authzFailed: false };
     }
     const finalWatch = retire && cron.watchKey !== undefined;
@@ -390,7 +365,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           onClaimed: async () => {
             await deps.crons.beginFire(cron.id, runningEntry);
           },
-          ...(!reattachRun && cron.message !== undefined ? { message: cron.message } : {}),
+          ...(!moved && cron.message !== undefined ? { message: cron.message } : {}),
           ...(destination ? { destination } : {}),
           ...fireReporting(cron, finalWatch, failingAlready, async () => cronEnabled(await deps.crons.get(cron.id))),
         },
@@ -419,7 +394,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       await deps.crons.markFired(cron, t, scheduledAt);
       return { authzFailed: false, advanced: true };
     }
-    if (retire) await deps.crons.retireCompleted(cron, scheduledAt);
+    if (retire) await deps.crons.retireCompleted(cron);
     return { authzFailed: false };
   }
 
@@ -449,7 +424,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           track(
             withWork(() =>
               deps.advisoryLock.tryWithLock(`cron-lifecycle:${cron.id}`, () =>
-                fire(cron.id, entry.firedAt, entry.fireKey, entry.scheduledAt, { redrive: true }),
+                fire(cron, entry.firedAt, entry.fireKey, entry.scheduledAt),
               ),
             ).then(() => undefined, reportFailureAs("scheduler: fire re-drive", undefined, `cron=${cron.id}`)),
           );
@@ -477,9 +452,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   }
 
   async function fireThenAdvance(cron: Cron, t: number, slot: number) {
-    const { authzFailed, inFlight, advanced } = await fire(cron.id, t, `cron:${cron.id}:${slot}`, slot, {
-      selectedSchedule: cron.schedule,
-    });
+    const { authzFailed, inFlight, advanced } = await fire(cron, t, `cron:${cron.id}:${slot}`, slot);
     if (inFlight) await deps.crons.defer(cron.id, now() + BUSY_DEFER_MS);
     else if (!authzFailed && !advanced) await deps.crons.markFired(cron, t, slot);
   }
@@ -561,36 +534,33 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
 
   async function fireJob(job: CronFireJob): Promise<void> {
     const observed = epoch;
-    const selected = await deps.crons.get(job.cronId);
-    if (!selected || selected.archived || !selected.enabled) return;
-    const slot = nextSlot(selected);
+    const cron = await deps.crons.get(job.cronId);
+    if (!cron || cron.archived || !cron.enabled) return;
+    const slot = nextSlot(cron);
     if (slot !== job.scheduledAt) return;
     const t = now();
     if (t < slot) {
       await deps.jobQueue!.enqueueFire(job);
       return;
     }
-    if (isDeferred(selected, t)) {
-      await deps.jobQueue!.enqueueFire({ ...job, notBefore: selected.deferUntil! });
+    if (isDeferred(cron, t)) {
+      await deps.jobQueue!.enqueueFire({ ...job, notBefore: cron.deferUntil! });
       return;
     }
     if (stopped || observed !== epoch) return;
     const result = await withCronLifecycle(job.cronId, true, async () => {
       if (stopped || observed !== epoch) return;
-      if (finalWatchSlot(selected, t)) {
-        await fireThenAdvance(selected, t, slot);
+      if (finalWatchSlot(cron, t)) {
+        await fireThenAdvance(cron, t, slot);
         return;
       }
-      const cron = await deps.crons.claimSlot(job.cronId, slot, t);
-      if (!cron) return;
+      if (!(await deps.crons.claimSlot(job.cronId, slot, t))) return;
       if (stopped || observed !== epoch) {
         await deps.crons.unclaimSlot(cron, slot, t, cron.lastFiredAt);
         return;
       }
       try {
-        const { authzFailed, inFlight } = await fire(cron.id, t, `cron:${cron.id}:${slot}`, slot, {
-          selectedSchedule: cron.schedule,
-        });
+        const { authzFailed, inFlight } = await fire(cron, t, `cron:${cron.id}:${slot}`, slot);
         if (authzFailed || inFlight) {
           await deps.crons.unclaimSlot(cron, slot, t, cron.lastFiredAt);
           if (inFlight) await deps.jobQueue!.enqueueFire({ ...job, notBefore: now() + BUSY_DEFER_MS });
@@ -699,7 +669,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
               : { started: false, reason: "unavailable" };
           }
           const settled = track(
-            withWork(() => withCronLifecycle(cron.id, false, () => fire(cron.id, t, fireKey))).then(
+            withWork(() => withCronLifecycle(cron.id, false, () => fire(cron, t, fireKey))).then(
               () => undefined,
               reportFailureAs("scheduler: manual fire", undefined, `cron=${cronId}`),
             ),

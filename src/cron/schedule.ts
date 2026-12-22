@@ -163,10 +163,6 @@ export function validateUserSchedule(schedule: CronSchedule, now: number = Date.
   }
 }
 
-export function recoverFirstFireAt(schedule: CronSchedule, createdAt: number): number {
-  return finiteEpochMs(schedule.firstFireAt, "schedule.firstFireAt") ?? createdAt;
-}
-
 export function recoverNextFireAt(
   schedule: CronSchedule,
   createdAt: number,
@@ -175,7 +171,7 @@ export function recoverNextFireAt(
 ): number | undefined {
   if (nextFireAt !== undefined) return finiteEpochMs(nextFireAt, "nextFireAt");
   if (isCalendarSchedule(schedule)) return nextCalendarFireAfter(schedule, lastFiredAt ?? createdAt);
-  if (lastFiredAt === undefined) return recoverFirstFireAt(schedule, createdAt);
+  if (lastFiredAt === undefined) return finiteEpochMs(schedule.firstFireAt, "schedule.firstFireAt") ?? createdAt;
   return advanceNextFireAt(schedule, lastFiredAt);
 }
 
