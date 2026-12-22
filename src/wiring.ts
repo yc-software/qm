@@ -731,7 +731,7 @@ export function buildApp(
         ...direct,
         ...(directProviderAvailability.codexOAuth ? { codexOAuth: true } : {}),
         ...(config.claudeAuthCredential ? { anthropic: true } : {}),
-        modelIds: new Set(Object.keys(gatewayTransport?.models ?? {})),
+        modelIds: new Set(Object.keys((await modelRoutes.companyGateway())?.models ?? {})),
       };
     },
   };
@@ -1433,7 +1433,7 @@ export function buildApp(
     const model = resolveEmbeddingModel(id);
     if (!model) throw new Error(`Embedding model unavailable: ${id}`);
     const key = model.provider === "openai" ? await modelCredentials.resolve("openai") : null;
-    return createMemoryEmbedder(model, key, await modelRoutes.companyGateway(), overrides.modelCredentialFetch);
+    return createMemoryEmbedder(model, key, gatewayTransport, overrides.modelCredentialFetch);
   };
   const resolveModelProviderKeys = async () => {
     await refreshModels();
@@ -2373,8 +2373,8 @@ export function buildApp(
       ? {
           replyCheck: createReplyCheck(decisions, decide),
           decide,
-          steer: createSteering(decisions, decisionBackend, auditLog, () => {
-            const model = modelRoutes.gateway?.models[modelRoutes.utilityModelId()];
+          steer: createSteering(decisions, decisionBackend, auditLog, async () => {
+            const model = (await modelRoutes.companyGateway())?.models[modelRoutes.utilityModelId()];
             return model ? builtInSteerRule(model) : undefined;
           }),
         }
