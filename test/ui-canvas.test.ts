@@ -12,6 +12,7 @@ import { mintCapabilityToken, CAPABILITY_TTL_MS, CONTROL_PLANE_AUD } from "../sr
 import type { CapabilityClaims } from "../src/auth/capability-token.ts";
 import type { SessionStateEvent } from "../src/runs/session-state-bus.ts";
 import { uiStateId } from "../src/surfaces/ui-state.ts";
+import { foldPrincipalId, installPrincipalLinks } from "../src/directory/person.ts";
 import { testConfig } from "./support/test-config.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
@@ -204,6 +205,14 @@ describe("ui canvas and ui observe", () => {
     for (const extra of [{ personAuthority: false }, { botActor: true }]) {
       assert.equal((await agent("PUT", "/v1/ui-state", { key: "always-steer", value: false }, extra)).status, 403);
       assert.equal((await agent("GET", "/v1/ui-state?key=always-steer", undefined, extra)).status, 403);
+    }
+    const canonical = (key: string) => (key === foldPrincipalId("U1") ? "u1@example.com" : undefined);
+    installPrincipalLinks({ canonical, aliases: () => [], userId: () => undefined, claim: () => {} });
+    try {
+      await agent("PUT", "/v1/ui-state", { key: "open-new-chat", value: true });
+      assert.equal((await built.uiState.get(uiStateId("u1@example.com", "open-new-chat")))?.value, true);
+    } finally {
+      installPrincipalLinks(null);
     }
   });
 
