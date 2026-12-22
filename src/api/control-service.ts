@@ -3,6 +3,8 @@ import { isPullKey } from "../auto-pilot/pull-watch.ts";
 import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 import { canReconfigureCron } from "../../plugins/chassis/src/cron.ts";
 import type { Destination } from "../types.ts";
+import type { SignOffStep } from "../tools/sign-off.ts";
+import { webhookSignOff } from "../webhooks/sign-off.ts";
 import type { Cron, CronFireLogEntry, CronSchedule, CronScript, Webhook } from "../triggers/types.ts";
 import { cronScriptFrom, scriptTrialRefusal } from "../cron/script.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
@@ -36,7 +38,7 @@ import { resolveCapabilityDestination } from "./capability-destination.ts";
 import { withSlackUnfurlOption, principalDestination } from "../reach/reach.ts";
 import { resolveRoomAudience, type ResolvedRoomAudience } from "../reach/room-audience.ts";
 import { notifyOwnerOfCronEdit, type CronEditDetail } from "../triggers/edit-notice.ts";
-import { errMessage, swallowAs, swallow } from "../util/errors.ts";
+import { errMessage, swallow } from "../util/errors.ts";
 import { SoulUpdateDeniedError, SoulVersionConflictError, type SessionViewer } from "./app-types.ts";
 import { AdminError } from "../admin/admin-service.ts";
 import { DeployAccessError } from "../deploy/deploy-service.ts";
@@ -46,6 +48,7 @@ import {
   isMultiMemberSkillScope,
   carriesPersonAuthority,
   resolveShareTarget,
+  shareSignOff,
   type ShareAccessResult,
   type ShareArtifactRequest,
   type ShareArtifactResult,
@@ -130,7 +133,7 @@ export type WebhookCreateResult =
       message: string;
     };
 
-type SignOff = (step: { summary: string; key: string; shown?: unknown }) => Promise<boolean>;
+type SignOff = (step: SignOffStep) => Promise<boolean>;
 
 const SIGN_OFF_PENDING = "this step waits on the approval card sent to the person";
 const unsigned: SignOff = async () => false;
@@ -931,10 +934,6 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       }
       const home = await personaOwner(app, capability, req.persona ?? null, false, "webhook");
       if (typeof home === "object") return home;
-      const shown = { ...req, verification: { ...req.verification, secret: "***" } };
-      const summary = `Register webhook "${req.title}"${home ? ` for ${home}` : ""}`;
-      if (!(await signOff({ summary, key: `webhook:${JSON.stringify(req)}`, shown })))
-        return { ok: false, code: "approval_required", message: SIGN_OFF_PENDING };
       const input: CreateWebhookInput = {
         ...(req.title !== undefined ? { title: req.title } : {}),
         action: req.action,
@@ -945,6 +944,9 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         ...(req.filters?.length ? { filters: req.filters } : {}),
         ...(resolved.destination ? { destination: resolved.destination } : {}),
       };
+      const key = `webhook:${JSON.stringify([req, input])}`;
+      if (!(await signOff(webhookSignOff(input, home, key))))
+        return { ok: false, code: "approval_required", message: SIGN_OFF_PENDING };
       try {
         const webhook = await app.createWebhook(input);
         const incomingPath = `/v1/webhooks/incoming/${webhook.id}`;
@@ -1154,14 +1156,10 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         };
       }
       const needsCard = (req.type === "deploy" && !remove) || orgSkillCede;
-      if (
-        needsCard &&
-        !(await signOff({
-          summary: await shareSummary(app, req, home, toScope, target.label),
-          key: `share:${JSON.stringify(req)}`,
-        }))
-      )
-        return { ok: false, code: "approval_required", message: SIGN_OFF_PENDING };
+      if (needsCard) {
+        const step = await shareSignOff(app, req, home, toScope, target.label, permission, orgSkillCede);
+        if (!(await signOff(step))) return { ok: false, code: "approval_required", message: SIGN_OFF_PENDING };
+      }
 
       const shared = { type: req.type, id: home.id, target: { scope: toScope, label: target.label }, permission };
       try {
@@ -1260,22 +1258,6 @@ type ArtifactTarget =
   | { kind: "none" }
   | { kind: "ambiguous"; candidates: Array<{ id: string; label: string }> }
   | { kind: "invalid"; message: string };
-
-async function shareSummary(
-  app: App,
-  req: ShareArtifactRequest,
-  home: ArtifactHome,
-  toScope: ScopeId,
-  label: string,
-): Promise<string> {
-  const subject = `${ARTIFACT_NOUN[req.type]} ${home.name ? JSON.stringify(home.name) : home.id}`;
-  const { kind, ref } = parseScopeId(toScope);
-  const audience =
-    kind === "channel" || kind === "group"
-      ? ((await app.channelName(ref).catch(swallowAs(`share card channel name ${toScope}`, undefined))) ?? label)
-      : label;
-  return `${req.move ? "Move" : "Share"} ${subject} ${req.move ? "to" : "with"} ${audience}`;
-}
 
 async function resolveArtifactTarget(app: App, req: ShareArtifactRequest): Promise<ArtifactTarget> {
   const r = await resolveShareTarget(

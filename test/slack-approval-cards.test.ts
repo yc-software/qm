@@ -1,4 +1,11 @@
 import { test } from "node:test";
+import { inTurnSignOff, signOffForget } from "../src/tools/sign-off.ts";
+import { NeedsApproval } from "../src/tools/primitives.ts";
+import { createControlService } from "../src/api/control-service.ts";
+import { personalScope } from "../src/types.ts";
+import { withTenant } from "../src/tenants/context.ts";
+import { TEST_TENANT } from "./support/test-tenant-id.ts";
+import { approvalView } from "../src/core/orchestrator/approvals.ts";
 import assert from "node:assert/strict";
 import {
   approvalDecisionMessage,
@@ -92,6 +99,111 @@ test("a command card leads with what the agent said it is for, then QM's reading
   const bare = approvalMessage([push]);
   assert.deepEqual(cardLines(bare), [fact, "Allow | Decline"]);
   assert.equal(bare.text, fact);
+});
+
+test("a sign-off binds the exact decision and never a replayable command", async () => {
+  const keys = new Set<string>();
+  const signOff = inTurnSignOff((_, key, exact) => {
+    assert.ok(exact && key && !keys.has(key));
+    keys.add(key);
+    return false;
+  });
+  const yes = async () => true;
+  const scopeId = "personal:U1";
+  const claims = {
+    actorId: "U1",
+    scopeId,
+    audienceScopeId: scopeId,
+    internalAudience: true,
+    personAuthority: true,
+    exp: 1,
+    destination: { type: "slack", target: "D1" },
+  } as const;
+  const control = createControlService({
+    authorizesCapabilityScope: yes,
+    authorizesAudienceScope: yes,
+    canManageApp: yes,
+    canManageArtifactHome: yes,
+    directoryMember: async (principalId: string) => ({ principalId, displayName: `Example ${principalId}` }),
+    administersScope: yes,
+    roomAudience: async () => ({ internalRoom: true }),
+    getArtifactHome: async () => ({
+      name: "demo",
+      id: "internal-id",
+      ownerScopeId: personalScope("U1"),
+      createdBy: "U1",
+    }),
+  } as unknown as Parameters<typeof createControlService>[0]);
+  const share = (permission: "read" | "write", move = false, scope = "personal:U2") =>
+    withTenant(TEST_TENANT, () =>
+      control.shareArtifact({ type: "deploy", id: "demo", scope, permission, move }, claims, signOff),
+    );
+  const hook = (secret: string, action = "x".repeat(550) + "end", extra = {}) =>
+    control.createWebhook(
+      { action, verification: { scheme: "github", secret }, filters: [{ path: "event", in: ["opened"], ...extra }] },
+      claims,
+      undefined,
+      signOff,
+    );
+  const publish = "Make app demo public";
+  const lend = "Lend app demo your connected apps: example.org";
+  for (const [request, expected] of [
+    [() => share("read"), /Share app .*demo.*with Example U2\n.*personal:U2.*"rights":"read"/],
+    [() => share("write"), /"rights":"write"/],
+    [
+      () => share("read", true),
+      /Move app .*demo.*\n.*personal:U1.*personal:U2.*"rights":"ownership".*"previousOwner":"write".*"otherAclGrants":"retained".*"clearPublicAccessIfSet":false.*"withdrawPublisherConnectorsIfLent":true/,
+    ],
+    [
+      () => share("read", true, scopeId),
+      /"previousOwner":"unchanged".*"clearPublicAccessIfSet":false.*"withdrawPublisherConnectorsIfLent":false/,
+    ],
+    [
+      () =>
+        withTenant(TEST_TENANT, () =>
+          control.shareArtifact({ type: "skill", id: "demo", scope: "org" }, claims, signOff),
+        ),
+      /Promote skill demo org-wide\n.*org:.*publish or replace org-owned copy/,
+    ],
+    [() => hook("private-value"), /xxxend.*personal:U1.*D1.*opened.*github.*supplied \(hidden\)/],
+    [() => hook("private-value-new"), /xxxend.*github/],
+    [() => hook("operation"), /xxxend.*github/],
+    [() => hook("opened")],
+    [() => hook("private-value", "notify", { nested: { "private-value": true } })],
+    [() => hook("private-value", "echo private-value")],
+    [() => hook("private-value", "--token other-private")],
+    [() => signOff(publish), publish],
+    [() => signOff(lend), lend],
+    [() => signOffForget(["17", "demo:42"], signOff), "Forget brain facts demo:42"],
+    [() => signOffForget(["demo:42 --token private-value"], signOff)],
+    [() => signOff("Make app --token private-value public")],
+    [() => signOff({ summary: "Share app demo", key: "share:demo", decision: null })],
+  ] as const) {
+    await assert.rejects(request(), (err) => {
+      assert.ok(err instanceof NeedsApproval);
+      const record = {
+        ...err,
+        sessionId: "s",
+        reason: err.approvalReason,
+        request: {
+          surface: "slack",
+          actor: { externalId: "U2" },
+          conversation: { kind: "dm", threadRef: "dm:D1" },
+          text: "share",
+        },
+      };
+      const fresh = approvalView("req", { ...record, request: undefined });
+      assert.doesNotMatch(JSON.stringify([fresh, err]), /private-value|other-private|internal-id/);
+      assert.equal(fresh.executesOnApprove, undefined);
+      assert.deepEqual(fresh.grantModes, { session: false, always: false });
+      if (expected) {
+        assert.equal(fresh.completeText, "signoff");
+        if (typeof expected === "string") assert.equal(fresh.command, expected);
+        else assert.match(fresh.command, expected);
+      } else assert.ok(fresh.incompleteInput);
+      return true;
+    });
+  }
 });
 
 test("recoveredApprovalContext carries the durable summary through a restart", () => {
