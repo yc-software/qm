@@ -4,7 +4,7 @@ import { audit, isObj, isOrgAdmin, orgScope, requirePersonAuthority } from "./sh
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 import { samePerson } from "../../directory/person.ts";
 import { selfReadAudience } from "../../auth/self-read-audience.ts";
-import { ownPersonaId, type PersonaResult } from "../../personas/persona-service.ts";
+import { ownPersonaId, type PersonaResult, type PersonaView } from "../../personas/persona-service.ts";
 import { emojiImageUrl, type Icon } from "../../util/icon.ts";
 import { resolveBranding } from "../../resolution/branding.ts";
 import { provisionPersonaSlackChannel } from "../../personas/persona-slack-channel.ts";
@@ -378,16 +378,16 @@ async function resolvePersonaIconUrl(ctx: ApiCtx, icon: Icon | undefined): Promi
   return url?.startsWith("https://") ? url : undefined;
 }
 
-async function syncPersonaSlackIcon(
+async function respondSyncingSlackIcon(
   ctx: ApiCtx,
-  personaId: string,
-  icon: Icon | undefined,
+  result: PersonaResult<PersonaView>,
   updatedBy: string,
-): Promise<string | undefined> {
-  const iconUrl = await resolvePersonaIconUrl(ctx, icon);
-  if (!iconUrl) return undefined;
-  const outcome = await ctx.deps.slackInstallation?.setAppIcon({ personaId, iconUrl, updatedBy });
-  return outcome && !outcome.ok ? outcome.error : undefined;
+): Promise<void> {
+  const iconUrl = result.status === "ok" ? await resolvePersonaIconUrl(ctx, result.value.icon) : undefined;
+  if (result.status !== "ok" || !iconUrl) return respond(ctx, result, "persona");
+  const outcome = await ctx.deps.slackInstallation?.setAppIcon({ personaId: result.value.id, iconUrl, updatedBy });
+  if (outcome && !outcome.ok) return sendJson(ctx.res, 200, { persona: result.value, slackIconWarning: outcome.error });
+  respond(ctx, result, "persona");
 }
 
 async function updatePersona(ctx: ApiCtx): Promise<void> {
@@ -395,10 +395,7 @@ async function updatePersona(ctx: ApiCtx): Promise<void> {
   const principalId = personas && requestingPrincipal(ctx, "body");
   if (!personas || !principalId || !requirePersonaManagement(ctx, principalId)) return;
   const result = await personas.update(principalId, ctx.params.id!, ctx.body);
-  if (result.status === "ok" && isObj(ctx.body) && "icon" in ctx.body && result.value.icon) {
-    const slackIconWarning = await syncPersonaSlackIcon(ctx, result.value.id, result.value.icon, principalId);
-    if (slackIconWarning) return sendJson(ctx.res, 200, { persona: result.value, slackIconWarning });
-  }
+  if (isObj(ctx.body) && "icon" in ctx.body) return respondSyncingSlackIcon(ctx, result, principalId);
   respond(ctx, result, "persona");
 }
 
@@ -460,12 +457,7 @@ async function restorePersonaVersion(ctx: ApiCtx): Promise<void> {
   const version = positiveInt(ctx.params.version);
   if (version === undefined)
     return sendJson(ctx.res, 400, { error: "bad_request", message: "version must be a positive integer" });
-  const result = await personas.restore(principalId, ctx.params.id!, version);
-  if (result.status === "ok" && result.value.icon) {
-    const slackIconWarning = await syncPersonaSlackIcon(ctx, result.value.id, result.value.icon, principalId);
-    if (slackIconWarning) return sendJson(ctx.res, 200, { persona: result.value, slackIconWarning });
-  }
-  respond(ctx, result, "persona");
+  return respondSyncingSlackIcon(ctx, await personas.restore(principalId, ctx.params.id!, version), principalId);
 }
 
 function withPersonaAccessLock<T>(ctx: ApiCtx, personaId: string, fn: () => Promise<T>): Promise<T> {
@@ -636,12 +628,7 @@ async function createPersonaSlack(ctx: ApiCtx): Promise<void> {
       ...(body.orgDeploy === true ? { orgDeploy: true } : {}),
       updatedBy: principalId,
     });
-    audit(ctx, {
-      principalId,
-      action: "persona-slack.create",
-      resource: "persona-slack",
-      scopeLabel: scopeId("persona", persona.id),
-    });
+    auditPersona(ctx, principalId, persona.id, "persona-slack.create", "persona-slack");
     sendJson(ctx.res, 200, {
       ...created.status,
       ...(created.iconWarning ? { slackIconWarning: created.iconWarning } : {}),
@@ -666,12 +653,7 @@ async function putPersonaSlack(ctx: ApiCtx): Promise<void> {
       signingSecret,
       updatedBy: principalId,
     });
-    audit(ctx, {
-      principalId,
-      action: "persona-slack.attach",
-      resource: "persona-slack",
-      scopeLabel: scopeId("persona", persona.id),
-    });
+    auditPersona(ctx, principalId, persona.id, "persona-slack.attach", "persona-slack");
     sendJson(ctx.res, 200, status);
   } catch (error) {
     sendJson(ctx.res, 400, { error: "invalid_persona_slack", message: errMessage(error) });
@@ -691,12 +673,7 @@ async function deletePersonaSlack(ctx: ApiCtx): Promise<void> {
       updatedBy: principalId,
       deleteRemote,
     });
-    audit(ctx, {
-      principalId,
-      action: "persona-slack.delete",
-      resource: "persona-slack",
-      scopeLabel: scopeId("persona", persona.id),
-    });
+    auditPersona(ctx, principalId, persona.id, "persona-slack.delete", "persona-slack");
     sendJson(ctx.res, 200, await ctx.deps.slackInstallation.appStatus(persona.id, persona.name));
   } catch (error) {
     sendJson(ctx.res, 400, { error: "slack_app_delete_failed", message: errMessage(error) });
