@@ -514,6 +514,7 @@ export function stopWithBackstop(
 }
 
 export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
+  auditResourcePage: ReturnType<typeof createPostgresAuditLog>["resourcePage"];
   checkReadiness: (signal: AbortSignal) => Promise<void>;
   drain: DrainController;
   suggestedActivities?: ReturnType<typeof createSuggestedActivityService>;
@@ -780,7 +781,7 @@ export function buildApp(
   const layerSkillsDir = config.deploymentLayerDir ? resolve(deploymentLayer.dir, "skills") : undefined;
   const brokeredTools = deploymentLayer.brokeredTools;
   const orgScope = scopeId("org", config.orgId);
-  const auditLog = createPostgresAuditLog(databaseUrl);
+  const auditLog = createPostgresAuditLog(databaseUrl, connectorSecretKey);
   const layerChanges = createPostgresNotifyBus<Record<string, never>>(
     databaseUrl,
     DEPLOYMENT_LAYER_CHANNEL,
@@ -3356,6 +3357,7 @@ export function buildApp(
   };
   return {
     ...appDeps,
+    auditResourcePage: auditLog.resourcePage,
     ...coreSettings(config, sandbox, drain),
     inProcessApi,
     baseModelDefault: configuredModel(config) ?? fallback.modelId,

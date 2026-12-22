@@ -107,7 +107,7 @@ export interface DirectoryStore {
     revocations?: ChannelMembership[],
     partial?: boolean,
   ): Promise<boolean>;
-  list(): Promise<DirectoryMember[]>;
+  list(principalIds?: readonly string[]): Promise<DirectoryMember[]>;
   people(tenant: Tenant, limit: number): Promise<DirectoryMember[]>;
   teammateName(tenant: Tenant, principalId: string): Promise<string | null>;
   listChannels(): Promise<DirectoryChannel[]>;

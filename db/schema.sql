@@ -4643,6 +4643,8 @@ CREATE INDEX participants_archived_by_principal ON public.participants USING btr
 
 CREATE INDEX participants_by_principal ON public.participants USING btree (principal_id, session_id);
 
+CREATE INDEX participants_by_tenant_mixed_email ON public.participants USING btree (tenant_id, lower(principal_id)) WHERE ((strpos(principal_id, '@'::text) > 0) AND (principal_id <> lower(principal_id)));
+
 CREATE INDEX participants_by_tenant_principal ON public.participants USING btree (tenant_id, principal_id);
 
 CREATE INDEX participants_pinned_or_archived_by_principal ON public.participants USING btree (principal_id, session_id) WHERE (pinned OR archived);
@@ -6128,3 +6130,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0067-p
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0068-session-counts', '26f8b75e1792e2a6e0505e6d88492f2b250a115fd2f95d4a62a7d7d8e9b4cbcd');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0069-backfill-session-counts', 'c3f7a184315d39ffe29a8a7913685735cd66815739052c4c2a93666aca2d0329');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0070-watchers', 'baecb0993efbdd7cf83442e6cf92862b82180bf26963a6e2bb14ffd28cad7e0b');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0071-participants-mixed-email', '085227f5074c31ac8d1497402d02f0996add9e0f81432015d633bbc3acf5f924');
