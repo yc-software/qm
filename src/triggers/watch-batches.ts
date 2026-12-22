@@ -43,7 +43,10 @@ export function watchBatches(pg: Pick<PgPool, "forTenant">, tenant: Tenant) {
           deleted.push(String(id));
           return [];
         });
-        if (deleted.length) await discard(id, deleted);
+        if (deleted.length) {
+          await discard(id, deleted);
+          console.info(`[watch] ${id}: skipped ${deleted.length} deleted channel posts`);
+        }
         const sizes = rows.map(({ ref }) => (ref ? JSON.stringify(ref).length + 1 : 0));
         for (let i = 0; i < rows.length;) {
           const count = rows[i]!.claimed

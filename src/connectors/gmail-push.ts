@@ -89,7 +89,7 @@ export async function gmailHistory(
       }>;
     }>(`history?${query}`).catch((error) => {
       if (error instanceof GmailApiError && error.status === 404) {
-        swallow("Gmail history unavailable, scanning inbox", error);
+        swallow(`Gmail history unavailable at cursor ${startHistoryId}, scanning inbox`, error);
         return null;
       }
       throw error;
