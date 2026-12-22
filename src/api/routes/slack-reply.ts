@@ -146,7 +146,11 @@ export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
           length: bytes.length,
         })) as { ok?: boolean; error?: string; upload_url?: string; file_id?: string } | undefined;
         if (slot?.error === "missing_scope")
-          return sendJson(ctx.res, 409, { error: "slack_files_scope", message: "Reconnect Slack to attach files." });
+          return sendJson(ctx.res, 409, {
+            error: "slack_files_scope",
+            message: "Reconnect Slack to attach files.",
+            reconnect: true,
+          });
         if (!slot?.ok || !slot.upload_url || !slot.file_id) throw new Error(slot?.error ?? "Slack upload slot failed");
         const put = await fetch(slot.upload_url, { method: "POST", body: bytes });
         if (!put.ok) throw new Error(`Slack upload failed: HTTP ${put.status}`);
