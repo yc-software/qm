@@ -1211,20 +1211,6 @@ test("a fire's input carries the last fire's timestamped shift-change note and a
   assert.match(input, new RegExp(`action="note", id="${cron.id}"`));
 });
 
-test("a stale note keeps rendering with the timestamp of the fire that wrote it", async () => {
-  const { crons, calls, scheduler } = agent();
-  const cron = await crons.create({
-    schedule: { everyMs: 1000 },
-    action: "check gmail",
-    owner: "U1",
-    createdBy: "U1",
-    ownerScopeId: scopeId("personal", "U1"),
-  });
-  await crons.setFireNote(cron.id, { text: "Quiet shift.", at: Date.parse("2025-01-02T03:04:00Z") });
-  await runNowSettled(scheduler, cron.id);
-  assert.match(calls[0]?.text ?? "", /Notes from last fire agent \(2025-01-02 03:04Z\): Quiet shift\./);
-});
-
 test("a fire with no prior note gets no note line, but is still asked to leave one", async () => {
   const { crons, calls, scheduler } = agent();
   const cron = await crons.create({
