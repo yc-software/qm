@@ -1,6 +1,7 @@
 import { DEFAULT_LIVE_VOICE, LIVE_VOICES } from "../voice/voice.ts";
 
 export const INBOX_FILTERS = ["human", "all", "triaged"] as const;
+export const DEFAULT_INBOX_FILTER = "human";
 
 type UserSetting = { key: string; label: string; default: unknown } & (
   { kind: "boolean" } | { kind: "enum"; values: readonly string[] } | { kind: "string-list" }
@@ -31,7 +32,7 @@ export const USER_SETTINGS: readonly UserSetting[] = [
     key: "inbox-filter",
     kind: "enum",
     values: INBOX_FILTERS,
-    default: "human",
+    default: DEFAULT_INBOX_FILTER,
     label: "Inbox shows only people (human), everything (all), or only conversations needing a reply (triaged).",
   },
   { key: "inbox-loops", kind: "string-list", default: [], label: "Ids of the loops whose items the Inbox shows." },
@@ -39,7 +40,7 @@ export const USER_SETTINGS: readonly UserSetting[] = [
 
 export function userSettingError(key: string, value: unknown): string | null {
   const setting = USER_SETTINGS.find((s) => s.key === key);
-  if (!setting) return `unknown setting; GET /v1/ui-state lists them: ${USER_SETTINGS.map((s) => s.key).join(", ")}`;
+  if (!setting) return null;
   if (setting.kind === "boolean" && typeof value !== "boolean") return `${key} takes true or false`;
   if (setting.kind === "enum" && !setting.values.includes(value as string))
     return `${key} takes one of ${setting.values.join(", ")}`;

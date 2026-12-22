@@ -15,7 +15,7 @@ import { actingPrincipal, forInboxLoopsPeople, inboxPreviewEnabled } from "./loo
 import { cronSummary } from "./loop-items.ts";
 import { isObj } from "./shared.ts";
 import { withActor, type ApiCtx, type Route } from "./route.ts";
-import { INBOX_FILTERS } from "../../surfaces/user-settings.ts";
+import { DEFAULT_INBOX_FILTER, INBOX_FILTERS } from "../../surfaces/user-settings.ts";
 
 interface InboxView {
   status: number;
@@ -114,7 +114,7 @@ export async function inboxView(ctx: ApiCtx): Promise<InboxView | null> {
   if (requestedFilter !== null && !(INBOX_FILTERS as readonly string[]).includes(requestedFilter))
     return reply(400, { error: "invalid_filter" });
   const savedFilter = requestedFilter ?? (await preferences.get(uiStateId(acting.actorId, "inbox-filter")))?.value;
-  const inboxFilter: InboxFilter = savedFilter === "all" || savedFilter === "triaged" ? savedFilter : "human";
+  const inboxFilter: InboxFilter = INBOX_FILTERS.find((f) => f === savedFilter) ?? DEFAULT_INBOX_FILTER;
   const loopsById = new Map(selected.map((loop) => [loop.id, loop]));
   const handled = ctx.url.searchParams.get("view") === "handled";
   const sent = ctx.url.searchParams.get("view") === "sent";

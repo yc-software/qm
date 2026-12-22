@@ -211,6 +211,8 @@ describe("ui canvas and ui observe", () => {
       { key: "split-canvas", value: {} },
     ])
       assert.equal((await agent("PUT", "/v1/ui-state", bad)).status, 400);
+    const browserBad = { principalId: "U1", key: "always-steer", value: "yes" };
+    assert.equal((await source("PUT", "/v1/ui-state", browserBad)).status, 400);
     for (const extra of [{ personAuthority: false }, { botActor: true }]) {
       assert.equal((await agent("PUT", "/v1/ui-state", { key: "always-steer", value: false }, extra)).status, 403);
       assert.equal((await agent("GET", "/v1/ui-state?key=always-steer", undefined, extra)).status, 403);

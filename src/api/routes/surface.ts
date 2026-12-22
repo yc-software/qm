@@ -822,7 +822,10 @@ async function putUiState(ctx: ApiCtx): Promise<void> {
   if (!principalId || !UI_STATE_KEY_PATTERN.test(key))
     return sendJson(res, 400, { error: "bad_request", message: "principalId and a valid key required" });
   if (b.value === undefined) return sendJson(res, 400, { error: "bad_request", message: "value required" });
-  const invalid = ctx.capability && userSettingError(key, b.value);
+  const invalid =
+    ctx.capability && !USER_SETTINGS.some((s) => s.key === key)
+      ? `unknown setting; GET /v1/ui-state lists them: ${USER_SETTINGS.map((s) => s.key).join(", ")}`
+      : userSettingError(key, b.value);
   if (invalid) return sendJson(res, 400, { error: "invalid_setting", message: invalid });
   if (Buffer.byteLength(JSON.stringify(b.value)) > UI_STATE_MAX_BYTES)
     return sendJson(res, 413, { error: "payload_too_large", message: "ui state too large" });
