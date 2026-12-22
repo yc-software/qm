@@ -26,7 +26,7 @@ export function createSearchFloor(deps: { directory: Directory }) {
   ): Promise<Set<string> | null> {
     const ids = externalAllowed
       ? await directory.channelMemberIds(client, channel)
-      : await directory.internalChannelMembers(client, channel, { info, authz: "surface-context" });
+      : await directory.internalChannelMembers(client, channel, { info });
     return ids ? new Set(ids) : null;
   }
 
@@ -126,10 +126,7 @@ export function createSearchFloor(deps: { directory: Directory }) {
       return (
         externalAllowed ||
         (await directory
-          .isAllInternalRoom(client, targetChannelId, {
-            info: targetInfo,
-            authz: "surface-context",
-          })
+          .isAllInternalRoom(client, targetChannelId, { info: targetInfo })
           .catch(swallowAs("slack: live search match room gate", false)))
       );
     }
@@ -189,7 +186,7 @@ export function createSearchFloor(deps: { directory: Directory }) {
           id,
           externalAllowed ||
             (await directory
-              .isAllInternalRoom(client, id, { info, authz: "surface-context" })
+              .isAllInternalRoom(client, id, { info })
               .catch(swallowAs("slack: live search match room gate", false))),
         );
       });

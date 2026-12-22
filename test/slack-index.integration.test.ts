@@ -470,9 +470,8 @@ test("config is all-or-nothing and numeric tuning fails closed", () => {
     SLACK_APP_TOKEN: "xapp",
     SLACK_USER_SNAPSHOT_TTL_MS: "-1",
     SLACK_CHANNEL_MEMBERS_TTL_MS: "NaN",
-    SLACK_MAX_PRIVATE_CHANNELS: "10",
   });
-  assert.deepEqual(config, { botToken: "xoxb", appToken: "xapp", maxPrivateChannels: 10 });
+  assert.deepEqual(config, { botToken: "xoxb", appToken: "xapp" });
 });
 
 test("a core failure the user is told about counts as handled; a quiet one reports failure and forgets the dedup key", async () => {

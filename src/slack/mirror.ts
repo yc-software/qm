@@ -97,7 +97,7 @@ export function createMirror(deps: {
 
   async function canMirrorRoom(client: any, container: string): Promise<boolean> {
     if (await externalParticipantsEnabled()) return true;
-    return directory.isAllInternalRoom(client, container, { authz: "ambient-work" });
+    return directory.isAllInternalRoom(client, container);
   }
 
   const sourceOf = () =>

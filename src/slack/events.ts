@@ -380,8 +380,7 @@ export function registerSlackEvents(
         const channel = e.channel;
         await (async () => {
           const allowed =
-            (await deps.externalParticipantsEnabled()) ||
-            (await directory.isAllInternalRoom(client, channel, { authz: "history-backfill" }));
+            (await deps.externalParticipantsEnabled()) || (await directory.isAllInternalRoom(client, channel));
           if (allowed) await deps.backfillHistory!(client, channel);
         })().catch(swallowAs("slack: backfill history on bot join", undefined));
       }
