@@ -372,9 +372,10 @@ export function createApprovals(deps: {
       modes?: PendingApproval["grantModes"],
     ): Promise<boolean> => {
       const calls = modes ? left.map((call) => ({ ...call, grantModes: modes })) : left;
+      const card = approvalMessage(calls, cardId);
       const shownAgain = await draw({
-        text,
-        blocks: [...slackSectionBlocks(lead), ...approvalMessage(calls, cardId).blocks],
+        text: withApprovalNotice(card.text, text),
+        blocks: [...slackSectionBlocks(lead), ...card.blocks],
       })
         .then(() => true)
         .catch(swallowAs("slack: update approval message", false));

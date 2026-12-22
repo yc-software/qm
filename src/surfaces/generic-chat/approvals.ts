@@ -282,7 +282,10 @@ export function createGenericChatApprovals(deps: {
         async: true,
         idempotencyKey: `${surface}:action:${eventId}`,
       });
-      if (!queued.runId && queued.status === "pending_approval") return tell(queued.reason ?? AWAITING_APPROVAL);
+      if (!queued.runId && queued.status === "pending_approval")
+        return tell(
+          `${queued.reason ?? AWAITING_APPROVAL} This approval stays pending; try again once the conversation is unblocked.`,
+        );
       const line = commandDecisionBody(record, decision, click.actor.displayName);
       return settle({
         body:
