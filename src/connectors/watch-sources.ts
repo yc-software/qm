@@ -89,13 +89,14 @@ export async function channelReceipts(client: PoolClient, events: IngestEvent[])
 export async function watchReferences(db: TenantDb, source: WatchSource, rows: Rows) {
   if (source.kind === "gmail") return rows.map(({ id, thread_id }) => ({ messageId: id, threadId: thread_id }));
   const messages = await db.q(
-    `SELECT ts, sub AS "threadTs", author_id AS "authorId" FROM channel_messages
+    `SELECT ts, deleted, sub AS "threadTs", author_id AS "authorId" FROM channel_messages
      JOIN channel_state USING (tenant_id,org_id,surface,account,container)
      WHERE tenant_id=qm_bound_tenant() AND org_id=$1 AND surface='slack' AND account='' AND container=$2
-       AND ts=ANY($3) AND NOT deleted AND source->>'workspace'=$4`,
+       AND ts=ANY($3) AND source->>'workspace'=$4`,
     [orgId(), source.channelId, rows.map((row) => row.id), source.teamId],
   );
-  const byId = new Map(messages.map((m) => [m.ts, m]));
+  if (messages.length !== rows.length) throw new Error("Channel receipt has no matching message in this workspace");
+  const byId = new Map(messages.map(({ deleted, ...ref }) => [ref.ts, deleted ? null : ref]));
   return rows.map((row) => byId.get(row.id));
 }
 

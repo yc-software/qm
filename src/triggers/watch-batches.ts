@@ -29,29 +29,38 @@ export function watchBatches(pg: Pick<PgPool, "forTenant">, tenant: Tenant) {
     ) {
       const envelope = JSON.stringify({ ...context, messages: [] }).length;
       for (;;) {
-        const rows = await q(
+        const page = await q(
           `SELECT id,thread_id,claimed FROM watch_receipts WHERE tenant_id=$1 AND watch_id=$2 AND run_key IS NULL ORDER BY claimed DESC,id LIMIT $3`,
           [tenant.id, id, MAX_SCREEN_CHARS],
         );
-        if (!rows.length) return;
-        const refs = await watchReferences(db, source, rows);
-        const retry = rows.some((row, i) => row.claimed && refs[i]);
-        const missing = rows.flatMap((row, i) => (!refs[i] && !(retry && row.claimed) ? [String(row.id)] : []));
-        if (missing.length) {
-          await discard(id, missing);
-          continue;
-        }
-        const sizes = refs.map((ref) => (ref ? JSON.stringify(ref).length + 1 : 0));
+        if (!page.length) return;
+        const refs = await watchReferences(db, source, page);
+        const retry = page.some((row, i) => row.claimed && refs[i]);
+        const deleted: string[] = [];
+        const rows = page.flatMap(({ id, claimed }, i) => {
+          const ref = refs[i];
+          if (ref || (retry && claimed)) return [{ id: String(id), claimed, ref }];
+          deleted.push(String(id));
+          return [];
+        });
+        if (deleted.length) await discard(id, deleted);
+        const sizes = rows.map(({ ref }) => (ref ? JSON.stringify(ref).length + 1 : 0));
         for (let i = 0; i < rows.length;) {
           const count = rows[i]!.claimed
             ? rows.filter((row) => row.claimed).length
             : fittingEntryCount(sizes.slice(i), envelope);
           if (!count) throw new Error("Message reference exceeds the turn input budget");
-          if (i && i + count === rows.length && rows.length === MAX_SCREEN_CHARS) break;
+          if (
+            (i || deleted.length) &&
+            i + count === rows.length &&
+            page.length === MAX_SCREEN_CHARS &&
+            !rows[i]!.claimed
+          )
+            break;
           const batch = rows.slice(i, i + count);
-          const messages = refs.slice(i, i + count).filter(Boolean);
+          const messages = batch.map((row) => row.ref).filter(Boolean);
           i += count;
-          const ids = batch.map((row) => String(row.id));
+          const ids = batch.map((row) => row.id);
           const key = `webhook:watch-${id}:${hashId(ids, 32)}`;
           if (!batch[0]!.claimed)
             await q(`UPDATE watch_receipts SET claimed=true WHERE tenant_id=$1 AND watch_id=$2 AND id=ANY($3)`, [
@@ -65,7 +74,7 @@ export function watchBatches(pg: Pick<PgPool, "forTenant">, tenant: Tenant) {
             [tenant.id, id, key],
           );
         }
-        if (rows.length < MAX_SCREEN_CHARS) return;
+        if (page.length < MAX_SCREEN_CHARS) return;
       }
     },
   };

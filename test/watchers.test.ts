@@ -152,6 +152,10 @@ test("a private watch batches new posts per owner and rechecks channel membershi
   assert.equal((await fires()).length, 0);
   gap.mock.restore();
   assert.deepEqual(await admin.q("SELECT id,thread_id FROM watch_receipts"), [{ id: event.ts, thread_id: null }]);
+  await assert.rejects(
+    send({ kind: undefined, deleted: true, source: { ...event.source, workspace: "T2" } }),
+    /different workspace/,
+  );
   await send({ editedAt: 2, sub: "100.456", authorId: "U3" }, true);
   await b.watchers.run(null);
   assert.deepEqual(await admin.q("SELECT id,thread_id,claimed FROM watch_receipts WHERE run_key IS NOT NULL"), [
