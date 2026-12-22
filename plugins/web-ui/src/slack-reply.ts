@@ -177,6 +177,7 @@ export class SlackReply extends LitElement {
 
   private async send(reply: object): Promise<string> {
     let message = "The send outcome is unknown. Check Slack before trying again.";
+    let reconnectSlack = false;
     try {
       const response = await this.request("reply", reply);
       const result = await response.json();
@@ -187,10 +188,11 @@ export class SlackReply extends LitElement {
         remember({ user: this.user, connected: false, label: this.label });
       }
       message = result.message ?? "Could not send your Slack message.";
+      reconnectSlack = ["slack_files_unsupported", "slack_files_scope"].includes(result.error);
     } catch (error) {
       reportHandledError("web:slack_reply_send", error);
     }
-    throw new Error(message);
+    throw Object.assign(new Error(message), { reconnectSlack });
   }
 
   protected render() {

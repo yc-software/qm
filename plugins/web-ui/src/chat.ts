@@ -2258,6 +2258,17 @@ export function createChatSurface(
               ${icon(RefreshCw, 12)} Retry
             </button>
             ${
+              (message as { reconnectSlack?: boolean }).reconnectSlack
+                ? html`<a
+                    class="btn compact"
+                    href=${withBase("/settings/connections?connect=slack")}
+                    target="_blank"
+                    rel="noopener"
+                    >Reconnect Slack</a
+                  >`
+                : nothing
+            }
+            ${
               readOnly.editableSlackMessage(message)
                 ? html`<button class="btn compact" type="button" @click=${() => readOnly.editSlackMessage(message)}>
                     Edit
