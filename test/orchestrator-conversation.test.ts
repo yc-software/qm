@@ -1057,9 +1057,8 @@ test("credential services, historical promptDelta labels, and pre-compaction spe
     ),
   );
 
-  const obs = spyScreener();
-  const obsScreened = obs.payloads;
-  const obsApp = freshApp({ securityScreen: "observe", securityPosture: "auto" }, obs.screener);
+  const { screener: obsScreener, payloads: obsScreened } = spyScreener();
+  const obsApp = freshApp({ securityScreen: "observe", securityPosture: "auto" }, obsScreener);
   const obsCred = await obsApp.keychain!.save({ ownerId: "UR0", service: "obs_svc", secret: "s", envKey: "OBS_TOK" });
   await obsApp.keychain!.createGrant({
     credentialId: obsCred.id,

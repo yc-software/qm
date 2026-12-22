@@ -1220,9 +1220,8 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
   await serve(
     built,
     async (base) => {
-      const url = (path: string) => `${base}${path}`;
       const req = async (method: string, path: string, body?: unknown) => {
-        const res = await fetch(url(path), {
+        const res = await fetch(`${base}${path}`, {
           method,
           headers: { "content-type": "application/json" },
           ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
