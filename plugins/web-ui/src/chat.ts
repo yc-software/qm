@@ -30,6 +30,7 @@ import { Agent } from "@earendil-works/pi-agent-core";
 import type { Attachment } from "@earendil-works/pi-web-ui";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { SlackOutbox } from "./slack-outbox";
+import { reconnectSlackLink } from "./slack-reply";
 import { appTag, openInSurface, reactionChips, slackTitle, slackWireBubble } from "./slack-thread-view";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { UserMessageWithAttachments } from "@earendil-works/pi-web-ui";
@@ -2257,17 +2258,7 @@ export function createChatSurface(
             <button class="btn compact" type="button" @click=${() => void retryFailedSend(message, index)}>
               ${icon(RefreshCw, 12)} Retry
             </button>
-            ${
-              (message as { reconnectSlack?: boolean }).reconnectSlack
-                ? html`<a
-                    class="btn compact"
-                    href=${withBase("/settings/connections?connect=slack")}
-                    target="_blank"
-                    rel="noopener"
-                    >Reconnect Slack</a
-                  >`
-                : nothing
-            }
+            ${reconnectSlackLink(message)}
             ${
               readOnly.editableSlackMessage(message)
                 ? html`<button class="btn compact" type="button" @click=${() => readOnly.editSlackMessage(message)}>

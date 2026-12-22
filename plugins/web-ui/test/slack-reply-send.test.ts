@@ -27,7 +27,7 @@ test("Slack replies use the normal composer, show at once, and keep a rejected s
         if (!recorded) return Response.json({ error: "transcript_unavailable", ts: "1.3" }, { status: 502 });
         if (messages.length === 1)
           return Response.json(
-            { error: "slack_files_scope", message: "Reconnect Slack to attach files." },
+            { error: "slack_files_scope", message: "Reconnect Slack to attach files.", reconnect: true },
             { status: 409 },
           );
         return succeed
