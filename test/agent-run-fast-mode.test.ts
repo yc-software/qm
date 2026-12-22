@@ -531,19 +531,20 @@ test("a Claude turn is priced at the speed the provider served, whatever speed w
   }
 });
 
-test("a stop_reason refusal retries on the admin-configured fallback runtime", async () => {
-  const { payloads } = await runTurn(
-    "refusal-configured-fallback",
-    "claude-sonnet-5",
-    false,
-    (_payload, index) =>
-      index === 0 ? anthropicReply("", ANTHROPIC_WIRE_USAGE, "refusal") : responsesReply("recovered", ASTRA_WIRE_USAGE),
-    false,
-    { resolveFallbackRuntime: () => ({ modelId: "gpt-6-sol", effortLevel: "low" }) },
-  );
-  assert.equal(payloads.length, 2);
-  assert.equal(payloads[1]?.model, "gpt-6-sol");
-  assert.equal((payloads[1]?.reasoning as { effort?: string } | undefined)?.effort, "low");
+test("refusals and streamed internal errors recover on the configured fallback runtime", async () => {
+  const fallback = { resolveFallbackRuntime: () => ({ modelId: "gpt-6-sol", effortLevel: "low" as const }) };
+  const error = { type: "internal_server_error", message: "Timeout on reading data from socket" };
+  const refusal = anthropicReply("", ANTHROPIC_WIRE_USAGE, "refusal");
+  for (const first of [refusal, sse([{ type: "error", error }])]) {
+    const respond = (payload: Record<string, unknown>) =>
+      payload.model === "gpt-6-sol" ? responsesReply("recovered", ASTRA_WIRE_USAGE) : first.clone();
+    const { payloads } = await runTurn("configured-fallback", "claude-sonnet-5", false, respond, false, fallback);
+    assert.deepEqual(
+      payloads.map((p) => p.model),
+      [...Array(first === refusal ? 1 : 4).fill("claude-sonnet-5"), "gpt-6-sol"],
+    );
+    assert.equal((payloads.at(-1)?.reasoning as { effort?: string } | undefined)?.effort, "low");
+  }
 });
 
 test("an in-stream overload falls back to the configured runtime and stays retryable when that fails too", async () => {
