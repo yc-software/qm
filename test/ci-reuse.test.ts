@@ -413,6 +413,7 @@ test("all quality jobs keep successful names and missing proof or selection runs
   assert.deepEqual([gate({}).status, gate({ TESTS: "skipped", SHARDS: "0" }).status], [0, 0]);
   for (const over of [{ SELECT: "failure" }, { TYPECHECK: "failure" }, { TESTS: "failure" }, { TESTS: "skipped" }])
     assert.notEqual(gate(over).status, 0, JSON.stringify(over));
+  assert.notEqual(gate({ AUDIT: "failure" }).status, 0);
   for (const AUDIT of ["failure", "skipped", "cancelled", ""])
     assert.notEqual(gate({ AUDIT, TESTS: "skipped", SHARDS: "0" }).status, 0, AUDIT);
   const names = ["Core tests (${{ matrix.shard }}/${{ needs.select.outputs.shard-count }})"];
