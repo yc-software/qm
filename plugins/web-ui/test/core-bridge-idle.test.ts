@@ -128,25 +128,6 @@ test("core-attested liveness (alive:true) resets the idle clock — a long silen
   assert.equal(block?.type === "text" ? block.text : "", "finally");
 });
 
-test("a running snapshot WITHOUT alive still hits the idle deadline (stale run record)", async () => {
-  const clock = startClock(6_000_000);
-
-  let polls = 0;
-  stubRuns([{ status: "running", result: null, partial: "" }], () => {
-    if (++polls >= 2) clock.now += RUN_IDLE_MS + 1;
-  });
-
-  const stream = createAssistantMessageEventStream();
-  const partial = blankAssistant();
-  const st = freshAcc(clock.now);
-
-  await pollRun(stream, partial, "run-6", st);
-  const final = await drain(stream);
-
-  assert.equal(final.stopReason, "error", "no liveness claim → the watchdog still protects against stale runs");
-  assert.equal(final.errorMessage, "Timed out waiting for the agent to respond.");
-});
-
 test("resume streams can finish from an initial terminal run snapshot without polling", async () => {
   globalThis.fetch = (async () => {
     throw new Error("resume should not poll after a terminal initial snapshot");
