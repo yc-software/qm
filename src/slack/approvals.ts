@@ -6,8 +6,8 @@ import { createKeyedQueue } from "../util/async.ts";
 import { personalSettingsUrl } from "../util/admin-links.ts";
 import { repliesOffSlack, turnFailureText } from "../surfaces/turn-flow.ts";
 import type { PendingApproval, TurnResult, WornPersona } from "../types.ts";
-import { slackSectionBlocks } from "./mrkdwn.ts";
-import { SLACK_TEXT_LIMIT } from "./delivery.ts";
+import { escapeSlackText, slackSectionBlocks } from "./mrkdwn.ts";
+import { SLACK_MESSAGE_MAX_BLOCKS, SLACK_TEXT_LIMIT } from "./delivery.ts";
 import { safeClip } from "./safe-cut.ts";
 import {
   approvalDecisionMessage,
@@ -32,6 +32,7 @@ import {
   storedApprovalCalls,
 } from "./approval-cards.ts";
 import {
+  approvalFields,
   APPROVAL_ACTION_IDS,
   APPROVAL_REQUESTER_ONLY,
   APPROVAL_REVIEW_ACTION_IDS,
@@ -359,28 +360,35 @@ export function createApprovals(deps: {
       await updateSlackMessage(client, ctx.approvalChannel, messageTs, card.text, blocks);
       drawn = card.text;
     };
-    const held = async (): Promise<PendingApproval[] | null> => {
+    const held = async (retained: PendingApproval[] = []): Promise<PendingApproval[] | null> => {
       const now = await fetchStoredApproval(cardId);
       if (now.state === "gone") return null;
-      if (now.state === "unavailable") return displayed;
+      if (now.state === "unavailable") {
+        const byId = new Map(retained.map((call) => [call.requestId, call]));
+        return displayed.map((call) => byId.get(call.requestId) ?? call);
+      }
       return storedApprovalCalls({ ...now.stored, requestId: cardId });
     };
-    const reopen = async (
-      text: string,
-      lead: string,
-      left: PendingApproval[],
-      modes?: PendingApproval["grantModes"],
-    ): Promise<boolean> => {
-      const calls = modes ? left.map((call) => ({ ...call, grantModes: modes })) : left;
+    const reopen = async (text: string, lead: string, calls: PendingApproval[]): Promise<boolean> => {
       const card = approvalMessage(calls, cardId);
+      const notice = slackSectionBlocks(escapeSlackText(lead));
+      const room = SLACK_MESSAGE_MAX_BLOCKS - withOrigin(card.blocks, messageBlocks).length;
       const shownAgain = await draw({
-        text: withApprovalNotice(card.text, text),
-        blocks: [...slackSectionBlocks(lead), ...card.blocks],
+        text: withApprovalNotice(card.text, escapeSlackText(text)),
+        blocks: [...notice.splice(0, room), ...card.blocks],
       })
         .then(() => true)
         .catch(swallowAs("slack: update approval message", false));
-      pendingSlackApprovals.remember(cardId, { ...ctx, ...(modes ? { grantModes: modes } : {}) });
+      const leader = calls.find((call) => call.requestId === cardId);
+      pendingSlackApprovals.remember(cardId, { ...ctx, ...(leader ? approvalFields(leader) : {}) });
       reopened = true;
+      if (notice.length) {
+        for (const batch of batchPostMessageArgs({ channel, blocks: notice })) {
+          await client.chat
+            .postEphemeral({ ...batch, user: clickerId })
+            .catch(swallowAs("slack: continue approval notice", undefined));
+        }
+      }
       return shownAgain;
     };
     await draw(approvalDecisionMessage(displayed, { ...decided, state: "pending" })).catch(
@@ -401,16 +409,12 @@ export function createApprovals(deps: {
       accepted = true;
 
       if (result.status === "pending_approval") {
-        const retained = result.pendingApprovals?.find((item) => requestIds.includes(item.requestId));
-        const left = retained && !also.length ? displayed : await held();
+        const retained = result.pendingApprovals ?? [];
+        const left =
+          !also.length && retained.length === 1 && retained[0]?.requestId === first ? retained : await held(retained);
         if (left) {
           const note = result.reason ?? AWAITING_APPROVAL;
-          await reopen(
-            `${note} This approval stays pending; try again once the conversation is unblocked.`,
-            note,
-            left,
-            retained?.grantModes,
-          );
+          await reopen(note, note, left);
           return;
         }
       }

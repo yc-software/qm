@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { freshApp, internalActor, dm, channel } from "./support/orchestrator-app.ts";
 import { mockHeldTurns } from "./support/mock-agent.ts";
 import { createSlackCoreClient, type SlackCoreClientDeps } from "../src/api/slack-core-client.ts";
-import { approvalMessage } from "../src/slack/approval-cards.ts";
+import { approvalMessage, storedApprovalCalls } from "../src/slack/approval-cards.ts";
 import { approvalCardId } from "../src/core/approval-id.ts";
 import {
   BOT_REQUESTER_APPROVAL_NOTE,
@@ -419,6 +419,25 @@ test("a grant mode disabled after an approval was issued is filtered from the re
   );
   assert.equal(refused.status, "pending_approval");
   assert.deepEqual(refused.pendingApprovals?.[0]?.grantModes, { session: false, always: true });
+  const core = createSlackCoreClient({ app } as unknown as SlackCoreClientDeps);
+  const recovered = await core.getApproval(pending.requestId);
+  assert.deepEqual(recovered?.grantModes, refused.pendingApprovals![0]!.grantModes);
+  assert.deepEqual(approvalMessage(storedApprovalCalls(recovered!)), approvalMessage(refused.pendingApprovals!));
+  await config.setApprovalGrantModes(org, { session: true, always: false });
+  const narrower = await app.turn(
+    dm("!run git push --force origin main", {
+      approval: { requestId: pending.requestId, approved: true, scope: "always" },
+    }),
+  );
+  const retry = await core.getApproval(pending.requestId);
+  assert.deepEqual(retry?.grantModes, { session: false, always: false });
+  assert.deepEqual(approvalMessage(storedApprovalCalls(retry!)), approvalMessage(narrower.pendingApprovals!));
+  const once = await app.turn(
+    dm("!run git push --force origin main", {
+      approval: { requestId: pending.requestId, approved: true, scope: "once" },
+    }),
+  );
+  assert.equal(once.status, "ok");
 });
 
 test("disabling a grant mode suspends existing grants until it is re-enabled", async () => {
@@ -508,17 +527,72 @@ test("Slack posts one card for a turn's sends and replays only the displayed cal
   assert.equal((await deliveries.pending("principal")).length, 1);
 });
 
-test("a tool proposal changed by JSONB storage stays marked incomplete after recovery", async () => {
+test("only disclosed siblings share a one-time Slack decision", async () => {
+  const { app, deliveries, sessions } = freshApp();
+  const request = dm("!batch ada --token=masked-value ben --token=other-value", {
+    surface: "slack",
+    origin: { kind: "human" },
+  });
+  const first = await app.turn(request);
+  const [a, hidden, b] = first.pendingApprovals!;
+  assert.equal(hidden?.incompleteInput, "secret_pattern");
+  assert.equal((await deliveries.pending("principal")).length, 2);
+  const core = createSlackCoreClient({ app } as unknown as SlackCoreClientDeps);
+  const denied = (await core.getApproval(hidden!.requestId))!.batch!;
+  assert.equal(denied.length, 2);
+  assert.doesNotMatch(JSON.stringify(approvalMessage(denied)), /hilo_allow/);
+  const batch = (await core.getApproval(b!.requestId))!.batch!;
+  assert.deepEqual(
+    batch.map((p) => p.requestId),
+    [a!.requestId, b!.requestId],
+  );
+  const card = JSON.stringify(approvalMessage(batch));
+  assert.match(card, /hilo_allow_once/);
+  assert.doesNotMatch(card, /hilo_allow_always|hilo_allow_session/);
+  await app.turn({ ...request, approval: { requestId: a!.requestId, approved: true, also: [b!.requestId] } });
+  assert.ok(await app.getApproval(hidden!.requestId));
+  const sent = (await sessions.getItems(first.sessionId!)).filter((item) => item.kind === "ToolResult");
+  assert.deepEqual(
+    sent.map((item) => item.text),
+    ["ada", "ben"].map((to) => `sent ${JSON.stringify({ to })}`),
+  );
+});
+
+test("a tool proposal changed by JSONB storage remains decline-only after Slack recovery", async () => {
   const { app } = freshApp();
   const first = await app.turn(dm(`!declared ${JSON.stringify({ to: "a\u0000b" })}`, { surface: "slack" }));
   const initial = first.pendingApprovals![0]!;
   const core = createSlackCoreClient({ app } as unknown as SlackCoreClientDeps);
   const stored = await core.getApproval(initial.requestId);
   assert.equal(stored?.call?.input.to, "ab");
-  for (const call of [initial, stored!]) {
+  for (const call of [initial, ...storedApprovalCalls({ ...stored!, requestId: initial.requestId })]) {
     assert.equal(call.incompleteInput, "serialization");
     assert.equal(call.call?.complete, undefined);
+    assert.doesNotMatch(JSON.stringify(approvalMessage([call])), /hilo_allow/);
   }
+});
+
+test("a disabled batch grant returns the current card for every retained request in order", async (t) => {
+  const { app, config, approvals } = freshApp();
+  const request = dm("!batch ada ben cy", { surface: "slack", origin: { kind: "human" } });
+  const first = await app.turn(request);
+  const [requestId, ...also] = first.pendingApprovals!.map((p) => p.requestId);
+  await config.setApprovalGrantModes(scopeId("org", "default-org"), { session: true, always: false });
+  const mutations = t.mock.method(approvals, "mutateMany");
+  const click = () =>
+    app.turn({
+      ...request,
+      approval: { requestId: requestId!, approved: true, scope: "always", also },
+    });
+  const retry = await click();
+  assert.deepEqual(
+    retry.pendingApprovals?.map((p) => [p.requestId, p.grantModes?.always]),
+    [requestId, ...also].map((id) => [id, false]),
+  );
+  assert.equal((await mutations.mock.calls.at(-1)!.result)!.length, 3);
+  await config.setApprovalGrantModes(scopeId("org", "default-org"), { session: true, always: true });
+  assert.deepEqual((await click()).pendingApprovals, retry.pendingApprovals);
+  assert.deepEqual(await mutations.mock.calls.at(-1)!.result, []);
 });
 
 test("an undeliverable Slack batch declines every held call without posting replacement cards", async () => {

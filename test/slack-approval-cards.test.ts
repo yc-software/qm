@@ -14,7 +14,13 @@ import {
   recoveredApprovalContext,
   createApprovalRegistry,
 } from "../src/slack/lib.ts";
-import { approvalAskedIn, approvalOriginBlock, approvalReviewView, withOrigin } from "../src/slack/approval-cards.ts";
+import {
+  approvalAskedIn,
+  approvalOriginBlock,
+  approvalReviewView,
+  slackApprovalBatches,
+  withOrigin,
+} from "../src/slack/approval-cards.ts";
 import { approvalCardValue, parseApprovalCardValue } from "../src/surfaces/approval-cards.ts";
 
 const buttons = (msg: { blocks: Array<Record<string, any>> }): any[] => msg.blocks.at(-1)!.elements;
@@ -81,6 +87,21 @@ test("a card offers Allow, Always allow with no dialog, and Decline, and says wh
     { grantCaution: "Only this one is risky." },
   ])
     assert.deepEqual(offered(card, { ...other, ...narrower }), ["hilo_allow_once", "hilo_deny"]);
+});
+
+test("Slack groups by escaped decision size and leaves individually oversized calls read-only", () => {
+  const call = (requestId: string, value: string) => ({
+    requestId,
+    command: "send",
+    reason: "review",
+    call: { tool: "send", input: { value }, complete: true as const },
+  });
+  const a = call("a", "&".repeat(4100));
+  const b = call("b", "&".repeat(4100));
+  const c = call("c", "&".repeat(8100));
+  assert.deepEqual(slackApprovalBatches([a, b, c]), [["a"], ["b"], ["c"]]);
+  for (const p of [a, b]) assert.equal(buttons(approvalMessage([p]))[0].action_id, "hilo_allow_once");
+  assert.doesNotMatch(JSON.stringify(approvalMessage([c])), /hilo_allow/);
 });
 
 test("operation and Always scope take precedence over the optional purpose", () => {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createApprovalStore as createRoutedApprovalStore } from "../src/surfaces/approval-store.ts";
-import { slackApprovalCardRoute } from "../src/slack/approval-cards.ts";
+import { planSlackApprovalCards, slackApprovalCardRoute } from "../src/slack/approval-cards.ts";
 import { genericChatApprovalCardRoute } from "../src/surfaces/generic-chat/approvals.ts";
 import { GENERIC_CHAT } from "../src/surfaces/generic-chat/protocol.ts";
 import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
@@ -12,11 +12,12 @@ import { personalScope } from "../src/types.ts";
 import { withoutClient } from "./support/turn-extra.ts";
 import { expireStaleApprovals, expiredApprovalNote } from "../src/core/approval-requester.ts";
 import { ambientTenant } from "../src/tenants/context.ts";
+import { approvalView } from "../src/core/orchestrator/approvals.ts";
 
 type StoreArgs = Parameters<typeof createRoutedApprovalStore>;
 const noSessions: StoreArgs[3] = { get: async () => null, updateParticipantView: async () => {} };
 const createApprovalStore = (backing: StoreArgs[0], deliveries: StoreArgs[1]) =>
-  createRoutedApprovalStore(backing, deliveries, { slack: slackApprovalCardRoute }, noSessions);
+  createRoutedApprovalStore(backing, deliveries, { slack: slackApprovalCardRoute }, noSessions, planSlackApprovalCards);
 
 function record(threadRef: string, createdAt = 1): PendingApprovalRecord {
   return {
@@ -57,7 +58,7 @@ for (const threadRef of ["dm:D1", "agent:main:subagent:child"]) {
 test("persisted approvals recover after enqueue failure and restart without failing the turn", async () => {
   const backing = testMap<PendingApprovalRecord>();
   const failed = createApprovalStore(backing, {
-    enqueue: async () => {
+    enqueueMany: async () => {
       throw new Error("delivery unavailable");
     },
   });
@@ -157,6 +158,7 @@ test("automation approvals route through the fallback route and generic-chat des
     deliveries,
     { slack: slackApprovalCardRoute },
     noSessions,
+    planSlackApprovalCards,
     (req) => genericChatApprovalCardRoute({ surface: GENERIC_CHAT }, req) ?? slackApprovalCardRoute(req),
   );
   const auto = {
@@ -193,17 +195,28 @@ test("calls filed under one card share its delivery wherever the card goes to a 
       deliveries,
       { slack: slackApprovalCardRoute },
       noSessions,
+      planSlackApprovalCards,
       (req) => genericChatApprovalCardRoute({ surface: GENERIC_CHAT }, req) ?? slackApprovalCardRoute(req),
     );
     const held = { ...record("dm:D1"), kind: "approval" as const, request };
-    await store.putTurn(
-      new Map([
-        ["b1", { ...held, request: first, cardBatch: { leader: "b2" } }],
-        ["b2", { ...held, cardBatch: { leader: "b2", members: ["b1", "b2"] } }],
-      ]),
-    );
+    const records = new Map<string, PendingApprovalRecord>([
+      ["b1", { ...held, request: first, cardBatch: { leader: "b2" } }],
+      ["b2", { ...held, cardBatch: { leader: "b2", members: ["b1", "b2"] } }],
+    ]);
+    await store.putTurn(records, new Map(Array.from(records, ([id, row]) => [id, approvalView(id, row)])));
     const posted = [...(await deliveries.pending("principal")), ...(await deliveries.pending(GENERIC_CHAT))];
     const shared = (await Promise.all(["b1", "b2"].map((id) => store.get(id)))).some((held) => held?.cardBatch);
+    if (shared) {
+      const sibling = (await store.take("b1"))!;
+      await store.put("b1", sibling);
+      assert.equal((await store.get("b1"))!.cardBatch?.leader, "b2");
+      const leader = (await store.take("b2"))!;
+      await store.put("b2", leader);
+      for (const id of ["b1", "b2"]) assert.equal((await store.get(id))!.cardBatch, undefined);
+      await store.put("b1", sibling);
+      await store.deliverPending();
+      assert.equal((await store.get("b1"))!.cardBatch, undefined);
+    }
     return [posted.map((d) => d.destination.commandApprovalId).sort(), shared];
   };
   const asked = withoutClient(record("dm:D1").request!);

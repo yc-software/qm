@@ -57,6 +57,18 @@ export function approvalButtons(p: Pick<PendingApproval, "requestId" | "grantMod
   ];
 }
 
+export function fileApprovalBatch(
+  records: ReadonlyMap<string, Pick<PendingApprovalRecord, "cardBatch">>,
+  members: string[],
+) {
+  const leader = members.at(-1)!;
+  for (const id of members) {
+    const record = records.get(id)!;
+    if (members.length === 1) delete record.cardBatch;
+    else record.cardBatch = id === leader ? { leader, members } : { leader };
+  }
+}
+
 export function approvalsShown(calls: readonly PendingApproval[]): string {
   const details = calls.map((p) => canonicalJson({ requestId: p.requestId, ...approvalFields(p) }));
   return hashId(details, 32);

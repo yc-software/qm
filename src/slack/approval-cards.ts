@@ -5,6 +5,7 @@ import {
   wornOn,
   type Destination,
   type PendingApproval,
+  type PendingApprovalRecord,
   type Session,
   type TurnRequest,
 } from "../types.ts";
@@ -24,6 +25,7 @@ import {
   type CardButton,
   approvalCardValue,
   replayableTurn,
+  fileApprovalBatch,
 } from "../surfaces/approval-cards.ts";
 import { type ToolCallView, incompleteApprovalInput, toolCallView } from "../core/approval-disclosure.ts";
 
@@ -246,6 +248,45 @@ function alwaysCovers(calls: readonly PendingApproval[]): string {
   if (!alike) return "";
   const scope = first.call || first.strictToolGrant ? `${grantCovers} with any arguments` : grantCovers;
   return `Always allow covers ${scope} in every conversation.${grantCaution ? ` ${grantCaution}` : ""}`;
+}
+
+export function slackApprovalBatches(calls: readonly PendingApproval[]): string[][] {
+  const batches: string[][] = [];
+  const incomplete: string[] = [];
+  let current: string[] = [];
+  let length = 0;
+  for (const p of calls) {
+    const call = shownCall(p);
+    if (incompleteApprovalInput(p, call.view)) {
+      incomplete.push(p.requestId);
+      continue;
+    }
+    const size = escapeSlackText(decisionDetails(call)).length;
+    if (!current.length || length + size > SLACK_TEXT_LIMIT) {
+      current = [];
+      batches.push(current);
+      length = 0;
+    }
+    current.push(p.requestId);
+    length += size + "\n\n".length;
+  }
+  if (incomplete.length) batches.push(incomplete);
+  return batches;
+}
+
+export function planSlackApprovalCards(
+  group: readonly string[],
+  records: ReadonlyMap<string, PendingApprovalRecord>,
+  views: ReadonlyMap<string, PendingApproval>,
+) {
+  const batches = slackApprovalBatches(group.map((key) => views.get(key)!));
+  if (batches.length < 2) return;
+  for (const key of group) {
+    const record = records.get(key)!;
+    record.grantModes = { session: false, always: false };
+    views.get(key)!.grantModes = record.grantModes;
+  }
+  for (const members of batches) fileApprovalBatch(records, members);
 }
 
 export function approvalOffer(approvals: readonly PendingApproval[]) {

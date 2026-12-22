@@ -526,13 +526,46 @@ export async function applyTurnApprovals(
       !earlier?.decided.has(requestId) && !allowed.has(requestId) && !(declined && earlier?.declined.has(requestId)),
   );
   const settled: string[] = [];
-  let refusal: TurnResult | undefined;
+  let refusal: TurnResult | DisabledGrant | undefined;
+  const disabled: DisabledGrant[] = [];
   for (const requestId of undecided) {
     const outcome = await decideApproval(turn, decisions, { ...input.approval!, requestId }, { declined, allowed });
-    if (outcome) refusal ??= outcome;
-    else settled.push(requestId);
+    if (outcome) {
+      refusal ??= outcome;
+      if ("createdAt" in outcome) disabled.push(outcome);
+    } else settled.push(requestId);
   }
-  if (refusal && !settled.length && undecided.length === asked.length) return { refusal };
+  const retained = new Map<string, PendingApprovalRecord>();
+  if (disabled.length)
+    await deps.approvals.mutateMany(
+      disabled.map(({ id, createdAt }) => ({
+        id,
+        apply(current) {
+          if (!current || current.createdAt !== createdAt || approvalRefusal(current, session.id, actor.id))
+            return null;
+          const next = { ...current, ...grantModesWithin(turn.resolution.approvalGrantModes, current.grantModes) };
+          retained.set(id, next);
+          if (
+            next.grantModes?.always === current.grantModes?.always &&
+            next.grantModes?.session === current.grantModes?.session
+          )
+            return null;
+          return next;
+        },
+      })),
+    );
+  if (refusal && !settled.length && undecided.length === asked.length) {
+    if (!("createdAt" in refusal)) return { refusal };
+    if (!retained.has(refusal.id)) return { refusal: decisions.alreadyDecided(refusal.id) };
+    return {
+      refusal: {
+        status: "pending_approval",
+        sessionId: session.id,
+        reason: refusal.reason,
+        pendingApprovals: Array.from(retained, ([id, record]) => approvalView(id, record)),
+      },
+    };
+  }
   if (input.declinePendingApprovals && !input.approval) await declinePendingOnReply(turn, decisions);
   if (declined?.length) return { decisionWake: declinedApprovalWake(declined) };
   if (!approvedCalls.length && !allowed.size && undecided.length === asked.length) return {};
@@ -552,12 +585,14 @@ async function declinePendingOnReply(turn: ApprovalDecisionTurn, decisions: Appr
   }
 }
 
+type DisabledGrant = { id: string; createdAt: PendingApprovalRecord["createdAt"]; reason: string };
+
 async function decideApproval(
   turn: ApprovalDecisionTurn,
   decisions: ApprovalDecisions,
   approval: NonNullable<OrchestratorInput["approval"]>,
   told?: { declined?: string[]; allowed: Map<string, string> },
-): Promise<TurnResult | undefined> {
+): Promise<TurnResult | DisabledGrant | undefined> {
   const { deps, actor, session, writer, audit, withManagedRosterVersion } = turn;
   const declined = told?.declined;
   const { recordApprovalDecision, alreadyDecided } = decisions;
@@ -632,7 +667,7 @@ async function approveDecision(
   approval: NonNullable<OrchestratorInput["approval"]>,
   p: PendingApprovalRecord,
   allowed?: Map<string, string>,
-): Promise<TurnResult | undefined> {
+): Promise<TurnResult | DisabledGrant | undefined> {
   const { deps, input, actor, conversation, session, scopeId, resolution, writer, audit, withManagedRosterVersion } =
     turn;
   const { commandUses, standingUnits, approvedCalls, turnEvents, setReleasedToolOutput } = turn;
@@ -654,18 +689,7 @@ async function approveDecision(
       status: "refused",
       detail: JSON.stringify({ approvalOutcome: "grant_mode_disabled" }),
     });
-    return {
-      status: "pending_approval",
-      sessionId: session.id,
-      reason,
-      pendingApprovals: [
-        approvalView(approval.requestId, {
-          ...p,
-          grantModes: undefined,
-          ...grantModesWithin(resolution.approvalGrantModes, p.grantModes),
-        }),
-      ],
-    };
+    return { id: approval.requestId, createdAt: p.createdAt, reason };
   }
   if (p.screenedOutput && quarantineRelease) {
     const label = p.screenedOutput.sourceScopeId ?? scopeId;

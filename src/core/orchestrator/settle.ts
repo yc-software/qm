@@ -4,6 +4,7 @@ import type { MemoryPolicy } from "../../memory/policy.ts";
 import type { OverheardEntryPayload } from "../../agent/replay.ts";
 import type { MemoryChannelMessage, MemoryStrategy } from "../../memory/strategy.ts";
 import { resolveMentions } from "../../slack/mrkdwn.ts";
+import { fileApprovalBatch } from "../../surfaces/approval-cards.ts";
 import { isAgentReply, type Item } from "../../sessions/items.ts";
 import type { createSurfaceToolDeps, SpineState } from "../../surfaces/surface-tools.ts";
 import type { PendingApproval, PendingApprovalRecord, ScopeId, Session, TurnResult } from "../../types.ts";
@@ -222,9 +223,10 @@ export async function selectTurnResult(turn: {
     sameTool.delete(undefined);
     for (const group of sameTool.values()) {
       if (group.length < 2) continue;
-      const members = group.map(([id]) => id);
-      const leader = members.at(-1)!;
-      for (const [id, record] of group) record.cardBatch = id === leader ? { leader, members } : { leader };
+      fileApprovalBatch(
+        issued,
+        group.map(([id]) => id),
+      );
     }
     const approvals = await withManagedRosterVersion(() => issueApprovals(issued));
     finalResult = turnCompleted

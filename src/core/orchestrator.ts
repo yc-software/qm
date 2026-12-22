@@ -724,8 +724,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             ),
           );
         await supersedeEarlierApprovals(pending, records);
-        await pending.putTurn(records);
-        const approvals = [...records].map(([id, record]) => approvalView(id, record));
+        const views = new Map(Array.from(records, ([id, record]) => [id, approvalView(id, record)] as const));
+        await pending.putTurn(records, views);
+        const approvals = [...views.values()];
         reportIncompleteDisclosures(tenant, deps.errors, scopeId, approvals);
         return approvals;
       };
