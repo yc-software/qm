@@ -16,12 +16,13 @@ interface MergeQuestion extends ReviewedTarget {
   disclosure?: string;
 }
 
-type Preflights = Pick<MergeQuestion, "key" | "actorId" | "threadRef"> & {
+type QuestionSet = Pick<MergeQuestion, "key" | "actorId" | "threadRef" | "disclosure"> & {
   at: number;
+  preflight: boolean;
   targets: Record<string, Pick<ReviewedTarget, "sha" | "from">>;
 };
 
-type RecordedQuestion = MergeQuestion & { at: number; preflights?: Preflights };
+type RecordedQuestion = MergeQuestion & { at: number; set?: QuestionSet };
 
 export const mergeClaimKey = (id: string, q: Pick<MergeQuestion, "owner" | "repo" | "number">) =>
   `chat-merge:${id}:${pullRef(q)}`;
@@ -37,7 +38,7 @@ export function createMergeQuestionStore(pg: PgPool) {
       [tenant.id, question.key, jsonbStringify(question)],
     );
     if (!row) return null;
-    const saved = row.json as RecordedQuestion | Preflights;
+    const saved = row.json as RecordedQuestion | QuestionSet;
     const conflict = "the merge question is ambiguous or belongs to a different PR or person";
     if (
       "ambiguous" in saved ||
@@ -49,8 +50,9 @@ export function createMergeQuestionStore(pg: PgPool) {
     let recorded: RecordedQuestion;
     if ("targets" in saved) {
       const revision = saved.targets[pullRef(question).toLowerCase()];
-      if (!revision) return null;
-      recorded = { ...question, sha: revision.sha, from: revision.from, at: saved.at, preflights: saved };
+      if (!revision) return saved.disclosure ? conflict : null;
+      recorded = { ...question, sha: revision.sha, from: revision.from, at: saved.at, set: saved };
+      if (saved.disclosure !== undefined) recorded.disclosure = saved.disclosure;
     } else {
       if (row.same_pr !== true) {
         if (
@@ -163,7 +165,7 @@ export function createMergeQuestionStore(pg: PgPool) {
           live.id,
           live.leaseToken,
           question.key,
-          jsonbStringify(question.preflights ?? question),
+          jsonbStringify(question.set ?? question),
           question.at,
           lastUserItem.sessionId,
           lastUserItem.seq,
@@ -177,23 +179,23 @@ export function createMergeQuestionStore(pg: PgPool) {
     },
     async record(tenant: Tenant, question: MergeQuestion, questionOnly = false): Promise<boolean> {
       const at = Date.now();
-      const { key, actorId, threadRef, sha, from } = question;
+      const { key, actorId, threadRef, sha, from, disclosure } = question;
       const ref = pullRef(question).toLowerCase();
-      const record =
-        questionOnly && !question.disclosure
-          ? { key, actorId, threadRef, at, targets: { [ref]: { sha, from } } }
-          : { ...question, at };
+      const record = key.startsWith("chat-pr-question:")
+        ? { key, actorId, threadRef, at, preflight: questionOnly, disclosure, targets: { [ref]: { sha, from } } }
+        : { ...question, at };
       const [row] = await pg.forTenant(tenant).q(
         `INSERT INTO idempotency (tenant_id, id, json) VALUES ($1, $2, $3)
          ON CONFLICT (tenant_id, id) DO UPDATE SET json = CASE
-           WHEN idempotency.json ? 'targets' AND EXCLUDED.json ? 'targets'
+           WHEN idempotency.json @> '{"preflight":true}' AND NOT (idempotency.json ? 'disclosure')
              AND idempotency.json @> (EXCLUDED.json - 'at' - 'targets')
            THEN jsonb_set(EXCLUDED.json, '{targets}', (EXCLUDED.json->'targets') || (idempotency.json->'targets'))
            ELSE idempotency.json || '{"ambiguous":true}'::jsonb END
          WHERE idempotency.tenant_id = $1 AND NOT (idempotency.json ? 'ambiguous')
-           AND NOT (idempotency.json @> (EXCLUDED.json - 'at' - 'sha' - 'from'))
+           AND NOT (idempotency.json @> (EXCLUDED.json - 'at' - 'sha' - 'from' - 'targets')
+             AND (NOT (EXCLUDED.json ? 'targets') OR (idempotency.json->'targets') ? $4))
          RETURNING NOT (json ? 'ambiguous') AS valid`,
-        [tenant.id, key, jsonbStringify(record)],
+        [tenant.id, key, jsonbStringify(record), ref],
       );
       if (row) return row.valid === true;
       const existing = await matches(tenant, question, at);

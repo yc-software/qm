@@ -186,7 +186,7 @@ export async function chatMergeConsent(
         target,
       );
   if (typeof direct === "string") return askAgain(direct, source);
-  const needsTarget = !!matched?.preflights && Object.keys(matched.preflights.targets).length > 1;
+  const needsTarget = !!matched?.set && Object.keys(matched.set.targets).length > 1;
   const recorded = matched ?? direct!.recorded;
   const initial = await followUps(tenant, deps, chat, run, replied);
   if ("why" in initial) return refuse(initial.why);
