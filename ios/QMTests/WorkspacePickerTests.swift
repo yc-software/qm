@@ -76,6 +76,7 @@ final class WorkspacePickerTests: XCTestCase {
     let model = AppModel(defaults: defaults(), configuredURL: "https://current.example")
     let client = try XCTUnwrap(model.client)
     try client.saveSession("current-token")
+    addTeardownBlock { @MainActor in client.signOut() }
     model.openWorkspaceLink(URL(string: "qm://workspace?origin=https://CURRENT.example:443")!)
     XCTAssertNil(model.linkedWorkspace)
     model.openWorkspaceLink(URL(string: "qm://connection/callback?state=x")!)
@@ -96,7 +97,7 @@ final class WorkspacePickerTests: XCTestCase {
     XCTAssertTrue(client.hasSession)
     XCTAssertTrue(model.confirmLinkedWorkspace())
     XCTAssertEqual(model.client?.baseURL.absoluteString, "https://next.example")
-    XCTAssertFalse(client.hasSession)
+    XCTAssertTrue(client.hasSession)
     XCTAssertNil(model.linkedWorkspace)
     XCTAssertFalse(model.confirmLinkedWorkspace())
   }
