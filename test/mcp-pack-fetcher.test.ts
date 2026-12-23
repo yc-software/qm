@@ -40,12 +40,15 @@ function fetcherOver(servers: McpServer[], skills: McpSkill[]) {
 
 test("the MCP client lists skills and reads each SKILL.md over the skills extension", async () => {
   const listed = [skill("alpha"), skill("beta")];
+  let reads = 0;
+  let emptyPages = 0;
   const http = createServer(async (req, res) => {
     if (req.method !== "POST") return void res.writeHead(405).end();
     let raw = "";
     for await (const chunk of req) raw += chunk;
     const message = JSON.parse(raw) as { id?: number; method: string; params?: { cursor?: string; uri?: string } };
     if (message.id === undefined) return void res.writeHead(202).end();
+    if (message.method === "resources/read") reads++;
     const page = message.params?.cursor ? listed.slice(1) : listed.slice(0, 1);
     const results: Record<string, unknown> = {
       initialize: {
@@ -65,6 +68,8 @@ test("the MCP client lists skills and reads each SKILL.md over the skills extens
         contents: [{ uri: message.params?.uri, text: listed.find((s) => s.uri === message.params?.uri)?.text }],
       },
     };
+    if (message.method === "skills/list" && emptyPages > 0)
+      results[message.method] = { skills: [], nextCursor: String(emptyPages--) };
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: results[message.method] }));
   });
@@ -77,13 +82,40 @@ test("the MCP client lists skills and reads each SKILL.md over the skills extens
       auth: { mode: "none" },
       fetch: (url, init) => fetch(url, init),
     });
-    assert.deepEqual(await client.readSkills({ maxFiles: 5000, maxTotalBytes: 1 << 20 }), listed);
+    const limits = { maxFiles: 2, maxTotalBytes: listed[0]!.size + listed[1]!.size };
+    assert.deepEqual(await client.readSkills(limits), listed);
     await assert.rejects(client.listSkills({ maxFiles: 1, maxTotalBytes: 1 << 20 }), (e: Error) =>
       String((e.cause as Error).message).includes("more than 1 skills"),
     );
+    for (const size of [-1, 0.5]) {
+      listed[1]!.size = size;
+      await assert.rejects(client.readSkills(limits));
+    }
+    assert.equal(reads, 2);
+    listed[1]!.size = 0;
+    await assert.rejects(client.readSkills({ ...limits, maxTotalBytes: limits.maxTotalBytes - 1 }), (e: Error) =>
+      String(e.cause).includes("exceeded"),
+    );
+    emptyPages = 6;
+    await assert.rejects(client.listSkills(limits), (e: Error) => String(e.cause).includes("too many pages"));
+    assert.equal(emptyPages, 3);
   } finally {
     http.close();
   }
+});
+
+test("a skill session deadline also bounds connection setup", async (t) => {
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+  const client = createMcpClient({
+    url: pack.url,
+    auth: { mode: "none" },
+    fetch: async () => {
+      deadline.abort(new Error("deadline reached"));
+      throw new Error("connection stalled");
+    },
+  });
+  await assert.rejects(client.readSkills({ maxFiles: 1, maxTotalBytes: 100 }), /deadline reached/);
 });
 
 test("an MCP pack's version follows the listed digests, and its files are each verified SKILL.md", async () => {

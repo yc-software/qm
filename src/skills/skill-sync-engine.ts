@@ -1,9 +1,9 @@
-import type { SkillPack, SkillPackStore } from "./skill-pack-store.ts";
+import { failedImport, type SkillPack, type SkillPackStore } from "./skill-pack-store.ts";
 import type { SkillPackFetcher } from "./pack-fetcher.ts";
 import type { LeaderLease } from "../persistence/leader-lease.ts";
 import { createSweeper } from "../util/sweeper.ts";
 import { claimThenBind } from "../tenants/claim.ts";
-import { errMessage, reportFailureAs } from "../util/errors.ts";
+import { errMessage, errText, reportFailureAs } from "../util/errors.ts";
 
 const TICK_LEASE_KEY = "skills:sync:tick";
 const DEFAULT_INTERVAL_MS = 300_000;
@@ -26,7 +26,17 @@ export function createSkillSyncEngine(deps: SkillSyncDeps): SkillSyncEngine {
 
   async function syncOne(pack: SkillPack): Promise<void> {
     if (pack.syncMode === "tracked") {
-      const head = await deps.fetcher.resolveRef(pack);
+      const head = await deps.fetcher.resolveRef(pack).catch(async (error: unknown) => {
+        if (pack.kind === "mcp") {
+          const failure = failedImport(pack, errText(error));
+          const last = pack.lastImport;
+          if (last?.status !== "error" || last.commit !== failure.commit || last.error !== failure.error)
+            await deps.packs
+              .recordImport(pack.id, failure)
+              .catch(reportFailureAs("skill-sync: record listing failure", undefined));
+        }
+        throw error;
+      });
       if (pack.lastImport?.status === "ok" && head === pack.lastImport.commit) return;
       await deps.reconcile(pack.id);
     } else {

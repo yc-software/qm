@@ -93,7 +93,9 @@ test("pinned pack: clears a stale updateAvailable when HEAD == pinned commit", a
 
 test("one failing pack never aborts the tick", async () => {
   const packs = createSkillPackStore({ backing: testMap() });
-  const bad = await packs.create(base);
+  const pinned = await packs.create({ ...base, kind: "mcp", syncMode: "pinned" });
+  await packs.recordImport(pinned.id, { at: 0, commit: "c1", status: "ok" });
+  const bad = await packs.create({ ...base, kind: "mcp" });
   await packs.recordImport(bad.id, { at: 0, commit: "c1", status: "ok" });
   const good = await packs.create(base);
   await packs.recordImport(good.id, { at: 0, commit: "c1", status: "ok" });
@@ -105,5 +107,10 @@ test("one failing pack never aborts the tick", async () => {
     reconcile: async (id) => void calls.push(id),
   });
   await engine.tick();
+  assert.equal((await packs.get(pinned.id))?.lastImport?.status, "ok");
+  const failure = (await packs.get(bad.id))?.lastImport;
+  assert.equal(failure?.status, "error");
   assert.deepEqual(calls, [good.id], "the healthy pack is still reconciled despite the failing one");
+  await engine.tick();
+  assert.deepEqual((await packs.get(bad.id))?.lastImport, failure);
 });
