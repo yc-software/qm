@@ -114,7 +114,7 @@
     "modal": "^0.10.1",
     "nodemailer": "^10.2.1",
     "officeparser": "^8.0.0",
-    "openai": "^7.71.0",
+    "openai": "^7.74.1",
     "pg": "8.23.1",
     "pg-boss": "^12.26.1",
     "pg-connection-string": "2.14.0",
