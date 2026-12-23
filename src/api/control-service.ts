@@ -576,29 +576,9 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           capability.actorId,
         );
         if (!r.ok) {
-          let code:
-            | "bad_request"
-            | "recipient_not_found"
-            | "ambiguous_recipient"
-            | "channel_not_found"
-            | "ambiguous_channel"
-            | "group_not_found"
-            | "not_a_member"
-            | "identity_unverified" = "bad_request";
-          const RESOLVER_CODES = new Set(["recipient_not_found", "ambiguous_recipient", "group_not_found"]);
-          if (RESOLVER_CODES.has(r.error)) {
-            code = r.error as typeof code;
-          } else if (r.status === 404) {
-            if (req.recipient !== undefined) code = "recipient_not_found";
-            else code = wantsGroup ? "group_not_found" : "channel_not_found";
-          } else if (r.status === 409) {
-            code = req.recipient !== undefined ? "ambiguous_recipient" : "ambiguous_channel";
-          } else if (r.status === 403) {
-            code = r.error === "identity_unverified" ? "identity_unverified" : "not_a_member";
-          }
           return {
             ok: false,
-            code,
+            code: r.error === "group_too_large" || r.error === "group_open_failed" ? "bad_request" : r.error,
             message:
               r.error === "not_a_member" && req.channel !== undefined
                 ? "I can only schedule posts to a private channel you're in"
