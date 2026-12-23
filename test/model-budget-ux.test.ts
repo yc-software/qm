@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { handleModelBudgetCap } from "../src/core/orchestrator/model-budget.ts";
 import { MODEL_BUDGET_TEXT, ProviderTurnError } from "../src/core/turn-error.ts";
-import { fallbackFailed } from "../src/agent/turn-fallback.ts";
+import { failedOnRoute, fallbackFailed } from "../src/agent/turn-fallback.ts";
 import type { ModelRoute } from "../src/model/model-route.ts";
 import type { Surface } from "../src/surfaces/contract.ts";
 import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
@@ -154,6 +154,12 @@ test("a rejected shared account is attributed to the founder who shared it, who 
     const capThenShared = fallbackFailed(OVER_BUDGET, gateway, shared, keyRejected);
     assert.equal(capThenShared.ownKeyFailure?.sharedBy, "founder@example.com", "a cap hit falling back to a share");
     const sharedRejection = fallbackFailed(keyRejected, shared, shared, keyRejected);
+    assert.equal(
+      failedOnRoute(onFallback, shared).sharedBy,
+      undefined,
+      "a fallback provider's failure keeps its own blame",
+    );
+    assert.equal(failedOnRoute(keyRejected, shared).sharedBy, "founder@example.com");
     assert.equal(await refusal(sharedRejection, false), undefined, "personal-account turns are never blamed");
     assert.equal(
       await refusal(sharedRejection),

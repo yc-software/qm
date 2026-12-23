@@ -64,9 +64,12 @@ export function routeFailed(failure: ProviderTurnError, route: ModelRoute): Prov
 }
 
 export function failedOnRoute(failure: ProviderTurnError, route: ModelRoute): ProviderTurnError {
-  return failure.sharedBy || !route.sharedBy
-    ? failure
-    : new ProviderTurnError(failure.message, onRoute(failure, route));
+  const onShare =
+    route.sharedBy &&
+    !failure.sharedBy &&
+    credentialProvider(failure.provider ?? String(route.model.provider)) ===
+      credentialProvider(String(route.model.provider));
+  return onShare ? new ProviderTurnError(failure.message, onRoute(failure, route)) : failure;
 }
 
 function onRoute(failure: ProviderTurnError, route: ModelRoute) {
