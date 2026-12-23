@@ -380,6 +380,82 @@ test("removing a connection, a saved login or a persona needs a person's authori
   }
 });
 
+test("persona credential cards cover the audience at approval and replay", async () => {
+  const { built, signOff, base, close } = await start();
+  try {
+    const actorId = "U1";
+    const run = { actorId, ...liveRunClaims(actorId), sessionId: "persona-consent" };
+    const cap = await mintCapabilityToken(
+      {
+        ...run,
+        scopeId: personalScope(actorId),
+        audienceScopeId: personalScope(actorId),
+        exp: Date.now() + CAPABILITY_TTL_MS,
+      },
+      SECRET,
+    );
+    const personas = built.app.personas!;
+    const created = await personas.create(actorId, { name: "Ops", access: [{ scopeId: "channel:C1", role: "read" }] });
+    assert.equal(created.status, "ok");
+    const id = created.value.id;
+    const cred = await built.keychain!.save({ ownerId: actorId, service: "github", secret: "test" });
+    const send = (method: string, path: string, body: object) =>
+      fetch(`${base}/v1/personas/${id}/${path}`, {
+        method,
+        headers: { "content-type": "application/json", "x-agent-capability": cap },
+        body: JSON.stringify({ ...body, confirmPublicCredentialAccess: true }),
+      });
+    const card = async (response: Response) => {
+      assert.equal(response.status, 202);
+      const { card } = (await response.json()) as { card: string };
+      const record = (await built.approvals.entries()).find(([, r]) => r.approvalKey?.includes(card))![1];
+      const { method, path, ...rest } = record.call!.input;
+      assert.ok(typeof method === "string" && typeof path === "string");
+      const action = { method, path, ...rest };
+      return {
+        summary: record.summary!,
+        replay: () => sendApproved(built.inProcessApi, cap, action, signOff.approve(run, action)),
+      };
+    };
+    const expired = await built.keychain!.save({ ownerId: actorId, service: "expired", secret: "test", expiresAt: 1 });
+    assert.equal((await send("POST", "credentials", { credentialId: expired.id })).status, 410);
+    const attach = () => send("POST", "credentials", { credentialId: cred.id }).then(card);
+    const pending = await attach();
+    assert.match(pending.summary, /Anyone .*#consent.*github.*Ops/);
+    const owner = { scopeId: personalScope(actorId), role: "owner" };
+    const share = (...access: object[]) => send("PUT", "access", { access: [owner, ...access] });
+    assert.equal((await share()).status, 200);
+    assert.equal((await pending.replay()).status, 403);
+    assert.equal((await (await attach()).replay()).status, 200);
+    const other = await personas.create(actorId, { name: "Helper" });
+    assert.equal(other.status, "ok");
+    assert.equal((await send("PUT", "access", { chatBot: other.value.id, access: [owner] })).status, 400);
+    const chat = await card(await send("PUT", "access", { chatBot: other.value.id }));
+    assert.ok(chat.summary.includes(`persona:${other.value.id}`));
+    for (const scopeId of ["org:acme", "team:ops", "channel:C1", personalScope("U2")]) {
+      const grant = await card(await share({ scopeId, role: "read" }));
+      assert.ok(
+        [scopeId, "Ops", "github"].every((text) => grant.summary.includes(text)),
+        grant.summary,
+      );
+      const before = await personas.detail(actorId, id);
+      assert.equal(before.status, "ok");
+      assert.equal(before.value.access.length, 1);
+      assert.equal((await grant.replay()).status, 200);
+      const changed = await personas.detail(actorId, id);
+      assert.equal(changed.status, "ok");
+      assert.ok(changed.value.access.some((entry) => entry.scopeId === scopeId && entry.role === "read"));
+      if (scopeId === personalScope("U2")) await card(await share({ scopeId, role: "write" }));
+      assert.equal((await share()).status, 200);
+    }
+    const extra = await built.keychain!.save({ ownerId: actorId, service: "calendar", secret: "test" });
+    assert.equal((await personas.attachCredential(actorId, id, extra.id)).status, "ok");
+    assert.equal((await chat.replay()).status, 403);
+  } finally {
+    await close();
+  }
+});
+
 test("an oauth-consent token cannot drive control-plane routes (crons)", async () => {
   const srv = await start();
   try {

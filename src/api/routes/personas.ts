@@ -1,19 +1,19 @@
 import { sendJson } from "../http.ts";
-import { errMessage, swallowAs } from "../../util/errors.ts";
+import { errMessage } from "../../util/errors.ts";
 import { audit, isObj, isOrgAdmin, orgScope, requirePersonAuthority } from "./shared.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
-import { samePerson } from "../../directory/person.ts";
 import { selfReadAudience } from "../../auth/self-read-audience.ts";
 import { ownPersonaId, type PersonaResult, type PersonaView } from "../../personas/persona-service.ts";
 import { emojiImageUrl, type Icon } from "../../util/icon.ts";
-import { resolveBranding } from "../../resolution/branding.ts";
+import { approveCredentialExposure, exposureConfirmed, labelPersonaAccess } from "./persona-exposure.ts";
 import { provisionPersonaSlackChannel } from "../../personas/persona-slack-channel.ts";
 import type { Cron } from "../../triggers/types.ts";
 import { isOwnScopeBotWork } from "../../resolution/context-filter.ts";
 import { sessionVisibleTo } from "../../sessions/session-rows.ts";
 import { isSharedScope, isSystemActor, parseScopeId, scopeId, type ScopeId } from "../../types.ts";
 import { actionApproved } from "../action-approval.ts";
-import { viewerScopeLabels } from "./directory.ts";
+import { atLeast } from "../../personas/persona-schema.ts";
+import { chatAccess } from "../../personas/persona-store.ts";
 
 function requestingPrincipal(ctx: ApiCtx, from: "query" | "body"): string | null {
   const body = isObj(ctx.body) && typeof ctx.body.principalId === "string" ? ctx.body.principalId : "";
@@ -199,26 +199,6 @@ type PersonaCron = Pick<
   | "lastFireNote"
 >;
 
-async function labelPersonaAccess<T extends { scopeId: string }>(
-  ctx: ApiCtx,
-  viewer: string,
-  grants: readonly T[],
-): Promise<Array<T & { label: string | undefined }>> {
-  const { labels, names } = await viewerScopeLabels(
-    ctx,
-    viewer,
-    grants.map((grant) => grant.scopeId),
-  );
-  return grants.map((grant) => {
-    const { kind } = parseScopeId(grant.scopeId);
-    if (kind === "channel") return { ...grant, label: labels[grant.scopeId] };
-    if (kind === "team")
-      return { ...grant, label: labels[grant.scopeId] !== grant.scopeId ? labels[grant.scopeId] : undefined };
-    if (kind === "personal") return { ...grant, label: names[grant.scopeId] };
-    return { ...grant, label: undefined };
-  });
-}
-
 async function requirePinnedScopeMembership(
   ctx: ApiCtx,
   principalId: string,
@@ -253,61 +233,6 @@ async function requirePinnedScopeMembership(
     return false;
   }
   return true;
-}
-
-async function credentialExposureWarning(
-  ctx: ApiCtx,
-  principalId: string,
-  botName: string,
-  scopes: readonly string[],
-  services: readonly string[],
-  allOwn = true,
-): Promise<string | null> {
-  let hasOrg = false;
-  const channelRefs: string[] = [];
-  for (const scope of scopes) {
-    const { kind, ref } = parseScopeId(scope);
-    if (kind === "org") hasOrg = true;
-    else if (kind === "channel" && ref) channelRefs.push(ref);
-  }
-  const publicChannels: string[] = [];
-  const externalChannels: string[] = [];
-  const unknownChannels: string[] = [];
-  if (channelRefs.length) {
-    const visible = await ctx.app
-      .directoryChannelsFor(principalId, channelRefs)
-      .catch(swallowAs("credential guard: channels", []));
-    const byId = new Map(visible.map((ch) => [ch.channelId, ch]));
-    for (const ref of channelRefs) {
-      const ch = byId.get(ref);
-      if (!ch) {
-        unknownChannels.push(`#${ref}`);
-        continue;
-      }
-      const label = `#${ch.name || ref}`;
-      if (ch.isExternal === true) externalChannels.push(label);
-      if (ch.isPrivate !== true) publicChannels.push(label);
-    }
-  }
-  if (!hasOrg && !publicChannels.length && !externalChannels.length && !unknownChannels.length) return null;
-  const branding = await resolveBranding(ctx.deps.config, orgScope(ctx.deps), ctx.deps.brandingDefault);
-  const org = branding.orgName?.trim() || "your organization";
-  const fmt = new Intl.ListFormat("en", { type: "conjunction" });
-  const uniqueServices = [...new Set(services)];
-  const ownerPrefix = allOwn ? "your" : "the attached";
-  const credPhrase = `${ownerPrefix} ${fmt.format(uniqueServices)} ${uniqueServices.length === 1 ? "credential" : "credentials"}`;
-  if (!hasOrg && !externalChannels.length && !unknownChannels.length)
-    return `Anyone in ${org} can join ${fmt.format(publicChannels)} and use ${credPhrase} through ${botName}.`;
-  const audiences: string[] = [];
-  if (hasOrg) audiences.push(`anyone in ${org}`);
-  else if (publicChannels.length) audiences.push(`anyone in ${org} who joins ${fmt.format(publicChannels)}`);
-  if (externalChannels.length) audiences.push(`people outside ${org} in ${fmt.format(externalChannels)}`);
-  if (unknownChannels.length)
-    audiences.push(
-      `members of unverified ${unknownChannels.length === 1 ? "channel" : "channels"} ${fmt.format(unknownChannels)}`,
-    );
-  const summary = fmt.format(audiences);
-  return `${summary[0]!.toUpperCase()}${summary.slice(1)} can use ${credPhrase} through ${botName}.`;
 }
 
 async function createPersona(ctx: ApiCtx): Promise<void> {
@@ -475,30 +400,21 @@ async function setPersonaAccess(ctx: ApiCtx): Promise<void> {
   const id = ctx.params.id!;
   await withPersonaAccessLock(ctx, id, async () => {
     const chatBot = typeof body.chatBot === "string" ? body.chatBot : undefined;
-    const validated = personas.validateAccess(access);
-    if (!chatBot && validated.ok) {
+    const requested = chatBot ? { ok: true as const, entries: [chatAccess(chatBot)] } : personas.validateAccess(access);
+    if (requested.ok && (!chatBot || ctx.capability)) {
       const current = await personas.detail(principalId, id);
-      if (current.status === "ok" && current.value.role === "owner") {
-        const alreadyPinned = new Set<string>(
-          current.value.access.filter((grant) => grant.pinned).map((grant) => grant.scopeId),
-        );
-        if (!(await requirePinnedScopeMembership(ctx, principalId, validated.entries, alreadyPinned))) return;
-        if (body.confirmPublicCredentialAccess !== true && current.value.credentials.length > 0) {
-          const existing = new Set<string>(current.value.access.map((grant) => grant.scopeId));
-          const addedScopes = validated.entries.map((entry) => entry.scopeId).filter((scope) => !existing.has(scope));
-          if (addedScopes.length) {
-            const allOwn = current.value.credentials.every((c) => samePerson(c.ownerId, principalId));
-            const message = await credentialExposureWarning(
-              ctx,
-              principalId,
-              current.value.name,
-              addedScopes,
-              current.value.credentials.map((c) => c.service),
-              allOwn,
-            );
-            if (message) return sendJson(ctx.res, 409, { error: "confirm_credential_exposure", message });
-          }
-        }
+      if (current.status !== "ok") return respond(ctx, current, "access");
+      const { access: existing, credentials, name, role } = current.value;
+      if (!chatBot) {
+        if (role !== "owner") return respond(ctx, { status: "forbidden" }, "access");
+        const pinned = new Set<string>(existing.filter((entry) => entry.pinned).map((entry) => entry.scopeId));
+        if (!(await requirePinnedScopeMembership(ctx, principalId, requested.entries, pinned))) return;
+      }
+      if (credentials.length && !exposureConfirmed(ctx)) {
+        const held = new Map(existing.map((entry) => [entry.scopeId, entry.role]));
+        const added = requested.entries.filter((entry) => !atLeast(held.get(entry.scopeId), entry.role));
+        if (added.length && !(await approveCredentialExposure(ctx, principalId, name, added, credentials, held)))
+          return;
       }
     }
     const result = chatBot
@@ -517,24 +433,16 @@ async function attachCredential(ctx: ApiCtx): Promise<void> {
   const body = isObj(ctx.body) ? ctx.body : {};
   const credentialId = body.credentialId;
   const id = ctx.params.id!;
-  const summary = `Lend credential ${String(credentialId)} to persona ${id}`;
-  if (!(await actionApproved(ctx, { summary }))) return;
+  if (typeof credentialId !== "string" || !credentialId)
+    return respond(ctx, { status: "invalid", message: "credentialId required" }, "credential");
   await withPersonaAccessLock(ctx, id, async () => {
-    if (body.confirmPublicCredentialAccess !== true && typeof credentialId === "string" && credentialId) {
-      const current = await personas.detail(principalId, id);
-      if (current.status === "ok" && current.value.role === "owner") {
-        const cred = await ctx.deps.keychain?.getCredential(credentialId);
-        if (cred && samePerson(cred.ownerId, principalId)) {
-          const message = await credentialExposureWarning(
-            ctx,
-            principalId,
-            current.value.name,
-            current.value.access.map((grant) => grant.scopeId),
-            [cred.service],
-          );
-          if (message) return sendJson(ctx.res, 409, { error: "confirm_credential_exposure", message });
-        }
-      }
+    if (!exposureConfirmed(ctx)) {
+      const current = await personas.credentialAudience(principalId, id);
+      if (current.status !== "ok") return respond(ctx, current, "credential");
+      const { name, access } = current.value;
+      if (!ctx.deps.keychain) return respond(ctx, { status: "invalid", message: "keychain unavailable" }, "credential");
+      const cred = await ctx.deps.keychain.grantableCredential(principalId, credentialId);
+      if (!(await approveCredentialExposure(ctx, principalId, name, access, [cred]))) return;
     }
     const result = await personas.attachCredential(principalId, id, credentialId);
     if (result.status === "ok") auditPersona(ctx, principalId, id, "persona.credential.attach", result.value.grantId);

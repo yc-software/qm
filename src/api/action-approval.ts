@@ -13,6 +13,7 @@ interface ApiAction {
   method: string;
   path: string;
   body?: unknown;
+  approvalContext?: unknown;
 }
 
 function requestAction(ctx: ApiCtx): ApiAction {
@@ -27,11 +28,15 @@ function sameAction(a: unknown, b: ApiAction): boolean {
   return canonicalJson(a ?? null) === canonicalJson(b);
 }
 
-export async function actionApproved(ctx: ApiCtx, card: { summary: string; shownBody?: unknown }): Promise<boolean> {
+export async function actionApproved(
+  ctx: ApiCtx,
+  card: { summary: string | (() => Promise<string>); shownBody?: unknown; approvalContext?: unknown },
+): Promise<boolean> {
   const claims = ctx.capability;
   if (!claims) return true;
   const { deps, res } = ctx;
   const action = requestAction(ctx);
+  if (card.approvalContext !== undefined) action.approvalContext = card.approvalContext;
   const presented = approvedReplays.get(ctx.req);
   if (presented && claims.sessionId && claims.runId && deps.sessions) {
     const items = await deps.sessions.getItems(claims.sessionId, { turnId: claims.runId });
@@ -55,7 +60,7 @@ export async function actionApproved(ctx: ApiCtx, card: { summary: string; shown
       {
         sessionId: claims.sessionId,
         command,
-        summary: card.summary,
+        summary: typeof card.summary === "string" ? card.summary : await card.summary(),
         reason: "Needs your sign-off",
         approvalKey,
         kind: "approval",
