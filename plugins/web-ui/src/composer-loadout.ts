@@ -154,12 +154,17 @@ function newestFirst(a: number[], b: number[]): number {
 
 export function groupModelsByProvider(options: readonly ModelOption[]): ModelProviderGroup[] {
   const groups = new Map<string, { source: string; rank: number; options: ModelOption[] }>();
-  const makers = Map.groupBy(options, (option) => option.source);
+  const makers = new Map(
+    [...Map.groupBy(options, (option) => option.source)].map(([source, group]) => [
+      source,
+      new Set(group.map(({ groupLabel }) => groupLabel)).size,
+    ]),
+  );
   for (const option of options) {
-    const oneMaker = makers.get(option.source)!.every(({ groupLabel }) => groupLabel === option.groupLabel);
-    const label = option.source
-      ? [option.source, ...(oneMaker ? [] : [option.groupLabel])].join(" · ")
-      : option.groupLabel;
+    const label =
+      option.source && makers.get(option.source) === 1
+        ? option.source
+        : [option.source, option.groupLabel].filter(Boolean).join(" · ");
     const group = groups.get(label);
     if (group) {
       group.options.push(option);

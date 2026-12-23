@@ -48,8 +48,11 @@ export function accountSource(owner: "Company" | "Personal", provider: string, s
   return `${owner} ${name ?? provider} key`;
 }
 
-function routeSource(billing: ModelBilling, provider: string, keys: ProviderKeys, gatewayName?: string): string {
-  if (billing === "model_gateway") return gatewayName ?? "Shared gateway";
+export function gatewaySource(gateway: Pick<ModelGatewayTransportConfig, "name"> | undefined): string {
+  return gateway?.name ?? "Shared gateway";
+}
+
+function routeSource(billing: ModelBilling, provider: string, keys: ProviderKeys): string {
   return accountSource(
     billing === "personal_account" ? "Personal" : "Company",
     provider,
@@ -169,7 +172,7 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
       keys,
       ...(gateway ? { gateway } : {}),
       billing,
-      source: routeSource(billing, String(model.provider), keys, gateway?.name),
+      source: billing === "model_gateway" ? gatewaySource(gateway) : routeSource(billing, String(model.provider), keys),
     };
   };
   const servable = (r: ModelRoute): ModelRoute | undefined =>

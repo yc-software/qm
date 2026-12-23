@@ -551,8 +551,8 @@ class ModelConnect extends LitElement {
     const active = this.isActive(id);
     const open = this.open === id;
     const armed = this.armed === id;
-    const orgName = this.status?.companySource ?? (appState.me?.companyName?.trim() || "your organization");
-    let detail = `Provided by ${orgName}`;
+    const companySource = this.status?.companySource ?? (appState.me?.companyName?.trim() || "your organization");
+    let detail = `Provided by ${companySource}`;
     if (kind === "oauth") detail = "Connected to your subscription";
     else if (kind === "apikey") detail = "Connected with your API key";
     else if (provider) detail = `${provider.plan}, or an API key`;

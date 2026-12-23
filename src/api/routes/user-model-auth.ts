@@ -5,6 +5,7 @@ import {
   startChatGPTLogin,
   startClaudeLogin,
 } from "../../model/subscription-oauth.ts";
+import { gatewaySource } from "../../model/model-route.ts";
 import { errMessage } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
 import { providerKeyRejection } from "./admin/model-providers.ts";
@@ -38,7 +39,7 @@ export async function modelAuthStatus(deps: ApiCtx["deps"], principal: string) {
     required: required ?? false,
     account: account ?? "company",
     connections: connections ?? [],
-    ...(gateway?.name ? { companySource: gateway.name } : {}),
+    ...(gateway ? { companySource: gatewaySource(gateway) } : {}),
   };
 }
 

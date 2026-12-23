@@ -1598,7 +1598,7 @@ export function buildApp(
       return routed.choice;
     },
     resolveSessionRuntime,
-    async (route) => (await modelRoutes.session(route)).source,
+    (route) => modelRoutes.session(route),
   );
 
   if (config.securityScreen === "off" || config.securityScreenClassifier !== "model") {
