@@ -2290,7 +2290,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         ): ReturnType<typeof materializeInbound> =>
           attachments?.length && !strictReadOnly
             ? materializeInbound(attachments, blobTransfer, registration, screenInboundFile(requestText))
-            : { metas: [], images: [], tooMany: [], unavailable: [], blocked: [], unsaved: [], unscreened: [] };
+            : { metas: [], images: [], issues: [], unscreened: [] };
         const takeIn = async (message: IncomingMessage, registration: ArtifactRegistration) =>
           intakeOf(await receiveInbound(message.attachments, registration, message.text), message, {
             strictReadOnly,
