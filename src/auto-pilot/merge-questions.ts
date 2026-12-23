@@ -54,7 +54,7 @@ export function createMergeQuestionStore(pg: PgPool) {
       recorded = { ...question, sha: revision.sha, from: revision.from, at: saved.at, set: saved };
       if (saved.disclosure !== undefined) recorded.disclosure = saved.disclosure;
     } else {
-      if (question.key.startsWith("chat-pr-question:") || row.same_pr !== true) return conflict;
+      if (row.same_pr !== true) return conflict;
       recorded = saved;
     }
     const { sha, at, disclosure } = recorded;
@@ -184,10 +184,10 @@ export function createMergeQuestionStore(pg: PgPool) {
            THEN jsonb_set(EXCLUDED.json, '{targets}', (EXCLUDED.json->'targets') || (idempotency.json->'targets'))
            ELSE idempotency.json || '{"ambiguous":true}'::jsonb END
          WHERE idempotency.tenant_id = $1 AND NOT (idempotency.json ? 'ambiguous')
-           AND NOT (idempotency.json @> (EXCLUDED.json - 'at' - 'sha' - 'from' - 'targets')
-             AND (NOT (EXCLUDED.json ? 'targets') OR (idempotency.json->'targets') ? $4))
+           AND NOT (idempotency.json @> ($5::jsonb - 'sha' - 'from'))
+           AND NOT (idempotency.json @> (EXCLUDED.json - 'at' - 'targets') AND (idempotency.json->'targets') ? $4)
          RETURNING NOT (json ? 'ambiguous') AS valid`,
-        [tenant.id, key, jsonbStringify(record), ref],
+        [tenant.id, key, jsonbStringify(record), ref, jsonbStringify(question)],
       );
       if (row) return row.valid === true;
       const existing = await matches(tenant, question, at);

@@ -511,6 +511,13 @@ test("a submission claim checks the transcript, queue, lease and question in the
     from: "b".repeat(40),
     sha: "a".repeat(40),
   };
+  const prior = { ...q, at: Date.now() };
+  const resumed = createMergeQuestionStore(testPgPool());
+  await testPgPool()
+    .forTenant(testTenant)
+    .q("INSERT INTO idempotency (tenant_id, id, json) VALUES ($1, $2, $3)", [testTenant.id, q.key, prior]);
+  assert.ok(await resumed.record(testTenant, q, true));
+  assert.deepEqual(await resumed.matches(testTenant, q, Date.now()), prior);
   assert.ok(await questions.record(testTenant, q));
   const { run } = await runs.enqueue({
     sessionId: threadRef,
@@ -817,7 +824,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
         }
         const statusText =
           questionRun === "stack"
-            ? "[PR 1](https://github.com/acme/repo/pull/1) and [PR 2](https://github.com/acme/repo/pull/2) are green."
+            ? "[PR 1](https://github.com/acme/repo/pull/1) and acme/repo#20 are green."
             : "acme/repo#1 is green.";
         return [
           { kind: "UserMessage", seq: 3, text: "fix the flaky test", body: {} },
@@ -966,8 +973,10 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   let selected = ["acme/repo#1", "acme/repo#2"];
   assert.equal((await run()).status, 403);
   turn++;
-  mergeQuestion = "Merge acme/repo#2?";
   selected = ["acme/repo#2"];
+  mergeQuestion = "Merge #2?";
+  assert.equal((await run(second)).status, 403);
+  mergeQuestion = "Merge acme/repo#2?";
   assert.equal((await run()).status, 403);
   selected = ["acme/repo#1"];
   assert.equal((await run(second)).status, 200);

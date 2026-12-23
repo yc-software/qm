@@ -102,7 +102,15 @@ export async function requestEvidence(
   return { recorded, save: async () => resumeAt !== undefined || questions.record(tenant, request) };
 }
 
-export function citesPull(text: string, target: MergeTarget) {
+export function identifiesPull(text: string, target: MergeTarget) {
+  const ref = pullRef(target).toLowerCase();
+  for (const [mention] of text.toLowerCase().matchAll(/(?<![\w./-])[\w.-]+\/[\w.-]+#\d+(?![\w/-])/g)) {
+    if (mention === ref) return true;
+  }
+  return citesPull(text, target);
+}
+
+function citesPull(text: string, target: MergeTarget) {
   const path = `/${target.owner}/${target.repo}/pull/${target.number}`.toLowerCase();
   let cited = false;
   marked.walkTokens(marked.lexer(text), (token) => {
