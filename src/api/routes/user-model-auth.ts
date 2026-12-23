@@ -26,17 +26,19 @@ function connectProvider(raw: unknown): ModelProvider | null {
 }
 
 export async function modelAuthStatus(deps: ApiCtx["deps"], principal: string) {
-  const [required, connections, individualModelAuth, account] = await Promise.all([
+  const [required, connections, individualModelAuth, account, gateway] = await Promise.all([
     deps.config.getIndividualModelAuthDurable(),
     deps.userModelCredentials.connections(principal),
     deps.config.getIndividualModelAuthDurable(principal),
     deps.config.getModelAccountDurable(principal),
+    deps.modelRoutes?.companyGateway(),
   ]);
   return {
     individualModelAuth: individualModelAuth ?? false,
     required: required ?? false,
     account: account ?? "company",
     connections: connections ?? [],
+    ...(gateway?.name ? { companySource: gateway.name } : {}),
   };
 }
 

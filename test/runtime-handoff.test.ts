@@ -497,3 +497,31 @@ test("retry recovery supplies an excluded request without rerunning its complete
   assert.equal(result.reply, "resumed");
   assert.equal(mainCalls, 1);
 });
+
+test("the agent is told when the inference source changes between turns, and only then", async () => {
+  const environments: (string | undefined)[] = [];
+  const adapter: Agent = {
+    ...createMockAgent(),
+    runTurn: async (input) => {
+      environments.push(input.environment);
+      return { reply: "done" };
+    },
+  };
+  const choice = { modelId: "gpt-6-astra" };
+  let source = "Shared gateway";
+  const router = withResolvedRuntime(
+    adapter,
+    () => choice,
+    async () => choice,
+    async () => source,
+  );
+  const built = buildOrchestrator(router);
+  for (const next of ["Shared gateway", "Shared gateway", "Company OpenAI key", "Company OpenAI key"]) {
+    source = next;
+    assert.equal((await built.orch.handleTurn(turn("source"))).status, "ok");
+  }
+  assert.deepEqual(
+    environments.map((text) => /was "Shared gateway", now "Company OpenAI key"/.test(text ?? "")),
+    [false, false, true, false],
+  );
+});

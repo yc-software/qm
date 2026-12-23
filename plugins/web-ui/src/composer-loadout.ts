@@ -153,19 +153,28 @@ function newestFirst(a: number[], b: number[]): number {
 }
 
 export function groupModelsByProvider(options: readonly ModelOption[]): ModelProviderGroup[] {
-  const groups = new Map<string, { rank: number; options: ModelOption[] }>();
+  const groups = new Map<string, { source: string; rank: number; options: ModelOption[] }>();
+  const makers = Map.groupBy(options, (option) => option.source);
   for (const option of options) {
-    const group = groups.get(option.groupLabel);
+    const oneMaker = makers.get(option.source)!.every(({ groupLabel }) => groupLabel === option.groupLabel);
+    const label = option.source
+      ? [option.source, ...(oneMaker ? [] : [option.groupLabel])].join(" · ")
+      : option.groupLabel;
+    const group = groups.get(label);
     if (group) {
       group.options.push(option);
       continue;
     }
     const brand = modelBrand(option.displayProvider ?? String(option.model.provider));
     const rank = BRAND_ORDER.findIndex((key) => key === brand);
-    groups.set(option.groupLabel, { rank: rank < 0 ? BRAND_ORDER.length : rank, options: [option] });
+    groups.set(label, {
+      source: option.source ?? "",
+      rank: rank < 0 ? BRAND_ORDER.length : rank,
+      options: [option],
+    });
   }
   return [...groups]
-    .sort(([a, x], [b, y]) => x.rank - y.rank || a.localeCompare(b))
+    .sort(([a, x], [b, y]) => x.source.localeCompare(y.source) || x.rank - y.rank || a.localeCompare(b))
     .map(([label, { options }]) => {
       const families = new Set<string>();
       const [latest, older] = [[], []] as [ModelOption[], ModelOption[]];

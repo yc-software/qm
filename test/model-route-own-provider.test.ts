@@ -13,6 +13,7 @@ const routes = (own: string[]) =>
   createModelRoutes({
     defaultModelId: claude,
     modelGateway: {
+      name: "Acme Labs",
       url: "http://gateway.invalid",
       apiKey: "k",
       apiKeyHeader: "x-api-key",
@@ -37,6 +38,17 @@ test("once a provider key is saved, company routes never bill the gateway and mo
       claude,
       "personal_account",
     ]);
+  }));
+
+test("each route names the gateway, key or subscription that pays for it", () =>
+  withTenant(TEST_TENANT, async () => {
+    const source = async (own: string[], personal?: Record<string, string>) =>
+      (await routes(own).route(claude, personal)).source;
+    assert.equal(await source([]), "Acme Labs");
+    assert.equal(await source(["openai"]), "Company OpenAI key");
+    assert.equal(await source([], { anthropic: "mine" }), "Personal Anthropic key");
+    assert.equal(await source([], { anthropic: "sk-ant-oat01-mine" }), "Personal Claude subscription");
+    assert.deepEqual(await routes(["anthropic"]).companySources([claude]), { [claude]: "Company Anthropic key" });
   }));
 
 test("saving a key for another provider moves the defaults that ran on the gateway", async () => {

@@ -260,7 +260,7 @@ test("a person with a ChatGPT login falls back to an OpenAI model through that l
         (e: unknown) => e,
       );
       assert.ok(error instanceof ProviderTurnError);
-      assert.match(error.message, /the fallback codex\/gpt-6-astra \(billed to the person's own account\)/);
+      assert.match(error.message, /the fallback codex\/gpt-6-astra \(billed to: Personal ChatGPT subscription\)/);
       assert.deepEqual(calls[0], { host: "api.anthropic.com", model: "claude-sonnet-5" });
       assert.ok(calls.slice(1).length > 0);
       assert.ok(calls.slice(1).every((call) => call.host === "chatgpt.com"));
@@ -288,8 +288,8 @@ test("a summary that fails everywhere names each route it tried and why", async 
       assert.ok(error instanceof ProviderTurnError);
       assert.equal(error.code, "model_budget");
       assert.equal(error.ownKeyFailure?.code, "auth");
-      assert.match(error.message, /shared model gateway.*Budget has been exceeded/s);
-      assert.match(error.message, /fallback .*organization's own provider key or subscription\).*key revoked/s);
+      assert.match(error.message, /Shared gateway.*Budget has been exceeded/s);
+      assert.match(error.message, /fallback .*Company Anthropic key\).*key revoked/s);
     },
   );
 });
@@ -330,7 +330,7 @@ test("a fallback that fails keeps the original refusal and says what happened to
       );
       assert.ok(error instanceof ProviderTurnError);
       assert.equal(error.code, "refusal");
-      assert.match(error.message, /fallback .*shared model gateway.*Budget has been exceeded/s);
+      assert.match(error.message, /fallback .*Shared gateway.*Budget has been exceeded/s);
       assert.deepEqual(
         calls.map((call) => call.host),
         ["api.anthropic.com", "gateway.example"],

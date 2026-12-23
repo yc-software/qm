@@ -15,6 +15,7 @@ type Provider = "anthropic" | "openai";
 type Source = "company" | Provider;
 
 interface Status {
+  companySource?: string;
   account: Source | "personal";
   individualModelAuth: boolean;
   required: boolean;
@@ -550,7 +551,7 @@ class ModelConnect extends LitElement {
     const active = this.isActive(id);
     const open = this.open === id;
     const armed = this.armed === id;
-    const orgName = appState.me?.companyName?.trim() || "your organization";
+    const orgName = this.status?.companySource ?? (appState.me?.companyName?.trim() || "your organization");
     let detail = `Provided by ${orgName}`;
     if (kind === "oauth") detail = "Connected to your subscription";
     else if (kind === "apikey") detail = "Connected with your API key";

@@ -226,6 +226,10 @@
   line-height: 14px;
   white-space: nowrap;
 }
+.loadout-source {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .loadout-details .loadout-bolt {
   align-self: center;
 }

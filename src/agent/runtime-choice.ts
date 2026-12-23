@@ -161,10 +161,16 @@ export async function resolveRuntimeChoice(
   return { ...normalizeRuntimeChoice({ ...inherited, ...requested }), ...settingSnapshot };
 }
 
+function sourceChangeNote(previous: string | undefined, current: string | undefined): string {
+  if (!previous || !current || previous === current) return "";
+  return `<environment>\nInference source changed since the last turn here: was "${previous}", now "${current}". This is who pays for the model. In a one-to-one conversation, mention it in a few words in your reply. With several people here it can change with whoever asked, so say it only if someone asks. The runtime tool's get lists each model's source.\n</environment>`;
+}
+
 export function withResolvedRuntime(
   agent: Agent,
   resolve: (input: AgentTurnInput, routedBy: (ruleId: string) => void) => ResolvedRuntime | Promise<ResolvedRuntime>,
   resolveSession: (route: SessionRoute) => Promise<RuntimeChoice>,
+  sourceOf?: (route: SessionRoute) => Promise<string>,
 ): Agent {
   const resolved = <I extends SessionRoute, R>(call: ((input: I) => Promise<R>) | undefined) =>
     call && (async (input: I) => call({ ...input, runtime: await resolveSession(input) }));
@@ -180,15 +186,21 @@ export function withResolvedRuntime(
         routedBy = ruleId;
       });
       const label = safeModelMetadata(choice.modelId)?.label;
+      const source = await sourceOf?.({ ...input, runtime: choice });
+      const environment = [input.environment, sourceChangeNote(input.session.runtime?.source, source)]
+        .filter(Boolean)
+        .join("\n");
       input.onRuntime?.({
         modelId: choice.modelId,
         ...(label ? { label } : {}),
         ...(routedBy ? { change: { rule: routedBy } } : {}),
         ...(settingModelId ? { settingModelId } : {}),
+        ...(source ? { source } : {}),
       });
       const judge = agent.judge;
       return agent.runTurn({
         ...input,
+        ...(environment ? { environment } : {}),
         runtime: choice,
         tools: input.runtimeControl
           ? { ...input.tools, runtime: (request, signal) => input.runtimeControl!(choice, request, signal) }

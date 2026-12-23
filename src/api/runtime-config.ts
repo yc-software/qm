@@ -5,7 +5,7 @@ import { NonRetryableTurnError } from "../core/turn-error.ts";
 import type { TurnRuntimePurpose } from "../resolution/config-store.ts";
 import { usesModelPicker } from "../core/turn-options.ts";
 import { resolveRuntimeChoice, storedChoice } from "../agent/runtime-choice.ts";
-import { resolveIndividualAuthRouting } from "../core/individual-auth-routing.ts";
+import { resolveIndividualAuthRouting, type IndividualAuthRouting } from "../core/individual-auth-routing.ts";
 import { gatewayModelCatalog } from "../model/gateway-models.ts";
 import type { AppDeps } from "./app-types.ts";
 import type { ScopeId, TurnRequest } from "../types.ts";
@@ -31,14 +31,14 @@ import {
 } from "../model/pi-models.ts";
 import { builtInModelCatalog, selectableCatalog, selectableModelCatalog } from "../model/model-catalog.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
-import { modelBilling } from "../model/model-route.ts";
+import { accountSource, modelBilling, type ModelRoutes } from "../model/model-route.ts";
 
 export type RuntimeDeps = Partial<
   Pick<
     AppDeps,
     "config" | "providerKeys" | "modelCredentials" | "modelCredentialFetch" | "refreshModels" | "userModelCredentials"
   >
-> & { baseModelDefault?: string };
+> & { baseModelDefault?: string; modelRoutes?: Pick<ModelRoutes, "companySources"> };
 
 export function runtimeFallback(ctx: { deps: RuntimeDeps }): RuntimeChoice {
   const gatewayIds = gatewayModelCatalog(true).map((model) => model.id);
@@ -89,10 +89,26 @@ export async function personalRuntimeAccess(ctx: { deps: RuntimeDeps }, actorId:
   };
 }
 
+export function withPersonalSources<T extends { modelCatalog: Record<string, object> }>(
+  snapshot: T,
+  route: (modelId: string) => IndividualAuthRouting,
+): T {
+  const modelCatalog = Object.fromEntries(
+    Object.entries(snapshot.modelCatalog).map(([id, meta]) => {
+      const routed = route(id);
+      return [
+        id,
+        routed ? { ...meta, source: accountSource("Personal", routed.provider, routed.kind === "oauth") } : meta,
+      ];
+    }),
+  );
+  return { ...snapshot, modelCatalog };
+}
+
 export async function userRuntimeConfigBody(ctx: { deps: RuntimeDeps }, scope: ScopeId, actorId: string) {
   const access = await personalRuntimeAccess(ctx, actorId);
   if (!access) return runtimeConfigBody(ctx, scope);
-  const snapshot = await runtimeConfigBody(ctx, scope, access.authorize);
+  const snapshot = withPersonalSources(await runtimeConfigBody(ctx, scope, access.authorize), access.route);
   const route = access.route(snapshot.effective.modelId);
   if (!route?.model || !snapshot.models.includes(route.model)) return snapshot;
   const { unavailableReason: _, ...available } = snapshot;
@@ -176,8 +192,13 @@ export async function runtimeConfigBody(
   }
   const billing = (id: string) =>
     modelBilling(!!managedKeys.modelIds?.has(companyModelId(id, managedKeys)), !!authorizeChoice);
+  const catalog = Object.entries(modelCatalogFor(new Set(models)));
+  const sources = authorizeChoice ? undefined : await ctx.deps.modelRoutes?.companySources(catalog.map(([id]) => id));
   const modelCatalog = Object.fromEntries(
-    Object.entries(modelCatalogFor(new Set(models))).map(([id, meta]) => [id, { ...meta, billing: billing(id) }]),
+    catalog.map(([id, meta]) => [
+      id,
+      { ...meta, billing: billing(id), ...(sources?.[id] ? { source: sources[id] } : {}) },
+    ]),
   );
   return {
     scopeId: scope,
