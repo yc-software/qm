@@ -429,6 +429,7 @@ import {
   resolveDeploymentModel,
   modelSupported,
 } from "./model/pi-models.ts";
+import { loadPersonalModelAuth } from "./core/individual-auth-routing.ts";
 import { createAdminService, parseAdminGrants } from "./admin/admin-service.ts";
 import { createPgPool } from "./persistence/pg-pool.ts";
 import { createSelfServe, provisionerSigningKey, provisionWorkspace, type SelfServe } from "./tenants/self-serve.ts";
@@ -1490,13 +1491,27 @@ export function buildApp(
       );
     return token ? { anthropic: token } : {};
   };
+  const resolveSharedModelKeys = async (): Promise<ProviderKeys> => {
+    const loaded = await Promise.all(
+      (await directModelCredentials.statuses()).map(async ({ provider, sharedBy }) => {
+        if (!sharedBy) return undefined;
+        const auth = await loadPersonalModelAuth(userModelCredentials, sharedBy, provider, undefined).catch(
+          reportFailureAs("model: shared model credential unreadable", undefined, provider),
+        );
+        if (!auth) console.error(`[model] ${provider} credential shared by ${sharedBy} yielded no token`);
+        return auth?.keys;
+      }),
+    );
+    return Object.assign({}, ...loaded);
+  };
   const resolveCompanyProviderKeys = async (): Promise<ProviderKeys> => {
-    const [claude, metered, chatgpt] = await Promise.all([
+    const [claude, metered, shared, chatgpt] = await Promise.all([
       resolveCompanyClaudeKeys(),
       resolveModelProviderKeys(),
+      resolveSharedModelKeys(),
       resolveCompanySubscriptionKeys(),
     ]);
-    return { ...claude, ...metered, ...chatgpt };
+    return { ...claude, ...metered, ...shared, ...chatgpt };
   };
   const runtimeOrgScope = scopeId("org", config.orgId);
   const orgBaseModelId = (): string | undefined =>
@@ -1516,7 +1531,10 @@ export function buildApp(
     resolveProviderKeys: resolveCompanyProviderKeys,
     ownProviders: ownModelProviders,
     ...(gatewayTransport ? { modelGateway: gatewayTransport } : {}),
-    companyModelId: (id: string) => companyModelId(id, directProviderAvailability),
+    companyModelId: (id: string, keys?: ProviderKeys) =>
+      companyModelId(id, {
+        codexOAuth: Boolean(directProviderAvailability.codexOAuth || keys?.[CODEX_SUBSCRIPTION_PROVIDER]),
+      }),
     resolveFallbackRuntime: () => configStore.getPurposeRuntime("fallback"),
   });
   const autoPilot = {
@@ -2302,6 +2320,7 @@ export function buildApp(
     defaultTurnWallClockMs: config.turnWallClockMs,
     userModelCredentials,
     ownModelProviders,
+    modelCredentials: directModelCredentials,
     brandingDefault: config.brandingDefault,
     surfaces,
     sessions,

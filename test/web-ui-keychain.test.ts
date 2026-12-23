@@ -67,6 +67,7 @@ test("a signed-in person adds, lists and removes only their own keychain entries
       "/v1/keychain/grants/missing/revoke",
       "/v1/personas/missing/credentials",
       "/v1/user-model-auth/disconnect",
+      "/v1/user-model-auth/unshare",
       "/v1/user-model-auth/api-key",
       "/v1/user-model-auth/chatgpt/poll",
       "/v1/user-model-auth/claude/complete",

@@ -36,6 +36,7 @@ export interface OwnKeyFailure {
   provider: string;
   code: ProviderErrorCode;
   message: string;
+  sharedBy?: string;
 }
 
 export class ProviderTurnError extends Error {

@@ -19,6 +19,7 @@ interface Status {
   individualModelAuth: boolean;
   required: boolean;
   connections: { provider: Provider; kind: "apikey" | "oauth" }[];
+  shared: Provider[];
 }
 
 interface DevicePrompt {
@@ -107,6 +108,7 @@ class ModelConnect extends LitElement {
     fresh: { state: true },
     copied: { state: true },
     entering: { state: true },
+    shareWithTeam: { state: true },
   };
   gate = false;
   card = false;
@@ -117,12 +119,13 @@ class ModelConnect extends LitElement {
   private open: Provider | null = null;
   private flow: Flow | null = null;
   private draft = "";
-  private working: "switch" | "connect" | "disconnect" | null = null;
+  private working: "switch" | "connect" | "disconnect" | "share" | null = null;
   private target: Source | null = null;
   private armed: Provider | null = null;
   private fresh: Provider | null = null;
   private copied = false;
   private entering = false;
+  private shareWithTeam = true;
   private epoch = 0;
   private pollingEpoch = 0;
   private pollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -205,6 +208,36 @@ class ModelConnect extends LitElement {
     }
   }
 
+  private canShare(): boolean {
+    return can("admin") || can("owner");
+  }
+
+  private isShared(id: Source): boolean {
+    return id !== "company" && !!this.status?.shared.includes(id);
+  }
+
+  private async share(id: Provider): Promise<Status> {
+    await api(`/api/admin/model-providers/${id}`, { method: "PUT", body: JSON.stringify({ share: true }) });
+    return this.call<Status>("status");
+  }
+
+  private async setShared(id: Provider, on: boolean): Promise<void> {
+    if (this.working) return;
+    this.close();
+    const live = this.begin();
+    this.working = "share";
+    this.target = id;
+    try {
+      const status = on ? await this.share(id) : await this.call<Status>("unshare", { provider: id });
+      if (live()) this.commit(status);
+    } catch (e) {
+      if (live()) this.fail(id, friendly(e));
+    }
+    if (!live()) return;
+    this.working = null;
+    this.target = null;
+  }
+
   private kindOf(id: Source): "apikey" | "oauth" | undefined {
     return this.status?.connections.find((c) => c.provider === id)?.kind;
   }
@@ -213,6 +246,7 @@ class ModelConnect extends LitElement {
     if (this.working === "switch") return this.target === id;
     const account = this.status?.account;
     if (id === "company") return account === "company";
+    if (this.card && this.isShared(id)) return true;
     return !!this.kindOf(id) && (account === id || account === "personal");
   }
 
@@ -223,7 +257,8 @@ class ModelConnect extends LitElement {
       else void this.connectWith(id, "subscription");
       return;
     }
-    if (this.status?.account !== id) void this.use(id);
+    if (id !== "company" && this.card && this.shareWithTeam && this.canShare()) void this.activate(id);
+    else if (this.status?.account !== id) void this.use(id);
     else if (this.gate || this.card) void this.settle(id);
   }
 
@@ -347,7 +382,10 @@ class ModelConnect extends LitElement {
     let status: Status | null = null;
     let failure = "";
     try {
-      status = await this.call<Status>("account", accountBody(id));
+      status =
+        this.card && this.shareWithTeam && this.canShare()
+          ? await this.share(id)
+          : await this.call<Status>("account", accountBody(id));
     } catch (e) {
       failure = friendly(e);
     }
@@ -555,6 +593,19 @@ class ModelConnect extends LitElement {
     if (kind === "oauth") detail = "Connected to your subscription";
     else if (kind === "apikey") detail = "Connected with your API key";
     else if (provider) detail = `${provider.plan}, or an API key`;
+    const shared = this.isShared(id);
+    if (kind && shared) detail += ", shared with your team";
+    const shareAction =
+      provider && kind && !this.card && !this.gate && (shared || this.canShare())
+        ? html`<button
+            class="kc-text-action mc-share-action"
+            type="button"
+            ?disabled=${this.working !== null}
+            @click=${() => void this.setShared(provider.id, !shared)}
+          >
+            ${shared ? "Stop sharing" : "Share with team"}
+          </button>`
+        : nothing;
     const leaving = this.working === "disconnect" && this.target === id;
     const error =
       this.error && this.errorAt === id ? html`<p class="mc-error" role="alert">${this.error}</p>` : nothing;
@@ -584,6 +635,7 @@ class ModelConnect extends LitElement {
           <span class="mc-name">${provider?.name ?? "Company access"}</span>
           <span class="mc-detail">${detail}</span>
         </button>
+        ${shareAction}
         ${
           provider && kind
             ? html`<button
@@ -618,17 +670,33 @@ class ModelConnect extends LitElement {
   private head(): TemplateResult {
     const status = this.status;
     if (this.card) {
-      const orgKey =
-        can("admin") || can("owner")
-          ? html`, or <a href=${`${UI_BASE}/settings/onboarding`}>add an organization API key</a>`
-          : nothing;
+      const orgKey = this.canShare()
+        ? html`, or <a href=${`${UI_BASE}/settings/onboarding`}>add an organization API key</a>`
+        : nothing;
       const help = appState.me?.supportSlackUrl;
+      const share = this.canShare()
+        ? html`<label class="mc-share">
+            <input
+              type="checkbox"
+              .checked=${this.shareWithTeam}
+              ?disabled=${this.working !== null}
+              @change=${(e: Event) => {
+                this.shareWithTeam = (e.target as HTMLInputElement).checked;
+              }}
+            />
+            <span
+              >Share with my team
+              <span class="hint">Everyone here and scheduled tasks will run on the account you connect.</span></span
+            >
+          </label>`
+        : nothing;
       return html`<div class="mc-head">
         <div class="settings-row-title" id="mc-title">${MODEL_BUDGET_SPENT}</div>
         <div class="settings-row-note">
           Connect your own account to keep going${orgKey}.
           ${help ? html`Need help? <a href=${help} target="_blank" rel="noopener">Message us on Slack</a>.` : nothing}
         </div>
+        ${share}
       </div>`;
     }
     if (this.gate) {

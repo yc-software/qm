@@ -106,6 +106,7 @@ qm-model-connect {
 .mc-pick:focus-visible::after,
 .mc-code:focus-visible,
 .mc-alt:focus-visible,
+.mc-share-action:focus-visible,
 .mc-disconnect:focus-visible {
   outline: 2px solid var(--foreground);
   outline-offset: -2px;
@@ -173,6 +174,7 @@ qm-model-connect {
   flex: none;
   min-width: 72px;
 }
+.mc-share-action,
 .mc-disconnect {
   position: relative;
   z-index: 1;
@@ -421,4 +423,19 @@ qm-model-connect {
   .mc-code.pending .mc-code-char {
     animation: none;
   }
+}
+.mc-share {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin-top: 10px;
+  font-size: var(--font-12-5);
+  cursor: pointer;
+}
+.mc-share input {
+  margin-top: 2px;
+}
+.mc-share .hint {
+  display: block;
+  color: var(--muted-foreground);
 }

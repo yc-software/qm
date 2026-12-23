@@ -324,6 +324,20 @@ test("an exhausted model budget refuses the turn with a plain explanation instea
   assert.match(logged!.message, /ExceededBudget: Team=team-a over 1d budget/, "operators keep the gateway's detail");
 });
 
+test("a rejected shared account refuses company turns with the connect card and names who shared it", async () => {
+  const { app, modelCredentials } = freshApp();
+  await app.turn(dm("hello"));
+  const plain = await app.turn(dm("!key-rejected", { idempotencyKey: "rejected-1" }));
+  assert.equal(plain.refusalKind, undefined, "a rejected key nobody shared is an ordinary failure");
+  await modelCredentials.share("anthropic", "founder@example.com");
+  const refused = await app.turn(dm("!key-rejected", { idempotencyKey: "rejected-2" }));
+  assert.deepEqual(
+    [refused.status, refused.refusalKind, refused.setupCard],
+    ["refused", "model_budget", "model_connect"],
+  );
+  assert.match(refused.reason!, /account founder@example\.com shared with this workspace was rejected/);
+});
+
 test("a RETRYABLE error that exhausts its budget leaves one durable turn_failure record — no dead air", async (t) => {
   const { app, runs, errors } = freshApp();
   const t1 = await app.turn(dm("hello"));

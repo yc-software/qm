@@ -57,7 +57,7 @@ export interface ModelRouteOptions {
   defaultModelId?: string;
   resolveBaseModelId?: () => string | undefined;
   resolveFallbackRuntime?: () => RuntimeChoice | undefined;
-  companyModelId?: (id: string) => string;
+  companyModelId?: (id: string, keys?: ProviderKeys) => string;
   apiKey?: string;
   openaiApiKey?: string;
   openrouterApiKey?: string;
@@ -108,7 +108,8 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
     ...staticKeys,
     ...(await opts.resolveProviderKeys?.()),
   });
-  const companyServedId = (id: string) => (opts.companyModelId ? opts.companyModelId(id) : id);
+  const companyServedId = (id: string, keys?: ProviderKeys) =>
+    opts.companyModelId ? opts.companyModelId(id, keys) : id;
   const servedId = (id: string, personalKeys?: ProviderKeys) =>
     personalKeys ? personalModelId(id, personalKeys) : companyServedId(id);
   const ownProviders = async () => (opts.modelGateway ? await opts.ownProviders?.() : undefined);
@@ -121,7 +122,9 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
     utilityCall: boolean,
   ) => {
     const direct = (candidate: string | undefined | false): candidate is string =>
-      !!candidate && !isGatewayModelId(candidate) && !!keys[String(resolveModel(companyServedId(candidate))?.provider)];
+      !!candidate &&
+      !isGatewayModelId(candidate) &&
+      !!keys[String(resolveModel(companyServedId(candidate, keys))?.provider)];
     if (!own?.size || direct(id)) return id;
     const providers = [...own].filter(isModelProvider);
     const candidates = utilityCall
@@ -135,7 +138,7 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
     const modelId = personalKeys
       ? personalModelId(requestedId, personalKeys)
       : directModelId(requestedId, keys, own, utilityCall);
-    const model = getRequiredModel(personalKeys ? modelId : companyServedId(modelId), !personalKeys);
+    const model = getRequiredModel(personalKeys ? modelId : companyServedId(modelId, keys), !personalKeys);
     return {
       modelId,
       model,

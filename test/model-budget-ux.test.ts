@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { handleModelBudgetCap } from "../src/core/orchestrator/model-budget.ts";
-import { MODEL_BUDGET_TEXT } from "../src/core/turn-error.ts";
+import { handleModelBudgetCap, sharedCredentialFailure } from "../src/core/orchestrator/model-budget.ts";
+import { MODEL_BUDGET_TEXT, ProviderTurnError } from "../src/core/turn-error.ts";
 import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import type { AdminGrant, AdminService } from "../src/admin/admin-service.ts";
 import { withTenant } from "../src/tenants/context.ts";
@@ -81,4 +81,27 @@ test("cap hit after the workspace's own key also failed names the provider and w
       await handleModelBudgetCap(deps, tenant, { kind: "dm" }, member, false, undefined, cause),
       "This workspace's included model budget is used up, and its OpenAI API key is out of quota or credits. Pick another model, or check the OpenAI key.",
     );
+  }));
+
+test("a rejected shared account is attributed to the founder who shared it, who is notified alongside the admins", () =>
+  withTenant(TEST_TENANT, async (tenant) => {
+    const deliveries = createMemoryDeliveryStore();
+    const statuses = async () => [
+      { provider: "anthropic" as const, configured: true, source: "admin" as const, sharedBy: "founder@example.com" },
+    ];
+    const rejected = new ProviderTurnError("invalid x-api-key", { code: "auth", retryable: false, raw: "401" });
+    const ownKeyFailure = await sharedCredentialFailure({ modelCredentials: { statuses } }, rejected);
+    assert.equal(await sharedCredentialFailure({ modelCredentials: { statuses } }, new Error("boom")), undefined);
+    const deps = {
+      admin: fakeAdmin,
+      deliveries,
+      chatWebUrl: URL,
+      ownModelProviders: async () => new Set(["anthropic"]),
+    };
+    assert.equal(
+      await handleModelBudgetCap(deps, tenant, { kind: "dm" }, member, false, undefined, { ownKeyFailure }),
+      "The Anthropic account founder@example.com shared with this workspace was rejected as invalid or revoked. Ask founder@example.com to reconnect it, or connect your own account.",
+    );
+    const notified = (await deliveries.claimPending("principal", 60_000)).map((d) => d.destination.target);
+    assert.deepEqual(notified, ["admin1@example.com", "owner1@example.com", "dev1@example.com", "founder@example.com"]);
   }));

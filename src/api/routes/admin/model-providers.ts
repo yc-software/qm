@@ -85,13 +85,19 @@ export async function putModelProvider(ctx: ApiCtx): Promise<void> {
   if (!authorized) return;
   const provider = ctx.params.provider;
   if (!isModelProvider(provider)) return sendJson(ctx.res, 404, { error: "not_found" });
-  const apiKey = (ctx.body as { apiKey?: unknown }).apiKey;
-  if (typeof apiKey !== "string" || !apiKey.trim()) {
-    return sendJson(ctx.res, 400, { error: "bad_request", message: "API key is required" });
+  const { apiKey, share } = ctx.body as { apiKey?: unknown; share?: unknown };
+  if (share === true) {
+    if (provider === "openrouter" || !(await ctx.deps.userModelCredentials.get(authorized.id, provider)))
+      return sendJson(ctx.res, 409, { error: "not_connected", message: "Connect this AI account first." });
+    await ctx.deps.modelCredentials.share(provider, authorized.id);
+  } else {
+    if (typeof apiKey !== "string" || !apiKey.trim()) {
+      return sendJson(ctx.res, 400, { error: "bad_request", message: "API key is required" });
+    }
+    const rejection = await providerKeyRejection(ctx, provider, apiKey.trim());
+    if (rejection) return sendJson(ctx.res, rejection.status, rejection.body);
+    await ctx.deps.modelCredentials.set(provider, apiKey.trim(), authorized.id);
   }
-  const rejection = await providerKeyRejection(ctx, provider, apiKey.trim());
-  if (rejection) return sendJson(ctx.res, rejection.status, rejection.body);
-  await ctx.deps.modelCredentials.set(provider, apiKey.trim(), authorized.id);
   const moved = ctx.deps.modelRoutes.gateway
     ? await moveGatewayDefaultsToProvider(
         ctx.deps.config,
@@ -102,7 +108,7 @@ export async function putModelProvider(ctx: ApiCtx): Promise<void> {
     : [];
   audit(ctx, {
     principalId: authorized.id,
-    action: "model-providers.update",
+    action: share === true ? "model-providers.share" : "model-providers.update",
     resource: provider,
     scopeLabel: orgScope(ctx.deps),
     ...(moved.length ? { detail: moved.map((m) => `${m.setting}: ${m.from} -> ${m.to}`).join("; ") } : {}),

@@ -1,3 +1,4 @@
+import { samePerson } from "../../directory/person.ts";
 import type { ModelProvider } from "../../model/provider-endpoints.ts";
 import {
   completeClaudeLogin,
@@ -26,18 +27,43 @@ function connectProvider(raw: unknown): ModelProvider | null {
 }
 
 export async function modelAuthStatus(deps: ApiCtx["deps"], principal: string) {
-  const [required, connections, individualModelAuth, account] = await Promise.all([
+  const [required, connections, individualModelAuth, account, orgCredentials] = await Promise.all([
     deps.config.getIndividualModelAuthDurable(),
     deps.userModelCredentials.connections(principal),
     deps.config.getIndividualModelAuthDurable(principal),
     deps.config.getModelAccountDurable(principal),
+    deps.modelCredentials.statuses(),
   ]);
   return {
     individualModelAuth: individualModelAuth ?? false,
     required: required ?? false,
     account: account ?? "company",
     connections: connections ?? [],
+    shared: orgCredentials.filter((c) => samePerson(c.sharedBy, principal)).map((c) => c.provider),
   };
+}
+
+async function stopSharing(ctx: ApiCtx, principal: string, provider: ModelProvider): Promise<void> {
+  const shared = (await ctx.deps.modelCredentials.statuses()).some(
+    (c) => c.provider === provider && samePerson(c.sharedBy, principal),
+  );
+  if (!shared) return;
+  await ctx.deps.modelCredentials.delete(provider, principal);
+  audit(ctx, {
+    principalId: principal,
+    action: "user-model-auth.unshare",
+    resource: provider,
+    scopeLabel: principal,
+  });
+}
+
+async function unshare(ctx: ApiCtx): Promise<void> {
+  const principal = caller(ctx);
+  if (!principal) return sendJson(ctx.res, 401, { error: "unauthorized" });
+  const provider = connectProvider(bodyObj(ctx).provider);
+  if (!provider) return sendJson(ctx.res, 400, { error: "bad_request", message: "provider must be claude or chatgpt" });
+  await stopSharing(ctx, principal, provider);
+  return getStatus(ctx);
 }
 
 async function getStatus(ctx: ApiCtx): Promise<void> {
@@ -82,6 +108,7 @@ async function disconnect(ctx: ApiCtx): Promise<void> {
   if (!principal) return sendJson(ctx.res, 401, { error: "unauthorized" });
   const provider = connectProvider(bodyObj(ctx).provider);
   if (!provider) return sendJson(ctx.res, 400, { error: "bad_request", message: "provider must be claude or chatgpt" });
+  await stopSharing(ctx, principal, provider);
   await ctx.deps.userModelCredentials.delete(principal, provider);
   audit(ctx, {
     principalId: principal,
@@ -202,6 +229,7 @@ export const userModelAuthRoutes: ReadonlyArray<Route<ApiCtx>> = [
     { method: "POST", path: "/v1/user-model-auth/account", browser: "self", auth: "source", handle: setAccount },
     { method: "POST", path: "/v1/user-model-auth/api-key", browser: "self", auth: "source", handle: putApiKey },
     { method: "POST", path: "/v1/user-model-auth/disconnect", browser: "self", auth: "source", handle: disconnect },
+    { method: "POST", path: "/v1/user-model-auth/unshare", browser: "self", auth: "source", handle: unshare },
     {
       method: "POST",
       path: "/v1/user-model-auth/chatgpt/start",

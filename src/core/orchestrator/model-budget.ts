@@ -7,7 +7,7 @@ import { appAccount, viaApp, type Conversation, type Principal, type WornPersona
 import { adminProvidersUrl, personalSettingsUrl } from "../../util/admin-links.ts";
 import { swallow, swallowAs } from "../../util/errors.ts";
 import { isModelProvider, MODEL_PROVIDER_NAMES } from "../../model/provider-endpoints.ts";
-import { modelBudgetMessage, type OwnKeyFailure, type ProviderErrorCode } from "../turn-error.ts";
+import { modelBudgetMessage, ProviderTurnError, type OwnKeyFailure, type ProviderErrorCode } from "../turn-error.ts";
 import type { OrchestratorDeps } from "./types.ts";
 
 const OWN_KEY_REASONS: Partial<Record<ProviderErrorCode, string>> = {
@@ -16,13 +16,35 @@ const OWN_KEY_REASONS: Partial<Record<ProviderErrorCode, string>> = {
   rate_limit: "is being rate limited",
 };
 
+const SHARED_ACCOUNT_FAILURES = new Set<ProviderErrorCode>(["auth", "account"]);
+
 function ownKeyFailureMessage(failure: OwnKeyFailure, admin?: { providersUrl?: string; supportUrl?: string }): string {
   const provider = isModelProvider(failure.provider) ? MODEL_PROVIDER_NAMES[failure.provider] : failure.provider;
-  const what = `This workspace's included model budget is used up, and its ${provider} API key ${OWN_KEY_REASONS[failure.code] ?? "returned an error"}.`;
-  if (!admin) return `${what} Pick another model, or check the ${provider} key.`;
+  const reason = OWN_KEY_REASONS[failure.code] ?? "returned an error";
+  const what = failure.sharedBy
+    ? `The ${provider} account ${failure.sharedBy} shared with this workspace ${reason}.`
+    : `This workspace's included model budget is used up, and its ${provider} API key ${reason}.`;
+  if (!admin)
+    return failure.sharedBy
+      ? `${what} Ask ${failure.sharedBy} to reconnect it, or connect your own account.`
+      : `${what} Pick another model, or check the ${provider} key.`;
   const where = admin.providersUrl ? `: ${admin.providersUrl}` : " in Settings → Onboarding.";
   const help = admin.supportUrl ? ` Questions: ${admin.supportUrl}` : "";
-  return `${what} ${provider} said: ${failure.message}\nFix or replace the key${where}${help}`;
+  const fix = failure.sharedBy ? "Reconnect or replace the account" : "Fix or replace the key";
+  return `${what} ${provider} said: ${failure.message}\n${fix}${where}${help}`;
+}
+
+export async function sharedCredentialFailure(
+  deps: Pick<OrchestratorDeps, "modelCredentials">,
+  err: unknown,
+): Promise<OwnKeyFailure | undefined> {
+  if (!(err instanceof ProviderTurnError) || !SHARED_ACCOUNT_FAILURES.has(err.code) || !deps.modelCredentials)
+    return undefined;
+  const own = (await deps.modelCredentials.statuses()).filter((s) => s.source === "admin" && s.configured);
+  const shared = own.length === 1 ? own[0] : undefined;
+  return shared?.sharedBy
+    ? { provider: shared.provider, code: err.code, message: err.message, sharedBy: shared.sharedBy }
+    : undefined;
 }
 
 export async function handleModelBudgetCap(
@@ -69,13 +91,16 @@ export async function handleModelBudgetCap(
     const dayBucket = Math.floor(Date.now() / 86_400_000);
     const seen = new Set<string>();
     const targets: Array<{ id: string; key: string }> = [];
-    for (const grant of grants) {
-      if (!isGrantRole(grant.role)) continue;
-      const key = personKey(grant.principalId);
+    const recipients = [
+      ...grants.filter((grant) => isGrantRole(grant.role)).map((grant) => grant.principalId),
+      ...(ownKeyFailure?.sharedBy ? [ownKeyFailure.sharedBy] : []),
+    ];
+    for (const id of recipients) {
+      const key = personKey(id);
       if (seen.has(key)) continue;
       seen.add(key);
-      if (isAdmin && !cause.hostChat && samePerson(grant.principalId, actor.id)) continue;
-      targets.push({ id: grant.principalId, key });
+      if (isAdmin && !cause.hostChat && samePerson(id, actor.id)) continue;
+      targets.push({ id, key });
     }
     await Promise.all(
       targets.map(({ id, key }) =>

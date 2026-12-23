@@ -60,6 +60,7 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["POST /api/user-model-auth/account", "/v1/user-model-auth/account"],
   ["POST /api/user-model-auth/api-key", "/v1/user-model-auth/api-key"],
   ["POST /api/user-model-auth/disconnect", "/v1/user-model-auth/disconnect"],
+  ["POST /api/user-model-auth/unshare", "/v1/user-model-auth/unshare"],
   ["POST /api/user-model-auth/chatgpt/start", "/v1/user-model-auth/chatgpt/start"],
   ["POST /api/user-model-auth/chatgpt/poll", "/v1/user-model-auth/chatgpt/poll"],
   ["POST /api/user-model-auth/claude/start", "/v1/user-model-auth/claude/start"],

@@ -79,6 +79,7 @@ test("account API binds choice to the signed-in person, preserves connections, f
       required: false,
       account: "personal",
       connections: [{ provider: "anthropic", kind: "apikey" }],
+      shared: [],
     });
     assert.equal(await built.config.getIndividualModelAuthDurable("bob@default-org"), false);
     assert.equal((await request("company")).status, 200);
