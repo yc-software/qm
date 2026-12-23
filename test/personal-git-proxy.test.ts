@@ -520,6 +520,10 @@ test("a submission claim checks the transcript, queue, lease and question in the
   const prepared = { ...q, key: `chat-pr-question:${randomUUID()}` };
   const candidates = [prepared, { ...prepared, number: 2, sha: "c".repeat(40) }];
   assert.deepEqual(await Promise.all(candidates.map((c) => questions.record(testTenant, c, true))), [true, true]);
+  assert.equal(
+    await questions.matches(testTenant, prepared, 0),
+    "the question or reply has invalid evidence or timestamps",
+  );
   assert.ok(await questions.record(testTenant, q));
   const { run } = await runs.enqueue({
     sessionId: threadRef,
@@ -1031,12 +1035,15 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   turn++;
   const child = { ...claims, runId: "delegated", threadRef: "child" };
   questionRun = "unbound";
-  const delegatedAsk = await run(prepare, child, "root-question");
-  assert.equal((delegatedAsk.response as { error: string }).error, "merge_consent_required");
+  for (const { url } of [second, input]) {
+    const delegatedAsk = await run({ ...prepare, url }, child, "root-question");
+    assert.equal((delegatedAsk.response as { error: string }).error, "merge_consent_required");
+  }
   questionRun = "handback";
   controlSignals = [{ kind: "steer", text: "wait", ts: "child-stop", request: { ...request, text: "wait" } }];
   assert.equal((await run(input, child, "web-reply")).status, 403);
   controlSignals = [];
+  assert.equal((await run(second, child, "web-reply")).status, 403);
   assert.equal((await run(input, child, "web-reply")).status, 200);
   questionRun = "unbound";
   assert.equal((await run(second, { ...child, runId: "delegated-other" }, "root-question")).status, 403);

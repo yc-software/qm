@@ -30,28 +30,33 @@ export function createMergeQuestionStore(pg: PgPool) {
   const resolving = new Map<string, Promise<Record<string, unknown>>>();
   async function matches(tenant: Tenant, question: MergeQuestion, repliedAt: number) {
     const [row] = await pg.forTenant(tenant).q(
-      `SELECT q.json AS binding, CASE WHEN q.json ? 'prepared' THEN c.json ELSE q.json END AS json
-       FROM idempotency q LEFT JOIN idempotency c ON c.tenant_id = $1 AND c.id = $3 AND q.json ? 'prepared'
-       WHERE q.tenant_id = $1 AND q.id = $2`,
-      [tenant.id, question.key, candidateKey(question)],
+      `SELECT binding, receipt, receipt @> ($4::jsonb - 'sha' - 'from') AS same_pr FROM (
+         SELECT q.json AS binding, CASE WHEN q.json ? 'prepared' THEN c.json ELSE q.json END AS receipt
+         FROM idempotency q LEFT JOIN idempotency c ON c.tenant_id = $1 AND c.id = $3 AND q.json ? 'prepared'
+         WHERE q.tenant_id = $1 AND q.id = $2
+       ) evidence`,
+      [tenant.id, question.key, candidateKey(question), jsonbStringify(question)],
     );
     if (!row) return null;
     const binding = row.binding as Binding & { prepared?: true; disclosure?: string };
     const conflict = "the merge question is ambiguous or belongs to a different PR or person";
-    const valid = (q: Binding) =>
-      !("ambiguous" in q) &&
-      q.actorId === question.actorId &&
-      q.threadRef === question.threadRef &&
-      q.key === question.key &&
-      Number.isSafeInteger(q.at) &&
-      q.at <= repliedAt;
-    if (!valid(binding) || !(repliedAt <= Date.now())) return conflict;
+    const invalid = "the question or reply has invalid evidence or timestamps";
+    const timely = (q: Binding) => Number.isSafeInteger(q.at) && q.at <= repliedAt;
+    if (
+      "ambiguous" in binding ||
+      binding.actorId !== question.actorId ||
+      binding.threadRef !== question.threadRef ||
+      binding.key !== question.key
+    )
+      return conflict;
+    if (!timely(binding) || !(repliedAt <= Date.now())) return invalid;
     if ("prepared" in binding && (binding.prepared !== true || binding.disclosure !== undefined)) return conflict;
-    const recorded = row.json as RecordedQuestion | null;
+    const recorded = row.receipt as RecordedQuestion | null;
     if (!recorded) return null;
-    if (!valid(recorded)) return conflict;
-    if (recorded.owner !== question.owner || recorded.repo !== question.repo || recorded.number !== question.number) {
+    if ("ambiguous" in recorded) return conflict;
+    if (row.same_pr !== true) {
       if (
+        !binding.prepared &&
         question.key.startsWith("chat-pr-question:") &&
         recorded.disclosure === undefined &&
         pullRef(recorded).toLowerCase() !== pullRef(question).toLowerCase()
@@ -59,16 +64,15 @@ export function createMergeQuestionStore(pg: PgPool) {
         return null;
       return conflict;
     }
-    if (binding.prepared) recorded.preparation = binding;
-    const { sha, disclosure } = recorded;
+    const { sha, from, disclosure } = recorded;
     if (
+      !timely(recorded) ||
       typeof sha !== "string" ||
-      typeof recorded.from !== "string" ||
-      (question.disclosure !== undefined && disclosure !== question.disclosure) ||
+      typeof from !== "string" ||
       (disclosure !== undefined && typeof disclosure !== "string")
     )
-      return "the question or reply has invalid evidence or timestamps";
-    return recorded;
+      return invalid;
+    return binding.prepared ? { ...recorded, preparation: binding } : recorded;
   }
   return {
     matches,
@@ -178,10 +182,14 @@ export function createMergeQuestionStore(pg: PgPool) {
     async record(tenant: Tenant, question: MergeQuestion, questionOnly = false): Promise<boolean> {
       const at = Date.now();
       const { key, actorId, threadRef } = question;
-      const prepare = questionOnly && question.disclosure === undefined;
-      const receipt = { id: prepare ? candidateKey(question) : key, value: { ...question, at } };
-      const binding = { id: key, value: { key, actorId, threadRef, at, prepared: true } };
-      const entries = prepare ? [binding, receipt] : [receipt];
+      const receipt = { ...question, at };
+      const entries =
+        questionOnly && question.disclosure === undefined
+          ? [
+              { id: key, value: { key, actorId, threadRef, at, prepared: true } },
+              { id: candidateKey(question), value: receipt },
+            ]
+          : [{ id: key, value: receipt }];
       const rows = await pg.forTenant(tenant).q(
         `INSERT INTO idempotency (tenant_id, id, json)
          SELECT $1, id, value FROM jsonb_to_recordset($2) AS records(id text, value jsonb) ORDER BY id
