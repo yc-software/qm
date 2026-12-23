@@ -932,10 +932,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return [...scopes].filter((scope) => loadsScopeContext(principalId, scope, ownScopeBotWork));
   }
 
-  async function canUseContext(principalId: string, targetScope: ScopeId): Promise<boolean> {
-    return principalCanAccessCurrentScope(principalId, targetScope);
-  }
-
   const scopeMembershipDeps = {
     managedGroups: deps.managedGroups,
     ...(deps.directory ? { directory: deps.directory } : {}),
@@ -1528,7 +1524,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     filesForViewer,
     sharedRefsForViewer,
     currentResourceScopesForViewer,
-    canUseContext,
     principalCanAccessCurrentScope,
     principalCanWriteScope,
     canContinueOnWeb,

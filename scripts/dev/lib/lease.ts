@@ -3,7 +3,7 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { leasesDir, listSlots, poolStore, portSlotCount, slotPorts } from "./pool.ts";
 import { pidAlive, portAvailable } from "./proc.ts";
-import { fileMtimeEpoch, formatAge, nowEpoch, todayYmd } from "./util.ts";
+import { fileMtimeEpoch, formatAge, nowEpoch } from "./util.ts";
 import type { LeaseInfo } from "./types.ts";
 
 export const HEARTBEAT_INTERVAL_MS = 15_000;
@@ -187,24 +187,6 @@ export function leaseStartedEpoch(lease: LeaseInfo): number {
   const parsed = Date.parse(lease.meta.created?.replace(" ", "T") ?? "");
   if (Number.isFinite(parsed)) return Math.floor(parsed / 1000);
   return fileMtimeEpoch(join(lease.lockDir, "meta"));
-}
-
-const RECLAIM_AFTER_SEC = Number(process.env.DEV_INSTANCE_RECLAIM_AFTER_SECONDS || 14_400);
-
-export function leaseReclaimReason(lease: LeaseInfo, nowSec = nowEpoch()): string | null {
-  if (process.env.DEV_INSTANCE_RECLAIM_STALE === "0") return null;
-  if (heartbeatFresh(lease, nowSec) && supervisorAlive(lease)) return null;
-  const started = leaseStartedEpoch(lease);
-  const age = nowSec - started;
-  const day = todayYmd(started);
-  if (lease.heartbeat && !heartbeatFresh(lease, nowSec) && !supervisorAlive(lease) && !anyChildAlive(lease.lockDir)) {
-    return "supervisor dead, heartbeat stale";
-  }
-  if (lease.heartbeat) return null;
-  if (bootingUnderLiveOwner(lease)) return null;
-  if (day !== todayYmd(nowSec)) return `started on ${day}, not today`;
-  if (age > RECLAIM_AFTER_SEC) return `age ${formatAge(age)} exceeds ${formatAge(RECLAIM_AFTER_SEC)}`;
-  return null;
 }
 
 export function takenSummary(store = poolStore()): string {
