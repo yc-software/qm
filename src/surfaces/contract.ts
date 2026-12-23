@@ -69,6 +69,7 @@ export interface SurfaceCapabilities {
   groupsAreExternal?: true;
   noFiles?: true;
   hostSignIn?: true;
+  webSignIn?: true;
 }
 
 export const NON_WEB_PATHS = "skills' non-web paths apply, such as an ordinary authorization link";

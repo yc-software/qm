@@ -123,9 +123,9 @@ export function modelBudgetMessage(opts: {
   providersUrl?: string;
   settingsUrl?: string;
   personalModelAuth?: boolean;
-  hostChat?: boolean;
+  hostChat?: HostChat;
 }): string {
-  if (opts.hostChat) return "I've reached the usage limit for your team, so I can't reply right now.";
+  if (opts.hostChat) return hostChatBudgetMessage(opts.hostChat, opts);
   if (opts.isAdmin) {
     return opts.providersUrl
       ? `This workspace has used up its included model budget. Add your own Anthropic, OpenAI, or OpenRouter API key to keep running: ${opts.providersUrl}`
@@ -137,6 +137,20 @@ export function modelBudgetMessage(opts: {
       : "This workspace has used up its included model budget. Connect your own Claude or ChatGPT account in Settings, or ask an admin to add an organization API key.";
   }
   return MODEL_BUDGET_TEXT;
+}
+
+export interface HostChat {
+  webSignIn?: { product: string; account: string } | undefined;
+}
+
+function hostChatBudgetMessage(host: HostChat, opts: { isAdmin?: boolean; settingsUrl?: string }): string {
+  if (!host.webSignIn || !opts.settingsUrl)
+    return "I've reached the usage limit for your team, so I can't reply right now.";
+  const where = `[${host.webSignIn.product} settings](${opts.settingsUrl}) (sign in with your ${host.webSignIn.account} account; it takes about a minute)`;
+  const head = "This workspace has used up the AI budget it includes, so I can't reply right now.";
+  return opts.isAdmin
+    ? `${head} To keep going, connect your Claude or ChatGPT account or add an API key in ${where}, and choose Share with team there so it covers your whole team. Then send your message again.`
+    : `${head} To keep going, connect your own Claude or ChatGPT account in ${where}, or ask a workspace owner to share theirs with the team. Then send your message again.`;
 }
 
 export function isNonRetryable(err: unknown): boolean {

@@ -9,7 +9,13 @@ import { swallow, swallowAs } from "../../util/errors.ts";
 import { isModelProvider, MODEL_PROVIDER_NAMES } from "../../model/provider-endpoints.ts";
 import { CODEX_SUBSCRIPTION_PROVIDER } from "../../model/pi-models.ts";
 import { loadPersonalModelAuth } from "../individual-auth-routing.ts";
-import { modelBudgetMessage, ProviderTurnError, type OwnKeyFailure, type ProviderErrorCode } from "../turn-error.ts";
+import {
+  modelBudgetMessage,
+  ProviderTurnError,
+  type HostChat,
+  type OwnKeyFailure,
+  type ProviderErrorCode,
+} from "../turn-error.ts";
 import type { OrchestratorDeps } from "./types.ts";
 
 const OWN_KEY_REASONS: Partial<Record<ProviderErrorCode, string>> = {
@@ -20,7 +26,10 @@ const OWN_KEY_REASONS: Partial<Record<ProviderErrorCode, string>> = {
 
 const SHARED_ACCOUNT_FAILURES = new Set<ProviderErrorCode>(["auth", "account"]);
 
-function ownKeyFailureMessage(failure: OwnKeyFailure, admin?: { providersUrl?: string; supportUrl?: string }): string {
+function ownKeyFailureMessage(
+  failure: OwnKeyFailure,
+  admin?: { providersUrl?: string; settingsUrl?: string; supportUrl?: string },
+): string {
   const provider = isModelProvider(failure.provider) ? MODEL_PROVIDER_NAMES[failure.provider] : failure.provider;
   const reason = OWN_KEY_REASONS[failure.code] ?? "returned an error";
   const what = failure.sharedBy
@@ -30,7 +39,8 @@ function ownKeyFailureMessage(failure: OwnKeyFailure, admin?: { providersUrl?: s
     return failure.sharedBy
       ? `${what} Ask ${failure.sharedBy} to reconnect it, or connect your own account.`
       : `${what} Pick another model, or check the ${provider} key.`;
-  const where = admin.providersUrl ? `: ${admin.providersUrl}` : " in Settings → Onboarding.";
+  const [url, page] = failure.sharedBy ? [admin.settingsUrl, "AI access"] : [admin.providersUrl, "Onboarding"];
+  const where = url ? `: ${url}` : ` in Settings → ${page}.`;
   const help = admin.supportUrl ? ` Questions: ${admin.supportUrl}` : "";
   const fix = failure.sharedBy ? "Reconnect or replace the account" : "Fix or replace the key";
   return `${what} ${provider} said: ${failure.message}\n${fix}${where}${help}`;
@@ -68,7 +78,7 @@ export async function handleModelBudgetCap(
   cause: {
     ownKeyFailure?: OwnKeyFailure | undefined;
     supportUrl?: string | undefined;
-    hostChat?: boolean | undefined;
+    hostChat?: HostChat | undefined;
   } = {},
 ): Promise<string> {
   const providersUrl = deps.chatWebUrl ? adminProvidersUrl(deps.chatWebUrl) : undefined;
@@ -92,6 +102,7 @@ export async function handleModelBudgetCap(
   const ownKeyFailure = failed && ownProviders?.has(failed.provider) ? failed : undefined;
   const adminFacts = {
     ...(providersUrl ? { providersUrl } : {}),
+    ...(settingsUrl ? { settingsUrl } : {}),
     ...(cause.supportUrl ? { supportUrl: cause.supportUrl } : {}),
   };
 

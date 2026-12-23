@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { handleModelBudgetCap, sharedCredentialFailure } from "../src/core/orchestrator/model-budget.ts";
 import { MODEL_BUDGET_TEXT, ProviderTurnError } from "../src/core/turn-error.ts";
+import { fallbackFailed } from "../src/agent/turn-fallback.ts";
+import type { ModelRoute } from "../src/model/model-route.ts";
 import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import type { AdminGrant, AdminService } from "../src/admin/admin-service.ts";
 import { withTenant } from "../src/tenants/context.ts";
@@ -58,7 +60,7 @@ test("cap hit in DM tailors copy for admin vs member, notifies admins once per d
     assert.doesNotMatch(extMsg, /qm\.example\.com/);
   }));
 
-test("cap hit after the workspace's own key also failed names the provider and why, DMs every admin the fix link, and links nowhere in host chat", () =>
+test("cap hit after the workspace's own key also failed names the provider and why, DMs every admin the fix link, and links to settings in host chat only when its people can sign in there", () =>
   withTenant(TEST_TENANT, async (tenant) => {
     const deliveries = createMemoryDeliveryStore();
     const deps = { admin: fakeAdmin, deliveries, chatWebUrl: URL, ownModelProviders: async () => new Set(["openai"]) };
@@ -66,10 +68,24 @@ test("cap hit after the workspace's own key also failed names the provider and w
       ownKeyFailure: { provider: "openai", code: "account" as const, message: "You exceeded your current quota." },
       supportUrl: "https://example.slack.com/archives/C1",
     };
-    const inHostChat = (who: Principal) =>
-      handleModelBudgetCap(deps, tenant, { kind: "dm" }, who, false, undefined, { ...cause, hostChat: true });
+    const inHostChat = (who: Principal, hostChat = {}) =>
+      handleModelBudgetCap(deps, tenant, { kind: "dm" }, who, false, undefined, { ...cause, hostChat });
     const plain = "I've reached the usage limit for your team, so I can't reply right now.";
     assert.equal(await inHostChat(admin1), plain);
+    const signIn = { webSignIn: { product: "QM", account: "Partner" } };
+    const where =
+      "[QM settings](https://qm.example.com/settings) (sign in with your Partner account; it takes about a minute)";
+    const head =
+      "This workspace has used up the AI budget it includes, so I can't reply right now. To keep going, connect";
+    assert.equal(
+      await inHostChat(admin1, signIn),
+      `${head} your Claude or ChatGPT account or add an API key in ${where}, and choose Share with team there so it covers your whole team. Then send your message again.`,
+    );
+    assert.equal(
+      await inHostChat(member, signIn),
+      `${head} your own Claude or ChatGPT account in ${where}, or ask a workspace owner to share theirs with the team. Then send your message again.`,
+    );
+    assert.equal(await inHostChat(guest, signIn), plain);
     const dms = await deliveries.claimPending("principal", 60_000);
     assert.equal(dms.length, 3);
     assert.equal(
@@ -89,12 +105,10 @@ test("a rejected shared account is attributed to the founder who shared it, who 
     const statuses = async () => [
       { provider: "anthropic" as const, configured: true, source: "admin" as const, sharedBy: "founder@example.com" },
     ];
-    const rejected = new ProviderTurnError("invalid x-api-key", {
-      code: "auth",
-      retryable: false,
-      raw: "401",
-      provider: "anthropic",
-    });
+    const keyRejected = new ProviderTurnError("invalid x-api-key", { code: "auth", retryable: false, raw: "401" });
+    const route = (modelId: string) =>
+      ({ modelId, model: { provider: "anthropic" }, keys: {}, billing: "org_key" }) as unknown as ModelRoute;
+    const rejected = fallbackFailed(keyRejected, route("claude-opus-5-5"), route("claude-opus-5"), keyRejected);
     const ownKeyFailure = await sharedCredentialFailure({ modelCredentials: { statuses } }, rejected);
     const otherProvider = new ProviderTurnError("bad key", {
       code: "auth",
@@ -119,6 +133,10 @@ test("a rejected shared account is attributed to the founder who shared it, who 
       await handleModelBudgetCap(deps, tenant, { kind: "dm" }, member, false, undefined, { ownKeyFailure }),
       "The Anthropic account founder@example.com shared with this workspace was rejected as invalid or revoked. Ask founder@example.com to reconnect it, or connect your own account.",
     );
-    const notified = (await deliveries.claimPending("principal", 60_000)).map((d) => d.destination.target);
-    assert.deepEqual(notified, ["admin1@example.com", "owner1@example.com", "dev1@example.com", "founder@example.com"]);
+    const notices = await deliveries.claimPending("principal", 60_000);
+    assert.deepEqual(
+      notices.map((d) => d.destination.target),
+      ["admin1@example.com", "owner1@example.com", "dev1@example.com", "founder@example.com"],
+    );
+    assert.match(notices[0]!.text, /Reconnect or replace the account: https:\/\/qm\.example\.com\/settings$/);
   }));

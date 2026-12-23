@@ -3414,11 +3414,15 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           },
           err,
         );
+        const replySurface = destinationSurface ?? effectiveSurface;
+        const webSignIn = replySurface?.capabilities.webSignIn
+          ? { product: branding.selfLabel ?? "QM", account: replySurface.label }
+          : undefined;
         const failureText = budget
           ? await handleModelBudgetCap(deps, tenant, conversation, actor, external, wornPersona, {
               ownKeyFailure: sharedFailure ?? (isModelBudget(err) ? err.ownKeyFailure : undefined),
               supportUrl: branding.supportSlackUrl,
-              hostChat: (destinationSurface ?? effectiveSurface)?.capabilities.hostSignIn,
+              hostChat: replySurface?.capabilities.hostSignIn ? { webSignIn } : undefined,
             })
           : turnFailureMessage(err);
         const setupCard = budget && ownWorkTurn && modelAccount === "company" ? "model_connect" : undefined;

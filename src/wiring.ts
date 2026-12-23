@@ -2280,6 +2280,7 @@ export function buildApp(
               ...(config.genericChat.label ? { label: config.genericChat.label } : {}),
               ...(config.genericChat.mark ? { mark: config.genericChat.mark } : {}),
               url: config.genericChat.url,
+              webSignIn: config.genericChat.issuer === config.trustedOidcAdminIssuer,
             }),
           ]
         : []),

@@ -46,6 +46,7 @@ export function createGenericChatSurface(deps: {
   groupsAreExternal?: true;
   mentionSyntax?: string;
   url?: string;
+  webSignIn?: boolean;
 }): Surface<null> {
   const { kind } = deps;
   return {
@@ -60,6 +61,7 @@ export function createGenericChatSurface(deps: {
       externalParticipants: false,
       textOnly: deps.nativeFiles !== true,
       hostSignIn: true,
+      ...(deps.webSignIn ? { webSignIn: true as const } : {}),
       ...(deps.groupsAreExternal ? { groupsAreExternal: true as const } : {}),
       ...(deps.noFiles ? { noFiles: true as const } : {}),
     },
