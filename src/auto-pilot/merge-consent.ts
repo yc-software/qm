@@ -10,7 +10,7 @@ import type { AskReviewer } from "./service.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { chatBefore, followUps, followUpTimeline, type ChatSignals } from "./merge-chat.ts";
 import type { Tenant } from "../tenants/context.ts";
-import type { MergeQuestionStore } from "./merge-questions.ts";
+import { hasCandidates, type MergeQuestionStore } from "./merge-questions.ts";
 import { delegatedAuthorization } from "../sessions/session-syscalls.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
@@ -82,7 +82,7 @@ async function judgeMergeConsent(
       return { consent: false, reason: "QM could not read a merge decision from the response" };
     }
   };
-  const { consent, reason, requests } = direct ? await context.scope(resolve) : await resolve();
+  const { consent, reason, requests } = pending ? await resolve() : await context.scope(resolve);
   if (!pending && consent === true && !requestedPulls(requests)?.has(pullRef(target).toLowerCase()))
     return {
       consent: false,
@@ -133,16 +133,9 @@ export async function chatMergeConsent(
     ...target,
   });
   const askAgain = async (reason: string, source = run, disclosure?: string) => {
-    if (
-      !(await deps.questions.record(tenant, {
-        ...question(source.id, source.sessionId),
-        ...(disclosure ? { disclosure } : {}),
-        ...(deps.questionOnly && !disclosure ? { preflight: true } : {}),
-      }))
-    )
-      return refuse(
-        `${reason}; do not ask about this PR on this turn. Use mergeStatusFor to list PRs and prepare just one merge question.`,
-      );
+    const next = { ...question(source.id, source.sessionId), ...(disclosure ? { disclosure } : {}) };
+    if (!(await deps.questions.record(tenant, next, deps.questionOnly)))
+      return refuse(`${reason}; this turn has a conflicting merge question; prepare this PR on a fresh turn`);
     return refuse(reason, true);
   };
   const ask = deps.ask;
@@ -196,13 +189,19 @@ export async function chatMergeConsent(
   const started = Date.now();
   const hours = (at: number) => Math.floor((started - at) / 3_600_000);
 
+  const multiple = hasCandidates(recorded);
+  const age = hours(replied.createdAt);
+  const revisions = multiple ? "" : ` at ${recorded.sha}. Current reviewed head: ${target.sha}`;
   const context = {
-    scope: (resolve: () => Promise<Record<string, unknown>>) =>
-      deps.questions.scope(tenant, replied, chat.questionRunId, chat.text, reply, hours(replied.createdAt), resolve),
-    age: hours(replied.createdAt),
+    scope: (resolve: () => Promise<Record<string, unknown>>) => {
+      if (matched && !multiple) return resolve();
+      const prior = matched ? recorded.key : chat.questionRunId;
+      return deps.questions.scope(tenant, replied, prior, chat.text, reply, age, resolve);
+    },
+    age,
     question: direct
       ? null
-      : `Question: ${hours(recorded.at)} hours ago at ${recorded.sha}. Current reviewed head: ${target.sha}.` +
+      : `Question: ${hours(recorded.at)} hours ago${revisions}.` +
         (recorded.disclosure
           ? `\n<required_disclosure>${untrustedText(recorded.disclosure)}</required_disclosure>`
           : ""),
