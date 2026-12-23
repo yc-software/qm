@@ -517,6 +517,10 @@ test("a submission claim checks the transcript, queue, lease and question in the
     assert.equal(await questions.record(testTenant, { ...first, number: 2, ...other }, !!other), false);
     assert.equal(typeof (await questions.matches(testTenant, first, Date.now())), "string");
   }
+  const one = { ...q, key: `chat-pr-question:${randomUUID()}` };
+  const two = { ...one, number: 2 };
+  const reserve = (candidate: typeof one) => questions.record(testTenant, candidate, true);
+  assert.deepEqual((await Promise.all([reserve(one), reserve(two)])).sort(), [false, true]);
   assert.ok(await questions.record(testTenant, q));
   const { run } = await runs.enqueue({
     sessionId: threadRef,
