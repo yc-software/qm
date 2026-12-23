@@ -8,7 +8,6 @@ import { adminProvidersUrl, personalSettingsUrl } from "../../util/admin-links.t
 import { swallow, swallowAs } from "../../util/errors.ts";
 import { isModelProvider, MODEL_PROVIDER_NAMES } from "../../model/provider-endpoints.ts";
 import { CODEX_SUBSCRIPTION_PROVIDER } from "../../model/pi-models.ts";
-import { loadPersonalModelAuth } from "../individual-auth-routing.ts";
 import {
   modelBudgetMessage,
   ProviderTurnError,
@@ -47,25 +46,16 @@ function ownKeyFailureMessage(
 }
 
 export async function sharedCredentialFailure(
-  deps: Pick<OrchestratorDeps, "modelCredentials" | "userModelCredentials">,
+  deps: Pick<OrchestratorDeps, "modelCredentials">,
   err: unknown,
 ): Promise<OwnKeyFailure | undefined> {
-  const shared = (await deps.modelCredentials?.statuses())?.filter((s) => s.sharedBy) ?? [];
-  if (err instanceof ProviderTurnError && SHARED_ACCOUNT_FAILURES.has(err.code)) {
-    const provider = err.provider === CODEX_SUBSCRIPTION_PROVIDER ? "openai" : err.provider;
-    const hit = shared.find((s) => s.provider === provider);
-    return hit?.sharedBy
-      ? { provider: hit.provider, code: err.code, message: err.message, sharedBy: hit.sharedBy }
-      : undefined;
-  }
-  for (const { provider, sharedBy } of shared) {
-    if (!sharedBy || !deps.userModelCredentials) continue;
-    const auth = await loadPersonalModelAuth(deps.userModelCredentials, sharedBy, provider, undefined).catch(
-      swallowAs("orchestrator: load shared model account", undefined),
-    );
-    if (!auth) return { provider, code: "auth", message: "its sign-in expired or was disconnected", sharedBy };
-  }
-  return undefined;
+  if (!(err instanceof ProviderTurnError) || !SHARED_ACCOUNT_FAILURES.has(err.code) || !err.provider) return undefined;
+  const provider = err.provider === CODEX_SUBSCRIPTION_PROVIDER ? "openai" : err.provider;
+  const statuses = await deps.modelCredentials
+    ?.statuses()
+    .catch(swallowAs("orchestrator: model credentials for shared-account failure", undefined));
+  const sharedBy = statuses?.find((s) => s.provider === provider)?.sharedBy;
+  return sharedBy ? { provider, code: err.code, message: err.message, sharedBy } : undefined;
 }
 
 export async function handleModelBudgetCap(

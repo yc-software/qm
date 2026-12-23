@@ -6,6 +6,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { ProviderTurnError } from "../src/core/turn-error.ts";
 import { createInsecureTestServer, createServer } from "../src/api/server.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 import { buildApp as buildProductionApp, type Core } from "../src/wiring.ts";
@@ -662,6 +663,8 @@ test("an owner's shared personal account replaces the gateway for everyone until
   const companyRoute = () => built.modelRoutes.route(built.modelRoutes.baseModelId());
 
   assert.equal((await share("carol")).status, 409);
+  await built.userModelCredentials.setApiKey("carol", "openai", "sk-personal");
+  assert.equal((await share("carol")).status, 409, "a personal API key is never shared by pointer");
   await built.userModelCredentials.setOAuth("carol", "openai", {
     accessToken: "chatgpt-access",
     accountId: "acct-1",
@@ -680,9 +683,16 @@ test("an owner's shared personal account replaces the gateway for everyone until
   assert.equal((await companyRoute()).keys["openai-codex"], undefined);
 
   await built.modelCredentials.set("openai", "org-openai-key", "carol");
-  assert.equal((await share("carol")).status, 409, "sharing never silently replaces the workspace's own key");
-  await built.modelCredentials.delete("openai", "carol");
-  assert.equal((await share("carol")).status, 200);
+  assert.equal((await share("carol")).status, 200, "sharing replaces the workspace's own key");
+  assert.equal(await built.modelCredentials.resolve("openai"), null);
+  await built.userModelCredentials.delete("carol", "openai");
+  const lapsed = await built.modelRoutes.session({}).catch((e: unknown) => e);
+  assert.deepEqual(
+    [lapsed instanceof ProviderTurnError && lapsed.code, (lapsed as ProviderTurnError).provider],
+    ["auth", "openai"],
+    "a lapsed shared login fails the turn that would use it as that provider's auth failure",
+  );
+  assert.ok(await companyRoute(), "callers outside a turn still get a route");
   await call("carol", "POST", "/api/user-model-auth/disconnect", { provider: "chatgpt" });
   assert.equal(
     (await built.modelCredentials.statuses()).some((s) => s.sharedBy),

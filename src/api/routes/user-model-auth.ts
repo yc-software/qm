@@ -142,6 +142,7 @@ async function putApiKey(ctx: ApiCtx): Promise<void> {
   if (!apiKey) return sendJson(ctx.res, 400, { error: "bad_request", message: "API key is required" });
   const rejection = await providerKeyRejection(ctx, provider, apiKey);
   if (rejection) return sendJson(ctx.res, rejection.status, rejection.body);
+  await stopSharing(ctx, principal, provider);
   await ctx.deps.userModelCredentials.setApiKey(principal, provider, apiKey);
   audit(ctx, {
     principalId: principal,

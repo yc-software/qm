@@ -79,7 +79,7 @@ test("cap hit after the workspace's own key also failed names the provider and w
       "This workspace has used up the AI budget it includes, so I can't reply right now. To keep going, connect";
     assert.equal(
       await inHostChat(admin1, signIn),
-      `${head} your Claude or ChatGPT account or add an API key in ${where}, and choose Share with team there so it covers your whole team. Then send your message again.`,
+      `${head} your Claude or ChatGPT account in ${where} and choose Share with team so it covers your whole team, or add an organization API key in [Onboarding](https://qm.example.com/settings/onboarding). Then send your message again.`,
     );
     assert.equal(
       await inHostChat(member, signIn),
@@ -117,12 +117,11 @@ test("a rejected shared account is attributed to the founder who shared it, who 
       provider: "openai",
     });
     assert.equal(await sharedCredentialFailure({ modelCredentials: { statuses } }, otherProvider), undefined);
-    const signedOut = { get: async () => null } as unknown as typeof userCreds;
-    const expired = await sharedCredentialFailure(
-      { modelCredentials: { statuses }, userModelCredentials: signedOut },
-      new Error("no key"),
-    );
-    assert.equal(expired?.sharedBy, "founder@example.com", "an expired login that yields no token names the sharer");
+    for (const unrelated of [
+      new Error("sandbox crashed"),
+      new ProviderTurnError("overloaded", { code: "transient", retryable: true, raw: "", provider: "anthropic" }),
+    ])
+      assert.equal(await sharedCredentialFailure({ modelCredentials: { statuses } }, unrelated), undefined);
     const deps = {
       admin: fakeAdmin,
       deliveries,

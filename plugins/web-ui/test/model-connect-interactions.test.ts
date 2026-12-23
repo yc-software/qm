@@ -38,6 +38,7 @@ test("AI access", async (t) => {
   let connections: Connection[] = [];
   let expiresAt = 0;
   let shared: string[] = [];
+  let orgKeys: string[] = [];
   let writes: { name: string; body: unknown }[] = [];
   const status = () => ({
     account,
@@ -48,7 +49,9 @@ test("AI access", async (t) => {
   });
   const server = async (path: string, init?: RequestInit): Promise<Response> => {
     if (path.includes("/model-providers/")) {
-      shared.push(path.split("/model-providers/")[1]!);
+      const { apiKey } = JSON.parse(String(init!.body)) as { apiKey?: string };
+      if (apiKey) orgKeys.push(apiKey);
+      else shared.push(path.split("/model-providers/")[1]!);
       return Response.json({ ok: true });
     }
     const name = path.split("/user-model-auth/")[1]!;
@@ -96,6 +99,7 @@ test("AI access", async (t) => {
     required = state.required ?? false;
     connections = state.connections ?? [];
     shared = state.shared ?? [];
+    orgKeys = [];
     expiresAt = Date.now() + 600_000;
     writes = [];
     fetcher = state.respond ?? server;
@@ -278,7 +282,7 @@ test("AI access", async (t) => {
   });
 
   await t.test(
-    "an owner's card shares the new account with the team by default, and Settings can stop sharing",
+    "an owner's card saves a pasted API key as the team's key by default, and Settings can stop sharing an account",
     async () => {
       appState.me.permissions = ["owner"];
       const el = await mount({ card: true });
@@ -286,8 +290,8 @@ test("AI access", async (t) => {
       el.addEventListener("model-connect-ready", () => ready++);
       assert.equal(doc.querySelector<HTMLInputElement>(".mc-share input")!.checked, true);
       await paste(await keyField("anthropic"), "sk-ant-test-only");
-      assert.deepEqual([shared, account, ready], [["anthropic"], "company", 1]);
-      await mount({ connections: [{ provider: "anthropic", kind: "apikey" }], shared: ["anthropic"] });
+      assert.deepEqual([orgKeys, connections, shared, account, ready], [["sk-ant-test-only"], [], [], "company", 1]);
+      await mount({ connections: [{ provider: "anthropic", kind: "oauth" }], shared: ["anthropic"] });
       await press("Stop sharing");
       assert.deepEqual(shared, []);
       delete appState.me.permissions;

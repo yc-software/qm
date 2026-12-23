@@ -1498,8 +1498,9 @@ export function buildApp(
         const auth = await loadPersonalModelAuth(userModelCredentials, sharedBy, provider, undefined).catch(
           reportFailureAs("model: shared model credential unreadable", undefined, provider),
         );
-        if (!auth) console.error(`[model] ${provider} credential shared by ${sharedBy} yielded no token`);
-        return auth?.keys;
+        if (auth?.subscription === provider) return auth.keys;
+        console.error(`[model] ${provider} subscription shared by ${sharedBy} yielded no token`);
+        return undefined;
       }),
     );
     return Object.assign({}, ...loaded);

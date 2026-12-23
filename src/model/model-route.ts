@@ -17,6 +17,7 @@ import {
 import type { RuntimeChoice } from "../agent/agent.ts";
 import { baseModelProviders, configuredModel, type Config } from "../config.ts";
 import { swallow } from "../util/errors.ts";
+import { ProviderTurnError } from "../core/turn-error.ts";
 
 export type ModelBilling = "model_gateway" | "org_key" | "personal_account";
 
@@ -132,13 +133,29 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
       : [baseModelId(), ...providers.map(defaultModelForProvider)];
     return candidates.find(direct) ?? id;
   };
-  const route = async (requestedId: string, personalKeys?: ProviderKeys, utilityCall = false): Promise<ModelRoute> => {
+  const route = async (
+    requestedId: string,
+    personalKeys?: ProviderKeys,
+    utilityCall = false,
+    turn = false,
+  ): Promise<ModelRoute> => {
     const [keys, own] = personalKeys ? [personalKeys] : await Promise.all([companyKeys(), ownProviders()]);
     const gateway = personalKeys ? undefined : gatewayUnless(own);
     const modelId = personalKeys
       ? personalModelId(requestedId, personalKeys)
       : directModelId(requestedId, keys, own, utilityCall);
     const model = getRequiredModel(personalKeys ? modelId : companyServedId(modelId, keys), !personalKeys);
+    const dead =
+      turn && own?.size && !keys[String(model.provider)]
+        ? [String(model.provider), ...own].find((p) => own.has(p) && !keys[p])
+        : undefined;
+    if (dead)
+      throw new ProviderTurnError(`The organization's ${dead} credential returned no key.`, {
+        code: "auth",
+        retryable: false,
+        raw: "",
+        provider: dead,
+      });
     return {
       modelId,
       model,
@@ -172,7 +189,7 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
     route: (modelId, personalKeys) => route(modelId, personalKeys),
     companyGateway,
     servable,
-    session: (session) => route(session.runtime?.modelId ?? baseModelId(), session.providerKeys),
+    session: (session) => route(session.runtime?.modelId ?? baseModelId(), session.providerKeys, false, true),
     utility,
     async fallback(fromModelIds, providerKeys, failureCode) {
       const runtime = opts.resolveFallbackRuntime?.();

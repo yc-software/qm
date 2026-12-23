@@ -6,6 +6,7 @@ import type { ApiCtx } from "../route.ts";
 import { audit, requireOrgAdmin, orgScope } from "../shared.ts";
 import { moveGatewayDefaultsToProvider } from "../../../model/own-provider-defaults.ts";
 import type { ScopeId } from "../../../types.ts";
+import { loadPersonalModelAuth } from "../../../core/individual-auth-routing.ts";
 
 export const VALIDATION_REQUESTS: Record<
   ModelProvider,
@@ -86,14 +87,17 @@ export async function putModelProvider(ctx: ApiCtx): Promise<void> {
   const provider = ctx.params.provider;
   if (!isModelProvider(provider)) return sendJson(ctx.res, 404, { error: "not_found" });
   const { apiKey, share } = ctx.body as { apiKey?: unknown; share?: unknown };
+  const current = (await ctx.deps.modelCredentials.statuses()).find((s) => s.provider === provider);
   if (share === true) {
-    if (provider === "openrouter" || !(await ctx.deps.userModelCredentials.get(authorized.id, provider)))
-      return sendJson(ctx.res, 409, { error: "not_connected", message: "Connect this AI account first." });
-    const current = (await ctx.deps.modelCredentials.statuses()).find((s) => s.provider === provider);
-    if (current?.configured && !current.sharedBy)
+    const subscription =
+      provider === "openrouter"
+        ? undefined
+        : (await loadPersonalModelAuth(ctx.deps.userModelCredentials, authorized.id, provider, undefined))
+            ?.subscription;
+    if (subscription !== provider)
       return sendJson(ctx.res, 409, {
-        error: "key_exists",
-        message: `This workspace already has its own ${provider} key. Remove it in Onboarding to share your account instead.`,
+        error: "not_connected",
+        message: "Sign in with your Claude or ChatGPT subscription first.",
       });
     await ctx.deps.modelCredentials.share(provider, authorized.id);
   } else {
@@ -112,12 +116,17 @@ export async function putModelProvider(ctx: ApiCtx): Promise<void> {
         orgScope(ctx.deps) as ScopeId,
       )
     : [];
+  let replaced = "";
+  if (current?.configured && current.source === "admin")
+    replaced = current.sharedBy ? `replaced the account shared by ${current.sharedBy}` : "replaced the existing key";
   audit(ctx, {
     principalId: authorized.id,
     action: share === true ? "model-providers.share" : "model-providers.update",
     resource: provider,
     scopeLabel: orgScope(ctx.deps),
-    ...(moved.length ? { detail: moved.map((m) => `${m.setting}: ${m.from} -> ${m.to}`).join("; ") } : {}),
+    ...(replaced || moved.length
+      ? { detail: [replaced, ...moved.map((m) => `${m.setting}: ${m.from} -> ${m.to}`)].filter(Boolean).join("; ") }
+      : {}),
   });
   const status = (await ctx.deps.modelCredentials.statuses()).find((item) => item.provider === provider);
   return sendJson(ctx.res, 200, { ok: true, status, moved });

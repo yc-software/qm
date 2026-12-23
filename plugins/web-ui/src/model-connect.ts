@@ -5,7 +5,6 @@ import "./model-connect.css";
 import { api, ApiError } from "./core-fetch";
 import { reportHandledError } from "./browser-errors";
 import { errMessage } from "../../chassis/src/errors";
-import { UI_BASE } from "./deep-link";
 import { burstConfetti } from "./effort-confetti";
 import { icon, modelMark } from "./icons";
 import { appState, can } from "./shell-state";
@@ -261,8 +260,10 @@ class ModelConnect extends LitElement {
       else void this.connectWith(id, "subscription");
       return;
     }
-    if (id !== "company" && this.sharesOnConnect()) void this.activate(id);
-    else if (this.status?.account !== id) void this.use(id);
+    if (id !== "company" && this.sharesOnConnect()) {
+      if (this.kindOf(id) === "oauth") void this.activate(id);
+      else void this.connectWith(id, "apikey");
+    } else if (this.status?.account !== id) void this.use(id);
     else if (this.gate || this.card) void this.settle(id);
   }
 
@@ -367,6 +368,14 @@ class ModelConnect extends LitElement {
     this.working = "connect";
     this.error = "";
     try {
+      if (flow.kind === "apikey" && this.sharesOnConnect()) {
+        await api(`/api/admin/model-providers/${id}`, { method: "PUT", body: JSON.stringify({ apiKey: value }) });
+        const status = await this.call<Status>("status");
+        if (!live()) return;
+        await this.connected(id, status);
+        this.working = null;
+        return;
+      }
       if (flow.kind === "claude") await this.call("claude/complete", { code: value, verifier: flow.verifier });
       else await this.call("api-key", { provider: id, apiKey: value });
       if (live()) await this.activate(id);
@@ -391,16 +400,20 @@ class ModelConnect extends LitElement {
       failure = friendly(e);
     }
     if (!live()) return;
-    this.close();
-    if (status) {
-      this.fresh = id;
-      this.commit(status);
-      await this.settle(id);
-    } else {
+    if (status) await this.connected(id, status);
+    else {
+      this.close();
       this.fail(id, failure);
       void this.load();
     }
     this.working = null;
+  }
+
+  private async connected(id: Provider, status: Status): Promise<void> {
+    this.close();
+    this.fresh = id;
+    this.commit(status);
+    await this.settle(id);
   }
 
   private async disconnect(id: Provider): Promise<void> {
@@ -597,7 +610,7 @@ class ModelConnect extends LitElement {
     const shared = this.isShared(id);
     if (kind && shared) detail += ", shared with your team";
     const shareAction =
-      provider && kind && !this.card && !this.gate && (shared || this.canShare())
+      provider && kind === "oauth" && !this.card && !this.gate && (shared || this.canShare())
         ? html`<button
             class="kc-text-action mc-share-action"
             type="button"
@@ -671,9 +684,6 @@ class ModelConnect extends LitElement {
   private head(): TemplateResult {
     const status = this.status;
     if (this.card) {
-      const orgKey = this.canShare()
-        ? html`, or <a href=${`${UI_BASE}/settings/onboarding`}>add an organization API key</a>`
-        : nothing;
       const help = appState.me?.supportSlackUrl;
       const share = this.canShare()
         ? html`<label class="mc-share">
@@ -687,14 +697,16 @@ class ModelConnect extends LitElement {
             />
             <span
               >Share with my team
-              <span class="hint">Everyone here and scheduled tasks will run on the account you connect.</span></span
+              <span class="hint"
+                >Everyone here and scheduled tasks will run on the account or API key you connect.</span
+              ></span
             >
           </label>`
         : nothing;
       return html`<div class="mc-head">
         <div class="settings-row-title" id="mc-title">${MODEL_BUDGET_SPENT}</div>
         <div class="settings-row-note">
-          Connect your own account to keep going${orgKey}.
+          Connect your own account or API key to keep going.
           ${help ? html`Need help? <a href=${help} target="_blank" rel="noopener">Message us on Slack</a>.` : nothing}
         </div>
         ${share}
