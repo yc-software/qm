@@ -2020,16 +2020,10 @@ export function buildApp(
   const monitors = createMonitorStore(artifactMap<Monitor>("monitors", ["ownerScopeId"]));
   const loopStore = createLoopStore(artifactMap<Loop>("loops"));
   const loopItemsMap = artifactMap<LoopItem>("loop_items", ["loopId"]);
-  const loopOwnerCache = new Map<string, string>();
   const publishLoopEvent = (event: import("./loops/ledger-events.ts").LedgerEvent): void => {
     void (async () => {
       const tenantId = boundTenant() ?? bootTenant();
-      const cacheKey = `${tenantId ?? ""}\0${event.loopId}`;
-      let owner = loopOwnerCache.get(cacheKey);
-      if (owner === undefined) {
-        owner = (await loopStore.get(event.loopId))?.owner ?? "";
-        loopOwnerCache.set(cacheKey, owner);
-      }
+      const owner = (await loopStore.get(event.loopId))?.owner;
       if (owner) ledgerEventBus.emit({ ...event, owner, ...(tenantId ? { tenantId } : {}) });
     })().catch(reportFailureAs("loops: publish ledger event", undefined, event.loopId));
   };
