@@ -67,7 +67,7 @@ final class AppModel {
     }
     if url == client?.baseURL { return }
     signIn.cancel()
-    unregisterPushDevice()
+    unregisterPushDevice(from: client)
     client?.invalidate()
     client = APIClient(baseURL: url, configuration: configuration)
     clearAccount()
@@ -139,6 +139,7 @@ final class AppModel {
       return
     }
     let other = APIClient(baseURL: workspace, configuration: configuration)
+    unregisterPushDevice(from: other)
     other.vault.delete()
     do {
       let user: Identity = try await other.fetch("me")
@@ -464,7 +465,7 @@ final class AppModel {
     identity.map { .draft(user: $0.user) }
   }
 
-  private func unregisterPushDevice() {
+  private func unregisterPushDevice(from client: APIClient?) {
     guard let client, let pushToken else { return }
     client.sendDetached(
       "api/push/device", query: [.init(name: "token", value: pushToken)], method: "DELETE")
@@ -472,7 +473,7 @@ final class AppModel {
 
   func signOut() {
     signIn.cancel()
-    unregisterPushDevice()
+    unregisterPushDevice(from: client)
     if let client, let identity {
       DraftStore.removeAccount(client.baseURL.absoluteString + identity.user)
     }

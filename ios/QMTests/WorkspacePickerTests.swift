@@ -66,6 +66,7 @@ final class WorkspacePickerTests: XCTestCase {
 
     await model.signOut(of: first.baseURL)
 
+    try await eventually { ForegroundSyncProtocol.counts.withLock { $0[push.absoluteString] } == 2 }
     XCTAssertEqual(
       model.signedInWorkspaces().intersection([first.baseURL, second.baseURL]), [second.baseURL])
     XCTAssertTrue(model.client === second)
