@@ -32,14 +32,16 @@ async function judgeMergeConsent(
   reply: string,
   context: {
     question: string | null;
+    needsTarget: boolean;
     age: number;
     scope: (resolve: () => Promise<Record<string, unknown>>) => Promise<Record<string, unknown>>;
   },
   pending: string,
 ): Promise<{ consent: boolean | "ask"; reason: string }> {
   const direct = !pending && !context.question;
+  const resolveTargets = direct || (context.needsTarget && !pending);
   const prompt = [
-    ...(direct ? [] : [`<merge>${describeMerge(target)}</merge>`]),
+    ...(resolveTargets ? [] : [`<merge>${describeMerge(target)}</merge>`]),
     ...(pending
       ? []
       : [
@@ -62,7 +64,7 @@ async function judgeMergeConsent(
     try {
       const { consent, requests } = endingJson(judged.answer, "consent");
       if (consent !== true && consent !== false && consent !== "ask") throw new Error("invalid consent decision");
-      if (direct && consent === true && !requestedPulls(requests)?.size)
+      if (resolveTargets && consent === true && !requestedPulls(requests)?.size)
         throw new Error("missing or invalid requested PR set");
       if (consent === false || (pending && consent !== true))
         return {
@@ -72,14 +74,17 @@ async function judgeMergeConsent(
             : "the person did not authorize this merge",
         };
       if (consent === "ask") return { consent, reason: "the requested merge or its scope needs clarification" };
-      return { consent, requests: direct ? requests : undefined };
+      return { consent, requests: resolveTargets ? requests : undefined };
     } catch (err) {
       swallow(`auto-pilot: malformed merge decision from ${judged.model}`, err);
       return { consent: false, reason: "QM could not read a merge decision from the response" };
     }
   };
-  const { consent, reason, requests } = direct ? await context.scope(resolve) : await resolve();
-  if (direct && consent === true && !requestedPulls(requests)?.has(pullRef(target).toLowerCase()))
+  const { consent, reason, requests } = resolveTargets ? await context.scope(resolve) : await resolve();
+  const targets = requestedPulls(requests);
+  if (resolveTargets && consent === true && context.needsTarget && targets?.size !== 1)
+    return { consent: false, reason: "the visible question did not uniquely identify one PR" };
+  if (resolveTargets && consent === true && !targets?.has(pullRef(target).toLowerCase()))
     return {
       consent: false,
       reason: Array.isArray(requests)
@@ -134,7 +139,7 @@ export async function chatMergeConsent(
       ...(disclosure ? { disclosure } : {}),
     };
     if (!(await deps.questions.record(tenant, next, deps.questionOnly)))
-      return refuse(`${reason}; cannot prepare this merge question here; prepare it on a fresh turn`);
+      return refuse(`${reason}; this turn has a conflicting merge question; prepare this PR on a fresh turn`);
     return refuse(reason, true);
   };
   const ask = deps.ask;
@@ -181,6 +186,7 @@ export async function chatMergeConsent(
         target,
       );
   if (typeof direct === "string") return askAgain(direct, source);
+  const needsTarget = !!matched?.preflights && Object.keys(matched.preflights.targets).length > 1;
   const recorded = matched ?? direct!.recorded;
   const initial = await followUps(tenant, deps, chat, run, replied);
   if ("why" in initial) return refuse(initial.why);
@@ -190,11 +196,20 @@ export async function chatMergeConsent(
 
   const context = {
     scope: (resolve: () => Promise<Record<string, unknown>>) =>
-      deps.questions.scope(tenant, replied, chat.questionRunId, chat.text, reply, hours(replied.createdAt), resolve),
+      deps.questions.scope(
+        tenant,
+        replied,
+        needsTarget ? recorded.key : chat.questionRunId,
+        chat.text,
+        reply,
+        hours(replied.createdAt),
+        resolve,
+      ),
     age: hours(replied.createdAt),
+    needsTarget,
     question: direct
       ? null
-      : `Question: ${hours(recorded.at)} hours ago at ${recorded.sha}.` +
+      : `Question: ${hours(recorded.at)} hours ago${needsTarget ? "" : ` at ${recorded.sha}`}.` +
         (recorded.disclosure
           ? `\n<required_disclosure>${untrustedText(recorded.disclosure)}</required_disclosure>`
           : ""),
