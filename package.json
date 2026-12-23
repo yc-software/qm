@@ -79,7 +79,7 @@
     "@fly/sprites": "0.2.3",
     "@grpc/grpc-js": "^1.14.5",
     "@grpc/proto-loader": "^0.8.1",
-    "@modelcontextprotocol/sdk": "1.32.1",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@renderinc/sdk": "1.8.0",
     "@sentry/node": "10.75.0",
     "@slack/bolt": "^4.7.3",
@@ -111,13 +111,13 @@
     "undici": "8.12.3",
     "web-push": "^4.0.0",
     "web-tree-sitter": "^0.27.0",
-    "ws": "^8.21.1",
+    "ws": "^8.23.0",
     "yaml": "^2.9.0",
     "zod": "4.6.7"
   },
   "overrides": {
     "@hono/node-server": "2.1.6",
-    "hono": "4.13.18",
+    "hono": "4.13.26",
     "@fastify/ajv-compiler": {
       "fast-uri": "3.1.9"
     },
@@ -130,13 +130,16 @@
     },
     "undici": "$undici",
     "e2b": {
-      "undici8": "npm:undici@8.12.3"
+      "undici8": "npm:undici@8.12.3",
+      "tar": "8.0.2"
     },
     "ip-address": "10.7.4",
-    "protobufjs": "7.6.5",
+    "protobufjs": "7.6.6",
     "@earendil-works/pi-ai": "$@earendil-works/pi-ai",
-    "glob": "14.0.3",
-    "minimatch": "11.0.3"
+    "glob": "14.0.6",
+    "minimatch": "11.0.10",
+    "cross-spawn": "7.1.1",
+    "semver": "7.8.6"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
