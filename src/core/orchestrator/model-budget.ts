@@ -8,7 +8,6 @@ import { adminProvidersUrl, personalSettingsUrl } from "../../util/admin-links.t
 import { swallow, swallowAs } from "../../util/errors.ts";
 import { isModelProvider, MODEL_PROVIDER_NAMES } from "../../model/provider-endpoints.ts";
 import { credentialProvider } from "../../model/pi-models.ts";
-import type { OwnProviders } from "../../model/model-route.ts";
 import type { Surface } from "../../surfaces/contract.ts";
 import {
   isModelBudget,
@@ -50,20 +49,11 @@ function ownKeyFailureMessage(
   return `${what} ${provider} said: ${failure.message}\n${fix}${where}${help}`;
 }
 
-function budgetFailure(
-  err: unknown,
-  companyAccount: boolean,
-  own: OwnProviders | undefined,
-): { ownKeyFailure?: OwnKeyFailure } | undefined {
-  if (isModelBudget(err)) {
-    const failed = err.ownKeyFailure;
-    return failed && own?.has(failed.provider) ? { ownKeyFailure: failed } : {};
-  }
-  if (!companyAccount || !(err instanceof ProviderTurnError) || !SHARED_ACCOUNT_FAILURES.has(err.code) || !err.provider)
+function sharedAccountFailure(err: unknown, companyAccount: boolean): OwnKeyFailure | undefined {
+  if (!companyAccount || !(err instanceof ProviderTurnError) || !SHARED_ACCOUNT_FAILURES.has(err.code))
     return undefined;
-  if (!err.sharedBy) return undefined;
-  const failure = { provider: credentialProvider(err.provider), code: err.code, message: err.message };
-  return { ownKeyFailure: { ...failure, sharedBy: err.sharedBy } };
+  if (!err.provider || !err.sharedBy) return undefined;
+  return { provider: credentialProvider(err.provider), code: err.code, message: err.message, sharedBy: err.sharedBy };
 }
 
 function hostChatOf(surface: ReplySurface | undefined, product: string | undefined): HostChat | undefined {
@@ -86,12 +76,13 @@ export async function handleModelBudgetCap(
     product?: string | undefined;
   },
 ): Promise<string | undefined> {
+  const shared = sharedAccountFailure(cause.err, cause.companyAccount === true);
+  if (!shared && !isModelBudget(cause.err)) return undefined;
   const ownProviders = await deps
     .ownModelProviders?.()
     .catch(swallowAs("orchestrator: own model providers for model budget cap", undefined));
-  const failure = budgetFailure(cause.err, cause.companyAccount === true, ownProviders);
-  if (!failure) return undefined;
-  const { ownKeyFailure } = failure;
+  const failed = isModelBudget(cause.err) ? cause.err.ownKeyFailure : undefined;
+  const ownKeyFailure = shared ?? (failed && ownProviders?.has(failed.provider) ? failed : undefined);
   const hostChat = hostChatOf(cause.surface, cause.product);
   const providersUrl = deps.chatWebUrl ? adminProvidersUrl(deps.chatWebUrl) : undefined;
   const settingsUrl = deps.chatWebUrl ? personalSettingsUrl(deps.chatWebUrl) : undefined;

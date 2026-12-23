@@ -1491,11 +1491,11 @@ export function buildApp(
       );
     return token ? { anthropic: token } : {};
   };
-  const resolveCompanyProviderKeys = async (own?: OwnProviders): Promise<ProviderKeys> => {
+  const resolveCompanyProviderKeys = async (own?: Promise<OwnProviders | undefined>): Promise<ProviderKeys> => {
     const [claude, metered, shared, chatgpt] = await Promise.all([
       resolveCompanyClaudeKeys(),
       resolveModelProviderKeys(),
-      sharedSubscriptionKeys(userModelCredentials, own ?? (await ownModelProviders())),
+      (async () => sharedSubscriptionKeys(userModelCredentials, (await own) ?? (await ownModelProviders())))(),
       resolveCompanySubscriptionKeys(),
     ]);
     return { ...claude, ...metered, ...chatgpt, ...shared };

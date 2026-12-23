@@ -65,7 +65,7 @@ export interface ModelRouteOptions {
   openaiApiKey?: string;
   openrouterApiKey?: string;
   modelGateway?: ModelGatewayTransportConfig;
-  resolveProviderKeys?: (own?: OwnProviders) => Promise<ProviderKeys>;
+  resolveProviderKeys?: (own?: Promise<OwnProviders | undefined>) => Promise<ProviderKeys>;
   ownProviders?: () => Promise<OwnProviders>;
 }
 
@@ -109,7 +109,7 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
         ...(opts.openaiApiKey ? { openai: opts.openaiApiKey } : {}),
         ...(opts.openrouterApiKey ? { openrouter: opts.openrouterApiKey } : {}),
       };
-  const companyKeys = async (own?: OwnProviders): Promise<ProviderKeys> => ({
+  const companyKeys = async (own?: Promise<OwnProviders | undefined>): Promise<ProviderKeys> => ({
     ...staticKeys,
     ...(await opts.resolveProviderKeys?.(own)),
   });
@@ -139,9 +139,9 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
     utilityCall = false,
     turn = false,
   ): Promise<ModelRoute> => {
-    const shares = personalKeys ? undefined : await opts.ownProviders?.();
+    const reading = personalKeys ? undefined : opts.ownProviders?.();
+    const [shares, keys] = await Promise.all([reading, personalKeys ?? companyKeys(reading)]);
     const own = opts.modelGateway ? shares : undefined;
-    const keys = personalKeys ?? (await companyKeys(shares));
     const gateway = personalKeys ? undefined : gatewayUnless(own);
     const modelId = personalKeys
       ? personalModelId(requestedId, personalKeys)
