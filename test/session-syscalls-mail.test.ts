@@ -853,6 +853,58 @@ test("wake:false from an untitled conversation leaves attributed FYI mail and st
   assert.ok(mail!.text.startsWith(`<subagent-message from="Untitled" fromSessionId="${sender.id}">`));
 });
 
+test("a go-ahead typed in the main chat reaches the named session as the person's own, and nothing else does", async () => {
+  const r = await rig();
+  const typedOn = { desktopApp: true as const, window: "mac-window" };
+  let botFirst = true;
+  const deps = { ...r, maxAttempts: 3, featureFlags: { enabled: async () => botFirst } };
+  const relay = async (
+    from: string,
+    extra: Pick<Partial<OrchestratorInput>, "origin" | "sessionSenderId"> = {},
+    busy = false,
+  ) => {
+    const sender = await webPeer(r, from);
+    const target = await webPeer(r, `asked-${randomUUID()}`);
+    const at = { actor, conversation: { kind: "dm" as const, threadRef: sender.threadRef, audience: [actor] } };
+    const typed: OrchestratorInput = {
+      ...at,
+      surface: "web",
+      origin: { kind: "human" as const },
+      text: "go",
+      typedOn,
+      ...extra,
+    };
+    const { run } = await r.runs.enqueue({ sessionId: sender.threadRef, request: typed });
+    const working = { ...typed, conversation: { ...at.conversation, threadRef: target.threadRef } };
+    const automatic = { ...working, origin: { kind: "automation" as const } };
+    const live = busy ? await r.runs.enqueue({ sessionId: target.threadRef, request: automatic }) : undefined;
+    const turn = (session: Session, request: OrchestratorInput) =>
+      testSessionSyscalls(deps).forTurn({ session, scopeId: scope, request });
+    const note = { peer: true, wake: true, target: target.id, text: "approved: the browser test" };
+    assert.ok((await turn(sender, { ...typed, runId: run.id }).write(note)).ok);
+    if (live) {
+      assert.deepEqual(await turn(target, automatic).receive!(0), []);
+      const claimed = await r.runs.claimById(live.run.id, "worker", 60_000);
+      await r.runs.complete(live.run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
+      assert.equal(await wakeForUnreadMail(deps, (await r.runs.get(live.run.id))!), "woken");
+    }
+    const [wake] = await r.runs.inFlightForThread(target.threadRef);
+    const [mail] = await turn(target, wake!.request).receive!(0);
+    const { origin, delegatingRunId, typedOn: mac } = wake!.request;
+    return [origin.kind, delegatingRunId === run.id, mac, mail?.fromPerson];
+  };
+  const theirs = ["human", true, typedOn, "go"];
+  const agents = ["automation", false, undefined, undefined];
+  assert.deepEqual(await relay("main:personal"), theirs);
+  assert.deepEqual(await relay("main:personal", {}, true), theirs);
+  assert.deepEqual(await relay("planner"), agents);
+  assert.deepEqual(await relay("main:other-bot"), agents);
+  assert.deepEqual(await relay("main:personal", { origin: { kind: "automation" } }), agents);
+  assert.deepEqual(await relay("main:personal", { sessionSenderId: "another-session" }), agents);
+  botFirst = false;
+  assert.deepEqual(await relay("main:personal"), agents);
+});
+
 test("the restart sweep recovers a peer wake whose recipient was busy, once", async () => {
   const r = await rig();
   const sender = await webPeer(r, "planner");
