@@ -1714,6 +1714,7 @@ test("background activation preserves candidate and manifest without another mig
       label: "verified",
       images: { core: readState().definitions[initial.tasks.core].containerDefinitions[0].image },
       imageProvenance: initial.imageProvenance,
+      architectures: { core: "amd64" },
     };
     const candidatePath = join(dir, "candidate.json");
     writeFileSync(candidatePath, JSON.stringify(candidate));
@@ -3193,9 +3194,10 @@ test("AWS candidate consumption rejects unknown or mismatched source image archi
     contract: 1,
     accountId: "123456789012",
     region: "us-west-2",
-    label: "legacy-arm64",
+    label: "candidate-architecture",
     images: { core: `123456789012.dkr.ecr.us-west-2.amazonaws.com/qm-core@sha256:${"a".repeat(64)}` },
     imageProvenance: { core: { kind: "source-build", source: "checkout" } },
+    architectures: { core: "amd64" },
   };
   const fake = statefulAws(dir, single);
   try {
@@ -3218,7 +3220,7 @@ test("AWS candidate consumption rejects unknown or mismatched source image archi
       assert.equal(readFileSync(fake.log, "utf8"), "");
     }
     single.aws!.services.core!.architecture = "arm64";
-    writeFileSync(candidatePath, JSON.stringify(candidate));
+    writeFileSync(candidatePath, JSON.stringify({ ...candidate, architectures: { core: "arm64" } }));
     await awsMigrateCandidate(single, dir, candidatePath);
     const state = JSON.parse(readFileSync(fake.state, "utf8"));
     const registered = Object.values(state.definitions) as Array<{
