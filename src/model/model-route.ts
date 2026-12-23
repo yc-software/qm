@@ -139,15 +139,16 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
     utilityCall = false,
     turn = false,
   ): Promise<ModelRoute> => {
-    const own = personalKeys ? undefined : await ownProviders();
-    const keys = personalKeys ?? (await companyKeys(own));
+    const shares = personalKeys ? undefined : await opts.ownProviders?.();
+    const own = opts.modelGateway ? shares : undefined;
+    const keys = personalKeys ?? (await companyKeys(shares));
     const gateway = personalKeys ? undefined : gatewayUnless(own);
     const modelId = personalKeys
       ? personalModelId(requestedId, personalKeys)
       : directModelId(requestedId, keys, own, utilityCall);
     const model = getRequiredModel(personalKeys ? modelId : companyServedId(modelId, keys), !personalKeys);
     const provider = credentialProvider(String(model.provider));
-    const sharedBy = own?.get(provider)?.sharedBy;
+    const sharedBy = shares?.get(provider)?.sharedBy;
     if (turn && sharedBy && !keys[String(model.provider)]) {
       const message = `The ${provider} account ${sharedBy} shared with this workspace yielded no token.`;
       throw new ProviderTurnError(message, { code: "auth", retryable: false, raw: message, provider, sharedBy });

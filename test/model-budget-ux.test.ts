@@ -150,6 +150,9 @@ test("a rejected shared account is attributed to the founder who shared it, who 
       ["openai", undefined],
       "a fallback's own rejection is reported against the fallback's provider and credential",
     );
+    const gateway = { ...route("anthropic"), billing: "model_gateway" } as ModelRoute;
+    const capThenShared = fallbackFailed(OVER_BUDGET, gateway, shared, keyRejected);
+    assert.equal(capThenShared.ownKeyFailure?.sharedBy, "founder@example.com", "a cap hit falling back to a share");
     const sharedRejection = fallbackFailed(keyRejected, shared, shared, keyRejected);
     assert.equal(await refusal(sharedRejection, false), undefined, "personal-account turns are never blamed");
     assert.equal(

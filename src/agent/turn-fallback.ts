@@ -2,6 +2,7 @@ import { documentStub, type DocumentInput } from "../core/documents.ts";
 import { isModelBudget, isProviderDecision, ProviderTurnError } from "../core/turn-error.ts";
 import { errMessage } from "../util/errors.ts";
 import { routeLabel, type ModelRoute } from "../model/model-route.ts";
+import { credentialProvider } from "../model/pi-models.ts";
 
 export const FALLBACK_CODES = new Set(["refusal", "model_unavailable", "model_budget", "auth", "account", "transient"]);
 export const DOCUMENT_REJECTION_CODES = new Set(["context_too_long", "bad_request"]);
@@ -29,7 +30,12 @@ export function fallbackFailed(
   ].find((side) => side.route.billing === "org_key");
   const ownKeyFailure =
     ownKey && ownKey.code !== "refusal" && (isModelBudget(failure) || isModelBudget(error))
-      ? { provider: String(ownKey.route.model.provider), code: ownKey.code, message: ownKey.message }
+      ? {
+          provider: credentialProvider(String(ownKey.route.model.provider)),
+          code: ownKey.code,
+          message: ownKey.message,
+          ...(ownKey.route.sharedBy ? { sharedBy: ownKey.route.sharedBy } : {}),
+        }
       : undefined;
   return new ProviderTurnError(
     `${failure.message} — the fallback ${routeLabel(fallback)} also failed: ${errMessage(error)}`,
