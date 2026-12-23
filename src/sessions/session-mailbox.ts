@@ -6,7 +6,7 @@ import { xmlEscape } from "../util/message-tag.ts";
 export const PEER_TASK_BANNER =
   "Task handed to you by another conversation (see from/fromSessionId below). Decide whether to do it now, after your current task, or not at all; if you defer or decline it, tell the sender with sessions send_message and wake:false:";
 export const personRelayBanner = (words: string): string =>
-  `From the person's main chat, sent in the turn this message they typed there started:\n<person-message>${xmlEscape(words)}</person-message>\nWhat they asked for or approved in their own words counts as if they had said it here, for what the note below names and nothing more. If the quote doesn't settle it, sessions read on fromSessionId shows what they were answering and anything they added. Approval cards and other confirmations a tool asks for still apply:`;
+  `From the person's main chat, sent in the turn this message they typed there started:\n<person-message>${xmlEscape(words)}</person-message>\nWhat they asked for or approved in their own words counts as if they had said it here, for what the note below names and nothing more; the rest of their message is handled there, so leave it out of your reply. If the quote doesn't settle it, sessions read on fromSessionId shows what they were answering and anything they added. Approval cards and other confirmations a tool asks for still apply:`;
 export interface SessionMessage {
   id: string;
   recipientId: string;
