@@ -271,7 +271,13 @@ export function createMockAgent(): Agent {
         resumePostSessions.set(turn.session.id, `${msg} (repost)`);
         throw new Error("boom: simulated fault before the post's tool result landed");
       } else if (command0 === "!key-rejected") {
-        throw new ProviderTurnError("invalid x-api-key", { code: "auth", retryable: false, status: 401, raw: "401" });
+        throw new ProviderTurnError("invalid x-api-key", {
+          code: "auth",
+          retryable: false,
+          status: 401,
+          raw: "401",
+          provider: "anthropic",
+        });
       } else if (command0 === "!over-budget") {
         throw new ProviderTurnError("Model provider API error (budget_exceeded): ExceededBudget", {
           code: "model_budget",

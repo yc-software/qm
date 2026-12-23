@@ -46,7 +46,10 @@ function nearWindow(usage: ContextUsage | undefined): boolean {
   return !!contextWindow && !!lastInputTokens && lastInputTokens >= contextWindow * NEAR_WINDOW_RATIO;
 }
 
-type ProviderFailure = Pick<AssistantMessage, "rawStopReason" | "errorMessage"> & { providerError?: ProviderErrorInfo };
+type ProviderFailure = Pick<AssistantMessage, "rawStopReason" | "errorMessage"> & {
+  provider?: string;
+  providerError?: ProviderErrorInfo;
+};
 
 function isInvalidRequestAccountError(
   status: number | undefined,
@@ -118,5 +121,5 @@ export function providerTurnError(reported: ProviderFailure, usage?: ContextUsag
   const retryable =
     RETRYABLE_CODES.has(code) &&
     !(code === "unknown" && (status !== undefined || DELIBERATE_STOP_REASONS.has(failed.rawStopReason ?? "")));
-  return new ProviderTurnError(message, { code, retryable, status, raw });
+  return new ProviderTurnError(message, { code, retryable, status, raw, provider: failed.provider });
 }

@@ -7,6 +7,8 @@ import { appAccount, viaApp, type Conversation, type Principal, type WornPersona
 import { adminProvidersUrl, personalSettingsUrl } from "../../util/admin-links.ts";
 import { swallow, swallowAs } from "../../util/errors.ts";
 import { isModelProvider, MODEL_PROVIDER_NAMES } from "../../model/provider-endpoints.ts";
+import { CODEX_SUBSCRIPTION_PROVIDER } from "../../model/pi-models.ts";
+import { loadPersonalModelAuth } from "../individual-auth-routing.ts";
 import { modelBudgetMessage, ProviderTurnError, type OwnKeyFailure, type ProviderErrorCode } from "../turn-error.ts";
 import type { OrchestratorDeps } from "./types.ts";
 
@@ -35,16 +37,25 @@ function ownKeyFailureMessage(failure: OwnKeyFailure, admin?: { providersUrl?: s
 }
 
 export async function sharedCredentialFailure(
-  deps: Pick<OrchestratorDeps, "modelCredentials">,
+  deps: Pick<OrchestratorDeps, "modelCredentials" | "userModelCredentials">,
   err: unknown,
 ): Promise<OwnKeyFailure | undefined> {
-  if (!(err instanceof ProviderTurnError) || !SHARED_ACCOUNT_FAILURES.has(err.code) || !deps.modelCredentials)
-    return undefined;
-  const own = (await deps.modelCredentials.statuses()).filter((s) => s.source === "admin" && s.configured);
-  const shared = own.length === 1 ? own[0] : undefined;
-  return shared?.sharedBy
-    ? { provider: shared.provider, code: err.code, message: err.message, sharedBy: shared.sharedBy }
-    : undefined;
+  const shared = (await deps.modelCredentials?.statuses())?.filter((s) => s.sharedBy) ?? [];
+  if (err instanceof ProviderTurnError && SHARED_ACCOUNT_FAILURES.has(err.code)) {
+    const provider = err.provider === CODEX_SUBSCRIPTION_PROVIDER ? "openai" : err.provider;
+    const hit = shared.find((s) => s.provider === provider);
+    return hit?.sharedBy
+      ? { provider: hit.provider, code: err.code, message: err.message, sharedBy: hit.sharedBy }
+      : undefined;
+  }
+  for (const { provider, sharedBy } of shared) {
+    if (!sharedBy || !deps.userModelCredentials) continue;
+    const auth = await loadPersonalModelAuth(deps.userModelCredentials, sharedBy, provider, undefined).catch(
+      swallowAs("orchestrator: load shared model account", undefined),
+    );
+    if (!auth) return { provider, code: "auth", message: "its sign-in expired or was disconnected", sharedBy };
+  }
+  return undefined;
 }
 
 export async function handleModelBudgetCap(

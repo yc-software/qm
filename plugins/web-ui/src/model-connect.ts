@@ -212,6 +212,10 @@ class ModelConnect extends LitElement {
     return can("admin") || can("owner");
   }
 
+  private sharesOnConnect(): boolean {
+    return this.card && this.shareWithTeam && this.canShare();
+  }
+
   private isShared(id: Source): boolean {
     return id !== "company" && !!this.status?.shared.includes(id);
   }
@@ -257,7 +261,7 @@ class ModelConnect extends LitElement {
       else void this.connectWith(id, "subscription");
       return;
     }
-    if (id !== "company" && this.card && this.shareWithTeam && this.canShare()) void this.activate(id);
+    if (id !== "company" && this.sharesOnConnect()) void this.activate(id);
     else if (this.status?.account !== id) void this.use(id);
     else if (this.gate || this.card) void this.settle(id);
   }
@@ -382,10 +386,7 @@ class ModelConnect extends LitElement {
     let status: Status | null = null;
     let failure = "";
     try {
-      status =
-        this.card && this.shareWithTeam && this.canShare()
-          ? await this.share(id)
-          : await this.call<Status>("account", accountBody(id));
+      status = this.sharesOnConnect() ? await this.share(id) : await this.call<Status>("account", accountBody(id));
     } catch (e) {
       failure = friendly(e);
     }

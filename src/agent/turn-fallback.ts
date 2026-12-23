@@ -49,6 +49,7 @@ export function routeFailed(failure: ProviderTurnError, route: ModelRoute): Prov
     retryable: failure.retryable,
     status: failure.status,
     raw: failure.raw,
+    provider: failure.provider ?? String(route.model.provider),
   });
 }
 

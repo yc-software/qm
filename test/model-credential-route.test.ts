@@ -676,9 +676,12 @@ test("an owner's shared personal account replaces the gateway for everyone until
   );
 
   const unshared = await call("carol", "POST", "/api/user-model-auth/unshare", { provider: "chatgpt" });
-  assert.deepEqual((await unshared.json()).shared, []);
+  assert.deepEqual(((await unshared.json()) as { shared: string[] }).shared, []);
   assert.equal((await companyRoute()).keys["openai-codex"], undefined);
 
+  await built.modelCredentials.set("openai", "org-openai-key", "carol");
+  assert.equal((await share("carol")).status, 409, "sharing never silently replaces the workspace's own key");
+  await built.modelCredentials.delete("openai", "carol");
   assert.equal((await share("carol")).status, 200);
   await call("carol", "POST", "/api/user-model-auth/disconnect", { provider: "chatgpt" });
   assert.equal(

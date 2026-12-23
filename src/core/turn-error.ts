@@ -44,6 +44,7 @@ export class ProviderTurnError extends Error {
   readonly retryable: boolean;
   readonly status?: number;
   readonly raw: string;
+  readonly provider?: string;
   readonly ownKeyFailure?: OwnKeyFailure;
   constructor(
     message: string,
@@ -52,6 +53,7 @@ export class ProviderTurnError extends Error {
       retryable: boolean;
       status?: number | undefined;
       raw: string;
+      provider?: string | undefined;
       ownKeyFailure?: OwnKeyFailure | undefined;
     },
   ) {
@@ -61,6 +63,7 @@ export class ProviderTurnError extends Error {
     this.retryable = info.retryable;
     if (info.status !== undefined) this.status = info.status;
     this.raw = info.raw;
+    if (info.provider) this.provider = info.provider;
     if (info.ownKeyFailure) this.ownKeyFailure = info.ownKeyFailure;
   }
 }

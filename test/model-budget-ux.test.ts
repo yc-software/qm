@@ -89,9 +89,26 @@ test("a rejected shared account is attributed to the founder who shared it, who 
     const statuses = async () => [
       { provider: "anthropic" as const, configured: true, source: "admin" as const, sharedBy: "founder@example.com" },
     ];
-    const rejected = new ProviderTurnError("invalid x-api-key", { code: "auth", retryable: false, raw: "401" });
+    const rejected = new ProviderTurnError("invalid x-api-key", {
+      code: "auth",
+      retryable: false,
+      raw: "401",
+      provider: "anthropic",
+    });
     const ownKeyFailure = await sharedCredentialFailure({ modelCredentials: { statuses } }, rejected);
-    assert.equal(await sharedCredentialFailure({ modelCredentials: { statuses } }, new Error("boom")), undefined);
+    const otherProvider = new ProviderTurnError("bad key", {
+      code: "auth",
+      retryable: false,
+      raw: "",
+      provider: "openai",
+    });
+    assert.equal(await sharedCredentialFailure({ modelCredentials: { statuses } }, otherProvider), undefined);
+    const signedOut = { get: async () => null } as unknown as typeof userCreds;
+    const expired = await sharedCredentialFailure(
+      { modelCredentials: { statuses }, userModelCredentials: signedOut },
+      new Error("no key"),
+    );
+    assert.equal(expired?.sharedBy, "founder@example.com", "an expired login that yields no token names the sharer");
     const deps = {
       admin: fakeAdmin,
       deliveries,
