@@ -3,7 +3,7 @@ import { swallow } from "../util/errors.ts";
 import { isDeepStrictEqual } from "node:util";
 import type { ChangesAt, MergeTarget, ReviewedTarget } from "./merge-gate.ts";
 import { liveBrokerRun, brokerChatRun, originalChatReply } from "./broker-chat-run.ts";
-import { requestEvidence, pullRef, requestedPulls, reassessAfterHours } from "./merge-context.ts";
+import { citesPull, requestEvidence, pullRef, requestedPulls, reassessAfterHours } from "./merge-context.ts";
 import { compareRevisions } from "./revision-evidence.ts";
 import { endingJson } from "./review.ts";
 import type { AskReviewer } from "./service.ts";
@@ -187,6 +187,8 @@ export async function chatMergeConsent(
       );
   if (typeof direct === "string") return askAgain(direct, source);
   const needsTarget = !!matched?.set && Object.keys(matched.set.targets).length > 1;
+  if (needsTarget && !chat.posts.some((post) => citesPull(post.text, target)))
+    return askAgain("the visible question needs a link to this PR", source);
   const recorded = matched ?? direct!.recorded;
   const initial = await followUps(tenant, deps, chat, run, replied);
   if ("why" in initial) return refuse(initial.why);

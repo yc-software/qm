@@ -24,8 +24,8 @@ type QuestionSet = Pick<MergeQuestion, "key" | "actorId" | "threadRef" | "disclo
 
 type RecordedQuestion = MergeQuestion & { at: number; set?: QuestionSet };
 
-export const mergeClaimKey = (id: string, q: Pick<MergeQuestion, "owner" | "repo" | "number">) =>
-  `chat-merge:${id}:${pullRef(q)}`;
+export const mergeClaimKey = (id: string, q: Pick<RecordedQuestion, "owner" | "repo" | "number" | "set">) =>
+  q.set ? `chat-merge:${id}` : `chat-merge:${id}:${pullRef(q)}`;
 
 export type MergeQuestionStore = ReturnType<typeof createMergeQuestionStore>;
 
@@ -54,15 +54,7 @@ export function createMergeQuestionStore(pg: PgPool) {
       recorded = { ...question, sha: revision.sha, from: revision.from, at: saved.at, set: saved };
       if (saved.disclosure !== undefined) recorded.disclosure = saved.disclosure;
     } else {
-      if (row.same_pr !== true) {
-        if (
-          question.key.startsWith("chat-pr-question:") &&
-          !saved.disclosure &&
-          pullRef(saved).toLowerCase() !== pullRef(question).toLowerCase()
-        )
-          return null;
-        return conflict;
-      }
+      if (question.key.startsWith("chat-pr-question:") || row.same_pr !== true) return conflict;
       recorded = saved;
     }
     const { sha, at, disclosure } = recorded;

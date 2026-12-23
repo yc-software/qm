@@ -815,6 +815,10 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           if (withdrawOnRead && --withdrawOnRead === 0) queued = "wait";
           return [original, ...later.filter((item) => item.seq > opts.sinceSeq!)];
         }
+        const statusText =
+          questionRun === "stack"
+            ? "[PR 1](https://github.com/acme/repo/pull/1) and [PR 2](https://github.com/acme/repo/pull/2) are green."
+            : "acme/repo#1 is green.";
         return [
           { kind: "UserMessage", seq: 3, text: "fix the flaky test", body: {} },
           { kind: "UserMessage", seq: 4, text: "A delegated task finished.", hidden: true, body: {} },
@@ -826,9 +830,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
             body: {
               action: "post",
               text:
-                questionRun === "status-only"
-                  ? "[PR 1](https://github.com/acme/repo/pull/1) is green."
-                  : "acme/repo#1 is green.",
+                questionRun === "status-only" ? "[PR 1](https://github.com/acme/repo/pull/1) is green." : statusText,
             },
           },
           {
