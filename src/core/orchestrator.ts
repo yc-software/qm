@@ -3365,7 +3365,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         if (err instanceof NeedsApproval) {
           if (noApprover)
             return unavailableApprovalRefusal(audit, session.id, err.command, err.approvalReason, botRequester);
-          const summary = await approvalSummary(tenant, scopeId, err.command, err.approvalReason);
+          const summary = err.summary ?? (await approvalSummary(tenant, scopeId, err.command, err.approvalReason));
           let approval: PendingApproval;
           try {
             approval = await withManagedRosterVersion(() =>
@@ -3374,6 +3374,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 command: err.command,
                 reason: err.approvalReason,
                 grantModes: err.grantModes,
+                completeText: err.completeText,
+                incompleteInput: err.incompleteInput,
                 matched: err.matched,
                 summary,
                 approvalKey: err.approvalKey,

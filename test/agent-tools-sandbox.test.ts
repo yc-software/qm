@@ -522,12 +522,45 @@ test("strict approval records carry the gated call's redacted arguments", async 
   await call(tool, { command: "ls /tmp", purpose: "Run test command" });
   await call(tool, { command: "curl --token s3cr3t-value https://example.com", purpose: "Run test command" });
   await call(tool, { command: "env", api_key: "k3y-value", purpose: "Run test command" });
-  const [a, b, c] = ref.pendingApprovals!;
+  const code = createAgentTools(ref).find((t) => t.name === "code")!;
+  await call(code, { action: "write", path: "sample.txt", content: "sample\u0000end" });
+  const [a, b, c, d] = ref.pendingApprovals!;
   assert.equal(a?.command, b?.command);
+  assert.equal(d?.incompleteInput, "serialization");
+  for (const [pending, name] of [
+    [b, "execute"],
+    [c, "execute"],
+    [d, "code"],
+  ] as const) {
+    assert.ok(pending);
+    assert.deepEqual(pending.strictToolGrant, { tool: name });
+  }
+  assert.equal(b?.incompleteInput, "secret_pattern");
+  assert.equal(c?.incompleteInput, "sensitive_key");
   assert.match(a?.summary ?? "", /ls \/tmp/);
   assert.match(b?.summary ?? "", /curl --token <redacted>/);
   assert.doesNotMatch(b?.summary ?? "", /s3cr3t-value/);
   assert.doesNotMatch(c?.summary ?? "", /k3y-value/);
+});
+
+test("strict grants show the full proposal without turning it into an executable call", async () => {
+  const ref: ToolContextRef = { current: fakeToolContext(), pendingApprovals: [], toolApprovalGate: () => false };
+  const tools = createAgentTools(ref);
+  for (const [name, input] of [
+    ["execute", { command: "ls /tmp", purpose: "List files" }],
+    ["code", { action: "read", path: "notes.md" }],
+    ["code", { action: "write", path: "notes.md", content: "a".repeat(17_000) + "end" }],
+  ] as const) {
+    await call(
+      tools.find((tool) => tool.name === name)!,
+      input,
+    );
+    const pending = ref.pendingApprovals!.pop()!;
+    assert.equal(pending.call, undefined);
+    assert.equal(pending.completeText, undefined);
+    assert.deepEqual(pending.strictToolGrant, { tool: name, proposedInput: input });
+    assert.equal(pending.summary, JSON.stringify(input));
+  }
 });
 
 test("unscreened background output retains the called action in the durable transcript", async () => {

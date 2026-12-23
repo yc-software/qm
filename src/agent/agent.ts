@@ -7,6 +7,7 @@ import type { RuntimeControl, TurnHandoff } from "./runtime-types.ts";
 import type {
   ApprovalGrantOffer,
   ApprovedToolCallSpec,
+  ToolApproval,
   AttachmentMeta,
   ClientToolDeclaration,
   ConversationTurn,
@@ -176,17 +177,7 @@ export interface AgentTurnResult {
   stopped?: true;
   interrupted?: true;
   stopScope?: StopScope;
-  pendingApprovals?: Array<{
-    command: string;
-    reason: string;
-    kind?: "approval";
-    matched?: string;
-    purpose?: string;
-    approvalKey?: string;
-    grantModes?: { session: boolean; always: boolean };
-    call?: ApprovedToolCallSpec;
-    grant?: ApprovalGrantOffer;
-  }>;
+  pendingApprovals?: ToolApproval[];
   pausedOnApproval?: boolean;
   modelCalls?: number;
   cacheUsage?: { cacheRead: number; cacheWrite: number; uncachedInput: number };

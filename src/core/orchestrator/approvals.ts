@@ -19,7 +19,7 @@ import { stoppableRoot } from "../../sessions/session-syscalls.ts";
 import { principalEntitledToScope } from "../../resolution/context-filter.ts";
 import { errMessage, reportFailure, swallowAs } from "../../util/errors.ts";
 import { deleteApprovalCards } from "../../surfaces/approval-store.ts";
-import { headSlice } from "../../util/text.ts";
+import { headSlice, jsonbStringify, pgTextSafe } from "../../util/text.ts";
 import { approvalGrantId, replayableRequest } from "./turn-helpers.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import { approvalCardId, approvedCallId, isToolGrantKey } from "../approval-id.ts";
@@ -49,6 +49,10 @@ export function newApprovalRecord(
   const { grantModes, ...rest } = standing
     ? fields
     : { ...fields, grant: undefined, grantModes: { session: false, always: false } };
+  const proposal = fields.call ?? fields.strictToolGrant;
+  const changed = proposal
+    ? jsonbStringify(proposal) !== JSON.stringify(proposal)
+    : fields.completeText && pgTextSafe(fields.command) !== fields.command;
   const linkedWebContinuation =
     input.linkedWebContinuation === true && fields.kind !== "input" && input.runId
       ? { sourceRunId: input.runId }
@@ -57,6 +61,7 @@ export function newApprovalRecord(
     ...(Object.fromEntries(
       Object.entries(rest).filter(([, value]) => value !== undefined && value !== ""),
     ) as typeof rest),
+    ...(changed && !fields.incompleteInput ? { incompleteInput: "serialization" as const } : {}),
     createdAt: Date.now(),
     request: {
       ...replayableRequest(input),
@@ -74,13 +79,21 @@ export function approvalView(requestId: string, record: PendingApprovalRecord): 
   return {
     requestId,
     sessionId: record.sessionId,
+    ...(record.approvalKey ? { approvalKey: record.approvalKey } : {}),
+    ...(record.kind ? { kind: record.kind } : {}),
+    ...approvalDetails(record),
+  };
+}
+
+export function approvalDetails(record: PendingApprovalRecord) {
+  return {
+    ...(record.completeText ? { completeText: record.completeText } : {}),
+    ...(record.strictToolGrant ? { strictToolGrant: record.strictToolGrant } : {}),
     reason: record.reason ?? "requires approval",
     blocksInput: record.blocksInput !== false,
     ...(record.grantModes ? { grantModes: record.grantModes } : {}),
     ...(record.purpose ? { purpose: record.purpose } : {}),
     ...(record.summaryDetail ? { summaryDetail: record.summaryDetail } : {}),
-    ...(record.approvalKey ? { approvalKey: record.approvalKey } : {}),
-    ...(record.kind ? { kind: record.kind } : {}),
     ...(record.grant ? { grantCovers: record.grant.covers } : {}),
     ...(record.grant?.caution ? { grantCaution: record.grant.caution } : {}),
     ...executesOnApprove(record),

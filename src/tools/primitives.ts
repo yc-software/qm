@@ -30,6 +30,8 @@ import { CapabilityUnsupportedError, hasParentPathSegment, supportsAgentComputer
 import type {
   ApprovalGrantModes,
   ApprovalGrantOffer,
+  CompleteApprovalText,
+  IncompleteInput,
   ClientToolResult,
   CommandPolicy,
   CommandRule,
@@ -155,6 +157,9 @@ interface PublishResult {
 export class NeedsApproval extends Error {
   command: string;
   approvalReason: string;
+  completeText?: CompleteApprovalText;
+  incompleteInput?: IncompleteInput;
+  summary?: string;
   kind: "approval";
   matched?: string;
   approvalKey?: string;
@@ -179,6 +184,10 @@ export class NeedsApproval extends Error {
     this.grantModes = grantModes;
     this.grant = grant;
   }
+}
+
+class CommandNeedsApproval extends NeedsApproval {
+  override completeText = "command" as const;
 }
 
 export class CommandDenied extends Error {
@@ -680,7 +689,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       if (source.decision !== "require_approval") return false;
       const rule = source.approvalKey;
       if (!deps.authorizeCommand(command, rule))
-        throw new NeedsApproval(
+        throw new CommandNeedsApproval(
           command,
           source.reason ?? "requires approval",
           "approval",
@@ -705,7 +714,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     const required = target.decision === "require_approval" ? target : source;
     const grantModes = { session: false, always: false };
     if (!deps.authorizeCommand(command, approvalKey, true))
-      throw new NeedsApproval(
+      throw new CommandNeedsApproval(
         command,
         required.reason ?? "requires sandbox approval",
         "approval",

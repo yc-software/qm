@@ -179,17 +179,7 @@ export function createMockAgent(): Agent {
       let muteReply = false;
       let usedTool = false;
       let silent = false;
-      const collected: Array<{
-        command: string;
-        reason: string;
-        kind?: "approval";
-        matched?: string;
-        approvalKey?: string;
-        grantModes?: { session: boolean; always: boolean };
-        summary?: string;
-        call?: { tool: string; input: Record<string, unknown> };
-        grant?: { key: string; covers: string };
-      }> = [];
+      const collected: NonNullable<AgentTurnResult["pendingApprovals"]> = [];
       let pausedOnApproval = false;
       const recordDelivery = (tool: string, r: { ok: boolean; deliveryId?: string }) =>
         record({ kind: "ToolResult", tool, body: { ok: r.ok, ...(r.deliveryId ? { deliveryId: r.deliveryId } : {}) } });
@@ -460,7 +450,12 @@ export function createMockAgent(): Agent {
       } else if (command0.startsWith("!paused-approval ")) {
         const command = command0.slice("!paused-approval ".length);
         await record({ kind: "ToolCall", tool: "execute", body: { command, blocked: "needs_approval" } });
-        collected.push({ command, reason: "requires approval", grant: { key: command, covers: command } });
+        collected.push({
+          command,
+          completeText: "command",
+          reason: "requires approval",
+          grant: { key: command, covers: command },
+        });
         pausedOnApproval = true;
         usedTool = true;
         reply = `about to run it`;
