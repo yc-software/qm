@@ -63,9 +63,13 @@ struct SessionVault {
     request[kSecReturnAttributes as String] = true
     request[kSecMatchLimit as String] = kSecMatchLimitOne
     var result: CFTypeRef?
-    guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess,
-      let data = (result as? [String: Any])?[kSecAttrGeneric as String] as? Data
-    else { return nil }
+    let status = SecItemCopyMatching(request as CFDictionary, &result)
+    if status != errSecSuccess && status != errSecItemNotFound {
+      Log.background.error("Reading the session's user failed: \(status, privacy: .public)")
+    }
+    guard let data = (result as? [String: Any])?[kSecAttrGeneric as String] as? Data else {
+      return nil
+    }
     return String(data: data, encoding: .utf8)
   }
 
