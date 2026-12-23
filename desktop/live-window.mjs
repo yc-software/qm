@@ -16,7 +16,7 @@ function close() {
 async function open(stopComputer) {
   if (panel) return panel.show();
   const current = services;
-  const check = (opening = current.voiceOn());
+  const check = (opening = current.liveOn());
   const allowed = await check;
   if (opening !== check || services !== current || panel) return;
   opening = undefined;
@@ -176,8 +176,8 @@ function controlSession(window, signal, request, onReply) {
 }
 
 export const liveWindow = {
-  configure(request, microphone, onReply, voiceOn) {
-    services = { request, microphone, onReply, voiceOn };
+  configure(request, microphone, onReply, liveOn) {
+    services = { request, microphone, onReply, liveOn };
   },
   open,
   close,

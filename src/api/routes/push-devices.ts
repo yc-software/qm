@@ -9,8 +9,7 @@ const isApnsToken = (value: unknown): value is string =>
 const isEnvironment = (value: unknown): value is ApnsEnvironment =>
   APNS_ENVIRONMENTS.some((environment) => environment === value);
 
-const isWorkspace = (value: unknown): value is string | undefined =>
-  value === undefined || (typeof value === "string" && value.length <= 300);
+const isWorkspace = (value: unknown): value is string | undefined => value === undefined || typeof value === "string";
 
 async function registerDevice(ctx: ApiCtx): Promise<void> {
   const push = ctx.deps.apns;
@@ -31,7 +30,7 @@ async function registerDevice(ctx: ApiCtx): Promise<void> {
   )
     return sendJson(ctx.res, 400, {
       error: "bad_request",
-      message: `pass the APNs device token as lowercase hex, the app's bundle ID as topic, environment ${APNS_ENVIRONMENTS.join(" or ")}, and optionally the address the app uses for this workspace, up to 300 characters`,
+      message: `pass the APNs device token as lowercase hex, the app's bundle ID as topic, environment ${APNS_ENVIRONMENTS.join(" or ")}, and optionally the address the app uses for this workspace`,
     });
   await push.register(ctx.actor.p, { token, topic: topic.trim(), environment, workspace });
   sendJson(ctx.res, 200, { ok: true });

@@ -87,6 +87,11 @@ test("a provider with only voice models is offered by its own name and says so",
   });
   assert.match(elements["onboarding-model-provider"]!.textContent!, /ElevenLabs \(voice only\) \(key configured\)/);
   assert.equal(elements["onboarding-model-provider"]!.value, "anthropic");
+  const unlisted = await runLoadOnboarding(
+    { providers: [...UNCONFIGURED_PROVIDERS, eleven], models: ANTHROPIC_MODELS },
+    { baseModel: "unlisted-model" },
+  );
+  assert.equal(unlisted["onboarding-model-provider"]!.value, "anthropic");
 });
 
 test("without subscription auth an unconfigured provider still needs a key", async () => {
