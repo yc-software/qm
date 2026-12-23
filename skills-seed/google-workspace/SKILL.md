@@ -104,7 +104,9 @@ bulk`) below personal mail, but never suppress transactional notices (DocuSign,
   it with the replier's, then `reply --all` to the id `import` prints. Gmail on the web
   strips the reply headers from a draft whose original isn't in the mailbox, so without
   the copy it arrives as a new email. The copy stays in the replier's All Mail with its
-  attachments: include it when you ask for approval.
+  attachments: include it when you ask for approval. Import once per message, then delete
+  the exported file. An app connection refuses an email over about 3 MB; if it does, say
+  so rather than draft a reply that won't thread.
 - Never construct raw MIME or call the drafts/send endpoints with hand-built payloads.
 - Never write styled HTML email — no font-family/size/color declarations, no CSS-styled
   buttons or layout markup. Styled HTML screams automated blast and overrides the

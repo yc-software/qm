@@ -253,7 +253,7 @@ test("search fetches listed messages in batches and retries rate-limited ones", 
   }
 });
 
-test("an exported message imports into another mailbox byte for byte", { skip: !havePython }, () => {
+test("a message survives export and import byte for byte", { skip: !havePython }, () => {
   const dir = mkdtempSync(join(tmpdir(), "gmail-copy-"));
   const eml = Buffer.from("Message-ID: <m1@x.test>\r\n\r\ncaf\u00e9?>", "latin1").toString("base64url");
   const stub = `#!/usr/bin/env python3\nimport sys\nprint((sys.stdin.read() if "@-" in sys.argv else '{"raw":"${eml}"}') + "\\n200", end="")\n`;
