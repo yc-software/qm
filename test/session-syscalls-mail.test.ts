@@ -858,25 +858,16 @@ test("a go-ahead typed in the main chat reaches the named session as the person'
   const typedOn = { desktopApp: true as const, window: "mac-window" };
   let botFirst = true;
   const deps = { ...r, maxAttempts: 3, featureFlags: { enabled: async () => botFirst } };
-  const relay = async (
-    from: string,
-    extra: Pick<Partial<OrchestratorInput>, "origin" | "sessionSenderId"> = {},
-    busy = false,
-  ) => {
+  type Sent = Pick<Partial<OrchestratorInput>, "origin" | "sessionSenderId">;
+  const relay = async (from: string, extra: Sent = {}, busy = false) => {
     const sender = await webPeer(r, from);
     const target = await webPeer(r, `asked-${randomUUID()}`);
-    const at = { actor, conversation: { kind: "dm" as const, threadRef: sender.threadRef, audience: [actor] } };
-    const typed: OrchestratorInput = {
-      ...at,
-      surface: "web",
-      origin: { kind: "human" as const },
-      text: "go",
-      typedOn,
-      ...extra,
-    };
+    const at = { kind: "dm" as const, threadRef: sender.threadRef, audience: [actor] };
+    const said = { actor, surface: "web", conversation: at, text: "go", typedOn };
+    const typed: OrchestratorInput = { ...said, origin: { kind: "human" }, ...extra };
     const { run } = await r.runs.enqueue({ sessionId: sender.threadRef, request: typed });
-    const working = { ...typed, conversation: { ...at.conversation, threadRef: target.threadRef } };
-    const automatic = { ...working, origin: { kind: "automation" as const } };
+    const there = { ...at, threadRef: target.threadRef };
+    const automatic: OrchestratorInput = { ...said, conversation: there, origin: { kind: "automation" } };
     const live = busy ? await r.runs.enqueue({ sessionId: target.threadRef, request: automatic }) : undefined;
     const turn = (session: Session, request: OrchestratorInput) =>
       testSessionSyscalls(deps).forTurn({ session, scopeId: scope, request });
