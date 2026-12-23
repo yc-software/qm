@@ -867,14 +867,14 @@ test("a go-ahead typed in the main chat reaches the named session as the person'
     const typed: OrchestratorInput = { ...said, origin: { kind: "human" }, ...extra };
     const { run } = await r.runs.enqueue({ sessionId: sender.threadRef, request: typed });
     const there = { ...at, threadRef: target.threadRef };
-    const automatic: OrchestratorInput = { ...said, conversation: there, origin: { kind: "automation" } };
-    const live = busy ? await r.runs.enqueue({ sessionId: target.threadRef, request: automatic }) : undefined;
+    const elsewhere: OrchestratorInput = { ...said, conversation: there, origin: { kind: "human" } };
+    const live = busy ? await r.runs.enqueue({ sessionId: target.threadRef, request: elsewhere }) : undefined;
     const turn = (session: Session, request: OrchestratorInput) =>
       testSessionSyscalls(deps).forTurn({ session, scopeId: scope, request });
     const note = { peer: true, wake: true, target: target.id, text: "approved: the browser test" };
     assert.ok((await turn(sender, { ...typed, runId: run.id }).write(note)).ok);
     if (live) {
-      assert.deepEqual(await turn(target, automatic).receive!(0), []);
+      assert.deepEqual(await turn(target, elsewhere).receive!(0), []);
       const claimed = await r.runs.claimById(live.run.id, "worker", 60_000);
       await r.runs.complete(live.run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
       assert.equal(await wakeForUnreadMail(deps, (await r.runs.get(live.run.id))!), "woken");
@@ -882,7 +882,7 @@ test("a go-ahead typed in the main chat reaches the named session as the person'
     const [wake] = await r.runs.inFlightForThread(target.threadRef);
     const [mail] = await turn(target, wake!.request).receive!(0);
     if (mail) await r.mailbox.settle(target.id, mail.id);
-    assert.equal((await turn(target, automatic).receive!(0))[0]?.fromPerson, undefined);
+    assert.equal((await turn(target, elsewhere).receive!(0))[0]?.fromPerson, undefined);
     const { origin, delegatingRunId, typedOn: mac } = wake!.request;
     return [origin.kind, delegatingRunId === run.id, mac, mail?.fromPerson];
   };
