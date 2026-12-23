@@ -149,7 +149,12 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
     const model = getRequiredModel(personalKeys ? modelId : companyServedId(modelId, keys), !personalKeys);
     const provider = credentialProvider(String(model.provider));
     const sharedBy = shares?.get(provider)?.sharedBy;
-    if (turn && sharedBy && !keys[String(model.provider)]) {
+    if (
+      turn &&
+      sharedBy &&
+      !keys[String(model.provider)] &&
+      !keys[provider === "openai" ? CODEX_SUBSCRIPTION_PROVIDER : provider]
+    ) {
       const message = `The ${provider} account ${sharedBy} shared with this workspace yielded no token.`;
       throw new ProviderTurnError(message, { code: "auth", retryable: false, raw: message, provider, sharedBy });
     }
