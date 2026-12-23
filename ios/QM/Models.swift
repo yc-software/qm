@@ -66,6 +66,7 @@ struct Conversation: Codable, Identifiable, Hashable {
     let objective: String
     var status: String? = nil
     var paused: Bool { status == "paused" }
+    var isOpen: Bool { status == nil || status == "active" || paused }
   }
 
   static func draft(user: String, scopeId: String? = nil, channelName: String? = nil)
@@ -242,8 +243,8 @@ struct Approval: Decodable, Identifiable {
   }
   var isCredential: Bool { credentialAskID != nil }
   func allows(_ scope: String) -> Bool {
-    scope == "once" || (scope == "session" && grantModes?.session == true)
-      || (scope == "always" && grantModes?.always == true)
+    scope == "once" || (scope == "session" && grantModes?.session != false)
+      || (scope == "always" && grantModes?.always != false)
   }
 }
 
@@ -391,6 +392,8 @@ struct Run: Decodable {
   var reasoning: [RunReasoning]? = nil
   var startedAt: Double? = nil
   var finishedAt: Double? = nil
+  var stale: Bool? = nil
+  var goal: Conversation.Goal? = nil
   var isFinished: Bool {
     status == "done" || status == "failed" || result != nil
   }

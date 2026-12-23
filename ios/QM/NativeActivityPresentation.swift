@@ -103,7 +103,7 @@ struct NativeActivitySummary {
     }
     if let status = section.status, status != .working {
       title = status.rawValue
-      icon = "wrench"
+      icon = status == .interrupted ? "refresh-cw" : "wrench"
       return
     }
     if animating {

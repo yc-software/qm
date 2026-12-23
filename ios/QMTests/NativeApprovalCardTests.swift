@@ -66,7 +66,7 @@ final class NativeApprovalCardTests: XCTestCase {
     )
     XCTAssertEqual(Approval.offeredScopes(chat), ["once", "session", "always"])
     XCTAssertEqual(Approval.offeredScopes(chat + chat), ["once", "session", "always"])
-    XCTAssertEqual(Approval.offeredScopes(agent), ["once"])
+    XCTAssertEqual(Approval.offeredScopes(agent), ["once", "session", "always"])
     XCTAssertEqual(Approval.offeredScopes(chat + agent), ["once"])
     XCTAssertEqual(Approval.offeredScopes(credential), ["once", "always"])
     XCTAssertTrue(chat[0].grantNote("once", count: 1) == (nil, "Only this exact request."))
