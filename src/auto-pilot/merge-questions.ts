@@ -16,16 +16,19 @@ interface MergeQuestion extends ReviewedTarget {
   disclosure?: string;
 }
 
-type QuestionSet = Pick<MergeQuestion, "key" | "actorId" | "threadRef" | "disclosure"> & {
+type Preflights = Pick<MergeQuestion, "key" | "actorId" | "threadRef"> & {
   at: number;
-  preflight: boolean;
   targets: Record<string, Pick<ReviewedTarget, "sha" | "from">>;
 };
 
-type RecordedQuestion = MergeQuestion & { at: number; set?: QuestionSet };
+type RecordedQuestion = MergeQuestion & { at: number; preflights?: Preflights };
 
-export const mergeClaimKey = (id: string, q: Pick<RecordedQuestion, "owner" | "repo" | "number" | "set">) =>
-  q.set ? `chat-merge:${id}` : `chat-merge:${id}:${pullRef(q)}`;
+export function multiplePreflights(question: Pick<RecordedQuestion, "preflights">) {
+  return !!question.preflights && Object.keys(question.preflights.targets).length > 1;
+}
+
+export const mergeClaimKey = (id: string, q: Pick<RecordedQuestion, "owner" | "repo" | "number" | "preflights">) =>
+  multiplePreflights(q) ? `chat-merge:${id}` : `chat-merge:${id}:${pullRef(q)}`;
 
 export type MergeQuestionStore = ReturnType<typeof createMergeQuestionStore>;
 
@@ -38,7 +41,7 @@ export function createMergeQuestionStore(pg: PgPool) {
       [tenant.id, question.key, jsonbStringify(question)],
     );
     if (!row) return null;
-    const saved = row.json as RecordedQuestion | QuestionSet;
+    const saved = row.json as RecordedQuestion | Preflights;
     const conflict = "the merge question is ambiguous or belongs to a different PR or person";
     if (
       "ambiguous" in saved ||
@@ -50,11 +53,18 @@ export function createMergeQuestionStore(pg: PgPool) {
     let recorded: RecordedQuestion;
     if ("targets" in saved) {
       const revision = saved.targets[pullRef(question).toLowerCase()];
-      if (!revision) return saved.disclosure ? conflict : null;
-      recorded = { ...question, sha: revision.sha, from: revision.from, at: saved.at, set: saved };
-      if (saved.disclosure !== undefined) recorded.disclosure = saved.disclosure;
+      if (!revision) return null;
+      recorded = { ...question, sha: revision.sha, from: revision.from, at: saved.at, preflights: saved };
     } else {
-      if (row.same_pr !== true) return conflict;
+      if (row.same_pr !== true) {
+        if (
+          question.key.startsWith("chat-pr-question:") &&
+          !saved.disclosure &&
+          pullRef(saved).toLowerCase() !== pullRef(question).toLowerCase()
+        )
+          return null;
+        return conflict;
+      }
       recorded = saved;
     }
     const { sha, at, disclosure } = recorded;
@@ -157,7 +167,7 @@ export function createMergeQuestionStore(pg: PgPool) {
           live.id,
           live.leaseToken,
           question.key,
-          jsonbStringify(question.set ?? question),
+          jsonbStringify(question.preflights ?? question),
           question.at,
           lastUserItem.sessionId,
           lastUserItem.seq,
@@ -171,23 +181,24 @@ export function createMergeQuestionStore(pg: PgPool) {
     },
     async record(tenant: Tenant, question: MergeQuestion, questionOnly = false): Promise<boolean> {
       const at = Date.now();
-      const { key, actorId, threadRef, sha, from, disclosure } = question;
+      const { key, actorId, threadRef, sha, from } = question;
       const ref = pullRef(question).toLowerCase();
-      const record = key.startsWith("chat-pr-question:")
-        ? { key, actorId, threadRef, at, preflight: questionOnly, disclosure, targets: { [ref]: { sha, from } } }
-        : { ...question, at };
+      const record =
+        questionOnly && !question.disclosure
+          ? { key, actorId, threadRef, at, targets: { [ref]: { sha, from } } }
+          : { ...question, at };
       const [row] = await pg.forTenant(tenant).q(
         `INSERT INTO idempotency (tenant_id, id, json) VALUES ($1, $2, $3)
          ON CONFLICT (tenant_id, id) DO UPDATE SET json = CASE
-           WHEN idempotency.json @> '{"preflight":true}' AND NOT (idempotency.json ? 'disclosure')
+           WHEN idempotency.json ? 'targets' AND EXCLUDED.json ? 'targets'
              AND idempotency.json @> (EXCLUDED.json - 'at' - 'targets')
            THEN jsonb_set(EXCLUDED.json, '{targets}', (EXCLUDED.json->'targets') || (idempotency.json->'targets'))
            ELSE idempotency.json || '{"ambiguous":true}'::jsonb END
          WHERE idempotency.tenant_id = $1 AND NOT (idempotency.json ? 'ambiguous')
-           AND NOT (idempotency.json @> ($5::jsonb - 'sha' - 'from'))
-           AND NOT (idempotency.json @> (EXCLUDED.json - 'at' - 'targets') AND (idempotency.json->'targets') ? $4)
+           AND NOT (idempotency.json @> ($4::jsonb - 'sha' - 'from'))
+           AND NOT (idempotency.json @> (EXCLUDED.json - 'at'))
          RETURNING NOT (json ? 'ambiguous') AS valid`,
-        [tenant.id, key, jsonbStringify(record), ref, jsonbStringify(question)],
+        [tenant.id, key, jsonbStringify(record), jsonbStringify(question)],
       );
       if (row) return row.valid === true;
       const existing = await matches(tenant, question, at);

@@ -511,14 +511,10 @@ test("a submission claim checks the transcript, queue, lease and question in the
     from: "b".repeat(40),
     sha: "a".repeat(40),
   };
-  const prior = { ...q, at: Date.now() };
-  const resumed = createMergeQuestionStore(testPgPool());
-  await testPgPool()
-    .forTenant(testTenant)
-    .q("INSERT INTO idempotency (tenant_id, id, json) VALUES ($1, $2, $3)", [testTenant.id, q.key, prior]);
-  assert.ok(await resumed.record(testTenant, q, true));
-  assert.deepEqual(await resumed.matches(testTenant, q, Date.now()), prior);
   assert.ok(await questions.record(testTenant, q));
+  const prior = await questions.matches(testTenant, q, Date.now());
+  assert.ok(await questions.record(testTenant, q, true));
+  assert.deepEqual(await questions.matches(testTenant, q, Date.now()), prior);
   const { run } = await runs.enqueue({
     sessionId: threadRef,
     request: {
@@ -976,7 +972,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   selected = ["acme/repo#2"];
   mergeQuestion = "Merge #2?";
   assert.equal((await run(second)).status, 403);
-  mergeQuestion = "Merge acme/repo#2?";
+  mergeQuestion = "Merge [#2](https://github.com/acme/repo/pull/2)?";
   assert.equal((await run()).status, 403);
   selected = ["acme/repo#1"];
   assert.equal((await run(second)).status, 200);
