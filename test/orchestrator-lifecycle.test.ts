@@ -327,10 +327,10 @@ test("an exhausted model budget refuses the turn with a plain explanation instea
 test("a rejected shared account refuses company turns with the connect card and names who shared it", async () => {
   const { app, modelCredentials } = freshApp();
   await app.turn(dm("hello"));
-  const plain = await app.turn(dm("!key-rejected", { idempotencyKey: "rejected-1" }));
-  assert.equal(plain.refusalKind, undefined, "a rejected key nobody shared is an ordinary failure");
   await modelCredentials.share("anthropic", "founder@example.com");
-  const refused = await app.turn(dm("!key-rejected", { idempotencyKey: "rejected-2" }));
+  const plain = await app.turn(dm("!key-rejected", { idempotencyKey: "rejected-1" }));
+  assert.equal(plain.refusalKind, undefined, "a rejection the shared login did not cause is an ordinary failure");
+  const refused = await app.turn(dm("!shared-key-rejected", { idempotencyKey: "rejected-2" }));
   assert.deepEqual(
     [refused.status, refused.refusalKind, refused.setupCard],
     ["refused", "model_budget", "model_connect"],

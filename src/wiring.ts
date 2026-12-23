@@ -429,7 +429,7 @@ import {
   resolveDeploymentModel,
   modelSupported,
 } from "./model/pi-models.ts";
-import { loadPersonalModelAuth } from "./core/individual-auth-routing.ts";
+import { sharedSubscriptionKeys } from "./core/individual-auth-routing.ts";
 import { createAdminService, parseAdminGrants } from "./admin/admin-service.ts";
 import { createPgPool } from "./persistence/pg-pool.ts";
 import { createSelfServe, provisionerSigningKey, provisionWorkspace, type SelfServe } from "./tenants/self-serve.ts";
@@ -1491,25 +1491,11 @@ export function buildApp(
       );
     return token ? { anthropic: token } : {};
   };
-  const resolveSharedModelKeys = async (own?: OwnProviders): Promise<ProviderKeys> => {
-    const loaded = await Promise.all(
-      [...(own ?? (await ownModelProviders()))].map(async ([provider, { sharedBy }]) => {
-        if (!sharedBy) return undefined;
-        const auth = await loadPersonalModelAuth(userModelCredentials, sharedBy, provider, undefined).catch(
-          reportFailureAs("model: shared model credential unreadable", undefined, provider),
-        );
-        if (auth?.subscription === provider) return auth.keys;
-        console.error(`[model] ${provider} subscription shared by ${sharedBy} yielded no token`);
-        return undefined;
-      }),
-    );
-    return Object.assign({}, ...loaded);
-  };
   const resolveCompanyProviderKeys = async (own?: OwnProviders): Promise<ProviderKeys> => {
     const [claude, metered, shared, chatgpt] = await Promise.all([
       resolveCompanyClaudeKeys(),
       resolveModelProviderKeys(),
-      resolveSharedModelKeys(own),
+      sharedSubscriptionKeys(userModelCredentials, own ?? (await ownModelProviders())),
       resolveCompanySubscriptionKeys(),
     ]);
     return { ...claude, ...metered, ...chatgpt, ...shared };

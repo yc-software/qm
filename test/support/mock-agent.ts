@@ -270,13 +270,14 @@ export function createMockAgent(): Agent {
         await turn.tools.post(msg);
         resumePostSessions.set(turn.session.id, `${msg} (repost)`);
         throw new Error("boom: simulated fault before the post's tool result landed");
-      } else if (command0 === "!key-rejected") {
+      } else if (command0 === "!key-rejected" || command0 === "!shared-key-rejected") {
         throw new ProviderTurnError("invalid x-api-key", {
           code: "auth",
           retryable: false,
           status: 401,
           raw: "401",
           provider: "anthropic",
+          ...(command0 === "!shared-key-rejected" ? { sharedBy: "founder@example.com" } : {}),
         });
       } else if (command0 === "!over-budget") {
         throw new ProviderTurnError("Model provider API error (budget_exceeded): ExceededBudget", {

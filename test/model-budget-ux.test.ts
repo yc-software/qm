@@ -137,24 +137,23 @@ test("a rejected shared account is attributed to the founder who shared it, who 
     for (const unrelated of [
       new Error("sandbox crashed"),
       failure("transient", "anthropic"),
-      failure("auth", "openai"),
+      failure("auth", "anthropic"),
     ])
-      assert.equal(await refusal(unrelated), undefined);
-    assert.equal(
-      await refusal(failure("auth", "anthropic"), false),
-      undefined,
-      "personal-account turns are never blamed",
-    );
+      assert.equal(await refusal(unrelated), undefined, "an error that did not come from the shared login");
     const keyRejected = new ProviderTurnError("invalid x-api-key", { code: "auth", retryable: false, raw: "401" });
-    const route = (provider: string) =>
-      ({ modelId: provider, model: { provider }, keys: {}, billing: "org_key" }) as unknown as ModelRoute;
-    assert.equal(
-      fallbackFailed(failure("transient", "anthropic"), route("anthropic"), route("openai"), keyRejected).provider,
-      "openai",
-      "a fallback's own rejection is reported against the fallback's provider",
+    const route = (provider: string, sharedBy?: string) =>
+      ({ modelId: provider, model: { provider }, keys: {}, billing: "org_key", sharedBy }) as unknown as ModelRoute;
+    const shared = route("anthropic", "founder@example.com");
+    const onFallback = fallbackFailed(failure("transient", "anthropic"), shared, route("openai"), keyRejected);
+    assert.deepEqual(
+      [onFallback.provider, onFallback.sharedBy],
+      ["openai", undefined],
+      "a fallback's own rejection is reported against the fallback's provider and credential",
     );
+    const sharedRejection = fallbackFailed(keyRejected, shared, shared, keyRejected);
+    assert.equal(await refusal(sharedRejection, false), undefined, "personal-account turns are never blamed");
     assert.equal(
-      await refusal(fallbackFailed(keyRejected, route("anthropic"), route("anthropic"), keyRejected)),
+      await refusal(sharedRejection),
       "The Anthropic account founder@example.com shared with this workspace was rejected as invalid or revoked. Ask founder@example.com to reconnect it, or connect your own account.",
     );
     const notices = await deliveries.claimPending("principal", 60_000);

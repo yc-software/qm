@@ -104,3 +104,19 @@ export async function loadPersonalModelAuth(
         subscription: "openai",
       };
 }
+
+export async function sharedSubscriptionKeys(
+  credentials: UserModelCredentialStore,
+  own: ReadonlyMap<string, { sharedBy?: string }>,
+): Promise<ProviderKeys> {
+  const loaded = await Promise.all(
+    [...own].map(async ([provider, { sharedBy }]) => {
+      if (!sharedBy) return undefined;
+      const auth = await loadPersonalModelAuth(credentials, sharedBy, provider, undefined);
+      if (auth?.subscription === provider) return auth.keys;
+      console.error(`[model] ${provider} subscription shared by ${sharedBy} yielded no token`);
+      return undefined;
+    }),
+  );
+  return Object.assign({}, ...loaded);
+}

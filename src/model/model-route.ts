@@ -28,6 +28,7 @@ export interface ModelRoute {
   keys: ProviderKeys;
   gateway?: ModelGatewayTransportConfig;
   billing: ModelBilling;
+  sharedBy?: string;
 }
 
 const BILLING_LABELS: Record<ModelBilling, string> = {
@@ -146,8 +147,8 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
       : directModelId(requestedId, keys, own, utilityCall);
     const model = getRequiredModel(personalKeys ? modelId : companyServedId(modelId, keys), !personalKeys);
     const provider = credentialProvider(String(model.provider));
-    const sharedBy = keys[String(model.provider)] ? undefined : own?.get(provider)?.sharedBy;
-    if (turn && sharedBy) {
+    const sharedBy = own?.get(provider)?.sharedBy;
+    if (turn && sharedBy && !keys[String(model.provider)]) {
       const message = `The ${provider} account ${sharedBy} shared with this workspace yielded no token.`;
       throw new ProviderTurnError(message, { code: "auth", retryable: false, raw: message, provider, sharedBy });
     }
@@ -157,6 +158,7 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
       keys,
       ...(gateway ? { gateway } : {}),
       billing: modelBilling(!!modelGatewayRequest(gateway, model), !!personalKeys),
+      ...(sharedBy ? { sharedBy } : {}),
     };
   };
   const servable = (r: ModelRoute): ModelRoute | undefined =>

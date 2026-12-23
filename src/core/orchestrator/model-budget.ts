@@ -61,9 +61,9 @@ function budgetFailure(
   }
   if (!companyAccount || !(err instanceof ProviderTurnError) || !SHARED_ACCOUNT_FAILURES.has(err.code) || !err.provider)
     return undefined;
-  const provider = credentialProvider(err.provider);
-  const sharedBy = err.sharedBy ?? own?.get(provider)?.sharedBy;
-  return sharedBy ? { ownKeyFailure: { provider, code: err.code, message: err.message, sharedBy } } : undefined;
+  if (!err.sharedBy) return undefined;
+  const failure = { provider: credentialProvider(err.provider), code: err.code, message: err.message };
+  return { ownKeyFailure: { ...failure, sharedBy: err.sharedBy } };
 }
 
 function hostChatOf(surface: ReplySurface | undefined, product: string | undefined): HostChat | undefined {
@@ -144,8 +144,8 @@ export async function handleModelBudgetCap(
     );
   }
 
-  if (internalMember && ownKeyFailure && !hostChat)
-    return ownKeyFailureMessage(ownKeyFailure, isAdmin ? adminFacts : undefined);
+  if (internalMember && ownKeyFailure && (!hostChat || ownKeyFailure.sharedBy))
+    return ownKeyFailureMessage(ownKeyFailure, isAdmin && (!hostChat || hostChat.webSignIn) ? adminFacts : undefined);
   return modelBudgetMessage({
     isAdmin,
     providersUrl: isAdmin ? providersUrl : undefined,

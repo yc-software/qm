@@ -81,33 +81,45 @@ export async function getModelProviders(ctx: ApiCtx): Promise<void> {
   });
 }
 
+async function shareSubscription(ctx: ApiCtx, provider: ModelProvider, principal: string): Promise<boolean> {
+  const auth =
+    provider === "openrouter"
+      ? undefined
+      : await loadPersonalModelAuth(ctx.deps.userModelCredentials, principal, provider, undefined);
+  if (auth?.subscription !== provider) {
+    sendJson(ctx.res, 409, {
+      error: "not_connected",
+      message: "Sign in with your Claude or ChatGPT subscription first.",
+    });
+    return false;
+  }
+  await ctx.deps.modelCredentials.share(provider, principal);
+  return true;
+}
+
+async function saveApiKey(ctx: ApiCtx, provider: ModelProvider, principal: string): Promise<boolean> {
+  const apiKey = (ctx.body as { apiKey?: unknown }).apiKey;
+  if (typeof apiKey !== "string" || !apiKey.trim()) {
+    sendJson(ctx.res, 400, { error: "bad_request", message: "API key is required" });
+    return false;
+  }
+  const rejection = await providerKeyRejection(ctx, provider, apiKey.trim());
+  if (rejection) {
+    sendJson(ctx.res, rejection.status, rejection.body);
+    return false;
+  }
+  await ctx.deps.modelCredentials.set(provider, apiKey.trim(), principal);
+  return true;
+}
+
 export async function putModelProvider(ctx: ApiCtx): Promise<void> {
   const authorized = await requireOrgAdmin(ctx);
   if (!authorized) return;
   const provider = ctx.params.provider;
   if (!isModelProvider(provider)) return sendJson(ctx.res, 404, { error: "not_found" });
-  const { apiKey, share } = ctx.body as { apiKey?: unknown; share?: unknown };
+  const share = (ctx.body as { share?: unknown }).share === true;
   const current = (await ctx.deps.modelCredentials.statuses()).find((s) => s.provider === provider);
-  if (share === true) {
-    const subscription =
-      provider === "openrouter"
-        ? undefined
-        : (await loadPersonalModelAuth(ctx.deps.userModelCredentials, authorized.id, provider, undefined))
-            ?.subscription;
-    if (subscription !== provider)
-      return sendJson(ctx.res, 409, {
-        error: "not_connected",
-        message: "Sign in with your Claude or ChatGPT subscription first.",
-      });
-    await ctx.deps.modelCredentials.share(provider, authorized.id);
-  } else {
-    if (typeof apiKey !== "string" || !apiKey.trim()) {
-      return sendJson(ctx.res, 400, { error: "bad_request", message: "API key is required" });
-    }
-    const rejection = await providerKeyRejection(ctx, provider, apiKey.trim());
-    if (rejection) return sendJson(ctx.res, rejection.status, rejection.body);
-    await ctx.deps.modelCredentials.set(provider, apiKey.trim(), authorized.id);
-  }
+  if (!(await (share ? shareSubscription : saveApiKey)(ctx, provider, authorized.id))) return;
   const moved = ctx.deps.modelRoutes.gateway
     ? await moveGatewayDefaultsToProvider(
         ctx.deps.config,
@@ -119,14 +131,13 @@ export async function putModelProvider(ctx: ApiCtx): Promise<void> {
   let replaced = "";
   if (current?.configured && current.source === "admin")
     replaced = current.sharedBy ? `replaced the account shared by ${current.sharedBy}` : "replaced the existing key";
+  const detail = [replaced, ...moved.map((m) => `${m.setting}: ${m.from} -> ${m.to}`)].filter(Boolean).join("; ");
   audit(ctx, {
     principalId: authorized.id,
-    action: share === true ? "model-providers.share" : "model-providers.update",
+    action: share ? "model-providers.share" : "model-providers.update",
     resource: provider,
     scopeLabel: orgScope(ctx.deps),
-    ...(replaced || moved.length
-      ? { detail: [replaced, ...moved.map((m) => `${m.setting}: ${m.from} -> ${m.to}`)].filter(Boolean).join("; ") }
-      : {}),
+    ...(detail ? { detail } : {}),
   });
   const status = (await ctx.deps.modelCredentials.statuses()).find((item) => item.provider === provider);
   return sendJson(ctx.res, 200, { ok: true, status, moved });
