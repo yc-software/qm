@@ -1047,7 +1047,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       if (req.type === "deploy" && !personAuthority)
         return { ok: false, code: "forbidden", message: "changing who can reach an app needs its owner's authority" };
       const permission: Permission = req.permission === "write" ? "write" : "read";
-      const remove = req.permission === "none";
+      const remove = !req.move && req.permission === "none";
       const notify = { notify: req.notify };
       const tenant = ambientTenant();
       const home = await app.getArtifactHome(tenant, req.type, req.id);
@@ -1130,11 +1130,19 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         !(await app.canManageArtifactHome(home.ownerScopeId, home.createdBy, capability.actorId))
       )
         return { ok: false, code: "forbidden", message: `only the ${noun}'s owner can change their own access` };
+      const sharedTarget = toKind === "channel" || toKind === "group" || toKind === "team" || toKind === "persona";
+      const deployPersonTransfer = req.type === "deploy" && toKind === "personal" && personAuthority;
       if (
         !remove &&
-        (toKind === "channel" || toKind === "group" || toKind === "team" || toKind === "persona") &&
+        (sharedTarget || (req.move && !deployPersonTransfer && !orgSkillCede)) &&
         !(await reachesTarget())
       ) {
+        if (!sharedTarget)
+          return {
+            ok: false,
+            code: "forbidden",
+            message: `you can only move a ${req.type} into a context you belong to — to give it to a teammate, share it (a grant) instead`,
+          };
         return {
           ok: false,
           code: "forbidden",
@@ -1191,14 +1199,6 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         }
 
         if (req.move) {
-          const deployPersonTransfer = req.type === "deploy" && toKind === "personal" && personAuthority;
-          if (!deployPersonTransfer && !(await reachesTarget())) {
-            return {
-              ok: false,
-              code: "forbidden",
-              message: `you can only move a ${req.type} into a context you belong to — to give it to a teammate, share it (a grant) instead`,
-            };
-          }
           if (
             req.type === "skill" &&
             !personAuthority &&
