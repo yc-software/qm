@@ -163,9 +163,10 @@ final class NativeWorkspaceSearchModel {
 struct SearchQuestion: Hashable {
   let term: String
 
-  @MainActor func chat(client: APIClient, user: String) -> ChatModel {
+  @MainActor func chat(client: APIClient, identity: Identity) -> ChatModel {
     let model = ChatModel(
-      conversation: .draft(user: user), client: client, user: user, knownSession: false)
+      conversation: .draft(user: identity.user, scopeId: identity.scope), client: client,
+      user: identity.user, knownSession: false)
     model.draft =
       "Find the chat, skill, cron, app, or other resource matching this search query and give me a link: \(term)"
     return model

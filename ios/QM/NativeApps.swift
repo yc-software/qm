@@ -28,7 +28,7 @@ struct NativeApp: Decodable, Identifiable {
   var canManage: Bool { permission == "write" }
   func tab(user: String, personalScope: String?) -> String {
     if status == "archived" { return "Archived" }
-    return ownerScopeId == personalScope ?? "personal:\(user)"
+    return personalScope != nil && ownerScopeId == personalScope
       || (ownerScopeId.flatMap(ScopeKind.init(scopeId:)) != .personal && createdBy == user)
       ? "Yours" : "Shared"
   }
@@ -62,7 +62,7 @@ struct NativeAppsView: View {
   @Environment(\.qmIdentity) private var identity
   private var filtered: [NativeApp] {
     apps.filter {
-      $0.tab(user: user, personalScope: identity?.personalScope) == tab
+      $0.tab(user: user, personalScope: identity?.scope) == tab
         && (scope == nil || $0.ownerScopeId == scope || $0.createdInScope == scope)
         && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query))
     }
@@ -177,7 +177,7 @@ struct NativeAppDetail: View {
               title: "Change app URL", busyTitle: "Saving…",
               busy: busy && mutationAction == "name")
           }
-          if app.ownerScopeId == identity?.personalScope ?? "personal:\(user)" {
+          if let identity, app.ownerScopeId == identity.scope {
             NavigationLink("Permissions") { NativeAppPermissions(client: client, app: app) }
           }
           Button {

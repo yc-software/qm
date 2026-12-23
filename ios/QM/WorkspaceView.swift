@@ -62,7 +62,7 @@ struct WorkspaceDestinationView: View {
     switch id {
     case "contexts": ContextsView(client: client, identity: identity)
     case "files": NativeFileLibrary(client: client)
-    case "crons": NativeCronsView(client: client, user: identity.user)
+    case "crons": NativeCronsView(client: client, identity: identity)
     case "webhooks": NativeWebhooksView(client: client, user: identity.user)
     case "skills": NativeSkillsView(client: client, user: identity.user)
     case "apps": NativeAppsView(client: client, user: identity.user)

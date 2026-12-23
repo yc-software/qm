@@ -151,9 +151,9 @@ final class DemoWorkspaceTests: XCTestCase {
   }
 
   func testTheDemoAddressCannotBeChosenAsAWorkspace() {
-    XCTAssertNil(AppModel.workspaceURL("demo.qm.invalid"))
-    XCTAssertNil(AppModel.workspaceURL("https://demo.qm.invalid"))
-    XCTAssertNotNil(AppModel.workspaceURL("qm.example.com"))
+    XCTAssertNil(WorkspaceAddress.url("demo.qm.invalid"))
+    XCTAssertNil(WorkspaceAddress.url("https://demo.qm.invalid"))
+    XCTAssertNotNil(WorkspaceAddress.url("qm.example.com"))
   }
 
   func testTheDemoHomeOffersNewConversationsButNotSearchOrBrowse() async throws {

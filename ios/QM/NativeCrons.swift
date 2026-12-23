@@ -120,13 +120,13 @@ final class CronsModel {
 }
 
 struct NativeCronsView: View {
-  let user: String
+  let identity: Identity
   @State private var model: CronsModel
   @State private var tab = "Yours"
   @State private var query = ""
   @State private var creating = false
-  init(client: APIClient, user: String) {
-    self.user = user
+  init(client: APIClient, identity: Identity) {
+    self.identity = identity
     _model = State(initialValue: CronsModel(client: client))
   }
   private var crons: [NativeCron] {
@@ -148,7 +148,7 @@ struct NativeCronsView: View {
       }
       ForEach(crons) { cron in
         NavigationLink {
-          NativeCronDetail(model: model, original: cron, user: user)
+          NativeCronDetail(model: model, original: cron, user: identity.user)
         } label: {
           VStack(alignment: .leading, spacing: 6) {
             Text(cron.label).font(.headline).lineLimit(2)
@@ -195,7 +195,7 @@ struct NativeCronsView: View {
     .sheet(
       isPresented: $creating, onDismiss: { Task { await model.load() } },
       content: {
-        NativeCronCreation(client: model.client, user: user)
+        NativeCronCreation(client: model.client, identity: identity)
       })
   }
 }
@@ -444,7 +444,7 @@ struct NativeCronEditor: View {
 
 struct NativeCronCreation: View {
   let client: APIClient
-  let user: String
+  let identity: Identity
   @Environment(\.dismiss) private var dismiss
   @State private var text = ""
   @State private var chat: ChatModel?
@@ -459,7 +459,8 @@ struct NativeCronCreation: View {
         }
         Button("Ask QM to set it up") {
           let model = ChatModel(
-            conversation: .draft(user: user), client: client, user: user, knownSession: false)
+            conversation: .draft(user: identity.user, scopeId: identity.scope), client: client,
+            user: identity.user, knownSession: false)
           model.draft =
             "Set up a cron for me: \(text.trimmingCharacters(in: .whitespacesAndNewlines))\n\nUse your scheduling API, a calendar schedule with timezone for daily, weekly or monthly timing, and a short distinctive title. Confirm what you created."
           model.saveDraft()

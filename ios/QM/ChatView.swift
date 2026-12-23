@@ -1187,30 +1187,10 @@ extension View {
 }
 
 private struct KeyboardRoom: ViewModifier {
-  @MainActor private final class Opening {
-    private let opened = Date.now
-    private var stale = false
-
-    func ignoresKeyboard(raised: Bool, keyboardUp: Bool) -> Bool {
-      if keyboardUp {
-        stale = false
-      } else if raised, opened.timeIntervalSinceNow > -1 {
-        stale = true
-      }
-      return stale
-    }
-  }
-
   @Environment(\.keyboardUp) private var keyboardUp
-  @State private var opening = Opening()
 
   func body(content: Content) -> some View {
-    GeometryReader { geometry in
-      content.ignoresSafeArea(
-        opening.ignoresKeyboard(
-          raised: geometry.safeAreaInsets.bottom > 60, keyboardUp: keyboardUp) ? .keyboard : [],
-        edges: .bottom)
-    }
+    content.ignoresSafeArea(keyboardUp ? [] : .keyboard, edges: .bottom)
   }
 }
 

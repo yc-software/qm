@@ -11,20 +11,100 @@ struct SavedAccount: Codable, Identifiable, Equatable {
   var detail: String {
     [name ?? user, origin.host()].compactMap { $0 }.joined(separator: " · ")
   }
+}
 
-  static func load(from defaults: UserDefaults) -> [Self] {
-    guard let data = defaults.data(forKey: "savedAccounts") else { return [] }
+@MainActor @Observable
+final class SavedAccounts {
+  private static let listKey = "savedAccounts"
+  private static let originKey = "workspaceOrigin"
+  private static let accountKey = "workspaceAccount"
+  private static let managedKey = "managedWorkspace"
+
+  private(set) var all: [SavedAccount]
+  private let defaults: UserDefaults
+  private let configuredURL: String?
+
+  init(defaults: UserDefaults, configuredURL: String? = nil) {
+    self.defaults = defaults
+    self.configuredURL = configuredURL
+    all = Self.load(from: defaults)
+  }
+
+  var selected: SavedAccount? { Self.selected(in: defaults, configuredURL: configuredURL) }
+
+  static func selected(in defaults: UserDefaults, configuredURL: String? = nil) -> SavedAccount? {
+    let raw =
+      defaults.string(forKey: originKey) ?? configuredURL
+      ?? (Bundle.main.object(forInfoDictionaryKey: "QMBaseURL") as? String ?? "")
+    guard let url = WorkspaceAddress.url(raw) ?? signedInWorkspace(defaults: defaults) else {
+      return nil
+    }
+    let account = defaults.string(forKey: accountKey).flatMap {
+      $0.hasPrefix(url.absoluteString + "#") ? $0 : nil
+    }
+    return SavedAccount(id: account ?? url.absoluteString, origin: url)
+  }
+
+  private static func signedInWorkspace(defaults: UserDefaults) -> URL? {
+    let workspace = SessionVault.accounts().lazy.compactMap(WorkspaceAddress.url).first
+    if let workspace { defaults.set(workspace.absoluteString, forKey: originKey) }
+    return workspace
+  }
+
+  func select(_ id: String, at origin: URL) {
+    defaults.set(origin.absoluteString, forKey: Self.originKey)
+    defaults.set(id, forKey: Self.accountKey)
+  }
+
+  func remember(_ id: String, at origin: URL, identity: Identity?) {
+    var account = all.first { $0.id == id } ?? SavedAccount(id: id, origin: origin)
+    var remembered = all
+    if let identity {
+      account.user = identity.user
+      account.name = identity.displayName
+      account.company = identity.companyName
+      remembered.removeAll { other in
+        guard other.id != id, other.origin == account.origin, other.user == identity.user
+        else { return false }
+        SessionVault(account: other.id).delete()
+        return true
+      }
+    }
+    if let index = remembered.firstIndex(where: { $0.id == id }) {
+      remembered[index] = account
+    } else {
+      remembered.append(account)
+    }
+    save(remembered)
+  }
+
+  func remove(_ id: String) { save(all.filter { $0.id != id }) }
+
+  var managedAddress: String? {
+    defaults.dictionary(forKey: "com.apple.configuration.managed")?["WorkspaceURL"] as? String
+  }
+
+  var managedWorkspace: URL? { managedAddress.flatMap(WorkspaceAddress.url) }
+
+  var managedAddressChanged: Bool { managedAddress != defaults.string(forKey: Self.managedKey) }
+
+  func acceptManagedAddress() { defaults.set(managedAddress, forKey: Self.managedKey) }
+
+  private static func load(from defaults: UserDefaults) -> [SavedAccount] {
+    guard let data = defaults.data(forKey: listKey) else { return [] }
     do {
-      return try JSONDecoder().decode([Self].self, from: data)
+      return try JSONDecoder().decode([SavedAccount].self, from: data)
     } catch {
       Log.background.failure("Loading saved accounts", error)
       return []
     }
   }
 
-  static func save(_ accounts: [Self], to defaults: UserDefaults) {
+  private func save(_ next: [SavedAccount]) {
+    guard next != all else { return }
+    all = next
     do {
-      defaults.set(try JSONEncoder().encode(accounts), forKey: "savedAccounts")
+      defaults.set(try JSONEncoder().encode(next), forKey: Self.listKey)
     } catch {
       Log.background.failure("Saving accounts", error)
     }

@@ -62,7 +62,7 @@ final class SignInProtocol: URLProtocol, @unchecked Sendable {
         didLoad: Data(
           (malformed
             ? "{}"
-            : "{\"ok\":\(valid),\"user\":\"rasha\",\"sessions\":[],\"contexts\":[]}").utf8))
+            : "{\"ok\":\(valid),\"user\":\"alice\",\"sessions\":[],\"contexts\":[]}").utf8))
       client?.urlProtocolDidFinishLoading(self)
     }
     let host = request.url!.host!
@@ -145,7 +145,7 @@ final class SignInTests: XCTestCase {
     let model = model("success", signIn: signIn { opened.append($0) })
     defer { model.signOut() }
     await model.authenticate()
-    XCTAssertEqual(model.identity?.user, "rasha")
+    XCTAssertEqual(model.identity?.user, "alice")
     XCTAssertTrue(model.confirmingAccount)
     await model.signInAsSomeoneElse()
     XCTAssertEqual(opened, [false, true])

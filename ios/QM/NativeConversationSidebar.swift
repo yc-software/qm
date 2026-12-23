@@ -40,7 +40,7 @@ struct NativeConversationSection: Identifiable {
     var indices: [String: Int] = [:]
     for conversation in rest where conversation.pinned != true {
       let kind = ScopeKind(scopeId: conversation.scopeId)
-      let scope = kind == .personal ? "personal" : conversation.scopeId
+      let scope = conversation.scopeId
       if let index = indices[scope] {
         sections[index].conversations.append(conversation)
       } else {

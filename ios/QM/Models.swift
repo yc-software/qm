@@ -13,6 +13,7 @@ struct Identity: Decodable {
   var audioRecipients: AudioRecipients? = nil
 
   var recipients: AudioRecipients { audioRecipients ?? .standard }
+  var scope: String { personalScope ?? "personal:\(user)" }
 }
 
 struct Conversation: Codable, Identifiable, Hashable {
@@ -72,12 +73,12 @@ struct Conversation: Codable, Identifiable, Hashable {
     var paused: Bool { status == "paused" }
   }
 
-  static func draft(user: String, scopeId: String? = nil, channelName: String? = nil)
+  static func draft(user: String, scopeId: String, channelName: String? = nil)
     -> Conversation
   {
     let id = UUID().uuidString.lowercased()
     return Conversation(
-      id: id, scopeId: scopeId ?? "personal:\(user)", threadRef: "web:\(user):\(id)",
+      id: id, scopeId: scopeId, threadRef: "web:\(user):\(id)",
       surface: "web", channelName: channelName, localOnly: true)
   }
 

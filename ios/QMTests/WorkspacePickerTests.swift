@@ -245,6 +245,8 @@ final class WorkspacePickerTests: XCTestCase {
     model.applyManagedConfiguration()
     XCTAssertTrue(model.client === client)
     XCTAssertEqual(model.linkedWorkspace?.absoluteString, "https://next.example")
+    let relaunched = AppModel(defaults: preferences, configuredURL: "")
+    XCTAssertEqual(relaunched.linkedWorkspace?.absoluteString, "https://next.example")
     model.linkedWorkspace = nil
     model.applyManagedConfiguration()
     XCTAssertNil(model.linkedWorkspace)
@@ -343,21 +345,21 @@ final class WorkspacePickerTests: XCTestCase {
 
   func testWorkspaceAddressAddsAHelpfulDefaultScheme() {
     XCTAssertEqual(
-      AppModel.workspaceURL("qm.example.com")?.absoluteString, "https://qm.example.com")
+      WorkspaceAddress.url("qm.example.com")?.absoluteString, "https://qm.example.com")
     for link in ["https://qm.example.com/ios", "https://qm.example.com/ios/"] {
-      XCTAssertEqual(AppModel.workspaceURL(link)?.absoluteString, "https://qm.example.com", link)
+      XCTAssertEqual(WorkspaceAddress.url(link)?.absoluteString, "https://qm.example.com", link)
     }
     #if DEBUG
       XCTAssertEqual(
-        AppModel.workspaceURL("10.0.0.2:8113")?.absoluteString,
+        WorkspaceAddress.url("10.0.0.2:8113")?.absoluteString,
         "https://10.0.0.2:8113")
       XCTAssertEqual(
-        AppModel.workspaceURL("http://192.168.1.20:8113/")?.absoluteString,
+        WorkspaceAddress.url("http://192.168.1.20:8113/")?.absoluteString,
         "http://192.168.1.20:8113")
-      XCTAssertNil(AppModel.workspaceURL("http://remote.example:8113"))
-      XCTAssertNil(AppModel.workspaceURL("http://fc.example:8113"))
-      XCTAssertNil(AppModel.workspaceURL("http://foo.10.0.0.1"))
-      XCTAssertNil(AppModel.workspaceURL("http://10.0.0.1.foo"))
+      XCTAssertNil(WorkspaceAddress.url("http://remote.example:8113"))
+      XCTAssertNil(WorkspaceAddress.url("http://fc.example:8113"))
+      XCTAssertNil(WorkspaceAddress.url("http://foo.10.0.0.1"))
+      XCTAssertNil(WorkspaceAddress.url("http://10.0.0.1.foo"))
     #endif
   }
 

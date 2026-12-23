@@ -250,7 +250,7 @@ struct SavedAccountTests {
     let expired = SavedAccount(id: origins[0].absoluteString, origin: origins[0], user: "alice")
     let carol = SavedAccount(id: expired.id + "#carol", origin: origins[0], user: "carol")
     let bob = SavedAccount(id: origins[1].absoluteString, origin: origins[1], user: "bob")
-    SavedAccount.save([expired, carol, bob], to: defaults)
+    defaults.set(try JSONEncoder().encode([expired, carol, bob]), forKey: "savedAccounts")
     try SessionVault(account: carol.id).write("carol-token")
     try SessionVault(account: bob.id).write("bob-token")
     let model = model(second)

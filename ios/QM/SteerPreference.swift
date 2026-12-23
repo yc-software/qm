@@ -29,6 +29,7 @@ final class SteerPreference {
 
   func save(_ value: Bool) async {
     struct Receipt: Decodable { let ok: Bool }
+    let previous = enabled
     changed = true
     apply(value)
     error = nil
@@ -40,7 +41,8 @@ final class SteerPreference {
           "updatedAt": Int(Date().timeIntervalSince1970 * 1000),
         ], method: "PUT")
     } catch {
-      self.error = "Saved on this device only. \(error.localizedDescription)"
+      if enabled == value { apply(previous) }
+      self.error = "Could not save this setting: \(error.localizedDescription)"
     }
   }
 

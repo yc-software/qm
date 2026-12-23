@@ -1,4 +1,3 @@
-import Network
 import SwiftUI
 import os
 
@@ -15,7 +14,8 @@ extension Conversation {
 @MainActor @Observable
 final class AppModel {
   private(set) var client: APIClient?
-  private(set) var accounts: [SavedAccount]
+  let saved: SavedAccounts
+  var accounts: [SavedAccount] { saved.all }
   var identity: Identity?
   var conversations: [Conversation] = []
   var contexts: [WorkspaceContext] = []
@@ -31,7 +31,13 @@ final class AppModel {
   private(set) var hasLoadedConversations = false
   private(set) var updatingConversationIDs = Set<String>()
   var pushToken: String?
-  var linkedWorkspace: URL?
+  var linkedWorkspace: URL? {
+    didSet {
+      if linkedWorkspace == nil, let oldValue, saved.managedWorkspace == oldValue {
+        saved.acceptManagedAddress()
+      }
+    }
+  }
   var confirmingAccount = false
   var notifiedConversation: Conversation?
   private var pushAccount: String?
@@ -42,7 +48,6 @@ final class AppModel {
   private let signIn: SignIn
   private var cleanedAccount: String?
   private let defaults: UserDefaults
-  private let configuredURL: String?
   private let configuration: URLSessionConfiguration
   private var loadRevision = UUID()
   private var pageRevision = UUID()
@@ -54,53 +59,31 @@ final class AppModel {
   ) {
     self.signIn = signIn
     self.defaults = defaults
-    self.configuredURL = configuredURL
     self.configuration = configuration
-    accounts = SavedAccount.load(from: defaults)
+    saved = SavedAccounts(defaults: defaults, configuredURL: configuredURL)
     client = savedWorkspace()
     applyManagedConfiguration()
   }
 
   func applyManagedConfiguration() {
-    let managed =
-      defaults.dictionary(forKey: "com.apple.configuration.managed")?["WorkspaceURL"] as? String
-    guard managed != defaults.string(forKey: "managedWorkspace") else { return }
-    defaults.set(managed, forKey: "managedWorkspace")
-    guard let managed, !managed.isEmpty else { return }
-    guard let url = Self.workspaceURL(managed) else {
-      error =
-        "Your organization set a workspace address that isn’t valid: \(managed). \(Self.workspaceAddressHint)"
+    guard saved.managedAddressChanged else { return }
+    guard let url = saved.managedWorkspace else {
+      if let managed = saved.managedAddress, !managed.isEmpty {
+        error =
+          "Your organization set a workspace address that isn’t valid: \(managed). \(WorkspaceAddress.hint)"
+      }
+      return saved.acceptManagedAddress()
+    }
+    if url != client?.baseURL, client?.hasSession == true {
+      if linkedWorkspace != url { linkedWorkspace = url }
       return
     }
-    guard url != client?.baseURL else { return }
-    if client?.hasSession == true {
-      linkedWorkspace = url
-    } else {
-      open(url)
-    }
+    saved.acceptManagedAddress()
+    if url != client?.baseURL { open(url) }
   }
 
   private func savedWorkspace() -> APIClient? {
-    Self.savedWorkspace(defaults: defaults, configuredURL: configuredURL).map(savedClient)
-  }
-
-  static func savedWorkspace(defaults: UserDefaults, configuredURL: String? = nil)
-    -> SavedAccount?
-  {
-    let raw =
-      defaults.string(forKey: "workspaceOrigin") ?? configuredURL
-      ?? (Bundle.main.object(forInfoDictionaryKey: "QMBaseURL") as? String ?? "")
-    guard let url = workspaceURL(raw) ?? signedInWorkspace(defaults: defaults) else { return nil }
-    let account = defaults.string(forKey: "workspaceAccount").flatMap {
-      $0.hasPrefix(url.absoluteString + "#") ? $0 : nil
-    }
-    return SavedAccount(id: account ?? url.absoluteString, origin: url)
-  }
-
-  private static func signedInWorkspace(defaults: UserDefaults) -> URL? {
-    let workspace = SessionVault.accounts().lazy.compactMap(workspaceURL).first
-    if let workspace { defaults.set(workspace.absoluteString, forKey: "workspaceOrigin") }
-    return workspace
+    saved.selected.map(savedClient)
   }
 
   var exploringDemo: Bool { client?.baseURL == DemoWorkspace.origin }
@@ -122,8 +105,8 @@ final class AppModel {
   }
 
   func selectWorkspace(_ raw: String) throws {
-    guard let url = Self.workspaceURL(raw) else {
-      throw QMError.message("That isn’t a valid workspace address. \(Self.workspaceAddressHint)")
+    guard let url = WorkspaceAddress.url(raw) else {
+      throw QMError.message("That isn’t a valid workspace address. \(WorkspaceAddress.hint)")
     }
     if url == client?.baseURL { return }
     open(url)
@@ -173,39 +156,12 @@ final class AppModel {
     client = next
     clearAccount()
     error = nil
-    defaults.set(next.baseURL.absoluteString, forKey: "workspaceOrigin")
-    defaults.set(next.vault.account, forKey: "workspaceAccount")
+    saved.select(next.vault.account, at: next.baseURL)
   }
 
   private func rememberAccount() {
     guard let client, client.hasSession, !exploringDemo else { return }
-    let id = client.vault.account
-    var account =
-      accounts.first { $0.id == id } ?? SavedAccount(id: id, origin: client.baseURL)
-    var remembered = accounts
-    if let identity {
-      account.user = identity.user
-      account.name = identity.displayName
-      account.company = identity.companyName
-      remembered.removeAll { other in
-        guard other.id != id, other.origin == account.origin, other.user == identity.user
-        else { return false }
-        SessionVault(account: other.id).delete()
-        return true
-      }
-    }
-    if let index = remembered.firstIndex(where: { $0.id == id }) {
-      remembered[index] = account
-    } else {
-      remembered.append(account)
-    }
-    saveAccounts(remembered)
-  }
-
-  private func saveAccounts(_ next: [SavedAccount]) {
-    guard next != accounts else { return }
-    accounts = next
-    SavedAccount.save(next, to: defaults)
+    saved.remember(client.vault.account, at: client.baseURL, identity: identity)
   }
 
   func openWorkspaceLink(_ link: URL) {
@@ -213,7 +169,7 @@ final class AppModel {
     guard link.path.isEmpty, link.fragment == nil,
       let items = URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems,
       items.count == 1, items[0].name == "origin",
-      let origin = items[0].value.flatMap(Self.workspaceURL)
+      let origin = items[0].value.flatMap(WorkspaceAddress.url)
     else {
       error = "This link doesn’t point to a valid QM workspace."
       return
@@ -231,67 +187,6 @@ final class AppModel {
       self.error = error.localizedDescription
       return false
     }
-  }
-
-  static func workspaceURL(_ raw: String) -> URL? {
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return nil }
-    let input = workspaceInputWithScheme(trimmed)
-    guard var parts = URLComponents(string: input) else { return nil }
-    parts.scheme = parts.scheme?.lowercased()
-    parts.host = parts.host?.lowercased()
-    if ["/ios", "/ios/"].contains(parts.path) { parts.path = "" }
-    guard let candidate = parts.url, allowedURL(candidate) else { return nil }
-    parts.path = ""
-    if (parts.scheme == "https" && parts.port == 443)
-      || (parts.scheme == "http" && parts.port == 80)
-    {
-      parts.port = nil
-    }
-    return parts.url
-  }
-
-  static func allowedURL(_ url: URL) -> Bool {
-    guard url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
-      url.path.isEmpty || url.path == "/", let host = url.host, !host.isEmpty,
-      host != DemoWorkspace.origin.host
-    else { return false }
-    if url.scheme == "https" { return true }
-    #if DEBUG
-      return url.scheme == "http" && isLocalDevelopmentHost(host)
-    #else
-      return false
-    #endif
-  }
-
-  static var workspaceAddressHint: String {
-    #if DEBUG
-      "Use HTTPS for hosted workspaces; local development addresses may use HTTP."
-    #else
-      "Enter only the address, like qm.example.com."
-    #endif
-  }
-
-  private static func workspaceInputWithScheme(_ input: String) -> String {
-    guard !input.contains("://") else { return input }
-    return "https://\(input)"
-  }
-
-  private static func isLocalDevelopmentHost(_ rawHost: String) -> Bool {
-    let host = rawHost.lowercased().trimmingCharacters(
-      in: CharacterSet(charactersIn: "[]"))
-    if host == "localhost" || host == "::1" || host.hasSuffix(".local") { return true }
-    if let address = IPv6Address(host) {
-      let bytes = address.rawValue
-      return address == .loopback || bytes[0] & 0xfe == 0xfc
-        || (bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80)
-    }
-    guard let address = IPv4Address(host) else { return false }
-    let octets = address.rawValue
-    return octets[0] == 10 || octets[0] == 127
-      || (octets[0] == 172 && (16...31).contains(octets[1]))
-      || (octets[0] == 192 && octets[1] == 168)
-      || (octets[0] == 169 && octets[1] == 254)
   }
 
   func restore() async {
@@ -577,7 +472,7 @@ final class AppModel {
   }
 
   func newConversation() -> Conversation? {
-    identity.map { .draft(user: $0.user, scopeId: $0.personalScope) }
+    identity.map { .draft(user: $0.user, scopeId: $0.scope) }
   }
 
   func signOut() {
@@ -605,7 +500,7 @@ final class AppModel {
       if let user { DraftStore.removeAccount(client.baseURL.absoluteString + user) }
     }
     client.signOut()
-    saveAccounts(others)
+    saved.remove(id)
     if let current = self.client, !current.hasSession,
       current.vault.account != current.baseURL.absoluteString,
       !others.contains(where: { $0.origin == current.baseURL })

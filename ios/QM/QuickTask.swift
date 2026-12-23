@@ -7,7 +7,7 @@ import Observation
 enum QuickTask {
   @MainActor
   static func authorizedAccount(defaults: UserDefaults = .standard) throws -> SavedAccount {
-    guard let account = AppModel.savedWorkspace(defaults: defaults) else {
+    guard let account = SavedAccounts.selected(in: defaults) else {
       throw QuickTaskFailure(message: "Open QM and choose a workspace first.")
     }
     guard AIConsent.saved(in: defaults).agreement(in: account.origin) != nil else {
@@ -31,7 +31,7 @@ enum QuickTask {
     let task = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !task.isEmpty else { throw QMError.rejected("Say or type a task for QM.") }
     let me: Identity = try await client.fetch("me")
-    let conversation = Conversation.draft(user: me.user)
+    let conversation = Conversation.draft(user: me.user, scopeId: me.scope)
     let result: Submission = try await client.fetch(
       "api/turn",
       body: Submission.turnBody(

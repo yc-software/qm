@@ -86,7 +86,7 @@ Browse → Talk to QM opens native SwiftUI controls backed by the WebRTC iOS SDK
 
 The voice frontend uses the live model the person chose in Settings → Voice models, `gpt-live-1` by default, with client delegation. When the voice model hands a request off, the app submits the transcribed words to the existing authenticated QM turn API and sends the result back to be spoken. QM keeps its configured runtime, tools, permissions, and approval flow. Task records are durable; live captions are temporary and the provider session uses `store: false`.
 
-The native audio track starts only when the user starts a call. Mute stops microphone transmission. A call goes on in the background and while the phone is locked; ending it stops it, and so does opening another page unless a shortcut started it. Already submitted QM tasks continue. The client ends calls after 20 minutes; the server sets no spending cap.
+The native audio track starts only when the user starts a call. Mute stops microphone transmission. A call goes on in the background and while the phone is locked; ending it stops it, and so does opening another page unless a shortcut started it. Already submitted QM tasks continue. As a usage control, the client ends calls after 20 minutes; the server sets no spending cap.
 
 Unit tests cover the voice protocol and call lifecycle. Native audio, physical-device routing and production SSO need manual checks on a device.
 
@@ -167,7 +167,7 @@ xcrun simctl spawn booted defaults write org.example.qm com.apple.configuration.
 
 ## Dictation
 
-The composer microphone records with AVAudioEngine into a temporary AAC file and draws the recording's loudness as a scrolling waveform. Finishing dictation uploads the recording to the workspace's `/api/dictation` route, which transcribes it with the model the person chose in Settings → Voice models (see [`docs/voice-providers.md`](../docs/voice-providers.md)) and returns the text. Tapping the waveform appends the text to the editable draft; the send button sends it. Interrupted recordings wait for one of those actions. A failed upload keeps the recording for retry; cancellation, leaving the conversation, or backgrounding deletes the temporary audio.
+The composer microphone records with AVAudioEngine into a temporary AAC file and draws the recording's loudness as a scrolling waveform. Finishing dictation uploads the recording to the workspace's `/api/dictation` route, which transcribes it with the model the person chose in Settings → Voice models (see [`docs/voice-providers.md`](../docs/voice-providers.md)) and returns the text. Tapping the waveform appends the text to the editable draft; the send button sends it. Interrupted recordings wait for one of those actions. A failed upload keeps the recording for retry; cancellation or leaving the conversation deletes the temporary audio. Recording continues if the app goes to the background.
 
 QM requests microphone permission when dictation starts. The route answers when the workspace has an OpenAI or ElevenLabs key; on a workspace without one, the microphone reports that dictation is not enabled.
 

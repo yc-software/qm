@@ -40,9 +40,13 @@ final class NativeConversationSidebarTests: XCTestCase {
   }
 
   func testUnsentDraftsJoinThePersonalConversationsTheServerKeysByID() {
-    let saved = Conversation(id: "saved", scopeId: "personal:1ed88ab8", threadRef: "web:saved")
+    let saved = Conversation(id: "saved", scopeId: "personal:u1", threadRef: "web:saved")
+    let identity = Identity(
+      user: "alice@example.com", personalScope: "personal:u1", companyName: nil, displayName: nil)
+    let drafted = SearchQuestion(term: "plan").chat(
+      client: APIClient(baseURL: URL(string: "https://qm.example")!), identity: identity)
     let sections = NativeConversationSection.grouped(
-      [.draft(user: "alice@example.com"), saved], contexts: [:])
+      [drafted.conversation, saved], contexts: [:])
     XCTAssertEqual(sections.map(\.title), ["Personal"])
     XCTAssertEqual(sections.first?.conversations.count, 2)
   }

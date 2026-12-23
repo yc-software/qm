@@ -188,6 +188,7 @@ final class NativeVoiceModel: NSObject {
   private var threadRef = ""
   private var scopeID = ""
   private var user = ""
+  private var personalScope = ""
   private var resuming = false
   private var reconnectUntil: Date?
   private var reconnecting: Bool { reconnectUntil != nil }
@@ -202,6 +203,7 @@ final class NativeVoiceModel: NSObject {
   private(set) var unheardResults: [(event: String, text: String)] = []
   private static let lost =
     "Voice connection lost. QM tasks already started remain in your history."
+  private static let usageLimit: TimeInterval = 20 * 60
   private let microphonePermission: @MainActor () async -> Bool
   private let systemCall: (@MainActor () async throws -> Void)?
   init(
@@ -229,6 +231,7 @@ final class NativeVoiceModel: NSObject {
       let (me, settings) = try await (identity, capability)
       try Task.checkCancellation()
       user = me.user
+      personalScope = me.scope
       available = settings.enabled
       voices = settings.voices ?? []
       voice = settings.voice ?? ""
@@ -299,7 +302,7 @@ final class NativeVoiceModel: NSObject {
     if threadRef.isEmpty {
       threadRef =
         conversation?.threadRef ?? "web:\(user):voice-\(UUID().uuidString.lowercased())"
-      scopeID = conversation?.scopeId ?? "personal:\(user)"
+      scopeID = conversation?.scopeId ?? personalScope
     }
     remember()
     do {
@@ -718,7 +721,7 @@ final class NativeVoiceModel: NSObject {
         status = ""
         monitor?.cancel()
         let current = revision
-        let endsAt = endsAt ?? Date().addingTimeInterval(20 * 60)
+        let endsAt = endsAt ?? Date().addingTimeInterval(Self.usageLimit)
         self.endsAt = endsAt
         monitor = Task {
           do { try await Task.sleep(for: .seconds(endsAt.timeIntervalSinceNow)) } catch { return }

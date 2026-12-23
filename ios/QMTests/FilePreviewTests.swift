@@ -194,7 +194,11 @@ final class FilePreviewTests: XCTestCase {
       view as? WKWebView ?? view.subviews.lazy.compactMap(webView).first
     }
     try await hosting(UIHostingController(rootView: preview)) { window in
-      try await eventually { webView(window)?.title == "NotAllowedError" }
+      let view = try XCTUnwrap(webView(window))
+      await fulfillment(of: [
+        XCTKVOExpectation(keyPath: "loading", object: view, expectedValue: false)
+      ])
+      try await eventually { view.title == "NotAllowedError" }
     }
     XCTAssertEqual(opened, [])
   }

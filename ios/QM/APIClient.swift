@@ -327,7 +327,11 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     guard (200..<300).contains(response.statusCode) || statusCodes.contains(response.statusCode)
     else {
       let detail = Self.errorMessage(status: response.statusCode, data: data)
-      if response.statusCode == 409, Self.errorCode(data) == "recipient_not_agreed" {
+      let code = Self.errorCode(data)
+      Log.background.error(
+        "\(response.url?.path ?? "", privacy: .private) returned \(response.statusCode, privacy: .public) \(code ?? "", privacy: .public)"
+      )
+      if response.statusCode == 409, code == "recipient_not_agreed" {
         audioRefusal = UUID()
       }
       if [400, 403, 404, 413, 415, 422].contains(response.statusCode) {

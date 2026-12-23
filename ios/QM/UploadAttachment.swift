@@ -320,8 +320,9 @@ struct PickedMedia: Transferable {
     return providers.compactMap { provider in
       guard let type = fileType(of: provider) else { return nil }
       let (files, file) = AsyncThrowingStream<URL, any Error>.makeStream()
-      _ = provider.loadFileRepresentation(for: type) { url, _, _ in
+      _ = provider.loadFileRepresentation(for: type) { url, _, error in
         do {
+          if let error { Log.background.failure("Loading a dropped file", error) }
           guard let url else { throw unreadable }
           file.yield(try PickedMedia.keepingName(url))
           file.finish()

@@ -279,7 +279,9 @@ final class NativePeopleSearchTests: XCTestCase {
   func testAskStartsPersonalConversationDraftedWithTheQuery() {
     let model = workspaceSearch()
     model.query = "  launch plan "
-    let chat = SearchQuestion(term: model.term).chat(client: model.client, user: "alice")
+    let chat = SearchQuestion(term: model.term).chat(
+      client: model.client,
+      identity: Identity(user: "alice", companyName: nil, displayName: nil))
     XCTAssertTrue(chat.draft.hasSuffix(" launch plan"))
     XCTAssertFalse(chat.draft.hasSuffix("  launch plan"))
     XCTAssertEqual(chat.conversation.scopeId, "personal:alice")

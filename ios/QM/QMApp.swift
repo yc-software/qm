@@ -138,7 +138,7 @@ struct RootView: View {
       }
       .navigationDestination(for: SearchQuestion.self) { question in
         if let client = model.client, let identity = model.identity {
-          ChatView(model: question.chat(client: client, user: identity.user))
+          ChatView(model: question.chat(client: client, identity: identity))
         }
       }
     }
