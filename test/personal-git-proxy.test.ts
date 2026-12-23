@@ -517,13 +517,6 @@ test("a submission claim checks the transcript, queue, lease and question in the
     assert.equal(await questions.record(testTenant, { ...first, number: 2, ...other }, !!other), false);
     assert.equal(typeof (await questions.matches(testTenant, first, Date.now())), "string");
   }
-  const prepared = { ...q, key: `chat-pr-question:${randomUUID()}` };
-  const candidates = [prepared, { ...prepared, number: 2, sha: "c".repeat(40) }];
-  assert.deepEqual(await Promise.all(candidates.map((c) => questions.record(testTenant, c, true))), [true, true]);
-  assert.equal(
-    await questions.matches(testTenant, prepared, 0),
-    "the question or reply has invalid evidence or timestamps",
-  );
   assert.ok(await questions.record(testTenant, q));
   const { run } = await runs.enqueue({
     sessionId: threadRef,
@@ -550,18 +543,6 @@ test("a submission claim checks the transcript, queue, lease and question in the
   const fresh = await read();
   assert.equal(await claim(fresh, { ...live, leaseToken: "superseded" }), "expired");
   assert.deepEqual((await Promise.all([claim(fresh), claim(fresh)])).sort(), ["claimed", "used"]);
-  const receipts = await Promise.all(
-    candidates.map(async (candidate) => {
-      const r = await questions.matches(testTenant, candidate, run.createdAt);
-      assert.ok(r && typeof r !== "string");
-      assert.equal(r.sha, candidate.sha);
-      return r;
-    }),
-  );
-  const submit = (r: (typeof receipts)[number]) => questions.claim(testTenant, r, live, run, fresh, last);
-  assert.deepEqual((await Promise.all(receipts.map(submit))).sort(), ["claimed", "used"]);
-  assert.equal(await questions.record(testTenant, { ...prepared, disclosure: "new terms" }), false);
-  assert.equal(await submit(receipts[1]!), "expired");
   await append(randomUUID(), "wait");
   assert.equal(await claim(fresh), "changed");
   await questions.record(testTenant, { ...q, number: 2 });
@@ -667,8 +648,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   const worker = "agent:main:subagent:worker";
   let readOnly = false;
   let questionRun = "question";
-  const link = (n: number) => `[acme/repo#${n}](https://github.com/acme/repo/pull/${n})`;
-  let proposal = `Merge ${link(1)}?`;
+  let identified = ["acme/repo#1"];
   let beforeStatus = false;
   let capabilityReply = "";
   let pending = "";
@@ -864,7 +844,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
             callId: "c",
             body: {
               action: "post",
-              text: questionRun === "status-only" ? "Also https://github.com/acme/repo/pull/2." : proposal,
+              text: questionRun === "status-only" ? "Also https://github.com/acme/repo/pull/2." : "Merge it?",
             },
           },
           { kind: "AgentMessage", seq: 9, text: "I asked whether to merge.", body: {} },
@@ -881,7 +861,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           model: "m",
         };
       }
-      if (!prompt.includes("<merge>") && !prompt.includes("<revisions>"))
+      if (prompt.includes("Direct request.") && !prompt.includes("<revisions>"))
         return { answer: JSON.stringify({ consent: "ask", reason: "no clear request" }), model: "m" };
       if (changeTimestamp) replyTime--;
       if (editDuringJudgment) edited = true;
@@ -911,7 +891,10 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
       if (prompt.includes("only that revision"))
         return { answer: JSON.stringify({ consent: "ask", reason: "revision changed" }), model: "m" };
       const consent = /<reply>\n(ship it|yes)/.test(prompt) && !prompt.includes("wait");
-      return { answer: JSON.stringify({ consent, reason: consent ? "agreed" : "no approval" }), model: "m" };
+      return {
+        answer: JSON.stringify({ consent, requests: identified, reason: consent ? "agreed" : "no approval" }),
+        model: "m",
+      };
     },
     autoPilotReviews: {
       get: async () => ({
@@ -976,32 +959,23 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   assert.equal((await run()).status, 403);
   assert.equal((await run(second)).status, 403);
   assert.equal(judged.length, 0);
-  questionRun = "stack";
-  const stack = { ...question, runId: questionRun };
-  for (const { url } of [input, second]) {
-    const ask = await run({ ...prepare, url }, stack);
-    assert.equal((ask.response as { error: string }).error, "merge_consent_required");
-  }
-  for (proposal of [`Merge ${link(1)} and ${link(2)}?`, `Merge ${link(2).replace("#2", "#1")}?`, "Merge it?"]) {
+  questionRun = question.runId;
+  const other = await run({ ...prepare, url: second.url }, question);
+  assert.equal((other.response as { error: string }).error, "auto_pilot_merge_held");
+  for (identified of [[], ["acme/repo#2"], ["acme/repo#1", "acme/repo#2"]]) {
     assert.equal((await run()).status, 403);
-    assert.equal((await run(second)).status, 403);
     turn++;
   }
-  proposal = `${link(1)} is pending.\n\nMerge ${link(2)}?`;
-  assert.equal((await run()).status, 403);
-  assert.equal(judged.length, 0);
-  assert.equal((await run(second)).status, 200);
-  assert.deepEqual(writes.pop(), { url: second.url, body: second.body });
-  assert.equal((await run(second)).status, 409);
-  proposal = `Merge ${link(1)}?`;
-  questionRun = question.runId;
+  identified = ["acme/repo#1"];
+  assert.equal((await run()).status, 200);
+  assert.deepEqual(writes.pop(), { url: input.url, body: input.body });
   turn++;
   request.text = "do not merge";
   const held = await run();
   assert.equal(held.status, 403);
   assert.equal((held.response as { error: string }).error, "auto_pilot_merge_held");
   assert.equal((held.response as { pullRequest: string }).pullRequest, `acme/repo#1 at ${sha}`);
-  assert.ok(judged.at(-1)!.includes(`<chat_before>\nQM: acme/repo#1 is green.\n\nQM: ${proposal}\n</chat_before>`));
+  assert.ok(judged.at(-1)!.includes(`<chat_before>\nQM: acme/repo#1 is green.\n\nQM: Merge it?\n</chat_before>`));
   request.text = "ship it";
   assert.equal((await run(input, unspoken)).status, 403);
   const priorJudgments = judged.length;
@@ -1029,15 +1003,12 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   turn++;
   const child = { ...claims, runId: "delegated", threadRef: "child" };
   questionRun = "unbound";
-  for (const { url } of [second, input]) {
-    const delegatedAsk = await run({ ...prepare, url }, child, "root-question");
-    assert.equal((delegatedAsk.response as { error: string }).error, "merge_consent_required");
-  }
+  const delegatedAsk = await run(prepare, child, "root-question");
+  assert.equal((delegatedAsk.response as { error: string }).error, "merge_consent_required");
   questionRun = "handback";
   controlSignals = [{ kind: "steer", text: "wait", ts: "child-stop", request: { ...request, text: "wait" } }];
   assert.equal((await run(input, child, "web-reply")).status, 403);
   controlSignals = [];
-  assert.equal((await run(second, child, "web-reply")).status, 403);
   assert.equal((await run(input, child, "web-reply")).status, 200);
   questionRun = "unbound";
   assert.equal((await run(second, { ...child, runId: "delegated-other" }, "root-question")).status, 403);
@@ -1120,14 +1091,11 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   assert.equal(writes.length, 3);
   await testPgPool()
     .forTenant(testTenant)
-    .q(
-      `UPDATE idempotency SET json = jsonb_set(json, '{at}', to_jsonb($3::bigint)) WHERE tenant_id = $1 AND id = ANY($2)`,
-      [
-        testTenant.id,
-        ["chat-pr-question:question", "chat-pr-question:question:acme/repo#1"],
-        Date.now() - 30 * 3600_000,
-      ],
-    );
+    .q(`UPDATE idempotency SET json = jsonb_set(json, '{at}', to_jsonb($3::bigint)) WHERE tenant_id = $1 AND id = $2`, [
+      testTenant.id,
+      "chat-pr-question:question",
+      Date.now() - 30 * 3600_000,
+    ]);
   replyAge = 25 * 3600_000;
   request.text = "actually wait";
   assert.equal((await run(input, continuation, "withdrawn-reply")).status, 403);
@@ -1277,11 +1245,11 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   edited = false;
   withdrawOnRead = 2;
   assert.equal((await run(input, continuation, "late-queue")).status, 403);
-  assert.equal(await built.idempotency.committed("chat-merge:late-queue"), false);
+  assert.equal(await built.idempotency.committed("chat-merge:late-queue:acme/repo#1"), false);
   queued = "";
   steerOnRefresh = 2;
   assert.equal((await run(input, continuation, "old-reply")).status, 403);
-  assert.equal(await built.idempotency.committed("chat-merge:old-reply"), false);
+  assert.equal(await built.idempotency.committed("chat-merge:old-reply:acme/repo#1"), false);
   assert.equal(writes.length, 5);
   pending = "";
   instruction = "yes, go ahead";

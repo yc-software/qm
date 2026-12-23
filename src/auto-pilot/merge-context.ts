@@ -1,4 +1,4 @@
-import { marked, type Token } from "marked";
+import { marked } from "marked";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { swallow } from "../util/errors.ts";
@@ -76,8 +76,7 @@ export async function requestEvidence(
     (files != null && (!Array.isArray(files) || files.length))
   )
     return "no uninterrupted personal merge request";
-  const ref = pullRef(target).toLowerCase();
-  const post = chat.posts.findLast((m) => linkedPulls(marked.lexer(m.text)).some((link) => link.ref === ref));
+  const post = chat.posts.findLast((m) => citesPull(m.text, target));
   if (!post || !(post.createdAt <= replied.createdAt)) return "no visible status for this PR";
   const recorded = await questions.matches(
     tenant,
@@ -103,22 +102,13 @@ export async function requestEvidence(
   return { recorded, save: async () => resumeAt !== undefined || questions.record(tenant, request) };
 }
 
-function linkedPulls(tokens: Token[]) {
-  const links: { ref: string; label: string }[] = [];
-  marked.walkTokens(tokens, (token) => {
+function citesPull(text: string, target: MergeTarget) {
+  const path = `/${target.owner}/${target.repo}/pull/${target.number}`.toLowerCase();
+  let cited = false;
+  marked.walkTokens(marked.lexer(text), (token) => {
     if (token.type !== "link" || !token.text.trim()) return;
     const url = URL.parse(token.href);
-    if (url?.origin !== "https://github.com") return;
-    const [, owner, repo, kind, number, extra] = url.pathname.toLowerCase().split("/");
-    if (owner && repo && kind === "pull" && number && extra === undefined)
-      links.push({ ref: `${owner}/${repo}#${number}`, label: token.text.trim().toLowerCase() });
+    if (url?.origin === "https://github.com" && url.pathname.toLowerCase() === path) cited = true;
   });
-  return links;
-}
-
-export function proposedPull(text: string) {
-  const question = marked.lexer(text.trim()).at(-1);
-  if (question?.type !== "paragraph") return;
-  const [link, other] = linkedPulls([question]);
-  if (link && !other && link.label === link.ref) return link.ref;
+  return cited;
 }
