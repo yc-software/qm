@@ -3,13 +3,32 @@ import Security
 
 struct SessionVault {
   let account: String
+  private static let service = "org.qm.portal-session"
 
   private var query: [String: Any] {
     [
       kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: "org.qm.portal-session",
+      kSecAttrService as String: Self.service,
       kSecAttrAccount as String: account,
     ]
+  }
+
+  static func accounts() -> [String] {
+    let request: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: service,
+      kSecReturnAttributes as String: true,
+      kSecMatchLimit as String: kSecMatchLimitAll,
+    ]
+    var result: CFTypeRef?
+    let status = SecItemCopyMatching(request as CFDictionary, &result)
+    guard status == errSecSuccess, let items = result as? [[String: Any]] else {
+      if status != errSecItemNotFound {
+        Log.background.error("Listing saved workspace sessions failed: \(status, privacy: .public)")
+      }
+      return []
+    }
+    return items.compactMap { $0[kSecAttrAccount as String] as? String }
   }
 
   func read() -> String? {

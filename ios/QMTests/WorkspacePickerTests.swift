@@ -50,6 +50,28 @@ final class WorkspacePickerTests: XCTestCase {
     XCTAssertTrue(model.client?.hasSession ?? false)
   }
 
+  func testSigningOutOfAnotherWorkspaceRemovesOnlyItsSessionAndDrafts() async throws {
+    let model = try signedInModel()
+    let first = try XCTUnwrap(model.client)
+    addTeardownBlock { @MainActor in first.signOut() }
+    let draft = DraftStore(account: first.baseURL.absoluteString + "test", thread: "web:test:a")
+    try draft.write(.init(text: "Unsent in the first workspace"))
+    model.pushToken = "device"
+    try model.selectWorkspace("https://\(UUID().uuidString.lowercased()).example")
+    let second = try XCTUnwrap(model.client)
+    try second.saveSession("second-token")
+    let push = first.url("api/push/device", query: [.init(name: "token", value: "device")])
+    try await eventually { ForegroundSyncProtocol.counts.withLock { $0[push.absoluteString] } == 1 }
+    XCTAssertTrue(model.signedInWorkspaces().isSuperset(of: [first.baseURL, second.baseURL]))
+
+    await model.signOut(of: first.baseURL)
+
+    XCTAssertEqual(
+      model.signedInWorkspaces().intersection([first.baseURL, second.baseURL]), [second.baseURL])
+    XCTAssertTrue(model.client === second)
+    XCTAssertEqual(draft.read().text, "")
+  }
+
   func testWorkspaceLinkSwitchesOnlyAfterConfirmation() throws {
     let model = AppModel(defaults: defaults(), configuredURL: "https://current.example")
     let client = try XCTUnwrap(model.client)
