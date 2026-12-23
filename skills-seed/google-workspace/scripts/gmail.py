@@ -14,9 +14,9 @@ Usage:
   gmail.py read MESSAGE_ID [--full]
   gmail.py thread THREAD_ID [--full]    # all messages oldest-first + lastFromMe
   gmail.py draft --to EMAIL --subject TEXT --body-file FILE
-  gmail.py reply MESSAGE_ID --body-file FILE [--all]   # reply-draft anchored to the
-                                                       # thread's latest sent message,
-                                                       # quoting it like Gmail does
+  gmail.py reply MESSAGE_ID --body-file FILE [--all]   # reply-draft to that message's
+                                                       # sender (its recipients if you
+                                                       # sent it), quoting it like Gmail
   gmail.py update-draft DRAFT_ID --body-file FILE      # keeps recipients/threading/quote
   gmail.py send-draft DRAFT_ID
 
@@ -457,12 +457,7 @@ def main() -> None:
         message = build_raw({"To": a.to, "Subject": a.subject}, read_body(a.body_file))
         print(json.dumps(call("POST", "drafts", {"message": message})))
     elif a.cmd == "reply":
-        orig = call("GET", f"messages/{a.id}", query={"format": "metadata"})
-
-
-        latest = sent_messages(call("GET", f"threads/{orig['threadId']}",
-                                    query={"format": "metadata"}))
-        orig = call("GET", f"messages/{(latest[-1] if latest else orig)['id']}", query={"format": "full"})
+        orig = call("GET", f"messages/{a.id}", query={"format": "full"})
         h = headers_of(orig["payload"])
         subject = h.get("subject", "")
         me = own_address()

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -77,6 +77,13 @@ test("smart punctuation stays out of links; balanced brackets stay in", { skip: 
   assert.ok(html.includes("</a>…"), "trailing ellipsis stays outside the link");
 });
 
+function stubCurl(source: string): { dir: string; env: Record<string, string | undefined> } {
+  const dir = mkdtempSync(join(tmpdir(), "gmail-curl-"));
+  writeFileSync(join(dir, "curl"), `#!/usr/bin/env python3\nimport json, sys\n${source}`, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM: "tok" };
+  return { dir, env };
+}
+
 const b64 = (text: string) => Buffer.from(text).toString("base64url");
 
 test(
@@ -125,27 +132,17 @@ test(
   "api calls go through curl, which can tunnel the sandbox's https CONNECT egress proxy",
   { skip: !havePython },
   () => {
-    const dir = mkdtempSync(join(tmpdir(), "gmail-curl-"));
-    const argsFile = join(dir, "args.json");
-    const stub = join(dir, "curl");
-    writeFileSync(
-      stub,
-      `#!/usr/bin/env python3\nimport json, sys\nbody = sys.stdin.read() if "@-" in sys.argv else ""\n` +
-        `json.dump({"argv": sys.argv[1:], "stdin": body}, open(${JSON.stringify(argsFile)}, "w"))\n` +
+    const { dir, env } = stubCurl(
+      `body = sys.stdin.read() if "@-" in sys.argv else ""\n` +
+        `json.dump({"argv": sys.argv[1:], "stdin": body}, open(sys.path[0] + "/args.json", "w"))\n` +
         `print('{"id":"m1","threadId":"t1"}\\n200', end="")\n`,
     );
-    chmodSync(stub, 0o755);
     const out = execFileSync("python3", [SCRIPT, "send-draft", "d1"], {
       encoding: "utf8",
-      env: {
-        ...process.env,
-        PATH: `${dir}:${process.env.PATH}`,
-        VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM: "tok",
-        HTTPS_PROXY: "https://proxy.internal:3128",
-      },
+      env: { ...env, HTTPS_PROXY: "https://proxy.internal:3128" },
     });
     assert.deepEqual(JSON.parse(out), { id: "m1", threadId: "t1" });
-    const recorded = JSON.parse(readFileSync(argsFile, "utf8"));
+    const recorded = JSON.parse(readFileSync(join(dir, "args.json"), "utf8"));
     const sendUrl = recorded.argv.find((a: string) => a.startsWith("https://"));
     assert.equal(sendUrl, "https://gmail.googleapis.com/gmail/v1/users/me/drafts/send");
     assert.ok(recorded.argv.includes("Authorization: Bearer tok"));
@@ -154,46 +151,48 @@ test(
 );
 
 test("non-2xx responses exit with the status and body excerpt", { skip: !havePython }, () => {
-  const dir = mkdtempSync(join(tmpdir(), "gmail-curl-"));
-  const stub = join(dir, "curl");
-  writeFileSync(
-    stub,
-    `#!/usr/bin/env python3\nimport sys\nsys.stdin.read()\nprint('{"error":"nope"}\\n403', end="")\n`,
-  );
-  chmodSync(stub, 0o755);
-  const res = spawnSync("python3", [SCRIPT, "send-draft", "d1"], {
-    encoding: "utf8",
-    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM: "tok" },
-  });
+  const { env } = stubCurl(`sys.stdin.read()\nprint('{"error":"nope"}\\n403', end="")\n`);
+  const res = spawnSync("python3", [SCRIPT, "send-draft", "d1"], { encoding: "utf8", env });
   assert.notEqual(res.status, 0);
   assert.ok(res.stderr.includes("gmail api 403"));
   assert.ok(res.stderr.includes("nope"));
 });
 
+test("a reply goes to the sender of the message it names, not the thread's newest", { skip: !havePython }, () => {
+  const message = (id: string, From: string, To: string) => {
+    const headers = Object.entries({ From, To, "Message-ID": `<${id}>` }).map(([name, value]) => ({ name, value }));
+    return { id, threadId: "t1", payload: { headers } };
+  };
+  const messages = [message("m1", "ann@x.test", "me@x.test"), message("m2", "me@x.test", "bob@x.test")];
+  const { dir, env } = stubCurl(
+    `messages = json.loads(${JSON.stringify(JSON.stringify(messages))})\n` +
+      `url = next(a for a in sys.argv if a.startswith("https://")).split("?")[0]\n` +
+      `found = [m for m in messages if url.endswith("/messages/" + m["id"])]\n` +
+      `sent = json.load(sys.stdin) if "@-" in sys.argv else {"emailAddress": "me@x.test", "messages": messages}\n` +
+      `print(json.dumps(found[0] if found else sent) + "\\n200", end="")\n`,
+  );
+  writeFileSync(join(dir, "body.txt"), "Hi Ann");
+  const args = [SCRIPT, "reply", "m1", "--body-file", join(dir, "body.txt")];
+  const draft = JSON.parse(execFileSync("python3", args, { encoding: "utf8", env }));
+  const mail = Buffer.from(draft.message.raw, "base64url").toString();
+  assert.match(mail, /^To: ann@x\.test\r$/m);
+  assert.match(mail, /^In-Reply-To: <m1>\r$/m);
+});
+
 test("app-connection calls reuse the account the proxy resolved on the first call", { skip: !havePython }, () => {
-  const dir = mkdtempSync(join(tmpdir(), "gmail-proxy-"));
-  const log = join(dir, "calls.jsonl");
-  const stub = join(dir, "curl");
-  writeFileSync(
-    stub,
-    `#!/usr/bin/env python3\nimport json, sys\nargs = sys.argv[1:]\nbody = sys.stdin.read() if "@-" in args else ""\n` +
-      `open(${JSON.stringify(log)}, "a").write(body + "\\n")\n` +
+  const { dir, env } = stubCurl(
+    `args = sys.argv[1:]\nbody = sys.stdin.read() if "@-" in args else ""\n` +
+      `open(sys.path[0] + "/calls.jsonl", "a").write(body + "\\n")\n` +
       `open(args[args.index("-D") + 1], "w").write("HTTP/1.1 200 OK\\r\\nX-Composio-Account: ca_resolved1\\r\\n\\r\\n")\n` +
       `meta = json.dumps({"threadId": "t1", "payload": {"headers": []}})\n` +
       `part = "--b\\nContent-ID: <response-%s>\\n\\nHTTP/1.1 200 OK\\n\\n" + meta + "\\n"\n` +
       `listing = json.dumps({"messages": [{"id": "m1"}, {"id": "m2"}]})\n` +
       `print((part % "m1" + part % "m2" + "--b--" if "/batch/" in body else listing) + "\\n200", end="")\n`,
   );
-  chmodSync(stub, 0o755);
-  const env: Record<string, string | undefined> = {
-    ...process.env,
-    PATH: `${dir}:${process.env.PATH}`,
-    AGENT_API_URL: "http://qm.test",
-    AGENT_API_TOKEN: "cap",
-  };
+  Object.assign(env, { AGENT_API_URL: "http://qm.test", AGENT_API_TOKEN: "cap" });
   delete env.VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM;
   execFileSync("python3", [SCRIPT, "search", "is:unread", "--limit", "2"], { encoding: "utf8", env });
-  const calls = readFileSync(log, "utf8")
+  const calls = readFileSync(join(dir, "calls.jsonl"), "utf8")
     .trim()
     .split("\n")
     .map((line) => JSON.parse(line));
