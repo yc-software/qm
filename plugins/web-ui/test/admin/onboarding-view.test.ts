@@ -73,6 +73,22 @@ test("subscription auth shows the model step as ready without a stored key", asy
   );
 });
 
+test("a provider with only voice models is offered by its own name and says so", async () => {
+  const eleven = {
+    provider: "elevenlabs",
+    name: "ElevenLabs",
+    voice: ["dictation"],
+    configured: true,
+    source: "admin",
+  };
+  const elements = await runLoadOnboarding({
+    providers: [...UNCONFIGURED_PROVIDERS, eleven],
+    models: ANTHROPIC_MODELS,
+  });
+  assert.match(elements["onboarding-model-provider"]!.textContent!, /ElevenLabs \(voice only\) \(key configured\)/);
+  assert.equal(elements["onboarding-model-provider"]!.value, "anthropic");
+});
+
 test("without subscription auth an unconfigured provider still needs a key", async () => {
   const elements = await runLoadOnboarding({
     providers: UNCONFIGURED_PROVIDERS,

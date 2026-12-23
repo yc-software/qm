@@ -58,6 +58,7 @@ test("admin model credentials are encrypted, write-only, live, and removable", a
         { provider: "anthropic", configured: true, source: "environment" },
         { provider: "openai", configured: false, source: "absent" },
         { provider: "openrouter", configured: false, source: "absent" },
+        { provider: "elevenlabs", name: "ElevenLabs", voice: ["dictation"], configured: false, source: "absent" },
       ],
       models: [
         { id: "claude-opus-5-5", name: "Claude Opus 5.5", provider: "anthropic" },
@@ -230,6 +231,35 @@ test("OpenRouter validation uses an authenticated endpoint", async () => {
     assert.equal(response.status, 400);
     assert.equal(requested, "https://openrouter.ai/api/v1/key");
     assert.equal(await srv.built.modelCredentials.resolve("openrouter"), null);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("an ElevenLabs key is checked without a recording, and saving it leaves chat on the model gateway", async () => {
+  const gateway = { url: "http://gateway.invalid", apiKey: "gateway-secret", apiKeyHeader: "api-key", models: {} };
+  const checks: unknown[] = [];
+  let status = 401;
+  const srv = start({ modelGateway: gateway }, async (input, init) => {
+    if (!String(input).startsWith("https://api.elevenlabs.io/")) return new Response(null, { status: 404 });
+    checks.push([String(input), new Headers(init?.headers).get("xi-api-key"), [...(init!.body as FormData).keys()]]);
+    return Response.json({ detail: { code: "invalid_parameters" } }, { status });
+  });
+  const save = () =>
+    fetch(`${srv.base}/v1/admin/model-providers/elevenlabs`, {
+      method: "PUT",
+      headers: ADMIN,
+      body: JSON.stringify({ apiKey: "eleven-key" }),
+    });
+  try {
+    const rejected = await save();
+    assert.deepEqual([rejected.status, ((await rejected.json()) as { error: string }).error], [400, "invalid_api_key"]);
+    assert.equal(await srv.built.modelCredentials.resolve("elevenlabs"), null);
+    status = 422;
+    assert.equal((await save()).status, 200);
+    assert.equal(await srv.built.modelCredentials.resolve("elevenlabs"), "eleven-key");
+    assert.deepEqual(checks[1], ["https://api.elevenlabs.io/v1/speech-to-text", "eleven-key", ["model_id"]]);
+    assert.ok(await srv.built.modelRoutes.companyGateway());
   } finally {
     await srv.close();
   }

@@ -92,6 +92,8 @@ export class Onboarding {
     if (this.context.host.isConnected) render(this.page(), this.context.host);
   }
   label(provider: string) {
+    const row = this.providers.find((candidate) => candidate.provider === provider);
+    if (row?.voice) return `${row.name} (voice only)`;
     return providerLabels[provider] || provider.charAt(0).toUpperCase() + provider.slice(1);
   }
   resetLookup() {

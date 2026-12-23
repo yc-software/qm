@@ -338,7 +338,7 @@ import {
 } from "./model/model-credential-store.ts";
 import { refreshChatGPTTokens, refreshClaudeTokens } from "./model/subscription-oauth.ts";
 import { createUserModelCredentialStore } from "./model/user-model-credential-store.ts";
-import { type ModelGatewayTransportConfig, setProviderBaseUrls } from "./model/provider-endpoints.ts";
+import { isModelProvider, type ModelGatewayTransportConfig, setProviderBaseUrls } from "./model/provider-endpoints.ts";
 import { KEYLESS_ENDPOINT, setCustomProviders } from "./model/custom-providers.ts";
 import { createPostgresSessionStore } from "./sessions/postgres-session-store.ts";
 import { bootTenant, inBootTenant, tenancyBooted } from "./tenants/boot.ts";
@@ -720,6 +720,7 @@ export function buildApp(
       ...(config.anthropicApiKey ? { anthropic: config.anthropicApiKey } : {}),
       ...(config.openaiApiKey ? { openai: config.openaiApiKey } : {}),
       ...(config.openrouterApiKey ? { openrouter: config.openrouterApiKey } : {}),
+      ...config.voiceApiKeys,
     },
   });
   const modelCredentials: ModelCredentialStore = {
@@ -738,7 +739,7 @@ export function buildApp(
   const ownModelProviders = async (): Promise<ReadonlySet<string>> =>
     new Set(
       (await directModelCredentials.statuses())
-        .filter((status) => status.source === "admin" && status.configured)
+        .filter((status) => status.source === "admin" && status.configured && isModelProvider(status.provider))
         .map((status) => status.provider),
     );
   const advisoryLock: AdvisoryLock = createPostgresAdvisoryLock(pgArtifactMap.pool);

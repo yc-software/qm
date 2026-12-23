@@ -217,7 +217,12 @@ test("a claimed reply is pushed to the person's iPhones over APNs, and a dead de
     key: { keyId: "KEY123", teamId: "TEAM456", privateKey: "unused" },
     senders: { development: sender("development"), production: sender("production") },
   });
-  await push.register("alice@example.com", { token: "aaaa", topic: "org.example.qm", environment: "production" });
+  await push.register("alice@example.com", {
+    token: "aaaa",
+    topic: "org.example.qm",
+    environment: "production",
+    workspace: "https://qm.example.com",
+  });
   await push.register("Alice@example.com", { token: "bbbb", topic: "org.example.qm", environment: "development" });
   await push.register("bob@example.com", { token: "cccc", topic: "org.example.qm", environment: "production" });
   const { session, reply, threadRef } = await cronReplyInto({}, randomUUID(), false, push.send);
@@ -232,11 +237,15 @@ test("a claimed reply is pushed to the person's iPhones over APNs, and a dead de
       ["production", "cccc", "org.example.qm"],
     ],
   );
-  assert.deepEqual(sent[0]?.notification.buildApnsOptions(), {
+  const payloadFor = (token: string) =>
+    sent.find(({ notification }) => notification.deviceToken === token)?.notification.buildApnsOptions();
+  assert.deepEqual(payloadFor("aaaa"), {
     aps: { alert: { title: "Standups", body: "Standup in 10 minutes" }, sound: "default", "thread-id": session.id },
     sessionId: session.id,
     threadRef,
+    workspace: "https://qm.example.com",
   });
+  assert.equal(payloadFor("cccc")?.workspace, undefined);
   assert.deepEqual((await devices.all()).map((d) => d.token).sort(), ["aaaa", "cccc"]);
 });
 

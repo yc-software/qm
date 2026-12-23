@@ -320,76 +320,115 @@ interface VoiceChoice {
   id: string;
   name: string;
   description: string;
+  provider?: string;
 }
 
-const voiceSetting = { requested: false, voice: "", voices: [] as VoiceChoice[], error: "" };
+const voiceSettings = {
+  requested: false,
+  voice: { chosen: "", options: [] as VoiceChoice[], error: "" },
+  live: { chosen: "", options: [] as VoiceChoice[], error: "" },
+  dictation: { chosen: "", options: [] as VoiceChoice[], error: "" },
+};
+type VoiceSetting = "voice" | "live" | "dictation";
 
-async function loadVoiceSetting(): Promise<void> {
+async function loadVoices(): Promise<void> {
   try {
     const settings = await api<{ voice?: string; voices?: VoiceChoice[] }>("/api/voice");
-    voiceSetting.voice = settings.voice ?? "";
-    voiceSetting.voices = settings.voices ?? [];
+    voiceSettings.voice.chosen = settings.voice ?? "";
+    voiceSettings.voice.options = settings.voices ?? [];
   } catch (error) {
     reportHandledError("web:voice_settings", error);
-    voiceSetting.error = `Could not load the voices: ${errMessage(error)}`;
+    voiceSettings.voice.error = `Could not load the voices: ${errMessage(error)}`;
   }
   drawSettings();
 }
 
-async function chooseVoice(id: string): Promise<void> {
-  const previous = voiceSetting.voice;
-  voiceSetting.voice = id;
-  voiceSetting.error = "";
+async function loadVoiceModels(): Promise<void> {
+  const kinds = ["live", "dictation"] as const;
+  try {
+    const choices =
+      await api<Record<(typeof kinds)[number], { model: string | null; models: VoiceChoice[] }>>("/api/audio-models");
+    for (const kind of kinds)
+      Object.assign(voiceSettings[kind], { chosen: choices[kind].model ?? "", options: choices[kind].models });
+  } catch (error) {
+    reportHandledError("web:voice_models", error);
+    for (const kind of kinds) voiceSettings[kind].error = `Could not load the models: ${errMessage(error)}`;
+  }
+  drawSettings();
+}
+
+async function chooseVoiceSetting(key: VoiceSetting, id: string): Promise<void> {
+  const setting = voiceSettings[key];
+  const previous = setting.chosen;
+  setting.chosen = id;
+  setting.error = "";
   drawSettings();
   try {
-    voiceSetting.voice = (
-      await api<{ voice: string }>("/api/voice", { method: "PUT", body: JSON.stringify({ voice: id }) })
-    ).voice;
+    await api(key === "voice" ? "/api/voice" : "/api/audio-models", {
+      method: "PUT",
+      body: JSON.stringify({ [key]: id }),
+    });
   } catch (error) {
     reportHandledError("web:voice_choose", error);
-    voiceSetting.voice = previous;
-    voiceSetting.error = `Could not change the voice: ${errMessage(error)}`;
+    setting.chosen = previous;
+    setting.error = `Could not save this choice: ${errMessage(error)}`;
   }
   drawSettings();
 }
 
-function voiceRow(): TemplateResult {
-  if (!voiceSetting.requested) {
-    voiceSetting.requested = true;
-    void loadVoiceSetting();
-  }
+function voiceRow(key: VoiceSetting, title: string, note: string): TemplateResult {
+  const { chosen, options, error } = voiceSettings[key];
+  const offered = options.some((option) => option.id === chosen);
   return html`
     <div class="settings-row">
       <div class="settings-row-copy">
-        <div class="settings-row-title">Talk to ${brandName()} voice</div>
-        <div class="settings-row-note">
-          ${
-            voiceSetting.error
-              ? html`<span class="settings-row-error">${voiceSetting.error}</span>`
-              : `How ${brandName()} sounds when you talk to it. Applies from your next call.`
-          }
-        </div>
+        <div class="settings-row-title">${title}</div>
+        <div class="settings-row-note">${error ? html`<span class="settings-row-error">${error}</span>` : note}</div>
       </div>
       ${
-        voiceSetting.voices.length > 1
+        options.length
           ? fieldSelect({
-              ariaLabel: "Voice",
-              options: voiceSetting.voices.map(
-                (voice) =>
-                  html`<option
-                    value=${voice.id}
-                    title=${voice.description}
-                    ?selected=${voice.id === voiceSetting.voice}
-                  >
-                    ${voice.name}
-                  </option>`,
-              ),
-              onChange: (id) => void chooseVoice(id),
+              ariaLabel: title,
+              options: [
+                ...(offered ? [] : [html`<option value="" disabled selected>Choose one</option>`]),
+                ...options.map(
+                  ({ id, name, description, provider }) =>
+                    html`<option value=${id} title=${description} ?selected=${id === chosen}>
+                      ${provider ? `${name} · ${provider}` : name}
+                    </option>`,
+                ),
+              ],
+              onChange: (id) => void chooseVoiceSetting(key, id),
             })
           : nothing
       }
     </div>
   `;
+}
+
+function voiceRows(): TemplateResult[] {
+  if (!voiceSettings.requested) {
+    voiceSettings.requested = true;
+    void loadVoices();
+    void loadVoiceModels();
+  }
+  const recipients = appState.me?.audioRecipients;
+  const talk = `Talk to ${brandName()}`;
+  return [
+    ...(recipients?.live.length
+      ? [
+          voiceRow(
+            "voice",
+            `${talk} voice`,
+            `How ${brandName()} sounds when you talk to it. Applies from your next call.`,
+          ),
+          voiceRow("live", `${talk} model`, "The model that hears and answers you. Applies from your next call."),
+        ]
+      : []),
+    ...(recipients?.dictation.length
+      ? [voiceRow("dictation", "Dictation model", "The model that gets your recording and turns it into text.")]
+      : []),
+  ];
 }
 
 function desktopRow(): TemplateResult {
@@ -517,7 +556,7 @@ function generalPane(): TemplateResult {
       ${titledSection("Desktop", html`${notificationsSettingsRow()} ${desktopRow()}`)}
       ${titledSection("Appearance", themeRow())}
       ${titledSection("Chat", html`${openBehaviorRow()} ${pinPromptRow()} ${sendWhileWorkingRow()}`)}
-      ${can("voice") ? titledSection("Voice", voiceRow()) : nothing}
+      ${can("voice") ? titledSection("Voice", voiceRows()) : nothing}
       ${titledSection("Sidebar", html`${sidebarSurfaceRow()} ${sidebarGroupingRow()}`)}
       ${titledSection("Approvals", approvalGrantRows(drawSettings), { id: "approvals" })}
       ${titledSection("Account", accountRow())}
@@ -589,7 +628,7 @@ onChatPrefsChange(drawSettings);
 window.addEventListener("ui-state-changed", (event) => {
   const key = (event as CustomEvent<string>).detail;
   if (key === OPEN_NEW_CHAT_KEY) void loadOpenNewChat();
-  if (key === "live-voice" && voiceSetting.requested) void loadVoiceSetting();
+  if (key === "live-voice" && voiceSettings.requested) void loadVoices();
 });
 
 function revealLinkedSection(): void {

@@ -9,6 +9,9 @@ const isApnsToken = (value: unknown): value is string =>
 const isEnvironment = (value: unknown): value is ApnsEnvironment =>
   APNS_ENVIRONMENTS.some((environment) => environment === value);
 
+const isWorkspace = (value: unknown): value is string | undefined =>
+  value === undefined || (typeof value === "string" && value.length <= 300);
+
 async function registerDevice(ctx: ApiCtx): Promise<void> {
   const push = ctx.deps.apns;
   if (!push || !ctx.actor) return sendJson(ctx.res, 404, { error: "not_found" });
@@ -18,13 +21,19 @@ async function registerDevice(ctx: ApiCtx): Promise<void> {
       message: "push notifications can't be turned on while impersonating",
     });
   const body = isObj(ctx.body) ? ctx.body : {};
-  const { token, topic, environment } = body;
-  if (!isApnsToken(token) || typeof topic !== "string" || !topic.trim() || !isEnvironment(environment))
+  const { token, topic, environment, workspace } = body;
+  if (
+    !isApnsToken(token) ||
+    typeof topic !== "string" ||
+    !topic.trim() ||
+    !isEnvironment(environment) ||
+    !isWorkspace(workspace)
+  )
     return sendJson(ctx.res, 400, {
       error: "bad_request",
-      message: `pass the APNs device token as lowercase hex, the app's bundle ID as topic, and environment ${APNS_ENVIRONMENTS.join(" or ")}`,
+      message: `pass the APNs device token as lowercase hex, the app's bundle ID as topic, environment ${APNS_ENVIRONMENTS.join(" or ")}, and optionally the address the app uses for this workspace, up to 300 characters`,
     });
-  await push.register(ctx.actor.p, { token, topic: topic.trim(), environment });
+  await push.register(ctx.actor.p, { token, topic: topic.trim(), environment, workspace });
   sendJson(ctx.res, 200, { ok: true });
 }
 
