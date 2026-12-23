@@ -1,10 +1,8 @@
 import type { ProcessRegistry } from "../processes/process-registry.ts";
-import type { RunStore } from "../runs/run-store.ts";
+import { leaseLapsed, type RunStore } from "../runs/run-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Session } from "../types.ts";
 import type { SandboxResource, SandboxResources } from "./sandbox-resources.ts";
-
-const lastUse = (computer: SandboxResource): number => Date.parse(computer.usedAt ?? computer.createdAt);
 
 const ownComputerOf = (owner: Session | undefined, computer: SandboxResource): owner is Session =>
   owner?.spawnMeta?.isolation?.mode === "sandbox" &&
@@ -21,14 +19,16 @@ export function createChildComputerSweep(deps: {
   now?: () => number;
 }): () => Promise<void> {
   const clock = deps.now ?? Date.now;
+  const idleFor = (at: number): boolean => clock() - at >= deps.idleMs;
+  const unfinished = (computer: SandboxResource): boolean =>
+    computer.state === "retired" && Boolean(computer.cleanupPending || computer.error);
   const stale = (computer: SandboxResource): boolean =>
     !computer.jobOnly &&
     !computer.swarmId &&
     computer.backingScopeId === `sandbox-${computer.id}` &&
-    (computer.state === "ready" ||
-      computer.state === "failed" ||
-      (computer.state === "retired" && Boolean(computer.cleanupPending || computer.error))) &&
-    clock() - lastUse(computer) >= deps.idleMs;
+    (unfinished(computer) ||
+      (["ready", "failed", "retired"].includes(computer.state) &&
+        idleFor(Date.parse(computer.usedAt ?? computer.createdAt))));
   const owners = async (computers: SandboxResource[]): Promise<Map<string, Session>> =>
     new Map(
       (await deps.sessions.getMany({ ids: computers.map(({ id }) => id), threadRefs: [] })).map((owner) => [
@@ -36,23 +36,25 @@ export function createChildComputerSweep(deps: {
         owner,
       ]),
     );
+  const quiet = (computer: SandboxResource, owner: Session | undefined): owner is Session =>
+    ownComputerOf(owner, computer) && (unfinished(computer) || idleFor(owner.lastActivityAt ?? owner.createdAt));
+  const unused = async (computer: SandboxResource, owner: Session): Promise<boolean> => {
+    if ((await deps.runs.inFlightForThreads([owner.threadRef])).length) return false;
+    if ((await deps.processes?.listLive())?.some((job) => job.sandboxId === computer.id)) return false;
+    const holders = await Promise.all((computer.holders ?? []).map((runId) => deps.runs.get(runId)));
+    return !holders.some((run) => run?.status === "running" && !leaseLapsed(run, clock()));
+  };
+  const idle = async (current: SandboxResource): Promise<boolean> => {
+    const owner = (await owners([current])).get(current.id);
+    if (!stale(current) || !quiet(current, owner)) return false;
+    return current.state === "retired" || unused(current, owner);
+  };
   return async () => {
     await deps.resources.eachTenantComputers(async (computers) => {
       const candidates = computers.filter(stale);
       if (!candidates.length) return;
       const known = await owners(candidates);
-      const children = candidates.filter((computer) => ownComputerOf(known.get(computer.id), computer));
-      if (!children.length) return;
-      const busy = new Set((await deps.processes?.listLive())?.flatMap((job) => job.sandboxId ?? []));
-      const idle = async (current: SandboxResource): Promise<boolean> => {
-        const owner = (await owners([current])).get(current.id);
-        if (!stale(current) || !ownComputerOf(owner, current) || busy.has(current.id)) return false;
-        if (clock() - (owner.lastActivityAt ?? owner.createdAt) < deps.idleMs) return false;
-        if ((await deps.runs.inFlightForThreads([owner.threadRef])).length) return false;
-        const holders = await Promise.all((current.holders ?? []).map((runId) => deps.runs.get(runId)));
-        return !holders.some((run) => run?.status === "pending" || run?.status === "running");
-      };
-      for (const computer of children)
+      for (const computer of candidates.filter((candidate) => quiet(candidate, known.get(candidate.id))))
         await deps.resources.retireIdleComputer(computer.id, idle).then(
           (retired) => {
             if (retired) console.log("%s", `[sandbox] retired idle subagent computer ${computer.id}`);

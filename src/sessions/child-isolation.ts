@@ -131,12 +131,19 @@ export async function ensureChildSandbox(
     if (error instanceof SandboxAccessError) return null;
     throw error;
   };
-  const record = await resources.get(input.id).catch(missing);
+  const lookup = () => resources.get(input.id).catch(missing);
+  let record = await lookup();
   if (record && record.ownerScopeId !== input.scopeId)
     throw new Error(`sandbox ${input.id} belongs to another scope, not this subagent`);
   if (record?.state === "ready") {
     if (!input.runId) return;
-    if (await resources.hold(input.id, input.runId).then(() => true, missing)) return;
+    const refusal = await resources.hold(input.id, input.runId).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    if (!refusal) return;
+    record = await lookup();
+    if (record?.state === "ready") throw refusal;
   }
   if (record?.state === "retired")
     throw new Error(`sandbox ${input.id} has been retired; pass sandbox_id to use another computer`);
@@ -156,6 +163,7 @@ export async function ensureChildSandbox(
     undefined,
     input.personUsed,
   );
+  if (input.runId) await resources.hold(input.id, input.runId);
 }
 
 const DEFAULT_TOOLS = "execute, files, skills and apps use it when sandbox_id is omitted";

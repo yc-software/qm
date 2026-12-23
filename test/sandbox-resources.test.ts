@@ -1222,7 +1222,7 @@ test("a job computer whose destroy fails keeps its record for retry, and is refu
 
 test("a subagent's own computer is retired once it and its subagent are idle past the limit, and comes back empty", async () => {
   const destroyed: string[] = [];
-  const { resources, router } = fixture((backend) => {
+  const { resources, router, records } = fixture((backend) => {
     const destroy = backend.destroyScope!.bind(backend);
     backend.destroyScope = async (id) => {
       destroyed.push(id);
@@ -1245,10 +1245,12 @@ test("a subagent's own computer is retired once it and its subagent are idle pas
     owner("persistent", { persistent: true }),
     owner("default"),
     owner("busy"),
+    owner("leftover", {}, later),
   ];
   for (const { id } of [...sessions, { id: "plain" }])
     await resources.create("alice", "personal:alice", "local", id, id);
   await resources.setDefault("alice", "personal:alice", "default");
+  await records.update("leftover", (current) => ({ ...current, state: "retired", cleanupPending: true }));
   const child = {
     session: sessions[2]!,
     actorId: "alice",
@@ -1268,8 +1270,8 @@ test("a subagent's own computer is retired once it and its subagent are idle pas
     now: () => later,
   });
   await sweep();
-  assert.deepEqual(destroyed, ["sandbox-idle"]);
-  await assert.rejects(resources.get("idle"), /sandbox not found/);
+  assert.deepEqual(destroyed.sort(), ["sandbox-idle", "sandbox-leftover"]);
+  for (const id of ["idle", "leftover"]) await assert.rejects(resources.get(id), /sandbox not found/);
   for (const id of ["recent", "held", "persistent", "default", "busy", "plain"])
     assert.equal((await resources.get(id)).state, "ready");
   await ensureChildSandbox(resources, { ...child, session: sessions[0]!, id: "idle", runId: "run-again" });

@@ -334,6 +334,10 @@ export function createSandboxResources(opts: {
     const record = prefix ? await opts.records.get(backingScopeId.slice(prefix.length)) : null;
     return record?.backingScopeId === backingScopeId ? record : undefined;
   };
+  const withRetireLocks = <T>(id: string, ownerScopeId: ScopeId, work: () => Promise<T>): Promise<T> =>
+    opts.lock.withLock(`sandbox-resource:${id}`, () => opts.lock.withLock(`sandbox-default:${ownerScopeId}`, work));
+  const isScopeDefault = async (record: SandboxResource): Promise<boolean> =>
+    (await opts.defaults.get(record.ownerScopeId))?.sandboxId === record.id;
   const eachTenantComputers = async (work: (computers: SandboxResource[]) => Promise<void>): Promise<void> => {
     await claimThenBind(opts.records.claimTenants, async () => {
       await initialize();
@@ -411,17 +415,14 @@ export function createSandboxResources(opts: {
     async retire(actorId, id) {
       await initialize();
       const record = await agentRecord(actorId, id, true);
-      await opts.lock.withLock(`sandbox-resource:${id}`, () =>
-        opts.lock.withLock(`sandbox-default:${record.ownerScopeId}`, async () => {
-          const current = await get(id);
-          if (current.state === "retired" && !current.cleanupPending && !current.error) return;
-          const selected = await opts.defaults.get(current.ownerScopeId);
-          if (selected?.sandboxId === id)
-            throw new Error("unset or change this scope's default before retiring its computer");
-          await opts.beforeRetire?.(current);
-          await destroy(current);
-        }),
-      );
+      await withRetireLocks(id, record.ownerScopeId, async () => {
+        const current = await get(id);
+        if (current.state === "retired" && !current.cleanupPending && !current.error) return;
+        if (await isScopeDefault(current))
+          throw new Error("unset or change this scope's default before retiring its computer");
+        await opts.beforeRetire?.(current);
+        await destroy(current);
+      });
     },
     async notePersonUse(id) {
       const record = await get(id);
@@ -443,16 +444,17 @@ export function createSandboxResources(opts: {
       });
     },
     async retireIdleComputer(id, idle) {
-      return opts.lock.withLock(`sandbox-resource:${id}`, async () => {
+      const record = await opts.records.get(id);
+      if (!record) return false;
+      return withRetireLocks(id, record.ownerScopeId, async () => {
         const current = await opts.records.get(id);
-        if (!current || current.jobOnly || current.swarmId) return false;
-        return opts.lock.withLock(`sandbox-default:${current.ownerScopeId}`, async () => {
-          if ((await opts.defaults.get(current.ownerScopeId))?.sandboxId === id) return false;
-          if (!(await idle(current))) return false;
-          await destroy(current);
-          await Promise.all([opts.records.delete(id), opts.loads.delete(id)]);
-          return true;
-        });
+        if (!current || current.jobOnly || current.swarmId || !opts.backends[current.backend]?.destroyScope)
+          return false;
+        if (await isScopeDefault(current)) return false;
+        if (!(await idle(current))) return false;
+        if (current.state !== "retired" || current.cleanupPending || current.error) await destroy(current);
+        await Promise.all([opts.records.delete(id), opts.loads.delete(id)]);
+        return true;
       });
     },
     access: agentRecord,
