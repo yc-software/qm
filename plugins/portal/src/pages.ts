@@ -119,6 +119,14 @@ export function iosInstallUrl(raw: string | undefined): string | null {
   return url?.protocol === "https:" && !url.username && !url.password ? url.href : null;
 }
 
+export function iosAppSiteAssociation(appId: string): unknown {
+  return {
+    applinks: {
+      details: [{ appIDs: [appId], components: ["/s/*", "/c/*", "/sessions/*"].map((path) => ({ "/": path })) }],
+    },
+  };
+}
+
 export function iosLinkHtml(origin: string, installUrl: string | null): string {
   const link = new URL("qm://workspace");
   link.searchParams.set("origin", origin);

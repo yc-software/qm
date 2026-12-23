@@ -146,7 +146,7 @@ struct ShellChrome: ViewModifier {
         if showsNav {
           ShellNav(
             showingConversations: $showingConversations, page: $page, blankChat: blankChat,
-            waiting: model.conversations.filter(ConversationFilter.waiting.includes).count,
+            waiting: model.visibleConversations(webOnly: false).filter(\.needsYou).count,
             onNew: onNew
           )
           .transition(.opacity.combined(with: .offset(y: 24)))

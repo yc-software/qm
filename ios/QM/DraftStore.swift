@@ -103,24 +103,39 @@ struct DraftStore {
   static func merging(_ sessions: [Conversation], account: String) -> [Conversation] {
     let threads = Set(sessions.map(\.threadRef))
     let local = conversations(account).filter { !threads.contains($0.threadRef) }
-    return (sessions + local).sorted {
-      ($0.lastActivityAt ?? .infinity) > ($1.lastActivityAt ?? .infinity)
-    }
+    return (sessions + local).sorted { $0.activityAt > $1.activityAt }
   }
 
   static func conversations(_ account: String) -> [Conversation] {
     let files = records(account)
     return files.compactMap { file in
-      guard let record = try? load(file),
+      let loaded: Record?
+      do {
+        loaded = try load(file)
+      } catch {
+        Log.drafts.failure("Listing a saved draft", error)
+        return nil
+      }
+      guard let record = loaded,
         !record.text.isEmpty || record.pending != nil || !(record.attachments ?? []).isEmpty,
-        var conversation = record.conversation
+        var conversation = record.conversation, conversation.localOnly == true
       else { return nil }
       conversation.title = String((record.pending?.text ?? record.text).prefix(80))
       if conversation.title?.isEmpty == true {
         conversation.title = record.attachments?.first?.name
       }
-      conversation.localOnly = true
+      conversation.lastActivityAt = Self.savedAt(file)
       return conversation
+    }
+  }
+
+  private static func savedAt(_ file: URL) -> Double? {
+    do {
+      let values = try file.resourceValues(forKeys: [.contentModificationDateKey])
+      return values.contentModificationDate.map { $0.timeIntervalSince1970 * 1000 }
+    } catch {
+      Log.drafts.failure("Reading when a draft was saved", error)
+      return nil
     }
   }
 

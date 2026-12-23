@@ -302,15 +302,17 @@ final class TranscriptTests: XCTestCase {
     XCTAssertEqual(chatMessages(transcript.items).flatMap(\.playgrounds).map(\.id), ["p1"])
   }
   func testSidebarExcludesChildrenEvenWhenParentIsMissing() {
-    func conversation(_ id: String, _ parent: String? = nil) -> Conversation {
-      .init(id: id, scopeId: "personal:test", threadRef: "web:" + id, parentSessionId: parent)
+    func conversation(_ id: String, _ parent: String? = nil, side: Bool? = nil) -> Conversation {
+      .init(
+        id: id, scopeId: "personal:test", threadRef: "web:" + id, parentSessionId: parent,
+        sideChat: side.map { .init(expanded: $0) })
     }
     let rows = [
       conversation("root"), conversation("child", "root"), conversation("grandchild", "child"),
       conversation("orphan", "missing"), conversation("promoted", ""),
+      conversation("side", side: false), conversation("expanded", side: true),
     ]
-    XCTAssertEqual(sidebarConversations(rows).map(\.id), ["root", "promoted"])
-    XCTAssertEqual(rows.count, 5)
+    XCTAssertEqual(sidebarConversations(rows).map(\.id), ["root", "promoted", "expanded"])
   }
 
   func testInheritedForkPointCannotIncludeUnloadedCurrentHistory() throws {

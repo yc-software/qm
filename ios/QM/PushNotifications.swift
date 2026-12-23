@@ -41,7 +41,7 @@ final class QMAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCe
   }
 
   private func openNotified(_ sessionID: String) async {
-    await model.openNotified(sessionID)
+    await model.openConversation(sessionID)
   }
 
   private func presentation(threadRef: String?) -> UNNotificationPresentationOptions {
@@ -71,18 +71,5 @@ extension AppModel {
             ?? "",
         ], method: "PUT")
     } catch { Log.background.failure("Registering this device for notifications", error) }
-  }
-
-  func openNotified(_ sessionID: String) async {
-    if let known = conversations.first(where: { $0.id == sessionID }) {
-      notifiedConversation = known
-      return
-    }
-    guard let client else { return }
-    do {
-      let response: ConversationUpdate = try await client.fetch(
-        "api/sessions/row", query: [.init(name: "id", value: sessionID)])
-      notifiedConversation = response.session
-    } catch { Log.background.failure("Opening a notified conversation", error) }
   }
 }
