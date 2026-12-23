@@ -890,6 +890,8 @@ test("a go-ahead typed in the main chat reaches the named session as the person'
     }
     const [wake] = await r.runs.inFlightForThread(target.threadRef);
     const [mail] = await turn(target, wake!.request).receive!(0);
+    if (mail) await r.mailbox.settle(target.id, mail.id);
+    assert.equal((await turn(target, automatic).receive!(0))[0]?.fromPerson, undefined);
     const { origin, delegatingRunId, typedOn: mac } = wake!.request;
     return [origin.kind, delegatingRunId === run.id, mac, mail?.fromPerson];
   };

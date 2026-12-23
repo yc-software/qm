@@ -983,10 +983,10 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           const deadline = Date.now() + Math.min(60_000, Math.max(0, timeoutMs));
           do {
             binding.request.cancel?.throwIfAborted();
-            const messages = (await deps.mailbox.pending(binding.session.id)).filter(
-              (message) =>
-                message.fromPerson === undefined || !message.wake || binding.request.origin?.kind === "human",
-            );
+            const personTurn = binding.request.origin?.kind === "human";
+            const messages = (await deps.mailbox.pending(binding.session.id))
+              .filter((message) => personTurn || !message.wake || message.fromPerson === undefined)
+              .map((message) => (personTurn ? message : { ...message, fromPerson: undefined }));
             if (!messages.length && !timeoutMs) return [];
             const { request: caller, current } = await resolveCaller();
             const audience = await liveAudience();
