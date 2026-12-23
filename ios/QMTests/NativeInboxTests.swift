@@ -36,6 +36,25 @@ final class NativeInboxTests: XCTestCase {
     await model.load()
     return model
   }
+  func testArchivingFromTheListMovesTheItemAndUndoReopensIt() async throws {
+    server.reply("GET /api/inbox", feed([Self.item("i1")]))
+    let inbox = InboxModel(client: client())
+    let handled = InboxModel(client: inbox.client)
+    await inbox.load(view: "open", loop: "all")
+    let item = try XCTUnwrap(inbox.items.first)
+    server.reply(action, #"{"item":\#(Self.item("i1", state: "dismissed"))}"#)
+
+    let dismissed = await inbox.setStatus(item, kind: "dismiss")
+    let archived = try XCTUnwrap(dismissed)
+
+    XCTAssertTrue(inbox.items.isEmpty)
+    XCTAssertEqual(inbox.openCount("all"), 0)
+    server.reply(action, #"{"item":\#(Self.item("i1"))}"#)
+    let reopened = await handled.setStatus(archived, kind: "reopen")
+    XCTAssertEqual(reopened?.handled, false)
+    XCTAssertEqual(
+      server.calls(to: action).map { $0.json["kind"] as? String }, ["dismiss", "reopen"])
+  }
   func testSlackItemsShowNamesInsteadOfWireTokensAndMailIsLeftAsWritten() throws {
     let text = #"<@U1|ada> shared <https://docs.example/plan|the plan>"#
     let payloads = try ["slack", "gmail"].map { source in
@@ -646,6 +665,17 @@ final class NativeInboxTests: XCTestCase {
     XCTAssertEqual(inbox.to, "")
     XCTAssertEqual(inbox.cc, "")
     XCTAssertEqual(inbox.subject, "")
+  }
+  func testInboxRowsUseTheWebsHeadingsAndBadges() throws {
+    let items = try [
+      Self.item("a", state: "held", triage: #"{"priority":"low"}"#),
+      Self.item("b", state: "held", triage: #"{"priority":"urgent"}"#),
+      Self.item("c", state: "actioned"),
+      ##"{"id":"d","loopId":"l1","state":"processed","source":"slack","sourcePayload":{"title":"T","slack":{"channelLabel":"#general"}},"thread":[],"updatedAt":1}"##,
+    ].map { try JSONDecoder().decode(NativeInboxItem.self, from: Data($0.utf8)) }
+    XCTAssertEqual(items.map(\.badge), [nil, "Urgent", "Sent", nil])
+    XCTAssertEqual(items[3].heading(loopName: "Mail").0, "#general")
+    XCTAssertEqual(items[3].heading(loopName: "Mail").1, "Mail")
   }
   func testSentMailTextDoesNotRenderExecutableOrRemoteHTML() {
     XCTAssertEqual(
