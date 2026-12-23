@@ -168,6 +168,7 @@ import { connectorLinksIn, stripConnectorLinks, type ConnectorLink } from "./con
 import { deepLinkPath, sessionLink, UI_BASE } from "./deep-link";
 import type { ChatSurface, ConvCtx } from "./conv-types";
 import { errMessage, swallow } from "../../chassis/src/errors";
+import { headSlice } from "../../chassis/src/text.ts";
 import { showStateError } from "./error-banner";
 import { afterFinishedTools, tellEmbedder } from "./embedder";
 import { slackPreviewText, slackWireToPlain, stripSlackDirectives } from "./slack-text";
@@ -3718,7 +3719,7 @@ export function createChatSurface(
 
   function firstLine(s: string, max?: number): string {
     const line = s.split("\n")[0] ?? "";
-    return max !== undefined && line.length > max ? `${line.slice(0, max - 1)}…` : line;
+    return max !== undefined && line.length > max ? `${headSlice(line, max - 1)}…` : line;
   }
 
   function toolDetail(tool: string, call: ToolPayload, result: ToolPayload): string {

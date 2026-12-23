@@ -28,7 +28,7 @@ import {
   storedContext,
   treeSessions,
 } from "./session-syscalls.ts";
-import { snippet } from "../util/text.ts";
+import { snippet } from "../../plugins/chassis/src/text.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import { botFirstEnabled } from "./main-chat.ts";
 

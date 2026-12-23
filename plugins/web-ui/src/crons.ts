@@ -8,6 +8,7 @@ import { userSendMessage } from "./core-bridge";
 import { api } from "./core-fetch";
 import { canReconfigureCron } from "../../chassis/src/cron";
 import { errMessage } from "../../chassis/src/errors";
+import { headSlice } from "../../chassis/src/text.ts";
 import { icon } from "./icons";
 import { listBackLink, listPageTpl } from "./list-page";
 import { contextsState, ensureContexts, scopeChip } from "./contexts";
@@ -179,7 +180,7 @@ function cleanCronText(text: string): string {
 function clipWords(text: string, max = 64): string {
   const clean = cleanCronText(text);
   if (clean.length <= max) return clean;
-  const cut = clean.slice(0, max);
+  const cut = headSlice(clean, max);
   const wordCut = cut.replace(/\s+\S*$/, "");
   return `${(wordCut.length >= max * 0.55 ? wordCut : cut).trim()}…`;
 }
