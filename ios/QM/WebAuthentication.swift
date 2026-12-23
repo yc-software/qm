@@ -8,7 +8,7 @@ final class WebAuthentication: NSObject, ASWebAuthenticationPresentationContextP
   }
 
   typealias Completion = @Sendable (URL?, (any Error)?) -> Void
-  typealias Factory = (URL, @escaping Completion) -> Browser
+  typealias Factory = (URL, Bool, @escaping Completion) -> Browser
 
   private struct Pending {
     let id: UUID
@@ -31,7 +31,7 @@ final class WebAuthentication: NSObject, ASWebAuthenticationPresentationContextP
     pending.browser.cancel()
   }
 
-  func open(_ url: URL) async throws -> URL {
+  func open(_ url: URL, ephemeral: Bool = false) async throws -> URL {
     try Task.checkCancellation()
     guard pending == nil else {
       throw QMError.message("Finish the current authorization first.")
@@ -52,7 +52,9 @@ final class WebAuthentication: NSObject, ASWebAuthenticationPresentationContextP
             self?.finish(id, result: result)
           }
         }
-        let browser = factory?(url, completion) ?? makeBrowser(url, completion: completion)
+        let browser =
+          factory?(url, ephemeral, completion)
+          ?? makeBrowser(url, ephemeral: ephemeral, completion: completion)
         pending = Pending(id: id, continuation: continuation, browser: browser)
         if !browser.start() {
           finish(id, result: .failure(QMError.message("Could not open authorization.")))
@@ -85,11 +87,13 @@ final class WebAuthentication: NSObject, ASWebAuthenticationPresentationContextP
     return error
   }
 
-  private func makeBrowser(_ url: URL, completion: @escaping Completion) -> Browser {
+  private func makeBrowser(
+    _ url: URL, ephemeral: Bool, completion: @escaping Completion
+  ) -> Browser {
     let session = ASWebAuthenticationSession(
       url: url, callback: .customScheme(callbackScheme), completionHandler: completion)
     session.presentationContextProvider = self
-    session.prefersEphemeralWebBrowserSession = false
+    session.prefersEphemeralWebBrowserSession = ephemeral
     return Browser(start: { session.start() }, cancel: { session.cancel() })
   }
 

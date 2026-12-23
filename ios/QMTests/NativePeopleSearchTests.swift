@@ -141,8 +141,7 @@ final class NativePeopleSearchTests: XCTestCase {
     NativeWorkspaceSearchModel(
       client: server.client(
         ["GET /api/search": messages, "GET /api/resources/search": resources],
-        holding: holding),
-      user: "alice")
+        holding: holding))
   }
 
   func testWorkspaceSearchRunsMessagesAndResourcesTogetherGroupedByKind() async {
@@ -280,7 +279,9 @@ final class NativePeopleSearchTests: XCTestCase {
   func testAskStartsPersonalConversationDraftedWithTheQuery() {
     let model = workspaceSearch()
     model.query = "  launch plan "
-    let chat = model.ask()
+    let chat = SearchQuestion(term: model.term).chat(
+      client: model.client,
+      identity: Identity(user: "alice", companyName: nil, displayName: nil))
     XCTAssertTrue(chat.draft.hasSuffix(" launch plan"))
     XCTAssertFalse(chat.draft.hasSuffix("  launch plan"))
     XCTAssertEqual(chat.conversation.scopeId, "personal:alice")

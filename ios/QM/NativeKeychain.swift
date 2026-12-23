@@ -169,7 +169,10 @@ struct NativeKeychainView: View {
         NativeActionLabel(
           title: "Update keychain", busyTitle: "Updating keychain…", busy: model.busy)
       }
-      if let error = model.error { Text(error).foregroundStyle(.red) }
+      if let error = model.error {
+        Text(error).foregroundStyle(.red)
+        Button("Try again") { Task { await model.load() } }.disabled(model.loading || model.busy)
+      }
       if model.loading && model.overview == nil && model.error == nil {
         NativeCollectionLoading(label: "Loading keychain", symbol: "key")
       }
@@ -188,7 +191,7 @@ struct NativeKeychainView: View {
                 Button(connection.needsReconnect == true ? "Reconnect" : "Connect") {
                   Task { await model.connect(provider) }
                 }
-                .primaryConnectionAction()
+                .qmProminentButton()
               }
               if connection.connected == true || connection.needsReconnect == true {
                 Button("Disconnect", role: .destructive) { revokingProvider = provider }
@@ -280,7 +283,7 @@ struct NativeCredentialDetail: View {
             Text(grant.purpose)
             Text("\(grant.mode) · \(grant.status)").font(.caption).foregroundStyle(.secondary)
             if grant.status == "active" {
-              Button("Revoke access", role: .destructive) { revoke = grant }
+              Button("Revoke access", role: .destructive) { revoke = grant }.foregroundStyle(.red)
             }
           }
         }
@@ -302,7 +305,7 @@ struct NativeCredentialDetail: View {
       }
       if let error = model.error { Text(error).foregroundStyle(.red) }
       if credential.kind != "connector" {
-        Button("Delete credential", role: .destructive) { deleting = true }
+        Button("Delete credential", role: .destructive) { deleting = true }.foregroundStyle(.red)
       }
     }
     .disabled(model.busy).navigationTitle(credential.service)

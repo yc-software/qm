@@ -151,8 +151,9 @@ final class ChatTests: XCTestCase {
       SlackText.mentionLinks("hi <@carol@example.com|Carol [CD]> and <@U1> `x` <@ x>"),
       #"hi [@Carol \[CD\]](qm-mention:carol%40example%2Ecom) and [@U1](qm-mention:U1) `x` <@ x>"#)
     XCTAssertEqual(
-      SlackText.markdown("&gt; *Our plan:* ship it, 2*3*4 and `*code*` stay\n# _it_ ~st~ a_b_c"),
-      "> **Our plan:** ship it, 2\\*3\\*4 and `*code*` stay\n\\# _it_ ~~st~~ a\\_b\\_c")
+      SlackText.markdown(
+        "&gt; *Our plan:* ship it, 2*3*4 and `*code*` stay\n&gt; <@U1|ada>\n# _it_ ~st~ a_b_c"),
+      "> **Our plan:** ship it, 2\\*3\\*4 and `*code*` stay\n> @ada\n\n\\# _it_ ~~st~~ a\\_b\\_c")
   }
 
   func testAgentActivityRetainsCurrentCompletedSpawnsAfterTheRunEnds() throws {

@@ -62,14 +62,17 @@ struct WorkspaceDestinationView: View {
     switch id {
     case "contexts": ContextsView(client: client, identity: identity)
     case "files": NativeFileLibrary(client: client)
-    case "crons": NativeCronsView(client: client, user: identity.user)
+    case "crons": NativeCronsView(client: client, identity: identity)
     case "webhooks": NativeWebhooksView(client: client, user: identity.user)
     case "skills": NativeSkillsView(client: client, user: identity.user)
     case "apps": NativeAppsView(client: client, user: identity.user)
     case "calendar":
       ContentUnavailableView(
         "Calendar is coming soon", systemImage: "calendar",
-        description: Text("Your calendar will appear here when it is available in QM."))
+        description: Text("Your calendar will appear here when it is available in QM.")
+      )
+      .navigationTitle("Calendar")
+      .containerBackground(QMTheme.paper, for: .navigation)
     case "keychain": NativeKeychainView(client: client)
     case "settings": NativeSettingsView(client: client, identity: identity)
     case "loops": NativeLoopsView(client: client)
@@ -86,11 +89,14 @@ struct WorkspaceDestinationView: View {
 struct MoreGrid: View {
   let identity: Identity
   let client: APIClient
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
   var body: some View {
     ScrollView {
       LazyVGrid(
-        columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
+        columns: Array(
+          repeating: GridItem(.flexible(), spacing: 12),
+          count: dynamicTypeSize.isAccessibilitySize ? 1 : 2),
         alignment: .leading, spacing: 12
       ) {
         ForEach(WorkspaceDestination.sections(for: identity)) { section in
@@ -107,12 +113,13 @@ struct MoreGrid: View {
     .background(QMTheme.paper)
     .navigationTitle("Your Workspace")
     .navigationBarTitleDisplayMode(.inline)
+    .navigationDestination(for: String.self) { id in
+      WorkspaceDestinationView(id: id, identity: identity, client: client)
+    }
   }
 
   private func tile(_ destination: WorkspaceDestination) -> some View {
-    NavigationLink {
-      WorkspaceDestinationView(id: destination.id, identity: identity, client: client)
-    } label: {
+    NavigationLink(value: destination.id) {
       VStack(alignment: .leading, spacing: 0) {
         Text(destination.title).font(.title3)
         Spacer(minLength: 20)

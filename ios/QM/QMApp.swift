@@ -15,22 +15,30 @@ struct QMApp: App {
 
 struct RootView: View {
   private enum Page: Hashable {
-    case search, archived, setup
+    case archived, setup
   }
 
   @State private var page = ShellPage.main
 
-  @State private var homePath: [Page] = []
+  @State private var homePath = NavigationPath()
+  @State private var morePath = NavigationPath()
+  @State private var search: NativeWorkspaceSearchModel?
+  @FocusState private var searchFocused: Bool
   @Bindable var model: AppModel
   @State private var selectedConversation: Conversation?
+  @State private var startedThread: String?
   @State private var showingConversations = false
   @AppStorage("appearance") private var appearance = "system"
   @AppStorage("webOnly") private var webOnly = false
+  @AppStorage(AIConsent.key) private var aiConsent = AIConsent()
   @State private var rename: Conversation?
   @State private var renamedTitle = ""
   @State private var choosingWorkspace = false
+  @State private var workspacePickerShown = false
   @State private var confirmingSignOut = false
   @Environment(\.scenePhase) private var phase
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.verticalSizeClass) private var verticalSizeClass
 
   private var narrowing: Bool {
     model.narrowing || model.webOnly != webOnly
@@ -45,43 +53,50 @@ struct RootView: View {
     return NavigationStack(path: $homePath) {
       Group {
         if let identity = model.identity {
-          QMList(background: QMTheme.sidebar) {
-            if webOnly {
-              HStack {
-                Text("Web conversations").foregroundStyle(.secondary)
-                Spacer()
-                Button("Show all") { webOnly = false }
-                  .buttonStyle(.borderless)
-                  .accessibilityLabel("Show all conversations")
+          ZStack {
+            if let search, search.active {
+              SearchView(model: search)
+            } else {
+              QMList(background: QMTheme.sidebar) {
+                if webOnly {
+                  HStack {
+                    Text("Web conversations").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Show all") { webOnly = false }
+                      .buttonStyle(.borderless)
+                      .accessibilityLabel("Show all conversations")
+                  }
+                  .font(.subheadline)
+                  .listRowSeparator(.hidden)
+                }
+                if model.showingInitialConversationLoad {
+                  NativeConversationListLoading()
+                    .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
+                    .listRowSeparator(.hidden)
+                }
+                NativeConversationSections(
+                  conversations: visibleConversations, contexts: contexts,
+                  selectedID: selectedConversation?.id, updatingIDs: model.updatingConversationIDs,
+                  onOpen: open, actions: conversationActions
+                )
+                .id(model.client?.vault.account)
+                loadMoreRow
+                emptyState(identity)
+                  .listRowBackground(QMTheme.sidebar)
+                  .listRowSeparator(.hidden)
               }
-              .font(.subheadline)
-              .listRowSeparator(.hidden)
+              .listStyle(.plain)
+              .listSectionSpacing(0)
+              .listRowSpacing(0)
+              .environment(\.defaultMinListRowHeight, 40)
             }
-            if model.showingInitialConversationLoad {
-              NativeConversationListLoading()
-                .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
-                .listRowSeparator(.hidden)
-            }
-            NativeConversationSections(
-              conversations: visibleConversations, contexts: contexts,
-              selectedID: selectedConversation?.id, updatingIDs: model.updatingConversationIDs,
-              onOpen: open, actions: conversationActions
-            )
-            .id(model.client?.baseURL)
-            loadMoreRow
-            emptyState(identity)
-              .listRowBackground(QMTheme.sidebar)
-              .listRowSeparator(.hidden)
           }
-          .listStyle(.plain)
-          .listSectionSpacing(0)
-          .listRowSpacing(0)
-          .environment(\.defaultMinListRowHeight, 40)
           .frame(maxWidth: QMTheme.conversationWidth)
           .frame(maxWidth: .infinity)
           .scrollContentBackground(.hidden)
           .background(QMTheme.sidebar)
           .refreshable { await model.refresh() }
+          .scrollDismissesKeyboard(.immediately)
           .contentMargins(.top, 4, for: .scrollContent)
           .toolbar(.hidden, for: .navigationBar)
           .safeAreaInset(edge: .top, spacing: 0) { listHeader(identity) }
@@ -101,7 +116,6 @@ struct RootView: View {
       .navigationDestination(for: Page.self) { page in
         if let client = model.client, let identity = model.identity {
           switch page {
-          case .search: SearchView(client: client, user: identity.user)
           case .archived:
             archivedConversations
               .task { await model.select(.archived) }
@@ -110,25 +124,52 @@ struct RootView: View {
           }
         }
       }
+      .navigationDestination(for: ConversationSearchHit.self) { hit in
+        if let client = model.client, let identity = model.identity {
+          NativeConversationDestination(
+            client: client, user: identity.user, sessionID: hit.sessionId,
+            initialSequence: hit.matchedTitle ? nil : hit.seq)
+        }
+      }
+      .navigationDestination(for: ResourceSearchHit.self) { hit in
+        if let client = model.client, let identity = model.identity {
+          NativeResourceDestination(client: client, user: identity.user, hit: hit)
+        }
+      }
+      .navigationDestination(for: SearchQuestion.self) { question in
+        if let client = model.client, let identity = model.identity {
+          ChatView(model: question.chat(client: client, identity: identity))
+        }
+      }
     }
     // On the stack, not its root, so pushed pages also stay clear of the nav.
-    .modifier(NavRoom())
+    .modifier(NavRoom(background: homePath.isEmpty ? QMTheme.sidebar : QMTheme.paper))
+    .onChange(of: homePath.isEmpty) { searchFocused = false }
   }
 
   var body: some View {
-    NativeConversationDrawer(
-      isOpen: $showingConversations, hasSelection: model.identity != nil && model.client != nil,
-      showsSidebarPage: !homePath.isEmpty
-    ) {
-      home
-    } detail: {
-      shell
+    Group {
+      if let recipients = model.identity?.recipients, let workspace = model.client?.baseURL,
+        !aiConsent[workspace, recipients]
+      {
+        AIConsentScreen(workspace: workspace, recipients: recipients) { confirmingSignOut = true }
+      } else {
+        NativeConversationDrawer(
+          isOpen: $showingConversations,
+          hasSelection: model.identity != nil && model.client != nil,
+          showsSidebarPage: !homePath.isEmpty
+        ) {
+          home
+        } detail: {
+          shell
+        }
+        .modifier(
+          ShellChrome(
+            model: model, showingConversations: $showingConversations, page: $page,
+            blankChat: blankChat, onNew: newChat, onReselect: returnToFirstPage)
+        )
+      }
     }
-    .modifier(
-      ShellChrome(
-        model: model, showingConversations: $showingConversations, page: $page,
-        blankChat: blankChat, onNew: newChat)
-    )
     .environment(\.qmIdentity, model.identity)
     .environment(model)
     .alert(
@@ -151,7 +192,9 @@ struct RootView: View {
         : appearance == "dark" ? .dark : appearance == "light" ? .light : nil
     )
     .onChange(of: appearance) { NativeThemeStore.shared.enabled = appearance == "custom" }
-    .sheet(isPresented: $choosingWorkspace) { WorkspacePicker(model: model) }
+    .sheet(isPresented: $choosingWorkspace, onDismiss: { workspacePickerShown = false }) {
+      WorkspacePicker(model: model).onAppear { workspacePickerShown = true }
+    }
     .onOpenURL { model.openWorkspaceLink($0) }
     .alert(
       "Switch to \(model.linkedWorkspace?.host() ?? "this workspace")?",
@@ -166,26 +209,39 @@ struct RootView: View {
       }
     } message: {
       Text(
-        model.identity == nil
+        model.identity == nil || model.exploringDemo
           ? "QM will sign in to this workspace."
-          : "Switching signs you out and clears local drafts for this account.")
+          : "You’ll stay signed in to your current workspace and can switch back anytime.")
+    }
+    .alert(
+      "Continue as \(model.identity?.displayName ?? model.identity?.user ?? "this account")?",
+      isPresented: Binding(
+        get: { model.confirmingAccount && model.identity != nil && !workspacePickerShown },
+        set: { if !$0 { model.confirmingAccount = false } })
+    ) {
+      Button("Not me", role: .cancel) { Task { await model.signInAsSomeoneElse() } }
+      Button("Continue") {
+        model.confirmingAccount = false
+        Task { await model.load(refreshIdentity: false) }
+      }
+    } message: {
+      Text(
+        "You’re signed in to \(model.client?.baseURL.host() ?? "QM") with this account. If it isn’t yours, choose Not me to sign in again without your browser’s saved sign-ins."
+      )
     }
     .confirmationDialog(
       "Sign out of QM?", isPresented: $confirmingSignOut, titleVisibility: .visible
     ) {
       Button("Sign out", role: .destructive) {
-        selectedConversation = nil
-        homePath = []
-        showingConversations = true
+        returnToList()
         model.signOut()
       }
     } message: {
       Text("Signing out clears unsent drafts for this account on this device.")
     }
-    .onChange(of: model.client?.baseURL) {
-      selectedConversation = nil
-      homePath = []
-      showingConversations = true
+    .onChange(of: model.client?.vault.account) {
+      page = .main
+      returnToList()
     }
     .modifier(
       ConversationDrawerEffects(
@@ -193,26 +249,52 @@ struct RootView: View {
         listVisible: homePath.isEmpty, phase: phase, model: model)
     )
     .task(id: webOnly) { await model.narrow(webOnly: webOnly) }
+    .onChange(of: VoiceShortcutSession.shared.foregroundRequest, initial: true) { _, request in
+      guard request != nil,
+        VoiceShortcutSession.shared.call?.client.vault.account == model.client?.vault.account
+      else { return }
+      homePath = NavigationPath()
+      showingConversations = false
+      page = .voice
+    }
+    .onChange(of: aiConsent) { model.offerNotifications() }
     .onChange(of: model.notifiedConversation, initial: true) { _, conversation in
       guard let conversation else { return }
       model.notifiedConversation = nil
       open(conversation)
     }
+    .onChange(of: model.client?.audioRefusal) { _, refusal in
+      if refusal != nil { Task { await model.load() } }
+    }
     .onChange(of: model.client?.hasSession) { _, hasSession in
       if hasSession == false {
-        selectedConversation = nil
-        homePath = []
-        showingConversations = true
+        returnToList()
         model.resetAfterSessionLoss()
       }
     }
+  }
+
+  private func returnToFirstPage() {
+    if showingConversations {
+      homePath = NavigationPath()
+    } else if page == .more {
+      morePath = NavigationPath()
+    }
+  }
+
+  private func returnToList() {
+    selectedConversation = nil
+    homePath = NavigationPath()
+    morePath = NavigationPath()
+    search = nil
+    showingConversations = true
   }
 
   private func open(_ conversation: Conversation) {
     UIApplication.shared.sendAction(
       #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     selectedConversation = conversation
-    homePath = []
+    homePath = NavigationPath()
     page = .main
     showingConversations = false
   }
@@ -232,6 +314,8 @@ struct RootView: View {
         }.disabled(model.loading)
         Button("Change workspace") { choosingWorkspace = true }
       }
+      .buttonStyle(.bordered)
+      .background(QMTheme.paper)
       .accessibilityIdentifier("workspaceConnectionError")
     } else {
       // The launch loader itself is drawn above the whole app (see `ShellChrome`).
@@ -267,7 +351,7 @@ struct RootView: View {
         let empty = ConversationEmptyState(filter: model.filter)
         ContentUnavailableView(
           empty.title, systemImage: empty.systemImage, description: Text(empty.description))
-        if model.filter == .active, model.client != nil {
+        if model.filter == .active, model.client != nil, !model.exploringDemo {
           NavigationLink("Set up QM", value: Page.setup)
         }
       }
@@ -290,7 +374,7 @@ struct RootView: View {
       }
       Button("Sign out", role: .destructive) { confirmingSignOut = true }
     } label: {
-      Image(systemName: "gearshape")
+      Image(systemName: "gearshape").frame(width: 44, height: 44).contentShape(Rectangle())
     }
     .accessibilityLabel("Account and settings")
   }
@@ -300,19 +384,29 @@ struct RootView: View {
   private var shell: some View {
     if let client = model.client, let identity = model.identity {
       if page == .voice {
-        NavigationStack { VoiceView(client: client) }
-          .modifier(NavRoom())
+        NavigationStack {
+          if let call = VoiceShortcutSession.shared.call,
+            call.client.vault.account == client.vault.account
+          {
+            VoiceView(model: call, endsOnDisappear: false).id(ObjectIdentifier(call))
+          } else {
+            VoiceView(client: client)
+          }
+        }
+        .modifier(NavRoom())
       } else if page == .more {
-        NavigationStack { MoreGrid(identity: identity, client: client) }
+        NavigationStack(path: $morePath) { MoreGrid(identity: identity, client: client) }
           .modifier(NavRoom())
       } else if let conversation = selectedConversation {
         NavigationStack {
           ChatView(
             model: ChatModel(
               conversation: conversation, client: client, user: identity.user,
-              knownSession: conversation.localOnly != true))
+              knownSession: conversation.localOnly != true),
+            onArchive: { showingConversations = true },
+            onStart: { startedThread = conversation.threadRef })
         }
-        .modifier(NavRoom(composer: true))
+        .modifier(NavRoom())
         .id(conversation.id)
         .environment(\.scenePhase, homePath.isEmpty ? phase : .background)
       } else {
@@ -322,7 +416,10 @@ struct RootView: View {
     }
   }
 
-  private var blankChat: Bool { page == .main && selectedConversation?.localOnly == true }
+  private var blankChat: Bool {
+    page == .main && selectedConversation?.localOnly == true
+      && selectedConversation?.threadRef != startedThread
+  }
 
   private func newChat() {
     // Already on a blank chat: just bring it back instead of doing nothing.
@@ -336,22 +433,52 @@ struct RootView: View {
   // Search and settings float in a glass pill; the list scrolls all the way up behind it.
   private func listHeader(_ identity: Identity) -> some View {
     HStack {
-      Spacer()
+      if search == nil { Spacer() }
       HStack(spacing: 0) {
-        NavigationLink(value: Page.search) {
+        if let search {
           Image(systemName: "magnifyingglass").frame(width: 44, height: 44)
+            .accessibilityHidden(true)
+          TextField(
+            "Search your workspace", text: Bindable(search).query,
+            prompt: Text("Search your workspace")
+              .foregroundStyle(Color(uiColor: .secondaryLabel))
+          )
+          .font(.body).submitLabel(.search)
+          .autocorrectionDisabled().textInputAutocapitalization(.never)
+          .focused($searchFocused)
+          .onAppear { searchFocused = search.query.isEmpty }
+          Button {
+            self.search = nil
+          } label: {
+            Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel("Close search")
+        } else {
+          if !model.exploringDemo, let client = model.client {
+            Button {
+              search = NativeWorkspaceSearchModel(client: client)
+            } label: {
+              Image(systemName: "magnifyingglass").frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Search")
+          }
+          accountMenu(identity)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Search")
-        accountMenu(identity).frame(width: 44, height: 44)
       }
       .font(.system(size: 18, weight: .medium))
       .foregroundStyle(QMTheme.ink)
       .padding(.horizontal, 4)
       .modifier(GlassPill())
     }
+    .frame(maxWidth: search == nil ? .infinity : QMTheme.conversationWidth)
     .padding(.horizontal, 16)
+    .modifier(WindowControlsRoom())
+    .padding(.top, verticalSizeClass == .compact ? 24 : 0)
     .padding(.bottom, 4)
+    .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: search == nil)
   }
 
   @ViewBuilder
@@ -414,13 +541,13 @@ struct RootView: View {
           await model.update(conversation, patch: ["pinned": conversation.pinned != true])
         }
       }
-      .tint(QMTheme.ink)
+      .tint(Color(white: 0.55))
       .disabled(model.updatingConversationIDs.contains(conversation.id))
       Button("Rename", systemImage: "pencil") {
         renamedTitle = conversation.label
         rename = conversation
       }
-      .tint(QMTheme.ink.opacity(0.55))
+      .tint(Color(white: 0.42))
       .disabled(model.updatingConversationIDs.contains(conversation.id))
       Button(
         conversation.archived == true ? "Restore" : "Archive", systemImage: "archivebox"
@@ -465,14 +592,19 @@ private struct ConversationErrorBanner: View {
     VStack(spacing: 0) {
       if model.identity != nil, let error = model.error {
         HStack {
-          Text(error).font(.footnote)
+          Text(error).font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
           Button {
             Task { await model.restore() }
           } label: {
             NativeActionLabel(title: "Reload", busyTitle: "Loading…", busy: model.loading)
+              .frame(minHeight: 44).contentShape(Rectangle())
           }.disabled(model.loading)
         }
-        .padding().frame(maxWidth: .infinity).background(.regularMaterial)
+        .padding(.horizontal, 16).padding(.vertical, 6)
+        .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(QMTheme.border) }
+        .frame(maxWidth: QMTheme.conversationWidth)
+        .padding(.horizontal, 16).padding(.bottom, 8)
         .accessibilityIdentifier("conversationErrorBanner")
       }
     }
@@ -488,23 +620,20 @@ private struct ConversationDrawerEffects: ViewModifier {
   let phase: ScenePhase
   let model: AppModel
 
-  private var syncURL: URL? {
+  private var syncAccount: String? {
     guard phase == .active, isOpen, listVisible, model.client?.hasSession == true else {
       return nil
     }
-    return model.client?.baseURL
+    return model.client?.vault.account
   }
 
   private var openConversation: Conversation? { isOpen ? nil : selected }
 
   func body(content: Content) -> some View {
     content
-      .onChange(of: openConversation?.threadRef) {
-        let opened = openConversation
-        Task { await model.open(opened) }
-      }
-      .task(id: syncURL) {
-        if syncURL != nil { await model.watchConversations() }
+      .onChange(of: openConversation?.threadRef) { model.open(openConversation) }
+      .task(id: syncAccount) {
+        if syncAccount != nil { await model.watchConversations() }
       }
   }
 }

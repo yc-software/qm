@@ -3,6 +3,7 @@ import UIKit
 
 extension EnvironmentValues {
   @Entry var conversationDrawerOpen = false
+  @Entry var keyboardUp = false
 }
 
 struct NativeConversationDrawer<Sidebar: View, Detail: View>: View {
@@ -20,25 +21,19 @@ struct NativeConversationDrawer<Sidebar: View, Detail: View>: View {
     let revision = UUID()
     GeometryReader { geometry in
       // The list fills the screen and pushes the conversation fully off.
-      let sidebarWidth = geometry.size.width
+      let sidebarWidth =
+        geometry.safeAreaInsets.leading + geometry.size.width + geometry.safeAreaInsets.trailing
       let drawer = hasSelection && !showsSidebarPage
       ZStack(alignment: .leading) {
         DrawerSidebarLayer(
           isOpen: $isOpen, motion: motion, width: sidebarWidth, isDrawer: drawer,
           isCovered: hasSelection && !showsSidebarPage,
-          content: DrawerContent(revision: revision) {
-            sidebar()
-              .frame(width: sidebarWidth)
-          }
+          content: DrawerContent(revision: revision, content: sidebar)
         )
         if hasSelection {
           DrawerCardLayer(
             isOpen: $isOpen, motion: motion, width: sidebarWidth, isHidden: showsSidebarPage,
-            content: DrawerContent(revision: revision) {
-              detail()
-                .frame(width: geometry.size.width)
-                .background(QMTheme.paper.ignoresSafeArea(.container, edges: .vertical))
-            }
+            content: DrawerContent(revision: revision, content: detail)
           )
           .gesture(drawerPan(width: sidebarWidth, isEnabled: drawer))
           .opacity(showsSidebarPage ? 0 : 1)
@@ -135,10 +130,12 @@ private struct DrawerCardLayer<Content: View>: View {
   var body: some View {
     let reveal = motion.position
     let edge = min(reveal * 4, 1)
+    let shadow = min(edge, (1 - reveal) * 4)
     // A fixed radius, hidden under the display's own corners while closed, keeps the clip
     // path constant during a drag; an animated radius re-rasterizes the mask every frame.
     let shape = RoundedRectangle(cornerRadius: reveal > 0 ? 32 : 0, style: .continuous)
     content.equatable()
+      .background(QMTheme.paper.ignoresSafeArea())
       .environment(\.conversationDrawerOpen, isOpen)
       .disabled(isOpen || isHidden)
       .accessibilityHidden(isOpen || isHidden)
@@ -148,7 +145,7 @@ private struct DrawerCardLayer<Content: View>: View {
             isOpen = false
           } label: {
             Color.clear.contentShape(Rectangle())
-              .ignoresSafeArea(.container, edges: .vertical)
+              .ignoresSafeArea()
           }
           .buttonStyle(.plain)
           .accessibilityLabel("Return to conversation")
@@ -157,24 +154,25 @@ private struct DrawerCardLayer<Content: View>: View {
       }
       .overlay {
         QMTheme.paper.opacity(0.3 * reveal)
-          .ignoresSafeArea(.container, edges: .vertical)
+          .ignoresSafeArea()
           .allowsHitTesting(false)
       }
-      .mask { shape.ignoresSafeArea(.container, edges: .vertical) }
+      .mask { shape.ignoresSafeArea() }
       .overlay {
         shape.strokeBorder(QMTheme.border.opacity(edge))
-          .ignoresSafeArea(.container, edges: .vertical)
+          .ignoresSafeArea()
           .allowsHitTesting(false)
       }
       .background(alignment: .leading) {
         // A gradient strip stands in for a blurred shadow, which is costly to redraw per frame.
         LinearGradient(
-          colors: [.clear, .black.opacity(0.07 * edge)], startPoint: .leading,
+          colors: [.clear, .black.opacity(0.07 * shadow)], startPoint: .leading,
           endPoint: .trailing
         )
         .frame(width: 18)
         .offset(x: -14)
-        .ignoresSafeArea(.container, edges: .vertical)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .ignoresSafeArea()
         .allowsHitTesting(false)
       }
       .offset(x: motion.position * width)
@@ -256,6 +254,17 @@ struct DrawerPan: UIGestureRecognizerRepresentable {
       _ recognizer: UIGestureRecognizer,
       shouldBeRequiredToFailBy other: UIGestureRecognizer
     ) -> Bool { other.view is UIScrollView && other is UIPanGestureRecognizer }
+
+    func gestureRecognizer(
+      _ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch
+    ) -> Bool {
+      var current = touch.view
+      while let candidate = current {
+        if candidate is UINavigationBar { return false }
+        current = candidate.superview
+      }
+      return true
+    }
 
     private func touchesScrolledContent(_ pan: UIPanGestureRecognizer, in view: UIView) -> Bool {
       var current = view.hitTest(pan.location(in: view), with: nil)

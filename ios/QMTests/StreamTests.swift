@@ -166,12 +166,12 @@ final class StreamTests: XCTestCase {
 
   @MainActor
   func testDeploymentURLValidation() {
-    XCTAssertTrue(AppModel.allowedURL(URL(string: "https://qm.example.com")!))
+    XCTAssertTrue(WorkspaceAddress.allowed(URL(string: "https://qm.example.com")!))
     for value in [
       "https://user:password@qm.example.com", "https://qm.example.com/path",
       "https://qm.example.com?redirect=evil", "http://qm.example.com",
     ] {
-      XCTAssertFalse(AppModel.allowedURL(URL(string: value)!))
+      XCTAssertFalse(WorkspaceAddress.allowed(URL(string: value)!))
     }
   }
 

@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 
 @testable import QM
@@ -36,6 +37,35 @@ final class NativeConversationSidebarTests: XCTestCase {
     XCTAssertEqual(sections.map(\.icon), ["number", "person.2", "folder"])
     XCTAssertEqual(sections.flatMap(\.conversations).map(\.id), conversations.map(\.id))
     XCTAssertTrue(NativeConversationSection.grouped([], contexts: [:]).isEmpty)
+  }
+
+  func testUnsentDraftsJoinThePersonalConversationsTheServerKeysByID() {
+    let saved = Conversation(id: "saved", scopeId: "personal:u1", threadRef: "web:saved")
+    let identity = Identity(
+      user: "alice@example.com", personalScope: "personal:u1", companyName: nil, displayName: nil)
+    let drafted = SearchQuestion(term: "plan").chat(
+      client: APIClient(baseURL: URL(string: "https://qm.example")!), identity: identity)
+    let sections = NativeConversationSection.grouped(
+      [drafted.conversation, saved], contexts: [:])
+    XCTAssertEqual(sections.map(\.title), ["Personal"])
+    XCTAssertEqual(sections.first?.conversations.count, 2)
+  }
+
+  func testTheOpenChatsRowStillShowsItsUnreadMentions() async throws {
+    enableAccessibilityElements()
+    var chat = Conversation(
+      id: "a", scopeId: "personal:test", threadRef: "web:test:a", surface: "web", title: "Plan")
+    chat.unread = true
+    chat.mentions = 2
+    let row = UIHostingController(
+      rootView: NativeConversationRow(conversation: chat, selected: true))
+    try await hosting(row) { window in
+      try await eventually {
+        accessibleElements(in: window).contains {
+          $0.accessibilityLabel == "Plan, 2 unread mentions"
+        }
+      }
+    }
   }
 
   func testConversationsWaitingOnYouLeadTheListOnce() {

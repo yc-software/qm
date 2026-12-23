@@ -153,11 +153,13 @@ struct ContextsView: View {
         } actions: {
           Button("Clear search") { query = "" }
         }
+        .listRowSeparator(.hidden)
       } else if model.contexts.isEmpty && model.loaded && model.error == nil {
         ContentUnavailableView(
           "No contexts yet", systemImage: "rectangle.3.group",
           description: Text("Channels and group chats you share with QM appear here.")
         )
+        .listRowSeparator(.hidden)
         .listRowBackground(QMTheme.paper)
       }
     }
@@ -541,7 +543,7 @@ struct ChannelPolicySection: View {
             }
             Spacer()
             Button("Remove", role: .destructive) { model.removeBot(bot) }
-              .font(.caption).buttonStyle(.borderless)
+              .font(.caption).buttonStyle(.borderless).foregroundStyle(.red)
           }
         }
       }.disabled(!model.loaded || model.saving)
@@ -580,6 +582,9 @@ struct DirectoryPerson: Decodable, Identifiable {
   let principalId: String
   let displayName: String
   let type: String
+  var slackId: String? = nil
+  var scopeId: String? = nil
   var id: String { principalId }
+  var scope: String { scopeId ?? "personal:\(principalId)" }
 }
 struct DirectoryMatches: Decodable { let matches: [DirectoryPerson] }

@@ -221,6 +221,14 @@ struct PickedMedia: Transferable {
       .appendingPathExtension(suffix)
   }
 
+  static func keepingName(_ file: URL) throws -> URL {
+    let folder = scratch("folder")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let copy = folder.appendingPathComponent(file.lastPathComponent)
+    try FileManager.default.copyItem(at: file, to: copy)
+    return copy
+  }
+
   init(copying file: URL) throws {
     url = Self.scratch(file.pathExtension.lowercased())
     try FileManager.default.copyItem(at: file, to: url)
@@ -230,6 +238,7 @@ struct PickedMedia: Transferable {
 @MainActor enum AttachmentSource {
   case file(URL)
   case media(name: String, load: @Sendable () async throws -> URL)
+  case provided(name: String, load: @Sendable () async throws -> URL)
 
   static func photos(_ items: [PhotosPickerItem], date: Date = Date()) -> [AttachmentSource] {
     items.enumerated().map { ordinal, item in
@@ -254,20 +263,33 @@ struct PickedMedia: Transferable {
     }
   }
 
+  private nonisolated static let sentAsIs: [UTType] = [.png, .jpeg, .gif, .webP]
+
+  static func canPaste(_ pasteboard: UIPasteboard) -> Bool {
+    pasteboard.hasImages || pasteboard.itemProviders.contains(where: carriesFile)
+  }
+
+  static func pasted(_ pasteboard: UIPasteboard) -> [AttachmentSource] {
+    pastedImages(pasteboard)
+      + files(
+        pasteboard.itemProviders.filter { provider in
+          !provider.registeredContentTypes.contains { $0.conforms(to: .image) }
+        })
+  }
+
   static func pastedImages(_ pasteboard: UIPasteboard, date: Date = Date()) -> [AttachmentSource] {
     guard pasteboard.hasImages else { return [] }
-    let kept: [UTType] = [.png, .jpeg, .gif, .webP]
     let images = (0..<pasteboard.numberOfItems).compactMap { index -> (Data?, UTType)? in
       let item = IndexSet(integer: index)
       let types = (pasteboard.types(forItemSet: item)?.first ?? []).compactMap(UTType.init)
         .filter { $0.conforms(to: .image) }
-      guard let type = types.first(where: kept.contains) ?? types.first else { return nil }
+      guard let type = types.first(where: sentAsIs.contains) ?? types.first else { return nil }
       return (pasteboard.data(forPasteboardType: type.identifier, inItemSet: item)?.first, type)
     }
     return images.enumerated().map { ordinal, image in
       .media(name: mediaName(video: false, ordinal: ordinal, date: date)) {
         let (data, type) = image
-        let original = kept.contains(type)
+        let original = sentAsIs.contains(type)
         guard
           let bytes = original
             ? data : data.flatMap(UIImage.init(data:))?.jpegData(compressionQuality: 0.9)
@@ -276,6 +298,41 @@ struct PickedMedia: Transferable {
           (original ? type : .jpeg).preferredFilenameExtension ?? "jpeg")
         try bytes.write(to: url, options: .completeFileProtection)
         return url
+      }
+    }
+  }
+
+  static func carriesFile(_ provider: NSItemProvider) -> Bool { fileType(of: provider) != nil }
+
+  private static func fileType(of provider: NSItemProvider) -> UTType? {
+    let types = provider.registeredContentTypes
+    let contents = types.filter { $0.conforms(to: .item) && !$0.conforms(to: .url) }
+    let media = contents.first { $0.conforms(to: .image) || $0.conforms(to: .movie) }
+    guard
+      media != nil || types.contains(.fileURL)
+        || provider.suggestedName != nil && !types.contains(.url)
+    else { return nil }
+    return contents.first(where: sentAsIs.contains) ?? media ?? contents.first
+  }
+
+  static func files(_ providers: [NSItemProvider]) -> [AttachmentSource] {
+    let unreadable = QMError.message("This file could not be read. Try again.")
+    return providers.compactMap { provider in
+      guard let type = fileType(of: provider) else { return nil }
+      let (files, file) = AsyncThrowingStream<URL, any Error>.makeStream()
+      _ = provider.loadFileRepresentation(for: type) { url, _, error in
+        do {
+          if let error { Log.background.failure("Loading a dropped file", error) }
+          guard let url else { throw unreadable }
+          file.yield(try PickedMedia.keepingName(url))
+          file.finish()
+        } catch {
+          file.finish(throwing: error)
+        }
+      }
+      return .provided(name: provider.suggestedName ?? "File") {
+        for try await url in files { return url }
+        throw unreadable
       }
     }
   }
@@ -291,7 +348,7 @@ struct PickedMedia: Transferable {
   var name: String {
     switch self {
     case .file(let url): return url.lastPathComponent
-    case .media(let name, _): return name
+    case .media(let name, _), .provided(let name, _): return name
     }
   }
 
@@ -305,6 +362,10 @@ struct PickedMedia: Transferable {
       let suffix = url.pathExtension
       return try await AttachmentUpload.prepare(
         url, name: suffix.isEmpty ? name : "\(name).\(suffix)")
+    case .provided(_, let load):
+      let url = try await load()
+      defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+      return try await AttachmentUpload.prepare(url)
     }
   }
 }

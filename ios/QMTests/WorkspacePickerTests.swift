@@ -1,4 +1,6 @@
+import SwiftUI
 import XCTest
+import os
 
 @testable import QM
 
@@ -28,23 +30,161 @@ final class WorkspacePickerTests: XCTestCase {
     }
   }
 
-  func testWorkspacePersistsCanonicalOriginWithoutCopyingSession() throws {
+  func testSwitchingWorkspacesKeepsEachSession() throws {
     let preferences = defaults()
     let original = "https://\(UUID().uuidString.lowercased()).example"
     let model = AppModel(defaults: preferences, configuredURL: original)
     let old = try XCTUnwrap(model.client)
+    addTeardownBlock { @MainActor in old.signOut() }
     let generation = old.generation
     try old.saveSession("old-workspace-token")
     let next = "https://\(UUID().uuidString.lowercased()).example"
     try model.selectWorkspace("  \(next):443/ \n")
     XCTAssertEqual(model.client?.baseURL.absoluteString, next)
-    XCTAssertFalse(old.hasSession)
     XCTAssertNotEqual(old.generation, generation)
     XCTAssertFalse(model.client?.hasSession ?? true)
     XCTAssertNil(model.identity)
     XCTAssertTrue(model.conversations.isEmpty)
     let restored = AppModel(defaults: preferences, configuredURL: original)
     XCTAssertEqual(restored.client?.baseURL.absoluteString, next)
+    try model.selectWorkspace(original)
+    XCTAssertEqual(model.client?.baseURL.absoluteString, original)
+    XCTAssertTrue(model.client?.hasSession ?? false)
+  }
+
+  private func clearSessions() {
+    for account in SessionVault.accounts() { SessionVault(account: account).delete() }
+  }
+
+  func testUpdatingFromABuildWithItsOwnAddressKeepsTheSignedInWorkspace() throws {
+    clearSessions()
+    addTeardownBlock { @MainActor in self.clearSessions() }
+    let preferences = defaults()
+    let workspace = "https://built-in.example"
+    try SessionVault(account: "https://older.example").write("older-token")
+    try SessionVault(account: workspace).write("session-from-1.0")
+    try SessionVault(account: DemoWorkspace.origin.absoluteString).write("demo")
+
+    let updated = AppModel(defaults: preferences)
+    XCTAssertEqual(updated.client?.baseURL.absoluteString, workspace)
+    XCTAssertEqual(updated.client?.vault.read(), "session-from-1.0")
+    XCTAssertEqual(updated.client?.hasSession, true)
+
+    updated.signOut()
+    let relaunched = AppModel(defaults: preferences)
+    XCTAssertEqual(relaunched.client?.baseURL.absoluteString, workspace)
+    XCTAssertEqual(relaunched.client?.hasSession, false)
+  }
+
+  func testUpdatingFrom10StaysSignedInAcrossAccountSwitchesAndAsksForConsentAgain() async throws {
+    clearSessions()
+    addTeardownBlock { @MainActor in self.clearSessions() }
+    let server = NativeRouteProtocol.Server()
+    server.reply("GET /me", #"{"user":"alice","companyName":"Alice Inc"}"#)
+    server.reply("GET /api/sessions", #"{"sessions":[]}"#)
+    server.reply("GET /api/contexts", #"{"contexts":[]}"#)
+    let builtIn = "https://\(server.host)"
+    let stored: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: "org.qm.portal-session",
+      kSecAttrAccount as String: builtIn,
+      kSecValueData as String: Data("session-from-1.0".utf8),
+      kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+    ]
+    XCTAssertEqual(SecItemAdd(stored as CFDictionary, nil), errSecSuccess)
+    let preferences = defaults()
+    preferences.set(builtIn, forKey: "aiDataSharingWorkspace")
+
+    let updated = AppModel(defaults: preferences, configuration: server.configuration)
+    await updated.restore()
+    XCTAssertEqual(updated.identity?.user, "alice")
+    XCTAssertEqual(server.calls.count, 3)
+    XCTAssertTrue(
+      server.calls.allSatisfy { $0.headers["Cookie"] == "portal_session=session-from-1.0" })
+    XCTAssertEqual(updated.accounts.map(\.id), [builtIn])
+    XCTAssertFalse(AIConsent.saved(in: preferences)[try XCTUnwrap(URL(string: builtIn))])
+    XCTAssertThrowsError(try QuickTask.authorizedAccount(defaults: preferences))
+
+    try updated.selectWorkspace("https://other.example")
+    XCTAssertEqual(updated.client?.hasSession, false)
+    updated.switchAccount(try XCTUnwrap(updated.accounts.first))
+    let relaunched = AppModel(defaults: preferences, configuration: server.configuration)
+    XCTAssertEqual(relaunched.client?.baseURL.absoluteString, builtIn)
+    XCTAssertEqual(relaunched.client?.vault.read(), "session-from-1.0")
+  }
+
+  func testAddingAnAccountAsksWhoSignedInWhileThePickerCloses() async throws {
+    clearSessions()
+    addTeardownBlock { @MainActor in
+      self.clearSessions()
+      UserDefaults.standard.removeObject(forKey: AIConsent.key)
+    }
+    let server = NativeRouteProtocol.Server()
+    let unreachable = OSAllocatedUnfairLock(initialState: false)
+    server.state.withLock {
+      $0.responder = { call in
+        let bob = call.headers["Cookie"] == "portal_session=bob-token"
+        return switch call.route {
+        case "GET /auth/desktop/redeem": .init(status: 405)
+        case "POST /auth/desktop/redeem":
+          .init(
+            body: #"{"ok":true}"#,
+            headers: ["Set-Cookie": "portal_session=bob-token; Path=/; Secure"])
+        case "GET /me" where !bob && unreachable.withLock { $0 }: .init(status: 503)
+        case "GET /me": .init(body: bob ? #"{"user":"bob"}"# : #"{"user":"alice"}"#)
+        case "GET /api/sessions": .init(body: #"{"sessions":[]}"#)
+        case "GET /api/contexts": .init(body: #"{"contexts":[]}"#)
+        default: .init(status: 404)
+        }
+      }
+    }
+    let browser = WebAuthentication(callbackScheme: "qm-desktop") { url, _, completion in
+      let state = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+        .first { $0.name == "state" }?.value
+      let callback = URL(string: "qm-desktop://auth/callback?code=c&state=\(state ?? "")")
+      return .init(
+        start: {
+          completion(callback, nil)
+          return true
+        }, cancel: {})
+    }
+    let workspace = "https://\(server.host)"
+    let preferences = defaults()
+    UserDefaults.standard.set(workspace, forKey: AIConsent.key)
+    try SessionVault(account: workspace).write("alice-token")
+    await AppModel(
+      defaults: preferences, configuredURL: workspace, configuration: server.configuration
+    ).load()
+    unreachable.withLock { $0 = true }
+    let model = AppModel(
+      defaults: preferences, configuration: server.configuration,
+      signIn: SignIn(authentication: browser))
+
+    enableAccessibilityElements()
+    let controller = UIHostingController(
+      rootView: RootView(model: model).environment(\.scenePhase, .active))
+    try await hosting(controller) { window in
+      try await self.press("Change workspace", in: window)
+      try await self.press("Add another account here", in: window)
+      try await eventually("Nobody was asked: \(String(describing: model.identity?.user))") {
+        (controller.presentedViewController as? UIAlertController)?.title == "Continue as bob?"
+      }
+    }
+  }
+
+  private func press(_ label: String, in root: UIView) async throws {
+    let elements = { accessibleElements(in: root) }
+    try await eventually("No \(label) among \(elements().compactMap(\.accessibilityLabel))") {
+      elements().first { $0.accessibilityLabel == label }?.accessibilityActivate() == true
+    }
+  }
+
+  func testAFreshInstallHasNoWorkspaceUntilOneIsChosen() {
+    clearSessions()
+    let preferences = defaults()
+
+    XCTAssertNil(AppModel(defaults: preferences).client)
+    XCTAssertNil(preferences.string(forKey: "workspaceOrigin"))
   }
 
   func testWorkspaceLinkSwitchesOnlyAfterConfirmation() throws {
@@ -74,6 +214,45 @@ final class WorkspacePickerTests: XCTestCase {
     XCTAssertFalse(client.hasSession)
     XCTAssertNil(model.linkedWorkspace)
     XCTAssertFalse(model.confirmLinkedWorkspace())
+  }
+
+  func testManagedConfigurationChoosesTheWorkspaceAndAsksBeforeLeavingASession() throws {
+    clearSessions()
+    let preferences = defaults()
+    func manage(_ address: String?) {
+      preferences.set(
+        address.map { ["WorkspaceURL": $0] }, forKey: "com.apple.configuration.managed")
+    }
+    manage(" QM.example:443/ ")
+    let model = AppModel(defaults: preferences, configuredURL: "")
+    XCTAssertEqual(model.client?.baseURL.absoluteString, "https://qm.example")
+
+    manage("http://remote.example")
+    model.applyManagedConfiguration()
+    XCTAssertEqual(model.client?.baseURL.absoluteString, "https://qm.example")
+    XCTAssertNotNil(model.error)
+
+    model.error = nil
+    manage("")
+    model.applyManagedConfiguration()
+    XCTAssertEqual(model.client?.baseURL.absoluteString, "https://qm.example")
+    XCTAssertNil(model.error)
+
+    let client = try XCTUnwrap(model.client)
+    try client.saveSession("current-token")
+    defer { client.vault.delete() }
+    manage("next.example")
+    model.applyManagedConfiguration()
+    XCTAssertTrue(model.client === client)
+    XCTAssertEqual(model.linkedWorkspace?.absoluteString, "https://next.example")
+    let relaunched = AppModel(defaults: preferences, configuredURL: "")
+    XCTAssertEqual(relaunched.linkedWorkspace?.absoluteString, "https://next.example")
+    model.linkedWorkspace = nil
+    model.applyManagedConfiguration()
+    XCTAssertNil(model.linkedWorkspace)
+    manage(nil)
+    model.applyManagedConfiguration()
+    XCTAssertTrue(model.client === client)
   }
 
   func testInvalidWorkspaceChangesPreserveCurrentClientWhileLoading() throws {
@@ -110,10 +289,10 @@ final class WorkspacePickerTests: XCTestCase {
       let next = "https://\(UUID().uuidString.lowercased()).example"
       try model.selectWorkspace(next)
       let current = try XCTUnwrap(model.client)
+      addTeardownBlock { @MainActor in old.signOut() }
       XCTAssertFalse(current === old)
       XCTAssertEqual(current.baseURL.absoluteString, next)
       XCTAssertFalse(model.loading)
-      XCTAssertFalse(old.hasSession)
       XCTAssertNil(model.identity)
       XCTAssertTrue(model.conversations.isEmpty)
       XCTAssertFalse(model.hasLoadedConversations)
@@ -166,18 +345,21 @@ final class WorkspacePickerTests: XCTestCase {
 
   func testWorkspaceAddressAddsAHelpfulDefaultScheme() {
     XCTAssertEqual(
-      AppModel.workspaceURL("qm.example.com")?.absoluteString, "https://qm.example.com")
+      WorkspaceAddress.url("qm.example.com")?.absoluteString, "https://qm.example.com")
+    for link in ["https://qm.example.com/ios", "https://qm.example.com/ios/"] {
+      XCTAssertEqual(WorkspaceAddress.url(link)?.absoluteString, "https://qm.example.com", link)
+    }
     #if DEBUG
       XCTAssertEqual(
-        AppModel.workspaceURL("10.0.0.2:8113")?.absoluteString,
+        WorkspaceAddress.url("10.0.0.2:8113")?.absoluteString,
         "https://10.0.0.2:8113")
       XCTAssertEqual(
-        AppModel.workspaceURL("http://192.168.1.20:8113/")?.absoluteString,
+        WorkspaceAddress.url("http://192.168.1.20:8113/")?.absoluteString,
         "http://192.168.1.20:8113")
-      XCTAssertNil(AppModel.workspaceURL("http://remote.example:8113"))
-      XCTAssertNil(AppModel.workspaceURL("http://fc.example:8113"))
-      XCTAssertNil(AppModel.workspaceURL("http://foo.10.0.0.1"))
-      XCTAssertNil(AppModel.workspaceURL("http://10.0.0.1.foo"))
+      XCTAssertNil(WorkspaceAddress.url("http://remote.example:8113"))
+      XCTAssertNil(WorkspaceAddress.url("http://fc.example:8113"))
+      XCTAssertNil(WorkspaceAddress.url("http://foo.10.0.0.1"))
+      XCTAssertNil(WorkspaceAddress.url("http://10.0.0.1.foo"))
     #endif
   }
 
@@ -189,6 +371,7 @@ final class WorkspacePickerTests: XCTestCase {
       configuration: configuration)
     let client = try XCTUnwrap(model.client)
     try client.saveSession("current-token")
+    defer { client.signOut() }
     let conversation = Conversation(
       id: "session", scopeId: "personal:alice", threadRef: "web:alice:one", surface: "web",
       canContinue: true)

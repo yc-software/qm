@@ -45,6 +45,13 @@ final class ClientTests: XCTestCase {
         data: Data(
           #"{"status":"refused","reason":"that model is not enabled for the web UI"}"#.utf8)),
       "that model is not enabled for the web UI")
+    let code = Data(#"{"error":"not_found"}"#.utf8)
+    XCTAssertEqual(
+      APIClient.errorMessage(status: 404, data: code),
+      "This item or feature is not available on this workspace.")
+    XCTAssertEqual(
+      APIClient.errorMessage(status: 500, data: code),
+      "QM could not complete this request (not_found). Please try again.")
     let proxied = APIClient.errorMessage(status: 403, data: Data("<html>Proxy error</html>".utf8))
     XCTAssertFalse(proxied.isEmpty)
     XCTAssertFalse(proxied.contains("Proxy error"))

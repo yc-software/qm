@@ -546,7 +546,8 @@ struct NativeLinkRow<Label: View>: View {
       HStack {
         label()
         Spacer()
-        Image(systemName: "chevron.right").font(.caption).accessibilityHidden(true)
+        Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+          .foregroundStyle(.tertiary).accessibilityHidden(true)
       }
       .padding(.vertical, 6).foregroundStyle(QMTheme.ink)
     }
@@ -570,12 +571,14 @@ private struct NativeTimelineWorkDetails: View {
         NavigationLink {
           NativeConversationDestination(client: client, user: user, sessionID: sessionID)
         } label: {
-          Label("Open agent conversation", systemImage: "arrow.triangle.branch")
+          Label("Open agent conversation", systemImage: "arrow.triangle.branch").tapTarget()
         }
-        .font(.footnote).frame(minHeight: 44, alignment: .leading)
+        .font(.footnote)
       } else if item.opensAgents, let onShowAgents {
-        Button("View subagents", systemImage: "arrow.triangle.branch", action: onShowAgents)
-          .font(.footnote).frame(minHeight: 44, alignment: .leading)
+        Button(action: onShowAgents) {
+          Label("View subagents", systemImage: "arrow.triangle.branch").tapTarget()
+        }
+        .font(.footnote)
       }
     }
   }

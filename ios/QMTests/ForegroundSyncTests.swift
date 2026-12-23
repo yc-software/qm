@@ -105,7 +105,11 @@ final class ForegroundSyncTests: XCTestCase {
       configuration: configuration())
     let client = try XCTUnwrap(model.client)
     try client.saveSession("test")
-    addTeardownBlock { @MainActor in model.signOut() }
+    UserDefaults.standard.set(client.baseURL.absoluteString, forKey: AIConsent.key)
+    addTeardownBlock { @MainActor in
+      model.signOut()
+      UserDefaults.standard.removeObject(forKey: AIConsent.key)
+    }
     return (model, client)
   }
 
@@ -135,6 +139,62 @@ final class ForegroundSyncTests: XCTestCase {
     }
   }
 
+  func testUnreachableWorkspaceReconnectsWhileTheAppStaysOpen() async throws {
+    let (model, client) = try signedInModel()
+    let identityKey = client.url("me").absoluteString
+    ForegroundSyncProtocol.statusCodes.withLock { $0[identityKey] = [1: 503] }
+
+    try await withRoot(model) { _ in
+      try await eventually { model.error != nil && !model.loading }
+      XCTAssertNil(model.identity)
+      try await eventually { model.hasLoadedConversations }
+      XCTAssertEqual(model.identity?.user, "test")
+      XCTAssertNil(model.error)
+      XCTAssertEqual(ForegroundSyncProtocol.counts.withLock { $0[identityKey] }, 2)
+    }
+  }
+
+  func testConversationsStayClosedUntilTheCurrentAIDisclosureIsAgreed() async throws {
+    let (model, client) = try signedInModel()
+    let workspace = client.baseURL.absoluteString
+    UserDefaults.standard.removeObject(forKey: AIConsent.key)
+    UserDefaults.standard.set(workspace, forKey: "aiDataSharingWorkspace")
+    defer { UserDefaults.standard.removeObject(forKey: "aiDataSharingWorkspace") }
+    let opened = {
+      ForegroundSyncProtocol.counts.withLock { counts in
+        counts.keys.contains {
+          $0.hasPrefix(workspace)
+            && ["/api/runtime-config", "/api/dictation"].contains(URL(string: $0)?.path)
+        }
+      }
+    }
+
+    try await withRoot(model) { controller in
+      try await eventually { model.hasLoadedConversations }
+      try await Task.sleep(for: .milliseconds(500))
+      XCTAssertFalse(opened())
+      self.capture(controller.view, named: "AI data sharing disclosure")
+
+      UserDefaults.standard.set(workspace, forKey: AIConsent.key)
+      try await eventually { opened() }
+    }
+  }
+
+  func testAgreementsAreKeptPerWorkspaceAndWithdrawnOneAtATime() throws {
+    let first = try XCTUnwrap(URL(string: "https://first.example"))
+    let second = try XCTUnwrap(URL(string: "https://second.example"))
+    var consent = AIConsent(rawValue: first.absoluteString)
+    XCTAssertTrue(consent[first])
+    XCTAssertFalse(consent[second])
+    consent[second] = true
+    consent = AIConsent(rawValue: consent.rawValue)
+    XCTAssertTrue(consent[first] && consent[second])
+    consent[second] = false
+    consent = AIConsent(rawValue: consent.rawValue)
+    XCTAssertTrue(consent[first])
+    XCTAssertFalse(consent[second])
+  }
+
   func testExpiredSavedSessionStopsReconnecting() async throws {
     let (model, client) = try signedInModel()
     let identityKey = client.url("me").absoluteString
@@ -154,6 +214,29 @@ final class ForegroundSyncTests: XCTestCase {
       XCTAssertNil(model.identity)
       XCTAssertEqual(ForegroundSyncProtocol.counts.withLock { $0[identityKey] }, 1)
     }
+  }
+
+  func testExpiredSessionSaysSoWhicheverRequestFindsOutFirst() async throws {
+    let server = NativeRouteProtocol.Server()
+    server.reply("GET /api/sessions", status: 401, #"{"error":"sign in"}"#)
+    server.hold("GET /me")
+    let model = AppModel(
+      defaults: UserDefaults(suiteName: "expired-\(server.host)")!,
+      configuredURL: "https://\(server.host)", configuration: server.configuration)
+    let client = try XCTUnwrap(model.client)
+    try client.saveSession("expired")
+
+    let loading = Task { await model.load() }
+    try await eventually { !client.hasSession }
+    model.resetAfterSessionLoss()
+    server.release("GET /me")
+    await loading.value
+    XCTAssertEqual(model.error, "Your session expired. Sign in again to continue.")
+
+    try client.saveSession("new")
+    model.signOut()
+    model.resetAfterSessionLoss()
+    XCTAssertNil(model.error)
   }
 
   func testConversationPlaceholdersOnlyCoverInitialLoadAndResetWithWorkspace() async throws {

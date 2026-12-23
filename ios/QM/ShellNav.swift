@@ -21,6 +21,8 @@ struct ShellNav: View {
   let blankChat: Bool
   let waiting: Int
   let onNew: () -> Void
+  let onReselect: () -> Void
+  let exploringDemo: Bool
 
   private var selected: ShellNavItem {
     if showingConversations { return .conversations }
@@ -32,12 +34,14 @@ struct ShellNav: View {
   }
 
   var body: some View {
-    // A floating Liquid Glass island; content scrolls freely behind it.
+    // A floating Liquid Glass island.
     HStack(spacing: 2) {
       item(.conversations, icon: "line.3.horizontal", label: "Conversations")
       item(.new, icon: "square.and.pencil", label: "New chat")
-      item(.voice, icon: "waveform", label: "Talk to QM")
-      item(.more, icon: "square.grid.2x2", selectedIcon: "square.grid.2x2.fill", label: "More")
+      if !exploringDemo {
+        item(.voice, icon: "waveform", label: "Talk to QM")
+        item(.more, icon: "square.grid.2x2", selectedIcon: "square.grid.2x2.fill", label: "More")
+      }
     }
     .padding(4)
     .modifier(GlassPill())
@@ -53,6 +57,7 @@ struct ShellNav: View {
     let isSelected = selected == target
     return Button {
       UIImpactFeedbackGenerator(style: .light).impactOccurred()
+      if isSelected { onReselect() }
       switch target {
       case .conversations: showingConversations = true
       case .new: onNew()
@@ -83,8 +88,7 @@ struct ShellNav: View {
     .accessibilityAddTraits(isSelected ? .isSelected : [])
   }
 
-  /// The keyboard's own duration as a smooth curve, so the nav and the room it leaves move
-  /// with the keyboard.
+  /// The keyboard's own duration as a smooth curve, so the nav moves with the keyboard.
   static func keyboardAnimation(_ note: Notification) -> Animation {
     let duration =
       (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
@@ -92,26 +96,18 @@ struct ShellNav: View {
   }
 }
 
-/// Keeps scrolling content clear of the bottom nav, which floats above every screen.
+/// Ends a stack's pages above the bottom nav, which floats over every screen.
 struct NavRoom: ViewModifier {
-  /// The main chat pads its own composer instead (see `shellNavRoom`).
-  var composer = false
+  var background = QMTheme.paper
   @Environment(\.shellNavHeight) private var height
   func body(content: Content) -> some View {
-    if composer {
-      content.environment(\.shellNavRoom, height)
-    } else {
-      content.safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: height) }
-    }
+    content.padding(.bottom, height).background(background)
   }
 }
 
 extension EnvironmentValues {
-  /// Room the bottom nav takes right now: zero while it hides for the keyboard or signed out.
+  /// Room the bottom nav takes: zero while signed out.
   @Entry var shellNavHeight: CGFloat = 0
-  /// Room the composer keeps under itself for the bottom nav. A safe-area inset on the
-  /// conversation's NavigationStack doesn't reach the composer, so it pads itself instead.
-  @Entry var shellNavRoom: CGFloat = 0
 }
 
 /// The app shell around the list and main screen: the bottom nav, the launch loader, keyboard
@@ -122,10 +118,11 @@ struct ShellChrome: ViewModifier {
   @Binding var page: ShellPage
   let blankChat: Bool
   let onNew: () -> Void
+  let onReselect: () -> Void
   @State private var keyboardUp = false
   @Environment(\.scenePhase) private var phase
 
-  private var showsNav: Bool { model.identity != nil && model.client != nil && !keyboardUp }
+  private var signedIn: Bool { model.identity != nil && model.client != nil }
 
   /// Signed in and waiting for the workspace: the launch loader shows.
   private var launching: Bool {
@@ -134,20 +131,22 @@ struct ShellChrome: ViewModifier {
 
   /// The workspace to connect to whenever the app comes to the front. Launch opens on a
   /// conversation rather than the list, so the list's own sync can't be what connects.
-  private var foregroundURL: URL? { phase == .active ? model.client?.baseURL : nil }
+  private var foregroundAccount: String? {
+    phase == .active && model.client?.hasSession == true ? model.client?.vault.account : nil
+  }
 
   func body(content: Content) -> some View {
     content
-      .environment(\.shellNavHeight, showsNav ? ShellNav.height : 0)
+      .environment(\.shellNavHeight, signedIn ? ShellNav.height : 0)
       // One nav for the whole app, drawn above both the list and the main screen so it stays
       // put while they slide underneath it. A TabView can't: its bar belongs to one tab's
       // content, and the list here is a drawer layered over every section, not a tab.
       .overlay(alignment: .bottom) {
-        if showsNav {
+        if signedIn, !keyboardUp {
           ShellNav(
             showingConversations: $showingConversations, page: $page, blankChat: blankChat,
             waiting: model.conversations.filter(ConversationFilter.waiting.includes).count,
-            onNew: onNew
+            onNew: onNew, onReselect: onReselect, exploringDemo: model.exploringDemo
           )
           .transition(.opacity.combined(with: .offset(y: 24)))
         }
@@ -159,20 +158,30 @@ struct ShellChrome: ViewModifier {
           NativeDeepWaterLoading(label: "Loading your workspace")
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(QMTheme.paper.ignoresSafeArea())
+            .allowsHitTesting(false)
             .transition(
               .opacity.combined(with: .scale(scale: 1.04)).animation(.smooth(duration: 0.7)))
         }
       }
-      // Hide and restore the nav in step with the keyboard, so the room it leaves (and anything
-      // centred in that room, like the new-chat greeting) glides instead of jumping.
+      .ignoresSafeArea(.keyboard, edges: .bottom)
+      // Hide and restore the nav in step with the keyboard.
       .onReceive(
         NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)
       ) { note in withAnimation(ShellNav.keyboardAnimation(note)) { keyboardUp = true } }
       .onReceive(
         NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)
       ) { note in withAnimation(ShellNav.keyboardAnimation(note)) { keyboardUp = false } }
-      .task(id: foregroundURL) {
-        if foregroundURL != nil, model.identity == nil { await model.restore() }
+      .environment(\.keyboardUp, keyboardUp)
+      .onReceive(
+        NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+          .receive(on: DispatchQueue.main)
+      ) { _ in model.applyManagedConfiguration() }
+      .onChange(of: phase) { if phase == .active { model.applyManagedConfiguration() } }
+      .task(id: foregroundAccount) {
+        while foregroundAccount != nil, model.identity == nil {
+          if !model.loading { await model.restore() }
+          do { try await Task.sleep(for: .seconds(5)) } catch { return }
+        }
       }
   }
 }
@@ -184,6 +193,16 @@ struct NavPressStyle: ButtonStyle {
       .scaleEffect(configuration.isPressed ? 0.88 : 1)
       .opacity(configuration.isPressed ? 0.7 : 1)
       .animation(.snappy(duration: 0.12), value: configuration.isPressed)
+  }
+}
+
+struct WindowControlsRoom: ViewModifier {
+  func body(content: Content) -> some View {
+    if #available(iOS 26.0, *) {
+      content.containerCornerOffset(.leading, sizeToFit: true)
+    } else {
+      content
+    }
   }
 }
 

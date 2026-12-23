@@ -68,13 +68,25 @@ enum QMTheme {
   static let unread = Color(red: 47 / 255, green: 129 / 255, blue: 247 / 255)
   static let mention = Color(red: 231 / 255, green: 0, blue: 11 / 255)
   static let onMention = Color.white
-  /// An "on" switch track — the web's `--success`.
-  static let switchOn = Color(
+  static let prominentTint = Color(
     uiColor: UIColor { traits in
       traits.userInterfaceStyle == .dark
-        ? UIColor(red: 63 / 255, green: 185 / 255, blue: 80 / 255, alpha: 1)
-        : UIColor(red: 26 / 255, green: 127 / 255, blue: 55 / 255, alpha: 1)
+        ? UIColor(red: 45 / 255, green: 100 / 255, blue: 137 / 255, alpha: 1)
+        : UIColor(navy)
     })
+  static let switchOn = Color(red: 38 / 255, green: 124 / 255, blue: 67 / 255)
+}
+
+private struct QMProminentButton: ViewModifier {
+  @Environment(\.isEnabled) private var enabled
+  func body(content: Content) -> some View {
+    content.buttonStyle(.borderedProminent).tint(QMTheme.prominentTint)
+      .foregroundStyle(enabled ? .white : Color(uiColor: .secondaryLabel))
+  }
+}
+
+extension View {
+  func qmProminentButton() -> some View { modifier(QMProminentButton()) }
 }
 
 struct QMList<Content: View>: View {
@@ -91,9 +103,11 @@ struct QMList<Content: View>: View {
     .listSectionSpacing(16)
     .scrollContentBackground(.hidden)
     .background(background)
+    .containerBackground(background, for: .navigation)
     .foregroundStyle(QMTheme.ink)
     .toolbarBackground(background, for: .navigationBar)
     .toolbarBackground(.visible, for: .navigationBar)
+    .navigationBarTitleDisplayMode(.inline)
   }
 }
 
@@ -117,9 +131,11 @@ struct QMForm<Content: View>: View {
     .toggleStyle(QMSwitchStyle())
     .scrollContentBackground(.hidden)
     .background(QMTheme.paper)
+    .containerBackground(QMTheme.paper, for: .navigation)
     .foregroundStyle(QMTheme.ink)
     .toolbarBackground(QMTheme.paper, for: .navigationBar)
     .toolbarBackground(.visible, for: .navigationBar)
+    .navigationBarTitleDisplayMode(.inline)
   }
 }
 
@@ -162,19 +178,17 @@ struct MaritimeArtwork: View {
 struct WelcomeView: View {
   @Bindable var model: AppModel
   @Binding var choosingWorkspace: Bool
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
   var body: some View {
     GeometryReader { geometry in
       ZStack(alignment: .bottom) {
         QMTheme.lightPaper.ignoresSafeArea()
         MaritimeArtwork()
-          .frame(
-            width: geometry.size.width, height: geometry.size.height * 0.68,
-            alignment: .trailing
-          )
-          .clipped()
+          .frame(height: geometry.size.height * (horizontalSizeClass == .regular ? 0.76 : 0.68))
           .frame(maxHeight: .infinity, alignment: .top)
-          .ignoresSafeArea(edges: .top)
+          .ignoresSafeArea(edges: [.top, .horizontal])
         ScrollView {
           VStack(alignment: .leading, spacing: 22) {
             Text("QM")
@@ -196,13 +210,17 @@ struct WelcomeView: View {
                 Task { await model.signInOrRestore() }
               } label: {
                 HStack(spacing: 14) {
-                  Image(systemName: "person.crop.circle")
-                    .accessibilityHidden(true)
+                  if !dynamicTypeSize.isAccessibilitySize {
+                    Image(systemName: "person.crop.circle")
+                      .accessibilityHidden(true)
+                  }
                   Text(model.loading ? "Connecting…" : "Sign in to QM")
+                    .multilineTextAlignment(.leading)
+                    .layoutPriority(1)
                   Spacer(minLength: 8)
                   if model.loading {
                     ProgressView().tint(.white)
-                  } else {
+                  } else if !dynamicTypeSize.isAccessibilitySize {
                     Image(systemName: "arrow.right").accessibilityHidden(true)
                   }
                 }
@@ -221,10 +239,15 @@ struct WelcomeView: View {
               choosingWorkspace = true
             } label: {
               HStack(spacing: 14) {
-                Image(systemName: "globe").accessibilityHidden(true)
+                if !dynamicTypeSize.isAccessibilitySize {
+                  Image(systemName: "globe").accessibilityHidden(true)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                   Text(model.client == nil ? "Choose workspace" : "Change workspace")
                     .font(.headline)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.5)
                   if let url = model.client?.baseURL {
                     Text(
                       url.host().map { host in
@@ -237,8 +260,11 @@ struct WelcomeView: View {
                     .truncationMode(.middle)
                   }
                 }
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right").accessibilityHidden(true)
+                .layoutPriority(1)
+                Spacer(minLength: 0)
+                if !dynamicTypeSize.isAccessibilitySize {
+                  Image(systemName: "chevron.right").accessibilityHidden(true)
+                }
               }
               .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }
@@ -247,6 +273,17 @@ struct WelcomeView: View {
             .tint(QMTheme.navy)
             .controlSize(.large)
             .accessibilityIdentifier("changeWorkspace")
+            Button {
+              Task { await model.exploreDemo() }
+            } label: {
+              Text("Explore a demo").font(.footnote)
+                .foregroundStyle(QMTheme.navy.opacity(0.7))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(model.loading)
+            .accessibilityIdentifier("exploreDemo")
           }
           .foregroundStyle(QMTheme.navy)
           .padding(28)

@@ -15,7 +15,7 @@ final class SignIn {
     attemptID = nil
   }
 
-  func authenticate(client: APIClient) async throws {
+  func authenticate(client: APIClient, ephemeral: Bool = false) async throws {
     guard attemptID == nil else { throw QMError.message("Finish the current sign-in first.") }
     let generation = client.generation
     let attempt = UUID()
@@ -25,6 +25,8 @@ final class SignIn {
         attemptID = nil
       }
     }
+    try await client.checkWorkspace()
+    guard attemptID == attempt, client.generation == generation else { throw CancellationError() }
     let verifier = try randomToken()
     let state = try randomToken()
     let challenge = Data(SHA256.hash(data: Data(verifier.utf8))).base64URL
@@ -34,7 +36,8 @@ final class SignIn {
         URLQueryItem(name: "challenge", value: challenge),
         URLQueryItem(name: "state", value: state),
       ])
-    let callback = try await authentication.open(url)
+    let callback = try await authentication.open(
+      url, ephemeral: ephemeral || client.vault.account != client.baseURL.absoluteString)
     guard attemptID == attempt, client.generation == generation else { throw CancellationError() }
     guard callback.scheme == "qm-desktop", callback.host == "auth", callback.path == "/callback",
       let query = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems,

@@ -36,6 +36,22 @@ func hosting(
   try await action(window)
 }
 
+func enableAccessibilityElements() {
+  if let handle = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+    let symbol = dlsym(handle, "_AXSSetAutomationEnabled")
+  {
+    typealias Enable = @convention(c) (Int32) -> Void
+    unsafeBitCast(symbol, to: Enable.self)(1)
+  }
+}
+
+@MainActor
+func accessibleElements(in root: NSObject) -> [NSObject] {
+  let children =
+    (root.accessibilityElements as? [NSObject] ?? []) + ((root as? UIView)?.subviews ?? [])
+  return [root] + children.flatMap(accessibleElements)
+}
+
 extension XCTestCase {
   @MainActor @discardableResult
   func capture(_ view: UIView, named name: String) -> UIImage {

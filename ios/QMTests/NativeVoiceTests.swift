@@ -1,10 +1,60 @@
 import AVFAudio
+import SwiftUI
 import XCTest
 import os
 
 @testable import QM
 
 final class NativeVoiceTests: XCTestCase {
+  @MainActor
+  func testSettingsListTheWorkspacesModelsAndSaveTheOnePicked() async throws {
+    let server = NativeRouteProtocol.Server()
+    server.reply(
+      "GET /api/audio-models",
+      #"{"live":{"model":null,"models":[]},"dictation":{"model":"gpt-transcribe","models":[{"id":"gpt-transcribe","name":"GPT-Transcribe","description":"Default","provider":"OpenAI"},{"id":"scribe_v3","name":"Scribe v3","description":"Most accurate","provider":"ElevenLabs"}]}}"#
+    )
+    server.reply("PUT /api/audio-models", #"{"dictation":"scribe_v3"}"#)
+    enableAccessibilityElements()
+    let controller = UIHostingController(
+      rootView: NavigationStack { NativeAudioModelSettings(client: server.client()) })
+    try await hosting(controller) { window in
+      @MainActor func row(_ label: String) async throws -> NSObject {
+        @MainActor func matches() -> [NSObject] {
+          accessibleElements(in: window).filter { $0.accessibilityLabel?.hasPrefix(label) == true }
+        }
+        try await eventually(
+          "No row starting with \(label): \(accessibleElements(in: window).compactMap { $0.accessibilityLabel })"
+        ) { !matches().isEmpty }
+        return try XCTUnwrap(matches().first)
+      }
+      _ = try await row("Talk to QM isn't set up in this workspace")
+      let current = try await row("GPT-Transcribe, OpenAI · Default")
+      XCTAssertTrue(current.accessibilityTraits.contains(.selected))
+      let other = try await row("Scribe v3, ElevenLabs · Most accurate")
+      XCTAssertTrue(other.accessibilityActivate())
+      try await eventually { !server.calls(to: "PUT /api/audio-models").isEmpty }
+      let saved = try XCTUnwrap(server.calls(to: "PUT /api/audio-models").first).json
+      XCTAssertEqual(saved as? [String: String], ["dictation": "scribe_v3"])
+      capture(window, named: "voice-models")
+    }
+  }
+
+  @MainActor
+  func testSettingsDontCallVoiceMissingOnAWorkspaceThatCantListItsModels() async throws {
+    let server = NativeRouteProtocol.Server()
+    server.reply("GET /api/audio-models", status: 404, #"{"error":"not_found"}"#)
+    enableAccessibilityElements()
+    let controller = UIHostingController(
+      rootView: NavigationStack { NativeAudioModelSettings(client: server.client()) })
+    try await hosting(controller) { window in
+      @MainActor func labels() -> [String] {
+        accessibleElements(in: window).compactMap(\.accessibilityLabel)
+      }
+      try await eventually { labels().contains { $0.hasPrefix("This workspace doesn't offer") } }
+      XCTAssertFalse(labels().contains { $0.contains("isn't set up") })
+    }
+  }
+
   @MainActor
   func testDictationAppendsWithoutReplacingOrDuplicatingTheDraft() {
     XCTAssertEqual(
@@ -62,6 +112,7 @@ final class NativeVoiceTests: XCTestCase {
     XCTAssertNil(model.error)
   }
 
+  @MainActor
   func testCaptionsDeduplicateAndStayBounded() {
     var transcript = NativeVoiceTranscript()
     for index in 0..<250 {
@@ -75,13 +126,16 @@ final class NativeVoiceTests: XCTestCase {
     XCTAssertEqual(transcript.fragments.count, 200)
     XCTAssertEqual(transcript.fragments.first?.role, "You")
   }
-  func testTranscriptGroupsWordsAndKeepsOverlappingSpeakersIndependent() {
+  @MainActor
+  func testTranscriptKeepsEachThingSaidInOneBubbleWhileSpeakersOverlap() {
     var transcript = NativeVoiceTranscript()
     let deltas: [(String, String, Double, Double)] = [
       ("input", "Check", 0, 200), ("output", "Sure", 100, 300),
       ("input", " for", 200, 400), ("input", " Slack", 400, 600),
       ("output", ".", 300, 500), ("input", " open loops", 600, 1000),
-      ("input", "Another request", 5000, 5500),
+      ("output", "One moment.", 1300, 1700),
+      ("input", "On your computer", 5000, 5500), ("input", " ,", 6400, 6500),
+      ("input", " then tell me", 6500, 7000),
     ]
     for (role, text, start, end) in deltas {
       XCTAssertTrue(
@@ -90,12 +144,22 @@ final class NativeVoiceTests: XCTestCase {
           "start_ms": start, "end_ms": end,
         ]))
     }
+    transcript.beginSession()
+    XCTAssertTrue(
+      transcript.append([
+        "type": "session.input_transcript.delta", "delta": "Hello again", "start_ms": 5200.0,
+        "end_ms": 5600.0,
+      ]))
     XCTAssertEqual(
       transcript.fragments.map(\.text),
-      ["Check", "Sure", " for Slack", ".", " open loops", "Another request"])
-    XCTAssertEqual(transcript.fragments.map(\.role), ["You", "QM", "You", "QM", "You", "You"])
+      [
+        "Check for Slack open loops", "Sure. One moment.", "On your computer, then tell me",
+        "Hello again",
+      ])
+    XCTAssertEqual(transcript.fragments.map(\.role), ["You", "QM", "You", "You"])
   }
 
+  @MainActor
   func testVoiceInterleavesActivityAndSpeechWithoutReplayingPolledTools() throws {
     var transcript = NativeVoiceTranscript()
     func speech(_ text: String, _ start: Double) -> [String: Any] {
@@ -124,7 +188,7 @@ final class NativeVoiceTests: XCTestCase {
     XCTAssertEqual(rows(), ["message", " working"])
     transcript.appendActivity([tools[0]], runID: "run")
     XCTAssertEqual(rows(), ["message", "search working"])
-    _ = transcript.append(speech(" Found it.", 200))
+    _ = transcript.append(speech(" Found it.", 4000))
     transcript.appendActivity(tools, runID: "run")
     XCTAssertEqual(rows(), ["message", "search", "message", "execute working"])
     transcript.finishRun("run", worked: nil)
@@ -329,7 +393,7 @@ final class NativeVoiceTests: XCTestCase {
     let model = NativeVoiceModel(client: client, conversation: nil)
     model.connected = true
     await model.submit("Read my tasks", delegation: "call", revision: model.revision)
-    XCTAssertEqual(model.taskStatus, NativeVoiceBridge.approval)
+    XCTAssertEqual(model.taskStatus?.hasPrefix("QM needs your approval"), true)
     model.finish()
   }
 

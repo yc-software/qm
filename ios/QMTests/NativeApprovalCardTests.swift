@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 
 @testable import QM
@@ -9,13 +10,13 @@ final class NativeApprovalCardTests: XCTestCase {
 
   private func own() throws -> [Approval] {
     try approvals(
-      #"[{"requestId":"own","sessionId":"root","command":"curl -sS https://api.example.com","matched":"rm","reason":"requires approval","summary":"Deploy main","grantModes":{"session":true,"always":true},"grantCovers":"curl to api.example.com","grantCaution":"Runs outside the sandbox."}]"#
+      #"[{"requestId":"own","sessionId":"root","command":"curl -sS https://api.example.com","matched":"rm","reason":"requires approval","summary":"Deploy main","grantCovers":"curl to api.example.com","grantCaution":"Runs outside the sandbox."}]"#
     )
   }
 
   private func child() throws -> [Approval] {
     try approvals(
-      #"[{"requestId":"child","sessionId":"agent","command":"npm install left-pad","summary":"Install a package","blocksInput":false,"subagent":"Check ferry times"}]"#
+      #"[{"requestId":"child","sessionId":"agent","command":"npm install left-pad","summary":"Install a package","blocksInput":false,"grantModes":{"session":false,"always":false},"subagent":"Check ferry times"}]"#
     )
   }
 
@@ -44,6 +45,17 @@ final class NativeApprovalCardTests: XCTestCase {
     XCTAssertEqual(try tool()[0].heading, "Tell the team")
     XCTAssertEqual(bare.map(\.heading), ["Run a command", "Deploy app"])
     XCTAssertEqual(try own()[0].notes, ["Matched rm", "Requires approval."])
+  }
+
+  func testAStrictApprovalNamesTheToolAndListsItsInput() throws {
+    let strict = try approvals(
+      #"[{"requestId":"a","command":"cron list","summary":"{\"action\":\"list\",\"limit\":25}","strictToolGrant":{"tool":"cron:list","proposedInput":{"action":"list","limit":25}}},{"requestId":"b","command":"cron list","summary":"{\"action\"","strictToolGrant":{"tool":"cron"}}]"#
+    )
+    XCTAssertEqual(strict.map(\.heading), ["Cron list", "Cron list"])
+    let arguments = Approval.Arguments(try XCTUnwrap(strict[0].toolCall).arguments)
+    XCTAssertEqual(arguments.fields.map(\.label), ["action", "limit"])
+    XCTAssertEqual(arguments.fields.map(\.text), ["list", "25"])
+    XCTAssertNil(strict[1].toolCall)
   }
 
   func testToolArgumentsListEveryFieldAndNameWhatWasSentEmpty() throws {
@@ -77,7 +89,7 @@ final class NativeApprovalCardTests: XCTestCase {
       chat[0].grantNote("always", count: 1)
         == (
           "curl to api.example.com",
-          "won’t ask again in any session. Runs outside the sandbox. Revoke in Settings."
+          "won’t ask again in any session. Runs outside the sandbox. Revoke in Settings on the web."
         ))
     XCTAssertTrue(
       credential[0].grantNote("always", count: 1)
@@ -115,5 +127,36 @@ final class NativeApprovalCardTests: XCTestCase {
     let declined = NativeApprovalReceipt(try own() + child(), approved: false, scope: "once")
     XCTAssertEqual(declined.verdict, "Declined")
     XCTAssertEqual(declined.text, "2 calls")
+  }
+
+  @MainActor func testATapAimedAtTheButtonBeforeCannotDecideSomethingUnseen() async throws {
+    enableAccessibilityElements()
+    var decided: [String] = []
+    func button(_ target: String) -> some View {
+      NativeSteadyButton(target: target) {
+        decided.append(target)
+      } label: {
+        Text("Approve")
+      }
+    }
+    let controller = UIHostingController(rootView: button("first"))
+    try await hosting(controller) { window in
+      @MainActor func tap() {
+        accessibleElements(in: window).first { $0.accessibilityLabel == "Approve" }?
+          .accessibilityActivate()
+      }
+      tap()
+      XCTAssertEqual(decided, [])
+      try await Task.sleep(for: .milliseconds(900))
+      tap()
+      XCTAssertEqual(decided, ["first"])
+      controller.rootView = button("second")
+      controller.view.layoutIfNeeded()
+      tap()
+      XCTAssertEqual(decided, ["first"])
+      try await Task.sleep(for: .milliseconds(900))
+      tap()
+      XCTAssertEqual(decided, ["first", "second"])
+    }
   }
 }

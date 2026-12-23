@@ -18,7 +18,7 @@ struct MessageMarkdown: View {
       .markdownTextStyle(\.text) {
         ForegroundColor(textColor ?? QMTheme.ink)
         BackgroundColor(.clear)
-        FontSize(.em(textScale))
+        FontSize(FontProperties.defaultSize * textScale)
       }
       .markdownBlockStyle(\.codeBlock) { configuration in
         VStack(alignment: .leading, spacing: 0) {
@@ -31,9 +31,10 @@ struct MessageMarkdown: View {
             } label: {
               Label(
                 copiedCode == configuration.content ? "Copied" : "Copy code",
-                systemImage: copiedCode == configuration.content ? "checkmark" : "doc.on.doc")
+                systemImage: copiedCode == configuration.content ? "checkmark" : "doc.on.doc"
+              ).tapTarget()
             }
-            .font(.caption).buttonStyle(.borderless).frame(minHeight: 44)
+            .font(.caption).buttonStyle(.borderless)
           }.padding(.horizontal, 12).padding(.vertical, 2)
           ScrollView(.horizontal) {
             configuration.label

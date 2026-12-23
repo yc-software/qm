@@ -292,10 +292,13 @@ struct NativeLoopsView: View {
       } else if model.loaded && shown.isEmpty && model.error == nil {
         if !query.isEmpty {
           ContentUnavailableView.search(text: query)
+            .listRowSeparator(.hidden)
         } else {
           ContentUnavailableView(
             "No loops yet", systemImage: "repeat",
-            description: Text("Loops keep track of recurring work for QM."))
+            description: Text("Loops keep track of recurring work for QM.")
+          )
+          .listRowSeparator(.hidden)
         }
       }
     }
@@ -343,6 +346,7 @@ struct NativeLoopDetailView: View {
           if !detail.loop.archived {
             Button("Run now", systemImage: "play") { confirm = "fire" }
             Button("Archive loop", role: .destructive) { confirm = "archived" }
+              .foregroundStyle(.red)
             if !detail.loop.shipActions.isEmpty {
               Button(
                 detail.loop.shipActions.allSatisfy { $0.gate == "auto" }

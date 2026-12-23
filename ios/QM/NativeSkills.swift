@@ -53,7 +53,9 @@ final class SkillsModel {
     self.client = client
     self.user = user
   }
-  var personalScope: String { "personal:\(user)" }
+  var personalScope: String {
+    contexts.first(where: \.isPersonal)?.scopeId ?? "personal:\(user)"
+  }
   var createContexts: [WorkspaceContext] {
     contexts.filter {
       $0.scopeId != personalScope
@@ -132,7 +134,7 @@ struct NativeSkillsView: View {
       }
       if let error = model.error {
         Text(error).foregroundStyle(.red)
-        Button("Retry loading") { Task { await model.load() } }.disabled(model.loading)
+        Button("Try again") { Task { await model.load() } }.disabled(model.loading)
       }
       ForEach(skills) { skill in
         NavigationLink {
@@ -152,10 +154,13 @@ struct NativeSkillsView: View {
       } else if skills.isEmpty && model.loaded && model.error == nil {
         if !query.isEmpty {
           ContentUnavailableView.search(text: query)
+            .listRowSeparator(.hidden)
         } else {
           ContentUnavailableView(
             "No matching skills", systemImage: "shippingbox",
-            description: Text("Create reusable instructions for QM or change your filters."))
+            description: Text("Create reusable instructions for QM or change your filters.")
+          )
+          .listRowSeparator(.hidden)
         }
       }
     }
@@ -236,6 +241,7 @@ struct NativeSkillDetail: View {
             skill.status == "archived" ? "Restore skill" : "Archive skill",
             role: skill.status == "archived" ? nil : .destructive
           ) { archive = true }
+          .foregroundStyle(skill.status == "archived" ? QMTheme.ink : .red)
         }.disabled(model.busy)
       }
     }

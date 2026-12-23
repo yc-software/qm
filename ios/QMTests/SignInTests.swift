@@ -19,6 +19,11 @@ final class SignInProtocol: URLProtocol, @unchecked Sendable {
     redemptions.withLock { $0.held.removeValue(forKey: host) }?()
   }
 
+  private static func answer(to url: URL) -> Int {
+    if url.host()!.hasPrefix("website") { return 404 }
+    return url.path == "/auth/desktop/redeem" && !url.host()!.hasPrefix("homepage") ? 405 : 200
+  }
+
   override class func canInit(with request: URLRequest) -> Bool { true }
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
   override func startLoading() {
@@ -40,7 +45,9 @@ final class SignInProtocol: URLProtocol, @unchecked Sendable {
     let malformed = request.url!.host!.hasPrefix("malformed")
     let response = HTTPURLResponse(
       url: request.url!,
-      statusCode: request.url!.host!.hasPrefix("unauthorized") ? 401 : (valid ? 200 : 400),
+      statusCode: request.httpMethod == "GET"
+        ? Self.answer(to: request.url!)
+        : request.url!.host!.hasPrefix("unauthorized") ? 401 : (valid ? 200 : 400),
       httpVersion: nil,
       headerFields: missingCookie
         ? [:]
@@ -50,11 +57,16 @@ final class SignInProtocol: URLProtocol, @unchecked Sendable {
         ])!
     let respond: @Sendable () -> Void = { [self] in
       client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-      client?.urlProtocol(self, didLoad: Data((malformed ? "{}" : "{\"ok\":\(valid)}").utf8))
+      client?.urlProtocol(
+        self,
+        didLoad: Data(
+          (malformed
+            ? "{}"
+            : "{\"ok\":\(valid),\"user\":\"alice\",\"sessions\":[],\"contexts\":[]}").utf8))
       client?.urlProtocolDidFinishLoading(self)
     }
     let host = request.url!.host!
-    if host.hasPrefix("held") {
+    if host.hasPrefix("held"), request.httpMethod == "POST" {
       Self.redemptions.withLock {
         $0.arrived.insert(host)
         $0.held[host] = respond
@@ -83,10 +95,12 @@ final class SignInTests: XCTestCase {
   }
 
   private func signIn(
-    wrongState: Bool = false, scheme: String = "qm-desktop", duplicate: String? = nil
+    wrongState: Bool = false, scheme: String = "qm-desktop", duplicate: String? = nil,
+    onOpen: @escaping (_ ephemeral: Bool) -> Void = { _ in }
   ) -> SignIn {
     SignIn(
-      authentication: WebAuthentication { url, completion in
+      authentication: WebAuthentication { url, ephemeral, completion in
+        onOpen(ephemeral)
         XCTAssertEqual(url.path, "/auth/desktop")
         let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
         let challenge = fields.first { $0.name == "challenge" }!.value!
@@ -113,6 +127,40 @@ final class SignInTests: XCTestCase {
     try await signIn().authenticate(client: client)
     XCTAssertEqual(client.vault.read(), "test-session")
     XCTAssertTrue(client.hasSession)
+  }
+
+  private func model(_ host: String, signIn: SignIn) -> AppModel {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [SignInProtocol.self]
+    let suite = UUID().uuidString
+    addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
+    return AppModel(
+      defaults: UserDefaults(suiteName: suite)!,
+      configuredURL: "https://\(host)-\(UUID().uuidString).example.test",
+      configuration: configuration, signIn: signIn)
+  }
+
+  func testSignInAsksWhoItIsAndNotMeIgnoresTheBrowserSession() async throws {
+    var opened: [Bool] = []
+    let model = model("success", signIn: signIn { opened.append($0) })
+    defer { model.signOut() }
+    await model.authenticate()
+    XCTAssertEqual(model.identity?.user, "alice")
+    XCTAssertTrue(model.confirmingAccount)
+    await model.signInAsSomeoneElse()
+    XCTAssertEqual(opened, [false, true])
+    XCTAssertTrue(model.confirmingAccount)
+    model.signOut()
+    XCTAssertFalse(model.confirmingAccount)
+  }
+
+  func testAddressWithoutQMExplainsItselfInsteadOfOpeningTheBrowser() async throws {
+    for site in ["website", "homepage"] {
+      let model = model(site, signIn: signIn { _ in XCTFail("The browser opened") })
+      await model.authenticate()
+      XCTAssertTrue(try XCTUnwrap(model.error).contains("no QM workspace at \(site)"))
+      XCTAssertFalse(model.loading)
+    }
   }
 
   func testWrongStateAndSchemeCannotCreateSession() async {

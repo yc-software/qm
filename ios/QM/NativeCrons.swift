@@ -120,13 +120,13 @@ final class CronsModel {
 }
 
 struct NativeCronsView: View {
-  let user: String
+  let identity: Identity
   @State private var model: CronsModel
   @State private var tab = "Yours"
   @State private var query = ""
   @State private var creating = false
-  init(client: APIClient, user: String) {
-    self.user = user
+  init(client: APIClient, identity: Identity) {
+    self.identity = identity
     _model = State(initialValue: CronsModel(client: client))
   }
   private var crons: [NativeCron] {
@@ -144,11 +144,11 @@ struct NativeCronsView: View {
       }.pickerStyle(.segmented)
       if let error = model.error {
         Text(error).foregroundStyle(.red)
-        Button("Retry loading") { Task { await model.load() } }.disabled(model.loading)
+        Button("Try again") { Task { await model.load() } }.disabled(model.loading)
       }
       ForEach(crons) { cron in
         NavigationLink {
-          NativeCronDetail(model: model, original: cron, user: user)
+          NativeCronDetail(model: model, original: cron, user: identity.user)
         } label: {
           VStack(alignment: .leading, spacing: 6) {
             Text(cron.label).font(.headline).lineLimit(2)
@@ -165,6 +165,7 @@ struct NativeCronsView: View {
       } else if crons.isEmpty && model.loaded && model.error == nil {
         if !query.isEmpty {
           ContentUnavailableView.search(text: query)
+            .listRowSeparator(.hidden)
         } else {
           ContentUnavailableView(
             tab == "Shared"
@@ -176,7 +177,9 @@ struct NativeCronsView: View {
                 ? "Tasks shared with you will appear here."
                 : tab == "Archived"
                   ? "Archived tasks will appear here."
-                  : "Ask QM to schedule a task and it will appear here."))
+                  : "Ask QM to schedule a task and it will appear here.")
+          )
+          .listRowSeparator(.hidden)
         }
       }
     }
@@ -192,7 +195,7 @@ struct NativeCronsView: View {
     .sheet(
       isPresented: $creating, onDismiss: { Task { await model.load() } },
       content: {
-        NativeCronCreation(client: model.client, user: user)
+        NativeCronCreation(client: model.client, identity: identity)
       })
   }
 }
@@ -252,7 +255,7 @@ struct NativeCronDetail: View {
           ) {
             Task { _ = await model.mutate(cron, patch: ["archived": cron.archived != true]) }
           }
-          Button("Delete cron", role: .destructive) { deleting = true }
+          Button("Delete cron", role: .destructive) { deleting = true }.foregroundStyle(.red)
         }.disabled(model.busy)
       }
       if canManage {
@@ -441,7 +444,7 @@ struct NativeCronEditor: View {
 
 struct NativeCronCreation: View {
   let client: APIClient
-  let user: String
+  let identity: Identity
   @Environment(\.dismiss) private var dismiss
   @State private var text = ""
   @State private var chat: ChatModel?
@@ -456,7 +459,8 @@ struct NativeCronCreation: View {
         }
         Button("Ask QM to set it up") {
           let model = ChatModel(
-            conversation: .draft(user: user), client: client, user: user, knownSession: false)
+            conversation: .draft(user: identity.user, scopeId: identity.scope), client: client,
+            user: identity.user, knownSession: false)
           model.draft =
             "Set up a cron for me: \(text.trimmingCharacters(in: .whitespacesAndNewlines))\n\nUse your scheduling API, a calendar schedule with timezone for daily, weekly or monthly timing, and a short distinctive title. Confirm what you created."
           model.saveDraft()

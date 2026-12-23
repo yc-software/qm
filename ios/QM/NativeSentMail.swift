@@ -238,7 +238,10 @@ struct NativeSentMailView: View {
           }
         }
       }
-      if let error = model.error { Text(error).foregroundStyle(.red) }
+      if let error = model.error {
+        Text(error).foregroundStyle(.red)
+        Button("Try again") { Task { await model.load() } }.disabled(model.busy)
+      }
       if model.busy && !model.loaded && model.error == nil {
         NativeCollectionLoading(label: "Loading sent mail", symbol: "paperplane")
       }
@@ -247,6 +250,7 @@ struct NativeSentMailView: View {
       }
       if model.messages.isEmpty && model.loaded && model.error == nil {
         ContentUnavailableView("No sent mail", systemImage: "paperplane")
+          .listRowSeparator(.hidden)
       }
     }.navigationTitle("Sent mail").task { await model.load() }.refreshable { await model.load() }
       .modifier(

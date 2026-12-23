@@ -18,13 +18,17 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
   let vault: SessionVault
   private let session: URLSession
   private let redirects = SameOriginRedirects()
+  private(set) var sessionExpired = false
   private var token: String?
   private(set) var generation = UUID()
+  private(set) var audioRefusal: UUID?
   private static let serverTranscriptionDeadline: TimeInterval = 600
 
-  init(baseURL: URL, configuration: URLSessionConfiguration = .ephemeral) {
+  init(
+    baseURL: URL, configuration: URLSessionConfiguration = .ephemeral, account: String? = nil
+  ) {
     self.baseURL = baseURL
-    vault = SessionVault(account: baseURL.absoluteString)
+    vault = SessionVault(account: account ?? baseURL.absoluteString)
     token = vault.read()
     let config = configuration
     config.httpShouldSetCookies = false
@@ -39,12 +43,18 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
   func saveSession(_ value: String) throws {
     try vault.write(value)
     token = value
+    sessionExpired = false
+  }
+
+  func invalidate() {
+    generation = UUID()
+    token = nil
   }
 
   func signOut() {
-    generation = UUID()
-    token = nil
-    vault.delete()
+    let ownsSession = token != nil
+    invalidate()
+    if ownsSession { vault.delete() }
   }
 
   func url(_ path: String, query: [URLQueryItem] = []) -> URL {
@@ -100,10 +110,12 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     return try JSONDecoder().decode(T.self, from: data)
   }
 
-  func sendDetached(_ path: String, query: [URLQueryItem] = [], method: String) {
+  func sendDetached(
+    _ path: String, body: [String: Any]? = nil, query: [URLQueryItem] = [], method: String
+  ) {
     let request: URLRequest
     do {
-      request = try self.request(path, query: query, method: method)
+      request = try self.request(path, body: body, query: query, method: method)
     } catch {
       Log.background.failure("\(method) \(path)", error)
       return
@@ -122,9 +134,15 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     }
   }
 
+  func agreedRecipients(_ use: KeyPath<AudioRecipients, [String]>) -> [URLQueryItem] {
+    let agreed = AIConsent.saved(in: .standard).agreement(in: baseURL)?[keyPath: use] ?? []
+    return [URLQueryItem(name: "recipients", value: agreed.joined(separator: ","))]
+  }
+
   func transcribe(file: URL) async throws -> String {
     let current = generation
-    var request = try request("api/dictation", method: "POST")
+    var request = try request(
+      "api/dictation", query: agreedRecipients(\.dictation), method: "POST")
     request.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
     request.timeoutInterval = Self.serverTranscriptionDeadline
     let (data, response) = try await session.upload(
@@ -132,6 +150,18 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     try check(response, generation: current, data: data)
     struct Transcript: Decodable { let text: String }
     return try JSONDecoder().decode(Transcript.self, from: data).text
+  }
+
+  func checkWorkspace() async throws {
+    var request = try request("auth/desktop/redeem")
+    request.setValue(nil, forHTTPHeaderField: "Cookie")
+    let (_, response) = try await session.data(for: request)
+    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+    if status == 404 || (200..<300).contains(status) {
+      throw QMError.message(
+        "There’s no QM workspace at \(baseURL.host() ?? baseURL.absoluteString). Check the address with whoever set up QM for your team."
+      )
+    }
   }
 
   func redeemSignIn(code: String, verifier: String, state: String) async throws -> String {
@@ -250,13 +280,20 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     }
   }
 
+  nonisolated private static func errorCode(_ data: Data?) -> String? {
+    struct Failure: Decodable { let error: String? }
+    return data.flatMap { try? JSONDecoder().decode(Failure.self, from: $0) }?.error
+  }
+
   nonisolated static func errorMessage(status: Int, data: Data?) -> String {
+    var said: [String] = []
     if let data, data.count <= 65536,
-      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-      let message = (object["message"] ?? object["reason"] ?? object["error"]) as? String,
-      !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     {
-      return message
+      said = ["message", "reason", "error"].compactMap { object[$0] as? String }
+      if let sentence = said.first(where: { $0.split(separator: " ").count > 1 }) {
+        return sentence
+      }
     }
     switch status {
     case 403: return "You don’t have access to this action or feature."
@@ -265,7 +302,9 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
       return "This changed elsewhere. Refresh before trying again."
     case 413: return "This file or request is too large."
     case 429: return "QM is receiving too many requests. Wait a moment and try again."
-    default: return "QM could not complete this request (HTTP \(status)). Please try again."
+    default:
+      return
+        "QM could not complete this request (\(said.first ?? "HTTP \(status)")). Please try again."
     }
   }
 
@@ -279,12 +318,22 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
       throw QMError.message("Invalid server response.")
     }
     if response.statusCode == 401 {
-      if persistSession { signOut() }
+      if persistSession {
+        sessionExpired = hasSession
+        signOut()
+      }
       throw QMError.signedOut
     }
     guard (200..<300).contains(response.statusCode) || statusCodes.contains(response.statusCode)
     else {
       let detail = Self.errorMessage(status: response.statusCode, data: data)
+      let code = Self.errorCode(data)
+      Log.background.error(
+        "\(response.url?.path ?? "", privacy: .private) returned \(response.statusCode, privacy: .public) \(code ?? "", privacy: .public)"
+      )
+      if response.statusCode == 409, code == "recipient_not_agreed" {
+        audioRefusal = UUID()
+      }
       if [400, 403, 404, 413, 415, 422].contains(response.statusCode) {
         throw QMError.rejected(detail)
       }

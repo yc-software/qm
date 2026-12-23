@@ -406,18 +406,48 @@ final class NativeSlackReplyModel {
   static let maximumLength = 4000
   let client: APIClient
   let sessionID: String
+  let people: NativePeopleSearchModel
+  private var picked: [String: String] = [:]
   private(set) var connected = false
   private(set) var linkAvailable = false
   private(set) var user: String?
   private(set) var sending = false
-  var text = ""
+  var text = "" { didSet { lookUpTag() } }
+  var caret = 0 { didSet { lookUpTag() } }
   private(set) var error: String?
   private var checking = false
   init(client: APIClient, sessionID: String) {
     self.client = client
     self.sessionID = sessionID
+    people = NativePeopleSearchModel(client: client)
   }
-  var tooLong: Bool { text.utf16.count > Self.maximumLength }
+  private var tagging: (wire: String, names: [String]) {
+    SlackText.tagging(text, people: picked)
+  }
+  var tagged: [String] { tagging.names }
+  var suggestions: [DirectoryPerson] {
+    let tagged = tagged
+    return people.matches.filter { person in
+      guard let slackID = person.slackId else { return false }
+      return !tagged.contains(person.displayName) || picked[person.displayName] == slackID
+    }
+  }
+  private var tagQuery: Substring? {
+    let end = text.utf16.index(text.startIndex, offsetBy: caret, limitedBy: text.endIndex)
+    guard let query = SlackText.tagQuery(text[..<(end ?? text.endIndex)]) else { return nil }
+    let tag = text[query.startIndex...]
+    return picked.keys.contains { tag.hasPrefix($0) && $0.count > query.count } ? nil : query
+  }
+  private func lookUpTag() { people.query = tagQuery.map(String.init) ?? "" }
+  func pick(_ person: DirectoryPerson) {
+    guard let slackID = person.slackId, let query = tagQuery else { return }
+    picked[person.displayName] = slackID
+    let before = text[..<query.startIndex] + person.displayName + " "
+    let after = text[query.endIndex...]
+    caret = before.utf16.count
+    text = String(before + (after.first == " " ? after.dropFirst() : after))
+  }
+  var tooLong: Bool { tagging.wire.utf16.count > Self.maximumLength }
   var canSend: Bool {
     connected && !sending && !tooLong
       && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -453,7 +483,7 @@ final class NativeSlackReplyModel {
       let result: Status = try await client.fetch(
         "api/composio/slack/reply",
         body: [
-          "sessionId": sessionID, "text": text,
+          "sessionId": sessionID, "text": tagging.wire,
           "clientMessageId": UUID().uuidString.lowercased(),
         ],
         accepting: [400, 403, 409, 502, 503])
@@ -464,6 +494,7 @@ final class NativeSlackReplyModel {
         return false
       }
       text = ""
+      picked = [:]
       return true
     } catch {
       if !Task.isCancelled { self.error = error.localizedDescription }
@@ -475,6 +506,8 @@ final class NativeSlackReplyModel {
 struct NativeSlackReplyBar<Fallback: View>: View {
   @State private var model: NativeSlackReplyModel
   @State private var linking = false
+  @State private var confirmingTags = false
+  @State private var focused = false
   private let isSlackThread: Bool
   @ViewBuilder let fallback: () -> Fallback
   init(
@@ -486,17 +519,55 @@ struct NativeSlackReplyBar<Fallback: View>: View {
     isSlackThread = conversation.isSlackThread
     self.fallback = fallback
   }
+  private func submit() {
+    guard model.canSend else { return }
+    if model.tagged.isEmpty { post() } else { confirmingTags = true }
+  }
+  private func post() {
+    focused = false
+    Task { _ = await model.send() }
+  }
+  @ViewBuilder private var tagSuggestions: some View {
+    let suggestions = model.suggestions
+    if !suggestions.isEmpty {
+      ScrollView(.horizontal) {
+        HStack {
+          ForEach(suggestions) { person in
+            let shared = suggestions.filter { $0.displayName == person.displayName }.count > 1
+            Button {
+              model.pick(person)
+            } label: {
+              Text(shared ? "\(person.displayName) (\(person.principalId))" : person.displayName)
+                .font(.footnote).padding(.horizontal, 12).tapTarget()
+            }
+            .background(QMTheme.surface, in: Capsule())
+            .accessibilityLabel("Tag \(person.displayName), \(person.principalId)")
+          }
+        }
+      }
+      .scrollIndicators(.hidden)
+    } else if let error = model.people.error {
+      Text(error).font(.footnote).foregroundStyle(.red)
+    } else if model.people.completed {
+      Text("No matching people in Slack.").font(.footnote).foregroundStyle(.secondary)
+    }
+  }
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 8) {
+      if model.connected { tagSuggestions }
+      HStack(alignment: .bottom, spacing: 8) {
         if model.connected {
-          TextField("Reply in Slack as \(model.user ?? "yourself")", text: $model.text)
-            .padding(.horizontal, 16).frame(minHeight: 44)
-            .composerChrome()
-            .disabled(model.sending)
-            .onSubmit { Task { _ = await model.send() } }
+          let placeholder = "Reply in Slack as \(model.user ?? "yourself")"
+          ComposerField(
+            text: $model.text, focused: $focused, caret: $model.caret,
+            placeholder: placeholder, onReturn: submit
+          )
+          .composerPlaceholder(placeholder, shows: model.text.isEmpty)
+          .padding(.horizontal, 16).padding(.vertical, 11).frame(minHeight: 44)
+          .composerChrome()
+          .disabled(model.sending)
           Button {
-            Task { _ = await model.send() }
+            submit()
           } label: {
             ComposerSendLabel(enabled: model.canSend)
           }
@@ -508,9 +579,9 @@ struct NativeSlackReplyBar<Fallback: View>: View {
               linking = true
             } label: {
               NativeServiceLabel(title: "Link Slack", service: "slack")
+                .padding(.horizontal, 14).tapTarget()
             }
             .font(.subheadline.weight(.medium))
-            .padding(.horizontal, 14).frame(minHeight: 44)
             .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 12))
           }
           fallback()
@@ -520,6 +591,17 @@ struct NativeSlackReplyBar<Fallback: View>: View {
       if let notice = model.notice { Text(notice).font(.footnote).foregroundStyle(.red) }
     }
     .task { if isSlackThread { await model.refresh() } }
+    .task(id: model.people.query) { await model.people.search() }
+    .confirmationDialog(
+      "Post to Slack as \(model.user ?? "yourself")?", isPresented: $confirmingTags,
+      titleVisibility: .visible
+    ) {
+      Button("Post and tag") { post() }
+    } message: {
+      Text(
+        "Everyone in this Slack conversation can see your message. It tags \(model.tagged.formatted(.list(type: .and)))."
+      )
+    }
     .sheet(
       isPresented: $linking, onDismiss: { Task { await model.refresh() } },
       content: {

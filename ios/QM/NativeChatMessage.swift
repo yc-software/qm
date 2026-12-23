@@ -1,3 +1,4 @@
+import MarkdownUI
 import SwiftUI
 
 struct NativeChatMessageView: View {
@@ -14,6 +15,7 @@ struct NativeChatMessageView: View {
   var slack: NativeSlackRowStyle? = nil
 
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+  @State private var selectingText = false
 
   private var isUser: Bool { message.role == "user" }
 
@@ -45,38 +47,60 @@ struct NativeChatMessageView: View {
     }
   }
 
+  private var said: [String] {
+    message.spoken
+      ? message.text.components(separatedBy: NativeVoiceBridge.utteranceBreak) : [message.text]
+  }
+
   private var messageBody: some View {
     NativeMessageLayout(isUser: isUser, compact: horizontalSizeClass != .regular) {
-      VStack(alignment: .leading, spacing: 8) {
-        if message.steered {
-          Label("Steered the running task", systemImage: "arrow.turn.down.right")
-            .font(.caption).foregroundStyle(.secondary)
+      VStack(alignment: .trailing, spacing: 6) {
+        ForEach(Array(said.enumerated()), id: \.offset) { at, words in
+          VStack(alignment: .leading, spacing: 8) {
+            if at == 0 {
+              if message.steered {
+                Label("Steered the running task", systemImage: "arrow.turn.down.right")
+                  .font(.caption).foregroundStyle(.secondary)
+              }
+              if message.role == "error" {
+                Label("Task failed", systemImage: "exclamationmark.circle")
+                  .font(.subheadline.weight(.medium)).foregroundStyle(.red)
+              } else if showSpeaker {
+                Text(isUser ? message.speaker ?? "Input" : Self.agentName)
+                  .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+              }
+            }
+            written(words)
+            if at == said.count - 1 { attached }
+          }
+          .padding(.horizontal, isUser ? 14 : 0)
+          .padding(.vertical, isUser ? 10 : 0)
+          .background(
+            isUser ? QMTheme.surface.opacity(0.76) : .clear,
+            in: RoundedRectangle(cornerRadius: 18)
+          )
         }
-        if message.role == "error" {
-          Label("Task failed", systemImage: "exclamationmark.circle")
-            .font(.subheadline.weight(.medium)).foregroundStyle(.red)
-        } else if showSpeaker {
-          Text(isUser ? message.speaker ?? "Input" : Self.agentName)
-            .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-        }
-        content
       }
-      .padding(.horizontal, isUser ? 14 : 0)
-      .padding(.vertical, isUser ? 10 : 0)
-      .background(
-        isUser ? QMTheme.surface.opacity(0.76) : .clear,
-        in: RoundedRectangle(cornerRadius: 18)
-      )
     }
     .tint(.brown)
     .contextMenu { if !streaming { messageActions } }
+    .sheet(isPresented: $selectingText) { NativeTextSelectionSheet(text: message.text) }
   }
 
   @ViewBuilder private var content: some View {
-    if !message.text.isEmpty {
-      MessageMarkdown(text: message.text, client: client, files: message.referencedFiles)
+    written(message.text)
+    attached
+  }
+
+  @ViewBuilder private func written(_ words: String) -> some View {
+    if !words.isEmpty {
+      MessageMarkdown(text: words, client: client, files: message.referencedFiles)
+        .markdownSoftBreakMode(isUser ? .lineBreak : .space)
         .lineSpacing(3)
     }
+  }
+
+  @ViewBuilder private var attached: some View {
     if message.deleted || message.edited {
       Label(
         message.deleted ? "Deleted in Slack" : "Edited in Slack",
@@ -161,6 +185,7 @@ struct NativeChatMessageView: View {
       Button("Copy message", systemImage: "doc.on.doc") {
         UIPasteboard.general.string = message.text
       }
+      Button("Select text", systemImage: "character.cursor.ibeam") { selectingText = true }
       ShareLink(item: message.text) { Label("Share message", systemImage: "square.and.arrow.up") }
     }
     if let messageLink {

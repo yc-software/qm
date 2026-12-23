@@ -4,7 +4,8 @@ struct QueuedInput: Decodable, Identifiable, Equatable {
   let runId: String
   let text: String
   let hasAttachments: Bool?
-  var id: String { runId }
+  var steerTs: String? = nil
+  var id: String { steerTs ?? runId }
 }
 
 struct QueuedInputsResponse: Decodable {
@@ -80,9 +81,16 @@ final class QueuedInputsModel {
     refreshError = nil
   }
 
+  func addSteering(_ input: QueuedInput) {
+    activeRunID = input.runId
+    steering.append(input)
+  }
+
   func settleSteering(recorded timestamps: Set<String>) {
     guard !steering.isEmpty else { return }
-    steering.removeAll { timestamps.contains("queued-steer:\(threadRef):\($0.runId)") }
+    steering.removeAll {
+      timestamps.contains($0.steerTs ?? "queued-steer:\(threadRef):\($0.runId)")
+    }
   }
 
   func refresh() async {
@@ -273,7 +281,9 @@ struct QueuedRunsView: View {
 
   private var rows: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Text("Queued").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+      Text(waiting.isEmpty && model.edit == nil ? "Steering" : "Queued").font(
+        .caption.weight(.semibold)
+      ).foregroundStyle(.secondary)
         .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 2)
       ForEach(model.steering) { input in
         row(input) {
@@ -294,8 +304,10 @@ struct QueuedRunsView: View {
     .padding(.bottom, 4)
   }
 
-  private func row(_ input: QueuedInput, @ViewBuilder trailing: () -> some View) -> some View {
-    HStack(spacing: 8) {
+  private func row(_ input: QueuedInput, @ViewBuilder trailing: @escaping () -> some View)
+    -> some View
+  {
+    AdaptiveRow(spacing: 8) {
       VStack(alignment: .leading, spacing: 2) {
         Text(input.text.isEmpty ? "Attachments" : input.text).font(.subheadline).lineLimit(2)
         if input.hasAttachments == true, !input.text.isEmpty {
@@ -303,7 +315,7 @@ struct QueuedRunsView: View {
         }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
-      trailing()
+      HStack(spacing: 8) { trailing() }
     }
     .padding(.leading, 14).padding(.trailing, 6).frame(minHeight: 44)
   }
