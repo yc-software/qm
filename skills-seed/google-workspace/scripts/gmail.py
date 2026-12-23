@@ -19,6 +19,8 @@ Usage:
                                                        # quoting it like Gmail does
   gmail.py update-draft DRAFT_ID --body-file FILE      # keeps recipients/threading/quote
   gmail.py send-draft DRAFT_ID
+  gmail.py export MESSAGE_ID --file FILE   # save the original email
+  gmail.py import FILE                     # copy it into this mailbox, outside the inbox
 
 Body files are plain text. Lines that look hard-wrapped (long lines inside a
 paragraph) are rejoined into flowing prose; short lines (sign-offs, lists) keep
@@ -405,6 +407,11 @@ def main() -> None:
     u.add_argument("--body-file", required=True)
     sd = sub.add_parser("send-draft")
     sd.add_argument("draft_id")
+    ex = sub.add_parser("export")
+    ex.add_argument("id")
+    ex.add_argument("--file", required=True)
+    im = sub.add_parser("import")
+    im.add_argument("file")
     a = p.parse_args()
     ACCOUNT = a.account
 
@@ -493,6 +500,14 @@ def main() -> None:
         print(json.dumps(call("PUT", f"drafts/{a.draft_id}", {"message": message})))
     elif a.cmd == "send-draft":
         print(json.dumps(call("POST", "drafts/send", {"id": a.draft_id})))
+    elif a.cmd == "export":
+        raw = call("GET", f"messages/{a.id}", query={"format": "raw"})["raw"]
+        with open(a.file, "wb") as f:
+            f.write(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
+    elif a.cmd == "import":
+        with open(a.file, "rb") as f:
+            raw = base64.urlsafe_b64encode(f.read()).decode()
+        print(json.dumps(call("POST", "messages", {"raw": raw}, {"internalDateSource": "dateHeader"})))
 
 
 if __name__ == "__main__":
