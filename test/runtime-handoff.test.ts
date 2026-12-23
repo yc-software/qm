@@ -2,7 +2,6 @@ import { swarmFixture } from "./support/swarm-fixture.ts";
 import { withResolvedRuntime, resolveRuntimeChoice } from "../src/agent/runtime-choice.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { ModelBilling } from "../src/model/model-route.ts";
 import { randomUUID } from "node:crypto";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { estimateHistoryTokens } from "../src/agent/context-compaction.ts";
@@ -509,25 +508,20 @@ test("the agent is told when the inference source changes between turns, and onl
     },
   };
   const choice = { modelId: "gpt-6-astra" };
-  let paid: { source: string; billing: ModelBilling } = { source: "Shared gateway", billing: "model_gateway" };
+  let source = "Shared gateway";
   const router = withResolvedRuntime(
     adapter,
     () => choice,
     async () => choice,
-    async () => paid,
+    async () => ({ source }),
   );
   const built = buildOrchestrator(router);
-  for (const [source, billing] of [
-    ["Shared gateway", "model_gateway"],
-    ["Acme Labs", "model_gateway"],
-    ["Company OpenAI key", "org_key"],
-    ["Company OpenAI key", "org_key"],
-  ] as const) {
-    paid = { source, billing };
+  for (const next of ["Shared gateway", "Shared gateway", "Company OpenAI key", "Company OpenAI key"]) {
+    source = next;
     assert.equal((await built.orch.handleTurn(turn("source"))).status, "ok");
   }
   assert.deepEqual(
-    environments.map((text) => /was "Acme Labs", now "Company OpenAI key"/.test(text ?? "")),
+    environments.map((text) => /was "Shared gateway", now "Company OpenAI key"/.test(text ?? "")),
     [false, false, true, false],
   );
 });

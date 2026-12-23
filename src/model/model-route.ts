@@ -105,7 +105,7 @@ export interface ModelRoutes {
   utilityModelId(override?: string): string;
   servedId(id: string, personalKeys?: ProviderKeys): string;
   route(modelId: string, personalKeys?: ProviderKeys): Promise<ModelRoute>;
-  companySources(modelIds: readonly string[]): Promise<Record<string, string>>;
+  companyPayers(modelIds: readonly string[]): Promise<Record<string, Pick<ModelRoute, "billing" | "source">>>;
   companyGateway(): Promise<ModelGatewayTransportConfig | undefined>;
   servable(route: ModelRoute): ModelRoute | undefined;
   session(session: { runtime?: { modelId?: string }; providerKeys?: ProviderKeys }): Promise<ModelRoute>;
@@ -198,9 +198,14 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
     utilityModelId,
     servedId,
     route: (modelId, personalKeys) => route(modelId, personalKeys),
-    async companySources(modelIds) {
+    async companyPayers(modelIds) {
       const access = await companyAccess();
-      return Object.fromEntries(modelIds.map((id) => [id, routeWith(id, access).source]));
+      return Object.fromEntries(
+        modelIds.map((id) => {
+          const { billing, source } = routeWith(id, access);
+          return [id, { billing, source }];
+        }),
+      );
     },
     companyGateway,
     servable,

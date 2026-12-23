@@ -38,7 +38,7 @@ export type RuntimeDeps = Partial<
     AppDeps,
     "config" | "providerKeys" | "modelCredentials" | "modelCredentialFetch" | "refreshModels" | "userModelCredentials"
   >
-> & { baseModelDefault?: string; modelRoutes?: Pick<ModelRoutes, "companySources"> };
+> & { baseModelDefault?: string; modelRoutes?: Pick<ModelRoutes, "companyPayers"> };
 
 export function runtimeFallback(ctx: { deps: RuntimeDeps }): RuntimeChoice {
   const gatewayIds = gatewayModelCatalog(true).map((model) => model.id);
@@ -193,12 +193,9 @@ export async function runtimeConfigBody(
   const billing = (id: string) =>
     modelBilling(!!managedKeys.modelIds?.has(companyModelId(id, managedKeys)), !!authorizeChoice);
   const catalog = Object.entries(modelCatalogFor(new Set(models)));
-  const sources = authorizeChoice ? undefined : await ctx.deps.modelRoutes?.companySources(catalog.map(([id]) => id));
+  const payers = authorizeChoice ? undefined : await ctx.deps.modelRoutes?.companyPayers(catalog.map(([id]) => id));
   const modelCatalog = Object.fromEntries(
-    catalog.map(([id, meta]) => [
-      id,
-      { ...meta, billing: billing(id), ...(sources?.[id] ? { source: sources[id] } : {}) },
-    ]),
+    catalog.map(([id, meta]) => [id, { ...meta, ...(payers?.[id] ?? { billing: billing(id) }) }]),
   );
   return {
     scopeId: scope,

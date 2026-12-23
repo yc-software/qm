@@ -162,20 +162,16 @@ export async function resolveRuntimeChoice(
   return { ...normalizeRuntimeChoice({ ...inherited, ...requested }), ...settingSnapshot };
 }
 
-function sourceChangeNote(
-  previous: Pick<TurnRuntime, "source" | "billing"> | undefined,
-  current: Pick<ModelRoute, "source" | "billing"> | undefined,
-): string {
-  if (!previous?.source || !current || previous.source === current.source) return "";
-  if (previous.billing === "model_gateway" && current.billing === "model_gateway") return "";
-  return `<environment>\nInference source changed since the last turn here: was "${previous.source}", now "${current.source}". This is who pays for the model. In a one-to-one conversation, mention it in a few words in your reply. With several people here it can change with whoever asked, so say it only if someone asks. The runtime tool's get lists each model's source.\n</environment>`;
+function sourceChangeNote(previous: string | undefined, current: string | undefined): string {
+  if (!previous || !current || previous === current) return "";
+  return `<environment>\nInference source changed since the last turn here: was "${previous}", now "${current}". This is who pays for the model. In a one-to-one conversation, mention it in a few words in your reply. With several people here it can change with whoever asked, so say it only if someone asks. The runtime tool's get lists each model's source.\n</environment>`;
 }
 
 export function withResolvedRuntime(
   agent: Agent,
   resolve: (input: AgentTurnInput, routedBy: (ruleId: string) => void) => ResolvedRuntime | Promise<ResolvedRuntime>,
   resolveSession: (route: SessionRoute) => Promise<RuntimeChoice>,
-  sourceOf?: (route: SessionRoute) => Promise<Pick<ModelRoute, "source" | "billing">>,
+  sourceOf?: (route: SessionRoute) => Promise<Pick<ModelRoute, "source">>,
 ): Agent {
   const resolved = <I extends SessionRoute, R>(call: ((input: I) => Promise<R>) | undefined) =>
     call && (async (input: I) => call({ ...input, runtime: await resolveSession(input) }));
@@ -191,14 +187,16 @@ export function withResolvedRuntime(
         routedBy = ruleId;
       });
       const label = safeModelMetadata(choice.modelId)?.label;
-      const paid = await sourceOf?.({ ...input, runtime: choice });
-      const environment = [input.environment, sourceChangeNote(input.session.runtime, paid)].filter(Boolean).join("\n");
+      const source = (await sourceOf?.({ ...input, runtime: choice }))?.source;
+      const environment = [input.environment, sourceChangeNote(input.session.runtime?.source, source)]
+        .filter(Boolean)
+        .join("\n");
       input.onRuntime?.({
         modelId: choice.modelId,
         ...(label ? { label } : {}),
         ...(routedBy ? { change: { rule: routedBy } } : {}),
         ...(settingModelId ? { settingModelId } : {}),
-        ...(paid ? { source: paid.source, billing: paid.billing } : {}),
+        ...(source ? { source } : {}),
       });
       const judge = agent.judge;
       return agent.runTurn({

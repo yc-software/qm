@@ -48,7 +48,9 @@ test("each route names the gateway, key or subscription that pays for it", () =>
     assert.equal(await source(["openai"]), "Company OpenAI key");
     assert.equal(await source([], { anthropic: "mine" }), "Personal Anthropic key");
     assert.equal(await source([], { anthropic: "sk-ant-oat01-mine" }), "Personal Claude subscription");
-    assert.deepEqual(await routes(["anthropic"]).companySources([claude]), { [claude]: "Company Anthropic key" });
+    assert.deepEqual(await routes(["anthropic"]).companyPayers([claude]), {
+      [claude]: { billing: "org_key", source: "Company Anthropic key" },
+    });
   }));
 
 test("saving a key for another provider moves the defaults that ran on the gateway", async () => {
