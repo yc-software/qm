@@ -10,7 +10,7 @@ import type { AskReviewer } from "./service.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { chatBefore, followUps, followUpTimeline, type ChatSignals } from "./merge-chat.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { hasCandidates, type MergeQuestionStore } from "./merge-questions.ts";
+import type { MergeQuestionStore } from "./merge-questions.ts";
 import { delegatedAuthorization } from "../sessions/session-syscalls.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
@@ -189,19 +189,21 @@ export async function chatMergeConsent(
   const started = Date.now();
   const hours = (at: number) => Math.floor((started - at) / 3_600_000);
 
-  const multiple = hasCandidates(recorded);
+  const { preparation } = recorded;
   const age = hours(replied.createdAt);
-  const revisions = multiple ? "" : ` at ${recorded.sha}. Current reviewed head: ${target.sha}`;
+  const questionInfo = preparation
+    ? `Question: ${hours(preparation.at)} hours ago.`
+    : `Question: ${hours(recorded.at)} hours ago at ${recorded.sha}. Current reviewed head: ${describeMerge(target)}.`;
   const context = {
     scope: (resolve: () => Promise<Record<string, unknown>>) => {
-      if (matched && !multiple) return resolve();
-      const prior = matched ? recorded.key : chat.questionRunId;
+      if (matched && !preparation) return resolve();
+      const prior = preparation?.key ?? chat.questionRunId;
       return deps.questions.scope(tenant, replied, prior, chat.text, reply, age, resolve);
     },
     age,
     question: direct
       ? null
-      : `Question: ${hours(recorded.at)} hours ago${revisions}.` +
+      : questionInfo +
         (recorded.disclosure
           ? `\n<required_disclosure>${untrustedText(recorded.disclosure)}</required_disclosure>`
           : ""),

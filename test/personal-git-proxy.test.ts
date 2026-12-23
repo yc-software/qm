@@ -517,6 +517,9 @@ test("a submission claim checks the transcript, queue, lease and question in the
     assert.equal(await questions.record(testTenant, { ...first, number: 2, ...other }, !!other), false);
     assert.equal(typeof (await questions.matches(testTenant, first, Date.now())), "string");
   }
+  const prepared = { ...q, key: `chat-pr-question:${randomUUID()}` };
+  const candidates = [prepared, { ...prepared, number: 2, sha: "c".repeat(40) }];
+  assert.deepEqual(await Promise.all(candidates.map((c) => questions.record(testTenant, c, true))), [true, true]);
   assert.ok(await questions.record(testTenant, q));
   const { run } = await runs.enqueue({
     sessionId: threadRef,
@@ -543,6 +546,18 @@ test("a submission claim checks the transcript, queue, lease and question in the
   const fresh = await read();
   assert.equal(await claim(fresh, { ...live, leaseToken: "superseded" }), "expired");
   assert.deepEqual((await Promise.all([claim(fresh), claim(fresh)])).sort(), ["claimed", "used"]);
+  const receipts = await Promise.all(
+    candidates.map(async (candidate) => {
+      const r = await questions.matches(testTenant, candidate, run.createdAt);
+      assert.ok(r && typeof r !== "string");
+      assert.equal(r.sha, candidate.sha);
+      return r;
+    }),
+  );
+  const submit = (r: (typeof receipts)[number]) => questions.claim(testTenant, r, live, run, fresh, last);
+  assert.deepEqual((await Promise.all(receipts.map(submit))).sort(), ["claimed", "used"]);
+  assert.equal(await questions.record(testTenant, { ...prepared, disclosure: "new terms" }), false);
+  assert.equal(await submit(receipts[1]!), "expired");
   await append(randomUUID(), "wait");
   assert.equal(await claim(fresh), "changed");
   await questions.record(testTenant, { ...q, number: 2 });
@@ -1104,11 +1119,14 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   assert.equal(writes.length, 3);
   await testPgPool()
     .forTenant(testTenant)
-    .q(`UPDATE idempotency SET json = jsonb_set(json, '{at}', to_jsonb($3::bigint)) WHERE tenant_id = $1 AND id = $2`, [
-      testTenant.id,
-      "chat-pr-question:question",
-      Date.now() - 30 * 3600_000,
-    ]);
+    .q(
+      `UPDATE idempotency SET json = jsonb_set(json, '{at}', to_jsonb($3::bigint)) WHERE tenant_id = $1 AND id = ANY($2)`,
+      [
+        testTenant.id,
+        ["chat-pr-question:question", "chat-pr-question:question:acme/repo#1"],
+        Date.now() - 30 * 3600_000,
+      ],
+    );
   replyAge = 25 * 3600_000;
   request.text = "actually wait";
   assert.equal((await run(input, continuation, "withdrawn-reply")).status, 403);
@@ -1162,22 +1180,22 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   later = [{ ...steer, seq: 11, text: pending, body: { ...steer.body, ts: "first" } }, steer];
   const beforeWithdrawal = judged.length;
   assert.equal((await run()).status, 403);
-  assert.equal(judged.length, beforeWithdrawal + 2);
+  assert.equal(judged.length, beforeWithdrawal + 1);
   assert.match(judged.at(-1)!, /<reply>\nship it\n<\/reply>\n<pending>\n.*actually wait/);
   later = [steer];
   assert.equal((await run()).status, 403);
   later.push({ ...steer, seq: 13, text: pending, body: { ...steer.body, ts: "first" } });
   pending = "";
   assert.equal((await run()).status, 403);
-  assert.equal(judged.length, beforeWithdrawal + 2);
+  assert.equal(judged.length, beforeWithdrawal + 1);
   later = [steer, { ...steer, seq: 13, text: "ship it", body: { speakerId: actorId, ts: "transferred" } }];
   assert.equal((await run()).status, 403);
-  assert.equal(judged.length, beforeWithdrawal + 2);
+  assert.equal(judged.length, beforeWithdrawal + 1);
   for (const ts of ["tied", "z-late"]) {
     const before: number = judged.length;
     later = [steer, { ...steer, seq: 13, text: "ship it", body: { speakerId: actorId, ts } }];
     assert.equal((await run()).status, 403);
-    assert.equal(judged.length, before + 2);
+    assert.equal(judged.length, before + 1);
     assert.match(judged.at(-1)!, /<pending>\n.*ship it.*actually wait/);
   }
   later = [{ ...steer, text: "yes", body: { speakerId: actorId, ts: "synthetic" } }];
@@ -1258,11 +1276,11 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   edited = false;
   withdrawOnRead = 2;
   assert.equal((await run(input, continuation, "late-queue")).status, 403);
-  assert.equal(await built.idempotency.committed("chat-merge:late-queue:acme/repo#1"), false);
+  assert.equal(await built.idempotency.committed("chat-merge:late-queue"), false);
   queued = "";
   steerOnRefresh = 2;
   assert.equal((await run(input, continuation, "old-reply")).status, 403);
-  assert.equal(await built.idempotency.committed("chat-merge:old-reply:acme/repo#1"), false);
+  assert.equal(await built.idempotency.committed("chat-merge:old-reply"), false);
   assert.equal(writes.length, 5);
   pending = "";
   instruction = "yes, go ahead";
