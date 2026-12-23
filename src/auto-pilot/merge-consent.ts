@@ -3,7 +3,7 @@ import { swallow } from "../util/errors.ts";
 import { isDeepStrictEqual } from "node:util";
 import type { ChangesAt, MergeTarget, ReviewedTarget } from "./merge-gate.ts";
 import { liveBrokerRun, brokerChatRun, originalChatReply } from "./broker-chat-run.ts";
-import { requestEvidence, pullRef, requestedPulls, reassessAfterHours } from "./merge-context.ts";
+import { proposedPull, requestEvidence, pullRef, requestedPulls, reassessAfterHours } from "./merge-context.ts";
 import { compareRevisions } from "./revision-evidence.ts";
 import { endingJson } from "./review.ts";
 import type { AskReviewer } from "./service.ts";
@@ -39,7 +39,7 @@ async function judgeMergeConsent(
 ): Promise<{ consent: boolean | "ask"; reason: string }> {
   const direct = !pending && !context.question;
   const prompt = [
-    ...(pending ? [`<merge>${describeMerge(target)}</merge>`] : []),
+    ...(direct ? [] : [`<merge>${describeMerge(target)}</merge>`]),
     ...(pending
       ? []
       : [
@@ -62,12 +62,8 @@ async function judgeMergeConsent(
     try {
       const { consent, requests } = endingJson(judged.answer, "consent");
       if (consent !== true && consent !== false && consent !== "ask") throw new Error("invalid consent decision");
-      if (!pending && consent === true) {
-        const targets = requestedPulls(requests);
-        if (!targets?.size) throw new Error("missing or invalid requested PR set");
-        if (!direct && targets.size !== 1)
-          return { consent: false, reason: "the visible question did not uniquely identify one PR" };
-      }
+      if (direct && consent === true && !requestedPulls(requests)?.size)
+        throw new Error("missing or invalid requested PR set");
       if (consent === false || (pending && consent !== true))
         return {
           consent: false,
@@ -76,14 +72,14 @@ async function judgeMergeConsent(
             : "the person did not authorize this merge",
         };
       if (consent === "ask") return { consent, reason: "the requested merge or its scope needs clarification" };
-      return { consent, requests };
+      return { consent, requests: direct ? requests : undefined };
     } catch (err) {
       swallow(`auto-pilot: malformed merge decision from ${judged.model}`, err);
       return { consent: false, reason: "QM could not read a merge decision from the response" };
     }
   };
-  const { consent, reason, requests } = pending ? await resolve() : await context.scope(resolve);
-  if (!pending && consent === true && !requestedPulls(requests)?.has(pullRef(target).toLowerCase()))
+  const { consent, reason, requests } = direct ? await context.scope(resolve) : await resolve();
+  if (direct && consent === true && !requestedPulls(requests)?.has(pullRef(target).toLowerCase()))
     return {
       consent: false,
       reason: Array.isArray(requests)
@@ -119,7 +115,7 @@ export async function chatMergeConsent(
       pullRequest: describeMerge(target),
       reason,
       message: recorded
-        ? `Explain any change or uncertainty in the reason and ask whether to merge ${pullRef(target)} including routine fixes once reviewed and green. Include its full PR reference or GitHub link. End the turn. On reply, recheck the gates and PUT the latest reviewed head.`
+        ? `Explain any change or uncertainty in the reason and end with a separate paragraph asking whether to merge [${pullRef(target)}](https://github.com/${target.owner}/${target.repo}/pull/${target.number}) including routine fixes once reviewed and green. Use this exact link and label, with no other PR links in that paragraph. End the turn. On reply, recheck the gates and PUT the latest reviewed head.`
         : `Leave the PR open: ${reason}.`,
     },
   });
@@ -183,27 +179,27 @@ export async function chatMergeConsent(
       );
   if (typeof direct === "string") return askAgain(direct, source);
   const recorded = matched ?? direct!.recorded;
+  if (recorded.preparation) {
+    const post = chat.posts.at(-1);
+    if (!post || !(recorded.at <= post.createdAt && post.createdAt <= replied.createdAt))
+      return askAgain("the merge question was not posted after preparation and before the reply", source);
+    const proposed = proposedPull(post.text);
+    if (!proposed) return askAgain("the final question needs one GitHub PR link labeled owner/repo#number", source);
+    if (proposed !== pullRef(target).toLowerCase()) return refuse("the question proposed a different PR");
+  }
   const initial = await followUps(tenant, deps, chat, run, replied);
   if ("why" in initial) return refuse(initial.why);
   const reply = initial.evidence[0]!.text;
   const started = Date.now();
   const hours = (at: number) => Math.floor((started - at) / 3_600_000);
 
-  const { preparation } = recorded;
-  const age = hours(replied.createdAt);
-  const questionInfo = preparation
-    ? `Question: ${hours(preparation.at)} hours ago.`
-    : `Question: ${hours(recorded.at)} hours ago at ${recorded.sha}. Current reviewed head: ${describeMerge(target)}.`;
   const context = {
-    scope: (resolve: () => Promise<Record<string, unknown>>) => {
-      if (matched && !preparation) return resolve();
-      const prior = preparation?.key ?? chat.questionRunId;
-      return deps.questions.scope(tenant, replied, prior, chat.text, reply, age, resolve);
-    },
-    age,
+    scope: (resolve: () => Promise<Record<string, unknown>>) =>
+      deps.questions.scope(tenant, replied, chat.questionRunId, chat.text, reply, hours(replied.createdAt), resolve),
+    age: hours(replied.createdAt),
     question: direct
       ? null
-      : questionInfo +
+      : `Question: ${hours(recorded.at)} hours ago at ${recorded.sha}.` +
         (recorded.disclosure
           ? `\n<required_disclosure>${untrustedText(recorded.disclosure)}</required_disclosure>`
           : ""),

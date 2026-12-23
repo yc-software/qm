@@ -667,8 +667,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   const worker = "agent:main:subagent:worker";
   let readOnly = false;
   let questionRun = "question";
-  let identified = ["acme/repo#1"];
-  let proposal = "Merge it?";
+  const link = (n: number) => `[acme/repo#${n}](https://github.com/acme/repo/pull/${n})`;
+  let proposal = `Merge ${link(1)}?`;
   let beforeStatus = false;
   let capabilityReply = "";
   let pending = "";
@@ -881,7 +881,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           model: "m",
         };
       }
-      if (prompt.includes("Direct request.") && !prompt.includes("<revisions>"))
+      if (!prompt.includes("<merge>") && !prompt.includes("<revisions>"))
         return { answer: JSON.stringify({ consent: "ask", reason: "no clear request" }), model: "m" };
       if (changeTimestamp) replyTime--;
       if (editDuringJudgment) edited = true;
@@ -911,10 +911,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
       if (prompt.includes("only that revision"))
         return { answer: JSON.stringify({ consent: "ask", reason: "revision changed" }), model: "m" };
       const consent = /<reply>\n(ship it|yes)/.test(prompt) && !prompt.includes("wait");
-      return {
-        answer: JSON.stringify({ consent, requests: identified, reason: consent ? "agreed" : "no approval" }),
-        model: "m",
-      };
+      return { answer: JSON.stringify({ consent, reason: consent ? "agreed" : "no approval" }), model: "m" };
     },
     autoPilotReviews: {
       get: async () => ({
@@ -985,21 +982,18 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     const ask = await run({ ...prepare, url }, stack);
     assert.equal((ask.response as { error: string }).error, "merge_consent_required");
   }
-  proposal = "Merge acme/repo#1 and acme/repo#2?";
-  identified = ["acme/repo#1", "acme/repo#2"];
+  for (proposal of [`Merge ${link(1)} and ${link(2)}?`, `Merge ${link(2).replace("#2", "#1")}?`, "Merge it?"]) {
+    assert.equal((await run()).status, 403);
+    assert.equal((await run(second)).status, 403);
+    turn++;
+  }
+  proposal = `${link(1)} is pending.\n\nMerge ${link(2)}?`;
   assert.equal((await run()).status, 403);
-  assert.equal((await run(second)).status, 403);
-  turn++;
-  proposal = "Merge acme/repo#2?";
-  identified = ["acme/repo#2"];
-  const calls = judged.length;
-  assert.equal((await run()).status, 403);
+  assert.equal(judged.length, 0);
   assert.equal((await run(second)).status, 200);
   assert.deepEqual(writes.pop(), { url: second.url, body: second.body });
   assert.equal((await run(second)).status, 409);
-  assert.equal(judged.length, calls + 1);
-  identified = ["acme/repo#1"];
-  proposal = "Merge it?";
+  proposal = `Merge ${link(1)}?`;
   questionRun = question.runId;
   turn++;
   request.text = "do not merge";
@@ -1007,7 +1001,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   assert.equal(held.status, 403);
   assert.equal((held.response as { error: string }).error, "auto_pilot_merge_held");
   assert.equal((held.response as { pullRequest: string }).pullRequest, `acme/repo#1 at ${sha}`);
-  assert.ok(judged.at(-1)!.includes(`<chat_before>\nQM: acme/repo#1 is green.\n\nQM: Merge it?\n</chat_before>`));
+  assert.ok(judged.at(-1)!.includes(`<chat_before>\nQM: acme/repo#1 is green.\n\nQM: ${proposal}\n</chat_before>`));
   request.text = "ship it";
   assert.equal((await run(input, unspoken)).status, 403);
   const priorJudgments = judged.length;
@@ -1187,22 +1181,22 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   later = [{ ...steer, seq: 11, text: pending, body: { ...steer.body, ts: "first" } }, steer];
   const beforeWithdrawal = judged.length;
   assert.equal((await run()).status, 403);
-  assert.equal(judged.length, beforeWithdrawal + 1);
+  assert.equal(judged.length, beforeWithdrawal + 2);
   assert.match(judged.at(-1)!, /<reply>\nship it\n<\/reply>\n<pending>\n.*actually wait/);
   later = [steer];
   assert.equal((await run()).status, 403);
   later.push({ ...steer, seq: 13, text: pending, body: { ...steer.body, ts: "first" } });
   pending = "";
   assert.equal((await run()).status, 403);
-  assert.equal(judged.length, beforeWithdrawal + 1);
+  assert.equal(judged.length, beforeWithdrawal + 2);
   later = [steer, { ...steer, seq: 13, text: "ship it", body: { speakerId: actorId, ts: "transferred" } }];
   assert.equal((await run()).status, 403);
-  assert.equal(judged.length, beforeWithdrawal + 1);
+  assert.equal(judged.length, beforeWithdrawal + 2);
   for (const ts of ["tied", "z-late"]) {
     const before: number = judged.length;
     later = [steer, { ...steer, seq: 13, text: "ship it", body: { speakerId: actorId, ts } }];
     assert.equal((await run()).status, 403);
-    assert.equal(judged.length, before + 1);
+    assert.equal(judged.length, before + 2);
     assert.match(judged.at(-1)!, /<pending>\n.*ship it.*actually wait/);
   }
   later = [{ ...steer, text: "yes", body: { speakerId: actorId, ts: "synthetic" } }];
