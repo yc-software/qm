@@ -226,15 +226,11 @@ struct WelcomeView: View {
                   Text(model.client == nil ? "Choose workspace" : "Change workspace")
                     .font(.headline)
                   if let url = model.client?.baseURL {
-                    Text(
-                      url.host().map { host in
-                        url.port.map { "\(host):\($0)" } ?? host
-                      } ?? url.absoluteString
-                    )
-                    .font(.footnote)
-                    .foregroundStyle(QMTheme.navy.opacity(0.7))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    Text(AppModel.workspaceLabel(url))
+                      .font(.footnote)
+                      .foregroundStyle(QMTheme.navy.opacity(0.7))
+                      .lineLimit(1)
+                      .truncationMode(.middle)
                   }
                 }
                 Spacer(minLength: 8)
