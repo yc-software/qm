@@ -66,7 +66,7 @@ The temporary recording is deleted once it has been transcribed, or when you can
 
 Conversation history is loaded from your workspace when you open it and is not saved by the app. iOS itself keeps a snapshot of the app's last screen for the app switcher, and text you copy goes to the system clipboard.
 
-Signing out deletes that workspace's session token and the drafts for that account from the device. Changing workspace keeps both, so switching back needs no new sign-in. If your session had already expired, or you sign out of a workspace from the workspace list while it cannot be reached, the drafts stay until you sign in to that workspace and sign out again, or delete the app. Signing out removes the token from the device; it does not end the session on the workspace. iOS can retain the keychain entry of a deleted app, so sign out of each workspace before deleting the app.
+Signing out deletes that workspace's session token and the drafts for that account from the device. Changing workspace keeps both, so switching back needs no new sign-in. If the session of the workspace on screen had already expired when you sign out, its drafts stay until you sign in to that workspace and sign out again, or delete the app. Signing out removes the token from the device; it does not end the session on the workspace. iOS can retain the keychain entry of a deleted app, so sign out of each workspace before deleting the app.
 
 ## Permissions
 

@@ -133,18 +133,16 @@ final class AppModel {
     Set(SessionVault.accounts().compactMap(Self.workspaceURL))
   }
 
-  func signOut(of workspace: URL) async {
+  func signOut(of workspace: URL) {
     guard workspace != client?.baseURL else {
       signOut()
       return
     }
     let other = APIClient(baseURL: workspace, configuration: configuration)
     unregisterPushDevice(from: other)
-    other.vault.delete()
-    do {
-      let user: Identity = try await other.fetch("me")
-      DraftStore.removeAccount(workspace.absoluteString + user.user)
-    } catch { Log.drafts.failure("Clearing drafts for a signed-out workspace", error) }
+    if let user = other.vault.user() {
+      DraftStore.removeAccount(workspace.absoluteString + user)
+    }
     other.signOut()
   }
 
@@ -255,6 +253,7 @@ final class AppModel {
       let account = client.baseURL.absoluteString + user.user
       if cleanedAccount != account {
         try DraftStore.pruneAttachments(account)
+        client.vault.setUser(user.user)
         cleanedAccount = account
       }
       guard self.client === client, current == client.generation, loadRevision == revision else {

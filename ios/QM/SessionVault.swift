@@ -58,5 +58,24 @@ struct SessionVault {
     }
   }
 
+  func user() -> String? {
+    var request = query
+    request[kSecReturnAttributes as String] = true
+    request[kSecMatchLimit as String] = kSecMatchLimitOne
+    var result: CFTypeRef?
+    guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess,
+      let data = (result as? [String: Any])?[kSecAttrGeneric as String] as? Data
+    else { return nil }
+    return String(data: data, encoding: .utf8)
+  }
+
+  func setUser(_ user: String) {
+    let status = SecItemUpdate(
+      query as CFDictionary, [kSecAttrGeneric as String: Data(user.utf8)] as CFDictionary)
+    if status != errSecSuccess {
+      Log.background.error("Recording the session's user failed: \(status, privacy: .public)")
+    }
+  }
+
   func delete() { SecItemDelete(query as CFDictionary) }
 }

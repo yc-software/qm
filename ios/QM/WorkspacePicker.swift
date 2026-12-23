@@ -133,10 +133,8 @@ struct WorkspacePicker: View {
         titleVisibility: .visible, presenting: signingOut
       ) { workspace in
         Button("Sign out", role: .destructive) {
-          Task {
-            await model.signOut(of: workspace)
-            signedIn = model.signedInWorkspaces()
-          }
+          model.signOut(of: workspace)
+          signedIn = model.signedInWorkspaces()
         }
       } message: { _ in
         Text("Signing out clears unsent drafts for this account on this device.")

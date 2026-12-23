@@ -56,6 +56,7 @@ final class WorkspacePickerTests: XCTestCase {
     addTeardownBlock { @MainActor in first.signOut() }
     let draft = DraftStore(account: first.baseURL.absoluteString + "test", thread: "web:test:a")
     try draft.write(.init(text: "Unsent in the first workspace"))
+    await model.load()
     model.pushToken = "device"
     try model.selectWorkspace("https://\(UUID().uuidString.lowercased()).example")
     let second = try XCTUnwrap(model.client)
@@ -64,7 +65,7 @@ final class WorkspacePickerTests: XCTestCase {
     try await eventually { ForegroundSyncProtocol.counts.withLock { $0[push.absoluteString] } == 1 }
     XCTAssertTrue(model.signedInWorkspaces().isSuperset(of: [first.baseURL, second.baseURL]))
 
-    await model.signOut(of: first.baseURL)
+    model.signOut(of: first.baseURL)
 
     try await eventually { ForegroundSyncProtocol.counts.withLock { $0[push.absoluteString] } == 2 }
     XCTAssertEqual(
