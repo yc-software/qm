@@ -7,6 +7,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { gmailInboxProbe } from "../src/connectors/gmail-api.ts";
 
 const SCRIPT = join(process.cwd(), "skills-seed", "google-workspace", "scripts", "gmail.py");
 
@@ -207,7 +208,7 @@ test("app-connection calls reuse the account the proxy resolved on the first cal
     calls.map((c: { accountId?: string }) => c.accountId),
     [undefined, "ca_resolved1", undefined, "ca_resolved1"],
   );
-  assert.equal(new URL(calls[2].url).searchParams.get("fields"), "resultSizeEstimate");
+  assert.equal(calls[2].url, `https://gmail.googleapis.com/gmail/v1/users/me/${gmailInboxProbe}`);
 });
 
 const ids = Array.from({ length: 45 }, (_, i) => `m${i}`);
