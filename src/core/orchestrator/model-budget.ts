@@ -7,8 +7,11 @@ import { appAccount, viaApp, type Conversation, type Principal, type WornPersona
 import { adminProvidersUrl, personalSettingsUrl } from "../../util/admin-links.ts";
 import { swallow, swallowAs } from "../../util/errors.ts";
 import { isModelProvider, MODEL_PROVIDER_NAMES } from "../../model/provider-endpoints.ts";
-import { CODEX_SUBSCRIPTION_PROVIDER } from "../../model/pi-models.ts";
+import { credentialProvider } from "../../model/pi-models.ts";
+import type { OwnProviders } from "../../model/model-route.ts";
+import type { Surface } from "../../surfaces/contract.ts";
 import {
+  isModelBudget,
   modelBudgetMessage,
   ProviderTurnError,
   type HostChat,
@@ -22,6 +25,8 @@ const OWN_KEY_REASONS: Partial<Record<ProviderErrorCode, string>> = {
   auth: "was rejected as invalid or revoked",
   rate_limit: "is being rate limited",
 };
+
+type ReplySurface = Pick<Surface, "label" | "capabilities">;
 
 const SHARED_ACCOUNT_FAILURES = new Set<ProviderErrorCode>(["auth", "account"]);
 
@@ -45,20 +50,25 @@ function ownKeyFailureMessage(
   return `${what} ${provider} said: ${failure.message}\n${fix}${where}${help}`;
 }
 
-export async function sharedCredentialFailure(
-  deps: Pick<OrchestratorDeps, "ownModelProviders">,
+function budgetFailure(
   err: unknown,
-): Promise<OwnKeyFailure | undefined> {
-  if (!(err instanceof ProviderTurnError) || !SHARED_ACCOUNT_FAILURES.has(err.code) || !err.provider) return undefined;
-  const provider = err.provider === CODEX_SUBSCRIPTION_PROVIDER ? "openai" : err.provider;
-  const sharedBy =
-    err.sharedBy ??
-    (
-      await deps
-        .ownModelProviders?.()
-        .catch(swallowAs("orchestrator: own model providers for shared-account failure", undefined))
-    )?.get(provider)?.sharedBy;
-  return sharedBy ? { provider, code: err.code, message: err.message, sharedBy } : undefined;
+  companyAccount: boolean,
+  own: OwnProviders | undefined,
+): { ownKeyFailure?: OwnKeyFailure } | undefined {
+  if (isModelBudget(err)) {
+    const failed = err.ownKeyFailure;
+    return failed && own?.has(failed.provider) ? { ownKeyFailure: failed } : {};
+  }
+  if (!companyAccount || !(err instanceof ProviderTurnError) || !SHARED_ACCOUNT_FAILURES.has(err.code) || !err.provider)
+    return undefined;
+  const provider = credentialProvider(err.provider);
+  const sharedBy = err.sharedBy ?? own?.get(provider)?.sharedBy;
+  return sharedBy ? { ownKeyFailure: { provider, code: err.code, message: err.message, sharedBy } } : undefined;
+}
+
+function hostChatOf(surface: ReplySurface | undefined, product: string | undefined): HostChat | undefined {
+  if (!surface?.capabilities.hostSignIn) return undefined;
+  return surface.capabilities.webSignIn ? { webSignIn: { product: product ?? "QM", account: surface.label } } : {};
 }
 
 export async function handleModelBudgetCap(
@@ -69,11 +79,20 @@ export async function handleModelBudgetCap(
   external: boolean,
   persona: WornPersona | undefined,
   cause: {
-    ownKeyFailure?: OwnKeyFailure | undefined;
+    err: unknown;
+    companyAccount?: boolean | undefined;
     supportUrl?: string | undefined;
-    hostChat?: HostChat | undefined;
-  } = {},
-): Promise<string> {
+    surface?: ReplySurface | undefined;
+    product?: string | undefined;
+  },
+): Promise<string | undefined> {
+  const ownProviders = await deps
+    .ownModelProviders?.()
+    .catch(swallowAs("orchestrator: own model providers for model budget cap", undefined));
+  const failure = budgetFailure(cause.err, cause.companyAccount === true, ownProviders);
+  if (!failure) return undefined;
+  const { ownKeyFailure } = failure;
+  const hostChat = hostChatOf(cause.surface, cause.product);
   const providersUrl = deps.chatWebUrl ? adminProvidersUrl(deps.chatWebUrl) : undefined;
   const settingsUrl = deps.chatWebUrl ? personalSettingsUrl(deps.chatWebUrl) : undefined;
   const internalMember = !external && actor.type === "internal";
@@ -88,11 +107,6 @@ export async function handleModelBudgetCap(
     }
   }
   const isAdmin = internalMember && inDm && adminStatusFromGrants(grants, actor.id).isAdmin;
-  const ownProviders = await deps
-    .ownModelProviders?.()
-    .catch(swallowAs("orchestrator: own model providers for model budget cap", undefined));
-  const failed = cause.ownKeyFailure;
-  const ownKeyFailure = failed && ownProviders?.has(failed.provider) ? failed : undefined;
   const adminFacts = {
     ...(providersUrl ? { providersUrl } : {}),
     ...(settingsUrl ? { settingsUrl } : {}),
@@ -114,7 +128,7 @@ export async function handleModelBudgetCap(
       const key = personKey(id);
       if (seen.has(key)) continue;
       seen.add(key);
-      if (isAdmin && !cause.hostChat && samePerson(id, actor.id)) continue;
+      if (isAdmin && !hostChat && samePerson(id, actor.id)) continue;
       targets.push({ id, key });
     }
     await Promise.all(
@@ -130,13 +144,13 @@ export async function handleModelBudgetCap(
     );
   }
 
-  if (internalMember && ownKeyFailure && !cause.hostChat)
+  if (internalMember && ownKeyFailure && !hostChat)
     return ownKeyFailureMessage(ownKeyFailure, isAdmin ? adminFacts : undefined);
   return modelBudgetMessage({
     isAdmin,
     providersUrl: isAdmin ? providersUrl : undefined,
     settingsUrl: internalMember ? settingsUrl : undefined,
     personalModelAuth: internalMember && Boolean(deps.userModelCredentials),
-    hostChat: cause.hostChat,
+    hostChat: hostChat,
   });
 }

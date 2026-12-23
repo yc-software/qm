@@ -200,7 +200,6 @@ import { skillGuardrails } from "../decisions/steer.ts";
 import { pgTextSafe } from "../util/text.ts";
 import { absoluteAppLinks } from "../util/markdown.ts";
 import {
-  isModelBudget,
   isNonRetryable,
   NonRetryableTurnError,
   ProviderTurnError,
@@ -310,7 +309,7 @@ import { reconcileMessageRevisions, revisionAnchorAt } from "../slack/message-re
 import { type ProviderKeys } from "../model/model-runtime.ts";
 import { surfaceToolPrompt, turnCapabilities } from "../surfaces/registry.ts";
 import { BOT_REQUESTER_APPROVAL_NOTE, unavailableApprovalRefusal } from "./approval-requester.ts";
-import { handleModelBudgetCap, sharedCredentialFailure } from "./orchestrator/model-budget.ts";
+import { handleModelBudgetCap } from "./orchestrator/model-budget.ts";
 
 export { egressClaimAllowingControlPlane, filterAvailableSkills } from "./orchestrator/turn-helpers.ts";
 export type { Orchestrator, OrchestratorDeps, OrchestratorInput, SurfaceContextPuller } from "./orchestrator/types.ts";
@@ -3400,9 +3399,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           });
           return { status: "refused", sessionId: session.id, reason: err.message };
         }
-        const sharedFailure =
-          modelAccount === "company" && !isModelBudget(err) ? await sharedCredentialFailure(deps, err) : undefined;
-        const budget = (isModelBudget(err) || !!sharedFailure) && !input.cancel?.aborted;
         deps.errors.record(
           tenant,
           {
@@ -3414,17 +3410,17 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           },
           err,
         );
-        const replySurface = destinationSurface ?? effectiveSurface;
-        const webSignIn = replySurface?.capabilities.webSignIn
-          ? { product: branding.selfLabel ?? "QM", account: replySurface.label }
-          : undefined;
-        const failureText = budget
-          ? await handleModelBudgetCap(deps, tenant, conversation, actor, external, wornPersona, {
-              ownKeyFailure: sharedFailure ?? (isModelBudget(err) ? err.ownKeyFailure : undefined),
+        const budgetText = input.cancel?.aborted
+          ? undefined
+          : await handleModelBudgetCap(deps, tenant, conversation, actor, external, wornPersona, {
+              err,
+              companyAccount: modelAccount === "company",
               supportUrl: branding.supportSlackUrl,
-              hostChat: replySurface?.capabilities.hostSignIn ? { webSignIn } : undefined,
-            })
-          : turnFailureMessage(err);
+              surface: destinationSurface ?? effectiveSurface,
+              product: branding.selfLabel,
+            });
+        const budget = budgetText !== undefined;
+        const failureText = budgetText ?? turnFailureMessage(err);
         const setupCard = budget && ownWorkTurn && modelAccount === "company" ? "model_connect" : undefined;
         if ((isNonRetryable(err) || input.finalAttempt) && !input.cancel?.aborted) {
           if (failureUserItem) {

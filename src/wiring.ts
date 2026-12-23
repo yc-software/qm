@@ -1491,9 +1491,9 @@ export function buildApp(
       );
     return token ? { anthropic: token } : {};
   };
-  const resolveSharedModelKeys = async (): Promise<ProviderKeys> => {
+  const resolveSharedModelKeys = async (own?: OwnProviders): Promise<ProviderKeys> => {
     const loaded = await Promise.all(
-      (await directModelCredentials.statuses()).map(async ({ provider, sharedBy }) => {
+      [...(own ?? (await ownModelProviders()))].map(async ([provider, { sharedBy }]) => {
         if (!sharedBy) return undefined;
         const auth = await loadPersonalModelAuth(userModelCredentials, sharedBy, provider, undefined).catch(
           reportFailureAs("model: shared model credential unreadable", undefined, provider),
@@ -1505,11 +1505,11 @@ export function buildApp(
     );
     return Object.assign({}, ...loaded);
   };
-  const resolveCompanyProviderKeys = async (): Promise<ProviderKeys> => {
+  const resolveCompanyProviderKeys = async (own?: OwnProviders): Promise<ProviderKeys> => {
     const [claude, metered, shared, chatgpt] = await Promise.all([
       resolveCompanyClaudeKeys(),
       resolveModelProviderKeys(),
-      resolveSharedModelKeys(),
+      resolveSharedModelKeys(own),
       resolveCompanySubscriptionKeys(),
     ]);
     return { ...claude, ...metered, ...chatgpt, ...shared };
@@ -2281,7 +2281,7 @@ export function buildApp(
               ...(config.genericChat.label ? { label: config.genericChat.label } : {}),
               ...(config.genericChat.mark ? { mark: config.genericChat.mark } : {}),
               url: config.genericChat.url,
-              webSignIn: config.genericChat.issuer === config.trustedOidcAdminIssuer,
+              webSignIn: !!config.genericChat.issuer && config.genericChat.issuer === config.trustedOidcAdminIssuer,
             }),
           ]
         : []),

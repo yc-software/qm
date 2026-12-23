@@ -38,7 +38,9 @@ export function fallbackFailed(
       retryable: failure.retryable,
       status: failure.status,
       raw: `${failure.raw}\n${error instanceof ProviderTurnError ? error.raw : errMessage(error)}`,
-      provider: failure.provider ?? String(primary.model.provider),
+      provider: isProviderDecision(error)
+        ? (failure.provider ?? String(primary.model.provider))
+        : ((error instanceof ProviderTurnError ? error.provider : undefined) ?? String(fallback.model.provider)),
       ownKeyFailure,
     },
   );

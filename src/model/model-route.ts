@@ -6,6 +6,7 @@ import {
   auxiliaryModelFor,
   auxiliaryModelForProvider,
   CODEX_SUBSCRIPTION_PROVIDER,
+  credentialProvider,
   DEFAULT_AGENT_MODEL_ID,
   defaultModel,
   defaultModelForProvider,
@@ -63,7 +64,7 @@ export interface ModelRouteOptions {
   openaiApiKey?: string;
   openrouterApiKey?: string;
   modelGateway?: ModelGatewayTransportConfig;
-  resolveProviderKeys?: () => Promise<ProviderKeys>;
+  resolveProviderKeys?: (own?: OwnProviders) => Promise<ProviderKeys>;
   ownProviders?: () => Promise<OwnProviders>;
 }
 
@@ -107,9 +108,9 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
         ...(opts.openaiApiKey ? { openai: opts.openaiApiKey } : {}),
         ...(opts.openrouterApiKey ? { openrouter: opts.openrouterApiKey } : {}),
       };
-  const companyKeys = async (): Promise<ProviderKeys> => ({
+  const companyKeys = async (own?: OwnProviders): Promise<ProviderKeys> => ({
     ...staticKeys,
-    ...(await opts.resolveProviderKeys?.()),
+    ...(await opts.resolveProviderKeys?.(own)),
   });
   const companyServedId = (id: string, keys?: ProviderKeys) =>
     opts.companyModelId ? opts.companyModelId(id, keys) : id;
@@ -119,10 +120,11 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
   const gatewayUnless = (own: OwnProviders | undefined) => (own?.size ? undefined : opts.modelGateway);
   const companyGateway = async () => gatewayUnless(await ownProviders());
   const directModelId = (id: string, keys: ProviderKeys, own: OwnProviders | undefined, utilityCall: boolean) => {
-    const direct = (candidate: string | undefined | false): candidate is string =>
-      !!candidate &&
-      !isGatewayModelId(candidate) &&
-      !!keys[String(resolveModel(companyServedId(candidate, keys))?.provider)];
+    const direct = (candidate: string | undefined | false): candidate is string => {
+      if (!candidate || isGatewayModelId(candidate)) return false;
+      const provider = String(resolveModel(companyServedId(candidate, keys))?.provider);
+      return !!keys[provider] || !!own?.get(credentialProvider(provider))?.sharedBy;
+    };
     if (!own?.size || direct(id)) return id;
     const providers = [...own.keys()].filter(isModelProvider);
     const candidates = utilityCall
@@ -136,18 +138,16 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
     utilityCall = false,
     turn = false,
   ): Promise<ModelRoute> => {
-    const [keys, own] = personalKeys ? [personalKeys] : await Promise.all([companyKeys(), ownProviders()]);
+    const own = personalKeys ? undefined : await ownProviders();
+    const keys = personalKeys ?? (await companyKeys(own));
     const gateway = personalKeys ? undefined : gatewayUnless(own);
     const modelId = personalKeys
       ? personalModelId(requestedId, personalKeys)
       : directModelId(requestedId, keys, own, utilityCall);
     const model = getRequiredModel(personalKeys ? modelId : companyServedId(modelId, keys), !personalKeys);
-    const lapsed =
-      turn && own?.size && !keys[String(model.provider)]
-        ? [...own].find(([p, { sharedBy }]) => sharedBy && !keys[p === "openai" ? CODEX_SUBSCRIPTION_PROVIDER : p])
-        : undefined;
-    if (lapsed) {
-      const [provider, { sharedBy }] = lapsed;
+    const provider = credentialProvider(String(model.provider));
+    const sharedBy = keys[String(model.provider)] ? undefined : own?.get(provider)?.sharedBy;
+    if (turn && sharedBy) {
       const message = `The ${provider} account ${sharedBy} shared with this workspace yielded no token.`;
       throw new ProviderTurnError(message, { code: "auth", retryable: false, raw: message, provider, sharedBy });
     }
