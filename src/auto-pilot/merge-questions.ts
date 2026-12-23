@@ -14,7 +14,7 @@ interface MergeQuestion extends ReviewedTarget {
   threadRef: string;
   actorId: string;
   disclosure?: string;
-  preflight?: "reserved" | "contested";
+  preflight?: true;
 }
 
 export const mergeClaimKey = (id: string, q: Pick<MergeQuestion, "owner" | "repo" | "number">) =>
@@ -160,15 +160,14 @@ export function createMergeQuestionStore(pg: PgPool) {
       const at = Date.now();
       const [row] = await pg.forTenant(tenant).q(
         `INSERT INTO idempotency (tenant_id, id, json) VALUES ($1, $2, $3)
-         ON CONFLICT (tenant_id, id) DO UPDATE SET json = idempotency.json || CASE
-           WHEN idempotency.json->>'preflight' IN ('reserved', 'contested') AND EXCLUDED.json->>'preflight' = 'reserved'
+         ON CONFLICT (tenant_id, id) DO UPDATE SET json = idempotency.json || '{"ambiguous":true}'::jsonb
+         WHERE idempotency.tenant_id = $1 AND NOT (idempotency.json ? 'ambiguous')
+           AND NOT (idempotency.json @> '{"preflight":true}' AND EXCLUDED.json @> '{"preflight":true}'
              AND NOT (idempotency.json ? 'disclosure' OR EXCLUDED.json ? 'disclosure')
              AND idempotency.json->'actorId' = EXCLUDED.json->'actorId'
-             AND idempotency.json->'threadRef' = EXCLUDED.json->'threadRef'
-           THEN '{"preflight":"contested"}'::jsonb ELSE '{"ambiguous":true}'::jsonb END
-         WHERE idempotency.tenant_id = $1 AND NOT (idempotency.json ? 'ambiguous')
+             AND idempotency.json->'threadRef' = EXCLUDED.json->'threadRef')
            AND NOT (idempotency.json @> (EXCLUDED.json - 'at' - 'sha' - 'from' - 'preflight'))
-         RETURNING json @> ($3::jsonb - 'at' - 'sha' - 'from') AND NOT (json ? 'ambiguous') AS valid`,
+         RETURNING NOT (json ? 'ambiguous') AS valid`,
         [tenant.id, question.key, jsonbStringify({ ...question, at })],
       );
       if (row) return row.valid === true;

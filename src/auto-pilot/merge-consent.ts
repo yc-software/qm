@@ -32,16 +32,14 @@ async function judgeMergeConsent(
   reply: string,
   context: {
     question: string | null;
-    contested: boolean;
     age: number;
     scope: (resolve: () => Promise<Record<string, unknown>>) => Promise<Record<string, unknown>>;
   },
   pending: string,
 ): Promise<{ consent: boolean | "ask"; reason: string }> {
   const direct = !pending && !context.question;
-  const identify = direct || (!pending && context.contested);
   const prompt = [
-    ...(identify ? [] : [`<merge>${describeMerge(target)}</merge>`]),
+    ...(pending ? [`<merge>${describeMerge(target)}</merge>`] : []),
     ...(pending
       ? []
       : [
@@ -64,7 +62,7 @@ async function judgeMergeConsent(
     try {
       const { consent, requests } = endingJson(judged.answer, "consent");
       if (consent !== true && consent !== false && consent !== "ask") throw new Error("invalid consent decision");
-      if (identify && consent === true) {
+      if (!pending && consent === true) {
         const targets = requestedPulls(requests);
         if (!targets?.size) throw new Error("missing or invalid requested PR set");
         if (!direct && targets.size !== 1)
@@ -78,14 +76,14 @@ async function judgeMergeConsent(
             : "the person did not authorize this merge",
         };
       if (consent === "ask") return { consent, reason: "the requested merge or its scope needs clarification" };
-      return { consent, requests: identify ? requests : undefined };
+      return { consent, requests };
     } catch (err) {
       swallow(`auto-pilot: malformed merge decision from ${judged.model}`, err);
       return { consent: false, reason: "QM could not read a merge decision from the response" };
     }
   };
-  const { consent, reason, requests } = identify ? await context.scope(resolve) : await resolve();
-  if (identify && consent === true && !requestedPulls(requests)?.has(pullRef(target).toLowerCase()))
+  const { consent, reason, requests } = direct ? await context.scope(resolve) : await resolve();
+  if (!pending && consent === true && !requestedPulls(requests)?.has(pullRef(target).toLowerCase()))
     return {
       consent: false,
       reason: Array.isArray(requests)
@@ -121,7 +119,7 @@ export async function chatMergeConsent(
       pullRequest: describeMerge(target),
       reason,
       message: recorded
-        ? `Explain any change or uncertainty in the reason and ask whether to merge ${pullRef(target)} including routine fixes once reviewed and green. End the turn. On reply, recheck the gates and PUT the latest reviewed head.`
+        ? `Explain any change or uncertainty in the reason and ask whether to merge ${pullRef(target)} including routine fixes once reviewed and green. Include its full PR reference or GitHub link. End the turn. On reply, recheck the gates and PUT the latest reviewed head.`
         : `Leave the PR open: ${reason}.`,
     },
   });
@@ -138,7 +136,8 @@ export async function chatMergeConsent(
     if (
       !(await deps.questions.record(tenant, {
         ...question(source.id, source.sessionId),
-        ...(disclosure ? { disclosure } : deps.questionOnly ? { preflight: "reserved" } : {}),
+        ...(disclosure ? { disclosure } : {}),
+        ...(deps.questionOnly && !disclosure ? { preflight: true } : {}),
       }))
     )
       return refuse(
@@ -197,24 +196,13 @@ export async function chatMergeConsent(
   const started = Date.now();
   const hours = (at: number) => Math.floor((started - at) / 3_600_000);
 
-  const contested = matched?.preflight === "contested";
-  const questionTime = `Question: ${hours(recorded.at)} hours ago`;
   const context = {
     scope: (resolve: () => Promise<Record<string, unknown>>) =>
-      deps.questions.scope(
-        tenant,
-        replied,
-        contested ? recorded.key : chat.questionRunId,
-        chat.text,
-        reply,
-        hours(replied.createdAt),
-        resolve,
-      ),
+      deps.questions.scope(tenant, replied, chat.questionRunId, chat.text, reply, hours(replied.createdAt), resolve),
     age: hours(replied.createdAt),
-    contested,
     question: direct
       ? null
-      : (contested ? `${questionTime}.` : `${questionTime} at ${recorded.sha}.`) +
+      : `Question: ${hours(recorded.at)} hours ago at ${recorded.sha}. Current reviewed head: ${target.sha}.` +
         (recorded.disclosure
           ? `\n<required_disclosure>${untrustedText(recorded.disclosure)}</required_disclosure>`
           : ""),
