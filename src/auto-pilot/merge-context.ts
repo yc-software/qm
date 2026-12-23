@@ -102,7 +102,7 @@ export async function requestEvidence(
   return { recorded, save: async () => resumeAt !== undefined || questions.record(tenant, request) };
 }
 
-export function citesPull(text: string, target: MergeTarget) {
+function citesPull(text: string, target: MergeTarget) {
   const path = `/${target.owner}/${target.repo}/pull/${target.number}`.toLowerCase();
   let cited = false;
   marked.walkTokens(marked.lexer(text), (token) => {

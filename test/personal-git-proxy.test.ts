@@ -511,10 +511,18 @@ test("a submission claim checks the transcript, queue, lease and question in the
     from: "b".repeat(40),
     sha: "a".repeat(40),
   };
+  for (const other of [
+    { actorId: "U2" },
+    { threadRef: "different" },
+    { disclosure: "changed" },
+    { preflight: undefined },
+  ]) {
+    const first = { ...q, key: `chat-pr-question:${randomUUID()}`, preflight: "reserved" as const };
+    assert.ok(await questions.record(testTenant, first));
+    assert.equal(await questions.record(testTenant, { ...first, number: 2, ...other }), false);
+    assert.equal(typeof (await questions.matches(testTenant, first, Date.now())), "string");
+  }
   assert.ok(await questions.record(testTenant, q));
-  const prior = await questions.matches(testTenant, q, Date.now());
-  assert.ok(await questions.record(testTenant, q, true));
-  assert.deepEqual(await questions.matches(testTenant, q, Date.now()), prior);
   const { run } = await runs.enqueue({
     sessionId: threadRef,
     request: {
@@ -645,7 +653,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   const worker = "agent:main:subagent:worker";
   let readOnly = false;
   let questionRun = "question";
-  let mergeQuestion = "Merge it?";
+  let proposed = "Merge it?";
+  let identified: string[] = [];
   let beforeStatus = false;
   let capabilityReply = "";
   let pending = "";
@@ -818,10 +827,6 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           if (withdrawOnRead && --withdrawOnRead === 0) queued = "wait";
           return [original, ...later.filter((item) => item.seq > opts.sinceSeq!)];
         }
-        const statusText =
-          questionRun === "stack"
-            ? "[PR 1](https://github.com/acme/repo/pull/1) and acme/repo#20 are green."
-            : "acme/repo#1 is green.";
         return [
           { kind: "UserMessage", seq: 3, text: "fix the flaky test", body: {} },
           { kind: "UserMessage", seq: 4, text: "A delegated task finished.", hidden: true, body: {} },
@@ -833,7 +838,9 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
             body: {
               action: "post",
               text:
-                questionRun === "status-only" ? "[PR 1](https://github.com/acme/repo/pull/1) is green." : statusText,
+                questionRun === "status-only"
+                  ? "[PR 1](https://github.com/acme/repo/pull/1) is green."
+                  : "acme/repo#1 is green.",
             },
           },
           {
@@ -843,7 +850,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
             callId: "c",
             body: {
               action: "post",
-              text: questionRun === "status-only" ? "Also https://github.com/acme/repo/pull/2." : mergeQuestion,
+              text: questionRun === "status-only" ? "Also https://github.com/acme/repo/pull/2." : proposed,
             },
           },
           { kind: "AgentMessage", seq: 9, text: "I asked whether to merge.", body: {} },
@@ -860,10 +867,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           model: "m",
         };
       }
-      if (questionRun === "stack") {
-        assert.doesNotMatch(prompt, /<merge>/);
-        return { answer: JSON.stringify({ consent: true, requests: selected }), model: "m" };
-      }
+      if (questionRun === "stack" && !prompt.includes("<merge>"))
+        return { answer: JSON.stringify({ consent: true, requests: identified }), model: "m" };
       if (!prompt.includes("<merge>") && !prompt.includes("<revisions>"))
         return { answer: JSON.stringify({ consent: "ask", reason: "no clear request" }), model: "m" };
       if (changeTimestamp) replyTime--;
@@ -939,16 +944,12 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   const ask = await run(prepare, question);
   assert.equal(ask.status, 403);
   assert.equal((ask.response as { error: string }).error, "merge_consent_required");
-  const second = { ...input, url: input.url.replace("/1/", "/2/") };
-  const stack = { ...question, runId: "stack" };
-  const other = { ...prepare, url: second.url };
-  const prepared = await Promise.all([run(prepare, stack), run(other, stack)]);
-  for (const result of prepared) assert.equal((result.response as { error: string }).error, "merge_consent_required");
   request.text = "yes";
   assert.equal((await run()).status, 403);
   assert.equal(judged.length, 0);
   assert.equal(writes.length, 0);
   mergeStateStatus = "CLEAN";
+  const second = { ...input, url: input.url.replace("/1/", "/2/") };
   assert.equal((await run(prepare, { ...claims, runId: "ask-only" })).status, 403);
   assert.equal(writes.length, 0);
   assert.equal(judged.length, 0);
@@ -964,36 +965,28 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   assert.equal((await run()).status, 403);
   assert.equal((await run(second)).status, 403);
   assert.equal(judged.length, 0);
-  questionRun = stack.runId;
-  mergeQuestion = "Merge #1? Merge acme/repo#2?";
-  let selected = ["acme/repo#1", "acme/repo#2"];
+  questionRun = "stack";
+  const stack = { ...question, runId: questionRun };
+  const other = { ...prepare, url: second.url };
+  assert.equal(((await run(prepare, stack)).response as { error: string }).error, "merge_consent_required");
+  assert.equal(((await run(other, stack)).response as { error: string }).error, "auto_pilot_merge_held");
+  assert.equal(((await run(prepare, stack)).response as { error: string }).error, "merge_consent_required");
+  proposed = "Merge acme/repo#2?";
+  identified = ["acme/repo#2"];
   assert.equal((await run()).status, 403);
-  turn++;
-  selected = ["acme/repo#2"];
-  mergeQuestion = "Merge #2?";
   assert.equal((await run(second)).status, 403);
-  mergeQuestion = "Merge [#2](https://github.com/acme/repo/pull/2)?";
-  assert.equal((await run()).status, 403);
-  selected = ["acme/repo#1"];
-  assert.equal((await run(second)).status, 200);
-  assert.deepEqual(writes.pop(), { url: second.url, body: second.body });
+  turn++;
+  proposed = "Merge acme/repo#1 and acme/repo#2?";
+  identified = ["acme/repo#1", "acme/repo#2"];
   assert.equal((await run()).status, 403);
   turn++;
-  mergeQuestion = "acme/repo#2 is pending. Merge #1?";
+  proposed = "acme/repo#2 is pending. Merge acme/repo#1?";
+  identified = ["acme/repo#1"];
   assert.equal((await run()).status, 200);
   assert.deepEqual(writes.pop(), { url: input.url, body: input.body });
+  assert.equal((await run()).status, 409);
   turn++;
-  mergeQuestion = "Merge it?";
-  for (const [first, next] of [
-    [prepare, second],
-    [second, prepare],
-  ] as const) {
-    const mixed = { ...question, runId: randomUUID() };
-    await run(first, mixed);
-    assert.equal(((await run(next, mixed)).response as { error: string }).error, "auto_pilot_merge_held");
-    questionRun = mixed.runId;
-    assert.equal((await run()).status, 403);
-  }
+  proposed = "Merge it?";
   questionRun = question.runId;
   request.text = "do not merge";
   const held = await run();
