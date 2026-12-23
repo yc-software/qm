@@ -164,6 +164,7 @@ export interface Config extends SandboxSettings, DeploySettings {
   deployDialTimeoutMs: number;
   deepIdleMachineMs: number;
   devIdleMachineMs: number;
+  subagentComputerIdleMs: number;
   cronFireConcurrency: number;
   memoryRecall: MemoryRecallMode;
   memoryCapture: MemoryCaptureMode;
@@ -248,6 +249,7 @@ export const CONFIG_DEFAULTS = {
   deployDialTimeoutMs: 20_000,
   deepIdleMachineMs: 3 * 24 * 60 * 60_000,
   devIdleMachineMs: 2 * 60 * 60_000,
+  subagentComputerIdleMs: 12 * 60 * 60_000,
   cronFireConcurrency: 4,
   monitorHeartbeatSec: 180,
   approvalSummaryTimeoutMs: 6_000,
@@ -794,6 +796,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     deepIdleMachineMs:
       numEnvStrict("DEEP_IDLE_MACHINE_MS", env.DEEP_IDLE_MACHINE_MS) ?? CONFIG_DEFAULTS.deepIdleMachineMs,
     devIdleMachineMs: numEnvStrict("DEV_IDLE_MACHINE_MS", env.DEV_IDLE_MACHINE_MS) ?? CONFIG_DEFAULTS.devIdleMachineMs,
+    subagentComputerIdleMs:
+      numEnvStrict("SUBAGENT_COMPUTER_IDLE_MS", env.SUBAGENT_COMPUTER_IDLE_MS) ??
+      CONFIG_DEFAULTS.subagentComputerIdleMs,
     cronFireConcurrency:
       numEnvStrict("CRON_FIRE_CONCURRENCY", env.CRON_FIRE_CONCURRENCY) ?? CONFIG_DEFAULTS.cronFireConcurrency,
     workers: numEnvStrict("WORKERS", env.WORKERS) ?? CONFIG_DEFAULTS.workers,

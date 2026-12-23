@@ -389,6 +389,7 @@ import { createSessionWork } from "./sessions/session-work.ts";
 import { createSharedChats } from "./sessions/shared-chat.ts";
 import { createProcessReaper, createReaperKillHook, type ProcessReaper } from "./processes/process-reaper.ts";
 import { claimBarredBotJobs, createJobComputerSweep } from "./processes/job-computers.ts";
+import { createChildComputerSweep } from "./sandbox/child-computers.ts";
 import { createMonitorStore } from "./monitors/monitor-store.ts";
 import { createMonitorPoller } from "./monitors/monitor-poller.ts";
 import { createSkillSyncEngine } from "./skills/skill-sync-engine.ts";
@@ -3210,6 +3211,33 @@ export function buildApp(
         { immediate: true },
       )
     : null;
+  const childComputerSweep =
+    config.subagentComputerIdleMs > 0
+      ? createChildComputerSweep({
+          idleMs: config.subagentComputerIdleMs,
+          resources: sandboxResources,
+          sessions,
+          runs,
+          ...(processes ? { processes } : {}),
+          onError: (error, computer) =>
+            recordAmbientError(
+              {
+                category: "agent_computer",
+                code: "child_computer_retire_failed",
+                message: `sandbox ${computer.id}: ${errMessage(error)}`,
+                scopeLabel: computer.ownerScopeId,
+              },
+              error,
+            ),
+        })
+      : null;
+  const childComputerSweeper = childComputerSweep
+    ? createSweeper(
+        () => leaderLease.hold("sandbox:child-computer-idle", childComputerSweep),
+        SANDBOX_MAINTENANCE_INTERVAL_MS,
+        { label: "child-computer-idle" },
+      )
+    : null;
   let backgroundRunning = false;
   let backgroundStopping: Promise<void> | null = null;
   let backgroundClaimsStopping: Promise<void> = Promise.resolve();
@@ -3234,6 +3262,7 @@ export function buildApp(
     deployMaintenanceSweeper,
     liveEditPublishSweeper,
     deepIdleSweeper,
+    childComputerSweeper,
     wakeSweep,
     swarms,
     orphanedSignalSweeper,

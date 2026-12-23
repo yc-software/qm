@@ -231,6 +231,7 @@ async function openScoped(t: TurnPool, slot: Slot, eager: boolean): Promise<Sand
       scopeId: resolution.writableScopeId,
       backendScopeId: memoryScopeId,
       personUsed: !input.botActor,
+      ...(input.runId ? { runId: input.runId } : {}),
     });
   if (boundSandboxId) await assertDefaultUsable();
   const resource = boundSandboxId ? undefined : await (eager ? turnDefault() : firstDefault());

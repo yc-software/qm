@@ -123,16 +123,21 @@ export async function ensureChildSandbox(
     scopeId: ScopeId;
     backendScopeId: ScopeId;
     personUsed: boolean;
+    runId?: string;
   },
 ): Promise<void> {
   if (!resources) throw new Error("sandbox inventory unavailable");
-  const record = await resources.get(input.id).catch((error: unknown) => {
+  const missing = (error: unknown): null => {
     if (error instanceof SandboxAccessError) return null;
     throw error;
-  });
+  };
+  const record = await resources.get(input.id).catch(missing);
   if (record && record.ownerScopeId !== input.scopeId)
     throw new Error(`sandbox ${input.id} belongs to another scope, not this subagent`);
-  if (record?.state === "ready") return;
+  if (record?.state === "ready") {
+    if (!input.runId) return;
+    if (await resources.hold(input.id, input.runId).then(() => true, missing)) return;
+  }
   if (record?.state === "retired")
     throw new Error(`sandbox ${input.id} has been retired; pass sandbox_id to use another computer`);
   const backend = record?.backend ?? (await preferredBackend(resources, input.backendScopeId));

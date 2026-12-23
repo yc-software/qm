@@ -47,6 +47,7 @@ export interface SandboxResource {
   availableActions?: string[];
   cleanupPending?: boolean;
   holders?: string[];
+  usedAt?: string;
   spec?: AgentComputerSpec;
   error?: string;
   jobOnly?: boolean;
@@ -102,8 +103,10 @@ export interface SandboxResources {
     swarmId?: string,
     personUsed?: boolean,
   ): Promise<SandboxResource>;
+  eachTenantComputers(work: (computers: SandboxResource[]) => Promise<void>): Promise<void>;
   eachJobComputer(work: (computer: SandboxResource) => Promise<void>): Promise<void>;
   retireJobComputer(id: string, seenState: SandboxResource["state"]): Promise<void>;
+  retireIdleComputer(id: string, idle: (current: SandboxResource) => Promise<boolean>): Promise<boolean>;
   access(actorId: string, id: string): Promise<SandboxResource>;
   status(actorId: string, id: string): Promise<ComputerStatus>;
   restart(actorId: string, id: string, memoryGb?: number): Promise<void>;
@@ -331,6 +334,12 @@ export function createSandboxResources(opts: {
     const record = prefix ? await opts.records.get(backingScopeId.slice(prefix.length)) : null;
     return record?.backingScopeId === backingScopeId ? record : undefined;
   };
+  const eachTenantComputers = async (work: (computers: SandboxResource[]) => Promise<void>): Promise<void> => {
+    await claimThenBind(opts.records.claimTenants, async () => {
+      await initialize();
+      await work(await opts.records.all());
+    });
+  };
   return {
     profiles,
     async imageFor(backingScopeId) {
@@ -370,8 +379,15 @@ export function createSandboxResources(opts: {
     recordLoad: (id, sample) => opts.loads.put(id, sample),
     load: (id) => opts.loads.get(id),
     async hold(id, runId) {
-      await opts.records.update(id, (current) =>
-        current.holders?.includes(runId) ? current : { ...current, holders: [...(current.holders ?? []), runId] },
+      await use(
+        id,
+        () =>
+          opts.records.update(id, (current) => ({
+            ...current,
+            holders: current.holders?.includes(runId) ? current.holders : [...(current.holders ?? []), runId],
+            usedAt: new Date().toISOString(),
+          })),
+        "shared",
       );
     },
     async release(id, runId, isLive) {
@@ -379,6 +395,7 @@ export function createSandboxResources(opts: {
         ? await opts.records.update(id, (current) => ({
             ...current,
             holders: (current.holders ?? []).filter((holder) => holder !== runId),
+            usedAt: new Date().toISOString(),
           }))
         : await opts.records.get(id);
       const others = record?.holders ?? [];
@@ -411,10 +428,10 @@ export function createSandboxResources(opts: {
       if (record.personUsed) return record;
       return (await opts.records.update(id, (current) => ({ ...current, personUsed: true }))) ?? record;
     },
+    eachTenantComputers,
     async eachJobComputer(work) {
-      await claimThenBind(opts.records.claimTenants, async () => {
-        await initialize();
-        for (const record of await opts.records.all()) if (record.jobOnly) await work(record);
+      await eachTenantComputers(async (records) => {
+        for (const record of records) if (record.jobOnly) await work(record);
       });
     },
     async retireJobComputer(id, seenState) {
@@ -423,6 +440,19 @@ export function createSandboxResources(opts: {
         if (!current.jobOnly || current.state !== seenState) return;
         await destroy(current);
         await Promise.all([opts.records.delete(id), opts.loads.delete(id)]);
+      });
+    },
+    async retireIdleComputer(id, idle) {
+      return opts.lock.withLock(`sandbox-resource:${id}`, async () => {
+        const current = await opts.records.get(id);
+        if (!current || current.jobOnly || current.swarmId) return false;
+        return opts.lock.withLock(`sandbox-default:${current.ownerScopeId}`, async () => {
+          if ((await opts.defaults.get(current.ownerScopeId))?.sandboxId === id) return false;
+          if (!(await idle(current))) return false;
+          await destroy(current);
+          await Promise.all([opts.records.delete(id), opts.loads.delete(id)]);
+          return true;
+        });
       });
     },
     access: agentRecord,
