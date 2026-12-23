@@ -27,6 +27,7 @@ struct NativeLoopIcon: View {
     .init(id: "wrench", title: "Wrench", symbol: "wrench"),
   ]
   let value: String?
+  @ScaledMetric(relativeTo: .headline) private var size: CGFloat = 24
   var body: some View {
     Group {
       if let value, value.hasPrefix("data:image/png;base64,"), value.utf8.count <= 65536,
@@ -39,7 +40,7 @@ struct NativeLoopIcon: View {
       } else {
         Image(systemName: Self.choices.first { $0.id == value }?.symbol ?? "repeat")
       }
-    }.frame(width: 24, height: 24).accessibilityHidden(true)
+    }.frame(width: size, height: size).accessibilityHidden(true)
   }
   static func thumbnail(_ data: Data) -> UIImage? {
     guard data.count <= 2 * 1024 * 1024,

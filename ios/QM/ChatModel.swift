@@ -116,6 +116,7 @@ final class ChatModel {
   var messages: [ChatMessage] { presentation.messages }
   var forkableMessageIDs: Set<String> { presentation.forkableMessageIDs }
   var latestPromptAt: Double? { presentation.latestPromptAt }
+  var latestEntry: Int? { knownSession && activeRunID == nil ? items.last?.seq : nil }
   var liveTimeline: NativeRunTimeline? { presentation.liveTimeline }
   var timeline: NativeChatTimeline { presentation.timeline }
   var agentActivity: [NativeWorkItem] { presentation.agentActivity }
@@ -216,6 +217,7 @@ final class ChatModel {
   var detaching = false
   private var visible = false
   let client: APIClient
+  let steerPreference: SteerPreference
   private let drafts: DraftStore
   var attachmentAccount: String { drafts.account }
   private var seededTranscript = false
@@ -238,6 +240,7 @@ final class ChatModel {
     self.publishTick = publishTick
     self.conversation = conversation
     self.client = client
+    steerPreference = SteerPreference(client: client, user: user)
     self.knownSession = knownSession
     hasLoadedTranscript = transcript != nil || !knownSession
     goal = conversation.goal
@@ -259,6 +262,9 @@ final class ChatModel {
       attachments = saved.attachments ?? saved.pending?.attachments ?? []
     }
   }
+
+  var canSteer: Bool { activeRunID != nil && !conversation.isLinkedRootConversation }
+  var willSteer: Bool { steerPreference.enabled && canSteer }
 
   var effectiveRuntime: RuntimeSelection? { runtimeSelection ?? runtimeConfiguration?.effective }
 
@@ -502,7 +508,7 @@ final class ChatModel {
   }
 
   @discardableResult
-  func send(decliningApprovals: Bool = false) async -> Bool {
+  func send(decliningApprovals: Bool = false, flippingSteer: Bool = false) async -> Bool {
     guard !sending, !uploading, conversation.canReply else { return false }
     let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty || !attachments.isEmpty else { return false }
@@ -556,33 +562,38 @@ final class ChatModel {
         .init(
           text: draft, pending: submission, conversation: conversation, attachments: attachments,
           runtime: runtimeSelection))
-      var body: [String: Any] = [
-        "text": submission.text, "idempotencyKey": submission.idempotencyKey,
-        "threadRef": conversation.threadRef, "scopeId": conversation.scopeId,
-        "timezone": TimeZone.current.identifier, "midTurn": "queue",
-        "attachments": staged.map { attachment -> [String: Any] in
-          [
-            "name": attachment.name, "mimetype": attachment.mimetype,
-            "sizeBytes": attachment.sizeBytes, "blobId": attachment.blobId,
-          ]
-        },
-      ]
+      var body = Submission.turnBody(
+        text: submission.text, idempotencyKey: submission.idempotencyKey,
+        conversation: conversation, attachments: staged,
+        midTurn: canSteer && steerPreference.enabled != flippingSteer ? "steer" : "queue")
       if let runtime = submission.runtime {
         body.merge(runtime.turnOptions) { _, selected in selected }
       }
       if decliningApprovals { body["declinePendingApprovals"] = true }
       pending = submission
-      let result: Submission = try await client.fetch("api/turn", body: body)
-      if result.runId == nil, result.status == "pending_approval" {
-        if let own = result.pendingApprovals { showOwnApprovals(own) }
-        throw QMError.rejected(
-          result.reason ?? "This conversation is waiting on a pending approval.")
+      var resent = saved != nil
+      let result: Submission
+      do {
+        result = try await client.fetch("api/turn", body: body)
+      } catch let error as URLError where error.code == .networkConnectionLost {
+        resent = true
+        result = try await client.fetch("api/turn", body: body)
       }
-      guard result.runId != nil || result.isTerminalResult else {
-        throw QMError.message(
-          "QM did not confirm this submission. Retry with the saved message key.")
+      let waiting = result.runId == nil && result.status == "pending_approval"
+      if !waiting || !resent || result.reason != nil {
+        if waiting, let own = result.pendingApprovals { showOwnApprovals(own) }
+        try result.requireAccepted()
       }
-      if let id = result.runId, let accepted = pending {
+      if result.steered == true {
+        if let id = result.runId, let steerTs = result.steerTs,
+          !liveActivity.contains(where: { $0.steered == true && $0.messageTs == steerTs })
+        {
+          queue.addSteering(
+            QueuedInput(
+              runId: id, text: submission.text,
+              hasAttachments: staged.isEmpty ? nil : true, steerTs: steerTs))
+        }
+      } else if let id = result.runId, let accepted = pending {
         if activeRunID == nil || activeRunID == id || result.isTerminalResult {
           updatePresentation(id: id) { presentation in
             presentation.input = RunInput(

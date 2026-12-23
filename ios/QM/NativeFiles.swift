@@ -169,7 +169,12 @@ struct NativeFilesView: View {
           ForEach(["All files", "Owned", "Shared"], id: \.self) { Text($0) }
         }
       }
-      if let error = model.error { Text(error).foregroundStyle(.red) }
+      if let error = model.error {
+        Text(error).foregroundStyle(.red)
+        if !model.loaded {
+          Button("Try again") { Task { await model.load(reset: true) } }.disabled(model.loading)
+        }
+      }
       if model.loading && !model.loaded && model.error == nil {
         NativeCollectionLoading(label: "Loading files", symbol: "doc")
       }
@@ -205,6 +210,7 @@ struct NativeFilesView: View {
           }
         }
       }
+      .listRowSeparator(.hidden)
     }
   }
 
@@ -255,7 +261,7 @@ struct WorkspaceFileRow: View {
   let file: WorkspaceFile
   var body: some View {
     HStack(spacing: 14) {
-      Image(systemName: file.icon).font(.title2).frame(width: 30)
+      Image(systemName: file.icon).font(.title2).frame(minWidth: 30)
       VStack(alignment: .leading, spacing: 6) {
         Text(file.name).font(.body.weight(.medium)).lineLimit(2)
         Text(

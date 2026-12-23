@@ -270,7 +270,7 @@ struct NativeConnectedApps: View {
             ) {
               if account.needsReconnect {
                 Button("Reconnect") { Task { await model.reconnect(account) } }
-                  .primaryConnectionAction()
+                  .qmProminentButton()
               }
               Button(role: .destructive) {
                 removing = account
@@ -293,7 +293,7 @@ struct NativeConnectedApps: View {
             Button(model.isConnected(toolkit.id) ? "Connect another account" : "Connect") {
               Task { await model.connect(toolkit) }
             }
-            .primaryConnectionAction()
+            .qmProminentButton()
           }
           .disabled(model.connecting || model.disconnecting != nil)
         }

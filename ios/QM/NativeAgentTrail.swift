@@ -190,7 +190,7 @@ private struct NativeAgentTrailContent: View {
           .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: expanded)
       }
       .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
-      .contentShape(Rectangle().inset(by: -6))
+      .contentShape(Rectangle().inset(by: -12))
     }
     .buttonStyle(.plain)
     .accessibilityLabel(summary)
@@ -203,7 +203,7 @@ private struct NativeAgentTrailContent: View {
   private func stripRows(_ rows: [NativeAgentBranch], _ launches: [NativeWorkItem]) -> some View {
     VStack(alignment: .leading, spacing: StripMetrics.gap) {
       ForEach(rows) { branch in
-        HStack(spacing: 4) {
+        AdaptiveRow(spacing: 4) {
           stripRow(branch)
           if !model.stale { stripAction(branch) }
         }
@@ -464,8 +464,8 @@ private struct NativeAgentStatus: View {
 }
 
 private enum StripMetrics {
-  static let row: CGFloat = 24
-  static let gap: CGFloat = 2
+  static let row: CGFloat = 44
+  static let gap: CGFloat = 0
 }
 
 private struct NativeAgentActionLabel: View {
@@ -484,22 +484,30 @@ private struct NativeAgentStripRow<Status: View>: View {
   var working = false
   var failed = false
   @ViewBuilder let status: () -> Status
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
   var body: some View {
-    HStack(spacing: 6) {
-      if working { NativeWorkingMark() }
-      if failed {
-        Image(systemName: "exclamationmark.triangle").font(.system(size: 12))
-          .foregroundStyle(.red).accessibilityHidden(true)
-      }
-      Text(name)
-      if let purpose {
-        Text(purpose).foregroundStyle(.secondary).layoutPriority(-1)
+    AdaptiveRow(spacing: 6) {
+      HStack(spacing: 6) {
+        if working { NativeWorkingMark() }
+        if failed {
+          Image(systemName: "exclamationmark.triangle").font(.system(size: 12))
+            .foregroundStyle(.red).accessibilityHidden(true)
+        }
+        ViewThatFits(in: .horizontal) {
+          if let purpose {
+            HStack(spacing: 6) {
+              Text(name).fixedSize()
+              Text(purpose).foregroundStyle(.secondary).frame(idealWidth: 48, alignment: .leading)
+            }
+          }
+          Text(name)
+        }
       }
       status().monospacedDigit().fixedSize()
         .foregroundStyle(failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
     }
-    .font(.caption).lineLimit(1)
+    .font(.caption).lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
     .padding(.horizontal, 6).padding(.vertical, 3)
     .frame(maxWidth: .infinity, minHeight: StripMetrics.row, alignment: .leading)
     .contentShape(Rectangle())

@@ -25,6 +25,7 @@ struct NativeDictationComposer: View {
           if !status.isEmpty {
             Text(status)
               .font(.callout)
+              .lineLimit(1).minimumScaleFactor(0.5)
               .foregroundStyle(QMTheme.ink.opacity(0.7))
               .padding(.horizontal, 10)
               .padding(.vertical, 4)

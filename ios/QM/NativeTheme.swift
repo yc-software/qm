@@ -153,6 +153,7 @@ struct NativeThemeImport: View {
             if appearance == "custom" { appearance = "system" }
           } catch { self.error = error.localizedDescription }
         }
+        .foregroundStyle(.red)
       }
       Button("Import theme file", systemImage: "square.and.arrow.down") { importing = true }
       Text(

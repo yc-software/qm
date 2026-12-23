@@ -168,7 +168,7 @@ struct WorkspaceTests {
     #expect(!model.loadingMore)
   }
 
-  @Test func openingAnUnreadConversationMarksItRead() async throws {
+  @Test func readingAnUnreadConversationClearsItsDotAndMentions() async throws {
     let workspace = try workspace()
     let model = workspace.model
     defer { model.signOut() }
@@ -179,14 +179,11 @@ struct WorkspaceTests {
     workspace.server.reply(
       workspace.patch("a"), #"{"session":\#(session("a", activity: 10))}"#)
     workspace.server.reply(workspace.sessions, page([session("a", activity: 10)]))
-    await model.open(try #require(model.conversations.first))
+    await model.markRead(try #require(model.conversations.first))
     #expect(workspace.patches("a") == [["unread": false]])
     #expect(model.conversations.first?.unread == false)
     #expect(model.conversations.first?.mentions == nil)
     #expect(workspace.listLoads == 1)
-
-    await model.open(try #require(model.conversations.first))
-    #expect(workspace.patches("a").count == 1)
   }
 
   @Test func aConversationThatCouldNotBeMarkedReadShowsItsDotAgainWithoutAnError() async throws {
@@ -198,98 +195,13 @@ struct WorkspaceTests {
     workspace.server.reply(
       workspace.patch("a"), status: 500, #"{"message":"Unavailable"}"#)
     await model.load()
-    await model.open(try #require(model.conversations.first))
+    await model.markRead(try #require(model.conversations.first))
     #expect(workspace.patches("a") == [["unread": false]])
     #expect(model.error == nil)
 
     await model.load(refreshIdentity: false)
     #expect(model.conversations.first?.unread == true)
     #expect(workspace.patches("a").count == 1)
-  }
-
-  @Test func leavingAConversationOpenedOutsideTheListMarksOnlyItsUnreadRowRead() async throws {
-    let workspace = try workspace()
-    let model = workspace.model
-    defer { model.signOut() }
-    workspace.server.reply(
-      workspace.sessions,
-      page([
-        session("a", activity: 12, unread: true), session("b", activity: 11, unread: true),
-        session("c", activity: 10),
-      ]))
-    workspace.server.reply(
-      workspace.patch("a"), #"{"session":\#(session("a", activity: 12))}"#)
-    model.left("web:test:a")
-    model.left("web:test:c")
-    await model.load()
-    #expect(workspace.patches("a") == [["unread": false]])
-    #expect(workspace.patches("b").isEmpty)
-    #expect(workspace.patches("c").isEmpty)
-    #expect(model.conversations.map(\.unread) == [false, true, false])
-    #expect(workspace.listLoads == 1)
-  }
-
-  @Test func leavingAConversationMarksItsNewReplyReadWithoutShowingTheDot() async throws {
-    let workspace = try workspace()
-    let model = workspace.model
-    defer { model.signOut() }
-    workspace.server.reply(workspace.sessions, page([session("a", activity: 10)]))
-    await model.load()
-    await model.open(try #require(model.conversations.first))
-    workspace.server.reply(
-      workspace.sessions, page([session("a", activity: 11, unread: true)]))
-    workspace.server.reply(
-      workspace.patch("a"), #"{"session":\#(session("a", activity: 11))}"#)
-    await model.load(refreshIdentity: false)
-    #expect(workspace.patches("a").isEmpty)
-
-    workspace.server.hold(workspace.patch("a"))
-    await model.open(nil)
-    let refresh = Task { await model.load(refreshIdentity: false) }
-    try await eventually {
-      workspace.server.isHeld(workspace.patch("a"))
-    }
-    #expect(model.conversations.first?.unread == false)
-    workspace.server.reply(workspace.sessions, page([session("a", activity: 11)]))
-    workspace.server.release(workspace.patch("a"))
-    await refresh.value
-    #expect(workspace.patches("a") == [["unread": false]])
-    #expect(model.conversations.first?.unread == false)
-
-    workspace.server.reply(
-      workspace.sessions, page([session("a", activity: 12, unread: true)]))
-    await model.open(nil)
-    await model.load(refreshIdentity: false)
-    #expect(workspace.patches("a").count == 1)
-    #expect(model.conversations.first?.unread == true)
-  }
-
-  @Test func leavingABrandNewConversationMarksItReadOnceItExists() async throws {
-    let workspace = try workspace()
-    let model = workspace.model
-    defer { model.signOut() }
-    workspace.server.reply(workspace.sessions, page([]))
-    await model.load()
-    let unsent = try #require(model.newConversation())
-    await model.open(unsent)
-    await model.open(nil)
-    await model.load(refreshIdentity: false)
-    #expect(model.error == nil)
-
-    let sent = try #require(model.newConversation())
-    await model.open(sent)
-    workspace.server.reply(
-      workspace.sessions, page([session(sent.id, activity: 12, unread: true)]))
-    workspace.server.reply(
-      workspace.patch(sent.id),
-      #"{"session":\#(session(sent.id, activity: 12))}"#)
-    await model.open(nil)
-    await model.load(refreshIdentity: false)
-    #expect(workspace.patches(sent.id) == [["unread": false]])
-    let posts = workspace.server.calls.filter {
-      $0.method == "POST"
-    }
-    #expect(posts.map(\.exact) == [workspace.patch(sent.id)])
   }
 
   @Test func onlyWebThreadsTrackUnread() {
@@ -389,26 +301,6 @@ struct WorkspaceTests {
     #expect(model.conversations.map(\.id) == ["a"])
   }
 
-  @Test func leavingAConversationStartedOnThisPhoneMarksItsServerRowRead() async throws {
-    let workspace = try workspace()
-    let model = workspace.model
-    defer { model.signOut() }
-    workspace.server.reply(workspace.sessions, page([]))
-    await model.load()
-    let started = Conversation(
-      id: "local", scopeId: "personal:test", threadRef: "web:test:srv", surface: "web",
-      localOnly: true)
-    await model.open(started)
-    await model.open(nil)
-
-    workspace.server.reply(
-      workspace.sessions, page([session("srv", activity: 10, unread: true)]))
-    workspace.server.reply(
-      workspace.patch("srv"), #"{"session":\#(session("srv", activity: 10))}"#)
-    await model.load(refreshIdentity: false)
-    #expect(workspace.patches("srv") == [["unread": false]])
-  }
-
   @Test func unsentDraftsLeadTheListAndUntitledRowsNameTheirSurface() async throws {
     let workspace = try workspace()
     let model = workspace.model
@@ -469,6 +361,7 @@ struct WorkspaceTests {
         #"{"id":"a","scopeId":"personal:test","threadRef":"web:test:a","subagents":{"running":1,"waiting":1}}"#
           .utf8))
     #expect(parent.needsInput)
+    #expect(parent.showsWorking)
     #expect(!Conversation(id: "b", scopeId: "personal:test", threadRef: "web:test:b").needsInput)
   }
 
@@ -637,7 +530,8 @@ struct WorkspaceTests {
       id: "chat", scopeId: "channel:test", threadRef: "ch:C123:1727712000.123456")
     #expect(
       conversation.slackURL(workspaceURL: "https://example.slack.com/")?.absoluteString
-        == "https://example.slack.com/archives/C123/p1727712000123456")
+        == "https://example.slack.com/archives/C123/p1727712000123456?thread_ts=1727712000.123456&cid=C123"
+    )
     conversation = Conversation(id: "chat", scopeId: "personal:test", threadRef: "dm:D456")
     #expect(
       conversation.slackURL(workspaceURL: "https://example.slack.com/messages?old=true#old")?
@@ -654,7 +548,8 @@ struct WorkspaceTests {
     #expect(conversation.isSlackThread)
     #expect(
       conversation.slackURL(workspaceURL: "https://example.slack.com")?.absoluteString
-        == "https://example.slack.com/archives/G789/p1727712000000100")
+        == "https://example.slack.com/archives/G789/p1727712000000100?thread_ts=1727712000.000100&cid=G789"
+    )
     for reference in ["web:test", "cron:nightly", "ch:C123:1727712000.1:extra"] {
       conversation = Conversation(
         id: "chat", scopeId: "channel:test", threadRef: reference, surface: "slack")

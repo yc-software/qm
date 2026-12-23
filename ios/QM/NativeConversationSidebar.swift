@@ -39,12 +39,12 @@ struct NativeConversationSection: Identifiable {
     }
     var indices: [String: Int] = [:]
     for conversation in rest where conversation.pinned != true {
-      let scope = conversation.scopeId
+      let kind = ScopeKind(scopeId: conversation.scopeId)
+      let scope = kind == .personal ? "personal" : conversation.scopeId
       if let index = indices[scope] {
         sections[index].conversations.append(conversation)
       } else {
-        let context = contexts[scope]
-        let kind = ScopeKind(scopeId: scope)
+        let context = contexts[conversation.scopeId]
         let title = context?.title ?? conversation.contextLabel ?? "Personal"
         let icon =
           context?.icon
@@ -75,12 +75,12 @@ struct NativeConversationRow: View {
     return title == conversation.label ? nil : title
   }
 
-  private var showsUnread: Bool { conversation.unread == true && !selected }
+  private var showsUnread: Bool { conversation.unread == true }
   private var unreadMentions: Int { showsUnread ? conversation.mentions ?? 0 : 0 }
 
   var body: some View {
     HStack(spacing: 8) {
-      if conversation.working == true { NativeWorkingMark() }
+      if conversation.showsWorking { NativeWorkingMark() }
       if conversation.surface == "slack" {
         Image("Service-slack")
           .resizable().renderingMode(.template).scaledToFit()
@@ -96,6 +96,7 @@ struct NativeConversationRow: View {
         Text(context).font(.caption).foregroundStyle(.secondary)
           .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
           .frame(maxWidth: 110, alignment: .trailing)
+          .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: false)
       }
       if updating {
         ProgressView().controlSize(.mini)
@@ -103,7 +104,7 @@ struct NativeConversationRow: View {
         Image(systemName: "clock").foregroundStyle(.secondary)
       }
       if let emoji = conversation.status?.emoji, !emoji.isEmpty {
-        Text(emoji)
+        Text(emoji).fixedSize()
       }
       if unreadMentions > 0 {
         Text("\(unreadMentions)")
@@ -128,7 +129,7 @@ struct NativeConversationRow: View {
           ? "\(unreadMentions) unread \(unreadMentions == 1 ? "mention" : "mentions")"
           : showsUnread ? "Unread" : nil,
         conversation.awaitingInput == true ? "Needs attention" : nil,
-        conversation.working == true ? "Working" : nil,
+        conversation.showsWorking ? "Working" : nil,
         conversation.status?.text, updating ? "Updating" : nil,
       ].compactMap { $0 }.joined(separator: ", ")
     )
@@ -185,6 +186,8 @@ struct NativeConversationSections<Actions: View>: View {
   @ViewBuilder let actions: (Conversation) -> Actions
   @State private var collapsedScopes = Set<String>()
   @State private var expandedFolderScopes = Set<String>()
+  @ScaledMetric(relativeTo: .subheadline) private var iconWidth: CGFloat = 18
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
   var body: some View {
     ForEach(NativeConversationSection.grouped(conversations, contexts: contexts)) { section in
@@ -204,8 +207,8 @@ struct NativeConversationSections<Actions: View>: View {
     } label: {
       HStack(spacing: 8) {
         Image(systemName: section.icon)
-          .frame(width: 18)
-        Text(section.title).lineLimit(1)
+          .frame(width: iconWidth)
+        Text(section.title).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
         Spacer(minLength: 0)
         if !section.members.isEmpty { NativeGroupAvatars(members: section.members) }
         NativeDisclosureChevron(expanded: expanded)

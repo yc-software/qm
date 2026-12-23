@@ -118,6 +118,10 @@ extension Approval {
   var asker: String? { subagent == nil ? nil : sessionId ?? subagent }
 
   var toolCall: ToolCall? {
+    if let strictToolGrant {
+      guard case .object(let input)? = strictToolGrant.proposedInput else { return nil }
+      return ToolCall(tool: command, via: nil, arguments: input)
+    }
     guard let call, case .object(let input)? = call.input else { return nil }
     if let tool = input["tool"]?.string, case .object(let arguments)? = input["arguments"],
       input.keys.allSatisfy({ ["operation", "tool", "arguments"].contains($0) })
@@ -132,6 +136,7 @@ extension Approval {
     if let purpose = purpose?.trimmingCharacters(in: .whitespacesAndNewlines), !purpose.isEmpty {
       return purpose
     }
+    if strictToolGrant != nil { return Self.sentence(Self.words(command)) }
     if !summary.isEmpty, summary != call?.tool { return summary }
     if let toolCall { return Self.sentence(Self.words(toolCall.tool)) }
     return summary.isEmpty ? "Run a command" : summary
@@ -154,7 +159,7 @@ extension Approval {
     let reach =
       scope == "session"
       ? "in this session."
-      : (["in any session.", grantCaution, "Revoke in Settings."] as [String?])
+      : (["in any session.", grantCaution, "Revoke in Settings on the web."] as [String?])
         .compactMap { $0 }.joined(separator: " ")
     return (grantCovers, "\(grantCovers == nil ? "Won’t" : "won’t") ask again \(reach)")
   }
@@ -243,13 +248,34 @@ struct NativeApprovalPill: View {
   var body: some View {
     Text(title).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
       .foregroundStyle(prominent ? QMTheme.paper : QMTheme.ink)
-      .padding(.horizontal, 14).frame(height: 34)
+      .padding(.horizontal, 14).padding(.vertical, 5).frame(minHeight: 34)
       .background(prominent ? QMTheme.ink : QMTheme.ink.opacity(0.06), in: Capsule())
       .overlay {
         if !prominent { Capsule().strokeBorder(QMTheme.border, lineWidth: 1) }
       }
       .opacity(enabled ? 1 : 0.4)
       .frame(minHeight: 44).contentShape(Rectangle())
+  }
+}
+
+/// Ignores taps for half a second after it appears or what it acts on changes, so a tap
+/// aimed at the button it replaced cannot approve, decline or stop something unseen.
+struct NativeSteadyButton<Target: Equatable, Label: View>: View {
+  let target: Target
+  let action: () -> Void
+  @ViewBuilder let label: Label
+  @State private var steady: Target?
+
+  var body: some View {
+    Button {
+      if steady == target { action() }
+    } label: {
+      label
+    }
+    .task(id: target) {
+      do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+      steady = target
+    }
   }
 }
 
@@ -292,13 +318,20 @@ struct NativeApprovalCard: View {
   @State private var opened = Set<String>()
   @State private var contentHeight: CGFloat = 0
   @State private var restOfBar: CGFloat = 0
+  @ScaledMetric(relativeTo: .footnote) private var numberWidth: CGFloat = 14
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
   var body: some View {
     let granted = scope
+    let scrollsHeader = dynamicTypeSize.isAccessibilitySize
     return VStack(alignment: .trailing, spacing: 4) {
-      header
+      if !scrollsHeader { header }
       ScrollView {
-        content.onGeometryChange(for: CGFloat.self) {
+        VStack(alignment: .leading, spacing: 4) {
+          if scrollsHeader { header }
+          content
+        }
+        .onGeometryChange(for: CGFloat.self) {
           $0.size.height
         } action: { height in
           contentHeight = height
@@ -312,7 +345,7 @@ struct NativeApprovalCard: View {
         if abs(rest - restOfBar) >= 0.5 { restOfBar = rest }
       }
       if approves {
-        Button {
+        NativeSteadyButton(target: approvals.map(\.id)) {
           decide(approvals, true, granted)
         } label: {
           NativeApprovalPill(title: Approval.approveLabel(approvals.count, scope: granted))
@@ -343,18 +376,20 @@ struct NativeApprovalCard: View {
   private var header: some View {
     let eyebrow = Approval.eyebrow(approvals)
     let batch = approvals.count > 1
-    return HStack(alignment: .firstTextBaseline, spacing: 10) {
-      led(eyebrow.asker, eyebrow.text)
-        .font(batch ? .subheadline : .footnote).fontWeight(batch ? .semibold : .medium)
-        .foregroundStyle(batch ? QMTheme.ink : Color.secondary)
-        .fixedSize(horizontal: false, vertical: true)
-        .layoutPriority(1)
-        .accessibilityIdentifier("approvalEyebrow")
-      if !batch, let tool = approvals.first?.toolCall?.line {
-        Text(tool).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
-          .lineLimit(1).truncationMode(.middle)
+    return AdaptiveRow(alignment: .firstTextBaseline, spacing: 10) {
+      AdaptiveRow(alignment: .firstTextBaseline, spacing: 10) {
+        led(eyebrow.asker, eyebrow.text)
+          .font(batch ? .subheadline : .footnote).fontWeight(batch ? .semibold : .medium)
+          .foregroundStyle(batch ? QMTheme.ink : Color.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .layoutPriority(1)
+          .accessibilityIdentifier("approvalEyebrow")
+        if !batch, let tool = approvals.first?.toolCall?.line {
+          Text(tool).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+            .lineLimit(1).truncationMode(.middle)
+        }
       }
-      Spacer(minLength: 0)
+      .frame(maxWidth: .infinity, alignment: .leading)
       Button {
         decide(approvals, false, "once")
       } label: {
@@ -455,13 +490,13 @@ struct NativeApprovalCard: View {
   private func rowView(_ row: Approval.Row, index: Int, titled: Bool) -> some View {
     let open = opened.contains(row.id)
     return VStack(alignment: .leading, spacing: 0) {
-      HStack(alignment: .top, spacing: 2) {
+      AdaptiveRow(alignment: .top, spacing: 2) {
         Button {
           if open { opened.remove(row.id) } else { opened.insert(row.id) }
         } label: {
           HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("\(index + 1)").font(.footnote).monospacedDigit().foregroundStyle(.secondary)
-              .frame(width: 14, alignment: .leading)
+              .frame(width: numberWidth, alignment: .leading)
             NativeDisclosureChevron(expanded: open)
             VStack(alignment: .leading, spacing: 2) {
               if titled {
@@ -471,15 +506,17 @@ struct NativeApprovalCard: View {
                   if let asker = row.asker {
                     Text(asker).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                   }
-                  if let tool = row.tool {
-                    Text(tool).font(.system(.caption2, design: .monospaced))
-                      .foregroundStyle(.secondary).lineLimit(1)
-                  }
                 }
               }
-              if !open || !titled {
-                Text(row.preview).font(.subheadline).lineLimit(1)
-                  .foregroundStyle(titled || open ? Color.secondary : QMTheme.ink)
+              HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if titled, let tool = row.tool {
+                  Text(tool).font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(.secondary).lineLimit(1)
+                }
+                if !open || !titled {
+                  Text(row.preview).font(.subheadline).lineLimit(1)
+                    .foregroundStyle(titled || open ? Color.secondary : QMTheme.ink)
+                }
               }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -491,8 +528,10 @@ struct NativeApprovalCard: View {
         .buttonStyle(.plain)
         .accessibilityValue(open ? "Expanded" : "Collapsed")
         .accessibilityIdentifier("approvalRow-\(row.id)")
-        rowDecision(row, approved: true)
-        rowDecision(row, approved: false)
+        HStack(spacing: 2) {
+          rowDecision(row, approved: true)
+          rowDecision(row, approved: false)
+        }
       }
       if open { detail(row.approval).padding(.leading, 24).padding(.bottom, 12) }
     }
@@ -504,7 +543,7 @@ struct NativeApprovalCard: View {
     } label: {
       Image(systemName: approved ? "checkmark" : "xmark").font(.footnote.weight(.semibold))
         .foregroundStyle(.secondary)
-        .frame(width: 40, height: 44)
+        .frame(minWidth: 40, minHeight: 44)
         .contentShape(Rectangle())
     }
     .buttonStyle(.plain)

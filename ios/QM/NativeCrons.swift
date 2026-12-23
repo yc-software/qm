@@ -144,7 +144,7 @@ struct NativeCronsView: View {
       }.pickerStyle(.segmented)
       if let error = model.error {
         Text(error).foregroundStyle(.red)
-        Button("Retry loading") { Task { await model.load() } }.disabled(model.loading)
+        Button("Try again") { Task { await model.load() } }.disabled(model.loading)
       }
       ForEach(crons) { cron in
         NavigationLink {
@@ -165,6 +165,7 @@ struct NativeCronsView: View {
       } else if crons.isEmpty && model.loaded && model.error == nil {
         if !query.isEmpty {
           ContentUnavailableView.search(text: query)
+            .listRowSeparator(.hidden)
         } else {
           ContentUnavailableView(
             tab == "Shared"
@@ -176,7 +177,9 @@ struct NativeCronsView: View {
                 ? "Tasks shared with you will appear here."
                 : tab == "Archived"
                   ? "Archived tasks will appear here."
-                  : "Ask QM to schedule a task and it will appear here."))
+                  : "Ask QM to schedule a task and it will appear here.")
+          )
+          .listRowSeparator(.hidden)
         }
       }
     }
@@ -252,7 +255,7 @@ struct NativeCronDetail: View {
           ) {
             Task { _ = await model.mutate(cron, patch: ["archived": cron.archived != true]) }
           }
-          Button("Delete cron", role: .destructive) { deleting = true }
+          Button("Delete cron", role: .destructive) { deleting = true }.foregroundStyle(.red)
         }.disabled(model.busy)
       }
       if canManage {

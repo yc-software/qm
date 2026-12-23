@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct ConversationSearchHit: Decodable, Identifiable {
+struct ConversationSearchHit: Decodable, Identifiable, Hashable {
   let sessionId: String
   let title: String?
   let snippet: String
@@ -64,7 +64,6 @@ struct ResourceSearchGroup: Identifiable {
 @MainActor @Observable
 final class NativeWorkspaceSearchModel {
   let client: APIClient
-  let user: String
   var query = "" {
     didSet {
       guard query != oldValue else { return }
@@ -85,10 +84,7 @@ final class NativeWorkspaceSearchModel {
   var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
   var active: Bool { term.count >= 2 }
 
-  init(client: APIClient, user: String) {
-    self.client = client
-    self.user = user
-  }
+  init(client: APIClient) { self.client = client }
 
   var groups: [ResourceSearchGroup] {
     ResourceSearchKind.allCases.compactMap { kind in
@@ -162,7 +158,12 @@ final class NativeWorkspaceSearchModel {
     }
   }
 
-  func ask() -> ChatModel {
+}
+
+struct SearchQuestion: Hashable {
+  let term: String
+
+  @MainActor func chat(client: APIClient, user: String) -> ChatModel {
     let model = ChatModel(
       conversation: .draft(user: user), client: client, user: user, knownSession: false)
     model.draft =
@@ -172,15 +173,10 @@ final class NativeWorkspaceSearchModel {
 }
 
 struct SearchView: View {
-  @State private var model: NativeWorkspaceSearchModel
-  @State private var asking: ChatModel?
-
-  init(client: APIClient, user: String) {
-    _model = State(initialValue: NativeWorkspaceSearchModel(client: client, user: user))
-  }
+  let model: NativeWorkspaceSearchModel
 
   var body: some View {
-    QMList {
+    QMList(background: QMTheme.sidebar) {
       if model.searching && !model.completed {
         NativeCollectionLoading(
           label: "Searching your workspace", symbol: "text.magnifyingglass", rows: 3)
@@ -195,26 +191,14 @@ struct SearchView: View {
         && model.resourceNotice == nil
       {
         ContentUnavailableView.search(text: model.term)
+          .listRowSeparator(.hidden)
       }
       if model.active {
         Section {
-          Button("Ask QM to find it", systemImage: "sparkles") { asking = model.ask() }
+          NavigationLink(value: SearchQuestion(term: model.term)) {
+            Label("Ask QM to find it", systemImage: "sparkles")
+          }
         }
-      }
-    }
-    .scrollContentBackground(.hidden).background(QMTheme.paper)
-    .navigationTitle("Search")
-    .searchable(text: $model.query, prompt: "Search your workspace")
-    .navigationDestination(
-      isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } })
-    ) {
-      if let asking { ChatView(model: asking) }
-    }
-    .overlay {
-      if !model.active {
-        ContentUnavailableView(
-          "Find past work", systemImage: "magnifyingglass",
-          description: Text("Search conversations, skills, crons, apps, webhooks and contexts."))
       }
     }
     .task(id: model.query) { await model.search() }
@@ -225,9 +209,7 @@ struct SearchView: View {
       ForEach(model.groups) { group in
         Text(group.kind.label).font(.caption).foregroundStyle(.secondary)
         ForEach(group.hits) { hit in
-          NavigationLink {
-            NativeResourceDestination(client: model.client, user: model.user, hit: hit)
-          } label: {
+          NavigationLink(value: hit) {
             HStack(spacing: 14) {
               Image(systemName: group.kind.symbol).foregroundStyle(QMTheme.ink)
               VStack(alignment: .leading, spacing: 6) {
@@ -250,11 +232,7 @@ struct SearchView: View {
   private var messagesSection: some View {
     Section("Messages") {
       ForEach(model.hits) { hit in
-        NavigationLink {
-          NativeConversationDestination(
-            client: model.client, user: model.user, sessionID: hit.sessionId,
-            initialSequence: hit.matchedTitle ? nil : hit.seq)
-        } label: {
+        NavigationLink(value: hit) {
           VStack(alignment: .leading, spacing: 8) {
             Text(hit.title ?? "Conversation").font(.headline)
             if !hit.matchedTitle {
@@ -366,6 +344,7 @@ struct NativeResourceDestination: View {
       }
     }
     .navigationTitle(hit.title).navigationBarTitleDisplayMode(.inline)
+    .containerBackground(QMTheme.paper, for: .navigation)
     .task(id: retry) {
       guard target == nil else { return }
       error = nil
@@ -413,6 +392,7 @@ struct NativeConversationDestination: View {
         .background(QMTheme.paper)
       }
     }
+    .containerBackground(QMTheme.paper, for: .navigation)
     .task(id: retry) {
       error = nil
       do {

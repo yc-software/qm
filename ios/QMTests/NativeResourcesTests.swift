@@ -269,6 +269,21 @@ final class NativeResourcesTests: XCTestCase {
     XCTAssertEqual(bodies().count, 2)
   }
 
+  func testYourOwnAppsAndSkillsAreRecognizedByTheServersPersonalScope() throws {
+    let app = try JSONDecoder().decode(
+      NativeApp.self, from: Data(#"{"id":"d1","ownerScopeId":"personal:1ed88ab8"}"#.utf8))
+    XCTAssertEqual(app.tab(user: "alice", personalScope: "personal:1ed88ab8"), "Yours")
+    XCTAssertEqual(app.tab(user: "alice", personalScope: nil), "Shared")
+    let skills = SkillsModel(client: client(), user: "alice")
+    XCTAssertEqual(skills.personalScope, "personal:alice")
+    skills.contexts = try JSONDecoder().decode(
+      WorkspaceContexts.self,
+      from: Data(
+        #"{"contexts":[{"scopeId":"personal:1ed88ab8","kind":"personal","sessionCount":1}]}"#.utf8)
+    ).contexts
+    XCTAssertEqual(skills.personalScope, "personal:1ed88ab8")
+  }
+
   func testARefreshThatStartedBeforeASaveDoesNotOverwriteIt() async throws {
     let app = try JSONDecoder().decode(
       NativeApp.self, from: Data(#"{"id":"d1","ownerScopeId":"personal:alice"}"#.utf8))

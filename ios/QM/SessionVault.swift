@@ -4,12 +4,30 @@ import Security
 struct SessionVault {
   let account: String
 
-  private var query: [String: Any] {
+  private static var service: [String: Any] {
     [
       kSecClass as String: kSecClassGenericPassword,
       kSecAttrService as String: "org.qm.portal-session",
-      kSecAttrAccount as String: account,
     ]
+  }
+
+  private var query: [String: Any] {
+    Self.service.merging([kSecAttrAccount as String: account]) { $1 }
+  }
+
+  static func accounts() -> [String] {
+    var request = service
+    request[kSecReturnAttributes as String] = true
+    request[kSecMatchLimit as String] = kSecMatchLimitAll
+    var result: CFTypeRef?
+    guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess,
+      let items = result as? [[String: Any]]
+    else { return [] }
+    let modified = { (item: [String: Any]) in
+      item[kSecAttrModificationDate as String] as? Date ?? .distantPast
+    }
+    return items.sorted { modified($0) > modified($1) }
+      .compactMap { $0[kSecAttrAccount as String] as? String }
   }
 
   func read() -> String? {

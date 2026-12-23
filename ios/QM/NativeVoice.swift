@@ -1,5 +1,7 @@
 import AVFAudio
+import Combine
 import CryptoKit
+import Network
 import SwiftUI
 @preconcurrency import WebRTC
 import os
@@ -20,15 +22,17 @@ enum NativeVoiceTimelineContent {
 struct NativeVoiceTimelineItem: Identifiable {
   let id = UUID()
   var content: NativeVoiceTimelineContent
+  var speech: NativeVoiceFragment? {
+    if case .speech(let fragment) = content { fragment } else { nil }
+  }
 }
 struct NativeVoiceTranscript {
   var items: [NativeVoiceTimelineItem] = []
-  var fragments: [NativeVoiceFragment] {
-    items.compactMap { if case .speech(let fragment) = $0.content { fragment } else { nil } }
-  }
+  var fragments: [NativeVoiceFragment] { items.compactMap(\.speech) }
   private var eventIDs: Set<String> = []
+  private var beforeSession: UUID?
   private var activity: [String: UUID] = [:]
-  private var liveRuns: Set<String> = []
+  private(set) var liveRuns: Set<String> = []
   private var worked: [UUID: Double] = [:]
   var messages: [(user: Bool, text: String)] {
     items.compactMap { item -> (user: Bool, text: String)? in
@@ -77,6 +81,9 @@ struct NativeVoiceTranscript {
   mutating func endRuns() {
     liveRuns = []
   }
+  mutating func beginSession() {
+    beforeSession = items.last?.id
+  }
   mutating func appendStatus(_ text: String) {
     appendItem(.status(text))
   }
@@ -103,7 +110,7 @@ struct NativeVoiceTranscript {
     items.append(item)
     if items.count > 200 { items.removeFirst() }
   }
-  mutating func append(_ event: [String: Any]) -> Bool {
+  @MainActor mutating func append(_ event: [String: Any]) -> Bool {
     let type = event["type"] as? String
     guard type == "session.input_transcript.delta" || type == "session.output_transcript.delta",
       let text = event["delta"] as? String, let start = event["start_ms"] as? Double,
@@ -111,13 +118,15 @@ struct NativeVoiceTranscript {
     else { return false }
     if let id = event["event_id"] as? String, !eventIDs.insert(id).inserted { return false }
     let role = type == "session.input_transcript.delta" ? "You" : "QM"
-    if let last = items.last, case .speech(var fragment) = last.content,
-      fragment.role == role, start >= fragment.start, start - fragment.end <= 1500,
+    let earlier = items.lastIndex { $0.id == beforeSession }
+    if let index = items.lastIndex(where: { $0.speech?.role == role }), index > earlier ?? -1,
+      var fragment = items[index].speech, start >= fragment.start, start - fragment.end <= 1500,
       fragment.text.count + text.count <= 8000
     {
-      fragment.text += text
+      let paused = start - fragment.end > 600 && text.first?.isWhitespace == false
+      fragment.text = NativeVoiceBridge.joinSpeech(fragment.text, paused ? " \(text)" : text)
       fragment.end = max(fragment.end, end)
-      items[items.count - 1].content = .speech(fragment)
+      items[index].content = .speech(fragment)
     } else {
       appendItem(
         .speech(.init(role: role, text: String(text.prefix(8000)), start: start, end: end)))
@@ -130,6 +139,9 @@ struct NativeVoiceOption: Decodable, Identifiable, Hashable {
   let id: String
   let name: String
   let description: String
+  var provider: String?
+
+  var detail: String { [provider, description].compactMap(\.self).joined(separator: " · ") }
 }
 
 @MainActor
@@ -149,6 +161,7 @@ final class NativeVoiceModel: NSObject {
   var available = false
   var status = "Checking voice availability…"
   private(set) var permissionError: NativeAudioPermissionError?
+  private(set) var callStartError: NativeVoiceCallStartError?
   var connected = false
   var connecting = false
   var stopping = false
@@ -157,10 +170,13 @@ final class NativeVoiceModel: NSObject {
   var transcript = NativeVoiceTranscript()
   private(set) var voices: [NativeVoiceOption] = []
   private(set) var voice = ""
+  private(set) var provider = "OpenAI"
   private var factory: RTCPeerConnectionFactory?
   private var peer: RTCPeerConnection?
   private var channel: RTCDataChannel?
   private var microphone: RTCAudioTrack?
+  private var systemCallID: UUID?
+  private var audioObservers: Set<AnyCancellable> = []
   private var bridge = NativeVoiceBridge()
   private(set) var revision = UUID()
   private var monitor: Task<Void, Never>?
@@ -173,21 +189,38 @@ final class NativeVoiceModel: NSObject {
   private var scopeID = ""
   private var user = ""
   private var resuming = false
+  private var reconnectUntil: Date?
+  private var reconnecting: Bool { reconnectUntil != nil }
+  private var endsAt: Date?
+  private(set) var report: NativeVoiceReport?
+  private var link = RTCIceConnectionState.new
+  private var network: String?
+  private var linkNetwork: String?
+  private var networkWatch: Task<Void, Never>?
+  private var submitting: [String: String] = [:]
+  private var interruptedRuns: Set<String> = []
+  private(set) var unheardResults: [(event: String, text: String)] = []
+  private static let lost =
+    "Voice connection lost. QM tasks already started remain in your history."
   private let microphonePermission: @MainActor () async -> Bool
+  private let systemCall: (@MainActor () async throws -> Void)?
   init(
     client: APIClient, conversation: Conversation?,
     microphonePermission: @escaping @MainActor () async -> Bool = {
       await AVAudioApplication.requestRecordPermission()
-    }
+    },
+    systemCall: (@MainActor () async throws -> Void)? = nil
   ) {
     self.client = client
     self.conversation = conversation
     self.microphonePermission = microphonePermission
+    self.systemCall = systemCall
   }
   func load() async {
     do {
       struct Capability: Decodable {
         let enabled: Bool
+        let provider: String?
         let voice: String?
         let voices: [NativeVoiceOption]?
       }
@@ -199,6 +232,7 @@ final class NativeVoiceModel: NSObject {
       available = settings.enabled
       voices = settings.voices ?? []
       voice = settings.voice ?? ""
+      provider = settings.provider ?? provider
       if threadRef.isEmpty, transcript.items.isEmpty,
         let saved = NativeVoiceSessions.saved[sessionKey]
       {
@@ -246,8 +280,13 @@ final class NativeVoiceModel: NSObject {
   }
   func start() async {
     guard available, !connecting, !connected, !stopping else { return }
+    guard NativeVoiceCall.shared.active == nil else {
+      status = "A QM call is already active."
+      return
+    }
     cleanup()
     permissionError = nil
+    callStartError = nil
     closingStatus = "Conversation ended. QM tasks remain in your history."
     audioInterrupted = false
     audioPaused = false
@@ -257,9 +296,6 @@ final class NativeVoiceModel: NSObject {
     status = ""
     muted = false
     taskStatus = nil
-    resuming = !transcript.items.isEmpty
-    bridge = NativeVoiceBridge()
-    followed = []
     if threadRef.isEmpty {
       threadRef =
         conversation?.threadRef ?? "web:\(user):voice-\(UUID().uuidString.lowercased())"
@@ -271,18 +307,38 @@ final class NativeVoiceModel: NSObject {
         throw NativeAudioPermissionError.microphoneDenied
       }
       guard current == revision && !Task.isCancelled else { return }
+      report = NativeVoiceReport()
+      watchNetwork()
       let rtcAudio = RTCAudioSessionConfiguration.webRTC()
       rtcAudio.categoryOptions.insert(.defaultToSpeaker)
       RTCAudioSessionConfiguration.setWebRTC(rtcAudio)
       let audio = AVAudioSession.sharedInstance()
       try audio.setCategory(
         .playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
-      let call = await startSystemCall()
+      try await startSystemCall()
       guard current == revision && !Task.isCancelled else {
-        if call { NativeVoiceCall.shared.end() }
+        if current == revision { cleanup() }
         return
       }
-      guard call else { throw QMError.message("Voice could not start a call. Try again.") }
+      observeAudio()
+    } catch {
+      if current == revision {
+        permissionError = error as? NativeAudioPermissionError
+        callStartError = error as? NativeVoiceCallStartError
+        fail(error.localizedDescription)
+      }
+      return
+    }
+    await connect(revision: current)
+  }
+  private func connect(revision current: UUID) async {
+    resuming = !transcript.items.isEmpty
+    transcript.beginSession()
+    bridge = NativeVoiceBridge()
+    followed = []
+    link = .new
+    linkNetwork = nil
+    do {
       RTCInitializeSSL()
       let factory = RTCPeerConnectionFactory()
       self.factory = factory
@@ -299,6 +355,7 @@ final class NativeVoiceModel: NSObject {
         with: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil))
       let track = factory.audioTrack(with: audioSource, trackId: "qm-microphone")
       microphone = track
+      track.isEnabled = !muted && !audioPaused
       peer.add(track, streamIds: ["qm-voice"])
       let dataConfiguration = RTCDataChannelConfiguration()
       guard let channel = peer.dataChannel(forLabel: "oai-events", configuration: dataConfiguration)
@@ -342,13 +399,17 @@ final class NativeVoiceModel: NSObject {
       }
       struct Session: Decodable {
         struct Transport: Decodable { let sdp: String }
+        struct Identity: Decodable { let id: String }
         let transport: Transport
+        let session: Identity?
       }
       var body = ["sdp": sdp]
       if let briefing = await briefingText { body["briefing"] = briefing }
       guard current == revision && !Task.isCancelled else { return }
-      let result: Session = try await client.fetch("api/voice/sessions", body: body)
+      let result: Session = try await client.fetch(
+        "api/voice/sessions", body: body, query: client.agreedRecipients(\.live))
       guard current == revision && !Task.isCancelled else { return }
+      if let id = result.session?.id { report?.sessions.append(id) }
       try await withCheckedThrowingContinuation {
         (continuation: CheckedContinuation<Void, Error>) in
         peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: result.transport.sdp)) {
@@ -357,16 +418,73 @@ final class NativeVoiceModel: NSObject {
         }
       }
       updatePlaybackVolume()
-      monitor = Task {
-        do { try await Task.sleep(for: .seconds(30)) } catch { return }
-        if current == revision && !connected { fail("Voice did not connect. Try again.") }
+      if !reconnecting {
+        limitConnecting(
+          revision: current, until: Date().addingTimeInterval(30),
+          message: "Voice did not connect. Try again.")
       }
     } catch {
-      if current == revision {
-        permissionError = error as? NativeAudioPermissionError
-        fail(error.localizedDescription)
-      }
+      guard current == revision else { return }
+      guard reconnecting else { return fail(error.localizedDescription) }
+      report?.note("error", error.localizedDescription)
+      do { try await Task.sleep(for: .seconds(1)) } catch { return }
+      if current == revision { reconnect() }
     }
+  }
+  private func limitConnecting(revision current: UUID, until deadline: Date, message: String) {
+    monitor = Task {
+      do { try await Task.sleep(for: .seconds(deadline.timeIntervalSinceNow)) } catch { return }
+      if current == revision && !connected { fail(message, reason: "Did not connect in time") }
+    }
+  }
+  private func watchNetwork() {
+    networkWatch = Task { [weak self] in
+      for await path in NWPathMonitor() { self?.networkChanged(path.voiceNetwork) }
+    }
+  }
+  func networkChanged(_ name: String?) {
+    network = name
+    report?.note("network", name ?? "none")
+    if linkNetwork == nil, link == .connected || link == .completed { linkNetwork = name }
+    reconnectIfNetworkMoved()
+  }
+  func linkChanged(_ state: RTCIceConnectionState) {
+    link = state
+    report?.note("link", state.reportName)
+    switch state {
+    case .connected, .completed: linkNetwork = network
+    case .disconnected: reconnectIfNetworkMoved()
+    case .failed: reconnect()
+    default: break
+    }
+  }
+  private func reconnectIfNetworkMoved() {
+    guard connected, !stopping, link == .disconnected, let network, let linkNetwork,
+      network != linkNetwork
+    else { return }
+    reconnect()
+  }
+  private func reconnect() {
+    guard connected || reconnecting, !stopping else { return fail(Self.lost) }
+    interruptedRuns.formUnion(transcript.liveRuns)
+    closeLink()
+    transcript.endRuns()
+    let current = revision
+    let deadline = reconnectUntil ?? Date().addingTimeInterval(30)
+    reconnectUntil = deadline
+    connected = false
+    connecting = true
+    status = "Reconnecting…"
+    report?.note("link", "reconnecting")
+    limitConnecting(revision: current, until: deadline, message: Self.lost)
+    tasks.append(
+      Task {
+        while network == nil {
+          do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+        }
+        guard current == revision else { return }
+        await connect(revision: current)
+      })
   }
   func updatePlaybackVolume() {
     let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
@@ -406,12 +524,18 @@ final class NativeVoiceModel: NSObject {
     muted = mute
     microphone?.isEnabled = !muted
     send(bridge.event(muted ? "session.input_audio.mute" : "session.input_audio.unmute"))
-    NativeVoiceCall.shared.setMuted(muted)
+    if ownsSystemCall { NativeVoiceCall.shared.setMuted(muted) }
     status = ""
     flushEvents()
   }
-  private func startSystemCall() async -> Bool {
+  private var ownsSystemCall: Bool {
+    systemCallID != nil && NativeVoiceCall.shared.active == systemCallID
+  }
+  private func startSystemCall() async throws {
     let call = NativeVoiceCall.shared
+    guard call.active == nil else { throw NativeVoiceCallStartError(code: nil) }
+    let id = UUID()
+    systemCallID = id
     call.onEnd = { [weak self] in self?.finish() }
     call.onMute = { [weak self] mute in self?.setMuted(mute) }
     call.onHold = { [weak self] held in
@@ -421,22 +545,22 @@ final class NativeVoiceModel: NSObject {
           : AVAudioSession.InterruptionType.ended.rawValue,
         options: AVAudioSession.InterruptionOptions.shouldResume.rawValue)
     }
-    return await call.start()
+    if let systemCall { return try await systemCall() }
+    try await call.start(id: id)
   }
   func interruptAudio(_ type: UInt, options: UInt = 0) {
     guard connected, !stopping else { return }
     if type == AVAudioSession.InterruptionType.began.rawValue {
+      report?.note("audio", "interrupted")
       audioInterrupted = true
       audioPaused = true
       microphone?.isEnabled = false
       status = "Audio interrupted. QM tasks continue."
     } else if type == AVAudioSession.InterruptionType.ended.rawValue {
+      report?.note("audio", "resumed")
       audioInterrupted = false
       guard AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume) else {
-        muted = true
-        send(bridge.event("session.input_audio.mute"))
-        status = "Audio paused. Unmute to continue."
-        return
+        return muteUntilAsked("Audio paused. Unmute to continue.")
       }
       audioPaused = false
       updatePlaybackVolume()
@@ -447,10 +571,14 @@ final class NativeVoiceModel: NSObject {
   }
   func headphonesDisconnected() {
     guard connected, !stopping else { return }
+    muteUntilAsked("Headphones disconnected. Unmute to continue.")
+  }
+  private func muteUntilAsked(_ message: String) {
     muted = true
     microphone?.isEnabled = false
     send(bridge.event("session.input_audio.mute"))
-    status = "Headphones disconnected. Unmute to continue."
+    if ownsSystemCall { NativeVoiceCall.shared.setMuted(true) }
+    status = message
   }
   func finish(reason: String = "Conversation ended. QM tasks remain in your history.") {
     guard connecting || connected, !stopping else { return }
@@ -473,11 +601,41 @@ final class NativeVoiceModel: NSObject {
       cleanup()
     }
   }
-  private func fail(_ message: String) {
+  private func fail(_ message: String, reason: String? = nil) {
     status = message
-    cleanup()
+    cleanup(outcome: "failed", reason: reason ?? message)
   }
-  private func cleanup() {
+  private func sendReport(outcome: String, reason: String?) {
+    guard let body = report?.body(outcome: outcome, reason: reason) else { return }
+    report = nil
+    let client = client
+    Task {
+      for await path in NWPathMonitor() where path.status == .satisfied { break }
+      client.sendDetached("api/voice/reports", body: body, method: "POST")
+    }
+  }
+  private func cleanup(outcome: String = "ended", reason: String? = nil) {
+    sendReport(outcome: outcome, reason: reason)
+    closeLink()
+    networkWatch?.cancel()
+    networkWatch = nil
+    network = nil
+    endsAt = nil
+    reconnectUntil = nil
+    submitting = [:]
+    interruptedRuns = []
+    unheardResults = []
+    connecting = false
+    connected = false
+    stopping = false
+    if systemCallID != nil { holdCall(false) }
+    audioObservers.removeAll()
+    transcript.endRuns()
+    remember()
+    if ownsSystemCall { NativeVoiceCall.shared.end() }
+    systemCallID = nil
+  }
+  private func closeLink() {
     revision = UUID()
     monitor?.cancel()
     monitor = nil
@@ -492,13 +650,43 @@ final class NativeVoiceModel: NSObject {
     peer?.close()
     peer = nil
     factory = nil
-    connecting = false
-    connected = false
-    stopping = false
-    holdCall(false)
-    transcript.endRuns()
-    remember()
-    NativeVoiceCall.shared.end()
+  }
+  private func observeAudio() {
+    let center = NotificationCenter.default
+    center.publisher(for: AVAudioSession.interruptionNotification)
+      .receive(on: DispatchQueue.main).sink { [weak self] notification in
+        MainActor.assumeIsolated {
+          guard let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else {
+            return
+          }
+          self?.interruptAudio(
+            type, options: notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+          )
+        }
+      }.store(in: &audioObservers)
+    center.publisher(for: AVAudioSession.routeChangeNotification)
+      .receive(on: DispatchQueue.main).sink { [weak self] notification in
+        MainActor.assumeIsolated {
+          self?.updatePlaybackVolume()
+          if notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+          {
+            self?.headphonesDisconnected()
+          }
+        }
+      }.store(in: &audioObservers)
+    center.publisher(for: UIDevice.proximityStateDidChangeNotification)
+      .receive(on: DispatchQueue.main).sink { [weak self] _ in
+        MainActor.assumeIsolated { self?.routeForProximity() }
+      }.store(in: &audioObservers)
+    for (name, state) in [
+      (UIApplication.didEnterBackgroundNotification, "background"),
+      (UIApplication.willEnterForegroundNotification, "foreground"),
+    ] {
+      center.publisher(for: name).receive(on: DispatchQueue.main).sink { [weak self] _ in
+        MainActor.assumeIsolated { self?.report?.note("app", state) }
+      }.store(in: &audioObservers)
+    }
   }
   private func send(_ event: [String: Any]) {
     guard channel?.readyState == .open,
@@ -508,7 +696,7 @@ final class NativeVoiceModel: NSObject {
       fail("Voice could not send an event. Check QM before retrying a task.")
     }
   }
-  private func receive(_ data: Data) {
+  func receive(_ data: Data) {
     guard peer != nil else { return }
     do {
       guard let event = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -516,7 +704,7 @@ final class NativeVoiceModel: NSObject {
       }
       if event["type"] as? String == "session.closed" {
         status = closingStatus
-        cleanup()
+        cleanup(reason: event["reason"] as? String)
         return
       }
       guard !stopping else { return }
@@ -526,19 +714,27 @@ final class NativeVoiceModel: NSObject {
         connecting = false
         connected = true
         holdCall(true)
-        NativeVoiceCall.shared.connected()
+        if ownsSystemCall, !reconnecting { NativeVoiceCall.shared.connected() }
         status = ""
         monitor?.cancel()
         let current = revision
+        let endsAt = endsAt ?? Date().addingTimeInterval(20 * 60)
+        self.endsAt = endsAt
         monitor = Task {
-          do { try await Task.sleep(for: .seconds(20 * 60)) } catch { return }
-          if current == revision { finish() }
+          do { try await Task.sleep(for: .seconds(endsAt.timeIntervalSinceNow)) } catch { return }
+          guard current == revision else { return }
+          finish(
+            reason:
+              "Conversation ended: it reached its time limit. QM tasks remain in your history.")
         }
+        if muted { send(bridge.event("session.input_audio.mute")) }
+        resumeWork(revision: current)
         tasks.append(Task { await tick(revision: current) })
         tasks.append(Task { await watchThread(revision: current) })
-        bridge.say(
-          resuming ? NativeVoiceBridge.resumed : NativeVoiceBridge.greeting, delegation: nil)
+        openConversation()
         flushEvents()
+      case "session.commentary.appended":
+        unheardResults.removeAll { $0.event == event["client_event_id"] as? String }
       case "error":
         guard (event["error"] as? [String: Any])?["client_event_id"] is String else {
           return fail("Voice reported an error. Check QM before retrying a task.")
@@ -631,19 +827,49 @@ final class NativeVoiceModel: NSObject {
       do { try await Task.sleep(for: .seconds(2)) } catch { return }
     }
   }
+  private func openConversation() {
+    let missed = unheardResults.map(\.text).joined(separator: "\n\n")
+    unheardResults = []
+    guard !missed.isEmpty else {
+      return bridge.say(
+        resuming ? NativeVoiceBridge.resumed : NativeVoiceBridge.greeting, delegation: nil)
+    }
+    bridge.say(NativeVoiceBridge.missed(missed), delegation: nil)
+    expectToBeHeard(missed)
+  }
+  private func expectToBeHeard(_ result: String) {
+    if let event = bridge.newestEvent { unheardResults.append((event, result)) }
+  }
+  private func resumeWork(revision current: UUID) {
+    reconnectUntil = nil
+    for run in interruptedRuns {
+      tasks.append(Task { await follow(run, delegation: nil, revision: current) })
+    }
+    interruptedRuns = []
+    for (key, text) in submitting {
+      tasks.append(Task { await submit(text, delegation: nil, key: key, revision: current) })
+    }
+  }
   func submit(_ text: String, delegation: String?, revision current: UUID) async {
+    await submit(
+      text, delegation: delegation,
+      key: Self.submissionKey(revision: current, delegation: delegation), revision: current)
+  }
+  private func submit(_ text: String, delegation: String?, key: String, revision current: UUID)
+    async
+  {
     guard current == revision, connected, !stopping, !Task.isCancelled else { return }
     taskStatus = "Sending your request to QM…"
+    submitting[key] = text
     do {
-      let submission: Submission = try await client.fetch(
-        "api/turn",
-        body: [
-          "text": text, "threadRef": threadRef, "scopeId": scopeID,
-          "timezone": TimeZone.current.identifier,
-          "idempotencyKey": Self.submissionKey(revision: current, delegation: delegation),
-          "fastMode": true, "spoken": true,
-        ])
+      let submission = try await deliver([
+        "text": text, "threadRef": threadRef, "scopeId": scopeID,
+        "timezone": TimeZone.current.identifier,
+        "idempotencyKey": key,
+        "fastMode": true, "spoken": true,
+      ])
       guard current == revision, !Task.isCancelled else { return }
+      submitting[key] = nil
       if let id = submission.runId {
         taskStatus = "QM is working on your request…"
         await follow(id, delegation: delegation, revision: current)
@@ -651,15 +877,27 @@ final class NativeVoiceModel: NSObject {
         guard submission.isTerminalResult else {
           throw QMError.message("Task submission is unconfirmed.")
         }
-        report(
+        announce(
           run: nil, delegation: delegation, status: submission.status, reply: submission.reply,
           reason: submission.reason)
       }
     } catch {
       guard current == revision, !Task.isCancelled else { return }
-      report(
+      submitting[key] = nil
+      announce(
         run: nil, delegation: delegation, status: "unconfirmed", reply: nil,
         reason: error.localizedDescription)
+    }
+  }
+  private func deliver(_ turn: [String: Any]) async throws -> Submission {
+    let deadline = Date().addingTimeInterval(30)
+    while true {
+      do {
+        return try await client.fetch("api/turn", body: turn)
+      } catch let error as URLError where error.code != .cancelled && Date() < deadline {
+        report?.note("request", error.localizedDescription)
+        try await Task.sleep(for: .seconds(1))
+      }
     }
   }
   func steer(_ text: String, delegation: String?, remark: Bool, revision current: UUID) async {
@@ -734,27 +972,30 @@ final class NativeVoiceModel: NSObject {
     guard current == revision, !Task.isCancelled else { return }
     transcript.finishRun(runID, worked: latest?.workDuration)
     if let run = latest, run.result != nil || run.status == "done" || run.status == "failed" {
-      report(
+      announce(
         run: runID, delegation: nil, status: run.result?.status ?? "failed",
         reply: run.result?.reply, reason: run.result?.reason)
     } else {
-      report(
+      announce(
         run: runID, delegation: nil, status: "unconfirmed", reply: nil,
         reason: "The result could not be retrieved.")
     }
   }
-  private func report(
+  private func announce(
     run: String?, delegation: String?, status: String?, reply: String?, reason: String?
   ) {
     let spoken = bridge.finish(
       run: run, delegation: delegation, status: status, reply: reply, reason: reason)
+    if let spoken { expectToBeHeard(spoken) }
     flushEvents()
     guard let spoken else { return }
     switch status {
     case "unconfirmed":
       taskStatus =
         "Could not confirm the QM task: \(reason ?? "") Check the conversation before retrying."
-    case "pending_approval", "failed", "refused": taskStatus = spoken
+    case "pending_approval":
+      taskStatus = "QM needs your approval before it can continue. Review it in this conversation."
+    case "failed", "refused": taskStatus = spoken
     default: taskStatus = reply.flatMap { $0.isEmpty ? nil : $0 } ?? spoken
     }
     transcript.appendResult(taskStatus ?? spoken)
@@ -781,12 +1022,18 @@ extension NativeVoiceModel: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
   nonisolated func peerConnection(
     _ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState
   ) {
-    if newState == .failed {
-      Task { @MainActor [weak self] in
-        if self?.peer === peerConnection {
-          self?.fail("Voice connection lost. QM tasks already started remain in your history.")
-        }
-      }
+    Task { @MainActor [weak self] in
+      if self?.peer === peerConnection { self?.linkChanged(newState) }
+    }
+  }
+  nonisolated func peerConnection(
+    _ peerConnection: RTCPeerConnection, didChangeLocalCandidate local: RTCIceCandidate,
+    remoteCandidate remote: RTCIceCandidate, lastReceivedMs lastDataReceivedMs: Int32,
+    changeReason reason: String
+  ) {
+    let path = local.isRelayed || remote.isRelayed ? "relayed" : "direct"
+    Task { @MainActor [weak self] in
+      if self?.peer === peerConnection { self?.report?.note("path", path) }
     }
   }
   nonisolated func peerConnection(
@@ -820,36 +1067,26 @@ extension NativeVoiceModel: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
 
 struct VoiceView: View {
   @State private var model: NativeVoiceModel
+  private let endsOnDisappear: Bool
   @State private var confirmingAgentVoice = false
   @State private var followsLatest = true
+  @State private var readingEarlier = false
   @State private var transcriptPosition = ScrollPosition(edge: .bottom)
   @State private var workDisclosure = NativeWorkDisclosureState()
-  @Environment(\.shellNavHeight) private var navHeight
   init(client: APIClient, conversation: Conversation? = nil) {
     self.init(model: NativeVoiceModel(client: client, conversation: conversation))
   }
-  init(model: NativeVoiceModel) {
+  init(model: NativeVoiceModel, endsOnDisappear: Bool = true) {
     _model = State(initialValue: model)
+    self.endsOnDisappear = endsOnDisappear
   }
   var body: some View {
     VStack(spacing: 0) {
       if model.transcript.items.isEmpty {
-        VStack(spacing: 18) {
-          NativeVoiceMark(active: model.connected && !model.muted, connecting: model.connecting)
-          Text(heroTitle)
-            .font(.custom("IowanOldStyle-Roman", size: 28, relativeTo: .title))
-            .foregroundStyle(QMTheme.ink)
-            .multilineTextAlignment(.center)
-            .contentTransition(.opacity)
-          if let permission = model.permissionError {
-            NativeAudioPermissionNotice(message: model.status, permission: permission)
-              .padding(.horizontal, 24)
-          } else if !model.status.isEmpty {
-            Text(model.status).font(.subheadline).foregroundStyle(.secondary)
-              .multilineTextAlignment(.center).padding(.horizontal, 40)
-              .accessibilityAddTraits(.updatesFrequently)
-              .contentTransition(.opacity)
-          }
+        ViewThatFits(in: .vertical) {
+          hero(marked: true)
+          hero(marked: false)
+          ScrollView { hero(marked: false) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(.smooth(duration: 0.35), value: heroTitle)
@@ -883,35 +1120,57 @@ struct VoiceView: View {
               context.geometry.contentSize.height - context.geometry.visibleRect.maxY <= 44
           }
         }
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+          geometry.contentSize.height - geometry.visibleRect.maxY > 44
+        } action: { _, earlier in
+          readingEarlier = earlier && !followsLatest
+        }
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(followsLatest ? .bottom : nil, for: .sizeChanges)
         .defaultScrollAnchor(.top, for: .alignment)
         .mask(
           LinearGradient(
             stops: [
-              .init(color: .clear, location: 0), .init(color: .black, location: 0.06),
+              .init(color: .clear, location: 0), .init(color: .black, location: 0.025),
               .init(color: .black, location: 0.92), .init(color: .clear, location: 1),
             ],
-            startPoint: .top, endPoint: .bottom))
-        if !model.status.isEmpty {
-          Text(model.status).font(.footnote).foregroundStyle(.secondary)
+            startPoint: .top, endPoint: .bottom)
+        )
+        .overlay(alignment: .bottomTrailing) {
+          if readingEarlier {
+            NativeJumpToLatestButton {
+              followsLatest = true
+              readingEarlier = false
+              withAnimation { transcriptPosition.scrollTo(edge: .bottom) }
+            }
+          }
+        }
+        if let permission = model.permissionError {
+          NativeAudioPermissionNotice(message: model.status, permission: permission, centered: true)
+            .padding(.horizontal, 24)
+        } else {
+          let line = model.status.isEmpty && live ? heroTitle : model.status
+          Text(line).font(.footnote).foregroundStyle(.secondary)
+            .multilineTextAlignment(.center).padding(.horizontal, 24)
             .padding(.top, 4).contentTransition(.opacity)
-            .animation(.smooth, value: model.status)
+            .animation(.smooth, value: line)
         }
       }
       controls.padding(.top, 20)
-      Text("Audio goes to OpenAI while connected. Tasks stay in QM.").font(.caption2)
-        .foregroundStyle(.tertiary).multilineTextAlignment(.center).padding(.horizontal, 28)
+      Text("Audio goes to \(model.provider) while connected. Tasks stay in QM.").font(.caption2)
+        .foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 28)
         .padding(.top, 14).padding(.bottom, 8)
+        .opacity(model.available ? 1 : 0)
     }
-    // Pad for the floating nav here: a safe-area inset on the hosting NavigationStack (the
-    // Talk to QM tab, Workspace, or a conversation) doesn't reach this view.
-    .padding(.bottom, navHeight)
     .onChange(of: model.transcript.items.isEmpty) { _, empty in
-      if empty { followsLatest = true }
+      if empty {
+        followsLatest = true
+        readingEarlier = false
+      }
     }
     .sensoryFeedback(.impact(weight: .medium), trigger: model.connected)
     .sensoryFeedback(.selection, trigger: model.muted)
+    .ignoresSafeArea(.keyboard)
     .background(QMTheme.paper).navigationBarTitleDisplayMode(.inline)
     .alert(
       "Talk to this subagent directly?", isPresented: $confirmingAgentVoice
@@ -928,49 +1187,25 @@ struct VoiceView: View {
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) { voiceMenu }
     }
-    .task { await model.load() }
-    .onDisappear { model.finish() }
-    .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) {
-      notification in
-      if let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt {
-        model.interruptAudio(
-          type, options: notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
-      }
-    }
-    .onReceive(
-      NotificationCenter.default.publisher(for: UIDevice.proximityStateDidChangeNotification)
-    ) {
-      _ in model.routeForProximity()
-    }
-    .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) {
-      notification in
-      model.updatePlaybackVolume()
-      if notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
-        == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
-      {
-        model.headphonesDisconnected()
-      }
-    }
+    .task { if endsOnDisappear { await model.load() } }
+    .onDisappear { if endsOnDisappear { model.finish() } }
   }
 
   private var voiceMenu: some View {
     Menu {
       if !model.voices.isEmpty {
-        Picker(
-          "Voice",
-          selection: Binding(
-            get: { model.voice },
-            set: { id in Task { await model.chooseVoice(id) } })
-        ) {
+        Section("Voice") {
           ForEach(model.voices) { option in
-            VStack {
+            Toggle(
+              isOn: Binding(
+                get: { model.voice == option.id },
+                set: { _ in Task { await model.chooseVoice(option.id) } })
+            ) {
               Text(option.name)
               Text(option.description)
             }
-            .tag(option.id)
           }
         }
-        .pickerStyle(.inline)
       }
       if model.conversation == nil {
         Button("New voice conversation", systemImage: "square.and.pencil") { model.startOver() }
@@ -982,6 +1217,31 @@ struct VoiceView: View {
     .disabled(model.voices.isEmpty && model.conversation != nil)
   }
 
+  private var live: Bool { model.connected || model.connecting || model.stopping }
+
+  private func hero(marked: Bool) -> some View {
+    VStack(spacing: 18) {
+      if marked {
+        NativeVoiceMark(active: model.connected && !model.muted, connecting: model.connecting)
+      }
+      Text(heroTitle)
+        .font(.custom("IowanOldStyle-Roman", size: 28, relativeTo: .title))
+        .foregroundStyle(QMTheme.ink)
+        .multilineTextAlignment(.center)
+        .contentTransition(.opacity)
+      if let permission = model.permissionError {
+        NativeAudioPermissionNotice(message: model.status, permission: permission, centered: true)
+          .padding(.horizontal, 24)
+      } else if !model.status.isEmpty {
+        Text(model.status).font(.subheadline).foregroundStyle(.secondary)
+          .multilineTextAlignment(.center).padding(.horizontal, 40)
+          .accessibilityAddTraits(.updatesFrequently)
+          .contentTransition(.opacity)
+      }
+    }
+    .frame(maxWidth: .infinity)
+  }
+
   private var heroTitle: String {
     if model.connecting { return "Connecting…" }
     if model.connected { return model.muted ? "Muted" : "Listening" }
@@ -989,7 +1249,6 @@ struct VoiceView: View {
   }
 
   @ViewBuilder private var controls: some View {
-    let live = model.connected || model.connecting || model.stopping
     HStack(spacing: 28) {
       if live {
         VoiceCircleButton(
@@ -1004,7 +1263,9 @@ struct VoiceView: View {
         .disabled(model.stopping)
         .transition(.scale.combined(with: .opacity))
       } else {
-        VoiceCircleButton(label: "Start voice", icon: "waveform", size: 76, tint: QMTheme.unread) {
+        VoiceCircleButton(
+          label: "Start voice", icon: "waveform", size: 76, tint: QMTheme.unread, iconColor: .white
+        ) {
           if model.conversation?.parentSessionId?.isEmpty == false {
             confirmingAgentVoice = true
           } else {
@@ -1030,6 +1291,7 @@ private struct VoiceCircleButton: View {
   let icon: String
   let size: CGFloat
   var tint: Color?
+  var iconColor = QMTheme.paper
   let action: () -> Void
   @Environment(\.isEnabled) private var enabled
 
@@ -1050,7 +1312,7 @@ private struct VoiceCircleButton: View {
   // A square capsule is a circle, so the untinted control reuses the nav's glass.
   @ViewBuilder private func disc(_ icon: some View) -> some View {
     if let tint {
-      icon.foregroundStyle(QMTheme.paper)
+      icon.foregroundStyle(iconColor)
         .background(Circle().fill(tint).shadow(color: tint.opacity(0.25), radius: 12, y: 4))
     } else {
       icon.modifier(GlassPill())

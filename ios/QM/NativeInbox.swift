@@ -290,7 +290,11 @@ struct NativeInboxView: View {
         }
       }
       if let notice = model.notice { Text(notice).foregroundStyle(QMTheme.warning) }
-      if let error = model.error { Text(error).foregroundStyle(.red) }
+      if let error = model.error {
+        Text(error).foregroundStyle(.red)
+        Button("Try again") { Task { await model.load(view: view, loop: loop) } }
+          .disabled(model.loading)
+      }
       if model.loading && !model.loaded && model.error == nil {
         NativeCollectionLoading(label: "Loading inbox", symbol: "tray")
       }
@@ -336,7 +340,9 @@ struct NativeInboxView: View {
               ? "Choose Light filtering or All emails to see more."
               : loop == "all"
                 ? "Items from your selected loops will appear here."
-                : "No items in this source match the selected status."))
+                : "No items in this source match the selected status.")
+        )
+        .listRowSeparator(.hidden)
       }
     }
     .navigationTitle("Inbox").scrollContentBackground(.hidden).background(QMTheme.paper)
@@ -413,6 +419,7 @@ struct NativeInboxSources: View {
             NativeCollectionLoading(label: "Loading sources", symbol: "tray", rows: 3)
           } else if model.loaded && error == nil && model.error == nil {
             ContentUnavailableView("No sources available", systemImage: "tray")
+              .listRowSeparator(.hidden)
           }
         }
         ForEach(model.selected) { source in
@@ -428,6 +435,7 @@ struct NativeInboxSources: View {
               Button("Sync now") { Task { await sync(cron) } }
             }
             Button("Remove from Inbox", role: .destructive) { Task { await toggle(source) } }
+              .foregroundStyle(.red)
           }
         }
       }
@@ -649,6 +657,7 @@ struct NativeInboxItemView: View {
       Button("Refresh item") { Task { await refresh() } }.disabled(model.dirty)
       if model.dirty {
         Button("Discard local edits and load latest", role: .destructive) { discarding = true }
+          .foregroundStyle(.red)
       }
     }
     .disabled(model.busy).navigationTitle("Inbox item").navigationBarTitleDisplayMode(.inline)

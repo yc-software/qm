@@ -109,6 +109,12 @@ struct NativeSettingsView: View {
   let identity: Identity
   @AppStorage("appearance") private var appearance = "system"
   @AppStorage("webOnly") private var webOnly = false
+  @State private var steer: SteerPreference
+  init(client: APIClient, identity: Identity) {
+    self.client = client
+    self.identity = identity
+    _steer = State(initialValue: SteerPreference(client: client, user: identity.user))
+  }
   var body: some View {
     QMForm {
       Section("Workspace") {
@@ -125,6 +131,21 @@ struct NativeSettingsView: View {
         NativeThemeImport()
         Toggle("Web conversations only", isOn: $webOnly)
       }
+      Section {
+        Picker(
+          "Sending while QM is working",
+          selection: Binding(
+            get: { steer.enabled }, set: { value in Task { await steer.save(value) } })
+        ) {
+          Text("Queue").tag(false)
+          Text("Steer").tag(true)
+        }
+        if let error = steer.error { Text(error).foregroundStyle(.red) }
+      } footer: {
+        Text(
+          "Steer folds your message into the running task instead of waiting for it to finish.")
+      }
+      .task { await steer.load() }
       Section("Accounts") {
         NavigationLink {
           NativeSetupView(client: client, identity: identity)
@@ -147,10 +168,18 @@ struct NativeSettingsView: View {
           Label("Connections and credentials", systemImage: "key")
         }
       }
+      Section("Privacy") {
+        NavigationLink {
+          AIConsentSettings(workspace: client.baseURL, recipients: identity.recipients)
+        } label: {
+          Label("AI data sharing", systemImage: "hand.raised")
+        }
+      }
       Section("Defaults") {
         NavigationLink("Model and effort") {
           RuntimeControlsView(client: client, scopeID: "personal:\(identity.user)")
         }
+        NavigationLink("Voice models") { NativeAudioModelSettings(client: client) }
       }
       Section("About") {
         Link("About QM", destination: URL(string: "https://github.com/yc-software/qm")!)
@@ -165,7 +194,7 @@ struct NativeSettingsView: View {
                   ?? URL(fileURLWithPath: "/nonexistent"), encoding: .utf8))
                 ?? "See the licenses included with QM."
             ).font(.footnote).textSelection(.enabled).padding()
-          }.navigationTitle("Licenses")
+          }.navigationTitle("Licenses").containerBackground(QMTheme.paper, for: .navigation)
         }
       }
     }.navigationTitle("Settings").scrollContentBackground(.hidden).background(QMTheme.paper)
@@ -219,7 +248,7 @@ struct NativeModelAccountsView: View {
               } ?? "Not connected"
             ) {
               Button(connection == nil ? "Connect" : "Replace account") { connecting = provider }
-                .primaryConnectionAction()
+                .qmProminentButton()
               if connection != nil {
                 Button("Disconnect", role: .destructive) { disconnecting = provider }
               }
@@ -443,7 +472,7 @@ struct NativeSlackAccountView: View {
             title: status?.connected == true ? "Reconnect" : "Connect",
             busyTitle: "Connecting…", busy: busy)
         }
-        .primaryConnectionAction()
+        .qmProminentButton()
         .disabled(busy)
       }
       if let user = status?.user { LabeledContent("Account", value: user) }
@@ -501,6 +530,90 @@ struct NativeSlackAccountView: View {
       if authorizationRevision == attempt && !Task.isCancelled {
         self.error = error.localizedDescription
       }
+    }
+  }
+}
+
+struct NativeAudioModelSettings: View {
+  struct Choice: Decodable {
+    var model: String?
+    var models: [NativeVoiceOption]
+  }
+  struct Choices: Decodable {
+    var live: Choice?
+    var dictation: Choice?
+  }
+
+  let client: APIClient
+  @State private var choices: Choices?
+  @State private var error: String?
+
+  var body: some View {
+    QMForm {
+      if let choices {
+        section("Talk to QM", choice: choices.live, pick: \.live, named: "live")
+        section("Dictation", choice: choices.dictation, pick: \.dictation, named: "dictation")
+      } else if error == nil {
+        ProgressView()
+      }
+      if let error { Section { Text(error).foregroundStyle(.red) } }
+    }
+    .navigationTitle("Voice models")
+    .task { await load() }
+  }
+
+  private func section(
+    _ title: String, choice: Choice?, pick: WritableKeyPath<Choices, Choice?>, named name: String
+  ) -> some View {
+    Section(title) {
+      if let choice, !choice.models.isEmpty {
+        Picker(
+          title,
+          selection: Binding(
+            get: { choice.model ?? "" },
+            set: { id in Task { await choose(id, pick: pick, named: name) } })
+        ) {
+          ForEach(choice.models) { model in
+            VStack(alignment: .leading, spacing: 2) {
+              Text(model.name)
+              Text(model.detail).font(.caption).foregroundStyle(.secondary)
+            }
+            .tag(model.id)
+          }
+        }
+        .pickerStyle(.inline).labelsHidden()
+      } else {
+        Text(
+          choice != nil && choice?.model == nil
+            ? "\(title) isn't set up in this workspace."
+            : "This workspace doesn't offer a choice of models."
+        ).foregroundStyle(.secondary)
+      }
+    }
+  }
+
+  private func load() async {
+    do {
+      choices = try await client.fetch("api/audio-models", accepting: [404])
+    } catch {
+      if !Task.isCancelled { self.error = error.localizedDescription }
+    }
+  }
+
+  private func choose(_ id: String, pick: WritableKeyPath<Choices, Choice?>, named name: String)
+    async
+  {
+    let previous = choices?[keyPath: pick]?.model
+    guard id != previous else { return }
+    choices?[keyPath: pick]?.model = id
+    do {
+      let saved: [String: String] = try await client.fetch(
+        "api/audio-models", body: [name: id], method: "PUT")
+      choices?[keyPath: pick]?.model = saved[name] ?? id
+      error = nil
+    } catch {
+      choices?[keyPath: pick]?.model = previous
+      self.error = "Could not change the model: \(error.localizedDescription)"
     }
   }
 }

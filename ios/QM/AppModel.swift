@@ -15,6 +15,7 @@ extension Conversation {
 @MainActor @Observable
 final class AppModel {
   private(set) var client: APIClient?
+  private(set) var accounts: [SavedAccount]
   var identity: Identity?
   var conversations: [Conversation] = []
   var contexts: [WorkspaceContext] = []
@@ -31,32 +32,93 @@ final class AppModel {
   private(set) var updatingConversationIDs = Set<String>()
   var pushToken: String?
   var linkedWorkspace: URL?
+  var confirmingAccount = false
   var notifiedConversation: Conversation?
   private var pushAccount: String?
+  private var accountBeforeAdding: String?
   var showingInitialConversationLoad: Bool {
     loading && !hasLoadedConversations && conversations.isEmpty && error == nil
   }
-  private let signIn = SignIn()
+  private let signIn: SignIn
   private var cleanedAccount: String?
   private let defaults: UserDefaults
+  private let configuredURL: String?
+  private let configuration: URLSessionConfiguration
   private var loadRevision = UUID()
   private var pageRevision = UUID()
   private var paged = false
-  private var leftThreads = Set<String>()
 
   init(
     defaults: UserDefaults = .standard, configuredURL: String? = nil,
-    configuration: URLSessionConfiguration = .ephemeral
+    configuration: URLSessionConfiguration = .ephemeral, signIn: SignIn = SignIn()
   ) {
+    self.signIn = signIn
     self.defaults = defaults
+    self.configuredURL = configuredURL
+    self.configuration = configuration
+    accounts = SavedAccount.load(from: defaults)
+    client = savedWorkspace()
+    applyManagedConfiguration()
+  }
+
+  func applyManagedConfiguration() {
+    let managed =
+      defaults.dictionary(forKey: "com.apple.configuration.managed")?["WorkspaceURL"] as? String
+    guard managed != defaults.string(forKey: "managedWorkspace") else { return }
+    defaults.set(managed, forKey: "managedWorkspace")
+    guard let managed, !managed.isEmpty else { return }
+    guard let url = Self.workspaceURL(managed) else {
+      error =
+        "Your organization set a workspace address that isn’t valid: \(managed). \(Self.workspaceAddressHint)"
+      return
+    }
+    guard url != client?.baseURL else { return }
+    if client?.hasSession == true {
+      linkedWorkspace = url
+    } else {
+      open(url)
+    }
+  }
+
+  private func savedWorkspace() -> APIClient? {
+    Self.savedWorkspace(defaults: defaults, configuredURL: configuredURL).map(savedClient)
+  }
+
+  static func savedWorkspace(defaults: UserDefaults, configuredURL: String? = nil)
+    -> SavedAccount?
+  {
     let raw =
       defaults.string(forKey: "workspaceOrigin") ?? configuredURL
       ?? (Bundle.main.object(forInfoDictionaryKey: "QMBaseURL") as? String ?? "")
-    if let url = Self.workspaceURL(raw) {
-      client = APIClient(baseURL: url, configuration: configuration)
-    } else {
-      client = nil
+    guard let url = workspaceURL(raw) ?? signedInWorkspace(defaults: defaults) else { return nil }
+    let account = defaults.string(forKey: "workspaceAccount").flatMap {
+      $0.hasPrefix(url.absoluteString + "#") ? $0 : nil
     }
+    return SavedAccount(id: account ?? url.absoluteString, origin: url)
+  }
+
+  private static func signedInWorkspace(defaults: UserDefaults) -> URL? {
+    let workspace = SessionVault.accounts().lazy.compactMap(workspaceURL).first
+    if let workspace { defaults.set(workspace.absoluteString, forKey: "workspaceOrigin") }
+    return workspace
+  }
+
+  var exploringDemo: Bool { client?.baseURL == DemoWorkspace.origin }
+
+  func exploreDemo() async {
+    guard !loading else { return }
+    signIn.cancel()
+    DemoWorkspace.reset()
+    DraftStore.removeAccount(DemoWorkspace.origin.absoluteString + DemoWorkspace.user)
+    let demo = APIClient(
+      baseURL: DemoWorkspace.origin, configuration: DemoWorkspace.configuration)
+    do { try demo.saveSession(DemoWorkspace.user) } catch {
+      self.error = error.localizedDescription
+      return
+    }
+    client = demo
+    error = nil
+    await load()
   }
 
   func selectWorkspace(_ raw: String) throws {
@@ -64,9 +126,86 @@ final class AppModel {
       throw QMError.message("That isn’t a valid workspace address. \(Self.workspaceAddressHint)")
     }
     if url == client?.baseURL { return }
-    signOut()
-    client = APIClient(baseURL: url)
-    defaults.set(url.absoluteString, forKey: "workspaceOrigin")
+    open(url)
+  }
+
+  private func open(_ url: URL) {
+    activate(
+      APIClient(
+        baseURL: url, configuration: configuration,
+        account: accounts.first { $0.origin == url }?.id))
+  }
+
+  func switchAccount(_ account: SavedAccount) {
+    guard account.id != client?.vault.account else { return }
+    activate(savedClient(account))
+  }
+
+  func savedClient(_ account: SavedAccount) -> APIClient {
+    APIClient(baseURL: account.origin, configuration: configuration, account: account.id)
+  }
+
+  func addAccount() async throws -> Bool {
+    guard let current = client, !loading, !exploringDemo else { return false }
+    let added = APIClient(
+      baseURL: current.baseURL, configuration: configuration,
+      account: "\(current.baseURL.absoluteString)#\(UUID().uuidString)")
+    do {
+      try await signIn.authenticate(client: added)
+    } catch is CancellationError {
+      return false
+    }
+    guard client === current else {
+      added.signOut()
+      return false
+    }
+    activate(added)
+    rememberAccount()
+    accountBeforeAdding = current.vault.account
+    confirmingAccount = true
+    return true
+  }
+
+  private func activate(_ next: APIClient) {
+    rememberAccount()
+    signIn.cancel()
+    if exploringDemo { client?.signOut() } else { client?.invalidate() }
+    client = next
+    clearAccount()
+    error = nil
+    defaults.set(next.baseURL.absoluteString, forKey: "workspaceOrigin")
+    defaults.set(next.vault.account, forKey: "workspaceAccount")
+  }
+
+  private func rememberAccount() {
+    guard let client, client.hasSession, !exploringDemo else { return }
+    let id = client.vault.account
+    var account =
+      accounts.first { $0.id == id } ?? SavedAccount(id: id, origin: client.baseURL)
+    var remembered = accounts
+    if let identity {
+      account.user = identity.user
+      account.name = identity.displayName
+      account.company = identity.companyName
+      remembered.removeAll { other in
+        guard other.id != id, other.origin == account.origin, other.user == identity.user
+        else { return false }
+        SessionVault(account: other.id).delete()
+        return true
+      }
+    }
+    if let index = remembered.firstIndex(where: { $0.id == id }) {
+      remembered[index] = account
+    } else {
+      remembered.append(account)
+    }
+    saveAccounts(remembered)
+  }
+
+  private func saveAccounts(_ next: [SavedAccount]) {
+    guard next != accounts else { return }
+    accounts = next
+    SavedAccount.save(next, to: defaults)
   }
 
   func openWorkspaceLink(_ link: URL) {
@@ -101,6 +240,7 @@ final class AppModel {
     guard var parts = URLComponents(string: input) else { return nil }
     parts.scheme = parts.scheme?.lowercased()
     parts.host = parts.host?.lowercased()
+    if ["/ios", "/ios/"].contains(parts.path) { parts.path = "" }
     guard let candidate = parts.url, allowedURL(candidate) else { return nil }
     parts.path = ""
     if (parts.scheme == "https" && parts.port == 443)
@@ -113,7 +253,8 @@ final class AppModel {
 
   static func allowedURL(_ url: URL) -> Bool {
     guard url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
-      url.path.isEmpty || url.path == "/", let host = url.host, !host.isEmpty
+      url.path.isEmpty || url.path == "/", let host = url.host, !host.isEmpty,
+      host != DemoWorkspace.origin.host
     else { return false }
     if url.scheme == "https" { return true }
     #if DEBUG
@@ -127,7 +268,7 @@ final class AppModel {
     #if DEBUG
       "Use HTTPS for hosted workspaces; local development addresses may use HTTP."
     #else
-      "Use the HTTPS origin without a path or sign-in details."
+      "Enter only the address, like qm.example.com."
     #endif
   }
 
@@ -181,14 +322,25 @@ final class AppModel {
     }
   }
 
-  func authenticate() async {
+  func signInAsSomeoneElse() async {
+    let previous = accounts.first { $0.id == accountBeforeAdding }
+    signOut()
+    guard let previous else { return await authenticate(ephemeral: true) }
+    switchAccount(previous)
+    do {
+      if try await addAccount() { await load() }
+    } catch { self.error = error.localizedDescription }
+  }
+
+  func authenticate(ephemeral: Bool = false) async {
     guard let client, !loading else { return }
     let generation = client.generation
     loading = true
     error = nil
     do {
-      try await signIn.authenticate(client: client)
+      try await signIn.authenticate(client: client, ephemeral: ephemeral)
       guard self.client === client, client.generation == generation else { return }
+      confirmingAccount = true
       loading = false
       await load()
     } catch is CancellationError {
@@ -232,9 +384,9 @@ final class AppModel {
         return
       }
       identity = user
-      if user.permissions?.contains("push") == true, pushAccount != account {
-        pushAccount = account
-        Task { await requestPushNotifications() }
+      if !confirmingAccount {
+        rememberAccount()
+        offerNotifications()
       }
       let list = try await fetchedList
       guard self.client === client, current == client.generation, loadRevision == revision else {
@@ -251,9 +403,6 @@ final class AppModel {
         contextsLoaded = true
       }
       error = nil
-      let left = leftThreads
-      leftThreads = []
-      await markRead(left)
     } catch is CancellationError {
     } catch {
       guard !Task.isCancelled, self.client === client, loadRevision == revision,
@@ -264,6 +413,20 @@ final class AppModel {
         resetAfterSessionLoss()
       }
     }
+  }
+
+  var canNotify: Bool {
+    guard let client, let identity, !confirmingAccount else { return false }
+    return identity.permissions?.contains("push") == true
+      && AIConsent.saved(in: defaults)[client.baseURL, identity.recipients]
+  }
+
+  func offerNotifications() {
+    guard canNotify, let client, let identity else { return }
+    let account = client.baseURL.absoluteString + identity.user
+    guard pushAccount != account else { return }
+    pushAccount = account
+    Task { await requestPushNotifications() }
   }
 
   func visibleConversations(webOnly: Bool) -> [Conversation] {
@@ -397,72 +560,80 @@ final class AppModel {
     }
   }
 
-  func open(_ conversation: Conversation?) async {
-    if let left = openThread, left != conversation?.threadRef { leftThreads.insert(left) }
+  func open(_ conversation: Conversation?) {
     openThread = conversation?.threadRef
-    if let openThread { await markRead([openThread]) }
   }
 
-  func left(_ threadRef: String) {
-    leftThreads.insert(threadRef)
-  }
-
-  private func markRead(_ threads: Set<String>) async {
-    guard let client else { return }
-    var ids: [String] = []
-    for index in conversations.indices
-    where conversations[index].unread == true && threads.contains(conversations[index].threadRef) {
+  func markRead(_ conversation: Conversation) async {
+    guard let client, conversation.tracksUnread else { return }
+    if let index = conversations.firstIndex(where: { $0.id == conversation.id }) {
       conversations[index].unread = false
       conversations[index].mentions = nil
-      ids.append(conversations[index].id)
     }
-    let generation = client.generation
-    await withTaskGroup(of: Void.self) { group in
-      for id in ids {
-        group.addTask { await self.markRead(id, client: client, generation: generation) }
-      }
-    }
-  }
-
-  private func markRead(_ id: String, client: APIClient, generation: UUID) async {
-    guard client.generation == generation else { return }
     do {
       let _: ConversationUpdate = try await client.fetch(
-        "api/sessions/\(id)", body: ["unread": false])
+        "api/sessions/\(conversation.id)", body: ["unread": false])
     } catch { Log.background.failure("Marking a conversation read", error) }
   }
 
   func newConversation() -> Conversation? {
-    identity.map { .draft(user: $0.user) }
+    identity.map { .draft(user: $0.user, scopeId: $0.personalScope) }
   }
 
   func signOut() {
     signIn.cancel()
-    if let client, let pushToken {
-      client.sendDetached(
-        "api/push/device", query: [.init(name: "token", value: pushToken)], method: "DELETE")
-    }
-    if let client, let identity {
-      DraftStore.removeAccount(client.baseURL.absoluteString + identity.user)
-    }
-    client?.signOut()
+    if let client { forget(client, user: identity?.user) }
     resetAfterSessionLoss()
+    if exploringDemo { client = savedWorkspace() }
     error = nil
+  }
+
+  func signOut(_ account: SavedAccount) {
+    guard account.id != client?.vault.account else { return signOut() }
+    forget(savedClient(account), user: account.user)
+  }
+
+  private func forget(_ client: APIClient, user: String?) {
+    let id = client.vault.account
+    let user = user ?? accounts.first { $0.id == id }?.user
+    let others = accounts.filter { $0.id != id }
+    if !others.contains(where: { $0.origin == client.baseURL && $0.user == user }) {
+      if client.hasSession, let pushToken {
+        client.sendDetached(
+          "api/push/device", query: [.init(name: "token", value: pushToken)], method: "DELETE")
+      }
+      if let user { DraftStore.removeAccount(client.baseURL.absoluteString + user) }
+    }
+    client.signOut()
+    saveAccounts(others)
+    if let current = self.client, !current.hasSession,
+      current.vault.account != current.baseURL.absoluteString,
+      !others.contains(where: { $0.origin == current.baseURL })
+    {
+      open(current.baseURL)
+    }
   }
 
   func resetAfterSessionLoss() {
     guard client?.hasSession != true else { return }
+    clearAccount()
+    if client?.sessionExpired == true { error = QMError.signedOut.localizedDescription }
+  }
+
+  private func clearAccount() {
+    VoiceShortcutSession.shared.end()
     loadRevision = UUID()
     resetPaging()
     loading = false
     cleanedAccount = nil
     pushAccount = nil
     identity = nil
+    confirmingAccount = false
+    accountBeforeAdding = nil
     conversations = []
     filter = .active
     nextCursor = nil
     openThread = nil
-    leftThreads = []
     contexts = []
     contextsLoaded = false
     hasLoadedConversations = false

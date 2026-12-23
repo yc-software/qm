@@ -215,6 +215,10 @@ final class NativeDictationModel {
 
   func start() {
     guard state == .idle else { return }
+    guard NativeVoiceCall.shared.active == nil else {
+      error = "End the QM call before you dictate."
+      return
+    }
     completedText = nil
     sendsWhenDone = false
     retryRecordsAgain = false

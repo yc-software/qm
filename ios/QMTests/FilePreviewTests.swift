@@ -1,6 +1,8 @@
 import QuickLook
+import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import WebKit
 import XCTest
 
 @testable import QM
@@ -163,6 +165,38 @@ final class FilePreviewTests: XCTestCase {
     XCTAssertEqual(FilePreviewResource.typeDescription("archive.qmunknown"), "QMUNKNOWN file")
     XCTAssertEqual(FilePreviewResource.typeDescription("README"), "File")
     XCTAssertEqual(FilePreviewResource.typeDescription(nil), "File")
+  }
+
+  func testOnlyHTMLPreviewsUseTheWebView() throws {
+    for (name, isHTML) in [
+      ("page.html", true), ("Page.HTM", true), ("report.pdf", false), ("notes.md", false),
+      ("html", false),
+    ] {
+      XCTAssertEqual(try TemporaryPreviewFile(data: Data(), name: name).isHTML, isHTML, name)
+    }
+  }
+
+  @MainActor
+  func testAPageCannotOpenALinkOrTheMicrophoneByItself() async throws {
+    let page = """
+      <a id="link" href="https://example.com/">Link</a>
+      <script>
+        document.getElementById("link").click()
+        navigator.mediaDevices.getUserMedia({ audio: true })
+          .catch((error) => { document.title = error.name })
+      </script>
+      """
+    var opened: [URL] = []
+    let preview = NativeHTMLPreview(
+      file: try TemporaryPreviewFile(data: Data(page.utf8), name: "page.html"),
+      open: { opened.append($0) })
+    func webView(_ view: UIView) -> WKWebView? {
+      view as? WKWebView ?? view.subviews.lazy.compactMap(webView).first
+    }
+    try await hosting(UIHostingController(rootView: preview)) { window in
+      try await eventually { webView(window)?.title == "NotAllowedError" }
+    }
+    XCTAssertEqual(opened, [])
   }
 
   func testSameNamedPreviewsAreIsolatedAndDeletedAfterRelease() throws {

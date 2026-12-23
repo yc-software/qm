@@ -99,6 +99,26 @@ final class AttachmentPickerTests: XCTestCase {
     XCTAssertTrue(AttachmentSource.pastedImages(pasteboard).isEmpty)
   }
 
+  func testDroppedFilesKeepTheirNamesAndDraggedTextAndLinksStayText() async throws {
+    let note = NSItemProvider()
+    note.suggestedName = "Launch notes v1.2"
+    for (type, contents) in [
+      ("com.apple.DocumentManager.FINode.File", "bookmark"), ("public.plain-text", "Three steps."),
+    ] {
+      note.registerDataRepresentation(forTypeIdentifier: type, visibility: .all) { done in
+        done(Data(contents.utf8), nil)
+        return nil
+      }
+    }
+    let link = NSItemProvider(object: URL(string: "https://example.com")! as NSURL)
+    link.suggestedName = "Example"
+    let sources = AttachmentSource.files([note, NSItemProvider(object: "Text" as NSString), link])
+    XCTAssertEqual(sources.map(\.name), ["Launch notes v1.2"])
+    let file = try await sources[0].prepare()
+    XCTAssertEqual(file.name, "Launch notes v1.2.txt")
+    XCTAssertEqual(try Data(contentsOf: file.url), Data("Three steps.".utf8))
+  }
+
   func testCancelledUploadCannotClearReplacementUpload() async throws {
     func source(name: String, delay: Double, started: XCTestExpectation) -> AttachmentSource {
       .media(name: name) {

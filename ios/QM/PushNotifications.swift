@@ -1,7 +1,9 @@
 import UIKit
 import UserNotifications
 
-final class QMAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+final class QMAppDelegate: NSObject, UIApplicationDelegate,
+  @preconcurrency UNUserNotificationCenterDelegate
+{
   let model = AppModel()
 
   func application(
@@ -25,27 +27,19 @@ final class QMAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCe
     Log.background.failure("Registering for push notifications", error)
   }
 
-  nonisolated func userNotificationCenter(
+  func userNotificationCenter(
     _ center: UNUserNotificationCenter, willPresent notification: UNNotification
   ) async -> UNNotificationPresentationOptions {
     let threadRef = notification.request.content.userInfo["threadRef"] as? String
-    return await presentation(threadRef: threadRef)
+    return threadRef != nil && threadRef == model.openThread ? [] : [.banner, .list, .sound]
   }
 
-  nonisolated func userNotificationCenter(
+  func userNotificationCenter(
     _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
   ) async {
-    guard let sessionID = response.notification.request.content.userInfo["sessionId"] as? String
-    else { return }
-    await openNotified(sessionID)
-  }
-
-  private func openNotified(_ sessionID: String) async {
-    await model.openNotified(sessionID)
-  }
-
-  private func presentation(threadRef: String?) -> UNNotificationPresentationOptions {
-    threadRef != nil && threadRef == model.openThread ? [] : [.banner, .list, .sound]
+    let alert = response.notification.request.content.userInfo
+    guard let sessionID = alert["sessionId"] as? String else { return }
+    await model.openNotified(sessionID, workspace: alert["workspace"] as? String)
   }
 }
 
@@ -61,7 +55,7 @@ extension AppModel {
 
   func registerPushDevice(_ token: String) async {
     pushToken = token
-    guard let client, identity?.permissions?.contains("push") == true else { return }
+    guard let client, canNotify else { return }
     do {
       let _: MutationReceipt = try await client.fetch(
         "api/push/device",
@@ -69,20 +63,51 @@ extension AppModel {
           "token": token, "topic": Bundle.main.bundleIdentifier ?? "",
           "environment": Bundle.main.object(forInfoDictionaryKey: "QMAPSEnvironment") as? String
             ?? "",
+          "workspace": client.baseURL.absoluteString,
         ], method: "PUT")
     } catch { Log.background.failure("Registering this device for notifications", error) }
   }
 
-  func openNotified(_ sessionID: String) async {
-    if let known = conversations.first(where: { $0.id == sessionID }) {
-      notifiedConversation = known
+  func openNotified(_ sessionID: String, workspace: String? = nil) async {
+    guard let client else { return }
+    let mayHaveSent = { (origin: URL) in workspace == nil || workspace == origin.absoluteString }
+    if client.hasSession, mayHaveSent(client.baseURL) {
+      if let known = conversations.first(where: { $0.id == sessionID }) {
+        notifiedConversation = known
+        return
+      }
+      if let conversation = await notified(sessionID, client: client) {
+        notifiedConversation = conversation
+        return
+      }
+    }
+    for account in accounts
+    where account.id != client.vault.account && mayHaveSent(account.origin) {
+      let other = savedClient(account)
+      guard other.hasSession, let conversation = await notified(sessionID, client: other)
+      else { continue }
+      guard self.client === client else { return }
+      switchAccount(account)
+      await load()
+      if self.client?.vault.account == account.id { notifiedConversation = conversation }
       return
     }
-    guard let client else { return }
+    let senders = accounts.filter { mayHaveSent($0.origin) }
+    guard workspace != nil, self.client === client, let expired = senders.first,
+      !senders.contains(where: { savedClient($0).hasSession })
+    else { return }
+    switchAccount(expired)
+    error = QMError.signedOut.localizedDescription
+  }
+
+  private func notified(_ sessionID: String, client: APIClient) async -> Conversation? {
     do {
       let response: ConversationUpdate = try await client.fetch(
         "api/sessions/row", query: [.init(name: "id", value: sessionID)])
-      notifiedConversation = response.session
-    } catch { Log.background.failure("Opening a notified conversation", error) }
+      return response.session
+    } catch {
+      Log.background.failure("Opening a notified conversation", error)
+      return nil
+    }
   }
 }

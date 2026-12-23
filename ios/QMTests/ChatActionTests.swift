@@ -276,6 +276,122 @@ final class ChatActionTests: XCTestCase {
     XCTAssertEqual(chat.approvals.map(\.id), ["own", "homed", "child"])
   }
 
+  func testAReplayedApprovalStopClearsTheResentDraftWhileARefusedResendKeepsIt() async throws {
+    let own = #"{"requestId":"own","sessionId":"chat","command":"deploy"}"#
+    let refusal = #""reason":"Approve or decline the pending call to continue.","#
+    for (reason, accepted) in [("", true), (refusal, false)] {
+      let chat = try chat([
+        "POST /api/turn": [
+          .init(failure: .networkConnectionLost), .init(failure: .networkConnectionLost),
+          .init(body: #"{"status":"pending_approval",\#(reason)"pendingApprovals":[\#(own)]}"#),
+        ],
+        "GET /api/runs/active": [.init(body: "{}")],
+        "GET /api/sessions/chat": [.init(body: #"{"items":[]}"#)],
+        "GET /api/sessions/chat/approvals": [.init(body: #"{"approvals":[\#(own)]}"#)],
+      ])
+      defer {
+        DraftStore.removeAccount(chat.attachmentAccount)
+        chat.client.signOut()
+      }
+      chat.draft = "Deploy it"
+      let lost = await chat.send()
+      XCTAssertFalse(lost)
+      XCTAssertEqual(chat.draft, "Deploy it")
+
+      let resent = await chat.send()
+      XCTAssertEqual(resent, accepted)
+      XCTAssertEqual(chat.draft, accepted ? "" : "Deploy it")
+      XCTAssertNil(chat.pending)
+      XCTAssertEqual(chat.error == nil, accepted)
+      XCTAssertEqual(chat.approvals.map(\.id), ["own"])
+      let keys = server.calls(to: "POST /api/turn").suffix(2).map {
+        $0.json["idempotencyKey"] as? String
+      }
+      XCTAssertEqual(Set(keys).count, 1)
+    }
+  }
+
+  func testASendWhoseConnectionDropsIsSentAgainOnceWithTheSameKey() async throws {
+    let own = #"{"requestId":"own","sessionId":"chat","command":"deploy"}"#
+    for reply in [
+      #"{"status":"queued","runId":"run"}"#,
+      #"{"status":"pending_approval","pendingApprovals":[\#(own)]}"#,
+    ] {
+      let chat = try chat([
+        "POST /api/turn": [.init(failure: .networkConnectionLost), .init(body: reply)],
+        "GET /api/runs/active": [.init(body: "{}")],
+        "GET /api/sessions/chat": [.init(body: #"{"items":[]}"#)],
+        "GET /api/sessions/chat/approvals": [.init(body: #"{"approvals":[\#(own)]}"#)],
+      ])
+      defer {
+        DraftStore.removeAccount(chat.attachmentAccount)
+        chat.client.signOut()
+      }
+      chat.draft = "Deploy it"
+      let sent = await chat.send()
+      XCTAssertTrue(sent)
+      XCTAssertEqual(chat.draft, "")
+      XCTAssertNil(chat.error)
+      let keys = server.calls(to: "POST /api/turn").suffix(2).map {
+        $0.json["idempotencyKey"] as? String
+      }
+      XCTAssertEqual(Set(keys).count, 1)
+    }
+  }
+
+  func testTheSavedSteerPreferenceJoinsARunningTurnInsteadOfQueueing() async throws {
+    for (saved, surface, flipped, midTurn) in [
+      ("true", "web", false, "steer"), ("null", "web", false, "queue"),
+      ("true", "partner-chat", false, "queue"), ("true", "web", true, "queue"),
+      ("null", "web", true, "steer"), ("null", "partner-chat", true, "queue"),
+    ] {
+      let chat = try chat([
+        "GET /api/ui-state?key=always-steer": [.init(body: #"{"value":\#(saved),"updatedAt":1}"#)],
+        "PUT /api/ui-state": [.init(body: #"{"ok":true,"updatedAt":2}"#)],
+        "POST /api/turn": [
+          .init(
+            body: midTurn == "steer"
+              ? #"{"status":"queued","runId":"run","steered":true,"steerTs":"ts1"}"#
+              : #"{"status":"queued","runId":"next"}"#)
+        ],
+        "GET /api/runs/active": [
+          .init(
+            body: midTurn == "steer"
+              ? #"{"runId":"run"}"#
+              : #"{"runId":"run","queued":[{"runId":"next","text":"Use the blue one"}]}"#)
+        ],
+        "GET /api/sessions/chat": [.init(body: #"{"items":[]}"#)],
+      ])
+      chat.conversation.surface = surface
+      defer {
+        DraftStore.removeAccount(chat.attachmentAccount)
+        chat.client.signOut()
+      }
+      await chat.steerPreference.load()
+      XCTAssertFalse(chat.willSteer)
+      chat.activeRunID = "run"
+      chat.draft = "Use the blue one"
+
+      let sent = await chat.send(flippingSteer: flipped)
+      XCTAssertTrue(sent)
+      XCTAssertEqual(
+        server.calls(to: "POST /api/turn").last?.json["midTurn"] as? String, midTurn)
+      XCTAssertTrue(chat.draft.isEmpty)
+      XCTAssertFalse(chat.messages.contains { $0.text == "Use the blue one" })
+      XCTAssertEqual(
+        chat.queue.steering.map(\.text), midTurn == "steer" ? ["Use the blue one"] : [])
+      XCTAssertEqual(
+        chat.queue.inputs.map(\.text), midTurn == "steer" ? [] : ["Use the blue one"])
+      chat.queue.settleSteering(recorded: ["ts1"])
+      XCTAssertTrue(chat.queue.steering.isEmpty)
+
+      await chat.steerPreference.save(false)
+      XCTAssertFalse(chat.willSteer)
+      XCTAssertEqual(server.calls(to: "PUT /api/ui-state").last?.json["value"] as? Bool, false)
+      XCTAssertNil(chat.steerPreference.error)
+    }
+  }
+
   func testASubagentAskingIsReadIntoTheChatsApprovalsWithoutBlockingTheComposer() async throws {
     let chat = try chat([
       "GET /api/sessions/chat/approvals": [

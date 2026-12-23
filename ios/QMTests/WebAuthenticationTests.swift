@@ -12,7 +12,7 @@ final class WebAuthenticationTests: XCTestCase {
     let started = expectation(description: "Browser started")
     var completion: WebAuthentication.Completion?
     var cancellations = 0
-    let authentication = WebAuthentication { _, reply in
+    let authentication = WebAuthentication { _, _, reply in
       completion = reply
       return .init(
         start: {
@@ -37,7 +37,7 @@ final class WebAuthenticationTests: XCTestCase {
   func testStartFailureAndLateCallbackDoNotSettleNextAttempt() async throws {
     var callbacks: [WebAuthentication.Completion] = []
     let secondStarted = expectation(description: "Second browser started")
-    let authentication = WebAuthentication { _, reply in
+    let authentication = WebAuthentication { _, _, reply in
       callbacks.append(reply)
       let index = callbacks.count
       return .init(
@@ -64,7 +64,7 @@ final class WebAuthenticationTests: XCTestCase {
   func testTaskCancellationDismissesBrowserAndCompletesWithoutCallback() async {
     let started = expectation(description: "Browser started")
     var cancellations = 0
-    let authentication = WebAuthentication { _, _ in
+    let authentication = WebAuthentication { _, _, _ in
       .init(
         start: {
           started.fulfill()
@@ -82,7 +82,7 @@ final class WebAuthenticationTests: XCTestCase {
   }
 
   func testSystemCancelIsNormalizedToCancellation() async {
-    let authentication = WebAuthentication { _, reply in
+    let authentication = WebAuthentication { _, _, reply in
       .init(
         start: {
           reply(

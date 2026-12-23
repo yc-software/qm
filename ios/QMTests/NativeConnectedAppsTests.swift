@@ -107,7 +107,7 @@ final class NativeConnectedAppsTests: XCTestCase {
   private func model() -> ConnectedAppsModel {
     ConnectedAppsFixture.state.withLock { $0 = .init() }
     ConnectedAppsFixture.install()
-    let provider = WebAuthentication { _, reply in
+    let provider = WebAuthentication { _, _, reply in
       .init(
         start: {
           var callback = URLComponents(string: "qm://connection/callback")!

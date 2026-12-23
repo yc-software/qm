@@ -20,10 +20,12 @@ enum SlackText {
 
   static func markdown(_ wire: String) -> String {
     var out = ""
+    var quoting = false
     for segment in segments(wire) {
       switch segment {
       case .text(let text):
-        out += markup(ArraySlice(Array(text)), lineStart: out.isEmpty || out.hasSuffix("\n"))
+        out += markup(
+          ArraySlice(Array(text)), lineStart: out.isEmpty || out.hasSuffix("\n"), quoting: &quoting)
       case .mention(let handle): out += "@" + handle
       case .link(let address, let label):
         out +=
@@ -66,10 +68,47 @@ enum SlackText {
     return out + String(rest)
   }
 
+  static func tagQuery(_ text: Substring) -> Substring? {
+    guard let at = text.lastIndex(of: "@"), opensTag(text.base, at) else { return nil }
+    let query = text[text.index(after: at)...]
+    return query.allSatisfy({ $0.isLetter || $0.isNumber || "_.-".contains($0) }) ? query : nil
+  }
+
+  static func tagging(_ text: String, people: [String: String]) -> (wire: String, names: [String]) {
+    let labels = people.keys.sorted { $0.count > $1.count }
+    var wire = ""
+    var names: [String] = []
+    var rest = Substring(text)
+    while let at = rest.firstIndex(of: "@") {
+      wire += rest[..<at]
+      rest = rest[rest.index(after: at)...]
+      guard opensTag(text, at),
+        let label = labels.first(where: {
+          rest.hasPrefix($0) && !joinsWord(rest.dropFirst($0.count).first, "_")
+        }), let id = people[label]
+      else {
+        wire += "@"
+        continue
+      }
+      wire += "<@\(id)>"
+      if !names.contains(label) { names.append(label) }
+      rest = rest.dropFirst(label.count)
+    }
+    return (wire + rest, names)
+  }
+
+  private static func opensTag(_ text: String, _ at: String.Index) -> Bool {
+    guard at > text.startIndex else { return true }
+    let before = text[text.index(before: at)]
+    return before.isWhitespace || "([{\"'".contains(before)
+  }
+
   private static let marks: [Character: String] = ["*": "**", "_": "_", "~": "~~"]
   private static let markdownSyntax = Set("\\`*_~[]()<>#+-=.!|&")
 
-  private static func markup(_ chars: ArraySlice<Character>, lineStart: Bool) -> String {
+  private static func markup(
+    _ chars: ArraySlice<Character>, lineStart: Bool, quoting: inout Bool
+  ) -> String {
     var out = ""
     var index = chars.startIndex
     var leading = lineStart
@@ -82,13 +121,18 @@ enum SlackText {
         continue
       }
       if let mark = marks[char], let close = spanClose(chars, open: index) {
-        out += mark + markup(chars[(index + 1)..<close], lineStart: false) + mark
+        out +=
+          mark + markup(chars[(index + 1)..<close], lineStart: false, quoting: &quoting) + mark
         index = close + 1
         leading = false
         continue
       }
       if char == ">", index > chars.startIndex ? chars[index - 1].isNewline : lineStart {
         out.append(char)
+        quoting = true
+      } else if quoting, char.isNewline {
+        quoting = index + 1 < chars.endIndex && chars[index + 1] == ">"
+        out += quoting ? "\n" : "\n\n"
       } else if char == " ", leading {
         out.append("\u{00A0}")
       } else if markdownSyntax.contains(char) {

@@ -84,6 +84,10 @@ final class NativeConversationDrawerTests: XCTestCase {
       XCTAssertTrue(detail.window === window)
       XCTAssertEqual(model.draft, "Please review the plan")
       capture(window, named: "New conversation")
+      window.frame.size.width -= 80
+      try await settle(window)
+      XCTAssertEqual(detail.bounds.width, window.bounds.width, accuracy: 1)
+      XCTAssertEqual(sidebar.bounds.width, window.bounds.width, accuracy: 1)
       state.open = true
       state.page = true
       try await settle(window)
@@ -91,11 +95,12 @@ final class NativeConversationDrawerTests: XCTestCase {
       XCTAssertTrue(detail.window === window)
       state.page = false
       try await settle(window)
-      XCTAssertEqual(detail.convert(detail.bounds, to: window).minX, openFrame.minX, accuracy: 1)
+      XCTAssertEqual(
+        detail.convert(detail.bounds, to: window).minX, window.bounds.width, accuracy: 1)
     }
   }
 
-  func testClosedDrawerCoversSidebarThroughBothSafeAreas() async throws {
+  func testClosedDrawerCoversSidebarThroughEverySafeArea() async throws {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [ForegroundSyncProtocol.self]
     let client = APIClient(
@@ -112,11 +117,17 @@ final class NativeConversationDrawerTests: XCTestCase {
     }
     .environment(\.scenePhase, .background)
     try await withWindow(drawer) { window in
+      window.rootViewController?.additionalSafeAreaInsets = .init(
+        top: 0, left: 60, bottom: 0, right: 60)
+      try await settle(window)
       let image = capture(window, named: "Closed drawer covers underlying sidebar")
-      for y in [1, window.bounds.midY, window.bounds.height - 1] {
-        XCTAssertGreaterThan(
-          try greenComponent(image, at: CGPoint(x: window.bounds.width / 4, y: y)), 0.95,
-          "The sidebar must not show through the conversation or either safe area")
+      let bounds = window.bounds
+      for x in [1, bounds.width / 4, bounds.width - 1] {
+        for y in [1, bounds.midY, bounds.height - 1] {
+          XCTAssertGreaterThan(
+            try greenComponent(image, at: CGPoint(x: x, y: y)), 0.95,
+            "The sidebar must not show through the conversation or a safe area")
+        }
       }
     }
   }

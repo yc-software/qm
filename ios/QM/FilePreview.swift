@@ -2,6 +2,7 @@ import Foundation
 import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
+import WebKit
 
 struct FileAttachmentView: View {
   let file: DeliveredFile
@@ -13,7 +14,8 @@ struct FileAttachmentView: View {
       showingPreview = true
     } label: {
       HStack(spacing: 12) {
-        Image(systemName: "doc").font(.title3)
+        Image(systemName: FilePreviewResource.isImage(file.name) ? "photo" : "doc").font(.title3)
+          .frame(width: 26)
         VStack(alignment: .leading, spacing: 3) {
           Text(file.name?.isEmpty == false ? file.name! : "Attachment")
             .font(.body).lineLimit(2).multilineTextAlignment(.leading)
@@ -159,6 +161,11 @@ enum FilePreviewResource {
     return safe.isEmpty ? "Attachment" : String(safe.suffix(180))
   }
 
+  static func isImage(_ name: String?) -> Bool {
+    let fileExtension = URL(fileURLWithPath: filename(name)).pathExtension
+    return UTType(filenameExtension: fileExtension)?.conforms(to: .image) == true
+  }
+
   static func typeDescription(_ name: String?) -> String {
     let fileExtension = URL(fileURLWithPath: filename(name)).pathExtension.lowercased()
     guard !fileExtension.isEmpty else { return "File" }
@@ -204,6 +211,8 @@ final class TemporaryPreviewFile {
     }
   }
 
+  var isHTML: Bool { ["html", "htm"].contains(url.pathExtension.lowercased()) }
+
   deinit {
     try? FileManager.default.removeItem(at: directory)
   }
@@ -241,6 +250,8 @@ struct FilePreviewSheet: View {
                 .frame(maxWidth: .infinity, alignment: .center)
             }
             .background(QMTheme.paper)
+          } else if preview.isHTML {
+            NativeHTMLPreview(file: preview)
           } else {
             NativeFilePreview(file: preview)
           }
@@ -251,7 +262,7 @@ struct FilePreviewSheet: View {
             Text(error)
           } actions: {
             if resource.canLoad {
-              Button("Try again") { attempt += 1 }.buttonStyle(.borderedProminent)
+              Button("Try again") { attempt += 1 }.qmProminentButton()
             }
           }
         } else {
@@ -281,6 +292,7 @@ struct FilePreviewSheet: View {
       }
       .task(id: attempt) { await load() }
     }
+    .tint(QMTheme.ink)
   }
 
   private func load() async {
@@ -362,6 +374,93 @@ private struct NativeFilePreview: UIViewControllerRepresentable {
       -> any QLPreviewItem
     {
       file.url as NSURL
+    }
+  }
+}
+
+struct NativeHTMLPreview: UIViewRepresentable {
+  let file: TemporaryPreviewFile
+  var open: (URL) -> Void = { UIApplication.shared.open($0) }
+
+  func makeCoordinator() -> Coordinator { Coordinator(file: file, open: open) }
+
+  func makeUIView(context: Context) -> WKWebView {
+    let configuration = WKWebViewConfiguration()
+    configuration.websiteDataStore = .nonPersistent()
+    configuration.userContentController.addUserScript(
+      WKUserScript(
+        source: Coordinator.tapReporter, injectionTime: .atDocumentStart,
+        forMainFrameOnly: false, in: .defaultClient))
+    configuration.userContentController.add(
+      context.coordinator, contentWorld: .defaultClient, name: "tap")
+    let view = WKWebView(frame: .zero, configuration: configuration)
+    view.navigationDelegate = context.coordinator
+    view.uiDelegate = context.coordinator
+    context.coordinator.load(in: view)
+    return view
+  }
+
+  func updateUIView(_ view: WKWebView, context: Context) {}
+
+  @MainActor
+  final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    static let tapReporter = """
+      addEventListener("click", (event) => {
+        if (event.isTrusted) webkit.messageHandlers.tap.postMessage(null)
+      }, true)
+      """
+    let file: TemporaryPreviewFile
+    let open: (URL) -> Void
+    private var lastTap = Date.distantPast
+
+    init(file: TemporaryPreviewFile, open: @escaping (URL) -> Void) {
+      self.file = file
+      self.open = open
+    }
+
+    func userContentController(
+      _ controller: WKUserContentController, didReceive message: WKScriptMessage
+    ) {
+      lastTap = Date()
+    }
+
+    func load(in view: WKWebView) {
+      view.loadFileURL(file.url, allowingReadAccessTo: file.url.deletingLastPathComponent())
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async
+      -> WKNavigationActionPolicy
+    {
+      guard let url = navigationAction.request.url else { return .cancel }
+      if navigationAction.targetFrame?.isMainFrame == false || url.isFileURL
+        || url.absoluteString == "about:blank"
+      {
+        return .allow
+      }
+      if navigationAction.navigationType == .linkActivated { openExternally(url) }
+      return .cancel
+    }
+
+    func webView(
+      _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+      for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+      if let url = navigationAction.request.url, !url.isFileURL { openExternally(url) }
+      return nil
+    }
+
+    func webView(
+      _ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
+      initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType
+    ) async -> WKPermissionDecision { .deny }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { load(in: webView) }
+
+    private func openExternally(_ url: URL) {
+      guard Date().timeIntervalSince(lastTap) < 1, let scheme = url.scheme?.lowercased(),
+        !["file", "about", "javascript"].contains(scheme)
+      else { return }
+      open(url)
     }
   }
 }

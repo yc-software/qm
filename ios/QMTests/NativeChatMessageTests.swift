@@ -36,6 +36,31 @@ final class NativeChatMessageTests: XCTestCase {
     XCTAssertGreaterThan(image.size.height, 600)
     XCTAssertEqual(image.size.width, 320)
   }
+
+  func testSelectTextCopiesOnlyTheChosenRangeOfTheRenderedMessage() async throws {
+    let scene = try XCTUnwrap(
+      UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let previous = scene.keyWindow
+    let window = UIWindow(windowScene: scene)
+    window.rootViewController = UIHostingController(
+      rootView: NativeTextSelectionSheet(text: "Reef **early** and [often](https://example.test)."))
+    window.makeKeyAndVisible()
+    defer {
+      window.isHidden = true
+      window.rootViewController = nil
+      previous?.makeKey()
+    }
+    func textView(in view: UIView) -> UITextView? {
+      view as? UITextView ?? view.subviews.lazy.compactMap(textView).first
+    }
+    try await Task.sleep(for: .milliseconds(200))
+    let selectable = try XCTUnwrap(textView(in: window))
+    XCTAssertEqual(selectable.text, "Reef early and often.")
+    XCTAssertFalse(selectable.isEditable)
+    selectable.selectedRange = NSRange(location: 5, length: 5)
+    selectable.copy(nil)
+    XCTAssertEqual(UIPasteboard.general.string, "early")
+  }
 }
 
 @MainActor
@@ -193,7 +218,7 @@ final class NativeConversationToolsTests: XCTestCase {
     await model.refresh()
     XCTAssertFalse(model.connected)
     XCTAssertFalse(model.linkAvailable)
-    XCTAssertEqual(model.notice, "browser_identity_required")
+    XCTAssertEqual(model.notice, "You don’t have access to this action or feature.")
 
     server.reply(
       replyStatus, status: 502,
@@ -280,6 +305,52 @@ final class NativeConversationToolsTests: XCTestCase {
     let sent = await model.send()
     XCTAssertTrue(sent)
     XCTAssertEqual((requests.last?.body["text"] as? String)?.utf16.count, 4000)
+  }
+
+  func testSlackReplyTagsOnlyThePeoplePickedFromTheDirectory() async {
+    let model = NativeSlackReplyModel(client: client(), sessionID: "s1")
+    server.reply(replyStatus, #"{"connected":true,"user":"alice"}"#)
+    server.reply(reply, #"{"sent":true,"ts":"1700000000.000100"}"#)
+    server.reply(
+      "GET /api/directory/resolve",
+      #"{"matches":[{"principalId":"dana@example.com","displayName":"Dana Lee","type":"internal","slackId":"U0DANA"},{"principalId":"dana2@example.com","displayName":"Dana Lee","type":"internal","slackId":"U0OTHER"},{"principalId":"danb@example.com","displayName":"Dan B","type":"internal"}]}"#
+    )
+    await model.refresh()
+
+    model.text = "mail dana@example.com"
+    XCTAssertEqual(model.people.query, "")
+    model.text = "(@Dan"
+    model.caret = 5
+    XCTAssertEqual(model.people.query, "Dan")
+    await model.people.search()
+    XCTAssertEqual(model.suggestions.map(\.slackId), ["U0DANA", "U0OTHER"])
+    XCTAssertEqual(model.tagged, [])
+    model.pick(model.suggestions[0])
+    XCTAssertEqual(model.text, "(@Dana Lee ")
+    XCTAssertEqual(model.suggestions.count, 0)
+
+    model.text = "👩🏽‍💻 ask @Dan about it"
+    model.caret = "👩🏽‍💻 ask @Da".utf16.count
+    XCTAssertEqual(model.people.query, "Da")
+    await model.people.search()
+    model.caret += 1
+    await model.people.search()
+    model.pick(model.suggestions[0])
+    XCTAssertEqual(model.text, "👩🏽‍💻 ask @Dana Lee about it")
+    XCTAssertEqual(model.caret, "👩🏽‍💻 ask @Dana Lee ".utf16.count)
+    model.caret -= 5
+    XCTAssertEqual(model.people.query, "", "A finished tag must not be offered again")
+
+    model.text = "(@Dana Lee) see @Dana Leeds, @here and @Dan"
+    model.caret = model.text.utf16.count
+    XCTAssertEqual(model.tagged, ["Dana Lee"])
+    await model.people.search()
+    XCTAssertEqual(model.suggestions.map(\.slackId), ["U0DANA"])
+    let sent = await model.send()
+    XCTAssertTrue(sent)
+    XCTAssertEqual(
+      requests.last?.body["text"] as? String, "(<@U0DANA>) see @Dana Leeds, @here and @Dan")
+    XCTAssertEqual(model.tagged, [])
   }
 
   func testSideChatsListEmptyStateAndExpandOutcomes() async throws {

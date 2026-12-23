@@ -2,6 +2,7 @@ import Foundation
 
 struct Identity: Decodable {
   let user: String
+  var personalScope: String? = nil
   let companyName: String?
   let displayName: String?
   var suggestedActivities: [SuggestedActivity]? = nil
@@ -9,6 +10,9 @@ struct Identity: Decodable {
   var permissions: [String]? = nil
   var slackWorkspaceUrl: String? = nil
   var slackAppIconUrl: String? = nil
+  var audioRecipients: AudioRecipients? = nil
+
+  var recipients: AudioRecipients { audioRecipients ?? .standard }
 }
 
 struct Conversation: Codable, Identifiable, Hashable {
@@ -89,7 +93,7 @@ struct Conversation: Codable, Identifiable, Hashable {
     }
   }
 
-  private var slackArchivePath: String? {
+  private var slackArchive: (path: String, query: String?)? {
     let parts = threadRef.split(separator: ":", omittingEmptySubsequences: false)
     guard parts.count == 2 || parts.count == 3, ["dm", "ch", "grp"].contains(parts[0]),
       !parts[1].isEmpty,
@@ -97,24 +101,26 @@ struct Conversation: Codable, Identifiable, Hashable {
         $0.isASCII && $0.properties.isAlphabetic || ("0"..."9").contains($0)
       })
     else { return nil }
-    guard parts.count == 3 else { return "/archives/\(parts[1])" }
+    guard parts.count == 3 else { return ("/archives/\(parts[1])", nil) }
     let stamp = parts[2].split(separator: ".", omittingEmptySubsequences: false)
     guard stamp.count == 2,
       stamp.allSatisfy({ !$0.isEmpty && $0.unicodeScalars.allSatisfy { ("0"..."9").contains($0) } })
     else { return nil }
-    return "/archives/\(parts[1])/p\(stamp[0])\(stamp[1])"
+    return (
+      "/archives/\(parts[1])/p\(stamp[0])\(stamp[1])", "thread_ts=\(parts[2])&cid=\(parts[1])"
+    )
   }
 
-  var isSlackThread: Bool { slackArchivePath != nil }
+  var isSlackThread: Bool { slackArchive != nil }
 
   func slackURL(workspaceURL: String?) -> URL? {
     guard let workspaceURL, var components = URLComponents(string: workspaceURL),
       components.scheme == "https", let host = components.host,
       host.hasSuffix(".slack.com"), components.user == nil, components.password == nil,
-      components.port == nil, let path = slackArchivePath
+      components.port == nil, let archive = slackArchive
     else { return nil }
-    components.path = path
-    components.query = nil
+    components.path = archive.path
+    components.query = archive.query
     components.fragment = nil
     return components.url
   }
@@ -129,6 +135,7 @@ struct Conversation: Codable, Identifiable, Hashable {
     return surface == "slack" ? "Direct message" : "Untitled chat"
   }
   var needsInput: Bool { awaitingInput == true || (subagents?.waiting ?? 0) > 0 }
+  var showsWorking: Bool { working == true || (subagents?.running ?? 0) > 0 }
   var isSubagent: Bool { parentSessionId?.isEmpty == false }
   var isLinkedRootConversation: Bool { surface == "partner-chat" && !isSubagent }
   var canAttachFiles: Bool { !isLinkedRootConversation }
@@ -225,6 +232,7 @@ struct Approval: Decodable, Identifiable {
   let grantCovers: String?
   let grantCaution: String?
   let call: Call?
+  let strictToolGrant: StrictToolGrant?
   let subagent: String?
 
   struct GrantModes: Decodable {
@@ -235,6 +243,7 @@ struct Approval: Decodable, Identifiable {
     let tool: String
     let input: NativeActivityValue?
   }
+  struct StrictToolGrant: Decodable { let proposedInput: NativeActivityValue? }
   var id: String { requestId }
   var blocksComposer: Bool { blocksInput != false }
   var credentialAskID: String? {
@@ -242,8 +251,8 @@ struct Approval: Decodable, Identifiable {
   }
   var isCredential: Bool { credentialAskID != nil }
   func allows(_ scope: String) -> Bool {
-    scope == "once" || (scope == "session" && grantModes?.session == true)
-      || (scope == "always" && grantModes?.always == true)
+    scope == "once" || (scope == "session" && grantModes?.session != false)
+      || (scope == "always" && grantModes?.always != false)
   }
 }
 
@@ -258,6 +267,7 @@ struct RunInput: Decodable {
   let text: String
   let createdAt: Double
   let attachments: [Attachment]?
+  var spoken: Bool?
 
   func isRecorded(in items: [Item]) -> Bool {
     items.contains {
@@ -269,7 +279,7 @@ struct RunInput: Decodable {
     ChatMessage(
       id: "input:\(runId)", role: "user", text: text,
       files: (attachments ?? []).map { DeliveredFile(name: $0.name, artifactId: nil) },
-      runID: runId, sequence: seq, createdAt: createdAt)
+      runID: runId, sequence: seq, createdAt: createdAt, spoken: spoken == true)
   }
 }
 
@@ -470,6 +480,7 @@ struct ChatMessage: Identifiable {
   var createdAt: Double?
   var activity: [Item] = []
   var steered = false
+  var spoken = false
   var slackTimestamp: String?
   var edited = false
   var deleted = false
@@ -561,7 +572,9 @@ private struct ChatMessageBuilder {
         ChatMessage(
           id: entry.id, role: "user", text: text, files: entry.body?.attachments ?? [],
           speaker: entry.body?.name, speakerID: entry.details?["speakerId"]?.string,
-          steered: entry.steered == true, slackTimestamp: entry.messageTs))
+          steered: entry.steered == true,
+          spoken: entry.details?["source"]?["spoken"] == .bool(true),
+          slackTimestamp: entry.messageTs))
     }
   }
 
@@ -725,11 +738,40 @@ struct Submission: Decodable {
   let pendingApprovals: [Approval]?
   var refusalKind: String? = nil
   var stopped: Bool? = nil
+  var steered: Bool? = nil
+  var steerTs: String? = nil
   var isTerminalResult: Bool {
     ["ok", "failed", "refused", "pending_approval", "silent", "react"].contains(status ?? "")
   }
   var failure: String? { runFailure(status: status, reason: reason, refusalKind: refusalKind) }
   var finalReply: String? { stopped == true ? nil : reply }
+
+  static func turnBody(
+    text: String, idempotencyKey: String, conversation: Conversation,
+    attachments: [UploadAttachment] = [], midTurn: String = "queue",
+    timezone: String = TimeZone.current.identifier
+  ) -> [String: Any] {
+    [
+      "text": text, "idempotencyKey": idempotencyKey, "threadRef": conversation.threadRef,
+      "scopeId": conversation.scopeId, "timezone": timezone, "midTurn": midTurn,
+      "attachments": attachments.map { attachment -> [String: Any] in
+        [
+          "name": attachment.name, "mimetype": attachment.mimetype,
+          "sizeBytes": attachment.sizeBytes, "blobId": attachment.blobId,
+        ]
+      },
+    ]
+  }
+
+  func requireAccepted() throws {
+    if runId == nil, status == "pending_approval" {
+      throw QMError.rejected(reason ?? "This conversation is waiting on a pending approval.")
+    }
+    guard runId != nil || isTerminalResult else {
+      throw QMError.message(
+        "QM did not confirm this submission. Retry with the saved message key.")
+    }
+  }
 }
 
 struct PendingSend: Codable {

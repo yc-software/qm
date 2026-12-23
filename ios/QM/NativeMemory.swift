@@ -86,9 +86,12 @@ struct NativeMemoryView: View {
         if model.query.isEmpty {
           ContentUnavailableView(
             "Nothing remembered yet", systemImage: "book.closed",
-            description: Text("QM notes facts here as you work together."))
+            description: Text("QM notes facts here as you work together.")
+          )
+          .listRowSeparator(.hidden)
         } else {
           ContentUnavailableView.search(text: model.query)
+            .listRowSeparator(.hidden)
         }
       }
       ForEach(model.visible) { fact in

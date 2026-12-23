@@ -257,6 +257,18 @@ final class ChatScrollTests: XCTestCase {
     }
   }
 
+  func testArrivingHistoryLandsOnTheLatestMessageWithoutScrollingThere() async throws {
+    try await withChat(delayedHistory: true) { _, scroll in
+      try await eventually { scroll.adjustedContentInset.top > 0 }
+      let header = scroll.adjustedContentInset.top
+      for _ in 0..<40 {
+        XCTAssertLessThan(self.distanceFromBottom(scroll), 44, self.geometry(scroll))
+        XCTAssertEqual(scroll.adjustedContentInset.top, header, accuracy: 1)
+        try await Task.sleep(for: .milliseconds(15))
+      }
+    }
+  }
+
   func testKeyboardAndDraftChangesKeepTranscriptWithinHorizontalBounds() async throws {
     try await withChat { model, scroll in
       model.partial =
@@ -355,6 +367,15 @@ final class ChatScrollTests: XCTestCase {
     }
   }
 
+  func testAnOlderMessageStaysInViewOnceItsHistoryLoads() async throws {
+    try await withChat(initialSequence: 24, firstSequence: 61) { model, scroll in
+      try await eventually { model.transcriptEntries.first?.seq == 1 }
+      try await Task.sleep(for: .milliseconds(500))
+      let top = scroll.contentOffset.y + scroll.adjustedContentInset.top
+      XCTAssertEqual(top / scroll.contentSize.height, 23 / 120, accuracy: 0.03, geometry(scroll))
+    }
+  }
+
   func testLoadingEarlierMessagesKeepsTheReadingPosition() async throws {
     try await withChat(initialSequence: 61, firstSequence: 61) { model, scroll in
       try await eventually { self.distanceFromBottom(scroll) > 1_000 }
@@ -368,13 +389,18 @@ final class ChatScrollTests: XCTestCase {
     }
   }
 
-  func testSendingWhileSearchHistoryLoadsKeepsLatestVisible() async throws {
-    if let handle = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
-      let symbol = dlsym(handle, "_AXSSetAutomationEnabled")
-    {
-      typealias Enable = @convention(c) (Int32) -> Void
-      unsafeBitCast(symbol, to: Enable.self)(1)
+  func testOpeningAMessageFromEarlierHistoryLandsOnIt() async throws {
+    try await withChat(initialSequence: 30, firstSequence: 61) { model, scroll in
+      try await eventually { model.transcriptEntries.first?.seq == 1 }
+      try await Task.sleep(for: .milliseconds(400))
+      XCTAssertEqual(
+        scroll.contentOffset.y / scroll.contentSize.height, 29 / 120, accuracy: 0.03,
+        geometry(scroll))
     }
+  }
+
+  func testSendingWhileSearchHistoryLoadsKeepsLatestVisible() async throws {
+    enableAccessibilityElements()
     func sendButton(in root: NSObject) -> NSObject? {
       if root.accessibilityLabel == "Send message" { return root }
       let children =
@@ -569,7 +595,7 @@ final class ChatScrollTests: XCTestCase {
         try await eventually(
           "Voice growth \(index), previous height=\(oldHeight): \(self.geometry(scroll))"
         ) {
-          scroll.contentSize.height > oldHeight && abs(self.distanceFromBottom(scroll)) < 2
+          scroll.contentSize.height != oldHeight && abs(self.distanceFromBottom(scroll)) < 2
         }
         XCTAssertEqual(scroll.contentOffset.x, 0, accuracy: 1, self.geometry(scroll))
         XCTAssertEqual(

@@ -41,7 +41,15 @@ final class NativeVoiceBridge {
   }
   static var greeting: String { prompt("greeting") }
   static var resumed: String { prompt("resumed") }
-  static var approval: String { prompt("approval") }
+  static func missed(_ result: String) -> String {
+    prompt("missed").replacingOccurrences(of: "{result}", with: result)
+  }
+  static var utteranceBreak: String { voice.forProperty("utteranceBreak").toString() }
+
+  static func joinSpeech(_ before: String, _ next: String) -> String {
+    voice.invokeMethod("joinSpeech", withArguments: [before, next]).flatMap(Self.string)
+      ?? before + next
+  }
 
   static func briefing(_ messages: [(user: Bool, text: String)], working: Bool) -> String? {
     let list = messages.map { ["user": $0.user, "text": $0.text] }
@@ -49,6 +57,9 @@ final class NativeVoiceBridge {
   }
 
   var activeRun: String? { Self.string(bridge.forProperty("activeRun")) }
+  var newestEvent: String? {
+    (bridge.forProperty("outgoing").toArray()?.last as? [String: Any])?["event_id"] as? String
+  }
   func isLive(_ run: String) -> Bool { call("isLive", run).toBool() }
 
   func takeOutgoing(canSend: Bool) -> [[String: Any]] {

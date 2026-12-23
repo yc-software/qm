@@ -64,6 +64,7 @@ private struct WorkspaceMarkdownImage: View {
       if let image {
         Image(image, scale: 1, label: Text("Image")).resizable()
           .aspectRatio(CGFloat(image.width) / CGFloat(image.height), contentMode: .fit)
+          .frame(maxWidth: CGFloat(image.width), maxHeight: 480, alignment: .leading)
       } else if let error {
         VStack(alignment: .leading, spacing: 8) {
           Label(error, systemImage: "photo.badge.exclamationmark").font(.callout)

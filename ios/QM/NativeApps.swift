@@ -26,9 +26,9 @@ struct NativeApp: Decodable, Identifiable {
     } ?? id
   }
   var canManage: Bool { permission == "write" }
-  func tab(user: String) -> String {
+  func tab(user: String, personalScope: String?) -> String {
     if status == "archived" { return "Archived" }
-    return ownerScopeId == "personal:\(user)"
+    return ownerScopeId == personalScope ?? "personal:\(user)"
       || (ownerScopeId.flatMap(ScopeKind.init(scopeId:)) != .personal && createdBy == user)
       ? "Yours" : "Shared"
   }
@@ -59,9 +59,10 @@ struct NativeAppsView: View {
   @State private var query = ""
   @State private var error: String?
   @State private var loading = true
+  @Environment(\.qmIdentity) private var identity
   private var filtered: [NativeApp] {
     apps.filter {
-      $0.tab(user: user) == tab
+      $0.tab(user: user, personalScope: identity?.personalScope) == tab
         && (scope == nil || $0.ownerScopeId == scope || $0.createdInScope == scope)
         && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query))
     }
@@ -93,6 +94,7 @@ struct NativeAppsView: View {
       } else if filtered.isEmpty && !loading && error == nil {
         if !query.isEmpty {
           ContentUnavailableView.search(text: query)
+            .listRowSeparator(.hidden)
         } else {
           ContentUnavailableView(
             tab == "Shared"
@@ -104,7 +106,9 @@ struct NativeAppsView: View {
                 ? "Apps shared with you will appear here."
                 : tab == "Archived"
                   ? "Archived apps will appear here."
-                  : "Apps you create with QM will appear here."))
+                  : "Apps you create with QM will appear here.")
+          )
+          .listRowSeparator(.hidden)
         }
       }
     }
@@ -128,6 +132,7 @@ struct NativeAppDetail: View {
   let client: APIClient
   let user: String
   let original: NativeApp
+  @Environment(\.qmIdentity) private var identity
   @State private var current: NativeApp?
   @State private var loader = LoadGuard()
   @State private var error: String?
@@ -172,7 +177,7 @@ struct NativeAppDetail: View {
               title: "Change app URL", busyTitle: "Saving…",
               busy: busy && mutationAction == "name")
           }
-          if app.ownerScopeId == "personal:\(user)" {
+          if app.ownerScopeId == identity?.personalScope ?? "personal:\(user)" {
             NavigationLink("Permissions") { NativeAppPermissions(client: client, app: app) }
           }
           Button {
@@ -198,6 +203,7 @@ struct NativeAppDetail: View {
               busyTitle: mutationAction == "restore" ? "Restoring…" : "Archiving…",
               busy: busy && (mutationAction == "restore" || mutationAction == "archive"))
           }
+          .foregroundStyle(app.status == "archived" ? QMTheme.ink : .red)
         }.disabled(busy)
       }
       Section("Version history") {
@@ -393,8 +399,8 @@ struct NativeAppPermissions: View {
   private var searchTerm: String { search.query.trimmingCharacters(in: .whitespacesAndNewlines) }
   private var matchingPeople: [DirectoryPerson] {
     search.matches.filter { person in
-      "personal:\(person.id)" != model.app.ownerScopeId
-        && !model.grants.contains(where: { $0.scope == "personal:\(person.id)" })
+      person.scope != model.app.ownerScopeId
+        && !model.grants.contains(where: { $0.scope == person.scope })
     }
   }
   init(client: APIClient, app: NativeApp) {
@@ -465,11 +471,11 @@ struct NativeAppPermissions: View {
             Text("Can manage").tag("manage")
           }
           Button {
-            pending = ("personal:\(selected.id)", access)
+            pending = (selected.scope, access)
           } label: {
             NativeActionLabel(
               title: "Grant access", busyTitle: "Saving…",
-              busy: model.savingScope == "personal:\(selected.id)")
+              busy: model.savingScope == selected.scope)
           }.disabled(!model.loaded)
         }
       }

@@ -147,7 +147,10 @@ struct NativeWebhooksView: View {
   }
   var body: some View {
     QMList {
-      if let error = model.error { Text(error).foregroundStyle(.red) }
+      if let error = model.error {
+        Text(error).foregroundStyle(.red)
+        Button("Try again") { Task { await model.load() } }.disabled(model.loading)
+      }
       ForEach(webhooks) { webhook in
         NavigationLink {
           NativeWebhookDetail(model: model, original: webhook, user: user)
@@ -163,10 +166,13 @@ struct NativeWebhooksView: View {
         NativeCollectionLoading(label: "Loading webhooks", symbol: "bolt.horizontal")
       } else if webhooks.isEmpty && !query.isEmpty && model.loaded && model.error == nil {
         ContentUnavailableView.search(text: query)
+          .listRowSeparator(.hidden)
       } else if model.webhooks.isEmpty && model.loaded && model.error == nil {
         ContentUnavailableView(
           "No webhooks", systemImage: "bolt.horizontal",
-          description: Text("Let incoming events trigger work in QM."))
+          description: Text("Let incoming events trigger work in QM.")
+        )
+        .listRowSeparator(.hidden)
       }
     }
     .navigationTitle("Webhooks").searchable(text: $query)
