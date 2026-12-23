@@ -129,15 +129,12 @@ export async function chatMergeConsent(
     ...target,
   });
   const askAgain = async (reason: string, source = run, disclosure?: string) => {
-    if (
-      !(await deps.questions.record(tenant, {
-        ...question(source.id, source.sessionId),
-        ...(disclosure ? { disclosure } : {}),
-      }))
-    )
-      return refuse(
-        `${reason}; this turn has no unique current merge target; prepare one reviewed head on a fresh turn`,
-      );
+    const next = {
+      ...question(source.id, source.sessionId),
+      ...(disclosure ? { disclosure } : {}),
+    };
+    if (!(await deps.questions.record(tenant, next, deps.questionOnly)))
+      return refuse(`${reason}; cannot prepare this merge question here; prepare it on a fresh turn`);
     return refuse(reason, true);
   };
   const ask = deps.ask;
