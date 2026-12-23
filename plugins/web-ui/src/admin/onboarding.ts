@@ -174,7 +174,7 @@ export class Onboarding {
     this.baseModel = baseModel;
     const provider =
       Object.entries(this.models).find(([, choices]) => choices.some((model) => model.id === baseModel))?.[0] ||
-      this.providers.find((row) => row.configured)?.provider ||
+      this.providers.find((row) => row.configured && !row.voice)?.provider ||
       this.providers[0]?.provider ||
       "";
     const status = this.providers.find((row) => row.provider === provider);
