@@ -126,7 +126,17 @@ export type ReachResolution =
   | {
       ok: false;
       status: 400 | 403 | 404 | 409 | 502;
-      error: string;
+      error:
+        | "bad_request"
+        | "recipient_not_found"
+        | "ambiguous_recipient"
+        | "channel_not_found"
+        | "ambiguous_channel"
+        | "group_not_found"
+        | "group_too_large"
+        | "group_open_failed"
+        | "not_a_member"
+        | "identity_unverified";
       message: string;
       candidates?: Array<Record<string, string>>;
     };
