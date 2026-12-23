@@ -899,7 +899,7 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     assert.ok(mine.webhooks.every((w: any) => !w.verification.secret || w.verification.secret === "***"));
   });
 
-  it("a capability can disable its OWN webhook but not another user's", async () => {
+  it("webhook changes require person authority, the right conversation and approval of the exact request", async () => {
     const created = (await (
       await registerWebhook(
         "U1",
@@ -909,8 +909,36 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     ).json()) as any;
     const forbidden = await post(`/v1/webhooks/${created.webhook.id}/disable`, {}, await capHeader(capFor("U2")));
     assert.equal(forbidden.status, 403);
-    const ok = await post(`/v1/webhooks/${created.webhook.id}/disable`, {}, await capHeader(capFor("U1")));
-    assert.equal(ok.status, 200);
+    const path = `/v1/webhooks/${created.webhook.id}`;
+    const token = await capFor("U1", undefined, { personAuthority: true });
+    const owner = { "x-agent-capability": token };
+    const edit = { action: "record the event" };
+    for (const caller of [
+      capFor("U1"),
+      capChannel("U1", { personAuthority: true }),
+      capFor("admin-alice", undefined, { personAuthority: true }),
+    ]) {
+      const headers = await capHeader(caller);
+      assert.equal((await post(`${path}/update`, edit, headers)).status, 403);
+      assert.equal((await post(`${path}/enable`, {}, headers)).status, 403);
+      assert.equal((await post(`${path}/disable`, {}, headers)).status, 403);
+    }
+    const action = { method: "POST", path: `${path}/update`, body: edit };
+    const run = { actorId: "U1", sessionId: SESSION, runId: liveRunBinding("U1").runId };
+    assert.equal((await post(action.path, edit, owner)).status, 202);
+    const signed = signOff.approve(run, action);
+    const changed = { ...action, body: { action: "another task" } };
+    assert.equal((await sendApproved(built.inProcessApi, token, changed, signed)).status, 403);
+    assert.equal((await built.app.getWebhook(created.webhook.id))?.action, "u1 owned");
+    assert.equal((await sendApproved(built.inProcessApi, token, action, signed)).status, 200);
+    assert.equal((await built.app.getWebhook(created.webhook.id))?.action, edit.action);
+    const pause = { method: "POST", path: `${path}/disable`, body: {} };
+    assert.equal((await sendApproved(built.inProcessApi, token, pause, signOff.approve(run, pause))).status, 200);
+    const enable = { ...pause, path: `${path}/enable` };
+    assert.equal((await post(enable.path, {}, owner)).status, 202);
+    assert.equal((await built.app.getWebhook(created.webhook.id))?.enabled, false);
+    assert.equal((await sendApproved(built.inProcessApi, token, enable, signOff.approve(run, enable))).status, 200);
+    assert.equal((await built.app.getWebhook(created.webhook.id))?.enabled, true);
   });
 
   it("a bot's capability can't list, read the events of, or disable a channel member's webhook", async () => {
@@ -935,8 +963,9 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     assert.equal((await get(`/v1/webhooks/${created.webhook.id}/events`, bot)).status, 404);
     assert.equal((await post(`/v1/webhooks/${created.webhook.id}/disable`, {}, bot)).status, 403);
     assert.equal((await built.app.getWebhook(created.webhook.id))?.enabled, true);
-    const member = await capHeader(capChannel("U2"));
-    assert.equal((await post(`/v1/webhooks/${created.webhook.id}/disable`, {}, member)).status, 200);
+    const member = await capHeader(capChannel("U2", { personAuthority: true }));
+    assert.equal((await post(`/v1/webhooks/${created.webhook.id}/disable`, {}, member)).status, 202);
+    assert.equal((await built.app.getWebhook(created.webhook.id))?.enabled, true);
   });
 
   it("a public channel remains available to an active internal principal outside its current roster", async () => {

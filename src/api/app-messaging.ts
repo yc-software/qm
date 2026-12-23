@@ -1,3 +1,4 @@
+import { escapeSlackText } from "../slack/mrkdwn.ts";
 import { loopAdministration } from "./loop-administration.ts";
 import { cronAdministration } from "./cron-administration.ts";
 import type { ScopeId } from "../types.ts";
@@ -15,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import { surfaceFiredSession } from "../sessions/session-syscalls.ts";
 import { isSharedChatScope } from "../sessions/shared-chat.ts";
 import {
+  principalDestination,
   reachEnqueue,
   throughItsPoster,
   withSlackUnfurlOption,
@@ -352,8 +354,23 @@ export function createMessagingMethods(
     listWebhooks() {
       return deps.webhooks.list();
     },
-    setWebhookEnabled(id, enabled) {
-      return deps.webhooks.setEnabled(id, enabled);
+    async setWebhookEnabled(id, enabled, sharedPause) {
+      await deps.webhooks.setEnabled(id, enabled);
+      if (!sharedPause) return;
+      const { webhook, editorId } = sharedPause;
+      h.recordAudit({
+        at: Date.now(),
+        principalId: editorId,
+        action: "webhook_disable",
+        resource: id,
+        scopeLabel: webhook.ownerScopeId,
+        detail: JSON.stringify({ owner: webhook.owner }),
+      });
+      await deps.deliveries.enqueue({
+        destination: principalDestination(webhook.owner, editorId),
+        text: `${escapeSlackText(editorId)} paused your shared webhook ${id}.`,
+        idempotencyKey: `webhook-disable:${id}:${randomUUID()}`,
+      });
     },
     updateWebhook(id, patch) {
       return deps.webhooks.update(id, patch);
