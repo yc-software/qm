@@ -28,7 +28,7 @@ import type { UserStore } from "../../identity/user-store.ts";
 import type { ResolutionService } from "../../resolution/resolution-service.ts";
 import type { ModelAccount, OrgBranding, ScopedConfigStore } from "../../resolution/config-store.ts";
 import type { UserModelCredentialStore } from "../../model/user-model-credential-store.ts";
-import type { ModelCredentialStore } from "../../model/model-credential-store.ts";
+import type { OwnProviders } from "../../model/model-route.ts";
 import type { IsCurrentSharedScopeMember, ManagedGroupDirectory } from "../../resolution/scope-membership.ts";
 import type { DirectoryStore } from "../../directory/directory-store.ts";
 import type { EnvironmentStore } from "../../environments/environment-store.ts";
@@ -127,8 +127,7 @@ export interface OrchestratorDeps {
   config: ScopedConfigStore;
   defaultTurnWallClockMs: number;
   userModelCredentials?: UserModelCredentialStore;
-  ownModelProviders?: () => Promise<ReadonlySet<string>>;
-  modelCredentials?: Pick<ModelCredentialStore, "statuses">;
+  ownModelProviders?: () => Promise<OwnProviders>;
   brandingDefault?: OrgBranding;
   surfaces: SurfaceRegistry;
   resolveSessionRuntime: (route: SessionRoute) => Promise<RuntimeChoice>;

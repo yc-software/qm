@@ -62,8 +62,6 @@ test("AI access", async (t) => {
     if (name === "account") return Response.json(status());
     if (name === "api-key") connections.push({ provider: body.provider, kind: "apikey" });
     if (name === "api-key") return Response.json({ ok: true });
-    if (name === "unshare") shared = shared.filter((p) => p !== body.provider);
-    if (name === "unshare") return Response.json(status());
     if (name === "disconnect") {
       connections = connections.filter((c) => c.provider !== body.provider);
       if (account === body.provider) account = "company";
@@ -282,7 +280,7 @@ test("AI access", async (t) => {
   });
 
   await t.test(
-    "an owner's card saves a pasted API key as the team's key by default, and Settings can stop sharing an account",
+    "an owner's card saves a pasted API key as the team's key by default; Settings offers the same box unchecked to share a connected subscription",
     async () => {
       appState.me.permissions = ["owner"];
       const el = await mount({ card: true });
@@ -291,9 +289,13 @@ test("AI access", async (t) => {
       assert.equal(doc.querySelector<HTMLInputElement>(".mc-share input")!.checked, true);
       await paste(await keyField("anthropic"), "sk-ant-test-only");
       assert.deepEqual([orgKeys, connections, shared, account, ready], [["sk-ant-test-only"], [], [], "company", 1]);
-      await mount({ connections: [{ provider: "anthropic", kind: "oauth" }], shared: ["anthropic"] });
-      await press("Stop sharing");
-      assert.deepEqual(shared, []);
+      await mount({ connections: [{ provider: "anthropic", kind: "oauth" }] });
+      const box = doc.querySelector<HTMLInputElement>(".mc-share input")!;
+      assert.equal(box.checked, false);
+      box.click();
+      pick("anthropic").click();
+      await tick();
+      assert.deepEqual(shared, ["anthropic"], "a connected subscription is shared when the box is checked");
       delete appState.me.permissions;
     },
   );

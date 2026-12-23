@@ -19,7 +19,7 @@ const routes = (own: string[]) =>
       models: { [claude]: claude },
     },
     resolveProviderKeys: async () => Object.fromEntries(own.map((p) => [p, `${p}-key`])),
-    ownProviders: async () => new Set(own),
+    ownProviders: async () => new Map(own.map((p) => [p, {}])),
   });
 const summary = (r: { modelId: string; billing: string }) => [r.modelId, r.billing];
 

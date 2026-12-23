@@ -63,7 +63,12 @@ test("cap hit in DM tailors copy for admin vs member, notifies admins once per d
 test("cap hit after the workspace's own key also failed names the provider and why, DMs every admin the fix link, and links to settings in host chat only when its people can sign in there", () =>
   withTenant(TEST_TENANT, async (tenant) => {
     const deliveries = createMemoryDeliveryStore();
-    const deps = { admin: fakeAdmin, deliveries, chatWebUrl: URL, ownModelProviders: async () => new Set(["openai"]) };
+    const deps = {
+      admin: fakeAdmin,
+      deliveries,
+      chatWebUrl: URL,
+      ownModelProviders: async () => new Map([["openai", {}]]),
+    };
     const cause = {
       ownKeyFailure: { provider: "openai", code: "account" as const, message: "You exceeded your current quota." },
       supportUrl: "https://example.slack.com/archives/C1",
@@ -79,7 +84,7 @@ test("cap hit after the workspace's own key also failed names the provider and w
       "This workspace has used up the AI budget it includes, so I can't reply right now. To keep going, connect";
     assert.equal(
       await inHostChat(admin1, signIn),
-      `${head} your Claude or ChatGPT account in ${where} and choose Share with team so it covers your whole team, or add an organization API key in [Onboarding](https://qm.example.com/settings/onboarding). Then send your message again.`,
+      `${head} your Claude or ChatGPT account or add an API key in ${where}, with Share with my team checked so it covers your whole team. Then send your message again.`,
     );
     assert.equal(
       await inHostChat(member, signIn),
@@ -102,31 +107,29 @@ test("cap hit after the workspace's own key also failed names the provider and w
 test("a rejected shared account is attributed to the founder who shared it, who is notified alongside the admins", () =>
   withTenant(TEST_TENANT, async (tenant) => {
     const deliveries = createMemoryDeliveryStore();
-    const statuses = async () => [
-      { provider: "anthropic" as const, configured: true, source: "admin" as const, sharedBy: "founder@example.com" },
-    ];
+    const ownModelProviders = async () => new Map([["anthropic", { sharedBy: "founder@example.com" }]]);
     const keyRejected = new ProviderTurnError("invalid x-api-key", { code: "auth", retryable: false, raw: "401" });
     const route = (modelId: string) =>
       ({ modelId, model: { provider: "anthropic" }, keys: {}, billing: "org_key" }) as unknown as ModelRoute;
     const rejected = fallbackFailed(keyRejected, route("claude-opus-5-5"), route("claude-opus-5"), keyRejected);
-    const ownKeyFailure = await sharedCredentialFailure({ modelCredentials: { statuses } }, rejected);
+    const ownKeyFailure = await sharedCredentialFailure({ ownModelProviders }, rejected);
     const otherProvider = new ProviderTurnError("bad key", {
       code: "auth",
       retryable: false,
       raw: "",
       provider: "openai",
     });
-    assert.equal(await sharedCredentialFailure({ modelCredentials: { statuses } }, otherProvider), undefined);
+    assert.equal(await sharedCredentialFailure({ ownModelProviders }, otherProvider), undefined);
     for (const unrelated of [
       new Error("sandbox crashed"),
       new ProviderTurnError("overloaded", { code: "transient", retryable: true, raw: "", provider: "anthropic" }),
     ])
-      assert.equal(await sharedCredentialFailure({ modelCredentials: { statuses } }, unrelated), undefined);
+      assert.equal(await sharedCredentialFailure({ ownModelProviders }, unrelated), undefined);
     const deps = {
       admin: fakeAdmin,
       deliveries,
       chatWebUrl: URL,
-      ownModelProviders: async () => new Set(["anthropic"]),
+      ownModelProviders,
     };
     assert.equal(
       await handleModelBudgetCap(deps, tenant, { kind: "dm" }, member, false, undefined, { ownKeyFailure }),

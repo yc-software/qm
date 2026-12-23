@@ -57,15 +57,6 @@ async function stopSharing(ctx: ApiCtx, principal: string, provider: ModelProvid
   });
 }
 
-async function unshare(ctx: ApiCtx): Promise<void> {
-  const principal = caller(ctx);
-  if (!principal) return sendJson(ctx.res, 401, { error: "unauthorized" });
-  const provider = connectProvider(bodyObj(ctx).provider);
-  if (!provider) return sendJson(ctx.res, 400, { error: "bad_request", message: "provider must be claude or chatgpt" });
-  await stopSharing(ctx, principal, provider);
-  return getStatus(ctx);
-}
-
 async function getStatus(ctx: ApiCtx): Promise<void> {
   const principal = caller(ctx);
   if (!principal) return sendJson(ctx.res, 401, { error: "unauthorized" });
@@ -230,7 +221,6 @@ export const userModelAuthRoutes: ReadonlyArray<Route<ApiCtx>> = [
     { method: "POST", path: "/v1/user-model-auth/account", browser: "self", auth: "source", handle: setAccount },
     { method: "POST", path: "/v1/user-model-auth/api-key", browser: "self", auth: "source", handle: putApiKey },
     { method: "POST", path: "/v1/user-model-auth/disconnect", browser: "self", auth: "source", handle: disconnect },
-    { method: "POST", path: "/v1/user-model-auth/unshare", browser: "self", auth: "source", handle: unshare },
     {
       method: "POST",
       path: "/v1/user-model-auth/chatgpt/start",

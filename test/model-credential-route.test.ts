@@ -637,7 +637,7 @@ test("company runtime reads exclude personal-only models without changing the re
   }
 });
 
-test("an owner's shared personal account replaces the gateway for everyone until it is unshared or disconnected", async (t) => {
+test("an owner's shared subscription replaces the workspace key and gateway for everyone until it lapses or is disconnected", async (t) => {
   const built = buildApp(
     testConfig({
       signingSecret: "share-model-account-signing-secret-0123",
@@ -671,25 +671,20 @@ test("an owner's shared personal account replaces the gateway for everyone until
     expiresAt: Date.now() + 3_600_000,
   });
   assert.equal((await share("bob")).status, 403);
-  assert.equal((await share("carol")).status, 200);
+  await built.modelCredentials.set("openai", "org-openai-key", "carol");
+  assert.equal((await share("carol")).status, 200, "sharing replaces the workspace's own key");
+  assert.equal(await built.modelCredentials.resolve("openai"), null);
   const route = await companyRoute();
   assert.deepEqual(
     [route.billing, route.model.provider, route.keys["openai-codex"]],
     ["org_key", "openai-codex", "chatgpt-access"],
   );
 
-  const unshared = await call("carol", "POST", "/api/user-model-auth/unshare", { provider: "chatgpt" });
-  assert.deepEqual(((await unshared.json()) as { shared: string[] }).shared, []);
-  assert.equal((await companyRoute()).keys["openai-codex"], undefined);
-
-  await built.modelCredentials.set("openai", "org-openai-key", "carol");
-  assert.equal((await share("carol")).status, 200, "sharing replaces the workspace's own key");
-  assert.equal(await built.modelCredentials.resolve("openai"), null);
   await built.userModelCredentials.delete("carol", "openai");
   const lapsed = await built.modelRoutes.session({}).catch((e: unknown) => e);
   assert.deepEqual(
-    [lapsed instanceof ProviderTurnError && lapsed.code, (lapsed as ProviderTurnError).provider],
-    ["auth", "openai"],
+    [lapsed instanceof ProviderTurnError && lapsed.code, (lapsed as ProviderTurnError).sharedBy],
+    ["auth", "carol"],
     "a lapsed shared login fails the turn that would use it as that provider's auth failure",
   );
   assert.ok(await companyRoute(), "callers outside a turn still get a route");

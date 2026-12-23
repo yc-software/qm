@@ -46,15 +46,18 @@ function ownKeyFailureMessage(
 }
 
 export async function sharedCredentialFailure(
-  deps: Pick<OrchestratorDeps, "modelCredentials">,
+  deps: Pick<OrchestratorDeps, "ownModelProviders">,
   err: unknown,
 ): Promise<OwnKeyFailure | undefined> {
   if (!(err instanceof ProviderTurnError) || !SHARED_ACCOUNT_FAILURES.has(err.code) || !err.provider) return undefined;
   const provider = err.provider === CODEX_SUBSCRIPTION_PROVIDER ? "openai" : err.provider;
-  const statuses = await deps.modelCredentials
-    ?.statuses()
-    .catch(swallowAs("orchestrator: model credentials for shared-account failure", undefined));
-  const sharedBy = statuses?.find((s) => s.provider === provider)?.sharedBy;
+  const sharedBy =
+    err.sharedBy ??
+    (
+      await deps
+        .ownModelProviders?.()
+        .catch(swallowAs("orchestrator: own model providers for shared-account failure", undefined))
+    )?.get(provider)?.sharedBy;
   return sharedBy ? { provider, code: err.code, message: err.message, sharedBy } : undefined;
 }
 

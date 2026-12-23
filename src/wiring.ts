@@ -76,7 +76,7 @@ import {
   wakeForUnreadMail,
 } from "./sessions/subagent-mail.ts";
 import { createMemoryEmbedder, type MemoryEmbedder } from "./model/embeddings.ts";
-import { configRouteOptions, createModelRoutes, type ModelRoutes } from "./model/model-route.ts";
+import { configRouteOptions, createModelRoutes, type ModelRoutes, type OwnProviders } from "./model/model-route.ts";
 import { createPassiveChannelCapture } from "./memory/passive-channel-capture.ts";
 import { createSemanticMemory } from "./memory/semantic-memory.ts";
 import { createPostgresBrokerSessions, type BrokerSessionStore } from "./auth/broker-sessions.ts";
@@ -736,11 +736,11 @@ export function buildApp(
       };
     },
   };
-  const ownModelProviders = async (): Promise<ReadonlySet<string>> =>
-    new Set(
+  const ownModelProviders = async (): Promise<OwnProviders> =>
+    new Map(
       (await directModelCredentials.statuses())
         .filter((status) => status.source === "admin" && status.configured)
-        .map((status) => status.provider),
+        .map(({ provider, sharedBy }) => [provider, sharedBy ? { sharedBy } : {}]),
     );
   const advisoryLock: AdvisoryLock = createPostgresAdvisoryLock(pgArtifactMap.pool);
   const users = createPostgresUserStore(databaseUrl);
@@ -1512,7 +1512,7 @@ export function buildApp(
       resolveSharedModelKeys(),
       resolveCompanySubscriptionKeys(),
     ]);
-    return { ...claude, ...metered, ...shared, ...chatgpt };
+    return { ...claude, ...metered, ...chatgpt, ...shared };
   };
   const runtimeOrgScope = scopeId("org", config.orgId);
   const orgBaseModelId = (): string | undefined =>
@@ -2322,7 +2322,6 @@ export function buildApp(
     defaultTurnWallClockMs: config.turnWallClockMs,
     userModelCredentials,
     ownModelProviders,
-    modelCredentials: directModelCredentials,
     brandingDefault: config.brandingDefault,
     surfaces,
     sessions,

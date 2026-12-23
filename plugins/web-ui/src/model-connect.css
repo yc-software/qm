@@ -106,7 +106,6 @@ qm-model-connect {
 .mc-pick:focus-visible::after,
 .mc-code:focus-visible,
 .mc-alt:focus-visible,
-.mc-share-action:focus-visible,
 .mc-disconnect:focus-visible {
   outline: 2px solid var(--foreground);
   outline-offset: -2px;
@@ -174,7 +173,6 @@ qm-model-connect {
   flex: none;
   min-width: 72px;
 }
-.mc-share-action,
 .mc-disconnect {
   position: relative;
   z-index: 1;

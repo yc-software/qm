@@ -45,6 +45,7 @@ export class ProviderTurnError extends Error {
   readonly status?: number;
   readonly raw: string;
   readonly provider?: string;
+  readonly sharedBy?: string;
   readonly ownKeyFailure?: OwnKeyFailure;
   constructor(
     message: string,
@@ -54,6 +55,7 @@ export class ProviderTurnError extends Error {
       status?: number | undefined;
       raw: string;
       provider?: string | undefined;
+      sharedBy?: string | undefined;
       ownKeyFailure?: OwnKeyFailure | undefined;
     },
   ) {
@@ -64,6 +66,7 @@ export class ProviderTurnError extends Error {
     if (info.status !== undefined) this.status = info.status;
     this.raw = info.raw;
     if (info.provider) this.provider = info.provider;
+    if (info.sharedBy) this.sharedBy = info.sharedBy;
     if (info.ownKeyFailure) this.ownKeyFailure = info.ownKeyFailure;
   }
 }
@@ -143,16 +146,13 @@ export interface HostChat {
   webSignIn?: { product: string; account: string } | undefined;
 }
 
-function hostChatBudgetMessage(
-  host: HostChat,
-  opts: { isAdmin?: boolean; settingsUrl?: string; providersUrl?: string },
-): string {
+function hostChatBudgetMessage(host: HostChat, opts: { isAdmin?: boolean; settingsUrl?: string }): string {
   if (!host.webSignIn || !opts.settingsUrl)
     return "I've reached the usage limit for your team, so I can't reply right now.";
   const where = `[${host.webSignIn.product} settings](${opts.settingsUrl}) (sign in with your ${host.webSignIn.account} account; it takes about a minute)`;
   const head = "This workspace has used up the AI budget it includes, so I can't reply right now.";
   return opts.isAdmin
-    ? `${head} To keep going, connect your Claude or ChatGPT account in ${where} and choose Share with team so it covers your whole team${opts.providersUrl ? `, or add an organization API key in [Onboarding](${opts.providersUrl})` : ""}. Then send your message again.`
+    ? `${head} To keep going, connect your Claude or ChatGPT account or add an API key in ${where}, with Share with my team checked so it covers your whole team. Then send your message again.`
     : `${head} To keep going, connect your own Claude or ChatGPT account in ${where}, or ask a workspace owner to share theirs with the team. Then send your message again.`;
 }
 
