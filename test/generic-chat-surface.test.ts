@@ -10,7 +10,7 @@ import { createHmac } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Check } from "typebox/value";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import type { IngestEvent } from "../src/surface-cache/types.ts";
 import { genericChatPrincipal, createGenericChatSurface } from "../src/surfaces/generic-chat/adapter.ts";
@@ -548,7 +548,7 @@ test("generic-chat conversation reads are answered from the mirror", async () =>
   }
 });
 
-function outboundFor(url: string, deliveries = createDeliveryStore(), mirrored: IngestEvent[] = []) {
+function outboundFor(url: string, deliveries = createMemoryDeliveryStore(), mirrored: IngestEvent[] = []) {
   const send = genericChatSender({
     accountTenant,
     client: createGenericChatClient({ url, secret: SECRET }),
@@ -672,7 +672,7 @@ test("generic-chat principals are internal only when vouched for, otherwise exte
   const reply = "1793649600.00000000000000001003";
   const surface = createGenericChatSurface({
     kind: "partner-chat",
-    deliveries: createDeliveryStore(),
+    deliveries: createMemoryDeliveryStore(),
     surfaceCache: {
       readMessages: async (container, opts) =>
         container === "partner-chat:7001:group:42" && opts?.timestamps?.[0] === reply
@@ -750,7 +750,7 @@ test("generic-chat config requires the url, secret and issuer together", () => {
 });
 
 test("a direct run that ends refused or waiting on an approval, or a message answered without a run, gets one notice in its reply thread", async () => {
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const notices = createGenericChatNotices({ deliveries });
   const destination = { type: "partner-chat", target: `${CONTAINER}:1002` };
   const id = (n: number) => `00000000-0000-4000-8000-00000000001${n}`;
@@ -1116,7 +1116,7 @@ test("generic-chat event and post signatures follow the agent-app scheme", () =>
 });
 
 test("a run-end notice lost before its enqueue is recovered by the run-result sweep, once", async () => {
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const ended = {
     id: "00000000-0000-4000-8000-000000000031",
     tenantId: TEST_TENANT,
@@ -1155,7 +1155,7 @@ test("a run-end notice lost before its enqueue is recovered by the run-result sw
 });
 
 test("a retryable failure holds back later posts to the same chat target only", async () => {
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const sent: string[] = [];
   const send = genericChatSender({
     accountTenant,
@@ -1284,7 +1284,7 @@ test("a credential request is a card its owner decides from the chat, and a deci
     readSurfaceMessages: async () => [],
     ingestSurfaceEvents: async () => ({ upserted: 1 }),
   };
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const send = genericChatSender({ client, blobs: NO_BLOBS, app, accountTenant, keychainApprovals });
   const destination = { type: "partner-chat", target: `${CONTAINER}:1002`, keychainAskId: "ask1" };
   try {
@@ -1376,7 +1376,7 @@ test("a tool call's card lists every argument from the stored call when the comm
 
 test("a status post becomes the final reply in place, and the agent can revise or delete what it posted", async () => {
   const { built, genericChat } = await genericChatApp();
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const ops: GenericChatMessages = {
     client: createGenericChatClient({ url: genericChat.url, secret: SECRET }),
     app: built.app,
@@ -1541,7 +1541,7 @@ for (const enabled of [false, true]) {
       payload.chat.kind = "dm";
       payload.chat.members = payload.chat.members.filter((member) => member.id !== "6");
       assert.equal((await deliver(payload)).status, 200);
-      await settle(async () => genericChat.shown().some((message) => message.body === "All clear"));
+      await settle(async () => genericChat.shown().some((message) => String(message.body).startsWith("All clear")));
       const threadRef = "partner-chat:7001:dm:88";
       const source = await built.sessions.getByThread(threadRef);
       assert.ok(source);

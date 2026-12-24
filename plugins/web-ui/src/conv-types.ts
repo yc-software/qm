@@ -4,7 +4,7 @@ import type { TemplateResult, nothing } from "lit";
 import type { DensityTier } from "./density";
 import type { Attachment } from "@earendil-works/pi-web-ui";
 import type {
-  ApprovalDecision,
+  ApprovalAnswer,
   CoreSession,
   PendingApproval,
   QueuedRun,
@@ -112,13 +112,10 @@ export interface ChatSurface {
   revealEntry(seq: number): boolean;
   drawActiveChat(agent?: Agent | null, opts?: { forceScroll?: boolean }): void;
   setTranscriptWindow(page: import("./core-bridge").TranscriptPage): void;
-  setPins(pins: import("./core-bridge").SessionPin[]): void;
-  setGoal(goal: import("./goal-strip").GoalStripState | null): void;
-  setTurnRuntime(runtime: TurnRuntime | null): void;
   requestBackgroundPanel(sessionId: string | null, threadRef: string | null): void;
   activePendingApprovals(): PendingApproval[];
   decidedTogether(approval: PendingApproval): boolean;
-  resolveCommandApproval(decision: ApprovalDecision): Promise<void>;
+  resolveCommandApproval(decision: ApprovalAnswer): Promise<void>;
   notePendingSessionOnSend(): void;
   syncPaneState(): void;
   onDelivery(threadRef: string): void;

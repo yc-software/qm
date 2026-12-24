@@ -1,3 +1,4 @@
+import { GITHUB_TOKEN_PREFIXES } from "../../plugins/chassis/src/redact-secrets.ts";
 import { parseDocument } from "yaml";
 import { samePerson } from "../directory/person.ts";
 import { personalScope } from "../types.ts";
@@ -123,8 +124,6 @@ export function isGitHubCredential(credential: {
     credentialPaths(credential).some((path) => path.includes(GH_CONFIG_DIR))
   );
 }
-
-const GITHUB_TOKEN_PREFIXES = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"];
 
 export const carriesGitHubToken = (text: string): boolean =>
   GITHUB_TOKEN_PREFIXES.some((prefix) => text.includes(prefix));

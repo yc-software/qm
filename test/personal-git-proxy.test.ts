@@ -1,3 +1,5 @@
+import { fakeRes } from "./support/route-response.ts";
+import { clearedReview, githubPull } from "./support/reviewed-pull.ts";
 import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import { randomUUID } from "node:crypto";
@@ -90,6 +92,111 @@ async function mergeSession() {
   const { id: sessionId } = await built.sessions.getOrCreateByThread(threadRef, "dm", scope, undefined, "web");
   return { built, sessionId, threadRef };
 }
+
+test("a trusted worker's reviewed PR read grounds one explicit approval after handback", async () => {
+  const { built, github } = await setup();
+  const actor = { id: "U1", type: "internal" as const },
+    scope = scopeId("personal", actor.id);
+  const sha = "c".repeat(40),
+    from = "a".repeat(40),
+    url = "https://api.github.com/repos/o/r/pulls/7";
+  const pull = {
+    url,
+    number: 7,
+    state: "open",
+    draft: false,
+    head: { sha },
+    base: { sha: from, repo: { full_name: "o/r" } },
+  };
+  const verified = githubPull(sha, from);
+  const review = (await clearedReview(sha, from).get(sha))!;
+  const writes: unknown[] = [];
+  let reads = 0;
+  const brokerFetch: BrokerFetch = async (path, init) => {
+    if (init.method === "PUT") {
+      writes.push([path, JSON.parse(init.body!)]);
+      return { status: 200, text: async () => '{"merged":true}' };
+    }
+    if (path === url) return { status: 200, text: async () => JSON.stringify(pull) };
+    assert.equal(path, "https://api.github.com/graphql");
+    reads++;
+    return { status: 200, text: async () => JSON.stringify(verified) };
+  };
+  const autoPilotAsk = async () => ({ model: "test", answer: JSON.stringify({ consent: true, requests: ["o/r#7"] }) });
+  const auth = { actorId: actor.id, scopeId: scope, personAuthority: true, autoPilot: true, credentials: [github] };
+  async function turn(
+    threadRef: string,
+    text: string,
+    extra?: { sessionSenderId: string; delegatingRunId: string; readOnly?: boolean },
+  ) {
+    const { sessions, runs } = built;
+    const session = await sessions.getOrCreateByThread(threadRef, "dm", scope, undefined, "web");
+    const conversation = { kind: "dm" as const, threadRef, audience: [actor] };
+    const { run } = await runs.enqueue({
+      sessionId: threadRef,
+      request: { actor, surface: "web", origin: { kind: "human" }, conversation, text, ...extra },
+    });
+    const lease = (await runs.claimById(run.id, "test", 60000))!.leaseToken!;
+    const ref = { sessionId: session.id, turnId: run.id };
+    const item = await sessions.append(ref, { kind: "UserMessage", text, body: { speakerId: actor.id } });
+    await runs.noteTurnUserSeq(run.id, item.seq);
+    const call = async (body: BrokerRequest, chatReplyRunId = run.id) => {
+      const { res, out } = fakeRes();
+      const exp = Date.now() + 60000;
+      const capability = { ...auth, threadRef, runId: run.id, runLeaseToken: lease, chatReplyRunId, exp };
+      await credentialRoutes[0]!.handle({
+        tenant: testTenant,
+        body: { credential: github, ...body },
+        capability,
+        res,
+        req: {},
+        app: built.app,
+        deps: { ...built, brokerFetch, autoPilotAsk },
+      } as unknown as ApiCtx);
+      return out;
+    };
+    return { ref, call, finish: () => runs.complete(run.id, lease, { status: "ok", reply: "done" }) };
+  }
+  for (const mode of ["readonly", "stale", "base", "untiered", "needs-human"]) {
+    const thread = randomUUID(),
+      parent = await turn(thread, "Check the PR");
+    const delegatingRunId = parent.ref.turnId,
+      readOnly = mode === "readonly";
+    const worker = await turn(`agent:main:subagent:${randomUUID()}`, "Check", {
+      sessionSenderId: parent.ref.sessionId,
+      delegatingRunId,
+      readOnly,
+    });
+    await built.sessions.setParentSession(worker.ref.sessionId, parent.ref.sessionId);
+    const { tier, ...accepted } = review;
+    await built.autoPilotReviews!.put(
+      sha,
+      mode === "untiered" ? accepted : { ...accepted, tier: { ...tier!, decision: "needs-human" } },
+    );
+    pull.head.sha = mode === "stale" ? from : sha;
+    pull.base.sha = mode === "base" ? sha : from;
+    const before = reads;
+    const result = await worker.call({ method: "GET", url }, delegatingRunId);
+    assert.equal((result.body as { body: string }).body, JSON.stringify(pull));
+    if (readOnly) assert.equal(reads, before);
+    await worker.finish();
+    await parent.finish();
+    const post = await turn(thread, "Worker finished", { sessionSenderId: worker.ref.sessionId, delegatingRunId });
+    await built.sessions.append(post.ref, {
+      kind: "AgentMessage",
+      text: "[PR 7](https://github.com/o/r/pull/7) is ready for your merge approval.",
+      body: {},
+    });
+    await post.finish();
+    const reply = await turn(thread, "Yes merge");
+    const put = { method: "PUT", url: `${url}/merge`, body: JSON.stringify({ sha }) };
+    const held = readOnly || mode === "stale" || mode === "base";
+    assert.equal((await reply.call(put)).status, held ? 403 : 200, mode);
+    if (!held) assert.equal((await reply.call(put)).status, 409);
+    assert.deepEqual(writes.splice(0), held ? [] : [[put.url, { sha }]]);
+    await reply.finish();
+  }
+});
 
 test("a live personal PR creation arms one bounded watch only for the author's reviewed head", async (t) => {
   const { built, github, execute } = await setup();
@@ -525,6 +632,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   let currentBase = reviewedBase;
   let headRefOid = sha;
   let mergeStateStatus = "BLOCKED";
+  let smoke = "SUCCESS";
   let replyAge = 0;
   let replyTime = 0;
   let changeTimestamp = false;
@@ -553,7 +661,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     if (url.endsWith("/graphql") && JSON.parse(init.body!).query.startsWith("query")) {
       if (steerOnRefresh && --steerOnRefresh === 0) pending = instruction;
       const contexts = {
-        nodes: [{ __typename: "StatusContext", context: "smoke", state: "SUCCESS" }],
+        nodes: [{ __typename: "StatusContext", context: "smoke", state: smoke }],
         pageInfo: { hasNextPage: false, endCursor: null },
       };
       const pullRequest = {
@@ -791,8 +899,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   async function run(body: BrokerRequest = input, capability: CapabilityClaims = claims, replyRun?: string) {
     replyTime = Date.now() - replyAge;
     capabilityReply = replyRun ?? `r${turn}`;
-    let status = 0;
-    let response: unknown;
+    const { res, out } = fakeRes();
     await initial.handle({
       method: "POST",
       url: new URL("https://core.test/v1/credentials/broker"),
@@ -805,16 +912,9 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
       deps,
       tenant: testTenant,
       req: { headers: {} },
-      res: {
-        get headersSent() {
-          return status !== 0;
-        },
-        writeHead: (code: number) => (status = code),
-        getHeader: () => undefined,
-        end: (text: string) => (response = JSON.parse(text)),
-      },
+      res,
     } as unknown as ApiCtx);
-    return { status, response };
+    return { status: out.status, response: out.body };
   }
   const { chatReplyRunId: _, ...unspoken } = claims;
   const question = { ...unspoken, runId: questionRun };
@@ -1187,11 +1287,17 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   mergeStateStatus = "BLOCKED";
   const handback = { ...claims, runId: "handback" };
   assert.equal((await run(input, handback, "unanchored")).status, 403);
+  smoke = "PENDING";
   const pinned = await run(prepare);
   assert.equal((pinned.response as { error: string }).error, "merge_request_recorded");
-  assert.equal(writes.length, 6);
   mergeStateStatus = "CLEAN";
-  assert.equal((await run(input, continuation, `r${turn}`)).status, 200);
+  const resume = () => run(input, continuation, `r${turn}`);
+  const waiting = await resume();
+  assert.equal(waiting.status, 403);
+  assert.match(JSON.stringify(waiting.response), /status smoke is PENDING/);
+  assert.equal(writes.length, 6);
+  smoke = "SUCCESS";
+  assert.equal((await resume()).status, 200);
   assert.equal((await run(input, handback, `r${turn}`)).status, 409);
   assert.equal((await run(second)).status, 403);
   const delegated = { ...claims, runId: worker, threadRef: worker };

@@ -102,10 +102,9 @@ the tokens, core simply runs without Slack.
 
 ## 3. Use it
 
-- **DM the bot** anything → it replies in the DM (one continuous session per DM). While it's
-  working on your reply you'll see a **⚙ Working…** status message; once the agent starts
-  producing text, the reply streams in place by editing that same message — so the wait is
-  never blank and there's never a duplicate post.
+- **DM the bot** anything → it replies in the DM. Top-level DM messages share one session per
+  DM; a reply in a DM thread is its own session. Long work shows the activity card described
+  above.
 - **@mention it in a channel** → it replies in a thread (one session per thread). After
   a real Slack mention in that thread, **just keep talking in the thread — no need to
   re-@mention.** The bot then _listens_
@@ -124,7 +123,7 @@ the tokens, core simply runs without Slack.
   files are ingested** — externally-hosted ("remote") files are refused, since fetching an
   off-Slack URL from the plugin host would be an SSRF / token-leak vector.
 - **Replies render natively.** The agent emits standard Markdown; the plugin translates it
-  to Slack "mrkdwn" before posting (`toSlackMrkdwn` in [`lib.ts`](./lib.ts)) so `**bold**`,
+  to Slack "mrkdwn" before posting (`toSlackMrkdwn` in [`mrkdwn.ts`](./mrkdwn.ts)) so `**bold**`,
   `[links](url)`, `# headers`, and `- bullets` show as Slack styling instead of raw markup.
 - **The agent can react with emoji — a Slack-only feature with two paths.**
   For explicit reaction requests inside a normal assistant turn, the plugin teaches the agent the
@@ -133,7 +132,7 @@ the tokens, core simply runs without Slack.
   **just the directive with no other text** — the agent then reacts silently, the way a human drops a 👍
   without typing anything (no "(no response)" placeholder, and the streamed status is torn down
   cleanly rather than flashing an empty bubble). The plugin parses the directive out of the reply
-  (`extractReactions` in [`lib.ts`](./lib.ts)), removes it from the text, and applies the emoji
+  (`extractReactions` in [`surfaces/reactions.ts`](../surfaces/reactions.ts)), removes it from the text, and applies the emoji
   with `reactions.add` to the message that triggered the turn — or, when the directive carries an
   `@ <id>` target (`[[react: tada @ ~abc123]]`), to that _specific_ earlier message instead. So the
   agent can resolve a phrase like "react to Alice's last message," each channel turn
@@ -165,20 +164,20 @@ the tokens, core simply runs without Slack.
   `reactions:read` scope and the `reaction_added` / `reaction_removed` events, a reaction the bot has
   a **stake** in is surfaced to the agent: a reaction on its **own** message, a reaction in a **DM**
   with it, or one on a **thread root it's following** (`shouldSurfaceReaction` in
-  [`lib.ts`](./lib.ts)). Everything else — a stray reaction in a channel it merely sits in —
+  [`surfaces/reactions.ts`](../surfaces/reactions.ts)). Everything else — a stray reaction in a channel it merely sits in —
   is ignored, so a busy channel never floods the agent. A relevant reaction is delivered as an
   **unprompted turn** (exactly like a thread-follow message): the core runs **turn detection**, so a
   passing 👍 stays silent while a ✅ on the bot's "shall I deploy?" gets acted on. The reacted message
   is read once via `reactions.get` so the agent sees its text **and its full current emoji set** —
   e.g. _"Alice reacted with :white_check_mark: on your message: …(it now has :white_check_mark: :eyes:)"_
   (`buildReactionTurnText`). The bot's own reactions never loop back, and the same emoji the agent can
-  read on recent messages are appended to the reaction-targeting list (`buildRecentMessages`), so it
+  read on recent messages are appended to the reaction-targeting list, so it
   can read the slackmojis there too. The reactor is classified and the channel audience is computed
   exactly as for a message — so a reaction in a Slack-Connect / guest-containing context never makes
   the bot respond — and that full audience is resolved (stake → dedup → coalesce → membership) **before**
-  any message content is read, so a non-internal channel's content is never fetched. A burst of reactions on
-  one message is **collapsed** to a single turn while one is in flight (`reactionsInFlight` guard), so an
-  emoji-pile can't wake the agent once per emoji. _(Bounded by design: a reaction on someone else's non-root reply
+  any message content is read, so a non-internal channel's content is never fetched. A repeat of the same
+  reaction by the same person on one message is dropped while its turn is in flight (`reactionsInFlight` guard);
+  different emoji or reactors each start their own turn. _(Bounded by design: a reaction on someone else's non-root reply
   inside a followed thread isn't surfaced — the message thread-follow path owns that conversation.)_
 - **Commands matching a configured approval rule ask for approval in Slack.** No command-policy
   rules ship by default. Every approval card has the same shape: **the agent asks, QM shows
@@ -309,7 +308,7 @@ your per-dev name + tokens live only in your local app and your gitignored `.env
 | `reaction_added` / `reaction_removed` on a message the bot has a stake in (DM / own message / followed root)     | `reactions.get` to read the message + its emoji → `POST /v1/turns` with `origin: {kind: "ambient"}` → core runs turn detection; `status: "silent"` ⇒ post nothing; `status: "react"` ⇒ add reactions and post nothing                                                                                                                                                                                                                                                                                                                                                  |
 | user id + `users.info` (guest/restricted/other-team → guest)                                                     | `actor` + `isExternalGuest`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `conversations.info.is_ext_shared`                                                                               | audience contains a non-internal member → core refuses                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| DM channel                                                                                                       | `threadRef` = `dm:<channel>` (one continuous session per DM — channel-scoped; the assistant `thread_ts` only routes the reply + native typing status, never session identity)                                                                                                                                                                                                                                                                                                                                                                                          |
+| DM channel                                                                                                       | `threadRef` = `dm:<channel>` for top-level messages, `dm:<channel>:<thread_ts>` for a DM thread (one session each)                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | channel `thread_ts` (root)                                                                                       | `threadRef` = `ch:<channel>:<root>` (one session per thread)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `TurnResult.reply`                                                                                               | posted in-thread; unprompted `refused` (`security_quarantine` included) → silent, addressed `refused` → requester-only (ephemeral in channels) except addressed `security_quarantine` → fixed in-thread acknowledgement; `pending_approval` (or `ok` + `pendingApprovals`, collect-mode) → Block Kit approval buttons                                                                                                                                                                                                                                                  |
 | Block Kit approval button (`block_actions`)                                                                      | `POST /v1/turns` with `approval` (`once` / `always` / deny; `also` names the card's other calls)                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -326,7 +325,7 @@ your per-dev name + tokens live only in your local app and your gitignored `.env
   footers and the status card's "Open in QM". Each message keeps its text. Links stay where the
   next step only happens on the web, such as approving a command too long for Slack, and links
   the agent writes itself, such as published apps, are unaffected. Links are on by default.
-- Channel audience is enumerated per-member: `computeChannelAudience` (lib.ts) resolves
+- Channel audience is enumerated per-member: `computeChannelAudience` (identity.ts) resolves
   the full member list (with a Slack-Connect / guest external marker, and an actor-only
   fallback when membership is unreadable) so the core's audience-floor is fine-grained.
 

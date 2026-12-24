@@ -60,6 +60,7 @@ test("next-prompt suggestions run only for people with the flag, on the session'
   assert.deepEqual(clears, [{ cleared: true }, { cleared: true }]);
   const markers = (await built.sessions.getItems(sessionId)).filter((item) => item.kind === "ContextCompaction");
   assert.equal(markers.length, 1);
+  assert.deepEqual(await built.app.sessionTails("U1", [sessionId]), [{ id: sessionId, preview: [], hasEarlier: true }]);
   assert.equal(typeof markers[0]!.body.lastUserAt, "number");
   assert.deepEqual(await built.app.suggestNextPrompt(testTenant, sessionId, "U1"), { suggestion: null });
   let checks = 0;

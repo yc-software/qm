@@ -5,30 +5,32 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { DeleteObjectsCommand, ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
-import { createAwsDeployProvider, type StoredDeployBody } from "../src/deploy/aws-deploy-provider.ts";
+import {
+  AGENT_PORT_DEFAULT,
+  APP_PORT_DEFAULT,
+  createAwsDeployProvider,
+  type StoredDeployBody,
+} from "../src/deploy/aws-deploy-provider.ts";
 import { createMicrovmApi, createMicrovmClient } from "../src/sandbox/aws-microvm-api.ts";
-import { createPostgresMapFactory } from "../src/persistence/durable-map.ts";
+import { smokeMap } from "./smoke-map.ts";
 import type { PublishedApp, AppVersion } from "../src/deploy/deploy-store.ts";
 import { loadConfig } from "../src/config.ts";
 import { sleep } from "../src/util/async.ts";
+import { swallow } from "../src/util/errors.ts";
 import { scopeId } from "../src/types.ts";
 import { createNoopAdvisoryLock } from "../src/persistence/advisory-lock.ts";
-
-const databaseUrl = process.env.DATABASE_URL;
-if (!databaseUrl) throw new Error("DATABASE_URL is required");
-const maps = createPostgresMapFactory(databaseUrl);
-const smokeMap = <T>(name: string) => maps.map<T>(`smoke_${name}_${Date.now()}`);
 
 const { awsDeploy } = loadConfig();
 if (!awsDeploy.dataBucket || !awsDeploy.dataRoleArn)
   throw new Error("set AWS_DEPLOY_DATA_BUCKET + AWS_DEPLOY_DATA_ROLE_ARN");
+const appPort = awsDeploy.appPort ?? APP_PORT_DEFAULT;
 const log = (...a: unknown[]) => console.log("[ls-smoke]", ...a);
 
 const api = createMicrovmApi({
   region: awsDeploy.region,
   ...(awsDeploy.profile ? { profile: awsDeploy.profile } : {}),
 });
-const client = createMicrovmClient(api, { agentPort: awsDeploy.agentPort ?? 8080, tokenTtlMinutes: 30 });
+const client = createMicrovmClient(api, { agentPort: awsDeploy.agentPort ?? AGENT_PORT_DEFAULT, tokenTtlMinutes: 30 });
 const store = smokeMap<StoredDeployBody>("aws_litestream");
 const provider = createAwsDeployProvider({ advisoryLock: createNoopAdvisoryLock(), ...awsDeploy, store, api });
 const s3 = new S3Client({ region: awsDeploy.region, ...(awsDeploy.profile ? { profile: awsDeploy.profile } : {}) });
@@ -64,7 +66,7 @@ const d: PublishedApp = {
 
 async function appCurl(args: string): Promise<string> {
   const stored = (await store.get(d.id))!;
-  const r = await client.execRaw(stored.microvmId, stored.endpoint, `curl -s ${args} http://127.0.0.1:8081/`, 30);
+  const r = await client.execRaw(stored.microvmId, stored.endpoint, `curl -s ${args} http://127.0.0.1:${appPort}/`, 30);
   if (r.code !== 0) throw new Error(`in-vm curl failed: ${r.stderr}`);
   return r.stdout.trim();
 }
@@ -117,6 +119,7 @@ async function main(): Promise<void> {
 main().catch(async (e) => {
   console.error(e);
   const stored = await store.get(d.id);
-  if (stored) await api.terminate(stored.microvmId).catch(() => {});
+  if (stored)
+    await api.terminate(stored.microvmId).catch((err) => swallow("aws-litestream-smoke: cleanup terminate", err));
   process.exit(1);
 });

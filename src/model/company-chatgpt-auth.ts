@@ -27,7 +27,6 @@ interface RefreshDeps {
 }
 
 const REFRESH_SKEW_MS = 5 * 60_000;
-const AUTH_FILE_PATHS = [".codex/auth.json", "codex/auth.json"];
 
 function rotated(auth: JsonObject, next: UserOAuthTokens): JsonObject | null {
   const refreshed: JsonObject = {
@@ -95,7 +94,7 @@ function refreshingAuth(
 function authFromFiles(files: CredentialFile[]): { path: string; auth: JsonObject } | null {
   for (const file of files) {
     const normalized = file.path.replace(/^\.\//, "");
-    if (!AUTH_FILE_PATHS.includes(normalized) && !normalized.endsWith("/auth.json")) continue;
+    if (!normalized.endsWith("/auth.json")) continue;
     try {
       const auth = chatgptAuthFromValue(JSON.parse(Buffer.from(file.contentBase64, "base64").toString("utf8")));
       if (!auth) throw new Error("not a ChatGPT login with tokens and an account id");

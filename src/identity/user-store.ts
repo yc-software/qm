@@ -1,11 +1,11 @@
 import type { PoolClient } from "pg";
 import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
-import { authoredUserTurn, msOf } from "../sessions/items.ts";
+import { authoredUserTurn, msOf, tsOf } from "../sessions/items.ts";
 import { foldPrincipalId } from "../directory/person.ts";
 import { orgId } from "../config.ts";
 import type { DirectoryMember } from "../directory/directory-store.ts";
 import { APP_IS_NOT_A_PERSON, PrincipalLinkError } from "./principal-links.ts";
-import { fold, ts } from "./user-tenancy.ts";
+import { fold } from "./user-tenancy.ts";
 import { isUuid } from "../../plugins/chassis/src/uuid.ts";
 import { foundingUserId } from "../directory/person-refs.ts";
 import { movePersonalScope } from "./personal-scopes.ts";
@@ -13,8 +13,6 @@ import { scopeId } from "../types.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { markBotWork, unlessSlackListsAPerson } from "../triggers/trigger-store.ts";
 import { holdBotLoopShips } from "../loops/loop-store.ts";
-
-export { fold };
 
 type UserSource = "turn" | "invite" | "admin";
 type UserKind = "person" | "app";
@@ -138,31 +136,33 @@ const withUser = (source: string, principal: string) =>
      FROM ${source} s LEFT JOIN user_links l ON l.tenant_id = $1 AND l.alias_id = ${fold(`s.${principal}`)}`;
 
 const activitySql = (days: boolean) => `
-  WITH principals AS MATERIALIZED (
-    SELECT principal_id, user_id, who, dense_rank() OVER (ORDER BY who, user_id)::int AS grp
-      FROM (${withUser(`(SELECT DISTINCT principal_id FROM participants WHERE tenant_id = $1 AND coalesce(btrim(principal_id), '') <> '')`, "principal_id")}) x
+  WITH counts AS (
+    SELECT principal_id, COUNT(*) AS sessions FROM participants WHERE tenant_id = $1 GROUP BY principal_id
   ), member AS (
-    SELECT grp, COUNT(*) AS sessions
-      FROM (SELECT pr.grp, p.session_id FROM participants p JOIN principals pr ON pr.principal_id = p.principal_id
-             WHERE p.tenant_id = $1 GROUP BY 1, 2) d
-     GROUP BY grp
+    SELECT who, user_id, array_agg(principal_id) AS aliases, MAX(sessions) AS sessions
+      FROM (${withUser("counts", "principal_id")}) x
+     WHERE btrim(principal_id) <> ''
+     GROUP BY who, user_id
   ), daily AS (
-    SELECT e.author, ${days ? "(e.created_at AT TIME ZONE 'UTC')::date" : "NULL::date"} AS day,
-           COUNT(*) AS turns, MAX(e.created_at) AS last_at
-      FROM items e
-     WHERE e.tenant_id = $1 AND ${authoredUserTurn("e")}
-     GROUP BY 1, 2
+    SELECT author, ${days ? "day" : "NULL::date AS day"}, turns FROM daily_user_turns WHERE tenant_id = $1 AND turns > 0
+  ), latest AS MATERIALIZED (
+    SELECT a.author, (SELECT e.created_at FROM items e
+      WHERE e.tenant_id = $1 AND e.author = a.author AND ${authoredUserTurn("e")}
+      ORDER BY e.created_at DESC LIMIT 1) AS last_at
+    FROM (SELECT DISTINCT author FROM daily) a
   ), per AS (
     SELECT who, user_id, SUM(turns) AS turns, MAX(last_at) AS last_at,
            array_agg(DISTINCT day - DATE '1970-01-01' ORDER BY day - DATE '1970-01-01')
              FILTER (WHERE day IS NOT NULL) AS days
-      FROM (${withUser("daily", "author")}) d
+      FROM (${withUser("(SELECT * FROM daily JOIN latest USING (author))", "author")}) d
      GROUP BY who, user_id
   )
   SELECT pe.user_id, coalesce(u.primary_alias, pe.who) AS principal_id, coalesce(u.kind, 'person') AS kind,
-         m.sessions, coalesce(per.turns, 0) AS turns, ${msOf("per.last_at")} AS last_at, per.days
-    FROM member m
-    JOIN (SELECT DISTINCT grp, who, user_id FROM principals) pe ON pe.grp = m.grp
+         CASE WHEN cardinality(pe.aliases) = 1 THEN pe.sessions ELSE
+           (SELECT COUNT(*) FROM (SELECT DISTINCT p.session_id FROM participants p
+             WHERE p.tenant_id = $1 AND p.principal_id = ANY(pe.aliases)) shared) END AS sessions,
+         coalesce(per.turns, 0) AS turns, ${msOf("per.last_at")} AS last_at, per.days
+    FROM member pe
     LEFT JOIN users u ON u.tenant_id = $1 AND u.id = pe.user_id
     LEFT JOIN per ON per.who = pe.who AND per.user_id IS NOT DISTINCT FROM pe.user_id`;
 
@@ -192,7 +192,10 @@ async function linkedUsers(q: Query, aliases: readonly string[]): Promise<Map<st
 
 async function ensureUsersIn(client: PoolClient, aliases: readonly string[]): Promise<Map<string, string>> {
   const q = onClient(client);
-  const users = await linkedUsers(q, aliases);
+  return createMissingIn(q, aliases, await linkedUsers(q, aliases));
+}
+
+async function createMissingIn(q: Query, aliases: readonly string[], users: Map<string, string>) {
   const missing = [...new Set(aliases)].filter((alias) => !users.has(alias)).sort();
   if (!missing.length) return users;
   await q(`LOCK TABLE user_links IN ROW EXCLUSIVE MODE`);
@@ -301,7 +304,7 @@ async function linkInTransaction(client: PoolClient, link: Omit<UserLink, "userI
   }
   const linkedBy = link.linkedBy ? await ensureUserIn(client, foldPrincipalId(link.linkedBy)) : null;
   await q(
-    `INSERT INTO user_links(alias_id, user_id, evidence, linked_by, created_at, origin) VALUES ($1, $2, $3, $4, ${ts("$5")}, $6)`,
+    `INSERT INTO user_links(alias_id, user_id, evidence, linked_by, created_at, origin) VALUES ($1, $2, $3, $4, ${tsOf("$5")}, $6)`,
     [link.principalId, target, link.evidence, linkedBy, link.createdAt, link.origin ?? null],
   );
   const joined = (await q(`SELECT id, kind FROM users WHERE id = $1 FOR SHARE`, [target]))[0]!;
@@ -316,10 +319,8 @@ export function createPostgresUserStore(connectionString: string): UserStore {
     withPgTransaction(await pg.pool(), fn);
   const ensureUsers = async (aliases: readonly string[]): Promise<Map<string, string>> => {
     const users = await linkedUsers(q, aliases);
-    const missing = aliases.filter((alias) => !users.has(alias));
-    if (!missing.length) return users;
-    for (const [alias, user] of await transaction((client) => ensureUsersIn(client, missing))) users.set(alias, user);
-    return users;
+    if (aliases.every((alias) => users.has(alias))) return users;
+    return transaction((client) => createMissingIn(onClient(client), aliases, users));
   };
   const ensureUser = async (alias: string): Promise<string> => (await ensureUsers([alias])).get(alias)!;
   return {
@@ -357,7 +358,7 @@ export function createPostgresUserStore(connectionString: string): UserStore {
     },
     async record({ id, source, at }) {
       const alias = foldPrincipalId(id);
-      const seen = `UPDATE users u SET first_seen_at = ${ts("$2")}, source = $3
+      const seen = `UPDATE users u SET first_seen_at = ${tsOf("$2")}, source = $3
                      WHERE u.id = $1 AND u.first_seen_at IS NULL RETURNING u.id`;
       const known = (await linkedUsers(q, [alias])).get(alias);
       if (known) return (await q(seen, [known, at, source])).length > 0;

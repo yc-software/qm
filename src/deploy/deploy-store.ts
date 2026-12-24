@@ -12,6 +12,8 @@ import { samePerson } from "../directory/person.ts";
 import type { Icon } from "../util/icon.ts";
 import {
   createDeployGitStore,
+  deployCommitRef,
+  deployCurrentGitRef,
   type DeployGitBlobRef,
   type DeployGitInputFile,
   type DeployGitStoreOptions,
@@ -219,7 +221,6 @@ export interface DeployStoreBackings {
   touchDebounceMs?: number;
 }
 
-const CURRENT_REF = "refs/heads/current";
 const versionRef = (version: number): string => `refs/versions/${version}`;
 const TOUCH_DEBOUNCE_MS = 60_000;
 
@@ -319,12 +320,12 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
   async function updateVersionRef(appId: string, version: AppVersion): Promise<void> {
     if (!version.commit) return;
     await git.setRef(appId, versionRef(version.version), version.commit);
-    await git.setRef(appId, `refs/deploy-commits/${version.commit}`, version.commit);
+    await git.setRef(appId, deployCommitRef(version.commit), version.commit);
   }
 
   async function updateAppliedRef(appId: string, commit: string | undefined): Promise<void> {
-    if (commit) await git.setRef(appId, CURRENT_REF, commit);
-    else await git.deleteRef(appId, CURRENT_REF);
+    if (commit) await git.setRef(appId, deployCurrentGitRef, commit);
+    else await git.deleteRef(appId, deployCurrentGitRef);
   }
 
   return {
@@ -500,7 +501,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
     filesOf: (id, commit, paths) => git.filesOf(id, commit, paths),
     filesIn: (id, entries) => git.filesIn(id, entries),
     bundleOf: (id, commit) => git.bundle(id, commit),
-    keepCommit: (id, commit) => git.setRef(id, `refs/deploy-commits/${commit}`, commit),
+    keepCommit: (id, commit) => git.setRef(id, deployCommitRef(commit), commit),
     commitDraft: (id, files, parent, deletedPaths) =>
       git.commit({
         deploymentId: id,
@@ -509,7 +510,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
         ...(deletedPaths ? { deletedPaths } : {}),
         parent,
         message: "live edit",
-        ref: CURRENT_REF,
+        ref: deployCurrentGitRef,
       }),
     draftOf: (id) => backing.drafts.get(id),
     putDraft: (draft) => backing.drafts.put(draft.deploymentId, draft),
@@ -520,5 +521,3 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
     repoUrl: (id) => git.repoUrl(id),
   };
 }
-
-export const deployCurrentGitRef = CURRENT_REF;

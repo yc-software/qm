@@ -311,7 +311,7 @@ interface SessionStartInput {
 type SessionStartResult =
   { ok: true; sessionId: string; title: string; refused?: string } | { ok: false; message: string };
 
-interface SessionSummary {
+interface SessionListEntry {
   sessionId: string;
   title: string;
   status: SessionStatus;
@@ -319,7 +319,7 @@ interface SessionSummary {
   pinned?: boolean;
 }
 
-type SessionListResult = { ok: true; sessions: SessionSummary[]; omitted?: number } | { ok: false; message: string };
+type SessionListResult = { ok: true; sessions: SessionListEntry[]; omitted?: number } | { ok: false; message: string };
 
 type SessionPinActionResult =
   { ok: true; scopeId: ScopeId; sessionId: string; pinned: boolean } | { ok: false; message: string };
@@ -382,7 +382,7 @@ export interface SessionSyscalls {
   write(input: SessionWriteInput): Promise<SessionWriteResult>;
   read(input: SessionReadInput): Promise<SessionReadResult>;
   liveSubagents?(): Promise<string>;
-  search?(input: { query: string; limit?: number }): ReturnType<CoreSearch["search"]>;
+  search?(input: { query: string; limit?: number; offset?: number }): ReturnType<CoreSearch["search"]>;
   list?(input?: { scope?: ScopeId }): Promise<SessionListResult>;
   start?(input: SessionStartInput): Promise<SessionStartResult>;
   pin?(input: { target?: string; scope?: ScopeId }): Promise<SessionPinActionResult>;
@@ -465,7 +465,7 @@ function autoTitle(task: string): string {
   return line.length <= 60 ? line : `${line.slice(0, 57).trimEnd()}…`;
 }
 
-function itemText(item: Item): string | undefined {
+function replyText(item: Item): string | undefined {
   const text = proseText(item);
   if (text?.trim()) return text;
   return item.tool === null ? undefined : `[${item.tool}]`;
@@ -476,12 +476,12 @@ function lastAssistantText(items: readonly Item[]): string | undefined {
     const e = items[i]!;
     if (e.kind === "Stop") {
       const before = items[i - 1];
-      const partial = before && isAgentReply(before) ? itemText(before) : "";
+      const partial = before && isAgentReply(before) ? replyText(before) : "";
       const reason = e.body.reason;
       return partial || `[system] Subagent stopped${typeof reason === "string" ? ` ${reason}` : ""}. No reply.`;
     }
     if (e.kind !== "AgentMessage" || e.variant === "files_delivered") continue;
-    const text = itemText(e);
+    const text = replyText(e);
     if (text) return text;
   }
   return undefined;
@@ -564,14 +564,12 @@ export async function stoppableRoot(
 }
 
 export async function sessionTreeWorking(
-  sessions: Pick<SessionStore, "childrenOf">,
-  runs: Pick<RunStore, "activeForThread">,
+  sessions: Pick<SessionStore, "descendantsOf" | "getMany">,
+  runs: Pick<RunStore, "activeForThreads">,
   root: Session,
 ): Promise<boolean> {
-  for (const session of await treeSessions(sessions, root)) {
-    if (session.scopeId === root.scopeId && (await runs.activeForThread(session.threadRef))) return true;
-  }
-  return false;
+  const tree = (await treeSessions(sessions, root)).filter((session) => session.scopeId === root.scopeId);
+  return (await runs.activeForThreads(tree.map((session) => session.threadRef))).size > 0;
 }
 
 export async function workingSessionThreadRefs(
@@ -586,21 +584,13 @@ export async function workingSessionThreadRefs(
   return working;
 }
 
-export async function treeSessions(sessions: Pick<SessionStore, "childrenOf">, root: Session): Promise<Session[]> {
-  const all: Session[] = [root];
-  const queue = [root];
-  const seen = new Set([root.id]);
-  while (queue.length) {
-    const next = queue.shift()!;
-    const children = await sessions.childrenOf(next.id);
-    for (const child of children) {
-      if (seen.has(child.id)) throw new Error("session parent cycle");
-      seen.add(child.id);
-      all.push(child);
-      queue.push(child);
-    }
-  }
-  return all;
+export async function treeSessions(
+  sessions: Pick<SessionStore, "descendantsOf" | "getMany">,
+  root: Session,
+): Promise<Session[]> {
+  const ids = (await sessions.descendantsOf([root.id])).map((d) => d.id).filter((id) => id !== root.id);
+  const below = await sessions.getMany({ ids, threadRefs: [] });
+  return [root, ...below.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))];
 }
 
 export const PARENT_INTERRUPT = "by the parent agent";
@@ -725,33 +715,33 @@ async function steerRunningTurn(
 
 export async function stopSessionTree(
   deps: {
-    sessions: Pick<SessionStore, "childrenOf">;
-    runs: Pick<RunStore, "inFlightForThread" | "withdraw" | "get">;
+    sessions: Pick<SessionStore, "descendantsOf" | "getMany">;
+    runs: Pick<RunStore, "inFlightForThreads" | "withdraw">;
     signals: Pick<RunSignalStore, "send">;
   },
   root: Session,
   reason?: string,
   botRunsOnly?: boolean,
 ): Promise<boolean> {
+  const tree = (await treeSessions(deps.sessions, root)).filter((session) => session.scopeId === root.scopeId);
+  const live = await deps.runs.inFlightForThreads(tree.map((session) => session.threadRef));
+  const inFlightForThread = async (threadRef: string) => live.filter((run) => run.sessionId === threadRef);
+  const treeDeps = { signals: deps.signals, runs: { withdraw: deps.runs.withdraw, inFlightForThread } };
   let stopped = false;
-  for (const session of await treeSessions(deps.sessions, root)) {
+  for (const session of tree) {
     const stop: StopRequest =
       session.id === root.id ? { reason, botRunsOnly } : { reason: ANCESTOR_STOP, scope: "ancestor", botRunsOnly };
-    if (session.scopeId === root.scopeId && (await stopSessionRuns(deps, session, stop)).length) stopped = true;
+    if ((await stopSessionRuns(treeDeps, session, stop)).length) stopped = true;
   }
   return stopped;
 }
 
 export async function sessionTreeRuns(
-  sessions: Pick<SessionStore, "childrenOf">,
-  runs: Pick<RunStore, "inFlightForThread">,
+  sessions: Pick<SessionStore, "descendantsOf" | "getMany">,
+  runs: Pick<RunStore, "inFlightForThreads">,
   root: Session,
 ): Promise<Run[]> {
-  const live: Run[] = [];
-  for (const session of await treeSessions(sessions, root)) {
-    live.push(...(await runs.inFlightForThread(session.threadRef)));
-  }
-  return live;
+  return runs.inFlightForThreads((await treeSessions(sessions, root)).map((session) => session.threadRef));
 }
 
 export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscallsFactory {
@@ -1471,7 +1461,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           const items = await deps.sessions.visibleItems(target.id, binding.request.actor.id, { limit });
           const lines: string[] = [];
           for (const item of items) {
-            const text = itemText(item);
+            const text = replyText(item);
             if (!text) continue;
             lines.push(`${item.kind}#${item.seq} ${snippet(text, 300)}`);
           }
@@ -1529,6 +1519,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             query: input.query,
             principals,
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
+            ...(input.offset !== undefined ? { offset: input.offset } : {}),
             botActor: caller.botActor,
             capability: binding.capability,
           });
@@ -1586,7 +1577,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             .sort((a, b) => (b.lastActivityAt ?? b.createdAt) - (a.lastActivityAt ?? a.createdAt))
             .slice(0, SESSION_LIST_LIMIT);
           const active = await deps.runs.activeForThreads(recent.map((session) => session.threadRef));
-          const sessions: SessionSummary[] = recent.map((session) => ({
+          const sessions: SessionListEntry[] = recent.map((session) => ({
             sessionId: session.id,
             title: session.title?.trim() || "Untitled",
             status: runState(active.get(session.threadRef)),

@@ -1,7 +1,7 @@
 import { encodeRef, meetingRef } from "../acl/resource-ref.ts";
 import type { Meeting } from "../sessions/session-meetings.ts";
 import { personalScope } from "../types.ts";
-import { uuidSchema } from "../util/ids.ts";
+import { isUuid } from "../../plugins/chassis/src/uuid.ts";
 
 export const MEETING_CHECK_IN = "Meeting check-in.";
 
@@ -12,7 +12,7 @@ export const meetingThread = (user: string, id: string): string => `web:${user}$
 export function meetingIdOf(threadRef: string): string | undefined {
   const mark = threadRef.lastIndexOf(MEETING_THREAD_MARK);
   const id = mark < 0 ? "" : threadRef.slice(mark + MEETING_THREAD_MARK.length);
-  return uuidSchema.safeParse(id).success ? id : undefined;
+  return isUuid(id) ? id : undefined;
 }
 
 const MEETING_NOTE =

@@ -1,4 +1,6 @@
+import { parseArgs } from "node:util";
 import { loadConfigAt, type QmConfig } from "../../cli/src/config.ts";
+import { errMessage } from "../../src/util/errors.ts";
 import { assertAwsCaller, awsJson, awsText, discoverCoreTask, requireAwsConfig, runCoreOneOff } from "./deployment.ts";
 
 const POSTGRES_IMAGE = "public.ecr.aws/docker/library/postgres:16";
@@ -10,40 +12,29 @@ interface Args {
   host?: string;
 }
 
-function parseArgs(argv: string[]): Args {
-  const command = argv[0];
-  if (command !== "restore" && command !== "verify" && command !== "delete") {
+function readArgs(args: string[]): Args {
+  const {
+    positionals: [command, ...extra],
+    values: { config, identifier, host, yes },
+  } = parseArgs({
+    args,
+    strict: true,
+    allowPositionals: true,
+    options: {
+      config: { type: "string" },
+      identifier: { type: "string" },
+      host: { type: "string" },
+      yes: { type: "boolean" },
+    },
+  });
+  if ((command !== "restore" && command !== "verify" && command !== "delete") || extra.length) {
     throw new Error(
       "usage: rds-restore-drill.ts restore|verify|delete --config <file> --identifier <id> [--host <host>] --yes",
     );
   }
-  let configPath = "";
-  let identifier = "";
-  let host: string | undefined;
-  let yes = false;
-  for (let index = 1; index < argv.length; index++) {
-    const arg = argv[index];
-    if (arg === "--yes") {
-      yes = true;
-      continue;
-    }
-    const value = argv[++index];
-    if (!value) throw new Error(`${arg} requires a value`);
-    if (arg === "--config") configPath = value;
-    else if (arg === "--identifier") identifier = value;
-    else if (arg === "--host") host = value;
-    else throw new Error(`unknown argument ${arg}`);
-  }
-  if (!configPath || !identifier || !yes) throw new Error("--config, --identifier, and --yes are required");
-  if (command === "restore" && host) throw new Error("restore does not accept --host");
-  if (command === "verify" && !host) throw new Error("verify requires --host");
-  if (command === "delete" && host) throw new Error("delete does not accept --host");
-  return {
-    command,
-    configPath,
-    identifier,
-    ...(host ? { host } : {}),
-  };
+  if (!config || !identifier || !yes) throw new Error("--config, --identifier, and --yes are required");
+  if ((command === "verify") !== Boolean(host)) throw new Error("--host is required for verify and only for verify");
+  return { command, configPath: config, identifier, ...(host ? { host } : {}) };
 }
 
 function sourceIdentifier(config: QmConfig): string {
@@ -155,8 +146,8 @@ function currentRestorePoint(config: QmConfig): string {
   let restorePoint: unknown;
   try {
     restorePoint = JSON.parse(stored.Item?.manifest?.S ?? "").dbRestorePoint;
-  } catch {
-    throw new Error(`deployment manifest ${manifestId} is invalid`);
+  } catch (err) {
+    throw new Error(`deployment manifest ${manifestId} is invalid`, { cause: err });
   }
   if (
     typeof restorePoint !== "string" ||
@@ -245,7 +236,7 @@ export function deleteDrill(config: QmConfig, identifier: string): void {
 }
 
 async function main(argv = process.argv.slice(2)): Promise<void> {
-  const args = parseArgs(argv);
+  const args = readArgs(argv);
   const { config } = loadConfigAt(args.configPath);
   assertAwsCaller(config);
   const identifier = validateDrillIdentifier(sourceIdentifier(config), args.identifier);
@@ -261,7 +252,7 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   main().catch((error) => {
-    console.error(error instanceof Error ? error.message : error);
+    console.error(errMessage(error));
     process.exitCode = 1;
   });
 }

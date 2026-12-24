@@ -24,7 +24,7 @@ import { createServer } from "../src/api/server.ts";
 import { KeychainError } from "../src/credentials/keychain.ts";
 import { createSecretDropStore, SECRET_DROP_TTL_MS } from "../src/credentials/secret-drop.ts";
 import { fireDropResolution, type DropResolution } from "../src/triggers/keychain-ask.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore, type IdempotencyRecord } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
@@ -111,7 +111,7 @@ describe("SecretDropStore", () => {
 
 describe("fireDropResolution", () => {
   const depsWith = (run: (req: TurnRequest) => Promise<TurnResult>, parentOf?: Session) => ({
-    deliveries: createDeliveryStore(),
+    deliveries: createMemoryDeliveryStore(),
     idempotency: createIdempotencyStore(testMap<IdempotencyRecord>()),
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     run,
@@ -613,13 +613,19 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
     assert.match((JSON.parse(stdout) as { formPath: string }).formPath, /^\/drop\//);
   });
 
-  it("rejects a malformed fields[] at mint", async () => {
-    const bad = await post(
-      "/v1/keychain/drops",
-      { service: "x", purpose: "p", fields: [{ key: "not a valid env key" }] },
-      await capFor("U_A", scopeId("channel", "C1")),
-    );
-    assert.equal(bad.status, 400);
+  it("rejects at mint an env key the keychain would refuse at save", async () => {
+    for (const extra of [
+      { fields: [{ key: "not a valid env key" }] },
+      { fields: [{ key: "AGENT_API_TOKEN" }] },
+      { envKey: "AGENT_API_TOKEN" },
+    ]) {
+      const bad = await post(
+        "/v1/keychain/drops",
+        { service: "x", purpose: "p", ...extra },
+        await capFor("U_A", scopeId("channel", "C1")),
+      );
+      assert.equal(bad.status, 400, JSON.stringify(extra));
+    }
   });
 
   it("redeem rejects a missing secret and an unknown link", async () => {

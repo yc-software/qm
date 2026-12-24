@@ -6,6 +6,9 @@ import { finished } from "node:stream/promises";
 import { composioUserId } from "../src/api/routes/composio.ts";
 import { composioProxyRoutes } from "../src/api/routes/composio-proxy.ts";
 import { orgId } from "../src/config.ts";
+import type { ServerDeps } from "../src/api/deps.ts";
+import { inboxConnection } from "../src/connectors/gmail-watch.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { composioFixture, type ComposioCallOptions } from "./support/composio-fixture.ts";
 
 const alice = composioUserId(orgId(), "alice");
@@ -228,6 +231,43 @@ test("lookup ignores other owners' or inactive accounts and asks the agent to co
   assert.equal(two.calls.length, 1);
 });
 
+test("a watch uses the selected active app account for history, never another connection", async () => {
+  const { calls, replies, audits, deps } = await composioFixture();
+  const open = inboxConnection(deps as ServerDeps, {
+    gmailPubSub: { audience: "test", serviceAccount: "test" },
+    workers: 2,
+  });
+  const mailbox = { kind: "gmail" as const, accountId: gmail.id, email: "alice@example.com" };
+  const profile = proxied({ emailAddress: mailbox.email, historyId: "101" });
+  const foreign = { ...gmail, user_id: composioUserId(orgId(), "bob") };
+  replies.push(gmail, profile, proxied({ historyId: "102" }));
+  const sync = async () =>
+    (await open(testTenant, "alice", mailbox)).sync(
+      { cursor: "100", createdAt: 0 },
+      async () => {},
+      async () => {},
+    );
+  assert.equal((await sync()).cursor, "102");
+  assert.deepEqual(audits, [
+    "composio.proxy.started",
+    "composio.proxy.completed",
+    "composio.proxy.started",
+    "composio.proxy.completed",
+  ]);
+  const packets = calls.flatMap(({ body }) => (body ? [body] : []));
+  assert.deepEqual(
+    packets.map((p) => new URL(String(p.endpoint)).pathname.split("/").pop()),
+    ["profile", "history"],
+  );
+  assert.ok(packets.every((p) => p.connected_account_id === gmail.id && p.user_id === alice));
+  for (const invalid of [foreign, { ...gmail, is_disabled: true }, { ...gmail, toolkit: calendar.toolkit }]) {
+    replies.push(invalid);
+    await assert.rejects(sync(), /Reconnect/);
+  }
+  replies.push(new Response("unavailable private-key", { status: 503 }));
+  await assert.rejects(sync(), (e) => String(e).includes("unavailable") && !String(e).includes("private-key"));
+});
+
 test("the agent cannot supply credentials or extra fields", async () => {
   const url = "https://gmail.googleapis.com/gmail/v1/users/me/profile";
   for (const body of [
@@ -236,6 +276,7 @@ test("the agent cannot supply credentials or extra fields", async () => {
     { url, user_id: "bob" },
     { url, connected_account_id: "ca_bob" },
     { url, method: "TRACE" },
+    { url, accountId: "" },
     { url, accountId: "../connected_accounts" },
     { url, body: {}, bodyBase64: "AA==" },
     { url, bodyBase64: "not base64!" },

@@ -30,6 +30,7 @@ import {
   type AgentSession,
 } from "@earendil-works/pi-coding-agent";
 import {
+  getCurrentSystemPrompt,
   type Api,
   type AssistantMessage,
   type Model,
@@ -78,14 +79,14 @@ import {
   type ToolContextRef,
 } from "./agent-tools.ts";
 import { startSignalPoll, type RunSignalStore } from "../runs/run-signal-store.ts";
+import { reconstructMessagesFromHistory, recordedMessageTimestamps, seedPriorTurns } from "./replay.ts";
 import {
-  reconstructMessagesFromHistory,
-  recordedMessageTimestamps,
-  seedPriorTurns,
-  legacyAssistant,
-  type PiReplayMessage,
-  type SeededMessage,
-} from "./replay.ts";
+  continuableContext,
+  dropFailedAssistant,
+  omitFromModelContext,
+  seedRawMessagesIntoSession,
+  toPiMessage,
+} from "./pi-context.ts";
 import { estimateHistoryTokens } from "./context-compaction.ts";
 import { answersBeforeRecordedSteers, createStepRecorder, recordingTools, type StepRecorder } from "./step-recorder.ts";
 import { restoreReplayImages, type ReplayImageLoader } from "./replay-images.ts";
@@ -144,7 +145,6 @@ import { steeringCheckpoints } from "../decisions/steer.ts";
 export interface AgentOptions {
   routes?: ModelRoutes;
   titleModelId?: string;
-  judgeModelId?: string;
   tempDirPrefix?: string;
   captureRequests?: boolean;
   controlTools?: boolean;
@@ -161,7 +161,6 @@ export interface AgentOptions {
 export function agentConfigOptions(config: Config): AgentOptions {
   return {
     ...(config.titleModelId ? { titleModelId: config.titleModelId } : {}),
-    ...(config.judgeModelId ? { judgeModelId: config.judgeModelId } : {}),
     captureRequests: config.captureLlmRequests,
     ...coreToolOptions(config),
     turnWallClockMs: config.turnWallClockMs,
@@ -176,52 +175,11 @@ interface IsolatedResources {
   ephemeralCwd?: string;
 }
 
-export function continuableContext<M extends { role?: unknown }>(messages: readonly M[]): M[] | null {
-  let end = messages.length;
-  while (messages[end - 1]?.role === "assistant") end--;
-  const role = messages[end - 1]?.role;
-  return role === "user" || role === "toolResult" ? messages.slice(0, end) : null;
-}
-
-function continueAssistantTurn(session: AgentSession): Promise<void> {
-  return (session as unknown as { _runAgentPrompt(messages: readonly unknown[]): Promise<void> })._runAgentPrompt([]);
-}
-
-interface PiSeedTarget {
-  agent: { state: { messages: unknown[] } };
-  sessionManager: { appendMessage(message: unknown): unknown };
-}
-
-export function toPiMessage(m: SeededMessage): PiReplayMessage {
-  return m.role === "assistant"
-    ? legacyAssistant([{ type: "text", text: m.text }], Date.now())
-    : { role: "user", content: [{ type: "text", text: m.text }], timestamp: Date.now() };
-}
-
-export function seedRawMessagesIntoSession(session: unknown, messages: readonly PiReplayMessage[]): void {
-  const target = session as PiSeedTarget;
-  for (const message of messages) {
-    target.agent.state.messages.push(message);
-    try {
-      target.sessionManager.appendMessage(message);
-    } catch (e) {
-      swallow("pi: replay message append", e);
-    }
-  }
-}
-
 const DOCUMENTS_DROPPED_RETRY_NOTE =
   "[system] The previous request failed while it carried inline attachments; they have been replaced with notes on how to read them from saved files. Continue with the request.";
 
-function dropFailedAssistant(session: AgentSession, messagesBefore: number): void {
-  const state = session.agent.state;
-  for (let i = state.messages.length - 1; i >= messagesBefore; i--) {
-    const m = state.messages[i] as { role?: string; stopReason?: string } | undefined;
-    if (m?.role === "assistant" && m.stopReason === "error") {
-      state.messages = [...state.messages.slice(0, i), ...state.messages.slice(i + 1)];
-      break;
-    }
-  }
+function runActive(session: AgentSession): boolean {
+  return session.isStreaming || session.agent.state.isStreaming;
 }
 
 export function stableCwd(prefix: string): string {
@@ -240,7 +198,7 @@ async function createIsolatedResources(prefix: string, systemPrompt: string): Pr
     ephemeralCwd = cwd;
   }
   const agentDir = mkdtempSync(join(tmpdir(), `${prefix}-agent-`));
-  const settingsManager = SettingsManager.inMemory({}, { projectTrusted: false });
+  const settingsManager = SettingsManager.inMemory({ cacheWarming: "off" }, { projectTrusted: false });
   const resourceLoader = new DefaultResourceLoader({
     cwd,
     agentDir,
@@ -287,6 +245,7 @@ export async function oneShot(
     prefix,
     systemPrompt,
   );
+  let created: AgentSession | undefined;
   try {
     const { session } = await createAgentSession({
       model,
@@ -294,12 +253,13 @@ export async function oneShot(
       resourceLoader,
       settingsManager,
       customTools: [],
-      noTools: "builtin",
+      tools: [],
       sessionManager: SessionManager.inMemory(),
       ...(opts?.thinkingLevel ? { thinkingLevel: opts.thinkingLevel } : {}),
       cwd,
       agentDir,
     });
+    created = session;
     const messagesBefore = session.messages.length;
     if (opts?.signal?.aborted) return undefined;
     const onAbort = () => {
@@ -329,6 +289,7 @@ export async function oneShot(
     if (opts?.signal?.aborted) return undefined;
     return piLastAssistantTextOrThrow(session) ?? "";
   } finally {
+    created?.dispose();
     removeIsolatedDirs({ agentDir, ephemeralCwd });
   }
 }
@@ -358,8 +319,6 @@ export function createAgent(opts?: AgentOptions): Agent {
   const servable = routes.servable;
   const sessionRoute = routes.session;
   const utilityRoute = (modelId?: string) => routes.utility(modelId, currentModelRequestContext().personalKeys);
-  const builtInUtilityRoute = (modelId: string) =>
-    routes.builtInUtility(modelId, currentModelRequestContext().personalKeys);
   const fallbackRoute = routes.fallback;
   const tempDirPrefix = opts?.tempDirPrefix ?? "pi";
   const captureRequests = opts?.captureRequests ?? true;
@@ -415,7 +374,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         resourceLoader,
         settingsManager,
         customTools: tools,
-        noTools: "builtin",
+        tools: tools.map((tool) => tool.name),
         sessionManager: SessionManager.inMemory(undefined, { id: sessionId }),
         cwd,
         agentDir,
@@ -530,8 +489,9 @@ export function createAgent(opts?: AgentOptions): Agent {
         entry.ref.effortLevel = turn.runtime?.effortLevel ?? defaultThinkingLevel;
         applyTurnEffort(entry.agentSession, entry.ref.effortLevel);
 
-        const continued = turn.continueTurn ? continuableContext(entry.agentSession.agent.state.messages) : null;
-        if (continued) entry.agentSession.agent.state.messages = continued;
+        const live = entry.agentSession.agent.state.messages;
+        const continued = turn.continueTurn ? continuableContext(live) : null;
+        if (continued) omitFromModelContext(entry.agentSession, new Set(live.slice(continued.length)));
         else if (turn.continueTurn)
           console.log(`[pi] resume has no seeded context to continue; prompting the input session=${turn.session.id}`);
         const continueTurn = !!continued;
@@ -668,7 +628,7 @@ export function createAgent(opts?: AgentOptions): Agent {
                   onSteer: async (text, ts, request, acknowledge) => {
                     if (request?.approval) {
                       if (!turn.resolveSteeredApproval) return false;
-                      if (!entry.agentSession.isStreaming || toolAbort.signal.aborted) return false;
+                      if (!runActive(entry.agentSession) || toolAbort.signal.aborted) return false;
                       const decided = await turn.resolveSteeredApproval(request);
                       if (decided.kind === "ignored") return;
                       const settled = liveApprovalTail
@@ -683,7 +643,7 @@ export function createAgent(opts?: AgentOptions): Agent {
                             decided.kind === "run" && ran
                               ? approvedCallSteerNote(decided, ran, withResult)
                               : deniedCallSteerNote(decided);
-                          if (entry.agentSession.isStreaming) {
+                          if (runActive(entry.agentSession)) {
                             approvalSteers.set(note(true), note(false));
                             await entry.agentSession.steer(note(true));
                             steerWake.abort();
@@ -694,10 +654,10 @@ export function createAgent(opts?: AgentOptions): Agent {
                       return;
                     }
                     if (ts && steeredSeen.has(ts)) return;
-                    if (!entry.agentSession.isStreaming || toolAbort.signal.aborted) return false;
+                    if (!runActive(entry.agentSession) || toolAbort.signal.aborted) return false;
                     const prepared = await turn.prepareSteer?.(text, request);
                     const prompt = prepared?.text ?? text;
-                    if (!entry.agentSession.isStreaming || toolAbort.signal.aborted) return false;
+                    if (!runActive(entry.agentSession) || toolAbort.signal.aborted) return false;
                     const steer = {
                       text,
                       display: request?.displayText,
@@ -859,7 +819,7 @@ export function createAgent(opts?: AgentOptions): Agent {
             : undefined;
           wallClock = await runPrompt(() =>
             continueTurn
-              ? continueAssistantTurn(entry.agentSession)
+              ? entry.agentSession.agent.continue()
               : entry.agentSession.prompt(modelPrompt, images ? { images } : undefined),
           );
           if (wallClock === "ok" && !entry.ref.runtimeHandoff) await recoverFailedRound();
@@ -990,7 +950,7 @@ export function createAgent(opts?: AgentOptions): Agent {
               wallClock = await reprompt(prompt);
             } finally {
               if (verdict.action === "retry") {
-                const reminder = entry.agentSession.agent.state.messages[before];
+                const reminder = entry.agentSession.agent.state.messages.slice(before).find((m) => m.role === "user");
                 if (reminder) retractedMessages.add(reminder);
               }
             }
@@ -1015,11 +975,10 @@ export function createAgent(opts?: AgentOptions): Agent {
           }
         } finally {
           if (retractedMessages.size) {
-            const kept = entry.agentSession.agent.state.messages.filter((m) => !retractedMessages.has(m));
             roundStartMessages -= entry.agentSession.agent.state.messages
               .slice(0, roundStartMessages)
               .filter((m) => retractedMessages.has(m)).length;
-            entry.agentSession.agent.state.messages = kept;
+            omitFromModelContext(entry.agentSession, retractedMessages);
           }
           turn.cancel?.removeEventListener("abort", onCancel);
           await stopSignalPoll?.();
@@ -1113,6 +1072,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         });
         return finished;
       } finally {
+        entry.agentSession.dispose();
         removeIsolatedDirs(entry);
       }
     },
@@ -1143,7 +1103,9 @@ export function createAgent(opts?: AgentOptions): Agent {
         return summarizeHistory(input.history, route.model, (summaryModel, context, options) => {
           input.recordModelCall({
             model: route.modelId,
-            inputTokens: countTokens(context.systemPrompt ?? "") + countTokens(JSON.stringify(context.messages)),
+            inputTokens:
+              countTokens(getCurrentSystemPrompt(context.messages)) +
+              countTokens(JSON.stringify(context.messages.filter((message) => message.role !== "system"))),
             entryCount: input.history.length,
           });
           return runtime.streamSimple(summaryModel, context, options);
@@ -1197,7 +1159,7 @@ export function createAgent(opts?: AgentOptions): Agent {
       signal?: AbortSignal,
       purpose: ModelRequestPurpose = "judge",
     ): Promise<string | undefined> {
-      const route = await utilityRoute(opts?.judgeModelId);
+      const route = await utilityRoute();
       if (!route) return undefined;
       return oneShot("pi-judge", route.model, route.keys, systemPrompt, prompt, {
         modelGateway: route.gateway,
@@ -1241,7 +1203,7 @@ export function createAgent(opts?: AgentOptions): Agent {
       if (!text.trim() || candidates.length === 0) return undefined;
       const route = await utilityRoute();
       if (!route) return undefined;
-      const prompt = `Candidates: ${candidates.join(", ")}\n\nMessage: ${text.slice(0, 2000)}`;
+      const prompt = `Candidates: ${candidates.join(", ")}\n\nMessage: ${text}`;
       const runtime = await buildModelRuntime(route.keys, route.gateway, "ack_emoji");
       const reply = await runtime.completeSimple(
         route.model,
@@ -1257,9 +1219,7 @@ export function createAgent(opts?: AgentOptions): Agent {
 
     async generateTitle(transcript: string): Promise<string | undefined> {
       if (!transcript.trim()) return undefined;
-      const route =
-        (await (opts?.titleModelId ? utilityRoute(opts.titleModelId) : builtInUtilityRoute(TITLE_MODEL_ID))) ??
-        (await utilityRoute());
+      const route = (await utilityRoute(opts?.titleModelId ?? TITLE_MODEL_ID)) ?? (await utilityRoute());
       if (!route) return undefined;
       const out = await oneShot(
         "pi-title",
@@ -1273,7 +1233,7 @@ export function createAgent(opts?: AgentOptions): Agent {
     },
 
     async suggestNextPrompt(systemPrompt: string, input: string): Promise<string | undefined> {
-      const route = await builtInUtilityRoute(NEXT_PROMPT_MODEL_ID);
+      const route = await utilityRoute(NEXT_PROMPT_MODEL_ID);
       if (!route) return undefined;
       const runtime = await buildModelRuntime(route.keys, route.gateway, "next_prompt");
       const reply = await runtime.completeSimple(
@@ -1294,7 +1254,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         purpose ? `Agent's stated purpose: ${purpose}` : "",
         "",
         "Command:",
-        command.slice(0, 4000),
+        command,
       ].join("\n");
       const out = (
         await oneShot("pi-approval-summary", route.model, route.keys, APPROVAL_SUMMARY_PROMPT, prompt, {
@@ -1303,7 +1263,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         })
       )?.trim();
       if (!out || out === "NONE") return undefined;
-      return out.replace(/^["']|["']$/g, "").slice(0, 300);
+      return out.replace(/^["']|["']$/g, "");
     },
 
     async summarizeCronEdit(change: string, signal?: AbortSignal): Promise<string | undefined> {

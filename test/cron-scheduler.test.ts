@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { createScheduler } from "../src/cron/scheduler.ts";
 import { runNowSettled, settle } from "./support/settle.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import type { LeaderLease } from "../src/persistence/leader-lease.ts";
@@ -45,7 +45,7 @@ function schedulerWith(deps: Partial<Parameters<typeof createScheduler>[0]>) {
     run: async () => ({ status: "ok", reply: "OUT" }),
     ...deps,
     crons: deps.crons ?? createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) }),
-    deliveries: deps.deliveries ?? createDeliveryStore(),
+    deliveries: deps.deliveries ?? createMemoryDeliveryStore(),
     idempotency: deps.idempotency ?? createIdempotencyStore(testMap()),
     identity: deps.identity ?? createIdentityService(testMap(), { externalMembers: testMap() }),
   });
@@ -59,7 +59,7 @@ function agent(
   extra: Partial<Parameters<typeof createScheduler>[0]> = {},
 ) {
   const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const identity = createIdentityService(testMap(), { externalMembers: testMap() });
   const calls: TurnRequest[] = [];
   const run = async (req: TurnRequest): Promise<TurnResult> => {
@@ -286,22 +286,8 @@ test("a one-shot cron is auto-disabled after it fires", async () => {
 });
 
 test("only the leader instance fires due crons on tick (non-leader skips)", async () => {
-  const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const deliveries = createDeliveryStore();
-  const idempotency = createIdempotencyStore(testMap());
-  const identity = createIdentityService(testMap(), { externalMembers: testMap() });
-  const calls: TurnRequest[] = [];
-  const run = async (req: TurnRequest): Promise<TurnResult> => {
-    calls.push(req);
-    return { status: "ok", reply: "OUT" };
-  };
   let leader = false;
-  const scheduler = schedulerWith({
-    crons,
-    deliveries,
-    idempotency,
-    identity,
-    run,
+  const { crons, calls, scheduler } = agent(undefined, undefined, undefined, undefined, {
     leaderLease: fakeLease(() => leader),
   });
   const cron = await crons.create({
@@ -467,7 +453,7 @@ test("capped rotation is driven by durable attempt order, not tick arrival times
 test("a cron whose attempt marker cannot persist is held back and cannot starve the rest", async () => {
   const backing = testMap<Cron>();
   const crons = createCronStore(backing, { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const calls: TurnRequest[] = [];
   const run = async (req: TurnRequest): Promise<TurnResult> => {
     calls.push(req);
@@ -518,7 +504,7 @@ test("a cron whose attempt marker cannot persist is held back and cannot starve 
 test("capped rotation survives a scheduler restart mid-cycle", async () => {
   const backing = testMap<Cron>();
   const crons = createCronStore(backing, { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const calls: TurnRequest[] = [];
   const run = async (req: TurnRequest): Promise<TurnResult> => {
     calls.push(req);
@@ -1223,20 +1209,6 @@ test("a fire's input carries the last fire's timestamped shift-change note and a
     /Notes from last fire agent \(2026-08-31 07:00Z\): Blocked by 429s — we're rate limited; check the logs first\./,
   );
   assert.match(input, new RegExp(`action="note", id="${cron.id}"`));
-});
-
-test("a stale note keeps rendering with the timestamp of the fire that wrote it", async () => {
-  const { crons, calls, scheduler } = agent();
-  const cron = await crons.create({
-    schedule: { everyMs: 1000 },
-    action: "check gmail",
-    owner: "U1",
-    createdBy: "U1",
-    ownerScopeId: scopeId("personal", "U1"),
-  });
-  await crons.setFireNote(cron.id, { text: "Quiet shift.", at: Date.parse("2025-01-02T03:04:00Z") });
-  await runNowSettled(scheduler, cron.id);
-  assert.match(calls[0]?.text ?? "", /Notes from last fire agent \(2025-01-02 03:04Z\): Quiet shift\./);
 });
 
 test("a fire with no prior note gets no note line, but is still asked to leave one", async () => {

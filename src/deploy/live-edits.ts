@@ -1,10 +1,9 @@
-import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { AuditEvent } from "../audit/audit-log.ts";
 import type { LeaderLease } from "../persistence/leader-lease.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { errMessage, reportFailure } from "../util/errors.ts";
-import { bytes, normalizeRelPath } from "./deploy-fs.ts";
+import { bytes, gitBlobSha, normalizeRelPath } from "./deploy-fs.ts";
 import type { DeployProvider } from "./deploy-provider.ts";
 import type { DeployGitTreeFile } from "./deploy-git-store.ts";
 import {
@@ -65,10 +64,6 @@ interface SourceChange {
   next: Snapshot;
   changed: Array<{ path: string; sha: string }>;
   deletedPaths: string[];
-}
-
-function gitBlobSha(data: Uint8Array): string {
-  return createHash("sha1").update(`blob ${data.byteLength}\0`).update(data).digest("hex");
 }
 
 function devEntrypoint(files: readonly AppFile[]): string | undefined {

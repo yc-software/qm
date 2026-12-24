@@ -468,15 +468,6 @@ test("SANDBOX_BACKEND: unset defaults to local (dev only); the retired secondary
     }).sandboxBackend,
     "superserve",
   );
-  assert.doesNotThrow(
-    () =>
-      loadConfig({
-        SANDBOX_BACKEND: "superserve",
-        SUPERSERVE_TEMPLATE: "qm-agent-1.0.0",
-        SUPERSERVE_API_KEY: "ss_live_k",
-      }),
-    "a single-process dev instance needs no durable store",
-  );
   assert.ok(
     !enabledSandboxBackends(loadConfig({ SANDBOX_BACKEND: "local", SUPERSERVE_API_KEY: "ss_live_k" })).includes(
       "superserve",

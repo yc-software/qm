@@ -18,7 +18,6 @@ import { rosterCoverageKey } from "../src/directory/directory-store.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { createNotebookMemory } from "../src/memory/memory-service.ts";
 import { createPassiveChannelCapture } from "../src/memory/passive-channel-capture.ts";
-import { DEFAULT_MEMORY_POLICY } from "../src/memory/policy.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
 import { createRoutedMemoryService } from "../src/memory/provider-router.ts";
 import { createRegistryMemoryService } from "../src/memory/registry-memory.ts";
@@ -85,28 +84,9 @@ test("startMemoryCapture uses shared-room prompt and captures unmirrored human o
 
   startMemoryCapture({
     tenant: testTenant,
-    deps: { errors: { record() {} } } as unknown as Parameters<typeof startMemoryCapture>[0]["deps"],
-    input: {
-      surface: "api",
-      origin: { kind: "human" },
-      actor,
-      conversation: { kind: "channel", channelRef: "C_OVERHEARD", threadRef: "C_OVERHEARD:1.0" },
-      text: "Any updates?",
-    } as Parameters<typeof startMemoryCapture>[0]["input"],
-    actor,
-    session: { id: "sess-overheard" } as Parameters<typeof startMemoryCapture>[0]["session"],
-    scopeId: room,
-    memoryScopeId: room,
-    audienceScopeId: room,
-    memoryPolicy: DEFAULT_MEMORY_POLICY,
+    errors: { record() {} } as never,
     pendingCaptures: pending,
-    onTurnEnd: strategy.onTurnEnd,
-    pausing: false,
-    cancelStopped: false,
-    personConversationTurn: true,
-    useMemory: true,
-    turnInput: "Any updates?",
-    reply: "All clear.",
+    onTurnEnd: strategy.onTurnEnd!,
     overheard: [
       { overheard: true, ts: "100.2", sourceRole: "bot", name: "DeployBot", text: "Bot build noise" },
       {
@@ -117,7 +97,16 @@ test("startMemoryCapture uses shared-room prompt and captures unmirrored human o
         mentions: { U01MAYA01: "Maya" },
       },
     ],
-    spine: { turnUserEntrySeq: 1 } as Parameters<typeof startMemoryCapture>[0]["spine"],
+    capture: {
+      scopeId: room,
+      conversationScopeId: room,
+      audienceScopeId: room,
+      input: "Any updates?",
+      reply: "All clear.",
+      actorId: actor.id,
+      sessionId: "sess-overheard",
+      idempotencyKey: "sess-overheard:1",
+    },
   });
 
   await Promise.all(pending.values());
@@ -522,19 +511,13 @@ test("passive capture pages past >100 deferred rooms, advances past failing room
     [testTenant.id, "a@example.com", "U05ALICE5", "Alice", "Alpha codename is Orion", 5000],
     [tenantB, "b@example.com", "U06BOB006", "Bob", "Beta codename is Polaris", 1000],
   ] as const) {
-    await withTenant(tid, async () => {
-      await storeMembers(
-        directory,
-        [{ principalId: principal, displayName: author, type: "internal", slackId }],
-        syncedAt,
-      );
-      await storeChannels(
-        directory,
-        [publicRoom("C_BAD", "bad"), publicRoom("C_SHARED", "shared")],
-        [channelPair("C_BAD", principal), channelPair("C_SHARED", principal)],
-        syncedAt,
-        ["C_BAD", "C_SHARED"],
-      );
+    await withTenant(tid, async (tenant) => {
+      const member = { principalId: principal, displayName: author, type: "internal" as const, slackId };
+      assert.equal(await directory.replace(tenant, [member], syncedAt), true);
+      const rooms = [publicRoom("C_BAD", "bad"), publicRoom("C_SHARED", "shared")];
+      const ids = rooms.map((room) => room.channelId);
+      const roster = ids.map((id) => channelPair(id, principal));
+      assert.equal(await directory.replaceChannels(tenant, rooms, roster, syncedAt, ids), true);
       await surfaceCache.ingest([
         msg("C_BAD", "200.1", "Poison batch", { authorId: slackId, authorName: author, createdAt: 100 }),
         msg("C_SHARED", "300.1", text, { authorId: slackId, authorName: author, createdAt: 100 }),
@@ -711,7 +694,8 @@ test("passive capture binds tenant in onError, bounds batch size safely, separat
 
   const errorTenants: Array<string | undefined> = [];
   const prompts: string[] = [];
-  let poisonMode: "undef" | "account400" | "account402" | "terminal" | "500" = "undef";
+  let poisonMode: "undef" | "account400" | "account402" | "budget" | "terminal" | "500" = "undef";
+  let now = 10_000;
   const agent: ModelUtilities = {
     oneShot: async (_sys, prompt) => {
       prompts.push(prompt);
@@ -723,6 +707,13 @@ test("passive capture binds tenant in onError, bounds batch size safely, separat
           providerError: { status: 400, type: "invalid_request_error", body },
         });
       }
+      if (poisonMode === "budget")
+        throw new ProviderTurnError("budget exceeded", {
+          code: "model_budget",
+          retryable: false,
+          status: 400,
+          raw: "",
+        });
       if (poisonMode === "account402")
         throw new ProviderTurnError("billing exhausted", {
           code: "account",
@@ -752,7 +743,7 @@ test("passive capture binds tenant in onError, bounds batch size safely, separat
     directory,
     leaderLease: createNoopLeaderLease(),
     quietMs: 5_000,
-    now: () => 10_000,
+    now: () => now,
     onError: () => errorTenants.push(boundTenant()),
   });
 
@@ -773,6 +764,19 @@ test("passive capture binds tenant in onError, bounds batch size safely, separat
       assert.equal((await surfaceCache.readMessages("C_EMPTY"))[0]!.memoryClaimed, undefined);
     });
   }
+
+  poisonMode = "budget";
+  const beforeBudget = { errors: errorTenants.length, prompts: prompts.length };
+  await capture.tick();
+  await capture.tick();
+  assert.equal(errorTenants.length, beforeBudget.errors + 1);
+  const budgetPrompts = prompts.length;
+  await capture.tick();
+  assert.equal(prompts.length, budgetPrompts);
+  await withTenant(testTenant.id, async () => {
+    assert.equal((await surfaceCache.readMessages("C_POISON"))[0]!.memoryClaimed, undefined);
+  });
+  now += 60 * 60 * 1000;
 
   poisonMode = "terminal";
   await capture.tick();

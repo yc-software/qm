@@ -6,7 +6,7 @@ import { createMemoryTidyService, withMemoryTidy, type MemoryTidyProfile } from 
 import type { MemoryService } from "../src/memory/memory-service.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
 import { createScheduler } from "../src/cron/scheduler.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import type { MemoryFact } from "../src/memory/facts.ts";
@@ -42,7 +42,7 @@ function fixture(extra: Partial<Parameters<typeof createScheduler>[0]> = {}) {
   const scheduler = createScheduler({
     ...singleProcessDeps(),
     crons,
-    deliveries: createDeliveryStore(),
+    deliveries: createMemoryDeliveryStore(),
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     idempotency: createIdempotencyStore(testMap()),
     skipFire: (cron) => service.skipFire(cron),

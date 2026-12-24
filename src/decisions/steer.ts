@@ -3,9 +3,8 @@ import { guidesOf, piGoalWork } from "../agent/pi-messages.ts";
 import type { AuditLog } from "../audit/audit-log.ts";
 import type { SkillResolution } from "../skills/skill-store.ts";
 import { withTimeout } from "../util/async.ts";
-import { swallowAs } from "../util/errors.ts";
+import { errMessage, swallowAs } from "../util/errors.ts";
 import {
-  errorChain,
   MAX_STATE_CHARS,
   runHook,
   type DecisionBackend,
@@ -140,11 +139,11 @@ export function createSteering(
   store: Pick<DecisionStore, "rules"> | undefined,
   backend: DecisionBackend,
   audit: AuditLog,
-  builtIn: () => DecisionRule | undefined = () => undefined,
+  builtIn: () => Promise<DecisionRule | undefined> = async () => undefined,
 ) {
   return async (turn: DecisionTurn, guardrails: () => Promise<Guardrail[]>): Promise<Steer | undefined> => {
     const saved = (await store?.rules(turn.tenant, "steer")) ?? [];
-    const fallback = saved.length ? undefined : builtIn();
+    const fallback = saved.length ? undefined : await builtIn();
     const rules = fallback ? [fallback] : saved;
     if (!rules.length) return undefined;
     let candidates: Promise<Guardrail[]> | undefined;
@@ -188,11 +187,11 @@ export function createSteering(
           open.forEach((g, i) => {
             const answer = answers[`g${i}`];
             if (answer instanceof Error || answer === undefined)
-              failed.push(`${g.id}: ${answer ? errorChain(answer) : "no answer"}`);
+              failed.push(`${g.id}: ${answer ? errMessage(answer) : "no answer"}`);
             else yes[g.id] = answer.yes ?? 0;
           });
         } catch (e) {
-          failed.push(errorChain(e));
+          failed.push(errMessage(e));
         }
       const error = open.length > 0 && !Object.keys(yes).length;
       const picks = open.filter((g) => (yes[g.id] ?? 0) >= PICK_AT).sort((a, b) => yes[b.id]! - yes[a.id]!);

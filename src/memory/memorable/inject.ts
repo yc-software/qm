@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
+import { headSlice } from "../../util/text.ts";
 
-const INJECT_TIMEOUT_MS = 15_000;
 const MAX_INJECTION_CHARS = 8_000;
 const MAX_TASK_CHARS = 16_000;
 const MAX_STDOUT_BYTES = 256 * 1024;
@@ -28,25 +28,18 @@ export function stripTerminalControl(text: string): string {
   return text.replace(ESCAPE_SEQUENCES, "").replace(CONTROL_CHARS, "");
 }
 
-export function clampChars(text: string, max: number): string {
-  if (text.length <= max) return text;
-  const cut = text.slice(0, max);
-  const last = cut.charCodeAt(cut.length - 1);
-  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
-}
-
 export function memorableInject(
   argv: readonly string[],
   scopeId: string,
   task: string,
-  opts?: { env: NodeJS.ProcessEnv; apiKey?: string },
-  timeoutMs: number = INJECT_TIMEOUT_MS,
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
 ): Promise<string | null> {
   return new Promise((resolve) => {
     const [cmd = "memorable", ...preArgs] = argv;
     const child = spawn(cmd, [...preArgs, "inject", "--scope", scopeId], {
       stdio: ["pipe", "pipe", "ignore"],
-      ...(opts ? { env: { ...opts.env, ...(opts.apiKey ? { MEMORABLE_API_KEY: opts.apiKey } : {}) } } : {}),
+      env,
     });
     child.unref();
     let chunks: Buffer[] = [];
@@ -79,6 +72,6 @@ export function memorableInject(
       finish(usable ? text : null);
     });
     child.stdin.on("error", () => {});
-    child.stdin.end(clampChars(stripTerminalControl(task), MAX_TASK_CHARS));
+    child.stdin.end(headSlice(stripTerminalControl(task), MAX_TASK_CHARS));
   });
 }

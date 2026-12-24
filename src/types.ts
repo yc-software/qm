@@ -305,6 +305,7 @@ export interface Destination {
   persona?: WornPersona;
   threadTs?: string;
   editRef?: string;
+  outboxOnly?: true;
   unfurlLinks?: boolean;
   react?: { messageTs: string; emoji: string };
   delete?: { messageTs: string };
@@ -442,12 +443,19 @@ export interface OverheardMessage {
   mentions?: Record<string, string>;
 }
 
+export interface WatchBinding {
+  id: string;
+  sourceHash: string;
+}
+
 export type TurnOrigin =
   | { kind: "human"; id?: string; messageTs?: string; entryTs?: string }
   | { kind: "ambient"; id?: string; entryTs?: string; live?: boolean }
   | {
       kind: "automation";
       mixedAmbientBatch?: true;
+      requiredGrantId?: string;
+      watch?: WatchBinding;
       screenData?: string;
       destination?: Destination;
       fire?: true;
@@ -544,7 +552,43 @@ export interface ActorAssertion {
   displayName?: string;
 }
 
-export interface PendingApproval {
+interface StrictToolGrant {
+  tool: string;
+  proposedInput?: Record<string, unknown>;
+}
+
+export type CompleteApprovalText = "command" | "signoff";
+
+export type IncompleteInput =
+  | "sensitive_key"
+  | "secret_pattern"
+  | "rescreen"
+  | "repeated_secret"
+  | "serialization"
+  | "destination"
+  | "verification"
+  | "omitted";
+
+interface ApprovalDisclosure {
+  completeText?: CompleteApprovalText;
+  incompleteInput?: IncompleteInput;
+  strictToolGrant?: StrictToolGrant;
+}
+
+export interface ToolApproval extends ApprovalDisclosure {
+  command: string;
+  reason: string;
+  kind?: "approval";
+  matched?: string;
+  purpose?: string;
+  approvalKey?: string;
+  summary?: string;
+  grantModes?: ApprovalGrantModes;
+  call?: ApprovedToolCallSpec;
+  grant?: ApprovalGrantOffer;
+}
+
+export interface PendingApproval extends ApprovalDisclosure {
   requestId: string;
   sessionId?: string;
   command: string;
@@ -558,7 +602,7 @@ export interface PendingApproval {
   blocksInput?: boolean;
   kind?: "approval" | "input";
   executesOnApprove?: boolean;
-  call?: ApprovedToolCallSpec;
+  call?: ApprovedToolCallSpec & { complete?: true };
   grantCovers?: string;
   grantCaution?: string;
   subagent?: string;
@@ -571,7 +615,7 @@ export interface ApprovedToolCallSpec {
 
 export const APPROVAL_LIFETIME_MS = 60 * 60_000;
 
-export interface PendingApprovalRecord {
+export interface PendingApprovalRecord extends ApprovalDisclosure {
   cardBatch?: { leader: string; members?: string[] };
   screenedOutput?: { tool: string; text: string; sourceScopeId?: ScopeId };
   sessionId: string;

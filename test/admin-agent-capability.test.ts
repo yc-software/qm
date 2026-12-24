@@ -819,6 +819,11 @@ test("native admin tools use the authenticated handler, including its authority,
       { current: { admin: { call, operationsAvailable: true } } as ToolContext },
       { controlTools: true },
     ).find((t) => t.name === "admin")!;
+    const search = { action: "audit", scope: ORG, auditAction: "audit.read", resource: "audit", limit: 1 };
+    await call(search);
+    const { nextCursor } = (await call(search)).body as { nextCursor: string };
+    assert.ok(nextCursor);
+    assert.equal((await call({ ...search, cursor: nextCursor })).status, 200);
     await s.built.memory.capture(target, ["draft fixture"], Date.UTC(2026, 0, 2));
     const [seeded] = (await s.built.memory.facts!(target))!;
     const written = await tool.execute(

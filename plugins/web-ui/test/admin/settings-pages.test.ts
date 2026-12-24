@@ -138,7 +138,7 @@ test("a SOUL conflict loads the latest revision and keeps the draft", async () =
     "PUT /scopes/org:acme/soul": ({ body }) => {
       assert.equal(body.expectedVersion, 3);
       version = 4;
-      return { status: 409, body: { message: "conflict" } };
+      return Response.json({ message: "conflict" }, { status: 409 });
     },
   });
   await admin.settle();
@@ -162,7 +162,7 @@ test("the app handle saves only a well-formed handle and shows the server's refu
     "PUT /scopes/org:acme/app-handle": ({ body }) => {
       saves.push(plain(body));
       return body.handle === "taken1"
-        ? { status: 409, body: { message: "another workspace already uses that handle" } }
+        ? Response.json({ message: "another workspace already uses that handle" }, { status: 409 })
         : { ok: true };
     },
   });
@@ -201,7 +201,7 @@ test("feature flags search people by name, enable on pick and list who has it", 
     },
     "/users": ({ url }) =>
       url.searchParams.get("view") === "team-picker"
-        ? { status: 503, body: { message: "Team lookup unavailable" } }
+        ? Response.json({ message: "Team lookup unavailable" }, { status: 503 })
         : {
             users: [
               { scopeId: "personal:ann", label: "Ann" },
@@ -335,7 +335,7 @@ test("credentials show loading, then a visible retry when the read fails", async
   assert.equal(admin.document.querySelector("#sc-list [role=status]")!.textContent, "Loading credentials…");
   assert.equal(admin.document.querySelector<HTMLButtonElement>("#sc-add")!.disabled, true);
   assert.equal(admin.document.getElementById("keychain-user-count")!.textContent, "2");
-  read.resolve({ status: 500, body: { message: "boom" } });
+  read.resolve(Response.json({ message: "boom" }, { status: 500 }));
   await admin.settle();
   assert.match(admin.document.getElementById("sc-list")!.textContent!, /Could not load credentials\./);
   const reads = admin.requests.filter((r) => r.path === "/scopes/org%3Aacme").length;
@@ -362,7 +362,7 @@ test("credential usage fills in when it arrives, survives failure, and ignores r
     if (outcome === "view") await visit(admin, "/settings/models");
     usage.resolve(
       outcome === "failed"
-        ? { status: 500, body: {} }
+        ? Response.json({}, { status: 500 })
         : { summaries: [{ slug: "example", usageCount: 7, usageSince: Date.UTC(2026, 10, 12, 12) }] },
     );
     await admin.settle();

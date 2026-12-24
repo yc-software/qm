@@ -504,6 +504,19 @@ test("Slack posts one card for a turn's sends and replays only the displayed cal
   assert.equal((await deliveries.pending("principal")).length, 1);
 });
 
+test("a tool proposal changed by JSONB storage stays marked incomplete after recovery", async () => {
+  const { app } = freshApp();
+  const first = await app.turn(dm(`!declared ${JSON.stringify({ to: "a\u0000b" })}`, { surface: "slack" }));
+  const initial = first.pendingApprovals![0]!;
+  const core = createSlackCoreClient({ app } as unknown as SlackCoreClientDeps);
+  const stored = await core.getApproval(initial.requestId);
+  assert.equal(stored?.call?.input.to, "ab");
+  for (const call of [initial, stored!]) {
+    assert.equal(call.incompleteInput, "serialization");
+    assert.equal(call.call?.complete, undefined);
+  }
+});
+
 test("an undeliverable Slack batch declines every held call without posting replacement cards", async () => {
   const { app, deliveries } = freshApp();
   const first = await app.turn(dm("!batch ada ben cy", { surface: "slack" }));
@@ -554,12 +567,57 @@ test("one decision that names several pending calls settles all of them in a sin
     "every approved call ran in that one turn",
   );
   const told = (await sessions.getItems(approved.sessionId!)).findLast((item) => item.kind === "UserMessage");
-  assert.match(String(told?.body.environment), /approved 3 pending calls together/, "the agent is told how many ran");
+  assert.match(told?.text ?? "", /approved 3 pending calls together/, "the agent is told how many ran");
   assert.ok(await app.getApproval(elsewhere), "a card from another conversation is left alone");
 
   assert.equal((await decide(false, ids.slice(3))).refusalKind, "approval_denied");
   assert.equal((await sent()).length, 3, "a declined call does not run");
   assert.equal(await app.getApproval(ids[4]!), null, "every declined card is spent");
+});
+
+test("approving a held call wakes the conversation instead of sending the old message again", async () => {
+  const { app, sessions } = freshApp();
+  const ask = `!declared-noted ${JSON.stringify({ to: "a@example.com" })}`;
+  const card = (await app.turn(dm(ask))).pendingApprovals![0]!;
+  await app.turn(dm("meanwhile, something else"));
+  const approved = await app.turn(dm(ask, { approval: { requestId: card.requestId, approved: true } }));
+  assert.equal(approved.reply, 'sent {"to":"a@example.com"}');
+  const said = (await sessions.getItems(approved.sessionId!)).filter(isUserItem);
+  assert.equal(said.filter((item) => item.text === ask).length, 1, "the old message is not said a second time");
+  const wake = said.at(-1)!;
+  assert.match(wake.text ?? "", /^<wake reason="approval" surface="approval" status="approved"/);
+  assert.match(wake.text ?? "", /the `example_send` tool call/, "the wake names the call QM made");
+  assert.equal(isHidden(wake), true, "the wake is not shown as something the person typed");
+});
+
+test("declining a subagent's card gives it the decline as a turn; a person's own decline stays silent", async () => {
+  const { app, sessions } = freshApp();
+  const child = { conversation: { kind: "dm" as const, threadRef: "dm:U1:t2" } };
+  const typed = { ...child, origin: { kind: "human" as const } };
+  const ask = `!declared ${JSON.stringify({ to: "a@example.com" })}`;
+  const own = await app.turn(dm("hello"));
+  const decline = async (extra: TurnExtra) => {
+    const raised = await app.turn(dm(ask, extra));
+    if (extra.conversation) await sessions.setParentSession(raised.sessionId!, own.sessionId!);
+    const { requestId } = raised.pendingApprovals![0]!;
+    const result = await app.turn(dm(ask, { ...extra, approval: { requestId, approved: false } }));
+    assert.equal(await app.getApproval(requestId), null);
+    const wakes = (await sessions.getItems(raised.sessionId!)).filter((item) =>
+      /^<wake reason="approval".* status="declined"/.test(item.text ?? ""),
+    );
+    return { result, wakes };
+  };
+  const top = await decline({});
+  assert.deepEqual([top.result.refusalKind, top.wakes.length], ["approval_denied", 0], "your own is not woken");
+  const kid = await decline(child);
+  assert.equal(kid.result.status, "ok", "the subagent takes the decline as a turn, so it can carry on or report");
+  assert.match(kid.wakes[0]?.text ?? "", /did not run: example_send/);
+  const there = await decline(typed);
+  assert.deepEqual(
+    [there.result.refusalKind, there.wakes.length],
+    ["approval_denied", 1],
+    "a person typing in the subagent's own chat is not answered with a turn",
+  );
 });
 
 test("a withdrawn approval card can no longer be approved", async () => {
@@ -848,22 +906,18 @@ test("allow once authorizes a single use of the rule, not the rest of the sessio
   assert.notEqual(again.pendingApprovals![0]!.requestId, pending.requestId, "a later run's card gets its own id");
 });
 
-test("approvals collected during an approval re-run are still surfaced (multi-step chains)", async () => {
+test("approvals collected on the turn an approval wakes are still surfaced (multi-step chains)", async () => {
   const { app } = freshApp();
-  const first = await app.turn(dm("!collect-approval cmd-a --danger"));
+  const ask = "!collect-approval cmd-a --danger";
+  const first = await app.turn(dm(ask));
   assert.equal(first.status, "ok");
   const pendingA = first.pendingApprovals![0]!;
 
-  const second = await app.turn(
-    dm("!collect-approval cmd-b --danger", {
-      approval: { requestId: pendingA.requestId, approved: true },
-    }),
-  );
+  const second = await app.turn(dm(ask, { approval: { requestId: pendingA.requestId, approved: true } }));
   assert.equal(second.status, "ok");
   const pendingB = second.pendingApprovals?.[0];
-  assert.ok(pendingB, "the approval collected during the re-run must not be silently discarded");
-  assert.equal(pendingB!.command, "cmd-b --danger");
-  assert.ok(pendingB!.requestId, "it carries a requestId so the chain can continue");
+  assert.ok(pendingB, "the approval collected on the woken turn must not be silently discarded");
+  assert.notEqual(pendingB!.requestId, pendingA.requestId, "it carries its own requestId so the chain can continue");
 });
 
 test("'allow once' authorizes exactly one execution — a sibling approval for the same command stays pending", async () => {
@@ -916,8 +970,9 @@ test("accepted approval decisions are durably recorded in the conversation", asy
     const { app, sessions, runs } = await withCommandRules(freshApp());
     const command = "git push --force origin main";
     const first = await app.turn(dm(`!run ${command}`));
-    const requestId = first.pendingApprovals![0]!.requestId;
+    const { requestId, approvalKey = command } = first.pendingApprovals![0]!;
     await app.turn(dm(`!run ${command}`, { approval: { requestId, approved } }));
+    const decidedBody = { command, ...(approved ? { scope: "once", approvalKey } : {}) };
     const decisions = (await sessions.getItems(first.sessionId!)).filter((item) => item.kind === "ElicitationResponse");
     assert.equal(decisions.length, 1);
     const replay = (await runs.list()).find((run) => run.request.approval?.requestId === requestId);
@@ -925,7 +980,7 @@ test("accepted approval decisions are durably recorded in the conversation", asy
     const { elicitId, approved: recorded, turnId, body } = decisions[0]!;
     assert.deepEqual(
       { elicitId, approved: recorded, turnId, body },
-      { elicitId: requestId, approved, turnId: replay.id, body: { command, ...(approved ? { scope: "once" } : {}) } },
+      { elicitId: requestId, approved, turnId: replay.id, body: decidedBody },
     );
     const live = await app.getRun(replay.id);
     const liveDecisions = live?.activity?.flatMap((entry) =>
@@ -935,7 +990,7 @@ test("accepted approval decisions are durably recorded in the conversation", asy
     const shown = liveDecisions![0]!;
     assert.deepEqual(
       { elicitId: shown.elicitId, approved: shown.approved, turnId: shown.turnId, body: shown.body },
-      { elicitId: requestId, approved, turnId: replay.id, body: { command, ...(approved ? { scope: "once" } : {}) } },
+      { elicitId: requestId, approved, turnId: replay.id, body: decidedBody },
     );
   }
 });

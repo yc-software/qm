@@ -1,5 +1,6 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { ProviderTurnError, TRANSIENT_ERROR_CODES, type ProviderErrorCode } from "../core/turn-error.ts";
+import type { ProviderErrorInfo } from "./provider-capture.ts";
 
 const AUTH_TYPES = new Set(["authentication_error", "permission_error", "invalid_api_key"]);
 const TRANSIENT_TYPES = new Set(["overloaded_error", "api_error", "timeout_error"]);
@@ -14,6 +15,24 @@ const INVALID_REQUEST_ACCOUNT_MESSAGES = [
   "you have reached your specified workspace api usage limits",
 ];
 const RETRYABLE_CODES = new Set<ProviderErrorCode>([...TRANSIENT_ERROR_CODES, "unknown"]);
+const DELIBERATE_STOP_REASONS = new Set([
+  ...REFUSAL_STOP_REASONS,
+  "sensitive",
+  "incomplete.content_filter",
+  "guardrail_intervened",
+  "content_filtered",
+  "SAFETY",
+  "RECITATION",
+  "BLOCKLIST",
+  "PROHIBITED_CONTENT",
+  "SPII",
+  "IMAGE_SAFETY",
+  "IMAGE_PROHIBITED_CONTENT",
+  "IMAGE_RECITATION",
+  "ESCALATION",
+  "PUP_LIMITED_DISABLED",
+  "MODEL_ARMOR",
+]);
 
 export interface ContextUsage {
   contextWindow?: number | undefined;
@@ -27,7 +46,7 @@ function nearWindow(usage: ContextUsage | undefined): boolean {
   return !!contextWindow && !!lastInputTokens && lastInputTokens >= contextWindow * NEAR_WINDOW_RATIO;
 }
 
-type ProviderFailure = Pick<AssistantMessage, "providerError" | "rawStopReason" | "errorMessage">;
+type ProviderFailure = Pick<AssistantMessage, "rawStopReason" | "errorMessage"> & { providerError?: ProviderErrorInfo };
 
 function isInvalidRequestAccountError(
   status: number | undefined,
@@ -97,6 +116,7 @@ export function providerTurnError(reported: ProviderFailure, usage?: ContextUsag
     ? `Model provider API error${type ? ` (${type})` : ""}: ${bodyMessage}`
     : raw || "The agent stopped with an error";
   const retryable =
-    RETRYABLE_CODES.has(code) && !(code === "unknown" && (status !== undefined || failed.rawStopReason));
+    RETRYABLE_CODES.has(code) &&
+    !(code === "unknown" && (status !== undefined || DELIBERATE_STOP_REASONS.has(failed.rawStopReason ?? "")));
   return new ProviderTurnError(message, { code, retryable, status, raw });
 }

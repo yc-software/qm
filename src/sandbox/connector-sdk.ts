@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { shq } from "../util/shell.ts";
+import { swallowAs } from "../util/errors.ts";
 import type { LayerToolInstaller, LayerToolInstallIo } from "./layer-tool-install.ts";
 
 export interface ConnectorSdkBundle {
@@ -70,7 +71,7 @@ export async function installConnectorSdk(
         `rm -f ${shq(stage)}/sdk.cjs ${shq(stage)}/LICENSES.txt ${shq(link)}; rmdir ${shq(stage)} 2>/dev/null || true`,
         60,
       )
-      .catch(() => {});
+      .catch(swallowAs("connector-sdk: clean up failed install", undefined));
     throw error;
   }
 }

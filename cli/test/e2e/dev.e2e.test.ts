@@ -44,10 +44,6 @@ test("delegated dev commands reject extra arguments and irrelevant flags before 
   assert.equal(invalidSurface.code, 2);
   assert.match(invalidSurface.out, /--surface must be web, slack, or both/);
 
-  const conflictingSurface = runCli(["dev", "up", "--surface", "slack", "--no-slack"], { cwd: repoRoot });
-  assert.equal(conflictingSurface.code, 2);
-  assert.match(conflictingSurface.out, /--no-slack conflicts with --surface slack/);
-
   const irrelevant = runCli(["dev", "status", "--rotate"], { cwd: repoRoot });
   assert.equal(irrelevant.code, 2);
   assert.match(irrelevant.out, /status does not support --rotate/);

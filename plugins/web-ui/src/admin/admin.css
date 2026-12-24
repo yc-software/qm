@@ -327,8 +327,6 @@
 }
 #app-view .badge.ok {
   color: var(--success);
-}
-#app-view .badge.ok {
   display: inline-flex;
   padding: 2px 8px;
   border-color: color-mix(in srgb, var(--success) 16%, transparent);
@@ -1131,9 +1129,6 @@
   border: 1px solid color-mix(in srgb, var(--warning) 42%, var(--border));
   background: color-mix(in srgb, var(--warning) 8%, var(--card));
 }
-#app-view #view-governance section.card {
-  position: relative;
-}
 #app-view #view-governance section.card.dirty {
   z-index: 1;
 }
@@ -1141,9 +1136,6 @@
   grid-template-columns: minmax(150px, 31%) minmax(0, 1fr);
   gap: 20px;
   align-items: start;
-}
-#app-view #view-governance .card > .foot {
-  border-top: 1px solid var(--border);
 }
 #app-view #view-governance .setting-row > .body label:not(.setting-toggle) {
   font-size: 11px;
@@ -1454,14 +1446,6 @@
 #app-view #view-governance .governance-content {
   border: 0;
 }
-#app-view #view-governance section.card,
-#app-view #view-governance section.card.setting-row {
-  margin: 0;
-  border: 0;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
-  border-radius: 0;
-  background: transparent;
-}
 #app-view #view-governance .card > .head,
 #app-view #view-governance .setting-row > .head {
   padding: 0;
@@ -1492,58 +1476,34 @@
   text-align: left;
 }
 #app-view .choice-stack {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 #app-view .posture-choice {
   display: flex;
   gap: 8px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--foreground) 9%, var(--background));
   border-radius: 8px;
   cursor: pointer;
 }
 #app-view .posture-choice:hover {
-  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
 }
 #app-view .posture-choice:focus-within {
   outline: 2px solid var(--muted-foreground);
   outline-offset: 1px;
 }
 #app-view .posture-choice:has(input:checked) {
-  border-color: transparent;
-  background: color-mix(in srgb, var(--foreground) 4%, transparent);
-}
-#app-view .posture-choice:has(input:checked):hover {
-  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  background: color-mix(in srgb, var(--foreground) 2%, transparent);
 }
 #app-view .posture-choice input {
   margin: 3px 0 0;
 }
 #app-view .posture-choice small {
   margin-top: 0;
-}
-#app-view #card-security-posture .choice-stack {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-#app-view #card-security-posture .posture-choice,
-#app-view #card-sharing-posture .posture-choice {
-  border-color: var(--border);
-}
-#app-view #card-security-posture .posture-choice:has(input:checked),
-#app-view #card-sharing-posture .posture-choice:has(input:checked) {
-  border-color: var(--muted-foreground);
-  background: transparent;
-}
-#app-view #card-security-posture .posture-choice:hover,
-#app-view #card-sharing-posture .posture-choice:hover {
-  background: color-mix(in srgb, var(--foreground) 2%, transparent);
-}
-@media (max-width: 1100px) {
-  #app-view #card-security-posture .choice-stack {
-    grid-template-columns: 1fr;
-  }
-  #app-view #card-security-posture .posture-choice > span {
-    flex-wrap: wrap;
-    column-gap: 8px;
-  }
 }
 #app-view #view-governance :is(.card, .parity-subsection) > .foot:has([data-save]),
 #app-view #view-governance :is(.card, .parity-subsection) > .foot:has(#governance-org-ambient-save) {
@@ -1556,11 +1516,6 @@
   flex: 0 0 auto;
   min-width: 76px;
   min-height: 32px;
-}
-@media (max-width: 600px) {
-  #app-view .choice-stack {
-    grid-template-columns: 1fr;
-  }
 }
 #app-view #view-governance label,
 #app-view #view-governance input,
@@ -1602,11 +1557,17 @@
 }
 #app-view #view-governance section.card,
 #app-view #view-governance section.card.setting-row {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(240px, 1fr) minmax(260px, 1fr);
   column-gap: 40px;
   row-gap: 0;
+  margin: 0;
   padding: 20px 0;
+  border: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  border-radius: 0;
+  background: transparent;
   align-items: start;
 }
 #app-view #view-governance .card > .head {
@@ -1676,28 +1637,6 @@
   #app-view #view-governance #sharing-posture-effective {
     text-align: left;
   }
-}
-#app-view #view-governance #card-security-posture .choice-stack,
-#app-view #view-governance #card-sharing-posture .choice-stack,
-#app-view #view-governance #card-governance-org-ambient .choice-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-#app-view #view-governance #card-security-posture .posture-choice,
-#app-view #view-governance #card-sharing-posture .posture-choice,
-#app-view #view-governance #card-governance-org-ambient .posture-choice {
-  border: 1px solid color-mix(in srgb, var(--foreground) 9%, var(--background));
-}
-#app-view #view-governance #card-security-posture .posture-choice:has(input:checked),
-#app-view #view-governance #card-sharing-posture .posture-choice:has(input:checked),
-#app-view #view-governance #card-governance-org-ambient .posture-choice:has(input:checked) {
-  background: color-mix(in srgb, var(--foreground) 2%, transparent);
-}
-#app-view #view-governance #card-security-posture .posture-choice:hover,
-#app-view #view-governance #card-sharing-posture .posture-choice:hover,
-#app-view #view-governance #card-governance-org-ambient .posture-choice:hover {
-  background: color-mix(in srgb, var(--foreground) 4%, transparent);
 }
 #app-view #view-governance #card-governance-org-ambient > .head {
   display: block;
@@ -1769,14 +1708,8 @@
   border: 1.5px solid color-mix(in srgb, var(--foreground) 38%, var(--background));
   cursor: pointer;
 }
-#app-view #view-governance input[type="radio"]::before {
-  background: var(--cta);
-}
 #app-view #view-governance input[type="radio"]:checked {
   border-color: var(--cta);
-}
-#app-view #view-governance input[type="radio"]:checked::before {
-  transform: scale(1);
 }
 #app-view #view-governance input[type="radio"]:focus-visible {
   outline: 2px solid var(--cta);
@@ -1901,25 +1834,17 @@
   }
 }
 #app-view #view-connectors {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--card);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 #app-view #view-connectors section.card {
   margin: 0;
-  border: 0;
-  border-bottom: 1px solid var(--secondary);
-  border-radius: 0;
-  background: transparent;
-}
-#app-view #view-connectors {
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
-#app-view #view-connectors section.card {
   padding: 24px 0;
+  border: 0;
   border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
 }
 #app-view #view-connectors section.card:last-child {
   border-bottom: 0;
@@ -2362,20 +2287,13 @@
 :where(#app-view) :is(.admin-main, dialog) textarea {
   min-height: 90px;
 }
-:where(#app-view) :is(.admin-main, dialog) input:disabled,
-:where(#app-view) :is(.admin-main, dialog) select:disabled,
-:where(#app-view) :is(.admin-main, dialog) textarea:disabled {
-  background: var(--secondary);
+:where(#app-view) :is(.admin-main, dialog) :is(input, select, textarea):disabled {
   cursor: not-allowed;
 }
-:where(#app-view) :is(.admin-main, dialog) input[aria-invalid="true"],
 :where(#app-view) :is(.admin-main, dialog) textarea[aria-invalid="true"] {
   border-color: var(--destructive);
 }
-:where(#app-view) :is(.admin-main, dialog) input:not([type="search"]):focus-visible,
-:where(#app-view) :is(.admin-main, dialog) select:focus-visible,
-:where(#app-view) :is(.admin-main, dialog) textarea:focus-visible,
-:where(#app-view) :is(.admin-main, dialog) button:focus-visible {
+:where(#app-view) :is(.admin-main, dialog) select:focus-visible {
   outline: 2px solid var(--cta);
   outline-offset: 2px;
 }
@@ -2427,25 +2345,9 @@
   text-align: left;
   border-bottom: 1px solid var(--border);
 }
-:where(#app-view) :is(.admin-main, dialog) td {
-  border-bottom: 1px solid var(--border);
-}
 :where(#app-view) :is(.admin-main, dialog) .empty {
   font-size: var(--control-font);
   text-align: left;
-}
-:where(#app-view) :is(.admin-main, dialog) .posture-choice {
-  align-items: flex-start;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--control-radius);
-}
-:where(#app-view) :is(.admin-main, dialog) .posture-choice:has(input:checked) {
-  border-color: var(--border);
-  background: color-mix(in srgb, var(--foreground) 2%, transparent);
-}
-:where(#app-view) :is(.admin-main, dialog) .posture-choice:hover {
-  background: var(--secondary);
 }
 :where(#app-view) :is(.admin-main, dialog) .posture-choice strong {
   display: block;
@@ -2859,6 +2761,7 @@
   border-radius: 14px;
   border: 1px solid var(--cd-hairline);
   flex-direction: column;
+  box-shadow: 0 24px 64px rgb(0 0 0 / 0.16);
 }
 #app-view dialog.custom-provider-dialog.cd[open] {
   display: flex;
@@ -3129,11 +3032,6 @@
 }
 #app-view[data-subview="credentials"] #view-governance #card-service-credentials > .foot > :not(:empty) {
   margin-top: 16px;
-}
-/* The editor's shadow and scrim always darken, never lighten: --foreground is near-white in dark
-   theme and would glow and wash the page out. */
-#app-view dialog.custom-provider-dialog.cd {
-  box-shadow: 0 24px 64px rgb(0 0 0 / 0.16);
 }
 html.dark #app-view dialog.custom-provider-dialog.cd {
   box-shadow: none;

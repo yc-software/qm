@@ -10,13 +10,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "../src/api/server.ts";
 import type { App } from "../src/api/app.ts";
-import { mintDeployGitAccess } from "../src/deploy/access-token.ts";
 import { createDeployStore, type PublishedApp } from "../src/deploy/deploy-store.ts";
 import type { DeployGitArchive } from "../src/deploy/deploy-git-store.ts";
 import { scopeId } from "../src/types.ts";
 import { testMap, testDeployBackings, testDatabaseUrl } from "./support/test-database.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testCore } from "./support/build-app.ts";
+import { deployGitUrl } from "./support/deploy-service.ts";
 
 const execFileP = promisify(execFile);
 const SECRET = "deploy-git-remote-secret".repeat(3);
@@ -63,21 +63,13 @@ async function fixture(): Promise<{
   return { base, deployment: publishedApp, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
-async function authedGitUrl(base: string, appId: string, permission: "read" | "write" = "read"): Promise<string> {
-  const token = await mintDeployGitAccess(SECRET, { deploymentId: appId, permission, exp: Date.now() + 60_000 });
-  const url = new URL(`/v1/apps/${encodeURIComponent(appId)}/git`, base);
-  url.username = "app";
-  url.password = token;
-  return url.toString();
-}
-
 test("app git remote serves the current ref to a real git client", async () => {
   const f = await fixture();
   try {
     const v = f.deployment.versions[0]!;
     const { stdout } = await execFileP("git", [
       "ls-remote",
-      await authedGitUrl(f.base, f.deployment.id),
+      await deployGitUrl(SECRET, f.base, f.deployment.id, "read"),
       "refs/heads/current",
     ]);
     assert.equal(stdout.trim(), `${v.commit}\trefs/heads/current`);
