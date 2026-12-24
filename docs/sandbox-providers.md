@@ -188,6 +188,17 @@ Such a provider leaves `credentialPaths` out of `createExecSandboxBase`, so core
 
 The flag belongs to a computer from the moment it is created and does not change afterwards. A provider that starts setting it later leaves its earlier computers as they were, shared and with no creator for `ctx.creatorOf` to return, so set it before the provider's first computer is made.
 
+## Computers for members only
+
+A provider sets `profile.internalOnly` when its machines must take commands only from the organization's own members, for example machines that reach internal systems on a service identity. Core stores the flag on each sandbox record when the computer is created, and then:
+
+- Refuses it to a turn whose sender is not a member acting as themselves, whether the turn names it to run a command, read or write a file, or attach its files to a message. A turn from a member in the same conversation can still use it.
+- Never makes it a scope's default computer, a background job's computer, or a swarm's board or worker, so every command names it with `sandbox_id`. A deployment's provider can never be `SANDBOX_BACKEND`, so it is never the default backend either.
+
+A member acting as themselves is a turn whose sender the identity service classifies `internal` and that is not bot work: people in the organization's directory and external members an admin invited, while their invitation lasts, including in turns their API tokens, crons and subagents run for them. The same rule decides a turn's `actAsActor`. Everyone else is refused: guests and other workspaces' members in a channel shared with another organization, deactivated or offboarded people, people whose invitation expired or was revoked, and bot work such as another bot's Slack message.
+
+As with `actsAsCreator`, the flag belongs to a computer from the moment it is created.
+
 ## How a provider reaches core
 
 Core loads the providers it finds in `sandbox-providers/` beside its own source, which is `/app/sandbox-providers/` in the core image. There is no setting: the directory is the switch, and each provider decides from its own environment whether it is offered. Give a provider its settings with `env.core` and its secrets with `secretEnv.core` in `qm.config.jsonc`.

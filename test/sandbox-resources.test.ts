@@ -1387,6 +1387,23 @@ test("the recorded load sample takes mem and disk totals from the created size, 
   assert.equal((await sized.resources.load(resized.resourceId!))?.memTotalMb, 8192);
 });
 
+test("a computer for members only refuses a guest's turn and is never a default", async () => {
+  const { resources } = fixture((backend) => (backend.profile.internalOnly = true));
+  const scope = "channel:team";
+  const box = await resources.create("alice", scope, "local");
+  assert.equal(box.internalOnly, true);
+  const placed = /never a default, background-job or swarm computer/;
+  await assert.rejects(resources.setDefault("alice", scope, box.id), placed);
+  await assert.rejects(resources.create("alice", scope, "local", "job", undefined, true), placed);
+  const at = { deps: { sandboxResources: resources }, scopeId: scope, resolution: { writableScopeId: scope } };
+  const turn = (type: "internal" | "guest", botActor = false) =>
+    createTurnSandboxAccess({ ...at, actor: { id: "alice", type }, botActor } as never);
+  assert.equal((await turn("internal").accessResource(box.id)).resource.id, box.id);
+  for (const sender of [turn("guest"), turn("internal", true)])
+    await assert.rejects(sender.accessResource(box.id), /this turn's sender is not one/);
+  assert.deepEqual(await turn("guest").usableResources([await resources.get(box.id)]), []);
+});
+
 test("a computer that acts as its creator is made and used only by them, privately, and is never a default", async () => {
   let local!: Sandbox;
   const { resources } = fixture((backend) => {
