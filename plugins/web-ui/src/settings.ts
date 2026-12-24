@@ -24,7 +24,7 @@ import { modKey } from "./composer-input";
 import { notificationsSettingsRow, onNotificationStateChange } from "./notifications";
 import { ADMIN_SECTIONS, OWNER_VIEWS, VIEW_TITLE, adminMounter, settingsRoute } from "./admin/sections";
 import { sessionsState, setGroupByActivity, setWebOnly } from "./sessions";
-import { errMessage, swallowAs } from "../../chassis/src/errors";
+import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
 import { importTheme, themeTokens, type Palette } from "./theme-import";
 import { answerEmbedder, hasEmbedder, tellEmbedder } from "./embedder";
 import {
@@ -47,12 +47,12 @@ const THEME_OPTIONS: Array<{ value: ThemeChoice; label: string; glyph: IconNode 
 let settingsHost: HTMLElement | null = null;
 let themeImportError: string | null = null;
 
-function storeCustomTheme(palette: Palette | null): void {
+function storeThemeKey(key: string, value: string | null): void {
   try {
-    if (palette) localStorage.setItem(CUSTOM_THEME_KEY, JSON.stringify(palette));
-    else localStorage.removeItem(CUSTOM_THEME_KEY);
-  } catch {
-    void 0;
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch (e) {
+    swallow(`web-ui: save ${key}`, e);
   }
 }
 
@@ -76,24 +76,19 @@ export function applyTheme(): void {
 
 function setTheme(choice: ThemeChoice): void {
   themeImportError = null;
-  try {
-    if (choice === "system") localStorage.removeItem(THEME_KEY);
-    else localStorage.setItem(THEME_KEY, choice);
-  } catch {
-    void 0;
-  }
+  storeThemeKey(THEME_KEY, choice === "system" ? null : choice);
   applyTheme();
   drawSettings();
 }
 
 function installCustomTheme(palette: Palette): void {
-  storeCustomTheme(palette);
+  storeThemeKey(CUSTOM_THEME_KEY, JSON.stringify(palette));
   setTheme("custom");
 }
 
 function removeCustomTheme(): void {
   const wasActive = storedTheme() === "custom";
-  storeCustomTheme(null);
+  storeThemeKey(CUSTOM_THEME_KEY, null);
   setTheme(wasActive ? "system" : storedTheme());
 }
 
@@ -225,22 +220,6 @@ function setOpenNewChat(value: boolean): void {
   );
 }
 
-const OPEN_OPTIONS = [
-  { value: false, label: "Last session" },
-  { value: true, label: "New chat" },
-];
-
-function openBehaviorRow(): TemplateResult {
-  return html`
-    <div class="settings-row">
-      <div class="settings-row-copy">
-        <div class="settings-row-title">When QM opens</div>
-        <div class="settings-row-note">Reopen the conversations you had open last time, or start on a new chat.</div>
-      </div>
-      ${settingsChoice("When QM opens", OPEN_OPTIONS, openNewChat, setOpenNewChat)}
-    </div>
-  `;
-}
 function choiceRow(
   title: string,
   note: string,
@@ -260,6 +239,19 @@ function choiceRow(
       })}
     </div>
   `;
+}
+
+function openBehaviorRow(): TemplateResult {
+  return choiceRow(
+    "When QM opens",
+    "Reopen the conversations you had open last time, or start on a new chat.",
+    [
+      { value: false, label: "Last session" },
+      { value: true, label: "New chat" },
+    ],
+    openNewChat,
+    setOpenNewChat,
+  );
 }
 
 function pinPromptRow(): TemplateResult {
