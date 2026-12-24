@@ -64,10 +64,13 @@ function rowToItem(r: Record<string, unknown>): Item {
 }
 
 const ITEM_FIELDS = `i.session_id, i.seq, ${ITEM_COLUMNS.map(([column, key]) => `${column === "blob_sha" ? "encode(i.blob_sha, 'hex')" : `i.${column}`} AS "${key}"`).join(",")}, ${msOf("i.created_at")} AS created_at`;
-const CHAT_FIELDS = `i.session_id, i.seq, i.kind, i.turn_id AS "turnId", i.call_id AS "callId", i.author, i.hidden, i.variant,
-  i.is_error AS "isError", ${msOf("i.created_at")} AS created_at,
-  CASE WHEN i.kind <> 'ToolResult' THEN i.text END AS text,
-  CASE WHEN i.kind = 'ToolResult' THEN jsonb_build_object('ok', i.body->'ok', 'files', i.body->'files') ELSE i.body END AS body`;
+const CHAT_FIELDS = `${ITEM_FIELDS}, CASE WHEN i.kind = 'ToolCall' THEN (
+  SELECT jsonb_build_object('session_id', r.session_id, 'seq', r.seq, 'kind', r.kind, 'turnId', r.turn_id,
+    'created_at', ${msOf("r.created_at")}, 'callId', r.call_id, 'isError', r.is_error,
+    'body', jsonb_build_object('ok', r.body->'ok', 'files', r.body->'files'))
+  FROM items r WHERE r.tenant_id = i.tenant_id AND r.session_id = i.session_id AND r.kind = 'ToolResult'
+    AND md5(r.call_id) = md5(i.call_id) AND r.call_id = i.call_id
+  ) END AS post_receipt`;
 const ITEM_FROM = "items i";
 const RETAINED_FROM = `coalesce((SELECT c.through_seq + 1 FROM items c
   WHERE c.tenant_id = ${TENANT} AND c.session_id = $1 AND c.kind = 'ContextCompaction'
@@ -159,7 +162,7 @@ export function createSessionItems(deps: {
     }
     if (opts?.messagesOnly === "user") sql += ` AND i.kind IN ${USER_KINDS} AND i.variant IS NULL`;
     else if (opts?.messagesOnly === "chat")
-      sql += ` AND (i.kind IN ${USER_KINDS} OR i.kind IN ('AgentMessage','ToolResult') OR (i.kind='ToolCall' AND i.body->>'action'='post') OR (${clearMarker("i")}))`;
+      sql += ` AND (i.kind IN ${USER_KINDS} OR i.kind='AgentMessage' OR (i.kind='ToolCall' AND i.body->>'action'='post') OR (${clearMarker("i")}))`;
     else if (opts?.messagesOnly)
       sql += " AND i.kind IN ('UserMessage', 'SteeringMessage', 'AgentMessage') AND i.variant IS NULL";
     if (opts?.transcript) sql += ` AND ${transcriptItemPredicate("i")}`;
@@ -176,7 +179,14 @@ export function createSessionItems(deps: {
       params.push(opts.limit);
       sql += ` LIMIT $${params.length}`;
     }
-    const items = (await q(sql, params, opts?.signal ? { signal: opts.signal } : undefined)).map(rowToItem).reverse();
+    const items = (await q(sql, params, opts?.signal ? { signal: opts.signal } : undefined))
+      .map((row) => {
+        const item = rowToItem(row);
+        return row.post_receipt
+          ? { ...item, postReceipt: rowToItem(row.post_receipt as Record<string, unknown>) }
+          : item;
+      })
+      .reverse();
     if (opts?.messagesOnly === "chat")
       return items.slice(items.findLastIndex((i) => i.kind === "ContextCompaction") + 1);
     const delivered =

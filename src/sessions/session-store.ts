@@ -287,7 +287,7 @@ export function userMessagePreview(text: string, maxLen = 160): string {
 export const ENTRY_STRING_BUDGET = 2_000;
 export const ENTRY_CHAR_BUDGET = 16_000;
 
-export type TranscriptItem = Item & { truncated?: true; replacesSeq?: number };
+export type TranscriptItem = Item & { truncated?: true; replacesSeq?: number; postReceipt?: Item };
 
 const MESSAGE_MODEL_CONTEXT: ReadonlySet<string> = new Set([
   "environment",
@@ -513,7 +513,7 @@ export interface SessionStore {
   appendMany(writer: SessionWriter, items: readonly NewItem[]): Promise<Item[]>;
   appendEdit(writer: SessionWriter, edit: NewItem<"Retraction">, replaces: number): Promise<Item | null>;
   appendCopies(writer: SessionWriter, items: readonly Item[]): Promise<Item[]>;
-  getItems(sessionId: string, opts?: GetItemsOptions): Promise<Item[]>;
+  getItems(sessionId: string, opts?: GetItemsOptions): Promise<TranscriptItem[]>;
   turnRoomSources(tenant: Tenant, sessionId: string, turnId: string): Promise<ScopeId[]>;
   appendDelivery(writer: SessionWriter, item: NewItem): Promise<boolean>;
   countItemsBefore(sessionId: string, beforeSeq: number, principalId?: string): Promise<number>;

@@ -1,4 +1,5 @@
 import { isAgentReply, isHidden, isOverheard, isUserItem, type Item } from "./items.ts";
+import type { TranscriptItem } from "./session-store.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 
 export interface SharedAttachment {
@@ -61,7 +62,30 @@ export function visibleMessages(items: Item[], deliveredAttachments?: ReadonlyMa
   return projectMessages(items, deliveredAttachments).messages;
 }
 
-export function projectMessages(items: Item[], deliveredAttachments: ReadonlyMap<number, string[]> = new Map()) {
+export function backwardMessages(before: number) {
+  let pending: Item | undefined;
+  return (page: TranscriptItem[], done: boolean) => {
+    const items: Item[] = [...page];
+    for (const { postReceipt } of page) if (postReceipt && postReceipt.seq < before) items.push(postReceipt);
+    if (pending) items.push(pending);
+    const projection = projectMessages(
+      items.sort((a, b) => a.seq - b.seq),
+      undefined,
+      !done,
+    );
+    before = projection.firstBoundary?.seq ?? before;
+    pending = projection.pending;
+    return projection.messages;
+  };
+}
+
+function projectMessages(
+  items: Item[],
+  deliveredAttachments: ReadonlyMap<number, string[]> = new Map(),
+  deferFirst = false,
+) {
+  let firstBoundary: Item | undefined;
+  let pending: Item | undefined;
   const messages: ProjectedMessage[] = [];
   const posts = new Map<string, Item>();
   let posted = false;
@@ -87,6 +111,7 @@ export function projectMessages(items: Item[], deliveredAttachments: ReadonlyMap
   for (const item of items) {
     const body = item.body;
     if (isUserItem(item)) {
+      firstBoundary ??= item;
       posted = false;
       posts.clear();
       if (isHidden(item) || isOverheard(item)) continue;
@@ -104,7 +129,16 @@ export function projectMessages(items: Item[], deliveredAttachments: ReadonlyMap
         posted = true;
       }
     } else if (isAgentReply(item)) {
-      emit("assistant", posted ? "" : assistantText(item), deliveredAttachments.get(item.seq) ?? [], item, item.turnId);
+      if (deferFirst && !firstBoundary && !posted) pending = item;
+      else
+        emit(
+          "assistant",
+          posted ? "" : assistantText(item),
+          deliveredAttachments.get(item.seq) ?? [],
+          item,
+          item.turnId,
+        );
+      firstBoundary ??= item;
       posted = false;
       posts.clear();
     } else if (item.kind === "AgentMessage" && item.variant === "files_delivered") {
@@ -115,5 +149,5 @@ export function projectMessages(items: Item[], deliveredAttachments: ReadonlyMap
       else emit("assistant", "", ids, item);
     }
   }
-  return { messages, posted };
+  return { messages, firstBoundary, pending };
 }

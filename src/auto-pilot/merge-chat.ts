@@ -4,8 +4,8 @@ import { MAX_LLM_REQUEST_BYTES } from "../core/attachments.ts";
 import { samePerson } from "../directory/person.ts";
 import type { ChatInput, RunSignalStore } from "../runs/run-signal-store.ts";
 import type { Run } from "../runs/run-store.ts";
-import { isAgentReply, isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
-import { assistantText, projectMessages, visibleMessages } from "../sessions/session-share.ts";
+import { isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
+import { assistantText, backwardMessages, visibleMessages } from "../sessions/session-share.ts";
 import { PARENT_INTERRUPT, USER_STOP, USER_STOP_ALL } from "../sessions/session-syscalls.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -82,8 +82,7 @@ export async function chatBefore(
   let recent = true;
   let priorBytes = MAX_LLM_REQUEST_BYTES;
   let remaining = budget;
-  const receipts = new Map<string, Item>();
-  let pending: Item | undefined;
+  const project = backwardMessages(reply.seq);
   const window = { deadline, signal };
   for (let beforeSeq = reply.seq; ;) {
     const page = await readHistory(window, () =>
@@ -113,31 +112,7 @@ export async function chatBefore(
       }
     }
     const done = page.length < CHAT_PAGE;
-    const part: Item[] = [];
-    for (let i = page.length - 1; i > boundary; i--) {
-      const item = page[i]!;
-      if (item.kind === "ToolResult") {
-        if (receipts.has(item.callId)) return { why: "the status has conflicting delivery receipts" } as const;
-        receipts.set(item.callId, item);
-        continue;
-      }
-      if (isUserItem(item) || isAgentReply(item)) receipts.clear();
-      if (item.kind === "ToolCall") {
-        const receipt = receipts.get(item.callId);
-        if (receipt) part.push(receipt);
-        receipts.delete(item.callId);
-      }
-      part.push(item);
-    }
-    if (pending) part.push(pending);
-    part.sort((a, b) => a.seq - b.seq);
-    const reset = part.findIndex((item) => isUserItem(item) || isAgentReply(item));
-    const head = part[reset];
-    pending =
-      !pastSpeaker && !done && head && isAgentReply(head) && !projectMessages(part.slice(0, reset)).posted
-        ? head
-        : undefined;
-    const shown = visibleMessages(pending ? part.slice(reset + 1) : part);
+    const shown = project(page.slice(boundary + 1), done || pastSpeaker);
     for (let i = shown.length - 1; i >= 0; i--) {
       const message = shown[i]!;
       const { role, text, sourceSeq } = message;
@@ -214,7 +189,7 @@ function projectEvidence(
         const items = await readHistory(window, () =>
           sessions.getItems(sessionId, {
             seqs: batch.map((m) => m.sourceSeq),
-            sinceClear: true,
+            sinceClear: i + batch.length === missing.length,
             signal: window.signal,
           }),
         );

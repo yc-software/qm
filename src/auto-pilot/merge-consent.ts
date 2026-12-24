@@ -111,16 +111,19 @@ export async function chatMergeConsent(
   const ref = pullRef(target).toLowerCase();
   const binding = evidence.target(ref);
   if (typeof binding === "string") return refuse(binding);
-  if (!binding) return askAgain("no verified status for this person, conversation and PR", source);
-  const { proposal, status, unique, required } = binding;
-  if (deps.questionOnly && proposal && run.id !== replied.id)
+  const missing = "no verified status for this person, conversation and PR";
+  if (!binding && !deps.questionOnly) return refuse(missing);
+  if (!binding && !evidence.ranges.size) return askAgain(missing, source);
+  if (deps.questionOnly && binding?.proposal && run.id !== replied.id)
     return refuse("a continuation cannot prepare another question for this reply");
   const decision = await intent.resolve().catch(failed("merge intent"));
   if ("refusal" in decision) return decision;
   if ("hold" in decision) return refuse(decision.hold);
-  if ("ask" in decision && !proposal) return askAgain(decision.ask, source, required);
   const requested = "requested" in decision ? decision.requested : undefined;
   if (requested && !requested.has(ref)) return refuse(`${pullRef(target)} is not among the requested PRs`);
+  if (!binding) return requested ? askAgain(missing, source) : refuse(missing);
+  const { proposal, status, unique, required } = binding;
+  if ("ask" in decision && !proposal) return askAgain(decision.ask, source, required);
   const allowAnswer = requested?.size === 1 && unique;
   const request =
     allowAnswer || !requested

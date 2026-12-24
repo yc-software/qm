@@ -4591,6 +4591,8 @@ CREATE INDEX items_by_target_seq ON public.items USING btree (tenant_id, session
 
 CREATE INDEX items_by_turn ON public.items USING btree (tenant_id, turn_id, seq) WHERE (turn_id IS NOT NULL);
 
+CREATE INDEX items_call_lookup ON public.items USING btree (tenant_id, session_id, md5(call_id)) WHERE (call_id IS NOT NULL);
+
 CREATE INDEX items_human_prompt ON public.items USING btree (tenant_id, session_id, seq DESC) WHERE ((kind = ANY (ARRAY['UserMessage'::public.item_kind, 'SteeringMessage'::public.item_kind])) AND (hidden IS DISTINCT FROM true) AND (NOT (body @> '{"overheard": true}'::jsonb)) AND (((body ->> 'speakerId'::text) IS NOT NULL) OR (body @> '{"slackReplyReceipt": true}'::jsonb) OR ((kind = 'SteeringMessage'::public.item_kind) AND (author IS NOT NULL))));
 
 CREATE INDEX items_mentions ON public.items USING btree (tenant_id, session_id, created_at) WHERE (body ? 'mentions'::text);
@@ -6131,3 +6133,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0068-s
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0069-backfill-session-counts', 'c3f7a184315d39ffe29a8a7913685735cd66815739052c4c2a93666aca2d0329');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0070-watchers', 'baecb0993efbdd7cf83442e6cf92862b82180bf26963a6e2bb14ffd28cad7e0b');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0071-participants-mixed-email', '085227f5074c31ac8d1497402d02f0996add9e0f81432015d633bbc3acf5f924');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0072-items-call-lookup', '6637e1d6d366fc68c242e6c7e0cb39fffa1e20cb2fb67c838665b674268c019b');

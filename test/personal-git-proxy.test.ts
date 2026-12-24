@@ -137,7 +137,6 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
       model: "test",
       answer: JSON.stringify({
         intent: "merge",
-        reference: requests.length > 1 ? "group" : (requests[0] ?? "unclear"),
         prior: "clear",
         grants: unrestricted(requests),
         ...decision,
@@ -412,7 +411,7 @@ test("unclear scope does not become a change disclosure on the next question", a
 test("a clarification can introduce another PR without losing the earlier list", async () => {
   const calls: string[] = [];
   const { sha, turn } = await consentFixture(async (prompt) => {
-    if (prompt.includes("<selection>")) return { reference: "o/r#7" };
+    if (prompt.includes("<selection>")) return chooseSeven;
     calls.push(prompt);
     return prompt.includes("github.com/o/r/pull/7") ? chooseSeven : { intent: "earlier" };
   });
@@ -780,8 +779,8 @@ test("a bare request after a list cannot pick one or every option, even if both 
       if (!prompt.includes("<selection>")) return suggestion;
       decisions++;
       assert.ok(prompt.includes("after 7 days"));
-      assert.equal(prompt.includes("o/r"), suggestion !== chooseBoth);
-      return { reference: "unclear" };
+      assert.ok(prompt.includes("o/r"));
+      return { requests: [] };
     });
     const thread = randomUUID(),
       prior = await turn(thread, "What's green?");
@@ -799,9 +798,25 @@ test("a bare request after a list cannot pick one or every option, even if both 
   }
 });
 
+test("a plural reference must identify the same set, not just the same count", async () => {
+  const run = await mergeExchange("Merge the first two", chooseBoth);
+  run.judge.selection = async () => ({ requests: ["o/r#7", "o/r#9"] });
+  for (const n of [7, 8]) assert.equal((await run.merge(n)).status, 403);
+  assert.deepEqual(run.writes, []);
+  await run.finish();
+});
+
+test("an unregistered alternative cannot solicit permission for the wrong PR", async () => {
+  const run = await mergeExchange("Merge 7", chooseSeven, [7]);
+  const wrong = await run.merge(8);
+  assert.equal((wrong.body as { error: string }).error, "auto_pilot_merge_held");
+  assert.equal((await run.merge(7)).status, 200);
+  await run.finish();
+});
+
 test("the selected identity must agree even when both readings pick exactly one PR", async () => {
   const run = await mergeExchange("Merge the second one after 7 days", chooseSeven);
-  run.judge.selection = async () => ({ reference: "o/r#8" });
+  run.judge.selection = async () => chooseEight;
   for (const n of [7, 8]) assert.equal((await run.merge(n)).status, 403);
   assert.deepEqual(run.writes, []);
   await run.finish();
@@ -1534,6 +1549,36 @@ test("a long assistant exchange stops reading when delivered messages exceed the
   assert.equal(pages, 1);
 });
 
+test("chat pages skip unrelated results and respect reply boundaries between post and receipt", async () => {
+  const { sessions, sessionId } = await mergeSession();
+  const turnId = randomUUID();
+  await sessions.appendMany({ sessionId, turnId }, [
+    { kind: "ToolCall", callId: "late", body: { action: "post", text: "Not shown" } },
+    { kind: "AgentMessage", text: "Fallback", body: {} },
+    { kind: "ToolResult", callId: "late", body: { ok: true } },
+    ...Array.from({ length: 100 }, (_, i) => ({ kind: "ToolResult" as const, callId: `other${i}`, body: {} })),
+    ...Array.from({ length: 49 }, () => ({ kind: "AgentMessage" as const, text: "Update", body: {} })),
+  ]);
+  const reply = await sessions.append(
+    { sessionId, turnId: randomUUID() },
+    { kind: "UserMessage", text: "yes", body: { speakerId: "U1" } },
+  );
+  const pages: number[] = [];
+  const chat = await chatBefore(
+    {
+      getItems: async (id, opts) => {
+        const items = await sessions.getItems(id, opts);
+        pages.push(items.length);
+        return items;
+      },
+    },
+    { sessionId, reply },
+  );
+  assert.equal(chat.why, undefined);
+  assert.equal(chat.posts[0]?.text, "Fallback");
+  assert.deepEqual(pages, [50, 1]);
+});
+
 test("delivery receipts agree with the shared projection across pages", async () => {
   for (const [ok, isError, post = "Delivered", updates = 49, interleaved = false] of [
     [true, false, "  ", 48],
@@ -1882,7 +1927,6 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           return {
             answer: JSON.stringify({
               intent: "merge",
-              reference: "group",
               prior: "clear",
               grants: unrestricted(["acme/repo#1", "acme/repo#2", "acme/repo#3"]),
               consent: true,
@@ -1926,7 +1970,6 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
             consent,
             intent: consent ? "merge" : "decline",
             prior: "clear",
-            reference: identified[0],
             grants: unrestricted(identified),
             source: "answer",
             decisions: ["merge"],
