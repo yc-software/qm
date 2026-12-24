@@ -28,7 +28,7 @@ export async function reassessScope(
   if (fresh.consent !== true) return fresh;
   return fresh.source === original.source &&
     isDeepStrictEqual(requestedPulls(original.requests), requestedPulls(fresh.requests))
-    ? { ...original, age }
+    ? { ...original, age, expanded: original.expanded === true || fresh.expanded === true }
     : { consent: "ask", reason: "the requested PR set is no longer clear" };
 }
 
@@ -179,7 +179,8 @@ interface Evidence {
   dialogue: () => Promise<string>;
   fingerprint: string;
   complete: boolean;
-  choices: (expanded: boolean) => ReadonlySet<string>;
+  offered: ReadonlySet<string>;
+  choices: ReadonlySet<string>;
   context: (refs: ReadonlySet<string>, expanded?: boolean) => Promise<string>;
   ranges: ReadonlyMap<string, Revisions[string]>;
   proposals: readonly { at: number }[];
@@ -218,13 +219,13 @@ export function mergeIntent(
       const result = await scope(async () => {
         let dialogue = await evidence.dialogue();
         const first = await read(dialogue, evidence.complete);
-        const offered = evidence.choices(false);
-        const expanded = !evidence.complete && (!!first.more || !!first.requests?.some((ref) => !offered.has(ref)));
+        const expanded =
+          !evidence.complete && (!!first.more || !!first.requests?.some((ref) => !evidence.offered.has(ref)));
         if (expanded) dialogue = await evidence.context(new Set(), true);
         const selected = expanded ? await read(dialogue, true) : first;
         if ("requests" in selected && selected.requests) {
           const group = selected.requests.length > 1;
-          if ((expanded ? evidence.choices(true) : offered).size > 1 || group) {
+          if (evidence.choices.size > 1 || group) {
             const source = group ? original : exchange(dialogue);
             const check = await judge(group ? "group" : "one", `<selection>\n${source}\n</selection>`);
             if (check.reference !== (group ? "group" : selected.requests[0]))

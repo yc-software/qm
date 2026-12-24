@@ -17,6 +17,7 @@ import { hashId } from "../util/crypto.ts";
 import { MergeDecisionError } from "./merge-intent.ts";
 
 const CHAT_PAGE = 50;
+const tooLong = { why: "the selected evidence exceeds the policy model's history budget" } as const;
 const HISTORY_ROWS = 5_000;
 const readLimit = { why: "the conversation exceeds the history read limit" } as const;
 const spoke = (item: Item): boolean => isUserItem(item) && !isHidden(item) && !isOverheard(item);
@@ -47,7 +48,6 @@ export async function chatBefore(
   const links = new Map<number, Set<string>>();
   const archived = new Map<number, { digest: string; tokens: number }>();
   let recent = true;
-  const tooLong = { why: "the selected evidence exceeds the policy model's history budget" } as const;
   let priorBytes = MAX_LLM_REQUEST_BYTES;
   let remaining = budget,
     receiptEnd = reply.seq;
@@ -111,12 +111,24 @@ export async function chatBefore(
       if (remaining < 0) return tooLong;
       if (role === "user" && message.turnId) recent = false;
     }
-    pageSize = shown.length ? CHAT_PAGE : pageSize * 2;
+    pageSize *= 2;
     if (shown.length) blocks.push(shown);
     if (done || first === undefined) break;
     beforeSeq = first;
   }
-  const context = blocks.reverse().flat();
+  return projectEvidence(sessions, sessionId, reply, blocks.reverse().flat(), links, archived, budget, rowsLeft);
+}
+
+function projectEvidence(
+  sessions: Pick<SessionStore, "getItems">,
+  sessionId: string,
+  reply: Item,
+  context: ReturnType<typeof visibleMessages>,
+  links: Map<number, Set<string>>,
+  archived: Map<number, { digest: string; tokens: number }>,
+  budget: number,
+  rowsLeft: number,
+) {
   const questionRunId = context.findLast((message) => message.role === "assistant")?.turnId ?? reply.turnId!;
   let opening = 0;
   const dialogue = context.map((m, index) => {
@@ -127,10 +139,9 @@ export async function chatBefore(
     dialogue.map((m) => JSON.stringify([m.sourceSeq, m.turnId, m.role, archived.get(m.sourceSeq)?.digest ?? m.text])),
     64,
   );
-  const focus = async (latest: number, reports?: ReadonlySet<number>) => {
-    const messages = dialogue.filter(
-      (m) => m.opening >= latest || (reports && (m.role === "user" || reports.has(m.opening))),
-    );
+  const focus = async (latest: number, reports?: ReadonlySet<number>, subjects?: ReadonlySet<number>) => {
+    const selected = (opening: number) => opening >= latest || subjects?.has(opening) || reports?.has(opening);
+    const messages = dialogue.filter((m) => selected(m.opening) || (reports && m.role === "user"));
     const missing = messages.filter((m) => archived.has(m.sourceSeq) && !m.text);
     if (missing.length) {
       if (missing.reduce((n, m) => n + archived.get(m.sourceSeq)!.tokens, 0) > budget)
@@ -147,33 +158,27 @@ export async function chatBefore(
       }
     }
     const lines: string[] = [];
-    const priorPrefix = (m: (typeof messages)[number]) =>
-      m.role === "user" && m.opening < latest && !reports?.has(m.opening)
-        ? m.text.slice(0, m.text.lastIndexOf(" ") + 1)
-        : "";
-    for (let i = 0; i < messages.length;) {
-      const m = messages[i++]!;
-      const prefix = priorPrefix(m);
-      if (!prefix) {
-        lines.push(`${m.role === "assistant" ? "QM" : "Person"}: ${m.text}`);
-        continue;
-      }
-      const run = [m.text];
-      while (i < messages.length && priorPrefix(messages[i]!) === prefix) run.push(messages[i++]!.text);
-      const plain = `Person: ${run.join("\n\nPerson: ")}`;
-      if (run.length === 1) lines.push(plain);
+    const prior: string[] = [];
+    const flush = () => {
+      if (prior.length) lines.push(`Person: ${JSON.stringify(prior)}`);
+      prior.length = 0;
+    };
+    for (const m of messages) {
+      if (!selected(m.opening)) prior.push(m.text);
       else {
-        const endings = run.map((text) => text.slice(prefix.length));
-        const compact = `Person (each message = prefix + ending, in order): ${JSON.stringify({ prefix, endings })}`;
-        lines.push(compact.length < plain.length ? compact : plain);
+        flush();
+        lines.push(`${m.role === "assistant" ? "QM" : "Person"}: ${m.text}`);
       }
     }
+    flush();
     const text = lines.join("\n\n");
     if (countTokensUntilOverBudget(text, budget) > budget) throw new MergeDecisionError(tooLong.why);
     return text;
   };
   return {
+    why: undefined,
     links,
+    named: linkedPulls(reply.text ?? ""),
     fingerprint,
     focus,
     questionRunId,

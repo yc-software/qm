@@ -347,10 +347,19 @@ test("read-only reports never call a judge; only the selected review reaches the
   const reply = await turn(thread, "Merge 8");
   assert.equal((await reply.merge(7)).status, 403);
   assert.equal((await reply.merge(8)).status, 200);
-  assert.equal(prompts.length, 2);
+  assert.equal(prompts.length, 3);
   assert.deepEqual(writes, [[mergeUrl(8), { sha }]]);
-  assert.ok(prompts[1]!.includes("o/r#8") && !prompts[1]!.includes("o/r#7"));
+  assert.ok(prompts[1]!.includes("<selection>"));
+  assert.ok(prompts[2]!.includes("o/r#8") && !prompts[2]!.includes("o/r#7"));
   await reply.finish();
+  const last = await turn(thread, "Check seven");
+  await last.call({ method: "GET", url: mergeUrl(7), mergeStatusFor: sha });
+  await last.post("Ready: https://github.com/o/r/pull/7");
+  const explicit = await turn(thread, "Land https://github.com/o/r/pull/8");
+  assert.equal((await explicit.merge(8)).status, 200);
+  assert.equal(prompts.length, 6);
+  assert.ok(prompts.slice(3).every((p) => !p.includes("Other changes are pending.")));
+  await explicit.finish();
 });
 
 test("a refreshed report supersedes the earlier revision but keeps its disclosure and the person's limits", async () => {
@@ -1259,14 +1268,16 @@ test("reassess a shared instruction once per age and ask when the PR set changes
       age,
       async () => {
         calls++;
-        return { consent: true, source: "instruction", requests };
+        return { consent: true, source: "instruction", requests, expanded: age === 25 };
       },
       limits,
     );
   const original = ["example/app#1", "example/app#2"];
   assert.equal((await check(0, original)).consent, true);
   assert.equal((await check(25, ["EXAMPLE/app#2", original[0]!])).consent, true);
-  assert.equal((await check(25, original)).consent, true);
+  const refreshed = await check(25, original);
+  assert.equal(refreshed.consent, true);
+  assert.equal(refreshed.expanded, true);
   assert.equal((await check(26, [...original, "example/app#3"])).consent, "ask");
   assert.equal((await check(26, original)).consent, "ask");
   assert.equal(calls, 3);
@@ -1407,16 +1418,12 @@ test("repeated historical questions fit without dropping or reordering restricti
     messages.map((text) => ({ kind: "UserMessage" as const, text, body: { speakerId: "U1" } })),
   );
   const reply = items.at(-1)!;
-  const chat = await chatBefore(sessions, { sessionId, reply }, { budget: 350 });
+  const chat = await chatBefore(sessions, { sessionId, reply }, { budget: 550 });
   assert.equal(chat.why, undefined);
   assert.equal(await chat.focus(62), "Person: Check the badge");
   const policy = await chat.focus(62, new Set());
-  let cursor = -1;
-  for (const part of ["Never land docs", "Check the status", ...ids, "Hold all work", "Check the badge"]) {
-    const next = policy.indexOf(part, cursor + 1);
-    assert.ok(next > cursor);
-    cursor = next;
-  }
+  assert.ok(policy.includes(JSON.stringify(messages.slice(0, -2))));
+  assert.ok(policy.endsWith("Person: Check the badge"));
   await assert.rejects(chat.focus(0), /history budget/);
 });
 

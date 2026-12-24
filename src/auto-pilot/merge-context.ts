@@ -140,8 +140,8 @@ async function visibleEvidence(
   const proposals = rows.filter((row) => !subjects.has(row.key) && openings.get(row.key) === proposalAt);
   const ranges = new Map<string, { base: string; head: string }>();
   for (const [ref, b] of bindings) if (!b.conflict) ranges.set(ref, { base: b.range.from, head: b.range.sha });
-  const context = (refs: ReadonlySet<string>, expanded = false) => {
-    if (expanded) return chat.focus(0);
+  const named = new Set([...chat.named].filter((ref) => ranges.has(ref)));
+  const reportsFor = (refs: ReadonlySet<string>) => {
     const selected = new Set<number>();
     for (const row of rows) {
       const ref = pullRef(row).toLowerCase();
@@ -153,19 +153,22 @@ async function visibleEvidence(
       )
         selected.add(opening);
     }
-    return chat.focus(latest, selected);
+    return selected;
   };
+  const mentioned = reportsFor(named);
   const options = new Map(subjects);
   for (const proposal of proposals) options.set(proposal.key, pullRef(proposal).toLowerCase());
-  const choices = (expanded: boolean) =>
-    new Set([...options].filter(([key]) => expanded || openings.get(key)! >= latest).map(([, ref]) => ref));
+  const offered = new Set(named);
+  for (const [key, ref] of options) if (openings.get(key)! >= latest) offered.add(ref);
   return {
     proposals,
     ranges,
-    context,
-    dialogue: () => chat.focus(latest),
+    context: (refs: ReadonlySet<string>, expanded = false) =>
+      expanded ? chat.focus(0) : chat.focus(latest, reportsFor(refs), mentioned),
+    dialogue: () => chat.focus(latest, undefined, mentioned),
     complete: latest === 0,
-    choices,
+    offered,
+    choices: new Set(options.values()),
     fingerprint: chat.fingerprint,
     questionRunId: chat.questionRunId,
     target(ref: string) {
