@@ -1407,8 +1407,8 @@ test("a computer for members only refuses a guest's turn and is never a default"
       resolution: { writableScopeId: "channel:team", egress: undefined } as never,
       scopeId: "channel:team",
     });
-  const member = turn({ id: "bob", type: "internal" });
-  const guest = turn({ id: "partner@example.com", type: "guest" });
+  const member = turn({ id: "alice", type: "internal" });
+  const guest = turn({ id: "alice", type: "guest" });
   assert.equal((await member.accessResource(box.id)).resource.id, box.id);
   await assert.rejects(guest.accessResource(box.id), refused);
   assert.equal((await guest.accessResource(before.id)).resource.id, before.id);
