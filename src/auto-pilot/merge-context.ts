@@ -1,4 +1,3 @@
-import { marked } from "marked";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import type { Run } from "../runs/run-store.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -8,7 +7,6 @@ import { chatBefore } from "./merge-chat.ts";
 import { pullRef, sameRange, type ReviewedTarget } from "./merge-gate.ts";
 import { mergeIntent } from "./merge-intent.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
-import { isPullKey } from "./pull-watch.ts";
 import type { MergeReviewers } from "./service.ts";
 
 type Exchange = Extract<Awaited<ReturnType<typeof chatBefore>>, { posts: unknown }>;
@@ -56,7 +54,7 @@ export async function readExchange(
 ) {
   const budget = await ask.historyBudget();
   if (!budget) return { ok: false, why: "no verification history budget is available for the policy model" } as const;
-  const chat = await chatBefore(deps.sessions, message, { deadline });
+  const chat = await chatBefore(deps.sessions, message, { budget, deadline });
   if (chat.why) return { ok: false, why: chat.why } as const;
   const evidence = await visibleEvidence(tenant, deps, questions, chat, replied);
   if (typeof evidence === "string") return { ok: false, why: evidence } as const;
@@ -64,7 +62,7 @@ export async function readExchange(
     ok: true,
     chat,
     evidence,
-    intent: mergeIntent(tenant, questions, ask.policy, replied, { ...evidence, budget }),
+    intent: mergeIntent(tenant, questions, ask.policy, replied, evidence),
   } as const;
 }
 
@@ -95,10 +93,10 @@ async function visibleEvidence(
   const at = new Map<string, number>();
   const openings = new Map<string, number>();
   const subjects = new Map<string, string>();
-  for (const { text, turnId, createdAt, opening } of chat.posts) {
+  for (const { sourceSeq, turnId, createdAt, opening } of chat.posts) {
     if (!turnId || !(createdAt <= replied.createdAt)) continue;
     const origin = origins.get(turnId);
-    const links = linkedPulls(text);
+    const links = chat.links.get(sourceSeq)!;
     const start = openings.get(questionKey(origin ?? turnId)) ?? opening;
     for (const id of origin ? [turnId, origin] : [turnId]) {
       at.set(questionKey(id), createdAt);
@@ -143,7 +141,7 @@ async function visibleEvidence(
   const ranges = new Map<string, { base: string; head: string }>();
   for (const [ref, b] of bindings) if (!b.conflict) ranges.set(ref, { base: b.range.from, head: b.range.sha });
   const context = (refs: ReadonlySet<string>, expanded = false) => {
-    if (expanded) return chat.text;
+    if (expanded) return chat.focus(0);
     const selected = new Set<number>();
     for (const row of rows) {
       const ref = pullRef(row).toLowerCase();
@@ -172,9 +170,10 @@ async function visibleEvidence(
     proposals,
     ranges,
     context,
-    dialogue: chat.focus(latest, cited.size ? cited : undefined),
+    dialogue: () => chat.focus(latest, cited.size ? cited : undefined),
+    complete: latest === 0,
     alternatives: choices.size > 1,
-    transcript: chat.text,
+    fingerprint: chat.fingerprint,
     questionRunId: chat.questionRunId,
     target(ref: string) {
       const b = bindings.get(ref);
@@ -206,18 +205,4 @@ export async function requestEvidence(
     if (!sameRange(receipt, recorded)) return "the verified PR changed since the request";
   }
   return { recorded, save: async () => resumeAt !== undefined || questions.record(tenant, request) };
-}
-
-function linkedPulls(text: string) {
-  const links = new Set<string>();
-  marked.walkTokens(marked.lexer(text), (token) => {
-    if (token.type !== "link" || !token.text.trim()) return;
-    const url = URL.parse(token.href);
-    if (url?.origin !== "https://github.com") return;
-    const [, owner, repo, resource, number, extra] = url.pathname.toLowerCase().split("/");
-    if (resource !== "pull" || !number || extra !== undefined) return;
-    const ref = `${owner}/${repo}#${number}`;
-    if (isPullKey(`github.com/${ref}`)) links.add(ref);
-  });
-  return links;
 }

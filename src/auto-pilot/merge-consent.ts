@@ -182,7 +182,10 @@ export async function chatMergeConsent(
   let disclosure = required;
   if (!sameRange(recorded, target)) {
     if (!deps.changesAt) return refuse("cannot compare the reviewed revisions");
-    const chat = evidence.context(requested ?? new Set([ref]), "expanded" in decision && decision.expanded);
+    const chat = await evidence
+      .context(requested ?? new Set([ref]), "expanded" in decision && decision.expanded)
+      .catch(failed("revision context"));
+    if (typeof chat !== "string") return chat;
     const result = await compareRevisions(
       deps.changesAt,
       recorded,

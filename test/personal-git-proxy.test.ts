@@ -136,6 +136,10 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
           model: "test",
           answer: JSON.stringify({
             intent: "merge",
+            reference:
+              "requests" in decision && Array.isArray(decision.requests) && decision.requests.length > 1
+                ? "group"
+                : "one",
             grants: unrestricted("requests" in decision ? decision.requests : []),
             ...decision,
           }),
@@ -401,7 +405,7 @@ test("unclear scope does not become a change disclosure on the next question", a
 test("a clarification can introduce another PR without losing the earlier list", async () => {
   const calls: string[] = [];
   const { sha, turn } = await consentFixture(async (prompt) => {
-    if (prompt.includes("<selection>")) return { consent: true };
+    if (prompt.includes("<selection>")) return { reference: prompt.includes("<chat_before>") ? "one" : "group" };
     calls.push(prompt);
     return prompt.includes("github.com/o/r/pull/7") ? chooseSeven : { intent: "earlier" };
   });
@@ -513,7 +517,7 @@ async function mergeExchange(
   };
   const { built, scope, sha, turn, writes } = await consentFixture(async (prompt) => {
     if (prompt.includes("<limits>")) return judge.limits(prompt);
-    if (prompt.includes("<selection>")) return { consent: true };
+    if (prompt.includes("<selection>")) return { reference: prompt.includes("<chat_before>") ? "one" : "group" };
     prompts.push(prompt);
     return verdict;
   }, options.budget);
@@ -715,7 +719,7 @@ test("a bare request after a list cannot pick one or every option, even if both 
       decisions++;
       assert.ok(prompt.includes("after 7 days"));
       assert.equal(prompt.includes("o/r"), suggestion !== chooseBoth);
-      return { consent: false };
+      return { reference: "unclear" };
     });
     const thread = randomUUID(),
       prior = await turn(thread, "What's green?");
@@ -1261,7 +1265,7 @@ test("a visible proposal can precede the first human reply", async () => {
   const chat = await chatBefore(sessions, { sessionId, reply });
   assert.equal(chat.why, undefined);
   assert.equal(chat.questionRunId, turnId);
-  assert.equal(chat.text, "QM: Should I merge the fix?");
+  assert.equal(await chat.focus(0), "QM: Should I merge the fix?");
 });
 
 test("hidden traffic cannot exhaust a small budget for a short visible proposal", async () => {
@@ -1283,7 +1287,7 @@ test("hidden traffic cannot exhaust a small budget for a short visible proposal"
   );
   const result = await chatBefore(sessions, { sessionId, reply }, { budget: 1000 });
   assert.equal(result.why, undefined);
-  assert.equal(result.text, "QM: Merge o/r#7?");
+  assert.equal(await result.focus(0), "QM: Merge o/r#7?");
   const expired = await chatBefore(sessions, { sessionId, reply }, { deadline: Date.now() - 1 });
   assert.ok(expired.why?.includes("deadline"));
 });
@@ -1409,7 +1413,7 @@ test("a split merge question keeps the scope stated before a long tool run", asy
   const chat = await chatBefore(sessions, input, { budget: 100 });
   assert.equal(chat.why, undefined);
   assert.equal(
-    chat.text,
+    await chat.focus(0),
     "Person: status?\n\nQM: Only this revision.\n\nPerson: Understood.\n\nQM: Merge it?\n\nQM: The last check passed.",
   );
 });
@@ -1692,6 +1696,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           return {
             answer: JSON.stringify({
               intent: "merge",
+              reference: "group",
               grants: unrestricted(["acme/repo#1", "acme/repo#2", "acme/repo#3"]),
               consent: true,
               source: "instruction",

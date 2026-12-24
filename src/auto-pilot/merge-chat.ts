@@ -4,12 +4,17 @@ import { samePerson } from "../directory/person.ts";
 import type { ChatInput, RunSignalStore } from "../runs/run-signal-store.ts";
 import type { Run } from "../runs/run-store.ts";
 import { isAgentReply, isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
-import { visibleMessages } from "../sessions/session-share.ts";
+import { assistantText, visibleMessages } from "../sessions/session-share.ts";
 import { PARENT_INTERRUPT, USER_STOP, USER_STOP_ALL } from "../sessions/session-syscalls.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { countTokensUntilOverBudget } from "../util/tokens.ts";
 import { HISTORY_BUDGET_DEFAULT_TOKENS } from "../model/pi-models.ts";
+
+import { marked } from "marked";
+import { isPullKey } from "./pull-watch.ts";
+import { hashId } from "../util/crypto.ts";
+import { MergeDecisionError } from "./merge-intent.ts";
 
 const CHAT_PAGE = 50;
 function references(text: string) {
@@ -41,7 +46,10 @@ export async function chatBefore(
     spoke(item) &&
     (!samePerson(typedBy(item), speaker) || (item.author != null && !samePerson(item.author, speaker)));
   const blocks: ReturnType<typeof visibleMessages>[] = [];
-  const tooLong = { why: "the conversation exceeds the verification history budget" } as const;
+  const links = new Map<number, Set<string>>();
+  const archived = new Map<number, { digest: string; tokens: number }>();
+  let recent = true;
+  const tooLong = { why: "the selected evidence exceeds the policy model's history budget" } as const;
   let remaining = budget,
     receiptEnd = reply.seq;
   let pending: Item | undefined;
@@ -60,8 +68,6 @@ export async function chatBefore(
     const boundary = page.findLastIndex(otherSpeaker);
     const done = boundary >= 0 || page.length < pageSize;
     const part = page.slice(boundary + 1);
-    remaining -= part.length;
-    if (remaining < 0) return tooLong;
     const resultsFor = part.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : []));
     if (resultsFor.length) {
       const results = await sessions.getItems(sessionId, {
@@ -81,11 +87,20 @@ export async function chatBefore(
     if (head) receiptEnd = head.seq;
     pending = !done && head && isAgentReply(head) && !visibleMessages(part.slice(0, reset)).length ? head : undefined;
     const shown = visibleMessages(pending ? part.slice(reset + 1) : part);
-    for (const message of shown) {
-      remaining -= countTokensUntilOverBudget(message.text, remaining);
+    for (let i = shown.length - 1; i >= 0; i--) {
+      const message = shown[i]!;
+      const { role, text, sourceSeq } = message;
+      if (role === "assistant") links.set(sourceSeq, linkedPulls(text));
+      if (!recent && role === "assistant" && text) {
+        archived.set(sourceSeq, { digest: hashId([text], 64), tokens: countTokensUntilOverBudget(text, budget) });
+        message.text = "";
+        continue;
+      }
+      remaining -= countTokensUntilOverBudget(text, remaining);
       if (remaining < 0) return tooLong;
+      if (role === "user" && message.turnId) recent = false;
     }
-    pageSize = shown.length ? CHAT_PAGE : Math.min(remaining + 1, pageSize * 2);
+    pageSize = shown.length ? CHAT_PAGE : Math.min(budget, pageSize * 2);
     if (shown.length) blocks.push(shown);
     if (done || first === undefined) break;
     beforeSeq = first;
@@ -97,13 +112,35 @@ export async function chatBefore(
     if (m.role === "user" && m.turnId) opening = index;
     return { ...m, opening };
   });
-  const format = (messages: typeof dialogue) =>
-    messages.map((m) => `${m.role === "assistant" ? "QM" : "Person"}: ${m.text}`).join("\n\n");
-  const focus = (latest: number, reports?: ReadonlySet<number>) =>
-    format(dialogue.filter((m) => m.opening >= latest || (reports && (m.role === "user" || reports.has(m.opening)))));
+  const fingerprint = hashId(
+    dialogue.map((m) => JSON.stringify([m.sourceSeq, m.turnId, m.role, archived.get(m.sourceSeq)?.digest ?? m.text])),
+    64,
+  );
+  const focus = async (latest: number, reports?: ReadonlySet<number>) => {
+    const messages = dialogue.filter(
+      (m) => m.opening >= latest || (reports && (m.role === "user" || reports.has(m.opening))),
+    );
+    const missing = messages.filter((m) => archived.has(m.sourceSeq) && !m.text);
+    if (missing.length) {
+      if (missing.reduce((n, m) => n + archived.get(m.sourceSeq)!.tokens, 0) > budget)
+        throw new MergeDecisionError(tooLong.why);
+      const items = await sessions.getItems(sessionId, { seqs: missing.map((m) => m.sourceSeq), sinceClear: true });
+      const texts = new Map(items.map((m) => [m.seq, assistantText(m)]));
+      for (const message of missing) {
+        const text = texts.get(message.sourceSeq);
+        if (!text || hashId([text], 64) !== archived.get(message.sourceSeq)!.digest)
+          throw new MergeDecisionError("the selected report changed or disappeared");
+        message.text = text;
+      }
+    }
+    const text = messages.map((m) => `${m.role === "assistant" ? "QM" : "Person"}: ${m.text}`).join("\n\n");
+    if (countTokensUntilOverBudget(text, budget) > budget) throw new MergeDecisionError(tooLong.why);
+    return text;
+  };
   return {
     references: references(reply.text ?? ""),
-    text: format(dialogue),
+    links,
+    fingerprint,
     focus,
     questionRunId,
     posts: dialogue.filter((m) => m.role === "assistant"),
@@ -280,4 +317,18 @@ export async function followUps(
   replies.unshift({ id: original.turnId, text: original.text, at: replied.createdAt, confirmed: true, queue: null });
   const evidence = replies.map(({ at: _at, queue: _queue, ...message }) => message);
   return { evidence, inputs, lastUserItem: lastUserItem!, completed };
+}
+
+function linkedPulls(text: string) {
+  const links = new Set<string>();
+  marked.walkTokens(marked.lexer(text), (token) => {
+    if (token.type !== "link" || !token.text.trim()) return;
+    const url = URL.parse(token.href);
+    if (url?.origin !== "https://github.com") return;
+    const [, owner, repo, resource, number, extra] = url.pathname.toLowerCase().split("/");
+    if (resource !== "pull" || !number || extra !== undefined) return;
+    const ref = `${owner}/${repo}#${number}`;
+    if (isPullKey(`github.com/${ref}`)) links.add(ref);
+  });
+  return links;
 }
