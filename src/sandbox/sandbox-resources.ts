@@ -141,7 +141,10 @@ export const ACTS_AS_CREATOR_REFUSAL =
   "this kind of computer acts as the person who created it, so only they can make or use it, in their own private conversation with QM, and it is never a default computer";
 
 export const INTERNAL_ONLY_REFUSAL =
-  "this computer takes commands only from the organization's own members, so a guest's turn cannot use it; name it with sandbox_id, as it is never a default computer or a swarm's board";
+  "this computer takes commands only from the organization's own members, and this turn's sender is not one; a member must run this, or use another computer";
+
+export const INTERNAL_ONLY_PLACEMENT_REFUSAL =
+  "this computer takes commands only from the organization's own members, so it is never a default, background-job or swarm computer; name it with sandbox_id";
 
 const actsAsAnother = (record: SandboxResource, actorId: string): boolean =>
   record.actsAsCreator === true && !samePerson(record.createdBy, actorId);
@@ -497,6 +500,7 @@ export function createSandboxResources(opts: {
       const internalOnly = sandbox.profile.internalOnly === true;
       if (actsAsCreator && (!attestableAudience(actorId, scopeId) || jobOnly || swarmId))
         throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
+      if (internalOnly && (jobOnly || swarmId)) throw new SandboxAccessError(INTERNAL_ONLY_PLACEMENT_REFUSAL);
       const { memoryGb, image } = machine ?? {};
       checkMemory(sandbox, memoryGb);
       imageRef({ backend, image });
@@ -573,7 +577,7 @@ export function createSandboxResources(opts: {
           const record = await agentRecord(actorId, id);
           if (record.state === "retired") throw new Error("sandbox has been retired");
           if (record.actsAsCreator) throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
-          if (record.internalOnly) throw new SandboxAccessError(INTERNAL_ONLY_REFUSAL);
+          if (record.internalOnly) throw new SandboxAccessError(INTERNAL_ONLY_PLACEMENT_REFUSAL);
           if (record.ownerScopeId !== scopeId)
             throw new Error(
               "the default sandbox must belong to this scope; use sandbox_id for another authorized scope",

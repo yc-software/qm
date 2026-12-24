@@ -192,8 +192,8 @@ The flag belongs to a computer from the moment it is created and does not change
 
 A provider sets `profile.internalOnly` when its machines must take commands only from the organization's own members, for example machines that reach internal systems on a service identity. Core stores the flag on each sandbox record when the computer is created, and then:
 
-- Refuses it to a turn whose sender is not an internal member, wherever the computer is named. A turn from a member in the same conversation can still use it.
-- Never makes it a scope's default computer or a swarm's board, so every command names it with `sandbox_id`.
+- Refuses it to a turn whose sender is not an internal member, whether the turn names it to run a command, read or write a file, or attach its files to a message. A turn from a member in the same conversation can still use it.
+- Never makes it a scope's default computer, a background job's computer, or a swarm's board or worker, so every command names it with `sandbox_id`. Do not make such a provider the deployment's default backend.
 
 A member is a sender the identity service classifies `internal`: people in the organization's directory and external members an admin invited, while their invitation lasts. Everyone else is refused: guests and other workspaces' members in a channel shared with another organization, deactivated or offboarded people, and people whose invitation expired or was revoked.
 

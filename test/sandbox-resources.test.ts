@@ -1388,11 +1388,18 @@ test("the recorded load sample takes mem and disk totals from the created size, 
 });
 
 test("a computer for members only refuses a guest's turn and is never a default", async () => {
-  const { resources } = fixture((backend) => (backend.profile.internalOnly = true));
+  let local!: Sandbox;
+  const { resources } = fixture((backend) => (local = backend));
   const scope = "channel:team";
+  const before = await resources.create("alice", scope, "local");
+  local.profile.internalOnly = true;
   const box = await resources.create("alice", scope, "local");
-  const refused = /only from the organization's own members/;
-  await assert.rejects(resources.setDefault("alice", scope, box.id), refused);
+  assert.equal(before.internalOnly, undefined);
+  const placed = /never a default, background-job or swarm computer/;
+  await assert.rejects(resources.setDefault("alice", scope, box.id), placed);
+  await assert.rejects(resources.create("alice", scope, "local", "job", undefined, true), placed);
+  await assert.rejects(resources.create("alice", scope, "local", "w", undefined, undefined, undefined, "s"), placed);
+  const refused = /this turn's sender is not one/;
   const at = { deps: { sandboxResources: resources }, scopeId: scope, resolution: { writableScopeId: scope } };
   const turn = (type: "internal" | "guest") =>
     createTurnSandboxAccess({ ...at, actor: { id: "alice", type } } as never);
