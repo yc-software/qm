@@ -83,17 +83,33 @@ function numericChoice(text: string) {
   return { mentions, durations, pins };
 }
 
-function bareQualifier(tail: string, pin: string | undefined, listed: boolean) {
+function bareQualifier(
+  tail: string,
+  pin: string | undefined,
+  listed: boolean,
+  immediate?: { left: number; right: number },
+) {
   const parts = Array.from(words.segment(tail)).filter((part) => part.isWordLike);
-  const remaining = parts.filter(({ segment }, i) => {
+  const remaining = parts.filter(({ segment, index }, i) => {
     const word = segment.toLowerCase();
+    if (immediate && index >= immediate.left && index + segment.length <= immediate.right) {
+      if (word === "immediately") return false;
+      const next = parts[i + 1];
+      if (
+        word === "right" &&
+        next?.segment.toLowerCase() === "now" &&
+        next.index + next.segment.length <= immediate.right
+      )
+        return false;
+    }
     if (pin && (word === pin || (word === "at" && parts[i + 1]?.segment.toLowerCase() === pin))) return false;
     if (listed && i === parts.length - 1 && (word === "and" || word === "or")) return false;
     return word !== "now" && word !== "please" && word !== "only";
   });
   const first = remaining[0],
     last = remaining.at(-1);
-  if (!first || !last || first.segment.toLowerCase() === "if") return;
+  if (!first || !last) return;
+  if (remaining.length === 2 && first.segment.toLowerCase() === "if" && last.segment.toLowerCase() === "green") return;
   return tail.slice(first.index, last.index + last.segment.length);
 }
 
@@ -266,11 +282,13 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
         if (!bare || timings[ref]) continue;
         const next = positions[i + 1];
         const phrase = immediate[ref];
-        const now = quotes.length && phrase && span(phrase, end, next?.start);
-        const tail = now
-          ? reply.slice(end, now.left) + " " + reply.slice(now.right, next?.start)
-          : reply.slice(end, next?.start);
-        qualifier = bareQualifier(tail, revisions[ref]?.toLowerCase(), !!next);
+        const now = phrase && span(phrase, end, next?.start);
+        qualifier = bareQualifier(
+          reply.slice(end, next?.start),
+          revisions[ref]?.toLowerCase(),
+          !!next,
+          now ? { left: now.left - end, right: now.right - end } : undefined,
+        );
         if (qualifier && (revisions[ref] || positions.length !== 1 || requested.size !== 1 || !requested.has(ref)))
           return "unbound-number";
       }

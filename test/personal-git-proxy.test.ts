@@ -1330,6 +1330,22 @@ test("bare selections preserve direct orders but not an unexplained qualifier in
       typeof result !== "string" && !result.restrictions["o/r#7"]?.timing && result.restrictions["o/r#8"]?.timing,
     );
   }
+  const mislabeled = indexChoices("Land 7 after lunch, 8 tomorrow", reports, 1).resolve(new Set(chooseBoth.requests), {
+    ...evidence,
+    roles,
+    immediate: { "o/r#7": "after lunch" },
+    timings: { "o/r#8": "tomorrow" },
+  });
+  assert.equal(typeof mislabeled, "string");
+  for (const condition of ["if approved", "if green and approved", "if green after lunch"]) {
+    const choices = indexChoices(`Merge 7 ${condition}, 8 immediately`, reports, 1);
+    const result = choices.resolve(new Set(chooseBoth.requests), {
+      ...evidence,
+      roles,
+      immediate: { "o/r#8": "immediately" },
+    });
+    assert.equal(typeof result, "string", condition);
+  }
   const conditional = indexChoices("Merge 7 and 8 if green", reports, 1).resolve(new Set(chooseBoth.requests), {
     ...evidence,
     roles,
@@ -1360,6 +1376,27 @@ test("a timing quote cannot replace the only numbered choice", () => {
   const choices = indexChoices("Merge 7", new Map([[1, chooseBoth.requests]]), 1);
   const evidence = { roles: {}, timings: { "o/r#8": "Merge 7" }, immediate: {}, pins: {}, group: false };
   assert.equal(typeof choices.resolve(new Set(chooseEight.requests), evidence), "string");
+});
+
+test("a bare selection accounts for exactly its quoted immediate direction without a delayed sibling", async () => {
+  for (const [text, choice, quote, allowed] of [
+    ["Merge 8 immediately", chooseEight, "immediately", [8]],
+    ["Merge 7 and 8 right now", chooseBoth, "right now", [7, 8]],
+    ["Merge 8 immediately after lunch", chooseEight, "immediately", []],
+    ["Merge 8 after lunch", chooseEight, "after lunch", []],
+    ["Merge 8 not now", chooseEight, "not now", []],
+    ["Merge 8 immediately if approved", chooseEight, "immediately", []],
+    ["Merge 7 tomorrow, 8 right now", chooseBoth, "right now", []],
+  ] as const) {
+    const roles = Object.fromEntries(choice.requests.map((ref) => [ref, "selected"]));
+    const immediate = Object.fromEntries(choice.requests.map((ref) => [ref, quote]));
+    const decision = { ...choice, roles, immediate };
+    const run = await mergeExchange(text, decision);
+    const expected = new Set<number>(allowed);
+    for (const n of [7, 8]) assert.equal((await run.merge(n)).status, expected.has(n) ? 200 : 403, text);
+    assert.equal(run.writes.length, allowed.length);
+    await run.finish();
+  }
 });
 
 test("an explicit immediate direction requires the same evidence from both readers", async () => {
