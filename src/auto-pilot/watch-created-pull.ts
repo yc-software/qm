@@ -11,7 +11,7 @@ import { errorCategory, swallow } from "../util/errors.ts";
 import { ProviderTurnError } from "../core/turn-error.ts";
 import { isCommit } from "../util/git.ts";
 import { WatchConflict } from "../cron/cron-store.ts";
-import { followUps } from "./merge-chat.ts";
+import { chatHistory, followUps } from "./merge-chat.ts";
 import { CI_WINDOW, pullWatchKey, withinWatchWindow } from "./pull-watch.ts";
 import type { ApprovalPolicy } from "./approval-policy.ts";
 import { brokerChatRun, liveBrokerRun } from "./broker-chat-run.ts";
@@ -83,7 +83,8 @@ async function watchScope(
   const timeout = AbortSignal.timeout(remaining);
   const signal = disconnect ? AbortSignal.any([disconnect, timeout]) : timeout;
   const { repo, policy: rules, holds, guidance } = policy;
-  const snapshot = () => followUps(tenant, deps, { sessionId, reply }, live, run, signal);
+  const history = chatHistory(sessionId, reply);
+  const snapshot = () => followUps(tenant, deps, history, live, run, signal);
   const prior = await snapshot();
   if ("why" in prior) {
     if (prior.stopped) return stopped(prior.why);

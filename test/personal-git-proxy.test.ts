@@ -1347,17 +1347,36 @@ test("hidden traffic cannot exhaust a small budget for a short visible proposal"
   const result = await chatBefore(sessions, { sessionId, reply }, { budget: 1000 });
   assert.equal(result.why, undefined);
   assert.equal(await result.focus(0), "QM: Merge o/r#7?");
-  await sessions.appendMany(
-    writer,
-    Array.from({ length: 300 }, () => ({ kind: "UserMessage" as const, hidden: true, text: "Worker", body: {} })),
-  );
-  const last = await sessions.append(
-    { sessionId, turnId: id },
-    { kind: "UserMessage", text: "yes", body: { speakerId: "U1" } },
-  );
-  assert.ok((await chatBefore(sessions, { sessionId, reply: last })).why?.includes("read limit"));
   const expired = await chatBefore(sessions, { sessionId, reply }, { deadline: Date.now() - 1 });
   assert.ok(expired.why?.includes("deadline"));
+});
+
+test("the merge read allowance includes the reply, history and every submission snapshot", async (t) => {
+  const {
+    built: { sessions },
+    turn,
+    writes,
+    sha,
+  } = await consentFixture(async () => chooseSeven);
+  const hidden = (length: number) =>
+    Array.from({ length }, () => ({ kind: "UserMessage" as const, hidden: true, text: "Worker", body: {} }));
+  for (const extra of [0, 100]) {
+    const thread = randomUUID(),
+      report = await turn(thread, "Status?");
+    await report.call({ method: "GET", url: mergeUrl(7), mergeStatusFor: sha });
+    for (let i = 0; i < 8; i++) await sessions.appendMany(report.ref, hidden(600));
+    await report.post("Ready: https://github.com/o/r/pull/7");
+    const reply = await turn(thread, "Land it");
+    if (extra) await sessions.appendMany(reply.ref, hidden(extra));
+    const reads = t.mock.method(sessions, "getItems");
+    const result = await reply.merge();
+    const pages = await Promise.all(reads.mock.calls.map((call) => call.result!));
+    reads.mock.restore();
+    assert.equal(result.status, extra ? 403 : 200);
+    assert.equal(pages.flat().length, extra ? 5000 : 4805);
+    await reply.finish();
+  }
+  assert.equal(writes.length, 1);
 });
 
 test("paging across hidden boundaries preserves the next reply after a successful post", async () => {
