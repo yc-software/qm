@@ -131,22 +131,17 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
   };
   const policy = async (_system: string, prompt: string) => {
     const decision = await decide(prompt);
-    return decision
-      ? {
-          model: "test",
-          answer: JSON.stringify({
-            intent: "merge",
-            reference:
-              "requests" in decision && Array.isArray(decision.requests)
-                ? decision.requests.length > 1
-                  ? "group"
-                  : decision.requests[0]
-                : "unclear",
-            grants: unrestricted("requests" in decision ? decision.requests : []),
-            ...decision,
-          }),
-        }
-      : undefined;
+    if (!decision) return;
+    const requests = "requests" in decision && Array.isArray(decision.requests) ? decision.requests : [];
+    return {
+      model: "test",
+      answer: JSON.stringify({
+        intent: "merge",
+        reference: requests.length > 1 ? "group" : (requests[0] ?? "unclear"),
+        grants: unrestricted(requests),
+        ...decision,
+      }),
+    };
   };
   const auth = {
     actorId: actor.id,
