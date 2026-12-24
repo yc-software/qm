@@ -53,6 +53,12 @@ export async function readExchange(
   } as const;
 }
 
+export interface PreparedExchange {
+  replied: Run;
+  opening: number;
+  exchange: Extract<Awaited<ReturnType<typeof readExchange>>, { ok: true }>;
+}
+
 export async function recordMergeContext(
   tenant: Tenant,
   questions: MergeQuestionStore,
@@ -77,17 +83,10 @@ export async function recordMergeContext(
     id: original.id,
     turnUserSeq: original.turnUserSeq,
   };
+  let prepared: PreparedExchange | undefined;
   if (prior && prior.turnId !== original.id) {
     if (!deps.autoPilotAsk) return swallow("auto-pilot: cannot link PR reports", "no policy reviewer");
-    const previous = await readExchange(
-      tenant,
-      deps,
-      questions,
-      deps.autoPilotAsk,
-      original,
-      prior.opening,
-      claims.exp,
-    );
+    const previous = await readExchange(tenant, deps, questions, deps.autoPilotAsk, original, prior.seq, claims.exp);
     if (!previous.ok) {
       if (!previous.clarify) return swallow("auto-pilot: cannot link PR reports", previous.why);
     } else {
@@ -95,13 +94,17 @@ export async function recordMergeContext(
         .resolve()
         .catch((error: unknown) => swallow("auto-pilot: cannot link PR reports", error));
       if (!intent) return;
-      if (intent.source !== "independent") start.opening = prior.opening;
+      if (intent.source !== "independent") {
+        start.opening = prior.opening;
+        if (prior.seq === prior.opening) prepared = { replied: original, opening: prior.opening, exchange: previous };
+      }
     }
   }
   if ((await source())?.sessionId !== original.sessionId) return;
   const key = contextKey(original.id, pullRef(target));
   if (!(await questions.record(tenant, { key, actorId, threadRef: original.sessionId, ...target }, false, start)))
-    swallow("auto-pilot: conflicting PR context", key);
+    return swallow("auto-pilot: conflicting PR context", key);
+  return prepared;
 }
 
 async function visibleEvidence(

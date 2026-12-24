@@ -3,7 +3,7 @@ import { errorCategory, swallow } from "../util/errors.ts";
 import type { ApprovalPolicy } from "./approval-policy.ts";
 import { pullRef, sameRange, type ChangesAt, type ReviewedTarget } from "./merge-gate.ts";
 import { delegationBatch, liveBrokerRun, originalChatReply } from "./broker-chat-run.ts";
-import { questionKey, readExchange, requestEvidence } from "./merge-context.ts";
+import { questionKey, readExchange, requestEvidence, type PreparedExchange } from "./merge-context.ts";
 import { describeMerge, requestedPulls, MergeDecisionError } from "./merge-intent.ts";
 import { compareRevisions } from "./revision-evidence.ts";
 import type { MergeReviewers } from "./service.ts";
@@ -17,6 +17,16 @@ import type { CapabilityClaims } from "../auth/capability-token.ts";
 type Refusal = { refusal: { error: string; message: string } };
 export type ConsentCheck = (current: ReviewedTarget) => Promise<true | Refusal>;
 
+function sameReply(current: Run | null | undefined, original: Run): current is Run {
+  return (
+    current?.id === original.id &&
+    current.sessionId === original.sessionId &&
+    current.turnUserSeq === original.turnUserSeq &&
+    current.createdAt === original.createdAt &&
+    isDeepStrictEqual(current.request, original.request)
+  );
+}
+
 export async function chatMergeConsent(
   tenant: Tenant,
   deps: {
@@ -28,6 +38,7 @@ export async function chatMergeConsent(
     runs: Pick<RunStore, "get" | "delegationRuns">;
     sessions: Pick<SessionStore, "get" | "getMany" | "getByThread" | "getItems">;
     ask?: MergeReviewers;
+    prepared?: PreparedExchange;
   },
   claims: Pick<CapabilityClaims, "actorId" | "chatReplyRunId" | "runId" | "runLeaseToken" | "threadRef" | "exp">,
   target: ReviewedTarget,
@@ -72,7 +83,11 @@ export async function chatMergeConsent(
   const source = run.sessionId === replied.sessionId ? run : replied;
   const deadline = claims.exp || run.leaseExpiresAt!;
   const start = await deps.questions.exchangeStart(tenant, replied, deps.questionOnly && run.id === replied.id);
-  const exchange = await readExchange(tenant, deps, deps.questions, ask, replied, start?.opening, deadline);
+  const saved = deps.prepared;
+  const exchange =
+    saved && saved.opening === start?.opening && sameReply(saved.replied, replied)
+      ? saved.exchange
+      : await readExchange(tenant, deps, deps.questions, ask, replied, start?.opening, deadline);
   if (!exchange.ok) return exchange.clarify ? askAgain(exchange.why, source) : refuse(exchange.why);
   const { chat, evidence, intent } = exchange;
   const ref = pullRef(target).toLowerCase();
@@ -138,14 +153,7 @@ export async function chatMergeConsent(
     const live = await liveRun();
     if (!live) return { why: "the turn stopped or its lease changed before submission" };
     const original = await refresh(live);
-    if (
-      !original ||
-      original.sessionId !== replied.sessionId ||
-      original.turnUserSeq !== replied.turnUserSeq ||
-      original.createdAt !== replied.createdAt ||
-      !isDeepStrictEqual(original.request, replied.request)
-    )
-      return { why: "the original reply changed" };
+    if (!sameReply(original, replied)) return { why: "the original reply changed" };
     if (!validContinuation(live, original)) return { why: "the continuation expired before submission" };
     return followUps(tenant, deps, chat, live, original);
   };
@@ -177,7 +185,8 @@ export async function chatMergeConsent(
     if (result.source === "answer")
       return allowAnswer ? "answer" : hold("the reply does not match a single verified merge proposal");
     if (result.source === "instruction") {
-      if (replied.request.origin.kind !== "human") return hold("the merge instruction is not a personal message");
+      if (!allowAnswer && replied.request.origin.kind !== "human")
+        return hold("the merge instruction is not a personal message");
       return allowAnswer ? "answer" : "instruction";
     }
     return hold("the policy verdict did not identify a source of consent");

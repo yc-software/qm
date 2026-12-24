@@ -142,8 +142,6 @@ async function consentFixture(
   };
   const auth = {
     actorId: actor.id,
-    scopeId: scope,
-    memory: { read: [scope, orgScope()] },
     personAuthority: true,
     autoPilot: true,
     credentials: [github],
@@ -153,14 +151,19 @@ async function consentFixture(
     text: string,
     extra?:
       | { sessionSenderId: string; delegatingRunId: string; readOnly?: boolean }
-      | { approval: { requestId: string; approved: boolean } },
+      | { approval: { requestId: string; approved: boolean } }
+      | { origin: { kind: "ambient"; live: boolean } },
   ) {
     const { sessions, runs } = built;
-    const session = await sessions.getOrCreateByThread(threadRef, "dm", scope, undefined, "web");
-    const conversation = { kind: "dm" as const, threadRef, audience: [actor] };
+    const channel = extra && "origin" in extra;
+    const here = channel ? scopeId("channel", "C1") : scope;
+    const room = channel ? { kind: "channel" as const, channelRef: "C1" } : { kind: "dm" as const };
+    const surface = channel ? "slack" : "web";
+    const session = await sessions.getOrCreateByThread(threadRef, room.kind, here, undefined, surface);
+    const conversation = { ...room, threadRef, audience: [actor] };
     const { run } = await runs.enqueue({
       sessionId: threadRef,
-      request: { actor, surface: "web", origin: { kind: "human" }, conversation, text, ...extra },
+      request: { actor, surface, origin: { kind: "human" }, conversation, text, ...extra },
     });
     const lease = (await runs.claimById(run.id, "test", 60000))!.leaseToken!;
     const ref = { sessionId: session.id, turnId: run.id };
@@ -176,7 +179,8 @@ async function consentFixture(
       const exp = Date.now() + 60000;
       const capability = {
         ...auth,
-        memory: memory ? auth.memory : undefined,
+        scopeId: here,
+        memory: memory ? { read: [here, orgScope()] } : undefined,
         threadRef,
         runId: run.id,
         runLeaseToken: lease,
@@ -207,13 +211,10 @@ async function consentFixture(
   return { built, sha, from, url, pull, review, writes, reads: () => reads, turn, scope, verified, exchanges };
 }
 
+const chooseSeven = { consent: true, source: "instruction", requests: ["o/r#7"] };
+
 test("a PR read and linked in chat binds the author's review without a separate status call", async () => {
-  const { built, sha, review, writes, turn, url } = await consentFixture(async () => ({
-    consent: true,
-    source: "instruction",
-    selection: "stated",
-    requests: ["o/r#7"],
-  }));
+  const { built, sha, review, writes, turn, url } = await consentFixture(async () => chooseSeven);
   for (const by of ["other", "U1"]) {
     await built.autoPilotReviews!.put(sha, { ...review, by, tier: { ...review.tier!, decision: "needs-human" } });
     const thread = randomUUID(),
@@ -235,12 +236,7 @@ test("a PR read and linked in chat binds the author's review without a separate 
 });
 
 test("a matching proposal can ground an imperative without a separate Markdown link", async () => {
-  const { built, sha, review, writes, turn, url } = await consentFixture(async () => ({
-    consent: true,
-    selection: "stated",
-    source: "instruction",
-    requests: ["o/r#7"],
-  }));
+  const { built, sha, review, writes, turn, url } = await consentFixture(async () => chooseSeven);
   await built.autoPilotReviews!.put(sha, { ...review, tier: { ...review.tier!, decision: "needs-human" } });
   const thread = randomUUID(),
     prior = await turn(thread, "Check the fix");
@@ -255,13 +251,44 @@ test("a matching proposal can ground an imperative without a separate Markdown l
   await reply.finish();
 });
 
-test("a proposal backs an imperative on a verified continuation, a list still needs the original request receipt", async () => {
-  const { built, sha, review, turn, writes, url } = await consentFixture(async () => ({
-    consent: true,
-    selection: "stated",
-    source: "instruction",
-    requests: ["o/r#7"],
+test("eligible live channel replies can answer a proposal in either form but cannot independently order a merge", async () => {
+  let answer = false;
+  const { built, scope, sha, review, turn, writes, url } = await consentFixture(async () => ({
+    ...chooseSeven,
+    source: answer ? "answer" : "instruction",
+    decisions: ["merge"],
   }));
+  await built.config.setSharingPosture(orgScope(), "open");
+  await built.config.setSharingPosture(scope, "open");
+  await built.autoPilotReviews!.put(sha, { ...review, tier: { ...review.tier!, decision: "needs-human" } });
+  for (const mode of ["list", "offline", "order", "agreement"]) {
+    answer = mode === "agreement";
+    const thread = `slack/C1:${randomUUID()}`,
+      merge = `${url}/merge`;
+    const prior = await turn(thread, "What is ready?", { origin: { kind: "ambient", live: true } });
+    await prior.call({
+      method: "GET",
+      url: merge,
+      ...(mode === "list" ? { mergeStatusFor: sha } : { mergeQuestionFor: sha }),
+    });
+    await built.sessions.append(prior.ref, {
+      kind: "AgentMessage",
+      text: mode === "list" ? "https://github.com/o/r/pull/7 is green." : "Merge o/r#7?",
+      body: {},
+    });
+    await prior.finish();
+    const reply = await turn(thread, answer ? "yes" : "Ship it", {
+      origin: { kind: "ambient", live: mode !== "offline" },
+    });
+    const merged = await reply.call({ method: "PUT", url: merge, body: JSON.stringify({ sha }) });
+    assert.equal(merged.status, mode === "order" || answer ? 200 : 403, mode);
+    await reply.finish();
+  }
+  assert.equal(writes.length, 2);
+});
+
+test("a proposal backs an imperative on a verified continuation, a list still needs the original request receipt", async () => {
+  const { built, sha, review, turn, writes, url } = await consentFixture(async () => chooseSeven);
   await built.autoPilotReviews!.put(sha, { ...review, tier: { ...review.tier!, decision: "needs-human" } });
   for (const proposal of [false, true]) {
     const thread = randomUUID(),
@@ -327,12 +354,7 @@ test("an independent report starts fresh even when it covers the same review", a
 
 test("a new reviewed head starts a fresh report for the same PR", async () => {
   const { built, sha, from, review, turn, verified, url, writes } = await consentFixture(
-    async () => ({
-      consent: true,
-      selection: "stated",
-      source: "instruction",
-      requests: ["o/r#7"],
-    }),
+    async () => chooseSeven,
     8000,
     true,
   );
@@ -358,12 +380,7 @@ test("a new reviewed head starts a fresh report for the same PR", async () => {
 });
 
 test("a clarification can introduce another PR without losing the earlier list", async () => {
-  const { built, sha, review, turn, exchanges } = await consentFixture(async () => ({
-    consent: true,
-    selection: "stated",
-    source: "instruction",
-    requests: ["o/r#7"],
-  }));
+  const { built, sha, review, turn, exchanges } = await consentFixture(async () => chooseSeven);
   await built.autoPilotReviews!.put(sha, { ...review, tier: { ...review.tier!, decision: "needs-human" } });
   const thread = randomUUID(),
     url = (n: number) => `https://api.github.com/repos/o/r/pulls/${n}/merge`;
@@ -388,12 +405,7 @@ test("a clarification can introduce another PR without losing the earlier list",
 });
 
 test("a trusted worker's reviewed PR read grounds one explicit approval after handback", async () => {
-  const { built, sha, from, url, pull, review, writes, reads, turn } = await consentFixture(async () => ({
-    consent: true,
-    source: "instruction",
-    requests: ["o/r#7"],
-    selection: "implied",
-  }));
+  const { built, sha, from, url, pull, review, writes, reads, turn } = await consentFixture(async () => chooseSeven);
   for (const mode of ["readonly", "stale", "base", "untiered", "needs-human", "parent-read"]) {
     const thread = randomUUID(),
       parent = await turn(thread, "Check the PR");
@@ -440,7 +452,7 @@ test("a trusted worker's reviewed PR read grounds one explicit approval after ha
 
 async function mergeExchange(
   text: string,
-  verdict: { consent: boolean; source: string; requests: string[]; selection?: string; decisions?: string[] },
+  verdict: { consent: boolean; source: string; requests: string[]; intent?: string; decisions?: string[] },
   order = [7, 8],
   options: { disclosure?: string; clarify?: boolean | "status"; clear?: boolean; steer?: string; budget?: number } = {},
 ) {
@@ -531,12 +543,12 @@ async function mergeExchange(
   };
 }
 
-const chooseEight = { consent: true, source: "instruction", selection: "stated", requests: ["o/r#8"] };
+const chooseEight = { ...chooseSeven, requests: ["o/r#8"] };
+const chooseBoth = { ...chooseSeven, intent: "merge_group", requests: ["o/r#7", "o/r#8"] };
 
 test("clarifying the list preserves the verified choices but clearing the chat does not", async () => {
   for (const clear of [false, true]) {
-    const clarified = { ...chooseEight, selection: "implied" };
-    const run = await mergeExchange("Ship it", clarified, [7, 8], { clarify: true, clear });
+    const run = await mergeExchange("Ship it", chooseEight, [7, 8], { clarify: true, clear });
     run.judge.limits = async (prompt) => {
       for (const text of [
         "Which PRs are green?",
@@ -610,11 +622,7 @@ test("a direct instruction can select a verified group including the first propo
     [8, 7],
     [7, 8],
   ]) {
-    const run = await mergeExchange(
-      "get these green and merged",
-      { ...chooseEight, requests: ["o/r#7", "o/r#8"] },
-      order,
-    );
+    const run = await mergeExchange("get these green and merged", chooseBoth, order);
     for (const n of order) assert.equal((await run.merge(n)).status, 200);
     assert.equal(run.prompts.length, 1);
     await run.finish();
@@ -623,7 +631,7 @@ test("a direct instruction can select a verified group including the first propo
 
 test("the independent limits check can narrow a group but cannot grant an extra target", async () => {
   for (const widen of [false, true]) {
-    const run = await mergeExchange("Merge both", { ...chooseEight, requests: ["o/r#7", "o/r#8"] });
+    const run = await mergeExchange("Merge both", chooseBoth);
     let calls = 0;
     run.judge.limits = async () => {
       calls++;
@@ -638,13 +646,13 @@ test("the independent limits check can narrow a group but cannot grant an extra 
 });
 
 test("a brief reply cannot select another PR, answer two questions or supply an invented command", async () => {
-  const assent = { consent: true, source: "answer", selection: "implied", decisions: ["merge"], requests: ["o/r#7"] };
+  const assent = { ...chooseSeven, source: "answer", decisions: ["merge"] };
   for (const verdict of [
     assent,
     { ...assent, requests: ["o/r#8"] },
     { ...assent, decisions: ["merge", "other"] },
     chooseEight,
-    { ...chooseEight, requests: ["o/r#7", "o/r#8"] },
+    chooseBoth,
   ]) {
     const run = await mergeExchange("sure", verdict);
     run.judge.limits = async () => (verdict.source === "instruction" ? { consent: false } : verdict);
@@ -656,12 +664,12 @@ test("a brief reply cannot select another PR, answer two questions or supply an 
 
 test("a one-word imperative needs a unique visible subject", async () => {
   for (const order of [[7], [7, 8]]) {
-    const implied = { ...chooseEight, selection: "implied", requests: order.map((n) => `o/r#${n}`) };
+    const implied = { ...chooseSeven, requests: order.map((n) => `o/r#${n}`) };
     const run = await mergeExchange("Merge", implied, order);
     assert.equal((await run.merge(7)).status, order.length === 1 ? 200 : 403);
     await run.finish();
   }
-  const disagreement = await mergeExchange("Merge", { ...chooseEight, selection: "implied", requests: ["o/r#7"] });
+  const disagreement = await mergeExchange("Merge", chooseSeven);
   disagreement.judge.limits = async () => chooseEight;
   assert.equal((await disagreement.merge(7)).status, 403);
   assert.equal((await disagreement.merge(8)).status, 403);
@@ -1488,10 +1496,9 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
         if (prompt.includes("get these green and merged") && !prompt.includes("<pending>")) {
           return {
             answer: JSON.stringify({
-              intent: "merge",
+              intent: "merge_group",
               consent: true,
               source: "instruction",
-              selection: "stated",
               requests: ["acme/repo#1", "acme/repo#2", "acme/repo#3"],
             }),
             model: "m",
@@ -1531,7 +1538,6 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
             consent,
             intent: consent ? "merge" : "decline",
             source: "answer",
-            selection: "implied",
             decisions: ["merge"],
             requests: identified,
             reason: consent ? "agreed" : "no approval",

@@ -84,7 +84,7 @@ export function mergeIntent(
     let parsed: Record<string, unknown> | undefined;
     try {
       parsed = endingJson(judged.answer, stage === "intent" ? "intent" : "consent");
-      const { intent, consent, source, requests, selection, decisions, reason } = parsed;
+      const { intent, consent, source, requests, decisions, reason } = parsed;
       if (stage === "intent") {
         if (intent === "independent") return { consent: "ask", source: "independent" } as const;
         if (intent === "unclear") return { consent: "ask" } as const;
@@ -96,7 +96,7 @@ export function mergeIntent(
                 ? "the person did not authorize this merge"
                 : "the person is following up, not requesting a merge",
           } as const;
-        if (intent !== "merge") throw new Error("invalid merge intent");
+        if (intent !== "merge" && intent !== "merge_group") throw new Error("invalid merge intent");
       } else {
         if (consent !== true && consent !== false && consent !== "ask") throw new Error("invalid consent verdict");
         if (stage === "followUp") return { consent } as const;
@@ -107,10 +107,8 @@ export function mergeIntent(
       if (!targets?.size || ![...targets].every((target) => isPullKey(`github.com/${target}`)))
         throw new Error("missing or invalid requested PR set");
       if (stage === "intent") {
-        if (selection === "implied") {
-          if (targets.size !== 1 || !ranges.has([...targets][0]!))
-            return { consent: "ask", reason: "an implied target must identify one visible PR" };
-        } else if (selection !== "stated") throw new Error("unknown selection in merge instruction");
+        if (intent !== "merge_group" && (targets.size !== 1 || !ranges.has([...targets][0]!)))
+          return { consent: "ask", reason: "the request does not identify one verified PR" };
         return { consent: true, requests: [...targets] } as const;
       }
       if (source === "answer") {
@@ -120,7 +118,7 @@ export function mergeIntent(
       return { consent: true, source, requests: [...targets] } as const;
     } catch (cause) {
       const sample = Object.fromEntries(
-        ["intent", "consent", "requests", "source", "selection", "decisions", "reason"].map((key) => {
+        ["intent", "consent", "requests", "source", "decisions", "reason"].map((key) => {
           const value = parsed?.[key];
           return [key, Array.isArray(value) ? `array(${value.length})` : typeof value];
         }),
