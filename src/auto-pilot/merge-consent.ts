@@ -68,14 +68,14 @@ export async function chatMergeConsent(
   const liveRun = () => liveBrokerRun(deps.runs, claims);
   const run = await liveRun();
   if (!run) return refuse("this turn's run is no longer live");
+  const question = (source: Run) => ({
+    key: questionKey(source.id),
+    threadRef: source.sessionId,
+    actorId: claims.actorId,
+    ...target,
+  });
   const askAgain = async (reason: string, source = run, disclosure?: string) => {
-    const next = {
-      key: questionKey(source.id),
-      threadRef: source.sessionId,
-      actorId: claims.actorId,
-      ...target,
-      ...(disclosure ? { disclosure } : {}),
-    };
+    const next = { ...question(source), ...(disclosure ? { disclosure } : {}) };
     if (!(await deps.questions.record(tenant, next, deps.questionOnly)))
       return refuse(
         `${reason}; do not ask about this PR on this turn. Use mergeStatusFor to list PRs and prepare just one merge question.`,
@@ -112,8 +112,10 @@ export async function chatMergeConsent(
   const binding = evidence.target(ref);
   if (typeof binding === "string") return refuse(binding);
   const missing = "no verified status for this person, conversation and PR";
-  if (!binding && !deps.questionOnly) return refuse(missing);
-  if (!binding && !evidence.ranges.size) return askAgain(missing, source);
+  if (!binding && !deps.questionOnly) {
+    await deps.questions.invalidateConflict(tenant, question(source));
+    return refuse(missing);
+  }
   if (deps.questionOnly && binding?.proposal && run.id !== replied.id)
     return refuse("a continuation cannot prepare another question for this reply");
   const decision = await intent.resolve().catch(failed("merge intent"));
@@ -121,7 +123,7 @@ export async function chatMergeConsent(
   if ("hold" in decision) return refuse(decision.hold);
   const requested = "requested" in decision ? decision.requested : undefined;
   if (requested && !requested.has(ref)) return refuse(`${pullRef(target)} is not among the requested PRs`);
-  if (!binding) return requested ? askAgain(missing, source) : refuse(missing);
+  if (!binding) return requested || !evidence.ranges.size ? askAgain(missing, source) : refuse(missing);
   const { proposal, status, unique, required } = binding;
   if ("ask" in decision && !proposal) return askAgain(decision.ask, source, required);
   const allowAnswer = requested?.size === 1 && unique;

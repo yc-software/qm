@@ -182,6 +182,14 @@ export function createMergeQuestionStore(pg: PgPool) {
       if (row!.unchanged == null) return "expired";
       return row!.unchanged === true ? "used" : "changed";
     },
+    async invalidateConflict(tenant: Tenant, question: MergeQuestion) {
+      await pg.forTenant(tenant).q(
+        `UPDATE idempotency SET json = json || '{"ambiguous":true}'::jsonb
+         WHERE tenant_id = $1 AND id = $2 AND NOT (json ? 'ambiguous')
+           AND NOT (json @> ($3::jsonb - 'sha' - 'from'))`,
+        [tenant.id, question.key, jsonbStringify(question)],
+      );
+    },
     async record(tenant: Tenant, question: MergeQuestion, questionOnly = false): Promise<boolean> {
       const at = Date.now();
       const [row] = await pg.forTenant(tenant).q(

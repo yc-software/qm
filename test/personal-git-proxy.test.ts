@@ -549,6 +549,7 @@ async function mergeExchange(
     selection: async (_prompt: string): Promise<object> => verdict,
   };
   const { built, scope, sha, turn, writes } = await consentFixture(async (prompt) => {
+    if (prompt.includes("<reply>\nWhich PRs are green?\n</reply>")) return { intent: "unclear" };
     if (prompt.includes("<limits>")) return judge.limits(prompt);
     if (prompt.includes("<selection>")) return judge.selection(prompt);
     prompts.push(prompt);
@@ -804,6 +805,15 @@ test("a plural reference must identify the same set, not just the same count", a
   for (const n of [7, 8]) assert.equal((await run.merge(n)).status, 403);
   assert.deepEqual(run.writes, []);
   await run.finish();
+});
+
+test("an initial question cannot select a PR outside an explicit request", async () => {
+  const { turn, sha } = await consentFixture(async () => chooseSeven);
+  const reply = await turn(randomUUID(), "Merge o/r#7");
+  const prepare = (n: number) => reply.call({ method: "GET", url: mergeUrl(n), mergeQuestionFor: sha });
+  assert.equal(((await prepare(8)).body as { error: string }).error, "auto_pilot_merge_held");
+  assert.equal(((await prepare(7)).body as { error: string }).error, "merge_consent_required");
+  await reply.finish();
 });
 
 test("an unregistered alternative cannot solicit permission for the wrong PR", async () => {
