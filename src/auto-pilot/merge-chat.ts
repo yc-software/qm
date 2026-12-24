@@ -24,6 +24,11 @@ const readLimit = {
 } as const;
 const spoke = (item: Item): boolean => isUserItem(item) && !isHidden(item) && !isOverheard(item);
 
+export function hasChatAttachments(item: Item) {
+  const files = item.body.attachments;
+  return files != null && (!Array.isArray(files) || files.length > 0);
+}
+
 export function chatHistory(sessionId: string, reply: Item) {
   return { sessionId, reply, rows: { left: HISTORY_ROWS - 1 } };
 }
@@ -75,6 +80,8 @@ export async function chatBefore(
     rows.left -= page.length;
     const first = page[0]?.seq;
     if (first !== undefined && first >= beforeSeq) return { why: "the conversation history is incomplete" } as const;
+    if (page.some((item) => spoke(item) && !otherSpeaker(item) && hasChatAttachments(item)))
+      return { why: "cannot verify restrictions in an earlier attachment from this person" } as const;
     const boundary = pastSpeaker ? page.length : page.findLastIndex(otherSpeaker);
     if (boundary >= 0) {
       pastSpeaker = true;
@@ -342,9 +349,7 @@ export async function followUps(
     if (input.threadRef !== conversation.threadRef || input.conversationKind !== conversation.kind)
       return { why: "the follow-up is from another conversation" };
     if (!input.text || (kind === "steer" && !ts)) return { why: "missing chat identity or text" };
-    const files = saved ? item.body.attachments : null;
-    if (input.attachments || (files != null && (!Array.isArray(files) || files.length)))
-      return { why: "the reply has attachments" };
+    if (input.attachments || (saved && hasChatAttachments(item))) return { why: "the reply has attachments" };
     const queuedSteer =
       kind === "steer" &&
       target?.kind === "pending" &&

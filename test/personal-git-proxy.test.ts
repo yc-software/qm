@@ -91,7 +91,7 @@ async function mergeSession() {
   const threadRef = randomUUID();
   const scope = scopeId("personal", "U1");
   const { id: sessionId } = await built.sessions.getOrCreateByThread(threadRef, "dm", scope, undefined, "web");
-  return { built, sessionId, threadRef };
+  return { built, sessions: built.sessions, sessionId, threadRef };
 }
 
 const unrestricted = (ids: unknown) =>
@@ -1339,10 +1339,7 @@ test("reassess a shared instruction once per age and ask when the PR set changes
 });
 
 test("a visible proposal can precede the first human reply", async () => {
-  const {
-    built: { sessions },
-    sessionId,
-  } = await mergeSession();
+  const { sessions, sessionId } = await mergeSession();
   const turnId = randomUUID(),
     id = randomUUID();
   await sessions.appendMany({ sessionId, turnId }, [
@@ -1363,10 +1360,7 @@ const hiddenMessages = (length: number) =>
   Array.from({ length }, () => ({ kind: "UserMessage" as const, hidden: true, text: "Worker", body: {} }));
 
 test("hidden traffic cannot exhaust a small budget for a short visible proposal", async () => {
-  const {
-    built: { sessions },
-    sessionId,
-  } = await mergeSession();
+  const { sessions, sessionId } = await mergeSession();
   const writer = { sessionId, turnId: randomUUID() };
   await sessions.append(writer, { kind: "AgentMessage", text: "Merge o/r#7?", body: {} });
   for (let n = 0; n < 8; n++) await sessions.appendMany(writer, hiddenMessages(600));
@@ -1404,11 +1398,24 @@ test("the merge read allowance includes the reply, history and every submission 
   assert.equal(writes.length, 1);
 });
 
+test("unreadable instructions in an earlier attachment hold even across a speaker change", async () => {
+  const { built, sessionId } = await mergeSession();
+  const writer = { sessionId, turnId: randomUUID() };
+  const body = { speakerId: "U1", attachments: [{ artifactId: randomUUID() }] };
+  await built.sessions.append(writer, { kind: "UserMessage", text: "", body });
+  for (const speakerId of ["U1", "U2"]) {
+    await built.sessions.append(writer, { kind: "SteeringMessage", text: "Status", body: { speakerId } });
+    const reply = await built.sessions.append(writer, {
+      kind: "UserMessage",
+      text: "Land it",
+      body: { speakerId: "U1" },
+    });
+    assert.ok((await chatBefore(built.sessions, { sessionId, reply })).why?.includes("attachment"));
+  }
+});
+
 test("paging across hidden boundaries preserves the next reply after a successful post", async () => {
-  const {
-    built: { sessions },
-    sessionId,
-  } = await mergeSession();
+  const { sessions, sessionId } = await mergeSession();
   await sessions.appendMany({ sessionId, turnId: randomUUID() }, [
     { kind: "ToolCall", callId: "p", body: { action: "post", text: "The original status" } },
     { kind: "ToolResult", callId: "p", body: { ok: true } },
@@ -1428,10 +1435,7 @@ test("paging across hidden boundaries preserves the next reply after a successfu
 });
 
 test("older reports are retrieved together only on demand and a changed report cannot be substituted", async () => {
-  const {
-    built: { sessions },
-    sessionId,
-  } = await mergeSession();
+  const { sessions, sessionId } = await mergeSession();
   const add = async (n: number) =>
     sessions.appendMany({ sessionId, turnId: randomUUID() }, [
       { kind: "UserMessage", text: `Check ${n}`, body: { speakerId: "U1" } },
@@ -1464,10 +1468,7 @@ test("older reports are retrieved together only on demand and a changed report c
 });
 
 test("repeated historical questions fit without dropping or reordering restrictions", async () => {
-  const {
-    built: { sessions },
-    sessionId,
-  } = await mergeSession();
+  const { sessions, sessionId } = await mergeSession();
   const ids = Array.from({ length: 60 }, (_, i) => `#${i}`);
   const messages = [
     "Never land docs",
@@ -1491,10 +1492,7 @@ test("repeated historical questions fit without dropping or reordering restricti
 });
 
 test("a long assistant exchange stops reading when delivered messages exceed the budget", async () => {
-  const {
-    built: { sessions },
-    sessionId,
-  } = await mergeSession();
+  const { sessions, sessionId } = await mergeSession();
   await sessions.appendMany(
     { sessionId, turnId: randomUUID() },
     Array.from({ length: 120 }, () => ({ kind: "AgentMessage" as const, text: "Another visible update", body: {} })),
@@ -1528,10 +1526,7 @@ test("delivery receipts agree with the shared projection across pages", async ()
     [true, true],
     [false, true],
   ] as const) {
-    const {
-      built: { sessions },
-      sessionId,
-    } = await mergeSession();
+    const { sessions, sessionId } = await mergeSession();
     await sessions.appendMany({ sessionId, turnId: randomUUID() }, [
       { kind: "UserMessage", text: "Check", body: { speakerId: "U1" } },
       { kind: "ToolCall", callId: "posted", body: { action: "post", text: post } },
@@ -1560,10 +1555,7 @@ test("delivery receipts agree with the shared projection across pages", async ()
 });
 
 test("a split merge question keeps the scope stated before a long tool run", async () => {
-  const {
-    built: { sessions },
-    sessionId,
-  } = await mergeSession();
+  const { sessions, sessionId } = await mergeSession();
   const turnId = randomUUID(),
     id = randomUUID();
   await sessions.appendMany({ sessionId, turnId }, [

@@ -8,7 +8,7 @@ import { describeMerge, MergeDecisionError } from "./merge-intent.ts";
 import { compareRevisions } from "./revision-evidence.ts";
 import type { MergeReviewers } from "./service.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
-import { recordedReply, followUps, followUpTimeline, type ChatSignals } from "./merge-chat.ts";
+import { recordedReply, followUps, followUpTimeline, hasChatAttachments, type ChatSignals } from "./merge-chat.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
@@ -92,8 +92,7 @@ export async function chatMergeConsent(
   const deadline = claims.exp || run.leaseExpiresAt!;
   const start = await recordedReply(deps.sessions, replied);
   if (start.why) return refuse(start.why);
-  const files = start.reply.body.attachments;
-  if (replied.request.attachments?.length || (files != null && (!Array.isArray(files) || files.length)))
+  if (replied.request.attachments?.length || hasChatAttachments(start.reply))
     return refuse("the merge reply includes attachments");
   const initial = await followUps(tenant, deps, start, run, replied);
   if ("why" in initial) return refuse(initial.why);

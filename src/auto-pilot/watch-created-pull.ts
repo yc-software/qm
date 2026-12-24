@@ -11,7 +11,7 @@ import { errorCategory, swallow } from "../util/errors.ts";
 import { ProviderTurnError } from "../core/turn-error.ts";
 import { isCommit } from "../util/git.ts";
 import { WatchConflict } from "../cron/cron-store.ts";
-import { chatHistory, followUps } from "./merge-chat.ts";
+import { chatHistory, followUps, hasChatAttachments } from "./merge-chat.ts";
 import { CI_WINDOW, pullWatchKey, withinWatchWindow } from "./pull-watch.ts";
 import type { ApprovalPolicy } from "./approval-policy.ts";
 import { brokerChatRun, liveBrokerRun } from "./broker-chat-run.ts";
@@ -75,9 +75,7 @@ async function watchScope(
     messagesOnly: "user",
   });
   if (!reply) throw new WatchError("Original watch request unavailable");
-  const files = reply.body.attachments;
-  if (files != null && (!Array.isArray(files) || files.length))
-    throw new WatchError("Cannot verify original attachments");
+  if (hasChatAttachments(reply)) throw new WatchError("Cannot verify original attachments");
   const remaining = deadline - Date.now();
   if (remaining <= 0) throw new WatchError("Watch deadline elapsed");
   const timeout = AbortSignal.timeout(remaining);
