@@ -159,6 +159,10 @@ function pairs(values: Record<string, string>): Array<{ key: string; value: stri
 function same(a: Record<string, string>, b: Record<string, string>): boolean {
   return JSON.stringify(pairs(a)) === JSON.stringify(pairs(b));
 }
+const CORE_PORT_ENV = "env PORT=8080";
+function healthz(url: string): Promise<Response> {
+  return fetch(`${url}/healthz`, { signal: AbortSignal.timeout(30_000), redirect: "error" });
+}
 function workloads(ctx: DeployContext): RenderWorkload[] {
   const render = coordinates(ctx.config);
   const out: RenderWorkload[] = [renderMinioWorkload(render)];
@@ -168,7 +172,7 @@ function workloads(ctx: DeployContext): RenderWorkload[] {
       ...item,
       type,
       plan: item.name === "core" ? render.corePlan : render.servicePlan,
-      ...(item.name === "core" ? { command: `${CORE_API_PORT} node src/render/start.ts` } : {}),
+      ...(item.name === "core" ? { command: `${CORE_PORT_ENV} node src/render/start.ts` } : {}),
       ...(type === "web_service" ? { health: "/healthz" } : {}),
     });
   }
@@ -339,9 +343,6 @@ async function deploy(request: RenderRequest, service: RenderService, commit: st
   });
   await waitDeploy(request, service, result?.id, previousId, commit);
 }
-
-const CORE_API_PORT = "env PORT=8080";
-
 async function runJob(
   request: RenderRequest,
   service: RenderService,
@@ -351,8 +352,6 @@ async function runJob(
   report: boolean,
 ): Promise<void> {
   const job = await request<RenderJob>(`/services/${service.id}/jobs`, "POST", { startCommand });
-  if (!/^job-[a-z0-9]+$/.test(job.id) || job.serviceId !== service.id)
-    throw new CliError(`Render returned an invalid ${label} job for ${service.id}; inspect its jobs before retrying`);
   if (report) step(`${service.name}: ${label} job ${job.id}`);
   const path = `/services/${service.id}/jobs/${job.id}`;
   const deadline = Date.now() + 20 * 60_000;
@@ -360,10 +359,7 @@ async function runJob(
   try {
     for (;;) {
       if (Date.now() >= deadline) throw new CliError("did not finish within 20 minutes");
-      const received = await request<RenderJob>(path);
-      if (received.id !== job.id || received.serviceId !== service.id)
-        throw new CliError("Render returned a job from another service");
-      current = received;
+      current = await request<RenderJob>(path);
       if (current.status === "succeeded") {
         if (report) ok(`${service.name}: ${label} passed`);
         return;
@@ -384,21 +380,6 @@ async function runJob(
     const logs = new URLSearchParams({ ownerId: workspaceId, resource: job.id, direction: "backward", limit: "100" });
     throw new CliError(`Render ${label} job ${job.id} ${message}. Read its logs: GET /v1/logs?${logs}`);
   }
-}
-async function liveSession(
-  request: RenderRequest,
-  core: RenderService,
-  workspaceId: string,
-  report: boolean,
-): Promise<void> {
-  await runJob(
-    request,
-    core,
-    workspaceId,
-    `${CORE_API_PORT} timeout -s TERM -k 30 1200 node src/deployment/postdeploy-smoke.ts session ${renderInternalUrl(core)}`,
-    "live session",
-    report,
-  );
 }
 async function provision(
   ctx: DeployContext,
@@ -632,11 +613,9 @@ export function renderConfigErrors(
     "RENDER_PROJECT_ID",
     "RENDER_ENVIRONMENT_ID",
     "RENDER_MINIO_SERVICE_ID",
+    ...Object.keys(renderStorageEnv()),
+    ...renderMinioSecretNames,
   ]) {
-    if (config.env.core?.[key] !== undefined || config.secretEnv?.core?.[key] !== undefined)
-      add(`Render derives core ${key}; remove its env or secretEnv entry`);
-  }
-  for (const key of [...Object.keys(renderStorageEnv()), ...renderMinioSecretNames]) {
     if (config.env.core?.[key] !== undefined || config.secretEnv?.core?.[key] !== undefined)
       add(`Render manages core ${key}; remove its env or secretEnv entry`);
   }
@@ -803,10 +782,7 @@ export function createRenderBackend(ctx: DeployContext): Backend {
           "core readiness",
           async () => {
             try {
-              const response = await fetch(`${coreOrigin}/healthz`, {
-                signal: AbortSignal.timeout(30_000),
-                redirect: "error",
-              });
+              const response = await healthz(coreOrigin);
               lastProbe = response.ok ? undefined : `HTTP ${response.status}`;
               return response.ok;
             } catch (error) {
@@ -941,7 +917,7 @@ export function createRenderBackend(ctx: DeployContext): Backend {
           )
             continue;
           const env = await envVars(request, service.id);
-          if (/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(env.QM_DEPLOYMENT_ID ?? ""))
+          if (env.QM_DEPLOYMENT_ID !== undefined)
             throw new CliError(
               opts.purge
                 ? "Published apps still use this deployment's object storage and SQLite backups. Back up app data and delete their Render services before qm down --purge"
@@ -1080,10 +1056,7 @@ export function createRenderBackend(ctx: DeployContext): Backend {
         ["web", ctx.config.publicUrl],
       ] as const) {
         const url = await verifiedUrl(request, core, configured);
-        const response = await fetch(`${url}/healthz`, {
-          signal: AbortSignal.timeout(30_000),
-          redirect: "error",
-        });
+        const response = await healthz(url);
         if (!response.ok) throw new CliError(`${name} health check failed (HTTP ${response.status})`);
         if (report) ok(`${name}: healthy`);
       }
@@ -1096,7 +1069,14 @@ export function createRenderBackend(ctx: DeployContext): Backend {
       });
       if (layer.status !== 200) throw new CliError(`Core deployment layer check failed (HTTP ${layer.status})`);
       if (report) ok("core: signed deployment layer access works");
-      await liveSession(request, core, state.workspaceId, report);
+      await runJob(
+        request,
+        core,
+        state.workspaceId,
+        `${CORE_PORT_ENV} timeout -s TERM -k 30 1200 node src/deployment/postdeploy-smoke.ts session ${renderInternalUrl(core)}`,
+        "live session",
+        report,
+      );
     },
   };
 }
