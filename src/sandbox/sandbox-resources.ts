@@ -55,6 +55,7 @@ export interface SandboxResource {
   swarmId?: string;
   personUsed?: true;
   actsAsCreator?: true;
+  internalOnly?: true;
 }
 
 export interface SandboxAccessPlan {
@@ -139,8 +140,14 @@ const JOB_ONLY_REFUSAL =
 export const ACTS_AS_CREATOR_REFUSAL =
   "this kind of computer acts as the person who created it, so only they can make or use it, in their own private conversation with QM, and it is never a default computer";
 
+export const INTERNAL_ONLY_REFUSAL =
+  "this computer takes commands only from the organization's own members, so a guest's turn cannot use it, and it is never a default computer";
+
 const actsAsAnother = (record: SandboxResource, actorId: string): boolean =>
   record.actsAsCreator === true && !samePerson(record.createdBy, actorId);
+
+const refusesActor = (record: SandboxResource, actor: Principal): boolean =>
+  record.internalOnly === true && actor.type !== "internal";
 
 export async function preferredBackend(resources: SandboxResources, scopeId: ScopeId): Promise<string> {
   return (await resources.resolve(scopeId))?.backend ?? (await resources.defaultBackend());
@@ -487,6 +494,7 @@ export function createSandboxResources(opts: {
       const sandbox = provider(backend);
       if (!sandbox) throw new Error(`sandbox backend unavailable: ${backend}`);
       const actsAsCreator = sandbox.profile.actsAsCreator === true;
+      const internalOnly = sandbox.profile.internalOnly === true;
       if (actsAsCreator && (!attestableAudience(actorId, scopeId) || jobOnly || swarmId))
         throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
       const { memoryGb, image } = machine ?? {};
@@ -514,6 +522,7 @@ export function createSandboxResources(opts: {
         ...(swarmId ? { swarmId } : {}),
         ...(personUsed ? { personUsed } : {}),
         ...(actsAsCreator ? { actsAsCreator } : {}),
+        ...(internalOnly ? { internalOnly } : {}),
       };
       return opts.lock.withLock(`sandbox-resource:${id}`, async () => {
         const existing = await opts.records.get(id);
@@ -564,6 +573,7 @@ export function createSandboxResources(opts: {
           const record = await agentRecord(actorId, id);
           if (record.state === "retired") throw new Error("sandbox has been retired");
           if (record.actsAsCreator) throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
+          if (record.internalOnly) throw new SandboxAccessError(INTERNAL_ONLY_REFUSAL);
           if (record.ownerScopeId !== scopeId)
             throw new Error(
               "the default sandbox must belong to this scope; use sandbox_id for another authorized scope",
@@ -622,6 +632,7 @@ export function createTurnSandboxAccess(ctx: {
     const crossScope = resource.ownerScopeId !== writableScopeId && resource.ownerScopeId !== scopeId;
     if (resource.actsAsCreator && (crossScope || !ownPrivateConversation(actor.id, scopeId, ctx.audienceScopeId)))
       throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
+    if (refusesActor(resource, actor)) throw new SandboxAccessError(INTERNAL_ONLY_REFUSAL);
     if (!crossScope) return { resource, crossScope: false, egress: resolution.egress, commandPolicy: null };
     await deps.config!.refreshSecurity([resource.ownerScopeId]);
     const credentialScopeId = resource.ownerScopeId === personalScope(actor.id) ? resource.ownerScopeId : undefined;
@@ -640,7 +651,7 @@ export function createTurnSandboxAccess(ctx: {
       const refusal = await sandboxRefusal(record, canUse, botMayUse).catch(
         (error: unknown) => (swallow("sandbox inventory: access check", error), error),
       );
-      if (!refusal && !actsAsAnother(record, actor.id)) usable.push(record);
+      if (!refusal && !actsAsAnother(record, actor.id) && !refusesActor(record, actor)) usable.push(record);
     }
     return usable;
   };

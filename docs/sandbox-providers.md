@@ -188,6 +188,15 @@ Such a provider leaves `credentialPaths` out of `createExecSandboxBase`, so core
 
 The flag belongs to a computer from the moment it is created and does not change afterwards. A provider that starts setting it later leaves its earlier computers as they were, shared and with no creator for `ctx.creatorOf` to return, so set it before the provider's first computer is made.
 
+## Computers for members only
+
+A provider sets `profile.internalOnly` when its machines must take commands only from the organization's own members, for example machines that reach internal systems on a service identity. Core stores the flag on each sandbox record when the computer is created, and then:
+
+- Refuses it to a turn whose sender is not an internal member, such as a guest in a channel shared with another organization, wherever the computer is named. A turn from a member in the same conversation can still use it.
+- Never makes it a scope's default computer, so every command names it with `sandbox_id`.
+
+As with `actsAsCreator`, the flag belongs to a computer from the moment it is created.
+
 ## How a provider reaches core
 
 Core loads the providers it finds in `sandbox-providers/` beside its own source, which is `/app/sandbox-providers/` in the core image. There is no setting: the directory is the switch, and each provider decides from its own environment whether it is offered. Give a provider its settings with `env.core` and its secrets with `secretEnv.core` in `qm.config.jsonc`.
