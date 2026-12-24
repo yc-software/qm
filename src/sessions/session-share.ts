@@ -55,10 +55,11 @@ export function assistantText(item: Item) {
   return "";
 }
 
-export function visibleMessages(
-  items: Item[],
-  deliveredAttachments: ReadonlyMap<number, string[]> = new Map(),
-): ProjectedMessage[] {
+export function visibleMessages(items: Item[], deliveredAttachments?: ReadonlyMap<number, string[]>) {
+  return projectMessages(items, deliveredAttachments).messages;
+}
+
+export function projectMessages(items: Item[], deliveredAttachments: ReadonlyMap<number, string[]> = new Map()) {
   const messages: ProjectedMessage[] = [];
   const posts = new Map<string, Item>();
   let posted = false;
@@ -104,5 +105,5 @@ export function visibleMessages(
       else emit("assistant", "", ids, item);
     }
   }
-  return messages;
+  return { messages, posted };
 }

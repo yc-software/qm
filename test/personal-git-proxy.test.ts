@@ -137,9 +137,11 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
           answer: JSON.stringify({
             intent: "merge",
             reference:
-              "requests" in decision && Array.isArray(decision.requests) && decision.requests.length > 1
-                ? "group"
-                : "one",
+              "requests" in decision && Array.isArray(decision.requests)
+                ? decision.requests.length > 1
+                  ? "group"
+                  : decision.requests[0]
+                : "unclear",
             grants: unrestricted("requests" in decision ? decision.requests : []),
             ...decision,
           }),
@@ -405,7 +407,7 @@ test("unclear scope does not become a change disclosure on the next question", a
 test("a clarification can introduce another PR without losing the earlier list", async () => {
   const calls: string[] = [];
   const { sha, turn } = await consentFixture(async (prompt) => {
-    if (prompt.includes("<selection>")) return { reference: prompt.includes("<chat_before>") ? "one" : "group" };
+    if (prompt.includes("<selection>")) return { reference: "o/r#7" };
     calls.push(prompt);
     return prompt.includes("github.com/o/r/pull/7") ? chooseSeven : { intent: "earlier" };
   });
@@ -450,6 +452,32 @@ test("neither filtering nor retrieving earlier choices can reverse a later hold"
   assert.equal(prompts.length, 1);
   assert.equal(writes.length, 0);
   await last.finish();
+});
+
+test("a new web conversation cannot spend the original conversation's approval", async () => {
+  const { turn, sha, writes } = await consentFixture(async () => ({
+    ...chooseSeven,
+    source: "answer",
+    decisions: ["merge"],
+  }));
+  const thread = randomUUID(),
+    question = await turn(thread, "Check 7");
+  await question.register(7);
+  await question.post("Should I merge o/r#7?");
+  const reply = await turn(thread, "Yes");
+  const separate = await turn(`web:U1:${randomUUID()}`, "Continue", {
+    sessionSenderId: reply.ref.sessionId,
+    delegatingRunId: reply.ref.turnId,
+  });
+  const result = await separate.call(
+    { method: "PUT", url: mergeUrl(7), body: JSON.stringify({ sha }) },
+    reply.ref.turnId,
+  );
+  assert.equal(result.status, 403);
+  assert.deepEqual(writes, []);
+  await separate.finish();
+  assert.equal((await reply.merge()).status, 200);
+  await reply.finish();
 });
 
 test("a trusted worker's reviewed PR read grounds one explicit approval after handback", async () => {
@@ -514,10 +542,11 @@ async function mergeExchange(
   const prompts: string[] = [];
   const judge = {
     limits: async (_prompt: string): Promise<object | undefined> => verdict,
+    selection: async (_prompt: string): Promise<object> => verdict,
   };
   const { built, scope, sha, turn, writes } = await consentFixture(async (prompt) => {
     if (prompt.includes("<limits>")) return judge.limits(prompt);
-    if (prompt.includes("<selection>")) return { reference: prompt.includes("<chat_before>") ? "one" : "group" };
+    if (prompt.includes("<selection>")) return judge.selection(prompt);
     prompts.push(prompt);
     return verdict;
   }, options.budget);
@@ -731,6 +760,14 @@ test("a bare request after a list cannot pick one or every option, even if both 
     assert.deepEqual(writes, []);
     await reply.finish();
   }
+});
+
+test("the selected identity must agree even when both readings pick exactly one PR", async () => {
+  const run = await mergeExchange("Merge the second one after 7 days", chooseSeven);
+  run.judge.selection = async () => ({ reference: "o/r#8" });
+  for (const n of [7, 8]) assert.equal((await run.merge(n)).status, 403);
+  assert.deepEqual(run.writes, []);
+  await run.finish();
 });
 
 test("a one-word imperative can act on a single unambiguous subject", async () => {
@@ -1381,7 +1418,8 @@ test("a long assistant exchange stops reading when delivered messages exceed the
 });
 
 test("delivery receipts agree with the shared projection across pages", async () => {
-  for (const [ok, isError] of [
+  for (const [ok, isError, post = "Delivered", updates = 49] of [
+    [true, false, "  ", 48],
     [true, false],
     [false, false],
     [undefined, false],
@@ -1394,10 +1432,10 @@ test("delivery receipts agree with the shared projection across pages", async ()
     } = await mergeSession();
     await sessions.appendMany({ sessionId, turnId: randomUUID() }, [
       { kind: "UserMessage", text: "Check", body: { speakerId: "U1" } },
-      { kind: "ToolCall", callId: "posted", body: { action: "post", text: "Delivered" } },
+      { kind: "ToolCall", callId: "posted", body: { action: "post", text: post } },
       { kind: "ToolResult", callId: "posted", isError, body: { ok } },
       { kind: "AgentMessage", text: "Fallback", body: {} },
-      ...Array.from({ length: 49 }, (_, i) => ({ kind: "AgentMessage" as const, text: `Update ${i}`, body: {} })),
+      ...Array.from({ length: updates }, (_, i) => ({ kind: "AgentMessage" as const, text: `Update ${i}`, body: {} })),
     ]);
     const id = randomUUID();
     const reply = await sessions.append(
@@ -1413,9 +1451,9 @@ test("delivery receipts agree with the shared projection across pages", async ()
       chat.posts.map(({ opening: _opening, ...post }) => post),
       shared,
     );
-    assert.equal(chat.posts.length, 50);
-    assert.equal(chat.posts[0]?.text, !isError && ok !== false ? "Delivered" : "Fallback");
-    assert.equal(chat.posts.at(-1)?.text, "Update 48");
+    assert.equal(chat.posts.length, post.trim() ? updates + 1 : updates);
+    assert.equal(chat.posts[0]?.text, !isError && ok !== false ? post.trim() || "Update 0" : "Fallback");
+    assert.equal(chat.posts.at(-1)?.text, `Update ${updates - 1}`);
   }
 });
 

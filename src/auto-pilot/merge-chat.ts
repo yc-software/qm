@@ -4,13 +4,12 @@ import { samePerson } from "../directory/person.ts";
 import type { ChatInput, RunSignalStore } from "../runs/run-signal-store.ts";
 import type { Run } from "../runs/run-store.ts";
 import { isAgentReply, isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
-import { assistantText, visibleMessages } from "../sessions/session-share.ts";
+import { assistantText, projectMessages, visibleMessages } from "../sessions/session-share.ts";
 import { PARENT_INTERRUPT, USER_STOP, USER_STOP_ALL } from "../sessions/session-syscalls.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { countTokensUntilOverBudget } from "../util/tokens.ts";
 import { HISTORY_BUDGET_DEFAULT_TOKENS } from "../model/pi-models.ts";
-
 import { marked } from "marked";
 import { isPullKey } from "./pull-watch.ts";
 import { hashId } from "../util/crypto.ts";
@@ -85,7 +84,7 @@ export async function chatBefore(
     const reset = part.findIndex((item) => isUserItem(item) || isAgentReply(item));
     const head = part[reset];
     if (head) receiptEnd = head.seq;
-    pending = !done && head && isAgentReply(head) && !visibleMessages(part.slice(0, reset)).length ? head : undefined;
+    pending = !done && head && isAgentReply(head) && !projectMessages(part.slice(0, reset)).posted ? head : undefined;
     const shown = visibleMessages(pending ? part.slice(reset + 1) : part);
     for (let i = shown.length - 1; i >= 0; i--) {
       const message = shown[i]!;
