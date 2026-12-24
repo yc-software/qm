@@ -365,7 +365,7 @@ test("a refreshed report supersedes the earlier revision but keeps its disclosur
   const thread = randomUUID(),
     current = "d".repeat(40);
   const previous = await turn(thread, "Keep costs down. Summarize the docs.");
-  await previous.post("A long, unrelated report. ".repeat(2500));
+  await previous.post("A long, unrelated report. ".repeat(32000));
   for (const id of [sha, current]) {
     await built.autoPilotReviews!.put(id, { ...review, id, tier: { ...review.tier!, decision: "needs-human" } });
     Object.assign(verified, githubPull(id, from));
@@ -1292,7 +1292,7 @@ test("hidden traffic cannot exhaust a small budget for a short visible proposal"
   assert.ok(expired.why?.includes("deadline"));
 });
 
-test("coalescing hidden boundaries preserves the next reply after a successful post", async () => {
+test("paging across hidden boundaries preserves the next reply after a successful post", async () => {
   const {
     built: { sessions },
     sessionId,
@@ -1313,6 +1313,42 @@ test("coalescing hidden boundaries preserves the next reply after a successful p
     chat.posts.map((m) => m.text),
     ["The original status", "Still waiting for sign-off"],
   );
+});
+
+test("older reports are retrieved together only on demand and a changed report cannot be substituted", async () => {
+  const {
+    built: { sessions },
+    sessionId,
+  } = await mergeSession();
+  const add = async (n: number) =>
+    sessions.appendMany({ sessionId, turnId: randomUUID() }, [
+      { kind: "UserMessage", text: `Check ${n}`, body: { speakerId: "U1" } },
+      { kind: "AgentMessage", text: `Report on ${n}`, body: {} },
+    ]);
+  for (const n of [7, 8, 9]) await add(n);
+  const reply = await sessions.append(
+    { sessionId, turnId: randomUUID() },
+    { kind: "UserMessage", text: "The first one", body: { speakerId: "U1" } },
+  );
+  const reads: number[] = [];
+  const chat = await chatBefore(
+    {
+      getItems: async (id, opts) => {
+        const items = await sessions.getItems(id, opts);
+        if (opts?.seqs) {
+          reads.push(items.length);
+          return items.map((item) => ({ ...item, text: "Changed" }));
+        }
+        return items;
+      },
+    },
+    { sessionId, reply },
+  );
+  assert.equal(chat.why, undefined);
+  assert.equal(await chat.focus(4), "Person: Check 9\n\nQM: Report on 9");
+  assert.deepEqual(reads, []);
+  await assert.rejects(chat.focus(0), /changed or disappeared/);
+  assert.deepEqual(reads, [2]);
 });
 
 test("a long assistant exchange stops reading when delivered messages exceed the budget", async () => {

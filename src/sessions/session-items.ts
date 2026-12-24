@@ -153,12 +153,7 @@ export function createSessionItems(deps: {
     }
     if (opts?.messagesOnly === "user") sql += ` AND i.kind IN ${USER_KINDS} AND i.variant IS NULL`;
     else if (opts?.messagesOnly === "chat")
-      sql += ` AND (
-        (i.kind IN ${USER_KINDS} AND (i.hidden IS DISTINCT FROM true OR (
-          SELECT prev.hidden AND prev.kind IN ${USER_KINDS} FROM items prev
-          WHERE prev.tenant_id=${TENANT} AND prev.session_id=$1 AND prev.seq=i.seq-1
-        ) IS DISTINCT FROM true)) OR i.kind='AgentMessage' OR (i.kind='ToolCall' AND i.body->>'action'='post')
-      )`;
+      sql += ` AND (i.kind IN ${USER_KINDS} OR i.kind='AgentMessage' OR (i.kind='ToolCall' AND i.body->>'action'='post'))`;
     else if (opts?.messagesOnly)
       sql += " AND i.kind IN ('UserMessage', 'SteeringMessage', 'AgentMessage') AND i.variant IS NULL";
     if (opts?.resultsFor) {
