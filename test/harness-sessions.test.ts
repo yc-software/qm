@@ -1,0 +1,91 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createHarnessSessions, type HarnessSession } from "../src/harness/harness-sessions.ts";
+import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
+import { createIdentityService } from "../src/identity/identity-service.ts";
+import { scopeId, type TurnRequest } from "../src/types.ts";
+import { testMap } from "./support/test-database.ts";
+
+function setup() {
+  const calls: TurnRequest[] = [];
+  const deliveries = createMemoryDeliveryStore();
+  const harness = createHarnessSessions({
+    store: testMap<HarnessSession>(["ownerScopeId"]),
+    deliveries,
+    longPollMs: 1_500,
+    trigger: {
+      deliveries,
+      idempotency: createIdempotencyStore(testMap()),
+      identity: createIdentityService(testMap(), { externalMembers: testMap() }),
+      run: async (req) => {
+        calls.push(req);
+        return { status: "silent" };
+      },
+    },
+  });
+  const create = () =>
+    harness.create({
+      owner: "U1",
+      createdBy: "U1",
+      ownerScopeId: scopeId("personal", "U1"),
+      destination: { type: "slack", target: "D1:1.1", audienceScopeId: scopeId("personal", "U1") },
+      threadRef: "thread-1",
+      harness: "claude-code",
+      purpose: "fix the flaky test",
+    });
+  return { harness, calls, deliveries, create };
+}
+
+const until = async (check: () => boolean) => {
+  for (let i = 0; i < 100 && !check(); i++) await new Promise((r) => setTimeout(r, 20));
+};
+
+test("a bridge sync acks its events once, wakes the conversation on a question and hands back commands", async () => {
+  const { harness, calls, deliveries, create } = setup();
+  const s = await create();
+  const events = [
+    { seq: 1, at: 1, kind: "started", sessionId: "cc-1" },
+    { seq: 2, at: 2, kind: "progress", text: "Reading the test" },
+    { seq: 3, at: 3, kind: "question", requestId: "r1", tool: "AskUserQuestion", questions: [] },
+  ];
+  assert.deepEqual(await harness.sync(s.id, { events, commandCursor: 0, wait: false }), { ackedSeq: 3, commands: [] });
+  await until(() => calls.length > 0);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.conversation.threadRef, "thread-1");
+  assert.match(calls[0]!.text, /Reading the test/);
+
+  await harness.sync(s.id, { events, commandCursor: 0, wait: false });
+  await harness.command(s.id, { type: "answer", requestId: "r1", answers: { q: "yes" }, by: "U1" });
+  const replay = await harness.sync(s.id, { events: [], commandCursor: 0, wait: true });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(
+    replay?.commands.map((c) => [c.seq, c.type, c.requestId]),
+    [[1, "answer", "r1"]],
+  );
+  assert.deepEqual((await harness.sync(s.id, { events: [], commandCursor: 1, wait: false }))?.commands, []);
+
+  const session = await harness.get(s.id);
+  assert.equal(session?.state, "waiting");
+  assert.equal(session?.nativeSessionId, "cc-1");
+  assert.equal(session?.wakes.length, 0);
+  assert.equal((await deliveries.pending("slack")).length, 1);
+});
+
+test("events after a gap wait for the missing ones, and an exit ends the session", async () => {
+  const { harness, create } = setup();
+  const s = await create();
+  const gap = await harness.sync(s.id, {
+    events: [{ seq: 2, at: 2, kind: "progress" }],
+    commandCursor: 0,
+    wait: false,
+  });
+  assert.equal(gap?.ackedSeq, 0);
+  const exited = [
+    { seq: 1, at: 1, kind: "started" },
+    { seq: 2, at: 2, kind: "exited" },
+  ];
+  assert.equal((await harness.sync(s.id, { events: exited, commandCursor: 0, wait: false }))?.ackedSeq, 2);
+  assert.equal(await harness.command(s.id, { type: "send", text: "more", by: "U1" }), null);
+  assert.deepEqual(await harness.list(scopeId("personal", "U1")), []);
+});

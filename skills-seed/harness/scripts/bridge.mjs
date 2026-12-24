@@ -1,0 +1,394 @@
+#!/usr/bin/env node
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, connect } from "node:net";
+import { join, resolve } from "node:path";
+import { createInterface, emitKeypressEvents } from "node:readline";
+import { randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+
+const TYPING_HOLD_MS = 15_000;
+const SYNC_BATCH = 200;
+
+const [, , verb, ...rest] = process.argv;
+const flags = Object.fromEntries(
+  rest.flatMap((arg, i) =>
+    arg.startsWith("--") ? [[arg.slice(2), rest[i + 1]?.startsWith("--") ? "" : (rest[i + 1] ?? "")]] : [],
+  ),
+);
+const dir = resolve(flags.dir || process.env.QM_HARNESS_DIR || ".qm-harness");
+const paths = {
+  config: join(dir, "config.json"),
+  state: join(dir, "state.json"),
+  events: join(dir, "events.jsonl"),
+  socket: join(dir, "attach.sock"),
+  modelToken: join(dir, "model-token"),
+};
+
+const readJson = (path, fallback) => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : fallback);
+function writeJson(path, value) {
+  writeFileSync(`${path}.tmp`, JSON.stringify(value, null, 2), { mode: 0o600 });
+  renameSync(`${path}.tmp`, path);
+}
+function readEvents(after = 0) {
+  if (!existsSync(paths.events)) return [];
+  return readFileSync(paths.events, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter((e) => e.seq > after);
+}
+const clip = (text, max = 600) => {
+  const s = typeof text === "string" ? text : JSON.stringify(text);
+  return s.length > max ? `${s.slice(0, max)}…` : s;
+};
+
+function init() {
+  const syncUrl = flags["sync-url"] || process.env.QM_HARNESS_SYNC_URL;
+  const token = flags.token || process.env.QM_HARNESS_TOKEN;
+  const cwd = resolve(flags.cwd || process.cwd());
+  if (!syncUrl || !token)
+    throw new Error("init needs --sync-url and --token (or QM_HARNESS_SYNC_URL / QM_HARNESS_TOKEN)");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeJson(paths.config, {
+    syncUrl,
+    token,
+    cwd,
+    model: flags.model || process.env.QM_HARNESS_MODEL || undefined,
+    smallModel: flags["small-model"] || process.env.QM_HARNESS_SMALL_MODEL || undefined,
+    modelBaseUrl: flags["model-base-url"] || process.env.MODEL_GATEWAY_URL || undefined,
+  });
+  const modelToken = flags["model-token"] || process.env.MODEL_GATEWAY_TOKEN;
+  if (modelToken) writeFileSync(paths.modelToken, modelToken, { mode: 0o600 });
+  if (!existsSync(paths.state)) writeJson(paths.state, { ackedSeq: 0, commandCursor: 0 });
+  console.log(`initialized ${dir}`);
+}
+
+async function run() {
+  const { query } = await import("@anthropic-ai/claude-agent-sdk");
+  const config = readJson(paths.config, null);
+  if (!config) throw new Error(`no config in ${dir}; run init first`);
+  const state = readJson(paths.state, { ackedSeq: 0, commandCursor: 0 });
+  const saveState = () => writeJson(paths.state, state);
+  let nextSeq = (readEvents().at(-1)?.seq ?? 0) + 1;
+  let wakeSync = () => {};
+  const watchers = new Set();
+
+  function emit(kind, data = {}) {
+    const event = { seq: nextSeq++, at: Date.now(), kind, ...data };
+    appendFileSync(paths.events, `${JSON.stringify(event)}\n`);
+    for (const socket of watchers) socket.write(`${JSON.stringify({ event })}\n`);
+    wakeSync();
+    return event;
+  }
+
+  const inbox = [];
+  let inboxWaiter;
+  function push(text, from) {
+    inbox.push({
+      type: "user",
+      session_id: state.nativeSessionId ?? "",
+      parent_tool_use_id: null,
+      message: { role: "user", content: text },
+    });
+    emit("input", { from, text: clip(text, 2000) });
+    inboxWaiter?.();
+  }
+  async function* input() {
+    for (;;) {
+      while (inbox.length) yield inbox.shift();
+      await new Promise((r) => (inboxWaiter = r));
+      inboxWaiter = undefined;
+    }
+  }
+
+  const pending = new Map();
+  let typingAt = 0;
+  let held = [];
+  let stopped = false;
+  let q;
+  let announced;
+  let handedOff = false;
+
+  function canUseTool(toolName, toolInput, { signal, decisionReason, title, blockedPath }) {
+    const requestId = randomUUID();
+    const isQuestion = toolName === "AskUserQuestion";
+    emit(isQuestion ? "question" : "permission_request", {
+      requestId,
+      tool: toolName,
+      ...(isQuestion
+        ? { questions: toolInput.questions }
+        : {
+            input: clip(toolInput, 3000),
+            ...(title && { title }),
+            ...(decisionReason && { reason: decisionReason }),
+            ...(blockedPath && { blockedPath }),
+          }),
+    });
+    return new Promise((resolveDecision) => {
+      pending.set(requestId, { toolName, toolInput, resolve: resolveDecision });
+      signal.addEventListener("abort", () => {
+        if (!pending.delete(requestId)) return;
+        emit("request_cancelled", { requestId });
+        resolveDecision({ behavior: "deny", message: "Cancelled." });
+      });
+    });
+  }
+
+  function answer(cmd) {
+    const req = pending.get(cmd.requestId);
+    if (!req) {
+      if (cmd.message) push(cmd.message, "qm");
+      return;
+    }
+    pending.delete(cmd.requestId);
+    if (req.toolName === "AskUserQuestion") {
+      const answers = cmd.answers ?? {};
+      if (!Object.keys(answers).length && cmd.message)
+        for (const q of req.toolInput.questions ?? []) answers[q.question] = cmd.message;
+      req.resolve({ behavior: "allow", updatedInput: { ...req.toolInput, answers } });
+    } else if (cmd.behavior === "allow") {
+      req.resolve({ behavior: "allow", updatedInput: cmd.updatedInput ?? req.toolInput });
+    } else {
+      req.resolve({ behavior: "deny", message: cmd.message || "Denied by the operator." });
+    }
+    emit("answered", { requestId: cmd.requestId, behavior: cmd.behavior ?? "allow" });
+  }
+
+  function start() {
+    const env = {
+      ...process.env,
+      ...(config.modelBaseUrl && { ANTHROPIC_BASE_URL: config.modelBaseUrl }),
+      ...(config.smallModel && {
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: config.smallModel,
+        ANTHROPIC_SMALL_FAST_MODEL: config.smallModel,
+      }),
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    };
+    q = query({
+      prompt: input(),
+      options: {
+        cwd: config.cwd,
+        ...(config.model && { model: config.model }),
+        ...(existsSync(paths.modelToken) && { settings: { apiKeyHelper: `cat '${paths.modelToken}'` } }),
+        ...(state.nativeSessionId && { resume: state.nativeSessionId }),
+        settingSources: ["user", "project", "local"],
+        canUseTool,
+        env,
+        stderr: (line) => process.stderr.write(line),
+      },
+    });
+    void consume(q);
+  }
+
+  async function consume(current) {
+    let progressAt = 0;
+    try {
+      for await (const m of current) {
+        if (m.type === "system" && m.subtype === "init" && m.session_id !== announced) {
+          announced = m.session_id;
+          const resumed = state.nativeSessionId === m.session_id;
+          state.nativeSessionId = m.session_id;
+          saveState();
+          emit("started", { harness: "claude-code", sessionId: m.session_id, model: m.model, cwd: m.cwd, resumed });
+        } else if (m.type === "assistant") {
+          for (const block of m.message.content ?? []) {
+            if (block.type === "text" && block.text.trim()) emit("progress", { text: clip(block.text, 1500) });
+            if (block.type === "tool_use") emit("progress", { tool: block.name, input: clip(block.input, 300) });
+          }
+          progressAt = Date.now();
+        } else if (m.type === "result") {
+          emit("turn_done", {
+            subtype: m.subtype,
+            result: clip(m.result ?? "", 4000),
+            turns: m.num_turns,
+            costUsd: m.total_cost_usd,
+            durationMs: m.duration_ms,
+            sinceProgressMs: Date.now() - progressAt,
+          });
+        }
+      }
+      if (!stopped && !handedOff) emit("error", { message: "Claude Code ended the session unexpectedly." });
+    } catch (error) {
+      if (!stopped && !handedOff) emit("error", { message: clip(String(error?.stack ?? error), 2000) });
+    }
+  }
+
+  async function apply(cmd, from = "qm") {
+    if (cmd.type === "send" || cmd.type === "steer") {
+      if (from === "qm" && (Date.now() - typingAt < TYPING_HOLD_MS || handedOff)) {
+        held.push(cmd);
+        emit("held", {
+          text: clip(cmd.text, 300),
+          reason: handedOff ? "engineer has the session" : "engineer is typing",
+        });
+        return;
+      }
+      push(cmd.type === "steer" ? `[Steering from ${cmd.by ?? from}] ${cmd.text}` : cmd.text, cmd.by ?? from);
+    } else if (cmd.type === "interrupt") {
+      await q?.interrupt();
+      emit("interrupted", { by: cmd.by ?? from });
+      if (cmd.text) push(cmd.text, cmd.by ?? from);
+    } else if (cmd.type === "answer") answer(cmd);
+    else if (cmd.type === "set_mode") await q?.setPermissionMode(cmd.mode);
+    else if (cmd.type === "stop") {
+      stopped = true;
+      for (const [id, req] of pending) {
+        pending.delete(id);
+        req.resolve({ behavior: "deny", message: "Session stopped." });
+      }
+      emit("exited", { reason: cmd.reason ?? "stopped" });
+      q?.close();
+    }
+  }
+
+  function flushHeld() {
+    if (handedOff || Date.now() - typingAt < TYPING_HOLD_MS || !held.length) return;
+    const ready = held;
+    held = [];
+    for (const cmd of ready) void apply(cmd);
+  }
+  setInterval(flushHeld, 1_000).unref();
+
+  async function syncLoop() {
+    let backoff = 1_000;
+    while (!(stopped && state.ackedSeq >= nextSeq - 1)) {
+      const events = readEvents(state.ackedSeq).slice(0, SYNC_BATCH);
+      const controller = new AbortController();
+      wakeSync = () => events.length === 0 && controller.abort();
+      try {
+        const res = await fetch(config.syncUrl, {
+          method: "POST",
+          signal: controller.signal,
+          headers: { authorization: `Bearer ${config.token}`, "content-type": "application/json" },
+          body: JSON.stringify({ events, commandCursor: state.commandCursor, wait: events.length === 0 }),
+        });
+        if (res.status === 410) {
+          stopped = true;
+          return;
+        }
+        if (!res.ok) throw new Error(`sync ${res.status}: ${clip(await res.text(), 300)}`);
+        const body = await res.json();
+        state.ackedSeq = Math.max(state.ackedSeq, body.ackedSeq ?? 0);
+        for (const cmd of body.commands ?? []) {
+          if (cmd.seq <= state.commandCursor) continue;
+          await apply(cmd);
+          state.commandCursor = cmd.seq;
+        }
+        saveState();
+        backoff = 1_000;
+      } catch (error) {
+        if (controller.signal.aborted) continue;
+        process.stderr.write(`[bridge] ${error?.message ?? error}; retrying in ${backoff / 1000}s\n`);
+        await sleep(backoff);
+        backoff = Math.min(backoff * 2, 30_000);
+      }
+    }
+  }
+
+  const server = createServer((socket) => {
+    watchers.add(socket);
+    emit("human_attached", {});
+    socket.on("close", () => {
+      watchers.delete(socket);
+      emit("human_detached", {});
+    });
+    createInterface({ input: socket }).on("line", (line) => {
+      const msg = JSON.parse(line);
+      if (msg.typing) typingAt = Date.now();
+      if (msg.send) {
+        typingAt = Date.now();
+        push(msg.send, "engineer");
+      }
+      if (msg.interrupt) void apply({ type: "interrupt", by: "engineer" }, "engineer");
+      if (msg.answer) void apply({ type: "answer", ...msg.answer, by: "engineer" }, "engineer");
+      if (msg.handoff) {
+        handedOff = true;
+        q?.close();
+        emit("handed_off", { sessionId: state.nativeSessionId, cwd: config.cwd });
+        socket.write(
+          `${JSON.stringify({ resumeWith: `cd '${config.cwd}' && claude --resume ${state.nativeSessionId}` })}\n`,
+        );
+      }
+      if (msg.takeback) {
+        handedOff = false;
+        start();
+        emit("taken_back", {});
+      }
+    });
+  });
+  rmSync(paths.socket, { force: true });
+  server.listen(paths.socket);
+  process.on("SIGTERM", () => {
+    q?.close();
+    server.close();
+    process.exit(0);
+  });
+
+  start();
+  await syncLoop();
+  server.close();
+  process.exit(0);
+}
+
+function attach() {
+  const socket = connect(paths.socket);
+  const config = readJson(paths.config, {});
+  console.log(
+    `Attached to the harness in ${config.cwd}. Type to talk to Claude Code; QM holds its messages while you type.`,
+  );
+  console.log(
+    "Commands: /interrupt, /allow <requestId>, /deny <requestId> [why], /handoff (drive it in the claude CLI), /takeback, /quit",
+  );
+  for (const e of readEvents().slice(-15)) console.log(render(e));
+  const rl = createInterface({ input: process.stdin, output: process.stdout, prompt: "> " });
+  emitKeypressEvents(process.stdin);
+  let typedAt = 0;
+  process.stdin.on("keypress", () => {
+    if (Date.now() - typedAt < 2_000) return;
+    typedAt = Date.now();
+    socket.write(`${JSON.stringify({ typing: true })}\n`);
+  });
+  createInterface({ input: socket }).on("line", (line) => {
+    const msg = JSON.parse(line);
+    if (msg.event) console.log(`\r${render(msg.event)}`);
+    if (msg.resumeWith)
+      console.log(`\rThe bridge let go. Run: ${msg.resumeWith}\nThen /takeback here when you're done.`);
+    rl.prompt(true);
+  });
+  rl.on("line", (line) => {
+    const [cmd, id, ...why] = line.trim().split(" ");
+    if (cmd === "/quit") return socket.end(() => process.exit(0));
+    const slash = {
+      "/interrupt": { interrupt: true },
+      "/allow": { answer: { requestId: id, behavior: "allow" } },
+      "/deny": { answer: { requestId: id, behavior: "deny", message: why.join(" ") } },
+      "/handoff": { handoff: true },
+      "/takeback": { takeback: true },
+    };
+    const msg = slash[cmd] ?? (line.trim() && { send: line });
+    if (msg) socket.write(`${JSON.stringify(msg)}\n`);
+    rl.prompt();
+  });
+  socket.on("close", () => process.exit(0));
+  rl.prompt();
+}
+
+function render(e) {
+  const time = new Date(e.at).toLocaleTimeString();
+  const body = { ...e };
+  delete body.seq;
+  delete body.at;
+  delete body.kind;
+  return `[${e.seq} ${time}] ${e.kind} ${clip(body, 400)}`;
+}
+
+function log() {
+  for (const e of readEvents(Number(flags.after || 0))) console.log(flags.json === "" ? JSON.stringify(e) : render(e));
+}
+
+const verbs = { init, run, attach, log };
+if (!verbs[verb]) {
+  console.error("usage: bridge.mjs init|run|attach|log --dir <state dir> [...]");
+  process.exit(2);
+}
+await verbs[verb]();

@@ -4,6 +4,7 @@
   "ignoreBinaries": ["tail", "cloudflared", "sips"],
   "ignoreIssues": {
     "scripts/migrate-principals-to-email.d.mts": ["files"],
+    "skills-seed/harness/scripts/bridge.mjs": ["unlisted"],
     "src/slack/lib.ts": ["exports", "types"]
   },
   "workspaces": {

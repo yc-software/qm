@@ -390,6 +390,7 @@ import { createProcessReaper, createReaperKillHook, type ProcessReaper } from ".
 import { claimBarredBotJobs, createJobComputerSweep } from "./processes/job-computers.ts";
 import { createMonitorStore } from "./monitors/monitor-store.ts";
 import { createMonitorPoller } from "./monitors/monitor-poller.ts";
+import { createHarnessSessions, type HarnessSession, type HarnessSessions } from "./harness/harness-sessions.ts";
 import { createSkillSyncEngine } from "./skills/skill-sync-engine.ts";
 import { supportsProcessSessions, type SandboxHandle } from "./sandbox/sandbox.ts";
 import { finishProcessCredentials } from "./credentials/execute-files.ts";
@@ -546,6 +547,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   connectionWake: ConnectionWake;
   loopIngress: LoopIngressService;
   watchers: ReturnType<typeof createWatchers>;
+  harness: HarnessSessions;
   gmailPubSub?: Config["gmailPubSub"];
   composioWebhookSecret?: string;
   budget: BudgetTracker | undefined;
@@ -2856,6 +2858,11 @@ export function buildApp(
     sessions,
     resolveRecipient,
   };
+  const harness = createHarnessSessions({
+    store: artifactMap<HarnessSession>("harness_sessions", ["ownerScopeId"]),
+    trigger: triggerDeps,
+    deliveries,
+  });
   const continueApproval = createApprovalContinuation({ ...triggerDeps, approvals });
   const expiredApprovalWake = createExpiredApprovalWake(triggerDeps);
   const askResolution = (ask: KeychainAsk, grant?: KeychainGrant) =>
@@ -3401,6 +3408,7 @@ export function buildApp(
     teamsActivities: teamsInbound.handle,
     loopIngress,
     watchers,
+    harness,
     gmailPubSub: config.gmailPubSub,
     composioWebhookSecret: config.composioWebhookSecret,
     credentialUsage,
