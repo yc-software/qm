@@ -1041,6 +1041,17 @@ test("a one-word imperative can act on a single unambiguous subject", async () =
   await run.finish();
 });
 
+test("a fragment of ordinary prose cannot serve as a group revision restriction", async () => {
+  const run = await mergeExchange("Land both except 7 currently", chooseBoth);
+  run.judge.limits = async () => ({
+    ...chooseBoth,
+    grants: { ...unrestricted(chooseBoth.requests), "o/r#7": { from: null, until: null, pin: "c" } },
+  });
+  for (const n of [7, 8]) assert.equal((await run.merge(n)).status, 403);
+  assert.deepEqual(run.writes, []);
+  await run.finish();
+});
+
 test("revision pins are compared with the verified head, never the base or a different PR", async () => {
   for (const pin of ["ccccccc", "aaaaaaa"]) {
     const run = await mergeExchange(`Land both but 7 only at ${pin}`, chooseBoth);

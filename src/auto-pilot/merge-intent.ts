@@ -132,9 +132,9 @@ async function check(
       throw new Error("missing approved PRs");
     const entries = Object.entries(parsed.grants);
     if (!entries.length) throw new Error("empty grants");
-    for (const { ref, field, after } of choices?.conditions ?? []) {
+    for (const { ref, field, literal } of choices?.conditions ?? []) {
       const phrase = (parsed.grants as Record<string, Record<string, unknown>>)[ref]?.[field];
-      if (typeof phrase !== "string" || !phrase.trim() || !reply.includes(phrase, after))
+      if (typeof phrase !== "string" || !literal || phrase.toLowerCase() !== literal)
         return { consent: false, reason: "the grant omits a numbered PR's restriction" } as const;
     }
     if (source === "answer") {
@@ -234,7 +234,7 @@ export function mergeIntent(
   const reply = replied.request.text;
   const { choices } = evidence;
   const fingerprint = hashId(
-    [evidence.fingerprint, prompts.intent, prompts.selection, JSON.stringify(choices.conditions)],
+    [evidence.fingerprint, prompts.intent, prompts.selection, JSON.stringify([choices.conditions, choices.durations])],
     64,
   );
   const scope = (resolve: () => Promise<Record<string, unknown>>, limits?: string) =>

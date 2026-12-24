@@ -85,7 +85,7 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Readonl
   let end: number | undefined;
   let ambiguous = false,
     compare = false;
-  const conditions: { ref: string; field: "pin" | "timing"; after: number }[] = [];
+  const conditions: { ref: string; field: "pin" | "timing"; literal: string }[] = [];
   for (const mention of mentions) {
     const { token, bare, start } = mention;
     if (bare && !aliases.has(token) && conditions.length) continue;
@@ -95,7 +95,7 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Readonl
       const separator = text.slice(end, start).trim();
       if (![",", "and", "&", ", and"].includes(separator)) {
         if (bare && separator.endsWith(","))
-          for (const ref of matches) conditions.push({ ref, field: "timing", after: mention.end });
+          for (const ref of matches) conditions.push({ ref, field: "timing", literal: text.slice(mention.end).trim() });
         else ambiguous = true;
       }
     }
@@ -111,7 +111,11 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Readonl
   }
   const [only] = expected;
   const group = both && !named.size && alternatives.size === 2 && expected.size === 1;
-  if (group && only && end) conditions.push({ ref: only, field: "pin", after: end });
+  if (group && only && end) {
+    const literal = text.slice(end).trim().split(" ").at(-1) ?? "";
+    if (literal.length < 7 || ![...literal].every((c) => "0123456789abcdef".includes(c))) ambiguous = true;
+    else conditions.push({ ref: only, field: "pin", literal });
+  }
   const targets = group ? alternatives : expected;
   if (expected.size > 1 && !conditions.length && tokensAfter(text, end)) ambiguous = true;
   return {
