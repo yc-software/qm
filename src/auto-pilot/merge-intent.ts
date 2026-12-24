@@ -38,7 +38,7 @@ const INTENT = `${interpretation}
 Resolve scope, not permission. Include conditional directives. Different PRs may have different conditions. At ${reassessAfterHours} hours or more, reassess whether the merge would still be expected. Age alone is not a veto.
 Return only one JSON object:
 - {"intent":"merge","requests":["owner/repo#123"]} for a single directive or agreement to one clear merge proposal.
-- {"intent":"merge_group","requests":["owner/repo#123","owner/repo#124"]} for several changes, including a request to finish and merge a listed group.
+- {"intent":"merge_group","action":"…","selection":"…","requests":["owner/repo#123","owner/repo#124"]} for several changes. Copy two short, non-overlapping quotes from <reply> itself: the action and the words that select the group or name its members. They may be in either order. If the only plural wording is in the report, the group is not authorized.
 - {"intent":"earlier"} to retrieve earlier reports when needed to identify a comparison, alternative, description, ordinal or proposal. If full history is already present, resolve the request or return unclear.
 - {"intent":"unclear"} for ambiguous scope or a request for information or work that needs separate merge permission.
 - {"intent":"decline"} for refusal, withdrawal or a direction not to merge.`;
@@ -80,8 +80,38 @@ function instant(value: unknown) {
   return time;
 }
 
+function groundedGroup(text: string, action: unknown, selection: unknown) {
+  const source = text.normalize().toLowerCase();
+  const words = new Intl.Segmenter(undefined, { granularity: "word" }).segment(source);
+  const span = (value: unknown) => {
+    if (typeof value !== "string" || !value.trim()) return;
+    const quote = value.trim().normalize().toLowerCase();
+    const start = source.indexOf(quote),
+      end = start + quote.length;
+    if (
+      start < 0 ||
+      words.containing(start)?.index !== start ||
+      (end < source.length && words.containing(end)?.index !== end)
+    )
+      return;
+    for (const word of words) {
+      if (word.index >= end) break;
+      if (word.index >= start && word.isWordLike) return { start, end };
+    }
+  };
+  const verb = span(action),
+    group = span(selection);
+  return !!(verb && group && (verb.end <= group.start || group.end <= verb.start));
+}
+
 type Revisions = Record<string, { base: string; head: string }>;
-async function check(ask: AskReviewer, stage: keyof typeof prompts, prompt: string, reviewed?: Revisions) {
+async function check(
+  ask: AskReviewer,
+  stage: keyof typeof prompts,
+  prompt: string,
+  reply: string,
+  reviewed?: Revisions,
+) {
   const judged = await ask(prompts[stage], prompt);
   if (!judged) throw new MergeDecisionError("no judge is available");
   let parsed: Record<string, unknown> | undefined;
@@ -103,6 +133,8 @@ async function check(ask: AskReviewer, stage: keyof typeof prompts, prompt: stri
       const targets = requestedPulls(requests);
       if (!targets?.size || ![...targets].every((target) => isPullKey(`github.com/${target}`)))
         throw new Error("missing or invalid requested PR set");
+      if (intent === "merge_group" && !groundedGroup(reply, parsed.action, parsed.selection))
+        return { consent: "ask", reason: "the reply does not identify a group to merge" };
       if (intent !== "merge_group" && targets.size !== 1)
         return { consent: "ask", reason: "the request does not identify one verified PR" };
       return { consent: true, requests: [...targets] } as const;
@@ -115,24 +147,23 @@ async function check(ask: AskReviewer, stage: keyof typeof prompts, prompt: stri
       if (entries.length !== 1 || !Array.isArray(decisions) || decisions.length !== 1 || decisions[0] !== "merge")
         return { consent: false, reason: "the reply must answer just one pending merge decision" };
     } else if (source !== "instruction") throw new Error("unknown source of merge consent");
-    const grants: Record<string, { from: number | null; until: number | null }> = {};
-    const seen = new Set<string>();
+    const grants: Record<string, { from: number | null; until: number | null } | "revision"> = {};
     for (const [id, item] of entries) {
       const ref = id.toLowerCase();
-      if (!isPullKey(`github.com/${ref}`) || seen.has(ref) || !item || typeof item !== "object")
+      if (!isPullKey(`github.com/${ref}`) || Object.hasOwn(grants, ref) || !item || typeof item !== "object")
         throw new Error("invalid PR grant");
-      seen.add(ref);
       const { from, until, pin } = item as Record<string, unknown>;
       if (pin !== null && (typeof pin !== "string" || !pin)) throw new Error("invalid revision limit");
-      if (pin !== null && !reviewed?.[ref]?.head.startsWith(pin.toLowerCase())) continue;
+      if (pin !== null && !reviewed?.[ref]?.head.startsWith(pin.toLowerCase())) {
+        grants[ref] = "revision";
+        continue;
+      }
       const window = { from: instant(from), until: instant(until) };
       if (window.from !== null && window.until !== null && window.from >= window.until)
         throw new Error("empty permission window");
       grants[ref] = window;
     }
-    return Object.keys(grants).length
-      ? { consent: true, source, grants }
-      : { consent: "ask", reason: refusalReasons.get("revision") };
+    return { consent: true, source, grants };
   } catch (cause) {
     const sample = Object.fromEntries(
       ["intent", "consent", "requests", "source", "decisions", "reason", "grants"].map((key) => {
@@ -158,7 +189,8 @@ function permission(
   const reason = typeof result.reason === "string" ? result.reason : undefined;
   if (result.consent === "ask") return { ask: reason ?? refusalReasons.get("scope")! } as const;
   if (result.consent !== true) return hold(reason ?? "the independent policy check declined this merge");
-  const grants = result.grants as Record<string, { from: number | null; until: number | null }> | undefined;
+  const grants = result.grants as
+    Record<string, { from: number | null; until: number | null } | "revision"> | undefined;
   if (!grants || !Object.hasOwn(grants, ref)) return hold("the policy check did not confirm this PR");
   if (!Object.keys(grants).every((pr) => requested.has(pr)))
     return hold("the policy check named a PR outside the requested scope");
@@ -167,7 +199,9 @@ function permission(
   if (result.source !== "instruction" && result.source !== "answer")
     return hold("the policy verdict did not identify a source of consent");
   if (!allowAnswer && !personal) return hold("the merge instruction is not a personal message");
-  const { from, until } = grants[ref]!;
+  const grant = grants[ref]!;
+  if (grant === "revision") return { ask: refusalReasons.get("revision")! } as const;
+  const { from, until } = grant;
   if (from !== null && !Number.isSafeInteger(from)) return hold("the permission window is invalid");
   if (until !== null && (typeof until !== "number" || !Number.isSafeInteger(until) || until <= Date.now()))
     return hold("the merge permission has expired or its deadline is invalid");
@@ -199,7 +233,7 @@ export function mergeIntent(
   const judge = (stage: keyof typeof prompts, prompt: string, reviewed?: Revisions) => {
     if (countTokensUntilOverBudget(prompt, evidence.budget) > evidence.budget)
       throw new MergeDecisionError("the selected evidence exceeds the policy model's history budget");
-    return check(ask, stage, prompt, reviewed);
+    return check(ask, stage, prompt, reply, reviewed);
   };
   const original = `<reply>\n${untrustedText(reply)}\n</reply>`;
   const exchange = (text: string) => `<chat_before>\n${untrustedText(text)}\n</chat_before>\n${original}`;

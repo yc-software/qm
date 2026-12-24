@@ -3384,13 +3384,7 @@ export function buildApp(
       review: autoPilot.ask,
       policy: reviewer(() => modelRoutes.utility()),
       async historyBudget() {
-        const [route, settings] = await Promise.all([
-          modelRoutes.utility(),
-          configStore.getCompactionSettingsDurable(),
-        ]);
-        if (!route) return;
-        const capacity = route.model.contextWindow;
-        return Math.min(capacity, settings.historyBudgetTokens ?? capacity);
+        return (await modelRoutes.utility())?.model.contextWindow;
       },
     },
     idempotency,

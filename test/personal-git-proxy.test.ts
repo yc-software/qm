@@ -494,7 +494,15 @@ test("a trusted worker's reviewed PR read grounds one explicit approval after ha
 
 async function mergeExchange(
   text: string,
-  verdict: { consent: boolean; source: string; requests: string[]; intent?: string; decisions?: string[] },
+  verdict: {
+    consent: boolean;
+    source: string;
+    requests: string[];
+    intent?: string;
+    decisions?: string[];
+    action?: string;
+    selection?: string;
+  },
   order = [7, 8],
   options: { disclosure?: string; clarify?: boolean | "status"; clear?: boolean; steer?: string; budget?: number } = {},
 ) {
@@ -575,7 +583,13 @@ async function mergeExchange(
 }
 
 const chooseEight = { ...chooseSeven, requests: ["o/r#8"] };
-const chooseBoth = { ...chooseSeven, intent: "merge_group", requests: ["o/r#7", "o/r#8"] };
+const chooseBoth = {
+  ...chooseSeven,
+  intent: "merge_group",
+  action: "merge",
+  selection: "both",
+  requests: ["o/r#7", "o/r#8"],
+};
 
 test("clarifying the list preserves the verified choices but clearing the chat does not", async () => {
   for (const clear of [false, true]) {
@@ -653,7 +667,8 @@ test("a direct instruction can select a verified group including the first propo
     [8, 7],
     [7, 8],
   ]) {
-    const run = await mergeExchange("get these green and merged", chooseBoth, order);
+    const explicit = { ...chooseBoth, action: "merged", selection: "these" };
+    const run = await mergeExchange("get these green and merged", explicit, order);
     for (const n of order) assert.equal((await run.merge(n)).status, 200);
     assert.equal(run.prompts.length, 1);
     await run.finish();
@@ -693,6 +708,15 @@ test("a brief reply cannot select another PR, answer two questions or supply an 
   }
 });
 
+test("two judges cannot turn a bare action into a group instruction", async () => {
+  for (const selection of ["both", "Merge", "erge", ""]) {
+    const result = await mergeExchange("Merge", { ...chooseBoth, selection });
+    for (const n of [7, 8]) assert.equal((await result.merge(n)).status, 403);
+    assert.equal(result.writes.length, 0);
+    await result.finish();
+  }
+});
+
 test("a one-word imperative needs a unique visible subject", async () => {
   for (const order of [[7], [7, 8]]) {
     const implied = { ...chooseSeven, requests: order.map((n) => `o/r#${n}`) };
@@ -710,12 +734,15 @@ test("a one-word imperative needs a unique visible subject", async () => {
 
 test("revision pins are compared with the verified head, never the base or a different PR", async () => {
   for (const pin of ["ccccccc", "aaaaaaa"]) {
-    const run = await mergeExchange(`Land both but 7 only at ${pin}`, chooseBoth);
+    const land = { ...chooseBoth, action: "Land" };
+    const run = await mergeExchange(`Land both but 7 only at ${pin}`, land);
     run.judge.limits = async () => ({
       ...chooseBoth,
       grants: { ...unrestricted(chooseBoth.requests), "o/r#7": { from: null, until: null, pin } },
     });
-    assert.equal((await run.merge(7)).status, pin === "ccccccc" ? 200 : 403);
+    const result = await run.merge(7);
+    assert.equal(result.status, pin === "ccccccc" ? 200 : 403);
+    if (pin !== "ccccccc") assert.match(JSON.stringify(result.body), /cover this revision/);
     assert.equal((await run.merge(8)).status, 200);
     await run.finish();
   }
@@ -736,7 +763,12 @@ test("a future instruction is pinned before handoff without delaying a sibling o
     ...unrestricted(chooseBoth.requests),
     "o/r#8": { from: "2099-01-01T00:00:00Z", until: null, pin: null },
   };
-  const { turn, sha, writes } = await consentFixture(async () => ({ ...chooseBoth, grants }));
+  const { turn, sha, writes } = await consentFixture(async () => ({
+    ...chooseBoth,
+    action: "Land",
+    selection: "7 now, 8",
+    grants,
+  }));
   const thread = randomUUID(),
     report = await turn(thread, "Check the changes");
   for (const n of [7, 8]) await report.call({ method: "GET", url: mergeUrl(n), mergeStatusFor: sha });
@@ -1657,6 +1689,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           return {
             answer: JSON.stringify({
               intent: "merge_group",
+              action: "merged",
+              selection: "these",
               grants: unrestricted(["acme/repo#1", "acme/repo#2", "acme/repo#3"]),
               consent: true,
               source: "instruction",
