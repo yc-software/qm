@@ -57,13 +57,7 @@ test("shared transcript allowlists visible message fields and published replies"
 test("only a later same-turn receipt consumes a shared post", () => {
   const post = at({ kind: "ToolCall", callId: "p", body: { action: "post", text: "Sent" } }, 2);
   const receipt = at({ kind: "ToolResult", callId: "p", body: { ok: true } }, 4);
-  assert.deepEqual(
-    sharedMessages([
-      { ...post, turnId: null },
-      { ...receipt, turnId: null },
-    ]),
-    [],
-  );
+  assert.deepEqual(sharedMessages([post, receipt].map((item) => ({ ...item, turnId: null }))), []);
   const wrong = { ...receipt, seq: 3, turnId: "00000000-0000-4000-8000-000000000002" };
   const failed = { ...receipt, body: { ok: false } };
   const reply = at({ kind: "AgentMessage", text: "Final answer" }, 5);
