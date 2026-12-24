@@ -29,6 +29,7 @@ import { createSharedChats, sharedChatScope } from "../src/sessions/shared-chat.
 import { testDatabaseUrl, testDeployBackings, testMap } from "./support/test-database.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
+import { liveRun, liveRunClaims } from "./support/live-run.ts";
 import { testCore } from "./support/build-app.ts";
 import { deployGitUrl, testDeployService } from "./support/deploy-service.ts";
 
@@ -69,7 +70,9 @@ function fixture(urls: { apiBaseUrl?: string; publicUrl?: string } = {}) {
   const managedGroups = sharedChats.directory;
   const personas = { role: async () => "read", list: async () => [], roles: async () => new Map([["P1", "read"]]) };
   const shared = { identity, directory, users };
+  let live = true;
   const app = createApp({
+    runs: { get: async (id: string) => (live && id === "live:U1" ? liveRun("U1") : null) },
     deploy,
     acl,
     sharedChats,
@@ -88,7 +91,22 @@ function fixture(urls: { apiBaseUrl?: string; publicUrl?: string } = {}) {
   server.listen(0);
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const close = () => new Promise<void>((r) => server.close(() => r()));
-  return { app, deploy, acl, identity, peerIdentity, directory, sessions, managedGroups, users, base, close };
+  return {
+    app,
+    deploy,
+    acl,
+    identity,
+    peerIdentity,
+    directory,
+    sessions,
+    managedGroups,
+    users,
+    base,
+    close,
+    finish: () => {
+      live = false;
+    },
+  };
 }
 
 const gitUrl = (base: string, appId: string, permission: "read" | "write") =>
@@ -193,7 +211,11 @@ test("a write token can push, and the push registers a new immutable version", a
       files: [{ path: "server.js", data: "console.log('v1')" }],
     });
     const work = mkdtempSync(join(tmpdir(), "git-rw-push-"));
-    await execFileP("git", ["clone", "--quiet", await gitUrl(f.base, d.id, "write"), work], { env: GIT_ENV });
+    const url = await fetch(`${f.base}/v1/apps/${d.id}/git-url`, {
+      headers: { "x-agent-capability": await capFor("U1", undefined, liveRunClaims("U1")) },
+    });
+    await f.deploy.setAppConnectors(d.id, ["slack.com"], { createdBy: "U1", signOff: async () => true });
+    await execFileP("git", ["clone", "--quiet", ((await url.json()) as { url: string }).url, work], { env: GIT_ENV });
 
     await mkdir(join(work, "sub"), { recursive: true });
     await writeFile(join(work, "server.js"), "console.log('v2')");
@@ -212,6 +234,12 @@ test("a write token can push, and the push registers a new immutable version", a
     const v2 = fresh.versions.find((v) => v.version === 2)!;
     assert.equal(v2.commit, pushedSha.trim());
     assert.equal(v2.entrypoint, "node server.js");
+    assert.deepEqual(fresh.connectors, ["slack.com"]);
+    f.finish();
+    await writeFile(join(work, "server.js"), "v3");
+    await execFileP("git", ["commit", "-aqm", "v3"], { cwd: work, env: GIT_ENV });
+    await execFileP("git", ["push", "origin", "HEAD:current"], { cwd: work, env: GIT_ENV });
+    assert.equal((await f.app.getApp(d.id))?.connectors, undefined);
   } finally {
     await f.close();
   }
@@ -497,6 +525,9 @@ test("room/shared-chat Git URLs enforce live roomAudience, shared-chat scopeVers
       await get<{ url: string }>(`/v1/apps/${d1.id}/git-url`, await capFor("U1", chatScope, { scopeVersion: v1 }))
     ).body.url;
     assert.equal((await verifyDeployGitAccess(SECRET, new URL(chatUrl).password))?.scopeVersion, v1);
+    await f.deploy.setAppConnectors(d1.id, ["slack.com"], { createdBy: "U1", signOff: async () => true });
+    await f.app.runAppGitPush(d1.id, "U1", async () => ({ result: "unchanged", ok: true }));
+    assert.deepEqual((await f.app.getApp(d1.id))?.connectors, ["slack.com"]);
     const work = mkdtempSync(join(tmpdir(), "git-chat-push-"));
     await execFileP("git", ["clone", "--quiet", chatUrl, work], { env: GIT_ENV });
     await writeFile(join(work, "server.js"), "v2");
@@ -506,6 +537,7 @@ test("room/shared-chat Git URLs enforce live roomAudience, shared-chat scopeVers
       ["push", "origin", "HEAD:current"],
     ])
       await execFileP("git", args, { cwd: work, env: GIT_ENV });
+    assert.equal((await f.app.getApp(d1.id))?.connectors, undefined);
     await f.sessions.addParticipant(chat.id, "U2");
     assert.deepEqual([await refsStatus(chatUrl), await pushStatus(chatUrl)], [403, 403]);
     await f.sessions.addParticipant(chat.id, "U3");

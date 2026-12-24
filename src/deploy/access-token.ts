@@ -15,6 +15,8 @@ export interface DeployGitAccess {
   scopeId?: ScopeId;
   scopeVersion?: string;
   botActor?: true;
+  publisherAuthority?: true;
+  publisherRun?: { id: string; attempt: number };
   attestedRoomActor?: true;
   version: 1;
   exp: number;
@@ -46,6 +48,24 @@ export async function verifyDeployGitAccess(
   if (
     access.scopeVersion !== undefined &&
     (typeof access.scopeVersion !== "string" || !access.scopeVersion || access.scopeId === undefined)
+  )
+    return null;
+  if (
+    access.publisherAuthority !== undefined &&
+    (access.publisherAuthority !== true || !access.principalId || access.botActor || access.scopeId)
+  )
+    return null;
+  if (
+    access.publisherRun !== undefined &&
+    (!access.publisherRun ||
+      typeof access.publisherRun.id !== "string" ||
+      !access.publisherRun.id ||
+      !Number.isSafeInteger(access.publisherRun.attempt) ||
+      access.publisherRun.attempt < 1 ||
+      !access.principalId ||
+      access.scopeId ||
+      access.botActor ||
+      access.publisherAuthority)
   )
     return null;
   if (access.botActor !== undefined && (access.botActor !== true || !access.principalId)) return null;

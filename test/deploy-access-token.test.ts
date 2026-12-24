@@ -34,6 +34,8 @@ test("room-binding claims round-trip and malformed combinations fail closed", as
   assert.deepEqual(await check(mintDeployGitAccess(secret, { ...base, ...room })), { ...base, ...room, version: 1 });
   const bad: Array<Record<string, unknown>> = [
     { principalId: "" },
+    { principalId: "U1", publisherAuthority: true, scopeId: "channel:C1" },
+    { principalId: "U1", publisherAuthority: true, botActor: true },
     { scopeId: "channel:C1" },
     { principalId: "U1", scopeId: "personal:U1" },
     { principalId: "U1", scopeId: "org:default-org" },

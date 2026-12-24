@@ -21,6 +21,7 @@ import {
 } from "./deploy-git-store.ts";
 
 export interface AppVersion {
+  botActor?: true;
   version: number;
   createdAt: number;
   entrypoint: string;
@@ -89,6 +90,7 @@ export interface PublishedApp {
   id: string;
   ownerScopeId: ScopeId;
   createdBy: string;
+  botActor?: true;
   createdInScope?: ScopeId;
   defaultAudience?: DefaultAudienceSnapshot;
   name?: string;
@@ -123,10 +125,12 @@ export function inPublisherLibrary(d: Pick<PublishedApp, "ownerScopeId" | "creat
   return d.ownerScopeId === scopeId("personal", d.createdBy);
 }
 
-export function lentConnectors(
-  d: Pick<PublishedApp, "ownerScopeId" | "createdBy" | "connectors" | "public">,
-): string[] {
-  return !d.public && inPublisherLibrary(d) ? (d.connectors ?? []) : [];
+export function needsPublisherVersion(d: PublishedApp): boolean {
+  return d.botActor === true && (d.currentVersion !== d.appliedVersion || currentVersionOf(d)?.botActor === true);
+}
+
+export function lentConnectors(d: PublishedApp): string[] {
+  return !d.public && inPublisherLibrary(d) && !needsPublisherVersion(d) ? (d.connectors ?? []) : [];
 }
 
 export interface AppThumbnail {
@@ -150,6 +154,7 @@ export function currentVersionOf(d: PublishedApp | null): AppVersion | undefined
 }
 
 interface VersionInput {
+  botActor?: boolean;
   entrypoint: string;
   snapshotDir: string;
   homeDir?: string;
@@ -173,12 +178,12 @@ export interface DeployStore {
   findSeeded(createdBy: string, seed: string): Promise<PublishedApp | null>;
   setSeedHash(id: string, seedHash: string): Promise<void>;
   addVersion(id: string, input: VersionInput): Promise<AppVersion>;
-  addVersionFromCommit(id: string, commit: string): Promise<AppVersion | null>;
+  addVersionFromCommit(id: string, commit: string, botActor?: boolean): Promise<AppVersion | null>;
   get(id: string): Promise<PublishedApp | null>;
   getByName(name: string): Promise<PublishedApp | null>;
   list(): Promise<PublishedApp[]>;
   claimTenants(): Promise<ClaimedRow[]>;
-  setCurrentVersion(id: string, version: number): Promise<void>;
+  setCurrentVersion(id: string, version: number, botActor?: boolean): Promise<void>;
   setVersionImage(id: string, version: number, image: string): Promise<void>;
   setStatus(id: string, status: AppStatus): Promise<void>;
   setEndpoint(id: string, endpoint: DeployEndpoint | null): Promise<void>;
@@ -307,6 +312,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
       : undefined;
     return {
       version,
+      ...(input.botActor ? { botActor: true } : {}),
       createdAt: Date.now(),
       entrypoint: input.entrypoint,
       snapshotDir: input.snapshotDir,
@@ -336,6 +342,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
         id,
         ownerScopeId: input.ownerScopeId,
         createdBy: input.createdBy,
+        ...(input.botActor ? { botActor: true } : {}),
         ...(input.name ? { name: input.name } : {}),
         ...(input.createdInScope ? { createdInScope: input.createdInScope } : {}),
         ...(input.alwaysOn ? { alwaysOn: true } : {}),
@@ -365,14 +372,15 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
       await updateVersionRef(id, v);
       return v;
     },
-    async addVersionFromCommit(id, commit) {
+    async addVersionFromCommit(id, commit, botActor) {
       let v: AppVersion | null = null;
       const d = await backingMap.update(id, (d) => {
         const current = currentVersionOf(d);
-        if (current?.commit === commit) return d;
+        if (current?.commit === commit && (!botActor || current.botActor)) return d;
         const version = d.versions.length + 1;
         v = {
           version,
+          ...((botActor ?? current?.botActor) ? { botActor: true } : {}),
           createdAt: Date.now(),
           entrypoint: current?.entrypoint ?? "",
           snapshotDir: current?.snapshotDir ?? "/unused",
@@ -412,9 +420,11 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
       const [ds, accessAt] = await Promise.all([backingMap.all(), access.readAll()]);
       return ds.map((d) => withAccess(d, accessAt.get(d.id)));
     },
-    async setCurrentVersion(id, version) {
+    async setCurrentVersion(id, version, botActor) {
       await backingMap.update(id, (d) => {
-        if (!d.versions.some((x) => x.version === version)) throw new Error(`no such version ${version}`);
+        const target = d.versions.find((x) => x.version === version);
+        if (!target) throw new Error(`no such version ${version}`);
+        if (botActor) target.botActor = true;
         d.currentVersion = version;
         return d;
       });

@@ -23,9 +23,7 @@ interface ConnectorBrokerRequest extends Omit<BrokerRequest, "credential"> {
 export async function brokerConnectorCall(opts: {
   claims: CapabilityClaims;
   body: ConnectorBrokerRequest;
-  loadApp: (
-    id: string,
-  ) => Promise<Pick<PublishedApp, "id" | "createdBy" | "ownerScopeId" | "connectors" | "public"> | null>;
+  loadApp: (id: string) => Promise<PublishedApp | null>;
   tokens: ConnectorTokenSource & Pick<Keychain, "grantsForScope" | "prepareMaterialize">;
   fetchImpl: BrokerFetch;
   audit?: BrokerAudit;
@@ -59,7 +57,7 @@ export async function brokerConnectorCall(opts: {
   const publishedApp = claims.deployment ? await opts.loadApp(claims.deployment) : null;
   if (!publishedApp || publishedApp.id !== claims.deployment)
     return deny(403, "not_entitled", "only a published app can borrow its publisher's connectors");
-  const lent = lentConnectors(publishedApp).includes(host);
+  const lent = !claims.botActor && lentConnectors(publishedApp).includes(host);
   const granted =
     lent || publishedApp.public
       ? undefined

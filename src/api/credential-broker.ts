@@ -267,7 +267,7 @@ export async function grantedCredential(
   slug: string,
   reader: ServiceCredentialReader,
   orgScopeId: ScopeId,
-  appBorrows: (deployment: string, slug: string) => Promise<boolean>,
+  appBorrows: (deployment: string, slug: string, attestActor: boolean) => Promise<boolean>,
 ): Promise<CredentialGrant> {
   if (!Array.isArray(claims.credentials) || !claims.credentials.includes(slug))
     return { status: 403, code: "not_entitled", message: "this session is not entitled to that credential", host: "" };
@@ -292,7 +292,7 @@ export async function grantedCredential(
       message: "this credential is switched off for published apps",
       host: rec.host,
     };
-  if (claims.deployment && !(await appBorrows(claims.deployment, slug)))
+  if (claims.deployment && !(await appBorrows(claims.deployment, slug, !!rec.injection?.actor)))
     return {
       status: 403,
       code: "not_granted_to_app_audience",
@@ -369,7 +369,7 @@ export async function brokerCredentialCall(opts: {
   body: BrokerRequest;
   orgScopeId: ScopeId;
   reader: ServiceCredentialReader;
-  appBorrows: (deployment: string, slug: string) => Promise<boolean>;
+  appBorrows: (deployment: string, slug: string, attestActor: boolean) => Promise<boolean>;
   fetchImpl: BrokerFetch;
   usage?: CredentialUsageSink;
   audit?: BrokerAudit;

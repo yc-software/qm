@@ -12,6 +12,7 @@ import { watchSubmissionHold } from "../../auto-pilot/watch-submission.ts";
 import { sendJson } from "../http.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { orgId as configOrgId } from "../../config.ts";
+import { needsPublisherVersion } from "../../deploy/deploy-store.ts";
 import { appCredentialGrants } from "../../deploy/app-credentials.ts";
 import type { BaseCtx } from "./route.ts";
 import { brokerCredentialReader, personalCredentialId } from "../../credentials/personal-git.ts";
@@ -20,11 +21,12 @@ import { memoryForRequest } from "./memory-access.ts";
 import { recordMergeContext } from "../../auto-pilot/merge-context.ts";
 import { chatMergeConsent, type ConsentCheck } from "../../auto-pilot/merge-consent.ts";
 
-export function appBorrows(ctx: BaseCtx): (deployment: string, slug: string) => Promise<boolean> {
-  return async (deployment, slug) => {
+export function appBorrows(ctx: BaseCtx): (deployment: string, slug: string, attestActor: boolean) => Promise<boolean> {
+  return async (deployment, slug, attestActor) => {
     const { acl, teams } = ctx.deps;
     const app = acl ? await ctx.app.getApp(deployment) : null;
     if (!acl || !app || app.id !== deployment) return false;
+    if (attestActor && needsPublisherVersion(app)) return false;
     const granted = await appCredentialGrants(
       app,
       { tenant: tenantOf(ctx), orgScope: makeScopeId("org", configOrgId()), acl, teams },

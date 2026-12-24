@@ -156,10 +156,11 @@ export function createLiveEdits(deps: LiveEditDeps) {
     before: PublishedApp,
     actor: string,
     source: SavedSource | SourceChange,
+    { botActor, beforeApply }: { botActor: boolean; beforeApply: () => Promise<void> },
   ): Promise<LiveEditSaved | null> {
     const current = currentVersionOf(before);
     const liveEdit = deps.provider.liveEdit;
-    if (!liveEdit || before.status !== "running" || !current?.commit) return null;
+    if (!liveEdit || before.status !== "running" || !current?.commit || botActor !== !!current.botActor) return null;
     const base = "next" in source ? source.saved : await savedOf(before);
     if (!base) return null;
     const change = "next" in source ? source : await changeOf(before.id, base, source);
@@ -180,6 +181,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
     const switched = draft?.hot !== hot;
     const restart = !hot || switched || changed.some((f) => DEPENDENCY_MANIFESTS.has(f.path));
     const target = { ...current, entrypoint: dev ?? current.entrypoint };
+    await beforeApply();
     const [committed, edited] = await Promise.allSettled([
       next.commit(),
       deps

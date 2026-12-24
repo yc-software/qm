@@ -69,7 +69,7 @@ export async function ensureSeededApp(
     const install = async (current: PublishedApp | null): Promise<SeededApp> => {
       const version = { entrypoint: spec.entrypoint, files, stampEnv: { QM_APP_OWNER: person } };
       const id = current
-        ? (await deps.deploy.redeploy(current.id, { ...version, actor: person })).id
+        ? (await deps.deploy.redeploy(current.id, { ...version, actor: person, publisherAuthority: true })).id
         : (
             await deps.deploy.deploy({
               ...version,

@@ -61,6 +61,8 @@ function isRedeployInput(b: unknown): b is RedeployInput {
     (b.env === undefined || isStringRecord(b.env)) &&
     b.stampEnv === undefined &&
     b.actor === undefined &&
+    b.botActor === undefined &&
+    b.publisherAuthority === undefined &&
     (b.alwaysOn === undefined || typeof b.alwaysOn === "boolean")
   );
 }
@@ -1388,7 +1390,7 @@ async function listApps(ctx: ApiCtx): Promise<void> {
   const secret = ctx.deps.signingSecret;
   const principalId = capability?.actorId ?? actor?.p ?? url.searchParams.get("principalId");
   if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
-  const viewer = capability ?? { actorId: principalId };
+  const viewer = capability ?? { actorId: principalId, signedIn: !!actor };
   const visible = await app.listAppsForViewer(
     tenantOf(ctx),
     viewer,
@@ -1481,7 +1483,7 @@ export async function getApp(ctx: ApiCtx): Promise<void> {
   const principalId = capability?.actorId ?? actor?.p ?? url.searchParams.get("principalId");
   if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
   const stored = await app.getApp(params.id!);
-  const viewer = capability ?? { actorId: principalId };
+  const viewer = capability ?? { actorId: principalId, signedIn: !!actor };
   const permission = stored ? await app.appGitPermissionFor(stored.id, viewer) : null;
   if (!stored || !permission) return sendJson(res, 404, { error: "not_found" });
   const manage = await app.canManageApp(stored.id, viewer, capability?.scopeId);
@@ -1551,6 +1553,10 @@ function appActor(ctx: ApiCtx): string | undefined {
   return ctx.capability?.actorId ?? ctx.actor?.p;
 }
 
+function portalAppChange(ctx: ApiCtx) {
+  return { publisherAuthority: !ctx.capability && !!ctx.actor };
+}
+
 async function rollbackApp(ctx: ApiCtx): Promise<void> {
   const id = await managedAppId(ctx);
   if (!id) return;
@@ -1558,7 +1564,7 @@ async function rollbackApp(ctx: ApiCtx): Promise<void> {
   if (typeof version !== "number")
     return sendJson(ctx.res, 400, { error: "bad_request", message: "version (number) required" });
   return sendAppChange(ctx, "rollback_failed", async () => {
-    await ctx.app.rollbackApp(id, version, appActor(ctx));
+    await ctx.app.rollbackApp(id, version, appActor(ctx), portalAppChange(ctx));
     return { ok: true };
   });
 }
@@ -1576,7 +1582,7 @@ async function redeployApp(ctx: ApiCtx): Promise<void> {
   }
   const actor = appActor(ctx);
   return sendAppChange(ctx, "deploy_failed", async () => ({
-    app: appView(await ctx.app.redeploy(id, actor ? { ...body, actor } : body)),
+    app: appView(await ctx.app.redeploy(id, { ...body, actor, ...portalAppChange(ctx) })),
   }));
 }
 
