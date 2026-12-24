@@ -460,8 +460,6 @@ export interface Keychain extends ServiceCredentialStore, ConnectorTokenStore {
   materializeOwnById(ownerId: string, credentialId: string, scopeId: ScopeId): Promise<MaterializedCred>;
   materializeOwn(ownerId: string): Promise<MaterializedEnvCred[]>;
   materializeOwnFiles(ownerId: string): Promise<MaterializedFileCred[]>;
-
-  materializeStanding(scopeId: ScopeId): Promise<MaterializedEnvCred[]>;
 }
 
 export function credentialHandle(credential: Pick<KeychainCredential, "id" | "service">): string {
@@ -707,9 +705,6 @@ export function createKeychain(deps: {
       (g) => g.status === "active" && !grantRefusal(g, scopeId, t),
     );
   }
-
-  const credentialsOf = async (grants: readonly KeychainGrant[]) =>
-    new Map((await deps.creds.getMany([...new Set(grants.map((g) => g.credentialId))])).map((c) => [c.id, c]));
 
   async function freshAsk(rec: KeychainAsk, t: number): Promise<KeychainAsk> {
     if (rec.status !== "pending" && rec.status !== "expired") return rec;
@@ -1725,32 +1720,6 @@ export function createKeychain(deps: {
       return (await Promise.all(owned.map((c) => tryDecrypt(c, decryptToFiles)))).filter(
         (c): c is MaterializedFileCred => c !== null,
       );
-    },
-
-    async materializeStanding(scopeId) {
-      const standing = (await activeGrantsFor(scopeId)).filter((g) => g.mode === "standing");
-      const creds = await credentialsOf(standing);
-      const results = await Promise.all(
-        standing.map(async (grant): Promise<MaterializedEnvCred | null> => {
-          const cred = creds.get(grant.credentialId);
-          if (!cred || cred.kind !== "env" || isBackendCredential(cred)) return null;
-          if (cred.managed === "connector") {
-            const value = cred.host ? await connectorTokenForRecord(cred) : null;
-            if (!value || !cred.host) return null;
-            return {
-              credentialId: cred.id,
-              ownerId: cred.ownerId,
-              service: cred.service,
-              env: [{ key: connectorEnvKey(cred.host), value }],
-              grantId: grant.id,
-              purpose: grant.purpose,
-            };
-          }
-          if (cred.managed || credExpired(cred, now())) return null;
-          return tryDecrypt(cred, (c) => decryptToEnv(c, { grantId: grant.id, purpose: grant.purpose }));
-        }),
-      );
-      return results.filter((c): c is MaterializedEnvCred => c !== null);
     },
   };
 }
