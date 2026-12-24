@@ -3,7 +3,7 @@ import { errorCategory, swallow } from "../util/errors.ts";
 import type { ApprovalPolicy } from "./approval-policy.ts";
 import { pullRef, sameRange, type ChangesAt, type ReviewedTarget } from "./merge-gate.ts";
 import { delegationBatch, liveBrokerRun, originalChatReply } from "./broker-chat-run.ts";
-import { questionKey, readExchange, requestEvidence, type PreparedExchange } from "./merge-context.ts";
+import { questionKey, readExchange, requestEvidence } from "./merge-context.ts";
 import { describeMerge, requestedPulls, MergeDecisionError } from "./merge-intent.ts";
 import { compareRevisions } from "./revision-evidence.ts";
 import type { MergeReviewers } from "./service.ts";
@@ -38,7 +38,6 @@ export async function chatMergeConsent(
     runs: Pick<RunStore, "get" | "delegationRuns">;
     sessions: Pick<SessionStore, "get" | "getMany" | "getByThread" | "getItems">;
     ask?: MergeReviewers;
-    prepared?: PreparedExchange;
   },
   claims: Pick<CapabilityClaims, "actorId" | "chatReplyRunId" | "runId" | "runLeaseToken" | "threadRef" | "exp">,
   target: ReviewedTarget,
@@ -64,7 +63,7 @@ export async function chatMergeConsent(
       ...target,
       ...(disclosure ? { disclosure } : {}),
     };
-    if (!(await deps.questions.record(tenant, next, deps.questionOnly, source)))
+    if (!(await deps.questions.record(tenant, next, deps.questionOnly)))
       return refuse(
         `${reason}; do not ask about this PR on this turn. Use mergeStatusFor to list PRs and prepare just one merge question.`,
       );
@@ -82,12 +81,7 @@ export async function chatMergeConsent(
   if (!validContinuation(run, replied)) return askAgain("the original reply is no longer valid for this continuation");
   const source = run.sessionId === replied.sessionId ? run : replied;
   const deadline = claims.exp || run.leaseExpiresAt!;
-  const start = await deps.questions.exchangeStart(tenant, replied, deps.questionOnly && run.id === replied.id);
-  const saved = deps.prepared;
-  const exchange =
-    saved && saved.opening === start?.opening && sameReply(saved.replied, replied)
-      ? saved.exchange
-      : await readExchange(tenant, deps, deps.questions, ask, replied, start?.opening, deadline);
+  const exchange = await readExchange(tenant, deps, deps.questions, ask, replied, deadline);
   if (!exchange.ok) return exchange.clarify ? askAgain(exchange.why, source) : refuse(exchange.why);
   const { chat, evidence, intent } = exchange;
   const ref = pullRef(target).toLowerCase();

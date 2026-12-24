@@ -22,9 +22,6 @@ export const mergeClaimKey = (id: string, q: Pick<MergeQuestion, "owner" | "repo
 
 export type MergeQuestionStore = ReturnType<typeof createMergeQuestionStore>;
 
-const exchangePrefix = (actorId: string, threadRef: string) => `chat-pr-turn:${hashId([actorId, threadRef], 64)}:`;
-const position = (seq: number) => String(seq).padStart(String(Number.MAX_SAFE_INTEGER).length, "0");
-
 export function createMergeQuestionStore(pg: PgPool) {
   const resolving = new Map<string, Promise<Record<string, unknown>>>();
   async function bindings(
@@ -71,31 +68,6 @@ export function createMergeQuestionStore(pg: PgPool) {
   return {
     bindings,
     matches,
-    async exchangeStart(tenant: Tenant, reply: Run, includeCurrent = false) {
-      if (reply.turnUserSeq == null) return;
-      const prefix = exchangePrefix(reply.request.actor.id, reply.sessionId);
-      const [row] = await pg.forTenant(tenant).q(
-        `SELECT id,json FROM idempotency WHERE tenant_id=$1 AND id >= $2 AND id <= $3
-           AND (id < $3 OR ($4::boolean AND json->>'turnId'=$5)) ORDER BY id DESC LIMIT 1`,
-        [tenant.id, prefix, prefix + position(reply.turnUserSeq), includeCurrent, reply.id],
-      );
-      if (!row) return;
-      const seq = Number(String(row.id).slice(prefix.length));
-      const { turnId, opening } = row.json as { turnId: string; opening: number };
-      if (
-        !Number.isSafeInteger(seq) ||
-        seq < 0 ||
-        seq > reply.turnUserSeq ||
-        row.id !== prefix + position(seq) ||
-        !Number.isSafeInteger(opening) ||
-        opening < 0 ||
-        opening > seq
-      )
-        throw new Error("invalid merge exchange boundary");
-      if (typeof turnId !== "string" || !turnId || (seq === reply.turnUserSeq && turnId !== reply.id))
-        throw new Error("invalid merge exchange origin");
-      return { seq, turnId, opening };
-    },
     async scope(
       tenant: Tenant,
       reply: Run,
@@ -197,40 +169,21 @@ export function createMergeQuestionStore(pg: PgPool) {
       if (row!.unchanged == null) return "expired";
       return row!.unchanged === true ? "used" : "changed";
     },
-    async record(
-      tenant: Tenant,
-      question: MergeQuestion,
-      questionOnly = false,
-      start?: Pick<Run, "turnUserSeq" | "id"> & { opening?: number },
-    ): Promise<boolean> {
+    async record(tenant: Tenant, question: MergeQuestion, questionOnly = false): Promise<boolean> {
       const at = Date.now();
-      const marker =
-        start?.turnUserSeq == null
-          ? null
-          : exchangePrefix(question.actorId, question.threadRef) + position(start.turnUserSeq);
       const [row] = await pg.forTenant(tenant).q(
-        `WITH binding AS (
-         INSERT INTO idempotency (tenant_id, id, json) VALUES ($1, $2, $3)
+        `INSERT INTO idempotency (tenant_id, id, json) VALUES ($1, $2, $3)
          ON CONFLICT (tenant_id, id) DO UPDATE SET json = idempotency.json || '{"ambiguous":true}'::jsonb
          WHERE idempotency.tenant_id = $1 AND NOT (idempotency.json ? 'ambiguous')
            AND NOT ($4::boolean AND NOT (idempotency.json ? 'disclosure')
              AND idempotency.json @> (EXCLUDED.json - 'at' - 'sha' - 'from' - 'owner' - 'repo' - 'number'))
            AND NOT (idempotency.json @> (EXCLUDED.json - 'at' - 'sha' - 'from'))
-         RETURNING NOT (json ? 'ambiguous') AS valid
-        ), marker AS (
-          INSERT INTO idempotency(tenant_id,id,json)
-          SELECT $1,$5::text,jsonb_build_object('key',$5::text,'at',$6::bigint,'turnId',$7::text,'opening',$8::bigint)
-          FROM binding WHERE valid AND $5::text IS NOT NULL ON CONFLICT (tenant_id,id) DO NOTHING
-        ) SELECT valid FROM binding`,
+         RETURNING NOT (json ? 'ambiguous') AS valid`,
         [
           tenant.id,
           question.key,
           jsonbStringify({ ...question, at }),
           questionOnly && question.disclosure === undefined,
-          marker,
-          at,
-          start?.id ?? null,
-          start?.opening ?? start?.turnUserSeq ?? null,
         ],
       );
       if (row) return row.valid === true;

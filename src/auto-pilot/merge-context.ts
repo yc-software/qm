@@ -12,7 +12,8 @@ import { isPullKey } from "./pull-watch.ts";
 import type { MergeReviewers } from "./service.ts";
 
 type Exchange = Extract<Awaited<ReturnType<typeof chatBefore>>, { posts: unknown }>;
-type ExchangeStores = Parameters<typeof delegationBatch>[1] & { sessions: Parameters<typeof chatBefore>[0] };
+type Bound = Exclude<Awaited<ReturnType<MergeQuestionStore["bindings"]>>, string>;
+type ExchangeStores = Parameters<typeof delegationBatch>[1];
 
 export const questionKey = (id: string) => `chat-pr-question:${id}`;
 
@@ -20,49 +21,10 @@ function contextKey(runId: string, ref: string) {
   return `chat-pr-context:${runId}:${ref.toLowerCase()}`;
 }
 
-export async function readExchange(
-  tenant: Tenant,
-  deps: ExchangeStores,
-  questions: MergeQuestionStore,
-  ask: MergeReviewers,
-  replied: Run,
-  sinceSeq: number | undefined,
-  deadline: number,
-) {
-  const budget = await ask.historyBudget();
-  if (!budget)
-    return {
-      ok: false,
-      clarify: false,
-      why: "no verification history budget is available for the policy model",
-    } as const;
-  const chat = await chatBefore(deps.sessions, replied, { sinceSeq, budget, deadline });
-  if (chat.why) return { ok: false, why: chat.why, clarify: "clarify" in chat } as const;
-  const evidence = await visibleEvidence(
-    tenant,
-    { runs: deps.runs, sessions: deps.sessions, questions },
-    chat,
-    replied,
-  );
-  if (typeof evidence === "string") return { ok: false, clarify: false, why: evidence } as const;
-  return {
-    ok: true,
-    chat,
-    evidence,
-    intent: mergeIntent(tenant, questions, ask.policy, replied, chat, evidence),
-  } as const;
-}
-
-export interface PreparedExchange {
-  replied: Run;
-  opening: number;
-  exchange: Extract<Awaited<ReturnType<typeof readExchange>>, { ok: true }>;
-}
-
 export async function recordMergeContext(
   tenant: Tenant,
   questions: MergeQuestionStore,
-  deps: ExchangeStores & { runs: Parameters<typeof liveBrokerRun>[0]; autoPilotAsk?: MergeReviewers },
+  deps: ExchangeStores & { runs: Parameters<typeof liveBrokerRun>[0] },
   claims: CapabilityClaims,
   context: ReviewedTarget | (() => Promise<ReviewedTarget | undefined>),
 ) {
@@ -77,39 +39,43 @@ export async function recordMergeContext(
   const original = await source();
   if (!original) return;
   const target = typeof context === "function" ? await context() : context;
-  if (!target) return;
-  const prior = await questions.exchangeStart(tenant, original, true);
-  const start: Pick<Run, "id" | "turnUserSeq"> & { opening?: number } = {
-    id: original.id,
-    turnUserSeq: original.turnUserSeq,
-  };
-  let prepared: PreparedExchange | undefined;
-  if (prior && prior.turnId !== original.id) {
-    if (!deps.autoPilotAsk) return swallow("auto-pilot: cannot link PR reports", "no policy reviewer");
-    const previous = await readExchange(tenant, deps, questions, deps.autoPilotAsk, original, prior.seq, claims.exp);
-    if (!previous.ok) {
-      if (!previous.clarify) return swallow("auto-pilot: cannot link PR reports", previous.why);
-    } else {
-      const intent = await previous.intent
-        .resolve()
-        .catch((error: unknown) => swallow("auto-pilot: cannot link PR reports", error));
-      if (!intent) return;
-      if (intent.source !== "independent") {
-        start.opening = prior.opening;
-        if (prior.seq === prior.opening) prepared = { replied: original, opening: prior.opening, exchange: previous };
-      }
-    }
-  }
-  if ((await source())?.sessionId !== original.sessionId) return;
+  if (!target || (typeof context === "function" && (await source())?.sessionId !== original.sessionId)) return;
   const key = contextKey(original.id, pullRef(target));
-  if (!(await questions.record(tenant, { key, actorId, threadRef: original.sessionId, ...target }, false, start)))
-    return swallow("auto-pilot: conflicting PR context", key);
-  return prepared;
+  if (!(await questions.record(tenant, { key, actorId, threadRef: original.sessionId, ...target })))
+    swallow("auto-pilot: conflicting PR context", key);
+}
+
+export async function readExchange(
+  tenant: Tenant,
+  deps: ExchangeStores & { sessions: Parameters<typeof chatBefore>[0] },
+  questions: MergeQuestionStore,
+  ask: MergeReviewers,
+  replied: Run,
+  deadline: number,
+) {
+  const budget = await ask.historyBudget();
+  if (!budget)
+    return {
+      ok: false,
+      clarify: false,
+      why: "no verification history budget is available for the policy model",
+    } as const;
+  const chat = await chatBefore(deps.sessions, replied, { budget, deadline });
+  if (chat.why) return { ok: false, why: chat.why, clarify: "clarify" in chat } as const;
+  const evidence = await visibleEvidence(tenant, deps, questions, chat, replied);
+  if (typeof evidence === "string") return { ok: false, clarify: false, why: evidence } as const;
+  return {
+    ok: true,
+    chat,
+    evidence,
+    intent: mergeIntent(tenant, questions, ask.policy, replied, chat, evidence),
+  } as const;
 }
 
 async function visibleEvidence(
   tenant: Tenant,
-  deps: Parameters<typeof delegationBatch>[1] & { questions: MergeQuestionStore },
+  deps: ExchangeStores,
+  questions: MergeQuestionStore,
   chat: Exchange,
   replied: Run,
 ) {
@@ -122,36 +88,47 @@ async function visibleEvidence(
     const parent = await evidence(run);
     if (parent) origins.set(run.id, parent.id);
   }
-  const posts = chat.posts.flatMap(({ text, turnId, createdAt }) => {
-    if (!turnId || !(createdAt <= replied.createdAt)) return [];
+  const at = new Map<string, number>();
+  const reports = new Map<string, number>();
+  const subjects = new Map<string, string>();
+  for (const { text, turnId, createdAt, report } of chat.posts) {
+    if (!turnId || !(createdAt <= replied.createdAt)) continue;
     const origin = origins.get(turnId);
     const links = linkedPulls(text);
-    return (origin ? [turnId, origin] : [turnId]).map((id) => ({ id, links, createdAt }));
-  });
-  const at = new Map<string, number>();
-  const subjects = new Map<string, string>();
-  for (const { id, links, createdAt } of posts) {
-    at.set(questionKey(id), createdAt);
-    for (const ref of links) {
-      const key = contextKey(id, ref);
-      subjects.set(key, ref);
-      at.set(key, createdAt);
+    for (const id of origin ? [turnId, origin] : [turnId]) {
+      at.set(questionKey(id), createdAt);
+      reports.set(questionKey(id), report);
+      for (const ref of links) {
+        const key = contextKey(id, ref);
+        subjects.set(key, ref);
+        at.set(key, createdAt);
+        reports.set(key, report);
+      }
     }
   }
-  const all = await deps.questions.bindings(tenant, at, party);
+  const all = await questions.bindings(tenant, at, party);
   if (typeof all === "string") return all;
-  const proposals = all.filter((q) => !subjects.has(q.key));
-  const statuses = all.filter((q) => subjects.has(q.key));
-  if (statuses.some((s) => subjects.get(s.key) !== pullRef(s).toLowerCase()))
-    return "the registered status belongs to a different PR";
-  const ranges = new Map(all.map((q) => [pullRef(q).toLowerCase(), `${q.from}..${q.sha}`]));
+  const latest = new Map<string, number>();
+  for (const record of all) {
+    const ref = subjects.get(record.key);
+    if (ref !== undefined && ref !== pullRef(record).toLowerCase())
+      return "the registered status belongs to a different PR";
+    const key = ref ?? "proposal";
+    latest.set(key, Math.max(latest.get(key) ?? 0, reports.get(record.key)!));
+  }
+  const active = all.filter(
+    (q) => q.disclosure || reports.get(q.key) === latest.get(subjects.get(q.key) ?? "proposal"),
+  );
+  const proposals = active.filter((q) => !subjects.has(q.key));
+  const statuses = active.filter((q) => subjects.has(q.key));
+  const ranges = new Map(active.map((q) => [pullRef(q).toLowerCase(), `${q.from}..${q.sha}`]));
   return { proposals, statuses, ranges };
 }
 
 export async function requestEvidence(
   tenant: Tenant,
   questions: MergeQuestionStore,
-  statuses: Exclude<Awaited<ReturnType<MergeQuestionStore["bindings"]>>, string>,
+  statuses: Bound,
   resumeAt: number | undefined,
   replied: Run,
   target: ReviewedTarget,

@@ -85,11 +85,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       audit,
       approvalRevision: async (repo) => (await policyFor(repo)).revision,
       ...(questions && capability
-        ? {
-            recordPullRead: async (verify) => {
-              await recordMergeContext(tenantOf(ctx), questions, deps, capability, verify);
-            },
-          }
+        ? { recordPullRead: (verify) => recordMergeContext(tenantOf(ctx), questions, deps, capability, verify) }
         : {}),
       ...(deps.autoPilotReviews ? { reviews: deps.autoPilotReviews } : {}),
       ...(approvedMerge ? { approvedMerge } : {}),
@@ -108,8 +104,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
     if (enrollment && typeof result.json === "object" && result.json) result.json = { ...result.json, ...enrollment };
   }
   if (!questions || !capability) return sendJson(res, result.status, result.json);
-  const prepared =
-    result.mergeContext && (await recordMergeContext(tenantOf(ctx), questions, deps, capability, result.mergeContext));
+  if (result.mergeContext) await recordMergeContext(tenantOf(ctx), questions, deps, capability, result.mergeContext);
   const target = result.mergeQuestion ?? result.mergeConsent;
   if (!target) return sendJson(res, result.status, result.json);
   const decision = await chatMergeConsent(
@@ -122,7 +117,6 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       signals: deps.signals,
       changesAt: result.changesAt,
       questionOnly: !!result.mergeQuestion,
-      ...(prepared ? { prepared } : {}),
       ...(deps.autoPilotAsk ? { ask: deps.autoPilotAsk } : {}),
     },
     capability,

@@ -17,11 +17,7 @@ const spoke = (item: Item): boolean => isUserItem(item) && !isHidden(item) && !i
 export async function chatBefore(
   sessions: Pick<SessionStore, "getByThread" | "getItems">,
   { sessionId, id, turnUserSeq }: Pick<Run, "sessionId" | "id" | "turnUserSeq">,
-  {
-    sinceSeq,
-    budget = HISTORY_BUDGET_DEFAULT_TOKENS,
-    deadline,
-  }: { sinceSeq?: number | undefined; budget?: number; deadline?: number } = {},
+  { budget = HISTORY_BUDGET_DEFAULT_TOKENS, deadline }: { budget?: number; deadline?: number } = {},
 ) {
   if (turnUserSeq == null) return { why: "the reply has no recorded turn boundary" } as const;
   const session = await sessions.getByThread(sessionId);
@@ -43,18 +39,15 @@ export async function chatBefore(
       return { why: "the submission deadline elapsed while checking history" } as const;
     const page = await sessions.getItems(session.id, {
       beforeSeq,
-      ...(sinceSeq !== undefined ? { sinceSeq } : {}),
       sinceClear: true,
       messagesOnly: "chat",
       limit: CHAT_PAGE,
     });
     const first = page[0]?.seq;
     if (first !== undefined && first >= beforeSeq) return { why: "the conversation history is incomplete" } as const;
-    const boundary = page.findLastIndex(
-      (item) => otherSpeaker(item) || (sinceSeq === undefined && item.kind === "UserMessage" && spoke(item)),
-    );
-    const done = boundary >= 0 || first === sinceSeq || page.length < CHAT_PAGE;
-    const part = boundary < 0 ? page : page.slice(otherSpeaker(page[boundary]!) ? boundary + 1 : boundary);
+    const boundary = page.findLastIndex(otherSpeaker);
+    const done = boundary >= 0 || page.length < CHAT_PAGE;
+    const part = page.slice(boundary + 1);
     const resultsFor = part.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : []));
     if (resultsFor.length) {
       const results = await sessions.getItems(session.id, {
@@ -89,10 +82,18 @@ export async function chatBefore(
     .map((message) => `${message.role === "assistant" ? "QM" : "Person"}: ${message.text}`)
     .join("\n\n");
   if (countTokensUntilOverBudget(text, budget) > budget) return tooLong;
+  let report = 0;
+  const posts = context.flatMap((m) => {
+    if (m.role === "user") {
+      report++;
+      return [];
+    }
+    return [{ ...m, report }];
+  });
   return {
     text,
     questionRunId,
-    posts: context.filter((m) => m.role === "assistant"),
+    posts,
     sessionId: session.id,
     reply,
   };
