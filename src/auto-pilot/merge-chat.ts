@@ -19,7 +19,9 @@ import { MergeDecisionError } from "./merge-intent.ts";
 const CHAT_PAGE = 50;
 const tooLong = { why: "the selected evidence exceeds the policy model's history budget" } as const;
 const HISTORY_ROWS = 5_000;
-const readLimit = { why: "the conversation exceeds the history read limit" } as const;
+const readLimit = {
+  why: `could not verify all merge instructions and delivery receipts within the ${HISTORY_ROWS}-row history read limit`,
+} as const;
 const spoke = (item: Item): boolean => isUserItem(item) && !isHidden(item) && !isOverheard(item);
 
 export function chatHistory(sessionId: string, reply: Item) {
@@ -49,6 +51,8 @@ export async function chatBefore(
     spoke(item) &&
     (!samePerson(typedBy(item), speaker) || (item.author != null && !samePerson(item.author, speaker)));
   const blocks: ReturnType<typeof visibleMessages>[] = [];
+  const restrictions: string[] = [];
+  let pastSpeaker = false;
   const links = new Map<number, Set<string>>();
   const archived = new Map<number, { digest: string; bytes: number }>();
   let recent = true;
@@ -71,8 +75,17 @@ export async function chatBefore(
     rows.left -= page.length;
     const first = page[0]?.seq;
     if (first !== undefined && first >= beforeSeq) return { why: "the conversation history is incomplete" } as const;
-    const boundary = page.findLastIndex(otherSpeaker);
-    const done = boundary >= 0 || page.length < pageSize;
+    const boundary = pastSpeaker ? page.length : page.findLastIndex(otherSpeaker);
+    if (boundary >= 0) {
+      pastSpeaker = true;
+      const earlier = page.slice(0, boundary).filter((item) => spoke(item) && !otherSpeaker(item));
+      for (const { text } of visibleMessages(earlier).reverse()) {
+        priorBytes -= Buffer.byteLength(text);
+        if (priorBytes < 0) return tooLong;
+        restrictions.push(text);
+      }
+    }
+    const done = page.length < pageSize;
     const part = page.slice(boundary + 1);
     const resultsFor = part.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : []));
     if (resultsFor.length) {
@@ -94,7 +107,10 @@ export async function chatBefore(
     const reset = part.findIndex((item) => isUserItem(item) || isAgentReply(item));
     const head = part[reset];
     if (head) receiptEnd = head.seq;
-    pending = !done && head && isAgentReply(head) && !projectMessages(part.slice(0, reset)).posted ? head : undefined;
+    pending =
+      !pastSpeaker && !done && head && isAgentReply(head) && !projectMessages(part.slice(0, reset)).posted
+        ? head
+        : undefined;
     const shown = visibleMessages(pending ? part.slice(reset + 1) : part);
     for (let i = shown.length - 1; i >= 0; i--) {
       const message = shown[i]!;
@@ -119,7 +135,17 @@ export async function chatBefore(
     if (done || first === undefined) break;
     beforeSeq = first;
   }
-  return projectEvidence(sessions, sessionId, reply, blocks.reverse().flat(), links, archived, budget, rows);
+  return projectEvidence(
+    sessions,
+    sessionId,
+    reply,
+    blocks.reverse().flat(),
+    links,
+    archived,
+    budget,
+    rows,
+    restrictions.reverse(),
+  );
 }
 
 function projectEvidence(
@@ -131,6 +157,7 @@ function projectEvidence(
   archived: Map<number, { digest: string; bytes: number }>,
   budget: number,
   rows: { left: number },
+  restrictions: string[],
 ) {
   const questionRunId = context.findLast((message) => message.role === "assistant")?.turnId ?? reply.turnId!;
   let opening = 0;
@@ -139,7 +166,12 @@ function projectEvidence(
     return { ...m, opening };
   });
   const fingerprint = hashId(
-    dialogue.map((m) => JSON.stringify([m.sourceSeq, m.turnId, m.role, archived.get(m.sourceSeq)?.digest ?? m.text])),
+    [
+      JSON.stringify(restrictions),
+      ...dialogue.map((m) =>
+        JSON.stringify([m.sourceSeq, m.turnId, m.role, archived.get(m.sourceSeq)?.digest ?? m.text]),
+      ),
+    ],
     64,
   );
   const focus = async (latest: number, reports?: ReadonlySet<number>, subjects?: ReadonlySet<number>) => {
@@ -161,7 +193,7 @@ function projectEvidence(
       }
     }
     const lines: string[] = [];
-    const prior: string[] = [];
+    const prior = reports ? [...restrictions] : [];
     const flush = () => {
       if (prior.length)
         lines.push(`Earlier instructions from this person (intervening reports omitted): ${JSON.stringify(prior)}`);

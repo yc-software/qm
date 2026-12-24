@@ -172,8 +172,8 @@ async function visibleEvidence(
     proposals,
     ranges,
     context: (refs: ReadonlySet<string>, expanded = false) =>
-      expanded ? chat.focus(0) : chat.focus(latest, reportsFor(refs), referenced),
-    dialogue: () => chat.focus(latest, undefined, referenced),
+      chat.focus(expanded ? 0 : latest, reportsFor(refs), referenced),
+    dialogue: (expanded = false) => chat.focus(expanded ? 0 : latest, undefined, referenced),
     complete: latest === 0,
     offered,
     choices: new Set(options.values()),

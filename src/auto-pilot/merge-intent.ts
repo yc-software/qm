@@ -189,7 +189,7 @@ function permission(
 
 interface Evidence {
   questionRunId: string;
-  dialogue: () => Promise<string>;
+  dialogue: (expanded?: boolean) => Promise<string>;
   fingerprint: string;
   complete: boolean;
   offered: ReadonlySet<string>;
@@ -234,7 +234,7 @@ export function mergeIntent(
         const first = await read(dialogue, evidence.complete);
         const expanded =
           !evidence.complete && (!!first.more || !!first.requests?.some((ref) => !evidence.offered.has(ref)));
-        if (expanded) dialogue = await evidence.context(new Set(), true);
+        if (expanded) dialogue = await evidence.dialogue(true);
         const selected = expanded ? await read(dialogue, true) : first;
         if ("requests" in selected && selected.requests) {
           const group = selected.requests.length > 1;

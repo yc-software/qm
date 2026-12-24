@@ -684,6 +684,34 @@ test("steers from the speaker stay in context, another speaker ends it", async (
   }
 });
 
+test("another participant ends proposal binding without erasing the person's earlier hold", async () => {
+  const prompts: string[] = [];
+  const { built, turn, sha, writes } = await consentFixture(async (prompt) => {
+    prompts.push(prompt);
+    return prompt.includes("Hold for legal") ? { consent: false, reason: "condition" } : chooseSeven;
+  });
+  const thread = randomUUID(),
+    prior = await turn(thread, "Hold for legal");
+  await built.sessions.append(prior.ref, {
+    kind: "SteeringMessage",
+    text: "Other participant",
+    body: { speakerId: "U2" },
+  });
+  await prior.finish();
+  const report = await turn(thread, "Check status");
+  await report.call({ method: "GET", url: mergeUrl(7), mergeStatusFor: sha });
+  await report.post("Ready: https://github.com/o/r/pull/7");
+  const reply = await turn(thread, "Land it");
+  assert.equal((await reply.merge()).status, 403);
+  assert.deepEqual(
+    prompts.map((p) => p.includes("Hold for legal")),
+    [false, true],
+  );
+  assert.ok(!prompts.some((p) => p.includes("Other participant")));
+  assert.deepEqual(writes, []);
+  await reply.finish();
+});
+
 test("one explicit choice is independent of the order of preflights and submissions", async () => {
   for (const order of [
     [7, 8],
