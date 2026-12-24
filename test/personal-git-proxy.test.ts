@@ -1169,25 +1169,35 @@ test("an unreported clock matching another PR cannot release the scheduled PR", 
     roles: { "o/r#7": "selected", "o/r#8": "selected" },
     immediate: { "o/r#8": "now" },
   };
-  const run = await mergeExchange("Land #7 at 8 pm, #8 now", decision);
-  const result = await run.merge(7);
-  await run.finish();
-  assert.equal(result.status, 403);
-  assert.deepEqual(run.writes, []);
+  for (const clock of ["8 pm", "8pm", "8:30pm", "8:30 pm", "20:00"]) {
+    const run = await mergeExchange(`Land #7 at ${clock}, #8 now`, decision);
+    const result = await run.merge(7);
+    await run.finish();
+    assert.equal(result.status, 403, clock);
+    assert.deepEqual(run.writes, []);
+  }
 });
 
 test("a corroborated clock time does not select a second PR", async () => {
-  const timing = "at 8 pm";
-  const decision = { ...chooseSeven, timings: { "o/r#7": timing } };
-  const run = await mergeExchange(`Merge #7 ${timing}`, decision);
-  run.judge.limits = async () => ({
-    ...decision,
-    grants: { "o/r#7": { from: "2020-01-01T20:00:00Z", until: null, pin: null, timing } },
-  });
-  assert.equal((await run.merge(8)).status, 403);
-  assert.equal((await run.merge(7)).status, 200);
-  assert.equal(run.writes.length, 1);
-  await run.finish();
+  for (const timing of ["at 8 pm", "at 8pm", "at 8:30pm", "at 8:30 pm"]) {
+    const decision = { ...chooseSeven, timings: { "o/r#7": timing } };
+    const run = await mergeExchange(`Merge #7 ${timing}`, decision);
+    run.judge.limits = async () => ({
+      ...decision,
+      grants: {
+        "o/r#7": {
+          from: timing.includes(":30") ? "2020-01-01T20:30:00Z" : "2020-01-01T20:00:00Z",
+          until: null,
+          pin: null,
+          timing,
+        },
+      },
+    });
+    assert.equal((await run.merge(8)).status, 403);
+    assert.equal((await run.merge(7)).status, 200, timing);
+    assert.equal(run.writes.length, 1);
+    await run.finish();
+  }
 });
 
 test("a shared or repeated clock time holds both PRs until due, including the PR numbered like the hour", async () => {

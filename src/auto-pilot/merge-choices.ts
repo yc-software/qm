@@ -7,35 +7,54 @@ const units = new Set(
   ["second", "minute", "hour", "day", "week", "month", "year"].flatMap((unit) => [unit, `${unit}s`]),
 );
 
+const meridiems = ["am", "pm", "a.m", "p.m"];
+const decimal = (value: string) => !!value && [...value].every((c) => "0123456789".includes(c));
+
 function numericChoice(text: string) {
   const tokens = Array.from(words.segment(text.replaceAll(",", " ")));
   const mentions = [];
   const durations: string[] = [];
   const pins = new Set<string>();
   let start: number | undefined;
+  let consumed = 0;
   for (const [i, { segment, index, isWordLike }] of tokens.entries()) {
+    if (index < consumed) continue;
     if (!segment.trim() || ";()[]<>".includes(segment)) start = undefined;
     if (isWordLike || segment === "#") start ??= index;
     if (start === undefined || !isWordLike) continue;
-    const digits = segment.startsWith("pr") ? segment.slice(2) : segment;
-    if (!digits || ![...digits].every((c) => "0123456789".includes(c))) {
+    const suffix = start === index && meridiems.find((unit) => segment.endsWith(unit));
+    const number = segment.startsWith("pr") ? segment.slice(2) : segment;
+    const digits = suffix ? segment.slice(0, -suffix.length) : number;
+    if (!decimal(digits)) {
       if (segment.length >= 7 && segment.length <= 40 && [...segment].every((c) => "0123456789abcdef".includes(c)))
         pins.add(segment);
       continue;
     }
-    const end = index + segment.length;
+    const end = index + segment.length - (suffix ? suffix.length : 0);
     if (text[end] === "/" || text[end] === "#") continue;
     const token = text.slice(start, end);
-    const bare = token === segment && digits === segment;
+    const bare = token === digits;
     const unit = tokens[i + 2];
-    if (bare && !tokens[i + 1]?.segment.trim() && unit && units.has(unit.segment)) {
+    if (bare && !suffix && !tokens[i + 1]?.segment.trim() && unit && units.has(unit.segment)) {
       durations.push(text.slice(start, unit.index + unit.segment.length));
       continue;
     }
-    const clockEnd =
-      bare && !tokens[i + 1]?.segment.trim() && unit && ["am", "pm", "a.m", "p.m"].includes(unit.segment)
-        ? unit.index + unit.segment.length
-        : undefined;
+    let clockEnd = suffix ? index + segment.length : undefined;
+    if (bare && !suffix) {
+      let j = i;
+      while (tokens[j + 1]?.segment === ":" && tokens[j + 2]?.isWordLike) {
+        const part = tokens[j + 2]!;
+        const marker = meridiems.find((m) => part.segment.endsWith(m));
+        if (!decimal(marker ? part.segment.slice(0, -marker.length) : part.segment)) break;
+        clockEnd = part.index + part.segment.length;
+        j += 2;
+        if (marker) break;
+      }
+      const marker = tokens[j + 2];
+      if (!tokens[j + 1]?.segment.trim() && marker && meridiems.includes(marker.segment))
+        clockEnd = marker.index + marker.segment.length;
+    }
+    consumed = clockEnd ?? end;
     mentions.push({ token, bare, start, end, clockEnd });
     start = undefined;
   }
