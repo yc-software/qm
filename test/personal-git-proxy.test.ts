@@ -1291,14 +1291,38 @@ test("an incidental number matching the sole proposal cannot confirm an unrestri
   }
 });
 
+test("a matching pin does not account for an unrelated qualifier", async () => {
+  const pin = "ccccccc";
+  const decision = {
+    ...chooseEight,
+    roles: { "o/r#8": "pinned" },
+    pins: { "o/r#8": pin },
+    grants: { "o/r#8": { from: null, until: null, pin } },
+  };
+  for (const [text, status] of [
+    ["Land 8 at ccccccc", 200],
+    ["Land 8 PT at ccccccc", 403],
+  ] as const) {
+    const run = await mergeExchange(text, decision, [8]);
+    assert.equal((await run.merge(8)).status, status, text);
+    assert.equal(run.writes.length, status === 200 ? 1 : 0);
+    await run.finish();
+  }
+});
+
 test("bare selections preserve direct orders but not an unexplained qualifier in a list", () => {
   const reports = new Map([[1, chooseBoth.requests]]);
   const evidence = { roles: {}, timings: {}, immediate: {}, pins: {}, group: false };
-  for (const text of ["Merge only 8", "8 please", "8 now", "Ship 8"]) {
+  for (const text of ["Merge only 8", "8 please", "8 now", "Ship 8", "Merge 8 if green"]) {
     const result = indexChoices(text, reports, 1).resolve(new Set(chooseEight.requests), evidence);
     assert.ok(typeof result !== "string" && result.restrictions["o/r#8"]?.timing === null, text);
   }
   const roles = { "o/r#7": "selected", "o/r#8": "selected" };
+  const conditional = indexChoices("Merge 7 and 8 if green", reports, 1).resolve(new Set(chooseBoth.requests), {
+    ...evidence,
+    roles,
+  });
+  assert.ok(typeof conditional !== "string" && Object.values(conditional.restrictions).every(({ timing }) => !timing));
   const result = indexChoices("Merge 7, 8 PT", reports, 1).resolve(new Set(chooseBoth.requests), {
     ...evidence,
     roles,
@@ -1479,6 +1503,14 @@ test("unresolved prior restrictions and time limits borrowed from another messag
     assert.equal((await run.merge(7)).status, expected);
     await run.finish();
   }
+});
+
+test("punctuation is not part of a policy-only timing phrase", async () => {
+  const run = await mergeExchange("Land 7 today.", chooseSeven);
+  const grant = { from: null, until: new Date(Date.now() + 60_000).toISOString(), pin: null, timing: "today" };
+  run.judge.limits = async () => ({ ...chooseSeven, grants: { "o/r#7": grant } });
+  assert.equal((await run.merge(7)).status, 200);
+  await run.finish();
 });
 
 test("a future condition cannot become a deferred grant or delay a named sibling", async () => {

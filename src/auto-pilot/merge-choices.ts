@@ -80,6 +80,20 @@ function numericChoice(text: string) {
   return { mentions, durations, pins };
 }
 
+function bareQualifier(tail: string, pin: string | undefined, listed: boolean) {
+  const parts = Array.from(words.segment(tail)).filter((part) => part.isWordLike);
+  const remaining = parts.filter(({ segment }, i) => {
+    const word = segment.toLowerCase();
+    if (pin && (word === pin || (word === "at" && parts[i + 1]?.segment.toLowerCase() === pin))) return false;
+    if (listed && i === parts.length - 1 && (word === "and" || word === "or")) return false;
+    return word !== "now" && word !== "please" && word !== "only";
+  });
+  const first = remaining[0],
+    last = remaining.at(-1);
+  if (!first || !last || first.segment.toLowerCase() === "if") return;
+  return tail.slice(first.index, last.index + last.segment.length);
+}
+
 export class InvalidDecision extends Error {}
 
 export function annotations(parsed: Record<string, unknown>, selected: ReadonlySet<string>, reply: string) {
@@ -201,18 +215,11 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
         const ref = matches.values().next().value!;
         if (bare && expected.has(ref)) return "unbound-number";
         expected.add(ref);
-        if (!bare || timings[ref] || revisions[ref]) continue;
+        if (!bare || timings[ref]) continue;
         const next = positions[i + 1];
-        const tail = reply.slice(end, next?.start).trim();
-        const unexplained = Array.from(words.segment(tail.toLowerCase())).some(
-          ({ isWordLike, segment }) =>
-            isWordLike &&
-            !["now", "please", "only"].includes(segment) &&
-            !(next && (segment === "and" || segment === "or")),
-        );
-        if (!unexplained) continue;
-        if (positions.length !== 1 || requested.size !== 1 || !requested.has(ref)) return "unbound-number";
-        qualifier = tail;
+        qualifier = bareQualifier(reply.slice(end, next?.start), revisions[ref]?.toLowerCase(), !!next);
+        if (qualifier && (revisions[ref] || positions.length !== 1 || requested.size !== 1 || !requested.has(ref)))
+          return "unbound-number";
       }
       if (!expected.size && numbers.some(({ matches }) => matches.size) && !isDeepStrictEqual(requested, alternatives))
         return "unbound-timing";
