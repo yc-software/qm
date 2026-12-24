@@ -1398,6 +1398,8 @@ test("a computer that acts as its creator is made and used only by them, private
   const refused = /acts as the person who created it/;
   assert.equal((await resources.access("admin", shared.id)).id, shared.id);
   assert.equal(await resources.creatorOf(shared.backingScopeId), undefined);
+  assert.equal(await resources.createdBy(shared.backingScopeId), "alice");
+  assert.equal(await resources.createdBy("sandbox-missing"), undefined);
   assert.equal(await resources.ownerOf(shared.backingScopeId), "channel:team");
   assert.equal(await resources.ownerOf("channel:team"), "channel:team");
   await assert.rejects(resources.ownerOf("default"), /known computer owner/);
@@ -1422,6 +1424,7 @@ test("a computer that acts as its creator is made and used only by them, private
   assert.deepEqual(await actionsFor("alice"), ["status", "restart", "retire"]);
   assert.deepEqual(await actionsFor("admin"), ["retire"]);
   assert.equal(await resources.creatorOf(mine.backingScopeId), "alice");
+  assert.equal(await resources.createdBy(mine.backingScopeId), "alice");
 
   const turn = (actor: string, scopeId: string, audienceScopeId?: string) =>
     createTurnSandboxAccess({
