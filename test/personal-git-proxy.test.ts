@@ -130,12 +130,15 @@ async function consentFixture(
   };
   const exchanges: string[] = [];
   const policy = async (_system: string, prompt: string) => {
-    if (prompt.startsWith("<report>")) {
-      exchanges.push(prompt);
-      return { model: "test", answer: newReport ? "new" : "continue" };
-    }
     const decision = await decide(prompt);
-    return decision ? { model: "test", answer: JSON.stringify(decision) } : undefined;
+    return decision ? { model: "test", answer: JSON.stringify({ intent: "merge", ...decision }) } : undefined;
+  };
+  const report = async (_system: string, prompt: string) => {
+    exchanges.push(prompt);
+    return {
+      model: "test",
+      answer: JSON.stringify({ intent: newReport ? "independent" : "follow_up" }),
+    };
   };
   const auth = {
     actorId: actor.id,
@@ -148,7 +151,9 @@ async function consentFixture(
   async function turn(
     threadRef: string,
     text: string,
-    extra?: { sessionSenderId: string; delegatingRunId: string; readOnly?: boolean },
+    extra?:
+      | { sessionSenderId: string; delegatingRunId: string; readOnly?: boolean }
+      | { approval: { requestId: string; approved: boolean } },
   ) {
     const { sessions, runs } = built;
     const session = await sessions.getOrCreateByThread(threadRef, "dm", scope, undefined, "web");
@@ -159,7 +164,12 @@ async function consentFixture(
     });
     const lease = (await runs.claimById(run.id, "test", 60000))!.leaseToken!;
     const ref = { sessionId: session.id, turnId: run.id };
-    const item = await sessions.append(ref, { kind: "UserMessage", text, body: { speakerId: actor.id } });
+    const item = await sessions.append(ref, {
+      kind: "UserMessage",
+      text,
+      hidden: !!extra && "approval" in extra,
+      body: { speakerId: actor.id },
+    });
     await runs.noteTurnUserSeq(run.id, item.seq);
     const call = async (body: BrokerRequest, chatReplyRunId = run.id, memory = true) => {
       const { res, out } = fakeRes();
@@ -183,7 +193,11 @@ async function consentFixture(
         deps: {
           ...built,
           brokerFetch,
-          autoPilotAsk: { policy, historyBudget: async () => budget, review: () => assert.fail("no revision changed") },
+          autoPilotAsk: {
+            policy: body.method === "GET" ? report : policy,
+            historyBudget: async () => budget,
+            review: () => assert.fail("no revision changed"),
+          },
         },
       } as unknown as ApiCtx);
       return out;
@@ -239,6 +253,40 @@ test("a matching proposal can ground an imperative without a separate Markdown l
   assert.equal((await reply.call({ method: "PUT", url: merge, body: JSON.stringify({ sha }) })).status, 200);
   assert.equal(writes.length, 1);
   await reply.finish();
+});
+
+test("a proposal backs an imperative on a verified continuation, a list still needs the original request receipt", async () => {
+  const { built, sha, review, turn, writes, url } = await consentFixture(async () => ({
+    consent: true,
+    selection: "stated",
+    source: "instruction",
+    requests: ["o/r#7"],
+  }));
+  await built.autoPilotReviews!.put(sha, { ...review, tier: { ...review.tier!, decision: "needs-human" } });
+  for (const proposal of [false, true]) {
+    const thread = randomUUID(),
+      prior = await turn(thread, "Check the PR"),
+      merge = `${url}/merge`;
+    await prior.call({
+      url: merge,
+      method: "GET",
+      ...(proposal ? { mergeQuestionFor: sha } : { mergeStatusFor: sha }),
+    });
+    await built.sessions.append(prior.ref, {
+      kind: "AgentMessage",
+      text: proposal ? "Merge o/r#7?" : "Ready: https://github.com/o/r/pull/7",
+      body: {},
+    });
+    await prior.finish();
+    const reply = await turn(thread, "Ship it");
+    await reply.finish();
+    const resumed = await turn(thread, "Approved tool", { approval: { requestId: randomUUID(), approved: true } });
+    const result = await resumed.call({ method: "PUT", url: merge, body: JSON.stringify({ sha }) }, reply.ref.turnId);
+    assert.equal(result.status, proposal ? 200 : 403);
+    if (!proposal) assert.match(JSON.stringify(result.body), /original turn did not record/);
+    await resumed.finish();
+  }
+  assert.equal(writes.length, 1);
 });
 
 test("an independent report starts fresh even when it covers the same review", async () => {
@@ -335,6 +383,7 @@ test("a clarification can introduce another PR without losing the earlier list",
   const reply = await turn(thread, "Land the first one");
   assert.equal((await reply.call({ method: "PUT", url: url(7), body: JSON.stringify({ sha }) })).status, 200);
   assert.equal(exchanges.length, 1);
+  assert.ok(exchanges[0]!.includes("github.com/o/r/pull/7"));
   await reply.finish();
 });
 
@@ -1435,10 +1484,11 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
       policy: async (_system: string, prompt: string) => {
         judged.push(prompt);
         if (prompt.includes("resolve the list"))
-          return { answer: JSON.stringify({ consent: "maybe", reason: "private sample" }), model: "m" };
+          return { answer: JSON.stringify({ intent: "maybe", reason: "private sample" }), model: "m" };
         if (prompt.includes("get these green and merged") && !prompt.includes("<pending>")) {
           return {
             answer: JSON.stringify({
+              intent: "merge",
               consent: true,
               source: "instruction",
               selection: "stated",
@@ -1466,13 +1516,20 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
         }
         if (request.text === "ship it after review") superseded = true;
         if (prompt.includes("would charge customer"))
-          return { answer: JSON.stringify({ consent: "ask", reason: "missing disclosure" }), model: "m" };
+          return {
+            answer: JSON.stringify({ intent: "unclear", consent: "ask", reason: "missing disclosure" }),
+            model: "m",
+          };
         if (prompt.includes("only that revision"))
-          return { answer: JSON.stringify({ consent: "ask", reason: "revision changed" }), model: "m" };
+          return {
+            answer: JSON.stringify({ intent: "unclear", consent: "ask", reason: "revision changed" }),
+            model: "m",
+          };
         const consent = /<reply>\n(ship it|yes)/.test(prompt) && !prompt.includes("wait");
         return {
           answer: JSON.stringify({
             consent,
+            intent: consent ? "merge" : "decline",
             source: "answer",
             selection: "implied",
             decisions: ["merge"],

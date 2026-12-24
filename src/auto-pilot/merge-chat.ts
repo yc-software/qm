@@ -93,7 +93,6 @@ export async function chatBefore(
     text,
     questionRunId,
     posts: context.filter((m) => m.role === "assistant"),
-    requests: context.filter((m) => m.role === "user").map((m) => m.text),
     sessionId: session.id,
     reply,
   };

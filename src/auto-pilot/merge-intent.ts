@@ -2,11 +2,35 @@ import { readFileSync } from "node:fs";
 import { hashId } from "../util/crypto.ts";
 import { untrustedText } from "../util/text.ts";
 import type { ApprovalPolicy } from "./approval-policy.ts";
-import { pullRef, reassessAfterHours, requestedPulls, sameRange } from "./merge-context.ts";
-import type { MergeTarget, ReviewedTarget } from "./merge-gate.ts";
+import { isDeepStrictEqual } from "node:util";
+import type { Tenant } from "../tenants/context.ts";
+import type { Run } from "../runs/run-store.ts";
+import type { MergeQuestionStore } from "./merge-questions.ts";
+import { pullRef, sameRange, type MergeTarget, type ReviewedTarget } from "./merge-gate.ts";
 import { isPullKey } from "./pull-watch.ts";
 import { endingJson } from "./review.ts";
 import type { AskReviewer } from "./service.ts";
+
+const reassessAfterHours = 24;
+
+export function requestedPulls(requests: unknown) {
+  if (!Array.isArray(requests) || !requests.every((pr) => typeof pr === "string")) return undefined;
+  return new Set(requests.map((pr) => pr.toLowerCase()));
+}
+
+export async function reassessScope(
+  original: Record<string, unknown>,
+  age: number,
+  resolve: () => Promise<Record<string, unknown>>,
+) {
+  if (original.consent !== true || age < reassessAfterHours || original.age === age) return original;
+  const fresh = await resolve();
+  if (fresh.consent !== true) return fresh;
+  return fresh.source === original.source &&
+    isDeepStrictEqual(requestedPulls(original.requests), requestedPulls(fresh.requests))
+    ? { ...original, age }
+    : { consent: "ask", reason: "the requested PR set is no longer clear" };
+}
 
 const INTENT = readFileSync(new URL("./merge-consent.md", import.meta.url), "utf8").replace(
   "{reassessHours}",
@@ -39,27 +63,46 @@ export function describeMerge(target: MergeTarget) {
 }
 
 export function mergeIntent(
+  tenant: Tenant,
+  questions: MergeQuestionStore,
   ask: AskReviewer,
-  chat: string,
-  reply: string,
-  age: number,
-  ranges: ReadonlyMap<string, string>,
+  replied: Run,
+  chat: { text: string; questionRunId: string },
+  { ranges, proposals }: { ranges: ReadonlyMap<string, string>; proposals: readonly { at: number }[] },
 ) {
+  const age = Math.floor((Date.now() - replied.createdAt) / 3_600_000);
+  const reply = replied.request.text;
+  const scope = (resolve: () => Promise<Record<string, unknown>>, limits?: string) =>
+    questions.scope(tenant, replied, chat.questionRunId, chat.text, reply, age, resolve, limits);
   const original = `<reply>\n${untrustedText(reply)}\n</reply>`;
-  const exchange = `<chat_before>\n${untrustedText(chat)}\n</chat_before>\n${original}`;
-  const prompts = { intent: `${INTENT}\n${explain}`, limits: `${LIMITS}\n${explain}`, followUp: FOLLOW_UP };
+  const exchange = `<chat_before>\n${untrustedText(chat.text)}\n</chat_before>\n${original}`;
+  const prompts = { intent: INTENT, limits: `${LIMITS}\n${explain}`, followUp: FOLLOW_UP };
   const check = async (stage: keyof typeof prompts, prompt: string) => {
     const system = prompts[stage];
     const judged = await ask(system, prompt);
     if (!judged) throw new MergeDecisionError("no judge is available");
     let parsed: Record<string, unknown> | undefined;
     try {
-      parsed = endingJson(judged.answer, "consent");
-      const { consent, source, requests, selection, decisions, reason } = parsed;
-      if (consent !== true && consent !== false && consent !== "ask") throw new Error("invalid consent verdict");
-      if (stage === "followUp") return { consent } as const;
-      if (consent !== true)
-        return { consent, reason: typeof reason === "string" ? refusalReasons.get(reason) : undefined } as const;
+      parsed = endingJson(judged.answer, stage === "intent" ? "intent" : "consent");
+      const { intent, consent, source, requests, selection, decisions, reason } = parsed;
+      if (stage === "intent") {
+        if (intent === "independent") return { consent: "ask", source: "independent" } as const;
+        if (intent === "unclear") return { consent: "ask" } as const;
+        if (intent === "follow_up" || intent === "decline")
+          return {
+            consent: false,
+            reason:
+              intent === "decline"
+                ? "the person did not authorize this merge"
+                : "the person is following up, not requesting a merge",
+          } as const;
+        if (intent !== "merge") throw new Error("invalid merge intent");
+      } else {
+        if (consent !== true && consent !== false && consent !== "ask") throw new Error("invalid consent verdict");
+        if (stage === "followUp") return { consent } as const;
+        if (consent !== true)
+          return { consent, reason: typeof reason === "string" ? refusalReasons.get(reason) : undefined } as const;
+      }
       const targets = requestedPulls(requests);
       if (!targets?.size || ![...targets].every((target) => isPullKey(`github.com/${target}`)))
         throw new Error("missing or invalid requested PR set");
@@ -68,16 +111,16 @@ export function mergeIntent(
           if (targets.size !== 1 || !ranges.has([...targets][0]!))
             return { consent: "ask", reason: "an implied target must identify one visible PR" };
         } else if (selection !== "stated") throw new Error("unknown selection in merge instruction");
-        return { consent, requests: [...targets] } as const;
+        return { consent: true, requests: [...targets] } as const;
       }
       if (source === "answer") {
         if (targets.size !== 1 || !Array.isArray(decisions) || decisions.length !== 1 || decisions[0] !== "merge")
           return { consent: false, reason: "the reply must answer just one pending merge decision" };
       } else if (source !== "instruction") throw new Error("unknown source of merge consent");
-      return { consent, source, requests: [...targets] } as const;
+      return { consent: true, source, requests: [...targets] } as const;
     } catch (cause) {
       const sample = Object.fromEntries(
-        ["consent", "requests", "source", "selection", "decisions", "reason"].map((key) => {
+        ["intent", "consent", "requests", "source", "selection", "decisions", "reason"].map((key) => {
           const value = parsed?.[key];
           return [key, Array.isArray(value) ? `array(${value.length})` : typeof value];
         }),
@@ -89,12 +132,13 @@ export function mergeIntent(
     }
   };
   return {
-    resolve(preparedAt?: number) {
+    resolve() {
+      const preparedAt = proposals.at(-1)?.at;
       const since =
         preparedAt === undefined
           ? ""
           : ` Proposal prepared ${Math.floor((Date.now() - preparedAt) / 3_600_000)} hours ago.`;
-      return check("intent", `${exchange}\nReply: ${age} hours ago.${since}`);
+      return scope(() => check("intent", `${exchange}\nReply: ${age} hours ago.${since}`));
     },
     limits(
       { repo, policy, holds, guidance, revision }: ApprovalPolicy,
@@ -119,7 +163,7 @@ export function mergeIntent(
           ? [`<required_disclosure>${untrustedText(recorded.disclosure)}</required_disclosure>`]
           : []),
       ].join("\n");
-      return { key: hashId([revision, prompt], 64), verify: () => check("limits", prompt) };
+      return scope(() => check("limits", prompt), hashId([revision, prompt], 64));
     },
     async confirmed(target: ReviewedTarget, pending: string) {
       const prompt = `<merge>${untrustedText(describeMerge(target))}</merge>\n${original}\n<pending>\n${untrustedText(pending)}\n</pending>`;

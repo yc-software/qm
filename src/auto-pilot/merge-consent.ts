@@ -1,14 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
 import { errorCategory, swallow } from "../util/errors.ts";
 import type { ApprovalPolicy } from "./approval-policy.ts";
-import type { ChangesAt, ReviewedTarget } from "./merge-gate.ts";
+import { pullRef, sameRange, type ChangesAt, type ReviewedTarget } from "./merge-gate.ts";
 import { delegationBatch, liveBrokerRun, originalChatReply } from "./broker-chat-run.ts";
-import { questionKey, requestEvidence, pullRef, requestedPulls, sameRange, visibleEvidence } from "./merge-context.ts";
-import { describeMerge, mergeIntent, MergeDecisionError } from "./merge-intent.ts";
+import { questionKey, readExchange, requestEvidence } from "./merge-context.ts";
+import { describeMerge, requestedPulls, MergeDecisionError } from "./merge-intent.ts";
 import { compareRevisions } from "./revision-evidence.ts";
 import type { MergeReviewers } from "./service.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
-import { chatBefore, followUps, followUpTimeline, type ChatSignals } from "./merge-chat.ts";
+import { followUps, followUpTimeline, type ChatSignals } from "./merge-chat.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
@@ -71,21 +71,15 @@ export async function chatMergeConsent(
   if (!validContinuation(run, replied)) return askAgain("the original reply is no longer valid for this continuation");
   const source = run.sessionId === replied.sessionId ? run : replied;
   const deadline = claims.exp || run.leaseExpiresAt!;
-  const [start, budget] = await Promise.all([
-    deps.questions.exchangeStart(tenant, replied, deps.questionOnly && run.id === replied.id),
-    ask.historyBudget(),
-  ]);
-  if (!budget) return refuse("no verification history budget is available for the policy model");
-  const chat = await chatBefore(deps.sessions, replied, { sinceSeq: start?.opening, budget, deadline });
-  if (chat.why) return "clarify" in chat ? askAgain(chat.why, source) : refuse(chat.why);
-  const evidence = await visibleEvidence(tenant, deps, chat, replied);
-  if (typeof evidence === "string") return refuse(evidence);
+  const start = await deps.questions.exchangeStart(tenant, replied, deps.questionOnly && run.id === replied.id);
+  const exchange = await readExchange(tenant, deps, deps.questions, ask, replied, start?.opening, deadline);
+  if (!exchange.ok) return exchange.clarify ? askAgain(exchange.why, source) : refuse(exchange.why);
+  const { chat, evidence, intent } = exchange;
   const ref = pullRef(target).toLowerCase();
   const matching = evidence.proposals.filter((q) => pullRef(q).toLowerCase() === ref);
   const matched = matching.at(-1);
   if (matched && matching.some((q) => !sameRange(q, matched) || q.disclosure !== matched.disclosure))
     return refuse("conflicting registrations for this PR");
-  const proposal = evidence.proposals.at(-1);
   if (deps.questionOnly && matched && run.id !== replied.id)
     return refuse("a continuation cannot prepare another question for this reply");
   const delegated = run.sessionId !== replied.sessionId && !!run.request.delegatingRunId;
@@ -93,23 +87,15 @@ export async function chatMergeConsent(
     delegated ? (await delegationBatch(tenant, deps, [live.id])).submission(live, replyId) : replyFor(live);
   if (delegated && !(await refresh(run))) return refuse("the delegated request does not trace to the person");
   const statuses = evidence.statuses.filter((s) => pullRef(s).toLowerCase() === ref);
-  const status = await requestEvidence(
-    tenant,
-    deps.questions,
-    chat,
-    statuses.length || !matched ? statuses : [matched],
-    run.id === replied.id || delegated ? undefined : run.createdAt,
-    replied,
-    target,
-  );
-  if (!matched && typeof status === "string") return askAgain(status, source);
+  if (!matched && !statuses.length) return askAgain("no verified status for this person, conversation and PR", source);
+  if (matched && statuses.some((s) => !sameRange(s, matched)))
+    return refuse("the visible status and proposal have different reviewed revisions");
+  const files = chat.reply.body.attachments;
+  if (replied.request.attachments?.length || (files != null && (!Array.isArray(files) || files.length)))
+    return refuse("the merge reply includes attachments");
   const initial = await followUps(tenant, deps, chat, run, replied);
   if ("why" in initial) return refuse(initial.why);
   const reply = initial.evidence[0]!.text;
-  const age = Math.floor((Date.now() - replied.createdAt) / 3_600_000);
-  const intent = mergeIntent(ask.policy, chat.text, reply, age, evidence.ranges);
-  const scope = (resolve: () => Promise<Record<string, unknown>>, limits?: string) =>
-    deps.questions.scope(tenant, replied, chat.questionRunId, chat.text, reply, age, resolve, limits);
   const failed = (stage: string) => (error: unknown) => {
     swallow(`auto-pilot: ${stage}`, error);
     const why = error instanceof MergeDecisionError ? error.message : errorCategory(error);
@@ -118,7 +104,7 @@ export async function chatMergeConsent(
   const policyFor = () => deps.policyFor(`${target.owner}/${target.repo}`).catch(failed("current merge policy"));
   let decision;
   try {
-    decision = await scope(() => intent.resolve(proposal?.at));
+    decision = await intent.resolve();
   } catch (error) {
     return failed("merge intent")(error);
   }
@@ -131,11 +117,20 @@ export async function chatMergeConsent(
   if (decision.consent === true && !requested?.has(ref))
     return refuse(`${pullRef(target)} is not among the requested PRs`);
   const allowAnswer = requested?.size === 1 && !!matched && matching.length === evidence.proposals.length;
-  const request = typeof status !== "string" && (statuses.length || allowAnswer) ? status : null;
+  const request =
+    allowAnswer || decision.consent === "ask"
+      ? null
+      : await requestEvidence(
+          tenant,
+          deps.questions,
+          statuses,
+          run.id === replied.id || delegated ? undefined : run.createdAt,
+          replied,
+          target,
+        );
+  if (typeof request === "string") return refuse(request);
   const recorded = matched ?? request?.recorded;
   if (!recorded) return refuse("no verified review for the request");
-  if (request && !sameRange(request.recorded, recorded))
-    return refuse("the visible status and proposal have different reviewed revisions");
   const policy = await policyFor();
   if ("refusal" in policy) return policy;
   const confirm = (pending: string) => intent.confirmed(target, pending).catch(failed("follow-up instructions"));
@@ -162,8 +157,7 @@ export async function chatMergeConsent(
   }
   const withinLimits = async () => {
     if (!requested || decision.consent === "ask") return "ask";
-    const { verify, key } = intent.limits(policy, recorded, target, allowAnswer, requested);
-    const result = await scope(verify, key);
+    const result = await intent.limits(policy, recorded, target, allowAnswer, requested);
     const hold = (why: string) => {
       swallow("auto-pilot: merge limits", why);
       return refuse(why);
@@ -182,7 +176,10 @@ export async function chatMergeConsent(
       return hold("the policy check named a PR outside the requested scope");
     if (result.source === "answer")
       return allowAnswer ? "answer" : hold("the reply does not match a single verified merge proposal");
-    if (result.source === "instruction") return request ? "instruction" : "ask";
+    if (result.source === "instruction") {
+      if (replied.request.origin.kind !== "human") return hold("the merge instruction is not a personal message");
+      return allowAnswer ? "answer" : "instruction";
+    }
     return hold("the policy verdict did not identify a source of consent");
   };
   const permitted = await withinLimits().catch(failed("merge limits"));

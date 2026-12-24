@@ -6,8 +6,8 @@ import type { PgPool } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { jsonbStringify } from "../util/text.ts";
 import { isCommit } from "../util/git.ts";
-import type { ReviewedTarget } from "./merge-gate.ts";
-import { pullRef, reassessScope } from "./merge-context.ts";
+import { pullRef, type ReviewedTarget } from "./merge-gate.ts";
+import { reassessScope } from "./merge-intent.ts";
 import { hashId } from "../util/crypto.ts";
 
 interface MergeQuestion extends ReviewedTarget {
