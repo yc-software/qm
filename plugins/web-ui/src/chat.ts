@@ -1167,6 +1167,19 @@ export function createChatSurface(
     chatState.loadedPage = chatState.sessionId ? { sessionId: chatState.sessionId, page } : null;
   }
 
+  function transcriptGuard(sessionId: string, agent: Agent): () => boolean {
+    const generation = ++transcriptRefreshGeneration;
+    const original = agent.state.messages;
+    const last = original.at(-1);
+    return () =>
+      generation === transcriptRefreshGeneration &&
+      sessionId === chatState.sessionId &&
+      agent === chatState.agent &&
+      !agent.state.isStreaming &&
+      agent.state.messages === original &&
+      original.at(-1) === last;
+  }
+
   function transcriptAnchor(): number | null {
     return chatState.transcriptAnchorSeq;
   }
@@ -1181,14 +1194,7 @@ export function createChatSurface(
       return Promise.resolve();
     const agent = chatState.agent;
     if (!agent || agent.state.isStreaming) return Promise.resolve();
-    const generation = ++transcriptRefreshGeneration;
-    const original = agent.state.messages;
-    const isCurrent = (): boolean =>
-      generation === transcriptRefreshGeneration &&
-      s.id === chatState.sessionId &&
-      agent === chatState.agent &&
-      !agent.state.isStreaming &&
-      agent.state.messages === original;
+    const isCurrent = transcriptGuard(s.id, agent);
     const refresh = (async () => {
       const messages = pageMessages(page);
       if (approvals) {
@@ -1205,16 +1211,9 @@ export function createChatSurface(
   async function replaceTranscriptFromItems(agent: Agent): Promise<void> {
     const sessionId = chatState.sessionId;
     if (!sessionId || agent !== chatState.agent || agent.state.isStreaming) return drawActiveChat(agent);
-    const generation = ++transcriptRefreshGeneration;
     const originalMessages = agent.state.messages;
     const last = originalMessages.at(-1) as AssistantWork | undefined;
-    const isCurrent = (): boolean =>
-      generation === transcriptRefreshGeneration &&
-      sessionId === chatState.sessionId &&
-      agent === chatState.agent &&
-      !agent.state.isStreaming &&
-      agent.state.messages === originalMessages &&
-      agent.state.messages.at(-1) === last;
+    const isCurrent = transcriptGuard(sessionId, agent);
     if (last?.stopReason === "error" && !last.interruptedRunId) return drawActiveChat(agent);
     try {
       if (last?.stopReason === "error" && last.interruptedRunId) {
