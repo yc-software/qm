@@ -47,10 +47,7 @@ export function runResultDelivery(run: Run, adminUrlFor?: AdminUrlFor, notice?: 
   const surfaceOrigin = run.request.surfaceOrigin;
   const target = run.request.deliveryTarget;
   const surface = run.request.surface;
-  const autoDest =
-    run.request.approval?.approved === true && !(origin.kind === "automation" && origin.fire)
-      ? automationDestination(run.request)
-      : undefined;
+  const autoDest = origin.kind === "automation" && !origin.fire ? automationDestination(run.request) : undefined;
   if (!autoDest && (!target || !surface)) return null;
   const direct = origin.kind === "human" && run.request.conversation.kind === "dm";
   const outboxOnly =

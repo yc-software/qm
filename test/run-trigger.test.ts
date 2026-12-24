@@ -82,6 +82,7 @@ describe("runTrigger: a monitor fire runs first-class live and delivers its own 
       destination: toChannel,
     });
     assert.equal(req?.surfaceTools, undefined, "a non-visible destination does not get the surface tools");
+    assert.equal(automationOrigin(req)?.destination, undefined, "and work it delegates has nowhere to post");
     assert.match(out.note ?? "", /no longer visible/);
     assert.equal((await d.deliveries.pending("slack")).length, 0, "and nothing is delivered");
   });
