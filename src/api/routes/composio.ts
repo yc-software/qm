@@ -299,7 +299,6 @@ async function catalog(ctx: ApiCtx): Promise<void> {
   const apps = await externalApps(ctx);
   if (!access.key && !apps.length) return composioUnavailable(ctx, 403);
   const cursor = ctx.url.searchParams.get("cursor") ?? "";
-  if (cursor.length > 2048) return sendJson(ctx.res, 400, { error: "bad_cursor" });
   const only = ctx.url.searchParams.get("toolkit");
   if (only !== null && !isToolkitId(only)) return sendJson(ctx.res, 400, { error: "bad_toolkit" });
   const query = new URLSearchParams({ sort_by: "usage", limit: "1000" });
@@ -403,7 +402,6 @@ async function connections(ctx: ApiCtx): Promise<void> {
   const servers = await ctx.deps.mcpServers.list();
   if (!access.key && !connectorApps(servers).length) return composioUnavailable(ctx, 403);
   const cursor = ctx.url.searchParams.get("cursor") ?? "";
-  if (cursor.length > 2048) return sendJson(ctx.res, 400, { error: "bad_cursor" });
   const userIds = composioUserIds(access.principal);
   const query = new URLSearchParams({ user_ids: userIds.join(","), statuses: "ACTIVE", limit: "100" });
   if (cursor) query.set("cursor", cursor);
@@ -507,8 +505,7 @@ async function tools(ctx: ApiCtx): Promise<void> {
   const toolkit = ctx.url.searchParams.get("toolkit") ?? "";
   const query = ctx.url.searchParams.get("query") ?? "";
   const cursor = ctx.url.searchParams.get("cursor") ?? "";
-  if (!isToolkitId(toolkit) || query.length > 1000 || cursor.length > 2048)
-    return sendJson(ctx.res, 400, { error: "invalid_query" });
+  if (!isToolkitId(toolkit)) return sendJson(ctx.res, 400, { error: "invalid_query" });
   const params = new URLSearchParams({ toolkit_slug: toolkit, query, limit: "25", toolkit_versions: "latest" });
   if (cursor) params.set("cursor", cursor);
   try {
