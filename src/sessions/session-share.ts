@@ -79,18 +79,18 @@ export function visibleMessages(
       if (hidden || isOverheard(item)) continue;
       const text = typeof body.display === "string" && body.display.trim() ? body.display : (item.text ?? "");
       emit("user", text, attachmentIds(body.attachments), item.createdAt);
-    } else if (hidden) continue;
-    else if (item.kind === "ToolCall" && body.action === "post") {
-      if (item.callId && item.turnId) posts.set(item.callId, item);
+    } else if (item.kind === "ToolCall" && body.action === "post") {
+      if (item.callId) posts.set(item.callId, item);
     } else if (item.kind === "ToolResult") {
       const callId = item.callId ?? "";
       const post = posts.get(callId);
       if (!post || post.turnId !== item.turnId || post.seq >= item.seq) continue;
       posts.delete(callId);
       if (item.isError === true || body.ok === false) continue;
+      posted = true;
+      if (!post.turnId || hidden || isHidden(post)) continue;
       const text = typeof post.body.text === "string" ? post.body.text : "";
       emit("assistant", text, attachmentIds(body.files), post.createdAt, item.turnId);
-      posted = true;
     } else if (isAgentReply(item)) {
       emit(
         "assistant",
@@ -101,7 +101,7 @@ export function visibleMessages(
       );
       posted = false;
       posts.clear();
-    } else if (item.kind === "AgentMessage" && item.variant === "files_delivered") {
+    } else if (!hidden && item.kind === "AgentMessage" && item.variant === "files_delivered") {
       const ids = attachmentIds(body.files);
       const last = messages.at(-1);
       if (ids.length && last?.role === "assistant")

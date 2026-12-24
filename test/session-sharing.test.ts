@@ -15,9 +15,8 @@ import { testMap } from "./support/test-database.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 import { testCore } from "./support/build-app.ts";
 
-const turnId = "00000000-0000-4000-8000-000000000001";
 function at(item: NewItem, seq: number): Item {
-  return storedItem(item, { sessionId: "s1", seq, createdAt: seq, turnId });
+  return storedItem(item, { sessionId: "s1", seq, createdAt: seq, turnId: "00000000-0000-4000-8000-000000000001" });
 }
 
 const transcript = [
@@ -43,6 +42,7 @@ const transcript = [
   at({ kind: "AgentMessage", text: "HIDDEN_REPLY_SECRET", body: { hidden: true } }, 13),
   at({ kind: "ToolCall", callId: "quiet", body: { action: "post", text: "HIDDEN_POST_SECRET" } }, 14),
   at({ kind: "ToolResult", callId: "quiet", body: { ok: true, hidden: true } }, 15),
+  at({ kind: "AgentMessage", text: "UNPUBLISHED_FALLBACK_SECRET" }, 16),
 ];
 
 test("shared transcript allowlists visible message fields and published replies", () => {
@@ -57,10 +57,10 @@ test("shared transcript allowlists visible message fields and published replies"
 test("only a later same-turn receipt consumes a shared post", () => {
   const post = at({ kind: "ToolCall", callId: "p", body: { action: "post", text: "Sent" } }, 2);
   const receipt = at({ kind: "ToolResult", callId: "p", body: { ok: true } }, 4);
-  assert.deepEqual(sharedMessages([post, receipt].map((item) => ({ ...item, turnId: null }))), []);
   const wrong = { ...receipt, seq: 3, turnId: "00000000-0000-4000-8000-000000000002" };
   const failed = { ...receipt, body: { ok: false } };
   const reply = at({ kind: "AgentMessage", text: "Final answer" }, 5);
+  assert.deepEqual(sharedMessages([post, receipt, reply].map((item) => ({ ...item, turnId: null }))), []);
   assert.deepEqual(sharedMessages([post, failed, reply]), [{ role: "assistant", text: "Final answer" }]);
   assert.deepEqual(sharedMessages([post, wrong]), []);
   assert.deepEqual(sharedMessages([post, { ...receipt, seq: 1 }]), []);
