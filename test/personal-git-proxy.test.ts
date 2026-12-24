@@ -360,7 +360,7 @@ test("a refreshed report supersedes the earlier revision but keeps its disclosur
   const thread = randomUUID(),
     current = "d".repeat(40);
   const previous = await turn(thread, "Keep costs down. Summarize the docs.");
-  await previous.post("A long, unrelated report.");
+  await previous.post("A long, unrelated report. ".repeat(2500));
   for (const id of [sha, current]) {
     await built.autoPilotReviews!.put(id, { ...review, id, tier: { ...review.tier!, decision: "needs-human" } });
     Object.assign(verified, githubPull(id, from));
@@ -1264,6 +1264,29 @@ test("hidden traffic cannot exhaust a small budget for a short visible proposal"
   assert.equal(result.text, "QM: Merge o/r#7?");
   const expired = await chatBefore(sessions, { sessionId, reply }, { deadline: Date.now() - 1 });
   assert.ok(expired.why?.includes("deadline"));
+});
+
+test("coalescing hidden boundaries preserves the next reply after a successful post", async () => {
+  const {
+    built: { sessions },
+    sessionId,
+  } = await mergeSession();
+  await sessions.appendMany({ sessionId, turnId: randomUUID() }, [
+    { kind: "ToolCall", callId: "p", body: { action: "post", text: "The original status" } },
+    { kind: "ToolResult", callId: "p", body: { ok: true } },
+    ...Array.from({ length: 100 }, () => ({ kind: "UserMessage" as const, text: "Worker", hidden: true, body: {} })),
+    { kind: "AgentMessage", text: "Still waiting for sign-off", body: {} },
+  ]);
+  const reply = await sessions.append(
+    { sessionId, turnId: randomUUID() },
+    { kind: "UserMessage", text: "yes", body: { speakerId: "U1" } },
+  );
+  const chat = await chatBefore(sessions, { sessionId, reply });
+  assert.equal(chat.why, undefined);
+  assert.deepEqual(
+    chat.posts.map((m) => m.text),
+    ["The original status", "Still waiting for sign-off"],
+  );
 });
 
 test("a long assistant exchange stops reading when delivered messages exceed the budget", async () => {

@@ -142,8 +142,13 @@ async function visibleEvidence(
     const selected = new Set<number>();
     for (const row of rows) {
       const ref = pullRef(row).toLowerCase();
-      if (refs.has(ref) && (row.disclosure || sameRange(row, bindings.get(ref)!.range)))
-        selected.add(openings.get(row.key)!);
+      const opening = openings.get(row.key)!;
+      const current = bindings.get(ref)!;
+      if (
+        refs.has(ref) &&
+        (row.disclosure || opening === current.opening || (opening === proposalAt && sameRange(row, current.range)))
+      )
+        selected.add(opening);
     }
     return chat.focus(latest, selected);
   };
@@ -152,6 +157,7 @@ async function visibleEvidence(
     ranges,
     context,
     dialogue: chat.focus(latest),
+    budget: chat.budget,
     transcript: chat.text,
     questionRunId: chat.questionRunId,
     target(ref: string) {

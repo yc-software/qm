@@ -41,19 +41,20 @@ export async function chatBefore(
   let remaining = budget,
     receiptEnd = reply.seq;
   let pending: Item | undefined;
-  for (let beforeSeq = reply.seq, limit = CHAT_PAGE; ;) {
+  let current = true;
+  for (let beforeSeq = reply.seq; ;) {
     if (deadline !== undefined && Date.now() >= deadline)
       return { why: "the submission deadline elapsed while checking history" } as const;
     const page = await sessions.getItems(sessionId, {
       beforeSeq,
       sinceClear: true,
       messagesOnly: "chat",
-      limit,
+      limit: CHAT_PAGE,
     });
     const first = page[0]?.seq;
     if (first !== undefined && first >= beforeSeq) return { why: "the conversation history is incomplete" } as const;
     const boundary = page.findLastIndex(otherSpeaker);
-    const done = boundary >= 0 || page.length < limit;
+    const done = boundary >= 0 || page.length < CHAT_PAGE;
     const part = page.slice(boundary + 1);
     const resultsFor = part.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : []));
     if (resultsFor.length) {
@@ -74,13 +75,14 @@ export async function chatBefore(
     if (head) receiptEnd = head.seq;
     pending = !done && head && isAgentReply(head) && !visibleMessages(part.slice(0, reset)).length ? head : undefined;
     const shown = visibleMessages(pending ? part.slice(reset + 1) : part);
-    for (const message of shown) {
+    for (let i = shown.length - 1; current && i >= 0; i--) {
+      const message = shown[i]!;
       remaining -= countTokensUntilOverBudget(message.text, remaining);
       if (remaining < 0) return tooLong;
+      if (message.role === "user" && message.turnId) current = false;
     }
     if (shown.length) blocks.push(shown);
     if (done || first === undefined) break;
-    limit = shown.length ? CHAT_PAGE : Math.min(first + 1, limit * 2);
     beforeSeq = first;
   }
   const context = blocks.reverse().flat();
@@ -94,10 +96,9 @@ export async function chatBefore(
     messages.map((m) => `${m.role === "assistant" ? "QM" : "Person"}: ${m.text}`).join("\n\n");
   const focus = (latest: number, reports?: ReadonlySet<number>) =>
     format(dialogue.filter((m) => m.opening >= latest || (reports && (m.role === "user" || reports.has(m.opening)))));
-  const text = format(dialogue);
-  if (countTokensUntilOverBudget(text, budget) > budget) return tooLong;
   return {
-    text,
+    text: format(dialogue),
+    budget,
     focus,
     questionRunId,
     posts: dialogue.filter((m) => m.role === "assistant"),
