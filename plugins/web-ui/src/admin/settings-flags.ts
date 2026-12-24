@@ -1,11 +1,11 @@
 import { html, nothing } from "lit";
-import { classMap } from "lit/directives/class-map.js";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
-import { Search, X } from "lucide";
+import { ChevronDown, Search, X } from "lucide";
 import { icon } from "../icons.ts";
 import { LISTED_PEOPLE, peopleResults } from "../people-results.ts";
 import { loadScopeLabels, scopeName, scopePersonLabel } from "../scope-labels.ts";
+import { settingsSection } from "../settings-layout.ts";
 import { tip } from "../tooltip.ts";
 import { page, draw as redraw } from "./settings.ts";
 import { errChain } from "../../../chassis/src/errors.ts";
@@ -163,8 +163,15 @@ async function update(scopeId: string, on: boolean) {
     redraw();
   }
 }
-export function flagsCard() {
-  const row = feature();
+function toggle(featureName: string) {
+  state.feature = state.feature === featureName ? "" : featureName;
+  state.query = "";
+  state.message = "";
+  void resolveLabels();
+  redraw();
+}
+
+function flagEditor(row: ReturnType<typeof feature>) {
   const enabled: string[] = row?.enabledScopes || [];
   const searching = state.query.trim() !== "";
   const activeSources = relevantSources(row);
@@ -182,105 +189,103 @@ export function flagsCard() {
         Enable org-wide
       </button>`;
   const results = matches(enabled, row);
-  return html`<section
-    class=${classMap({ card: true, "sv-customize": true, hidden: !state.available })}
-    id="card-feature-flags"
-  >
-    <div class="head">
-      <h2>Feature flags</h2>
-      <p>Enable a feature for selected scopes. Changes apply on the next turn without a restart.</p>
-    </div>
-    <div class="body feature-flag-editor">
-      <label
-        >Feature<select
-          id="feature-flag-name"
-          ?disabled=${state.saving}
-          @change=${(e: Event) => {
-            state.feature = (e.target as HTMLSelectElement).value;
-            state.query = "";
-            state.message = "";
-            void resolveLabels();
-            redraw();
-          }}
-        >
-          ${state.rows.map(
-            (row) =>
-              html`<option value=${row.featureName} .selected=${row.featureName === state.feature}>
-                ${row.label}${row.enabledScopes?.length ? ` (${row.enabledScopes.length})` : ""}
-              </option>`,
-          )}
-        </select></label
-      >
-      ${row?.hint ? html`<span class="hint">${row.hint}</span>` : nothing}
-      <div id="feature-flag-list" class="feature-flag-pills">
-        ${
-          enabled.length
-            ? repeat(
-                enabled,
-                (scopeId) => scopeId,
-                (scopeId) =>
-                  html`<span class="scope-chip" title=${scopeId}>
-                    <span dir="auto">${label(scopeId)}</span>
-                    <button
-                      class="chip-x"
-                      type="button"
-                      aria-label=${`Disable for ${label(scopeId)}`}
-                      ${tip(`Disable for ${label(scopeId)}`)}
-                      ?disabled=${state.saving}
-                      @click=${() => void update(scopeId, false)}
-                    >
-                      ${icon(X, 12)}
-                    </button>
-                  </span>`,
-              )
-            : html`<span class="hint">Not enabled for anyone yet.</span>`
-        }
-      </div>
+  return html`<div class="feature-flag-editor">
+    ${row?.hint ? html`<span class="hint">${row.hint}</span>` : nothing}
+    <div id="feature-flag-list" class="feature-flag-pills">
       ${
-        row?.orgOnly
-          ? orgEnable
-          : html`<div>
-              <div class="project-member-search-row">
-                ${icon(Search, 16)}<input
-                  id="feature-flag-search"
-                  type="search"
-                  autocomplete="off"
-                  aria-label=${`Add ${targetLabel}`}
-                  placeholder=${`Add ${targetLabel} by name`}
-                  .value=${live(state.query)}
-                  @focus=${() => {
-                    state.open = true;
-                    void loadChoices();
-                    redraw();
-                  }}
-                  @blur=${() => {
-                    state.open = false;
-                    redraw();
-                  }}
-                  @keydown=${(e: KeyboardEvent) => {
-                    if (e.key === "Escape") (e.currentTarget as HTMLInputElement).blur();
-                  }}
-                  @input=${(e: Event) => {
-                    state.query = (e.currentTarget as HTMLInputElement).value;
-                    void loadChoices();
-                    redraw();
-                  }}
-                />
-              </div>
-              <div @mousedown=${(e: MouseEvent) => e.preventDefault()}>
-                ${peopleResults(results, state.saving, (match) => void update(match.scopeId, true))}
-              </div>
-              ${
-                searching && !loading && !loadError && !results.length
-                  ? html`<p class="hint">No matching ${targetLabel}.</p>`
-                  : nothing
-              }
-            </div>`
+        enabled.length
+          ? repeat(
+              enabled,
+              (scopeId) => scopeId,
+              (scopeId) =>
+                html`<span class="scope-chip" title=${scopeId}>
+                  <span dir="auto">${label(scopeId)}</span>
+                  <button
+                    class="chip-x"
+                    type="button"
+                    aria-label=${`Disable for ${label(scopeId)}`}
+                    ${tip(`Disable for ${label(scopeId)}`)}
+                    ?disabled=${state.saving}
+                    @click=${() => void update(scopeId, false)}
+                  >
+                    ${icon(X, 12)}
+                  </button>
+                </span>`,
+            )
+          : html`<span class="hint">Not enabled for anyone yet.</span>`
       }
     </div>
-    <div class="foot">
-      ${loadError ? html`<span class="status" role="alert">${loadError}</span>` : nothing}
-      <span class="status" id="st-feature-flags">${state.message}</span>
-    </div>
-  </section>`;
+    ${
+      row?.orgOnly
+        ? orgEnable
+        : html`<div>
+            <div class="project-member-search-row">
+              ${icon(Search, 16)}<input
+                id="feature-flag-search"
+                type="search"
+                autocomplete="off"
+                aria-label=${`Add ${targetLabel}`}
+                placeholder=${`Add ${targetLabel} by name`}
+                .value=${live(state.query)}
+                @focus=${() => {
+                  state.open = true;
+                  void loadChoices();
+                  redraw();
+                }}
+                @blur=${() => {
+                  state.open = false;
+                  redraw();
+                }}
+                @keydown=${(e: KeyboardEvent) => {
+                  if (e.key === "Escape") (e.currentTarget as HTMLInputElement).blur();
+                }}
+                @input=${(e: Event) => {
+                  state.query = (e.currentTarget as HTMLInputElement).value;
+                  void loadChoices();
+                  redraw();
+                }}
+              />
+            </div>
+            <div @mousedown=${(e: MouseEvent) => e.preventDefault()}>
+              ${peopleResults(results, state.saving, (match) => void update(match.scopeId, true))}
+            </div>
+            ${
+              searching && !loading && !loadError && !results.length
+                ? html`<p class="hint">No matching ${targetLabel}.</p>`
+                : nothing
+            }
+          </div>`
+    }
+    ${loadError ? html`<span class="status" role="alert">${loadError}</span>` : nothing}
+  </div>`;
+}
+
+function flagRow(row: NonNullable<ReturnType<typeof feature>>) {
+  const open = row.featureName === state.feature;
+  const count = row.enabledScopes?.length ?? 0;
+  return html`<div class="settings-row">
+    <div class="settings-row-copy"><div class="settings-row-title">${row.label}</div></div>
+    <span class="settings-row-note feature-flag-count">${count ? `${count} enabled` : "Not enabled"}</span>
+    <button
+      type="button"
+      class="btn feature-flag-toggle"
+      data-flag=${row.featureName}
+      aria-expanded=${open ? "true" : "false"}
+      aria-label=${`${open ? "Collapse" : "Expand"} ${row.label}`}
+      @click=${() => toggle(row.featureName)}
+    >
+      ${icon(ChevronDown, 14)}
+    </button>
+    ${open ? flagEditor(row) : nothing}
+  </div>`;
+}
+
+export function flagsSection() {
+  if (!state.available) return nothing;
+  return settingsSection("Feature flags", state.rows.map(flagRow), {
+    id: "card-feature-flags",
+    note: state.message
+      ? html`<span class="status" id="st-feature-flags" role="status">${state.message}</span>`
+      : "Enable a feature for selected scopes. Changes apply on the next turn without a restart.",
+  });
 }
