@@ -184,10 +184,7 @@ async function visibleEvidence(
     context: (refs: ReadonlySet<string>, expanded = false) =>
       chat.focus(latest, reportsFor(refs), expanded ? comparison : referenced, { verified }),
     dialogue: (expanded = false) =>
-      chat.focus(latest, undefined, expanded ? comparison : referenced, {
-        comparison: expanded,
-        index: expanded ? "" : choices.index,
-      }),
+      chat.focus(latest, undefined, expanded ? comparison : referenced, { comparison: expanded }),
     complete: ![...comparison].some((opening) => opening < latest && !referenced.has(opening)),
     choices,
     fingerprint: hashId([chat.fingerprint, JSON.stringify(rows)], 64),

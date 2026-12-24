@@ -6,9 +6,11 @@ import type { Run } from "../runs/run-store.ts";
 import { isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
 import { assistantText, backwardMessages } from "../sessions/session-share.ts";
 import { PARENT_INTERRUPT, USER_STOP, USER_STOP_ALL } from "../sessions/session-syscalls.ts";
+import { messageRevision } from "../sessions/message-revisions.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { withAbort } from "../util/async.ts";
+import { HISTORY_BUDGET_DEFAULT_TOKENS } from "../model/pi-models.ts";
 import { hashId } from "../util/crypto.ts";
 import { MergeDecisionError } from "./merge-intent.ts";
 
@@ -66,7 +68,15 @@ export async function recordedReply(
 }
 
 type Projection = Extract<Awaited<ReturnType<typeof projectEvidence>>, { posts: unknown }>;
-const projections = new WeakMap<Pick<SessionStore, "getItems">, { key: string; value: WeakRef<Projection> }>();
+const projections = new WeakMap<
+  Pick<SessionStore, "getItems">,
+  {
+    key: string;
+    value: WeakRef<Projection>;
+    scope: string;
+    reusable: boolean;
+  }
+>();
 
 export async function chatBefore(
   sessions: Pick<SessionStore, "getItems"> & Partial<Pick<SessionStore, "latestItemSeq">>,
@@ -74,22 +84,41 @@ export async function chatBefore(
   { budget, deadline = Infinity, signal, tenant }: { budget?: number; tenant?: Tenant } & Partial<HistoryWindow> = {},
 ) {
   const window = { deadline, signal };
+  const speaker = typedBy(reply);
+  const scope = JSON.stringify([tenant?.id, sessionId, speaker, budget]);
+  const rowBudget = budget ?? HISTORY_BUDGET_DEFAULT_TOKENS;
+  let reusable = !!speaker && reply.seq <= rowBudget;
   async function* pages(): AsyncGenerator<HistoryPage, void, void> {
-    const speaker = typedBy(reply);
     const otherSpeaker = (item: Item) => speaker && spoke(item) && !samePerson(typedBy(item), speaker);
     let pastSpeaker = false;
     const project = backwardMessages(reply.seq);
+    const revisions = new Map<string, Item[]>();
+    const instructions: Item[] = [];
+    let rows = rowBudget;
     for (let beforeSeq = reply.seq; ;) {
+      const limit = Math.min(CHAT_PAGE, rows + 1);
       const page = await readHistory(window, () =>
         sessions.getItems(sessionId, {
           beforeSeq,
           signal,
           sinceClear: beforeSeq === reply.seq || pastSpeaker,
           messagesOnly: pastSpeaker ? "instructions" : "chat",
-          limit: CHAT_PAGE,
+          limit,
         }),
       );
       if (!page) return yield expired;
+      rows -= page.length;
+      if (rows < 0) return yield { why: "the history budget cannot cover the conversation" };
+      reusable &&= !page.some(
+        (item) =>
+          item.kind === "Retraction" ||
+          (spoke(item) && (typedBy(item) !== speaker || (item.author != null && item.author !== speaker))),
+      );
+      const prefix = reusable && cached?.scope === scope && cached.reusable ? indexed?.prefix : undefined;
+      const cut = prefix
+        ? page.findIndex((item) => item.seq === prefix.boundary && item.kind === "UserMessage" && spoke(item))
+        : -1;
+      if (cut >= 0) page.splice(0, cut);
       const first = page[0]?.seq;
       if (first !== undefined && first >= beforeSeq)
         return yield { why: "the conversation history is incomplete" } as const;
@@ -97,15 +126,48 @@ export async function chatBefore(
         return yield { why: "cannot verify who gave an earlier instruction" } as const;
       if (page.some((item) => spoke(item) && !otherSpeaker(item) && hasChatAttachments(item)))
         return yield { why: "cannot verify restrictions in an earlier attachment from this person" } as const;
-      const boundary: number = pastSpeaker ? page.length : page.findLastIndex(otherSpeaker);
+      const boundary: number = pastSpeaker
+        ? page.length
+        : page.findLastIndex((item) => item.kind === "Retraction" || otherSpeaker(item));
       pastSpeaker ||= boundary >= 0;
-      const earlier = pastSpeaker ? page.slice(0, boundary).filter((item) => spoke(item) && !otherSpeaker(item)) : [];
-      const done = page.length < CHAT_PAGE;
+      for (let i = Math.min(boundary, page.length - 1); i >= 0; i--) {
+        const item = page[i]!;
+        if (item.kind === "Retraction") {
+          const change = messageRevision(item);
+          if (!change || isHidden(item)) return yield { why: "incomplete message revision" };
+          if (change.sourceRole === "agent") continue;
+          if (!change.ts || change.targetSeq !== undefined) return yield { why: "unverified instruction revision" };
+          const edits = revisions.get(change.ts) ?? [];
+          if (change.action === "edited") {
+            if (typeof change.text !== "string" || !change.text.trim()) return yield { why: "missing edit text" };
+            edits.push({ ...item, text: change.text });
+          }
+          revisions.set(change.ts, edits);
+        } else if (spoke(item)) {
+          const ts = messageTs(item);
+          const edits = ts && revisions.get(ts);
+          if (ts) revisions.delete(ts);
+          if (otherSpeaker(item)) continue;
+          instructions.push(item);
+          if (edits)
+            for (const edit of edits)
+              instructions.push({
+                ...item,
+                seq: edit.seq,
+                text: edit.text,
+                body: { ...item.body, display: edit.text },
+              });
+        }
+      }
+      const done = cut >= 0 || page.length < limit;
+      const earlier = done ? instructions.sort((a, b) => a.seq - b.seq) : [];
       const shown = project(page.slice(boundary + 1), done || pastSpeaker);
       yield { earlier, shown };
+      if (cut >= 0 && prefix) yield { prefix };
       if (done || first === undefined) break;
       beforeSeq = first;
     }
+    if (revisions.size) yield { why: "cannot verify who revised an earlier instruction" };
   }
   const reload = async (seqs: number[]) => {
     if (stopped(window)) throw new MergeDecisionError(expired.why);
@@ -133,11 +195,13 @@ export async function chatBefore(
     latest >= reply.seq &&
     hashId([JSON.stringify([tenant.id, sessionId, reply, budget, latest])], 64);
   const cached = key ? projections.get(sessions) : undefined;
-  const previous = cached && cached.key === key ? cached.value.deref() : undefined;
+  const indexed = cached?.value.deref();
+  const previous = cached?.key === key ? indexed : undefined;
   const projection = previous ?? (await projectEvidence(reply, pages(), budget));
   if (projection.why !== undefined) return projection;
-  if (key && !previous) projections.set(sessions, { key, value: new WeakRef(projection) });
-  return { ...projection, focus: projection.focus.bind(null, reload) };
+  const { prefix: _prefix, ...result } = projection;
+  if (key && !previous) projections.set(sessions, { key, value: new WeakRef(projection), scope, reusable });
+  return { ...result, focus: projection.focus.bind(null, reload) };
 }
 
 export type ChatSignals = Pick<RunSignalStore, "chatSignals">;
@@ -191,7 +255,7 @@ export async function followUps(
         sinceSeq: reply.seq,
         signal: window.signal,
         ...(beforeSeq === undefined ? {} : { beforeSeq }),
-        messagesOnly: "user",
+        messagesOnly: "followUps",
         limit: CHAT_PAGE,
       }),
     );
@@ -199,6 +263,7 @@ export async function followUps(
     const first = page[0]?.seq;
     if (first === undefined || (beforeSeq !== undefined && first >= beforeSeq))
       return { why: "Incomplete follow-up evidence" };
+    if (page.some((item) => !isUserItem(item))) return { why: "the conversation changed after the reply" };
     lastUserItem ??= page.at(-1);
     for (const item of page.reverse()) {
       if (!spoke(item)) continue;

@@ -9,21 +9,40 @@ import { hashId } from "../util/crypto.ts";
 import { MergeDecisionError } from "./merge-intent.ts";
 
 const tooLong = { why: "the selected evidence exceeds the policy model's history budget" } as const;
-export type HistoryPage = { earlier: Item[]; shown: ReturnType<typeof visibleMessages> } | { why: string };
+type Messages = ReturnType<typeof visibleMessages>;
+type Report = { digest: string; bytes: number };
+interface HistoryIndex {
+  boundary: number;
+  messages: Messages;
+  links: Map<number, string[]>;
+  archived: Map<number, Report>;
+}
+export type HistoryPage = { earlier: Item[]; shown: Messages } | { prefix: HistoryIndex } | { why: string };
 
 export async function projectEvidence(
   reply: Item,
   pages: AsyncIterable<HistoryPage>,
   budget = HISTORY_BUDGET_DEFAULT_TOKENS,
 ) {
-  const blocks: ReturnType<typeof visibleMessages>[] = [];
+  const blocks: Messages[] = [];
   const restrictions: string[] = [];
   const links = new Map<number, string[]>();
-  const archived = new Map<number, { digest: string; bytes: number }>();
+  const archived = new Map<number, Report>();
   let recent = true;
   let remaining = budget;
   for await (const page of pages) {
     if ("why" in page) return page;
+    if ("prefix" in page) {
+      if (recent || page.prefix.messages.length + blocks.reduce((n, b) => n + b.length, 0) > budget) return tooLong;
+      blocks.push(page.prefix.messages);
+      for (const { role, sourceSeq } of page.prefix.messages) {
+        if (role !== "assistant") continue;
+        links.set(sourceSeq, page.prefix.links.get(sourceSeq)!);
+        const report = page.prefix.archived.get(sourceSeq);
+        if (report) archived.set(sourceSeq, report);
+      }
+      continue;
+    }
     const { earlier, shown } = page;
     if (earlier.length) {
       for (const { text } of visibleMessages(earlier).reverse()) {
@@ -70,11 +89,7 @@ export async function projectEvidence(
     latest: number,
     reports?: ReadonlySet<number>,
     subjects?: ReadonlySet<number>,
-    {
-      index,
-      verified,
-      comparison,
-    }: { index?: string; verified?: ReadonlyMap<number, number | undefined>; comparison?: boolean } = {},
+    { verified, comparison }: { verified?: ReadonlyMap<number, number | undefined>; comparison?: boolean } = {},
   ) => {
     const selected = (opening: number) => opening >= latest || subjects?.has(opening) || reports?.has(opening);
     const messages = dialogue.filter((m) => selected(m.opening) || ((reports || comparison) && m.role === "user"));
@@ -87,7 +102,7 @@ export async function projectEvidence(
       if (!text || hashId([text], 64) !== archived.get(message.sourceSeq)!.digest)
         throw new MergeDecisionError("the selected report changed or disappeared");
     }
-    const lines: string[] = index ? [index] : [];
+    const lines: string[] = [];
     const prior: (string | { prefix: string; suffixes: number[] })[] = reports ? [...restrictions] : [];
     let previousPrefix: string | undefined;
     const remember = (text: string, opening: number) => {
@@ -124,6 +139,10 @@ export async function projectEvidence(
   };
   return {
     why: undefined,
+    prefix:
+      opening > 0 && context.length <= budget
+        ? { boundary: context[opening]!.sourceSeq, messages: context.slice(0, opening), links, archived }
+        : undefined,
     links,
     fingerprint,
     focus,

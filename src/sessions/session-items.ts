@@ -63,14 +63,24 @@ function rowToItem(r: Record<string, unknown>): Item {
   } as Item;
 }
 
-const ITEM_FIELDS = `i.session_id, i.seq, ${ITEM_COLUMNS.map(([column, key]) => `${column === "blob_sha" ? "encode(i.blob_sha, 'hex')" : `i.${column}`} AS "${key}"`).join(",")}, ${msOf("i.created_at")} AS created_at`;
+const receiptKeys = new Set(["kind", "turnId", "callId", "isError", "body"]);
+function itemFields(alias: "i" | "r") {
+  const fields = ITEM_COLUMNS.flatMap(([column, key]) => {
+    if (alias === "r" && !receiptKeys.has(key)) return [];
+    const field = `${alias}.${column}`;
+    if (alias === "r" && key === "body")
+      return `jsonb_build_object('ok', ${field}->'ok', 'files', ${field}->'files', 'hidden', ${field}->'hidden') AS "${key}"`;
+    return `${column === "blob_sha" ? `encode(${field}, 'hex')` : field} AS "${key}"`;
+  });
+  return `${alias}.session_id, ${alias}.seq, ${fields.join(",")}, ${msOf(`${alias}.created_at`)} AS created_at`;
+}
+const ITEM_FIELDS = itemFields("i");
 const CHAT_FIELDS = `${ITEM_FIELDS}, CASE WHEN i.kind = 'ToolCall' THEN (
-  SELECT jsonb_build_object('session_id', r.session_id, 'seq', r.seq, 'kind', r.kind, 'turnId', r.turn_id,
-    'created_at', ${msOf("r.created_at")}, 'callId', r.call_id, 'isError', r.is_error,
-    'body', jsonb_build_object('ok', r.body->'ok', 'files', r.body->'files', 'hidden', r.body->'hidden'))
-  FROM items r WHERE r.tenant_id = i.tenant_id AND r.session_id = i.session_id AND r.kind = 'ToolResult'
-    AND md5(r.call_id) = md5(i.call_id) AND r.call_id = i.call_id
-  ) END AS post_receipt`;
+  SELECT to_jsonb(receipt) FROM (
+    SELECT ${itemFields("r")} FROM items r
+    WHERE r.tenant_id = i.tenant_id AND r.session_id = i.session_id AND r.kind = 'ToolResult'
+      AND md5(r.call_id) = md5(i.call_id) AND r.call_id = i.call_id
+  ) receipt) END AS post_receipt`;
 const ITEM_FROM = "items i";
 const RETAINED_FROM = `coalesce((SELECT c.through_seq + 1 FROM items c
   WHERE c.tenant_id = ${TENANT} AND c.session_id = $1 AND c.kind = 'ContextCompaction'
@@ -160,15 +170,17 @@ export function createSessionItems(deps: {
       params.push(opts.receiptsFor);
       sql += ` AND i.external_id = ANY($${params.length}::text[]) AND i.kind = 'UserMessage' AND ${receipt("i")}`;
     }
-    if (opts?.messagesOnly === "user") {
-      sql += ` AND i.kind IN ${USER_KINDS} AND i.variant IS NULL`;
+    if (opts?.messagesOnly === "user" || opts?.messagesOnly === "followUps") {
+      sql += ` AND ((i.kind IN ${USER_KINDS} AND i.variant IS NULL`;
       if (opts.sinceSeq !== undefined)
         sql += ` AND (i.hidden IS NOT TRUE OR i.seq = (
           SELECT MAX(u.seq) FROM items u WHERE u.tenant_id = ${TENANT} AND u.session_id = $1
             AND u.kind IN ${USER_KINDS} AND u.variant IS NULL))`;
-    } else if (opts?.messagesOnly === "instructions") sql += ` AND i.kind IN ${USER_KINDS} AND i.hidden IS NOT TRUE`;
+      sql += opts.messagesOnly === "followUps" ? `) OR i.kind = 'Retraction' OR (${clearMarker("i")}))` : "))";
+    } else if (opts?.messagesOnly === "instructions")
+      sql += ` AND ((i.kind IN ${USER_KINDS} AND i.hidden IS NOT TRUE) OR i.kind = 'Retraction')`;
     else if (opts?.messagesOnly === "chat")
-      sql += ` AND (i.kind IN ${USER_KINDS} OR i.kind='AgentMessage' OR (i.kind='ToolCall' AND i.body->>'action'='post') OR (${clearMarker("i")}))
+      sql += ` AND (i.kind IN ${USER_KINDS} OR i.kind IN ('AgentMessage','Retraction') OR (i.kind='ToolCall' AND i.body->>'action'='post') OR (${clearMarker("i")}))
         AND NOT (i.kind = 'UserMessage' AND i.hidden IS TRUE AND EXISTS (
           SELECT 1 FROM items h WHERE h.tenant_id = i.tenant_id AND h.session_id = i.session_id
             AND h.seq = i.seq - 1 AND h.kind = i.kind AND h.hidden IS TRUE))`;

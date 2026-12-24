@@ -155,7 +155,7 @@ export function createMergeQuestionStore(pg: PgPool) {
          checked AS (
            SELECT COALESCE(jsonb_agg(i),'[]'::jsonb) = $14::jsonb AND
              (SELECT MAX(seq) FROM items WHERE tenant_id=$1 AND session_id=$12 AND seq >= $13
-              AND kind IN ${USER_KINDS} AND variant IS NULL) = $13 AS unchanged FROM current_inputs i
+              AND ((kind IN ${USER_KINDS} AND variant IS NULL) OR kind = 'Retraction')) = $13 AS unchanged FROM current_inputs i
          ),
          eligible AS (
            SELECT ms FROM clock, runs r, idempotency q
