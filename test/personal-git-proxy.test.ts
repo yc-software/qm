@@ -93,7 +93,7 @@ async function mergeSession() {
   return { built, sessionId, threadRef };
 }
 
-async function consentFixture(decide: (prompt: string) => Promise<object | undefined>) {
+async function consentFixture(decide: (prompt: string) => Promise<object | undefined>, budget = 8000) {
   const { built, github } = await setup();
   const actor = { id: "U1", type: "internal" as const },
     scope = scopeId("personal", actor.id);
@@ -174,7 +174,7 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
         deps: {
           ...built,
           brokerFetch,
-          autoPilotAsk: { policy, historyBudget: async () => 8000, review: () => assert.fail("no revision changed") },
+          autoPilotAsk: { policy, historyBudget: async () => budget, review: () => assert.fail("no revision changed") },
         },
       } as unknown as ApiCtx);
       return out;
@@ -266,7 +266,7 @@ async function mergeExchange(
   text: string,
   verdict: { consent: boolean; source: string; requests: string[]; selection?: string; decisions?: string[] },
   order = [7, 8],
-  options: { disclosure?: string; clarify?: boolean; clear?: boolean; steer?: string } = {},
+  options: { disclosure?: string; clarify?: boolean | "status"; clear?: boolean; steer?: string; budget?: number } = {},
 ) {
   const { disclosure, clarify, clear } = options;
   const prompts: string[] = [];
@@ -277,7 +277,7 @@ async function mergeExchange(
     if (prompt.includes("<limits>")) return judge.limits(prompt);
     prompts.push(prompt);
     return verdict;
-  });
+  }, options.budget);
   await built.autoPilotReviews!.put(sha, { ...review, tier: { ...review.tier!, decision: "needs-human" } });
   const thread = randomUUID(),
     prior = await turn(thread, "Which PRs are green?");
@@ -318,8 +318,13 @@ async function mergeExchange(
     );
   if (clarify) {
     const follow = await turn(thread, "Which one is safer?");
-    if (!clear)
-      assert.equal((await follow.call({ method: "GET", url: "https://api.github.com/repos/o/r/pulls/8" })).status, 200);
+    if (!clear) {
+      const read =
+        clarify === "status"
+          ? { url: url(8), mergeStatusFor: sha }
+          : { url: "https://api.github.com/repos/o/r/pulls/8" };
+      assert.equal((await follow.call({ method: "GET", ...read })).status, 200);
+    }
     await built.sessions.append(follow.ref, {
       kind: "AgentMessage",
       text: "The second one, [#8](https://github.com/o/r/pull/8).",
@@ -380,6 +385,24 @@ test("a link in a clarification cannot replace the earlier verified list", async
   });
   assert.equal((await run.merge(8)).status, 403);
   assert.equal((await run.merge(7)).status, 200);
+  await run.finish();
+});
+
+test("an explicit status check in a clarification keeps the original list", async () => {
+  const run = await mergeExchange("Land the first one", { ...chooseEight, requests: ["o/r#7"] }, [7, 8], {
+    clarify: "status",
+  });
+  assert.equal((await run.merge(7)).status, 200);
+  assert.equal((await run.merge(8)).status, 403);
+  await run.finish();
+});
+
+test("a budget hold never asks the person to repeat a merge command", async () => {
+  const run = await mergeExchange("Merge 8", chooseEight, [8], { budget: 1 });
+  const decision = await run.merge(8);
+  assert.equal((decision.body as { error: string }).error, "auto_pilot_merge_held");
+  assert.match(JSON.stringify(decision.body), /history budget/);
+  assert.equal(run.writes.length, 0);
   await run.finish();
 });
 
@@ -869,11 +892,20 @@ test("reassess a shared instruction once per age and ask when the PR set changes
     request: { actor, origin: { kind: "human" }, conversation: { kind: "dm", threadRef, audience: [actor] }, text },
   });
   let calls = 0;
-  const check = async (age: number, requests: string[]) =>
-    built.mergeQuestions!.scope(testTenant, run, "prior", "list", text, age, async () => {
-      calls++;
-      return { consent: true, source: "instruction", requests };
-    });
+  const check = async (age: number, requests: string[], limits?: string) =>
+    built.mergeQuestions!.scope(
+      testTenant,
+      run,
+      "prior",
+      "list",
+      text,
+      age,
+      async () => {
+        calls++;
+        return { consent: true, source: "instruction", requests };
+      },
+      limits,
+    );
   const original = ["example/app#1", "example/app#2"];
   assert.equal((await check(0, original)).consent, true);
   assert.equal((await check(25, ["EXAMPLE/app#2", original[0]!])).consent, true);
@@ -881,6 +913,10 @@ test("reassess a shared instruction once per age and ask when the PR set changes
   assert.equal((await check(26, [...original, "example/app#3"])).consent, "ask");
   assert.equal((await check(26, original)).consent, "ask");
   assert.equal(calls, 3);
+  for (const age of [0, 25, 26]) assert.equal((await check(age, original, "same-limits")).consent, true);
+  assert.equal(calls, 4);
+  assert.equal((await check(26, original, "revised-limits")).consent, true);
+  assert.equal(calls, 5);
 });
 
 test("a visible proposal can precede the first human reply", async () => {
@@ -900,6 +936,7 @@ test("a visible proposal can precede the first human reply", async () => {
     { kind: "UserMessage", text: "yes", body: { speakerId: "U1" } },
   );
   const chat = await chatBefore(sessions, { id, sessionId: threadRef, turnUserSeq: reply.seq });
+  assert.equal(chat.why, undefined);
   assert.equal(chat.questionRunId, turnId);
   assert.equal(chat.text, "QM: Should I merge the fix?");
 });
@@ -919,6 +956,8 @@ test("a split merge question keeps the scope stated before a long tool run", asy
     { kind: "SteeringMessage", text: "Understood.", body: { speakerId: "U1" } },
     ...Array.from({ length: 105 }, (_, i) => ({ kind: "ToolCall" as const, callId: String(i), body: {} })),
     { kind: "UserMessage", text: "A tool was approved.", hidden: true, body: {} },
+    { kind: "ToolCall", callId: "failed", body: { action: "post", text: "hidden text ".repeat(1024) } },
+    { kind: "ToolResult", callId: "failed", isError: true, body: { ok: false } },
     { kind: "ToolCall", callId: "question", body: { action: "post", text: "Merge it?" } },
     { kind: "ToolResult", callId: "question", body: { ok: true } },
   ]);
@@ -930,9 +969,10 @@ test("a split merge question keeps the scope stated before a long tool run", asy
   const input = { id, sessionId: thread, turnUserSeq: reply.seq };
   const held = await chatBefore(sessions, input, { budget: 1 });
   assert.ok(held.why?.includes("history budget"));
-  const chat = await chatBefore(sessions, input);
+  const chat = await chatBefore(sessions, input, { budget: 100 });
+  assert.equal(chat.why, undefined);
   assert.equal(
-    chat?.text,
+    chat.text,
     "Person: status?\n\nQM: Only this revision.\n\nPerson: Understood.\n\nQM: Merge it?\n\nQM: The last check passed.",
   );
 });

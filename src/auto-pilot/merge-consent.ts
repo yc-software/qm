@@ -74,9 +74,9 @@ export async function chatMergeConsent(
   const [sinceSeq, budget] = await Promise.all([deps.questions.exchangeStart(tenant, replied), ask.historyBudget()]);
   if (!budget) return refuse("no verification history budget is available for the policy model");
   const chat = await chatBefore(deps.sessions, replied, { sinceSeq, budget, deadline });
-  if (chat.why) return askAgain(chat.why, source);
+  if (chat.why) return "clarify" in chat ? askAgain(chat.why, source) : refuse(chat.why);
   const evidence = await visibleEvidence(tenant, deps, chat, replied);
-  if (typeof evidence === "string") return askAgain(evidence, source);
+  if (typeof evidence === "string") return refuse(evidence);
   const ref = pullRef(target).toLowerCase();
   const matching = evidence.proposals.filter((q) => pullRef(q).toLowerCase() === ref);
   const matched = matching.at(-1);
@@ -120,7 +120,8 @@ export async function chatMergeConsent(
   }
   if (decision.consent !== true && decision.consent !== "ask")
     return refuse(typeof decision.reason === "string" ? decision.reason : "the person did not authorize this merge");
-  const clarify = "the requested merge or its scope needs clarification";
+  let clarify =
+    typeof decision.reason === "string" ? decision.reason : "the requested merge or its scope needs clarification";
   if (decision.consent === "ask" && !matched) return askAgain(clarify, source);
   const requested = requestedPulls(decision.requests);
   if (decision.consent === true && !requested?.has(ref))
@@ -157,18 +158,31 @@ export async function chatMergeConsent(
   }
   const withinLimits = async () => {
     if (!requested || decision.consent === "ask") return "ask";
-    const { verify, key } = intent.limits(policy, recorded, target, allowAnswer);
+    const { verify, key } = intent.limits(policy, recorded, target, allowAnswer, requested);
     const result = await scope(verify, key);
-    if (result.consent !== true) return result.consent === "ask" ? "ask" : false;
+    const hold = (why: string) => {
+      swallow("auto-pilot: merge limits", why);
+      return refuse(why);
+    };
+    if (result.consent === "ask") {
+      if (typeof result.reason === "string") clarify = result.reason;
+      return "ask";
+    }
+    if (result.consent !== true)
+      return hold(
+        typeof result.reason === "string" ? result.reason : "the independent policy check declined this merge",
+      );
     const permitted = requestedPulls(result.requests);
-    if (!permitted?.has(ref) || ![...permitted].every((pr) => requested.has(pr))) return false;
-    if (result.source === "answer") return allowAnswer ? "answer" : false;
+    if (!permitted?.has(ref)) return hold("the policy check did not confirm this PR");
+    if (![...permitted].every((pr) => requested.has(pr)))
+      return hold("the policy check named a PR outside the requested scope");
+    if (result.source === "answer")
+      return allowAnswer ? "answer" : hold("the reply does not match a single verified merge proposal");
     if (result.source === "instruction") return request ? "instruction" : "ask";
-    return false;
+    return hold("the policy verdict did not identify a source of consent");
   };
   const permitted = await withinLimits().catch(failed("merge limits"));
   if (typeof permitted === "object") return permitted;
-  if (permitted === false) return refuse("the request did not pass the independent policy check");
   const concerns = new Set<string>();
   if (permitted === "ask") {
     if (recorded.disclosure) concerns.add(recorded.disclosure);

@@ -34,6 +34,7 @@ export async function chatBefore(
     spoke(item) &&
     (!samePerson(typedBy(item), speaker) || (item.author != null && !samePerson(item.author, speaker)));
   const items: Item[] = [];
+  const tooLong = { why: "the conversation exceeds the policy model's history budget" } as const;
   let remaining = budget;
   for (let beforeSeq = reply.seq; ;) {
     if (deadline !== undefined && Date.now() >= deadline)
@@ -52,12 +53,9 @@ export async function chatBefore(
       (item) => otherSpeaker(item) || (sinceSeq === undefined && item.kind === "UserMessage" && spoke(item)),
     );
     const part = boundary < 0 ? page : page.slice(otherSpeaker(page[boundary]!) ? boundary + 1 : boundary);
-    const candidates = visibleMessages(part).map((m) => m.text);
-    for (const item of part)
-      if (item.kind === "ToolCall" && typeof item.body.text === "string") candidates.push(item.body.text);
-    for (const message of candidates) {
-      remaining -= countTokensUntilOverBudget(message, remaining);
-      if (remaining < 0) return { why: "the conversation exceeds the policy model's history budget" } as const;
+    for (const message of visibleMessages(part.filter(isUserItem))) {
+      remaining -= countTokensUntilOverBudget(message.text, remaining);
+      if (remaining < 0) return tooLong;
     }
     items.push(...part);
     if (boundary >= 0 || first === sinceSeq || page.length < CHAT_PAGE) break;
@@ -77,10 +75,11 @@ export async function chatBefore(
   }
   const context = visibleMessages(items.sort((a, b) => a.seq - b.seq));
   const questionRunId = context.findLast((message) => message.role === "assistant")?.turnId;
-  if (!questionRunId) return { why: "no visible merge question or status precedes the reply" } as const;
+  if (!questionRunId) return { why: "no visible merge question or status precedes the reply", clarify: true } as const;
   const text = context
     .map((message) => `${message.role === "assistant" ? "QM" : "Person"}: ${message.text}`)
     .join("\n\n");
+  if (countTokensUntilOverBudget(text, budget) > budget) return tooLong;
   return {
     text,
     questionRunId,

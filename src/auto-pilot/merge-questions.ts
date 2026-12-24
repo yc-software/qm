@@ -99,7 +99,7 @@ export function createMergeQuestionStore(pg: PgPool) {
     ) {
       const evidence = JSON.stringify([reply.id, reply.request.actor.id, reply.sessionId, prior, chat, text, limits]);
       const key = `chat-pr-intent:${hashId([evidence], 64)}`;
-      const flight = `${tenant.id}:${key}:${age}`;
+      const flight = `${tenant.id}:${key}:${limits === undefined ? age : "policy"}`;
       const existing = resolving.get(flight);
       if (existing) return existing;
       const lookup = async (): Promise<Record<string, unknown>> => {
@@ -121,6 +121,7 @@ export function createMergeQuestionStore(pg: PgPool) {
       };
       const result = lookup()
         .then(async (original) => {
+          if (limits !== undefined) return original;
           const checked = await reassessScope(original, age, resolve);
           if (checked === original) return original;
           const { consent, source, requests, reason } = checked;

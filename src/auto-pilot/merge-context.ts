@@ -56,11 +56,10 @@ export async function recordMergeContext(
   };
   const original = await source();
   if (!original) return;
-  const incidental = typeof context === "function";
-  const target = incidental ? await context() : context;
+  const target = typeof context === "function" ? await context() : context;
   if (!target) return;
-  const earlier = incidental ? await questions.exchangeStart(tenant, original) : undefined;
-  if (incidental && (await source())?.sessionId !== original.sessionId) return;
+  const earlier = await questions.exchangeStart(tenant, original);
+  if ((await source())?.sessionId !== original.sessionId) return;
   const { id: runId, sessionId: threadRef } = original;
   const key = contextKey(runId, pullRef(target));
   if (!(await questions.record(tenant, { key, actorId, threadRef, ...target }, false, earlier ?? original.turnUserSeq)))
