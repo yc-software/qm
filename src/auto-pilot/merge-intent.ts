@@ -272,7 +272,7 @@ export function mergeIntent(
   const age = Math.floor((Date.now() - replied.createdAt) / 3_600_000);
   const reply = replied.request.text;
   const { choices } = evidence;
-  const fingerprint = hashId(["per-pr-restrictions-v1", evidence.fingerprint, prompts.intent, prompts.selection], 64);
+  const fingerprint = hashId(["per-pr-restrictions-v2", evidence.fingerprint, prompts.intent, prompts.selection], 64);
   const scope = (resolve: () => Promise<Record<string, unknown>>, limits?: string) =>
     questions.scope(tenant, replied, questionRunId, fingerprint, reply, age, resolve, limits);
   const judge = (stage: keyof typeof prompts, prompt: string) => check(ask, stage, prompt, reply);

@@ -19,6 +19,9 @@ function numericChoice(text: string) {
   const tokens = Array.from(
     words.segment(text.replaceAll(",", " ").replaceAll("\u202f", " ").replaceAll("\u00a0", " ")),
   );
+  const numberList = tokens.every(({ isWordLike, segment }) =>
+    isWordLike ? decimal(segment) || segment === "and" || segment === "or" : true,
+  );
   const mentions = [];
   const durations: string[] = [];
   const pins = new Set<string>();
@@ -69,8 +72,11 @@ function numericChoice(text: string) {
     const separator = text.slice(tokens[i - 1]?.index ?? start, start);
     const prefixed = prefix === "pr";
     const listed = separator.includes(",") || prefix === "and" || prefix === "or";
-    if (bare && !prefixed && (prefix === "at" || (mentions.length && !listed))) clockEnd ??= end;
-    mentions.push({ token, bare: bare && (!prefixed || !!clockEnd), start, end, clockEnd });
+    const direct = prefix === "merge" || prefix === "land" || prefix === "ship";
+    const exception =
+      (prefix === "except" || prefix === "but") && ["all", "both"].includes(tokens[i - 4]?.segment ?? "");
+    const reference = mentions.length ? listed : numberList || direct || exception;
+    mentions.push({ token, bare: bare && (!prefixed || !!clockEnd), reference, start, end, clockEnd });
     start = undefined;
   }
   return { mentions, durations, pins };
@@ -144,7 +150,7 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
   const text = reply.toLowerCase();
   const { mentions, durations, pins } = numericChoice(text);
   let compare = false;
-  const candidates = mentions.map(({ token, bare, start, end, clockEnd }) => {
+  const candidates = mentions.map(({ token, bare, reference, start, end, clockEnd }) => {
     const matches = aliases.get(token) ?? new Set(isPullKey(`github.com/${token}`) ? [token] : []);
     for (const ref of matches) {
       if (bare) compare ||= !offered.has(ref) || matches.size > 1;
@@ -153,7 +159,7 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
         offered.add(ref);
       }
     }
-    return { bare, start, end, clockEnd, matches };
+    return { bare, reference, start, end, clockEnd, matches };
   });
   return {
     offered,
@@ -187,7 +193,7 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
             left >= 0 && left + quote.length >= end && quote.trim().length > end - start && quote.trim() !== text.trim()
           );
         });
-        if (matches.size && !mixed && !scheduled && !candidate.clockEnd) return true;
+        if (candidate.reference && matches.size && !mixed && !scheduled && !candidate.clockEnd) return true;
         numbers.push(candidate);
         return false;
       });

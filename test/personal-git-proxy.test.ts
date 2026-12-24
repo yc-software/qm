@@ -1267,6 +1267,24 @@ test("a shared or repeated clock time holds both PRs until due, including the PR
   }
 });
 
+test("an incidental number matching the sole proposal cannot confirm an unrestricted merge", async () => {
+  for (const text of ["Land it after 8 tonight", "Land it around 8 PT", "Land it in slot 8"]) {
+    const { turn, writes } = await consentFixture(async () => ({
+      ...chooseEight,
+      source: "answer",
+      decisions: ["merge"],
+    }));
+    const thread = randomUUID();
+    const proposal = await turn(thread, "Check 8");
+    await proposal.register(8);
+    await proposal.post("Merge o/r#8?");
+    const answer = await turn(thread, text);
+    assert.equal((await answer.merge(8)).status, 403, text);
+    assert.deepEqual(writes, []);
+    await answer.finish();
+  }
+});
+
 test("an implicit clock time preserves the sole proposal's restriction but cannot choose among reports", () => {
   const requested = new Set(chooseEight.requests);
   const evidence = { roles: {}, timings: { "o/r#8": "at 8 pm" }, immediate: {}, pins: {}, group: false };
