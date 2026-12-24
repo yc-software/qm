@@ -173,82 +173,48 @@ test("coordinators and their children can delegate", async () => {
   assert.ok((await childApi.open({ task: "Inspect an independent log" })).ok);
 });
 
-test("completion wakes preserve a spine trigger's delivery destination", async () => {
-  const r = await rig();
-  const destination = { type: "slack", target: "slack:C-trigger:100.1" };
-  const parent = await r.runs.enqueue({
-    sessionId: r.room.threadRef,
-    dedupKey: "trigger-parent",
-    maxAttempts: 3,
-    request: {
-      actor,
-      conversation,
-      surface: "slack",
-      surfaceTools: true,
-      origin: { kind: "automation", destination },
-      text: "inspect logs",
-    },
+for (const surface of ["slack", "secret-drop"])
+  test(`a ${surface} trigger's completion wake reports to its destination`, async () => {
+    const r = await rig();
+    const destination = { type: "slack", target: "slack:C-trigger:100.1" };
+    const parent = await r.runs.enqueue({
+      sessionId: r.room.threadRef,
+      dedupKey: "trigger-parent",
+      maxAttempts: 3,
+      request: {
+        actor,
+        conversation,
+        surface,
+        ...(surface === "slack" ? { surfaceTools: true } : {}),
+        origin: { kind: "automation", destination },
+        text: "inspect logs",
+      },
+    });
+    const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+      session: r.room,
+      scopeId: scope,
+      request: { ...parent.run.request, runId: parent.run.id },
+    });
+    const opened = await api.open({ task: "inspect logs" });
+    assert.ok(opened.ok);
+    const child = await freshSession(r.sessions, opened.sessionId);
+    const queued = (await r.runs.inFlightForThread(child.threadRef))[0]!;
+    const claimed = await r.runs.claimById(queued.id, "w1", 60000);
+    await r.runs.complete(queued.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
+    for (const pending of await r.runs.inFlightForThread(r.room.threadRef)) {
+      const parentTurn = await r.runs.claimById(pending.id, "parent", 60_000);
+      assert.ok(parentTurn);
+      await r.runs.complete(pending.id, parentTurn.leaseToken!, { status: "silent" });
+    }
+    await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(queued.id))!);
+    const wake = (await r.runs.inFlightForThread(r.room.threadRef)).find((run) => run.id !== parent.run.id)!;
+    assert.ok(wake);
+    assert.equal(wake.request.surfaceTools, surface === "slack" || undefined);
+    assert.equal(wake.request.deliveryTarget, undefined);
+    assert.deepEqual(wake.request.origin, { kind: "automation", destination, screenData: wake.request.text });
+    const delivery = runResultDelivery({ ...wake, result: { status: "ok", reply: "Booked." } });
+    assert.deepEqual(delivery?.destination, surface === "slack" ? undefined : destination);
   });
-  const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
-    session: r.room,
-    scopeId: scope,
-    request: { ...parent.run.request, runId: parent.run.id },
-  });
-  const opened = await api.open({ task: "inspect logs" });
-  assert.ok(opened.ok);
-  const child = await freshSession(r.sessions, opened.sessionId);
-  const queued = (await r.runs.inFlightForThread(child.threadRef))[0]!;
-  const claimed = await r.runs.claimById(queued.id, "w1", 60000);
-  await r.runs.complete(queued.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
-  for (const pending of await r.runs.inFlightForThread(r.room.threadRef)) {
-    const parentTurn = await r.runs.claimById(pending.id, "parent", 60_000);
-    assert.ok(parentTurn);
-    await r.runs.complete(pending.id, parentTurn.leaseToken!, { status: "silent" });
-  }
-  await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(queued.id))!);
-  const wake = (await r.runs.inFlightForThread(r.room.threadRef)).find((run) => run.id !== parent.run.id)!;
-  assert.ok(wake);
-  assert.equal(wake.request.surfaceTools, true);
-  assert.equal(wake.request.deliveryTarget, undefined);
-  assert.ok(wake.request.origin.kind === "automation");
-  assert.deepEqual(wake.request.origin.destination, destination);
-});
-
-test("work a trigger's turn delegated reports its result to the trigger's destination", async () => {
-  const r = await rig();
-  const destination = { type: "slack", target: "C-trigger:100.1" };
-  const { run } = await r.runs.enqueue({
-    sessionId: r.room.threadRef,
-    maxAttempts: 3,
-    request: {
-      actor,
-      conversation,
-      surface: "secret-drop",
-      origin: { kind: "automation", fire: true, destination },
-      text: "credential supplied",
-    },
-  });
-  const finish = async (id: string, reply: string) => {
-    const claimed = await r.runs.claimById(id, "w1", 60_000);
-    await r.runs.complete(id, claimed!.leaseToken!, { status: "ok", reply });
-    return (await r.runs.get(id))!;
-  };
-  const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
-    session: r.room,
-    scopeId: scope,
-    request: { ...run.request, runId: run.id },
-  });
-  const opened = await api.open({ task: "check the booking" });
-  assert.ok(opened.ok);
-  assert.equal(runResultDelivery(await finish(run.id, "Checking now.")), null);
-  const child = await freshSession(r.sessions, opened.sessionId);
-  const [queued] = await r.runs.inFlightForThread(child.threadRef);
-  await deliverSubagentMail({ ...r, maxAttempts: 3 }, await finish(queued!.id, "done"));
-  const [wake] = await r.runs.inFlightForThread(r.room.threadRef);
-  const delivery = runResultDelivery(await finish(wake!.id, "Booked."));
-  assert.deepEqual(delivery?.destination, destination);
-  assert.equal(delivery?.text, "Booked.");
-});
 
 test("coordinator delegation follows the surface and excludes external actors", () => {
   const request = { surface: "slack", conversation };

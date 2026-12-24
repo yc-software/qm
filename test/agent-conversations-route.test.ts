@@ -105,11 +105,7 @@ describe("agent conversations self-API", async () => {
     const [run] = await built.runs.inFlightForThread(out.session.threadRef);
     assert.equal(run?.request.text, "investigate the flaky test");
     assert.equal(run?.request.surface, "web");
-    assert.deepEqual(
-      run?.request.origin,
-      { kind: "automation", screenData: "investigate the flaky test" },
-      "a session a trigger opens answers in its own transcript",
-    );
+    assert.deepEqual(run?.request.origin, { kind: "automation", screenData: "investigate the flaky test" });
     const entries = await built.sessions.getItems(out.session.id);
     assert.ok(!entries.some((e) => e.text?.includes("plan the launch")));
     const listed = await built.app.listSessions(asU1);
