@@ -9,6 +9,10 @@ const units = new Set(
 
 const meridiems = ["am", "pm", "a.m", "p.m"];
 const decimal = (value: string) => !!value && [...value].every((c) => "0123456789".includes(c));
+const mergeVerb = (word?: string) => word === "merge" || word === "land" || word === "ship";
+const choiceWords = (text: string) =>
+  Array.from(words.segment(text.replaceAll(",", " ").replaceAll("\u202f", " ").replaceAll("\u00a0", " ")));
+
 function numericPrefix(segment: string) {
   const split = [...segment].findIndex((c) => !"0123456789".includes(c));
   if (split > 0) return segment.slice(0, split);
@@ -16,9 +20,7 @@ function numericPrefix(segment: string) {
 }
 
 function numericChoice(text: string) {
-  const tokens = Array.from(
-    words.segment(text.replaceAll(",", " ").replaceAll("\u202f", " ").replaceAll("\u00a0", " ")),
-  );
+  const tokens = choiceWords(text);
   const mentions = [];
   const durations: string[] = [];
   const pins = new Set<string>();
@@ -72,7 +74,7 @@ function numericChoice(text: string) {
     const previous = tokens[i - 4]?.segment;
     const modified = prefix === "only" || prefix === "just";
     const verb = modified ? previous : prefix;
-    const direct = verb === "merge" || verb === "land" || verb === "ship";
+    const direct = mergeVerb(verb);
     const exception = (prefix === "except" || prefix === "but") && (previous === "all" || previous === "both");
     const reference: boolean = mentions.length
       ? listed
@@ -83,13 +85,15 @@ function numericChoice(text: string) {
   return { mentions, durations, pins };
 }
 
-function bareQualifier(
+function unboundQualifier(
   tail: string,
   pin: string | undefined,
   listed: boolean,
   immediate?: { left: number; right: number },
 ) {
-  const parts = Array.from(words.segment(tail)).filter((part) => part.isWordLike);
+  const parts = choiceWords(tail).filter((part) => part.isWordLike);
+  if (listed && parts.at(-1)?.segment.toLowerCase() === "pr") parts.pop();
+  if (listed && mergeVerb(parts.at(-1)?.segment.toLowerCase())) parts.pop();
   const remaining = parts.filter(({ segment, index }, i) => {
     const word = segment.toLowerCase();
     if (immediate && index >= immediate.left && index + segment.length <= immediate.right) {
@@ -277,20 +281,29 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
         if (!pin || (!implicitPin && !bound(ref, pin))) return "pin-binding";
       }
       let qualifier: string | undefined;
-      for (const [i, { matches, bare, end }] of positions.entries()) {
+      const seen = new Set<string>();
+      for (const [i, { matches, end }] of positions.entries()) {
         const ref = matches.values().next().value!;
-        if (!bare || timings[ref]) continue;
+        seen.add(ref);
+        if (timings[ref]) continue;
         const next = positions[i + 1];
+        const following = next?.matches.values().next().value;
         const phrase = immediate[ref];
         const now = phrase && span(phrase, end, next?.start);
-        qualifier = bareQualifier(
+        const residual = unboundQualifier(
           reply.slice(end, next?.start),
           revisions[ref]?.toLowerCase(),
           !!next,
           now ? { left: now.left - end, right: now.right - end } : undefined,
         );
-        if (qualifier && (revisions[ref] || positions.length !== 1 || requested.size !== 1 || !requested.has(ref)))
+        if (!residual) continue;
+        const connector = residual.toLowerCase();
+        if (following && roles[following] === "excluded" && connector === "but leave") continue;
+        if (following && seen.has(following) && connector === "starting with") continue;
+        if (roles[ref] === "excluded" && (connector === "open" || connector === "stays open")) continue;
+        if (revisions[ref] || positions.length !== 1 || requested.size !== 1 || !requested.has(ref))
           return "unbound-number";
+        qualifier = residual;
       }
       if (group) {
         if (!pinned.length && positive.size === expected.size) return "missing-exception";

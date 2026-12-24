@@ -974,6 +974,7 @@ test("a mixed instruction cannot silently become a list, nor a list become a sub
 test("corroborated exclusions and polite lists preserve the exact selected set", async () => {
   for (const [text, verdict, roles, expected] of [
     ["Merge #7 but leave #8 open", chooseSeven, { "o/r#7": "selected", "o/r#8": "excluded" }, [200, 403]],
+    ["Merge #7, #8 stays open", chooseSeven, { "o/r#7": "selected", "o/r#8": "excluded" }, [200, 403]],
     ["Land both except 7", chooseEight, { "o/r#7": "excluded", "o/r#8": "selected" }, [403, 200]],
     ["Merge #7 and #8 please", chooseBoth, { "o/r#7": "selected", "o/r#8": "selected" }, [200, 200]],
   ] as const) {
@@ -1028,6 +1029,8 @@ test("a repeated immediate direction must occur in each selected PR's own clause
     });
   };
   assert.equal(typeof resolve("Land #7 now, #8 now, #9 tomorrow"), "object");
+  assert.equal(typeof resolve("Land #7 now, #8 now and merge PR 9 tomorrow"), "object");
+  assert.equal(typeof resolve("Land #7 now, #8 now after lunch and merge PR 9 tomorrow"), "string");
   assert.equal(resolve("Land #7 now, #8, #9 tomorrow"), "timing-binding");
   assert.equal(resolve("Land #7 once snow clears, #8 now, #9 tomorrow"), "timing-binding");
   const times = { "o/r#7": "at 5 pm", "o/r#8": "at 5 pm" };
@@ -1215,6 +1218,7 @@ test("repeating an explicit reference does not introduce a clock", async () => {
   const decision = { ...chooseBoth, roles: { "o/r#7": "selected", "o/r#8": "selected" } };
   for (const refs of [
     "#8, starting with #8",
+    "#8, starting with #7",
     "#8, starting with PR 8",
     "PR 8, starting with PR 8",
     "PR\u202f8, starting with PR\u202f8",
@@ -1301,6 +1305,8 @@ test("a matching pin does not account for an unrelated qualifier", async () => {
   };
   for (const [text, status] of [
     ["Land 8 at ccccccc", 200],
+    ["Land #8 at ccccccc", 200],
+    ["Land #8 after lunch at ccccccc", 403],
     ["Land 8 PT at ccccccc", 403],
   ] as const) {
     const run = await mergeExchange(text, decision, [8]);
@@ -1378,18 +1384,25 @@ test("a timing quote cannot replace the only numbered choice", () => {
   assert.equal(typeof choices.resolve(new Set(chooseEight.requests), evidence), "string");
 });
 
-test("a bare selection accounts for exactly its quoted immediate direction without a delayed sibling", async () => {
+test("every selected reference accounts for exactly its quoted immediate direction without a delayed sibling", async () => {
   for (const [text, choice, quote, allowed] of [
     ["Merge 8 immediately", chooseEight, "immediately", [8]],
+    ["Merge #8 immediately", chooseEight, "immediately", [8]],
     ["Merge 7 and 8 right now", chooseBoth, "right now", [7, 8]],
     ["Merge 8 immediately after lunch", chooseEight, "immediately", []],
+    ["Merge #8 immediately after lunch", chooseEight, "immediately", []],
+    ["Land PR 8 immediately after lunch", chooseEight, "immediately", []],
+    ["Merge o/r#8 immediately after lunch", chooseEight, "immediately", []],
+    ["Ship https://github.com/o/r/pull/8 immediately after lunch", chooseEight, "immediately", []],
+    ["Merge #7 and #8 right now if green", chooseBoth, "right now", [7, 8]],
     ["Merge 8 after lunch", chooseEight, "after lunch", []],
+    ["Merge PR 8 after lunch", chooseEight, undefined, []],
     ["Merge 8 not now", chooseEight, "not now", []],
     ["Merge 8 immediately if approved", chooseEight, "immediately", []],
     ["Merge 7 tomorrow, 8 right now", chooseBoth, "right now", []],
   ] as const) {
     const roles = Object.fromEntries(choice.requests.map((ref) => [ref, "selected"]));
-    const immediate = Object.fromEntries(choice.requests.map((ref) => [ref, quote]));
+    const immediate = quote && Object.fromEntries(choice.requests.map((ref) => [ref, quote]));
     const decision = { ...choice, roles, immediate };
     const run = await mergeExchange(text, decision);
     const expected = new Set<number>(allowed);
