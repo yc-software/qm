@@ -155,12 +155,12 @@ export function createSessionItems(deps: {
     else if (opts?.messagesOnly === "exchange") {
       if (opts.beforeSeq === undefined) throw new Error("An exchange needs a reply boundary");
       params.push(opts.beforeSeq);
-      sql += ` AND i.seq >= (
+      sql += ` AND i.seq >= COALESCE((
           SELECT u.seq FROM items u WHERE u.tenant_id = ${TENANT} AND u.session_id = $1 AND u.seq < $${params.length}
             AND u.kind = 'UserMessage' AND u.hidden IS DISTINCT FROM true
             AND NOT (u.body @> '{"overheard":true}') AND NOT (u.body @> '{"hidden":true}')
           ORDER BY u.seq DESC LIMIT 1
-        ) AND (i.kind IN ${USER_KINDS} OR i.kind='AgentMessage' OR (i.kind='ToolCall' AND i.body->>'action'='post'))`;
+        ), 0) AND (i.kind IN ${USER_KINDS} OR i.kind='AgentMessage' OR (i.kind='ToolCall' AND i.body->>'action'='post'))`;
     } else if (opts?.messagesOnly)
       sql += " AND i.kind IN ('UserMessage', 'SteeringMessage', 'AgentMessage') AND i.variant IS NULL";
     if (opts?.resultsFor) {

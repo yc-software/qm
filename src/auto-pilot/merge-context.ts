@@ -1,4 +1,3 @@
-import DataLoader from "dataloader";
 import { marked } from "marked";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -68,18 +67,17 @@ type Exchange = Extract<Awaited<ReturnType<typeof chatBefore>>, { posts: unknown
 
 export const questionKey = (id: string) => `chat-pr-question:${id}`;
 
-function batched<T>(fetch: (keys: readonly string[]) => Promise<T[]>, key: (row: T) => string) {
-  const loader = new DataLoader<string, T | null>(async (keys) => {
-    const rows = new Map((await fetch(keys)).map((row) => [key(row), row]));
-    return keys.map((id) => rows.get(id) ?? null);
-  });
-  return (id: string) => loader.load(id);
+export const sameRange = (a: ReviewedTarget, b: ReviewedTarget) => a.sha === b.sha && a.from === b.from;
+
+function lookup<T>(rows: T[], key: (row: T) => string) {
+  const byId = new Map(rows.map((row) => [key(row), row]));
+  return async (id: string) => byId.get(id) ?? null;
 }
 
 export async function visibleEvidence(
   tenant: Tenant,
   deps: {
-    runs: Pick<RunStore, "getMany" | "requestSources">;
+    runs: Pick<RunStore, "delegationRuns">;
     sessions: Pick<SessionStore, "getMany">;
     questions: MergeQuestionStore;
   },
@@ -87,38 +85,22 @@ export async function visibleEvidence(
   replied: Run,
 ) {
   const party = { actorId: replied.request.actor.id, threadRef: replied.sessionId };
-  const sources = await deps.runs.requestSources(
-    tenant,
-    chat.posts.flatMap((m) => (m.turnId ? [m.turnId] : [])),
-  );
+  const visible = new Set(chat.posts.flatMap((m) => (m.turnId ? [m.turnId] : [])));
+  const chain = await deps.runs.delegationRuns(tenant, [...visible]);
+  const sessions = await deps.sessions.getMany({
+    ids: chain.flatMap(({ request }) => (request.sessionSenderId ? [request.sessionSenderId] : [])),
+    threadRefs: chain.map(({ request }) => request.conversation.threadRef),
+  });
   const prior = {
-    runs: {
-      get: batched(
-        (ids) => deps.runs.getMany(tenant, ids),
-        (r) => r.id,
-      ),
-    },
-    sessions: {
-      get: batched(
-        (ids) => deps.sessions.getMany({ ids, threadRefs: [] }),
-        (s) => s.id,
-      ),
-      getByThread: batched(
-        (threadRefs) => deps.sessions.getMany({ ids: [], threadRefs }),
-        (s) => s.threadRef,
-      ),
-    },
+    runs: { get: lookup(chain, (run) => run.id) },
+    sessions: { get: lookup(sessions, (s) => s.id), getByThread: lookup(sessions, (s) => s.threadRef) },
   };
   const origins = new Map<string, string>();
-  await Promise.all(
-    [...sources].map(async ([id, source]) => {
-      if (!source.delegatingRunId || source.actorId !== party.actorId) return;
-      const handback = await prior.runs.get(id);
-      if (handback?.sessionId !== party.threadRef || handback.request.actor.id !== party.actorId) return;
-      const parent = await delegatedAuthorization(handback.request, prior);
-      if (parent?.chatReplyRunId && !parent.readOnly) origins.set(id, parent.chatReplyRunId);
-    }),
-  );
+  for (const { id, sessionId, request } of chain) {
+    if (!visible.has(id) || sessionId !== party.threadRef || request.actor.id !== party.actorId) continue;
+    const parent = await delegatedAuthorization(request, prior);
+    if (parent?.chatReplyRunId && !parent.readOnly) origins.set(id, parent.chatReplyRunId);
+  }
   const posts = chat.posts.flatMap(({ text, turnId, createdAt }) => {
     if (!turnId || !(createdAt <= replied.createdAt)) return [];
     const origin = origins.get(turnId);
@@ -161,16 +143,14 @@ export async function requestEvidence(
   if (typeof statuses === "string") return statuses;
   const [recorded] = statuses;
   if (!recorded) return "no verified status for this person, conversation and PR";
-  if (statuses.some((s) => s.sha !== recorded.sha || s.from !== recorded.from))
-    return "conflicting reviewed revisions in the status report";
+  if (statuses.some((s) => !sameRange(s, recorded))) return "conflicting reviewed revisions in the status report";
   const { at: _at, ...binding } = recorded;
   const request = { ...binding, key: `chat-pr-request:${replied.id}:${pullRef(target).toLowerCase()}` };
   if (resumeAt !== undefined) {
     const receipt = await questions.matches(tenant, request, resumeAt);
     if (!receipt || typeof receipt === "string")
       return receipt ?? "the original turn did not record a request for this PR";
-    if (receipt.sha !== recorded.sha || receipt.from !== recorded.from)
-      return "the verified PR changed since the request";
+    if (!sameRange(receipt, recorded)) return "the verified PR changed since the request";
   }
   return { recorded, save: async () => resumeAt !== undefined || questions.record(tenant, request) };
 }

@@ -3,7 +3,7 @@ import { errorCategory, swallow } from "../util/errors.ts";
 import type { ApprovalPolicy } from "./approval-policy.ts";
 import type { ChangesAt, ReviewedTarget } from "./merge-gate.ts";
 import { liveBrokerRun, brokerChatRun, originalChatReply } from "./broker-chat-run.ts";
-import { questionKey, requestEvidence, pullRef, requestedPulls, visibleEvidence } from "./merge-context.ts";
+import { questionKey, requestEvidence, pullRef, requestedPulls, sameRange, visibleEvidence } from "./merge-context.ts";
 import { describeMerge, mergeIntent, MergeDecisionError } from "./merge-intent.ts";
 import { compareRevisions } from "./revision-evidence.ts";
 import type { AskReviewer } from "./service.ts";
@@ -25,7 +25,7 @@ export async function chatMergeConsent(
     signals: ChatSignals;
     questionOnly: boolean;
     changesAt: ChangesAt | undefined;
-    runs: Pick<RunStore, "get" | "getMany" | "requestSources">;
+    runs: Pick<RunStore, "get" | "delegationRuns">;
     sessions: Pick<SessionStore, "get" | "getMany" | "getByThread" | "getItems">;
     ask?: { review: AskReviewer; policy: AskReviewer };
   },
@@ -123,18 +123,14 @@ export async function chatMergeConsent(
     if (decision.source === "answer") {
       if (requested.size !== 1 || !matched || matched !== proposal)
         return refuse("the reply does not match a single verified merge proposal");
-    } else {
-      if (decision.source !== "instruction") return refuse("the merge decision omitted its source");
-      if (requested.size === 1 && evidence.proposals.length && !matched && !intent.names(target))
-        return refuse("a different PR must be identified in the person's own reply");
-    }
+    } else if (decision.source !== "instruction") return refuse("the merge decision omitted its source");
   }
   const direct = decision.source === "instruction";
   if (direct && typeof status === "string") return askAgain(status, source);
   const request = direct && typeof status !== "string" ? status : null;
   const recorded = matched ?? request?.recorded;
   if (!recorded) return refuse("no verified review for the request");
-  if (request && (request.recorded.sha !== recorded.sha || request.recorded.from !== recorded.from))
+  if (request && !sameRange(request.recorded, recorded))
     return refuse("the visible status and proposal have different reviewed revisions");
   const policy = await policyFor();
   if ("refusal" in policy) return policy;
@@ -154,18 +150,18 @@ export async function chatMergeConsent(
     if (!validContinuation(live, original)) return { why: "the continuation expired before submission" };
     return followUps(tenant, deps, chat, live, original);
   };
-  const permitted =
-    decision.consent === "ask"
-      ? "ask"
-      : await intent.withinLimits(policy, recorded, target).catch(failed("merge limits"));
-  if (typeof permitted === "object") return permitted;
-  if (permitted === false) return refuse("the current policy holds this merge");
   const timeline = followUpTimeline(initial.evidence, 1);
   if (timeline) {
     const repeated = await confirm(timeline);
     if (typeof repeated === "object") return repeated;
     if (!repeated) return refuse("a follow-up changed the original approval");
   }
+  const permitted =
+    decision.consent === "ask"
+      ? "ask"
+      : await intent.withinLimits(policy, recorded, target, direct).catch(failed("merge limits"));
+  if (typeof permitted === "object") return permitted;
+  if (permitted === false) return refuse("the request did not pass the independent policy check");
   const concerns = new Set<string>();
   if (permitted === "ask") {
     if (recorded.disclosure) concerns.add(recorded.disclosure);
@@ -181,7 +177,7 @@ export async function chatMergeConsent(
       },
     };
   const deadline = claims.exp || run.leaseExpiresAt!;
-  if (recorded.sha !== target.sha || recorded.from !== target.from) {
+  if (!sameRange(recorded, target)) {
     if (!deps.changesAt) return refuse("cannot compare the reviewed revisions");
     const result = await compareRevisions(
       deps.changesAt,

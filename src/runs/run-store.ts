@@ -175,7 +175,7 @@ export interface RunStore {
 
   get(runId: string): Promise<Run | null>;
 
-  getMany(tenant: Tenant, runIds: readonly string[]): Promise<Run[]>;
+  delegationRuns(tenant: Tenant, runIds: readonly string[]): Promise<Run[]>;
 
   requestSources(
     tenant: Tenant,

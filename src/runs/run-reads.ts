@@ -8,7 +8,7 @@ export function createRunReads(
 ): Pick<
   RunStore,
   | "getByDedupKey"
-  | "getMany"
+  | "delegationRuns"
   | "requestSources"
   | "activeForThreads"
   | "approvalDecisionsInFlight"
@@ -24,7 +24,7 @@ export function createRunReads(
   const reads: Pick<
     RunStore,
     | "getByDedupKey"
-    | "getMany"
+    | "delegationRuns"
     | "requestSources"
     | "activeForThreads"
     | "approvalDecisionsInFlight"
@@ -42,11 +42,18 @@ export function createRunReads(
       return rows[0] ? rowToRun(rows[0]) : null;
     },
 
-    async getMany(tenant, runIds) {
+    async delegationRuns(tenant, runIds) {
       if (!runIds.length) return [];
-      const rows = await pg
-        .forTenant(tenant)
-        .q(`SELECT * FROM runs WHERE tenant_id = $1 AND id = ANY($2::text[])`, [tenant.id, runIds]);
+      const rows = await pg.forTenant(tenant).q(
+        `WITH RECURSIVE chain(id, parent) AS (
+           SELECT id, request::jsonb->>'delegatingRunId' FROM runs
+           WHERE tenant_id = $1 AND id = ANY($2::text[]) AND request::jsonb->>'delegatingRunId' IS NOT NULL
+           UNION
+           SELECT r.id, r.request::jsonb->>'delegatingRunId' FROM runs r JOIN chain c ON r.id = c.parent
+           WHERE r.tenant_id = $1
+         ) SELECT r.* FROM runs r JOIN chain USING (id) WHERE r.tenant_id = $1`,
+        [tenant.id, runIds],
+      );
       return rows.map(rowToRun);
     },
 
