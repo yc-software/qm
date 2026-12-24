@@ -366,7 +366,11 @@ test("an exact single choice still requires both intent and current policy", asy
   for (const granted of [true, false]) {
     const run = await mergeExchange("Merge o/r#7", chooseSeven, [7]);
     let checks = 0;
-    run.judge.selection = async () => assert.fail("only one verified target");
+    let selections = 0;
+    run.judge.selection = async () => {
+      selections++;
+      return chooseSeven;
+    };
     run.judge.limits = async () => {
       checks++;
       return granted ? chooseSeven : { consent: false, reason: "policy" };
@@ -374,6 +378,7 @@ test("an exact single choice still requires both intent and current policy", asy
     assert.equal((await run.merge(7)).status, granted ? 200 : 403);
     assert.equal(run.prompts.length, 1);
     assert.equal(checks, 1);
+    assert.equal(selections, 1);
     await run.finish();
   }
 });
@@ -381,6 +386,7 @@ test("an exact single choice still requires both intent and current policy", asy
 test("earlier choices exclude unrelated reports, not intervening instructions or ordinal alternatives", async () => {
   for (const [text, first, second, verdict] of [
     ["Land 7", 7, 8, chooseSeven],
+    ["Could you merge #7, please?", 7, 8, chooseSeven],
     ["Merge the first one after 7 days", 8, 7, chooseEight],
   ] as const) {
     const seen: string[] = [];
@@ -445,12 +451,15 @@ test("same-number reports from two repositories cannot resolve to an agreed gues
     });
     await report.post(`https://github.com/o/${repo}/pull/7`);
   }
-  const reply = await turn(thread, "Land 7");
-  assert.equal((await reply.merge()).status, 403);
-  assert.deepEqual(writes, []);
-  assert.ok(seen.some((prompt) => prompt.includes("<selection>")));
-  for (const prompt of seen) assert.match(prompt, /docs\/pull\/7.*r\/pull\/7/s);
-  await reply.finish();
+  for (const text of ["Land 7", "Please land #7!"]) {
+    const reply = await turn(thread, text);
+    assert.equal((await reply.merge()).status, 403);
+    assert.deepEqual(writes, []);
+    assert.ok(seen.some((prompt) => prompt.includes("<selection>")));
+    for (const prompt of seen) assert.match(prompt, /docs\/pull\/7.*r\/pull\/7/s);
+    seen.length = 0;
+    await reply.finish();
+  }
 });
 
 test("a refreshed report supersedes the earlier revision but keeps its disclosure and the person's limits", async () => {
@@ -888,6 +897,109 @@ test("a bare request after a list cannot pick one or every option, even if both 
     assert.deepEqual(writes, []);
     await reply.finish();
   }
+});
+
+test("a verified identity never overrides selection dissent", async () => {
+  for (const text of ["Do not merge #7", "Leave #7 open", "Merge #7 please", "Merge o/r#7"]) {
+    const run = await mergeExchange(text, chooseSeven, [7]);
+    run.judge.selection = async () => ({ requests: [] });
+    run.judge.limits = async () => assert.fail("selection did not agree");
+    assert.equal((await run.merge(7)).status, 403, text);
+    assert.deepEqual(run.writes, []);
+    await run.finish();
+  }
+});
+
+test("agreement cannot replace or widen the person's numeric choice", async () => {
+  for (const text of [
+    "Merge #7",
+    "Please merge #7",
+    "Merge PR7 please",
+    "Merge (#7), please!",
+    "Could you land 7?",
+    "Please land 7",
+    "#7, again #7",
+    "Please merge o/r#7.",
+    "Land https://github.com/o/r/pull/7 now",
+  ]) {
+    for (const guess of [chooseEight, chooseBoth]) {
+      const run = await mergeExchange(text, guess);
+      run.judge.selection = async () => ({ ...guess, object: "merge", timing: "#7" });
+      for (const n of [7, 8]) assert.equal((await run.merge(n)).status, 403, text);
+      assert.deepEqual(run.writes, []);
+      await run.finish();
+    }
+  }
+});
+
+test("a qualified identity cannot be rebound to a local PR with the same number", async () => {
+  for (const text of ["Merge other/repo#7", "Land https://github.com/other/repo/pull/7 now"]) {
+    const run = await mergeExchange(text, chooseSeven, [7]);
+    assert.equal((await run.merge(7)).status, 403);
+    assert.deepEqual(run.writes, []);
+    await run.finish();
+  }
+});
+
+test("a mixed instruction cannot silently become a list, nor a list become a subset", async () => {
+  for (const [text, guess] of [
+    ["Merge #7, #8 stays open", chooseBoth],
+    ["Merge the first one within 8 days", chooseEight],
+    ["Merge #7 but leave #8 open", chooseEight],
+    ["Merge #7 but leave #8 open", chooseBoth],
+    ["Merge #7 and #8", chooseSeven],
+    ["Land both except 7", chooseBoth],
+    ["Land both but 7 only at ccccccc", chooseBoth],
+  ] as const) {
+    const run = await mergeExchange(text, guess);
+    for (const n of [7, 8]) assert.equal((await run.merge(n)).status, 403, text);
+    assert.deepEqual(run.writes, []);
+    await run.finish();
+  }
+});
+
+test("excluding another choice can only confirm the sole current proposal", async () => {
+  const other = "https://github.com/o/r/pull/7";
+  const answer = { ...chooseEight, source: "answer", decisions: ["merge"] };
+  for (const [text, verdict, expected] of [
+    [`Yes to that one, not ${other}`, answer, 200],
+    [`Yes to that one, not ${other}`, chooseEight, 403],
+    [`Yes to that one, not ${other}`, chooseSeven, 403],
+    [`Not now, merge ${other}`, answer, 403],
+    [`Please merge ${other}`, answer, 403],
+  ] as const) {
+    const { turn, writes } = await consentFixture(async () => verdict);
+    const thread = randomUUID();
+    for (const n of [7, 8]) {
+      const report = await turn(thread, `Check ${n}`);
+      await report.register(n);
+      await report.post(`Merge https://github.com/o/r/pull/${n}?`);
+    }
+    const reply = await turn(thread, text);
+    assert.equal((await reply.merge(8)).status, expected, text);
+    assert.equal((await reply.merge(7)).status, 403);
+    assert.equal(writes.length, expected === 200 ? 1 : 0);
+    await reply.finish();
+  }
+});
+
+test("a duration is not a PR number", async () => {
+  const run = await mergeExchange("Merge the first one within 8 days", chooseSeven);
+  run.judge.limits = async () => ({
+    ...chooseSeven,
+    grants: {
+      "o/r#7": {
+        from: null,
+        until: new Date(Date.now() + 8 * 86400000).toISOString(),
+        pin: null,
+        timing: "within 8 days",
+      },
+    },
+  });
+  assert.equal((await run.merge(8)).status, 403);
+  assert.equal((await run.merge(7)).status, 200);
+  assert.equal(run.writes.length, 1);
+  await run.finish();
 });
 
 test("a plural reference must identify the same set, not just the same count", async () => {

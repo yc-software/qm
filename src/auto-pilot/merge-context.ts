@@ -172,7 +172,7 @@ async function visibleEvidence(
     verified.set(start, unique && !row.ambiguous ? row.number : undefined);
   }
   const ordered = new Map([...reports].sort(([a], [b]) => a - b));
-  const choices = indexChoices(replied.request.text, ordered, new Set(ranges.keys()), latest);
+  const choices = indexChoices(replied.request.text, ordered, latest);
   const referenced = reportsFor(choices.named);
   const comparison = new Set(ordered.keys());
   return {
