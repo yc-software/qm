@@ -162,6 +162,7 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
       | { sessionSenderId: string; delegatingRunId: string; readOnly?: boolean }
       | { approval: { requestId: string; approved: boolean } }
       | { origin: { kind: "ambient"; live: boolean } },
+    beforeIntake?: () => Promise<void>,
   ) {
     const { sessions, runs } = built;
     const channel = extra && "origin" in extra;
@@ -174,6 +175,7 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
       sessionId: threadRef,
       request: { actor, surface, origin: { kind: "human" }, conversation, text, ...extra },
     });
+    await beforeIntake?.();
     const lease = (await runs.claimById(run.id, "test", 60000))!.leaseToken!;
     const ref = { sessionId: session.id, turnId: run.id };
     const item = await sessions.append(ref, {
@@ -2263,6 +2265,47 @@ test("a long assistant exchange stops reading when delivered messages exceed the
   );
   assert.ok(chat.why?.includes("history budget"));
   assert.equal(pages, 1);
+});
+
+test("a queued answer cannot accept a post delivered after submission", async () => {
+  const { built, turn, writes } = await consentFixture(async () => ({
+    ...chooseSeven,
+    source: "answer",
+    decisions: ["merge"],
+  }));
+  const thread = randomUUID();
+  const first = await turn(thread, "Check 7");
+  await first.register(7);
+  await built.sessions.append(first.ref, {
+    kind: "ToolCall",
+    callId: "question",
+    body: { action: "post", text: "Merge o/r#7?" },
+  });
+  await first.finish();
+  const answer = await turn(thread, "Yes", undefined, async () => {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await built.sessions.append(first.ref, { kind: "ToolResult", callId: "question", body: { ok: true } });
+  });
+  assert.equal((await answer.merge()).status, 403);
+  assert.deepEqual(writes, []);
+  await answer.finish();
+});
+
+test("chat receipts must follow the post in its own turn", async () => {
+  const { sessions, sessionId, userReply } = await mergeSession();
+  const writer = { sessionId, turnId: randomUUID() };
+  await sessions.appendMany(writer, [
+    { kind: "ToolResult", callId: "early", body: { ok: true } },
+    { kind: "ToolCall", callId: "early", body: { action: "post", text: "Early" } },
+    { kind: "ToolCall", callId: "other", body: { action: "post", text: "Other turn" } },
+  ]);
+  await sessions.append(
+    { sessionId, turnId: randomUUID() },
+    { kind: "ToolResult", callId: "other", body: { ok: true } },
+  );
+  const chat = await chatBefore(sessions, { sessionId, reply: await userReply("yes") });
+  assert.equal(chat.why, undefined);
+  assert.deepEqual(chat.posts, []);
 });
 
 test("chat pages skip unrelated results and respect reply boundaries between post and receipt", async () => {

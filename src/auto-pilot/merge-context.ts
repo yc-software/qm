@@ -59,6 +59,8 @@ export async function readExchange(
   if (!budget) return { ok: false, why: "no verification history budget is available for the policy model" } as const;
   const chat = await chatBefore(deps.sessions, message, { budget, deadline, signal, tenant });
   if (chat.why !== undefined) return { ok: false, why: chat.why } as const;
+  if (chat.posts.some((post) => !(post.deliveredAt <= replied.createdAt)))
+    return { ok: false, why: "a message was delivered after the reply was submitted" } as const;
   const evidence = await visibleEvidence(tenant, deps, questions, chat, replied);
   if (typeof evidence === "string") return { ok: false, why: evidence } as const;
   return {
@@ -97,7 +99,7 @@ async function visibleEvidence(
   const openings = new Map<string, number>();
   const subjects = new Map<string, string>();
   for (const { sourceSeq, turnId, createdAt, opening } of chat.posts) {
-    if (!turnId || !(createdAt <= replied.createdAt)) continue;
+    if (!turnId) continue;
     const origin = origins.get(turnId);
     const links = chat.links.get(sourceSeq)!;
     const start = openings.get(questionKey(origin ?? turnId)) ?? opening;

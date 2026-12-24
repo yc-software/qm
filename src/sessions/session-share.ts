@@ -31,6 +31,7 @@ interface ProjectedMessage {
   sourceSeq: number;
   deliveredSeq: number;
   turnId?: string;
+  deliveredAt: number;
   createdAt: number;
   role: "user" | "assistant";
   text: string;
@@ -46,8 +47,14 @@ export function attachmentIds(value: unknown): string[] {
 
 export function sharedMessages(items: Item[], deliveredAttachments?: ReadonlyMap<number, string[]>) {
   return visibleMessages(items, deliveredAttachments).map(
-    ({ sourceSeq: _sourceSeq, deliveredSeq: _deliveredSeq, turnId: _turnId, createdAt: _createdAt, ...message }) =>
-      message,
+    ({
+      sourceSeq: _sourceSeq,
+      deliveredSeq: _deliveredSeq,
+      deliveredAt: _deliveredAt,
+      turnId: _turnId,
+      createdAt: _createdAt,
+      ...message
+    }) => message,
   );
 }
 
@@ -96,6 +103,7 @@ function projectMessages(
     files: string[],
     source: Item,
     turnId?: string | null,
+    deliveredAt = source.createdAt,
     deliveredSeq = source.seq,
   ) => {
     if (!text.trim() && !files.length) return;
@@ -104,6 +112,7 @@ function projectMessages(
       text,
       createdAt: source.createdAt,
       sourceSeq: source.seq,
+      deliveredAt: Math.max(source.createdAt, deliveredAt),
       deliveredSeq,
       ...(turnId ? { turnId } : {}),
       ...(files.length ? { attachmentIds: [...new Set(files)] } : {}),
@@ -128,7 +137,7 @@ function projectMessages(
       posts.delete(callId);
       if (item.isError === true || body.ok === false) continue;
       if (post) {
-        emit("assistant", assistantText(post), attachmentIds(body.files), post, item.turnId, item.seq);
+        emit("assistant", assistantText(post), attachmentIds(body.files), post, item.turnId, item.createdAt, item.seq);
         posted = true;
       }
     } else if (isAgentReply(item)) {
