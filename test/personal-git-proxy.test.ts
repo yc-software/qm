@@ -401,6 +401,7 @@ test("unclear scope does not become a change disclosure on the next question", a
 test("a clarification can introduce another PR without losing the earlier list", async () => {
   const calls: string[] = [];
   const { sha, turn } = await consentFixture(async (prompt) => {
+    if (prompt.includes("<selection>")) return { consent: true };
     calls.push(prompt);
     return prompt.includes("github.com/o/r/pull/7") ? chooseSeven : { intent: "earlier" };
   });
@@ -501,8 +502,6 @@ async function mergeExchange(
     requests: string[];
     intent?: string;
     decisions?: string[];
-    action?: string;
-    selection?: string;
   },
   order = [7, 8],
   options: { disclosure?: string; clarify?: boolean | "status"; clear?: boolean; steer?: string; budget?: number } = {},
@@ -511,11 +510,11 @@ async function mergeExchange(
   const prompts: string[] = [];
   const judge = {
     limits: async (_prompt: string): Promise<object | undefined> => verdict,
-    group: async (_prompt: string): Promise<object | undefined> => ({ consent: true }),
+    selection: async (_prompt: string): Promise<object | undefined> => ({ consent: true }),
   };
   const { built, scope, sha, turn, writes } = await consentFixture(async (prompt) => {
     if (prompt.includes("<limits>")) return judge.limits(prompt);
-    if (prompt.includes("<group_reference>")) return judge.group(prompt);
+    if (prompt.includes("<selection>")) return judge.selection(prompt);
     prompts.push(prompt);
     return verdict;
   }, options.budget);
@@ -589,8 +588,6 @@ const chooseEight = { ...chooseSeven, requests: ["o/r#8"] };
 const chooseBoth = {
   ...chooseSeven,
   intent: "merge",
-  action: "merge",
-  selection: "both",
   requests: ["o/r#7", "o/r#8"],
 };
 
@@ -671,8 +668,7 @@ test("a direct instruction can select a verified group including the first propo
     [8, 7],
     [7, 8],
   ]) {
-    const explicit = { ...chooseBoth, action: "merged", selection: "these" };
-    const run = await mergeExchange("get these green and merged", explicit, order);
+    const run = await mergeExchange("get these green and merged", chooseBoth, order);
     for (const n of order) assert.equal((await run.merge(n)).status, 200);
     assert.equal(run.prompts.length, 1);
     await run.finish();
@@ -712,48 +708,36 @@ test("a brief reply cannot select another PR, answer two questions or supply an 
   }
 });
 
-test("two judges cannot turn a bare action into a group instruction", async () => {
-  for (const selection of ["both", "Merge", "erge", ""]) {
-    const result = await mergeExchange("Merge", { ...chooseBoth, selection });
-    for (const n of [7, 8]) assert.equal((await result.merge(n)).status, 403);
-    assert.equal(result.writes.length, 0);
-    await result.finish();
+test("a bare request after a list cannot pick one or every option, even if both readers guess the same", async () => {
+  for (const suggestion of [chooseSeven, chooseEight, chooseBoth]) {
+    let decisions = 0;
+    const { sha, turn, writes } = await consentFixture(async (prompt) => {
+      if (!prompt.includes("<selection>")) return suggestion;
+      decisions++;
+      assert.ok(!prompt.includes("o/r") && prompt.includes("Please merge"));
+      return { consent: false };
+    });
+    const thread = randomUUID(),
+      prior = await turn(thread, "What's green?");
+    for (const n of [7, 8]) await prior.call({ method: "GET", url: mergeUrl(n), mergeStatusFor: sha });
+    await prior.post("https://github.com/o/r/pull/7 and https://github.com/o/r/pull/8");
+    const reply = await turn(thread, "Please merge");
+    for (const n of [7, 8]) assert.equal((await reply.merge(n)).status, 403);
+    assert.equal(decisions, 1);
+    assert.deepEqual(writes, []);
+    await reply.finish();
   }
 });
 
-test("a polite modifier cannot select a group even if the scope reader suggests it", async () => {
-  const run = await mergeExchange("Please merge", { ...chooseBoth, selection: "Please" });
-  let calls = 0;
-  run.judge.group = async (prompt) => {
-    calls++;
-    assert.ok(!prompt.includes("o/r") && prompt.includes("Please merge"));
-    return { consent: false };
-  };
-  for (const n of [7, 8]) assert.equal((await run.merge(n)).status, 403);
-  assert.equal(calls, 1);
-  assert.deepEqual(run.writes, []);
+test("a one-word imperative can act on a single unambiguous subject", async () => {
+  const run = await mergeExchange("Merge", chooseSeven, [7]);
+  assert.equal((await run.merge(7)).status, 200);
   await run.finish();
-});
-
-test("a one-word imperative needs a unique visible subject", async () => {
-  for (const order of [[7], [7, 8]]) {
-    const implied = { ...chooseSeven, requests: order.map((n) => `o/r#${n}`) };
-    const run = await mergeExchange("Merge", implied, order);
-    assert.equal((await run.merge(7)).status, order.length === 1 ? 200 : 403);
-    await run.finish();
-  }
-  const disagreement = await mergeExchange("Merge", chooseSeven);
-  disagreement.judge.limits = async () => chooseEight;
-  assert.equal((await disagreement.merge(7)).status, 403);
-  assert.equal((await disagreement.merge(8)).status, 403);
-  assert.equal(disagreement.writes.length, 0);
-  await disagreement.finish();
 });
 
 test("revision pins are compared with the verified head, never the base or a different PR", async () => {
   for (const pin of ["ccccccc", "aaaaaaa"]) {
-    const land = { ...chooseBoth, action: "Land" };
-    const run = await mergeExchange(`Land both but 7 only at ${pin}`, land);
+    const run = await mergeExchange(`Land both but 7 only at ${pin}`, chooseBoth);
     run.judge.limits = async () => ({
       ...chooseBoth,
       grants: { ...unrestricted(chooseBoth.requests), "o/r#7": { from: null, until: null, pin } },
@@ -776,30 +760,27 @@ test("a time-bound policy verdict is enforced independently of the scope reader"
   }
 });
 
-test("a future instruction is pinned before handoff without delaying a sibling or permitting early delivery", async () => {
+test("a future condition cannot become a deferred grant or delay a named sibling", async () => {
   const grants = {
     ...unrestricted(chooseBoth.requests),
     "o/r#8": { from: "2099-01-01T00:00:00Z", until: null, pin: null },
   };
-  const { turn, sha, writes } = await consentFixture(async () => ({
-    ...chooseBoth,
-    action: "Land",
-    selection: "7 now, 8",
-    grants,
-  }));
+  const { turn, sha, writes } = await consentFixture(async (prompt) =>
+    prompt.includes("<selection>") ? { consent: false } : { ...chooseBoth, grants },
+  );
   const thread = randomUUID(),
     report = await turn(thread, "Check the changes");
   for (const n of [7, 8]) await report.call({ method: "GET", url: mergeUrl(n), mergeStatusFor: sha });
   await report.post("https://github.com/o/r/pull/7 and https://github.com/o/r/pull/8");
   const reply = await turn(thread, "Land 7 now, 8 after January 1 2099 UTC");
   const pin = await reply.call({ method: "GET", url: mergeUrl(8), mergeQuestionFor: sha });
-  assert.equal((pin.body as { error: string }).error, "merge_request_recorded");
+  assert.equal((pin.body as { error: string }).error, "auto_pilot_merge_held");
   assert.equal((await reply.merge(7)).status, 200);
   await reply.finish();
   const resumed = await turn(thread, "Tool approved", { approval: { requestId: randomUUID(), approved: true } });
   const held = await resumed.call({ method: "PUT", url: mergeUrl(8), body: JSON.stringify({ sha }) }, reply.ref.turnId);
   assert.equal(held.status, 403);
-  assert.match(JSON.stringify(held.body), /window has not opened/);
+  assert.match(JSON.stringify(held.body), /did not record a request/);
   assert.deepEqual(writes, [[mergeUrl(7), { sha }]]);
   await resumed.finish();
 });
@@ -1215,14 +1196,7 @@ test("a submission claim checks the transcript, queue, lease and question in the
   assert.equal(await claim(before), "changed");
   const fresh = await read();
   assert.equal(await claim(fresh, { ...live, leaseToken: "superseded" }), "expired");
-  assert.equal(
-    await questions.claim(testTenant, recorded, live, run, fresh, last, {}, { until: Date.now() - 1 }),
-    "expired",
-  );
-  assert.equal(
-    await questions.claim(testTenant, recorded, live, run, fresh, last, {}, { from: Date.now() + 60000 }),
-    "expired",
-  );
+  assert.equal(await questions.claim(testTenant, recorded, live, run, fresh, last, {}, Date.now() - 1), "expired");
   assert.deepEqual((await Promise.all([claim(fresh), claim(fresh)])).sort(), ["claimed", "used"]);
   await append(randomUUID(), "wait");
   assert.equal(await claim(fresh), "changed");
@@ -1368,7 +1342,7 @@ test("a long assistant exchange stops reading when delivered messages exceed the
   assert.equal(pages, 1);
 });
 
-test("store-filtered delivery receipts agree with the shared projection across pages", async () => {
+test("delivery receipts agree with the shared projection across pages", async () => {
   for (const [ok, isError] of [
     [true, false],
     [false, false],
@@ -1720,8 +1694,6 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           return {
             answer: JSON.stringify({
               intent: "merge",
-              action: "merged",
-              selection: "these",
               grants: unrestricted(["acme/repo#1", "acme/repo#2", "acme/repo#3"]),
               consent: true,
               source: "instruction",
@@ -2210,7 +2182,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     [200, 200],
   );
   assert.equal(judged.length, priorScopes + 3);
-  assert.equal(judged.slice(priorScopes).filter((p) => p.includes("<group_reference>")).length, 1);
+  assert.equal(judged.slice(priorScopes).filter((p) => p.includes("<selection>")).length, 1);
   assert.equal(judged.slice(priorScopes).filter((prompt) => prompt.includes("<limits>")).length, 1);
   assert.equal((await run(second)).status, 409);
   assert.equal((await run({ ...input, url: input.url.replace("/1/", "/3/") })).status, 403);

@@ -137,7 +137,7 @@ export function createMergeQuestionStore(pg: PgPool) {
       inputs: ChatInput[],
       lastUserItem: Pick<Item, "sessionId" | "seq">,
       completed: Record<string, number> = {},
-      { from = null, until = null }: { from?: number | null; until?: number | null } = {},
+      until: number | null = null,
     ) {
       const key = mergeClaimKey(reply.id, question);
       const [row] = await pg.forTenant(tenant).q(
@@ -153,7 +153,7 @@ export function createMergeQuestionStore(pg: PgPool) {
            WHERE r.tenant_id=$1 AND q.tenant_id=$1 AND r.id=$7 AND r.status='running'
              AND r.lease_token=$8 AND r.lease_expires_at>ms AND q.id=$9 AND NOT (q.json ? 'ambiguous')
              AND q.json = $10::jsonb AND $11::bigint <= $6::bigint AND $6::bigint <= ms
-             AND ($15::bigint IS NULL OR ms >= $15::bigint) AND ($16::bigint IS NULL OR ms < $16::bigint)
+             AND ($15::bigint IS NULL OR ms < $15::bigint)
          ), claimed AS (
            INSERT INTO idempotency(tenant_id,id,json)
            SELECT $1,$5,jsonb_build_object('key',$5::text,'at',ms) FROM checked,eligible WHERE unchanged
@@ -174,7 +174,6 @@ export function createMergeQuestionStore(pg: PgPool) {
           lastUserItem.sessionId,
           lastUserItem.seq,
           jsonbStringify(inputs),
-          from,
           until,
         ],
       );

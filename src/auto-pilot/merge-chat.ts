@@ -12,6 +12,10 @@ import { countTokensUntilOverBudget } from "../util/tokens.ts";
 import { HISTORY_BUDGET_DEFAULT_TOKENS } from "../model/pi-models.ts";
 
 const CHAT_PAGE = 50;
+export function references(text: string) {
+  const words = new Intl.Segmenter(undefined, { granularity: "word" }).segment(text);
+  return new Set([...words].filter((word) => word.isWordLike).map((word) => word.segment));
+}
 const spoke = (item: Item): boolean => isUserItem(item) && !isHidden(item) && !isOverheard(item);
 
 export async function recordedReply(
@@ -37,11 +41,11 @@ export async function chatBefore(
     spoke(item) &&
     (!samePerson(typedBy(item), speaker) || (item.author != null && !samePerson(item.author, speaker)));
   const blocks: ReturnType<typeof visibleMessages>[] = [];
-  const tooLong = { why: "the conversation exceeds the policy model's history budget" } as const;
+  const tooLong = { why: "the conversation exceeds the verification history budget" } as const;
   let remaining = budget,
     receiptEnd = reply.seq;
   let pending: Item | undefined;
-  let current = true;
+  let pageSize = CHAT_PAGE;
   for (let beforeSeq = reply.seq; ;) {
     if (deadline !== undefined && Date.now() >= deadline)
       return { why: "the submission deadline elapsed while checking history" } as const;
@@ -49,13 +53,15 @@ export async function chatBefore(
       beforeSeq,
       sinceClear: true,
       messagesOnly: "chat",
-      limit: CHAT_PAGE,
+      limit: pageSize,
     });
     const first = page[0]?.seq;
     if (first !== undefined && first >= beforeSeq) return { why: "the conversation history is incomplete" } as const;
     const boundary = page.findLastIndex(otherSpeaker);
-    const done = boundary >= 0 || page.length < CHAT_PAGE;
+    const done = boundary >= 0 || page.length < pageSize;
     const part = page.slice(boundary + 1);
+    remaining -= part.length;
+    if (remaining < 0) return tooLong;
     const resultsFor = part.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : []));
     if (resultsFor.length) {
       const results = await sessions.getItems(sessionId, {
@@ -75,13 +81,11 @@ export async function chatBefore(
     if (head) receiptEnd = head.seq;
     pending = !done && head && isAgentReply(head) && !visibleMessages(part.slice(0, reset)).length ? head : undefined;
     const shown = visibleMessages(pending ? part.slice(reset + 1) : part);
-    for (let i = shown.length - 1; i >= 0; i--) {
-      const message = shown[i]!;
-      if (!current && message.role !== "user") continue;
+    for (const message of shown) {
       remaining -= countTokensUntilOverBudget(message.text, remaining);
       if (remaining < 0) return tooLong;
-      if (message.role === "user" && message.turnId) current = false;
     }
+    pageSize = shown.length ? CHAT_PAGE : Math.min(remaining + 1, pageSize * 2);
     if (shown.length) blocks.push(shown);
     if (done || first === undefined) break;
     beforeSeq = first;
@@ -97,12 +101,9 @@ export async function chatBefore(
     messages.map((m) => `${m.role === "assistant" ? "QM" : "Person"}: ${m.text}`).join("\n\n");
   const focus = (latest: number, reports?: ReadonlySet<number>) =>
     format(dialogue.filter((m) => m.opening >= latest || (reports && (m.role === "user" || reports.has(m.opening)))));
-  const words = new Intl.Segmenter(undefined, { granularity: "word" }).segment(reply.text ?? "");
-  const references = new Set([...words].filter((word) => word.isWordLike).map((word) => word.segment));
   return {
-    references,
+    references: references(reply.text ?? ""),
     text: format(dialogue),
-    budget,
     focus,
     questionRunId,
     posts: dialogue.filter((m) => m.role === "assistant"),

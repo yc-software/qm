@@ -164,17 +164,13 @@ export async function chatMergeConsent(
     swallow("auto-pilot: merge limits", permission.hold);
     return refuse(permission.hold);
   }
-  if ("window" in permission) {
-    const { from } = permission.window;
-    const early = from !== null && from > Date.now();
-    if (early && !deps.questionOnly)
-      return refuse(`the permission window has not opened; earliest submission is ${new Date(from).toISOString()}`);
+  if ("until" in permission) {
     if (request && !(await request.save())) return refuse(`conflicting request for ${describeMerge(target)}`);
     if (deps.questionOnly)
       return {
         refusal: {
           error: "merge_request_recorded",
-          message: `The person already requested ${pullRef(target)}. No merge attempted. ${early ? `Wait until ${new Date(from).toISOString()}. ` : ""}Once green, submit the latest reviewed head without asking again.`,
+          message: `The person already requested ${pullRef(target)}. No merge attempted. Once green, submit the latest reviewed head without asking again.`,
         },
       };
   }
@@ -201,7 +197,7 @@ export async function chatMergeConsent(
       disclosure = [required, result.why].filter(Boolean).join("\n");
     }
   }
-  if (!("window" in permission) || concerns.size) return askAgain([...concerns].join("\n"), source, disclosure);
+  if (!("until" in permission) || concerns.size) return askAgain([...concerns].join("\n"), source, disclosure);
   const consent: ConsentCheck = async (current) => {
     if (!isDeepStrictEqual(current, target)) return refuse("the reviewed range changed before submission");
     let verified = initial.evidence;
@@ -230,10 +226,10 @@ export async function chatMergeConsent(
           latest.inputs,
           latest.lastUserItem,
           latest.completed,
-          permission.window,
+          permission.until,
         );
         if (claim === "expired")
-          return refuse("the merge question, permission window or lease expired or changed before submission");
+          return refuse("the merge question, deadline or lease expired or changed before submission");
         if (claim === "claimed") return true;
         if (claim === "changed") {
           verified = latest.evidence;
