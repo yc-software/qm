@@ -9,6 +9,11 @@ const units = new Set(
 
 const meridiems = ["am", "pm", "a.m", "p.m"];
 const decimal = (value: string) => !!value && [...value].every((c) => "0123456789".includes(c));
+function clockDigits(segment: string) {
+  const split = [...segment].findIndex((c) => !"0123456789".includes(c));
+  if (split > 0 && meridiems.some((unit) => segment.startsWith(unit, split))) return segment.slice(0, split);
+  return;
+}
 
 function numericChoice(text: string) {
   const tokens = Array.from(words.segment(text.replaceAll(",", " ")));
@@ -22,33 +27,31 @@ function numericChoice(text: string) {
     if (!segment.trim() || ";()[]<>".includes(segment)) start = undefined;
     if (isWordLike || segment === "#") start ??= index;
     if (start === undefined || !isWordLike) continue;
-    const suffix = start === index && meridiems.find((unit) => segment.endsWith(unit));
-    const number = segment.startsWith("pr") ? segment.slice(2) : segment;
-    const digits = suffix ? segment.slice(0, -suffix.length) : number;
+    const hour = start === index ? clockDigits(segment) : undefined;
+    const digits = hour ?? (segment.startsWith("pr") ? segment.slice(2) : segment);
     if (!decimal(digits)) {
       if (segment.length >= 7 && segment.length <= 40 && [...segment].every((c) => "0123456789abcdef".includes(c)))
         pins.add(segment);
       continue;
     }
-    const end = index + segment.length - (suffix ? suffix.length : 0);
+    const end = index + (hour ?? segment).length;
     if (text[end] === "/" || text[end] === "#") continue;
     const token = text.slice(start, end);
     const bare = token === digits;
     const unit = tokens[i + 2];
-    if (bare && !suffix && !tokens[i + 1]?.segment.trim() && unit && units.has(unit.segment)) {
+    if (bare && !hour && !tokens[i + 1]?.segment.trim() && unit && units.has(unit.segment)) {
       durations.push(text.slice(start, unit.index + unit.segment.length));
       continue;
     }
-    let clockEnd = suffix ? index + segment.length : undefined;
-    if (bare && !suffix) {
+    let clockEnd = hour ? index + segment.length : undefined;
+    if (bare && !hour) {
       let j = i;
       while (tokens[j + 1]?.segment === ":" && tokens[j + 2]?.isWordLike) {
         const part = tokens[j + 2]!;
-        const marker = meridiems.find((m) => part.segment.endsWith(m));
-        if (!decimal(marker ? part.segment.slice(0, -marker.length) : part.segment)) break;
+        if (!decimal(part.segment.charAt(0))) break;
         clockEnd = part.index + part.segment.length;
         j += 2;
-        if (marker) break;
+        if (!decimal(part.segment)) break;
       }
       const marker = tokens[j + 2];
       if (!tokens[j + 1]?.segment.trim() && marker && meridiems.includes(marker.segment))
@@ -160,6 +163,7 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
         if (boundaries.has(left) && boundaries.has(right)) return { left, right };
       };
       const quotes = Object.values(timings).map((q) => q.toLowerCase());
+      const explicit = new Set(candidates.filter((item) => !item.bare).flatMap((item) => [...item.matches]));
       const numbers: typeof candidates = [];
       const positions = candidates.filter((candidate) => {
         const { bare, start, end, matches } = candidate;
@@ -170,7 +174,8 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
             left >= 0 && left + quote.length >= end && quote.trim().length > end - start && quote.trim() !== text.trim()
           );
         });
-        if (matches.size && !scheduled && !candidate.clockEnd) return true;
+        if (matches.size && !scheduled && !candidate.clockEnd && ![...matches].some((ref) => explicit.has(ref)))
+          return true;
         numbers.push(candidate);
         return false;
       });

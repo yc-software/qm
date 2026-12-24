@@ -1169,13 +1169,20 @@ test("an unreported clock matching another PR cannot release the scheduled PR", 
     roles: { "o/r#7": "selected", "o/r#8": "selected" },
     immediate: { "o/r#8": "now" },
   };
-  for (const clock of ["8 pm", "8pm", "8:30pm", "8:30 pm", "20:00"]) {
+  for (const clock of ["8 pm", "8pm", "8:30pm", "8:30 pm", "20:00", "8 tonight", "8:30pmPT", "8pmPT"]) {
     const run = await mergeExchange(`Land #7 at ${clock}, #8 now`, decision);
     const result = await run.merge(7);
     await run.finish();
     assert.equal(result.status, 403, clock);
     assert.deepEqual(run.writes, []);
   }
+});
+
+test("repeating an explicit reference does not introduce a clock", async () => {
+  const decision = { ...chooseBoth, roles: { "o/r#7": "selected", "o/r#8": "selected" } };
+  const run = await mergeExchange("Land #7 and #8, starting with #8", decision);
+  assert.equal((await run.merge(8)).status, 200);
+  await run.finish();
 });
 
 test("a corroborated clock time does not select a second PR", async () => {
