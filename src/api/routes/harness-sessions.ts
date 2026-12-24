@@ -10,7 +10,7 @@ const BRIDGE_TOKEN_TTL_MS = 30 * 24 * 60 * 60_000;
 const SYNC_PATH = "/v1/harness-sessions/sync";
 
 const createBody = z.strictObject({
-  purpose: z.string().trim().min(1).max(200),
+  purpose: z.string().trim().min(1),
   harness: z.literal("claude-code").default("claude-code"),
   sandboxId: z.string().min(1).optional(),
 });

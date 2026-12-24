@@ -42,6 +42,7 @@ interface PendingRequest {
 interface HarnessWake {
   seq: number;
   at: number;
+  from: number;
   events: HarnessEvent[];
 }
 
@@ -57,6 +58,7 @@ export interface HarnessSession extends TriggerBase {
   commands: HarnessCommand[];
   pending: PendingRequest[];
   sinceWake: HarnessEvent[];
+  sinceWakeFrom: number;
   wakes: HarnessWake[];
   lastEventAt?: number;
   lastProgress?: string;
@@ -125,8 +127,9 @@ function fold(session: HarnessSession, events: HarnessEvent[], at: number): Harn
   }
   if (next.pending.length && next.state !== "exited") next.state = "waiting";
   if (events.some((e) => WAKE_KINDS.has(e.kind))) {
-    next.wakes.push({ seq: next.ackedSeq, at, events: next.sinceWake });
+    next.wakes.push({ seq: next.ackedSeq, at, from: next.sinceWakeFrom, events: next.sinceWake });
     next.sinceWake = [];
+    next.sinceWakeFrom = next.ackedSeq + 1;
   }
   return next;
 }
@@ -144,8 +147,18 @@ function statusText(s: HarnessSession): string {
   return lines.join("\n");
 }
 
-function wakeInput(s: HarnessSession, events: HarnessEvent[]): { input: string; securityScreenData: string } {
-  const payload = capWakeEvent(events.map((e) => JSON.stringify(e)).join("\n"), "tail");
+function wakeInput(s: HarnessSession, wake: HarnessWake): { input: string; securityScreenData: string } {
+  const omitted = (wake.events[0]?.seq ?? wake.from) - wake.from;
+  const lines = wake.events.map((e) => JSON.stringify(e));
+  if (omitted > 0)
+    lines.unshift(
+      JSON.stringify({
+        omitted,
+        fromSeq: wake.from,
+        note: "earlier events left out; bridge.mjs log on the computer has them",
+      }),
+    );
+  const payload = capWakeEvent(lines.join("\n"), "tail");
   return {
     input: buildEventWakeEnvelope({
       reason: "harness",
@@ -181,7 +194,7 @@ export function createHarnessSessions(deps: {
       owner: s.owner,
       ownerScopeId: s.ownerScopeId,
       ...(s.botActor ? { botActor: true } : {}),
-      ...wakeInput(s, wake.events),
+      ...wakeInput(s, wake),
       fireKey: `harness:${s.id}:${wake.seq}`,
       surface: "monitor",
       threadRef: s.threadRef,
@@ -245,6 +258,7 @@ export function createHarnessSessions(deps: {
         commands: [],
         pending: [],
         sinceWake: [],
+        sinceWakeFrom: 1,
         wakes: [],
       };
       await store.put(session.id, session);
@@ -276,8 +290,9 @@ export function createHarnessSessions(deps: {
         before.commands.every((c) => c.seq > body.commandCursor) &&
         before.wakes.every((w) => now() - w.at <= WAKE_REDRIVE_MS);
       if (quiet) {
+        if (!before.enabled) return null;
         let current = before;
-        if (body.wait && !before.commands.length && before.enabled) {
+        if (body.wait && !before.commands.length) {
           const waiting = commandOrTimeout(id);
           current = (await store.get(id)) ?? before;
           if (current.commands.length) waiting.cancel();
