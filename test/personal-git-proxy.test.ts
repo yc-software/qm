@@ -938,8 +938,9 @@ test("numeric repository components belong to one qualified PR identity", () => 
     const expected = new Set([`${repo}#7`]);
     const choices = indexChoices(`Land https://github.com/${repo}/pull/7`, new Map([[1, expected]]), 1);
     assert.deepEqual(choices.named, expected);
-    assert.equal(choices.conflicts(expected), false);
-    assert.equal(choices.conflicts(new Set(["o/r#7"])), true);
+    const evidence = { roles: {}, timings: {}, group: false };
+    assert.ok(choices.resolve(expected, evidence));
+    assert.equal(choices.resolve(new Set(["o/r#7"]), evidence), undefined);
   }
 });
 
@@ -970,6 +971,83 @@ test("a mixed instruction cannot silently become a list, nor a list become a sub
   }
 });
 
+test("corroborated exclusions and polite lists preserve the exact selected set", async () => {
+  for (const [text, verdict, roles, expected] of [
+    ["Merge #7 but leave #8 open", chooseSeven, { "o/r#7": "selected", "o/r#8": "excluded" }, [200, 403]],
+    ["Land both except 7", chooseEight, { "o/r#7": "excluded", "o/r#8": "selected" }, [403, 200]],
+    ["Merge #7 and #8 please", chooseBoth, { "o/r#7": "selected", "o/r#8": "selected" }, [200, 200]],
+  ] as const) {
+    const decision = { ...verdict, roles, group: verdict === chooseEight };
+    const run = await mergeExchange(text, decision);
+    assert.deepEqual([(await run.merge(7)).status, (await run.merge(8)).status], expected, text);
+    assert.equal(run.writes.length, verdict.requests.length);
+    await run.finish();
+  }
+});
+
+test("a quoted restriction cannot disappear between scope, selection and policy", async () => {
+  const timed = { ...chooseSeven, timings: { "o/r#7": "tomorrow" } };
+  for (const selection of [chooseSeven, timed, { ...timed, roles: { "o/r#7": "excluded" } }]) {
+    const run = await mergeExchange("Merge #7 tomorrow", timed);
+    run.judge.selection = async () => selection;
+    if (selection !== timed) run.judge.limits = async () => assert.fail("selection did not agree");
+    const result = await run.merge(7);
+    assert.equal(result.status, 403);
+    if ("roles" in selection) assert.match(JSON.stringify(result.body), /invalid judge response/);
+    assert.deepEqual(run.writes, []);
+    await run.finish();
+  }
+});
+
+test("a timing attributed to the wrong numbered PR stops before policy even if the other PR was excluded", async () => {
+  for (const verdict of [chooseSeven, chooseBoth]) {
+    const decision = {
+      ...verdict,
+      roles: { "o/r#7": "selected", "o/r#8": verdict === chooseBoth ? "selected" : "excluded" },
+      timings: { "o/r#7": "after 2 days" },
+    };
+    const run = await mergeExchange("Land 7 now, 8 after 2 days", decision);
+    let policies = 0;
+    run.judge.limits = async () => {
+      policies++;
+      return verdict;
+    };
+    for (const n of [7, 8]) assert.equal((await run.merge(n)).status, 403);
+    assert.equal(policies, 0);
+    assert.deepEqual(run.writes, []);
+    await run.finish();
+  }
+});
+
+test("a relative delay belongs to its named PR; a shared delay applies to both", async () => {
+  for (const [shared, attributed] of [
+    [false, 8],
+    [true, 8],
+    [false, 7],
+  ] as const) {
+    const timing = "after 2 days";
+    const timings = shared ? { "o/r#7": timing, "o/r#8": timing } : { [`o/r#${attributed}`]: timing };
+    const decision = { ...chooseBoth, roles: { "o/r#7": "selected", "o/r#8": "selected" }, timings };
+    const run = await mergeExchange(shared ? "Land 7 and 8 after 2 days" : "Land 7 now, 8 after 2 days", decision);
+    run.judge.limits = async () => ({
+      ...chooseBoth,
+      grants: {
+        ...unrestricted(chooseBoth.requests),
+        [`o/r#${attributed}`]: {
+          from: new Date(Date.now() + 2 * 86400000).toISOString(),
+          until: null,
+          pin: null,
+          timing,
+        },
+      },
+    });
+    assert.equal((await run.merge(8)).status, 403);
+    assert.equal((await run.merge(7)).status, shared || attributed === 7 ? 403 : 200);
+    assert.equal(run.writes.length, shared || attributed === 7 ? 0 : 1);
+    await run.finish();
+  }
+});
+
 test("excluding another choice can only confirm the sole current proposal", async () => {
   const other = "https://github.com/o/r/pull/7";
   const answer = { ...chooseEight, source: "answer", decisions: ["merge"] };
@@ -982,7 +1060,9 @@ test("excluding another choice can only confirm the sole current proposal", asyn
     [`Please merge ${other}`, answer, 403],
   ] as const) {
     const { turn, writes } = await consentFixture(async (prompt) =>
-      prompt.includes("<selection>") ? { ...verdict, roles: { "o/r#7": "excluded" } } : verdict,
+      prompt.includes("<selection>") || text.startsWith("Yes")
+        ? { ...verdict, roles: { "o/r#7": "excluded" } }
+        : verdict,
     );
     const thread = randomUUID();
     for (const n of [7, 8]) {
@@ -1070,8 +1150,8 @@ test("a fragment of ordinary prose cannot serve as a group revision restriction"
 
 test("revision pins are compared with the verified head, never the base or a different PR", async () => {
   for (const pin of ["ccccccc", "aaaaaaa"]) {
-    const run = await mergeExchange(`Land both but 7 only at ${pin}`, chooseBoth);
-    run.judge.selection = async () => ({ ...chooseBoth, roles: { "o/r#7": "pinned" } });
+    const decision = { ...chooseBoth, group: true, roles: { "o/r#7": "pinned" } };
+    const run = await mergeExchange(`Land both but 7 only at ${pin}`, decision);
     run.judge.limits = async () => ({
       ...chooseBoth,
       grants: { ...unrestricted(chooseBoth.requests), "o/r#7": { from: null, until: null, pin } },
@@ -1116,7 +1196,12 @@ test("a future condition cannot become a deferred grant or delay a named sibling
     ...unrestricted(chooseBoth.requests),
     "o/r#8": { from: "2099-01-01T00:00:00Z", until: null, pin: null, timing: "after January 1 2099 UTC" },
   };
-  const { turn, sha, writes } = await consentFixture(async () => ({ ...chooseBoth, grants }));
+  const { turn, sha, writes } = await consentFixture(async () => ({
+    ...chooseBoth,
+    grants,
+    roles: { "o/r#7": "selected", "o/r#8": "selected" },
+    timings: { "o/r#8": grants["o/r#8"].timing },
+  }));
   const thread = randomUUID(),
     report = await turn(thread, "Check the changes");
   for (const n of [7, 8]) await report.call({ method: "GET", url: mergeUrl(n), mergeStatusFor: sha });

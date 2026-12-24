@@ -163,14 +163,7 @@ export async function chatMergeConsent(
     "ask" in decision
       ? decision
       : await intent
-          .limits(
-            policy,
-            { ...recorded, disclosure: required },
-            target,
-            allowAnswer,
-            decision.requested,
-            decision.expanded,
-          )
+          .limits(policy, { ...recorded, disclosure: required }, target, allowAnswer, decision)
           .catch(failed("merge limits"));
   if ("refusal" in permission) return permission;
   if ("hold" in permission) {
