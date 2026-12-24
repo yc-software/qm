@@ -5,17 +5,29 @@ import { join, resolve } from "node:path";
 import { createInterface, emitKeypressEvents } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
+import { parseArgs } from "node:util";
 
 const TYPING_HOLD_MS = 15_000;
 const SYNC_BATCH = 200;
 
-const [, , verb, ...rest] = process.argv;
-const flags = Object.fromEntries(
-  rest.flatMap((arg, i) =>
-    arg.startsWith("--") ? [[arg.slice(2), rest[i + 1]?.startsWith("--") ? "" : (rest[i + 1] ?? "")]] : [],
-  ),
-);
-const dir = resolve(flags.dir || process.env.QM_HARNESS_DIR || ".qm-harness");
+const {
+  positionals: [verb],
+  values: flags,
+} = parseArgs({
+  allowPositionals: true,
+  options: {
+    dir: { type: "string" },
+    cwd: { type: "string" },
+    "sync-url": { type: "string" },
+    token: { type: "string" },
+    model: { type: "string" },
+    "small-model": { type: "string" },
+    after: { type: "string", default: "0" },
+    json: { type: "boolean", default: false },
+  },
+});
+if (!flags.dir) throw new Error("--dir is required");
+const dir = resolve(flags.dir);
 const paths = {
   config: join(dir, "config.json"),
   state: join(dir, "state.json"),
@@ -43,22 +55,21 @@ const clip = (text, max = 600) => {
 };
 
 function init() {
-  const syncUrl = flags["sync-url"] || process.env.QM_HARNESS_SYNC_URL;
-  const token = flags.token || process.env.QM_HARNESS_TOKEN;
-  const cwd = resolve(flags.cwd || process.cwd());
-  if (!syncUrl || !token)
-    throw new Error("init needs --sync-url and --token (or QM_HARNESS_SYNC_URL / QM_HARNESS_TOKEN)");
+  const { MODEL_GATEWAY_URL, MODEL_GATEWAY_TOKEN } = process.env;
+  if (!flags["sync-url"] || !flags.token || !flags.model || !flags["small-model"])
+    throw new Error("init needs --sync-url, --token, --model and --small-model");
+  if (!MODEL_GATEWAY_URL || !MODEL_GATEWAY_TOKEN)
+    throw new Error("init needs MODEL_GATEWAY_URL and MODEL_GATEWAY_TOKEN: Claude Code runs on the company's models");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   writeJson(paths.config, {
-    syncUrl,
-    token,
-    cwd,
-    model: flags.model || process.env.QM_HARNESS_MODEL || undefined,
-    smallModel: flags["small-model"] || process.env.QM_HARNESS_SMALL_MODEL || undefined,
-    modelBaseUrl: flags["model-base-url"] || process.env.MODEL_GATEWAY_URL || undefined,
+    syncUrl: flags["sync-url"],
+    token: flags.token,
+    cwd: resolve(flags.cwd ?? process.cwd()),
+    model: flags.model,
+    smallModel: flags["small-model"],
+    modelBaseUrl: MODEL_GATEWAY_URL,
   });
-  const modelToken = flags["model-token"] || process.env.MODEL_GATEWAY_TOKEN;
-  if (modelToken) writeFileSync(paths.modelToken, modelToken, { mode: 0o600 });
+  writeFileSync(paths.modelToken, MODEL_GATEWAY_TOKEN, { mode: 0o600 });
   if (!existsSync(paths.state)) writeJson(paths.state, { ackedSeq: 0, commandCursor: 0 });
   console.log(`initialized ${dir}`);
 }
@@ -90,7 +101,7 @@ async function run() {
       parent_tool_use_id: null,
       message: { role: "user", content: text },
     });
-    emit("input", { from, text: clip(text, 2000) });
+    emit("input", { from, text });
     inboxWaiter?.();
   }
   async function* input() {
@@ -118,7 +129,7 @@ async function run() {
       ...(isQuestion
         ? { questions: toolInput.questions }
         : {
-            input: clip(toolInput, 3000),
+            input: toolInput,
             ...(title && { title }),
             ...(decisionReason && { reason: decisionReason }),
             ...(blockedPath && { blockedPath }),
@@ -155,21 +166,20 @@ async function run() {
   }
 
   function start() {
+    const { ANTHROPIC_API_KEY: _key, ANTHROPIC_AUTH_TOKEN: _token, ...inherited } = process.env;
     const env = {
-      ...process.env,
-      ...(config.modelBaseUrl && { ANTHROPIC_BASE_URL: config.modelBaseUrl }),
-      ...(config.smallModel && {
-        ANTHROPIC_DEFAULT_HAIKU_MODEL: config.smallModel,
-        ANTHROPIC_SMALL_FAST_MODEL: config.smallModel,
-      }),
+      ...inherited,
+      ANTHROPIC_BASE_URL: config.modelBaseUrl,
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: config.smallModel,
+      ANTHROPIC_SMALL_FAST_MODEL: config.smallModel,
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     };
     q = query({
       prompt: input(),
       options: {
         cwd: config.cwd,
-        ...(config.model && { model: config.model }),
-        ...(existsSync(paths.modelToken) && { settings: { apiKeyHelper: `cat '${paths.modelToken}'` } }),
+        model: config.model,
+        settings: { apiKeyHelper: `cat '${paths.modelToken}'` },
         ...(state.nativeSessionId && { resume: state.nativeSessionId }),
         settingSources: ["user", "project", "local"],
         canUseTool,
@@ -192,14 +202,14 @@ async function run() {
           emit("started", { harness: "claude-code", sessionId: m.session_id, model: m.model, cwd: m.cwd, resumed });
         } else if (m.type === "assistant") {
           for (const block of m.message.content ?? []) {
-            if (block.type === "text" && block.text.trim()) emit("progress", { text: clip(block.text, 1500) });
-            if (block.type === "tool_use") emit("progress", { tool: block.name, input: clip(block.input, 300) });
+            if (block.type === "text" && block.text.trim()) emit("progress", { text: block.text });
+            if (block.type === "tool_use") emit("progress", { tool: block.name, input: block.input });
           }
           progressAt = Date.now();
         } else if (m.type === "result") {
           emit("turn_done", {
             subtype: m.subtype,
-            result: clip(m.result ?? "", 4000),
+            result: m.result ?? "",
             turns: m.num_turns,
             costUsd: m.total_cost_usd,
             durationMs: m.duration_ms,
@@ -209,7 +219,7 @@ async function run() {
       }
       if (!stopped && !handedOff) emit("error", { message: "Claude Code ended the session unexpectedly." });
     } catch (error) {
-      if (!stopped && !handedOff) emit("error", { message: clip(String(error?.stack ?? error), 2000) });
+      if (!stopped && !handedOff) emit("error", { message: String(error?.stack ?? error) });
     }
   }
 
@@ -218,7 +228,7 @@ async function run() {
       if (from === "qm" && (Date.now() - typingAt < TYPING_HOLD_MS || handedOff)) {
         held.push(cmd);
         emit("held", {
-          text: clip(cmd.text, 300),
+          text: cmd.text,
           reason: handedOff ? "engineer has the session" : "engineer is typing",
         });
         return;
@@ -383,7 +393,7 @@ function render(e) {
 }
 
 function log() {
-  for (const e of readEvents(Number(flags.after || 0))) console.log(flags.json === "" ? JSON.stringify(e) : render(e));
+  for (const e of readEvents(Number(flags.after))) console.log(flags.json ? JSON.stringify(e) : render(e));
 }
 
 const verbs = { init, run, attach, log };

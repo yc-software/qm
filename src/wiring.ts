@@ -2862,6 +2862,7 @@ export function buildApp(
     store: artifactMap<HarnessSession>("harness_sessions", ["ownerScopeId"]),
     trigger: triggerDeps,
     deliveries,
+    commandBus: createPostgresNotifyBus<{ id: string }>(databaseUrl, "qm_harness_command", "harness commands"),
   });
   const continueApproval = createApprovalContinuation({ ...triggerDeps, approvals });
   const expiredApprovalWake = createExpiredApprovalWake(triggerDeps);

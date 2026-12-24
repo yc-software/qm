@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-bin="${QM_HARNESS_HOME:-$HOME/.qm-harness}/bin"
+bin="$HOME/.qm-harness/bin"
 mkdir -p "$bin"
 cp "$here/bridge.mjs" "$bin/bridge.mjs"
 cd "$bin"

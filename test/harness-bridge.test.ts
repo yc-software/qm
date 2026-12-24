@@ -53,9 +53,33 @@ test("the bridge replays its log after core was down and carries commands both w
   const { port } = server.address() as { port: number };
   const dir = join(root, "state");
   const script = join(root, "bin/bridge.mjs");
-  const env = { ...process.env, NODE_USE_ENV_PROXY: "", MODEL_GATEWAY_URL: "", MODEL_GATEWAY_TOKEN: "" };
+  const env = {
+    ...process.env,
+    NODE_USE_ENV_PROXY: "",
+    MODEL_GATEWAY_URL: "http://127.0.0.1:9",
+    MODEL_GATEWAY_TOKEN: "m",
+  };
   const sync = `http://127.0.0.1:${port}/sync`;
-  execFileSync("node", [script, "init", "--dir", dir, "--cwd", root, "--sync-url", sync, "--token", "t"], { env });
+  execFileSync(
+    "node",
+    [
+      script,
+      "init",
+      "--dir",
+      dir,
+      "--cwd",
+      root,
+      "--sync-url",
+      sync,
+      "--token",
+      "t",
+      "--model",
+      "m",
+      "--small-model",
+      "m",
+    ],
+    { env },
+  );
   const child = spawn("node", [script, "run", "--dir", dir], { env, stdio: "ignore" });
   const code = await new Promise((r) => child.on("exit", r));
   server.close();

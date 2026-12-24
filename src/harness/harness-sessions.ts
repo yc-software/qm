@@ -4,7 +4,7 @@ import type { DurableMap } from "../persistence/durable-map.ts";
 import { withEdit } from "../reach/reach.ts";
 import { runTrigger, type TriggerDeps } from "../triggers/run-trigger.ts";
 import type { TriggerBase } from "../triggers/types.ts";
-import { sleep } from "../util/async.ts";
+import type { EventBus } from "../util/event-bus.ts";
 import { reportFailureAs } from "../util/errors.ts";
 import { buildEventWakeEnvelope, capWakeEvent } from "../wake/wake-envelope.ts";
 
@@ -76,10 +76,8 @@ export type CreateHarnessSession = Pick<
 >;
 
 const WAKE_KINDS = new Set(["question", "permission_request", "turn_done", "error", "exited"]);
-const SINCE_WAKE_EVENTS = 40;
 const STATUS_INTERVAL_MS = 20_000;
 const LONG_POLL_MS = 20_000;
-const LONG_POLL_STEP_MS = 1_000;
 const WAKE_REDRIVE_MS = 5 * 60_000;
 
 function contiguous(events: HarnessEvent[], ackedSeq: number): HarnessEvent[] {
@@ -98,7 +96,7 @@ function fold(session: HarnessSession, events: HarnessEvent[], at: number): Harn
   for (const e of events) {
     next.ackedSeq = e.seq;
     next.lastEventAt = e.at;
-    next.sinceWake = [...next.sinceWake, e].slice(-SINCE_WAKE_EVENTS);
+    next.sinceWake = [...next.sinceWake, e];
     if (e.kind === "started") {
       next.state = "working";
       if (typeof e.sessionId === "string") next.nativeSessionId = e.sessionId;
@@ -160,6 +158,7 @@ export function createHarnessSessions(deps: {
   store: DurableMap<HarnessSession>;
   trigger: TriggerDeps;
   deliveries: Pick<DeliveryStore, "enqueue" | "listByKeys">;
+  commandBus: EventBus<{ id: string }>;
   now?: () => number;
   longPollMs?: number;
 }) {
@@ -207,6 +206,22 @@ export function createHarnessSessions(deps: {
     await store.merge(s.id, { status: { ...s.status, messageTs, at: now() } });
   }
 
+  function commandOrTimeout(id: string): { arrived: Promise<void>; cancel: () => void } {
+    let cancel = () => {};
+    const arrived = new Promise<void>((resolve) => {
+      const timer = setTimeout(() => cancel(), longPollMs);
+      const unsubscribe = deps.commandBus.subscribe((e) => (e.id === id ? cancel() : undefined), {
+        onResync: () => cancel(),
+      });
+      cancel = () => {
+        clearTimeout(timer);
+        unsubscribe();
+        resolve();
+      };
+    });
+    return { arrived, cancel };
+  }
+
   return {
     async create(input: CreateHarnessSession): Promise<HarnessSession> {
       const session: HarnessSession = {
@@ -237,12 +252,30 @@ export function createHarnessSessions(deps: {
         added = { ...command, seq: s.commandSeq + 1, at: now() };
         return { ...s, commandSeq: added.seq, commands: [...s.commands, added] };
       });
+      if (added) deps.commandBus.emit({ id });
       return added;
     },
     async sync(
       id: string,
       body: { events: HarnessEvent[]; commandCursor: number; wait: boolean },
     ): Promise<{ ackedSeq: number; commands: HarnessCommand[] } | null> {
+      const before = await store.get(id);
+      if (!before) return null;
+      const quiet =
+        !contiguous(body.events, before.ackedSeq).length &&
+        before.commands.every((c) => c.seq > body.commandCursor) &&
+        before.wakes.every((w) => now() - w.at <= WAKE_REDRIVE_MS);
+      if (quiet) {
+        let current = before;
+        if (body.wait && !before.commands.length && before.enabled) {
+          const waiting = commandOrTimeout(id);
+          current = (await store.get(id)) ?? before;
+          if (current.commands.length) waiting.cancel();
+          else await waiting.arrived;
+          current = (await store.get(id)) ?? current;
+        }
+        return { ackedSeq: current.ackedSeq, commands: current.commands };
+      }
       let fresh: HarnessEvent[] = [];
       let wakesBefore = 0;
       const synced = await store.update(id, (s) => {
@@ -261,13 +294,7 @@ export function createHarnessSessions(deps: {
         await postStatus(synced, synced.wakes.length > wakesBefore).catch(
           reportFailureAs("harness: status", undefined, `harness=${id}`),
         );
-      let current = synced;
-      const waitUntil = now() + longPollMs;
-      while (body.wait && !fresh.length && !current.commands.length && current.enabled && now() < waitUntil) {
-        await sleep(LONG_POLL_STEP_MS);
-        current = (await store.get(id)) ?? current;
-      }
-      return { ackedSeq: current.ackedSeq, commands: current.commands };
+      return { ackedSeq: synced.ackedSeq, commands: synced.commands };
     },
   };
 }

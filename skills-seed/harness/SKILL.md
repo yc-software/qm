@@ -17,10 +17,10 @@ You stay the person's point of contact; Claude Code does the hands-on work on a 
    bash <skill dir>/scripts/install.sh           # puts the bridge and Claude Agent SDK in ~/.qm-harness/bin
    D=~/.qm-harness/<session id>
    node ~/.qm-harness/bin/bridge.mjs init --dir $D --cwd <repo checkout> \
-     --sync-url "$AGENT_API_URL<syncPath>" --token '<token>' --model <model id>
+     --sync-url "$AGENT_API_URL<syncPath>" --token '<token>' --model <model id> --small-model <model id>
    nohup node ~/.qm-harness/bin/bridge.mjs run --dir $D >> $D/bridge.log 2>&1 &
    ```
-   With `$MODEL_GATEWAY_URL` set, `init` points Claude Code at the company's models with `$MODEL_GATEWAY_TOKEN`; pick a model from `GET $MODEL_GATEWAY_URL/v1/models` and pass `--small-model` too. That token expires; refresh it by writing a new one to `$D/model-token` from any later turn. Otherwise the computer's own `ANTHROPIC_API_KEY` is used.
+   Claude Code runs on the company's models through `$MODEL_GATEWAY_URL` and `$MODEL_GATEWAY_TOKEN`, never a personal key; pick `--model` and `--small-model` from `GET $MODEL_GATEWAY_URL/v1/models`. That token expires with your turn, so write a fresh `$MODEL_GATEWAY_TOKEN` to `$D/model-token` on every turn that touches the session.
 3. Send the task as the first command (below). Write it like a brief to a capable colleague: goal, constraints, how to check the work.
 
 ## Commands

@@ -4,6 +4,7 @@ import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createHarnessSessions, type HarnessSession } from "../src/harness/harness-sessions.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
+import { createMemoryEventBus } from "../src/util/event-bus.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
 import { testMap } from "./support/test-database.ts";
 
@@ -13,7 +14,8 @@ function setup() {
   const harness = createHarnessSessions({
     store: testMap<HarnessSession>(["ownerScopeId"]),
     deliveries,
-    longPollMs: 1_500,
+    commandBus: createMemoryEventBus<{ id: string }>("harness commands"),
+    longPollMs: 60_000,
     trigger: {
       deliveries,
       idempotency: createIdempotencyStore(testMap()),
@@ -55,8 +57,10 @@ test("a bridge sync acks its events once, wakes the conversation on a question a
   assert.equal(calls[0]!.conversation.threadRef, "thread-1");
   assert.match(calls[0]!.text, /Reading the test/);
 
-  await harness.sync(s.id, { events, commandCursor: 0, wait: false });
+  const waiting = harness.sync(s.id, { events, commandCursor: 0, wait: true });
+  await new Promise((r) => setTimeout(r, 100));
   await harness.command(s.id, { type: "answer", requestId: "r1", answers: { q: "yes" }, by: "U1" });
+  assert.equal((await waiting)?.commands.length, 1);
   const replay = await harness.sync(s.id, { events: [], commandCursor: 0, wait: true });
   assert.equal(calls.length, 1);
   assert.deepEqual(
