@@ -77,12 +77,36 @@ function numericChoice(text: string) {
     const direct = mergeVerb(verb);
     const exception = (prefix === "except" || prefix === "but") && (previous === "all" || previous === "both");
     const reference: boolean = mentions.length
-      ? listed
+      ? listed || direct
       : direct || exception || !text.slice(0, modified ? tokens[i - 2]?.index : start).trim();
     mentions.push({ token, bare: bare && (!prefixed || !!clockEnd), reference, start, end, clockEnd });
     start = undefined;
   }
   return { mentions, durations, pins };
+}
+
+function commandPrefix(prefix: string, group: boolean, exclusion: boolean) {
+  const parts = choiceWords(prefix)
+    .filter((part) => part.isWordLike)
+    .map((part) => part.segment);
+  if (parts.at(-1) === "pr") parts.pop();
+  if (exclusion && !group) {
+    if (parts.pop() !== "not" || parts.shift() !== "yes") return false;
+    if (parts[0] === "to") parts.shift();
+    if (parts[0] === "that") parts.shift();
+    return !parts.length || (parts.length === 1 && parts[0] === "one");
+  }
+  if (group) {
+    if (!["but", "except"].includes(parts.pop() ?? "")) return false;
+    if (!["both", "all"].includes(parts.pop() ?? "")) return false;
+  }
+  if (parts.at(-1) === "only" || parts.at(-1) === "just") parts.pop();
+  if (!parts.length) return true;
+  if (!mergeVerb(parts.pop())) return false;
+  if (parts.at(-1) === "please") parts.pop();
+  if (parts.at(-1) === "you" && ["can", "could", "would"].includes(parts.at(-2) ?? "")) parts.splice(-2);
+  if (parts.at(-1) === "actually") parts.pop();
+  return !parts.length;
 }
 
 function unboundQualifier(
@@ -217,7 +241,6 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
       };
       const quotes = Object.values(timings).map((q) => q.toLowerCase());
       const expected = new Set<string>();
-      const mixed = candidates.some(({ bare }) => !bare);
       const numbers: typeof candidates = [];
       const positions = candidates.filter((candidate) => {
         const { bare, start, end, matches } = candidate;
@@ -228,7 +251,7 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
             left >= 0 && left + quote.length >= end && quote.trim().length > end - start && quote.trim() !== text.trim()
           );
         });
-        if (candidate.reference && matches.size && !mixed && !scheduled && !candidate.clockEnd) return true;
+        if (candidate.reference && matches.size && !scheduled && !candidate.clockEnd) return true;
         numbers.push(candidate);
         return false;
       });
@@ -255,6 +278,8 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
       const windows: { left: number; right: number }[] = [];
       if (quotes.length) {
         const common = shared ? span(quotes[0]!) : undefined;
+        if (common && positions.length && common.left < positions.at(-1)!.end && common.right > positions[0]!.start)
+          return "timing-binding";
         for (const ref of requested) {
           const quote = timings[ref] ?? immediate[ref];
           const match = common ?? (quote && bound(ref, quote));
@@ -280,18 +305,23 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
         const pin = revisions[ref];
         if (!pin || (!implicitPin && !bound(ref, pin))) return "pin-binding";
       }
+      const uncovered = (start: number, end = text.length) => {
+        const window = windows.find(({ left, right }) => left >= start && right <= end);
+        return window
+          ? text.slice(start, window.left) + " ".repeat(window.right - window.left) + text.slice(window.right, end)
+          : reply.slice(start, end);
+      };
       let qualifier: string | undefined;
       const seen = new Set<string>();
       for (const [i, { matches, end }] of positions.entries()) {
         const ref = matches.values().next().value!;
         seen.add(ref);
-        if (timings[ref]) continue;
         const next = positions[i + 1];
         const following = next?.matches.values().next().value;
         const phrase = immediate[ref];
         const now = phrase && span(phrase, end, next?.start);
         const residual = unboundQualifier(
-          reply.slice(end, next?.start),
+          uncovered(end, next?.start),
           revisions[ref]?.toLowerCase(),
           !!next,
           now ? { left: now.left - end, right: now.right - end } : undefined,
@@ -301,7 +331,7 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
         if (following && roles[following] === "excluded" && connector === "but leave") continue;
         if (following && seen.has(following) && connector === "starting with") continue;
         if (roles[ref] === "excluded" && (connector === "open" || connector === "stays open")) continue;
-        if (revisions[ref] || positions.length !== 1 || requested.size !== 1 || !requested.has(ref))
+        if (timings[ref] || revisions[ref] || positions.length !== 1 || requested.size !== 1 || !requested.has(ref))
           return "unbound-number";
         qualifier = residual;
       }
@@ -313,6 +343,8 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
       } else if (exclusion) {
         if (requested.size !== 1) return "proposal-set";
       } else if (expected.size && !isDeepStrictEqual(positive, requested)) return "target-set";
+      if (positions.length && !commandPrefix(uncovered(0, positions[0]!.start).toLowerCase(), group, exclusion))
+        return "unbound-prefix";
       const restrictions: Restrictions = {};
       for (const ref of requested) {
         const timing = timings[ref] ?? qualifier;

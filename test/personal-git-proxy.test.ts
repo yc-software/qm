@@ -1029,6 +1029,11 @@ test("a repeated immediate direction must occur in each selected PR's own clause
     });
   };
   assert.equal(typeof resolve("Land #7 now, #8 now, #9 tomorrow"), "object");
+  assert.equal(typeof resolve("Land #7 now, 8 now and merge 9 tomorrow"), "object");
+  const shared = Object.fromEntries(refs.map((ref) => [ref, "tomorrow"]));
+  assert.equal(typeof resolve("Land #7, #8 and #9 tomorrow", shared), "object");
+  assert.equal(typeof resolve("Land #7 tomorrow, #8 and #9 next week", shared), "string");
+  assert.equal(typeof resolve("Land #7 next week, #8 and #9 tomorrow", shared), "string");
   assert.equal(typeof resolve("Land #7 now, #8 now and merge PR 9 tomorrow"), "object");
   assert.equal(typeof resolve("Land #7 now, #8 now after lunch and merge PR 9 tomorrow"), "string");
   assert.equal(resolve("Land #7 now, #8, #9 tomorrow"), "timing-binding");
@@ -1397,6 +1402,9 @@ test("every selected reference accounts for exactly its quoted immediate directi
     ["Merge #7 and #8 right now if green", chooseBoth, "right now", [7, 8]],
     ["Merge 8 after lunch", chooseEight, "after lunch", []],
     ["Merge PR 8 after lunch", chooseEight, undefined, []],
+    ["After lunch, merge #8", chooseEight, undefined, []],
+    ["Tomorrow merge 8", chooseEight, undefined, []],
+    ["After lunch, merge #7 and #8 right now", chooseBoth, "right now", []],
     ["Merge 8 not now", chooseEight, "not now", []],
     ["Merge 8 immediately if approved", chooseEight, "immediately", []],
     ["Merge 7 tomorrow, 8 right now", chooseBoth, "right now", []],
