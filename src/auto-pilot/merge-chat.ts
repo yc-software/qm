@@ -36,17 +36,20 @@ export async function chatBefore(
     const page = await sessions.getItems(session.id, { sinceSeq, beforeSeq, limit: CHAT_PAGE, messagesOnly: "chat" });
     const startSeq = page.length === CHAT_PAGE ? page[0]!.seq : sinceSeq;
     let shown = await include(page);
-    const questionRunId = shown.findLast((message) => message.role === "assistant")?.turnId;
-    if (questionRunId) {
-      if (startSeq > 0) {
+    const last = shown.findLastIndex((message) => message.role === "assistant");
+    const questionRunId = shown[last]?.turnId;
+    const boundary = shown.findLastIndex((message, i) => i < last && message.role === "user");
+    if (questionRunId && (boundary >= 0 || !startSeq)) {
+      const firstTurn = shown[boundary + 1]?.turnId;
+      if (firstTurn && startSeq > 0) {
         const earlier = await sessions.getItems(session.id, {
-          turnId: questionRunId,
+          turnId: firstTurn,
           beforeSeq: startSeq,
           messagesOnly: "chat",
         });
         if (earlier.length) shown = await include(earlier);
       }
-      const start = shown.findIndex((message) => message.turnId === questionRunId && message.role === "assistant");
+      const start = shown.findIndex((message) => message.turnId === firstTurn && message.role === "assistant");
       if (start < 0) return { why: "the question disappeared when reading the full turn" } as const;
       const context = shown.slice(start);
       const text = context
@@ -55,9 +58,7 @@ export async function chatBefore(
       return {
         text,
         questionRunId,
-        posts: context
-          .slice(context.findLastIndex((m) => m.role === "user") + 1)
-          .filter((m) => m.turnId === questionRunId),
+        posts: context.slice(context.findLastIndex((m) => m.role === "user") + 1),
         sessionId: session.id,
         reply,
       };

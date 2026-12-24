@@ -5,6 +5,7 @@ import { USER_KINDS, type Item } from "../sessions/items.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { jsonbStringify } from "../util/text.ts";
+import { isCommit } from "../util/git.ts";
 import type { ReviewedTarget } from "./merge-gate.ts";
 import { pullRef, reassessScope } from "./merge-context.ts";
 import { createHash } from "node:crypto";
@@ -23,38 +24,48 @@ export type MergeQuestionStore = ReturnType<typeof createMergeQuestionStore>;
 
 export function createMergeQuestionStore(pg: PgPool) {
   const resolving = new Map<string, Promise<Record<string, unknown>>>();
-  async function matches(tenant: Tenant, question: MergeQuestion, repliedAt: number) {
-    const [row] = await pg.forTenant(tenant).q(
-      `SELECT NOT (json ? 'ambiguous') AND json @> ($3::jsonb - 'sha' - 'from') AS same_pr, json
-       FROM idempotency WHERE tenant_id = $1 AND id = $2`,
-      [tenant.id, question.key, jsonbStringify(question)],
+  async function bindings(
+    tenant: Tenant,
+    visibleAt: ReadonlyMap<string, number>,
+    expected: Pick<MergeQuestion, "threadRef" | "actorId">,
+  ) {
+    if (!visibleAt.size) return [];
+    const rows = await pg.forTenant(tenant).q(
+      `SELECT NOT (json ? 'ambiguous') AND json->>'key' = id AND json @> ($3::jsonb - 'sha' - 'from') AS matched, json
+       FROM idempotency WHERE tenant_id = $1 AND id = ANY($2::text[])`,
+      [tenant.id, [...visibleAt.keys()], jsonbStringify(expected)],
     );
-    if (!row) return null;
-    const recorded = row.json as MergeQuestion & { at: number };
-    if (row.same_pr !== true) {
+    const verified: (MergeQuestion & { at: number })[] = [];
+    for (const row of rows) {
+      if (row.matched !== true) return "the merge question is ambiguous or belongs to a different PR or person";
+      const recorded = row.json as MergeQuestion & { at: number };
+      const { sha, from, owner, repo, number, at, disclosure } = recorded;
+      const repliedAt = visibleAt.get(recorded.key);
       if (
-        question.key.startsWith("chat-pr-question:") &&
-        !("ambiguous" in recorded) &&
-        !recorded.disclosure &&
-        recorded.actorId === question.actorId &&
-        recorded.threadRef === question.threadRef &&
-        pullRef(recorded).toLowerCase() !== pullRef(question).toLowerCase()
+        !isCommit(sha) ||
+        !isCommit(from) ||
+        typeof owner !== "string" ||
+        !owner ||
+        typeof repo !== "string" ||
+        !repo ||
+        !Number.isSafeInteger(number) ||
+        number < 1 ||
+        !Number.isSafeInteger(at) ||
+        repliedAt === undefined ||
+        !(at <= repliedAt && repliedAt <= Date.now()) ||
+        (disclosure !== undefined && typeof disclosure !== "string")
       )
-        return null;
-      return "the merge question is ambiguous or belongs to a different PR or person";
+        return "the question or reply has invalid evidence or timestamps";
+      verified.push(recorded);
     }
-    const { sha, at, disclosure } = recorded;
-    if (
-      typeof sha !== "string" ||
-      typeof recorded.from !== "string" ||
-      !Number.isSafeInteger(at) ||
-      !(at <= repliedAt && repliedAt <= Date.now()) ||
-      (disclosure !== undefined && typeof disclosure !== "string")
-    )
-      return "the question or reply has invalid evidence or timestamps";
-    return recorded;
+    return verified;
+  }
+  async function matches(tenant: Tenant, question: MergeQuestion, repliedAt: number) {
+    const result = await bindings(tenant, new Map([[question.key, repliedAt]]), question);
+    return typeof result === "string" ? result : (result[0] ?? null);
   }
   return {
+    bindings,
     matches,
     async scope(
       tenant: Tenant,

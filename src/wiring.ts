@@ -1,6 +1,6 @@
 import { createMergeQuestionStore } from "./auto-pilot/merge-questions.ts";
 import type { ReviewRecord } from "./auto-pilot/review.ts";
-import { assertReviewFits } from "./auto-pilot/service.ts";
+import { assertReviewFits, type AskReviewer } from "./auto-pilot/service.ts";
 import type { LoadSample } from "./sandbox/load-probe.ts";
 import type { PromptSnapshot } from "./core/orchestrator/prompt-snapshot.ts";
 import { onTenantLoad } from "./tenants/cache.ts";
@@ -1519,19 +1519,21 @@ export function buildApp(
     companyModelId: (id: string) => companyModelId(id, directProviderAvailability),
     resolveFallbackRuntime: () => configStore.getPurposeRuntime("fallback"),
   });
-  const autoPilot = {
-    store: autoPilotReviews,
-    ask: async (system: string, prompt: string, signal?: AbortSignal) => {
-      const route = await modelRoutes.route(modelRoutes.baseModelId());
+  const pilotReviewer =
+    (task: "review" | "policy"): AskReviewer =>
+    async (system, prompt, signal) => {
+      const route =
+        task === "review" ? await modelRoutes.route(modelRoutes.baseModelId()) : await modelRoutes.utility();
+      if (!route) return;
       assertReviewFits(system, prompt, route.model.contextWindow);
-      const answer = await oneShot("auto-pilot-review", route.model, route.keys, system, prompt, {
+      const answer = await oneShot(`auto-pilot-${task}`, route.model, route.keys, system, prompt, {
         ...(route.gateway ? { modelGateway: route.gateway } : {}),
         purpose: "judge",
         ...(signal ? { signal } : {}),
       });
       return answer === undefined ? undefined : { answer, model: route.modelId };
-    },
-  };
+    };
+  const autoPilot = { store: autoPilotReviews, ask: pilotReviewer("review") };
   const baseAgent =
     overrides.agent ??
     createAgent({
@@ -3380,6 +3382,7 @@ export function buildApp(
     autoPilotReviews,
     mergeQuestions: createMergeQuestionStore(pgArtifactMap.pool),
     autoPilotAsk: autoPilot.ask,
+    autoPilotPolicy: pilotReviewer("policy"),
     idempotency,
     modelGatewayTransport: gatewayTransport,
     modelRoutes,

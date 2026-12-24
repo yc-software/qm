@@ -25,11 +25,11 @@ import {
   type ChangesAt,
   type MergeTarget,
   verifiedPullContext,
-  reviewedHead,
   type ReviewedTarget,
 } from "../auto-pilot/merge-gate.ts";
 import { enqueuePull, markReady, type GitHubRequest } from "../auto-pilot/github-merge.ts";
-import { type ConsentCheck, describeMerge } from "../auto-pilot/merge-consent.ts";
+import type { ConsentCheck } from "../auto-pilot/merge-consent.ts";
+import { describeMerge } from "../auto-pilot/merge-intent.ts";
 import type { ReviewStore } from "../auto-pilot/review.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
 
@@ -483,19 +483,20 @@ export async function brokerCredentialCall(opts: {
       return deny(400, "bad_request", "Use an auto-pilot GET with only the merge question and no body.", rec.host);
     const status = await mergeStatus(parsed, body.mergeQuestionFor, github);
     if (status.status !== 200) return status;
-    const target = "openTarget" in status ? status.openTarget : undefined;
-    if (!target)
+    if (!("openTarget" in status) || !status.openTarget)
       return deny(
         403,
         "auto_pilot_merge_held",
         `Expected an open, unqueued PR at the reviewed head: ${status.json.body}`,
         rec.host,
       );
-    const review = await reviewedHead(target, opts.reviews);
-    if (typeof review === "string") return deny(403, "auto_pilot_merge_held", review, rec.host);
+    const verified = await verifiedPullContext(status.openTarget, status.base, github, opts.reviews);
+    if (!verified || typeof verified === "string")
+      return deny(403, "auto_pilot_merge_held", verified ?? "The reviewed PR could not be verified.", rec.host);
     return {
       ...deny(403, "auto_pilot_merge_held", "A personal merge question is required.", rec.host),
-      mergeQuestion: { ...target, from: review.subject.from! },
+      mergeQuestion: verified,
+      mergeContext: verified,
     };
   }
   const verifiedContext = async (target: MergeTarget, base: unknown, mergeUrl?: URL) => {

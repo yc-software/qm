@@ -6,7 +6,8 @@ import { isDeepStrictEqual } from "node:util";
 import type { MergeTarget, ReviewedTarget } from "./merge-gate.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
 import { brokerChatRun, liveBrokerRun } from "./broker-chat-run.ts";
-import type { Run } from "../runs/run-store.ts";
+import type { Run, RunStore } from "../runs/run-store.ts";
+import { delegatedAuthorization } from "../sessions/session-syscalls.ts";
 import type { chatBefore } from "./merge-chat.ts";
 
 export function pullRef(target: Pick<MergeTarget, "owner" | "repo" | "number">) {
@@ -60,11 +61,51 @@ export async function recordMergeContext(
     swallow("auto-pilot: conflicting PR context", key);
 }
 
+type Exchange = Extract<Awaited<ReturnType<typeof chatBefore>>, { posts: unknown }>;
+
+export const questionKey = (id: string) => `chat-pr-question:${id}`;
+
+export async function visibleEvidence(
+  tenant: Tenant,
+  deps: Parameters<typeof brokerChatRun>[0] & {
+    runs: Pick<RunStore, "get" | "requestSources">;
+    questions: MergeQuestionStore;
+  },
+  chat: Exchange,
+  replied: Run,
+) {
+  const party = { actorId: replied.request.actor.id, threadRef: replied.sessionId };
+  const sources = await deps.runs.requestSources(
+    tenant,
+    chat.posts.flatMap((m) => (m.turnId ? [m.turnId] : [])),
+  );
+  const origins = new Map<string, string>();
+  for (const [id, source] of sources) {
+    if (!source.delegatingRunId || source.actorId !== party.actorId) continue;
+    const handback = await deps.runs.get(id);
+    if (handback?.sessionId !== party.threadRef || handback.request.actor.id !== party.actorId) continue;
+    const parent = await delegatedAuthorization(handback.request, deps);
+    if (parent?.chatReplyRunId && !parent.readOnly) origins.set(id, parent.chatReplyRunId);
+  }
+  const posts = chat.posts.flatMap(({ text, turnId, createdAt }) => {
+    if (!turnId || !(createdAt <= replied.createdAt)) return [];
+    const origin = origins.get(turnId);
+    return (origin ? [turnId, origin] : [turnId]).map((id) => ({ id, text, createdAt }));
+  });
+  const proposals = await deps.questions.bindings(
+    tenant,
+    new Map(posts.map((m) => [questionKey(m.id), m.createdAt])),
+    party,
+  );
+  if (typeof proposals === "string") return proposals;
+  return { proposals, posts };
+}
+
 export async function requestEvidence(
   tenant: Tenant,
   questions: MergeQuestionStore,
-  chat: Extract<Awaited<ReturnType<typeof chatBefore>>, { posts: unknown }>,
-  statusRunId: string,
+  chat: Exchange,
+  posts: { id: string; text: string; createdAt: number }[],
   resumeAt: number | undefined,
   replied: Run,
   target: ReviewedTarget,
@@ -76,20 +117,20 @@ export async function requestEvidence(
     (files != null && (!Array.isArray(files) || files.length))
   )
     return "no uninterrupted personal merge request";
-  const post = chat.posts.findLast((m) => citesPull(m.text, target));
-  if (!post || !(post.createdAt <= replied.createdAt)) return "no visible status for this PR";
-  const recorded = await questions.matches(
-    tenant,
-    {
-      ...target,
-      actorId: replied.request.actor.id,
-      threadRef: replied.sessionId,
-      key: contextKey(statusRunId, target),
-    },
-    post.createdAt,
+  const at = new Map(
+    posts.filter((m) => citesPull(m.text, target)).map((m) => [contextKey(m.id, target), m.createdAt]),
   );
-  if (!recorded || typeof recorded === "string")
-    return recorded ?? "no verified status for this person, conversation and PR";
+  if (!at.size) return "no visible status for this PR";
+  const statuses = await questions.bindings(tenant, at, {
+    ...target,
+    actorId: replied.request.actor.id,
+    threadRef: replied.sessionId,
+  });
+  if (typeof statuses === "string") return statuses;
+  const [recorded] = statuses;
+  if (!recorded) return "no verified status for this person, conversation and PR";
+  if (statuses.some((s) => s.sha !== recorded.sha || s.from !== recorded.from))
+    return "conflicting reviewed revisions in the status report";
   const { at: _at, ...binding } = recorded;
   const request = { ...binding, key: `chat-pr-request:${replied.id}:${pullRef(target).toLowerCase()}` };
   if (resumeAt !== undefined) {
@@ -104,8 +145,18 @@ export async function requestEvidence(
 
 function citesPull(text: string, target: MergeTarget) {
   const path = `/${target.owner}/${target.repo}/pull/${target.number}`.toLowerCase();
+  const ref = pullRef(target).toLowerCase();
   let cited = false;
   marked.walkTokens(marked.lexer(text), (token) => {
+    if (token.type === "text") {
+      const plain = token.text.toLowerCase();
+      for (let at = plain.indexOf(ref); at >= 0; at = plain.indexOf(ref, at + ref.length)) {
+        const before = plain[at - 1];
+        const after = plain[at + ref.length];
+        if ((!before?.trim() || "([<".includes(before)) && (!after?.trim() || ".,;:!?)>]".includes(after)))
+          cited = true;
+      }
+    }
     if (token.type !== "link" || !token.text.trim()) return;
     const url = URL.parse(token.href);
     if (url?.origin === "https://github.com" && url.pathname.toLowerCase() === path) cited = true;

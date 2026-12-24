@@ -960,6 +960,7 @@ export interface AppDeps {
   autoPilotReviews?: ReviewStore;
   mergeQuestions?: MergeQuestionStore;
   autoPilotAsk?: AskReviewer;
+  autoPilotPolicy?: AskReviewer;
   isOrgAdmin?: (principalId: string) => Promise<boolean>;
   personas?: PersonaService;
   personaHandover?: PersonaHandover;

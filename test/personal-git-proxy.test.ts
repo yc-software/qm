@@ -122,8 +122,18 @@ test("a trusted worker's reviewed PR read grounds one explicit approval after ha
     reads++;
     return { status: 200, text: async () => JSON.stringify(verified) };
   };
-  const autoPilotAsk = async () => ({ model: "test", answer: JSON.stringify({ consent: true, requests: ["o/r#7"] }) });
-  const auth = { actorId: actor.id, scopeId: scope, personAuthority: true, autoPilot: true, credentials: [github] };
+  const autoPilotPolicy = async () => ({
+    model: "test",
+    answer: JSON.stringify({ consent: true, source: "instruction", requests: ["o/r#7"] }),
+  });
+  const auth = {
+    actorId: actor.id,
+    scopeId: scope,
+    memory: { read: [scope, orgScope()] },
+    personAuthority: true,
+    autoPilot: true,
+    credentials: [github],
+  };
   async function turn(
     threadRef: string,
     text: string,
@@ -151,7 +161,7 @@ test("a trusted worker's reviewed PR read grounds one explicit approval after ha
         res,
         req: {},
         app: built.app,
-        deps: { ...built, brokerFetch, autoPilotAsk },
+        deps: { ...built, brokerFetch, autoPilotPolicy },
       } as unknown as ApiCtx);
       return out;
     };
@@ -599,9 +609,16 @@ test("a split merge question keeps the scope stated before a long tool run", asy
     { kind: "ToolCall", callId: "question", body: { action: "post", text: "Merge it?" } },
     { kind: "ToolResult", callId: "question", body: { ok: true } },
   ]);
+  await sessions.appendMany({ sessionId, turnId: randomUUID() }, [
+    { kind: "UserMessage", text: "Worker finished", hidden: true, body: {} },
+    { kind: "AgentMessage", text: "The last check passed.", body: {} },
+  ]);
   const reply = await sessions.append({ sessionId, turnId: id }, { kind: "UserMessage", text: "yes", body: {} });
   const chat = await chatBefore(sessions, { id, sessionId: thread, turnUserSeq: reply.seq });
-  assert.equal(chat?.text, "QM: Only this revision.\n\nPerson: Understood.\n\nQM: Merge it?");
+  assert.equal(
+    chat?.text,
+    "QM: Only this revision.\n\nPerson: Understood.\n\nQM: Merge it?\n\nQM: The last check passed.",
+  );
 });
 
 test("chat consent follows one PR through reviewed fixes, using the approver's own credential", async () => {
@@ -620,6 +637,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   const claims = {
     actorId,
     scopeId: scopeId("personal", actorId),
+    memory: { read: [scopeId("personal", actorId), orgScope()] },
     personAuthority: true,
     chatReplyRunId: "reply",
     autoPilot: true,
@@ -654,6 +672,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   let questionRun = "question";
   let identified = ["acme/repo#1"];
   let beforeStatus = false;
+  let extraStatus = "";
+  let policyCheck: "freeze" | "revise" | "offline" | undefined;
   let capabilityReply = "";
   let pending = "";
   let controlSignals: object[] = [];
@@ -761,6 +781,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     },
     brokerFetch: upstream,
     runs: {
+      requestSources: async (_tenant: unknown, ids: string[]) =>
+        new Map(ids.map((id) => [id, { actorId, delegatingRunId: id === "handback" ? "root-question" : undefined }])),
       get: async (id: string) => ({
         id,
         sessionId: id.startsWith("delegated") ? "child" : "dm:U1:git",
@@ -791,7 +813,9 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
         },
       }),
     },
-    config: { resolveSharingPostureDurable: async () => "closed" },
+    config: built.config,
+    memory: built.memory,
+    identity: built.identity,
     sessions: {
       get: async (id: string) =>
         id === "s1"
@@ -825,6 +849,9 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           if (withdrawOnRead && --withdrawOnRead === 0) queued = "wait";
           return [original, ...later.filter((item) => item.seq > opts.sinceSeq!)];
         }
+        let lastPost = "Merge it?";
+        if (questionRun === "stack") lastPost = "acme/repo#2 also passed. Should I merge #1?";
+        if (questionRun === "status-only") lastPost = "Also https://github.com/acme/repo/pull/2.";
         return [
           { kind: "UserMessage", seq: 3, text: "fix the flaky test", body: {} },
           { kind: "UserMessage", seq: 4, text: "A delegated task finished.", hidden: true, body: {} },
@@ -846,27 +873,46 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
             seq: 7,
             createdAt: replyTime,
             callId: "c",
-            body: {
-              action: "post",
-              text: questionRun === "status-only" ? "Also https://github.com/acme/repo/pull/2." : "Merge it?",
-            },
+            body: { action: "post", text: lastPost },
           },
           { kind: "AgentMessage", seq: 9, text: "I asked whether to merge.", body: {} },
+          ...(extraStatus
+            ? [{ kind: "AgentMessage", seq: 10, turnId: "update", text: extraStatus, body: {}, createdAt: replyTime }]
+            : []),
         ];
       },
     },
     autoPilotAsk: async (_system: string, prompt: string) => {
       judged.push(prompt);
+      return {
+        answer: JSON.stringify({ routine: !prompt.includes("charge customer"), reason: "would charge customer" }),
+        model: "review",
+      };
+    },
+    autoPilotPolicy: async (_system: string, prompt: string) => {
+      judged.push(prompt);
+      if (prompt.includes("freeze merges")) {
+        if (policyCheck === "offline") return undefined;
+        if (policyCheck === "revise") await built.config.setSoul(claims.scopeId, "Wait for a maintainer");
+        return { answer: JSON.stringify({ consent: policyCheck !== "freeze" }), model: "policy" };
+      }
       if (prompt.includes("resolve the list"))
         return { answer: JSON.stringify({ consent: "maybe", reason: "private sample" }), model: "m" };
       if (prompt.includes("get these green and merged") && !prompt.includes("<pending>")) {
         return {
-          answer: JSON.stringify({ consent: true, requests: ["acme/repo#1", "acme/repo#2", "acme/repo#3"] }),
+          answer: JSON.stringify({
+            consent: true,
+            source: "instruction",
+            requests: ["acme/repo#1", "acme/repo#2", "acme/repo#3"],
+          }),
           model: "m",
         };
       }
-      if (prompt.includes("Direct request.") && !prompt.includes("<revisions>"))
-        return { answer: JSON.stringify({ consent: "ask", reason: "no clear request" }), model: "m" };
+      if (request.text === "Merge 2")
+        return {
+          answer: JSON.stringify({ consent: true, source: "instruction", requests: ["acme/repo#2"] }),
+          model: "m",
+        };
       if (changeTimestamp) replyTime--;
       if (editDuringJudgment) edited = true;
       if (withdrawDuringJudgment && prompt.includes("yes, go ahead")) later = [{ ...steer, turnId: "continuation" }];
@@ -885,18 +931,18 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
         pending = "";
       }
       if (request.text === "ship it after review") superseded = true;
-      if (prompt.includes("<revisions>"))
-        return {
-          answer: JSON.stringify({ routine: !prompt.includes("charge customer"), reason: "would charge customer" }),
-          model: "m",
-        };
       if (prompt.includes("would charge customer"))
         return { answer: JSON.stringify({ consent: "ask", reason: "missing disclosure" }), model: "m" };
       if (prompt.includes("only that revision"))
         return { answer: JSON.stringify({ consent: "ask", reason: "revision changed" }), model: "m" };
       const consent = /<reply>\n(ship it|yes)/.test(prompt) && !prompt.includes("wait");
       return {
-        answer: JSON.stringify({ consent, requests: identified, reason: consent ? "agreed" : "no approval" }),
+        answer: JSON.stringify({
+          consent,
+          source: "answer",
+          requests: identified,
+          reason: consent ? "agreed" : "no approval",
+        }),
         model: "m",
       };
     },
@@ -1077,7 +1123,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   questionRun = "question";
   const count = judged.length;
   assert.equal((await run(updated, continuation, "slack-reply")).status, 200);
-  assert.equal(judged.length, count + 2);
+  assert.equal(judged.length, count + 3);
   assert.doesNotMatch(judged[count]!, /round cents/);
   assert.match(judged.at(-1)!, /-\+round prices.*\+\+round cents/s);
   assert.doesNotMatch(judged.at(-1)!, /shared context 500/);
@@ -1153,22 +1199,22 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   later = [{ ...steer, seq: 11, text: pending, body: { ...steer.body, ts: "first" } }, steer];
   const beforeWithdrawal = judged.length;
   assert.equal((await run()).status, 403);
-  assert.equal(judged.length, beforeWithdrawal + 2);
+  assert.equal(judged.length, beforeWithdrawal + 1);
   assert.match(judged.at(-1)!, /<reply>\nship it\n<\/reply>\n<pending>\n.*actually wait/);
   later = [steer];
   assert.equal((await run()).status, 403);
   later.push({ ...steer, seq: 13, text: pending, body: { ...steer.body, ts: "first" } });
   pending = "";
   assert.equal((await run()).status, 403);
-  assert.equal(judged.length, beforeWithdrawal + 2);
+  assert.equal(judged.length, beforeWithdrawal + 1);
   later = [steer, { ...steer, seq: 13, text: "ship it", body: { speakerId: actorId, ts: "transferred" } }];
   assert.equal((await run()).status, 403);
-  assert.equal(judged.length, beforeWithdrawal + 2);
+  assert.equal(judged.length, beforeWithdrawal + 1);
   for (const ts of ["tied", "z-late"]) {
     const before: number = judged.length;
     later = [steer, { ...steer, seq: 13, text: "ship it", body: { speakerId: actorId, ts } }];
     assert.equal((await run()).status, 403);
-    assert.equal(judged.length, before + 2);
+    assert.equal(judged.length, before + 1);
     assert.match(judged.at(-1)!, /<pending>\n.*ship it.*actually wait/);
   }
   later = [{ ...steer, text: "yes", body: { speakerId: actorId, ts: "synthetic" } }];
@@ -1342,6 +1388,39 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   pending = "wait";
   assert.equal((await run(input)).status, 403);
   assert.equal(writes.length, 9);
+  pending = "";
+  questionRun = "stack";
+  const opening = { ...claims, runId: questionRun };
+  request.text = "Which PRs are green?";
+  const reserve = (url: string) => run({ ...prepare, url }, opening, questionRun);
+  await reserve(input.url);
+  await reserve(second.url);
+  extraStatus = "The last check for acme/repo#2 passed.";
+  request.text = "Merge 2";
+  turn++;
+  const calls = judged.length;
+  assert.equal((await run(input)).status, 403);
+  assert.equal((await run(second)).status, 200);
+  assert.equal(judged.length, calls + 1);
+  assert.equal(writes.at(-1)?.url, second.url);
+  assert.equal((await run(second)).status, 409);
+  request.text = "yes";
+  turn++;
+  identified = ["acme/repo#2"];
+  assert.equal((await run(second)).status, 403);
+  turn++;
+  identified = ["acme/repo#1"];
+  assert.equal((await run(input)).status, 200);
+  assert.equal(writes.at(-1)?.url, input.url);
+  request.text = "Merge 2";
+  turn++;
+  const { memory: _memory, ...noPolicy } = claims;
+  assert.equal((await run(second, noPolicy)).status, 403);
+  for (policyCheck of ["freeze", "offline", "revise"] as const) {
+    await built.config.setSoul(claims.scopeId, "freeze merges");
+    assert.equal((await run(second)).status, 403);
+  }
+  assert.equal(writes.length, 11);
 });
 
 test("tool approval keeps the original chat run on the resumed GitHub broker token", async () => {
