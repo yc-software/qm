@@ -1003,8 +1003,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
           answer === "absent"
             ? undefined
             : {
-                policy: async () => ({ answer: timing, model: "utility" }),
-                review: async (_system: string, prompt: string) => {
+                policy: async (_system: string, prompt: string) => {
                   calls++;
                   classified = JSON.parse(prompt).target;
                   if (answer === "offline")
@@ -1021,7 +1020,8 @@ test("a live personal PR creation arms one bounded watch only for the author's r
                     };
                     await built.signals.send(run.id, { kind: "steer", text: request.text, ts: "hold", request });
                   }
-                  return { answer, model: "test" };
+                  if (answer === "missing") return;
+                  return { answer: `${timing} ${answer}`, model: "utility" };
                 },
               },
         brokerFetch: async () => ({ status, text: async () => text }),
@@ -1080,10 +1080,10 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   await built.crons.delete(manual.id);
   assert.ok(watch.schedule.until! > watch.nextFireAt!);
   assert.ok(watch.schedule.until! <= watch.createdAt + 30 * 60_000);
-  answer = "once";
+  timing = "once";
   assert.equal(await send(), true);
   assert.deepEqual(await built.crons.get(watch.id), watch);
-  answer = "submit";
+  timing = "standard";
   await built.crons.update(watch.id, { enabled: false });
   assert.equal(await send(), true);
   assert.equal((await jobs())[0]?.enabled, false);
@@ -1109,10 +1109,12 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   const otherHead = "d".repeat(40);
   await review(who.id, otherHead);
   assert.equal(await send({ number: 43, head: { sha: otherHead, repo } }), true);
-  answer = "once";
+  answer = "submit";
+  timing = "once";
   assert.equal(await send({ number: 43 }), true);
   assert.deepEqual(await built.crons.get(uncertain.id), uncertain);
   answer = "read";
+  timing = "standard";
   const edited = await built.crons.update(uncertain.id, { action: "Different task" });
   assert.equal(await send({ number: 43 }), true);
   assert.deepEqual(await built.crons.get(uncertain.id), edited);
@@ -1123,14 +1125,13 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   assert.equal(await send({ number: 44 }), true);
   timing = "once";
   await send({ number: 44 });
-  timing = "standard";
   const once = (await jobs()).find((job) => job.watchKey === "github.com/acme/repo#44");
   assert.deepEqual(classified, { owner: "acme", repo: "repo", number: 44, sha });
   assert.equal(once?.watchSubmitSha, sha);
   assert.equal(once?.watchedHeadSha, undefined);
   assert.deepEqual(once!.schedule, { firstFireAt: once!.createdAt + 600_000 });
-  answer = "once";
   assert.equal(await send({ number: 44 }), once!.id);
+  timing = "standard";
   const childRef = `agent:main:subagent:${randomUUID()}`;
   const child = await built.sessions.getOrCreateByThread(childRef, "dm", scope);
   const opened = await built.runs.enqueue({
@@ -1219,13 +1220,14 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   assert.ok(!deferred.ok && !deferred.message.includes(monitored.id) && deferred.message.includes(uncertain.id));
   await built.signals.send(opened.run.id, { kind: "abort", reason: USER_STOP });
   assert.equal(await send({ number: 77 }, delegated), undefined);
-  answer = "offline";
   const warnings = t.mock.method(console, "warn", () => {});
-  assert.equal(await send({ number: 47 }), true);
+  for (answer of ["offline", "missing", "submit private extra"]) assert.equal(await send({ number: 47 }), true);
   const log = JSON.stringify(warnings.mock.calls.map((c) => c.arguments));
   warnings.mock.restore();
   assert.match(log, /classification: Error/);
-  assert.doesNotMatch(log, /private reviewer|private nested/);
+  assert.match(log, /Watch reviewer returned no answer/);
+  assert.match(log, /Invalid watch timing or scope from utility \(29 characters\)/);
+  assert.doesNotMatch(log, /private/);
   assert.equal((await jobs()).length, 4);
   await built.sessions.appendMany(
     { sessionId: session.id, turnId: run.id },
