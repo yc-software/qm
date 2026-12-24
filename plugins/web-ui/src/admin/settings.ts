@@ -389,10 +389,12 @@ const soulWorkbench = (s: SettingsState, saved: string, content: string) =>
       <span id="soul-ver"
         >${s.draft.expectedVersion ? "Saved version " + s.draft.expectedVersion : "No saved revision"}</span
       ><span id="soul-size"
-        >${content.length.toLocaleString() +
-        " characters · about " +
-        Math.ceil(content.length / 4).toLocaleString() +
-        " tokens"}</span
+        >${
+          content.length.toLocaleString() +
+          " characters · about " +
+          Math.ceil(content.length / 4).toLocaleString() +
+          " tokens"
+        }</span
       ><span id="soul-validation">${content.length >= 100000 ? "Maximum length reached" : "Draft valid"}</span>
     </div>
     <div class="soul-diff" id="soul-diff">
