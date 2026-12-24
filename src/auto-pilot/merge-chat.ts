@@ -220,16 +220,16 @@ export async function followUps(
 > {
   const { actor, conversation, text } = replied.request;
   const pages: Item[][] = [];
-  let rowsLeft = HISTORY_ROWS;
+  let rowsLeft = HISTORY_ROWS,
+    pageSize = CHAT_PAGE;
   let lastUserItem: Item | undefined;
   for (let beforeSeq: number | undefined; ;) {
     signal?.throwIfAborted();
-    if (!rowsLeft) return readLimit;
     const page = await sessions.getItems(sessionId, {
       sinceSeq: reply.seq,
       ...(beforeSeq === undefined ? {} : { beforeSeq }),
       messagesOnly: "user",
-      limit: Math.min(CHAT_PAGE, rowsLeft),
+      limit: Math.min(pageSize, rowsLeft),
     });
     rowsLeft -= page.length;
     const first = page[0]?.seq;
@@ -238,7 +238,9 @@ export async function followUps(
     lastUserItem ??= page.at(-1);
     pages.push(page.filter(spoke));
     if (first === reply.seq) break;
-    if (page.length < CHAT_PAGE) return { why: "Missing original message" };
+    if (!rowsLeft) return readLimit;
+    if (page.length < pageSize) return { why: "Missing original message" };
+    pageSize *= 2;
     beforeSeq = first;
   }
   const [original, ...later] = pages.reverse().flat();

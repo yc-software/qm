@@ -123,17 +123,15 @@ async function check(
       if (entries.length !== 1 || !Array.isArray(decisions) || decisions.length !== 1 || decisions[0] !== "merge")
         return { consent: false, reason: "the reply must answer just one pending merge decision" };
     } else if (source !== "instruction") throw new Error("unknown source of merge consent");
-    const grants: Record<string, number | null | "revision" | "condition"> = {};
+    const grants: Record<string, number | null | "revision" | "condition" | "timing"> = {};
     for (const [id, item] of entries) {
       const ref = id.toLowerCase();
       if (!isPullKey(`github.com/${ref}`) || Object.hasOwn(grants, ref) || !item || typeof item !== "object")
         throw new Error("invalid PR grant");
       const { from, until, pin, timing } = item as Record<string, unknown>;
-      if (
-        (from !== null || until !== null) &&
-        (typeof timing !== "string" || !timing.trim() || !reply.includes(timing))
-      ) {
-        grants[ref] = "condition";
+      const timed = from !== null || until !== null;
+      if (timed ? typeof timing !== "string" || !timing.trim() || !reply.includes(timing) : timing != null) {
+        grants[ref] = "timing";
         continue;
       }
       if (pin !== null && (typeof pin !== "string" || !pin)) throw new Error("invalid revision limit");
@@ -183,6 +181,7 @@ function permission(
   const until = grants[ref];
   if (until === "revision") return { ask: refusalReasons.get("revision")! } as const;
   if (until === "condition") return hold(refusalReasons.get("condition")!);
+  if (until === "timing") return hold("the time window does not match the current reply");
   if (until !== null && (typeof until !== "number" || !Number.isSafeInteger(until) || until <= Date.now()))
     return hold("the merge permission has expired or its deadline is invalid");
   return { until } as const;
@@ -194,8 +193,6 @@ interface Evidence {
   fingerprint: string;
   complete: boolean;
   offered: ReadonlySet<string>;
-  earlier: ReadonlySet<string>;
-  referenced: () => Promise<string>;
   choices: ReadonlySet<string>;
   context: (refs: ReadonlySet<string>, expanded?: boolean) => Promise<string>;
   ranges: ReadonlyMap<string, Revisions[string]>;
@@ -234,19 +231,11 @@ export function mergeIntent(
         );
       const result = await scope(async () => {
         let dialogue = await evidence.dialogue();
-        let selected = await read(dialogue, evidence.complete);
-        if (evidence.earlier.size && (selected.more || selected.requests)) {
-          dialogue = await evidence.referenced();
-          selected = await read(dialogue, false);
-        }
+        const first = await read(dialogue, evidence.complete);
         const expanded =
-          !evidence.complete &&
-          (!!selected.more ||
-            !!selected.requests?.some((ref) => !evidence.offered.has(ref) && !evidence.earlier.has(ref)));
-        if (expanded) {
-          dialogue = await evidence.context(new Set(), true);
-          selected = await read(dialogue, true);
-        }
+          !evidence.complete && (!!first.more || !!first.requests?.some((ref) => !evidence.offered.has(ref)));
+        if (expanded) dialogue = await evidence.context(new Set(), true);
+        const selected = expanded ? await read(dialogue, true) : first;
         if ("requests" in selected && selected.requests) {
           const group = selected.requests.length > 1;
           if (evidence.choices.size > 1 || group) {

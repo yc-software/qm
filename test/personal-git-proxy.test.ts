@@ -650,16 +650,17 @@ test("clarifying the list preserves the verified choices but clearing the chat d
 });
 
 test("a clarification read keeps earlier choices retrievable without priming the scope reader", async () => {
-  for (const [text, clarify] of [
-    ["Actually land #7", true],
-    ["Land the first one", "status"],
+  for (const [text, clarify, expected] of [
+    ["Actually land #7", true, [true]],
+    ["Actually land 7", true, [false, true]],
+    ["Land the first one", "status", [false, true]],
   ] as const) {
     const run = await mergeExchange(text, chooseSeven, [7, 8], { clarify });
     assert.equal((await run.merge(8)).status, 403);
     assert.equal((await run.merge(7)).status, 200);
     assert.deepEqual(
       run.prompts.map((p) => p.includes("github.com/o/r/pull/7")),
-      [false, true],
+      expected,
     );
     await run.finish();
   }
@@ -800,8 +801,8 @@ test("a time-bound policy verdict is enforced independently of the scope reader"
       ...chooseSeven,
       grants: { "o/r#7": { from: null, until, pin: null, timing: "within an hour" } },
     });
-    assert.equal((await run.merge(7)).status, until === null ? 200 : 403);
-    assert.equal(run.writes.length, until === null ? 1 : 0);
+    assert.equal((await run.merge(7)).status, 403);
+    assert.equal(run.writes.length, 0);
     await run.finish();
   }
 });

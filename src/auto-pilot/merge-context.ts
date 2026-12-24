@@ -140,7 +140,6 @@ async function visibleEvidence(
   const proposals = rows.filter((row) => !subjects.has(row.key) && openings.get(row.key) === proposalAt);
   const ranges = new Map<string, { base: string; head: string }>();
   for (const [ref, b] of bindings) if (!b.conflict) ranges.set(ref, { base: b.range.from, head: b.range.sha });
-  const named = new Set([...chat.named].filter((ref) => ranges.has(ref)));
   const reportsFor = (refs: ReadonlySet<string>) => {
     const selected = new Set<number>();
     for (const row of rows) {
@@ -155,30 +154,26 @@ async function visibleEvidence(
     }
     return selected;
   };
-  const mentioned = reportsFor(named);
   const numbered = new Set<string>();
   for (const { segment, index, input } of new Intl.Segmenter("en", { granularity: "word" }).segment(
     replied.request.text,
   )) {
     if (input[index - 1] === "#") numbered.add(segment);
   }
+  const offered = new Set<string>();
+  for (const [ref, { range }] of bindings) {
+    if (chat.named.has(ref) || numbered.has(String(range.number))) offered.add(ref);
+  }
+  const referenced = reportsFor(offered);
   const options = new Map(subjects);
   for (const proposal of proposals) options.set(proposal.key, pullRef(proposal).toLowerCase());
-  const offered = new Set(named);
   for (const [key, ref] of options) if (openings.get(key)! >= latest) offered.add(ref);
-  const earlier = new Set<string>();
-  for (const [ref, { range }] of bindings) {
-    if (!offered.has(ref) && numbered.has(String(range.number))) earlier.add(ref);
-  }
-  const referenced = earlier.size ? reportsFor(new Set([...named, ...earlier])) : mentioned;
   return {
     proposals,
     ranges,
     context: (refs: ReadonlySet<string>, expanded = false) =>
       expanded ? chat.focus(0) : chat.focus(latest, reportsFor(refs), referenced),
-    dialogue: () => chat.focus(latest, undefined, mentioned),
-    referenced: () => chat.focus(latest, undefined, referenced),
-    earlier,
+    dialogue: () => chat.focus(latest, undefined, referenced),
     complete: latest === 0,
     offered,
     choices: new Set(options.values()),
