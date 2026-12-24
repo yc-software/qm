@@ -81,7 +81,7 @@ export function visibleMessages(
       emit("user", text, attachmentIds(body.attachments), item.createdAt);
     } else if (hidden) continue;
     else if (item.kind === "ToolCall" && body.action === "post") {
-      if (item.callId) posts.set(item.callId, item);
+      if (item.callId && item.turnId) posts.set(item.callId, item);
     } else if (item.kind === "ToolResult") {
       const callId = item.callId ?? "";
       const post = posts.get(callId);
