@@ -168,26 +168,15 @@ export class NeedsApproval extends Error {
   constructor(
     command: string,
     reason: string,
-    kind: "approval" = "approval",
-    matched?: string,
-    approvalKey?: string,
-    grantModes?: ApprovalGrantModes,
-    grant?: ApprovalGrantOffer,
+    opts: Pick<NeedsApproval, "matched" | "approvalKey" | "grantModes" | "grant" | "completeText"> = {},
   ) {
     super(`command requires approval: ${command}`);
     this.name = "NeedsApproval";
     this.command = command;
     this.approvalReason = reason;
-    this.kind = kind;
-    this.matched = matched;
-    this.approvalKey = approvalKey;
-    this.grantModes = grantModes;
-    this.grant = grant;
+    this.kind = "approval";
+    Object.assign(this, opts);
   }
-}
-
-class CommandNeedsApproval extends NeedsApproval {
-  override completeText = "command" as const;
 }
 
 export class CommandDenied extends Error {
@@ -689,15 +678,12 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       if (source.decision !== "require_approval") return false;
       const rule = source.approvalKey;
       if (!deps.authorizeCommand(command, rule))
-        throw new CommandNeedsApproval(
-          command,
-          source.reason ?? "requires approval",
-          "approval",
-          source.matched,
-          rule,
-          undefined,
-          rule ? { key: rule, covers: `Commands matching ${rule}` } : undefined,
-        );
+        throw new NeedsApproval(command, source.reason ?? "requires approval", {
+          completeText: "command",
+          matched: source.matched,
+          approvalKey: rule,
+          grant: rule ? { key: rule, covers: `Commands matching ${rule}` } : undefined,
+        });
       return true;
     }
     const target = access.commandPolicy
@@ -714,24 +700,43 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     const required = target.decision === "require_approval" ? target : source;
     const grantModes = { session: false, always: false };
     if (!deps.authorizeCommand(command, approvalKey, true))
-      throw new CommandNeedsApproval(
-        command,
-        required.reason ?? "requires sandbox approval",
-        "approval",
-        required.matched,
+      throw new NeedsApproval(command, required.reason ?? "requires sandbox approval", {
+        completeText: "command",
+        matched: required.matched,
         approvalKey,
         grantModes,
-      );
+      });
     return true;
   };
-  const provisionAuthorized = async <T>(command: string, gated: boolean, open: () => Promise<T>): Promise<T> => {
-    try {
-      return await open();
-    } catch (err) {
-      if (gated) deps.restoreCommand?.(command);
-      throw err;
-    }
-  };
+  const acquire = (
+    command: string,
+    requested: readonly CommandCredential[],
+    target: { sandboxId?: string; open?: () => Promise<SandboxHandle>; background: boolean },
+  ) =>
+    tracePhase(
+      "exec.acquire",
+      async () => {
+        if (target.sandboxId !== undefined && !target.open) {
+          if (!deps.sandboxResources || !deps.provisionResource) throw new Error("sandbox inventory unavailable");
+          const access = await accessSandbox(target.sandboxId);
+          const named = await deps.provisionResource(access, (current) => {
+            refuseForeignCredentials(current, requested);
+            authorizeExecution(command, current);
+          });
+          return { handle: named, script: command };
+        }
+        const gated = authorizeExecution(command);
+        try {
+          if (target.open) return { handle: await target.open(), script: command };
+          const scoped = await deps.provision();
+          return { handle: scoped, script: inWorkdir(scoped, command) };
+        } catch (err) {
+          if (gated) deps.restoreCommand?.(command);
+          throw err;
+        }
+      },
+      { attributes: ({ handle }) => execAttributes(handle, target.background) },
+    );
 
   const runId = deps.runId;
 
@@ -964,30 +969,11 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         throw new Error('scratch execution is not available on this computer — run without scope:"scratch"');
       }
       const scratchReroute = Boolean(scratchOnly) && !scratch;
-      const executionPolicy = deps.commandPolicy;
-      const { handle, script } = await tracePhase(
-        "exec.acquire",
-        async () => {
-          if (execOpts?.sandboxId !== undefined && !scratchOnly) {
-            if (!deps.sandboxResources || !deps.provisionResource) throw new Error("sandbox inventory unavailable");
-            const access = await accessSandbox(execOpts.sandboxId);
-            const named = await deps.provisionResource(access, (current) => {
-              refuseForeignCredentials(current, requested);
-              authorizeExecution(command, current, executionPolicy());
-            });
-            return { handle: named, script: command };
-          }
-          const gated = authorizeExecution(command, undefined, executionPolicy());
-          if (scratch || scratchOnly)
-            return {
-              handle: await provisionAuthorized(command, gated, () => deps.provisionScratch!()),
-              script: command,
-            };
-          const scoped = await provisionAuthorized(command, gated, () => deps.provision());
-          return { handle: scoped, script: inWorkdir(scoped, command) };
-        },
-        { attributes: ({ handle }) => execAttributes(handle, false) },
-      );
+      const { handle, script } = await acquire(command, requested, {
+        sandboxId: execOpts?.sandboxId,
+        open: scratch || scratchOnly ? () => deps.provisionScratch!() : undefined,
+        background: false,
+      });
       const resolvedMs = execOpts?.timeoutSeconds != null ? execOpts.timeoutSeconds * 1000 : deps.execTimeoutMs;
       const timeoutMs =
         resolvedMs != null && deps.execTimeoutCeilingMs != null
@@ -1439,32 +1425,11 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       const scratchOnly = scratchOnlyHandles(requested);
       if (scratchOnly && !deps.provisionJobComputer)
         throw new Error(`background jobs here cannot use ${scratchOnly}; run the command in the foreground`);
-      const policy = deps.commandPolicy;
-      const { handle, script } = await tracePhase(
-        "exec.acquire",
-        async () => {
-          if (scratchOnly) {
-            const gated = authorizeExecution(command, undefined, policy());
-            return {
-              handle: await provisionAuthorized(command, gated, () => deps.provisionJobComputer!()),
-              script: command,
-            };
-          }
-          if (opts?.sandboxId !== undefined) {
-            if (!deps.sandboxResources || !deps.provisionResource) throw new Error("sandbox inventory unavailable");
-            const access = await accessSandbox(opts.sandboxId);
-            const named = await deps.provisionResource(access, (current) => {
-              refuseForeignCredentials(current, requested);
-              authorizeExecution(command, current, policy());
-            });
-            return { handle: named, script: command };
-          }
-          const gated = authorizeExecution(command, undefined, policy());
-          const scoped = await provisionAuthorized(command, gated, () => deps.provision());
-          return { handle: scoped, script: inWorkdir(scoped, command) };
-        },
-        { attributes: ({ handle }) => execAttributes(handle, true) },
-      );
+      const { handle, script } = await acquire(command, requested, {
+        sandboxId: opts.sandboxId,
+        open: scratchOnly ? () => deps.provisionJobComputer!() : undefined,
+        background: true,
+      });
       const staged = requested.length ? await stageCredentials(requested, handle, "background") : undefined;
       const release = async () => {
         await staged?.fileExecution?.finish();
@@ -1646,7 +1611,7 @@ async function collectTree(
   handle: SandboxHandle,
   dir?: string,
 ): Promise<Array<{ path: string; data: Uint8Array }>> {
-  const base = trimTrailingSlashes((dir ?? "").replace(/^\.?\/+/, ""));
+  const base = relativeDir(dir);
   if (supportsAgentComputerExport(sandbox)) {
     try {
       const entries = await sandbox.exportFiles(handle, {
@@ -1661,26 +1626,25 @@ async function collectTree(
       console.warn(`[publish] ${e.message}; falling back to per-file reads`);
     }
   }
-  const out: Array<{ path: string; data: Uint8Array }> = [];
-  for (const path of await sandbox.listDir(handle, base || ".")) {
-    if (carriesGitMetadata(path)) continue;
-    const data = await sandbox.readFileBytes(handle, path);
-    if (data === null) throw new Error(`publish: could not read ${path} from the app tree`);
-    out.push({ path, data });
-  }
-  return out;
+  const paths = (await sandbox.listDir(handle, base || ".")).filter((path) => !carriesGitMetadata(path));
+  return Promise.all(
+    paths.map(async (path) => {
+      const data = await sandbox.readFileBytes(handle, path);
+      if (data === null) throw new Error(`publish: could not read ${path} from the app tree`);
+      return { path, data };
+    }),
+  );
 }
 
+const relativeDir = (path = "") => trimTrailingSlashes(path.replace(/^\.?\/+/, ""));
+
 function isUnderAnyDir(path: string, dirs: readonly string[]): boolean {
-  const p = trimTrailingSlashes(path.replace(/^\.?\/+/, ""));
-  return dirs.some((raw) => {
-    const dir = trimTrailingSlashes(raw.replace(/^\.?\/+/, ""));
-    return dir !== "" && (p === dir || p.startsWith(`${dir}/`));
-  });
+  const p = relativeDir(path);
+  return dirs.map(relativeDir).some((dir) => dir !== "" && (p === dir || p.startsWith(`${dir}/`)));
 }
 
 function filesUnder(snapshot: Array<{ path: string; data: Uint8Array }>, dir?: string): DeployFile[] {
-  const d = trimTrailingSlashes((dir ?? "").replace(/^\.?\/+/, ""));
+  const d = relativeDir(dir);
   if (!d || d === ".") return snapshot.map((f) => ({ path: f.path, data: f.data }));
   const prefix = `${d}/`;
   return snapshot

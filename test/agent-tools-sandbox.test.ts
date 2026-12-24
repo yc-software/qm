@@ -110,7 +110,7 @@ test("sandbox management preserves approval handling", async () => {
     current: {
       ...fakeToolContext(),
       async restartComputer() {
-        throw new NeedsApproval("restart", "restart requested", "approval");
+        throw new NeedsApproval("restart", "restart requested");
       },
     },
     pendingApprovals: [],
@@ -451,9 +451,9 @@ test("execute and process approvals preserve intent and action identity", async 
     const entries: Array<Record<string, unknown>> = [];
     const tc = fakeToolContext();
     tc.execute = tc.backgroundStart = async () => {
-      throw new NeedsApproval("danger", "Review this", "approval", undefined, "sandbox:synthetic", {
-        session: false,
-        always: false,
+      throw new NeedsApproval("danger", "Review this", {
+        approvalKey: "sandbox:synthetic",
+        grantModes: { session: false, always: false },
       });
     };
     const ref: ToolContextRef = {
