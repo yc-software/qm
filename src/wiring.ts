@@ -1208,6 +1208,7 @@ export function buildApp(
       installFiles: () => deploymentLayer.installFiles,
       blobStaging: { blobTransfer, ...controlPlaneOpts(config) },
       creatorOf: (scope) => sandboxResources.creatorOf(scope),
+      createdBy: (scope) => sandboxResources.createdBy(scope),
       onError: sandboxOnError,
     }),
   );
