@@ -37,8 +37,8 @@ const interpretation = readFileSync(new URL("./merge-consent.md", import.meta.ur
 const INTENT = `${interpretation}
 Resolve scope, not permission. Include conditional directives. Different PRs may have different conditions. At ${reassessAfterHours} hours or more, reassess whether the merge would still be expected. Age alone is not a veto.
 Return only one JSON object:
-- {"intent":"merge","requests":["owner/repo#123"]} for a single directive or agreement to one clear merge proposal.
-- {"intent":"merge_group","action":"…","selection":"…","requests":["owner/repo#123","owner/repo#124"]} for several changes. Copy two short, non-overlapping quotes from <reply> itself: the action and the words that select the group or name its members. They may be in either order. If the only plural wording is in the report, the group is not authorized.
+- {"intent":"merge","requests":["owner/repo#123"]} for a directive or agreement to one clear proposal. List every PR the person directed QM to merge.
+- For multiple PRs also copy two short non-overlapping quotes from <reply>: the action and the words selecting the group or naming its members, in either order. Format: {"intent":"merge","action":"…","selection":"…","requests":["owner/repo#123","owner/repo#124"]}. If the only plural wording is in the report, the group is not authorized.
 - {"intent":"earlier"} to retrieve earlier reports when needed to identify a comparison, alternative, description, ordinal or proposal. If full history is already present, resolve the request or return unclear.
 - {"intent":"unclear"} for ambiguous scope or a request for information or work that needs separate merge permission.
 - {"intent":"decline"} for refusal, withdrawal or a direction not to merge.`;
@@ -123,7 +123,7 @@ async function check(
       if (intent === "earlier") return { consent: "ask", more: true } as const;
       if (intent === "unclear") return { consent: "ask" } as const;
       if (intent === "decline") return { consent: false, reason: "the person did not authorize this merge" } as const;
-      if (intent !== "merge" && intent !== "merge_group") throw new Error("invalid merge intent");
+      if (intent !== "merge") throw new Error("invalid merge intent");
     } else {
       if (consent !== true && consent !== false && consent !== "ask") throw new Error("invalid consent verdict");
       if (stage === "followUp" || stage === "group") return { consent } as const;
@@ -134,14 +134,12 @@ async function check(
       const targets = requestedPulls(requests);
       if (!targets?.size || ![...targets].every((target) => isPullKey(`github.com/${target}`)))
         throw new Error("missing or invalid requested PR set");
-      if (intent === "merge_group" && !groundedGroup(reply, parsed.action, parsed.selection))
+      if (targets.size > 1 && !groundedGroup(reply, parsed.action, parsed.selection))
         return { consent: "ask", reason: "the reply does not identify a group to merge" };
-      if (intent !== "merge_group" && targets.size !== 1)
-        return { consent: "ask", reason: "the request does not identify one verified PR" };
       return {
         consent: true,
         requests: [...targets],
-        ...(intent === "merge_group" ? { selection: String(parsed.selection) } : {}),
+        ...(targets.size > 1 ? { selection: String(parsed.selection) } : {}),
       } as const;
     }
     if (!parsed.grants || typeof parsed.grants !== "object" || Array.isArray(parsed.grants))
@@ -235,13 +233,14 @@ export function mergeIntent(
   const reply = replied.request.text;
   const scope = (resolve: () => Promise<Record<string, unknown>>, limits?: string) =>
     questions.scope(tenant, replied, questionRunId, evidence.transcript, reply, age, resolve, limits);
-  const judge = (stage: keyof typeof prompts, prompt: string, reviewed?: Revisions) => {
-    if (countTokensUntilOverBudget(prompt, evidence.budget) > evidence.budget)
-      throw new MergeDecisionError("the selected evidence exceeds the policy model's history budget");
-    return check(ask, stage, prompt, reply, reviewed);
-  };
+  const judge = (stage: keyof typeof prompts, prompt: string, reviewed?: Revisions) =>
+    check(ask, stage, prompt, reply, reviewed);
   const original = `<reply>\n${untrustedText(reply)}\n</reply>`;
-  const exchange = (text: string) => `<chat_before>\n${untrustedText(text)}\n</chat_before>\n${original}`;
+  const exchange = (text: string) => {
+    if (countTokensUntilOverBudget(text, evidence.budget) > evidence.budget)
+      throw new MergeDecisionError("the selected evidence exceeds the policy model's history budget");
+    return `<chat_before>\n${untrustedText(text)}\n</chat_before>\n${original}`;
+  };
   return {
     async resolve(): Promise<
       { hold: string } | { ask: string } | { requested: ReadonlySet<string>; expanded: boolean }

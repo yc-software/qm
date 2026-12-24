@@ -97,7 +97,10 @@ export async function chatBefore(
     messages.map((m) => `${m.role === "assistant" ? "QM" : "Person"}: ${m.text}`).join("\n\n");
   const focus = (latest: number, reports?: ReadonlySet<number>) =>
     format(dialogue.filter((m) => m.opening >= latest || (reports && (m.role === "user" || reports.has(m.opening)))));
+  const words = new Intl.Segmenter(undefined, { granularity: "word" }).segment(reply.text ?? "");
+  const references = new Set([...words].filter((word) => word.isWordLike).map((word) => word.segment));
   return {
+    references,
     text: format(dialogue),
     budget,
     focus,

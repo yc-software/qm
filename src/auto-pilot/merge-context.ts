@@ -152,11 +152,15 @@ async function visibleEvidence(
     }
     return chat.focus(latest, selected);
   };
+  const cited = new Set<number>();
+  for (const { range, opening } of bindings.values()) {
+    if (opening < latest && chat.references.has(String(range.number))) cited.add(opening);
+  }
   return {
     proposals,
     ranges,
     context,
-    dialogue: chat.focus(latest),
+    dialogue: chat.focus(latest, cited.size ? cited : undefined),
     budget: chat.budget,
     transcript: chat.text,
     questionRunId: chat.questionRunId,

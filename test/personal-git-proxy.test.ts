@@ -588,7 +588,7 @@ async function mergeExchange(
 const chooseEight = { ...chooseSeven, requests: ["o/r#8"] };
 const chooseBoth = {
   ...chooseSeven,
-  intent: "merge_group",
+  intent: "merge",
   action: "merge",
   selection: "both",
   requests: ["o/r#7", "o/r#8"],
@@ -621,6 +621,7 @@ test("a link in a clarification cannot replace the earlier verified list", async
   });
   assert.equal((await run.merge(8)).status, 403);
   assert.equal((await run.merge(7)).status, 200);
+  assert.ok(run.prompts[0]?.includes("github.com/o/r/pull/7"));
   await run.finish();
 });
 
@@ -1718,7 +1719,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
         if (prompt.includes("get these green and merged") && !prompt.includes("<pending>")) {
           return {
             answer: JSON.stringify({
-              intent: "merge_group",
+              intent: "merge",
               action: "merged",
               selection: "these",
               grants: unrestricted(["acme/repo#1", "acme/repo#2", "acme/repo#3"]),
