@@ -110,6 +110,7 @@ export interface SandboxResources {
   imageFor(backingScopeId: string): Promise<string | undefined>;
   ownerOf(backingScopeId: string): Promise<ScopeId>;
   creatorOf(backingScopeId: string): Promise<string | undefined>;
+  createdBy(backingScopeId: string): Promise<string | undefined>;
   retire(actorId: string, id: string): Promise<void>;
   notePersonUse(id: string): Promise<SandboxResource>;
   use<T>(id: string, action: () => Promise<T>, lock?: "shared" | "exclusive"): Promise<T>;
@@ -347,6 +348,9 @@ export function createSandboxResources(opts: {
     async creatorOf(backingScopeId) {
       const record = await backedBy(backingScopeId);
       return record?.actsAsCreator ? record.createdBy : undefined;
+    },
+    async createdBy(backingScopeId) {
+      return (await backedBy(backingScopeId))?.createdBy;
     },
     forTurn: (turn) =>
       createSandboxResources({

@@ -30,7 +30,9 @@ interface SandboxProviderContext {
   installFiles(): readonly LayerInstallFile[];
   blobStaging: BlobStagingOptions;
   creatorOf(backingScopeId: string): Promise<string | undefined>;
+  createdBy(backingScopeId: string): Promise<string | undefined>;
   creatorHeaders(backingScopeId: string): Promise<Record<string, string>>;
+  createdByHeaders(backingScopeId: string): Promise<Record<string, string>>;
   onError(e: { category: string; code: string; message: string; scopeLabel?: string }, error?: unknown): void;
 }
 ```
@@ -41,17 +43,19 @@ interface SandboxProviderContext {
 
 `ctx` carries what core hands its built-in providers:
 
-| Field               | Meaning                                                                                                                                                                                                                     |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `env`               | Core's environment. A provider reads its own settings from it and returns `undefined` without them.                                                                                                                         |
-| `defaultTimeoutSec` | The deployment's default command timeout.                                                                                                                                                                                   |
-| `credentialPaths`   | The home paths that hold logins (`.aws`, `.netrc`, `.config/gh` and those the deployment's tools declare). Passed to `createExecSandboxBase`, they are what `execute` with `credentials` fills.                             |
-| `advertisedTools`   | Names of the deployment's sandbox tools, for `profile.spec.tools`.                                                                                                                                                          |
-| `installFiles`      | The deployment's sandbox tool files, for `createLayerToolInstaller`.                                                                                                                                                        |
-| `blobStaging`       | Options for `createBackendBlobStaging`, which moves large files between core and the computer.                                                                                                                              |
-| `creatorOf`         | The person a computer that [acts as its creator](#computers-that-act-as-their-creator) acts as, from its sandbox record. `undefined` for any other computer, which several people may use.                                  |
-| `creatorHeaders`    | The `x-qm-actor` and `x-qm-actor-aliases` headers that name that person to another service, as [memory providers](./memory-providers.md) receive them. It throws for any other computer, and for a person QM cannot attest. |
-| `onError`           | Core's error log.                                                                                                                                                                                                           |
+| Field               | Meaning                                                                                                                                                                                                                                            |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `env`               | Core's environment. A provider reads its own settings from it and returns `undefined` without them.                                                                                                                                                |
+| `defaultTimeoutSec` | The deployment's default command timeout.                                                                                                                                                                                                          |
+| `credentialPaths`   | The home paths that hold logins (`.aws`, `.netrc`, `.config/gh` and those the deployment's tools declare). Passed to `createExecSandboxBase`, they are what `execute` with `credentials` fills.                                                    |
+| `advertisedTools`   | Names of the deployment's sandbox tools, for `profile.spec.tools`.                                                                                                                                                                                 |
+| `installFiles`      | The deployment's sandbox tool files, for `createLayerToolInstaller`.                                                                                                                                                                               |
+| `blobStaging`       | Options for `createBackendBlobStaging`, which moves large files between core and the computer.                                                                                                                                                     |
+| `creatorOf`         | The person a computer that [acts as its creator](#computers-that-act-as-their-creator) acts as, from its sandbox record. `undefined` for any other computer, which several people may use.                                                         |
+| `createdBy`         | The person who created a computer, from its sandbox record, for any computer. It is a record of who asked, for a provider's own logs and its service's audit trail; it is not attested and grants nothing.                                         |
+| `creatorHeaders`    | The `x-qm-actor` and `x-qm-actor-aliases` headers that name that person to another service, as [memory providers](./memory-providers.md) receive them. It throws for any other computer, and for a person QM cannot attest.                        |
+| `createdByHeaders`  | The same headers for the person who created any computer, from `createdBy`. They name who asked, for the provider's service to log; the computer does not act as that person. It throws for an unknown computer and for a person QM cannot attest. |
+| `onError`           | Core's error log.                                                                                                                                                                                                                                  |
 
 ## What a provider imports
 
