@@ -63,7 +63,8 @@ function numericChoice(text: string) {
         clockEnd = marker.index + marker.segment.length;
     }
     consumed = clockEnd ?? end;
-    mentions.push({ token, bare, start, end, clockEnd });
+    const prefixed = tokens[i - 2]?.segment === "pr" && !tokens[i - 1]?.segment.trim();
+    mentions.push({ token, bare: bare && (!prefixed || !!clockEnd), start, end, clockEnd });
     start = undefined;
   }
   return { mentions, durations, pins };
