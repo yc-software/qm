@@ -32,7 +32,11 @@ function numericChoice(text: string) {
       durations.push(text.slice(start, unit.index + unit.segment.length));
       continue;
     }
-    mentions.push({ token, bare, start });
+    const clockEnd =
+      bare && !tokens[i + 1]?.segment.trim() && unit && ["am", "pm", "a.m", "p.m"].includes(unit.segment)
+        ? unit.index + unit.segment.length
+        : undefined;
+    mentions.push({ token, bare, start, end, clockEnd });
     start = undefined;
   }
   return { mentions, durations, pins };
@@ -106,7 +110,7 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
   const text = reply.toLowerCase();
   const { mentions, durations, pins } = numericChoice(text);
   let compare = false;
-  const candidates = mentions.map(({ token, bare, start }) => {
+  const candidates = mentions.map(({ token, bare, start, end, clockEnd }) => {
     const matches = aliases.get(token) ?? new Set(isPullKey(`github.com/${token}`) ? [token] : []);
     for (const ref of matches) {
       if (bare) compare ||= !offered.has(ref) || matches.size > 1;
@@ -115,7 +119,7 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
         offered.add(ref);
       }
     }
-    return { bare, start, end: start + token.length, matches };
+    return { bare, start, end, clockEnd, matches };
   });
   return {
     offered,
@@ -147,7 +151,7 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
             left >= 0 && left + quote.length >= end && quote.trim().length > end - start && quote.trim() !== text.trim()
           );
         });
-        if (matches.size && !scheduled) return true;
+        if (matches.size && !scheduled && !candidate.clockEnd) return true;
         numbers.push(candidate);
         return false;
       });
@@ -177,7 +181,11 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
           if (timings[ref]) windows.push(match);
         }
       }
-      if (numbers.some(({ start, end }) => !windows.some(({ left, right }) => left <= start && end <= right)))
+      if (
+        numbers.some(
+          ({ start, end, clockEnd }) => !windows.some(({ left, right }) => left <= start && (clockEnd ?? end) <= right),
+        )
+      )
         return "unaccounted-number";
       if (requested.size > 1 && durations.some((d) => !quotes.some((q) => q.includes(d)))) return "missing-duration";
       if (Object.keys(roles).some((ref) => !expected.has(ref) && !requested.has(ref))) return "unknown-role";

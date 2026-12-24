@@ -1163,6 +1163,19 @@ test("excluding another choice can only confirm the sole current proposal", asyn
   }
 });
 
+test("an unreported clock matching another PR cannot release the scheduled PR", async () => {
+  const decision = {
+    ...chooseBoth,
+    roles: { "o/r#7": "selected", "o/r#8": "selected" },
+    immediate: { "o/r#8": "now" },
+  };
+  const run = await mergeExchange("Land #7 at 8 pm, #8 now", decision);
+  const result = await run.merge(7);
+  await run.finish();
+  assert.equal(result.status, 403);
+  assert.deepEqual(run.writes, []);
+});
+
 test("a corroborated clock time does not select a second PR", async () => {
   const timing = "at 8 pm";
   const decision = { ...chooseSeven, timings: { "o/r#7": timing } };
