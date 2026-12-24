@@ -329,24 +329,8 @@ export async function getAdminSession(ctx: ApiCtx): Promise<void> {
     url.searchParams.get("view") === "transcript"
       ? undefined
       : await deliveryProvenanceSidecars(deps, recipientDeliveries, scope);
-  const recipientDeliveryEvents = recipientDeliveries.map((d) => {
-    const provenance = sidecars?.get(d.id);
-    return {
-      type: "principal_delivery",
-      deliveryId: d.id,
-      text: d.text,
-      attachments: d.attachments ?? [],
-      destination: d.destination,
-      createdAt: d.deliveredAt ?? d.createdAt,
-      idempotencyKey: d.idempotencyKey,
-      provenance: d.provenance ?? null,
-      origin: deliveryOrigin(d, scope, cronLookup),
-      ...(provenance?.sourceSession ? { sourceSession: provenance.sourceSession } : {}),
-      ...(provenance?.llmRequests ? { llmRequests: provenance.llmRequests } : {}),
-    };
-  });
-  const sourceDeliveryEvents = sourceDeliveries.map((d) => ({
-    type: "outbound_delivery",
+  const deliveryEvent = (type: string, d: Delivery) => ({
+    type,
     deliveryId: d.id,
     text: d.text,
     attachments: d.attachments ?? [],
@@ -355,6 +339,17 @@ export async function getAdminSession(ctx: ApiCtx): Promise<void> {
     idempotencyKey: d.idempotencyKey,
     provenance: d.provenance ?? null,
     origin: deliveryOrigin(d, scope, cronLookup),
+  });
+  const recipientDeliveryEvents = recipientDeliveries.map((d) => {
+    const provenance = sidecars?.get(d.id);
+    return {
+      ...deliveryEvent("principal_delivery", d),
+      ...(provenance?.sourceSession ? { sourceSession: provenance.sourceSession } : {}),
+      ...(provenance?.llmRequests ? { llmRequests: provenance.llmRequests } : {}),
+    };
+  });
+  const sourceDeliveryEvents = sourceDeliveries.map((d) => ({
+    ...deliveryEvent("outbound_delivery", d),
     ...(d.recipientThreadRef ? { recipientThreadRef: d.recipientThreadRef } : {}),
     ...(d.deliveredAt !== null ? { deliveredAt: d.deliveredAt } : {}),
     ...(d.expiredAt !== undefined ? { expiredAt: d.expiredAt } : {}),
