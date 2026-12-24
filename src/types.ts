@@ -1,3 +1,4 @@
+import type { ModelBilling } from "./model/model-route.ts";
 import type { MessageSource, SurfaceClient } from "../plugins/chassis/src/client-surface.ts";
 import type { ResolvedSecurityPolicy } from "./security/security-posture.ts";
 import type { SharingPosture } from "./resolution/sharing-posture.ts";
@@ -686,6 +687,8 @@ export interface TurnRuntime {
   label?: string;
   change?: { rule: string } | { agent: "task" | "scope" };
   settingModelId?: string;
+  source?: string;
+  billing?: ModelBilling;
 }
 
 export type StopScope = "run" | "session" | "tree" | "ancestor";

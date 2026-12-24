@@ -351,7 +351,9 @@ export function modelGatewayFromEnv(env: NodeJS.ProcessEnv): ModelGatewayTranspo
     if (models[source]) throw new Error(`duplicate MODEL_GATEWAY_MODELS source: ${source}`);
     models[source] = target;
   }
+  const name = env.MODEL_GATEWAY_NAME?.trim();
   return {
+    ...(name ? { name } : {}),
     url: parseProviderBaseUrl("MODEL_GATEWAY_URL", env.MODEL_GATEWAY_URL!),
     apiKey: env.MODEL_GATEWAY_API_KEY!,
     apiKeyHeader,

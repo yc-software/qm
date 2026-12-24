@@ -1599,6 +1599,7 @@ export function buildApp(
       return routed.choice;
     },
     resolveSessionRuntime,
+    (route) => modelRoutes.session(route),
   );
 
   if (config.securityScreen === "off" || config.securityScreenClassifier !== "model") {
@@ -2160,6 +2161,7 @@ export function buildApp(
     modelCredentialFetch: overrides.modelCredentialFetch,
     refreshModels,
     userModelCredentials,
+    modelRoutes,
   };
   const personalAuthorization = async () => {
     const { actorId, personalKeys } = currentModelRequestContext();

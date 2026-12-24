@@ -260,7 +260,7 @@ test("a person with a ChatGPT login falls back to an OpenAI model through that l
         (e: unknown) => e,
       );
       assert.ok(error instanceof ProviderTurnError);
-      assert.match(error.message, /the fallback codex\/gpt-6-astra \(billed to the person's own account\)/);
+      assert.match(error.message, /the fallback codex\/gpt-6-astra \(billed to: Personal ChatGPT subscription\)/);
       assert.deepEqual(calls[0], { host: "api.anthropic.com", model: "claude-sonnet-5" });
       assert.ok(calls.slice(1).length > 0);
       assert.ok(calls.slice(1).every((call) => call.host === "chatgpt.com"));
@@ -288,8 +288,8 @@ test("a summary that fails everywhere names each route it tried and why", async 
       assert.ok(error instanceof ProviderTurnError);
       assert.equal(error.code, "model_budget");
       assert.equal(error.ownKeyFailure?.code, "auth");
-      assert.match(error.message, /shared model gateway.*Budget has been exceeded/s);
-      assert.match(error.message, /fallback .*organization's own provider key or subscription\).*key revoked/s);
+      assert.match(error.message, /Shared gateway.*Budget has been exceeded/s);
+      assert.match(error.message, /fallback .*Company Anthropic key\).*key revoked/s);
     },
   );
 });
@@ -330,7 +330,7 @@ test("a fallback that fails keeps the original refusal and says what happened to
       );
       assert.ok(error instanceof ProviderTurnError);
       assert.equal(error.code, "refusal");
-      assert.match(error.message, /fallback .*shared model gateway.*Budget has been exceeded/s);
+      assert.match(error.message, /fallback .*Shared gateway.*Budget has been exceeded/s);
       assert.deepEqual(
         calls.map((call) => call.host),
         ["api.anthropic.com", "gateway.example"],
@@ -399,6 +399,9 @@ test("the runtime listing says which account each model bills", async () => {
   const personal = await runtimeConfigBody({ deps }, orgScope(), async () => null);
   assert.equal(personal.modelCatalog["claude-sonnet-5"]?.billing, "personal_account");
   assert.equal(personal.modelCatalog["gpt-6-astra"]?.billing, "personal_account");
+  const modelRoutes = { companyPayers: () => Promise.reject(new Error("key unreadable")) };
+  const unnamed = await runtimeConfigBody({ deps: { ...deps, modelRoutes } }, orgScope());
+  assert.deepEqual(unnamed.modelCatalog, listed.modelCatalog);
 });
 
 test("the runtime listing bills an OpenAI model to company ChatGPT access even when a gateway also serves it", async () => {

@@ -9,6 +9,7 @@ export type ModelMetadata = Pick<
   buttonLabel: string;
   fastMode: boolean;
   effortLevels?: string[];
+  source?: string;
 };
 
 export function getBaseModel(id: string, metadata?: ModelMetadata): Model<Api> {
