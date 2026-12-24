@@ -1182,7 +1182,12 @@ test("an unreported clock matching another PR cannot release the scheduled PR", 
     "8PT",
     "8p",
   ];
-  for (const clock of [...clocks.map((time) => `${time}, #8`), "8 tonight, PR 8", "8 tonight, 8"]) {
+  for (const clock of [
+    ...clocks.map((time) => `${time}, #8`),
+    "8 tonight, PR 8",
+    "8 tonight, PR\u202f8",
+    "8 tonight, 8",
+  ]) {
     const run = await mergeExchange(`Land #7 at ${clock} now`, decision);
     const result = await run.merge(7);
     await run.finish();
@@ -1191,9 +1196,24 @@ test("an unreported clock matching another PR cannot release the scheduled PR", 
   }
 });
 
+test("a bare hour alongside an explicit target cannot pass as an exclusion", async () => {
+  const decision = { ...chooseSeven, roles: { "o/r#7": "selected", "o/r#8": "excluded" } };
+  for (const time of ["8 tonight", "8 PT"]) {
+    const run = await mergeExchange(`Land #7 at ${time}`, decision);
+    assert.equal((await run.merge(7)).status, 403);
+    assert.deepEqual(run.writes, []);
+    await run.finish();
+  }
+});
+
 test("repeating an explicit reference does not introduce a clock", async () => {
   const decision = { ...chooseBoth, roles: { "o/r#7": "selected", "o/r#8": "selected" } };
-  for (const refs of ["#8, starting with #8", "#8, starting with PR 8", "PR 8, starting with PR 8"]) {
+  for (const refs of [
+    "#8, starting with #8",
+    "#8, starting with PR 8",
+    "PR 8, starting with PR 8",
+    "PR\u202f8, starting with PR\u202f8",
+  ]) {
     const run = await mergeExchange(`Land #7 and ${refs}`, decision);
     assert.equal((await run.merge(8)).status, 200, refs);
     await run.finish();
@@ -2014,13 +2034,16 @@ test("a hidden reply closes a published post without suppressing the next visibl
   );
 });
 
-test("paging across hidden boundaries preserves the next reply after a successful post", async () => {
+test("paging across hidden boundaries preserves the next reply after a successful post", async (t) => {
   const { sessions, sessionId } = await mergeSession();
   await sessions.appendMany({ sessionId, turnId: randomUUID() }, [
     { kind: "ToolCall", callId: "p", body: { action: "post", text: "The original status" } },
     { kind: "ToolResult", callId: "p", body: { ok: true } },
-    ...hiddenMessages(100),
-    { kind: "AgentMessage", text: "Internal note", body: { hidden: true } },
+    ...Array.from({ length: 100 }, () => ({
+      kind: "AgentMessage" as const,
+      text: "Internal note",
+      body: { hidden: true },
+    })),
     { kind: "SteeringMessage", text: "Internal steer", body: { hidden: true } },
     { kind: "AgentMessage", text: "Still waiting for sign-off", body: {} },
   ]);
@@ -2028,7 +2051,9 @@ test("paging across hidden boundaries preserves the next reply after a successfu
     { sessionId, turnId: randomUUID() },
     { kind: "UserMessage", text: "yes", body: { speakerId: "U1" } },
   );
+  const pages = t.mock.method(sessions, "getItems");
   const chat = await chatBefore(sessions, { sessionId, reply });
+  assert.ok(pages.mock.callCount() > 1);
   assert.equal(chat.why, undefined);
   assert.deepEqual(
     chat.posts.map((m) => m.text),

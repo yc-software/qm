@@ -16,7 +16,9 @@ function numericPrefix(segment: string) {
 }
 
 function numericChoice(text: string) {
-  const tokens = Array.from(words.segment(text.replaceAll(",", " ")));
+  const tokens = Array.from(
+    words.segment(text.replaceAll(",", " ").replaceAll("\u202f", " ").replaceAll("\u00a0", " ")),
+  );
   const mentions = [];
   const durations: string[] = [];
   const pins = new Set<string>();
@@ -170,7 +172,7 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
       };
       const quotes = Object.values(timings).map((q) => q.toLowerCase());
       const expected = new Set<string>();
-      const bareReferences = new Set<string>();
+      const mixed = candidates.some(({ bare }) => !bare);
       const numbers: typeof candidates = [];
       const positions = candidates.filter((candidate) => {
         const { bare, start, end, matches } = candidate;
@@ -181,16 +183,15 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
             left >= 0 && left + quote.length >= end && quote.trim().length > end - start && quote.trim() !== text.trim()
           );
         });
-        if (matches.size && !scheduled && !candidate.clockEnd) return true;
+        if (matches.size && !mixed && !scheduled && !candidate.clockEnd) return true;
         numbers.push(candidate);
         return false;
       });
       for (const { matches, bare } of positions) {
         if (matches.size !== 1) return "ambiguous-identifier";
         const ref = matches.values().next().value!;
-        if (expected.has(ref) && (bare || bareReferences.has(ref))) return "unbound-number";
+        if (bare && expected.has(ref)) return "unbound-number";
         expected.add(ref);
-        if (bare) bareReferences.add(ref);
       }
       if (!expected.size && numbers.some(({ matches }) => matches.size) && !isDeepStrictEqual(requested, alternatives))
         return "unbound-timing";
