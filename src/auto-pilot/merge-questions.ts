@@ -71,21 +71,30 @@ export function createMergeQuestionStore(pg: PgPool) {
   return {
     bindings,
     matches,
-    async exchangeStart(tenant: Tenant, reply: Run) {
+    async exchangeStart(tenant: Tenant, reply: Run, includeCurrent = false) {
       if (reply.turnUserSeq == null) return;
       const prefix = exchangePrefix(reply.request.actor.id, reply.sessionId);
-      const [row] = await pg
-        .forTenant(tenant)
-        .q(
-          `SELECT id,json->>'turnId' AS origin FROM idempotency WHERE tenant_id=$1 AND id >= $2 AND id < $3 ORDER BY id DESC LIMIT 1`,
-          [tenant.id, prefix, prefix + position(reply.turnUserSeq)],
-        );
+      const [row] = await pg.forTenant(tenant).q(
+        `SELECT id,json FROM idempotency WHERE tenant_id=$1 AND id >= $2 AND id <= $3
+           AND (id < $3 OR ($4::boolean AND json->>'turnId'=$5)) ORDER BY id DESC LIMIT 1`,
+        [tenant.id, prefix, prefix + position(reply.turnUserSeq), includeCurrent, reply.id],
+      );
       if (!row) return;
       const seq = Number(String(row.id).slice(prefix.length));
-      if (!Number.isSafeInteger(seq) || seq < 0 || seq >= reply.turnUserSeq || row.id !== prefix + position(seq))
+      const { turnId, opening } = row.json as { turnId: string; opening: number };
+      if (
+        !Number.isSafeInteger(seq) ||
+        seq < 0 ||
+        seq > reply.turnUserSeq ||
+        row.id !== prefix + position(seq) ||
+        !Number.isSafeInteger(opening) ||
+        opening < 0 ||
+        opening > seq
+      )
         throw new Error("invalid merge exchange boundary");
-      if (typeof row.origin !== "string" || !row.origin) throw new Error("missing merge exchange origin");
-      return { seq, turnId: row.origin };
+      if (typeof turnId !== "string" || !turnId || (seq === reply.turnUserSeq && turnId !== reply.id))
+        throw new Error("invalid merge exchange origin");
+      return { seq, turnId, opening };
     },
     async scope(
       tenant: Tenant,
@@ -192,7 +201,7 @@ export function createMergeQuestionStore(pg: PgPool) {
       tenant: Tenant,
       question: MergeQuestion,
       questionOnly = false,
-      start?: Pick<Run, "turnUserSeq" | "id">,
+      start?: Pick<Run, "turnUserSeq" | "id"> & { opening?: number },
     ): Promise<boolean> {
       const at = Date.now();
       const marker =
@@ -210,7 +219,7 @@ export function createMergeQuestionStore(pg: PgPool) {
          RETURNING NOT (json ? 'ambiguous') AS valid
         ), marker AS (
           INSERT INTO idempotency(tenant_id,id,json)
-          SELECT $1,$5::text,jsonb_build_object('key',$5::text,'at',$6::bigint,'turnId',$7::text)
+          SELECT $1,$5::text,jsonb_build_object('key',$5::text,'at',$6::bigint,'turnId',$7::text,'opening',$8::bigint)
           FROM binding WHERE valid AND $5::text IS NOT NULL ON CONFLICT (tenant_id,id) DO NOTHING
         ) SELECT valid FROM binding`,
         [
@@ -221,6 +230,7 @@ export function createMergeQuestionStore(pg: PgPool) {
           marker,
           at,
           start?.id ?? null,
+          start?.opening ?? start?.turnUserSeq ?? null,
         ],
       );
       if (row) return row.valid === true;

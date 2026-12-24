@@ -93,7 +93,11 @@ async function mergeSession() {
   return { built, sessionId, threadRef };
 }
 
-async function consentFixture(decide: (prompt: string) => Promise<object | undefined>, budget = 8000) {
+async function consentFixture(
+  decide: (prompt: string) => Promise<object | undefined>,
+  budget = 8000,
+  newReport = false,
+) {
   const { built, github } = await setup();
   const actor = { id: "U1", type: "internal" as const },
     scope = scopeId("personal", actor.id);
@@ -124,7 +128,12 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
     reads++;
     return { status: 200, text: async () => JSON.stringify(verified) };
   };
+  const exchanges: string[] = [];
   const policy = async (_system: string, prompt: string) => {
+    if (prompt.startsWith("<report>")) {
+      exchanges.push(prompt);
+      return { model: "test", answer: newReport ? "new" : "continue" };
+    }
     const decision = await decide(prompt);
     return decision ? { model: "test", answer: JSON.stringify(decision) } : undefined;
   };
@@ -181,7 +190,7 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
     };
     return { ref, call, finish: () => runs.complete(run.id, lease, { status: "ok", reply: "done" }) };
   }
-  return { built, sha, from, url, pull, review, writes, reads: () => reads, turn, scope, verified };
+  return { built, sha, from, url, pull, review, writes, reads: () => reads, turn, scope, verified, exchanges };
 }
 
 test("a PR read and linked in chat binds the author's review without a separate status call", async () => {
@@ -232,17 +241,25 @@ test("a matching proposal can ground an imperative without a separate Markdown l
   await reply.finish();
 });
 
-test("an independent report starts at the newly verified PR", async () => {
+test("an independent report starts fresh even when it covers the same review", async () => {
   const prompts: string[] = [];
-  const { built, sha, review, turn } = await consentFixture(async (prompt) => {
-    prompts.push(prompt);
-    return chooseEight;
-  });
+  const { built, sha, review, turn, exchanges } = await consentFixture(
+    async (prompt) => {
+      prompts.push(prompt);
+      return chooseEight;
+    },
+    8000,
+    true,
+  );
   await built.autoPilotReviews!.put(sha, { ...review, tier: { ...review.tier!, decision: "needs-human" } });
   const thread = randomUUID(),
     url = (n: number) => `https://api.github.com/repos/o/r/pulls/${n}/merge`;
-  for (const n of [7, 8]) {
-    const opening = await turn(thread, `Report on ${n}`);
+  for (const [n, label] of [
+    [7, "First"],
+    [8, "Second"],
+    [8, "Fresh"],
+  ] as const) {
+    const opening = await turn(thread, `${label} report on ${n}`);
     assert.equal((await opening.call({ method: "GET", url: url(n), mergeStatusFor: sha })).status, 200);
     await built.sessions.append(opening.ref, {
       kind: "AgentMessage",
@@ -254,17 +271,23 @@ test("an independent report starts at the newly verified PR", async () => {
   const reply = await turn(thread, "Merge 8");
   assert.equal((await reply.call({ method: "PUT", url: url(8), body: JSON.stringify({ sha }) })).status, 200);
   assert.equal(prompts.length, 2);
-  for (const prompt of prompts) assert.ok(!prompt.includes("Report on 7") && prompt.includes("Report on 8"));
+  assert.equal(exchanges.length, 2);
+  for (const prompt of prompts)
+    assert.ok(!prompt.includes("First report") && !prompt.includes("Second report") && prompt.includes("Fresh report"));
   await reply.finish();
 });
 
 test("a new reviewed head starts a fresh report for the same PR", async () => {
-  const { built, sha, from, review, turn, verified, url, writes } = await consentFixture(async () => ({
-    consent: true,
-    selection: "stated",
-    source: "instruction",
-    requests: ["o/r#7"],
-  }));
+  const { built, sha, from, review, turn, verified, url, writes } = await consentFixture(
+    async () => ({
+      consent: true,
+      selection: "stated",
+      source: "instruction",
+      requests: ["o/r#7"],
+    }),
+    8000,
+    true,
+  );
   const thread = randomUUID(),
     current = "d".repeat(40);
   for (const id of [sha, current]) {
@@ -283,6 +306,35 @@ test("a new reviewed head starts a fresh report for the same PR", async () => {
   const body = JSON.stringify({ sha: current });
   assert.equal((await reply.call({ url: `${url}/merge`, method: "PUT", body })).status, 200);
   assert.deepEqual(writes, [[`${url}/merge`, { sha: current }]]);
+  await reply.finish();
+});
+
+test("a clarification can introduce another PR without losing the earlier list", async () => {
+  const { built, sha, review, turn, exchanges } = await consentFixture(async () => ({
+    consent: true,
+    selection: "stated",
+    source: "instruction",
+    requests: ["o/r#7"],
+  }));
+  await built.autoPilotReviews!.put(sha, { ...review, tier: { ...review.tier!, decision: "needs-human" } });
+  const thread = randomUUID(),
+    url = (n: number) => `https://api.github.com/repos/o/r/pulls/${n}/merge`;
+  for (const [n, text] of [
+    [7, "Which PR is ready?"],
+    [8, "How does that compare to #8?"],
+  ] as const) {
+    const prior = await turn(thread, text);
+    await Promise.all([1, 2].map(() => prior.call({ method: "GET", url: url(n), mergeStatusFor: sha })));
+    await built.sessions.append(prior.ref, {
+      kind: "AgentMessage",
+      text: `Ready: https://github.com/o/r/pull/${n}`,
+      body: {},
+    });
+    await prior.finish();
+  }
+  const reply = await turn(thread, "Land the first one");
+  assert.equal((await reply.call({ method: "PUT", url: url(7), body: JSON.stringify({ sha }) })).status, 200);
+  assert.equal(exchanges.length, 1);
   await reply.finish();
 });
 

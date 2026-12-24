@@ -71,9 +71,12 @@ export async function chatMergeConsent(
   if (!validContinuation(run, replied)) return askAgain("the original reply is no longer valid for this continuation");
   const source = run.sessionId === replied.sessionId ? run : replied;
   const deadline = claims.exp || run.leaseExpiresAt!;
-  const [start, budget] = await Promise.all([deps.questions.exchangeStart(tenant, replied), ask.historyBudget()]);
+  const [start, budget] = await Promise.all([
+    deps.questions.exchangeStart(tenant, replied, deps.questionOnly && run.id === replied.id),
+    ask.historyBudget(),
+  ]);
   if (!budget) return refuse("no verification history budget is available for the policy model");
-  const chat = await chatBefore(deps.sessions, replied, { sinceSeq: start?.seq, budget, deadline });
+  const chat = await chatBefore(deps.sessions, replied, { sinceSeq: start?.opening, budget, deadline });
   if (chat.why) return "clarify" in chat ? askAgain(chat.why, source) : refuse(chat.why);
   const evidence = await visibleEvidence(tenant, deps, chat, replied);
   if (typeof evidence === "string") return refuse(evidence);
