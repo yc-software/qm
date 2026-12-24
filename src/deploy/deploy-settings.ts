@@ -4,8 +4,10 @@ import { numEnvStrict, optNum } from "../util/env.ts";
 import { isCommit } from "../util/git.ts";
 import { isDnsName } from "../../plugins/chassis/src/dns-label.ts";
 
+const DEPLOY_PROVIDERS = ["aws", "docker", "fly", "porter", "e2b", "render"] as const;
+
 export interface DeploySettings {
-  deployProvider: "docker" | "aws" | "fly" | "porter" | "e2b" | "render";
+  deployProvider: (typeof DEPLOY_PROVIDERS)[number];
   deployAppsDomain?: string;
   deployAppsSessionSecret?: string;
   deployAppsLoginUrl?: string;
@@ -31,7 +33,7 @@ interface RenderDeployEnv {
   appRegion: string;
 }
 
-function renderDeployEnv(env: NodeJS.ProcessEnv): RenderDeployEnv {
+function renderDeployEnv(env: NodeJS.ProcessEnv, required: boolean): RenderDeployEnv {
   const rawRepo = env.RENDER_DEPLOY_REPO?.trim();
   const repo = rawRepo ? githubRepoUrl(rawRepo) : undefined;
   const branch = env.RENDER_DEPLOY_BRANCH?.trim();
@@ -42,26 +44,26 @@ function renderDeployEnv(env: NodeJS.ProcessEnv): RenderDeployEnv {
   if (rawRepo && !repo)
     throw new Error("RENDER_DEPLOY_REPO must be an HTTPS GitHub repository URL without credentials");
   if (branch && !isGitBranchName(branch)) throw new Error("RENDER_DEPLOY_BRANCH must be a valid Git branch name");
-  if (env.DEPLOY_PROVIDER === "render" && (!repo || !branch || !isCommit(commit)))
+  if (required && (!repo || !branch || !isCommit(commit)))
     throw new Error("DEPLOY_PROVIDER=render requires RENDER_DEPLOY_REPO, RENDER_DEPLOY_BRANCH, and GIT_SHA");
-  if (env.DEPLOY_PROVIDER === "render" && !/^srv-[a-z0-9]+$/.test(minioServiceId))
+  if (required && !/^srv-[a-z0-9]+$/.test(minioServiceId))
     throw new Error("DEPLOY_PROVIDER=render requires RENDER_MINIO_SERVICE_ID");
   const projectId = env.RENDER_PROJECT_ID?.trim() || "";
-  if (env.DEPLOY_PROVIDER === "render" && !projectId)
-    throw new Error("DEPLOY_PROVIDER=render requires RENDER_PROJECT_ID");
+  if (required && !projectId) throw new Error("DEPLOY_PROVIDER=render requires RENDER_PROJECT_ID");
   if (projectId && !/^prj-[a-z0-9]+$/.test(projectId))
     throw new Error("RENDER_PROJECT_ID must be a project ID (prj-...)");
   const environmentId = env.RENDER_ENVIRONMENT_ID?.trim();
-  if (env.DEPLOY_PROVIDER === "render" && !environmentId)
-    throw new Error("DEPLOY_PROVIDER=render requires RENDER_ENVIRONMENT_ID");
+  if (required && !environmentId) throw new Error("DEPLOY_PROVIDER=render requires RENDER_ENVIRONMENT_ID");
   if (environmentId && !/^evm-[a-z0-9]+$/.test(environmentId))
     throw new Error("RENDER_ENVIRONMENT_ID must be an environment ID (evm-...)");
+  const workspaceId = env.RENDER_WORKSPACE_ID?.trim() || "";
+  if (required && !workspaceId) throw new Error("Render providers require RENDER_WORKSPACE_ID");
   const region = renderRegion(env);
   return {
     projectId,
     ...(environmentId ? { environmentId } : {}),
     apiKey: env.RENDER_API_KEY?.trim() || "",
-    workspaceId: env.RENDER_WORKSPACE_ID?.trim() || "",
+    workspaceId,
     minioServiceId,
     ...(repo && branch && commit ? { source: { repo, branch, commit } } : {}),
     region,
@@ -280,36 +282,28 @@ function flyDeployEnv(env: NodeJS.ProcessEnv): FlyDeployEnv {
 }
 
 export function deploySettings(env: NodeJS.ProcessEnv, publicUrl: string | undefined): DeploySettings {
-  const deployAppsDomain = deployAppsDomainEnv(env, env.DEPLOY_PROVIDER ?? "docker");
-  if (env.DEPLOY_PROVIDER === "porter" && !env.PORTER_DEPLOY_APPS_DOMAIN && !env.DEPLOY_APPS_DOMAIN) {
+  const requested = env.DEPLOY_PROVIDER ?? "docker";
+  const deployProvider = DEPLOY_PROVIDERS.find((provider) => provider === requested);
+  if (!deployProvider) {
+    throw new Error(
+      `DEPLOY_PROVIDER=${JSON.stringify(requested)} is not recognized (expected one of ${DEPLOY_PROVIDERS.join(", ")})`,
+    );
+  }
+  const deployAppsDomain = deployAppsDomainEnv(env, deployProvider);
+  if (deployProvider === "porter" && !env.PORTER_DEPLOY_APPS_DOMAIN && !env.DEPLOY_APPS_DOMAIN) {
     console.warn(
       "[config] DEPLOY_PROVIDER=porter without an apps domain — published apps are reachable signed-in at /d/<app>/ only; set DEPLOY_APPS_DOMAIN to a domain you control to serve each app on its own subdomain.",
     );
   }
-  if (env.DEPLOY_PROVIDER === "porter" && !porterLocatorPresent(env)) {
+  if (deployProvider === "porter" && !porterLocatorPresent(env)) {
     throw new Error(
       "DEPLOY_PROVIDER=porter requires PORTER_DEPLOY_PROJECT_ID and PORTER_DEPLOY_CLUSTER_ID (or PORTER_SANDBOX_BASE_URL, or PORTER_CLUSTER_ID) to locate the Porter sandbox API.",
-    );
-  }
-  if (env.DEPLOY_PROVIDER === "render" && !env.RENDER_WORKSPACE_ID?.trim())
-    throw new Error("Render providers require RENDER_WORKSPACE_ID");
-  const deployProvider = env.DEPLOY_PROVIDER ?? "docker";
-  if (
-    deployProvider !== "aws" &&
-    deployProvider !== "docker" &&
-    deployProvider !== "fly" &&
-    deployProvider !== "porter" &&
-    deployProvider !== "e2b" &&
-    deployProvider !== "render"
-  ) {
-    throw new Error(
-      `DEPLOY_PROVIDER=${JSON.stringify(deployProvider)} is not recognized (expected aws, docker, fly, porter, e2b, or render)`,
     );
   }
   return {
     deployProvider,
     ...deployAppsEnv(env, publicUrl),
-    renderDeploy: renderDeployEnv(env),
+    renderDeploy: renderDeployEnv(env, deployProvider === "render"),
     porterDeploy: porterDeployEnv(env),
     awsDeploy: {
       ...awsDeployEnv(env),
