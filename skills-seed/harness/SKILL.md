@@ -32,7 +32,7 @@ You stay the person's point of contact; Claude Code does the hands-on work on a 
 - `{"type":"interrupt","text":"…"}` — stop the current turn now; `text` (optional) becomes the next message.
 - `{"type":"answer","requestId":"…","behavior":"allow"}` or `{"type":"answer","requestId":"…","behavior":"deny","message":"why, and what to do instead"}` — a permission request.
 - `{"type":"answer","requestId":"…","answers":{"<question text>":"<chosen label or free text>"}}` — a question.
-- `{"type":"set_mode","mode":"acceptEdits"}` — `default`, `acceptEdits`, `plan` or `bypassPermissions`.
+- `{"type":"set_mode","mode":"acceptEdits"}` — `default`, `acceptEdits` or `plan`.
 - `{"type":"stop"}` — end the session.
 
 `GET /v1/harness-sessions/<id>` shows its state, pending requests and recent events; `GET /v1/harness-sessions` lists this conversation scope's live sessions. The full log is on the computer: `node ~/.qm-harness/bin/bridge.mjs log --dir $D`.

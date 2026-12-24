@@ -81,12 +81,14 @@ async function run() {
   const state = readJson(paths.state, { ackedSeq: 0, commandCursor: 0 });
   const saveState = () => writeJson(paths.state, state);
   let nextSeq = (readEvents().at(-1)?.seq ?? 0) + 1;
+  let outbox = readEvents(state.ackedSeq);
   let wakeSync = () => {};
   const watchers = new Set();
 
   function emit(kind, data = {}) {
     const event = { seq: nextSeq++, at: Date.now(), kind, ...data };
     appendFileSync(paths.events, `${JSON.stringify(event)}\n`);
+    outbox.push(event);
     for (const socket of watchers) socket.write(`${JSON.stringify({ event })}\n`);
     wakeSync();
     return event;
@@ -262,7 +264,7 @@ async function run() {
   async function syncLoop() {
     let backoff = 1_000;
     while (!(stopped && state.ackedSeq >= nextSeq - 1)) {
-      const events = readEvents(state.ackedSeq).slice(0, SYNC_BATCH);
+      const events = outbox.slice(0, SYNC_BATCH);
       const controller = new AbortController();
       wakeSync = () => events.length === 0 && controller.abort();
       try {
@@ -279,6 +281,7 @@ async function run() {
         if (!res.ok) throw new Error(`sync ${res.status}: ${clip(await res.text(), 300)}`);
         const body = await res.json();
         state.ackedSeq = Math.max(state.ackedSeq, body.ackedSeq ?? 0);
+        outbox = outbox.filter((e) => e.seq > state.ackedSeq);
         for (const cmd of body.commands ?? []) {
           if (cmd.seq <= state.commandCursor) continue;
           await apply(cmd);
@@ -389,7 +392,8 @@ function render(e) {
   delete body.seq;
   delete body.at;
   delete body.kind;
-  return `[${e.seq} ${time}] ${e.kind} ${clip(body, 400)}`;
+  const whole = e.kind === "permission_request" || e.kind === "question";
+  return `[${e.seq} ${time}] ${e.kind} ${whole ? JSON.stringify(body) : clip(body, 400)}`;
 }
 
 function log() {

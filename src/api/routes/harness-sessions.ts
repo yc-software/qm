@@ -22,7 +22,7 @@ const commandBody = z.strictObject({
   behavior: z.enum(["allow", "deny"]).optional(),
   message: z.string().optional(),
   answers: z.record(z.string(), z.string()).optional(),
-  mode: z.enum(["default", "acceptEdits", "plan", "bypassPermissions"]).optional(),
+  mode: z.enum(["default", "acceptEdits", "plan"]).optional(),
   reason: z.string().optional(),
 });
 
