@@ -150,7 +150,14 @@ export async function chatMergeConsent(
     "ask" in decision
       ? decision
       : await intent
-          .limits(policy, { ...recorded, disclosure: required }, target, allowAnswer, decision.requested)
+          .limits(
+            policy,
+            { ...recorded, disclosure: required },
+            target,
+            allowAnswer,
+            decision.requested,
+            decision.expanded,
+          )
           .catch(failed("merge limits"));
   if ("refusal" in permission) return permission;
   if ("hold" in permission) {
@@ -179,13 +186,13 @@ export async function chatMergeConsent(
   let disclosure = required;
   if (!sameRange(recorded, target)) {
     if (!deps.changesAt) return refuse("cannot compare the reviewed revisions");
-    const chat = evidence.context(requested ?? new Set([ref]));
+    const chat = evidence.context(requested ?? new Set([ref]), "expanded" in decision && decision.expanded);
     const result = await compareRevisions(
       deps.changesAt,
       recorded,
       target,
       ask.review,
-      `${chat.earlier}\n${chat.text}\n${replied.request.text}`,
+      `${chat}\n${replied.request.text}`,
       deadline,
     );
     if (result !== true) {

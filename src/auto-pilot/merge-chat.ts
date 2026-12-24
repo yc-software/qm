@@ -41,12 +41,7 @@ export async function chatBefore(
   let remaining = budget,
     receiptEnd = reply.seq;
   let pending: Item | undefined;
-  let remainingRows = budget;
   for (let beforeSeq = reply.seq, limit = CHAT_PAGE; ;) {
-    if (remainingRows <= 0)
-      return {
-        why: `approval history budget of ${budget} records exhausted before the conversation was verified`,
-      } as const;
     if (deadline !== undefined && Date.now() >= deadline)
       return { why: "the submission deadline elapsed while checking history" } as const;
     const page = await sessions.getItems(sessionId, {
@@ -72,7 +67,6 @@ export async function chatBefore(
         return { why: "the status has conflicting delivery receipts" } as const;
       part.push(...results);
     }
-    remainingRows -= part.length;
     if (pending) part.push(pending);
     part.sort((a, b) => a.seq - b.seq);
     const reset = part.findIndex((item) => isUserItem(item) || isAgentReply(item));
@@ -86,7 +80,7 @@ export async function chatBefore(
     }
     if (shown.length) blocks.push(shown);
     if (done || first === undefined) break;
-    limit = shown.length ? CHAT_PAGE : Math.min(remainingRows, limit * 2);
+    limit = shown.length ? CHAT_PAGE : Math.min(first + 1, limit * 2);
     beforeSeq = first;
   }
   const context = blocks.reverse().flat();
@@ -98,13 +92,8 @@ export async function chatBefore(
   });
   const format = (messages: typeof dialogue) =>
     messages.map((m) => `${m.role === "assistant" ? "QM" : "Person"}: ${m.text}`).join("\n\n");
-  const focus = (reports: ReadonlySet<number>, latest: number) => {
-    const keep = (m: (typeof dialogue)[number]) => m.opening >= latest || reports.has(m.opening);
-    return {
-      earlier: format(dialogue.filter((m) => m.role === "user" && !keep(m))),
-      text: format(dialogue.filter(keep)),
-    };
-  };
+  const focus = (latest: number, reports?: ReadonlySet<number>) =>
+    format(dialogue.filter((m) => m.opening >= latest || (reports && (m.role === "user" || reports.has(m.opening)))));
   const text = format(dialogue);
   if (countTokensUntilOverBudget(text, budget) > budget) return tooLong;
   return {

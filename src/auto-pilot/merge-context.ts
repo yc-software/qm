@@ -90,25 +90,21 @@ async function visibleEvidence(
   const at = new Map<string, number>();
   const openings = new Map<string, number>();
   const subjects = new Map<string, string>();
-  const reports = new Map<number, Set<string>>();
   for (const { text, turnId, createdAt, opening } of chat.posts) {
     if (!turnId || !(createdAt <= replied.createdAt)) continue;
     const origin = origins.get(turnId);
     const links = linkedPulls(text);
     const start = openings.get(questionKey(origin ?? turnId)) ?? opening;
-    const listed = reports.get(start) ?? new Set<string>();
     for (const id of origin ? [turnId, origin] : [turnId]) {
       at.set(questionKey(id), createdAt);
       openings.set(questionKey(id), start);
       for (const ref of links) {
         const key = contextKey(id, ref);
-        listed.add(ref);
         subjects.set(key, ref);
         at.set(key, createdAt);
         openings.set(key, start);
       }
     }
-    reports.set(start, listed);
   }
   const rows = await questions.bindings(tenant, at, party);
   if (typeof rows === "string") return rows;
@@ -141,25 +137,21 @@ async function visibleEvidence(
   const proposals = rows.filter((row) => !subjects.has(row.key) && openings.get(row.key) === proposalAt);
   const ranges = new Map<string, { base: string; head: string }>();
   for (const [ref, b] of bindings) if (!b.conflict) ranges.set(ref, { base: b.range.from, head: b.range.sha });
-  const context = (refs: ReadonlySet<string>) => {
+  const context = (refs: ReadonlySet<string>, expanded = false) => {
+    if (expanded) return chat.text;
     const selected = new Set<number>();
     for (const row of rows) {
       const ref = pullRef(row).toLowerCase();
       if (refs.has(ref) && (row.disclosure || sameRange(row, bindings.get(ref)!.range)))
         selected.add(openings.get(row.key)!);
     }
-    return chat.focus(selected, latest);
+    return chat.focus(latest, selected);
   };
-  const earlier = [...reports]
-    .filter(([index, refs]) => index < latest && refs.size)
-    .map(([, refs]) => [...refs].map((ref) => `https://github.com/${ref.replace("#", "/pull/")}`).join(", "));
-  const recent = chat.focus(new Set(), latest).text;
-  const dialogue = earlier.length ? `Earlier reports, in display order:\n${earlier.join("\n")}\n\n${recent}` : recent;
   return {
     proposals,
     ranges,
     context,
-    dialogue,
+    dialogue: chat.focus(latest),
     transcript: chat.text,
     questionRunId: chat.questionRunId,
     target(ref: string) {

@@ -399,11 +399,10 @@ test("unclear scope does not become a change disclosure on the next question", a
 
 test("a clarification can introduce another PR without losing the earlier list", async () => {
   const calls: string[] = [];
-  const { built, sha, review, turn } = await consentFixture(async (prompt) => {
+  const { sha, turn } = await consentFixture(async (prompt) => {
     calls.push(prompt);
-    return chooseSeven;
+    return prompt.includes("github.com/o/r/pull/7") ? chooseSeven : { intent: "earlier" };
   });
-  await built.autoPilotReviews!.put(sha, { ...review, tier: { ...review.tier!, decision: "needs-human" } });
   const thread = randomUUID(),
     url = (n: number) => `https://api.github.com/repos/o/r/pulls/${n}/merge`;
   for (const [n, text] of [
@@ -412,19 +411,39 @@ test("a clarification can introduce another PR without losing the earlier list",
   ] as const) {
     const prior = await turn(thread, text);
     await Promise.all([1, 2].map(() => prior.call({ method: "GET", url: url(n), mergeStatusFor: sha })));
-    await built.sessions.append(prior.ref, {
-      kind: "AgentMessage",
-      text: `Ready: https://github.com/o/r/pull/${n}`,
-      body: {},
-    });
-    await prior.finish();
+    await prior.post(`Ready: https://github.com/o/r/pull/${n}`);
   }
   assert.equal(calls.length, 0);
   const reply = await turn(thread, "Land the first one");
   assert.equal((await reply.call({ method: "PUT", url: url(7), body: JSON.stringify({ sha }) })).status, 200);
-  assert.equal(calls.length, 2);
-  assert.ok(calls[0]!.includes("github.com/o/r/pull/7"));
+  assert.equal(calls.length, 3);
+  assert.ok(!calls[0]!.includes("github.com/o/r/pull/7"));
+  assert.ok(calls.slice(1).every((p) => p.includes("github.com/o/r/pull/7")));
   await reply.finish();
+});
+
+test("neither filtering nor retrieving earlier choices can reverse a later hold", async () => {
+  const prompts: string[] = [];
+  const { turn, sha, writes } = await consentFixture(async (prompt) => {
+    if (!prompt.includes("<limits>")) return chooseSeven;
+    prompts.push(prompt);
+    return prompt.indexOf("Lift the freeze") < prompt.indexOf("Reinstate the freeze")
+      ? { consent: false }
+      : chooseSeven;
+  });
+  const thread = randomUUID(),
+    prior = await turn(thread, "Lift the freeze. Check 7.");
+  await prior.call({ method: "GET", url: mergeUrl(7), mergeStatusFor: sha });
+  await prior.post("https://github.com/o/r/pull/7");
+  await (await turn(thread, "Reinstate the freeze")).post("Done.");
+  const recent = await turn(thread, "Check 8");
+  await recent.call({ method: "GET", url: mergeUrl(8), mergeStatusFor: sha });
+  await recent.post("https://github.com/o/r/pull/8");
+  const last = await turn(thread, "Land 7");
+  assert.equal((await last.merge()).status, 403);
+  assert.equal(prompts.length, 1);
+  assert.equal(writes.length, 0);
+  await last.finish();
 });
 
 test("a trusted worker's reviewed PR read grounds one explicit approval after handback", async () => {
@@ -1223,12 +1242,13 @@ test("a visible proposal can precede the first human reply", async () => {
   assert.equal(chat.text, "QM: Should I merge the fix?");
 });
 
-test("sparse history uses the configured read budget rather than an independent message cutoff", async () => {
+test("hidden traffic cannot exhaust a small budget for a short visible proposal", async () => {
   const {
     built: { sessions },
     sessionId,
   } = await mergeSession();
   const writer = { sessionId, turnId: randomUUID() };
+  await sessions.append(writer, { kind: "AgentMessage", text: "Merge o/r#7?", body: {} });
   for (let n = 0; n < 8; n++)
     await sessions.appendMany(
       writer,
@@ -1240,8 +1260,10 @@ test("sparse history uses the configured read budget rather than an independent 
     { kind: "UserMessage", text: "yes", body: { speakerId: "U1" } },
   );
   const result = await chatBefore(sessions, { sessionId, reply }, { budget: 1000 });
-  assert.ok(result.why?.includes("history budget"));
-  assert.equal((await chatBefore(sessions, { sessionId, reply })).why, undefined);
+  assert.equal(result.why, undefined);
+  assert.equal(result.text, "QM: Merge o/r#7?");
+  const expired = await chatBefore(sessions, { sessionId, reply }, { deadline: Date.now() - 1 });
+  assert.ok(expired.why?.includes("deadline"));
 });
 
 test("a long assistant exchange stops reading when delivered messages exceed the budget", async () => {

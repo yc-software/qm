@@ -8,6 +8,6 @@ Resolve the requested set, not which ones can proceed right now. Include conditi
 
 - {"intent":"merge","requests":["owner/repo#123"]} for a directive to merge one PR or agreement to a single clear merge proposal.
 - {"intent":"merge_group","requests":["owner/repo#123","owner/repo#124"]} for a request to merge multiple changes, including a request to finish and merge a listed group.
-- {"intent":"earlier"} to retrieve older report details if the current message refers to a description omitted from the earlier URL list. Do not guess from a URL alone.
+- {"intent":"earlier"} if earlier reports are available and needed to identify an alternative, description, comparison, ordinal or proposal. Request the full history instead of guessing. If the full history is already present, resolve the request or return unclear.
 - {"intent":"unclear"} for ambiguous scope, a request for information or work that needs separate merge permission.
 - {"intent":"decline"} for refusal, withdrawal or a direction not to merge.
