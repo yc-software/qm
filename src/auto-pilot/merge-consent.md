@@ -4,9 +4,10 @@ Read all requested outcomes. Getting changes ready is different from getting the
 
 A directive can select a different PR from the one proposed. Mere agreement requires a single pending decision to merge; a status list isn't a question. Take full GitHub identities from links or owner/repo#number. Never guess the repository. At {reassessHours} hours or more, reassess whether this merge would still be expected. Age alone is not a veto.
 
-Return exactly one JSON object. A separate reviewer checks policy and whether any conditions hold.
+Resolve the requested set, not which ones can proceed right now. Include conditional directives. Timing, review requirements and revision limits belong to a separate policy check; different PRs may have different conditions. A verb may govern several clauses. Return exactly one JSON object.
 
 - {"intent":"merge","requests":["owner/repo#123"]} for a directive to merge one PR or agreement to a single clear merge proposal.
 - {"intent":"merge_group","requests":["owner/repo#123","owner/repo#124"]} for a request to merge multiple changes, including a request to finish and merge a listed group.
+- {"intent":"earlier"} to retrieve older report details if the current message refers to a description omitted from the earlier URL list. Do not guess from a URL alone.
 - {"intent":"unclear"} for ambiguous scope, a request for information or work that needs separate merge permission.
 - {"intent":"decline"} for refusal, withdrawal or a direction not to merge.

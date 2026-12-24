@@ -93,6 +93,9 @@ async function mergeSession() {
   return { built, sessionId, threadRef };
 }
 
+const unrestricted = (ids: unknown) =>
+  Object.fromEntries((Array.isArray(ids) ? ids : []).map((id) => [id, { from: null, until: null, pin: null }]));
+
 async function consentFixture(decide: (prompt: string) => Promise<object | undefined>, budget = 8000) {
   const { built, github } = await setup();
   const actor = { id: "U1", type: "internal" as const },
@@ -128,7 +131,14 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
   const policy = async (_system: string, prompt: string) => {
     const decision = await decide(prompt);
     return decision
-      ? { model: "test", answer: JSON.stringify({ intent: "merge", from: null, until: null, ...decision }) }
+      ? {
+          model: "test",
+          answer: JSON.stringify({
+            intent: "merge",
+            grants: unrestricted("requests" in decision ? decision.requests : []),
+            ...decision,
+          }),
+        }
       : undefined;
   };
   const auth = {
@@ -682,7 +692,10 @@ test("a one-word imperative needs a unique visible subject", async () => {
 test("revision pins are compared with the verified head, never the base or a different PR", async () => {
   for (const pin of ["ccccccc", "aaaaaaa"]) {
     const run = await mergeExchange(`Land both but 7 only at ${pin}`, chooseBoth);
-    run.judge.limits = async () => ({ ...chooseBoth, pins: { "o/r#7": pin } });
+    run.judge.limits = async () => ({
+      ...chooseBoth,
+      grants: { ...unrestricted(chooseBoth.requests), "o/r#7": { from: null, until: null, pin } },
+    });
     assert.equal((await run.merge(7)).status, pin === "ccccccc" ? 200 : 403);
     assert.equal((await run.merge(8)).status, 200);
     await run.finish();
@@ -690,13 +703,36 @@ test("revision pins are compared with the verified head, never the base or a dif
 });
 
 test("a time-bound policy verdict is enforced independently of the scope reader", async () => {
-  for (const until of [null, new Date(0).toISOString(), "later"]) {
+  for (const until of [null, new Date(0).toISOString(), "later", "2099-02-30T10:00:00Z"]) {
     const run = await mergeExchange("Land 7", chooseSeven);
-    run.judge.limits = async () => ({ ...chooseSeven, until });
+    run.judge.limits = async () => ({ ...chooseSeven, grants: { "o/r#7": { from: null, until, pin: null } } });
     assert.equal((await run.merge(7)).status, until === null ? 200 : 403);
     assert.equal(run.writes.length, until === null ? 1 : 0);
     await run.finish();
   }
+});
+
+test("a future instruction is pinned before handoff without delaying a sibling or permitting early delivery", async () => {
+  const grants = {
+    ...unrestricted(chooseBoth.requests),
+    "o/r#8": { from: "2099-01-01T00:00:00Z", until: null, pin: null },
+  };
+  const { turn, sha, writes } = await consentFixture(async () => ({ ...chooseBoth, grants }));
+  const thread = randomUUID(),
+    report = await turn(thread, "Check the changes");
+  for (const n of [7, 8]) await report.call({ method: "GET", url: mergeUrl(n), mergeStatusFor: sha });
+  await report.post("https://github.com/o/r/pull/7 and https://github.com/o/r/pull/8");
+  const reply = await turn(thread, "Land 7 now, 8 after January 1 2099 UTC");
+  const pin = await reply.call({ method: "GET", url: mergeUrl(8), mergeQuestionFor: sha });
+  assert.equal((pin.body as { error: string }).error, "merge_request_recorded");
+  assert.equal((await reply.merge(7)).status, 200);
+  await reply.finish();
+  const resumed = await turn(thread, "Tool approved", { approval: { requestId: randomUUID(), approved: true } });
+  const held = await resumed.call({ method: "PUT", url: mergeUrl(8), body: JSON.stringify({ sha }) }, reply.ref.turnId);
+  assert.equal(held.status, 403);
+  assert.match(JSON.stringify(held.body), /window has not opened/);
+  assert.deepEqual(writes, [[mergeUrl(7), { sha }]]);
+  await resumed.finish();
 });
 
 test("one conflicting proposal holds that PR, not an independently verified choice in the same report", async () => {
@@ -1576,8 +1612,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           return {
             answer: JSON.stringify({
               intent: "merge_group",
-              from: null,
-              until: null,
+              grants: unrestricted(["acme/repo#1", "acme/repo#2", "acme/repo#3"]),
               consent: true,
               source: "instruction",
               requests: ["acme/repo#1", "acme/repo#2", "acme/repo#3"],
@@ -1618,8 +1653,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           answer: JSON.stringify({
             consent,
             intent: consent ? "merge" : "decline",
-            from: null,
-            until: null,
+            grants: unrestricted(identified),
             source: "answer",
             decisions: ["merge"],
             requests: identified,

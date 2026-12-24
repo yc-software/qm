@@ -160,6 +160,7 @@ async function visibleEvidence(
     ranges,
     context,
     dialogue,
+    transcript: chat.text,
     questionRunId: chat.questionRunId,
     target(ref: string) {
       const b = bindings.get(ref);

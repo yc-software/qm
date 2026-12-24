@@ -158,12 +158,16 @@ export async function chatMergeConsent(
     return refuse(permission.hold);
   }
   if ("window" in permission) {
+    const { from } = permission.window;
+    const early = from !== null && from > Date.now();
+    if (early && !deps.questionOnly)
+      return refuse(`the permission window has not opened; earliest submission is ${new Date(from).toISOString()}`);
     if (request && !(await request.save())) return refuse(`conflicting request for ${describeMerge(target)}`);
     if (deps.questionOnly)
       return {
         refusal: {
           error: "merge_request_recorded",
-          message: `The person already requested ${pullRef(target)}. No merge attempted. Once green, submit the latest reviewed head without asking again.`,
+          message: `The person already requested ${pullRef(target)}. No merge attempted. ${early ? `Wait until ${new Date(from).toISOString()}. ` : ""}Once green, submit the latest reviewed head without asking again.`,
         },
       };
   }

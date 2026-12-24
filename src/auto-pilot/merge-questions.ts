@@ -86,13 +86,12 @@ export function createMergeQuestionStore(pg: PgPool) {
       const flight = `${tenant.id}:${key}:${limits === undefined ? age : "policy"}`;
       const existing = resolving.get(flight);
       if (existing) return existing;
-      const snapshot = ({ consent, source, requests, reason, from, until }: Record<string, unknown>) => ({
+      const snapshot = ({ consent, source, requests, reason, grants }: Record<string, unknown>) => ({
         consent,
         source,
         requests,
         reason,
-        from,
-        until,
+        grants,
         age,
       });
       const lookup = async (): Promise<Record<string, unknown>> => {
