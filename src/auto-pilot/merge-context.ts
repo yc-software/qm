@@ -4,7 +4,7 @@ import type { Run } from "../runs/run-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { swallow } from "../util/errors.ts";
 import { delegationBatch, liveBrokerRun, originalChatReply } from "./broker-chat-run.ts";
-import { chatBefore, references } from "./merge-chat.ts";
+import { chatBefore } from "./merge-chat.ts";
 import { pullRef, sameRange, type ReviewedTarget } from "./merge-gate.ts";
 import { mergeIntent } from "./merge-intent.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
@@ -157,37 +157,23 @@ async function visibleEvidence(
     }
     return chat.focus(latest, selected);
   };
-  const choices = new Set<string>();
-  for (const [key, ref] of subjects) if (openings.get(key) === latest) choices.add(ref);
-  for (const row of proposals) if (proposalAt === latest) choices.add(pullRef(row).toLowerCase());
-  const last = chat.posts.at(-1)?.opening;
-  const clarification =
-    last !== undefined && last > latest
-      ? references(
-          chat.posts
-            .filter((m) => m.opening === last)
-            .map((m) => m.text)
-            .join("\n"),
-        )
-      : undefined;
-  const clarified = [...choices].filter((ref) => clarification?.has(ref.split("#")[1]!));
   const cited = new Set<number>();
   for (const { range, opening } of bindings.values()) {
     if (opening < latest && chat.references.has(String(range.number))) cited.add(opening);
   }
+  const choices = new Set<string>();
+  for (const [key, ref] of subjects) {
+    const opening = openings.get(key)!;
+    if (opening >= latest || cited.has(opening)) choices.add(ref);
+  }
+  for (const row of proposals)
+    if (proposalAt >= latest || cited.has(proposalAt)) choices.add(pullRef(row).toLowerCase());
   return {
     proposals,
     ranges,
     context,
     dialogue: chat.focus(latest, cited.size ? cited : undefined),
-    needsSelection(requests: readonly string[], expanded: boolean) {
-      if (requests.every((ref) => chat.references.has(ref.split("#")[1]!))) return false;
-      if (requests.length !== 1) return true;
-      const [ref] = requests;
-      if (clarified.length === 1 && clarified[0] === ref) return false;
-      if (proposalAt === latest && proposals.length === 1 && pullRef(proposals[0]!).toLowerCase() === ref) return false;
-      return expanded ? bindings.size > 1 : choices.size > 1 || !choices.has(ref!);
-    },
+    alternatives: choices.size > 1,
     transcript: chat.text,
     questionRunId: chat.questionRunId,
     target(ref: string) {

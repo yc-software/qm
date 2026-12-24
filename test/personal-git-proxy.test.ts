@@ -510,11 +510,10 @@ async function mergeExchange(
   const prompts: string[] = [];
   const judge = {
     limits: async (_prompt: string): Promise<object | undefined> => verdict,
-    selection: async (_prompt: string): Promise<object | undefined> => ({ consent: true }),
   };
   const { built, scope, sha, turn, writes } = await consentFixture(async (prompt) => {
     if (prompt.includes("<limits>")) return judge.limits(prompt);
-    if (prompt.includes("<selection>")) return judge.selection(prompt);
+    if (prompt.includes("<selection>")) return { consent: true };
     prompts.push(prompt);
     return verdict;
   }, options.budget);
@@ -714,14 +713,15 @@ test("a bare request after a list cannot pick one or every option, even if both 
     const { sha, turn, writes } = await consentFixture(async (prompt) => {
       if (!prompt.includes("<selection>")) return suggestion;
       decisions++;
-      assert.ok(!prompt.includes("o/r") && prompt.includes("Please merge"));
+      assert.ok(prompt.includes("after 7 days"));
+      assert.equal(prompt.includes("o/r"), suggestion !== chooseBoth);
       return { consent: false };
     });
     const thread = randomUUID(),
       prior = await turn(thread, "What's green?");
     for (const n of [7, 8]) await prior.call({ method: "GET", url: mergeUrl(n), mergeStatusFor: sha });
     await prior.post("https://github.com/o/r/pull/7 and https://github.com/o/r/pull/8");
-    const reply = await turn(thread, "Please merge");
+    const reply = await turn(thread, "Please merge after 7 days");
     for (const n of [7, 8]) assert.equal((await reply.merge(n)).status, 403);
     assert.equal(decisions, 1);
     assert.deepEqual(writes, []);
@@ -765,9 +765,7 @@ test("a future condition cannot become a deferred grant or delay a named sibling
     ...unrestricted(chooseBoth.requests),
     "o/r#8": { from: "2099-01-01T00:00:00Z", until: null, pin: null },
   };
-  const { turn, sha, writes } = await consentFixture(async (prompt) =>
-    prompt.includes("<selection>") ? { consent: false } : { ...chooseBoth, grants },
-  );
+  const { turn, sha, writes } = await consentFixture(async () => ({ ...chooseBoth, grants }));
   const thread = randomUUID(),
     report = await turn(thread, "Check the changes");
   for (const n of [7, 8]) await report.call({ method: "GET", url: mergeUrl(n), mergeStatusFor: sha });

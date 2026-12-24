@@ -12,7 +12,7 @@ import { countTokensUntilOverBudget } from "../util/tokens.ts";
 import { HISTORY_BUDGET_DEFAULT_TOKENS } from "../model/pi-models.ts";
 
 const CHAT_PAGE = 50;
-export function references(text: string) {
+function references(text: string) {
   const words = new Intl.Segmenter(undefined, { granularity: "word" }).segment(text);
   return new Set([...words].filter((word) => word.isWordLike).map((word) => word.segment));
 }
