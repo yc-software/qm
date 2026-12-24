@@ -12,7 +12,7 @@ import { isPullKey } from "./pull-watch.ts";
 import type { MergeReviewers } from "./service.ts";
 
 type Exchange = Extract<Awaited<ReturnType<typeof chatBefore>>, { posts: unknown }>;
-type Bound = Exclude<Awaited<ReturnType<MergeQuestionStore["bindings"]>>, string>;
+type Receipt = Exclude<Awaited<ReturnType<MergeQuestionStore["bindings"]>>, string>[number];
 type ExchangeStores = Parameters<typeof delegationBatch>[1];
 
 export const questionKey = (id: string) => `chat-pr-question:${id}`;
@@ -51,25 +51,24 @@ export async function readExchange(
   questions: MergeQuestionStore,
   ask: MergeReviewers,
   replied: Run,
+  message: Parameters<typeof chatBefore>[1],
   deadline: number,
 ) {
   const budget = await ask.historyBudget();
-  if (!budget)
-    return {
-      ok: false,
-      clarify: false,
-      why: "no verification history budget is available for the policy model",
-    } as const;
-  const chat = await chatBefore(deps.sessions, replied, { budget, deadline });
-  if (chat.why) return { ok: false, why: chat.why, clarify: "clarify" in chat } as const;
+  if (!budget) return { ok: false, why: "no verification history budget is available for the policy model" } as const;
+  const chat = await chatBefore(deps.sessions, message, { budget, deadline });
+  if (chat.why) return { ok: false, why: chat.why } as const;
   const evidence = await visibleEvidence(tenant, deps, questions, chat, replied);
-  if (typeof evidence === "string") return { ok: false, clarify: false, why: evidence } as const;
-  return {
-    ok: true,
-    chat,
-    evidence,
-    intent: mergeIntent(tenant, questions, ask.policy, replied, chat, evidence),
-  } as const;
+  if (typeof evidence === "string") return { ok: false, why: evidence } as const;
+  return { ok: true, chat, evidence, intent: mergeIntent(tenant, questions, ask.policy, replied, evidence) } as const;
+}
+
+interface Binding {
+  opening: number;
+  range: Receipt;
+  conflict: boolean;
+  proposal?: Receipt;
+  status?: Receipt;
 }
 
 async function visibleEvidence(
@@ -89,53 +88,100 @@ async function visibleEvidence(
     if (parent) origins.set(run.id, parent.id);
   }
   const at = new Map<string, number>();
-  const reports = new Map<string, number>();
+  const openings = new Map<string, number>();
   const subjects = new Map<string, string>();
-  for (const { text, turnId, createdAt, report } of chat.posts) {
+  const reports = new Map<number, Set<string>>();
+  for (const { text, turnId, createdAt, opening } of chat.posts) {
     if (!turnId || !(createdAt <= replied.createdAt)) continue;
     const origin = origins.get(turnId);
     const links = linkedPulls(text);
+    const start = openings.get(questionKey(origin ?? turnId)) ?? opening;
+    const listed = reports.get(start) ?? new Set<string>();
     for (const id of origin ? [turnId, origin] : [turnId]) {
       at.set(questionKey(id), createdAt);
-      reports.set(questionKey(id), report);
+      openings.set(questionKey(id), start);
       for (const ref of links) {
         const key = contextKey(id, ref);
+        listed.add(ref);
         subjects.set(key, ref);
         at.set(key, createdAt);
-        reports.set(key, report);
+        openings.set(key, start);
       }
     }
+    reports.set(start, listed);
   }
-  const all = await questions.bindings(tenant, at, party);
-  if (typeof all === "string") return all;
-  const latest = new Map<string, number>();
-  for (const record of all) {
-    const ref = subjects.get(record.key);
-    if (ref !== undefined && ref !== pullRef(record).toLowerCase())
-      return "the registered status belongs to a different PR";
-    const key = ref ?? "proposal";
-    latest.set(key, Math.max(latest.get(key) ?? 0, reports.get(record.key)!));
+  const rows = await questions.bindings(tenant, at, party);
+  if (typeof rows === "string") return rows;
+  const bindings = new Map<string, Binding>();
+  const disclosures = new Map<string, Set<string>>();
+  let latest = 0,
+    proposalAt = -1;
+  for (const record of rows) {
+    const ref = pullRef(record).toLowerCase(),
+      opening = openings.get(record.key)!;
+    const prior = bindings.get(ref);
+    const current: Binding = prior?.opening === opening ? prior : { opening, range: record, conflict: false };
+    latest = Math.max(latest, opening);
+    current.conflict ||= !!record.ambiguous || !sameRange(current.range, record);
+    if (subjects.has(record.key)) {
+      if (subjects.get(record.key) !== ref) return "the registered status belongs to a different PR";
+      current.status = record;
+    } else {
+      proposalAt = Math.max(proposalAt, opening);
+      if (current.proposal && current.proposal.disclosure !== record.disclosure) current.conflict = true;
+      current.proposal = record;
+      if (record.disclosure) {
+        const pending = disclosures.get(ref) ?? new Set<string>();
+        for (const change of record.disclosure.split("\n")) pending.add(change);
+        disclosures.set(ref, pending);
+      }
+    }
+    bindings.set(ref, current);
   }
-  const active = all.filter(
-    (q) => q.disclosure || reports.get(q.key) === latest.get(subjects.get(q.key) ?? "proposal"),
-  );
-  const proposals = active.filter((q) => !subjects.has(q.key));
-  const statuses = active.filter((q) => subjects.has(q.key));
-  const ranges = new Map(active.map((q) => [pullRef(q).toLowerCase(), `${q.from}..${q.sha}`]));
-  return { proposals, statuses, ranges };
+  const proposals = rows.filter((row) => !subjects.has(row.key) && openings.get(row.key) === proposalAt);
+  const ranges = new Map<string, { base: string; head: string }>();
+  for (const [ref, b] of bindings) if (!b.conflict) ranges.set(ref, { base: b.range.from, head: b.range.sha });
+  const context = (refs: ReadonlySet<string>) => {
+    const selected = new Set<number>();
+    for (const row of rows) {
+      const ref = pullRef(row).toLowerCase();
+      if (refs.has(ref) && (row.disclosure || sameRange(row, bindings.get(ref)!.range)))
+        selected.add(openings.get(row.key)!);
+    }
+    return chat.focus(selected, latest);
+  };
+  const earlier = [...reports]
+    .filter(([index, refs]) => index < latest && refs.size)
+    .map(([, refs]) => [...refs].map((ref) => `https://github.com/${ref.replace("#", "/pull/")}`).join(", "));
+  const recent = chat.focus(new Set(), latest).text;
+  const dialogue = earlier.length ? `Earlier reports, in display order:\n${earlier.join("\n")}\n\n${recent}` : recent;
+  return {
+    proposals,
+    ranges,
+    context,
+    dialogue,
+    questionRunId: chat.questionRunId,
+    target(ref: string) {
+      const b = bindings.get(ref);
+      if (!b) return;
+      if (b.conflict) return "conflicting registrations for this PR";
+      const proposal = b.opening === proposalAt ? b.proposal : undefined;
+      if (!proposal && !b.status) return;
+      const unique = !!proposal && proposals.every((p) => pullRef(p).toLowerCase() === ref && !p.ambiguous);
+      return { proposal, status: b.status, unique, required: [...(disclosures.get(ref) ?? [])].join("\n") };
+    },
+  };
 }
 
 export async function requestEvidence(
   tenant: Tenant,
   questions: MergeQuestionStore,
-  statuses: Bound,
+  recorded: Receipt | undefined,
   resumeAt: number | undefined,
   replied: Run,
   target: ReviewedTarget,
 ) {
-  const recorded = statuses.at(-1);
   if (!recorded) return "no verified status for this person, conversation and PR";
-  if (statuses.some((s) => !sameRange(s, recorded))) return "conflicting reviewed revisions in the status report";
   const { at: _at, ...binding } = recorded;
   const request = { ...binding, key: `chat-pr-request:${replied.id}:${pullRef(target).toLowerCase()}` };
   if (resumeAt !== undefined) {

@@ -77,7 +77,13 @@ export function visibleMessages(
       posts.clear();
       if (isHidden(item) || isOverheard(item)) continue;
       const text = typeof body.display === "string" && body.display.trim() ? body.display : (item.text ?? "");
-      emit("user", text, attachmentIds(body.attachments), item.createdAt);
+      emit(
+        "user",
+        text,
+        attachmentIds(body.attachments),
+        item.createdAt,
+        item.kind === "UserMessage" ? item.turnId : null,
+      );
     } else if (item.kind === "ToolCall" && body.action === "post") {
       if (item.callId)
         posts.set(item.callId, { text: typeof body.text === "string" ? body.text : "", createdAt: item.createdAt });

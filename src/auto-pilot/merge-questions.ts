@@ -15,6 +15,7 @@ interface MergeQuestion extends ReviewedTarget {
   threadRef: string;
   actorId: string;
   disclosure?: string;
+  ambiguous?: true;
 }
 
 export const mergeClaimKey = (id: string, q: Pick<MergeQuestion, "owner" | "repo" | "number">) =>
@@ -31,7 +32,7 @@ export function createMergeQuestionStore(pg: PgPool) {
   ) {
     if (!visibleAt.size) return [];
     const rows = await pg.forTenant(tenant).q(
-      `SELECT NOT (json ? 'ambiguous') AND json->>'key' = id AND json @> ($3::jsonb - 'sha' - 'from') AS matched, json
+      `SELECT json->>'key' = id AND json @> ($3::jsonb - 'sha' - 'from') AS matched, json
        FROM idempotency WHERE tenant_id = $1 AND id = ANY($2::text[])`,
       [tenant.id, [...visibleAt.keys()], jsonbStringify(expected)],
     );
@@ -54,6 +55,7 @@ export function createMergeQuestionStore(pg: PgPool) {
         !Number.isSafeInteger(at) ||
         repliedAt === undefined ||
         !(at <= repliedAt && repliedAt <= Date.now()) ||
+        ("ambiguous" in recorded && recorded.ambiguous !== true) ||
         (disclosure !== undefined && typeof disclosure !== "string")
       )
         return "the question or reply has invalid evidence or timestamps";
@@ -63,7 +65,8 @@ export function createMergeQuestionStore(pg: PgPool) {
   }
   async function matches(tenant: Tenant, question: MergeQuestion, repliedAt: number) {
     const result = await bindings(tenant, new Map([[question.key, repliedAt]]), question);
-    return typeof result === "string" ? result : (result[0] ?? null);
+    if (typeof result === "string") return result;
+    return result[0]?.ambiguous ? "the merge question is ambiguous" : (result[0] ?? null);
   }
   return {
     bindings,
@@ -83,6 +86,15 @@ export function createMergeQuestionStore(pg: PgPool) {
       const flight = `${tenant.id}:${key}:${limits === undefined ? age : "policy"}`;
       const existing = resolving.get(flight);
       if (existing) return existing;
+      const snapshot = ({ consent, source, requests, reason, from, until }: Record<string, unknown>) => ({
+        consent,
+        source,
+        requests,
+        reason,
+        from,
+        until,
+        age,
+      });
       const lookup = async (): Promise<Record<string, unknown>> => {
         const db = pg.forTenant(tenant);
         const read = async () => {
@@ -91,8 +103,7 @@ export function createMergeQuestionStore(pg: PgPool) {
         };
         const saved = await read();
         if (saved) return saved.verdict;
-        const { consent, source, requests, reason } = await resolve();
-        const verdict = { consent, source, requests, reason, age };
+        const verdict = snapshot(await resolve());
         const [inserted] = await db.q(
           `INSERT INTO idempotency (tenant_id,id,json) VALUES ($1,$2,$3) ON CONFLICT (tenant_id,id) DO NOTHING RETURNING id`,
           [tenant.id, key, jsonbStringify({ key, at: Date.now(), verdict })],
@@ -105,8 +116,7 @@ export function createMergeQuestionStore(pg: PgPool) {
           if (limits !== undefined) return original;
           const checked = await reassessScope(original, age, resolve);
           if (checked === original) return original;
-          const { consent, source, requests, reason } = checked;
-          const verdict = { consent, source, requests, reason, age };
+          const verdict = snapshot(checked);
           const [updated] = await pg
             .forTenant(tenant)
             .q(
@@ -127,6 +137,7 @@ export function createMergeQuestionStore(pg: PgPool) {
       inputs: ChatInput[],
       lastUserItem: Pick<Item, "sessionId" | "seq">,
       completed: Record<string, number> = {},
+      { from = null, until = null }: { from?: number | null; until?: number | null } = {},
     ) {
       const key = mergeClaimKey(reply.id, question);
       const [row] = await pg.forTenant(tenant).q(
@@ -142,6 +153,7 @@ export function createMergeQuestionStore(pg: PgPool) {
            WHERE r.tenant_id=$1 AND q.tenant_id=$1 AND r.id=$7 AND r.status='running'
              AND r.lease_token=$8 AND r.lease_expires_at>ms AND q.id=$9 AND NOT (q.json ? 'ambiguous')
              AND q.json = $10::jsonb AND $11::bigint <= $6::bigint AND $6::bigint <= ms
+             AND ($15::bigint IS NULL OR ms >= $15::bigint) AND ($16::bigint IS NULL OR ms < $16::bigint)
          ), claimed AS (
            INSERT INTO idempotency(tenant_id,id,json)
            SELECT $1,$5,jsonb_build_object('key',$5::text,'at',ms) FROM checked,eligible WHERE unchanged
@@ -162,6 +174,8 @@ export function createMergeQuestionStore(pg: PgPool) {
           lastUserItem.sessionId,
           lastUserItem.seq,
           jsonbStringify(inputs),
+          from,
+          until,
         ],
       );
       if (row!.claimed === true) return "claimed";

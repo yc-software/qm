@@ -110,6 +110,7 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
   };
   const verified = githubPull(sha, from);
   const review = (await clearedReview(sha, from).get(sha))!;
+  await built.autoPilotReviews!.put(sha, { ...review, tier: { ...review.tier!, decision: "needs-human" } });
   const writes: unknown[] = [];
   let reads = 0;
   const brokerFetch: BrokerFetch = async (path, init) => {
@@ -126,7 +127,9 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
   };
   const policy = async (_system: string, prompt: string) => {
     const decision = await decide(prompt);
-    return decision ? { model: "test", answer: JSON.stringify({ intent: "merge", ...decision }) } : undefined;
+    return decision
+      ? { model: "test", answer: JSON.stringify({ intent: "merge", from: null, until: null, ...decision }) }
+      : undefined;
   };
   const auth = {
     actorId: actor.id,
@@ -194,12 +197,31 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
       } as unknown as ApiCtx);
       return out;
     };
-    return { ref, call, finish: () => runs.complete(run.id, lease, { status: "ok", reply: "done" }) };
+    const finish = () => runs.complete(run.id, lease, { status: "ok", reply: "done" });
+    const post = async (text: string) => {
+      await sessions.append(ref, { kind: "AgentMessage", text, body: {} });
+      await finish();
+    };
+    const register = (number: number, disclosure?: string) =>
+      built.mergeQuestions!.record(testTenant, {
+        key: `chat-pr-question:${run.id}`,
+        threadRef,
+        actorId: actor.id,
+        owner: "o",
+        repo: "r",
+        number,
+        sha,
+        from,
+        ...(disclosure ? { disclosure } : {}),
+      });
+    const merge = (n = 7, id = sha) => call({ method: "PUT", url: mergeUrl(n), body: JSON.stringify({ sha: id }) });
+    return { ref, call, finish, post, register, merge };
   }
   return { built, sha, from, url, pull, review, writes, reads: () => reads, turn, scope, verified };
 }
 
 const chooseSeven = { consent: true, source: "instruction", requests: ["o/r#7"] };
+const mergeUrl = (n: number) => `https://api.github.com/repos/o/r/pulls/${n}/merge`;
 
 test("a PR read and linked in chat binds the author's review without a separate status call", async () => {
   const { built, sha, review, writes, turn, url } = await consentFixture(async () => chooseSeven);
@@ -224,15 +246,13 @@ test("a PR read and linked in chat binds the author's review without a separate 
 });
 
 test("a matching proposal can ground an imperative without a separate Markdown link", async () => {
-  const { built, sha, review, writes, turn, url } = await consentFixture(async () => chooseSeven);
-  await built.autoPilotReviews!.put(sha, { ...review, tier: { ...review.tier!, decision: "needs-human" } });
+  const { sha, writes, turn, url } = await consentFixture(async () => chooseSeven);
   const thread = randomUUID(),
     prior = await turn(thread, "Check the fix");
   const merge = `${url}/merge`;
   const prepared = await prior.call({ method: "GET", url: merge, mergeQuestionFor: sha });
   assert.equal((prepared.body as { error: string }).error, "merge_consent_required");
-  await built.sessions.append(prior.ref, { kind: "AgentMessage", text: "Should I merge o/r#7?", body: {} });
-  await prior.finish();
+  await prior.post("Should I merge o/r#7?");
   const reply = await turn(thread, "Ship it");
   assert.equal((await reply.call({ method: "PUT", url: merge, body: JSON.stringify({ sha }) })).status, 200);
   assert.equal(writes.length, 1);
@@ -241,14 +261,13 @@ test("a matching proposal can ground an imperative without a separate Markdown l
 
 test("eligible live channel replies can answer a proposal in either form but cannot independently order a merge", async () => {
   let answer = false;
-  const { built, scope, sha, review, turn, writes, url } = await consentFixture(async () => ({
+  const { built, scope, sha, turn, writes, url } = await consentFixture(async () => ({
     ...chooseSeven,
     source: answer ? "answer" : "instruction",
     decisions: ["merge"],
   }));
   await built.config.setSharingPosture(orgScope(), "open");
   await built.config.setSharingPosture(scope, "open");
-  await built.autoPilotReviews!.put(sha, { ...review, tier: { ...review.tier!, decision: "needs-human" } });
   for (const mode of ["list", "offline", "order", "agreement"]) {
     answer = mode === "agreement";
     const thread = `slack/C1:${randomUUID()}`,
@@ -259,12 +278,7 @@ test("eligible live channel replies can answer a proposal in either form but can
       url: merge,
       ...(mode === "list" ? { mergeStatusFor: sha } : { mergeQuestionFor: sha }),
     });
-    await built.sessions.append(prior.ref, {
-      kind: "AgentMessage",
-      text: mode === "list" ? "https://github.com/o/r/pull/7 is green." : "Merge o/r#7?",
-      body: {},
-    });
-    await prior.finish();
+    await prior.post(mode === "list" ? "https://github.com/o/r/pull/7 is green." : "Merge o/r#7?");
     const reply = await turn(thread, answer ? "yes" : "Ship it", {
       origin: { kind: "ambient", live: mode !== "offline" },
     });
@@ -276,8 +290,7 @@ test("eligible live channel replies can answer a proposal in either form but can
 });
 
 test("a proposal backs an imperative on a verified continuation, a list still needs the original request receipt", async () => {
-  const { built, sha, review, turn, writes, url } = await consentFixture(async () => chooseSeven);
-  await built.autoPilotReviews!.put(sha, { ...review, tier: { ...review.tier!, decision: "needs-human" } });
+  const { sha, turn, writes, url } = await consentFixture(async () => chooseSeven);
   for (const proposal of [false, true]) {
     const thread = randomUUID(),
       prior = await turn(thread, "Check the PR"),
@@ -287,12 +300,7 @@ test("a proposal backs an imperative on a verified continuation, a list still ne
       method: "GET",
       ...(proposal ? { mergeQuestionFor: sha } : { mergeStatusFor: sha }),
     });
-    await built.sessions.append(prior.ref, {
-      kind: "AgentMessage",
-      text: proposal ? "Merge o/r#7?" : "Ready: https://github.com/o/r/pull/7",
-      body: {},
-    });
-    await prior.finish();
+    await prior.post(proposal ? "Merge o/r#7?" : "Ready: https://github.com/o/r/pull/7");
     const reply = await turn(thread, "Ship it");
     await reply.finish();
     const resumed = await turn(thread, "Approved tool", { approval: { requestId: randomUUID(), approved: true } });
@@ -306,57 +314,76 @@ test("a proposal backs an imperative on a verified continuation, a list still ne
 
 test("read-only reports never call a judge; only the selected review reaches the policy check", async () => {
   const prompts: string[] = [];
-  const { built, sha, review, turn, writes } = await consentFixture(async (prompt) => {
+  const { sha, turn, writes } = await consentFixture(async (prompt) => {
     prompts.push(prompt);
     return chooseEight;
   });
-  await built.autoPilotReviews!.put(sha, { ...review, tier: { ...review.tier!, decision: "needs-human" } });
-  const thread = randomUUID(),
-    url = (n: number) => `https://api.github.com/repos/o/r/pulls/${n}/merge`;
+  const thread = randomUUID();
+  const other = await turn(thread, "Check the other changes");
+  for (const n of [9, 10]) await other.register(n);
+  await other.post("Other changes are pending.");
   for (const [n, label] of [
     [7, "First"],
     [8, "Second"],
     [8, "Fresh"],
   ] as const) {
     const opening = await turn(thread, `${label} report on ${n}`);
-    assert.equal((await opening.call({ method: "GET", url: url(n), mergeStatusFor: sha })).status, 200);
-    await built.sessions.append(opening.ref, {
-      kind: "AgentMessage",
-      text: `Ready: https://github.com/o/r/pull/${n}`,
-      body: {},
-    });
-    await opening.finish();
+    assert.equal((await opening.call({ method: "GET", url: mergeUrl(n), mergeStatusFor: sha })).status, 200);
+    await opening.post(`Ready: https://github.com/o/r/pull/${n}`);
   }
   assert.equal(prompts.length, 0);
   const reply = await turn(thread, "Merge 8");
-  assert.equal((await reply.call({ method: "PUT", url: url(7), body: JSON.stringify({ sha }) })).status, 403);
-  assert.equal((await reply.call({ method: "PUT", url: url(8), body: JSON.stringify({ sha }) })).status, 200);
+  assert.equal((await reply.merge(7)).status, 403);
+  assert.equal((await reply.merge(8)).status, 200);
   assert.equal(prompts.length, 2);
-  assert.deepEqual(writes, [[url(8), { sha }]]);
+  assert.deepEqual(writes, [[mergeUrl(8), { sha }]]);
   assert.ok(prompts[1]!.includes("o/r#8") && !prompts[1]!.includes("o/r#7"));
   await reply.finish();
 });
 
-test("a new reviewed head starts a fresh report for the same PR", async () => {
-  const { built, sha, from, review, turn, verified, url, writes } = await consentFixture(async () => chooseSeven);
+test("a refreshed report supersedes the earlier revision but keeps its disclosure and the person's limits", async () => {
+  const judged: string[] = [];
+  const { built, sha, from, review, turn, verified, url, writes } = await consentFixture(async (prompt) => {
+    judged.push(prompt);
+    return chooseSeven;
+  });
   const thread = randomUUID(),
     current = "d".repeat(40);
+  const previous = await turn(thread, "Keep costs down. Summarize the docs.");
+  await previous.post("A long, unrelated report.");
   for (const id of [sha, current]) {
     await built.autoPilotReviews!.put(id, { ...review, id, tier: { ...review.tier!, decision: "needs-human" } });
     Object.assign(verified, githubPull(id, from));
     const start = await turn(thread, "What is the latest revision?");
+    if (id === sha) await start.register(7, "Adds a service fee");
     assert.equal((await start.call({ method: "GET", url: `${url}/merge`, mergeStatusFor: id })).status, 200);
-    await built.sessions.append(start.ref, {
-      kind: "AgentMessage",
-      text: `https://github.com/o/r/pull/7 at ${id}`,
-      body: {},
-    });
-    await start.finish();
+    await start.post(`https://github.com/o/r/pull/7 at ${id}`);
   }
-  const reply = await turn(thread, "Land the reviewed update");
+  const reply = await turn(thread, "Land the reviewed update including the service fee");
   const body = JSON.stringify({ sha: current });
   assert.equal((await reply.call({ url: `${url}/merge`, method: "PUT", body })).status, 200);
   assert.deepEqual(writes, [[`${url}/merge`, { sha: current }]]);
+  assert.ok(judged.at(-1)?.includes("Adds a service fee") && judged.at(-1)?.includes("Keep costs down"));
+  assert.ok(judged.every((prompt) => !prompt.includes("unrelated report")));
+  await reply.finish();
+});
+
+test("unclear scope does not become a change disclosure on the next question", async () => {
+  let checking = true;
+  const { sha, turn, url } = await consentFixture(async (prompt) => {
+    if (checking) return { intent: "unclear" };
+    return prompt.includes("<required_disclosure>") ? { consent: "ask", reason: "disclosure" } : chooseSeven;
+  });
+  const thread = randomUUID(),
+    prepare = { method: "GET", url: `${url}/merge`, mergeQuestionFor: sha };
+  for (const text of ["Check 7", "Anything new?"]) {
+    const q = await turn(thread, text);
+    assert.equal(((await q.call(prepare)).body as { error: string }).error, "merge_consent_required");
+    await q.post("Shall I merge o/r#7?");
+  }
+  checking = false;
+  const reply = await turn(thread, "Ship it");
+  assert.equal((await reply.merge()).status, 200);
   await reply.finish();
 });
 
@@ -447,27 +474,16 @@ async function mergeExchange(
   const judge = {
     limits: async (_prompt: string): Promise<object | undefined> => verdict,
   };
-  const { built, scope, sha, from, turn, review, writes } = await consentFixture(async (prompt) => {
+  const { built, scope, sha, turn, writes } = await consentFixture(async (prompt) => {
     if (prompt.includes("<limits>")) return judge.limits(prompt);
     prompts.push(prompt);
     return verdict;
   }, options.budget);
-  await built.autoPilotReviews!.put(sha, { ...review, tier: { ...review.tier!, decision: "needs-human" } });
   const thread = randomUUID(),
     prior = await turn(thread, "Which PRs are green?");
   const url = (n: number) => `https://api.github.com/repos/o/r/pulls/${n}/merge`;
   if (disclosure) {
-    await built.mergeQuestions!.record(testTenant, {
-      key: `chat-pr-question:${prior.ref.turnId}`,
-      threadRef: thread,
-      actorId: "U1",
-      owner: "o",
-      repo: "r",
-      number: 7,
-      sha,
-      from,
-      disclosure,
-    });
+    await prior.register(7, disclosure);
     await prior.call({ method: "GET", url: url(8), mergeStatusFor: sha });
   } else
     for (const [i, n] of order.entries()) {
@@ -661,6 +677,59 @@ test("a one-word imperative needs a unique visible subject", async () => {
   assert.equal((await disagreement.merge(8)).status, 403);
   assert.equal(disagreement.writes.length, 0);
   await disagreement.finish();
+});
+
+test("revision pins are compared with the verified head, never the base or a different PR", async () => {
+  for (const pin of ["ccccccc", "aaaaaaa"]) {
+    const run = await mergeExchange(`Land both but 7 only at ${pin}`, chooseBoth);
+    run.judge.limits = async () => ({ ...chooseBoth, pins: { "o/r#7": pin } });
+    assert.equal((await run.merge(7)).status, pin === "ccccccc" ? 200 : 403);
+    assert.equal((await run.merge(8)).status, 200);
+    await run.finish();
+  }
+});
+
+test("a time-bound policy verdict is enforced independently of the scope reader", async () => {
+  for (const until of [null, new Date(0).toISOString(), "later"]) {
+    const run = await mergeExchange("Land 7", chooseSeven);
+    run.judge.limits = async () => ({ ...chooseSeven, until });
+    assert.equal((await run.merge(7)).status, until === null ? 200 : 403);
+    assert.equal(run.writes.length, until === null ? 1 : 0);
+    await run.finish();
+  }
+});
+
+test("one conflicting proposal holds that PR, not an independently verified choice in the same report", async () => {
+  const { turn, sha } = await consentFixture(async () => chooseEight);
+  const t = randomUUID(),
+    previous = await turn(t, "Review the changes");
+  await previous.register(7);
+  await previous.register(9);
+  await previous.call({ method: "GET", url: mergeUrl(8), mergeStatusFor: sha });
+  await previous.post("PRs https://github.com/o/r/pull/7 and https://github.com/o/r/pull/8 are green.");
+  const reply = await turn(t, "Merge 8");
+  assert.equal((await reply.merge(7)).status, 403);
+  assert.equal((await reply.merge(8)).status, 200);
+  await reply.finish();
+});
+
+test("a steer between posts cannot drop the original restriction from the policy evidence", async () => {
+  const { turn, sha, built } = await consentFixture(async (prompt) =>
+    prompt.includes("<limits>") && prompt.includes("Only the original revision")
+      ? { consent: false, reason: "revision" }
+      : chooseSeven,
+  );
+  const t = randomUUID(),
+    prior = await turn(t, "Status?");
+  await prior.call({ method: "GET", url: mergeUrl(7), mergeStatusFor: sha });
+  await built.sessions.appendMany(prior.ref, [
+    { kind: "AgentMessage", text: "Only the original revision", body: {} },
+    { kind: "SteeringMessage", text: "Which one?", body: { speakerId: "U1" } },
+  ]);
+  await prior.post("https://github.com/o/r/pull/7");
+  const reply = await turn(t, "Merge 7");
+  assert.equal((await reply.merge(7)).status, 403);
+  await reply.finish();
 });
 
 test("a disclosure on an unrelated proposal cannot veto an explicit selection", async () => {
@@ -1041,6 +1110,14 @@ test("a submission claim checks the transcript, queue, lease and question in the
   assert.equal(await claim(before), "changed");
   const fresh = await read();
   assert.equal(await claim(fresh, { ...live, leaseToken: "superseded" }), "expired");
+  assert.equal(
+    await questions.claim(testTenant, recorded, live, run, fresh, last, {}, { until: Date.now() - 1 }),
+    "expired",
+  );
+  assert.equal(
+    await questions.claim(testTenant, recorded, live, run, fresh, last, {}, { from: Date.now() + 60000 }),
+    "expired",
+  );
   assert.deepEqual((await Promise.all([claim(fresh), claim(fresh)])).sort(), ["claimed", "used"]);
   await append(randomUUID(), "wait");
   assert.equal(await claim(fresh), "changed");
@@ -1093,7 +1170,6 @@ test("a visible proposal can precede the first human reply", async () => {
   const {
     built: { sessions },
     sessionId,
-    threadRef,
   } = await mergeSession();
   const turnId = randomUUID(),
     id = randomUUID();
@@ -1105,17 +1181,37 @@ test("a visible proposal can precede the first human reply", async () => {
     { sessionId, turnId: id },
     { kind: "UserMessage", text: "yes", body: { speakerId: "U1" } },
   );
-  const chat = await chatBefore(sessions, { id, sessionId: threadRef, turnUserSeq: reply.seq });
+  const chat = await chatBefore(sessions, { sessionId, reply });
   assert.equal(chat.why, undefined);
   assert.equal(chat.questionRunId, turnId);
   assert.equal(chat.text, "QM: Should I merge the fix?");
+});
+
+test("sparse history uses the configured read budget rather than an independent message cutoff", async () => {
+  const {
+    built: { sessions },
+    sessionId,
+  } = await mergeSession();
+  const writer = { sessionId, turnId: randomUUID() };
+  for (let n = 0; n < 8; n++)
+    await sessions.appendMany(
+      writer,
+      Array.from({ length: 600 }, () => ({ kind: "UserMessage" as const, hidden: true, text: "Worker", body: {} })),
+    );
+  const id = randomUUID();
+  const reply = await sessions.append(
+    { sessionId, turnId: id },
+    { kind: "UserMessage", text: "yes", body: { speakerId: "U1" } },
+  );
+  const result = await chatBefore(sessions, { sessionId, reply }, { budget: 1000 });
+  assert.ok(result.why?.includes("history budget"));
+  assert.equal((await chatBefore(sessions, { sessionId, reply })).why, undefined);
 });
 
 test("a long assistant exchange stops reading when delivered messages exceed the budget", async () => {
   const {
     built: { sessions },
     sessionId,
-    threadRef,
   } = await mergeSession();
   await sessions.appendMany(
     { sessionId, turnId: randomUUID() },
@@ -1129,13 +1225,12 @@ test("a long assistant exchange stops reading when delivered messages exceed the
   let pages = 0;
   const chat = await chatBefore(
     {
-      getByThread: sessions.getByThread,
       getItems: (session, opts) => {
         if (opts?.messagesOnly === "chat") pages++;
         return sessions.getItems(session, opts);
       },
     },
-    { id, sessionId: threadRef, turnUserSeq: reply.seq },
+    { sessionId, reply },
     { budget: 10 },
   );
   assert.ok(chat.why?.includes("history budget"));
@@ -1147,7 +1242,6 @@ test("a receipt across the page boundary suppresses only a successfully delivere
     const {
       built: { sessions },
       sessionId,
-      threadRef,
     } = await mergeSession();
     await sessions.appendMany({ sessionId, turnId: randomUUID() }, [
       { kind: "UserMessage", text: "Check", body: { speakerId: "U1" } },
@@ -1161,7 +1255,7 @@ test("a receipt across the page boundary suppresses only a successfully delivere
       { sessionId, turnId: id },
       { kind: "UserMessage", text: "yes", body: { speakerId: "U1" } },
     );
-    const chat = await chatBefore(sessions, { id, sessionId: threadRef, turnUserSeq: reply.seq });
+    const chat = await chatBefore(sessions, { sessionId, reply });
     assert.equal(chat.why, undefined);
     assert.equal(chat.posts.length, 50);
     assert.equal(chat.posts[0]?.text, ok ? "Delivered" : "Fallback");
@@ -1173,7 +1267,6 @@ test("a split merge question keeps the scope stated before a long tool run", asy
   const {
     built: { sessions },
     sessionId,
-    threadRef: thread,
   } = await mergeSession();
   const turnId = randomUUID(),
     id = randomUUID();
@@ -1194,7 +1287,7 @@ test("a split merge question keeps the scope stated before a long tool run", asy
     { kind: "AgentMessage", text: "The last check passed.", body: {} },
   ]);
   const reply = await sessions.append({ sessionId, turnId: id }, { kind: "UserMessage", text: "yes", body: {} });
-  const input = { id, sessionId: thread, turnUserSeq: reply.seq };
+  const input = { sessionId, reply };
   const held = await chatBefore(sessions, input, { budget: 1 });
   assert.ok(held.why?.includes("history budget"));
   const chat = await chatBefore(sessions, input, { budget: 100 });
@@ -1483,6 +1576,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           return {
             answer: JSON.stringify({
               intent: "merge_group",
+              from: null,
+              until: null,
               consent: true,
               source: "instruction",
               requests: ["acme/repo#1", "acme/repo#2", "acme/repo#3"],
@@ -1523,6 +1618,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           answer: JSON.stringify({
             consent,
             intent: consent ? "merge" : "decline",
+            from: null,
+            until: null,
             source: "answer",
             decisions: ["merge"],
             requests: identified,

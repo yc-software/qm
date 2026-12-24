@@ -14,16 +14,23 @@ import { HISTORY_BUDGET_DEFAULT_TOKENS } from "../model/pi-models.ts";
 const CHAT_PAGE = 50;
 const spoke = (item: Item): boolean => isUserItem(item) && !isHidden(item) && !isOverheard(item);
 
-export async function chatBefore(
+export async function recordedReply(
   sessions: Pick<SessionStore, "getByThread" | "getItems">,
   { sessionId, id, turnUserSeq }: Pick<Run, "sessionId" | "id" | "turnUserSeq">,
-  { budget = HISTORY_BUDGET_DEFAULT_TOKENS, deadline }: { budget?: number; deadline?: number } = {},
 ) {
   if (turnUserSeq == null) return { why: "the reply has no recorded turn boundary" } as const;
   const session = await sessions.getByThread(sessionId);
   if (!session) return { why: "the original conversation is unavailable" } as const;
   const [reply] = await sessions.getItems(session.id, { turnId: id, seqs: [turnUserSeq], messagesOnly: true });
   if (!reply || !spoke(reply)) return { why: "the original reply is not a visible personal message" } as const;
+  return { sessionId: session.id, reply } as const;
+}
+
+export async function chatBefore(
+  sessions: Pick<SessionStore, "getItems">,
+  { sessionId, reply }: { sessionId: string; reply: Item },
+  { budget = HISTORY_BUDGET_DEFAULT_TOKENS, deadline }: { budget?: number; deadline?: number } = {},
+) {
   const speaker = typedBy(reply);
   const otherSpeaker = (item: Item) =>
     speaker &&
@@ -34,23 +41,28 @@ export async function chatBefore(
   let remaining = budget,
     receiptEnd = reply.seq;
   let pending: Item | undefined;
-  for (let beforeSeq = reply.seq; ;) {
+  let remainingRows = budget;
+  for (let beforeSeq = reply.seq, limit = CHAT_PAGE; ;) {
+    if (remainingRows <= 0)
+      return {
+        why: `approval history budget of ${budget} records exhausted before the conversation was verified`,
+      } as const;
     if (deadline !== undefined && Date.now() >= deadline)
       return { why: "the submission deadline elapsed while checking history" } as const;
-    const page = await sessions.getItems(session.id, {
+    const page = await sessions.getItems(sessionId, {
       beforeSeq,
       sinceClear: true,
       messagesOnly: "chat",
-      limit: CHAT_PAGE,
+      limit,
     });
     const first = page[0]?.seq;
     if (first !== undefined && first >= beforeSeq) return { why: "the conversation history is incomplete" } as const;
     const boundary = page.findLastIndex(otherSpeaker);
-    const done = boundary >= 0 || page.length < CHAT_PAGE;
+    const done = boundary >= 0 || page.length < limit;
     const part = page.slice(boundary + 1);
     const resultsFor = part.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : []));
     if (resultsFor.length) {
-      const results = await sessions.getItems(session.id, {
+      const results = await sessions.getItems(sessionId, {
         resultsFor,
         sinceSeq: part[0]!.seq,
         beforeSeq: receiptEnd,
@@ -60,6 +72,7 @@ export async function chatBefore(
         return { why: "the status has conflicting delivery receipts" } as const;
       part.push(...results);
     }
+    remainingRows -= part.length;
     if (pending) part.push(pending);
     part.sort((a, b) => a.seq - b.seq);
     const reset = part.findIndex((item) => isUserItem(item) || isAgentReply(item));
@@ -73,29 +86,32 @@ export async function chatBefore(
     }
     if (shown.length) blocks.push(shown);
     if (done || first === undefined) break;
+    limit = shown.length ? CHAT_PAGE : Math.min(remainingRows, limit * 2);
     beforeSeq = first;
   }
   const context = blocks.reverse().flat();
-  const questionRunId = context.findLast((message) => message.role === "assistant")?.turnId;
-  if (!questionRunId) return { why: "no visible merge question or status precedes the reply", clarify: true } as const;
-  const text = context
-    .map((message) => `${message.role === "assistant" ? "QM" : "Person"}: ${message.text}`)
-    .join("\n\n");
-  if (countTokensUntilOverBudget(text, budget) > budget) return tooLong;
-  let report = 0;
-  const posts = context.flatMap((m) => {
-    if (m.role === "user") {
-      report++;
-      return [];
-    }
-    return [{ ...m, report }];
+  const questionRunId = context.findLast((message) => message.role === "assistant")?.turnId ?? reply.turnId!;
+  let opening = 0;
+  const dialogue = context.map((m, index) => {
+    if (m.role === "user" && m.turnId) opening = index;
+    return { ...m, opening };
   });
+  const format = (messages: typeof dialogue) =>
+    messages.map((m) => `${m.role === "assistant" ? "QM" : "Person"}: ${m.text}`).join("\n\n");
+  const focus = (reports: ReadonlySet<number>, latest: number) => {
+    const keep = (m: (typeof dialogue)[number]) => m.opening >= latest || reports.has(m.opening);
+    return {
+      earlier: format(dialogue.filter((m) => m.role === "user" && !keep(m))),
+      text: format(dialogue.filter(keep)),
+    };
+  };
+  const text = format(dialogue);
+  if (countTokensUntilOverBudget(text, budget) > budget) return tooLong;
   return {
     text,
+    focus,
     questionRunId,
-    posts,
-    sessionId: session.id,
-    reply,
+    posts: dialogue.filter((m) => m.role === "assistant"),
   };
 }
 
@@ -267,6 +283,6 @@ export async function followUps(
         : Number(a.queue - b.queue)),
   );
   replies.unshift({ id: original.turnId, text: original.text, at: replied.createdAt, confirmed: true, queue: null });
-  const evidence = replies.map(({ id, text, confirmed }) => ({ id, text, confirmed }));
+  const evidence = replies.map(({ at: _at, queue: _queue, ...message }) => message);
   return { evidence, inputs, lastUserItem: lastUserItem!, completed };
 }
