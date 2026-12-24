@@ -277,6 +277,7 @@ export async function verifyCapabilityToken(
         EGRESS_PROXY_AUD,
         SANDBOX_MODEL_AUD,
         AUTO_PILOT_REVIEW_AUD,
+        HARNESS_BRIDGE_AUD,
       ].includes(claims.aud ?? "")
     )
       return null;

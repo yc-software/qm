@@ -6,7 +6,6 @@ import { sendJson } from "../http.ts";
 import { audit } from "./shared.ts";
 import type { ApiCtx, Route } from "./route.ts";
 
-const BRIDGE_TOKEN_TTL_MS = 30 * 24 * 60 * 60_000;
 const SYNC_PATH = "/v1/harness-sessions/sync";
 
 const createBody = z.strictObject({
@@ -56,7 +55,7 @@ async function create(ctx: ApiCtx) {
       ...(capability.personAuthority ? { personAuthority: true } : {}),
       aud: HARNESS_BRIDGE_AUD,
       harness: session.id,
-      exp: Date.now() + BRIDGE_TOKEN_TTL_MS,
+      exp: 0,
     },
     ctx.capabilityKeys![0]!,
     deps.capabilityTokenCompression,

@@ -202,11 +202,13 @@ export function createHarnessSessions(deps: {
       ...(s.destination ? { destination: s.destination } : {}),
     });
     if (outcome.inFlight) return;
-    await store.update(s.id, (current) => ({
+    const after = await store.update(s.id, (current) => ({
       ...current,
       wakes: current.wakes.filter((w) => w.seq !== wake.seq),
       ...(outcome.authzFailed ? { enabled: false } : {}),
     }));
+    if (after && !after.enabled && !after.wakes.length)
+      await store.deleteIf(s.id, (c) => !c.enabled && !c.wakes.length);
   }
 
   async function postStatus(s: HarnessSession, force: boolean) {
