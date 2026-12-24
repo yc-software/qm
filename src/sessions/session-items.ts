@@ -160,9 +160,18 @@ export function createSessionItems(deps: {
       params.push(opts.receiptsFor);
       sql += ` AND i.external_id = ANY($${params.length}::text[]) AND i.kind = 'UserMessage' AND ${receipt("i")}`;
     }
-    if (opts?.messagesOnly === "user") sql += ` AND i.kind IN ${USER_KINDS} AND i.variant IS NULL`;
+    if (opts?.messagesOnly === "user") {
+      sql += ` AND i.kind IN ${USER_KINDS} AND i.variant IS NULL`;
+      if (opts.sinceSeq !== undefined)
+        sql += ` AND (i.hidden IS NOT TRUE OR i.seq = (
+          SELECT MAX(u.seq) FROM items u WHERE u.tenant_id = ${TENANT} AND u.session_id = $1
+            AND u.kind IN ${USER_KINDS} AND u.variant IS NULL))`;
+    } else if (opts?.messagesOnly === "instructions") sql += ` AND i.kind IN ${USER_KINDS} AND i.hidden IS NOT TRUE`;
     else if (opts?.messagesOnly === "chat")
-      sql += ` AND (i.kind IN ${USER_KINDS} OR i.kind='AgentMessage' OR (i.kind='ToolCall' AND i.body->>'action'='post') OR (${clearMarker("i")}))`;
+      sql += ` AND (i.kind IN ${USER_KINDS} OR i.kind='AgentMessage' OR (i.kind='ToolCall' AND i.body->>'action'='post') OR (${clearMarker("i")}))
+        AND NOT (i.hidden IS TRUE AND EXISTS (
+          SELECT 1 FROM items h WHERE h.tenant_id = i.tenant_id AND h.session_id = i.session_id
+            AND h.seq = i.seq - 1 AND h.hidden IS TRUE))`;
     else if (opts?.messagesOnly)
       sql += " AND i.kind IN ('UserMessage', 'SteeringMessage', 'AgentMessage') AND i.variant IS NULL";
     if (opts?.transcript) sql += ` AND ${transcriptItemPredicate("i")}`;

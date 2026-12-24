@@ -57,7 +57,7 @@ export async function readExchange(
 ) {
   const budget = await ask.historyBudget();
   if (!budget) return { ok: false, why: "no verification history budget is available for the policy model" } as const;
-  const chat = await chatBefore(deps.sessions, message, { budget, deadline, signal });
+  const chat = await chatBefore(deps.sessions, message, { budget, deadline, signal, tenant });
   if (chat.why !== undefined) return { ok: false, why: chat.why } as const;
   const evidence = await visibleEvidence(tenant, deps, questions, chat, replied);
   if (typeof evidence === "string") return { ok: false, why: evidence } as const;

@@ -14,7 +14,6 @@ export type HistoryPage = { earlier: Item[]; shown: ReturnType<typeof visibleMes
 export async function projectEvidence(
   reply: Item,
   pages: AsyncIterable<HistoryPage>,
-  reload: (seqs: number[]) => Promise<Map<number, string>>,
   budget = HISTORY_BUDGET_DEFAULT_TOKENS,
 ) {
   const blocks: ReturnType<typeof visibleMessages>[] = [];
@@ -22,15 +21,12 @@ export async function projectEvidence(
   const links = new Map<number, Set<string>>();
   const archived = new Map<number, { digest: string; bytes: number }>();
   let recent = true;
-  let priorBytes = MAX_LLM_REQUEST_BYTES;
   let remaining = budget;
   for await (const page of pages) {
     if ("why" in page) return page;
     const { earlier, shown } = page;
     if (earlier.length) {
       for (const { text } of visibleMessages(earlier).reverse()) {
-        priorBytes -= Buffer.byteLength(JSON.stringify(text));
-        if (priorBytes < 0) return tooLong;
         restrictions.push(text);
       }
     }
@@ -41,10 +37,6 @@ export async function projectEvidence(
       if (!recent && role === "assistant" && text) {
         archived.set(sourceSeq, { digest: hashId([text], 64), bytes: Buffer.byteLength(text) });
         message.text = "";
-      }
-      if (role === "user") {
-        priorBytes -= Buffer.byteLength(text);
-        if (priorBytes < 0) return tooLong;
       }
       if (!recent) continue;
       remaining -= countTokensUntilOverBudget(text, remaining);
@@ -74,6 +66,7 @@ export async function projectEvidence(
     64,
   );
   const focus = async (
+    reload: (seqs: number[]) => Promise<Map<number, string>>,
     latest: number,
     reports?: ReadonlySet<number>,
     subjects?: ReadonlySet<number>,
@@ -93,7 +86,6 @@ export async function projectEvidence(
       const text = texts.get(message.sourceSeq);
       if (!text || hashId([text], 64) !== archived.get(message.sourceSeq)!.digest)
         throw new MergeDecisionError("the selected report changed or disappeared");
-      message.text = text;
     }
     const lines: string[] = index ? [index] : [];
     const prior: (string | { prefix: string; suffixes: number[] })[] = reports ? [...restrictions] : [];
@@ -121,12 +113,13 @@ export async function projectEvidence(
       if (!selected(m.opening)) remember(m.text, m.opening);
       else {
         flush();
-        lines.push(`${m.role === "assistant" ? "QM" : "Person"}: ${m.text}`);
+        lines.push(`${m.role === "assistant" ? "QM" : "Person"}: ${texts.get(m.sourceSeq) ?? m.text}`);
       }
     }
     flush();
     const text = lines.join("\n\n");
-    if (countTokensUntilOverBudget(text, budget) > budget) throw new MergeDecisionError(tooLong.why);
+    if (Buffer.byteLength(text) > MAX_LLM_REQUEST_BYTES || countTokensUntilOverBudget(text, budget) > budget)
+      throw new MergeDecisionError(tooLong.why);
     return text;
   };
   return {

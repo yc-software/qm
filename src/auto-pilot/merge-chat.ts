@@ -9,6 +9,7 @@ import { PARENT_INTERRUPT, USER_STOP, USER_STOP_ALL } from "../sessions/session-
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { withAbort } from "../util/async.ts";
+import { hashId } from "../util/crypto.ts";
 import { MergeDecisionError } from "./merge-intent.ts";
 
 import { projectEvidence, type HistoryPage } from "./merge-evidence.ts";
@@ -50,7 +51,13 @@ export async function recordedReply(
   const session = await readHistory(window, () => sessions.getByThread(sessionId));
   if (!session) return stopped(window) ? expired : ({ why: "the original conversation is unavailable" } as const);
   const items = await readHistory(window, () =>
-    sessions.getItems(session.id, { turnId: id, seqs: [turnUserSeq], messagesOnly: true, signal: window.signal }),
+    sessions.getItems(session.id, {
+      turnId: id,
+      seqs: [turnUserSeq],
+      messagesOnly: true,
+      sinceClear: true,
+      signal: window.signal,
+    }),
   );
   if (!items) return expired;
   const [reply] = items;
@@ -58,10 +65,13 @@ export async function recordedReply(
   return { sessionId: session.id, reply, why: undefined };
 }
 
-export function chatBefore(
-  sessions: Pick<SessionStore, "getItems">,
+type Projection = Extract<Awaited<ReturnType<typeof projectEvidence>>, { posts: unknown }>;
+const projections = new WeakMap<Pick<SessionStore, "getItems">, { key: string; value: WeakRef<Projection> }>();
+
+export async function chatBefore(
+  sessions: Pick<SessionStore, "getItems"> & Partial<Pick<SessionStore, "latestItemSeq">>,
   { sessionId, reply }: History,
-  { budget, deadline = Infinity, signal }: { budget?: number } & Partial<HistoryWindow> = {},
+  { budget, deadline = Infinity, signal, tenant }: { budget?: number; tenant?: Tenant } & Partial<HistoryWindow> = {},
 ) {
   const window = { deadline, signal };
   async function* pages(): AsyncGenerator<HistoryPage, void, void> {
@@ -74,8 +84,8 @@ export function chatBefore(
         sessions.getItems(sessionId, {
           beforeSeq,
           signal,
-          sinceClear: beforeSeq === reply.seq,
-          messagesOnly: "chat",
+          sinceClear: beforeSeq === reply.seq || pastSpeaker,
+          messagesOnly: pastSpeaker ? "instructions" : "chat",
           limit: CHAT_PAGE,
         }),
       );
@@ -114,7 +124,20 @@ export function chatBefore(
     }
     return texts;
   };
-  return projectEvidence(reply, pages(), reload, budget);
+  const latest =
+    tenant && sessions.latestItemSeq ? await readHistory(window, () => sessions.latestItemSeq!(sessionId)) : undefined;
+  if (stopped(window)) return expired;
+  const key =
+    tenant &&
+    latest !== undefined &&
+    latest >= reply.seq &&
+    hashId([JSON.stringify([tenant.id, sessionId, reply, budget, latest])], 64);
+  const cached = key ? projections.get(sessions) : undefined;
+  const previous = cached && cached.key === key ? cached.value.deref() : undefined;
+  const projection = previous ?? (await projectEvidence(reply, pages(), budget));
+  if (projection.why !== undefined) return projection;
+  if (key && !previous) projections.set(sessions, { key, value: new WeakRef(projection) });
+  return { ...projection, focus: projection.focus.bind(null, reload) };
 }
 
 export type ChatSignals = Pick<RunSignalStore, "chatSignals">;

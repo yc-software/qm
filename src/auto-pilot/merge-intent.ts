@@ -1,3 +1,4 @@
+import { MAX_LLM_REQUEST_BYTES } from "../core/attachments.ts";
 import type { indexChoices } from "./merge-choices.ts";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
@@ -90,6 +91,8 @@ async function check(
   reply: string,
   reviewed?: Revisions,
 ) {
+  if (Buffer.byteLength(JSON.stringify({ system: prompts[stage], prompt })) > MAX_LLM_REQUEST_BYTES)
+    throw new MergeDecisionError("the assembled policy request exceeds the model's byte budget");
   const judged = await ask(prompts[stage], prompt);
   if (!judged) throw new MergeDecisionError("no judge is available");
   let parsed: Record<string, unknown> | undefined;
@@ -119,7 +122,7 @@ async function check(
       if (!known)
         swallow(
           `auto-pilot: ${stage} from ${judged.model}`,
-          `unknown refusal reason ${hashId([JSON.stringify(reason ?? null)])}`,
+          `unknown refusal reason (${typeof reason}, ${JSON.stringify(reason ?? null).length} chars) ${hashId([JSON.stringify(reason ?? null)])}`,
         );
       return { consent, reason: known } as const;
     }
@@ -249,14 +252,19 @@ export function mergeIntent(
           const check = certain
             ? { selection: new Set([certain]), model: "verified identity" }
             : await judge("selection", `<selection>\n${exchange(dialogue)}\n</selection>`);
-          if (
-            (direct && (named.size !== 1 || !isDeepStrictEqual(check.selection, named))) ||
-            !isDeepStrictEqual(check.selection, new Set(selected.requests))
-          ) {
-            const digest = (refs: Iterable<string>) => hashId([...refs].sort());
+          const conflict = direct && (named.size !== 1 || !isDeepStrictEqual(check.selection, named));
+          const intent = new Set(selected.requests);
+          const selection = check.selection ?? new Set<string>();
+          if (conflict || !isDeepStrictEqual(selection, intent)) {
+            const describe = (refs: Set<string>, other: Set<string>) => {
+              const ref = [...refs].find((key) => !other.has(key)) ?? refs.values().next().value;
+              if (!ref) return "empty";
+              const id = ranges.has(ref) ? `#${Number(ref.split("#")[1])}` : "unverified";
+              return `${refs.size} targets, sample ${id}:${hashId([ref])}`;
+            };
             swallow(
               `auto-pilot: selection from ${check.model}`,
-              `intent ${digest(selected.requests)}, selection ${digest(check.selection ?? [])}`,
+              `${conflict ? "conflicting identifiers" : "different targets"}; intent ${describe(intent, selection)}, selection ${describe(selection, intent)}`,
             );
             return { consent: "ask", reason: "the reply does not distinguish the requested PRs" };
           }

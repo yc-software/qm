@@ -1510,7 +1510,9 @@ test("long histories and repeated follow-up snapshots use fixed pages without lo
     const pages = await Promise.all(reads.mock.calls.map((call) => call.result!));
     reads.mock.restore();
     assert.equal(result.status, 200);
-    assert.equal(pages.flat().length, 4805 + 2 * extra);
+    assert.equal(pages.flat().length, extra ? 8 : 6);
+    assert.equal(pages.length, 4);
+    assert.equal(pages.flat().filter((item) => item.text?.includes("github.com/o/r/pull/7")).length, 1);
     assert.ok(pages.every((page) => page.length <= 50));
     await reply.finish();
   }
