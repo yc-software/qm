@@ -34,7 +34,7 @@ import { filterSessionsByParticipants } from "./session-participants.ts";
 import { openRuntime, parentRuntime } from "./subagent-runtime.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
 import type { OrchestratorInput } from "../core/orchestrator/types.ts";
-import type { Run, RunStore } from "../runs/run-store.ts";
+import { MAX_DELEGATION_DEPTH, type Run, type RunStore } from "../runs/run-store.ts";
 import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import {
   classifySteerResult,
@@ -88,7 +88,7 @@ export async function delegatedAuthorization(
   const seen = new Set<string>();
   let readOnly = false;
   let current = request;
-  for (let depth = 0; depth < 32; depth++) {
+  for (let depth = 0; depth < MAX_DELEGATION_DEPTH; depth++) {
     if (
       (current.origin.kind === "automation" && !isPersonFire(current)) ||
       current.privateSessionMessage ||

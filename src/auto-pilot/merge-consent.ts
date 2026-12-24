@@ -98,7 +98,7 @@ export async function chatMergeConsent(
   if ("why" in initial) return refuse(initial.why);
   const reply = initial.evidence[0]!.text;
   const age = Math.floor((Date.now() - replied.createdAt) / 3_600_000);
-  const intent = mergeIntent(ask.policy, chat.text, reply, age);
+  const intent = mergeIntent(ask.policy, chat.text, reply, age, evidence.visiblePulls);
   const failed = (stage: string) => (error: unknown) => {
     swallow(`auto-pilot: ${stage}`, error);
     const why = error instanceof MergeDecisionError ? error.message : errorCategory(error);

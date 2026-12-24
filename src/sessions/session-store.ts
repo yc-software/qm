@@ -70,7 +70,7 @@ export interface GetItemsOptions {
   sinceClear?: boolean;
   seqs?: readonly number[];
   targetSeqs?: readonly number[];
-  messagesOnly?: boolean | "user" | "exchange";
+  messagesOnly?: boolean | "user" | "chat";
   resultsFor?: readonly string[];
   transcript?: boolean;
   turnId?: string;

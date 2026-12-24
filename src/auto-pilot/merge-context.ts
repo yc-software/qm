@@ -5,7 +5,8 @@ import { swallow } from "../util/errors.ts";
 import { isDeepStrictEqual } from "node:util";
 import type { MergeTarget, ReviewedTarget } from "./merge-gate.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
-import { brokerChatRun, liveBrokerRun } from "./broker-chat-run.ts";
+import { brokerChatRun, liveBrokerRun, originalChatReply } from "./broker-chat-run.ts";
+import { isPullKey } from "./pull-watch.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { delegatedAuthorization } from "../sessions/session-syscalls.ts";
@@ -51,7 +52,13 @@ export async function recordMergeContext(
   if (!claims.autoPilot || !chatReplyRunId) return;
   const source = async () => {
     const live = await liveBrokerRun(deps.runs, claims);
-    return live && (await brokerChatRun(deps, live, chatReplyRunId));
+    if (!live || live.request.approval) return;
+    const direct = await brokerChatRun(deps, live, chatReplyRunId);
+    if (direct) return direct;
+    const parent = await delegatedAuthorization(live.request, deps);
+    if (parent?.chatReplyRunId !== chatReplyRunId || parent.readOnly) return;
+    const original = await originalChatReply(deps.runs, live, chatReplyRunId);
+    if (original?.sessionId === live.sessionId) return original;
   };
   const original = await source();
   if (!original) return;
@@ -88,8 +95,8 @@ export async function visibleEvidence(
   const visible = new Set(chat.posts.flatMap((m) => (m.turnId ? [m.turnId] : [])));
   const chain = await deps.runs.delegationRuns(tenant, [...visible]);
   const sessions = await deps.sessions.getMany({
-    ids: chain.flatMap(({ request }) => (request.sessionSenderId ? [request.sessionSenderId] : [])),
-    threadRefs: chain.map(({ request }) => request.conversation.threadRef),
+    ids: [...new Set(chain.flatMap(({ request }) => (request.sessionSenderId ? [request.sessionSenderId] : [])))],
+    threadRefs: [...new Set(chain.map(({ request }) => request.conversation.threadRef))],
   });
   const prior = {
     runs: { get: lookup(chain, (run) => run.id) },
@@ -104,7 +111,8 @@ export async function visibleEvidence(
   const posts = chat.posts.flatMap(({ text, turnId, createdAt }) => {
     if (!turnId || !(createdAt <= replied.createdAt)) return [];
     const origin = origins.get(turnId);
-    return (origin ? [turnId, origin] : [turnId]).map((id) => ({ id, text, createdAt }));
+    const links = linkedPulls(text);
+    return (origin ? [turnId, origin] : [turnId]).map((id) => ({ id, links, createdAt }));
   });
   const proposals = await deps.questions.bindings(
     tenant,
@@ -112,14 +120,15 @@ export async function visibleEvidence(
     party,
   );
   if (typeof proposals === "string") return proposals;
-  return { proposals, posts };
+  const visiblePulls = new Set(posts.flatMap((post) => [...post.links]));
+  return { proposals, posts, visiblePulls };
 }
 
 export async function requestEvidence(
   tenant: Tenant,
   questions: MergeQuestionStore,
   chat: Exchange,
-  posts: { id: string; text: string; createdAt: number }[],
+  posts: { id: string; links: ReadonlySet<string>; createdAt: number }[],
   resumeAt: number | undefined,
   replied: Run,
   target: ReviewedTarget,
@@ -132,7 +141,7 @@ export async function requestEvidence(
   )
     return "no uninterrupted personal merge request";
   const at = new Map(
-    posts.filter((m) => citesPull(m.text, target)).map((m) => [contextKey(m.id, target), m.createdAt]),
+    posts.filter((m) => m.links.has(pullRef(target).toLowerCase())).map((m) => [contextKey(m.id, target), m.createdAt]),
   );
   if (!at.size) return "no visible status for this PR";
   const statuses = await questions.bindings(tenant, at, {
@@ -155,13 +164,16 @@ export async function requestEvidence(
   return { recorded, save: async () => resumeAt !== undefined || questions.record(tenant, request) };
 }
 
-function citesPull(text: string, target: MergeTarget) {
-  const path = `/${target.owner}/${target.repo}/pull/${target.number}`.toLowerCase();
-  let cited = false;
+function linkedPulls(text: string) {
+  const links = new Set<string>();
   marked.walkTokens(marked.lexer(text), (token) => {
     if (token.type !== "link" || !token.text.trim()) return;
     const url = URL.parse(token.href);
-    if (url?.origin === "https://github.com" && url.pathname.toLowerCase() === path) cited = true;
+    if (url?.origin !== "https://github.com") return;
+    const [, owner, repo, resource, number, extra] = url.pathname.toLowerCase().split("/");
+    if (resource !== "pull" || !number || extra !== undefined) return;
+    const ref = `${owner}/${repo}#${number}`;
+    if (isPullKey(`github.com/${ref}`)) links.add(ref);
   });
-  return cited;
+  return links;
 }

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { MAX_LLM_REQUEST_BYTES } from "../core/attachments.ts";
 import { answersPersonInChat, isSessionTurn, runStarter } from "../core/turn-origin.ts";
 import { samePerson } from "../directory/person.ts";
 import type { ChatInput, RunSignalStore } from "../runs/run-signal-store.ts";
@@ -21,18 +22,36 @@ export async function chatBefore(
   if (!session) return { why: "the original conversation is unavailable" } as const;
   const [reply] = await sessions.getItems(session.id, { turnId: id, seqs: [turnUserSeq], messagesOnly: true });
   if (!reply || !spoke(reply)) return { why: "the original reply is not a visible personal message" } as const;
-  const items = await sessions.getItems(session.id, {
-    beforeSeq: reply.seq,
-    sinceClear: true,
-    messagesOnly: "exchange",
-  });
-  const resultsFor = items.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : []));
-  if (resultsFor.length) {
-    const results = await sessions.getItems(session.id, { resultsFor, sinceSeq: items[0]!.seq, beforeSeq: reply.seq });
-    items.push(...results);
-    items.sort((a, b) => a.seq - b.seq);
+  const items: Item[] = [];
+  let remaining = MAX_LLM_REQUEST_BYTES;
+  for (let beforeSeq = reply.seq; ;) {
+    const page = await sessions.getItems(session.id, {
+      beforeSeq,
+      sinceClear: true,
+      messagesOnly: "chat",
+      limit: CHAT_PAGE,
+    });
+    if (!page.length) break;
+    const boundary = page.findLastIndex((item) => item.kind === "UserMessage" && spoke(item));
+    const part = page.slice(Math.max(0, boundary));
+    const resultsFor = part.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : []));
+    if (resultsFor.length) {
+      const results = await sessions.getItems(session.id, {
+        resultsFor,
+        sinceSeq: part[0]!.seq,
+        beforeSeq: reply.seq,
+        limit: resultsFor.length + 1,
+      });
+      if (results.length > resultsFor.length) return { why: "the status has conflicting delivery receipts" } as const;
+      part.push(...results);
+    }
+    remaining -= Buffer.byteLength(JSON.stringify(part));
+    if (remaining < 0) return { why: "the exchange exceeds the model request byte budget" } as const;
+    items.push(...part);
+    if (boundary >= 0 || page.length < CHAT_PAGE) break;
+    beforeSeq = page[0]!.seq;
   }
-  const shown = visibleMessages(items);
+  const shown = visibleMessages(items.sort((a, b) => a.seq - b.seq));
   const questionRunId = shown.findLast((message) => message.role === "assistant")?.turnId;
   if (!questionRunId) return { why: "no visible merge question or status precedes the reply" } as const;
   const context = shown.slice(shown.findIndex((message) => message.role === "assistant"));

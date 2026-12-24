@@ -1,6 +1,6 @@
 import type { PgPool } from "../persistence/pg-pool.ts";
 import type { TurnRequest } from "../types.ts";
-import type { ApprovalDecisionsInFlight, Run, RunStore } from "./run-store.ts";
+import { MAX_DELEGATION_DEPTH, type ApprovalDecisionsInFlight, type Run, type RunStore } from "./run-store.ts";
 import { rowToRun, turnOrder } from "./run-rows.ts";
 
 export function createRunReads(
@@ -45,14 +45,14 @@ export function createRunReads(
     async delegationRuns(tenant, runIds) {
       if (!runIds.length) return [];
       const rows = await pg.forTenant(tenant).q(
-        `WITH RECURSIVE chain(id, parent) AS (
-           SELECT id, request::jsonb->>'delegatingRunId' FROM runs
+        `WITH RECURSIVE chain(id, parent, depth) AS (
+           SELECT id, request::jsonb->>'delegatingRunId', 0 FROM runs
            WHERE tenant_id = $1 AND id = ANY($2::text[]) AND request::jsonb->>'delegatingRunId' IS NOT NULL
            UNION
-           SELECT r.id, r.request::jsonb->>'delegatingRunId' FROM runs r JOIN chain c ON r.id = c.parent
-           WHERE r.tenant_id = $1
-         ) SELECT r.* FROM runs r JOIN chain USING (id) WHERE r.tenant_id = $1`,
-        [tenant.id, runIds],
+           SELECT r.id, r.request::jsonb->>'delegatingRunId', c.depth + 1 FROM runs r JOIN chain c ON r.id = c.parent
+           WHERE r.tenant_id = $1 AND c.depth < $3
+         ) SELECT * FROM runs WHERE tenant_id = $1 AND id IN (SELECT id FROM chain)`,
+        [tenant.id, runIds, MAX_DELEGATION_DEPTH],
       );
       return rows.map(rowToRun);
     },
