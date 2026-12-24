@@ -1268,7 +1268,13 @@ test("a shared or repeated clock time holds both PRs until due, including the PR
 });
 
 test("an incidental number matching the sole proposal cannot confirm an unrestricted merge", async () => {
-  for (const text of ["Land it after 8 tonight", "Land it around 8 PT", "Land it in slot 8"]) {
+  for (const text of [
+    "Land it after 8 tonight",
+    "Land it around 8 PT",
+    "Land it in slot 8",
+    "Land 8 PT",
+    "Land 8 Pacific time",
+  ]) {
     const { turn, writes } = await consentFixture(async () => ({
       ...chooseEight,
       source: "answer",
@@ -1283,6 +1289,21 @@ test("an incidental number matching the sole proposal cannot confirm an unrestri
     assert.deepEqual(writes, []);
     await answer.finish();
   }
+});
+
+test("bare selections preserve direct orders but not an unexplained qualifier in a list", () => {
+  const reports = new Map([[1, chooseBoth.requests]]);
+  const evidence = { roles: {}, timings: {}, immediate: {}, pins: {}, group: false };
+  for (const text of ["Merge only 8", "8 please", "8 now", "Ship 8"]) {
+    const result = indexChoices(text, reports, 1).resolve(new Set(chooseEight.requests), evidence);
+    assert.ok(typeof result !== "string" && result.restrictions["o/r#8"]?.timing === null, text);
+  }
+  const roles = { "o/r#7": "selected", "o/r#8": "selected" };
+  const result = indexChoices("Merge 7, 8 PT", reports, 1).resolve(new Set(chooseBoth.requests), {
+    ...evidence,
+    roles,
+  });
+  assert.equal(typeof result, "string");
 });
 
 test("an implicit clock time preserves the sole proposal's restriction but cannot choose among reports", () => {

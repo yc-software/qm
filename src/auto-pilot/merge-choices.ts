@@ -19,9 +19,6 @@ function numericChoice(text: string) {
   const tokens = Array.from(
     words.segment(text.replaceAll(",", " ").replaceAll("\u202f", " ").replaceAll("\u00a0", " ")),
   );
-  const numberList = tokens.every(({ isWordLike, segment }) =>
-    isWordLike ? decimal(segment) || segment === "and" || segment === "or" : true,
-  );
   const mentions = [];
   const durations: string[] = [];
   const pins = new Set<string>();
@@ -72,10 +69,11 @@ function numericChoice(text: string) {
     const separator = text.slice(tokens[i - 1]?.index ?? start, start);
     const prefixed = prefix === "pr";
     const listed = separator.includes(",") || prefix === "and" || prefix === "or";
-    const direct = prefix === "merge" || prefix === "land" || prefix === "ship";
-    const exception =
-      (prefix === "except" || prefix === "but") && ["all", "both"].includes(tokens[i - 4]?.segment ?? "");
-    const reference = mentions.length ? listed : numberList || direct || exception;
+    const previous = tokens[i - 4]?.segment;
+    const verb = prefix === "only" ? previous : prefix;
+    const direct = verb === "merge" || verb === "land" || verb === "ship";
+    const exception = (prefix === "except" || prefix === "but") && (previous === "all" || previous === "both");
+    const reference: boolean = mentions.length ? listed : !text.slice(0, start).trim() || direct || exception;
     mentions.push({ token, bare: bare && (!prefixed || !!clockEnd), reference, start, end, clockEnd });
     start = undefined;
   }
@@ -197,11 +195,24 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
         numbers.push(candidate);
         return false;
       });
-      for (const { matches, bare } of positions) {
+      let qualifier: string | undefined;
+      for (const [i, { matches, bare, end }] of positions.entries()) {
         if (matches.size !== 1) return "ambiguous-identifier";
         const ref = matches.values().next().value!;
         if (bare && expected.has(ref)) return "unbound-number";
         expected.add(ref);
+        if (!bare || timings[ref] || revisions[ref]) continue;
+        const next = positions[i + 1];
+        const tail = reply.slice(end, next?.start).trim();
+        const unexplained = Array.from(words.segment(tail.toLowerCase())).some(
+          ({ isWordLike, segment }) =>
+            isWordLike &&
+            !["now", "please", "only"].includes(segment) &&
+            !(next && (segment === "and" || segment === "or")),
+        );
+        if (!unexplained) continue;
+        if (positions.length !== 1 || requested.size !== 1 || !requested.has(ref)) return "unbound-number";
+        qualifier = tail;
       }
       if (!expected.size && numbers.some(({ matches }) => matches.size) && !isDeepStrictEqual(requested, alternatives))
         return "unbound-timing";
@@ -255,7 +266,7 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
       } else if (expected.size && !isDeepStrictEqual(positive, requested)) return "target-set";
       const restrictions: Restrictions = {};
       for (const ref of requested) {
-        const timing = timings[ref];
+        const timing = timings[ref] ?? qualifier;
         restrictions[ref] = {
           timing: timing ? hashId([timing], 64) : null,
           pin: revisions[ref] ? hashId([revisions[ref].toLowerCase()], 64) : null,
