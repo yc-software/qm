@@ -349,14 +349,14 @@ test("subagents read renders each child's liveness compactly", async () => {
               {
                 sessionId: "s2",
                 title: "fresh",
-                activity: { status: "running", startedAgoMs: 5_000, unread: 0 },
+                activity: { status: "running", startedAgoMs: 149_999, unread: 0 },
               },
               {
                 sessionId: "s3",
                 title: "reviewer",
                 activity: {
                   status: "idle",
-                  stepAgoMs: 7_200_000,
+                  stepAgoMs: 2.5 * 3_600_000 - 1,
                   tool: "files",
                   outcome: "errored",
 
@@ -366,7 +366,7 @@ test("subagents read renders each child's liveness compactly", async () => {
               {
                 sessionId: "s4",
                 title: "quiet",
-                activity: { status: "idle", stepAgoMs: 5_000, tool: "", unread: 2 },
+                activity: { status: "idle", stepAgoMs: 2.5 * 86_400_000 - 1, tool: "", unread: 2 },
               },
             ],
           },
@@ -377,9 +377,9 @@ test("subagents read renders each child's liveness compactly", async () => {
     textOut(await call(subagents, { action: "read" })),
     [
       "- builder (s1) — running; last step execute 42s ago; working on: Running tests; 1 message it has not read yet — last said: on it",
-      "- fresh (s2) — running; started 5s ago, no tool step yet",
+      "- fresh (s2) — running; started 2m ago, no tool step yet",
       "- reviewer (s3) — idle; last turn errored; last step files 2h ago",
-      "- quiet (s4) — idle; last step 5s ago; 2 messages it has not read yet",
+      "- quiet (s4) — idle; last step 2d ago; 2 messages it has not read yet",
     ].join("\n"),
   );
   assert.equal(
