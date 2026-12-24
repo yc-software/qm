@@ -362,6 +362,97 @@ test("read-only reports never call a judge; only the selected review reaches the
   await explicit.finish();
 });
 
+test("an exact single choice still requires both intent and current policy", async () => {
+  for (const granted of [true, false]) {
+    const run = await mergeExchange("Merge o/r#7", chooseSeven, [7]);
+    let checks = 0;
+    run.judge.selection = async () => assert.fail("only one verified target");
+    run.judge.limits = async () => {
+      checks++;
+      return granted ? chooseSeven : { consent: false, reason: "policy" };
+    };
+    assert.equal((await run.merge(7)).status, granted ? 200 : 403);
+    assert.equal(run.prompts.length, 1);
+    assert.equal(checks, 1);
+    await run.finish();
+  }
+});
+
+test("earlier choices exclude unrelated reports, not intervening instructions or ordinal alternatives", async () => {
+  for (const [text, first, second, verdict] of [
+    ["Land 7", 7, 8, chooseSeven],
+    ["Merge the first one after 7 days", 8, 7, chooseEight],
+  ] as const) {
+    const seen: string[] = [];
+    const { turn, sha, writes } = await consentFixture(async (prompt) => {
+      seen.push(prompt);
+      if (!prompt.includes(`github.com/o/r/pull/${first}`)) return { intent: "earlier" };
+      if (first === 8 && prompt.includes("<limits>"))
+        return {
+          ...verdict,
+          grants: {
+            "o/r#8": {
+              from: new Date(Date.now() + 7 * 86400000).toISOString(),
+              until: null,
+              pin: null,
+              timing: "after 7 days",
+            },
+          },
+        };
+      return verdict;
+    }, 1000);
+    const thread = randomUUID();
+    for (const number of [first, second]) {
+      const report = await turn(thread, `Check ${number}`);
+      await report.call({ method: "GET", url: mergeUrl(number), mergeStatusFor: sha });
+      await report.post(`https://github.com/o/r/pull/${number}`);
+      if (number === first) await (await turn(thread, "Hold until green")).post("Unrelated details. ".repeat(3000));
+    }
+    const reply = await turn(thread, text);
+    assert.equal((await reply.merge(second)).status, 403);
+    assert.equal((await reply.merge(first)).status, first === 8 ? 403 : 200);
+    assert.deepEqual(writes, first === 8 ? [] : [[mergeUrl(first), { sha }]]);
+    assert.ok(seen.at(-1)?.includes(`<reviewed>{"o/r#${first}"`));
+    assert.ok(seen.at(-1)?.includes("Hold until green"));
+    assert.ok(seen.some((prompt) => prompt.includes("<selection>")));
+    for (const prompt of seen.slice(-3)) {
+      const earlier = prompt.indexOf(`github.com/o/r/pull/${first}`);
+      assert.ok(earlier >= 0 && earlier < prompt.indexOf(`github.com/o/r/pull/${second}`));
+    }
+    assert.ok(seen.every((prompt) => !prompt.includes("Unrelated details")));
+    await reply.finish();
+  }
+});
+
+test("same-number reports from two repositories cannot resolve to an agreed guess", async () => {
+  const seen: string[] = [];
+  const { built, turn, sha, from, writes } = await consentFixture(async (prompt) => {
+    seen.push(prompt);
+    return chooseSeven;
+  });
+  const thread = randomUUID();
+  for (const repo of ["docs", "r"]) {
+    const report = await turn(thread, `Check ${repo}`);
+    await built.mergeQuestions!.record(testTenant, {
+      key: `chat-pr-context:${report.ref.turnId}:o/${repo}#7`,
+      actorId: "U1",
+      threadRef: thread,
+      owner: "o",
+      repo,
+      number: 7,
+      sha,
+      from,
+    });
+    await report.post(`https://github.com/o/${repo}/pull/7`);
+  }
+  const reply = await turn(thread, "Land 7");
+  assert.equal((await reply.merge()).status, 403);
+  assert.deepEqual(writes, []);
+  assert.ok(seen.some((prompt) => prompt.includes("<selection>")));
+  for (const prompt of seen) assert.match(prompt, /docs\/pull\/7.*r\/pull\/7/s);
+  await reply.finish();
+});
+
 test("a refreshed report supersedes the earlier revision but keeps its disclosure and the person's limits", async () => {
   const judged: string[] = [];
   const { built, sha, from, review, turn, verified, url, writes } = await consentFixture(async (prompt) => {
@@ -653,7 +744,7 @@ test("clarifying the list preserves the verified choices but clearing the chat d
 test("a clarification read keeps earlier choices retrievable without priming the scope reader", async () => {
   for (const [text, clarify, expected] of [
     ["Actually land #7", true, [true]],
-    ["Actually land 7", true, [false, true]],
+    ["Actually land 7", true, [true]],
     ["Land the first one", "status", [false, true]],
   ] as const) {
     const run = await mergeExchange(text, chooseSeven, [7, 8], { clarify });
@@ -1530,6 +1621,14 @@ test("repeated historical questions fit without dropping or reordering restricti
   const policy = await chat.focus(62, new Set());
   assert.ok(policy.includes(JSON.stringify(messages.slice(0, -2))));
   assert.ok(policy.endsWith("Person: Check the badge"));
+  const verified = new Map(ids.map((_, i) => [i + 1, i]));
+  const compact = await chat.focus(62, new Set(), undefined, { verified });
+  const entries = JSON.parse(compact.slice(compact.indexOf("["), compact.lastIndexOf("]") + 1));
+  const restored = entries.flatMap((entry: string | { prefix: string; suffixes: number[] }) =>
+    typeof entry === "string" ? [entry] : entry.suffixes.map((n) => entry.prefix + n),
+  );
+  assert.deepEqual(restored, messages.slice(0, -2));
+  assert.ok(compact.length < policy.length);
   await assert.rejects(chat.focus(0), /history budget/);
 });
 

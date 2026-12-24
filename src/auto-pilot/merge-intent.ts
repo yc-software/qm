@@ -1,3 +1,4 @@
+import type { indexChoices } from "./merge-choices.ts";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { hashId } from "../util/crypto.ts";
@@ -39,7 +40,7 @@ Resolve scope, not permission. Include conditional directives. Different PRs may
 Return only one JSON object:
 - {"intent":"merge","requests":["owner/repo#123"]} for a directive or agreement to one clear proposal. List every PR the person directed QM to merge.
 - Include all named members of an order, even when their conditions differ. A list in a report does not by itself select a group.
-- {"intent":"earlier"} when earlier reports are available and the reply refers to something missing. In particular, retrieve earlier evidence for a different PR identifier, comparison, description, ordinal or proposal not resolved by the visible exchange. Do this before guessing or declaring the choice unclear. With full history, resolve or return unclear.
+- {"intent":"earlier"} when earlier reports are available and the reply refers to something missing. In particular, retrieve earlier evidence for a different PR identifier, comparison, description, ordinal or proposal not resolved by the visible exchange. Do this before guessing or declaring the choice unclear. An index lists earlier subjects, not an offer. Request earlier reports before resolving comparisons across reports. If the available reports do not settle the choice, return unclear.
 - {"intent":"unclear"} for ambiguous scope or a request for information or work that needs separate merge permission.
 - {"intent":"decline"} for refusal, withdrawal or a direction not to merge.`;
 const LIMITS = `${interpretation}
@@ -200,7 +201,7 @@ interface Evidence {
   dialogue: (expanded?: boolean) => Promise<string>;
   fingerprint: string;
   complete: boolean;
-  offered: ReadonlySet<string>;
+  choices: ReturnType<typeof indexChoices>;
   context: (refs: ReadonlySet<string>, expanded?: boolean) => Promise<string>;
   ranges: ReadonlyMap<string, Revisions[string]>;
   proposals: readonly { at: number }[];
@@ -234,18 +235,24 @@ export function mergeIntent(
       const read = (text: string, complete: boolean) =>
         judge(
           "intent",
-          `${exchange(text)}\nReply: ${age} hours ago.${since} ${complete ? "Full history." : "Earlier reports available on request."}`,
+          `${exchange(text)}\nReply: ${age} hours ago.${since} ${complete ? "No further indexed reports. Unrelated reports may be omitted." : "Earlier reports available on request."}`,
         );
       const result = await scope(async () => {
         let dialogue = await evidence.dialogue();
         const first = await read(dialogue, evidence.complete);
         const expanded =
-          !evidence.complete && (!!first.more || !!first.requests?.some((ref) => !evidence.offered.has(ref)));
+          !evidence.complete && (!!first.more || !!first.requests?.some((ref) => !evidence.choices.offered.has(ref)));
         if (expanded) dialogue = await evidence.dialogue(true);
         const selected = expanded ? await read(dialogue, true) : first;
         if ("requests" in selected && selected.requests) {
-          const check = await judge("selection", `<selection>\n${exchange(dialogue)}\n</selection>`);
-          if (!isDeepStrictEqual(check.selection, new Set(selected.requests))) {
+          const { certain, direct, named } = evidence.choices;
+          const check = certain
+            ? { selection: new Set([certain]), model: "verified identity" }
+            : await judge("selection", `<selection>\n${exchange(dialogue)}\n</selection>`);
+          if (
+            (direct && (named.size !== 1 || !isDeepStrictEqual(check.selection, named))) ||
+            !isDeepStrictEqual(check.selection, new Set(selected.requests))
+          ) {
             const digest = (refs: Iterable<string>) => hashId([...refs].sort());
             swallow(
               `auto-pilot: selection from ${check.model}`,

@@ -1,3 +1,5 @@
+import { indexChoices } from "./merge-choices.ts";
+import { hashId } from "../util/crypto.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import type { Run } from "../runs/run-store.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -56,7 +58,7 @@ export async function readExchange(
   const budget = await ask.historyBudget();
   if (!budget) return { ok: false, why: "no verification history budget is available for the policy model" } as const;
   const chat = await chatBefore(deps.sessions, message, { budget, deadline, signal });
-  if (chat.why) return { ok: false, why: chat.why } as const;
+  if (chat.why !== undefined) return { ok: false, why: chat.why } as const;
   const evidence = await visibleEvidence(tenant, deps, questions, chat, replied);
   if (typeof evidence === "string") return { ok: false, why: evidence } as const;
   return {
@@ -155,29 +157,37 @@ async function visibleEvidence(
     }
     return selected;
   };
-  const numbered = new Set<string>();
-  for (const { segment, index, input } of new Intl.Segmenter("en", { granularity: "word" }).segment(
-    replied.request.text,
-  )) {
-    if (input[index - 1] === "#") numbered.add(segment);
+  const reports = new Map<number, Set<string>>();
+  const include = (opening: number, ref: string) => {
+    const refs = reports.get(opening) ?? new Set<string>();
+    refs.add(ref);
+    reports.set(opening, refs);
+  };
+  for (const { sourceSeq, opening } of chat.posts) for (const ref of chat.links.get(sourceSeq)!) include(opening, ref);
+  const verified = new Map<number, number | undefined>();
+  for (const row of rows) {
+    const start = openings.get(row.key)!;
+    include(start, pullRef(row).toLowerCase());
+    const unique = !verified.has(start) || verified.get(start) === row.number;
+    verified.set(start, unique && !row.ambiguous ? row.number : undefined);
   }
-  const offered = new Set<string>();
-  for (const [ref, { range }] of bindings) {
-    if (chat.named.has(ref) || numbered.has(String(range.number))) offered.add(ref);
-  }
-  const referenced = reportsFor(offered);
-  const options = new Map(subjects);
-  for (const proposal of proposals) options.set(proposal.key, pullRef(proposal).toLowerCase());
-  for (const [key, ref] of options) if (openings.get(key)! >= latest) offered.add(ref);
+  const ordered = new Map([...reports].sort(([a], [b]) => a - b));
+  const choices = indexChoices(replied.request.text, ordered, new Set(ranges.keys()), latest);
+  const referenced = reportsFor(choices.named);
+  const comparison = new Set(ordered.keys());
   return {
     proposals,
     ranges,
     context: (refs: ReadonlySet<string>, expanded = false) =>
-      chat.focus(expanded ? 0 : latest, reportsFor(refs), referenced),
-    dialogue: (expanded = false) => chat.focus(expanded ? 0 : latest, undefined, referenced),
-    complete: latest === 0,
-    offered,
-    fingerprint: chat.fingerprint,
+      chat.focus(latest, reportsFor(refs), expanded ? comparison : referenced, { verified }),
+    dialogue: (expanded = false) =>
+      chat.focus(latest, undefined, expanded ? comparison : referenced, {
+        comparison: expanded,
+        index: expanded ? "" : choices.index,
+      }),
+    complete: ![...comparison].some((opening) => opening < latest && !referenced.has(opening)),
+    choices,
+    fingerprint: hashId([chat.fingerprint, JSON.stringify(rows)], 64),
     questionRunId: chat.questionRunId,
     target(ref: string) {
       const b = bindings.get(ref);
