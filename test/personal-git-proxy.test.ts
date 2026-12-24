@@ -705,7 +705,7 @@ test("another participant ends proposal binding without erasing the person's ear
   assert.equal((await reply.merge()).status, 403);
   assert.deepEqual(
     prompts.map((p) => p.includes("Hold for legal")),
-    [false, true],
+    [false, false, true],
   );
   assert.ok(!prompts.some((p) => p.includes("Other participant")));
   assert.deepEqual(writes, []);
@@ -784,7 +784,11 @@ test("a bare request after a list cannot pick one or every option, even if both 
     const thread = randomUUID(),
       prior = await turn(thread, "What's green?");
     for (const n of [7, 8]) await prior.call({ method: "GET", url: mergeUrl(n), mergeStatusFor: sha });
-    await prior.post("https://github.com/o/r/pull/7 and https://github.com/o/r/pull/8");
+    await prior.post(
+      suggestion === chooseSeven
+        ? "https://github.com/o/r/pull/7 and o/r#8"
+        : "https://github.com/o/r/pull/7 and https://github.com/o/r/pull/8",
+    );
     const reply = await turn(thread, "Please merge after 7 days");
     for (const n of [7, 8]) assert.equal((await reply.merge(n)).status, 403);
     assert.equal(decisions, 1);
@@ -1355,6 +1359,9 @@ test("a visible proposal can precede the first human reply", async () => {
   assert.equal(await chat.focus(0), "QM: Should I merge the fix?");
 });
 
+const hiddenMessages = (length: number) =>
+  Array.from({ length }, () => ({ kind: "UserMessage" as const, hidden: true, text: "Worker", body: {} }));
+
 test("hidden traffic cannot exhaust a small budget for a short visible proposal", async () => {
   const {
     built: { sessions },
@@ -1362,11 +1369,7 @@ test("hidden traffic cannot exhaust a small budget for a short visible proposal"
   } = await mergeSession();
   const writer = { sessionId, turnId: randomUUID() };
   await sessions.append(writer, { kind: "AgentMessage", text: "Merge o/r#7?", body: {} });
-  for (let n = 0; n < 8; n++)
-    await sessions.appendMany(
-      writer,
-      Array.from({ length: 600 }, () => ({ kind: "UserMessage" as const, hidden: true, text: "Worker", body: {} })),
-    );
+  for (let n = 0; n < 8; n++) await sessions.appendMany(writer, hiddenMessages(600));
   const id = randomUUID();
   const reply = await sessions.append(
     { sessionId, turnId: id },
@@ -1380,22 +1383,16 @@ test("hidden traffic cannot exhaust a small budget for a short visible proposal"
 });
 
 test("the merge read allowance includes the reply, history and every submission snapshot", async (t) => {
-  const {
-    built: { sessions },
-    turn,
-    writes,
-    sha,
-  } = await consentFixture(async () => chooseSeven);
-  const hidden = (length: number) =>
-    Array.from({ length }, () => ({ kind: "UserMessage" as const, hidden: true, text: "Worker", body: {} }));
+  const { built, turn, writes, sha } = await consentFixture(async () => chooseSeven);
+  const { sessions } = built;
   for (const extra of [0, 100]) {
     const thread = randomUUID(),
       report = await turn(thread, "Status?");
     await report.call({ method: "GET", url: mergeUrl(7), mergeStatusFor: sha });
-    for (let i = 0; i < 8; i++) await sessions.appendMany(report.ref, hidden(600));
+    for (let i = 0; i < 8; i++) await sessions.appendMany(report.ref, hiddenMessages(600));
     await report.post("Ready: https://github.com/o/r/pull/7");
     const reply = await turn(thread, "Land it");
-    if (extra) await sessions.appendMany(reply.ref, hidden(extra));
+    if (extra) await sessions.appendMany(reply.ref, hiddenMessages(extra));
     const reads = t.mock.method(sessions, "getItems");
     const result = await reply.merge();
     const pages = await Promise.all(reads.mock.calls.map((call) => call.result!));
@@ -1919,6 +1916,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
             consent,
             intent: consent ? "merge" : "decline",
             prior: "clear",
+            reference: identified[0],
             grants: unrestricted(identified),
             source: "answer",
             decisions: ["merge"],
@@ -2106,7 +2104,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   questionRun = "question";
   const count = judged.length;
   assert.equal((await run(updated, continuation, "slack-reply")).status, 200);
-  assert.equal(judged.length, count + 3);
+  assert.equal(judged.length, count + 4);
+  assert.ok(judged[count + 1]!.includes("<selection>"));
   assert.doesNotMatch(judged[count]!, /round cents/);
   assert.match(judged.at(-1)!, /-\+round prices.*\+\+round cents/s);
   assert.doesNotMatch(judged.at(-1)!, /shared context 500/);
@@ -2302,7 +2301,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     installPrincipalLinks(null);
     sender = actorId;
   }
-  assert.equal(judged.length, beforeRepeat + 3);
+  assert.equal(judged.length, beforeRepeat + 4);
+  assert.ok(judged[beforeRepeat + 1]!.includes("<selection>"));
   assert.match(judged.at(-1)!, /ship it\n<\/reply>.*<pending>\n.*yes, go ahead/s);
   assert.equal(writes.length, 6);
   deliverDuringJudgment = false;

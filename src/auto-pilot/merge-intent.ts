@@ -193,7 +193,6 @@ interface Evidence {
   fingerprint: string;
   complete: boolean;
   offered: ReadonlySet<string>;
-  choices: ReadonlySet<string>;
   context: (refs: ReadonlySet<string>, expanded?: boolean) => Promise<string>;
   ranges: ReadonlyMap<string, Revisions[string]>;
   proposals: readonly { at: number }[];
@@ -238,12 +237,10 @@ export function mergeIntent(
         const selected = expanded ? await read(dialogue, true) : first;
         if ("requests" in selected && selected.requests) {
           const group = selected.requests.length > 1;
-          if (evidence.choices.size > 1 || group) {
-            const source = group ? original : exchange(dialogue);
-            const check = await judge(group ? "group" : "one", `<selection>\n${source}\n</selection>`);
-            if (check.reference !== (group ? "group" : selected.requests[0]))
-              return { consent: "ask", reason: "the reply does not distinguish the requested PRs" };
-          }
+          const source = group ? original : exchange(dialogue);
+          const check = await judge(group ? "group" : "one", `<selection>\n${source}\n</selection>`);
+          if (check.reference !== (group ? "group" : selected.requests[0]))
+            return { consent: "ask", reason: "the reply does not distinguish the requested PRs" };
         }
         return expanded ? { ...selected, expanded } : selected;
       });

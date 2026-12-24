@@ -176,7 +176,6 @@ async function visibleEvidence(
     dialogue: (expanded = false) => chat.focus(expanded ? 0 : latest, undefined, referenced),
     complete: latest === 0,
     offered,
-    choices: new Set(options.values()),
     fingerprint: chat.fingerprint,
     questionRunId: chat.questionRunId,
     target(ref: string) {
