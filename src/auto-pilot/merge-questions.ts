@@ -8,7 +8,7 @@ import { jsonbStringify } from "../util/text.ts";
 import { isCommit } from "../util/git.ts";
 import type { ReviewedTarget } from "./merge-gate.ts";
 import { pullRef, reassessScope } from "./merge-context.ts";
-import { createHash } from "node:crypto";
+import { hashId } from "../util/crypto.ts";
 
 interface MergeQuestion extends ReviewedTarget {
   key: string;
@@ -21,6 +21,9 @@ export const mergeClaimKey = (id: string, q: Pick<MergeQuestion, "owner" | "repo
   `chat-merge:${id}:${pullRef(q)}`;
 
 export type MergeQuestionStore = ReturnType<typeof createMergeQuestionStore>;
+
+const exchangePrefix = (actorId: string, threadRef: string) => `chat-pr-turn:${hashId([actorId, threadRef], 64)}:`;
+const position = (seq: number) => String(seq).padStart(String(Number.MAX_SAFE_INTEGER).length, "0");
 
 export function createMergeQuestionStore(pg: PgPool) {
   const resolving = new Map<string, Promise<Record<string, unknown>>>();
@@ -68,6 +71,22 @@ export function createMergeQuestionStore(pg: PgPool) {
   return {
     bindings,
     matches,
+    async exchangeStart(tenant: Tenant, reply: Run) {
+      if (reply.turnUserSeq == null) return;
+      const prefix = exchangePrefix(reply.request.actor.id, reply.sessionId);
+      const [row] = await pg
+        .forTenant(tenant)
+        .q(`SELECT id FROM idempotency WHERE tenant_id=$1 AND id >= $2 AND id < $3 ORDER BY id DESC LIMIT 1`, [
+          tenant.id,
+          prefix,
+          prefix + position(reply.turnUserSeq),
+        ]);
+      if (!row) return;
+      const seq = Number(String(row.id).slice(prefix.length));
+      if (!Number.isSafeInteger(seq) || seq < 0 || seq >= reply.turnUserSeq || row.id !== prefix + position(seq))
+        throw new Error("invalid merge exchange boundary");
+      return seq;
+    },
     async scope(
       tenant: Tenant,
       reply: Run,
@@ -76,10 +95,10 @@ export function createMergeQuestionStore(pg: PgPool) {
       text: string,
       age: number,
       resolve: () => Promise<Record<string, unknown>>,
-      limits?: { revision: string; requests: string[] },
+      limits?: string,
     ) {
       const evidence = JSON.stringify([reply.id, reply.request.actor.id, reply.sessionId, prior, chat, text, limits]);
-      const key = `chat-pr-intent:${createHash("sha256").update(evidence).digest("hex")}`;
+      const key = `chat-pr-intent:${hashId([evidence], 64)}`;
       const flight = `${tenant.id}:${key}:${age}`;
       const existing = resolving.get(flight);
       if (existing) return existing;
@@ -168,21 +187,35 @@ export function createMergeQuestionStore(pg: PgPool) {
       if (row!.unchanged == null) return "expired";
       return row!.unchanged === true ? "used" : "changed";
     },
-    async record(tenant: Tenant, question: MergeQuestion, questionOnly = false): Promise<boolean> {
+    async record(
+      tenant: Tenant,
+      question: MergeQuestion,
+      questionOnly = false,
+      start?: number | null,
+    ): Promise<boolean> {
       const at = Date.now();
+      const marker = start == null ? null : exchangePrefix(question.actorId, question.threadRef) + position(start);
       const [row] = await pg.forTenant(tenant).q(
-        `INSERT INTO idempotency (tenant_id, id, json) VALUES ($1, $2, $3)
+        `WITH binding AS (
+         INSERT INTO idempotency (tenant_id, id, json) VALUES ($1, $2, $3)
          ON CONFLICT (tenant_id, id) DO UPDATE SET json = idempotency.json || '{"ambiguous":true}'::jsonb
          WHERE idempotency.tenant_id = $1 AND NOT (idempotency.json ? 'ambiguous')
            AND NOT ($4::boolean AND NOT (idempotency.json ? 'disclosure')
              AND idempotency.json @> (EXCLUDED.json - 'at' - 'sha' - 'from' - 'owner' - 'repo' - 'number'))
            AND NOT (idempotency.json @> (EXCLUDED.json - 'at' - 'sha' - 'from'))
-         RETURNING NOT (json ? 'ambiguous') AS valid`,
+         RETURNING NOT (json ? 'ambiguous') AS valid
+        ), marker AS (
+          INSERT INTO idempotency(tenant_id,id,json)
+          SELECT $1,$5::text,jsonb_build_object('key',$5::text,'at',$6::bigint)
+          FROM binding WHERE valid AND $5::text IS NOT NULL ON CONFLICT (tenant_id,id) DO NOTHING
+        ) SELECT valid FROM binding`,
         [
           tenant.id,
           question.key,
           jsonbStringify({ ...question, at }),
           questionOnly && question.disclosure === undefined,
+          marker,
+          at,
         ],
       );
       if (row) return row.valid === true;

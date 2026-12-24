@@ -124,25 +124,21 @@ export async function verifiedPullContext(
 export function pullStatusRead(url: URL, result: unknown) {
   if (url.origin !== "https://api.github.com" || url.search || url.hash) return;
   if (!url.pathname.startsWith("/repos/")) return;
-  const { status, body, truncated } = result as { status?: number; body?: string; truncated?: boolean };
-  const created = status === 201 && url.pathname.endsWith("/pulls");
-  if ((!created && (status !== 200 || !url.pathname.includes("/pulls/"))) || truncated || typeof body !== "string")
-    return;
-  const pr = json(body);
-  if (!pr || !Number.isSafeInteger(pr.number)) return;
-  const resource = new URL(url);
-  if (created) resource.pathname += `/${pr.number}`;
-  const mergeUrl = new URL(`${resource.href}/merge`);
+  const mergeUrl = new URL(url);
+  mergeUrl.pathname += "/merge";
   const pull = pullFromUrl(mergeUrl);
-  if (!pull || resource.pathname.toLowerCase() !== `/repos/${pull.owner}/${pull.repo}/pulls/${pull.number}`) return;
-  const head = pr.head as { sha?: unknown } | undefined;
-  const base = pr.base as { sha?: unknown; repo?: { full_name?: unknown } } | undefined;
+  if (!pull || url.pathname.toLowerCase() !== `/repos/${pull.owner}/${pull.repo}/pulls/${pull.number}`) return;
+  const { status, body, truncated } = result as { status?: number; body?: string; truncated?: boolean };
+  if (status !== 200 || truncated || typeof body !== "string") return;
+  const pr = json(body);
+  const head = pr?.head as { sha?: unknown } | undefined;
+  const base = pr?.base as { sha?: unknown; repo?: { full_name?: unknown } } | undefined;
   if (
-    pr.state !== "open" ||
+    pr?.state !== "open" ||
     pr.draft !== false ||
     pr.number !== pull.number ||
     typeof pr.url !== "string" ||
-    pr.url.toLowerCase() !== resource.href.toLowerCase() ||
+    pr.url.toLowerCase() !== url.href.toLowerCase() ||
     typeof base?.repo?.full_name !== "string" ||
     base.repo.full_name.toLowerCase() !== `${pull.owner}/${pull.repo}` ||
     !isCommit(head?.sha) ||

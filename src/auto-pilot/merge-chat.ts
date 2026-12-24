@@ -1,6 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { linkedPulls } from "./merge-context.ts";
-import { MAX_LLM_REQUEST_BYTES } from "../core/attachments.ts";
 import { answersPersonInChat, isSessionTurn, runStarter } from "../core/turn-origin.ts";
 import { samePerson } from "../directory/person.ts";
 import type { ChatInput, RunSignalStore } from "../runs/run-signal-store.ts";
@@ -17,6 +15,7 @@ const spoke = (item: Item): boolean => isUserItem(item) && !isHidden(item) && !i
 export async function chatBefore(
   sessions: Pick<SessionStore, "getByThread" | "getItems">,
   { sessionId, id, turnUserSeq }: Pick<Run, "sessionId" | "id" | "turnUserSeq">,
+  sinceSeq?: number,
 ) {
   if (turnUserSeq == null) return { why: "the reply has no recorded turn boundary" } as const;
   const session = await sessions.getByThread(sessionId);
@@ -24,20 +23,15 @@ export async function chatBefore(
   const [reply] = await sessions.getItems(session.id, { turnId: id, seqs: [turnUserSeq], messagesOnly: true });
   if (!reply || !spoke(reply)) return { why: "the original reply is not a visible personal message" } as const;
   const speaker = typedBy(reply);
+  const otherSpeaker = (item: Item) =>
+    speaker &&
+    spoke(item) &&
+    (!samePerson(typedBy(item), speaker) || (item.author != null && !samePerson(item.author, speaker)));
   const items: Item[] = [];
-  const blocks: ReturnType<typeof visibleMessages>[] = [];
-  let remaining = MAX_LLM_REQUEST_BYTES;
-  const collect = () => {
-    const shown = visibleMessages(items.sort((a, b) => a.seq - b.seq));
-    items.length = 0;
-    blocks.push(shown);
-    for (const message of shown) remaining -= Buffer.byteLength(message.text);
-    return shown.some((message) => message.role === "assistant" && linkedPulls(message.text).size);
-  };
-  let end = reply.seq;
-  history: for (let beforeSeq = end; ;) {
+  for (let beforeSeq = reply.seq; ;) {
     const page = await sessions.getItems(session.id, {
       beforeSeq,
+      ...(sinceSeq !== undefined ? { sinceSeq } : {}),
       sinceClear: true,
       messagesOnly: "chat",
       limit: CHAT_PAGE,
@@ -45,38 +39,28 @@ export async function chatBefore(
     if (!page.length) break;
     const first = page[0]!.seq;
     if (first >= beforeSeq) return { why: "the conversation history is incomplete" } as const;
-    const resultsFor = page.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : []));
+    const boundary = page.findLastIndex(
+      (item) => otherSpeaker(item) || (sinceSeq === undefined && item.kind === "UserMessage" && spoke(item)),
+    );
+    const part = boundary < 0 ? page : page.slice(otherSpeaker(page[boundary]!) ? boundary + 1 : boundary);
+    const resultsFor = part.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : []));
     const results = resultsFor.length
       ? await sessions.getItems(session.id, {
           resultsFor,
-          sinceSeq: first,
-          beforeSeq: end,
+          sinceSeq: part[0]!.seq,
+          beforeSeq: reply.seq,
           limit: resultsFor.length + 1,
         })
       : [];
-    const delivered = new Map(results.map((result) => [result.callId, result]));
-    if (results.length > resultsFor.length || delivered.size !== results.length)
+    if (results.length > resultsFor.length || new Set(results.map((r) => r.callId)).size !== results.length)
       return { why: "the status has conflicting delivery receipts" } as const;
-    for (const item of page.reverse()) {
-      const receipt = item.kind === "ToolCall" && delivered.get(item.callId);
-      if (receipt && receipt.seq > item.seq && receipt.seq < end) items.push(receipt);
-      if (item.kind === "UserMessage" && spoke(item)) {
-        const other =
-          speaker && (!samePerson(typedBy(item), speaker) || (item.author && !samePerson(item.author, speaker)));
-        if (!other) items.push(item);
-        if (collect() || other || remaining < 0) break history;
-        end = item.seq;
-      } else items.push(item);
-    }
-    if (page.length < CHAT_PAGE) break;
+    items.push(...part, ...results);
+    if (boundary >= 0 || first === sinceSeq || page.length < CHAT_PAGE) break;
     beforeSeq = first;
   }
-  if (items.length) collect();
-  if (remaining < 0) return { why: "the exchange exceeds the model request byte budget" } as const;
-  const shown = blocks.reverse().flat();
-  const questionRunId = shown.findLast((message) => message.role === "assistant")?.turnId;
+  const context = visibleMessages(items.sort((a, b) => a.seq - b.seq));
+  const questionRunId = context.findLast((message) => message.role === "assistant")?.turnId;
   if (!questionRunId) return { why: "no visible merge question or status precedes the reply" } as const;
-  const context = shown.slice(shown.findIndex((message) => message.role === "assistant"));
   const text = context
     .map((message) => `${message.role === "assistant" ? "QM" : "Person"}: ${message.text}`)
     .join("\n\n");

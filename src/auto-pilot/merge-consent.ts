@@ -53,7 +53,7 @@ export async function chatMergeConsent(
       ...target,
       ...(disclosure ? { disclosure } : {}),
     };
-    if (!(await deps.questions.record(tenant, next, deps.questionOnly)))
+    if (!(await deps.questions.record(tenant, next, deps.questionOnly, source.turnUserSeq)))
       return refuse(
         `${reason}; do not ask about this PR on this turn. Use mergeStatusFor to list PRs and prepare just one merge question.`,
       );
@@ -70,7 +70,7 @@ export async function chatMergeConsent(
   if (!replied) return refuse("the original turn no longer answers the person's own message");
   if (!validContinuation(run, replied)) return askAgain("the original reply is no longer valid for this continuation");
   const source = run.sessionId === replied.sessionId ? run : replied;
-  const chat = await chatBefore(deps.sessions, replied);
+  const chat = await chatBefore(deps.sessions, replied, await deps.questions.exchangeStart(tenant, replied));
   if (chat.why) return askAgain(chat.why, source);
   const evidence = await visibleEvidence(tenant, deps, chat, replied);
   if (typeof evidence === "string") return askAgain(evidence, source);
@@ -90,7 +90,7 @@ export async function chatMergeConsent(
     tenant,
     deps.questions,
     chat,
-    evidence.posts,
+    evidence.statuses,
     run.id === replied.id || delegated ? undefined : run.createdAt,
     replied,
     target,
@@ -100,7 +100,9 @@ export async function chatMergeConsent(
   if ("why" in initial) return refuse(initial.why);
   const reply = initial.evidence[0]!.text;
   const age = Math.floor((Date.now() - replied.createdAt) / 3_600_000);
-  const intent = mergeIntent(ask.policy, chat.text, reply, age, evidence.visiblePulls);
+  const intent = mergeIntent(ask.policy, chat.text, reply, age, evidence.ranges);
+  const scope = (resolve: () => Promise<Record<string, unknown>>, limits?: string) =>
+    deps.questions.scope(tenant, replied, chat.questionRunId, chat.text, reply, age, resolve, limits);
   const failed = (stage: string) => (error: unknown) => {
     swallow(`auto-pilot: ${stage}`, error);
     const why = error instanceof MergeDecisionError ? error.message : errorCategory(error);
@@ -109,9 +111,7 @@ export async function chatMergeConsent(
   const policyFor = () => deps.policyFor(`${target.owner}/${target.repo}`).catch(failed("current merge policy"));
   let decision;
   try {
-    decision = await deps.questions.scope(tenant, replied, chat.questionRunId, chat.text, reply, age, () =>
-      intent.resolve(proposal?.at),
-    );
+    decision = await scope(() => intent.resolve(proposal?.at));
   } catch (error) {
     return failed("merge intent")(error);
   }
@@ -160,18 +160,8 @@ export async function chatMergeConsent(
   }
   const withinLimits = async () => {
     if (!requested || decision.consent === "ask") return "ask";
-    const group =
-      !recorded.disclosure && sameRange(recorded, target)
-        ? [...requested].filter((pr) => pr.startsWith(`${policy.repo}#`))
-        : [ref];
-    const verify = () => intent.limits(policy, recorded, target, direct ? "instruction" : "answer");
-    const result =
-      group.length > 1
-        ? await deps.questions.scope(tenant, replied, chat.questionRunId, chat.text, reply, age, verify, {
-            revision: policy.revision,
-            requests: group,
-          })
-        : await verify();
+    const { verify, key } = intent.limits(policy, recorded, target, direct ? "instruction" : "answer");
+    const result = await scope(verify, key);
     if (result.consent !== true) return result.consent === "ask" ? "ask" : false;
     const permitted = requestedPulls(result.requests);
     return !!permitted?.has(ref) && [...permitted].every((pr) => requested.has(pr));

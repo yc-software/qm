@@ -35,8 +35,8 @@ export async function reassessScope(
     : { consent: "ask", reason: "the requested PR set is no longer clear" };
 }
 
-function contextKey(runId: string, target: MergeTarget) {
-  return `chat-pr-context:${runId}:${pullRef(target).toLowerCase()}`;
+function contextKey(runId: string, ref: string) {
+  return `chat-pr-context:${runId}:${ref.toLowerCase()}`;
 }
 
 export async function recordMergeContext(
@@ -59,8 +59,8 @@ export async function recordMergeContext(
   const target = typeof context === "function" ? await context() : context;
   if (!target || (typeof context === "function" && (await source())?.sessionId !== original.sessionId)) return;
   const { id: runId, sessionId: threadRef } = original;
-  const key = contextKey(runId, target);
-  if (!(await questions.record(tenant, { key, actorId, threadRef, ...target })))
+  const key = contextKey(runId, pullRef(target));
+  if (!(await questions.record(tenant, { key, actorId, threadRef, ...target }, false, original.turnUserSeq)))
     swallow("auto-pilot: conflicting PR context", key);
 }
 
@@ -91,21 +91,31 @@ export async function visibleEvidence(
     const links = linkedPulls(text);
     return (origin ? [turnId, origin] : [turnId]).map((id) => ({ id, links, createdAt }));
   });
-  const proposals = await deps.questions.bindings(
-    tenant,
-    new Map(posts.map((m) => [questionKey(m.id), m.createdAt])),
-    party,
-  );
-  if (typeof proposals === "string") return proposals;
-  const visiblePulls = new Set(posts.flatMap((post) => [...post.links]));
-  return { proposals, posts, visiblePulls };
+  const at = new Map<string, number>();
+  const subjects = new Map<string, string>();
+  for (const { id, links, createdAt } of posts) {
+    at.set(questionKey(id), createdAt);
+    for (const ref of links) {
+      const key = contextKey(id, ref);
+      subjects.set(key, ref);
+      at.set(key, createdAt);
+    }
+  }
+  const all = await deps.questions.bindings(tenant, at, party);
+  if (typeof all === "string") return all;
+  const proposals = all.filter((q) => !subjects.has(q.key));
+  const statuses = all.filter((q) => subjects.has(q.key));
+  if (statuses.some((s) => subjects.get(s.key) !== pullRef(s).toLowerCase()))
+    return "the registered status belongs to a different PR";
+  const ranges = new Map(all.map((q) => [pullRef(q).toLowerCase(), `${q.from}..${q.sha}`]));
+  return { proposals, posts, statuses, ranges };
 }
 
 export async function requestEvidence(
   tenant: Tenant,
   questions: MergeQuestionStore,
   chat: Exchange,
-  posts: { id: string; links: ReadonlySet<string>; createdAt: number }[],
+  bindings: Exclude<Awaited<ReturnType<MergeQuestionStore["bindings"]>>, string>,
   resumeAt: number | undefined,
   replied: Run,
   target: ReviewedTarget,
@@ -117,17 +127,8 @@ export async function requestEvidence(
     (files != null && (!Array.isArray(files) || files.length))
   )
     return "no uninterrupted personal merge request";
-  const at = new Map(
-    posts.filter((m) => m.links.has(pullRef(target).toLowerCase())).map((m) => [contextKey(m.id, target), m.createdAt]),
-  );
-  if (!at.size) return "no visible status for this PR";
-  const statuses = await questions.bindings(tenant, at, {
-    ...target,
-    actorId: replied.request.actor.id,
-    threadRef: replied.sessionId,
-  });
-  if (typeof statuses === "string") return statuses;
-  const [recorded] = statuses;
+  const statuses = bindings.filter((s) => pullRef(s).toLowerCase() === pullRef(target).toLowerCase());
+  const recorded = statuses.at(-1);
   if (!recorded) return "no verified status for this person, conversation and PR";
   if (statuses.some((s) => !sameRange(s, recorded))) return "conflicting reviewed revisions in the status report";
   const { at: _at, ...binding } = recorded;
@@ -141,7 +142,7 @@ export async function requestEvidence(
   return { recorded, save: async () => resumeAt !== undefined || questions.record(tenant, request) };
 }
 
-export function linkedPulls(text: string) {
+function linkedPulls(text: string) {
   const links = new Set<string>();
   marked.walkTokens(marked.lexer(text), (token) => {
     if (token.type !== "link" || !token.text.trim()) return;
