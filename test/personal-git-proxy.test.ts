@@ -982,6 +982,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   const pull = { state: "open", draft: false, number: 42, base: { repo }, head: { repo, sha } };
   const body = { method: "POST", url: "https://api.github.com/repos/acme/repo/pulls", credential: github };
   let answer = "stop";
+  let timing = "standard";
   let steer = false;
   let client = new AbortController();
   let calls = 0;
@@ -1002,6 +1003,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
           answer === "absent"
             ? undefined
             : {
+                policy: async () => ({ answer: timing, model: "utility" }),
                 review: async (_system: string, prompt: string) => {
                   calls++;
                   classified = JSON.parse(prompt).target;
@@ -1098,6 +1100,11 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   assert.equal(uncertain.schedule.everyMs, undefined);
   assert.equal(uncertain.watchedHeadSha, sha);
   assert.deepEqual(readIds, [uncertain.id, uncertain.id]);
+  answer = "monitor";
+  timing = "once";
+  assert.equal(await send({ number: 43 }), uncertain.id);
+  answer = "read";
+  timing = "standard";
   assert.equal(await send({ number: 43 }), uncertain.id);
   const otherHead = "d".repeat(40);
   await review(who.id, otherHead);
@@ -1109,13 +1116,21 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   const edited = await built.crons.update(uncertain.id, { action: "Different task" });
   assert.equal(await send({ number: 43 }), true);
   assert.deepEqual(await built.crons.get(uncertain.id), edited);
-  answer = "once";
+  answer = "submit";
+  timing = "stop";
+  assert.equal(await send({ number: 44 }), undefined);
+  timing = "invalid";
+  assert.equal(await send({ number: 44 }), true);
+  timing = "once";
   await send({ number: 44 });
+  timing = "standard";
   const once = (await jobs()).find((job) => job.watchKey === "github.com/acme/repo#44");
   assert.deepEqual(classified, { owner: "acme", repo: "repo", number: 44, sha });
   assert.equal(once?.watchSubmitSha, sha);
   assert.equal(once?.watchedHeadSha, undefined);
-  assert.equal(once?.schedule.everyMs, undefined);
+  assert.deepEqual(once!.schedule, { firstFireAt: once!.createdAt + 600_000 });
+  answer = "once";
+  assert.equal(await send({ number: 44 }), once!.id);
   const childRef = `agent:main:subagent:${randomUUID()}`;
   const child = await built.sessions.getOrCreateByThread(childRef, "dm", scope);
   const opened = await built.runs.enqueue({
