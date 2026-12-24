@@ -3,7 +3,7 @@ import { answersPersonInChat, isSessionTurn, runStarter } from "../core/turn-ori
 import { samePerson } from "../directory/person.ts";
 import type { ChatInput, RunSignalStore } from "../runs/run-signal-store.ts";
 import type { Run } from "../runs/run-store.ts";
-import { isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
+import { isAgentReply, isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
 import { visibleMessages } from "../sessions/session-share.ts";
 import { PARENT_INTERRUPT, USER_STOP, USER_STOP_ALL } from "../sessions/session-syscalls.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
@@ -33,9 +33,11 @@ export async function chatBefore(
     speaker &&
     spoke(item) &&
     (!samePerson(typedBy(item), speaker) || (item.author != null && !samePerson(item.author, speaker)));
-  const items: Item[] = [];
+  const blocks: ReturnType<typeof visibleMessages>[] = [];
   const tooLong = { why: "the conversation exceeds the policy model's history budget" } as const;
-  let remaining = budget;
+  let remaining = budget,
+    receiptEnd = reply.seq;
+  let pending: Item | undefined;
   for (let beforeSeq = reply.seq; ;) {
     if (deadline !== undefined && Date.now() >= deadline)
       return { why: "the submission deadline elapsed while checking history" } as const;
@@ -46,34 +48,41 @@ export async function chatBefore(
       messagesOnly: "chat",
       limit: CHAT_PAGE,
     });
-    if (!page.length) break;
-    const first = page[0]!.seq;
-    if (first >= beforeSeq) return { why: "the conversation history is incomplete" } as const;
+    const first = page[0]?.seq;
+    if (first !== undefined && first >= beforeSeq) return { why: "the conversation history is incomplete" } as const;
     const boundary = page.findLastIndex(
       (item) => otherSpeaker(item) || (sinceSeq === undefined && item.kind === "UserMessage" && spoke(item)),
     );
+    const done = boundary >= 0 || first === sinceSeq || page.length < CHAT_PAGE;
     const part = boundary < 0 ? page : page.slice(otherSpeaker(page[boundary]!) ? boundary + 1 : boundary);
-    for (const message of visibleMessages(part.filter(isUserItem))) {
+    const resultsFor = part.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : []));
+    if (resultsFor.length) {
+      const results = await sessions.getItems(session.id, {
+        resultsFor,
+        sinceSeq: part[0]!.seq,
+        beforeSeq: receiptEnd,
+        limit: resultsFor.length + 1,
+      });
+      if (results.length > resultsFor.length || new Set(results.map((r) => r.callId)).size !== results.length)
+        return { why: "the status has conflicting delivery receipts" } as const;
+      part.push(...results);
+    }
+    if (pending) part.push(pending);
+    part.sort((a, b) => a.seq - b.seq);
+    const reset = part.findIndex((item) => isUserItem(item) || isAgentReply(item));
+    const head = part[reset];
+    if (head) receiptEnd = head.seq;
+    pending = !done && head && isAgentReply(head) && !visibleMessages(part.slice(0, reset)).length ? head : undefined;
+    const shown = visibleMessages(pending ? part.slice(reset + 1) : part);
+    for (const message of shown) {
       remaining -= countTokensUntilOverBudget(message.text, remaining);
       if (remaining < 0) return tooLong;
     }
-    items.push(...part);
-    if (boundary >= 0 || first === sinceSeq || page.length < CHAT_PAGE) break;
+    if (shown.length) blocks.push(shown);
+    if (done || first === undefined) break;
     beforeSeq = first;
   }
-  const resultsFor = items.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : []));
-  if (resultsFor.length) {
-    const results = await sessions.getItems(session.id, {
-      resultsFor,
-      sinceSeq: sinceSeq ?? 0,
-      beforeSeq: reply.seq,
-      limit: resultsFor.length + 1,
-    });
-    if (results.length > resultsFor.length || new Set(results.map((r) => r.callId)).size !== results.length)
-      return { why: "the status has conflicting delivery receipts" } as const;
-    items.push(...results);
-  }
-  const context = visibleMessages(items.sort((a, b) => a.seq - b.seq));
+  const context = blocks.reverse().flat();
   const questionRunId = context.findLast((message) => message.role === "assistant")?.turnId;
   if (!questionRunId) return { why: "no visible merge question or status precedes the reply", clarify: true } as const;
   const text = context

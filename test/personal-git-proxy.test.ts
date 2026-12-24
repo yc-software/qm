@@ -181,7 +181,7 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
     };
     return { ref, call, finish: () => runs.complete(run.id, lease, { status: "ok", reply: "done" }) };
   }
-  return { built, sha, from, url, pull, review, writes, reads: () => reads, turn, scope };
+  return { built, sha, from, url, pull, review, writes, reads: () => reads, turn, scope, verified };
 }
 
 test("a PR read and linked in chat binds the author's review without a separate status call", async () => {
@@ -209,6 +209,81 @@ test("a PR read and linked in chat binds the author's review without a separate 
     await reply.finish();
   }
   assert.equal(writes.length, 1);
+});
+
+test("a matching proposal can ground an imperative without a separate Markdown link", async () => {
+  const { built, sha, review, writes, turn, url } = await consentFixture(async () => ({
+    consent: true,
+    selection: "stated",
+    source: "instruction",
+    requests: ["o/r#7"],
+  }));
+  await built.autoPilotReviews!.put(sha, { ...review, tier: { ...review.tier!, decision: "needs-human" } });
+  const thread = randomUUID(),
+    prior = await turn(thread, "Check the fix");
+  const merge = `${url}/merge`;
+  const prepared = await prior.call({ method: "GET", url: merge, mergeQuestionFor: sha });
+  assert.equal((prepared.body as { error: string }).error, "merge_consent_required");
+  await built.sessions.append(prior.ref, { kind: "AgentMessage", text: "Should I merge o/r#7?", body: {} });
+  await prior.finish();
+  const reply = await turn(thread, "Ship it");
+  assert.equal((await reply.call({ method: "PUT", url: merge, body: JSON.stringify({ sha }) })).status, 200);
+  assert.equal(writes.length, 1);
+  await reply.finish();
+});
+
+test("an independent report starts at the newly verified PR", async () => {
+  const prompts: string[] = [];
+  const { built, sha, review, turn } = await consentFixture(async (prompt) => {
+    prompts.push(prompt);
+    return chooseEight;
+  });
+  await built.autoPilotReviews!.put(sha, { ...review, tier: { ...review.tier!, decision: "needs-human" } });
+  const thread = randomUUID(),
+    url = (n: number) => `https://api.github.com/repos/o/r/pulls/${n}/merge`;
+  for (const n of [7, 8]) {
+    const opening = await turn(thread, `Report on ${n}`);
+    assert.equal((await opening.call({ method: "GET", url: url(n), mergeStatusFor: sha })).status, 200);
+    await built.sessions.append(opening.ref, {
+      kind: "AgentMessage",
+      text: `Ready: https://github.com/o/r/pull/${n}`,
+      body: {},
+    });
+    await opening.finish();
+  }
+  const reply = await turn(thread, "Merge 8");
+  assert.equal((await reply.call({ method: "PUT", url: url(8), body: JSON.stringify({ sha }) })).status, 200);
+  assert.equal(prompts.length, 2);
+  for (const prompt of prompts) assert.ok(!prompt.includes("Report on 7") && prompt.includes("Report on 8"));
+  await reply.finish();
+});
+
+test("a new reviewed head starts a fresh report for the same PR", async () => {
+  const { built, sha, from, review, turn, verified, url, writes } = await consentFixture(async () => ({
+    consent: true,
+    selection: "stated",
+    source: "instruction",
+    requests: ["o/r#7"],
+  }));
+  const thread = randomUUID(),
+    current = "d".repeat(40);
+  for (const id of [sha, current]) {
+    await built.autoPilotReviews!.put(id, { ...review, id, tier: { ...review.tier!, decision: "needs-human" } });
+    Object.assign(verified, githubPull(id, from));
+    const start = await turn(thread, "What is the latest revision?");
+    assert.equal((await start.call({ method: "GET", url: `${url}/merge`, mergeStatusFor: id })).status, 200);
+    await built.sessions.append(start.ref, {
+      kind: "AgentMessage",
+      text: `https://github.com/o/r/pull/7 at ${id}`,
+      body: {},
+    });
+    await start.finish();
+  }
+  const reply = await turn(thread, "Land the reviewed update");
+  const body = JSON.stringify({ sha: current });
+  assert.equal((await reply.call({ url: `${url}/merge`, method: "PUT", body })).status, 200);
+  assert.deepEqual(writes, [[`${url}/merge`, { sha: current }]]);
+  await reply.finish();
 });
 
 test("a trusted worker's reviewed PR read grounds one explicit approval after handback", async () => {
@@ -939,6 +1014,64 @@ test("a visible proposal can precede the first human reply", async () => {
   assert.equal(chat.why, undefined);
   assert.equal(chat.questionRunId, turnId);
   assert.equal(chat.text, "QM: Should I merge the fix?");
+});
+
+test("a long assistant exchange stops reading when delivered messages exceed the budget", async () => {
+  const {
+    built: { sessions },
+    sessionId,
+    threadRef,
+  } = await mergeSession();
+  await sessions.appendMany(
+    { sessionId, turnId: randomUUID() },
+    Array.from({ length: 120 }, () => ({ kind: "AgentMessage" as const, text: "Another visible update", body: {} })),
+  );
+  const id = randomUUID();
+  const reply = await sessions.append(
+    { sessionId, turnId: id },
+    { kind: "UserMessage", text: "yes", body: { speakerId: "U1" } },
+  );
+  let pages = 0;
+  const chat = await chatBefore(
+    {
+      getByThread: sessions.getByThread,
+      getItems: (session, opts) => {
+        if (opts?.messagesOnly === "chat") pages++;
+        return sessions.getItems(session, opts);
+      },
+    },
+    { id, sessionId: threadRef, turnUserSeq: reply.seq },
+    { budget: 10 },
+  );
+  assert.ok(chat.why?.includes("history budget"));
+  assert.equal(pages, 1);
+});
+
+test("a receipt across the page boundary suppresses only a successfully delivered duplicate", async () => {
+  for (const ok of [true, false]) {
+    const {
+      built: { sessions },
+      sessionId,
+      threadRef,
+    } = await mergeSession();
+    await sessions.appendMany({ sessionId, turnId: randomUUID() }, [
+      { kind: "UserMessage", text: "Check", body: { speakerId: "U1" } },
+      { kind: "ToolCall", callId: "posted", body: { action: "post", text: "Delivered" } },
+      { kind: "ToolResult", callId: "posted", body: { ok } },
+      { kind: "AgentMessage", text: "Fallback", body: {} },
+      ...Array.from({ length: 49 }, (_, i) => ({ kind: "AgentMessage" as const, text: `Update ${i}`, body: {} })),
+    ]);
+    const id = randomUUID();
+    const reply = await sessions.append(
+      { sessionId, turnId: id },
+      { kind: "UserMessage", text: "yes", body: { speakerId: "U1" } },
+    );
+    const chat = await chatBefore(sessions, { id, sessionId: threadRef, turnUserSeq: reply.seq });
+    assert.equal(chat.why, undefined);
+    assert.equal(chat.posts.length, 50);
+    assert.equal(chat.posts[0]?.text, ok ? "Delivered" : "Fallback");
+    assert.equal(chat.posts.at(-1)?.text, "Update 48");
+  }
 });
 
 test("a split merge question keeps the scope stated before a long tool run", async () => {

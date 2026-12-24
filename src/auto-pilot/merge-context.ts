@@ -58,11 +58,20 @@ export async function recordMergeContext(
   if (!original) return;
   const target = typeof context === "function" ? await context() : context;
   if (!target) return;
+  const ref = pullRef(target);
+  const binding = { actorId, threadRef: original.sessionId, ...target };
   const earlier = await questions.exchangeStart(tenant, original);
+  const prior =
+    earlier &&
+    (await questions.matches(tenant, { ...binding, key: contextKey(earlier.turnId, ref) }, original.createdAt));
+  if (typeof prior === "string") {
+    swallow("auto-pilot: invalid prior PR context", prior);
+    return;
+  }
+  const refresh = prior && sameRange(prior, target);
   if ((await source())?.sessionId !== original.sessionId) return;
-  const { id: runId, sessionId: threadRef } = original;
-  const key = contextKey(runId, pullRef(target));
-  if (!(await questions.record(tenant, { key, actorId, threadRef, ...target }, false, earlier ?? original.turnUserSeq)))
+  const key = contextKey(original.id, ref);
+  if (!(await questions.record(tenant, { key, ...binding }, false, refresh ? undefined : original)))
     swallow("auto-pilot: conflicting PR context", key);
 }
 
@@ -117,7 +126,7 @@ export async function requestEvidence(
   tenant: Tenant,
   questions: MergeQuestionStore,
   chat: Exchange,
-  bindings: Exclude<Awaited<ReturnType<MergeQuestionStore["bindings"]>>, string>,
+  statuses: Exclude<Awaited<ReturnType<MergeQuestionStore["bindings"]>>, string>,
   resumeAt: number | undefined,
   replied: Run,
   target: ReviewedTarget,
@@ -129,7 +138,6 @@ export async function requestEvidence(
     (files != null && (!Array.isArray(files) || files.length))
   )
     return "no uninterrupted personal merge request";
-  const statuses = bindings.filter((s) => pullRef(s).toLowerCase() === pullRef(target).toLowerCase());
   const recorded = statuses.at(-1);
   if (!recorded) return "no verified status for this person, conversation and PR";
   if (statuses.some((s) => !sameRange(s, recorded))) return "conflicting reviewed revisions in the status report";

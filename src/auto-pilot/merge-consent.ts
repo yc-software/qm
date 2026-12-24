@@ -53,7 +53,7 @@ export async function chatMergeConsent(
       ...target,
       ...(disclosure ? { disclosure } : {}),
     };
-    if (!(await deps.questions.record(tenant, next, deps.questionOnly, source.turnUserSeq)))
+    if (!(await deps.questions.record(tenant, next, deps.questionOnly, source)))
       return refuse(
         `${reason}; do not ask about this PR on this turn. Use mergeStatusFor to list PRs and prepare just one merge question.`,
       );
@@ -71,9 +71,9 @@ export async function chatMergeConsent(
   if (!validContinuation(run, replied)) return askAgain("the original reply is no longer valid for this continuation");
   const source = run.sessionId === replied.sessionId ? run : replied;
   const deadline = claims.exp || run.leaseExpiresAt!;
-  const [sinceSeq, budget] = await Promise.all([deps.questions.exchangeStart(tenant, replied), ask.historyBudget()]);
+  const [start, budget] = await Promise.all([deps.questions.exchangeStart(tenant, replied), ask.historyBudget()]);
   if (!budget) return refuse("no verification history budget is available for the policy model");
-  const chat = await chatBefore(deps.sessions, replied, { sinceSeq, budget, deadline });
+  const chat = await chatBefore(deps.sessions, replied, { sinceSeq: start?.seq, budget, deadline });
   if (chat.why) return "clarify" in chat ? askAgain(chat.why, source) : refuse(chat.why);
   const evidence = await visibleEvidence(tenant, deps, chat, replied);
   if (typeof evidence === "string") return refuse(evidence);
@@ -89,11 +89,12 @@ export async function chatMergeConsent(
   const refresh = async (live: Run) =>
     delegated ? (await delegationBatch(tenant, deps, [live.id])).submission(live, replyId) : replyFor(live);
   if (delegated && !(await refresh(run))) return refuse("the delegated request does not trace to the person");
+  const statuses = evidence.statuses.filter((s) => pullRef(s).toLowerCase() === ref);
   const status = await requestEvidence(
     tenant,
     deps.questions,
     chat,
-    evidence.statuses,
+    statuses.length || !matched ? statuses : [matched],
     run.id === replied.id || delegated ? undefined : run.createdAt,
     replied,
     target,
@@ -127,7 +128,7 @@ export async function chatMergeConsent(
   if (decision.consent === true && !requested?.has(ref))
     return refuse(`${pullRef(target)} is not among the requested PRs`);
   const allowAnswer = requested?.size === 1 && !!matched && matching.length === evidence.proposals.length;
-  const request = typeof status !== "string" ? status : null;
+  const request = typeof status !== "string" && (statuses.length || allowAnswer) ? status : null;
   const recorded = matched ?? request?.recorded;
   if (!recorded) return refuse("no verified review for the request");
   if (request && !sameRange(request.recorded, recorded))
