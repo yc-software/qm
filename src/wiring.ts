@@ -425,7 +425,6 @@ import { createPostgresAckEmojiPickStore, type AckEmojiPickStore } from "./surfa
 import {
   CODEX_SUBSCRIPTION_PROVIDER,
   companyModelId,
-  contextTokenBudgetForModel,
   defaultModel,
   resolveDeploymentModel,
   modelSupported,
@@ -3389,7 +3388,9 @@ export function buildApp(
           modelRoutes.utility(),
           configStore.getCompactionSettingsDurable(),
         ]);
-        return route && contextTokenBudgetForModel(route.modelId, settings.historyBudgetTokens ?? undefined);
+        if (!route) return;
+        const capacity = route.model.contextWindow;
+        return Math.min(capacity, settings.historyBudgetTokens ?? capacity);
       },
     },
     idempotency,
