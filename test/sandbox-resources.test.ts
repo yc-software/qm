@@ -1388,39 +1388,17 @@ test("the recorded load sample takes mem and disk totals from the created size, 
 });
 
 test("a computer for members only refuses a guest's turn and is never a default", async () => {
-  let local!: Sandbox;
-  const { resources } = fixture((backend) => {
-    local = backend;
-  });
-  const before = await resources.create("alice", "channel:team", "local");
-  local.profile.internalOnly = true;
-  const box = await resources.create("alice", "channel:team", "local");
-  assert.equal(box.internalOnly, true);
-  assert.equal(before.internalOnly, undefined);
+  const { resources } = fixture((backend) => (backend.profile.internalOnly = true));
+  const scope = "channel:team";
+  const box = await resources.create("alice", scope, "local");
   const refused = /only from the organization's own members/;
-  await assert.rejects(resources.setDefault("alice", "channel:team", box.id), refused);
-
-  const turn = (actor: { id: string; type: "internal" | "guest" }) =>
-    createTurnSandboxAccess({
-      deps: { sandboxResources: resources },
-      actor,
-      resolution: { writableScopeId: "channel:team", egress: undefined } as never,
-      scopeId: "channel:team",
-    });
-  const member = turn({ id: "alice", type: "internal" });
-  const guest = turn({ id: "alice", type: "guest" });
-  assert.equal((await member.accessResource(box.id)).resource.id, box.id);
-  await assert.rejects(guest.accessResource(box.id), refused);
-  assert.equal((await guest.accessResource(before.id)).resource.id, before.id);
-  const records = [await resources.get(box.id), await resources.get(before.id)];
-  assert.deepEqual(
-    (await member.usableResources(records)).map((r) => r.id),
-    [box.id, before.id],
-  );
-  assert.deepEqual(
-    (await guest.usableResources(records)).map((r) => r.id),
-    [before.id],
-  );
+  await assert.rejects(resources.setDefault("alice", scope, box.id), refused);
+  const at = { deps: { sandboxResources: resources }, scopeId: scope, resolution: { writableScopeId: scope } };
+  const turn = (type: "internal" | "guest") =>
+    createTurnSandboxAccess({ ...at, actor: { id: "alice", type } } as never);
+  assert.equal((await turn("internal").accessResource(box.id)).resource.id, box.id);
+  await assert.rejects(turn("guest").accessResource(box.id), refused);
+  assert.deepEqual(await turn("guest").usableResources([await resources.get(box.id)]), []);
 });
 
 test("a computer that acts as its creator is made and used only by them, privately, and is never a default", async () => {

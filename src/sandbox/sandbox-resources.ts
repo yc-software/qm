@@ -141,7 +141,7 @@ export const ACTS_AS_CREATOR_REFUSAL =
   "this kind of computer acts as the person who created it, so only they can make or use it, in their own private conversation with QM, and it is never a default computer";
 
 export const INTERNAL_ONLY_REFUSAL =
-  "this computer takes commands only from the organization's own members, so a guest's turn cannot use it, and it is never a default computer";
+  "this computer takes commands only from the organization's own members, so a guest's turn cannot use it; name it with sandbox_id, as it is never a default computer or a swarm's board";
 
 const actsAsAnother = (record: SandboxResource, actorId: string): boolean =>
   record.actsAsCreator === true && !samePerson(record.createdBy, actorId);
