@@ -50,15 +50,12 @@ const b64 = (s: string): string => Buffer.from(s, "utf8").toString("base64");
 const fromB64 = (s: string): string => Buffer.from(s, "base64").toString("utf8");
 
 function incompleteUtf8TailBytes(buf: Buffer): number {
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   const maxCheck = Math.min(buf.length, 3);
   for (let back = 1; back <= maxCheck; back++) {
-    const byte = buf[buf.length - back]!;
-    if ((byte & 0xc0) === 0x80) continue;
-    let expected = 1;
-    if ((byte & 0xe0) === 0xc0) expected = 2;
-    else if ((byte & 0xf0) === 0xe0) expected = 3;
-    else if ((byte & 0xf8) === 0xf0) expected = 4;
-    return back < expected ? back : 0;
+    const out = decoder.decode(buf.subarray(buf.length - back), { stream: true });
+    decoder.decode();
+    if (out === "") return back;
   }
   return 0;
 }
