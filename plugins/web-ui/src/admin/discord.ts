@@ -173,7 +173,7 @@ function template() {
               </li>
             </ol>
           </details>
-          <div id="discord-connection-editor">
+          <div class="app-editor">
             ${textField(
               "Bot token",
               "",
