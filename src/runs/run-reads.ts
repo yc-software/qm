@@ -8,6 +8,7 @@ export function createRunReads(
 ): Pick<
   RunStore,
   | "getByDedupKey"
+  | "getMany"
   | "requestSources"
   | "activeForThreads"
   | "approvalDecisionsInFlight"
@@ -23,6 +24,7 @@ export function createRunReads(
   const reads: Pick<
     RunStore,
     | "getByDedupKey"
+    | "getMany"
     | "requestSources"
     | "activeForThreads"
     | "approvalDecisionsInFlight"
@@ -38,6 +40,14 @@ export function createRunReads(
       const sql = `SELECT * FROM runs WHERE idempotency_key = $1`;
       const { rows } = client ? await client.query(sql, [dedupKey]) : await q(sql, [dedupKey]);
       return rows[0] ? rowToRun(rows[0]) : null;
+    },
+
+    async getMany(tenant, runIds) {
+      if (!runIds.length) return [];
+      const rows = await pg
+        .forTenant(tenant)
+        .q(`SELECT * FROM runs WHERE tenant_id = $1 AND id = ANY($2::text[])`, [tenant.id, runIds]);
+      return rows.map(rowToRun);
     },
 
     async requestSources(tenant, runIds) {

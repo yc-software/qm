@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
-import { swallow } from "../util/errors.ts";
+import { errorCategory, swallow } from "../util/errors.ts";
 import type { ApprovalPolicy } from "./approval-policy.ts";
 import type { ChangesAt, ReviewedTarget } from "./merge-gate.ts";
 import { liveBrokerRun, brokerChatRun, originalChatReply } from "./broker-chat-run.ts";
 import { questionKey, requestEvidence, pullRef, requestedPulls, visibleEvidence } from "./merge-context.ts";
-import { describeMerge, mergeIntent } from "./merge-intent.ts";
+import { describeMerge, mergeIntent, MergeDecisionError } from "./merge-intent.ts";
 import { compareRevisions } from "./revision-evidence.ts";
 import type { AskReviewer } from "./service.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
@@ -25,10 +25,9 @@ export async function chatMergeConsent(
     signals: ChatSignals;
     questionOnly: boolean;
     changesAt: ChangesAt | undefined;
-    runs: Pick<RunStore, "get" | "requestSources">;
-    sessions: Pick<SessionStore, "get" | "getByThread" | "getItems">;
+    runs: Pick<RunStore, "get" | "getMany" | "requestSources">;
+    sessions: Pick<SessionStore, "get" | "getMany" | "getByThread" | "getItems">;
     ask?: AskReviewer;
-    compare?: AskReviewer;
   },
   claims: Pick<CapabilityClaims, "actorId" | "chatReplyRunId" | "runId" | "runLeaseToken" | "threadRef" | "exp">,
   target: ReviewedTarget,
@@ -77,9 +76,9 @@ export async function chatMergeConsent(
   if (typeof evidence === "string") return askAgain(evidence, source);
   const proposal = evidence.proposals.length === 1 ? evidence.proposals[0]! : null;
   const ref = pullRef(target).toLowerCase();
-  const matched = proposal && pullRef(proposal).toLowerCase() === ref ? proposal : null;
-  if (!matched && evidence.proposals.some((q) => q.disclosure))
-    return refuse("a required disclosure has no unique matching proposal");
+  const matching = evidence.proposals.filter((q) => pullRef(q).toLowerCase() === ref);
+  if (matching.length > 1) return refuse("conflicting registrations for this PR");
+  const [matched] = matching;
   if (deps.questionOnly && matched && run.id !== replied.id)
     return refuse("a continuation cannot prepare another question for this reply");
   const delegated = !matched && run.sessionId !== replied.sessionId && !!run.request.delegatingRunId;
@@ -103,18 +102,20 @@ export async function chatMergeConsent(
   const reply = initial.evidence[0]!.text;
   const age = Math.floor((Date.now() - replied.createdAt) / 3_600_000);
   const intent = mergeIntent(ask, chat.text, reply, age);
-  const policyFor = () =>
-    deps.policyFor(`${target.owner}/${target.repo}`).catch((error: unknown) => {
-      swallow("auto-pilot: reading merge policy", error);
-      return undefined;
-    });
-  const decision = await deps.questions
-    .scope(tenant, replied, chat.questionRunId, chat.text, reply, age, () => intent.resolve(proposal))
-    .catch((error: unknown) => {
-      swallow("auto-pilot: reading merge intent", error);
-      return undefined;
-    });
-  if (!decision) return refuse("QM could not verify the merge instruction");
+  const failed = (stage: string) => (error: unknown) => {
+    swallow(`auto-pilot: ${stage}`, error);
+    const why = error instanceof MergeDecisionError ? error.message : errorCategory(error);
+    return refuse(`QM could not verify ${stage}: ${why}`);
+  };
+  const policyFor = () => deps.policyFor(`${target.owner}/${target.repo}`).catch(failed("current merge policy"));
+  let decision;
+  try {
+    decision = await deps.questions.scope(tenant, replied, chat.questionRunId, chat.text, reply, age, () =>
+      intent.resolve(proposal),
+    );
+  } catch (error) {
+    return failed("merge intent")(error);
+  }
   if (decision.consent !== true && decision.consent !== "ask")
     return refuse(typeof decision.reason === "string" ? decision.reason : "the person did not authorize this merge");
   if (decision.consent === true && !requestedPulls(decision.requests)?.has(ref))
@@ -122,12 +123,9 @@ export async function chatMergeConsent(
   const clarify = "the requested merge or its scope needs clarification";
   if (direct && decision.consent === "ask") return askAgain(clarify, source);
   const policy = await policyFor();
-  if (!policy) return refuse("QM could not verify the current merge policy");
+  if ("refusal" in policy) return policy;
   const withinLimits = (pending: string) =>
-    intent.withinLimits(policy, recorded, target, pending).catch((error: unknown) => {
-      swallow("auto-pilot: checking merge limits", error);
-      return false;
-    });
+    intent.withinLimits(policy, recorded, target, pending).catch(failed("merge limits"));
   const snapshot = async () => {
     const live = await liveRun();
     if (!live) return { why: "the turn stopped or its lease changed before submission" };
@@ -145,6 +143,7 @@ export async function chatMergeConsent(
   };
   const timeline = followUpTimeline(initial.evidence, 1);
   const permitted = decision.consent === "ask" ? "ask" : await withinLimits(timeline);
+  if (typeof permitted === "object") return permitted;
   if (permitted === false || (timeline && permitted !== true))
     return refuse("the current policy or a later instruction holds this merge");
   const concerns = new Set<string>();
@@ -163,15 +162,8 @@ export async function chatMergeConsent(
     };
   const deadline = claims.exp || run.leaseExpiresAt!;
   if (recorded.sha !== target.sha || recorded.from !== target.from) {
-    if (!deps.changesAt || !deps.compare) return refuse("cannot compare the reviewed revisions");
-    const result = await compareRevisions(
-      deps.changesAt,
-      recorded,
-      target,
-      deps.compare,
-      `${chat.text}\n${reply}`,
-      deadline,
-    );
+    if (!deps.changesAt) return refuse("cannot compare the reviewed revisions");
+    const result = await compareRevisions(deps.changesAt, recorded, target, ask, `${chat.text}\n${reply}`, deadline);
     if (result !== true) {
       if ("hold" in result) return refuse(result.hold);
       concerns.add(result.why);
@@ -197,8 +189,9 @@ export async function chatMergeConsent(
       const update = followUpTimeline(latest.evidence, i);
       if (Date.now() >= deadline) break;
       if (!update) {
-        if ((await policyFor())?.revision !== policy.revision)
-          return refuse("the merge policy changed before submission");
+        const refreshed = await policyFor();
+        if ("refusal" in refreshed) return refreshed;
+        if (refreshed.revision !== policy.revision) return refuse("the merge policy changed before submission");
         if (Date.now() >= deadline) break;
         const claim = await deps.questions.claim(
           tenant,
@@ -222,7 +215,9 @@ export async function chatMergeConsent(
           },
         };
       }
-      if ((await withinLimits(update)) !== true) return refuse("a follow-up changed the original approval");
+      const permitted = await withinLimits(update);
+      if (typeof permitted === "object") return permitted;
+      if (permitted !== true) return refuse("a follow-up changed the original approval");
       verified = latest.evidence;
     }
     return refuse("the submission capability or initial lease elapsed while checking replies");

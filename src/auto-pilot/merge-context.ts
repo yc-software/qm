@@ -1,3 +1,4 @@
+import DataLoader from "dataloader";
 import { marked } from "marked";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -7,6 +8,7 @@ import type { MergeTarget, ReviewedTarget } from "./merge-gate.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
 import { brokerChatRun, liveBrokerRun } from "./broker-chat-run.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
+import type { SessionStore } from "../sessions/session-store.ts";
 import { delegatedAuthorization } from "../sessions/session-syscalls.ts";
 import type { chatBefore } from "./merge-chat.ts";
 
@@ -65,10 +67,19 @@ type Exchange = Extract<Awaited<ReturnType<typeof chatBefore>>, { posts: unknown
 
 export const questionKey = (id: string) => `chat-pr-question:${id}`;
 
+function batched<T>(fetch: (keys: readonly string[]) => Promise<T[]>, key: (row: T) => string) {
+  const loader = new DataLoader<string, T | null>(async (keys) => {
+    const rows = new Map((await fetch(keys)).map((row) => [key(row), row]));
+    return keys.map((id) => rows.get(id) ?? null);
+  });
+  return (id: string) => loader.load(id);
+}
+
 export async function visibleEvidence(
   tenant: Tenant,
-  deps: Parameters<typeof brokerChatRun>[0] & {
-    runs: Pick<RunStore, "get" | "requestSources">;
+  deps: {
+    runs: Pick<RunStore, "getMany" | "requestSources">;
+    sessions: Pick<SessionStore, "getMany">;
     questions: MergeQuestionStore;
   },
   chat: Exchange,
@@ -79,14 +90,34 @@ export async function visibleEvidence(
     tenant,
     chat.posts.flatMap((m) => (m.turnId ? [m.turnId] : [])),
   );
+  const prior = {
+    runs: {
+      get: batched(
+        (ids) => deps.runs.getMany(tenant, ids),
+        (r) => r.id,
+      ),
+    },
+    sessions: {
+      get: batched(
+        (ids) => deps.sessions.getMany({ ids, threadRefs: [] }),
+        (s) => s.id,
+      ),
+      getByThread: batched(
+        (threadRefs) => deps.sessions.getMany({ ids: [], threadRefs }),
+        (s) => s.threadRef,
+      ),
+    },
+  };
   const origins = new Map<string, string>();
-  for (const [id, source] of sources) {
-    if (!source.delegatingRunId || source.actorId !== party.actorId) continue;
-    const handback = await deps.runs.get(id);
-    if (handback?.sessionId !== party.threadRef || handback.request.actor.id !== party.actorId) continue;
-    const parent = await delegatedAuthorization(handback.request, deps);
-    if (parent?.chatReplyRunId && !parent.readOnly) origins.set(id, parent.chatReplyRunId);
-  }
+  await Promise.all(
+    [...sources].map(async ([id, source]) => {
+      if (!source.delegatingRunId || source.actorId !== party.actorId) return;
+      const handback = await prior.runs.get(id);
+      if (handback?.sessionId !== party.threadRef || handback.request.actor.id !== party.actorId) return;
+      const parent = await delegatedAuthorization(handback.request, prior);
+      if (parent?.chatReplyRunId && !parent.readOnly) origins.set(id, parent.chatReplyRunId);
+    }),
+  );
   const posts = chat.posts.flatMap(({ text, turnId, createdAt }) => {
     if (!turnId || !(createdAt <= replied.createdAt)) return [];
     const origin = origins.get(turnId);
@@ -145,18 +176,8 @@ export async function requestEvidence(
 
 function citesPull(text: string, target: MergeTarget) {
   const path = `/${target.owner}/${target.repo}/pull/${target.number}`.toLowerCase();
-  const ref = pullRef(target).toLowerCase();
   let cited = false;
   marked.walkTokens(marked.lexer(text), (token) => {
-    if (token.type === "text") {
-      const plain = token.text.toLowerCase();
-      for (let at = plain.indexOf(ref); at >= 0; at = plain.indexOf(ref, at + ref.length)) {
-        const before = plain[at - 1];
-        const after = plain[at + ref.length];
-        if ((!before?.trim() || "([<".includes(before)) && (!after?.trim() || ".,;:!?)>]".includes(after)))
-          cited = true;
-      }
-    }
     if (token.type !== "link" || !token.text.trim()) return;
     const url = URL.parse(token.href);
     if (url?.origin === "https://github.com" && url.pathname.toLowerCase() === path) cited = true;

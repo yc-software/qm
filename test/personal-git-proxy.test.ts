@@ -122,7 +122,7 @@ test("a trusted worker's reviewed PR read grounds one explicit approval after ha
     reads++;
     return { status: 200, text: async () => JSON.stringify(verified) };
   };
-  const autoPilotPolicy = async () => ({
+  const autoPilotAsk = async () => ({
     model: "test",
     answer: JSON.stringify({ consent: true, source: "instruction", requests: ["o/r#7"] }),
   });
@@ -161,7 +161,7 @@ test("a trusted worker's reviewed PR read grounds one explicit approval after ha
         res,
         req: {},
         app: built.app,
-        deps: { ...built, brokerFetch, autoPilotPolicy },
+        deps: { ...built, brokerFetch, autoPilotAsk },
       } as unknown as ApiCtx);
       return out;
     };
@@ -672,6 +672,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   let questionRun = "question";
   let identified = ["acme/repo#1"];
   let beforeStatus = false;
+  let lastPost = "Merge it?";
   let extraStatus = "";
   let policyCheck: "freeze" | "revise" | "offline" | undefined;
   let capabilityReply = "";
@@ -781,6 +782,9 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     },
     brokerFetch: upstream,
     runs: {
+      async getMany(_tenant: unknown, ids: string[]) {
+        return Promise.all(ids.map((id) => this.get(id)));
+      },
       requestSources: async (_tenant: unknown, ids: string[]) =>
         new Map(ids.map((id) => [id, { actorId, delegatingRunId: id === "handback" ? "root-question" : undefined }])),
       get: async (id: string) => ({
@@ -817,10 +821,13 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     memory: built.memory,
     identity: built.identity,
     sessions: {
+      async getMany({ ids, threadRefs }: { ids: string[]; threadRefs: string[] }) {
+        return Promise.all([...ids.map((id) => this.get(id)), ...threadRefs.map((ref) => this.getByThread(ref))]);
+      },
       get: async (id: string) =>
         id === "s1"
           ? { id, threadRef: claims.threadRef, scopeId: claims.scopeId }
-          : { threadRef: worker, parentSessionId: "s1", scopeId: claims.scopeId },
+          : { id, threadRef: worker, parentSessionId: "s1", scopeId: claims.scopeId },
       getByThread: async (threadRef: string) =>
         threadRef === worker
           ? { id: "worker", threadRef, parentSessionId: "s1", scopeId: claims.scopeId }
@@ -849,9 +856,6 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           if (withdrawOnRead && --withdrawOnRead === 0) queued = "wait";
           return [original, ...later.filter((item) => item.seq > opts.sinceSeq!)];
         }
-        let lastPost = "Merge it?";
-        if (questionRun === "stack") lastPost = "acme/repo#2 also passed. Should I merge #1?";
-        if (questionRun === "status-only") lastPost = "Also https://github.com/acme/repo/pull/2.";
         return [
           { kind: "UserMessage", seq: 3, text: "fix the flaky test", body: {} },
           { kind: "UserMessage", seq: 4, text: "A delegated task finished.", hidden: true, body: {} },
@@ -882,15 +886,13 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
         ];
       },
     },
-    autoPilotAsk: async (_system: string, prompt: string) => {
+    autoPilotAsk: async (_system: string, prompt: string, _signal?: AbortSignal, purpose?: string) => {
       judged.push(prompt);
-      return {
-        answer: JSON.stringify({ routine: !prompt.includes("charge customer"), reason: "would charge customer" }),
-        model: "review",
-      };
-    },
-    autoPilotPolicy: async (_system: string, prompt: string) => {
-      judged.push(prompt);
+      if (purpose !== "policy")
+        return {
+          answer: JSON.stringify({ routine: !prompt.includes("charge customer"), reason: "would charge customer" }),
+          model: "review",
+        };
       if (prompt.includes("freeze merges")) {
         if (policyCheck === "offline") return undefined;
         if (policyCheck === "revise") await built.config.setSoul(claims.scopeId, "Wait for a maintainer");
@@ -1200,7 +1202,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   const beforeWithdrawal = judged.length;
   assert.equal((await run()).status, 403);
   assert.equal(judged.length, beforeWithdrawal + 1);
-  assert.match(judged.at(-1)!, /<reply>\nship it\n<\/reply>\n<pending>\n.*actually wait/);
+  assert.match(judged.at(-1)!, /<reply>\nship it\n<\/reply>.*<pending>\n.*actually wait/s);
   later = [steer];
   assert.equal((await run()).status, 403);
   later.push({ ...steer, seq: 13, text: pending, body: { ...steer.body, ts: "first" } });
@@ -1320,7 +1322,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     sender = actorId;
   }
   assert.equal(judged.length, beforeRepeat + 2);
-  assert.match(judged.at(-1)!, /ship it\n<\/reply>\n<pending>\n.*yes, go ahead/);
+  assert.match(judged.at(-1)!, /ship it\n<\/reply>.*<pending>\n.*yes, go ahead/s);
   assert.equal(writes.length, 6);
   deliverDuringJudgment = false;
   later = [];
@@ -1338,6 +1340,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   pending = "";
   turn++;
   questionRun = "status-only";
+  lastPost = "Also https://github.com/acme/repo/pull/2.";
   request.text = "yes";
   assert.equal((await run(input)).status, 403);
   request.text = "get these green and merged";
@@ -1390,12 +1393,13 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   assert.equal(writes.length, 9);
   pending = "";
   questionRun = "stack";
+  lastPost = "[PR 2](https://github.com/acme/repo/pull/2) also passed. Should I merge #1?";
   const opening = { ...claims, runId: questionRun };
   request.text = "Which PRs are green?";
   const reserve = (url: string) => run({ ...prepare, url }, opening, questionRun);
   await reserve(input.url);
   await reserve(second.url);
-  extraStatus = "The last check for acme/repo#2 passed.";
+  extraStatus = "The last check for https://github.com/acme/repo/pull/2 passed.";
   request.text = "Merge 2";
   turn++;
   const calls = judged.length;
@@ -1414,13 +1418,21 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   assert.equal(writes.at(-1)?.url, input.url);
   request.text = "Merge 2";
   turn++;
+  for (questionRun of ["scope-question", "different-work"]) {
+    await run({ ...status, url: second.url }, { ...claims, runId: questionRun }, questionRun);
+    assert.equal((await run(second)).status, 200);
+    turn++;
+  }
+  questionRun = "stack";
   const { memory: _memory, ...noPolicy } = claims;
   assert.equal((await run(second, noPolicy)).status, 403);
   for (policyCheck of ["freeze", "offline", "revise"] as const) {
     await built.config.setSoul(claims.scopeId, "freeze merges");
-    assert.equal((await run(second)).status, 403);
+    const denied = await run(second);
+    assert.equal(denied.status, 403);
+    if (policyCheck === "offline") assert.match(JSON.stringify(denied.response), /no judge is available/);
   }
-  assert.equal(writes.length, 11);
+  assert.equal(writes.length, 13);
 });
 
 test("tool approval keeps the original chat run on the resumed GitHub broker token", async () => {
