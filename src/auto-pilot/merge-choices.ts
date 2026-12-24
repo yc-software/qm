@@ -65,7 +65,11 @@ function numericChoice(text: string) {
         clockEnd = marker.index + marker.segment.length;
     }
     consumed = clockEnd ?? end;
-    const prefixed = tokens[i - 2]?.segment === "pr" && !tokens[i - 1]?.segment.trim();
+    const prefix = !tokens[i - 1]?.segment.trim() ? tokens[i - 2]?.segment : undefined;
+    const separator = text.slice(tokens[i - 1]?.index ?? start, start);
+    if (bare && mentions.length && !separator.includes(",") && prefix !== "pr" && prefix !== "and" && prefix !== "or")
+      clockEnd ??= end;
+    const prefixed = prefix === "pr";
     mentions.push({ token, bare: bare && (!prefixed || !!clockEnd), start, end, clockEnd });
     start = undefined;
   }

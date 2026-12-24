@@ -1196,13 +1196,18 @@ test("an unreported clock matching another PR cannot release the scheduled PR", 
   }
 });
 
-test("a bare hour alongside an explicit target cannot pass as an exclusion", async () => {
-  const decision = { ...chooseSeven, roles: { "o/r#7": "selected", "o/r#8": "excluded" } };
-  for (const time of ["8 tonight", "8 PT"]) {
-    const run = await mergeExchange(`Land #7 at ${time}`, decision);
-    assert.equal((await run.merge(7)).status, 403);
-    assert.deepEqual(run.writes, []);
-    await run.finish();
+test("a bare hour cannot pass as a selected or excluded PR", async () => {
+  for (const role of ["selected", "excluded"]) {
+    const decision = {
+      ...(role === "selected" ? chooseBoth : chooseSeven),
+      roles: { "o/r#7": "selected", "o/r#8": role },
+    };
+    for (const text of ["Land #7 at 8 tonight", "Land 7 at 8 tonight", "Land 7 at 8 PT"]) {
+      const run = await mergeExchange(text, decision);
+      assert.equal((await run.merge(7)).status, 403, text);
+      assert.deepEqual(run.writes, []);
+      await run.finish();
+    }
   }
 });
 
