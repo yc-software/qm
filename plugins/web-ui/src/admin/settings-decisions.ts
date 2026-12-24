@@ -1,7 +1,9 @@
-import { html } from "lit";
-import { classMap } from "lit/directives/class-map.js";
+import { html, nothing } from "lit";
+import { settingsSection } from "../settings-layout.ts";
 import { page, draw as redraw } from "./settings.ts";
 import { errChain } from "../../../chassis/src/errors.ts";
+const RULES_NOTE =
+  "Classifiers that run at turn hooks. A rule asks its decision model a question, picks an option, and applies that option's action. Observe rules only log their verdicts.";
 const NEW_PROVIDER = { id: "", protocol: "chat-completions", baseUrl: "", credential: "", editing: false };
 const state = {
   scope: "",
@@ -11,6 +13,7 @@ const state = {
   saving: false,
   message: "",
   providerStatus: false,
+  providerOpen: false,
 };
 export function loadDecisions(data: any, scope: string) {
   state.scope = scope;
@@ -46,7 +49,7 @@ function ruleForm(r: any) {
 function openRule(r: any) {
   state.rule = ruleForm(r);
   redraw();
-  document.querySelector("#card-decisions .decision-rule")?.scrollIntoView({ block: "nearest" });
+  document.querySelector("#decision-rules .decision-rule")?.scrollIntoView({ block: "nearest" });
 }
 function ruleBody(d: any) {
   return {
@@ -106,7 +109,13 @@ function saveProvider() {
   void send({ provider }, () => {
     state.data.providers = upsert(state.data.providers, provider);
     state.provider = { ...NEW_PROVIDER };
+    state.providerOpen = false;
   });
+}
+function closeProvider() {
+  state.provider = { ...NEW_PROVIDER };
+  state.providerOpen = false;
+  redraw();
 }
 function saveRule() {
   const rule = ruleBody(state.rule);
@@ -149,14 +158,20 @@ const select = (label: string, value: string, values: readonly string[], set: (v
       ${values.map((v) => html`<option value=${v} .selected=${v === value}>${v}</option>`)}
     </select></label
   >`;
-const row = (label: string, onEdit: () => void, onRemove: () => void) =>
-  html`<div class="feature-flag-row">
-    <code>${label}</code
-    ><span
+const itemRow = (title: string, note: string, onEdit: () => void, onRemove: () => void) =>
+  html`<div class="settings-row">
+    <div class="settings-row-copy">
+      <div class="settings-row-title">${title}</div>
+      <div class="settings-row-note">${note}</div>
+    </div>
+    <span class="decision-actions"
       ><button class="btn" ?disabled=${state.saving} @click=${onEdit}>Edit</button
       ><button class="btn danger" ?disabled=${state.saving} @click=${onRemove}>Remove</button></span
     >
   </div>`;
+const emptyRow = (text: string) => html`<div class="settings-row"><span class="hint">${text}</span></div>`;
+const status = (shown: boolean) =>
+  shown && state.message ? html`<span class="status" role="status">${state.message}</span>` : null;
 function optionFields(d: any, o: any, i: number) {
   return html`<fieldset class="decision-option">
     ${field("Option", o.key, (v) => ((o.key = v), redraw()))}
@@ -221,57 +236,85 @@ function ruleEditor() {
     </div>
   </div>`;
 }
-export function decisionsCard() {
-  const data = state.data;
+function providerForm(data: any) {
   const p = state.provider;
-  return html`<section class=${classMap({ card: true, "sv-customize": true, hidden: !data })} id="card-decisions">
-    <div class="head">
-      <h2>Decision rules</h2>
-      <p>
-        Classifiers that run at turn hooks. A rule asks its decision model a question, picks an option, and applies that
-        option's action. Observe rules only log their verdicts.
-      </p>
+  return html`<div class="settings-row">
+    <div class="decision-form">
+      ${field("Provider id", p.id, (v) => (p.id = v), "", p.editing)}
+      ${select("Protocol", p.protocol, data.protocols, (v) => (p.protocol = v))}
+      ${field("Base URL", p.baseUrl, (v) => (p.baseUrl = v), "blank uses the model gateway")}
+      ${field(
+        "Credential",
+        p.credential,
+        (v) => (p.credential = v),
+        "org service credential",
+        false,
+        data.credentials || [],
+      )}
+      <button class="btn" ?disabled=${state.saving || !p.id} @click=${saveProvider}>Save provider</button>
+      <button class="btn" @click=${closeProvider}>Cancel</button>
     </div>
-    ${
-      data
-        ? html`<div class="body">
-              <h3>Providers</h3>
-              ${data.providers.map((x: any) =>
-                row(
-                  `${x.id}: ${x.protocol}${x.baseUrl ? ` · ${x.baseUrl} · ${x.credential}` : " · model gateway"}`,
-                  () => ((state.provider = { ...NEW_PROVIDER, ...x, editing: true }), redraw()),
-                  () => remove("Provider", x.id),
-                ),
-              )}
-              <div class="decision-form">
-                ${field("Provider id", p.id, (v) => (p.id = v), "", p.editing)}
-                ${select("Protocol", p.protocol, data.protocols, (v) => (p.protocol = v))}
-                ${field("Base URL", p.baseUrl, (v) => (p.baseUrl = v), "blank uses the model gateway")}
-                ${field("Credential", p.credential, (v) => (p.credential = v), "org service credential", false, data.credentials || [])}
-                <button class="btn" ?disabled=${state.saving || !p.id} @click=${saveProvider}>Save provider</button>
-                ${p.editing ? html`<button class="btn" @click=${() => ((state.provider = { ...NEW_PROVIDER }), redraw())}>Cancel</button>` : ""}
-                <span class="status">${state.providerStatus ? state.message : ""}</span>
-              </div>
-              <h3>Rules</h3>
-              ${data.rules.map((r: any) =>
-                row(
-                  `${r.id}: ${r.hook} · ${r.mode}`,
-                  () => openRule(r),
-                  () => remove("Rule", r.id),
-                ),
-              )}
-              ${state.rule ? ruleEditor() : ""}
-            </div>
-            <div class="foot">
-              <button
-                class="btn primary"
-                ?disabled=${state.saving || !!state.rule || !data.providers.length}
-                @click=${() => openRule(null)}
-              >
-                + Add rule</button
-              ><span class="status">${state.providerStatus ? "" : state.message}</span>
-            </div>`
-        : ""
-    }
-  </section>`;
+  </div>`;
+}
+export function decisionProvidersSection() {
+  const data = state.data;
+  if (!data) return nothing;
+  return settingsSection(
+    "Decision providers",
+    html`${
+      data.providers.length
+        ? data.providers.map((x: any) =>
+            itemRow(
+              x.id,
+              `${x.protocol}${x.baseUrl ? ` · ${x.baseUrl} · ${x.credential}` : " · model gateway"}`,
+              () => ((state.provider = { ...NEW_PROVIDER, ...x, editing: true }), redraw()),
+              () => remove("Provider", x.id),
+            ),
+          )
+        : emptyRow("No decision providers yet.")
+    }${state.providerOpen || state.provider.editing ? providerForm(data) : nothing}`,
+    {
+      id: "decision-providers",
+      note: status(state.providerStatus) ?? "The models that answer decision rules. Changes apply at once.",
+      action: html`<button
+        type="button"
+        class="btn"
+        ?disabled=${state.saving || state.providerOpen || state.provider.editing}
+        @click=${() => ((state.providerOpen = true), redraw())}
+      >
+        + Add provider
+      </button>`,
+    },
+  );
+}
+export function rulesSection() {
+  const data = state.data;
+  if (!data) return nothing;
+  return settingsSection(
+    "Decision rules",
+    html`${
+      data.rules.length
+        ? data.rules.map((r: any) =>
+            itemRow(
+              r.id,
+              `${r.hook} · ${r.mode}`,
+              () => openRule(r),
+              () => remove("Rule", r.id),
+            ),
+          )
+        : emptyRow("No decision rules yet.")
+    }${state.rule ? html`<div class="settings-row">${ruleEditor()}</div>` : nothing}`,
+    {
+      id: "decision-rules",
+      note: status(!state.providerStatus) ?? RULES_NOTE,
+      action: html`<button
+        type="button"
+        class="btn"
+        ?disabled=${state.saving || !!state.rule || !data.providers.length}
+        @click=${() => openRule(null)}
+      >
+        + Add rule
+      </button>`,
+    },
+  );
 }
