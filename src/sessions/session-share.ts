@@ -52,7 +52,7 @@ export function visibleMessages(
   deliveredAttachments: ReadonlyMap<number, string[]> = new Map(),
 ): ProjectedMessage[] {
   const messages: ProjectedMessage[] = [];
-  const posts = new Map<string, { text: string; createdAt: number }>();
+  const posts = new Map<string, Item>();
   let posted = false;
   const emit = (
     role: "user" | "assistant",
@@ -72,24 +72,25 @@ export function visibleMessages(
   };
   for (const item of items) {
     const body = item.body;
-    if (isUserItem(item)) {
+    const hidden = isHidden(item);
+    if (isUserItem(item) || (hidden && isAgentReply(item))) {
       posted = false;
       posts.clear();
-      if (isHidden(item) || isOverheard(item)) continue;
+      if (hidden || isOverheard(item)) continue;
       const text = typeof body.display === "string" && body.display.trim() ? body.display : (item.text ?? "");
       emit("user", text, attachmentIds(body.attachments), item.createdAt);
-    } else if (item.kind === "ToolCall" && body.action === "post") {
-      if (item.callId)
-        posts.set(item.callId, { text: typeof body.text === "string" ? body.text : "", createdAt: item.createdAt });
+    } else if (hidden) continue;
+    else if (item.kind === "ToolCall" && body.action === "post") {
+      if (item.callId) posts.set(item.callId, item);
     } else if (item.kind === "ToolResult") {
       const callId = item.callId ?? "";
       const post = posts.get(callId);
+      if (!post || post.turnId !== item.turnId || post.seq >= item.seq) continue;
       posts.delete(callId);
       if (item.isError === true || body.ok === false) continue;
-      if (post) {
-        emit("assistant", post.text, attachmentIds(body.files), post.createdAt, item.turnId);
-        posted = true;
-      }
+      const text = typeof post.body.text === "string" ? post.body.text : "";
+      emit("assistant", text, attachmentIds(body.files), post.createdAt, item.turnId);
+      posted = true;
     } else if (isAgentReply(item)) {
       emit(
         "assistant",
