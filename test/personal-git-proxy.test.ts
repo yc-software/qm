@@ -1313,11 +1313,23 @@ test("a matching pin does not account for an unrelated qualifier", async () => {
 test("bare selections preserve direct orders but not an unexplained qualifier in a list", () => {
   const reports = new Map([[1, chooseBoth.requests]]);
   const evidence = { roles: {}, timings: {}, immediate: {}, pins: {}, group: false };
-  for (const text of ["Merge only 8", "8 please", "8 now", "Ship 8", "Merge 8 if green"]) {
+  for (const text of ["Merge only 8", "Only 8", "Just 8", "8 please", "8 now", "Ship 8", "Merge 8 if green"]) {
     const result = indexChoices(text, reports, 1).resolve(new Set(chooseEight.requests), evidence);
     assert.ok(typeof result !== "string" && result.restrictions["o/r#8"]?.timing === null, text);
   }
   const roles = { "o/r#7": "selected", "o/r#8": "selected" };
+  for (const phrase of ["immediately", "right now"]) {
+    const choices = indexChoices(`Land 7 ${phrase}, 8 after 2 days`, reports, 1);
+    const result = choices.resolve(new Set(chooseBoth.requests), {
+      ...evidence,
+      roles,
+      immediate: { "o/r#7": phrase },
+      timings: { "o/r#8": "after 2 days" },
+    });
+    assert.ok(
+      typeof result !== "string" && !result.restrictions["o/r#7"]?.timing && result.restrictions["o/r#8"]?.timing,
+    );
+  }
   const conditional = indexChoices("Merge 7 and 8 if green", reports, 1).resolve(new Set(chooseBoth.requests), {
     ...evidence,
     roles,

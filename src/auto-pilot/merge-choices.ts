@@ -70,10 +70,13 @@ function numericChoice(text: string) {
     const prefixed = prefix === "pr";
     const listed = separator.includes(",") || prefix === "and" || prefix === "or";
     const previous = tokens[i - 4]?.segment;
-    const verb = prefix === "only" ? previous : prefix;
+    const modified = prefix === "only" || prefix === "just";
+    const verb = modified ? previous : prefix;
     const direct = verb === "merge" || verb === "land" || verb === "ship";
     const exception = (prefix === "except" || prefix === "but") && (previous === "all" || previous === "both");
-    const reference: boolean = mentions.length ? listed : !text.slice(0, start).trim() || direct || exception;
+    const reference: boolean = mentions.length
+      ? listed
+      : direct || exception || !text.slice(0, modified ? tokens[i - 2]?.index : start).trim();
     mentions.push({ token, bare: bare && (!prefixed || !!clockEnd), reference, start, end, clockEnd });
     start = undefined;
   }
@@ -209,17 +212,11 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
         numbers.push(candidate);
         return false;
       });
-      let qualifier: string | undefined;
-      for (const [i, { matches, bare, end }] of positions.entries()) {
+      for (const { matches, bare } of positions) {
         if (matches.size !== 1) return "ambiguous-identifier";
         const ref = matches.values().next().value!;
         if (bare && expected.has(ref)) return "unbound-number";
         expected.add(ref);
-        if (!bare || timings[ref]) continue;
-        const next = positions[i + 1];
-        qualifier = bareQualifier(reply.slice(end, next?.start), revisions[ref]?.toLowerCase(), !!next);
-        if (qualifier && (revisions[ref] || positions.length !== 1 || requested.size !== 1 || !requested.has(ref)))
-          return "unbound-number";
       }
       if (!expected.size && numbers.some(({ matches }) => matches.size) && !isDeepStrictEqual(requested, alternatives))
         return "unbound-timing";
@@ -262,6 +259,20 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
       for (const ref of pinned) {
         const pin = revisions[ref];
         if (!pin || (!implicitPin && !bound(ref, pin))) return "pin-binding";
+      }
+      let qualifier: string | undefined;
+      for (const [i, { matches, bare, end }] of positions.entries()) {
+        const ref = matches.values().next().value!;
+        if (!bare || timings[ref]) continue;
+        const next = positions[i + 1];
+        const phrase = immediate[ref];
+        const now = quotes.length && phrase && span(phrase, end, next?.start);
+        const tail = now
+          ? reply.slice(end, now.left) + " " + reply.slice(now.right, next?.start)
+          : reply.slice(end, next?.start);
+        qualifier = bareQualifier(tail, revisions[ref]?.toLowerCase(), !!next);
+        if (qualifier && (revisions[ref] || positions.length !== 1 || requested.size !== 1 || !requested.has(ref)))
+          return "unbound-number";
       }
       if (group) {
         if (!pinned.length && positive.size === expected.size) return "missing-exception";
