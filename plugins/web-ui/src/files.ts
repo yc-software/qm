@@ -45,6 +45,7 @@ import { isTouch } from "./viewport";
 
 const PAGE_SIZE = 60;
 const SOURCES: readonly FileSource[] = ["made", "added", "shared"];
+const NO_FILTERS: FileFilters = { query: "", facet: null, source: null };
 
 let fileRows: FileRow[] = [];
 let filesNotice = "";
@@ -52,13 +53,12 @@ let filesSaid = "";
 let filesScope: string | null = null;
 let filesOwner: string | null = null;
 let wantedOwner: string | null = null;
-let filesFilters: FileFilters = { query: "", facet: null, source: null };
+let filesFilters = NO_FILTERS;
 let filesLoading = false;
 let filesLoadingMore = false;
 let filesNextCursor: string | null = null;
 let filesHost: HTMLElement | null = null;
 let filesRequestSeq = 0;
-let filesLoadAllQueued = false;
 let uploads: FileUpload[] = [];
 let uploadsRunning = false;
 let freshFiles = new Set<string>();
@@ -106,7 +106,7 @@ function setFilters(next: Partial<FileFilters>): void {
   filesFilters = { ...filesFilters, ...next };
   freshFiles = new Set();
   drawFiles();
-  void loadAllFiles();
+  if (fileListNeedsAllPages(filesFilters)) void loadPages();
 }
 
 function facetChip<T extends string>(value: T, label: string, current: T | null, pick: (value: T | null) => void) {
@@ -148,9 +148,7 @@ function emptyTpl(filtered: boolean): TemplateResult {
   if (filtered)
     return html`<div class="empty compact">
       No files match these filters.
-      <button class="btn" type="button" @click=${() => setFilters({ query: "", facet: null, source: null })}>
-        Show all files
-      </button>
+      <button class="btn" type="button" @click=${() => setFilters(NO_FILTERS)}>Show all files</button>
     </div>`;
   const bot = personaFor(uploadScope());
   if (!canAdd()) return html`<div class="empty compact">${bot?.name ?? "This bot"} has no files yet.</div>`;
@@ -237,7 +235,7 @@ export function drawFiles(): void {
         ? null
         : new IntersectionObserver(
             (entries) => {
-              if (!moreFailed && entries.some((entry) => entry.isIntersecting)) void loadMoreFiles();
+              if (!moreFailed && entries.some((entry) => entry.isIntersecting)) void loadPages();
             },
             { root: filesHost, rootMargin: "60% 0px" },
           );
@@ -287,7 +285,7 @@ export function drawFiles(): void {
                 ?disabled=${filesLoadingMore}
                 @click=${() => {
                   moreFailed = false;
-                  void loadMoreFiles();
+                  void loadPages();
                 }}
               >
                 ${filesLoadingMore ? "Loading…" : "Load more"}
@@ -420,13 +418,12 @@ async function runUploads(): Promise<void> {
     try {
       await uploadFile(next.file, next.scope);
       added++;
-      uploads = uploads.filter((u) => u !== next);
-      if (next.picture) URL.revokeObjectURL(next.picture);
     } catch (e) {
       swallow("web:file_upload", e);
+      troubles.push(`Couldn't add "${next.file.name}": ${errMessage(e, "Upload failed.")}`);
+    } finally {
       uploads = uploads.filter((u) => u !== next);
       if (next.picture) URL.revokeObjectURL(next.picture);
-      troubles.push(`Couldn't add "${next.file.name}": ${errMessage(e, "Upload failed.")}`);
     }
   }
   const failed = troubles.length;
@@ -527,17 +524,19 @@ function mergeRows(rows: readonly FileRow[]): void {
   fileRows = [...byId.values()];
 }
 
-async function loadMoreFiles(): Promise<void> {
+async function loadPages(): Promise<void> {
   if (!filesNextCursor || filesLoadingMore) return;
   const requestSeq = filesRequestSeq;
   const scope = filesScope;
   filesLoadingMore = true;
   drawFiles();
   try {
-    const page = await fetchFilePage(filesNextCursor, scope);
-    if (requestSeq !== filesRequestSeq) return;
-    mergeRows(page.rows);
-    filesNextCursor = page.nextCursor;
+    do {
+      const page = await fetchFilePage(filesNextCursor, scope);
+      if (requestSeq !== filesRequestSeq) return;
+      mergeRows(page.rows);
+      filesNextCursor = page.nextCursor;
+    } while (filesNextCursor && fileListNeedsAllPages(filesFilters));
   } catch (e) {
     if (requestSeq !== filesRequestSeq) return;
     filesNotice = errMessage(e, "Failed to load more files.");
@@ -546,42 +545,10 @@ async function loadMoreFiles(): Promise<void> {
   if (requestSeq !== filesRequestSeq) return;
   filesLoadingMore = false;
   drawFiles();
-  if (filesLoadAllQueued) {
-    filesLoadAllQueued = false;
-    void loadAllFiles();
-  }
-}
-
-async function loadAllFiles(): Promise<void> {
-  if (!fileListNeedsAllPages(filesFilters) || !filesNextCursor) return;
-  if (filesLoadingMore) {
-    filesLoadAllQueued = true;
-    return;
-  }
-  const requestSeq = filesRequestSeq;
-  const scope = filesScope;
-  filesLoadingMore = true;
-  drawFiles();
-  try {
-    while (filesNextCursor && requestSeq === filesRequestSeq) {
-      const page = await fetchFilePage(filesNextCursor, scope);
-      if (requestSeq !== filesRequestSeq) return;
-      mergeRows(page.rows);
-      filesNextCursor = page.nextCursor;
-    }
-  } catch (e) {
-    if (requestSeq !== filesRequestSeq) return;
-    filesNotice = errMessage(e, "Failed to load all matching files.");
-  }
-  if (requestSeq !== filesRequestSeq) return;
-  filesLoadAllQueued = false;
-  filesLoadingMore = false;
-  drawFiles();
 }
 
 async function loadFiles(seq: number): Promise<void> {
   const requestSeq = ++filesRequestSeq;
-  filesLoadAllQueued = false;
   filesLoadingMore = false;
   moreFailed = false;
   filesLoading = true;
@@ -592,7 +559,7 @@ async function loadFiles(seq: number): Promise<void> {
     if (requestSeq !== filesRequestSeq || seq !== appState.viewRenderSeq || appState.currentView !== "files") return;
     fileRows = page.rows;
     filesNextCursor = page.nextCursor;
-    void loadAllFiles();
+    if (fileListNeedsAllPages(filesFilters)) void loadPages();
   } catch (e) {
     if (requestSeq !== filesRequestSeq || seq !== appState.viewRenderSeq || appState.currentView !== "files") return;
     filesNotice = errMessage(e, "Failed to load files.");
@@ -641,9 +608,8 @@ export async function renderFiles(): Promise<void> {
     filesOwner = wantedOwner;
     wantedOwner = null;
     contextsState.selected = null;
-    if (ownerChanged) filesFilters = { query: "", facet: null, source: null };
+    if (ownerChanged) filesFilters = NO_FILTERS;
     fileRows = [];
-    filesNextCursor = null;
     syncUrlFromState();
   }
   const seq = appState.viewRenderSeq;
