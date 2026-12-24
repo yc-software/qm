@@ -5,11 +5,9 @@ import { swallow } from "../util/errors.ts";
 import { isDeepStrictEqual } from "node:util";
 import type { MergeTarget, ReviewedTarget } from "./merge-gate.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
-import { brokerChatRun, liveBrokerRun, originalChatReply } from "./broker-chat-run.ts";
+import { delegationBatch, liveBrokerRun, originalChatReply } from "./broker-chat-run.ts";
 import { isPullKey } from "./pull-watch.ts";
-import type { Run, RunStore } from "../runs/run-store.ts";
-import type { SessionStore } from "../sessions/session-store.ts";
-import { delegatedAuthorization } from "../sessions/session-syscalls.ts";
+import type { Run } from "../runs/run-store.ts";
 import type { chatBefore } from "./merge-chat.ts";
 
 export function pullRef(target: Pick<MergeTarget, "owner" | "repo" | "number">) {
@@ -44,7 +42,7 @@ function contextKey(runId: string, target: MergeTarget) {
 export async function recordMergeContext(
   tenant: Tenant,
   questions: MergeQuestionStore,
-  deps: Parameters<typeof brokerChatRun>[0],
+  deps: Parameters<typeof delegationBatch>[1] & { runs: Parameters<typeof liveBrokerRun>[0] },
   claims: CapabilityClaims,
   context: ReviewedTarget | (() => Promise<ReviewedTarget | undefined>),
 ) {
@@ -53,12 +51,8 @@ export async function recordMergeContext(
   const source = async () => {
     const live = await liveBrokerRun(deps.runs, claims);
     if (!live || live.request.approval) return;
-    const direct = await brokerChatRun(deps, live, chatReplyRunId);
-    if (direct) return direct;
-    const parent = await delegatedAuthorization(live.request, deps);
-    if (parent?.chatReplyRunId !== chatReplyRunId || parent.readOnly) return;
-    const original = await originalChatReply(deps.runs, live, chatReplyRunId);
-    if (original?.sessionId === live.sessionId) return original;
+    if (live.id === chatReplyRunId) return originalChatReply(deps.runs, live, chatReplyRunId);
+    return (await delegationBatch(tenant, deps, [live.id])).evidence(live, chatReplyRunId);
   };
   const original = await source();
   if (!original) return;
@@ -76,37 +70,20 @@ export const questionKey = (id: string) => `chat-pr-question:${id}`;
 
 export const sameRange = (a: ReviewedTarget, b: ReviewedTarget) => a.sha === b.sha && a.from === b.from;
 
-function lookup<T>(rows: T[], key: (row: T) => string) {
-  const byId = new Map(rows.map((row) => [key(row), row]));
-  return async (id: string) => byId.get(id) ?? null;
-}
-
 export async function visibleEvidence(
   tenant: Tenant,
-  deps: {
-    runs: Pick<RunStore, "delegationRuns">;
-    sessions: Pick<SessionStore, "getMany">;
-    questions: MergeQuestionStore;
-  },
+  deps: Parameters<typeof delegationBatch>[1] & { questions: MergeQuestionStore },
   chat: Exchange,
   replied: Run,
 ) {
   const party = { actorId: replied.request.actor.id, threadRef: replied.sessionId };
   const visible = new Set(chat.posts.flatMap((m) => (m.turnId ? [m.turnId] : [])));
-  const chain = await deps.runs.delegationRuns(tenant, [...visible]);
-  const sessions = await deps.sessions.getMany({
-    ids: [...new Set(chain.flatMap(({ request }) => (request.sessionSenderId ? [request.sessionSenderId] : [])))],
-    threadRefs: [...new Set(chain.map(({ request }) => request.conversation.threadRef))],
-  });
-  const prior = {
-    runs: { get: lookup(chain, (run) => run.id) },
-    sessions: { get: lookup(sessions, (s) => s.id), getByThread: lookup(sessions, (s) => s.threadRef) },
-  };
+  const { chain, evidence } = await delegationBatch(tenant, deps, [...visible]);
   const origins = new Map<string, string>();
-  for (const { id, sessionId, request } of chain) {
-    if (!visible.has(id) || sessionId !== party.threadRef || request.actor.id !== party.actorId) continue;
-    const parent = await delegatedAuthorization(request, prior);
-    if (parent?.chatReplyRunId && !parent.readOnly) origins.set(id, parent.chatReplyRunId);
+  for (const run of chain) {
+    if (!visible.has(run.id) || run.sessionId !== party.threadRef || run.request.actor.id !== party.actorId) continue;
+    const parent = await evidence(run);
+    if (parent) origins.set(run.id, parent.id);
   }
   const posts = chat.posts.flatMap(({ text, turnId, createdAt }) => {
     if (!turnId || !(createdAt <= replied.createdAt)) return [];
@@ -164,7 +141,7 @@ export async function requestEvidence(
   return { recorded, save: async () => resumeAt !== undefined || questions.record(tenant, request) };
 }
 
-function linkedPulls(text: string) {
+export function linkedPulls(text: string) {
   const links = new Set<string>();
   marked.walkTokens(marked.lexer(text), (token) => {
     if (token.type !== "link" || !token.text.trim()) return;

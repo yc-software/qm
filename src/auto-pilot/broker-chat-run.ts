@@ -2,6 +2,7 @@ import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { answersPersonInChat } from "../core/turn-origin.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
+import type { Tenant } from "../tenants/context.ts";
 import { delegatedAuthorization, isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 
 export async function liveBrokerRun(
@@ -27,6 +28,10 @@ type BrokerChatDeps = {
 
 export async function delegatedChatRun(deps: BrokerChatDeps, live: Run, replyId?: string) {
   if (!isSubagentThreadRef(live.sessionId)) return;
+  return delegationReply(deps, live, replyId);
+}
+
+async function delegationReply(deps: BrokerChatDeps, live: Run, replyId?: string) {
   if (live.request.approval) return null;
   const delegation = await delegatedAuthorization(live.request, deps);
   if (delegation && !delegation.readOnly && !delegation.chatReplyRunId && !replyId) return null;
@@ -36,7 +41,10 @@ export async function delegatedChatRun(deps: BrokerChatDeps, live: Run, replyId?
     (replyId !== undefined && delegation.chatReplyRunId !== replyId)
   )
     return;
-  return originalChatReply(deps.runs, live, delegation.chatReplyRunId);
+  const child = isSubagentThreadRef(live.sessionId);
+  if (!child && !delegation.fromChild) return;
+  const original = await originalChatReply(deps.runs, live, delegation.chatReplyRunId);
+  if (child || original?.sessionId === live.sessionId) return original;
 }
 
 export async function brokerChatRun(deps: BrokerChatDeps, live: Run, replyId: string) {
@@ -53,4 +61,33 @@ export async function originalChatReply(runs: Pick<RunStore, "get">, live: Run, 
     answersPersonInChat(run.request, run.request.conversation.kind)
   )
     return run;
+}
+
+type DelegationStores = {
+  runs: Pick<RunStore, "delegationRuns">;
+  sessions: Pick<SessionStore, "getMany">;
+};
+
+function lookup<T>(rows: T[], key: (row: T) => string) {
+  const byId = new Map(rows.map((row) => [key(row), row]));
+  return async (id: string) => byId.get(id) ?? null;
+}
+
+export async function delegationBatch(tenant: Tenant, deps: DelegationStores, ids: string[]) {
+  const chain = await deps.runs.delegationRuns(tenant, ids);
+  const sessions = await deps.sessions.getMany({
+    ids: [...new Set(chain.flatMap(({ request }) => (request.sessionSenderId ? [request.sessionSenderId] : [])))],
+    threadRefs: [...new Set(chain.map(({ request }) => request.conversation.threadRef))],
+  });
+  const prior = {
+    runs: { get: lookup(chain, (run) => run.id) },
+    sessions: { get: lookup(sessions, (s) => s.id), getByThread: lookup(sessions, (s) => s.threadRef) },
+  };
+  return {
+    chain,
+    evidence: (run: Run, replyId?: string) =>
+      run.request.conversation.threadRef === run.sessionId ? delegationReply(prior, run, replyId) : undefined,
+    submission: (run: Run, replyId: string) =>
+      run.request.conversation.threadRef === run.sessionId ? brokerChatRun(prior, run, replyId) : undefined,
+  };
 }

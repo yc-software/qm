@@ -574,8 +574,8 @@ export async function brokerCredentialCall(opts: {
     });
   }
   if (
-    method === "GET" &&
-    body.body === undefined &&
+    ((method === "GET" && body.body === undefined) ||
+      (method === "POST" && parsed.pathname.endsWith("/pulls") && upstreamStatus(result) === 201)) &&
     claims.autoPilot &&
     claims.chatReplyRunId &&
     claims.personAuthority &&

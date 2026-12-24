@@ -36,6 +36,7 @@ export function createMergeQuestionStore(pg: PgPool) {
       [tenant.id, [...visibleAt.keys()], jsonbStringify(expected)],
     );
     const verified: (MergeQuestion & { at: number })[] = [];
+    const order = new Map([...visibleAt.keys()].map((id, i) => [id, i]));
     for (const row of rows) {
       if (row.matched !== true) return "the merge question is ambiguous or belongs to a different PR or person";
       const recorded = row.json as MergeQuestion & { at: number };
@@ -58,7 +59,7 @@ export function createMergeQuestionStore(pg: PgPool) {
         return "the question or reply has invalid evidence or timestamps";
       verified.push(recorded);
     }
-    return verified;
+    return verified.sort((a, b) => order.get(a.key)! - order.get(b.key)!);
   }
   async function matches(tenant: Tenant, question: MergeQuestion, repliedAt: number) {
     const result = await bindings(tenant, new Map([[question.key, repliedAt]]), question);
@@ -75,8 +76,9 @@ export function createMergeQuestionStore(pg: PgPool) {
       text: string,
       age: number,
       resolve: () => Promise<Record<string, unknown>>,
+      limits?: { revision: string; requests: string[] },
     ) {
-      const evidence = JSON.stringify([reply.id, reply.request.actor.id, reply.sessionId, prior, chat, text]);
+      const evidence = JSON.stringify([reply.id, reply.request.actor.id, reply.sessionId, prior, chat, text, limits]);
       const key = `chat-pr-intent:${createHash("sha256").update(evidence).digest("hex")}`;
       const flight = `${tenant.id}:${key}:${age}`;
       const existing = resolving.get(flight);

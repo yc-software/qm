@@ -118,6 +118,11 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
       return { status: 200, text: async () => '{"merged":true}' };
     }
     if (path === url) return { status: 200, text: async () => JSON.stringify(pull) };
+    if (path === "https://api.github.com/repos/o/r/pulls" && init.method === "POST")
+      return {
+        status: 201,
+        text: async () => JSON.stringify({ ...pull, head: { ...pull.head, repo: pull.base.repo } }),
+      };
     assert.equal(path, "https://api.github.com/graphql");
     reads++;
     return { status: 200, text: async () => JSON.stringify(verified) };
@@ -169,7 +174,15 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
         res,
         req: {},
         app: built.app,
-        deps: { ...built, brokerFetch, autoPilotAsk: { policy, review: () => assert.fail("no revision changed") } },
+        deps: {
+          ...built,
+          brokerFetch,
+          autoPilotAsk: {
+            policy,
+            review: async () =>
+              body.method === "POST" ? { model: "test", answer: "stop" } : assert.fail("no revision changed"),
+          },
+        },
       } as unknown as ApiCtx);
       return out;
     };
@@ -178,13 +191,43 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
   return { built, sha, from, url, pull, review, writes, reads: () => reads, turn, scope };
 }
 
+test("a PR created and shown in chat binds the author's review without a separate status call", async () => {
+  const { built, sha, review, writes, turn, url } = await consentFixture(async () => ({
+    consent: true,
+    source: "instruction",
+    selection: "stated",
+    requests: ["o/r#7"],
+  }));
+  for (const by of ["other", "U1"]) {
+    await built.autoPilotReviews!.put(sha, { ...review, by, tier: { ...review.tier!, decision: "needs-human" } });
+    const thread = randomUUID(),
+      first = await turn(thread, "Open the PR");
+    const opened = await first.call({
+      url: "https://api.github.com/repos/o/r/pulls",
+      method: "POST",
+      body: JSON.stringify({ head: "topic", base: "main" }),
+    });
+    assert.equal((opened.body as { status: number }).status, 201);
+    await built.sessions.append(first.ref, {
+      kind: "AgentMessage",
+      text: "Opened https://github.com/o/r/pull/7.",
+      body: {},
+    });
+    await first.finish();
+    const reply = await turn(thread, "Ship it");
+    const merged = await reply.call({ url: `${url}/merge`, method: "PUT", body: JSON.stringify({ sha }) });
+    assert.equal(merged.status, by === "U1" ? 200 : 403);
+    await reply.finish();
+  }
+  assert.equal(writes.length, 1);
+});
+
 test("a trusted worker's reviewed PR read grounds one explicit approval after handback", async () => {
   const { built, sha, from, url, pull, review, writes, reads, turn } = await consentFixture(async () => ({
     consent: true,
     source: "instruction",
     requests: ["o/r#7"],
-    action: "merge",
-    selection: null,
+    selection: "implied",
   }));
   for (const mode of ["readonly", "stale", "base", "untiered", "needs-human", "parent-read"]) {
     const thread = randomUUID(),
@@ -230,11 +273,19 @@ test("a trusted worker's reviewed PR read grounds one explicit approval after ha
   }
 });
 
-async function mergeExchange(text: string, verdict: object, order = [7, 8], disclosure?: string) {
+async function mergeExchange(
+  text: string,
+  verdict: { consent: boolean; source: string; requests: string[]; selection?: string; decisions?: string[] },
+  order = [7, 8],
+  options: { disclosure?: string; clarify?: boolean; clear?: boolean } = {},
+) {
+  const { disclosure, clarify, clear } = options;
   const prompts: string[] = [];
-  const judge = { limits: async (): Promise<object | undefined> => ({ consent: true }) };
+  const judge = {
+    limits: async (_prompt: string): Promise<object | undefined> => ({ consent: true, requests: verdict.requests }),
+  };
   const { built, scope, sha, from, turn, review, writes } = await consentFixture(async (prompt) => {
-    if (prompt.includes("<limits>")) return judge.limits();
+    if (prompt.includes("<limits>")) return judge.limits(prompt);
     prompts.push(prompt);
     return verdict;
   });
@@ -270,6 +321,17 @@ async function mergeExchange(text: string, verdict: object, order = [7, 8], disc
     body: {},
   });
   await prior.finish();
+  if (clear)
+    await built.sessions.appendClear(
+      testTenant,
+      { sessionId: prior.ref.sessionId, turnId: randomUUID() },
+      { text: "Cleared", busy: async () => false, carry: async () => ({}) },
+    );
+  if (clarify) {
+    const follow = await turn(thread, "Which one is safer?");
+    await built.sessions.append(follow.ref, { kind: "AgentMessage", text: "The second one, #8.", body: {} });
+    await follow.finish();
+  }
   await built.sessions.append(
     { sessionId: prior.ref.sessionId, turnId: randomUUID() },
     { kind: "AgentMessage", text: "The last check passed.", body: {} },
@@ -287,7 +349,22 @@ async function mergeExchange(text: string, verdict: object, order = [7, 8], disc
   };
 }
 
-const chooseEight = { consent: true, source: "instruction", action: "Merge", selection: "8", requests: ["o/r#8"] };
+const chooseEight = { consent: true, source: "instruction", selection: "stated", requests: ["o/r#8"] };
+
+test("clarifying the list preserves the verified choices but clearing the chat does not", async () => {
+  for (const clear of [false, true]) {
+    const clarified = { ...chooseEight, selection: "implied" };
+    const run = await mergeExchange("Ship it", clarified, [7, 8], { clarify: true, clear });
+    run.judge.limits = async (prompt) => {
+      assert.match(prompt, /github.com\/o\/r\/pull\/8[\s\S]*Which one is safer\?[\s\S]*second one, #8/);
+      return { consent: true, requests: ["o/r#8"] };
+    };
+    assert.equal((await run.merge(7)).status, 403);
+    assert.equal((await run.merge(8)).status, clear ? 403 : 200);
+    assert.equal(run.writes.length, clear ? 0 : 1);
+    await run.finish();
+  }
+});
 
 test("one explicit choice is independent of the order of preflights and submissions", async () => {
   for (const order of [
@@ -310,11 +387,27 @@ test("a direct instruction can select a verified group including the first propo
   ]) {
     const run = await mergeExchange(
       "get these green and merged",
-      { ...chooseEight, action: "merged", selection: "these", requests: ["o/r#7", "o/r#8"] },
+      { ...chooseEight, requests: ["o/r#7", "o/r#8"] },
       order,
     );
     for (const n of order) assert.equal((await run.merge(n)).status, 200);
     assert.equal(run.prompts.length, 1);
+    await run.finish();
+  }
+});
+
+test("the independent limits check can narrow a group but cannot grant an extra target", async () => {
+  for (const widen of [false, true]) {
+    const run = await mergeExchange("Merge both", { ...chooseEight, requests: ["o/r#7", "o/r#8"] });
+    let calls = 0;
+    run.judge.limits = async () => {
+      calls++;
+      return { consent: true, requests: widen ? ["o/r#7", "o/r#8", "o/r#9"] : ["o/r#8"] };
+    };
+    assert.equal((await run.merge(7)).status, 403);
+    assert.equal((await run.merge(8)).status, widen ? 403 : 200);
+    assert.equal(calls, 1);
+    assert.equal(run.writes.length, widen ? 0 : 1);
     await run.finish();
   }
 });
@@ -329,6 +422,7 @@ test("a brief reply cannot select another PR, answer two questions or supply an 
     { ...chooseEight, requests: ["o/r#7", "o/r#8"] },
   ]) {
     const run = await mergeExchange("sure", verdict);
+    run.judge.limits = async () => (verdict.source === "instruction" ? { consent: false } : assent);
     assert.equal((await run.merge(8)).status, 403);
     assert.equal((await run.merge(7)).status, verdict === assent ? 200 : 403);
     await run.finish();
@@ -337,15 +431,22 @@ test("a brief reply cannot select another PR, answer two questions or supply an 
 
 test("a one-word imperative needs a unique visible subject", async () => {
   for (const order of [[7], [7, 8]]) {
-    const run = await mergeExchange("Merge", { ...chooseEight, selection: null, requests: ["o/r#7"] }, order);
+    const implied = { ...chooseEight, selection: "implied", requests: order.map((n) => `o/r#${n}`) };
+    const run = await mergeExchange("Merge", implied, order);
     assert.equal((await run.merge(7)).status, order.length === 1 ? 200 : 403);
     await run.finish();
   }
+  const disagreement = await mergeExchange("Merge", { ...chooseEight, selection: "implied", requests: ["o/r#7"] });
+  disagreement.judge.limits = async () => ({ consent: true, requests: ["o/r#8"] });
+  assert.equal((await disagreement.merge(7)).status, 403);
+  assert.equal((await disagreement.merge(8)).status, 403);
+  assert.equal(disagreement.writes.length, 0);
+  await disagreement.finish();
 });
 
 test("a disclosure on an unrelated proposal cannot veto an explicit selection", async () => {
   for (const disclosure of ["the requested merge or its scope needs clarification", "would charge customer"]) {
-    const run = await mergeExchange("Merge 8", chooseEight, [7, 8], disclosure);
+    const run = await mergeExchange("Merge 8", chooseEight, [7, 8], { disclosure });
     assert.equal((await run.merge(8)).status, 200);
     await run.finish();
   }
@@ -363,7 +464,7 @@ test("missing, changed or restrictive policy and an unavailable judge hold a ver
   assert.match(JSON.stringify(offline.body), /no judge is available/);
   run.judge.limits = async () => {
     await run.setPolicy("wait for a maintainer");
-    return { consent: true };
+    return { consent: true, requests: ["o/r#8"] };
   };
   assert.equal((await run.merge(8)).status, 403);
   assert.equal(run.writes.length, 0);
@@ -966,9 +1067,10 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     brokerFetch: upstream,
     runs: {
       async delegationRuns(_tenant: unknown, ids: string[]) {
-        if (!ids.includes("handback")) return [];
-        const handback = await this.get("handback");
-        return [handback, await this.get(handback.request.delegatingRunId!)];
+        const id = ids.find((id) => id === "handback" || id === worker);
+        if (!id) return [];
+        const live = await this.get(id);
+        return [live, await this.get(live.request.delegatingRunId!)];
       },
       get: async (id: string) => ({
         id,
@@ -1083,8 +1185,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
             answer: JSON.stringify({
               consent: true,
               source: "instruction",
-              action: "get these green and merged",
-              selection: "these",
+              selection: "stated",
               requests: ["acme/repo#1", "acme/repo#2", "acme/repo#3"],
             }),
             model: "m",
@@ -1561,8 +1662,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     concurrent.map((r) => r.status),
     [200, 200],
   );
-  assert.equal(judged.length, priorScopes + 3);
-  assert.equal(judged.slice(priorScopes).filter((prompt) => prompt.includes("<chat_before>")).length, 1);
+  assert.equal(judged.length, priorScopes + 2);
+  assert.equal(judged.slice(priorScopes).filter((prompt) => prompt.includes("<limits>")).length, 1);
   assert.equal((await run(second)).status, 409);
   assert.equal((await run({ ...input, url: input.url.replace("/1/", "/3/") })).status, 403);
   turn++;
