@@ -18,7 +18,7 @@ export async function projectEvidence(
 ) {
   const blocks: ReturnType<typeof visibleMessages>[] = [];
   const restrictions: string[] = [];
-  const links = new Map<number, Set<string>>();
+  const links = new Map<number, string[]>();
   const archived = new Map<number, { digest: string; bytes: number }>();
   let recent = true;
   let remaining = budget;
@@ -134,7 +134,7 @@ export async function projectEvidence(
 }
 
 function linkedPulls(text: string) {
-  const links = new Set<string>();
+  const links: string[] = [];
   marked.walkTokens(marked.lexer(text), (token) => {
     if (token.type !== "link" || !token.text.trim()) return;
     const url = URL.parse(token.href);
@@ -142,7 +142,7 @@ function linkedPulls(text: string) {
     const [, owner, repo, resource, number, extra] = url.pathname.toLowerCase().split("/");
     if (resource !== "pull" || !number || extra !== undefined) return;
     const ref = `${owner}/${repo}#${number}`;
-    if (isPullKey(`github.com/${ref}`)) links.add(ref);
+    if (isPullKey(`github.com/${ref}`)) links.push(ref);
   });
   return links;
 }

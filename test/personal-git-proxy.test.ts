@@ -985,8 +985,19 @@ test("corroborated exclusions and polite lists preserve the exact selected set",
   }
 });
 
-test("a group exception covers the full report and each revision belongs to its own PR", () => {
-  const reports = new Map([[1, new Set(["o/r#7", "o/r#8", "o/r#9"])]]);
+test("a group exception covers the full report and each revision belongs to its own PR", async () => {
+  const { sessions, sessionId } = await mergeSession();
+  const text = [7, 8, 7, 9].map((n) => `https://github.com/o/r/pull/${n}`).join(" ");
+  const post = await sessions.append({ sessionId, turnId: randomUUID() }, { kind: "AgentMessage", text, body: {} });
+  const reply = await sessions.append(
+    { sessionId, turnId: randomUUID() },
+    { kind: "UserMessage", text: "Land all except 9", body: { speakerId: "U1" } },
+  );
+  const chat = await chatBefore(sessions, { sessionId, reply });
+  assert.equal(chat.why, undefined);
+  const refs = chat.links.get(post.seq)!;
+  assert.deepEqual(refs, ["o/r#7", "o/r#8", "o/r#7", "o/r#9"]);
+  const reports = new Map([[1, refs]]);
   const selected = new Set(["o/r#7", "o/r#8"]);
   const group = indexChoices("Land all except 9", reports, 1);
   const evidence = { group: true, roles: { "o/r#9": "excluded" }, timings: {}, immediate: {}, pins: {} };
@@ -998,6 +1009,50 @@ test("a group exception covers the full report and each revision belongs to its 
     pinned.resolve(selected, { ...evidence, group: false, roles, pins: { "o/r#7": a, "o/r#8": b } });
   assert.equal(typeof check("abcdef1", "ccccccc"), "object");
   assert.equal(check("ccccccc", "abcdef1"), "pin-binding");
+  reports.set(0, ["o/r#6"]);
+  const scoped = indexChoices("Land all in this report except #9", reports, 1);
+  assert.equal(scoped.resolve(selected, evidence), "group-set");
+});
+
+test("a repeated immediate direction must occur in each selected PR's own clause", () => {
+  const refs = ["o/r#7", "o/r#8", "o/r#9"];
+  const roles = Object.fromEntries(refs.map((ref) => [ref, "selected"]));
+  const resolve = (text: string, timings: Record<string, string> = { "o/r#9": "tomorrow" }) => {
+    const immediate = Object.fromEntries(refs.filter((ref) => !timings[ref]).map((ref) => [ref, "now"]));
+    return indexChoices(text, new Map([[1, refs]]), 1).resolve(new Set(refs), {
+      roles,
+      timings,
+      immediate,
+      pins: {},
+      group: false,
+    });
+  };
+  assert.equal(typeof resolve("Land #7 now, #8 now, #9 tomorrow"), "object");
+  assert.equal(resolve("Land #7 now, #8, #9 tomorrow"), "timing-binding");
+  assert.equal(resolve("Land #7 once snow clears, #8 now, #9 tomorrow"), "timing-binding");
+  const times = { "o/r#7": "at 5 pm", "o/r#8": "at 5 pm" };
+  assert.equal(typeof resolve("Land #7 at 5 pm, #8 at 5 pm, #9 now", times), "object");
+});
+
+test("an unnamed pin only answers one verified proposal at the requested head", async () => {
+  for (const [source, pin, expected] of [
+    ["answer", "ccccccc", 200],
+    ["instruction", "ccccccc", 403],
+    ["answer", "aaaaaaa", 403],
+  ] as const) {
+    const decision = {
+      ...chooseSeven,
+      source,
+      decisions: ["merge"],
+      roles: { "o/r#7": "pinned" },
+      pins: { "o/r#7": pin },
+      grants: { "o/r#7": { from: null, until: null, pin } },
+    };
+    const run = await mergeExchange(`Yes, only at ${pin}`, decision, [7]);
+    assert.equal((await run.merge(7)).status, expected);
+    assert.equal(run.writes.length, expected === 200 ? 1 : 0);
+    await run.finish();
+  }
 });
 
 test("a quoted restriction cannot disappear between scope, selection and policy", async () => {

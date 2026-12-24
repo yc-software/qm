@@ -157,17 +157,20 @@ async function visibleEvidence(
     }
     return selected;
   };
-  const reports = new Map<number, Set<string>>();
-  const include = (opening: number, ref: string) => {
-    const refs = reports.get(opening) ?? new Set<string>();
-    refs.add(ref);
+  const reports = new Map<number, string[]>();
+  const members = new Map<number, Set<string>>();
+  const include = (opening: number, ref: string, receipt = false) => {
+    const refs = reports.get(opening) ?? [];
+    const seen = members.get(opening) ?? new Set<string>();
+    if (!receipt || !seen.has(ref)) refs.push(ref);
     reports.set(opening, refs);
+    members.set(opening, seen.add(ref));
   };
   for (const { sourceSeq, opening } of chat.posts) for (const ref of chat.links.get(sourceSeq)!) include(opening, ref);
   const verified = new Map<number, number | undefined>();
   for (const row of rows) {
     const start = openings.get(row.key)!;
-    include(start, pullRef(row).toLowerCase());
+    include(start, pullRef(row).toLowerCase(), true);
     const unique = !verified.has(start) || verified.get(start) === row.number;
     verified.set(start, unique && !row.ambiguous ? row.number : undefined);
   }

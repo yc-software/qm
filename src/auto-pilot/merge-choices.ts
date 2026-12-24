@@ -70,7 +70,7 @@ export function annotations(parsed: Record<string, unknown>, selected: ReadonlyS
 
 export type Restrictions = Record<string, { timing: string | null; pin: string | null }>;
 
-export function indexChoices(reply: string, reports: ReadonlyMap<number, ReadonlySet<string>>, latest: number) {
+export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterable<string>>, latest: number) {
   const offered = new Set<string>();
   const named = new Set<string>();
   const alternatives = new Set<string>();
@@ -133,38 +133,42 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Readonl
       { roles, timings, immediate, pins: revisions, group }: ReturnType<typeof annotations>,
     ) {
       if (ambiguous) return "ambiguous-identifier";
-      const bound = (ref: string, value: string) => {
+      const boundaries = new Set(Array.from(words.segment(text), ({ index }) => index)).add(text.length);
+      const span = (value: string, start = 0, end = text.length) => {
         const quote = value.toLowerCase();
-        const at = text.indexOf(quote);
-        return (
-          at >= 0 &&
-          at === text.lastIndexOf(quote) &&
-          positions.some(
-            (position, i) =>
-              position.ref === ref &&
-              position.end <= at &&
-              at + quote.length <= (positions[i + 1]?.start ?? text.length),
-          )
-        );
+        const clause = text.slice(start, end);
+        const at = clause.indexOf(quote);
+        if (at < 0 || at !== clause.lastIndexOf(quote)) return;
+        const left = start + at,
+          right = left + quote.length;
+        if (boundaries.has(left) && boundaries.has(right)) return { left, right };
+      };
+      const bound = (ref: string, value: string) => {
+        for (const [i, position] of positions.entries()) {
+          if (position.ref !== ref) continue;
+          const match = span(value, position.end, positions[i + 1]?.start);
+          if (match) return match;
+        }
+        return;
       };
       const quotes = Object.values(timings).map((q) => q.toLowerCase());
       const shared =
         quotes.length === requested.size &&
         new Set(quotes).size === 1 &&
         [...expected].every((ref) => requested.has(ref));
-      if (quotes.length && !shared) {
+      const windows: { left: number; right: number }[] = [];
+      if (quotes.length) {
+        const common = shared ? span(quotes[0]!) : undefined;
         for (const ref of requested) {
           const quote = timings[ref] ?? immediate[ref];
-          if (!quote || !bound(ref, quote)) return "timing-binding";
+          const match = common ?? (quote && bound(ref, quote));
+          if (!match) return "timing-binding";
+          if (timings[ref]) windows.push(match);
         }
       }
       if (
         unknown.some(
-          ({ start, token }) =>
-            !quotes.some((q) => {
-              const at = text.indexOf(q);
-              return at === text.lastIndexOf(q) && at <= start && start + token.length <= at + q.length;
-            }),
+          ({ start, token }) => !windows.some(({ left, right }) => left <= start && start + token.length <= right),
         )
       )
         return "unaccounted-number";
@@ -175,9 +179,10 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Readonl
       const exclusion = expected.size > 0 && !positive.size;
       const pinned = Object.keys(roles).filter((ref) => roles[ref] === "pinned");
       if (!isDeepStrictEqual(pins, new Set(Object.values(revisions).map((pin) => pin.toLowerCase())))) return "pin-set";
+      const implicitPin = !group && !expected.size && requested.size === 1 && pinned.length === 1;
       for (const ref of pinned) {
         const pin = revisions[ref];
-        if (!pin || !bound(ref, pin)) return "pin-binding";
+        if (!pin || (!implicitPin && !bound(ref, pin))) return "pin-binding";
       }
       if (group) {
         if (!pinned.length && positive.size === expected.size) return "missing-exception";
@@ -196,7 +201,7 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Readonl
         };
       }
       if (group) return { restrictions, source: "instruction" };
-      return { restrictions, source: exclusion ? "answer" : "either" };
+      return { restrictions, source: exclusion || implicitPin ? "answer" : "either" };
     },
     index:
       earlier.length && !named.size

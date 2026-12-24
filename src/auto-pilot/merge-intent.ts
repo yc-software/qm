@@ -37,7 +37,7 @@ export async function reassessScope(
 }
 
 const interpretation = readFileSync(new URL("./merge-consent.md", import.meta.url), "utf8");
-const ANNOTATE = `For a positive set include roles for each PR identified by number or URL in the reply: "roles":{"owner/repo#123":"selected","owner/repo#456":"excluded"}. For each explicit revision constraint use role "pinned" and quote the exact commit prefix in "pins":{"owner/repo#123":"abcdef1"}. Omit group for enumerated PRs, including lists with different schedules. Set "group":true only if a group reference selects additional unnamed members alongside an exclusion or pin. For time constraints include "timings":{"owner/repo#123":"after 2 days"}: copy the exact timing phrase, without identifiers or trailing punctuation, for each affected PR separately. Repeat a shared limit on every member of the list. When only some are delayed, quote the explicit immediate direction for each other member separately in "immediate":{"owner/repo#456":"now"}. Never infer immediate permission from silence. Omit unrestricted PRs from timings.`;
+const ANNOTATE = `For a positive set include roles for each PR identified by number or URL in the reply: "roles":{"owner/repo#123":"selected","owner/repo#456":"excluded"}. For each explicit revision constraint, including agreement to one proposal, use both "roles":{"owner/repo#123":"pinned"},"pins":{"owner/repo#123":"abcdef1"} with the exact commit prefix. Omit group for enumerated PRs, including lists with different schedules. Set "group":true only if a group reference selects additional unnamed members alongside an exclusion or pin. For time constraints include "timings":{"owner/repo#123":"after 2 days"}: copy the exact timing phrase, without identifiers or trailing punctuation, for each affected PR separately. Repeat a shared limit on every member of the list. When only some are delayed, quote the explicit immediate direction for each other member separately in "immediate":{"owner/repo#456":"now"}. Never infer immediate permission from silence. Omit unrestricted PRs from timings.`;
 const INTENT = `${interpretation}
 ${ANNOTATE}
 Resolve scope, not permission. Include conditional directives. Different PRs may have different conditions. At ${reassessAfterHours} hours or more, reassess whether the merge would still be expected. Age alone is not a veto.
@@ -285,7 +285,9 @@ export function mergeIntent(
         let dialogue = await evidence.dialogue(choices.compare);
         const complete = choices.compare || evidence.complete;
         const first = await read(dialogue, complete);
-        const expanded = !complete && (!!first.more || !!first.requests?.some((ref) => !choices.offered.has(ref)));
+        const expanded =
+          !complete &&
+          (!!first.more || !!first.evidence?.group || !!first.requests?.some((ref) => !choices.offered.has(ref)));
         if (expanded) dialogue = await evidence.dialogue(true);
         const selected = expanded ? await read(dialogue, true) : first;
         if ("requests" in selected && selected.requests) {
@@ -352,6 +354,8 @@ export function mergeIntent(
     ): Promise<{ hold: string } | { ask: string } | { until: number | null }> {
       const ref = pullRef(target).toLowerCase();
       const changed = !sameRange(recorded, target);
+      if (source === "answer" && restrictions[ref]?.pin && (!allowAnswer || changed))
+        return { hold: "the pin requires the unchanged review of one verified proposal" };
       const update = changed || !!recorded.disclosure;
       const current = update
         ? { [ref]: { base: target.from, head: target.sha } }
