@@ -1,5 +1,5 @@
 import type { RuntimeChoice } from "./agent.ts";
-import type { RuntimeService } from "./runtime-types.ts";
+import type { RuntimeService, RuntimeServiceOptions } from "./runtime-types.ts";
 import type { App } from "../api/app.ts";
 import { runtimeConfigBody, validateRuntimeChoice, type RuntimeDeps } from "../api/runtime-config.ts";
 import { carriesPersonAuthority } from "../api/artifact-share.ts";
@@ -11,12 +11,7 @@ export function createRuntimeService(deps: RuntimeDeps, app: Pick<App, "authoriz
     claims,
     active,
     request,
-    authorizeChoice,
-    individualAuth,
-    signal,
-    cronFire = false,
-    purpose,
-    defaults,
+    { authorizeChoice, individualAuth, signal, cronFire, purpose, defaults }: RuntimeServiceOptions = {},
   ) => {
     if (!deps.config) return { ok: false, error: "runtime_unavailable" };
     const scope = parseScopeId(claims.scopeId);

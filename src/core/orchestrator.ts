@@ -330,8 +330,6 @@ const REPLY_DELIVERY_MD = loadProtocolFile("reply-delivery");
 const MODE_AUTONOMOUS_MD = loadProtocolFile("mode-autonomous");
 const MODE_FALLBACK_MD = loadProtocolFile("mode-fallback");
 
-const FIRST_BLOCK_CAPTURE_MAX_CHARS = 20_000;
-
 const DETECT_HISTORY_TAIL = 400;
 
 const TURN_STALL_MS = 50 * 60_000;
@@ -2665,7 +2663,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const restoredRuntime =
           input.runId && isRetry
             ? recoveredRuntime(
-                filterHistory(recorded?.items ?? (await deps.sessions.getItems(session.id))),
+                filterHistory(recorded?.items ?? (await deps.sessions.getItems(session.id, { turnId: input.runId }))),
                 input.runId,
                 actor.id,
               )
@@ -3026,12 +3024,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                         : runtimeClaims,
                       active,
                       request,
-                      checkRuntimeAuth,
-                      personalAuth,
-                      signal,
-                      automatedTurn && input.surface === "cron",
-                      runtimePurpose,
-                      runtimeDefaults,
+                      {
+                        authorizeChoice: checkRuntimeAuth,
+                        individualAuth: personalAuth,
+                        signal,
+                        cronFire: automatedTurn && input.surface === "cron",
+                        purpose: runtimePurpose,
+                        defaults: runtimeDefaults,
+                      },
                     ),
                 }
               : {}),
@@ -3124,8 +3124,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             onDelta: (chunk: string) => {
               dispatchTrace?.firstToken();
               if (input.runId && !input.surfaceTools) deps.turnStream.publish(input.runId, chunk);
-              if (input.surfaceTools && spineFirstBlockOpen && spineFirstBlock.length < FIRST_BLOCK_CAPTURE_MAX_CHARS)
-                spineFirstBlock += chunk;
+              if (input.surfaceTools && spineFirstBlockOpen) spineFirstBlock += chunk;
             },
             onReasoningDelta: (step: string, index: number, chunk: string) => {
               if (input.runId && !input.surfaceTools) deps.turnStream.publishReasoning(input.runId, step, index, chunk);
