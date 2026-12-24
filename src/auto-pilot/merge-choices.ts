@@ -2,7 +2,9 @@ import { isDeepStrictEqual } from "node:util";
 import { isPullKey } from "./pull-watch.ts";
 
 const words = new Intl.Segmenter("en", { granularity: "word" });
-const units = new Set(Intl.supportedValuesOf("unit").flatMap((unit) => [unit, `${unit}s`]));
+const units = new Set(
+  ["second", "minute", "hour", "day", "week", "month", "year"].flatMap((unit) => [unit, `${unit}s`]),
+);
 
 function numericChoice(reply: string) {
   const text = reply.toLowerCase().trimEnd();
@@ -15,8 +17,9 @@ function numericChoice(reply: string) {
     if (isWordLike || segment === "#") start ??= index;
     if (start === undefined || !isWordLike) continue;
     const digits = segment.startsWith("pr") ? segment.slice(2) : segment;
-    if (!Number.isSafeInteger(Number(digits)) || Number(digits) < 1) continue;
+    if (!digits || ![...digits].every((c) => "0123456789".includes(c))) continue;
     const end = index + segment.length;
+    if (text[end] === "/" || text[end] === "#") continue;
     const token = text.slice(start, end);
     const bare = token === segment;
     const unit = tokens[i + 2];
@@ -28,20 +31,22 @@ function numericChoice(reply: string) {
     start = undefined;
   }
   const [first] = mentions;
-  const prefix = text.slice(0, first?.start).trimEnd();
+  const before = tokens.filter((t) => t.isWordLike && t.index < (first?.start ?? 0));
+  const operator = before.at(-1);
   const excluded =
     first &&
     mentions.length === 1 &&
-    prefix.endsWith(", not") &&
-    prefix.indexOf("not") === prefix.length - 3 &&
-    first.end === text.length;
+    before.length > 1 &&
+    operator?.segment === "not" &&
+    text.slice(0, operator.index).trimEnd().endsWith(",") &&
+    !tokensAfter(text, first.end);
 
   return {
     text,
     mentions,
     excluded,
     durations,
-    both: tokens.some((t) => t.segment === "both" && t.index < (first?.start ?? 0)),
+    both: before.some((t) => t.segment === "both"),
   };
 }
 
@@ -93,8 +98,8 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Readonl
     if (matches.size !== 1) ambiguous = true;
     if (end !== undefined) {
       const separator = text.slice(end, start).trim();
-      if (![",", "and", "&", ", and"].includes(separator)) {
-        if (bare && separator.endsWith(","))
+      if (separator !== "," && separator !== "and" && separator !== "&") {
+        if (bare && separator.endsWith(",") && text.slice(mention.end).trim())
           for (const ref of matches) conditions.push({ ref, field: "timing", literal: text.slice(mention.end).trim() });
         else ambiguous = true;
       }
@@ -110,7 +115,7 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Readonl
     }
   }
   const [only] = expected;
-  const group = both && !named.size && alternatives.size === 2 && expected.size === 1;
+  const group = both && !named.size && alternatives.size === 2 && mentions.length === 1 && expected.size === 1;
   if (group && only && end) {
     const literal = text.slice(end).trim().split(" ").at(-1) ?? "";
     if (literal.length < 7 || ![...literal].every((c) => "0123456789abcdef".includes(c))) ambiguous = true;
@@ -124,6 +129,12 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Readonl
     durations,
     compare: !!excluded || compare,
     answerOnly: !!excluded,
+    corroborates: (roles: unknown) => {
+      if (!group && !excluded) return true;
+      if (!roles || typeof roles !== "object" || !only) return false;
+      const role = (roles as Record<string, unknown>)[only];
+      return role === (excluded ? "excluded" : "pinned");
+    },
     conditions,
     conflicts: (requested: ReadonlySet<string>) =>
       ambiguous ||

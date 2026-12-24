@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { installPrincipalLinks } from "../src/directory/person.ts";
 import { chatBefore } from "../src/auto-pilot/merge-chat.ts";
+import { indexChoices } from "../src/auto-pilot/merge-choices.ts";
 import { PARENT_INTERRUPT, USER_STOP } from "../src/sessions/session-syscalls.ts";
 import assert from "node:assert/strict";
 import { Readable, PassThrough } from "node:stream";
@@ -932,6 +933,16 @@ test("agreement cannot replace or widen the person's numeric choice", async () =
   }
 });
 
+test("numeric repository components belong to one qualified PR identity", () => {
+  for (const repo of ["team-2/product", "org/2026"]) {
+    const expected = new Set([`${repo}#7`]);
+    const choices = indexChoices(`Land https://github.com/${repo}/pull/7`, new Map([[1, expected]]), 1);
+    assert.deepEqual(choices.named, expected);
+    assert.equal(choices.conflicts(expected), false);
+    assert.equal(choices.conflicts(new Set(["o/r#7"])), true);
+  }
+});
+
 test("a qualified identity cannot be rebound to a local PR with the same number", async () => {
   for (const text of ["Merge other/repo#7", "Land https://github.com/other/repo/pull/7 now"]) {
     const run = await mergeExchange(text, chooseSeven, [7]);
@@ -944,6 +955,7 @@ test("a qualified identity cannot be rebound to a local PR with the same number"
 test("a mixed instruction cannot silently become a list, nor a list become a subset", async () => {
   for (const [text, guess] of [
     ["Merge #7, #8 stays open", chooseBoth],
+    ["Merge #7 and #8 within 8 days", chooseBoth],
     ["Merge the first one within 8 days", chooseEight],
     ["Merge #7 but leave #8 open", chooseEight],
     ["Merge #7 but leave #8 open", chooseBoth],
@@ -963,12 +975,15 @@ test("excluding another choice can only confirm the sole current proposal", asyn
   const answer = { ...chooseEight, source: "answer", decisions: ["merge"] };
   for (const [text, verdict, expected] of [
     [`Yes to that one, not ${other}`, answer, 200],
+    [`Yes to that one, not ${other}.`, answer, 200],
     [`Yes to that one, not ${other}`, chooseEight, 403],
     [`Yes to that one, not ${other}`, chooseSeven, 403],
     [`Not now, merge ${other}`, answer, 403],
     [`Please merge ${other}`, answer, 403],
   ] as const) {
-    const { turn, writes } = await consentFixture(async () => verdict);
+    const { turn, writes } = await consentFixture(async (prompt) =>
+      prompt.includes("<selection>") ? { ...verdict, roles: { "o/r#7": "excluded" } } : verdict,
+    );
     const thread = randomUUID();
     for (const n of [7, 8]) {
       const report = await turn(thread, `Check ${n}`);
@@ -1043,6 +1058,7 @@ test("a one-word imperative can act on a single unambiguous subject", async () =
 
 test("a fragment of ordinary prose cannot serve as a group revision restriction", async () => {
   const run = await mergeExchange("Land both except 7 currently", chooseBoth);
+  run.judge.selection = async () => ({ ...chooseBoth, roles: { "o/r#7": "pinned" } });
   run.judge.limits = async () => ({
     ...chooseBoth,
     grants: { ...unrestricted(chooseBoth.requests), "o/r#7": { from: null, until: null, pin: "c" } },
@@ -1055,6 +1071,7 @@ test("a fragment of ordinary prose cannot serve as a group revision restriction"
 test("revision pins are compared with the verified head, never the base or a different PR", async () => {
   for (const pin of ["ccccccc", "aaaaaaa"]) {
     const run = await mergeExchange(`Land both but 7 only at ${pin}`, chooseBoth);
+    run.judge.selection = async () => ({ ...chooseBoth, roles: { "o/r#7": "pinned" } });
     run.judge.limits = async () => ({
       ...chooseBoth,
       grants: { ...unrestricted(chooseBoth.requests), "o/r#7": { from: null, until: null, pin } },
