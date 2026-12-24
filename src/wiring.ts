@@ -1519,19 +1519,20 @@ export function buildApp(
     companyModelId: (id: string) => companyModelId(id, directProviderAvailability),
     resolveFallbackRuntime: () => configStore.getPurposeRuntime("fallback"),
   });
-  const pilotReviewer: AskReviewer = async (system, prompt, signal, purpose = "review") => {
-    const route =
-      purpose === "policy" ? await modelRoutes.utility() : await modelRoutes.route(modelRoutes.baseModelId());
-    if (!route) return;
-    assertReviewFits(system, prompt, route.model.contextWindow);
-    const answer = await oneShot(`auto-pilot-${purpose}`, route.model, route.keys, system, prompt, {
-      ...(route.gateway ? { modelGateway: route.gateway } : {}),
-      purpose: "judge",
-      ...(signal ? { signal } : {}),
-    });
-    return answer === undefined ? undefined : { answer, model: route.modelId };
-  };
-  const autoPilot = { store: autoPilotReviews, ask: pilotReviewer };
+  const reviewer =
+    (resolve: () => ReturnType<ModelRoutes["utility"]>): AskReviewer =>
+    async (system, prompt, signal) => {
+      const route = await resolve();
+      if (!route) return;
+      assertReviewFits(system, prompt, route.model.contextWindow);
+      const answer = await oneShot("auto-pilot-review", route.model, route.keys, system, prompt, {
+        ...(route.gateway ? { modelGateway: route.gateway } : {}),
+        purpose: "judge",
+        ...(signal ? { signal } : {}),
+      });
+      return answer === undefined ? undefined : { answer, model: route.modelId };
+    };
+  const autoPilot = { store: autoPilotReviews, ask: reviewer(() => modelRoutes.route(modelRoutes.baseModelId())) };
   const baseAgent =
     overrides.agent ??
     createAgent({
@@ -3379,7 +3380,7 @@ export function buildApp(
     secretDrops,
     autoPilotReviews,
     mergeQuestions: createMergeQuestionStore(pgArtifactMap.pool),
-    autoPilotAsk: autoPilot.ask,
+    autoPilotAsk: { review: autoPilot.ask, policy: reviewer(() => modelRoutes.utility()) },
     idempotency,
     modelGatewayTransport: gatewayTransport,
     modelRoutes,

@@ -80,7 +80,7 @@ Open the pull request (`POST .../pulls`) and read its state (`GET .../pulls/<num
 
 A clear merge instruction can select one or more verified PRs, even if you asked about another one. Don't make the person repeat it. The broker reads their visible exchange independently of which PR you try first. It checks each target against the person, conversation, reviewed range and live policy. A reply that relies on your proposal, like “yes”, works only for one matching registered proposal. A list alone grants nothing.
 
-Before listing reviewed PRs, check each merge URL with `mergeStatusFor: "<reviewed SHA>"` and include its GitHub link. To propose a merge, use the same personal broker GET with `mergeQuestionFor` instead and no body. This also verifies status, but only `merge_consent_required` invites a question. Ask once, about that PR, covering routine reviewed fixes and any required disclosure. Other read-only checks cannot replace that proposal.
+Before listing reviewed PRs, check each merge URL with `mergeStatusFor: "<reviewed SHA>"` and include its GitHub link. To propose a merge, use the same personal broker GET with `mergeQuestionFor` instead and no body. This also verifies status, but only `merge_consent_required` invites a question. Link the PR and ask once, covering routine reviewed fixes and any required disclosure. Other read-only checks cannot replace that proposal.
 
 While CI is pending, use `mergeQuestionFor` for each requested PR during the requesting turn. `merge_request_recorded` pins it without submitting. Continue the work; once green use the normal merge path. If the evidence is missing, ask for clarification rather than guessing.
 

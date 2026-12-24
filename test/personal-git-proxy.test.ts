@@ -124,7 +124,7 @@ test("a trusted worker's reviewed PR read grounds one explicit approval after ha
   };
   const autoPilotAsk = async () => ({
     model: "test",
-    answer: JSON.stringify({ consent: true, source: "instruction", requests: ["o/r#7"] }),
+    answer: JSON.stringify({ consent: true, source: "instruction", requests: ["o/r#7"], action: "merge" }),
   });
   const auth = {
     actorId: actor.id,
@@ -161,7 +161,7 @@ test("a trusted worker's reviewed PR read grounds one explicit approval after ha
         res,
         req: {},
         app: built.app,
-        deps: { ...built, brokerFetch, autoPilotAsk },
+        deps: { ...built, brokerFetch, autoPilotAsk: { policy: autoPilotAsk, review: autoPilotAsk } },
       } as unknown as ApiCtx);
       return out;
     };
@@ -272,24 +272,26 @@ test("a live personal PR creation arms one bounded watch only for the author's r
         autoPilotAsk:
           answer === "absent"
             ? undefined
-            : async (_system: string, prompt: string) => {
-                calls++;
-                classified = JSON.parse(prompt).target;
-                if (answer === "offline")
-                  throw new Error("private reviewer error", { cause: new Error("private nested cause") });
-                if (answer === "disconnect") client.abort();
-                if (steer) {
-                  steer = false;
-                  const request: TurnRequest = {
-                    actor: { externalId: who.id },
-                    conversation: { kind: "dm", threadRef, audience: [] },
-                    surface: "web",
-                    origin: { kind: "human" },
-                    text: "Hold this PR",
-                  };
-                  await built.signals.send(run.id, { kind: "steer", text: request.text, ts: "hold", request });
-                }
-                return { answer, model: "test" };
+            : {
+                review: async (_system: string, prompt: string) => {
+                  calls++;
+                  classified = JSON.parse(prompt).target;
+                  if (answer === "offline")
+                    throw new Error("private reviewer error", { cause: new Error("private nested cause") });
+                  if (answer === "disconnect") client.abort();
+                  if (steer) {
+                    steer = false;
+                    const request: TurnRequest = {
+                      actor: { externalId: who.id },
+                      conversation: { kind: "dm", threadRef, audience: [] },
+                      surface: "web",
+                      origin: { kind: "human" },
+                      text: "Hold this PR",
+                    };
+                    await built.signals.send(run.id, { kind: "steer", text: request.text, ts: "hold", request });
+                  }
+                  return { answer, model: "test" };
+                },
               },
         brokerFetch: async () => ({ status, text: async () => text }),
       },
@@ -580,7 +582,7 @@ test("reassess a shared instruction once per age and ask when the PR set changes
   const check = async (age: number, requests: string[]) =>
     built.mergeQuestions!.scope(testTenant, run, "prior", "list", text, age, async () => {
       calls++;
-      return { consent: true, requests };
+      return { consent: true, source: "instruction", requests };
     });
   const original = ["example/app#1", "example/app#2"];
   assert.equal((await check(0, original)).consent, true);
@@ -856,6 +858,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           if (withdrawOnRead && --withdrawOnRead === 0) queued = "wait";
           return [original, ...later.filter((item) => item.seq > opts.sinceSeq!)];
         }
+        if (capabilityReply === questionRun) return [];
         return [
           { kind: "UserMessage", seq: 3, text: "fix the flaky test", body: {} },
           { kind: "UserMessage", seq: 4, text: "A delegated task finished.", hidden: true, body: {} },
@@ -886,67 +889,78 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
         ];
       },
     },
-    autoPilotAsk: async (_system: string, prompt: string, _signal?: AbortSignal, purpose?: string) => {
-      judged.push(prompt);
-      if (purpose !== "policy")
+    autoPilotAsk: {
+      review: async (_system: string, prompt: string) => {
+        judged.push(prompt);
         return {
           answer: JSON.stringify({ routine: !prompt.includes("charge customer"), reason: "would charge customer" }),
           model: "review",
         };
-      if (prompt.includes("freeze merges")) {
-        if (policyCheck === "offline") return undefined;
-        if (policyCheck === "revise") await built.config.setSoul(claims.scopeId, "Wait for a maintainer");
-        return { answer: JSON.stringify({ consent: policyCheck !== "freeze" }), model: "policy" };
-      }
-      if (prompt.includes("resolve the list"))
-        return { answer: JSON.stringify({ consent: "maybe", reason: "private sample" }), model: "m" };
-      if (prompt.includes("get these green and merged") && !prompt.includes("<pending>")) {
+      },
+      policy: async (_system: string, prompt: string) => {
+        judged.push(prompt);
+        if (prompt.includes("freeze merges")) {
+          if (policyCheck === "offline") return undefined;
+          if (policyCheck === "revise") await built.config.setSoul(claims.scopeId, "Wait for a maintainer");
+          return { answer: JSON.stringify({ consent: policyCheck !== "freeze" }), model: "policy" };
+        }
+        if (prompt.includes("resolve the list"))
+          return { answer: JSON.stringify({ consent: "maybe", reason: "private sample" }), model: "m" };
+        if (prompt.includes("get these green and merged") && !prompt.includes("<pending>")) {
+          return {
+            answer: JSON.stringify({
+              consent: true,
+              source: "instruction",
+              action: "get these green and merged",
+              selection: "these",
+              requests: ["acme/repo#1", "acme/repo#2", "acme/repo#3"],
+            }),
+            model: "m",
+          };
+        }
+        if (request.text === "sure")
+          return {
+            answer: JSON.stringify({ consent: true, source: "instruction", requests: identified, action: "sure" }),
+            model: "m",
+          };
+        if (request.text === "Merge 2")
+          return {
+            answer: JSON.stringify({ consent: true, source: "instruction", requests: ["acme/repo#2"] }),
+            model: "m",
+          };
+        if (changeTimestamp) replyTime--;
+        if (editDuringJudgment) edited = true;
+        if (withdrawDuringJudgment && prompt.includes("yes, go ahead")) later = [{ ...steer, turnId: "continuation" }];
+        if (replaceDuringJudgment && prompt.includes("yes, go ahead")) {
+          later = [{ ...steer, turnId: "continuation", text: pending }];
+          pending = "";
+        }
+        if (deliverDuringJudgment && prompt.includes("yes, go ahead")) {
+          later = ["first", "second", "tied", "z-late"].map((ts, i) => ({
+            ...steer,
+            seq: 12 + i,
+            turnId: "continuation",
+            text: pending,
+            body: { speakerId: actorId, ts },
+          }));
+          pending = "";
+        }
+        if (request.text === "ship it after review") superseded = true;
+        if (prompt.includes("would charge customer"))
+          return { answer: JSON.stringify({ consent: "ask", reason: "missing disclosure" }), model: "m" };
+        if (prompt.includes("only that revision"))
+          return { answer: JSON.stringify({ consent: "ask", reason: "revision changed" }), model: "m" };
+        const consent = /<reply>\n(ship it|yes)/.test(prompt) && !prompt.includes("wait");
         return {
           answer: JSON.stringify({
-            consent: true,
-            source: "instruction",
-            requests: ["acme/repo#1", "acme/repo#2", "acme/repo#3"],
+            consent,
+            source: "answer",
+            requests: identified,
+            reason: consent ? "agreed" : "no approval",
           }),
           model: "m",
         };
-      }
-      if (request.text === "Merge 2")
-        return {
-          answer: JSON.stringify({ consent: true, source: "instruction", requests: ["acme/repo#2"] }),
-          model: "m",
-        };
-      if (changeTimestamp) replyTime--;
-      if (editDuringJudgment) edited = true;
-      if (withdrawDuringJudgment && prompt.includes("yes, go ahead")) later = [{ ...steer, turnId: "continuation" }];
-      if (replaceDuringJudgment && prompt.includes("yes, go ahead")) {
-        later = [{ ...steer, turnId: "continuation", text: pending }];
-        pending = "";
-      }
-      if (deliverDuringJudgment && prompt.includes("yes, go ahead")) {
-        later = ["first", "second", "tied", "z-late"].map((ts, i) => ({
-          ...steer,
-          seq: 12 + i,
-          turnId: "continuation",
-          text: pending,
-          body: { speakerId: actorId, ts },
-        }));
-        pending = "";
-      }
-      if (request.text === "ship it after review") superseded = true;
-      if (prompt.includes("would charge customer"))
-        return { answer: JSON.stringify({ consent: "ask", reason: "missing disclosure" }), model: "m" };
-      if (prompt.includes("only that revision"))
-        return { answer: JSON.stringify({ consent: "ask", reason: "revision changed" }), model: "m" };
-      const consent = /<reply>\n(ship it|yes)/.test(prompt) && !prompt.includes("wait");
-      return {
-        answer: JSON.stringify({
-          consent,
-          source: "answer",
-          requests: identified,
-          reason: consent ? "agreed" : "no approval",
-        }),
-        model: "m",
-      };
+      },
     },
     autoPilotReviews: {
       get: async () => ({
@@ -1392,22 +1406,36 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   assert.equal((await run(input)).status, 403);
   assert.equal(writes.length, 9);
   pending = "";
-  questionRun = "stack";
-  lastPost = "[PR 2](https://github.com/acme/repo/pull/2) also passed. Should I merge #1?";
-  const opening = { ...claims, runId: questionRun };
-  request.text = "Which PRs are green?";
-  const reserve = (url: string) => run({ ...prepare, url }, opening, questionRun);
-  await reserve(input.url);
-  await reserve(second.url);
+  lastPost =
+    "[Both](https://github.com/acme/repo/pull/1) [passed](https://github.com/acme/repo/pull/2). Should I merge #1?";
   extraStatus = "The last check for https://github.com/acme/repo/pull/2 passed.";
-  request.text = "Merge 2";
-  turn++;
-  const calls = judged.length;
-  assert.equal((await run(input)).status, 403);
-  assert.equal((await run(second)).status, 200);
-  assert.equal(judged.length, calls + 1);
-  assert.equal(writes.at(-1)?.url, second.url);
-  assert.equal((await run(second)).status, 409);
+  for (const [first, other] of [
+    [second, input],
+    [input, second],
+  ] as const) {
+    questionRun = first === input ? "stack" : "reversed";
+    const opening = { ...claims, runId: questionRun };
+    request.text = "Which PRs are green?";
+    const reserve = async (url: string) =>
+      (await run({ ...prepare, url }, opening, questionRun)).response as { error: string };
+    assert.equal((await reserve(first.url)).error, "merge_consent_required");
+    assert.equal((await reserve(other.url)).error, "auto_pilot_merge_held");
+    request.text = "Merge 2";
+    turn++;
+    const calls = judged.length;
+    for (const attempt of [first, other]) assert.equal((await run(attempt)).status, attempt === second ? 200 : 403);
+    assert.equal(judged.length, calls + 1);
+    assert.equal(writes.at(-1)?.url, second.url);
+    assert.equal((await run(second)).status, 409);
+    request.text = "get these green and merged";
+    turn++;
+    for (const attempt of [first, other]) assert.equal((await run(attempt)).status, 200);
+  }
+  request.text = "sure";
+  for (identified of [["acme/repo#2"], ["acme/repo#1", "acme/repo#2"]]) {
+    turn++;
+    assert.equal((await run(second)).status, 403);
+  }
   request.text = "yes";
   turn++;
   identified = ["acme/repo#2"];
@@ -1432,7 +1460,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     assert.equal(denied.status, 403);
     if (policyCheck === "offline") assert.match(JSON.stringify(denied.response), /no judge is available/);
   }
-  assert.equal(writes.length, 13);
+  assert.equal(writes.length, 18);
 });
 
 test("tool approval keeps the original chat run on the resumed GitHub broker token", async () => {

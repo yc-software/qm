@@ -540,6 +540,7 @@ export async function brokerCredentialCall(opts: {
     return {
       ...deny(403, "auto_pilot_merge_held", reason, rec.host),
       mergeConsent: merge.target,
+      mergeContext: merge.target,
       ...(merge.changesAt ? { changesAt: merge.changesAt } : {}),
     };
   }

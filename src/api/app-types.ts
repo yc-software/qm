@@ -959,7 +959,7 @@ export interface AppDeps {
   linkedWebContinuation?: { issuer: string };
   autoPilotReviews?: ReviewStore;
   mergeQuestions?: MergeQuestionStore;
-  autoPilotAsk?: AskReviewer;
+  autoPilotAsk?: { review: AskReviewer; policy: AskReviewer };
   isOrgAdmin?: (principalId: string) => Promise<boolean>;
   personas?: PersonaService;
   personaHandover?: PersonaHandover;

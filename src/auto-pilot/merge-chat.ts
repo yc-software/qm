@@ -21,52 +21,31 @@ export async function chatBefore(
   if (!session) return { why: "the original conversation is unavailable" } as const;
   const [reply] = await sessions.getItems(session.id, { turnId: id, seqs: [turnUserSeq], messagesOnly: true });
   if (!reply || !spoke(reply)) return { why: "the original reply is not a visible personal message" } as const;
-  const items: Item[] = [];
-  const include = async (page: Item[]) => {
-    const resultsFor = page.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : []));
-    const results = resultsFor.length
-      ? await sessions.getItems(session.id, { resultsFor, sinceSeq: page[0]!.seq, beforeSeq: reply.seq })
-      : [];
-    items.unshift(...page, ...results);
-    if (results.length) items.sort((a, b) => a.seq - b.seq);
-    return visibleMessages(items);
-  };
-  for (let beforeSeq = reply.seq, span = CHAT_PAGE; ;) {
-    const sinceSeq = Math.max(0, beforeSeq - span);
-    const page = await sessions.getItems(session.id, { sinceSeq, beforeSeq, limit: CHAT_PAGE, messagesOnly: "chat" });
-    const startSeq = page.length === CHAT_PAGE ? page[0]!.seq : sinceSeq;
-    let shown = await include(page);
-    const last = shown.findLastIndex((message) => message.role === "assistant");
-    const questionRunId = shown[last]?.turnId;
-    const boundary = shown.findLastIndex((message, i) => i < last && message.role === "user");
-    if (questionRunId && (boundary >= 0 || !startSeq)) {
-      const firstTurn = shown[boundary + 1]?.turnId;
-      if (firstTurn && startSeq > 0) {
-        const earlier = await sessions.getItems(session.id, {
-          turnId: firstTurn,
-          beforeSeq: startSeq,
-          messagesOnly: "chat",
-        });
-        if (earlier.length) shown = await include(earlier);
-      }
-      const start = shown.findIndex((message) => message.turnId === firstTurn && message.role === "assistant");
-      if (start < 0) return { why: "the question disappeared when reading the full turn" } as const;
-      const context = shown.slice(start);
-      const text = context
-        .map((message) => `${message.role === "assistant" ? "QM" : "Person"}: ${message.text}`)
-        .join("\n\n");
-      return {
-        text,
-        questionRunId,
-        posts: context.slice(context.findLastIndex((m) => m.role === "user") + 1),
-        sessionId: session.id,
-        reply,
-      };
-    }
-    if (!startSeq) return { why: "no visible merge question or status precedes the reply" } as const;
-    beforeSeq = startSeq;
-    if (!page.length) span *= 2;
+  const items = await sessions.getItems(session.id, {
+    beforeSeq: reply.seq,
+    sinceClear: true,
+    messagesOnly: "exchange",
+  });
+  const resultsFor = items.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : []));
+  if (resultsFor.length) {
+    const results = await sessions.getItems(session.id, { resultsFor, sinceSeq: items[0]!.seq, beforeSeq: reply.seq });
+    items.push(...results);
+    items.sort((a, b) => a.seq - b.seq);
   }
+  const shown = visibleMessages(items);
+  const questionRunId = shown.findLast((message) => message.role === "assistant")?.turnId;
+  if (!questionRunId) return { why: "no visible merge question or status precedes the reply" } as const;
+  const context = shown.slice(shown.findIndex((message) => message.role === "assistant"));
+  const text = context
+    .map((message) => `${message.role === "assistant" ? "QM" : "Person"}: ${message.text}`)
+    .join("\n\n");
+  return {
+    text,
+    questionRunId,
+    posts: context.slice(context.findLastIndex((m) => m.role === "user") + 1),
+    sessionId: session.id,
+    reply,
+  };
 }
 
 export type ChatSignals = Pick<RunSignalStore, "chatSignals">;

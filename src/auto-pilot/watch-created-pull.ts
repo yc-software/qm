@@ -91,8 +91,8 @@ async function watchScope(
   }
   signal.throwIfAborted();
   const messages = prior.evidence.map(({ text, confirmed }) => ({ text, confirmed }));
-  const result = await deps
-    .autoPilotAsk(WATCH_SCOPE, JSON.stringify({ repo, rules, holds, guidance, messages, target }), signal)
+  const result = await deps.autoPilotAsk
+    .review(WATCH_SCOPE, JSON.stringify({ repo, rules, holds, guidance, messages, target }), signal)
     .catch(failed("classification"));
   signal.throwIfAborted();
   const scope = result?.answer.trim();

@@ -25,7 +25,6 @@ export type AskReviewer = (
   system: string,
   prompt: string,
   signal?: AbortSignal,
-  purpose?: "review" | "policy",
 ) => Promise<{ answer: string; model: string } | undefined>;
 
 export interface AutoPilotTurn {

@@ -152,9 +152,16 @@ export function createSessionItems(deps: {
       sql += ` AND i.external_id = ANY($${params.length}::text[]) AND i.kind = 'UserMessage' AND ${receipt("i")}`;
     }
     if (opts?.messagesOnly === "user") sql += ` AND i.kind IN ${USER_KINDS} AND i.variant IS NULL`;
-    else if (opts?.messagesOnly === "chat")
-      sql += ` AND (i.kind IN ${USER_KINDS} OR i.kind='AgentMessage' OR (i.kind='ToolCall' AND i.body->>'action'='post'))`;
-    else if (opts?.messagesOnly)
+    else if (opts?.messagesOnly === "exchange") {
+      if (opts.beforeSeq === undefined) throw new Error("An exchange needs a reply boundary");
+      params.push(opts.beforeSeq);
+      sql += ` AND i.seq >= (
+          SELECT u.seq FROM items u WHERE u.tenant_id = ${TENANT} AND u.session_id = $1 AND u.seq < $${params.length}
+            AND u.kind = 'UserMessage' AND u.hidden IS DISTINCT FROM true
+            AND NOT (u.body @> '{"overheard":true}') AND NOT (u.body @> '{"hidden":true}')
+          ORDER BY u.seq DESC LIMIT 1
+        ) AND (i.kind IN ${USER_KINDS} OR i.kind='AgentMessage' OR (i.kind='ToolCall' AND i.body->>'action'='post'))`;
+    } else if (opts?.messagesOnly)
       sql += " AND i.kind IN ('UserMessage', 'SteeringMessage', 'AgentMessage') AND i.variant IS NULL";
     if (opts?.resultsFor) {
       if (!opts.resultsFor.length) return [];

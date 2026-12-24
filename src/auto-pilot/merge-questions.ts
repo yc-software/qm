@@ -77,7 +77,7 @@ export function createMergeQuestionStore(pg: PgPool) {
       resolve: () => Promise<Record<string, unknown>>,
     ) {
       const evidence = JSON.stringify([reply.id, reply.request.actor.id, reply.sessionId, prior, chat, text]);
-      const key = `chat-pr-scope:${createHash("sha256").update(evidence).digest("hex")}`;
+      const key = `chat-pr-intent:${createHash("sha256").update(evidence).digest("hex")}`;
       const flight = `${tenant.id}:${key}:${age}`;
       const existing = resolving.get(flight);
       if (existing) return existing;
@@ -89,8 +89,8 @@ export function createMergeQuestionStore(pg: PgPool) {
         };
         const saved = await read();
         if (saved) return saved.verdict;
-        const { consent, requests, reason } = await resolve();
-        const verdict = { consent, requests, reason, age };
+        const { consent, source, requests, reason } = await resolve();
+        const verdict = { consent, source, requests, reason, age };
         const [inserted] = await db.q(
           `INSERT INTO idempotency (tenant_id,id,json) VALUES ($1,$2,$3) ON CONFLICT (tenant_id,id) DO NOTHING RETURNING id`,
           [tenant.id, key, jsonbStringify({ key, at: Date.now(), verdict })],
@@ -102,8 +102,8 @@ export function createMergeQuestionStore(pg: PgPool) {
         .then(async (original) => {
           const checked = await reassessScope(original, age, resolve);
           if (checked === original) return original;
-          const { consent, requests, reason } = checked;
-          const verdict = { consent, requests, reason, age };
+          const { consent, source, requests, reason } = checked;
+          const verdict = { consent, source, requests, reason, age };
           const [updated] = await pg
             .forTenant(tenant)
             .q(
