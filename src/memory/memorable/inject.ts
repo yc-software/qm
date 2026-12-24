@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { headSlice } from "../../util/text.ts";
+import { headSlice } from "../../../plugins/chassis/src/text.ts";
 
 const MAX_INJECTION_CHARS = 8_000;
 const MAX_TASK_CHARS = 16_000;

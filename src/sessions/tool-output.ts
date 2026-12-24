@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import type { DurableByteStore } from "../files/durable-byte-store.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
-import { headSlice, tailSlice } from "../util/text.ts";
+import { tailSlice } from "../util/text.ts";
+import { headSlice } from "../../plugins/chassis/src/text.ts";
 import { collectBytes } from "../util/bytes.ts";
 import { swallowAs } from "../util/errors.ts";
 import { CHARS_PER_TOKEN } from "../util/tokens.ts";

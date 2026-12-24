@@ -2,7 +2,7 @@ import type { Session } from "../types.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import type { SessionStore } from "./session-store.ts";
 import { xmlEscape } from "../util/message-tag.ts";
-import { snippet } from "../util/text.ts";
+import { snippet } from "../../plugins/chassis/src/text.ts";
 import { mailOf, pendingWork } from "./subagent-mail.ts";
 import { sessionVisibleTo } from "./session-rows.ts";
 

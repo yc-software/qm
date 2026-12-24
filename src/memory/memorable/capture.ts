@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isUserItem, visibleBody, type Item } from "../../sessions/items.ts";
-import { headSlice } from "../../util/text.ts";
+import { headSlice } from "../../../plugins/chassis/src/text.ts";
 import { stripTerminalControl } from "./inject.ts";
 
 export interface MemorableToolCall {

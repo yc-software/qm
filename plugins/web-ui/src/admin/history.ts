@@ -1,5 +1,6 @@
 import { html, nothing, render } from "lit";
 import { messageSourceLabel, readMessageSource } from "../../../chassis/src/client-surface.ts";
+import { headSlice } from "../../../chassis/src/text.ts";
 import { relTime } from "../ui.ts";
 import { bareCard, card, denseList, pageHeader, skeleton, skeletonList } from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
@@ -65,14 +66,7 @@ export function lockedSessions(page: AdminPage, reload: () => unknown) {
 
 export function cronName(cron: Row | null | undefined) {
   if (!cron) return "Cron";
-  return (
-    cron.title ||
-    cron.message ||
-    String(cron.action || "")
-      .split("\n")[0]!
-      .slice(0, 96) ||
-    "Cron " + cron.id
-  );
+  return cron.title || cron.message || headSlice(String(cron.action || "").split("\n")[0]!, 96) || "Cron " + cron.id;
 }
 
 const matchesKind = (row: Row, kind: string) => {

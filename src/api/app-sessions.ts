@@ -23,7 +23,7 @@ import type { Tenant } from "../tenants/context.ts";
 import { isUuid } from "../../plugins/chassis/src/uuid.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { reportFailure } from "../util/errors.ts";
-import { snippet } from "../util/text.ts";
+import { snippet } from "../../plugins/chassis/src/text.ts";
 import {
   fileArtifactId,
   artifactPath,
