@@ -1274,6 +1274,9 @@ test("an implicit clock time preserves the sole proposal's restriction but canno
   const solve = () => indexChoices("Land it at 8 pm", reports, 2).resolve(requested, evidence);
   const sole = solve();
   assert.ok(typeof sole !== "string" && sole.restrictions["o/r#8"]?.timing);
+  for (const text of ["Land it at 8 tonight", "Land at 8 PT"]) {
+    assert.equal(indexChoices(text, reports, 2).resolve(requested, { ...evidence, timings: {} }), "unaccounted-number");
+  }
   reports.set(1, chooseSeven.requests);
   assert.equal(solve(), "unbound-timing");
 });
