@@ -90,6 +90,8 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       ...(deps.autoPilotReviews ? { reviews: deps.autoPilotReviews } : {}),
       ...(approvedMerge ? { approvedMerge } : {}),
     });
+  const disconnect =
+    ctx.req && "signal" in ctx.req && ctx.req.signal instanceof AbortSignal ? ctx.req.signal : undefined;
   const result = await call();
   if (capability && upstreamStatus(result) === 201) {
     const enrollment = await watchCreatedPull(
@@ -99,7 +101,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       body as BrokerRequest,
       result,
       policyFor,
-      ctx.req && "signal" in ctx.req && ctx.req.signal instanceof AbortSignal ? ctx.req.signal : undefined,
+      disconnect,
     ).catch((error: unknown) => watchFailure(error, capability.runId));
     if (enrollment && typeof result.json === "object" && result.json) result.json = { ...result.json, ...enrollment };
   }
@@ -121,6 +123,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
     },
     capability,
     target,
+    disconnect,
   );
   if ("refusal" in decision) return sendJson(res, 403, decision.refusal);
   if (!result.mergeConsent) return sendJson(res, result.status, result.json);

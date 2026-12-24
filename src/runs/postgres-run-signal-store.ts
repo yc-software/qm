@@ -99,10 +99,10 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
       return [...new Set(ids)];
     },
 
-    async chatSignals(tenant, runIds, threadRefs, completed = {}) {
+    async chatSignals(tenant, runIds, threadRefs, completed = {}, signal) {
       const rows = await pg
         .forTenant(tenant)
-        .q(CHAT_INPUTS, [tenant.id, runIds, threadRefs, jsonbStringify(completed)]);
+        .q(CHAT_INPUTS, [tenant.id, runIds, threadRefs, jsonbStringify(completed)], signal ? { signal } : undefined);
       return rows as ChatInput[];
     },
 

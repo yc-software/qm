@@ -67,11 +67,11 @@ export interface SessionPin extends NewSessionPin {
 export const isWebThread = (threadRef: string): boolean => threadRef.startsWith("web:");
 
 export interface GetItemsOptions {
+  signal?: AbortSignal | undefined;
   sinceClear?: boolean;
   seqs?: readonly number[];
   targetSeqs?: readonly number[];
   messagesOnly?: boolean | "user" | "chat";
-  resultsFor?: readonly string[];
   transcript?: boolean;
   turnId?: string;
   sinceSeq?: number;

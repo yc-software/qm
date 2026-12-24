@@ -28,6 +28,7 @@ export type SessionShareStore = DurableMap<SessionShare>;
 
 interface ProjectedMessage {
   sourceSeq: number;
+  deliveredSeq: number;
   turnId?: string;
   createdAt: number;
   role: "user" | "assistant";
@@ -44,7 +45,8 @@ export function attachmentIds(value: unknown): string[] {
 
 export function sharedMessages(items: Item[], deliveredAttachments?: ReadonlyMap<number, string[]>) {
   return visibleMessages(items, deliveredAttachments).map(
-    ({ sourceSeq: _sourceSeq, turnId: _turnId, createdAt: _createdAt, ...message }) => message,
+    ({ sourceSeq: _sourceSeq, deliveredSeq: _deliveredSeq, turnId: _turnId, createdAt: _createdAt, ...message }) =>
+      message,
   );
 }
 
@@ -63,13 +65,21 @@ export function projectMessages(items: Item[], deliveredAttachments: ReadonlyMap
   const messages: ProjectedMessage[] = [];
   const posts = new Map<string, Item>();
   let posted = false;
-  const emit = (role: "user" | "assistant", text: string, files: string[], source: Item, turnId?: string | null) => {
+  const emit = (
+    role: "user" | "assistant",
+    text: string,
+    files: string[],
+    source: Item,
+    turnId?: string | null,
+    deliveredSeq = source.seq,
+  ) => {
     if (!text.trim() && !files.length) return;
     messages.push({
       role,
       text,
       createdAt: source.createdAt,
       sourceSeq: source.seq,
+      deliveredSeq,
       ...(turnId ? { turnId } : {}),
       ...(files.length ? { attachmentIds: [...new Set(files)] } : {}),
     });
@@ -90,7 +100,7 @@ export function projectMessages(items: Item[], deliveredAttachments: ReadonlyMap
       posts.delete(callId);
       if (item.isError === true || body.ok === false) continue;
       if (post) {
-        emit("assistant", assistantText(post), attachmentIds(body.files), post, item.turnId);
+        emit("assistant", assistantText(post), attachmentIds(body.files), post, item.turnId, item.seq);
         posted = true;
       }
     } else if (isAgentReply(item)) {

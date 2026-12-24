@@ -51,10 +51,11 @@ export async function readExchange(
   replied: Run,
   message: Parameters<typeof chatBefore>[1],
   deadline: number,
+  signal?: AbortSignal,
 ) {
   const budget = await ask.historyBudget();
   if (!budget) return { ok: false, why: "no verification history budget is available for the policy model" } as const;
-  const chat = await chatBefore(deps.sessions, message, { budget, deadline });
+  const chat = await chatBefore(deps.sessions, message, { budget, deadline, signal });
   if (chat.why) return { ok: false, why: chat.why } as const;
   const evidence = await visibleEvidence(tenant, deps, questions, chat, replied);
   if (typeof evidence === "string") return { ok: false, why: evidence } as const;
@@ -62,7 +63,7 @@ export async function readExchange(
     ok: true,
     chat,
     evidence,
-    intent: mergeIntent(tenant, questions, ask.policy, replied, evidence),
+    intent: mergeIntent(tenant, questions, (system, prompt) => ask.policy(system, prompt, signal), replied, evidence),
   } as const;
 }
 

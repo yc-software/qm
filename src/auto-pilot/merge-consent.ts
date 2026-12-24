@@ -8,7 +8,14 @@ import { describeMerge, MergeDecisionError } from "./merge-intent.ts";
 import { compareRevisions } from "./revision-evidence.ts";
 import type { MergeReviewers } from "./service.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
-import { recordedReply, followUps, followUpTimeline, hasChatAttachments, type ChatSignals } from "./merge-chat.ts";
+import {
+  recordedReply,
+  followUps,
+  followUpTimeline,
+  hasChatAttachments,
+  historyWindow,
+  type ChatSignals,
+} from "./merge-chat.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
@@ -41,6 +48,7 @@ export async function chatMergeConsent(
   },
   claims: Pick<CapabilityClaims, "actorId" | "chatReplyRunId" | "runId" | "runLeaseToken" | "threadRef" | "exp">,
   target: ReviewedTarget,
+  disconnect?: AbortSignal,
 ): Promise<{ consent: ConsentCheck } | Refusal> {
   const refuse = (reason: string, recorded = false) => ({
     refusal: {
@@ -89,14 +97,15 @@ export async function chatMergeConsent(
   const refresh = async (live: Run) =>
     delegated ? (await delegationBatch(tenant, deps, [live.id])).submission(live, replyId) : replyFor(live);
   if (delegated && !(await refresh(run))) return refuse("the delegated request does not trace to the person");
-  const deadline = claims.exp || run.leaseExpiresAt!;
-  const start = await recordedReply(deps.sessions, replied);
+  const deadline = Math.min(run.leaseExpiresAt!, claims.exp || Infinity);
+  const window = historyWindow(deadline, disconnect);
+  const start = await recordedReply(deps.sessions, replied, window);
   if (start.why) return refuse(start.why);
   if (replied.request.attachments?.length || hasChatAttachments(start.reply))
     return refuse("the merge reply includes attachments");
-  const initial = await followUps(tenant, deps, start, run, replied);
+  const initial = await followUps(tenant, deps, start, run, replied, window);
   if ("why" in initial) return refuse(initial.why);
-  const exchange = await readExchange(tenant, deps, deps.questions, ask, replied, start, deadline);
+  const exchange = await readExchange(tenant, deps, deps.questions, ask, replied, start, deadline, window.signal);
   if (!exchange.ok) return refuse(exchange.why);
   const { evidence, intent } = exchange;
   const ref = pullRef(target).toLowerCase();
@@ -137,7 +146,7 @@ export async function chatMergeConsent(
     const original = await refresh(live);
     if (!sameReply(original, replied)) return { why: "the original reply changed" };
     if (!validContinuation(live, original)) return { why: "the continuation expired before submission" };
-    return followUps(tenant, deps, start, live, original);
+    return followUps(tenant, deps, start, live, original, window);
   };
   const timeline = followUpTimeline(initial.evidence, 1);
   if (timeline) {
@@ -189,7 +198,7 @@ export async function chatMergeConsent(
       deps.changesAt,
       recorded,
       target,
-      ask.review,
+      (system, prompt) => ask.review(system, prompt, window.signal),
       `${chat}\n${replied.request.text}`,
       deadline,
     );
@@ -203,7 +212,7 @@ export async function chatMergeConsent(
   const consent: ConsentCheck = async (current) => {
     if (!isDeepStrictEqual(current, target)) return refuse("the reviewed range changed before submission");
     let verified = initial.evidence;
-    while (Date.now() < deadline) {
+    while (!window.signal.aborted && Date.now() < deadline) {
       const latest = await snapshot();
       if ("why" in latest) return refuse(latest.why);
       let i = 0;
@@ -219,7 +228,7 @@ export async function chatMergeConsent(
         const refreshed = await policyFor();
         if ("refusal" in refreshed) return refreshed;
         if (refreshed.revision !== policy.revision) return refuse("the merge policy changed before submission");
-        if (Date.now() >= deadline) break;
+        if (window.signal.aborted || Date.now() >= deadline) break;
         const claim = await deps.questions.claim(
           tenant,
           recorded,
@@ -230,6 +239,7 @@ export async function chatMergeConsent(
           latest.completed,
           permission.until,
         );
+        if (window.signal.aborted || Date.now() >= deadline) break;
         if (claim === "expired")
           return refuse("the merge question, deadline or lease expired or changed before submission");
         if (claim === "claimed") return true;
@@ -249,7 +259,7 @@ export async function chatMergeConsent(
       if (!repeated) return refuse("a follow-up changed the original approval");
       verified = latest.evidence;
     }
-    return refuse("the submission capability or initial lease elapsed while checking replies");
+    return refuse("submission expired or was cancelled while checking replies");
   };
   return { consent };
 }

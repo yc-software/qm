@@ -584,6 +584,7 @@ async function mergeExchange(
     );
   if (clarify) {
     const follow = await turn(thread, "Which one is safer?");
+    if (clear) await built.sessions.appendMany(follow.ref, hiddenMessages(120));
     if (!clear) {
       const read =
         clarify === "status"
@@ -700,6 +701,7 @@ test("another participant ends proposal binding without erasing the person's ear
   await prior.finish();
   const report = await turn(thread, "Check status");
   await report.call({ method: "GET", url: mergeUrl(7), mergeStatusFor: sha });
+  for (let i = 0; i < 9; i++) await built.sessions.appendMany(report.ref, hiddenMessages(600));
   await report.post("Ready: https://github.com/o/r/pull/7");
   const reply = await turn(thread, "Land it");
   assert.equal((await reply.merge()).status, 403);
@@ -1376,7 +1378,7 @@ test("hidden traffic cannot exhaust a small budget for a short visible proposal"
   assert.ok(expired.why?.includes("deadline"));
 });
 
-test("the merge read allowance includes the reply, history and every submission snapshot", async (t) => {
+test("long histories and repeated follow-up snapshots use fixed pages without losing the proposal", async (t) => {
   const { built, turn, writes, sha } = await consentFixture(async () => chooseSeven);
   const { sessions } = built;
   for (const extra of [0, 100]) {
@@ -1391,11 +1393,12 @@ test("the merge read allowance includes the reply, history and every submission 
     const result = await reply.merge();
     const pages = await Promise.all(reads.mock.calls.map((call) => call.result!));
     reads.mock.restore();
-    assert.equal(result.status, extra ? 403 : 200);
-    assert.equal(pages.flat().length, extra ? 5000 : 4805);
+    assert.equal(result.status, 200);
+    assert.equal(pages.flat().length, 4805 + 2 * extra);
+    assert.ok(pages.every((page) => page.length <= 50));
     await reply.finish();
   }
-  assert.equal(writes.length, 1);
+  assert.equal(writes.length, 2);
 });
 
 test("a conflicting author cannot hide an earlier hold", async () => {
@@ -1457,6 +1460,7 @@ test("older reports are retrieved together only on demand and a changed report c
     { kind: "UserMessage", text: "The first one", body: { speakerId: "U1" } },
   );
   const reads: number[] = [];
+  const stop = new AbortController();
   const chat = await chatBefore(
     {
       getItems: async (id, opts) => {
@@ -1469,11 +1473,14 @@ test("older reports are retrieved together only on demand and a changed report c
       },
     },
     { sessionId, reply },
+    { signal: stop.signal },
   );
   assert.equal(chat.why, undefined);
   assert.equal(await chat.focus(4), "Person: Check 9\n\nQM: Report on 9");
   assert.deepEqual(reads, []);
   await assert.rejects(chat.focus(0), /changed or disappeared/);
+  stop.abort();
+  await assert.rejects(chat.focus(0), /cancelled/);
   assert.deepEqual(reads, [2]);
 });
 
@@ -1528,8 +1535,9 @@ test("a long assistant exchange stops reading when delivered messages exceed the
 });
 
 test("delivery receipts agree with the shared projection across pages", async () => {
-  for (const [ok, isError, post = "Delivered", updates = 49] of [
+  for (const [ok, isError, post = "Delivered", updates = 49, interleaved = false] of [
     [true, false, "  ", 48],
+    [true, false, "Delivered", 96, true],
     [true, false],
     [false, false],
     [undefined, false],
@@ -1540,6 +1548,8 @@ test("delivery receipts agree with the shared projection across pages", async ()
     await sessions.appendMany({ sessionId, turnId: randomUUID() }, [
       { kind: "UserMessage", text: "Check", body: { speakerId: "U1" } },
       { kind: "ToolCall", callId: "posted", body: { action: "post", text: post } },
+      { kind: "ToolCall", callId: "second", body: { action: "post", text: "First to arrive" } },
+      { kind: "ToolResult", callId: "second", isError: !interleaved, body: {} },
       { kind: "ToolResult", callId: "posted", isError, body: { ok } },
       { kind: "AgentMessage", text: "Fallback", body: {} },
       ...Array.from({ length: updates }, (_, i) => ({ kind: "AgentMessage" as const, text: `Update ${i}`, body: {} })),
@@ -1558,8 +1568,9 @@ test("delivery receipts agree with the shared projection across pages", async ()
       chat.posts.map(({ opening: _opening, ...post }) => post),
       shared,
     );
-    assert.equal(chat.posts.length, post.trim() ? updates + 1 : updates);
-    assert.equal(chat.posts[0]?.text, !isError && ok !== false ? post.trim() || "Update 0" : "Fallback");
+    const first = interleaved ? 1 : 0;
+    assert.equal(chat.posts.length, (post.trim() ? updates + 1 : updates) + first);
+    assert.equal(chat.posts[first]?.text, !isError && ok !== false ? post.trim() || "Update 0" : "Fallback");
     assert.equal(chat.posts.at(-1)?.text, `Update ${updates - 1}`);
   }
 });
@@ -1808,7 +1819,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           : { id: "s1", threadRef: claims.threadRef, scopeId: claims.scopeId },
       getItems: async (
         _: string,
-        opts: { turnId?: string; beforeSeq?: number; sinceSeq?: number; seqs?: number[]; resultsFor?: string[] },
+        opts: { turnId?: string; beforeSeq?: number; sinceSeq?: number; seqs?: number[] },
       ) => {
         const original = {
           kind: "UserMessage",
@@ -1821,11 +1832,6 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           assert.deepEqual(opts.seqs, [10]);
           return [original];
         }
-        if (opts.resultsFor)
-          return [
-            { kind: "ToolResult", seq: 6, turnId: questionRun, callId: "p", body: { ok: true } },
-            { kind: "ToolResult", seq: 8, turnId: questionRun, callId: "c", body: { ok: true } },
-          ];
         if (opts.sinceSeq && !opts.beforeSeq) {
           if (withdrawOnRead && --withdrawOnRead === 0) queued = "wait";
           return [original, ...later.filter((item) => item.seq > opts.sinceSeq!)];
@@ -1846,6 +1852,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
                   : "acme/repo#1 is green.",
             },
           },
+          { kind: "ToolResult", seq: 6, turnId: questionRun, callId: "p", body: { ok: true } },
           {
             kind: "ToolCall",
             seq: 7,
@@ -1853,6 +1860,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
             callId: "c",
             body: { action: "post", text: lastPost },
           },
+          { kind: "ToolResult", seq: 8, turnId: questionRun, callId: "c", body: { ok: true } },
           { kind: "AgentMessage", seq: 9, text: "I asked whether to merge.", body: {} },
         ];
       },

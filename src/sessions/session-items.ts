@@ -64,12 +64,17 @@ function rowToItem(r: Record<string, unknown>): Item {
 }
 
 const ITEM_FIELDS = `i.session_id, i.seq, ${ITEM_COLUMNS.map(([column, key]) => `${column === "blob_sha" ? "encode(i.blob_sha, 'hex')" : `i.${column}`} AS "${key}"`).join(",")}, ${msOf("i.created_at")} AS created_at`;
+const CHAT_FIELDS = `i.session_id, i.seq, i.kind, i.turn_id AS "turnId", i.call_id AS "callId", i.author, i.hidden, i.variant,
+  i.is_error AS "isError", ${msOf("i.created_at")} AS created_at,
+  CASE WHEN i.kind <> 'ToolResult' THEN i.text END AS text,
+  CASE WHEN i.kind = 'ToolResult' THEN jsonb_build_object('ok', i.body->'ok', 'files', i.body->'files') ELSE i.body END AS body`;
 const ITEM_FROM = "items i";
 const RETAINED_FROM = `coalesce((SELECT c.through_seq + 1 FROM items c
   WHERE c.tenant_id = ${TENANT} AND c.session_id = $1 AND c.kind = 'ContextCompaction'
     AND c.through_seq IS NOT NULL AND c.text IS NOT NULL ORDER BY c.seq DESC LIMIT 1), 0)`;
-const LAST_CLEAR = `SELECT MAX(c.seq) FROM items c WHERE c.tenant_id = ${TENANT} AND c.session_id = $1
-  AND c.kind = 'ContextCompaction' AND c.body @> '${JSON.stringify(CLEARED)}'`;
+const clearMarker = (alias: string) =>
+  `${alias}.kind = 'ContextCompaction' AND ${alias}.body @> '${JSON.stringify(CLEARED)}'`;
+const LAST_CLEAR = `SELECT MAX(c.seq) FROM items c WHERE c.tenant_id = ${TENANT} AND c.session_id = $1 AND ${clearMarker("c")}`;
 
 const LAST_ACTIVITY_DEBOUNCE_MS = 60_000;
 const FIRST_PREVIEW_LEN = 160;
@@ -131,7 +136,8 @@ export function createSessionItems(deps: {
     principalId?: string,
   ): Promise<TranscriptItem[]> => {
     const params: unknown[] = [sessionId, opts?.sinceSeq ?? 0];
-    let sql = `SELECT ${ITEM_FIELDS} FROM ${ITEM_FROM} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
+    const fields = opts?.messagesOnly === "chat" ? CHAT_FIELDS : ITEM_FIELDS;
+    let sql = `SELECT ${fields} FROM ${ITEM_FROM} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
     if (principalId !== undefined) {
       params.push(rosterIds(principalId));
       sql += ` AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = i.session_id AND p.principal_id = ANY($${params.length}::text[]))`;
@@ -153,14 +159,9 @@ export function createSessionItems(deps: {
     }
     if (opts?.messagesOnly === "user") sql += ` AND i.kind IN ${USER_KINDS} AND i.variant IS NULL`;
     else if (opts?.messagesOnly === "chat")
-      sql += ` AND (i.kind IN ${USER_KINDS} OR i.kind='AgentMessage' OR (i.kind='ToolCall' AND i.body->>'action'='post'))`;
+      sql += ` AND (i.kind IN ${USER_KINDS} OR i.kind IN ('AgentMessage','ToolResult') OR (i.kind='ToolCall' AND i.body->>'action'='post') OR (${clearMarker("i")}))`;
     else if (opts?.messagesOnly)
       sql += " AND i.kind IN ('UserMessage', 'SteeringMessage', 'AgentMessage') AND i.variant IS NULL";
-    if (opts?.resultsFor) {
-      if (!opts.resultsFor.length) return [];
-      params.push(opts.resultsFor);
-      sql += ` AND i.kind='ToolResult' AND i.call_id=ANY($${params.length}::text[])`;
-    }
     if (opts?.transcript) sql += ` AND ${transcriptItemPredicate("i")}`;
     if (opts?.beforeSeq !== undefined) {
       params.push(opts.beforeSeq);
@@ -175,7 +176,9 @@ export function createSessionItems(deps: {
       params.push(opts.limit);
       sql += ` LIMIT $${params.length}`;
     }
-    const items = (await q(sql, params)).map(rowToItem).reverse();
+    const items = (await q(sql, params, opts?.signal ? { signal: opts.signal } : undefined)).map(rowToItem).reverse();
+    if (opts?.messagesOnly === "chat")
+      return items.slice(items.findLastIndex((i) => i.kind === "ContextCompaction") + 1);
     const delivered =
       opts?.transcript && opts.sinceSeq !== undefined ? items.flatMap((item) => item.externalId ?? []) : [];
     if (!delivered.length) return items;
