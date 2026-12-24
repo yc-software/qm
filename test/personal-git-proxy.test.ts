@@ -1003,7 +1003,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
           answer === "absent"
             ? undefined
             : {
-                policy: async (_system: string, prompt: string) => {
+                review: async (_system: string, prompt: string) => {
                   calls++;
                   classified = JSON.parse(prompt).target;
                   if (answer === "offline")
@@ -1093,6 +1093,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   assert.equal(await send({ number: 43 }), true);
   assert.equal((await jobs()).length, 1);
   answer = "read";
+  timing = "once";
   const readIds = await Promise.all([send({ number: 43 }), send({ number: 43 })]);
   const uncertain = (await jobs()).find((job) => job.watchKey === "github.com/acme/repo#43");
   assert.ok(uncertain);
@@ -1100,21 +1101,17 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   assert.equal(uncertain.schedule.everyMs, undefined);
   assert.equal(uncertain.watchedHeadSha, sha);
   assert.deepEqual(readIds, [uncertain.id, uncertain.id]);
-  answer = "monitor";
-  timing = "once";
   assert.equal(await send({ number: 43 }), uncertain.id);
-  answer = "read";
   timing = "standard";
-  assert.equal(await send({ number: 43 }), uncertain.id);
+  assert.equal(await send({ number: 43 }), true);
+  timing = "once";
   const otherHead = "d".repeat(40);
   await review(who.id, otherHead);
   assert.equal(await send({ number: 43, head: { sha: otherHead, repo } }), true);
   answer = "submit";
-  timing = "once";
   assert.equal(await send({ number: 43 }), true);
   assert.deepEqual(await built.crons.get(uncertain.id), uncertain);
   answer = "read";
-  timing = "standard";
   const edited = await built.crons.update(uncertain.id, { action: "Different task" });
   assert.equal(await send({ number: 43 }), true);
   assert.deepEqual(await built.crons.get(uncertain.id), edited);
@@ -1147,7 +1144,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   const worker = await built.runs.claimById(opened.run.id, "other-worker", 60000);
   assert.ok(worker?.leaseToken);
   const delegated = { threadRef: childRef, runId: opened.run.id, runLeaseToken: worker.leaseToken };
-  answer = "monitor";
+  answer = "read";
   await send({ number: 45 }, delegated);
   assert.equal((await jobs()).length, 3);
   await built.sessions.setParentSession(child.id, session.id);
