@@ -149,8 +149,8 @@ export const INTERNAL_ONLY_PLACEMENT_REFUSAL =
 const actsAsAnother = (record: SandboxResource, actorId: string): boolean =>
   record.actsAsCreator === true && !samePerson(record.createdBy, actorId);
 
-const refusesActor = (record: SandboxResource, actor: Principal): boolean =>
-  record.internalOnly === true && actor.type !== "internal";
+export const refusesSender = (record: SandboxResource, actsAsMember: boolean | undefined): boolean =>
+  record.internalOnly === true && !actsAsMember;
 
 export async function preferredBackend(resources: SandboxResources, scopeId: ScopeId): Promise<string> {
   return (await resources.resolve(scopeId))?.backend ?? (await resources.defaultBackend());
@@ -601,9 +601,11 @@ export function createTurnSandboxAccess(ctx: {
   scopeId: ScopeId;
   audienceScopeId?: ScopeId;
   openResourceAccess?: boolean;
+  botActor?: boolean;
   botMayUse?: (resource: SandboxResource) => Promise<boolean>;
 }) {
   const { deps, actor, resolution, scopeId, openResourceAccess, botMayUse } = ctx;
+  const actsAsMember = actor.type === "internal" && !ctx.botActor;
   const writableScopeId = resolution.writableScopeId;
   const canUseSandboxScope = async (target: ScopeId): Promise<boolean> => {
     if (target === writableScopeId || target === scopeId || target === resolution.personaScopeId) return true;
@@ -636,7 +638,7 @@ export function createTurnSandboxAccess(ctx: {
     const crossScope = resource.ownerScopeId !== writableScopeId && resource.ownerScopeId !== scopeId;
     if (resource.actsAsCreator && (crossScope || !ownPrivateConversation(actor.id, scopeId, ctx.audienceScopeId)))
       throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
-    if (refusesActor(resource, actor)) throw new SandboxAccessError(INTERNAL_ONLY_REFUSAL);
+    if (refusesSender(resource, actsAsMember)) throw new SandboxAccessError(INTERNAL_ONLY_REFUSAL);
     if (!crossScope) return { resource, crossScope: false, egress: resolution.egress, commandPolicy: null };
     await deps.config!.refreshSecurity([resource.ownerScopeId]);
     const credentialScopeId = resource.ownerScopeId === personalScope(actor.id) ? resource.ownerScopeId : undefined;
@@ -655,7 +657,7 @@ export function createTurnSandboxAccess(ctx: {
       const refusal = await sandboxRefusal(record, canUse, botMayUse).catch(
         (error: unknown) => (swallow("sandbox inventory: access check", error), error),
       );
-      if (!refusal && !actsAsAnother(record, actor.id) && !refusesActor(record, actor)) usable.push(record);
+      if (!refusal && !actsAsAnother(record, actor.id) && !refusesSender(record, actsAsMember)) usable.push(record);
     }
     return usable;
   };

@@ -192,10 +192,10 @@ The flag belongs to a computer from the moment it is created and does not change
 
 A provider sets `profile.internalOnly` when its machines must take commands only from the organization's own members, for example machines that reach internal systems on a service identity. Core stores the flag on each sandbox record when the computer is created, and then:
 
-- Refuses it to a turn whose sender is not an internal member, whether the turn names it to run a command, read or write a file, or attach its files to a message. A turn from a member in the same conversation can still use it.
-- Never makes it a scope's default computer, a background job's computer, or a swarm's board or worker, so every command names it with `sandbox_id`. Do not make such a provider the deployment's default backend.
+- Refuses it to a turn whose sender is not a member acting as themselves, whether the turn names it to run a command, read or write a file, or attach its files to a message. A turn from a member in the same conversation can still use it.
+- Never makes it a scope's default computer, a background job's computer, or a swarm's board or worker, so every command names it with `sandbox_id`. A deployment's provider can never be `SANDBOX_BACKEND`, so it is never the default backend either.
 
-A member is a sender the identity service classifies `internal`: people in the organization's directory and external members an admin invited, while their invitation lasts. Everyone else is refused: guests and other workspaces' members in a channel shared with another organization, deactivated or offboarded people, and people whose invitation expired or was revoked.
+A member acting as themselves is a turn whose sender the identity service classifies `internal` and that is not bot work: people in the organization's directory and external members an admin invited, while their invitation lasts, including in turns their API tokens, crons and subagents run for them. The same rule decides a turn's `actAsActor`. Everyone else is refused: guests and other workspaces' members in a channel shared with another organization, deactivated or offboarded people, people whose invitation expired or was revoked, and bot work such as another bot's Slack message.
 
 As with `actsAsCreator`, the flag belongs to a computer from the moment it is created.
 
