@@ -356,3 +356,25 @@ test("process probes throw on non-zero exit, timeout, or malformed output instea
   assert.deepEqual((await live.readProcess(lh, processId)).status, { state: "running" });
   await live.signalProcess(lh, processId, "KILL");
 });
+
+test("readProcess preserves multi-byte UTF-8 across slice boundaries and flushes EOF", async () => {
+  const id = "00000000-0000-0000-0000-000000000002";
+  const handle: SandboxHandle = { id: "t", rootDir: "/workspace" };
+  let [buf, status] = [Buffer.from(`a${"é".repeat(40_000)}`, "utf8"), "exited:0"];
+  const proc = createExecProcessSessions({
+    run: async (_h, cmd) => {
+      const cur = Number(/cur=(\d+)/.exec(cmd)![1]);
+      const end = Math.min(cur + Number(/cur\+(\d+)/.exec(cmd)![1]), buf.length);
+      const head = `CURSOR=${end}\nSTATUS=${status}\n${end < buf.length ? "MORE=1\n" : ""}DATA=\n`;
+      const stdout = `${head}${buf.subarray(cur, end).toString("base64")}\n`;
+      return { stdout, stderr: "", code: 0, timedOut: false };
+    },
+  });
+  const a = await proc.readProcess(handle, id);
+  const b = await proc.readProcess(handle, id, { sinceCursor: a.cursor });
+  assert.deepEqual([a.chunks + b.chunks, b.cursor], [buf.toString("utf8"), buf.length]);
+  [buf, status] = [Buffer.from("x😀", "utf8").subarray(0, 3), "running"];
+  assert.deepEqual(await proc.readProcess(handle, id), { chunks: "x", cursor: 1, status: { state: "running" } });
+  [buf, status] = [Buffer.from([0x78, 0xc3]), "exited:0"];
+  assert.equal((await proc.readProcess(handle, id)).cursor, 2);
+});
