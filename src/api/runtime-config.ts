@@ -1,4 +1,4 @@
-import { errMessage, swallow } from "../util/errors.ts";
+import { errMessage, reportFailureAs, swallow } from "../util/errors.ts";
 import { GENERIC_FAILURE_CLAUSE } from "../../plugins/chassis/src/failure-copy.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { NonRetryableTurnError } from "../core/turn-error.ts";
@@ -193,7 +193,11 @@ export async function runtimeConfigBody(
   const billing = (id: string) =>
     modelBilling(!!managedKeys.modelIds?.has(companyModelId(id, managedKeys)), !!authorizeChoice);
   const catalog = Object.entries(modelCatalogFor(new Set(models)));
-  const payers = authorizeChoice ? undefined : await ctx.deps.modelRoutes?.companyPayers(catalog.map(([id]) => id));
+  const payers = authorizeChoice
+    ? undefined
+    : await ctx.deps.modelRoutes
+        ?.companyPayers(catalog.map(([id]) => id))
+        .catch(reportFailureAs("runtime config: model sources unavailable", undefined));
   const modelCatalog = Object.fromEntries(
     catalog.map(([id, meta]) => [id, { ...meta, ...(payers?.[id] ?? { billing: billing(id) }) }]),
   );

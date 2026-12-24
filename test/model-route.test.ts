@@ -399,6 +399,9 @@ test("the runtime listing says which account each model bills", async () => {
   const personal = await runtimeConfigBody({ deps }, orgScope(), async () => null);
   assert.equal(personal.modelCatalog["claude-sonnet-5"]?.billing, "personal_account");
   assert.equal(personal.modelCatalog["gpt-6-astra"]?.billing, "personal_account");
+  const modelRoutes = { companyPayers: () => Promise.reject(new Error("key unreadable")) };
+  const unnamed = await runtimeConfigBody({ deps: { ...deps, modelRoutes } }, orgScope());
+  assert.deepEqual(unnamed.modelCatalog, listed.modelCatalog);
 });
 
 test("the runtime listing bills an OpenAI model to company ChatGPT access even when a gateway also serves it", async () => {
