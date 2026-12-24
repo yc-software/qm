@@ -1433,7 +1433,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     focusComposerEnd();
   }
 
-  function fillSuggestedPrompt(prompt: string, agent: Agent): void {
+  function fillSuggestedPrompt(prompt: string, agent: Agent): boolean {
     if (
       agent !== ctx.chat.state.agent ||
       agent.state.isStreaming ||
@@ -1441,12 +1441,13 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       composerState.attachments.length ||
       composerState.processingFiles
     )
-      return;
+      return false;
     composerState.draft = prompt;
     composerState.error = "";
     persistDraft();
     ctx.chat.drawActiveChat(agent);
     focusComposerEnd();
+    return true;
   }
 
   let pendingComposerFocus = false;
@@ -1637,7 +1638,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
     if (e.key === "Tab" && !e.shiftKey && !composerState.draft && suggestedNext) {
       e.preventDefault();
-      return fillSuggestedPrompt(suggestedNext, agent);
+      fillSuggestedPrompt(suggestedNext, agent);
+      return;
     }
     if (e.key !== "Enter" || e.shiftKey) return;
     e.preventDefault();
@@ -1887,10 +1889,14 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   };
   window.addEventListener("qm:prepare-update", preventUnsafeUpdate);
 
-  async function sendPrompt(agent: Agent, flipSteer = false, fromKey = false): Promise<void> {
+  function sendPrompt(agent: Agent, flipSteer = false, fromKey = false): Promise<void> {
+    return trackSubmission(() => sendPromptNow(agent, flipSteer, fromKey));
+  }
+
+  async function trackSubmission(send: () => Promise<void>): Promise<void> {
     pendingSubmissions++;
     try {
-      await sendPromptNow(agent, flipSteer, fromKey);
+      await send();
     } finally {
       pendingSubmissions--;
       if (disposed && !pendingSubmissions) window.removeEventListener("qm:prepare-update", preventUnsafeUpdate);
@@ -2064,9 +2070,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       restoreBlockedSend(agent, sentFromThread, draft, attachments);
       restoreFailedAttachments(agent, draft, attachments);
     } catch (err) {
-      ctx.chat.state.pendingSend = null;
-      if (ctx.chat.state.threadRef && ctx.chat.state.sessionId === null) dropPendingSession(ctx.chat.state.threadRef);
-      renderList();
+      dropPendingSend();
       composerState.error = errMessage(err, "Could not send message.");
       ctx.chat.drawActiveChat(agent);
     }
@@ -2079,13 +2083,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     if (last?.role !== "assistant" || last.sendFailed !== "attachments" || agent !== ctx.chat.state.agent) return;
     const dropped = new Set(last.droppedAttachmentIds ?? []);
     const retryable = attachments.filter((a) => !dropped.has(a.id));
-    messages.pop();
-    const prompt = messages[messages.length - 1] as { role?: string } | undefined;
-    if (prompt?.role === "user" || prompt?.role === "user-with-attachments") messages.pop();
-    (agent.state as { errorMessage?: string }).errorMessage = undefined;
-    ctx.chat.state.pendingSend = null;
-    if (ctx.chat.state.threadRef && ctx.chat.state.sessionId === null) dropPendingSession(ctx.chat.state.threadRef);
-    renderList();
+    undoOptimisticSend(agent);
     restoreStagedOnFailure(
       text,
       retryable,
@@ -2111,19 +2109,28 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       if (sentFromThread && !ctx.chat.state.ephemeral) saveDraft(sentFromThread, text);
       return;
     }
-    messages.pop();
-    const prompt = messages[messages.length - 1] as { role?: string } | undefined;
-    if (prompt?.role === "user" || prompt?.role === "user-with-attachments") messages.pop();
-    (agent.state as { errorMessage?: string }).errorMessage = undefined;
-    ctx.chat.state.pendingSend = null;
-    if (ctx.chat.state.threadRef && ctx.chat.state.sessionId === null) dropPendingSession(ctx.chat.state.threadRef);
-    renderList();
+    undoOptimisticSend(agent);
     composerState.draft = draftAhead(text, composerState.draft);
     const { kept, note } = mergeStagedAttachments(attachments, composerState.attachments);
     composerState.attachments = kept;
     composerState.error = combineNote(last.errorMessage || PENDING_APPROVAL_REASON, note);
     persistDraft();
     ctx.chat.drawActiveChat(agent);
+  }
+
+  function undoOptimisticSend(agent: Agent): void {
+    const messages = agent.state.messages;
+    messages.pop();
+    const prompt = messages[messages.length - 1] as { role?: string } | undefined;
+    if (prompt?.role === "user" || prompt?.role === "user-with-attachments") messages.pop();
+    (agent.state as { errorMessage?: string }).errorMessage = undefined;
+    dropPendingSend();
+  }
+
+  function dropPendingSend(): void {
+    ctx.chat.state.pendingSend = null;
+    if (ctx.chat.state.threadRef && ctx.chat.state.sessionId === null) dropPendingSession(ctx.chat.state.threadRef);
+    renderList();
   }
 
   const LARGE_PASTE_CHARS = 2000;
@@ -2506,29 +2513,16 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     canFireAndForget,
     fillSuggestedPrompt,
     sendSuggestedPrompt: async (prompt: string, agent: Agent): Promise<void> => {
-      if (
-        agent !== ctx.chat.state.agent ||
-        agent.state.isStreaming ||
-        composerState.draft ||
-        composerState.attachments.length ||
-        composerState.processingFiles
-      )
-        return;
-      fillSuggestedPrompt(prompt, agent);
-      await sendPrompt(agent);
+      if (fillSuggestedPrompt(prompt, agent)) await sendPrompt(agent);
     },
     readyToSend: () => !options.prepareSubmit && readyToSend(),
     sendText: async (text: string, agent: Agent): Promise<void> => {
       if (agent !== ctx.chat.state.agent || agent.state.isStreaming || options.prepareSubmit || !readyToSend()) return;
-      pendingSubmissions++;
-      try {
+      await trackSubmission(() => {
         const sentFromThread = beginSend();
         ctx.chat.drawActiveChat(agent);
-        await deliver(agent, sentFromThread, text, text, []);
-      } finally {
-        pendingSubmissions--;
-        if (disposed && !pendingSubmissions) window.removeEventListener("qm:prepare-update", preventUnsafeUpdate);
-      }
+        return deliver(agent, sentFromThread, text, text, []);
+      });
     },
     resizeComposer,
     currentModelOption,
