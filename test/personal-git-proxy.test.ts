@@ -1398,6 +1398,16 @@ test("the merge read allowance includes the reply, history and every submission 
   assert.equal(writes.length, 1);
 });
 
+test("a conflicting author cannot hide an earlier hold", async () => {
+  const { sessions, sessionId } = await mergeSession();
+  const body = { speakerId: "U1" };
+  const [, reply] = await sessions.appendMany({ sessionId, turnId: randomUUID() }, [
+    { kind: "UserMessage", author: "U2", text: "Hold", body },
+    { kind: "UserMessage", text: "Land it", body },
+  ]);
+  assert.ok((await chatBefore(sessions, { sessionId, reply: reply! })).why?.includes("who gave"));
+});
+
 test("unreadable instructions in an earlier attachment hold even across a speaker change", async () => {
   const { built, sessionId } = await mergeSession();
   const writer = { sessionId, turnId: randomUUID() };

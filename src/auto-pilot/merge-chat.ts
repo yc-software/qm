@@ -51,10 +51,7 @@ export async function chatBefore(
   { budget = HISTORY_BUDGET_DEFAULT_TOKENS, deadline }: { budget?: number; deadline?: number } = {},
 ) {
   const speaker = typedBy(reply);
-  const otherSpeaker = (item: Item) =>
-    speaker &&
-    spoke(item) &&
-    (!samePerson(typedBy(item), speaker) || (item.author != null && !samePerson(item.author, speaker)));
+  const otherSpeaker = (item: Item) => speaker && spoke(item) && !samePerson(typedBy(item), speaker);
   const blocks: ReturnType<typeof visibleMessages>[] = [];
   const restrictions: string[] = [];
   let pastSpeaker = false;
@@ -80,6 +77,8 @@ export async function chatBefore(
     rows.left -= page.length;
     const first = page[0]?.seq;
     if (first !== undefined && first >= beforeSeq) return { why: "the conversation history is incomplete" } as const;
+    if (page.some((item) => spoke(item) && item.author != null && !samePerson(item.author, typedBy(item))))
+      return { why: "cannot verify who gave an earlier instruction" } as const;
     if (page.some((item) => spoke(item) && !otherSpeaker(item) && hasChatAttachments(item)))
       return { why: "cannot verify restrictions in an earlier attachment from this person" } as const;
     const boundary = pastSpeaker ? page.length : page.findLastIndex(otherSpeaker);
