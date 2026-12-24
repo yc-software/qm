@@ -1163,6 +1163,88 @@ test("excluding another choice can only confirm the sole current proposal", asyn
   }
 });
 
+test("a corroborated clock time does not select a second PR", async () => {
+  const timing = "at 8 pm";
+  const decision = { ...chooseSeven, timings: { "o/r#7": timing } };
+  const run = await mergeExchange(`Merge #7 ${timing}`, decision);
+  run.judge.limits = async () => ({
+    ...decision,
+    grants: { "o/r#7": { from: "2020-01-01T20:00:00Z", until: null, pin: null, timing } },
+  });
+  assert.equal((await run.merge(8)).status, 403);
+  assert.equal((await run.merge(7)).status, 200);
+  assert.equal(run.writes.length, 1);
+  await run.finish();
+});
+
+test("a shared or repeated clock time holds both PRs until due, including the PR numbered like the hour", async () => {
+  const timing = "at 8 pm";
+  const timings = { "o/r#7": timing, "o/r#8": timing };
+  for (const text of ["Land #7 at 8 pm, #8 at 8 pm", "Land both at 8 pm"]) {
+    const roles = text.includes("#") ? { "o/r#7": "selected", "o/r#8": "selected" } : {};
+    const decision = { ...chooseBoth, roles, timings };
+    const run = await mergeExchange(text, decision);
+    let checked = false;
+    run.judge.limits = async () => {
+      checked = true;
+      const grant = { from: "2099-01-01T20:00:00Z", until: null, pin: null, timing };
+      return { ...chooseBoth, grants: { "o/r#7": grant, "o/r#8": grant } };
+    };
+    for (const n of [7, 8]) assert.equal((await run.merge(n)).status, 403);
+    assert.ok(checked);
+    assert.deepEqual(run.writes, []);
+    await run.finish();
+  }
+});
+
+test("an implicit clock time preserves the sole proposal's restriction but cannot choose among reports", () => {
+  const requested = new Set(chooseEight.requests);
+  const evidence = { roles: {}, timings: { "o/r#8": "at 8 pm" }, immediate: {}, pins: {}, group: false };
+  const reports = new Map([[2, chooseEight.requests]]);
+  const solve = () => indexChoices("Land it at 8 pm", reports, 2).resolve(requested, evidence);
+  const sole = solve();
+  assert.ok(typeof sole !== "string" && sole.restrictions["o/r#8"]?.timing);
+  reports.set(1, chooseSeven.requests);
+  assert.equal(solve(), "unbound-timing");
+});
+
+test("a timing quote cannot replace the only numbered choice", () => {
+  const choices = indexChoices("Merge 7", new Map([[1, chooseBoth.requests]]), 1);
+  const evidence = { roles: {}, timings: { "o/r#8": "Merge 7" }, immediate: {}, pins: {}, group: false };
+  assert.equal(typeof choices.resolve(new Set(chooseEight.requests), evidence), "string");
+});
+
+test("an explicit immediate direction requires the same evidence from both readers", async () => {
+  const choice = { ...chooseSeven, roles: { "o/r#7": "selected" } };
+  const now = { ...choice, immediate: { "o/r#7": "now" } };
+  for (const selection of [choice, now]) {
+    const run = await mergeExchange("Please merge https://github.com/o/r/pull/7 now.", now);
+    run.judge.selection = async () => selection;
+    assert.equal((await run.merge(7)).status, selection === now ? 200 : 403);
+    assert.equal((await run.merge(8)).status, 403);
+    await run.finish();
+  }
+});
+
+for (const malformed of [true, false]) {
+  test(`decision diagnostics identify the ${malformed ? "rejecting rule" : "provider cause"} without exposing private text`, async (t) => {
+    const run = await mergeExchange("Land #7", chooseSeven);
+    run.judge.selection = async () => {
+      if (malformed) return { ...chooseSeven, roles: { "o/r#7": "private sample" } };
+      throw new Error("private sample", { cause: new TypeError("private provider detail") });
+    };
+    const warnings = t.mock.method(console, "warn", () => {});
+    const result = await run.merge(7);
+    const log = JSON.stringify(warnings.mock.calls.map((call) => call.arguments));
+    warnings.mock.restore();
+    assert.equal(result.status, 403);
+    assert.doesNotMatch(JSON.stringify(result.body), /invalid roles|TypeError|private/);
+    assert.doesNotMatch(log, /private sample|private provider detail/);
+    assert.match(log, malformed ? /invalid roles/ : /TypeError/);
+    await run.finish();
+  });
+}
+
 test("a duration is not a PR number", async () => {
   const run = await mergeExchange("Merge the first one within 8 days", chooseSeven);
   run.judge.limits = async () => ({
@@ -1865,6 +1947,26 @@ test("unreadable instructions in an earlier attachment hold even across a speake
     });
     assert.ok((await chatBefore(built.sessions, { sessionId, reply })).why?.includes("attachment"));
   }
+});
+
+test("a hidden reply closes a published post without suppressing the next visible reply", async () => {
+  const { sessions, sessionId } = await mergeSession();
+  const writer = { sessionId, turnId: randomUUID() };
+  await sessions.appendMany(writer, [
+    { kind: "ToolCall", callId: "p", body: { action: "post", text: "Published" } },
+    { kind: "ToolResult", callId: "p", body: { ok: true } },
+    { kind: "AgentMessage", text: "Private", body: { hidden: true } },
+    { kind: "AgentMessage", text: "Visible" },
+    { kind: "ToolCall", callId: "h", body: { action: "post", text: "Hidden delivery" } },
+    { kind: "ToolResult", callId: "h", body: { hidden: true, ok: true } },
+  ]);
+  const reply = await sessions.append(writer, { kind: "UserMessage", text: "yes", body: { speakerId: "U1" } });
+  const chat = await chatBefore(sessions, { sessionId, reply });
+  assert.equal(chat.why, undefined);
+  assert.deepEqual(
+    chat.posts.map((m) => m.text),
+    ["Published", "Visible"],
+  );
 });
 
 test("paging across hidden boundaries preserves the next reply after a successful post", async () => {

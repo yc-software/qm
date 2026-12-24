@@ -111,14 +111,15 @@ function projectMessages(
   };
   for (const item of items) {
     const body = item.body;
-    if (isUserItem(item)) {
+    const hidden = isHidden(item);
+    if (isUserItem(item) || (hidden && isAgentReply(item))) {
       firstBoundary ??= item;
       posted = false;
       posts.clear();
-      if (isHidden(item) || isOverheard(item)) continue;
+      if (hidden || isOverheard(item)) continue;
       const text = typeof body.display === "string" && body.display.trim() ? body.display : (item.text ?? "");
       emit("user", text, attachmentIds(body.attachments), item, item.kind === "UserMessage" ? item.turnId : null);
-    } else if (isHidden(item)) continue;
+    } else if (hidden) continue;
     else if (item.kind === "ToolCall" && body.action === "post") {
       if (item.callId) posts.set(item.callId, item);
     } else if (item.kind === "ToolResult") {

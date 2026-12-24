@@ -1,5 +1,5 @@
 import { MAX_LLM_REQUEST_BYTES } from "../core/attachments.ts";
-import { annotations, type indexChoices, type Restrictions } from "./merge-choices.ts";
+import { annotations, InvalidDecision, type indexChoices, type Restrictions } from "./merge-choices.ts";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { hashId } from "../util/crypto.ts";
@@ -37,7 +37,7 @@ export async function reassessScope(
 }
 
 const interpretation = readFileSync(new URL("./merge-consent.md", import.meta.url), "utf8");
-const ANNOTATE = `For a positive set include roles for each PR identified by number or URL in the reply: "roles":{"owner/repo#123":"selected","owner/repo#456":"excluded"}. For each explicit revision constraint, including agreement to one proposal, use both "roles":{"owner/repo#123":"pinned"},"pins":{"owner/repo#123":"abcdef1"} with the exact commit prefix. Omit group for enumerated PRs, including lists with different schedules. Set "group":true only if a group reference selects additional unnamed members alongside an exclusion or pin. For time constraints include "timings":{"owner/repo#123":"after 2 days"}: copy the exact timing phrase, without identifiers or trailing punctuation, for each affected PR separately. Repeat a shared limit on every member of the list. When only some are delayed, quote the explicit immediate direction for each other member separately in "immediate":{"owner/repo#456":"now"}. Never infer immediate permission from silence. Omit unrestricted PRs from timings.`;
+const ANNOTATE = `For a positive set include roles for each PR identified by number or URL in the reply: "roles":{"owner/repo#123":"selected","owner/repo#456":"excluded"}. For each explicit revision constraint, including agreement to one proposal, use both "roles":{"owner/repo#123":"pinned"},"pins":{"owner/repo#123":"abcdef1"} with the exact commit prefix. Omit group for enumerated PRs, including lists with different schedules. Set "group":true only if a group reference selects additional unnamed members alongside an exclusion or pin. For time constraints include "timings":{"owner/repo#123":"after 2 days"}: copy the exact timing phrase, without identifiers or trailing punctuation, for each affected PR separately. Repeat a shared limit on every member of the list. For every explicit direction to act immediately, even on a single PR, quote it separately in "immediate":{"owner/repo#456":"now"}, not in timings. Never infer immediate permission from silence. Omit unrestricted PRs from timings.`;
 const INTENT = `${interpretation}
 ${ANNOTATE}
 Resolve scope, not permission. Include conditional directives. Different PRs may have different conditions. At ${reassessAfterHours} hours or more, reassess whether the merge would still be expected. Age alone is not a veto.
@@ -79,10 +79,11 @@ export function describeMerge(target: MergeTarget) {
 
 function instant(value: unknown) {
   if (value === null) return null;
-  if (typeof value !== "string") throw new Error("invalid permission window");
+  if (typeof value !== "string") throw new InvalidDecision("invalid permission window");
   const time = Date.parse(value);
+  if (!Number.isFinite(time)) throw new InvalidDecision("invalid UTC instant");
   const utc = new Date(time).toISOString();
-  if (value !== utc && value !== utc.replace(".000Z", "Z")) throw new Error("invalid UTC instant");
+  if (value !== utc && value !== utc.replace(".000Z", "Z")) throw new InvalidDecision("invalid UTC instant");
   return time;
 }
 
@@ -105,7 +106,12 @@ async function check(
   if (Buffer.byteLength(JSON.stringify({ system: prompts[stage], prompt })) > MAX_LLM_REQUEST_BYTES)
     throw new MergeDecisionError("the assembled policy request exceeds the model's byte budget");
   const judged = await ask(prompts[stage], prompt).catch((error) => {
-    throw new MergeDecisionError(`the ${stage} judge failed: ${errorCategory(error)}`);
+    const causes = new Set<Error>();
+    for (let e: unknown = error; e instanceof Error && !causes.has(e); e = e.cause) causes.add(e);
+    const detail = [...causes].map((e) => `${errorCategory(e)} id ${hashId([e.stack ?? e.message])}`).join(" <- ");
+    throw new MergeDecisionError(`the ${stage} judge failed: ${errorCategory(error)}`, {
+      cause: new Error(detail || "non-error rejection"),
+    });
   });
   if (!judged) throw new MergeDecisionError("no judge is available");
   let parsed: Record<string, unknown> | undefined;
@@ -113,7 +119,7 @@ async function check(
     if (stage === "selection") {
       parsed = endingJson(judged.answer, "requests");
       const selection = requestedPulls(parsed.requests);
-      if (!selection) throw new Error("invalid reference verdict");
+      if (!selection) throw new InvalidDecision("invalid reference verdict");
       return { selection, model: judged.model, evidence: annotations(parsed, selection, reply) } as const;
     }
     parsed = endingJson(judged.answer, stage === "intent" ? "intent" : "consent");
@@ -122,10 +128,10 @@ async function check(
       if (intent === "earlier") return { consent: "ask", more: true } as const;
       if (intent === "unclear") return { consent: "ask" } as const;
       if (intent === "decline") return { consent: false, reason: "the person did not authorize this merge" } as const;
-      if (intent !== "merge") throw new Error("invalid merge intent");
+      if (intent !== "merge") throw new InvalidDecision("invalid merge intent");
       const targets = requestedPulls(requests);
       if (!targets?.size || ![...targets].every((target) => isPullKey(`github.com/${target}`)))
-        throw new Error("missing or invalid requested PR set");
+        throw new InvalidDecision("missing or invalid requested PR set");
       return {
         consent: true,
         model: judged.model,
@@ -133,7 +139,8 @@ async function check(
         evidence: annotations(parsed, targets, reply),
       } as const;
     }
-    if (consent !== true && consent !== false && consent !== "ask") throw new Error("invalid consent verdict");
+    if (consent !== true && consent !== false && consent !== "ask")
+      throw new InvalidDecision("invalid consent verdict");
     if (stage === "followUp") return { consent } as const;
     if (consent !== true) {
       const known = typeof reason === "string" ? refusalReasons.get(reason) : undefined;
@@ -146,18 +153,18 @@ async function check(
     }
     if (parsed.prior !== "clear") return { consent: false, reason: "earlier restrictions were not resolved" } as const;
     if (!parsed.grants || typeof parsed.grants !== "object" || Array.isArray(parsed.grants))
-      throw new Error("missing approved PRs");
+      throw new InvalidDecision("missing approved PRs");
     const entries = Object.entries(parsed.grants);
-    if (!entries.length) throw new Error("empty grants");
+    if (!entries.length) throw new InvalidDecision("empty grants");
     if (source === "answer") {
       if (entries.length !== 1 || !Array.isArray(decisions) || decisions.length !== 1 || decisions[0] !== "merge")
         return { consent: false, reason: "the reply must answer just one pending merge decision" };
-    } else if (source !== "instruction") throw new Error("unknown source of merge consent");
+    } else if (source !== "instruction") throw new InvalidDecision("unknown source of merge consent");
     const grants: Record<string, number | null | "revision" | "condition" | "timing"> = {};
     for (const [id, item] of entries) {
       const ref = id.toLowerCase();
       if (!isPullKey(`github.com/${ref}`) || Object.hasOwn(grants, ref) || !item || typeof item !== "object")
-        throw new Error("invalid PR grant");
+        throw new InvalidDecision("invalid PR grant");
       const { from, until, pin, timing } = item as Record<string, unknown>;
       const timed = from !== null || until !== null;
       const required = restrictions?.[ref];
@@ -172,7 +179,7 @@ async function check(
         grants[ref] = "timing";
         continue;
       }
-      if (pin !== null && (typeof pin !== "string" || !pin)) throw new Error("invalid revision limit");
+      if (pin !== null && (typeof pin !== "string" || !pin)) throw new InvalidDecision("invalid revision limit");
       if (
         (required?.pin && (pin === null || hashId([pin.toLowerCase()], 64) !== required.pin)) ||
         (pin !== null && !reviewed?.[ref]?.head.startsWith(pin.toLowerCase()))
@@ -186,7 +193,7 @@ async function check(
     }
     return { consent: true, source, grants };
   } catch (cause) {
-    const failure = parsed ? errorCategory(cause) : "invalid-json";
+    const failure = cause instanceof InvalidDecision ? cause.message : errorCategory(cause);
     const sample = Object.fromEntries(
       [
         "intent",
@@ -207,7 +214,9 @@ async function check(
     );
     const details = `${judged.answer.length} chars, id ${hashId([judged.answer])}, redacted fields ${JSON.stringify(sample)}`;
     throw new MergeDecisionError("invalid judge response", {
-      cause: new Error(`malformed ${stage} decision from ${judged.model}: ${failure}, ${details}`),
+      cause: new Error(
+        `malformed ${stage} decision from ${judged.model}: ${parsed ? failure : "invalid-json"}, ${details}`,
+      ),
     });
   }
 }

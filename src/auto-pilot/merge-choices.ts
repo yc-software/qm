@@ -38,12 +38,14 @@ function numericChoice(text: string) {
   return { mentions, durations, pins };
 }
 
+export class InvalidDecision extends Error {}
+
 export function annotations(parsed: Record<string, unknown>, selected: ReadonlySet<string>, reply: string) {
   const read = (field: string, valid: (ref: string, value: string) => boolean) => {
     const result: Record<string, string> = {};
     const values = parsed[field];
     if (values === undefined) return result;
-    if (!values || typeof values !== "object" || Array.isArray(values)) throw new Error(`invalid ${field}`);
+    if (!values || typeof values !== "object" || Array.isArray(values)) throw new InvalidDecision(`invalid ${field}`);
     for (const [id, value] of Object.entries(values)) {
       const ref = id.toLowerCase();
       if (
@@ -52,7 +54,7 @@ export function annotations(parsed: Record<string, unknown>, selected: ReadonlyS
         typeof value !== "string" ||
         !valid(ref, value)
       )
-        throw new Error(`invalid ${field}`);
+        throw new InvalidDecision(`invalid ${field}`);
       result[ref] = value;
     }
     return result;
@@ -64,7 +66,7 @@ export function annotations(parsed: Record<string, unknown>, selected: ReadonlyS
   const timings = read("timings", literal);
   const immediate = read("immediate", (ref, quote) => !timings[ref] && literal(ref, quote));
   const pins = read("pins", (ref, quote) => roles[ref] === "pinned" && literal(ref, quote));
-  if (parsed.group !== undefined && typeof parsed.group !== "boolean") throw new Error("invalid group");
+  if (parsed.group !== undefined && typeof parsed.group !== "boolean") throw new InvalidDecision("invalid group");
   return { roles, timings, immediate, pins, group: parsed.group === true };
 }
 
@@ -103,26 +105,18 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
   }
   const text = reply.toLowerCase();
   const { mentions, durations, pins } = numericChoice(text);
-  const positions: { ref: string; start: number; end: number }[] = [];
-  const expected = new Set<string>();
-  const unknown: typeof mentions = [];
-  let ambiguous = false,
-    compare = false;
-  for (const mention of mentions) {
-    const { token, bare } = mention;
+  let compare = false;
+  const candidates = mentions.map(({ token, bare, start }) => {
     const matches = aliases.get(token) ?? new Set(isPullKey(`github.com/${token}`) ? [token] : []);
-    if (bare && !matches.size) unknown.push(mention);
-    else if (matches.size !== 1) ambiguous = true;
     for (const ref of matches) {
-      positions.push({ ref, start: mention.start, end: mention.start + token.length });
-      expected.add(ref);
       if (bare) compare ||= !offered.has(ref) || matches.size > 1;
       else {
         named.add(ref);
         offered.add(ref);
       }
     }
-  }
+    return { bare, start, end: start + token.length, matches };
+  });
   return {
     offered,
     named,
@@ -132,7 +126,6 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
       requested: ReadonlySet<string>,
       { roles, timings, immediate, pins: revisions, group }: ReturnType<typeof annotations>,
     ) {
-      if (ambiguous) return "ambiguous-identifier";
       const boundaries = new Set(Array.from(words.segment(text), ({ index }) => index)).add(text.length);
       const span = (value: string, start = 0, end = text.length) => {
         const quote = value.toLowerCase();
@@ -143,15 +136,33 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
           right = left + quote.length;
         if (boundaries.has(left) && boundaries.has(right)) return { left, right };
       };
+      const quotes = Object.values(timings).map((q) => q.toLowerCase());
+      const numbers: typeof candidates = [];
+      const positions = candidates.filter((candidate) => {
+        const { bare, start, end, matches } = candidate;
+        if (!bare) return true;
+        const scheduled = quotes.some((quote) => {
+          const left = text.lastIndexOf(quote, start);
+          return (
+            left >= 0 && left + quote.length >= end && quote.trim().length > end - start && quote.trim() !== text.trim()
+          );
+        });
+        if (matches.size && !scheduled) return true;
+        numbers.push(candidate);
+        return false;
+      });
+      if (positions.some(({ matches }) => matches.size !== 1)) return "ambiguous-identifier";
+      const expected = new Set(positions.flatMap(({ matches }) => [...matches]));
+      if (!expected.size && numbers.some(({ matches }) => matches.size) && !isDeepStrictEqual(requested, alternatives))
+        return "unbound-timing";
       const bound = (ref: string, value: string) => {
         for (const [i, position] of positions.entries()) {
-          if (position.ref !== ref) continue;
+          if (!position.matches.has(ref)) continue;
           const match = span(value, position.end, positions[i + 1]?.start);
           if (match) return match;
         }
         return;
       };
-      const quotes = Object.values(timings).map((q) => q.toLowerCase());
       const shared =
         quotes.length === requested.size &&
         new Set(quotes).size === 1 &&
@@ -166,11 +177,7 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
           if (timings[ref]) windows.push(match);
         }
       }
-      if (
-        unknown.some(
-          ({ start, token }) => !windows.some(({ left, right }) => left <= start && start + token.length <= right),
-        )
-      )
+      if (numbers.some(({ start, end }) => !windows.some(({ left, right }) => left <= start && end <= right)))
         return "unaccounted-number";
       if (requested.size > 1 && durations.some((d) => !quotes.some((q) => q.includes(d)))) return "missing-duration";
       if (Object.keys(roles).some((ref) => !expected.has(ref) && !requested.has(ref))) return "unknown-role";
