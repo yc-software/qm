@@ -128,6 +128,7 @@ export async function projectEvidence(
     fingerprint,
     focus,
     questionRunId,
+    latestOpening: opening,
     posts: dialogue.filter((m) => m.role === "assistant"),
   };
 }

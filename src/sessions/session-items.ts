@@ -67,7 +67,7 @@ const ITEM_FIELDS = `i.session_id, i.seq, ${ITEM_COLUMNS.map(([column, key]) => 
 const CHAT_FIELDS = `${ITEM_FIELDS}, CASE WHEN i.kind = 'ToolCall' THEN (
   SELECT jsonb_build_object('session_id', r.session_id, 'seq', r.seq, 'kind', r.kind, 'turnId', r.turn_id,
     'created_at', ${msOf("r.created_at")}, 'callId', r.call_id, 'isError', r.is_error,
-    'body', jsonb_build_object('ok', r.body->'ok', 'files', r.body->'files'))
+    'body', jsonb_build_object('ok', r.body->'ok', 'files', r.body->'files', 'hidden', r.body->'hidden'))
   FROM items r WHERE r.tenant_id = i.tenant_id AND r.session_id = i.session_id AND r.kind = 'ToolResult'
     AND md5(r.call_id) = md5(i.call_id) AND r.call_id = i.call_id
   ) END AS post_receipt`;
@@ -169,9 +169,9 @@ export function createSessionItems(deps: {
     } else if (opts?.messagesOnly === "instructions") sql += ` AND i.kind IN ${USER_KINDS} AND i.hidden IS NOT TRUE`;
     else if (opts?.messagesOnly === "chat")
       sql += ` AND (i.kind IN ${USER_KINDS} OR i.kind='AgentMessage' OR (i.kind='ToolCall' AND i.body->>'action'='post') OR (${clearMarker("i")}))
-        AND NOT (i.hidden IS TRUE AND EXISTS (
+        AND NOT (i.kind = 'UserMessage' AND i.hidden IS TRUE AND EXISTS (
           SELECT 1 FROM items h WHERE h.tenant_id = i.tenant_id AND h.session_id = i.session_id
-            AND h.seq = i.seq - 1 AND h.hidden IS TRUE))`;
+            AND h.seq = i.seq - 1 AND h.kind = i.kind AND h.hidden IS TRUE))`;
     else if (opts?.messagesOnly)
       sql += " AND i.kind IN ('UserMessage', 'SteeringMessage', 'AgentMessage') AND i.variant IS NULL";
     if (opts?.transcript) sql += ` AND ${transcriptItemPredicate("i")}`;

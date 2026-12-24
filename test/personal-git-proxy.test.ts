@@ -938,9 +938,9 @@ test("numeric repository components belong to one qualified PR identity", () => 
     const expected = new Set([`${repo}#7`]);
     const choices = indexChoices(`Land https://github.com/${repo}/pull/7`, new Map([[1, expected]]), 1);
     assert.deepEqual(choices.named, expected);
-    const evidence = { roles: {}, timings: {}, group: false };
-    assert.ok(choices.resolve(expected, evidence));
-    assert.equal(choices.resolve(new Set(["o/r#7"]), evidence), undefined);
+    const evidence = { roles: {}, timings: {}, immediate: {}, pins: {}, group: false };
+    assert.equal(typeof choices.resolve(expected, evidence), "object");
+    assert.equal(choices.resolve(new Set(["o/r#7"]), evidence), "target-set");
   }
 });
 
@@ -985,6 +985,21 @@ test("corroborated exclusions and polite lists preserve the exact selected set",
   }
 });
 
+test("a group exception covers the full report and each revision belongs to its own PR", () => {
+  const reports = new Map([[1, new Set(["o/r#7", "o/r#8", "o/r#9"])]]);
+  const selected = new Set(["o/r#7", "o/r#8"]);
+  const group = indexChoices("Land all except 9", reports, 1);
+  const evidence = { group: true, roles: { "o/r#9": "excluded" }, timings: {}, immediate: {}, pins: {} };
+  assert.equal(typeof group.resolve(selected, evidence), "object");
+  assert.equal(group.resolve(new Set(["o/r#7"]), evidence), "group-set");
+  const pinned = indexChoices("Land 7 at abcdef1, 8 at ccccccc", reports, 1);
+  const roles = { "o/r#7": "pinned", "o/r#8": "pinned" };
+  const check = (a: string, b: string) =>
+    pinned.resolve(selected, { ...evidence, group: false, roles, pins: { "o/r#7": a, "o/r#8": b } });
+  assert.equal(typeof check("abcdef1", "ccccccc"), "object");
+  assert.equal(check("ccccccc", "abcdef1"), "pin-binding");
+});
+
 test("a quoted restriction cannot disappear between scope, selection and policy", async () => {
   const timed = { ...chooseSeven, timings: { "o/r#7": "tomorrow" } };
   for (const selection of [chooseSeven, timed, { ...timed, roles: { "o/r#7": "excluded" } }]) {
@@ -1019,6 +1034,20 @@ test("a timing attributed to the wrong numbered PR stops before policy even if t
   }
 });
 
+test("partial timing evidence cannot release either member of a list", async () => {
+  for (const text of ["Land 7 and 8 after 2 days", "Land 7 now, 8 after 2 days"]) {
+    const partial = {
+      ...chooseBoth,
+      roles: { "o/r#7": "selected", "o/r#8": "selected" },
+      timings: { "o/r#8": "after 2 days" },
+    };
+    const run = await mergeExchange(text, partial);
+    for (const n of [7, 8]) assert.equal((await run.merge(n)).status, 403);
+    assert.deepEqual(run.writes, []);
+    await run.finish();
+  }
+});
+
 test("a relative delay belongs to its named PR; a shared delay applies to both", async () => {
   for (const [shared, attributed] of [
     [false, 8],
@@ -1027,7 +1056,8 @@ test("a relative delay belongs to its named PR; a shared delay applies to both",
   ] as const) {
     const timing = "after 2 days";
     const timings = shared ? { "o/r#7": timing, "o/r#8": timing } : { [`o/r#${attributed}`]: timing };
-    const decision = { ...chooseBoth, roles: { "o/r#7": "selected", "o/r#8": "selected" }, timings };
+    const immediate = shared ? {} : { [attributed === 7 ? "o/r#8" : "o/r#7"]: "now" };
+    const decision = { ...chooseBoth, roles: { "o/r#7": "selected", "o/r#8": "selected" }, timings, immediate };
     const run = await mergeExchange(shared ? "Land 7 and 8 after 2 days" : "Land 7 now, 8 after 2 days", decision);
     run.judge.limits = async () => ({
       ...chooseBoth,
@@ -1105,6 +1135,17 @@ test("a plural reference must identify the same set, not just the same count", a
   await run.finish();
 });
 
+test("preparing a first question does not reload unrelated old reports", async () => {
+  const thread = randomUUID();
+  const { turn, sha } = await consentFixture(async () => chooseSeven, 256);
+  await (await turn(thread, "Old status")).post("Older details. ".repeat(500));
+  await (await turn(thread, "Latest status")).post("Ready for review");
+  const reply = await turn(thread, "Merge o/r#7");
+  const prepared = await reply.call({ method: "GET", url: mergeUrl(7), mergeQuestionFor: sha });
+  assert.equal((prepared.body as { error: string }).error, "merge_consent_required");
+  await reply.finish();
+});
+
 test("an initial question cannot select a PR outside an explicit request", async () => {
   const { turn, sha } = await consentFixture(async () => chooseSeven);
   const reply = await turn(randomUUID(), "Merge o/r#7");
@@ -1150,7 +1191,7 @@ test("a fragment of ordinary prose cannot serve as a group revision restriction"
 
 test("revision pins are compared with the verified head, never the base or a different PR", async () => {
   for (const pin of ["ccccccc", "aaaaaaa"]) {
-    const decision = { ...chooseBoth, group: true, roles: { "o/r#7": "pinned" } };
+    const decision = { ...chooseBoth, group: true, roles: { "o/r#7": "pinned" }, pins: { "o/r#7": pin } };
     const run = await mergeExchange(`Land both but 7 only at ${pin}`, decision);
     run.judge.limits = async () => ({
       ...chooseBoth,
@@ -1201,6 +1242,7 @@ test("a future condition cannot become a deferred grant or delay a named sibling
     grants,
     roles: { "o/r#7": "selected", "o/r#8": "selected" },
     timings: { "o/r#8": grants["o/r#8"].timing },
+    immediate: { "o/r#7": "now" },
   }));
   const thread = randomUUID(),
     report = await turn(thread, "Check the changes");
@@ -1775,7 +1817,9 @@ test("paging across hidden boundaries preserves the next reply after a successfu
   await sessions.appendMany({ sessionId, turnId: randomUUID() }, [
     { kind: "ToolCall", callId: "p", body: { action: "post", text: "The original status" } },
     { kind: "ToolResult", callId: "p", body: { ok: true } },
-    ...Array.from({ length: 100 }, () => ({ kind: "UserMessage" as const, text: "Worker", hidden: true, body: {} })),
+    ...hiddenMessages(100),
+    { kind: "AgentMessage", text: "Internal note", body: { hidden: true } },
+    { kind: "SteeringMessage", text: "Internal steer", body: { hidden: true } },
     { kind: "AgentMessage", text: "Still waiting for sign-off", body: {} },
   ]);
   const reply = await sessions.append(
@@ -1857,6 +1901,28 @@ test("repeated historical questions fit without dropping or reordering restricti
   assert.deepEqual(restored, messages.slice(0, -2));
   assert.ok(compact.length < policy.length);
   await assert.rejects(chat.focus(0), /history budget/);
+});
+
+test("long histories retain the earliest hold across repeated and distinct reports", async () => {
+  for (const distinct of [false, true]) {
+    const { sessions, sessionId } = await mergeSession();
+    const writer = { sessionId, turnId: randomUUID() };
+    const body = { speakerId: "U1" };
+    await sessions.append(writer, { kind: "UserMessage", text: "Do not merge", body });
+    for (const n of [100, 600, 1800]) {
+      await sessions.appendMany(
+        writer,
+        Array.from({ length: n }, (_, i) => [
+          { kind: "UserMessage" as const, text: "Status", body },
+          { kind: "AgentMessage" as const, text: `https://github.com/o/r/pull/${distinct ? i + 1 : 7}`, body: {} },
+        ]).flat(),
+      );
+      const reply = await sessions.append(writer, { kind: "UserMessage", text: "Merge 7", body });
+      const chat = await chatBefore(sessions, { sessionId, reply });
+      assert.equal(chat.why, undefined);
+      assert.match(await chat.focus(chat.latestOpening, new Set()), /Do not merge/);
+    }
+  }
 });
 
 test("a long assistant exchange stops reading when delivered messages exceed the budget", async () => {

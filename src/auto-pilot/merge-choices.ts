@@ -60,9 +60,12 @@ export function annotations(parsed: Record<string, unknown>, selected: ReadonlyS
   const roles = read("roles", (ref, role) =>
     selected.has(ref) ? role === "selected" || role === "pinned" : role === "excluded",
   );
-  const timings = read("timings", (ref, quote) => selected.has(ref) && !!quote.trim() && reply.includes(quote));
+  const literal = (ref: string, quote: string) => selected.has(ref) && !!quote.trim() && reply.includes(quote);
+  const timings = read("timings", literal);
+  const immediate = read("immediate", (ref, quote) => !timings[ref] && literal(ref, quote));
+  const pins = read("pins", (ref, quote) => roles[ref] === "pinned" && literal(ref, quote));
   if (parsed.group !== undefined && typeof parsed.group !== "boolean") throw new Error("invalid group");
-  return { roles, timings, group: parsed.group === true };
+  return { roles, timings, immediate, pins, group: parsed.group === true };
 }
 
 export type Restrictions = Record<string, { timing: string | null; pin: string | null }>;
@@ -100,7 +103,7 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Readonl
   }
   const text = reply.toLowerCase();
   const { mentions, durations, pins } = numericChoice(text);
-  const positions: { ref: string; end: number }[] = [];
+  const positions: { ref: string; start: number; end: number }[] = [];
   const expected = new Set<string>();
   const unknown: typeof mentions = [];
   let ambiguous = false,
@@ -111,7 +114,7 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Readonl
     if (bare && !matches.size) unknown.push(mention);
     else if (matches.size !== 1) ambiguous = true;
     for (const ref of matches) {
-      positions.push({ ref, end: mention.start + token.length });
+      positions.push({ ref, start: mention.start, end: mention.start + token.length });
       expected.add(ref);
       if (bare) compare ||= !offered.has(ref) || matches.size > 1;
       else {
@@ -125,21 +128,37 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Readonl
     named,
     durations,
     compare,
-    resolve(requested: ReadonlySet<string>, { roles, timings, group }: ReturnType<typeof annotations>) {
-      const quotes = Object.values(timings).map((q) => q.toLowerCase());
-      for (const quote of new Set(quotes)) {
-        if (
-          quotes.length === requested.size &&
-          [...expected].every((ref) => requested.has(ref)) &&
-          quotes.every((q) => q === quote)
-        )
-          continue;
+    resolve(
+      requested: ReadonlySet<string>,
+      { roles, timings, immediate, pins: revisions, group }: ReturnType<typeof annotations>,
+    ) {
+      if (ambiguous) return "ambiguous-identifier";
+      const bound = (ref: string, value: string) => {
+        const quote = value.toLowerCase();
         const at = text.indexOf(quote);
-        const preceding = positions.findLast(({ end }) => end <= at);
-        if (at !== text.lastIndexOf(quote) || !preceding || timings[preceding.ref]?.toLowerCase() !== quote) return;
+        return (
+          at >= 0 &&
+          at === text.lastIndexOf(quote) &&
+          positions.some(
+            (position, i) =>
+              position.ref === ref &&
+              position.end <= at &&
+              at + quote.length <= (positions[i + 1]?.start ?? text.length),
+          )
+        );
+      };
+      const quotes = Object.values(timings).map((q) => q.toLowerCase());
+      const shared =
+        quotes.length === requested.size &&
+        new Set(quotes).size === 1 &&
+        [...expected].every((ref) => requested.has(ref));
+      if (quotes.length && !shared) {
+        for (const ref of requested) {
+          const quote = timings[ref] ?? immediate[ref];
+          if (!quote || !bound(ref, quote)) return "timing-binding";
+        }
       }
       if (
-        ambiguous ||
         unknown.some(
           ({ start, token }) =>
             !quotes.some((q) => {
@@ -148,39 +167,36 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Readonl
             }),
         )
       )
-        return;
-      if (requested.size > 1 && durations.some((d) => !quotes.some((q) => q.includes(d)))) return;
-      if (Object.keys(roles).some((ref) => !expected.has(ref) && !requested.has(ref))) return;
-      if (expected.size > 1 && [...expected].some((ref) => !roles[ref])) return;
+        return "unaccounted-number";
+      if (requested.size > 1 && durations.some((d) => !quotes.some((q) => q.includes(d)))) return "missing-duration";
+      if (Object.keys(roles).some((ref) => !expected.has(ref) && !requested.has(ref))) return "unknown-role";
+      if (expected.size > 1 && [...expected].some((ref) => !roles[ref])) return "missing-role";
       const positive = new Set([...expected].filter((ref) => roles[ref] !== "excluded"));
       const exclusion = expected.size > 0 && !positive.size;
       const pinned = Object.keys(roles).filter((ref) => roles[ref] === "pinned");
-      if (pins.size !== pinned.length || pins.size > 1 || pinned.some((ref) => expected.size && !expected.has(ref)))
-        return;
-      if (exclusion && !group) {
-        if (expected.size !== 1 || requested.size !== 1) return;
-      } else if (expected.size && !isDeepStrictEqual(positive, requested)) {
-        if (
-          (!exclusion && !pinned.length) ||
-          !group ||
-          ![...expected].every((ref) => alternatives.has(ref)) ||
-          alternatives.size !== 2 ||
-          expected.size !== 1 ||
-          !isDeepStrictEqual(new Set([...alternatives].filter((ref) => roles[ref] !== "excluded")), requested)
-        )
-          return;
+      if (!isDeepStrictEqual(pins, new Set(Object.values(revisions).map((pin) => pin.toLowerCase())))) return "pin-set";
+      for (const ref of pinned) {
+        const pin = revisions[ref];
+        if (!pin || !bound(ref, pin)) return "pin-binding";
       }
-      const [pin] = pins;
+      if (group) {
+        if (!pinned.length && positive.size === expected.size) return "missing-exception";
+        if ([...expected].some((ref) => !alternatives.has(ref))) return "unknown-group";
+        if (!isDeepStrictEqual(new Set([...alternatives].filter((ref) => roles[ref] !== "excluded")), requested))
+          return "group-set";
+      } else if (exclusion) {
+        if (requested.size !== 1) return "proposal-set";
+      } else if (expected.size && !isDeepStrictEqual(positive, requested)) return "target-set";
       const restrictions: Restrictions = {};
       for (const ref of requested) {
         const timing = timings[ref];
         restrictions[ref] = {
           timing: timing ? hashId([timing], 64) : null,
-          pin: pin && roles[ref] === "pinned" ? hashId([pin], 64) : null,
+          pin: revisions[ref] ? hashId([revisions[ref].toLowerCase()], 64) : null,
         };
       }
-      const source = group ? "instruction" : "answer";
-      return { restrictions, source: exclusion ? source : "either" };
+      if (group) return { restrictions, source: "instruction" };
+      return { restrictions, source: exclusion ? "answer" : "either" };
     },
     index:
       earlier.length && !named.size

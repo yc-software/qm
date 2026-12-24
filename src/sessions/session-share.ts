@@ -52,6 +52,7 @@ export function sharedMessages(items: Item[], deliveredAttachments?: ReadonlyMap
 }
 
 export function assistantText(item: Item) {
+  if (isHidden(item)) return "";
   if (isAgentReply(item)) return item.text ?? "";
   if (item.kind === "ToolCall" && item.body.action === "post" && typeof item.body.text === "string")
     return item.body.text;
@@ -117,7 +118,8 @@ function projectMessages(
       if (isHidden(item) || isOverheard(item)) continue;
       const text = typeof body.display === "string" && body.display.trim() ? body.display : (item.text ?? "");
       emit("user", text, attachmentIds(body.attachments), item, item.kind === "UserMessage" ? item.turnId : null);
-    } else if (item.kind === "ToolCall" && body.action === "post") {
+    } else if (isHidden(item)) continue;
+    else if (item.kind === "ToolCall" && body.action === "post") {
       if (item.callId) posts.set(item.callId, item);
     } else if (item.kind === "ToolResult") {
       const callId = item.callId ?? "";

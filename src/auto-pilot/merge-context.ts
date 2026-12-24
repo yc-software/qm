@@ -116,7 +116,7 @@ async function visibleEvidence(
   if (typeof rows === "string") return rows;
   const bindings = new Map<string, Binding>();
   const disclosures = new Map<string, Set<string>>();
-  let latest = 0,
+  let latest = rows.length ? 0 : chat.latestOpening,
     proposalAt = -1;
   for (const record of rows) {
     const ref = pullRef(record).toLowerCase(),

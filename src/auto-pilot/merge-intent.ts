@@ -3,7 +3,7 @@ import { annotations, type indexChoices, type Restrictions } from "./merge-choic
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { hashId } from "../util/crypto.ts";
-import { swallow } from "../util/errors.ts";
+import { errorCategory, swallow } from "../util/errors.ts";
 import { untrustedText } from "../util/text.ts";
 import type { ApprovalPolicy } from "./approval-policy.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -37,7 +37,7 @@ export async function reassessScope(
 }
 
 const interpretation = readFileSync(new URL("./merge-consent.md", import.meta.url), "utf8");
-const ANNOTATE = `For a positive set include roles for each PR identified by number or URL in the reply: "roles":{"owner/repo#123":"selected","owner/repo#456":"excluded"}. Use "pinned" instead of "selected" for an explicit revision constraint. Include "group":true only for an explicit group with an exception or a pinned member, not agreement to a single proposal. For time constraints include "timings":{"owner/repo#123":"after 2 days"}: copy the exact timing phrase, without identifiers or trailing punctuation, for each affected PR separately. Repeat shared limits for every affected PR. Omit unrestricted PRs from timings.`;
+const ANNOTATE = `For a positive set include roles for each PR identified by number or URL in the reply: "roles":{"owner/repo#123":"selected","owner/repo#456":"excluded"}. For each explicit revision constraint use role "pinned" and quote the exact commit prefix in "pins":{"owner/repo#123":"abcdef1"}. Omit group for enumerated PRs, including lists with different schedules. Set "group":true only if a group reference selects additional unnamed members alongside an exclusion or pin. For time constraints include "timings":{"owner/repo#123":"after 2 days"}: copy the exact timing phrase, without identifiers or trailing punctuation, for each affected PR separately. Repeat a shared limit on every member of the list. When only some are delayed, quote the explicit immediate direction for each other member separately in "immediate":{"owner/repo#456":"now"}. Never infer immediate permission from silence. Omit unrestricted PRs from timings.`;
 const INTENT = `${interpretation}
 ${ANNOTATE}
 Resolve scope, not permission. Include conditional directives. Different PRs may have different conditions. At ${reassessAfterHours} hours or more, reassess whether the merge would still be expected. Age alone is not a veto.
@@ -104,7 +104,9 @@ async function check(
 ) {
   if (Buffer.byteLength(JSON.stringify({ system: prompts[stage], prompt })) > MAX_LLM_REQUEST_BYTES)
     throw new MergeDecisionError("the assembled policy request exceeds the model's byte budget");
-  const judged = await ask(prompts[stage], prompt);
+  const judged = await ask(prompts[stage], prompt).catch((error) => {
+    throw new MergeDecisionError(`the ${stage} judge failed: ${errorCategory(error)}`);
+  });
   if (!judged) throw new MergeDecisionError("no judge is available");
   let parsed: Record<string, unknown> | undefined;
   try {
@@ -124,7 +126,12 @@ async function check(
       const targets = requestedPulls(requests);
       if (!targets?.size || ![...targets].every((target) => isPullKey(`github.com/${target}`)))
         throw new Error("missing or invalid requested PR set");
-      return { consent: true, requests: [...targets], evidence: annotations(parsed, targets, reply) } as const;
+      return {
+        consent: true,
+        model: judged.model,
+        requests: [...targets],
+        evidence: annotations(parsed, targets, reply),
+      } as const;
     }
     if (consent !== true && consent !== false && consent !== "ask") throw new Error("invalid consent verdict");
     if (stage === "followUp") return { consent } as const;
@@ -179,15 +186,28 @@ async function check(
     }
     return { consent: true, source, grants };
   } catch (cause) {
+    const failure = parsed ? errorCategory(cause) : "invalid-json";
     const sample = Object.fromEntries(
-      ["intent", "consent", "requests", "roles", "timings", "source", "decisions", "reason", "grants"].map((key) => {
+      [
+        "intent",
+        "consent",
+        "requests",
+        "roles",
+        "timings",
+        "pins",
+        "immediate",
+        "source",
+        "decisions",
+        "reason",
+        "grants",
+      ].map((key) => {
         const value = parsed?.[key];
         return [key, Array.isArray(value) ? `array(${value.length})` : typeof value];
       }),
     );
     const details = `${judged.answer.length} chars, id ${hashId([judged.answer])}, redacted fields ${JSON.stringify(sample)}`;
     throw new MergeDecisionError("invalid judge response", {
-      cause: new Error(`malformed ${stage} decision from ${judged.model}: ${details}`, { cause }),
+      cause: new Error(`malformed ${stage} decision from ${judged.model}: ${failure}, ${details}`),
     });
   }
 }
@@ -286,8 +306,13 @@ export function mergeIntent(
             return { consent: "ask", reason: "the reply does not distinguish the requested PRs" };
           }
           const binding = choices.resolve(intent, selected.evidence);
-          if (!binding || !check.evidence || !isDeepStrictEqual(binding, choices.resolve(selection, check.evidence)))
+          if (typeof binding === "string" || !isDeepStrictEqual(selected.evidence, check.evidence)) {
+            swallow(
+              `auto-pilot: choice from ${selected.model} and ${check.model}`,
+              typeof binding === "string" ? binding : "restriction-disagreement",
+            );
             return { consent: false, reason: "unconfirmed PR restriction" };
+          }
           return { consent: true, requests: selected.requests, expanded, ...binding };
         }
         return selected;
