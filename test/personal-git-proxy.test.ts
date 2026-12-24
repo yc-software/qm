@@ -1317,6 +1317,15 @@ test("hidden traffic cannot exhaust a small budget for a short visible proposal"
   const result = await chatBefore(sessions, { sessionId, reply }, { budget: 1000 });
   assert.equal(result.why, undefined);
   assert.equal(await result.focus(0), "QM: Merge o/r#7?");
+  await sessions.appendMany(
+    writer,
+    Array.from({ length: 300 }, () => ({ kind: "UserMessage" as const, hidden: true, text: "Worker", body: {} })),
+  );
+  const last = await sessions.append(
+    { sessionId, turnId: id },
+    { kind: "UserMessage", text: "yes", body: { speakerId: "U1" } },
+  );
+  assert.ok((await chatBefore(sessions, { sessionId, reply: last })).why?.includes("read limit"));
   const expired = await chatBefore(sessions, { sessionId, reply }, { deadline: Date.now() - 1 });
   assert.ok(expired.why?.includes("deadline"));
 });
@@ -1378,6 +1387,37 @@ test("older reports are retrieved together only on demand and a changed report c
   assert.deepEqual(reads, []);
   await assert.rejects(chat.focus(0), /changed or disappeared/);
   assert.deepEqual(reads, [2]);
+});
+
+test("repeated historical questions fit without dropping or reordering restrictions", async () => {
+  const {
+    built: { sessions },
+    sessionId,
+  } = await mergeSession();
+  const ids = Array.from({ length: 60 }, (_, i) => `#${i}`);
+  const messages = [
+    "Never land docs",
+    ...ids.map((id) => `Check the status of change ${id}`),
+    "Hold all work",
+    "Check the badge",
+    "Merge",
+  ];
+  const items = await sessions.appendMany(
+    { sessionId, turnId: randomUUID() },
+    messages.map((text) => ({ kind: "UserMessage" as const, text, body: { speakerId: "U1" } })),
+  );
+  const reply = items.at(-1)!;
+  const chat = await chatBefore(sessions, { sessionId, reply }, { budget: 350 });
+  assert.equal(chat.why, undefined);
+  assert.equal(await chat.focus(62), "Person: Check the badge");
+  const policy = await chat.focus(62, new Set());
+  let cursor = -1;
+  for (const part of ["Never land docs", "Check the status", ...ids, "Hold all work", "Check the badge"]) {
+    const next = policy.indexOf(part, cursor + 1);
+    assert.ok(next > cursor);
+    cursor = next;
+  }
+  await assert.rejects(chat.focus(0), /history budget/);
 });
 
 test("a long assistant exchange stops reading when delivered messages exceed the budget", async () => {

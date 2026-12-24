@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { answersPersonInChat, isSessionTurn, runStarter } from "../core/turn-origin.ts";
+import { MAX_LLM_REQUEST_BYTES } from "../core/attachments.ts";
 import { samePerson } from "../directory/person.ts";
 import type { ChatInput, RunSignalStore } from "../runs/run-signal-store.ts";
 import type { Run } from "../runs/run-store.ts";
@@ -16,6 +17,8 @@ import { hashId } from "../util/crypto.ts";
 import { MergeDecisionError } from "./merge-intent.ts";
 
 const CHAT_PAGE = 50;
+const HISTORY_ROWS = 5_000;
+const readLimit = { why: "the conversation exceeds the history read limit" } as const;
 const spoke = (item: Item): boolean => isUserItem(item) && !isHidden(item) && !isOverheard(item);
 
 export async function recordedReply(
@@ -45,19 +48,24 @@ export async function chatBefore(
   const archived = new Map<number, { digest: string; tokens: number }>();
   let recent = true;
   const tooLong = { why: "the selected evidence exceeds the policy model's history budget" } as const;
+  let priorBytes = MAX_LLM_REQUEST_BYTES;
   let remaining = budget,
     receiptEnd = reply.seq;
   let pending: Item | undefined;
-  let pageSize = CHAT_PAGE;
+  let pageSize = CHAT_PAGE,
+    rowsLeft = HISTORY_ROWS;
   for (let beforeSeq = reply.seq; ;) {
     if (deadline !== undefined && Date.now() >= deadline)
       return { why: "the submission deadline elapsed while checking history" } as const;
+    if (!rowsLeft) return readLimit;
+    pageSize = Math.min(pageSize, rowsLeft);
     const page = await sessions.getItems(sessionId, {
       beforeSeq,
       sinceClear: true,
       messagesOnly: "chat",
       limit: pageSize,
     });
+    rowsLeft -= page.length;
     const first = page[0]?.seq;
     if (first !== undefined && first >= beforeSeq) return { why: "the conversation history is incomplete" } as const;
     const boundary = page.findLastIndex(otherSpeaker);
@@ -65,12 +73,15 @@ export async function chatBefore(
     const part = page.slice(boundary + 1);
     const resultsFor = part.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : []));
     if (resultsFor.length) {
+      if (!rowsLeft) return readLimit;
       const results = await sessions.getItems(sessionId, {
         resultsFor,
         sinceSeq: part[0]!.seq,
         beforeSeq: receiptEnd,
-        limit: resultsFor.length + 1,
+        limit: Math.min(rowsLeft, resultsFor.length + 1),
       });
+      rowsLeft -= results.length;
+      if (!rowsLeft) return readLimit;
       if (results.length > resultsFor.length || new Set(results.map((r) => r.callId)).size !== results.length)
         return { why: "the status has conflicting delivery receipts" } as const;
       part.push(...results);
@@ -86,16 +97,21 @@ export async function chatBefore(
       const message = shown[i]!;
       const { role, text, sourceSeq } = message;
       if (role === "assistant") links.set(sourceSeq, linkedPulls(text));
-      if (!recent && role === "assistant" && text) {
-        archived.set(sourceSeq, { digest: hashId([text], 64), tokens: countTokensUntilOverBudget(text, budget) });
-        message.text = "";
+      if (!recent) {
+        if (role === "user") {
+          priorBytes -= Buffer.byteLength(text);
+          if (priorBytes < 0) return tooLong;
+        } else if (text) {
+          archived.set(sourceSeq, { digest: hashId([text], 64), tokens: countTokensUntilOverBudget(text, budget) });
+          message.text = "";
+        }
         continue;
       }
       remaining -= countTokensUntilOverBudget(text, remaining);
       if (remaining < 0) return tooLong;
       if (role === "user" && message.turnId) recent = false;
     }
-    pageSize = shown.length ? CHAT_PAGE : Math.min(budget, pageSize * 2);
+    pageSize = shown.length ? CHAT_PAGE : pageSize * 2;
     if (shown.length) blocks.push(shown);
     if (done || first === undefined) break;
     beforeSeq = first;
@@ -119,6 +135,8 @@ export async function chatBefore(
     if (missing.length) {
       if (missing.reduce((n, m) => n + archived.get(m.sourceSeq)!.tokens, 0) > budget)
         throw new MergeDecisionError(tooLong.why);
+      if (missing.length > rowsLeft) throw new MergeDecisionError(readLimit.why);
+      rowsLeft -= missing.length;
       const items = await sessions.getItems(sessionId, { seqs: missing.map((m) => m.sourceSeq), sinceClear: true });
       const texts = new Map(items.map((m) => [m.seq, assistantText(m)]));
       for (const message of missing) {
@@ -128,7 +146,29 @@ export async function chatBefore(
         message.text = text;
       }
     }
-    const text = messages.map((m) => `${m.role === "assistant" ? "QM" : "Person"}: ${m.text}`).join("\n\n");
+    const lines: string[] = [];
+    const priorPrefix = (m: (typeof messages)[number]) =>
+      m.role === "user" && m.opening < latest && !reports?.has(m.opening)
+        ? m.text.slice(0, m.text.lastIndexOf(" ") + 1)
+        : "";
+    for (let i = 0; i < messages.length;) {
+      const m = messages[i++]!;
+      const prefix = priorPrefix(m);
+      if (!prefix) {
+        lines.push(`${m.role === "assistant" ? "QM" : "Person"}: ${m.text}`);
+        continue;
+      }
+      const run = [m.text];
+      while (i < messages.length && priorPrefix(messages[i]!) === prefix) run.push(messages[i++]!.text);
+      const plain = `Person: ${run.join("\n\nPerson: ")}`;
+      if (run.length === 1) lines.push(plain);
+      else {
+        const endings = run.map((text) => text.slice(prefix.length));
+        const compact = `Person (each message = prefix + ending, in order): ${JSON.stringify({ prefix, endings })}`;
+        lines.push(compact.length < plain.length ? compact : plain);
+      }
+    }
+    const text = lines.join("\n\n");
     if (countTokensUntilOverBudget(text, budget) > budget) throw new MergeDecisionError(tooLong.why);
     return text;
   };
@@ -174,15 +214,18 @@ export async function followUps(
 > {
   const { actor, conversation, text } = replied.request;
   const pages: Item[][] = [];
+  let rowsLeft = HISTORY_ROWS;
   let lastUserItem: Item | undefined;
   for (let beforeSeq: number | undefined; ;) {
     signal?.throwIfAborted();
+    if (!rowsLeft) return readLimit;
     const page = await sessions.getItems(sessionId, {
       sinceSeq: reply.seq,
       ...(beforeSeq === undefined ? {} : { beforeSeq }),
       messagesOnly: "user",
-      limit: CHAT_PAGE,
+      limit: Math.min(CHAT_PAGE, rowsLeft),
     });
+    rowsLeft -= page.length;
     const first = page[0]?.seq;
     if (first === undefined || (beforeSeq !== undefined && first >= beforeSeq))
       return { why: "Incomplete follow-up evidence" };
