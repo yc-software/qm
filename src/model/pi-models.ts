@@ -33,6 +33,10 @@ export const DEFAULT_AGENT_MODEL_ID = "claude-opus-5";
 export const DEFAULT_CODEX_MODEL_ID = "gpt-6.1-sol";
 const PROVIDER_DEFAULT_MODEL_IDS = [DEFAULT_AGENT_MODEL_ID, DEFAULT_CODEX_MODEL_ID, "openrouter/auto"];
 export const CODEX_SUBSCRIPTION_PROVIDER = "openai-codex";
+
+export function credentialProvider(provider: string): string {
+  return provider === CODEX_SUBSCRIPTION_PROVIDER ? "openai" : provider;
+}
 const CODEX_SUBSCRIPTION_PREFIX = "codex/";
 
 export function codexSubscriptionModelId(id: string): string {

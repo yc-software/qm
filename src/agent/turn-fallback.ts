@@ -2,6 +2,7 @@ import { documentStub, type DocumentInput } from "../core/documents.ts";
 import { isModelBudget, isProviderDecision, ProviderTurnError } from "../core/turn-error.ts";
 import { errMessage } from "../util/errors.ts";
 import { routeLabel, type ModelRoute } from "../model/model-route.ts";
+import { credentialProvider } from "../model/pi-models.ts";
 
 export const FALLBACK_CODES = new Set(["refusal", "model_unavailable", "model_budget", "auth", "account", "transient"]);
 export const DOCUMENT_REJECTION_CODES = new Set(["context_too_long", "bad_request"]);
@@ -29,7 +30,12 @@ export function fallbackFailed(
   ].find((side) => side.route.billing === "org_key");
   const ownKeyFailure =
     ownKey && ownKey.code !== "refusal" && (isModelBudget(failure) || isModelBudget(error))
-      ? { provider: String(ownKey.route.model.provider), code: ownKey.code, message: ownKey.message }
+      ? {
+          provider: credentialProvider(String(ownKey.route.model.provider)),
+          code: ownKey.code,
+          message: ownKey.message,
+          ...(ownKey.route.sharedBy ? { sharedBy: ownKey.route.sharedBy } : {}),
+        }
       : undefined;
   return new ProviderTurnError(
     `${failure.message} — the fallback ${routeLabel(fallback)} also failed: ${errMessage(error)}`,
@@ -38,18 +44,44 @@ export function fallbackFailed(
       retryable: failure.retryable,
       status: failure.status,
       raw: `${failure.raw}\n${error instanceof ProviderTurnError ? error.raw : errMessage(error)}`,
+      ...(isProviderDecision(error)
+        ? {
+            provider: failure.provider ?? String(primary.model.provider),
+            sharedBy: failure.sharedBy ?? primary.sharedBy,
+          }
+        : {
+            provider:
+              (error instanceof ProviderTurnError ? error.provider : undefined) ?? String(fallback.model.provider),
+            sharedBy: (error instanceof ProviderTurnError ? error.sharedBy : undefined) ?? fallback.sharedBy,
+          }),
       ownKeyFailure,
     },
   );
 }
 
 export function routeFailed(failure: ProviderTurnError, route: ModelRoute): ProviderTurnError {
-  return new ProviderTurnError(`${routeLabel(route)}: ${failure.message}`, {
+  return new ProviderTurnError(`${routeLabel(route)}: ${failure.message}`, onRoute(failure, route));
+}
+
+export function failedOnRoute(failure: ProviderTurnError, route: ModelRoute): ProviderTurnError {
+  const onShare =
+    route.sharedBy &&
+    !failure.sharedBy &&
+    credentialProvider(failure.provider ?? String(route.model.provider)) ===
+      credentialProvider(String(route.model.provider));
+  return onShare ? new ProviderTurnError(failure.message, onRoute(failure, route)) : failure;
+}
+
+function onRoute(failure: ProviderTurnError, route: ModelRoute) {
+  return {
     code: failure.code,
     retryable: failure.retryable,
     status: failure.status,
     raw: failure.raw,
-  });
+    provider: failure.provider ?? String(route.model.provider),
+    sharedBy: failure.sharedBy ?? route.sharedBy,
+    ownKeyFailure: failure.ownKeyFailure,
+  };
 }
 
 export function refusalFallbackNote(fromModel: string, toModel: string, refusal: string): string {

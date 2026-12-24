@@ -192,7 +192,7 @@ test("an own-key workspace sends turns, fallbacks, titles and suggestions only t
       },
     },
     resolveProviderKeys: async () => ({ openai: "sk-own" }),
-    ownProviders: async () => new Set(["openai"]),
+    ownProviders: async () => new Map([["openai", {}]]),
     resolveFallbackRuntime: () => ({ modelId: "claude-opus-5-5" }),
   });
   const agent = createAgent({ routes });

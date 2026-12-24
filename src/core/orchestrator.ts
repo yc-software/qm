@@ -200,7 +200,6 @@ import { skillGuardrails } from "../decisions/steer.ts";
 import { pgTextSafe } from "../util/text.ts";
 import { absoluteAppLinks } from "../util/markdown.ts";
 import {
-  isModelBudget,
   isNonRetryable,
   NonRetryableTurnError,
   ProviderTurnError,
@@ -3400,7 +3399,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           });
           return { status: "refused", sessionId: session.id, reason: err.message };
         }
-        const budget = isModelBudget(err) && !input.cancel?.aborted;
         deps.errors.record(
           tenant,
           {
@@ -3412,13 +3410,17 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           },
           err,
         );
-        const failureText = budget
-          ? await handleModelBudgetCap(deps, tenant, conversation, actor, external, wornPersona, {
-              ownKeyFailure: err.ownKeyFailure,
+        const budgetText = input.cancel?.aborted
+          ? undefined
+          : await handleModelBudgetCap(deps, tenant, conversation, actor, external, wornPersona, {
+              err,
+              companyAccount: modelAccount === "company",
               supportUrl: branding.supportSlackUrl,
-              hostChat: (destinationSurface ?? effectiveSurface)?.capabilities.hostSignIn,
-            })
-          : turnFailureMessage(err);
+              surface: destinationSurface ?? effectiveSurface,
+              product: branding.selfLabel,
+            });
+        const budget = budgetText !== undefined;
+        const failureText = budgetText ?? turnFailureMessage(err);
         const setupCard = budget && ownWorkTurn && modelAccount === "company" ? "model_connect" : undefined;
         if ((isNonRetryable(err) || input.finalAttempt) && !input.cancel?.aborted) {
           if (failureUserItem) {

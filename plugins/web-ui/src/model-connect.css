@@ -422,3 +422,18 @@ qm-model-connect {
     animation: none;
   }
 }
+.mc-share {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin-top: 10px;
+  font-size: var(--font-12-5);
+  cursor: pointer;
+}
+.mc-share input {
+  margin-top: 2px;
+}
+.mc-share .hint {
+  display: block;
+  color: var(--muted-foreground);
+}

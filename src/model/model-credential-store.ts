@@ -13,6 +13,7 @@ import { validateCustomProviderSpec, type CustomProviderSpec } from "./custom-pr
 export interface StoredModelCredential {
   provider: ModelProvider;
   secretEnc?: string;
+  sharedBy?: string;
   disabled?: boolean;
   updatedAt: number;
   updatedBy: string;
@@ -22,6 +23,7 @@ interface ModelCredentialStatus {
   provider: ModelProvider;
   configured: boolean;
   source: "admin" | "environment" | "absent";
+  sharedBy?: string;
   updatedAt?: number;
   updatedBy?: string;
 }
@@ -29,6 +31,7 @@ interface ModelCredentialStatus {
 export interface ModelCredentialStore {
   resolve(provider: ModelProvider): Promise<string | null>;
   set(provider: ModelProvider, apiKey: string, updatedBy: string): Promise<void>;
+  share(provider: ModelProvider, principalId: string): Promise<void>;
   delete(provider: ModelProvider, updatedBy: string): Promise<void>;
   statuses(): Promise<ModelCredentialStatus[]>;
   availability(): Promise<ModelProviderAvailability>;
@@ -51,7 +54,7 @@ export function createModelCredentialStore(input: {
   return {
     async resolve(provider) {
       const saved = await record(provider);
-      if (saved?.disabled) return null;
+      if (saved?.disabled || saved?.sharedBy) return null;
       return saved?.secretEnc ? secrets.get(saved.secretEnc) : input.fallback?.[provider]?.trim() || null;
     },
 
@@ -70,6 +73,18 @@ export function createModelCredentialStore(input: {
         updatedBy: actor,
       });
       await deleteReplacedSecrets(secrets, [saved?.secretEnc], [secretEnc]);
+    },
+
+    async share(provider, principalId) {
+      const saved = await record(provider);
+      await input.backing.put(provider, {
+        provider,
+        sharedBy: principalId,
+        disabled: false,
+        updatedAt: Date.now(),
+        updatedBy: principalId,
+      });
+      await deleteReplacedSecrets(secrets, [saved?.secretEnc], []);
     },
 
     async delete(provider, updatedBy) {
@@ -92,6 +107,7 @@ export function createModelCredentialStore(input: {
               provider,
               configured: !saved.disabled,
               source: "admin",
+              ...(saved.sharedBy && !saved.disabled ? { sharedBy: saved.sharedBy } : {}),
               updatedAt: saved.updatedAt,
               updatedBy: saved.updatedBy,
             };

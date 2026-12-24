@@ -76,7 +76,7 @@ import {
   wakeForUnreadMail,
 } from "./sessions/subagent-mail.ts";
 import { createMemoryEmbedder, type MemoryEmbedder } from "./model/embeddings.ts";
-import { configRouteOptions, createModelRoutes, type ModelRoutes } from "./model/model-route.ts";
+import { configRouteOptions, createModelRoutes, type ModelRoutes, type OwnProviders } from "./model/model-route.ts";
 import { createPassiveChannelCapture } from "./memory/passive-channel-capture.ts";
 import { createSemanticMemory } from "./memory/semantic-memory.ts";
 import { createPostgresBrokerSessions, type BrokerSessionStore } from "./auth/broker-sessions.ts";
@@ -429,6 +429,7 @@ import {
   resolveDeploymentModel,
   modelSupported,
 } from "./model/pi-models.ts";
+import { sharedSubscriptionKeys } from "./core/individual-auth-routing.ts";
 import { createAdminService, parseAdminGrants } from "./admin/admin-service.ts";
 import { createPgPool } from "./persistence/pg-pool.ts";
 import { createSelfServe, provisionerSigningKey, provisionWorkspace, type SelfServe } from "./tenants/self-serve.ts";
@@ -735,11 +736,11 @@ export function buildApp(
       };
     },
   };
-  const ownModelProviders = async (): Promise<ReadonlySet<string>> =>
-    new Set(
+  const ownModelProviders = async (): Promise<OwnProviders> =>
+    new Map(
       (await directModelCredentials.statuses())
         .filter((status) => status.source === "admin" && status.configured)
-        .map((status) => status.provider),
+        .map(({ provider, sharedBy }) => [provider, sharedBy ? { sharedBy } : {}]),
     );
   const advisoryLock: AdvisoryLock = createPostgresAdvisoryLock(pgArtifactMap.pool);
   const users = createPostgresUserStore(databaseUrl);
@@ -1490,13 +1491,14 @@ export function buildApp(
       );
     return token ? { anthropic: token } : {};
   };
-  const resolveCompanyProviderKeys = async (): Promise<ProviderKeys> => {
-    const [claude, metered, chatgpt] = await Promise.all([
+  const resolveCompanyProviderKeys = async (own?: Promise<OwnProviders | undefined>): Promise<ProviderKeys> => {
+    const [claude, metered, shared, chatgpt] = await Promise.all([
       resolveCompanyClaudeKeys(),
       resolveModelProviderKeys(),
+      (async () => sharedSubscriptionKeys(userModelCredentials, (await own) ?? (await ownModelProviders())))(),
       resolveCompanySubscriptionKeys(),
     ]);
-    return { ...claude, ...metered, ...chatgpt };
+    return { ...claude, ...metered, ...chatgpt, ...shared };
   };
   const runtimeOrgScope = scopeId("org", config.orgId);
   const orgBaseModelId = (): string | undefined =>
@@ -1516,7 +1518,10 @@ export function buildApp(
     resolveProviderKeys: resolveCompanyProviderKeys,
     ownProviders: ownModelProviders,
     ...(gatewayTransport ? { modelGateway: gatewayTransport } : {}),
-    companyModelId: (id: string) => companyModelId(id, directProviderAvailability),
+    companyModelId: (id: string, keys?: ProviderKeys) =>
+      companyModelId(id, {
+        codexOAuth: Boolean(directProviderAvailability.codexOAuth || keys?.[CODEX_SUBSCRIPTION_PROVIDER]),
+      }),
     resolveFallbackRuntime: () => configStore.getPurposeRuntime("fallback"),
   });
   const autoPilot = {
@@ -2262,6 +2267,7 @@ export function buildApp(
               ...(config.genericChat.label ? { label: config.genericChat.label } : {}),
               ...(config.genericChat.mark ? { mark: config.genericChat.mark } : {}),
               url: config.genericChat.url,
+              webSignIn: !!config.genericChat.issuer && config.genericChat.issuer === config.trustedOidcAdminIssuer,
             }),
           ]
         : []),

@@ -129,6 +129,7 @@ import {
   fallbackFailed,
   refusalFallbackNote,
   routeFailed,
+  failedOnRoute,
 } from "./turn-fallback.ts";
 import {
   EMPTY_ENDING_MIN_BUDGET_MS,
@@ -967,7 +968,8 @@ export function createAgent(opts?: AgentOptions): Agent {
             const recovered = await recoverFailedRound(turnErr).catch(swallowAs("pi: failed-round recovery", false));
             if (fallbackFailure) throw fallbackFailure;
             if (!recovered && !userAborted) {
-              if (wallClock !== "aborted") throw turnErr;
+              if (wallClock !== "aborted")
+                throw turnErr instanceof ProviderTurnError ? failedOnRoute(turnErr, route) : turnErr;
               swallow("pi: error after cancel", turnErr);
             } else {
               wallClock = "ok";

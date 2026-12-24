@@ -37,9 +37,23 @@ test("AI access", async (t) => {
   let required = false;
   let connections: Connection[] = [];
   let expiresAt = 0;
+  let shared: string[] = [];
+  let orgKeys: string[] = [];
   let writes: { name: string; body: unknown }[] = [];
-  const status = () => ({ account, required, individualModelAuth: required || account !== "company", connections });
+  const status = () => ({
+    account,
+    required,
+    individualModelAuth: required || account !== "company",
+    connections,
+    shared,
+  });
   const server = async (path: string, init?: RequestInit): Promise<Response> => {
+    if (path.includes("/model-providers/")) {
+      const { apiKey } = JSON.parse(String(init!.body)) as { apiKey?: string };
+      if (apiKey) orgKeys.push(apiKey);
+      else shared.push(path.split("/model-providers/")[1]!);
+      return Response.json({ ok: true });
+    }
     const name = path.split("/user-model-auth/")[1]!;
     const body = init?.body ? JSON.parse(String(init.body)) : {};
     if (init?.method === "POST") writes.push({ name, body });
@@ -73,6 +87,7 @@ test("AI access", async (t) => {
     account?: string;
     required?: boolean;
     connections?: Connection[];
+    shared?: string[];
     gate?: boolean;
     card?: boolean;
     respond?: typeof server;
@@ -81,6 +96,8 @@ test("AI access", async (t) => {
     account = state.account ?? "company";
     required = state.required ?? false;
     connections = state.connections ?? [];
+    shared = state.shared ?? [];
+    orgKeys = [];
     expiresAt = Date.now() + 600_000;
     writes = [];
     fetcher = state.respond ?? server;
@@ -261,6 +278,27 @@ test("AI access", async (t) => {
     assert.equal(account, "openai");
     assert.equal(ready, 1);
   });
+
+  await t.test(
+    "an owner's card saves a pasted API key as the team's key by default; Settings offers the same box unchecked to share a connected subscription",
+    async () => {
+      appState.me.permissions = ["owner"];
+      const el = await mount({ card: true });
+      let ready = 0;
+      el.addEventListener("model-connect-ready", () => ready++);
+      assert.equal(doc.querySelector<HTMLInputElement>(".mc-share input")!.checked, true);
+      await paste(await keyField("anthropic"), "sk-ant-test-only");
+      assert.deepEqual([orgKeys, connections, shared, account, ready], [["sk-ant-test-only"], [], [], "company", 1]);
+      await mount({ connections: [{ provider: "anthropic", kind: "oauth" }] });
+      const box = doc.querySelector<HTMLInputElement>(".mc-share input")!;
+      assert.equal(box.checked, false);
+      box.click();
+      pick("anthropic").click();
+      await tick();
+      assert.deepEqual(shared, ["anthropic"], "a connected subscription is shared when the box is checked");
+      delete appState.me.permissions;
+    },
+  );
 
   await t.test("an expired device code offers a fresh sign-in instead of polling forever", async () => {
     await mount({});

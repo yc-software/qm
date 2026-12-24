@@ -10,6 +10,9 @@ import { createServer as createHttpServer } from "node:http";
 import { createServer } from "../src/api/server.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { handleModelBudgetCap } from "../src/core/orchestrator/model-budget.ts";
+import { ProviderTurnError } from "../src/core/turn-error.ts";
+
+const OVER_BUDGET = new ProviderTurnError("over budget", { code: "model_budget", retryable: false, raw: "" });
 import { testConfig } from "./support/test-config.ts";
 import { twoTenants } from "./support/two-tenants.ts";
 import { mintSignedPayload } from "../src/auth/signed-token.ts";
@@ -157,7 +160,9 @@ test("cofounders signing in at once share one new workspace and every one of the
     assert.equal(await s.built.app.upsertDirectory(token, members), true);
     const deps = { ...s.built, chatWebUrl: "https://qm.example.test" };
     const asker = s.built.identity.classify(onChat[1]!);
-    const reply = await handleModelBudgetCap(deps, token, { kind: "dm" }, asker, false, undefined);
+    const reply = (await handleModelBudgetCap(deps, token, { kind: "dm" }, asker, false, undefined, {
+      err: OVER_BUDGET,
+    }))!;
     assert.match(reply, /\/settings\/onboarding/, "a chat member linked to a trusted sign-in is the admin it is");
     const targets = async (type: string) => (await s.built.deliveries.pending(type)).map((d) => d.destination.target);
     return [await targets("principal"), (await targets("web")).sort()];

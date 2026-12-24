@@ -6,7 +6,9 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createInsecureTestServer } from "../src/api/server.ts";
+import { ProviderTurnError } from "../src/core/turn-error.ts";
+import { createInsecureTestServer, createServer } from "../src/api/server.ts";
+import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 import { buildApp as buildProductionApp, type Core } from "../src/wiring.ts";
 import { stopAtEnd, testCore } from "./support/build-app.ts";
 import { providerKeysPresent, companySubscriptionAuth } from "../src/config.ts";
@@ -633,4 +635,62 @@ test("company runtime reads exclude personal-only models without changing the re
   } finally {
     await srv.close();
   }
+});
+
+test("an owner's shared subscription replaces the workspace key and gateway for everyone until it lapses or is disconnected", async (t) => {
+  const built = buildApp(
+    testConfig({
+      signingSecret: "share-model-account-signing-secret-0123",
+      adminGrants: "carol:owner",
+      modelGateway: { url: "http://gateway.internal:8080", apiKey: "g", apiKeyHeader: "api-key", models: {} },
+    }),
+  );
+  const server = createServer(built.app, { ...built, ...browserSessionDeps });
+  server.listen(0);
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
+  const call = (who: string, method: string, path: string, body: object) =>
+    fetch(`${base}${path}`, {
+      method,
+      headers: {
+        "content-type": "application/json",
+        cookie: browserSessionCookie(who),
+        origin: browserSessionDeps.portalUrl,
+      },
+      body: JSON.stringify(body),
+    });
+  const share = (who: string) => call(who, "PUT", "/api/admin/model-providers/openai", { share: true });
+  const companyRoute = () => built.modelRoutes.route(built.modelRoutes.baseModelId());
+
+  assert.equal((await share("carol")).status, 409);
+  await built.userModelCredentials.setApiKey("carol", "openai", "sk-personal");
+  assert.equal((await share("carol")).status, 409, "a personal API key is never shared by pointer");
+  await built.userModelCredentials.setOAuth("carol", "openai", {
+    accessToken: "chatgpt-access",
+    accountId: "acct-1",
+    expiresAt: Date.now() + 3_600_000,
+  });
+  assert.equal((await share("bob")).status, 403);
+  await built.modelCredentials.set("openai", "org-openai-key", "carol");
+  assert.equal((await share("carol")).status, 200, "sharing replaces the workspace's own key");
+  assert.equal(await built.modelCredentials.resolve("openai"), null);
+  const route = await companyRoute();
+  assert.deepEqual(
+    [route.billing, route.model.provider, route.keys["openai-codex"]],
+    ["org_key", "openai-codex", "chatgpt-access"],
+  );
+
+  await built.userModelCredentials.delete("carol", "openai");
+  const lapsed = await built.modelRoutes.session({}).catch((e: unknown) => e);
+  assert.deepEqual(
+    [lapsed instanceof ProviderTurnError && lapsed.code, (lapsed as ProviderTurnError).sharedBy],
+    ["auth", "carol"],
+    "a lapsed shared login fails the turn that would use it as that provider's auth failure",
+  );
+  assert.ok(await companyRoute(), "callers outside a turn still get a route");
+  await call("carol", "POST", "/api/user-model-auth/disconnect", { provider: "chatgpt" });
+  assert.equal(
+    (await built.modelCredentials.statuses()).some((s) => s.sharedBy),
+    false,
+  );
 });

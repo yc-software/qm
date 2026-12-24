@@ -5,7 +5,6 @@ import "./model-connect.css";
 import { api, ApiError } from "./core-fetch";
 import { reportHandledError } from "./browser-errors";
 import { errMessage } from "../../chassis/src/errors";
-import { UI_BASE } from "./deep-link";
 import { burstConfetti } from "./effort-confetti";
 import { icon, modelMark } from "./icons";
 import { appState, can } from "./shell-state";
@@ -19,6 +18,7 @@ interface Status {
   individualModelAuth: boolean;
   required: boolean;
   connections: { provider: Provider; kind: "apikey" | "oauth" }[];
+  shared: Provider[];
 }
 
 interface DevicePrompt {
@@ -107,6 +107,7 @@ class ModelConnect extends LitElement {
     fresh: { state: true },
     copied: { state: true },
     entering: { state: true },
+    shareWithTeam: { state: true },
   };
   gate = false;
   card = false;
@@ -123,6 +124,7 @@ class ModelConnect extends LitElement {
   private fresh: Provider | null = null;
   private copied = false;
   private entering = false;
+  private shareWithTeam = false;
   private epoch = 0;
   private pollingEpoch = 0;
   private pollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -134,6 +136,7 @@ class ModelConnect extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    this.shareWithTeam = this.card;
     this.controller = new AbortController();
     this.working = null;
     this.target = null;
@@ -205,6 +208,23 @@ class ModelConnect extends LitElement {
     }
   }
 
+  private canShare(): boolean {
+    return can("admin") || can("owner");
+  }
+
+  private sharesOnConnect(): boolean {
+    return !this.gate && this.shareWithTeam && this.canShare();
+  }
+
+  private isShared(id: Source): boolean {
+    return id !== "company" && !!this.status?.shared.includes(id);
+  }
+
+  private async share(id: Provider): Promise<Status> {
+    await api(`/api/admin/model-providers/${id}`, { method: "PUT", body: JSON.stringify({ share: true }) });
+    return this.call<Status>("status");
+  }
+
   private kindOf(id: Source): "apikey" | "oauth" | undefined {
     return this.status?.connections.find((c) => c.provider === id)?.kind;
   }
@@ -213,6 +233,7 @@ class ModelConnect extends LitElement {
     if (this.working === "switch") return this.target === id;
     const account = this.status?.account;
     if (id === "company") return account === "company";
+    if (this.card && this.isShared(id)) return true;
     return !!this.kindOf(id) && (account === id || account === "personal");
   }
 
@@ -223,7 +244,10 @@ class ModelConnect extends LitElement {
       else void this.connectWith(id, "subscription");
       return;
     }
-    if (this.status?.account !== id) void this.use(id);
+    if (id !== "company" && this.sharesOnConnect()) {
+      if (this.kindOf(id) === "oauth") void this.activate(id);
+      else void this.connectWith(id, "apikey");
+    } else if (this.status?.account !== id) void this.use(id);
     else if (this.gate || this.card) void this.settle(id);
   }
 
@@ -328,6 +352,14 @@ class ModelConnect extends LitElement {
     this.working = "connect";
     this.error = "";
     try {
+      if (flow.kind === "apikey" && this.sharesOnConnect()) {
+        await api(`/api/admin/model-providers/${id}`, { method: "PUT", body: JSON.stringify({ apiKey: value }) });
+        const status = await this.call<Status>("status");
+        if (!live()) return;
+        await this.connected(id, status);
+        this.working = null;
+        return;
+      }
       if (flow.kind === "claude") await this.call("claude/complete", { code: value, verifier: flow.verifier });
       else await this.call("api-key", { provider: id, apiKey: value });
       if (live()) await this.activate(id);
@@ -347,21 +379,25 @@ class ModelConnect extends LitElement {
     let status: Status | null = null;
     let failure = "";
     try {
-      status = await this.call<Status>("account", accountBody(id));
+      status = this.sharesOnConnect() ? await this.share(id) : await this.call<Status>("account", accountBody(id));
     } catch (e) {
       failure = friendly(e);
     }
     if (!live()) return;
-    this.close();
-    if (status) {
-      this.fresh = id;
-      this.commit(status);
-      await this.settle(id);
-    } else {
+    if (status) await this.connected(id, status);
+    else {
+      this.close();
       this.fail(id, failure);
       void this.load();
     }
     this.working = null;
+  }
+
+  private async connected(id: Provider, status: Status): Promise<void> {
+    this.close();
+    this.fresh = id;
+    this.commit(status);
+    await this.settle(id);
   }
 
   private async disconnect(id: Provider): Promise<void> {
@@ -555,6 +591,8 @@ class ModelConnect extends LitElement {
     if (kind === "oauth") detail = "Connected to your subscription";
     else if (kind === "apikey") detail = "Connected with your API key";
     else if (provider) detail = `${provider.plan}, or an API key`;
+    const shared = this.isShared(id);
+    if (kind && shared) detail += ", shared with your team";
     const leaving = this.working === "disconnect" && this.target === id;
     const error =
       this.error && this.errorAt === id ? html`<p class="mc-error" role="alert">${this.error}</p>` : nothing;
@@ -618,17 +656,14 @@ class ModelConnect extends LitElement {
   private head(): TemplateResult {
     const status = this.status;
     if (this.card) {
-      const orgKey =
-        can("admin") || can("owner")
-          ? html`, or <a href=${`${UI_BASE}/settings/onboarding`}>add an organization API key</a>`
-          : nothing;
       const help = appState.me?.supportSlackUrl;
       return html`<div class="mc-head">
         <div class="settings-row-title" id="mc-title">${MODEL_BUDGET_SPENT}</div>
         <div class="settings-row-note">
-          Connect your own account to keep going${orgKey}.
+          Connect your own account or API key to keep going.
           ${help ? html`Need help? <a href=${help} target="_blank" rel="noopener">Message us on Slack</a>.` : nothing}
         </div>
+        ${this.shareBox()}
       </div>`;
     }
     if (this.gate) {
@@ -650,7 +685,28 @@ class ModelConnect extends LitElement {
       <div class="settings-row-note">
         ${note} ${status?.required ? "Your organization requires a personal account." : nothing}
       </div>
+      ${this.shareBox()}
     </div>`;
+  }
+
+  private shareBox(): TemplateResult | typeof nothing {
+    if (!this.canShare()) return nothing;
+    return html`<label class="mc-share">
+      <input
+        type="checkbox"
+        .checked=${this.shareWithTeam}
+        ?disabled=${this.working !== null}
+        @change=${(e: Event) => {
+          this.shareWithTeam = (e.target as HTMLInputElement).checked;
+        }}
+      />
+      <span
+        >Share with my team
+        <span class="hint"
+          >Everyone here and scheduled tasks will run on the account or API key you connect.</span
+        ></span
+      >
+    </label>`;
   }
 
   private list(): TemplateResult {
