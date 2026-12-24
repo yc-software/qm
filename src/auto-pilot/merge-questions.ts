@@ -2,6 +2,7 @@ import { CHAT_INPUTS } from "../runs/postgres-run-signal-store.ts";
 import type { ChatInput } from "../runs/run-signal-store.ts";
 import type { Run } from "../runs/run-store.ts";
 import { USER_KINDS, type Item } from "../sessions/items.ts";
+import { followUpBoundary } from "../sessions/session-items.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { jsonbStringify } from "../util/text.ts";
@@ -154,8 +155,8 @@ export function createMergeQuestionStore(pg: PgPool) {
          clock AS (SELECT floor(extract(epoch FROM statement_timestamp())*1000)::bigint AS ms),
          checked AS (
            SELECT COALESCE(jsonb_agg(i),'[]'::jsonb) = $14::jsonb AND
-             (SELECT MAX(seq) FROM items WHERE tenant_id=$1 AND session_id=$12 AND seq >= $13
-              AND ((kind IN ${USER_KINDS} AND variant IS NULL) OR kind = 'Retraction')) = $13 AS unchanged FROM current_inputs i
+             (SELECT MAX(m.seq) FROM items m WHERE m.tenant_id=$1 AND m.session_id=$12 AND m.seq >= $13
+              AND ((m.kind IN ${USER_KINDS} AND m.variant IS NULL) OR ${followUpBoundary("m")})) = $13 AS unchanged FROM current_inputs i
          ),
          eligible AS (
            SELECT ms FROM clock, runs r, idempotency q

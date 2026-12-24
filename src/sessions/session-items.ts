@@ -87,6 +87,7 @@ const RETAINED_FROM = `coalesce((SELECT c.through_seq + 1 FROM items c
     AND c.through_seq IS NOT NULL AND c.text IS NOT NULL ORDER BY c.seq DESC LIMIT 1), 0)`;
 const clearMarker = (alias: string) =>
   `${alias}.kind = 'ContextCompaction' AND ${alias}.body @> '${JSON.stringify(CLEARED)}'`;
+export const followUpBoundary = (alias: "i" | "m") => `${alias}.kind = 'Retraction' OR (${clearMarker(alias)})`;
 const LAST_CLEAR = `SELECT MAX(c.seq) FROM items c WHERE c.tenant_id = ${TENANT} AND c.session_id = $1 AND ${clearMarker("c")}`;
 
 const LAST_ACTIVITY_DEBOUNCE_MS = 60_000;
@@ -176,7 +177,7 @@ export function createSessionItems(deps: {
         sql += ` AND (i.hidden IS NOT TRUE OR i.seq = (
           SELECT MAX(u.seq) FROM items u WHERE u.tenant_id = ${TENANT} AND u.session_id = $1
             AND u.kind IN ${USER_KINDS} AND u.variant IS NULL))`;
-      sql += opts.messagesOnly === "followUps" ? `) OR i.kind = 'Retraction' OR (${clearMarker("i")}))` : "))";
+      sql += opts.messagesOnly === "followUps" ? `) OR ${followUpBoundary("i")})` : "))";
     } else if (opts?.messagesOnly === "instructions")
       sql += ` AND ((i.kind IN ${USER_KINDS} AND i.hidden IS NOT TRUE) OR i.kind = 'Retraction')`;
     else if (opts?.messagesOnly === "chat")

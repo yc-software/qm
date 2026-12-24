@@ -1914,8 +1914,16 @@ test("a submission claim checks the transcript, queue, lease and question in the
   assert.deepEqual((await Promise.all([claim(fresh), claim(fresh)])).sort(), ["claimed", "used"]);
   await sessions.append({ sessionId }, { kind: "Retraction", body: { action: "deleted", ts: "original" } });
   assert.equal(await claim(fresh), "changed");
-  await append(randomUUID(), "wait");
+  const wait = await append(randomUUID(), "wait");
   assert.equal(await claim(fresh), "changed");
+  const afterWait = () => questions.claim(testTenant, recorded, live, run, fresh, wait);
+  assert.equal(await afterWait(), "used");
+  await sessions.appendClear(
+    testTenant,
+    { sessionId, turnId: randomUUID() },
+    { text: "Cleared", busy: async () => false, carry: async () => ({}) },
+  );
+  assert.equal(await afterWait(), "changed");
   await questions.record(testTenant, { ...q, number: 2 });
   assert.equal(await claim(fresh), "expired");
   await runs.noteTurnUserSeq(run.id, last.seq);

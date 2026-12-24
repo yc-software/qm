@@ -39,6 +39,9 @@ const transcript = [
   at({ kind: "ToolResult", callId: "post", body: { ok: true, secret: "POST_RESULT_SECRET" } }, 10),
   at({ kind: "AgentMessage", text: "UNPUBLISHED_SECRET" }, 11),
   at({ kind: "SteeringMessage", text: "COPIED_HIDDEN_STEER_SECRET", body: { hidden: true } }, 12),
+  at({ kind: "AgentMessage", text: "HIDDEN_REPLY_SECRET", body: { hidden: true } }, 13),
+  at({ kind: "ToolCall", callId: "quiet", body: { action: "post", text: "HIDDEN_POST_SECRET" } }, 14),
+  at({ kind: "ToolResult", callId: "quiet", body: { ok: true, hidden: true } }, 15),
 ];
 
 test("shared transcript allowlists visible message fields and published replies", () => {
