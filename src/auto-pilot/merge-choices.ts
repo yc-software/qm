@@ -9,9 +9,9 @@ const units = new Set(
 
 const meridiems = ["am", "pm", "a.m", "p.m"];
 const decimal = (value: string) => !!value && [...value].every((c) => "0123456789".includes(c));
-function clockDigits(segment: string) {
+function numericPrefix(segment: string) {
   const split = [...segment].findIndex((c) => !"0123456789".includes(c));
-  if (split > 0 && meridiems.some((unit) => segment.startsWith(unit, split))) return segment.slice(0, split);
+  if (split > 0) return segment.slice(0, split);
   return;
 }
 
@@ -27,13 +27,18 @@ function numericChoice(text: string) {
     if (!segment.trim() || ";()[]<>".includes(segment)) start = undefined;
     if (isWordLike || segment === "#") start ??= index;
     if (start === undefined || !isWordLike) continue;
-    const hour = start === index ? clockDigits(segment) : undefined;
-    const digits = hour ?? (segment.startsWith("pr") ? segment.slice(2) : segment);
-    if (!decimal(digits)) {
-      if (segment.length >= 7 && segment.length <= 40 && [...segment].every((c) => "0123456789abcdef".includes(c)))
-        pins.add(segment);
+    if (
+      segment.length >= 7 &&
+      segment.length <= 40 &&
+      !decimal(segment) &&
+      [...segment].every((c) => "0123456789abcdef".includes(c))
+    ) {
+      pins.add(segment);
       continue;
     }
+    const hour = start === index ? numericPrefix(segment) : undefined;
+    const digits = hour ?? (segment.startsWith("pr") ? segment.slice(2) : segment);
+    if (!decimal(digits)) continue;
     const end = index + (hour ?? segment).length;
     if (text[end] === "/" || text[end] === "#") continue;
     const token = text.slice(start, end);
@@ -163,7 +168,8 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
         if (boundaries.has(left) && boundaries.has(right)) return { left, right };
       };
       const quotes = Object.values(timings).map((q) => q.toLowerCase());
-      const explicit = new Set(candidates.filter((item) => !item.bare).flatMap((item) => [...item.matches]));
+      const expected = new Set<string>();
+      const bareReferences = new Set<string>();
       const numbers: typeof candidates = [];
       const positions = candidates.filter((candidate) => {
         const { bare, start, end, matches } = candidate;
@@ -174,13 +180,17 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
             left >= 0 && left + quote.length >= end && quote.trim().length > end - start && quote.trim() !== text.trim()
           );
         });
-        if (matches.size && !scheduled && !candidate.clockEnd && ![...matches].some((ref) => explicit.has(ref)))
-          return true;
+        if (matches.size && !scheduled && !candidate.clockEnd) return true;
         numbers.push(candidate);
         return false;
       });
-      if (positions.some(({ matches }) => matches.size !== 1)) return "ambiguous-identifier";
-      const expected = new Set(positions.flatMap(({ matches }) => [...matches]));
+      for (const { matches, bare } of positions) {
+        if (matches.size !== 1) return "ambiguous-identifier";
+        const ref = matches.values().next().value!;
+        if (expected.has(ref) && (bare || bareReferences.has(ref))) return "unbound-number";
+        expected.add(ref);
+        if (bare) bareReferences.add(ref);
+      }
       if (!expected.size && numbers.some(({ matches }) => matches.size) && !isDeepStrictEqual(requested, alternatives))
         return "unbound-timing";
       const bound = (ref: string, value: string) => {

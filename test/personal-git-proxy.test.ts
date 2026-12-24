@@ -1169,8 +1169,21 @@ test("an unreported clock matching another PR cannot release the scheduled PR", 
     roles: { "o/r#7": "selected", "o/r#8": "selected" },
     immediate: { "o/r#8": "now" },
   };
-  for (const clock of ["8 pm", "8pm", "8:30pm", "8:30 pm", "20:00", "8 tonight", "8:30pmPT", "8pmPT"]) {
-    const run = await mergeExchange(`Land #7 at ${clock}, #8 now`, decision);
+  const clocks = [
+    "8 pm",
+    "8pm",
+    "8:30pm",
+    "8:30 pm",
+    "20:00",
+    "8 tonight",
+    "8:30pmPT",
+    "8pmPT",
+    "8\u202fPM",
+    "8PT",
+    "8p",
+  ];
+  for (const clock of [...clocks.map((time) => `${time}, #8`), "8 tonight, PR 8", "8 tonight, 8"]) {
+    const run = await mergeExchange(`Land #7 at ${clock} now`, decision);
     const result = await run.merge(7);
     await run.finish();
     assert.equal(result.status, 403, clock);
