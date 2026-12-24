@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { installPrincipalLinks } from "../src/directory/person.ts";
 import { chatBefore } from "../src/auto-pilot/merge-chat.ts";
+import { visibleMessages } from "../src/sessions/session-share.ts";
 import { PARENT_INTERRUPT, USER_STOP } from "../src/sessions/session-syscalls.ts";
 import assert from "node:assert/strict";
 import { Readable, PassThrough } from "node:stream";
@@ -510,9 +511,11 @@ async function mergeExchange(
   const prompts: string[] = [];
   const judge = {
     limits: async (_prompt: string): Promise<object | undefined> => verdict,
+    group: async (_prompt: string): Promise<object | undefined> => ({ consent: true }),
   };
   const { built, scope, sha, turn, writes } = await consentFixture(async (prompt) => {
     if (prompt.includes("<limits>")) return judge.limits(prompt);
+    if (prompt.includes("<group_reference>")) return judge.group(prompt);
     prompts.push(prompt);
     return verdict;
   }, options.budget);
@@ -715,6 +718,20 @@ test("two judges cannot turn a bare action into a group instruction", async () =
     assert.equal(result.writes.length, 0);
     await result.finish();
   }
+});
+
+test("a polite modifier cannot select a group even if the scope reader suggests it", async () => {
+  const run = await mergeExchange("Please merge", { ...chooseBoth, selection: "Please" });
+  let calls = 0;
+  run.judge.group = async (prompt) => {
+    calls++;
+    assert.ok(!prompt.includes("o/r") && prompt.includes("Please merge"));
+    return { consent: false };
+  };
+  for (const n of [7, 8]) assert.equal((await run.merge(n)).status, 403);
+  assert.equal(calls, 1);
+  assert.deepEqual(run.writes, []);
+  await run.finish();
 });
 
 test("a one-word imperative needs a unique visible subject", async () => {
@@ -1350,8 +1367,14 @@ test("a long assistant exchange stops reading when delivered messages exceed the
   assert.equal(pages, 1);
 });
 
-test("a receipt across the page boundary suppresses only a successfully delivered duplicate", async () => {
-  for (const ok of [true, false]) {
+test("store-filtered delivery receipts agree with the shared projection across pages", async () => {
+  for (const [ok, isError] of [
+    [true, false],
+    [false, false],
+    [undefined, false],
+    [true, true],
+    [false, true],
+  ] as const) {
     const {
       built: { sessions },
       sessionId,
@@ -1359,7 +1382,7 @@ test("a receipt across the page boundary suppresses only a successfully delivere
     await sessions.appendMany({ sessionId, turnId: randomUUID() }, [
       { kind: "UserMessage", text: "Check", body: { speakerId: "U1" } },
       { kind: "ToolCall", callId: "posted", body: { action: "post", text: "Delivered" } },
-      { kind: "ToolResult", callId: "posted", body: { ok } },
+      { kind: "ToolResult", callId: "posted", isError, body: { ok } },
       { kind: "AgentMessage", text: "Fallback", body: {} },
       ...Array.from({ length: 49 }, (_, i) => ({ kind: "AgentMessage" as const, text: `Update ${i}`, body: {} })),
     ]);
@@ -1370,8 +1393,15 @@ test("a receipt across the page boundary suppresses only a successfully delivere
     );
     const chat = await chatBefore(sessions, { sessionId, reply });
     assert.equal(chat.why, undefined);
+    const shared = visibleMessages(await sessions.getItems(sessionId, { beforeSeq: reply.seq })).filter(
+      (m) => m.role === "assistant",
+    );
+    assert.deepEqual(
+      chat.posts.map(({ opening: _opening, ...post }) => post),
+      shared,
+    );
     assert.equal(chat.posts.length, 50);
-    assert.equal(chat.posts[0]?.text, ok ? "Delivered" : "Fallback");
+    assert.equal(chat.posts[0]?.text, !isError && ok !== false ? "Delivered" : "Fallback");
     assert.equal(chat.posts.at(-1)?.text, "Update 48");
   }
 });
@@ -2178,7 +2208,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     concurrent.map((r) => r.status),
     [200, 200],
   );
-  assert.equal(judged.length, priorScopes + 2);
+  assert.equal(judged.length, priorScopes + 3);
+  assert.equal(judged.slice(priorScopes).filter((p) => p.includes("<group_reference>")).length, 1);
   assert.equal(judged.slice(priorScopes).filter((prompt) => prompt.includes("<limits>")).length, 1);
   assert.equal((await run(second)).status, 409);
   assert.equal((await run({ ...input, url: input.url.replace("/1/", "/3/") })).status, 403);

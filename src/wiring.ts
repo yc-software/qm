@@ -425,6 +425,7 @@ import { createPostgresAckEmojiPickStore, type AckEmojiPickStore } from "./surfa
 import {
   CODEX_SUBSCRIPTION_PROVIDER,
   companyModelId,
+  contextTokenBudgetForModel,
   defaultModel,
   resolveDeploymentModel,
   modelSupported,
@@ -3384,7 +3385,11 @@ export function buildApp(
       review: autoPilot.ask,
       policy: reviewer(() => modelRoutes.utility()),
       async historyBudget() {
-        return (await modelRoutes.utility())?.model.contextWindow;
+        const [route, settings] = await Promise.all([
+          modelRoutes.utility(),
+          configStore.getCompactionSettingsDurable(),
+        ]);
+        return route && contextTokenBudgetForModel(route.modelId, settings.historyBudgetTokens ?? undefined);
       },
     },
     idempotency,

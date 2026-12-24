@@ -75,8 +75,9 @@ export async function chatBefore(
     if (head) receiptEnd = head.seq;
     pending = !done && head && isAgentReply(head) && !visibleMessages(part.slice(0, reset)).length ? head : undefined;
     const shown = visibleMessages(pending ? part.slice(reset + 1) : part);
-    for (let i = shown.length - 1; current && i >= 0; i--) {
+    for (let i = shown.length - 1; i >= 0; i--) {
       const message = shown[i]!;
+      if (!current && message.role !== "user") continue;
       remaining -= countTokensUntilOverBudget(message.text, remaining);
       if (remaining < 0) return tooLong;
       if (message.role === "user" && message.turnId) current = false;
