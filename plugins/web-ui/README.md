@@ -128,8 +128,7 @@ visits for 30 days are paused until activity returns. The owner can pause, delet
 or edit the cron; custom task text and schedules are preserved. The global disable
 flag pauses managed jobs. Background work must also be enabled.
 
-Set `SUGGESTED_ACTIVITIES_CONTEXT` on core for rollout guidance (up to 8,000
-characters). Describe the organization’s workflows and available tools there;
+Set `SUGGESTED_ACTIVITIES_CONTEXT` on core for rollout guidance. Describe the organization’s workflows and available tools there;
 optionally provide fallback starters on web. Guidance updates propagate to
 unmodified managed tasks. Public QM has no organization-specific suggestion context
 by default. Suggestions are private to their owner; generated sessions use the
@@ -351,8 +350,7 @@ and carries its own random trace id. A page reports one `pageload` transaction (
 byte, DOM content loaded, load, first and largest contentful paint, and a `page` attribute for
 the application view) and one `http.client` transaction per same-origin request
 made through the web client's shared fetch helper, measured to response headers and named by a
-fixed `/api/<resource>` allowlist (`GET /api/sessions/*`) with the HTTP status. At most 200
-timings are sent per page. The full page/request URL, including query strings, is retained as a
+fixed `/api/<resource>` allowlist (`GET /api/sessions/*`) with the HTTP status. The full page/request URL, including query strings, is retained as a
 span attribute. Transactions, child spans, descriptions, attributes, and any attached request or
 user context are sent without scrubbing. Timings stop with error reporting on sign-out,
 authentication failure, and impersonation.
