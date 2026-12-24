@@ -8,6 +8,8 @@ import { visibleMessages } from "../sessions/session-share.ts";
 import { PARENT_INTERRUPT, USER_STOP, USER_STOP_ALL } from "../sessions/session-syscalls.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
+import { countTokensUntilOverBudget } from "../util/tokens.ts";
+import { HISTORY_BUDGET_DEFAULT_TOKENS } from "../model/pi-models.ts";
 
 const CHAT_PAGE = 50;
 const spoke = (item: Item): boolean => isUserItem(item) && !isHidden(item) && !isOverheard(item);
@@ -15,7 +17,11 @@ const spoke = (item: Item): boolean => isUserItem(item) && !isHidden(item) && !i
 export async function chatBefore(
   sessions: Pick<SessionStore, "getByThread" | "getItems">,
   { sessionId, id, turnUserSeq }: Pick<Run, "sessionId" | "id" | "turnUserSeq">,
-  sinceSeq?: number,
+  {
+    sinceSeq,
+    budget = HISTORY_BUDGET_DEFAULT_TOKENS,
+    deadline,
+  }: { sinceSeq?: number | undefined; budget?: number; deadline?: number } = {},
 ) {
   if (turnUserSeq == null) return { why: "the reply has no recorded turn boundary" } as const;
   const session = await sessions.getByThread(sessionId);
@@ -28,7 +34,10 @@ export async function chatBefore(
     spoke(item) &&
     (!samePerson(typedBy(item), speaker) || (item.author != null && !samePerson(item.author, speaker)));
   const items: Item[] = [];
+  let remaining = budget;
   for (let beforeSeq = reply.seq; ;) {
+    if (deadline !== undefined && Date.now() >= deadline)
+      return { why: "the submission deadline elapsed while checking history" } as const;
     const page = await sessions.getItems(session.id, {
       beforeSeq,
       ...(sinceSeq !== undefined ? { sinceSeq } : {}),
@@ -43,20 +52,28 @@ export async function chatBefore(
       (item) => otherSpeaker(item) || (sinceSeq === undefined && item.kind === "UserMessage" && spoke(item)),
     );
     const part = boundary < 0 ? page : page.slice(otherSpeaker(page[boundary]!) ? boundary + 1 : boundary);
-    const resultsFor = part.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : []));
-    const results = resultsFor.length
-      ? await sessions.getItems(session.id, {
-          resultsFor,
-          sinceSeq: part[0]!.seq,
-          beforeSeq: reply.seq,
-          limit: resultsFor.length + 1,
-        })
-      : [];
-    if (results.length > resultsFor.length || new Set(results.map((r) => r.callId)).size !== results.length)
-      return { why: "the status has conflicting delivery receipts" } as const;
-    items.push(...part, ...results);
+    const candidates = visibleMessages(part).map((m) => m.text);
+    for (const item of part)
+      if (item.kind === "ToolCall" && typeof item.body.text === "string") candidates.push(item.body.text);
+    for (const message of candidates) {
+      remaining -= countTokensUntilOverBudget(message, remaining);
+      if (remaining < 0) return { why: "the conversation exceeds the policy model's history budget" } as const;
+    }
+    items.push(...part);
     if (boundary >= 0 || first === sinceSeq || page.length < CHAT_PAGE) break;
     beforeSeq = first;
+  }
+  const resultsFor = items.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : []));
+  if (resultsFor.length) {
+    const results = await sessions.getItems(session.id, {
+      resultsFor,
+      sinceSeq: sinceSeq ?? 0,
+      beforeSeq: reply.seq,
+      limit: resultsFor.length + 1,
+    });
+    if (results.length > resultsFor.length || new Set(results.map((r) => r.callId)).size !== results.length)
+      return { why: "the status has conflicting delivery receipts" } as const;
+    items.push(...results);
   }
   const context = visibleMessages(items.sort((a, b) => a.seq - b.seq));
   const questionRunId = context.findLast((message) => message.role === "assistant")?.turnId;

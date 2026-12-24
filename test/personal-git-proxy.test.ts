@@ -118,6 +118,8 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
       return { status: 200, text: async () => '{"merged":true}' };
     }
     if (path === url) return { status: 200, text: async () => JSON.stringify(pull) };
+    if (path === "https://api.github.com/repos/o/r/pulls/8")
+      return { status: 200, text: async () => JSON.stringify({ ...pull, url: path, number: 8 }) };
     assert.equal(path, "https://api.github.com/graphql");
     reads++;
     return { status: 200, text: async () => JSON.stringify(verified) };
@@ -169,7 +171,11 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
         res,
         req: {},
         app: built.app,
-        deps: { ...built, brokerFetch, autoPilotAsk: { policy, review: () => assert.fail("no revision changed") } },
+        deps: {
+          ...built,
+          brokerFetch,
+          autoPilotAsk: { policy, historyBudget: async () => 8000, review: () => assert.fail("no revision changed") },
+        },
       } as unknown as ApiCtx);
       return out;
     };
@@ -265,7 +271,7 @@ async function mergeExchange(
   const { disclosure, clarify, clear } = options;
   const prompts: string[] = [];
   const judge = {
-    limits: async (_prompt: string): Promise<object | undefined> => ({ consent: true, requests: verdict.requests }),
+    limits: async (_prompt: string): Promise<object | undefined> => verdict,
   };
   const { built, scope, sha, from, turn, review, writes } = await consentFixture(async (prompt) => {
     if (prompt.includes("<limits>")) return judge.limits(prompt);
@@ -312,6 +318,8 @@ async function mergeExchange(
     );
   if (clarify) {
     const follow = await turn(thread, "Which one is safer?");
+    if (!clear)
+      assert.equal((await follow.call({ method: "GET", url: "https://api.github.com/repos/o/r/pulls/8" })).status, 200);
     await built.sessions.append(follow.ref, {
       kind: "AgentMessage",
       text: "The second one, [#8](https://github.com/o/r/pull/8).",
@@ -357,7 +365,7 @@ test("clarifying the list preserves the verified choices but clearing the chat d
         "c".repeat(40),
       ])
         assert.ok(prompt.includes(text));
-      return { consent: true, requests: ["o/r#8"] };
+      return chooseEight;
     };
     assert.equal((await run.merge(7)).status, 403);
     assert.equal((await run.merge(8)).status, clear ? 403 : 200);
@@ -420,7 +428,7 @@ test("the independent limits check can narrow a group but cannot grant an extra 
     let calls = 0;
     run.judge.limits = async () => {
       calls++;
-      return { consent: true, requests: widen ? ["o/r#7", "o/r#8", "o/r#9"] : ["o/r#8"] };
+      return { ...chooseEight, requests: widen ? ["o/r#7", "o/r#8", "o/r#9"] : ["o/r#8"] };
     };
     assert.equal((await run.merge(7)).status, 403);
     assert.equal((await run.merge(8)).status, widen ? 403 : 200);
@@ -431,7 +439,7 @@ test("the independent limits check can narrow a group but cannot grant an extra 
 });
 
 test("a brief reply cannot select another PR, answer two questions or supply an invented command", async () => {
-  const assent = { consent: true, source: "answer", decisions: ["merge"], requests: ["o/r#7"] };
+  const assent = { consent: true, source: "answer", selection: "implied", decisions: ["merge"], requests: ["o/r#7"] };
   for (const verdict of [
     assent,
     { ...assent, requests: ["o/r#8"] },
@@ -440,7 +448,7 @@ test("a brief reply cannot select another PR, answer two questions or supply an 
     { ...chooseEight, requests: ["o/r#7", "o/r#8"] },
   ]) {
     const run = await mergeExchange("sure", verdict);
-    run.judge.limits = async () => (verdict.source === "instruction" ? { consent: false } : assent);
+    run.judge.limits = async () => (verdict.source === "instruction" ? { consent: false } : verdict);
     assert.equal((await run.merge(8)).status, 403);
     assert.equal((await run.merge(7)).status, verdict === assent ? 200 : 403);
     await run.finish();
@@ -455,7 +463,7 @@ test("a one-word imperative needs a unique visible subject", async () => {
     await run.finish();
   }
   const disagreement = await mergeExchange("Merge", { ...chooseEight, selection: "implied", requests: ["o/r#7"] });
-  disagreement.judge.limits = async () => ({ consent: true, requests: ["o/r#8"] });
+  disagreement.judge.limits = async () => chooseEight;
   assert.equal((await disagreement.merge(7)).status, 403);
   assert.equal((await disagreement.merge(8)).status, 403);
   assert.equal(disagreement.writes.length, 0);
@@ -483,7 +491,7 @@ test("missing, changed or restrictive policy and an unavailable judge hold a ver
   assert.match(JSON.stringify(offline.body), /no judge is available/);
   run.judge.limits = async () => {
     await run.setPolicy("wait for a maintainer");
-    return { consent: true, requests: ["o/r#8"] };
+    return chooseEight;
   };
   assert.equal((await run.merge(8)).status, 403);
   assert.equal(run.writes.length, 0);
@@ -919,7 +927,10 @@ test("a split merge question keeps the scope stated before a long tool run", asy
     { kind: "AgentMessage", text: "The last check passed.", body: {} },
   ]);
   const reply = await sessions.append({ sessionId, turnId: id }, { kind: "UserMessage", text: "yes", body: {} });
-  const chat = await chatBefore(sessions, { id, sessionId: thread, turnUserSeq: reply.seq });
+  const input = { id, sessionId: thread, turnUserSeq: reply.seq };
+  const held = await chatBefore(sessions, input, { budget: 1 });
+  assert.ok(held.why?.includes("history budget"));
+  const chat = await chatBefore(sessions, input);
   assert.equal(
     chat?.text,
     "Person: status?\n\nQM: Only this revision.\n\nPerson: Understood.\n\nQM: Merge it?\n\nQM: The last check passed.",
@@ -1188,6 +1199,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
       },
     },
     autoPilotAsk: {
+      historyBudget: async () => 8000,
       review: async (_system: string, prompt: string) => {
         judged.push(prompt);
         return {
@@ -1237,6 +1249,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           answer: JSON.stringify({
             consent,
             source: "answer",
+            selection: "implied",
             decisions: ["merge"],
             requests: identified,
             reason: consent ? "agreed" : "no approval",

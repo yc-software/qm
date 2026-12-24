@@ -27,6 +27,12 @@ export type AskReviewer = (
   signal?: AbortSignal,
 ) => Promise<{ answer: string; model: string } | undefined>;
 
+export interface MergeReviewers {
+  review: AskReviewer;
+  policy: AskReviewer;
+  historyBudget(): Promise<number | undefined>;
+}
+
 export interface AutoPilotTurn {
   store: ReviewStore;
   ask: AskReviewer;
