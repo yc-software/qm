@@ -61,7 +61,6 @@ import {
   defaultEffortForModel,
   defaultModelValue,
   getModelOptions,
-  migrateStoredModelValue,
   type EffortLevel,
   type ModelOption,
   type ModelOptionValue,
@@ -108,21 +107,16 @@ import { sendToNewChat } from "./bot-chat";
 
 export type ComposerMenu = "effort" | "model" | "settings" | "loadout";
 
-const LEGACY_MODEL_STORAGE_KEY = "web-ui:model";
 const THREAD_PICKS_STORAGE_KEY = "web-ui:model-picks";
-const THREAD_PICKS_CAP = 50;
 function loadThreadPicks(): Map<string, ModelOptionValue> {
   try {
     const raw: unknown = JSON.parse(localStorage.getItem(THREAD_PICKS_STORAGE_KEY) ?? "[]");
-    if (Array.isArray(raw)) {
-      const pairs = raw.filter(
-        (p): p is [string, string] => Array.isArray(p) && typeof p[0] === "string" && typeof p[1] === "string",
+    if (Array.isArray(raw))
+      return new Map(
+        raw.filter(
+          (p): p is [string, string] => Array.isArray(p) && typeof p[0] === "string" && typeof p[1] === "string",
+        ),
       );
-      const migrated = pairs.map(([ref, value]): [string, string] => [ref, migrateStoredModelValue(value)]);
-      if (migrated.some(([, value], index) => value !== pairs[index]![1]))
-        persistPreference(THREAD_PICKS_STORAGE_KEY, JSON.stringify(migrated));
-      return new Map(migrated.slice(-THREAD_PICKS_CAP));
-    }
   } catch (error) {
     reportHandledError("web:thread_picks", error);
   }
@@ -143,9 +137,7 @@ if (typeof window !== "undefined") {
 
 export function rememberThreadPick(threadRef: string, value: ModelOptionValue): void {
   const merged = loadThreadPicks();
-  merged.delete(threadRef);
   merged.set(threadRef, value);
-  while (merged.size > THREAD_PICKS_CAP) merged.delete(merged.keys().next().value as string);
   threadModelPicks = merged;
   persistPreference(THREAD_PICKS_STORAGE_KEY, JSON.stringify([...merged]));
 }
@@ -208,14 +200,6 @@ const SLASH_TOKEN = /(^|\s)\/([a-zA-Z0-9_-]*)$/;
 function slashQuery(draft: string): string | null {
   const m = SLASH_TOKEN.exec(draft);
   return m ? (m[2] ?? "") : null;
-}
-
-export function resyncModelSelection(): void {
-  try {
-    localStorage.removeItem(LEGACY_MODEL_STORAGE_KEY);
-  } catch {
-    void 0;
-  }
 }
 
 export interface ComposerSubmission {
