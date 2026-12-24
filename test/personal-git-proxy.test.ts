@@ -639,23 +639,20 @@ test("clarifying the list preserves the verified choices but clearing the chat d
   }
 });
 
-test("a link in a clarification cannot replace the earlier verified list", async () => {
-  const run = await mergeExchange("Actually land #7", { ...chooseEight, requests: ["o/r#7"] }, [7, 8], {
-    clarify: true,
-  });
-  assert.equal((await run.merge(8)).status, 403);
-  assert.equal((await run.merge(7)).status, 200);
-  assert.ok(run.prompts[0]?.includes("github.com/o/r/pull/7"));
-  await run.finish();
-});
-
-test("an explicit status check in a clarification keeps the original list", async () => {
-  const run = await mergeExchange("Land the first one", { ...chooseEight, requests: ["o/r#7"] }, [7, 8], {
-    clarify: "status",
-  });
-  assert.equal((await run.merge(7)).status, 200);
-  assert.equal((await run.merge(8)).status, 403);
-  await run.finish();
+test("a clarification read keeps earlier choices retrievable without priming the scope reader", async () => {
+  for (const [text, clarify] of [
+    ["Actually land #7", true],
+    ["Land the first one", "status"],
+  ] as const) {
+    const run = await mergeExchange(text, chooseSeven, [7, 8], { clarify });
+    assert.equal((await run.merge(8)).status, 403);
+    assert.equal((await run.merge(7)).status, 200);
+    assert.deepEqual(
+      run.prompts.map((p) => p.includes("github.com/o/r/pull/7")),
+      [false, true],
+    );
+    await run.finish();
+  }
 });
 
 test("a budget hold never asks the person to repeat a merge command", async () => {

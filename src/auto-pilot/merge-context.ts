@@ -155,24 +155,17 @@ async function visibleEvidence(
     }
     return chat.focus(latest, selected);
   };
-  const cited = new Set<number>();
-  for (const { range, opening } of bindings.values()) {
-    if (opening < latest && chat.references.has(String(range.number))) cited.add(opening);
-  }
-  const choices = new Set<string>();
-  for (const [key, ref] of subjects) {
-    const opening = openings.get(key)!;
-    if (opening >= latest || cited.has(opening)) choices.add(ref);
-  }
-  for (const row of proposals)
-    if (proposalAt >= latest || cited.has(proposalAt)) choices.add(pullRef(row).toLowerCase());
+  const options = new Map(subjects);
+  for (const proposal of proposals) options.set(proposal.key, pullRef(proposal).toLowerCase());
+  const choices = (expanded: boolean) =>
+    new Set([...options].filter(([key]) => expanded || openings.get(key)! >= latest).map(([, ref]) => ref));
   return {
     proposals,
     ranges,
     context,
-    dialogue: () => chat.focus(latest, cited.size ? cited : undefined),
+    dialogue: () => chat.focus(latest),
     complete: latest === 0,
-    alternatives: choices.size > 1,
+    choices,
     fingerprint: chat.fingerprint,
     questionRunId: chat.questionRunId,
     target(ref: string) {

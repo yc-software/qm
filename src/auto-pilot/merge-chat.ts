@@ -16,10 +16,6 @@ import { hashId } from "../util/crypto.ts";
 import { MergeDecisionError } from "./merge-intent.ts";
 
 const CHAT_PAGE = 50;
-function references(text: string) {
-  const words = new Intl.Segmenter(undefined, { granularity: "word" }).segment(text);
-  return new Set([...words].filter((word) => word.isWordLike).map((word) => word.segment));
-}
 const spoke = (item: Item): boolean => isUserItem(item) && !isHidden(item) && !isOverheard(item);
 
 export async function recordedReply(
@@ -137,7 +133,6 @@ export async function chatBefore(
     return text;
   };
   return {
-    references: references(reply.text ?? ""),
     links,
     fingerprint,
     focus,

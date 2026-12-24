@@ -38,7 +38,7 @@ Resolve scope, not permission. Include conditional directives. Different PRs may
 Return only one JSON object:
 - {"intent":"merge","requests":["owner/repo#123"]} for a directive or agreement to one clear proposal. List every PR the person directed QM to merge.
 - Include all named members of an order, even when their conditions differ. A list in a report does not by itself select a group.
-- {"intent":"earlier"} to retrieve earlier reports when needed to identify a comparison, alternative, description, ordinal or proposal. If full history is already present, resolve the request or return unclear.
+- {"intent":"earlier"} when earlier reports are available and the reply refers to something missing. In particular, retrieve earlier evidence for a different PR identifier, comparison, description, ordinal or proposal not resolved by the visible exchange. Do this before guessing or declaring the choice unclear. With full history, resolve or return unclear.
 - {"intent":"unclear"} for ambiguous scope or a request for information or work that needs separate merge permission.
 - {"intent":"decline"} for refusal, withdrawal or a direction not to merge.`;
 const LIMITS = `${interpretation}
@@ -179,7 +179,7 @@ interface Evidence {
   dialogue: () => Promise<string>;
   fingerprint: string;
   complete: boolean;
-  alternatives: boolean;
+  choices: (expanded: boolean) => ReadonlySet<string>;
   context: (refs: ReadonlySet<string>, expanded?: boolean) => Promise<string>;
   ranges: ReadonlyMap<string, Revisions[string]>;
   proposals: readonly { at: number }[];
@@ -218,12 +218,13 @@ export function mergeIntent(
       const result = await scope(async () => {
         let dialogue = await evidence.dialogue();
         const first = await read(dialogue, evidence.complete);
-        const expanded = "more" in first && !!first.more && !evidence.complete;
+        const offered = evidence.choices(false);
+        const expanded = !evidence.complete && (!!first.more || !!first.requests?.some((ref) => !offered.has(ref)));
         if (expanded) dialogue = await evidence.context(new Set(), true);
         const selected = expanded ? await read(dialogue, true) : first;
         if ("requests" in selected && selected.requests) {
           const group = selected.requests.length > 1;
-          if (group || expanded || evidence.alternatives) {
+          if ((expanded ? evidence.choices(true) : offered).size > 1 || group) {
             const source = group ? original : exchange(dialogue);
             const check = await judge(group ? "group" : "one", `<selection>\n${source}\n</selection>`);
             if (check.reference !== (group ? "group" : selected.requests[0]))
