@@ -138,6 +138,7 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
       answer: JSON.stringify({
         intent: "merge",
         reference: requests.length > 1 ? "group" : (requests[0] ?? "unclear"),
+        prior: "clear",
         grants: unrestricted(requests),
         ...decision,
       }),
@@ -794,10 +795,27 @@ test("revision pins are compared with the verified head, never the base or a dif
 
 test("a time-bound policy verdict is enforced independently of the scope reader", async () => {
   for (const until of [null, new Date(0).toISOString(), "later", "2099-02-30T10:00:00Z"]) {
-    const run = await mergeExchange("Land 7", chooseSeven);
-    run.judge.limits = async () => ({ ...chooseSeven, grants: { "o/r#7": { from: null, until, pin: null } } });
+    const run = await mergeExchange("Land 7 within an hour", chooseSeven);
+    run.judge.limits = async () => ({
+      ...chooseSeven,
+      grants: { "o/r#7": { from: null, until, pin: null, timing: "within an hour" } },
+    });
     assert.equal((await run.merge(7)).status, until === null ? 200 : 403);
     assert.equal(run.writes.length, until === null ? 1 : 0);
+    await run.finish();
+  }
+});
+
+test("unresolved prior restrictions and time limits borrowed from another message hold the merge", async () => {
+  for (const [prior, timing, expected] of [
+    ["unclear", "today", 403],
+    ["clear", "within an hour", 403],
+    ["clear", "today", 200],
+  ] as const) {
+    const run = await mergeExchange("Land 7 today", chooseSeven);
+    const grant = { from: null, until: new Date(Date.now() + 60_000).toISOString(), pin: null, timing };
+    run.judge.limits = async () => ({ ...chooseSeven, prior, grants: { "o/r#7": grant } });
+    assert.equal((await run.merge(7)).status, expected);
     await run.finish();
   }
 });
@@ -805,7 +823,7 @@ test("a time-bound policy verdict is enforced independently of the scope reader"
 test("a future condition cannot become a deferred grant or delay a named sibling", async () => {
   const grants = {
     ...unrestricted(chooseBoth.requests),
-    "o/r#8": { from: "2099-01-01T00:00:00Z", until: null, pin: null },
+    "o/r#8": { from: "2099-01-01T00:00:00Z", until: null, pin: null, timing: "after January 1 2099 UTC" },
   };
   const { turn, sha, writes } = await consentFixture(async () => ({ ...chooseBoth, grants }));
   const thread = randomUUID(),
@@ -1810,6 +1828,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
             answer: JSON.stringify({
               intent: "merge",
               reference: "group",
+              prior: "clear",
               grants: unrestricted(["acme/repo#1", "acme/repo#2", "acme/repo#3"]),
               consent: true,
               source: "instruction",
@@ -1851,6 +1870,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           answer: JSON.stringify({
             consent,
             intent: consent ? "merge" : "decline",
+            prior: "clear",
             grants: unrestricted(identified),
             source: "answer",
             decisions: ["merge"],

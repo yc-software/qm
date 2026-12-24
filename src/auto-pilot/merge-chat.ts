@@ -46,7 +46,7 @@ export async function chatBefore(
     (!samePerson(typedBy(item), speaker) || (item.author != null && !samePerson(item.author, speaker)));
   const blocks: ReturnType<typeof visibleMessages>[] = [];
   const links = new Map<number, Set<string>>();
-  const archived = new Map<number, { digest: string; tokens: number }>();
+  const archived = new Map<number, { digest: string; bytes: number }>();
   let recent = true;
   let priorBytes = MAX_LLM_REQUEST_BYTES;
   let remaining = budget,
@@ -102,7 +102,7 @@ export async function chatBefore(
           priorBytes -= Buffer.byteLength(text);
           if (priorBytes < 0) return tooLong;
         } else if (text) {
-          archived.set(sourceSeq, { digest: hashId([text], 64), tokens: countTokensUntilOverBudget(text, budget) });
+          archived.set(sourceSeq, { digest: hashId([text], 64), bytes: Buffer.byteLength(text) });
           message.text = "";
         }
         continue;
@@ -125,7 +125,7 @@ function projectEvidence(
   reply: Item,
   context: ReturnType<typeof visibleMessages>,
   links: Map<number, Set<string>>,
-  archived: Map<number, { digest: string; tokens: number }>,
+  archived: Map<number, { digest: string; bytes: number }>,
   budget: number,
   rowsLeft: number,
 ) {
@@ -144,7 +144,7 @@ function projectEvidence(
     const messages = dialogue.filter((m) => selected(m.opening) || (reports && m.role === "user"));
     const missing = messages.filter((m) => archived.has(m.sourceSeq) && !m.text);
     if (missing.length) {
-      if (missing.reduce((n, m) => n + archived.get(m.sourceSeq)!.tokens, 0) > budget)
+      if (missing.reduce((n, m) => n + archived.get(m.sourceSeq)!.bytes, 0) > MAX_LLM_REQUEST_BYTES)
         throw new MergeDecisionError(tooLong.why);
       if (missing.length > rowsLeft) throw new MergeDecisionError(readLimit.why);
       rowsLeft -= missing.length;
@@ -160,7 +160,8 @@ function projectEvidence(
     const lines: string[] = [];
     const prior: string[] = [];
     const flush = () => {
-      if (prior.length) lines.push(`Person: ${JSON.stringify(prior)}`);
+      if (prior.length)
+        lines.push(`Earlier instructions from this person (intervening reports omitted): ${JSON.stringify(prior)}`);
       prior.length = 0;
     };
     for (const m of messages) {

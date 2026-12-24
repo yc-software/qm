@@ -156,16 +156,29 @@ async function visibleEvidence(
     return selected;
   };
   const mentioned = reportsFor(named);
+  const numbered = new Set<string>();
+  for (const { segment, index, input } of new Intl.Segmenter("en", { granularity: "word" }).segment(
+    replied.request.text,
+  )) {
+    if (input[index - 1] === "#") numbered.add(segment);
+  }
   const options = new Map(subjects);
   for (const proposal of proposals) options.set(proposal.key, pullRef(proposal).toLowerCase());
   const offered = new Set(named);
   for (const [key, ref] of options) if (openings.get(key)! >= latest) offered.add(ref);
+  const earlier = new Set<string>();
+  for (const [ref, { range }] of bindings) {
+    if (!offered.has(ref) && numbered.has(String(range.number))) earlier.add(ref);
+  }
+  const referenced = earlier.size ? reportsFor(new Set([...named, ...earlier])) : mentioned;
   return {
     proposals,
     ranges,
     context: (refs: ReadonlySet<string>, expanded = false) =>
-      expanded ? chat.focus(0) : chat.focus(latest, reportsFor(refs), mentioned),
+      expanded ? chat.focus(0) : chat.focus(latest, reportsFor(refs), referenced),
     dialogue: () => chat.focus(latest, undefined, mentioned),
+    referenced: () => chat.focus(latest, undefined, referenced),
+    earlier,
     complete: latest === 0,
     offered,
     choices: new Set(options.values()),
