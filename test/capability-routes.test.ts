@@ -561,10 +561,15 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     assert.equal((await built.app.getCron(created.cron.id))?.enabled, true);
   });
 
-  it("creates a cron at a chosen destinationKey (the whole channel), audience from the token", async () => {
+  it("creates a cron at a chosen destinationKey (the whole channel), audience from the token, not a forged body", async () => {
     const res = await post(
       "/v1/crons",
-      { schedule: { everyMs: 60_000 }, action: "channel digest", destinationKey: "k-root" },
+      {
+        schedule: { everyMs: 60_000 },
+        action: "channel digest",
+        destinationKey: "k-root",
+        destination: { type: "slack", target: "C", audienceScopeId: personalScope("U1") },
+      },
       await capHeader(capChannel("U1")),
     );
     assert.equal(res.status, 200);
@@ -573,21 +578,6 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     assert.equal(cron.destination.audienceScopeId, "channel:C");
     assert.equal(cron.destination.key, undefined);
     assert.equal(cron.destination.label, undefined);
-  });
-
-  it("a forged body destination is ignored; the chosen candidate's audience wins", async () => {
-    const res = await post(
-      "/v1/crons",
-      {
-        schedule: { everyMs: 60_000 },
-        action: "x",
-        destinationKey: "k-root",
-        destination: { type: "slack", target: "C", audienceScopeId: personalScope("U1") },
-      },
-      await capHeader(capChannel("U1")),
-    );
-    const { cron } = (await res.json()) as any;
-    assert.equal(cron.destination.audienceScopeId, "channel:C");
   });
 
   it("retargets an existing cron to another candidate via POST /v1/crons/:id/destination", async () => {

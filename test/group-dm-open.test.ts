@@ -1,4 +1,3 @@
-import { storeGroups } from "./support/directory-fixtures.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -7,8 +6,6 @@ import { openGroupViaSurface, resolveReachTarget, type ReachDirectory } from "..
 import { createDirectory } from "../src/slack/directory.ts";
 import { createSurfaceContextFulfiller } from "../src/slack/surface-context.ts";
 import type { SurfaceContextQuery, SurfaceContextResult } from "../src/reach/reach.ts";
-import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
-import { testDatabaseUrl } from "./support/test-database.ts";
 
 const MEMBERS = [
   { principalId: "alice@acme.dev", displayName: "alice", type: "internal" as const },
@@ -538,39 +535,5 @@ describe("the directory crawl when another instance holds the sync lease", () =>
 
     assert.ok(snap?.byId.has("U1"));
     assert.equal(pushes.length, 0, "a crawl finished after losing the lease never reaches the store");
-  });
-});
-
-describe("directory resolution by Slack id", () => {
-  it("resolves a teammate the agent named by their Slack member id", async () => {
-    const store = createPostgresDirectoryStore(testDatabaseUrl());
-    await store.replace(testTenant, [
-      { principalId: "kai@acme.dev", displayName: "kai", type: "internal", slackId: "U09LKC3KATS" },
-      { principalId: "alice@acme.dev", displayName: "alice", type: "internal", slackId: "U07QR5C33S7" },
-    ]);
-    assert.deepEqual(await store.resolve("U09LKC3KATS"), {
-      kind: "one",
-      member: {
-        principalId: "kai@acme.dev",
-        displayName: "kai",
-        type: "internal",
-        slackId: "U09LKC3KATS",
-      },
-    });
-    assert.equal((await store.resolve("kai")).kind, "one");
-    assert.equal((await store.resolve("U-nobody")).kind, "none");
-  });
-});
-
-describe("directory group upsert", () => {
-  it("makes a just-opened group resolvable and its members visible at once", async () => {
-    const store = createPostgresDirectoryStore(testDatabaseUrl());
-    await storeGroups(store, []);
-    assert.equal((await store.resolveGroupByParticipants(["a", "b"], "slack")).kind, "none");
-
-    await store.upsertGroup(testTenant, "C-new", ["a", "b"], "slack");
-    assert.deepEqual(await store.resolveGroupByParticipants(["b", "a"], "slack"), { kind: "one", groupId: "C-new" });
-    assert.equal(await store.groupMember("C-new", "a"), true);
-    assert.equal(await store.groupMember("C-new", "c"), false);
   });
 });

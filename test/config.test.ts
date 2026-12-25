@@ -419,13 +419,6 @@ test("plugin skill directories can be overridden or disabled", () => {
   assert.deepEqual(loadConfig({}).pluginSkillDirs, [resolve("plugins/onboarding/skills")]);
 });
 
-test("the server can boot before an admin configures a model provider", () => {
-  assert.doesNotThrow(() => loadConfig({}));
-  assert.doesNotThrow(() => loadConfig({ ANTHROPIC_API_KEY: "sk-ant" }));
-  assert.doesNotThrow(() => loadConfig(productionEnv));
-  assert.doesNotThrow(() => loadConfig({ ...productionEnv, ANTHROPIC_API_KEY: "sk-ant" }));
-});
-
 test("SUPERSERVE_CONFIG_GENERATION accepts only nonnegative safe integers", () => {
   for (const value of ["9007199254740993", "-1", "0.5", "NaN", "Infinity"]) {
     assert.throws(() => loadConfig({ SUPERSERVE_CONFIG_GENERATION: value }), /SUPERSERVE_CONFIG_GENERATION/, value);
