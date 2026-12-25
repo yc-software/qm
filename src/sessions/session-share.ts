@@ -71,11 +71,10 @@ export function visibleMessages(items: Item[], deliveredAttachments?: ReadonlyMa
 }
 
 export function backwardMessages(before: number) {
-  let pending: Item | undefined;
+  let pending: Item[] = [];
   return (page: TranscriptItem[], done: boolean) => {
-    const items: Item[] = [...page];
+    const items: Item[] = [...page, ...pending];
     for (const { postReceipt } of page) if (postReceipt && postReceipt.seq < before) items.push(postReceipt);
-    if (pending) items.push(pending);
     const projection = projectMessages(
       items.sort((a, b) => a.seq - b.seq),
       undefined,
@@ -93,7 +92,7 @@ function projectMessages(
   deferFirst = false,
 ) {
   let firstBoundary: Item | undefined;
-  let pending: Item | undefined;
+  const pending: Item[] = [];
   const messages: ProjectedMessage[] = [];
   const posts = new Map<string, Item>();
   let posted = false;
@@ -140,7 +139,7 @@ function projectMessages(
       if (!post.turnId || hidden || isHidden(post)) continue;
       emit("assistant", assistantText(post), attachmentIds(body.files), post, item.turnId, item.createdAt, item.seq);
     } else if (isAgentReply(item)) {
-      if (deferFirst && !firstBoundary && !posted) pending = item;
+      if (deferFirst && !firstBoundary && !posted) pending.push(item);
       else
         emit(
           "assistant",
@@ -155,8 +154,9 @@ function projectMessages(
     } else if (!hidden && item.kind === "AgentMessage" && item.variant === "files_delivered") {
       const ids = attachmentIds(body.files);
       const last = messages.at(-1);
-      if (ids.length && last?.role === "assistant")
-        last.attachmentIds = [...new Set([...(last.attachmentIds ?? []), ...ids])];
+      if (!ids.length) continue;
+      if (deferFirst && !last) pending.push(item);
+      else if (last?.role === "assistant") last.attachmentIds = [...new Set([...(last.attachmentIds ?? []), ...ids])];
       else emit("assistant", "", ids, item);
     }
   }

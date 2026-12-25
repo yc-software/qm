@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { chatBefore } from "../src/auto-pilot/merge-chat.ts";
 import { indexChoices } from "../src/auto-pilot/merge-choices.ts";
 import { testTenant } from "./support/test-tenant.ts";
-import { visibleMessages } from "../src/sessions/session-share.ts";
+import { backwardMessages, visibleMessages } from "../src/sessions/session-share.ts";
 import { mergeSession, hiddenMessages } from "./support/merge-session.ts";
 
 test("a group exception covers the full report and each revision belongs to its own PR", async () => {
@@ -37,17 +37,22 @@ test("a group exception covers the full report and each revision belongs to its 
   assert.equal(scoped.resolve(selected, evidence), "group-set");
 });
 
-test("a visible proposal can precede the first human reply", async () => {
+test("byte paging keeps the proposal and its files together before the first personal reply", async () => {
   const { sessions, sessionId, userReply } = await mergeSession();
   const turnId = randomUUID();
-  await sessions.appendMany({ sessionId, turnId }, [
-    { kind: "UserMessage", text: "Child finished", hidden: true, body: {} },
+  const rows = await sessions.appendMany({ sessionId, turnId }, [
+    { kind: "UserMessage", text: "船".repeat(1_400_000), hidden: true, body: {} },
     { kind: "AgentMessage", text: "Should I merge the fix?", body: {} },
+    { kind: "AgentMessage", variant: "files_delivered", body: { files: [{ artifactId: "report" }] } },
   ]);
   const reply = await userReply("yes");
   const chat = await chatBefore(sessions, { sessionId, reply });
   assert.equal(chat.why, undefined);
   assert.equal(chat.questionRunId, turnId);
+  assert.deepEqual(chat.posts[0]?.attachmentIds, ["report"]);
+  const project = backwardMessages(reply.seq);
+  const files = project(rows.slice(-1), false);
+  assert.deepEqual([...project(rows.slice(0, -1), true), ...files], visibleMessages(rows));
   assert.equal(await chat.focus(0), "QM: Should I merge the fix?");
 });
 
