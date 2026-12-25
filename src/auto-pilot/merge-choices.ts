@@ -219,7 +219,7 @@ const condition = new Set([
   "or",
 ]);
 const reservation = (s: string) => negative.has(s) || s.endsWith("n't") || s.endsWith("n’t");
-const restricted = (s: string) => reservation(s) || condition.has(s) || [...s].some(digits);
+export const restricted = (s: string) => reservation(s) || condition.has(s) || [...s].some(digits);
 
 const unchanged = new Set(["open", "unmerged", "untouched", "alone", "out", "aside", "as is"]);
 function independentExclusion(text: string, clause: Span, target: Span, effect: Span, operation?: string) {
@@ -366,78 +366,10 @@ export function directiveReference(reply: string, parsed = numericChoice(reply))
 }
 
 const inquiry = new Set(["what", "which", "where", "how", "who", "why", "when"]);
-const observational = new Set([
-  "did",
-  "does",
-  "has",
-  "have",
-  "had",
-  "is",
-  "was",
-  "are",
-  "were",
-  "check",
-  "show",
-  "status",
-]);
-const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
-export function statusQuestions(text: string) {
-  const parts = Array.from(sentences.segment(text));
-  return parts.length > 0 && parts.every(({ segment }) => segment.trimEnd().endsWith("?"));
-}
-type Observation = { observed: string; timing: string };
-const interrogative = (word?: string) => !!word && (inquiry.has(word) || observational.has(word));
-function* clauses(text: string) {
-  for (const { segment } of sentences.segment(text.toLowerCase())) {
-    const parts = Array.from(words.segment(segment)).filter((p) => p.segment.trim() && p.segment !== "#");
-    let terms: string[] = [];
-    for (const [i, { segment: word, isWordLike }] of parts.entries()) {
-      if (word === "and" && digits(terms.at(-1) ?? "") && digits(parts[i + 1]?.segment ?? "")) continue;
-      if (isWordLike && word !== "and" && word !== "but" && word !== "then") terms.push(word);
-      else if (terms.length) {
-        yield { terms, question: word === "?" };
-        terms = [];
-      }
-    }
-    if (terms.length) yield { terms, question: false };
-  }
-}
-function observationClauses(text: string, numbered: boolean) {
-  let observed = false;
-  for (const { terms, question } of clauses(text)) {
-    const [first, second] = terms;
-    const addressed = second === "you" && interrogative(terms.slice(2).find((w) => !connectors.has(w)));
-    const topic = first === "any" || (!numbered && terms.at(-1) === "status");
-    if (!interrogative(first) && !(question && (addressed || topic))) return false;
-    observed = true;
-  }
-  return observed;
-}
-function statusObservation(parsed: ReturnType<typeof numericChoice>, evidence?: Observation) {
-  const { text, pins, mentions, amounts, parts, dates } = parsed;
-  if (pins.size || amounts.length || mentions.some((m) => m.compound) || dates.some((d) => d.text !== "today"))
-    return false;
-  const time = evidence?.timing.toLowerCase();
-  if (!observationClauses(evidence?.observed ?? text, mentions.length > 0)) return false;
-  if (time && evidence) {
-    const event = evidence.observed.toLowerCase(),
-      end = text.indexOf(event) + event.length;
-    const [when, additional] = clauses(time);
-    if (!when || additional || when.terms.length < 2 || !["before", "after"].includes(when.terms[0]!)) return false;
-    const start = text.indexOf(event);
-    if (start < 0 || mentions.some((target) => target.start < start || target.end >= end)) return false;
-    const last = mentions.at(-1);
-    if (last && !reportLabel(text.slice(last.end, end))) return false;
-  }
-  return !parts.some(({ segment, index }) => {
-    if (time && index === text.indexOf(time)) return false;
-    return reservation(segment) || (condition.has(segment) && !["today", "when", "review"].includes(segment));
-  });
-}
 
 function selection(reply: string, index: ReturnType<typeof reportIndex>, revision?: RevisionEvidence, repo?: string) {
   const { alternatives, aliases } = index;
-  const offered = new Set(index.offered),
+  const offered = repo === undefined ? new Set(index.offered) : index.offered,
     named = new Set<string>();
   const parsed = numericChoice(reply);
   const { text, mentions, pins, parts, amounts } = parsed;
@@ -453,7 +385,7 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
       if (m.compound || (m.alias && !(single && matches.size === 1))) compare ||= !offered.has(ref) || matches.size > 1;
       else {
         named.add(ref);
-        if (!repo) offered.add(ref);
+        if (repo === undefined) offered.add(ref);
       }
     }
     return { ...m, matches };
@@ -467,7 +399,6 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
     latestOnly: latestReport(parts[report - 1]?.segment),
     explicit,
     identifier: explicit && (single?.alias ?? explicit),
-    statusCompatible: (evidence?: Observation) => statusObservation(parsed, evidence),
     displayRequired: !mentions.length && (qualified || parts.some((p) => p.segment === "the")),
     comparable: (facts: Claims) => comparableEvidence(facts, mentions.length),
     resolve(requested: ReadonlySet<string>, facts: Claims, presentation?: Presentation | ReadPresentation) {

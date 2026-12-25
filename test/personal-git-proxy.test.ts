@@ -701,6 +701,14 @@ test("readers can cite the same status in full but cannot omit a restriction", a
       "Freeze all merges indefinitely",
       "Freeze all merges indefinitely. Did CI pass?",
       "Check CI and freeze all merges indefinitely",
+      "Check CI plus freeze all merges indefinitely",
+      "Check CI plus block every release",
+      "Did CI pass; merge #7",
+      "Check CI; merge #7",
+      "Did CI pass before approval?",
+      "#7?",
+      "Did CI pass while suspending all merges?",
+      "Show me CI, then freeze every merge pending signoff.",
       "Check CI, then freeze all merges indefinitely",
       "Check CI. freeze all merges indefinitely",
       "Check CI — freeze #7.",
@@ -711,6 +719,8 @@ test("readers can cite the same status in full but cannot omit a restriction", a
     ["Did CI pass? Any conflicts?", "status", "status", true],
     ["Can you show me the status of #7?", "status", "status", true],
     ["Any updates on #7?", "status", "status", true],
+    ["#7 status?", "status", "status", true],
+    ["Did #7 and #8 pass CI before lunch?", "status", "status", true],
     ["When did CI finish?", { ...status, requests: ["o/r#7"] }, "status", false],
     ["When did CI finish? Wait for signoff.", status, "status", false],
     ["Hold #7 until tomorrow", { intent: "status", action: "Hold #7 until tomorrow" }, "status", false],
@@ -918,8 +928,8 @@ test("delivery during intake cannot be reversed and later steering requires an i
     if (warnings) {
       const log = JSON.stringify(warnings.mock.calls.map((call) => call.arguments));
       warnings.mock.restore();
-      assert.match(log, /independent selection from test.*empty/);
-      assert.doesNotMatch(log, /github\.com|o\/r#7|Send the logs/);
+      assert.ok(log.includes("independent selection from route:9f86d081884c7d65: empty"));
+      assert.doesNotMatch(log, /selection from test|github\.com|o\/r#7|Send the logs/);
     }
     await reply.finish();
     assert.equal(late, undefined);

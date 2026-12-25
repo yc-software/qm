@@ -2,7 +2,7 @@ import { indexChoices } from "./merge-choices.ts";
 import { reportPresentation, type Exchange, type Receipt } from "./merge-presentation.ts";
 import { steerKey } from "./merge-evidence.ts";
 import { matchesUpdate, type ChatSignals, type currentInstruction } from "./merge-instruction.ts";
-import { samePerson } from "../directory/person.ts";
+import { exchangeContinuity } from "./merge-continuity.ts";
 import { hashId } from "../util/crypto.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import type { Run } from "../runs/run-store.ts";
@@ -263,11 +263,6 @@ async function visibleEvidence(
     const status = bindings.get(ref)?.status;
     return status?.key === contextKey(replied.id, ref) ? status : undefined;
   });
-  const relevant = Math.min(latest, proposalAt < 0 ? latest : proposalAt);
-  const delivered = chat.posts.find((post) => post.opening === relevant)?.deliveredSeq ?? 0;
-  const crossedSender =
-    chat.crossedSender ||
-    [...chat.steers.values()].some((s) => s.seq > delivered && !samePerson(s.author, party.actorId));
   const pending = proposals[0];
   const proposed = pending && pullRef(pending).toLowerCase();
   const unique =
@@ -287,20 +282,10 @@ async function visibleEvidence(
     return;
   };
   const choices = indexChoices(text, ordered, latest, revision());
-  const continuity = ({ intervened, changed } = { intervened: false, changed: false }) => {
-    const inventory = !crossedSender && !intervened;
-    if (changed && (!inventory || chat.interrupted)) return interruptedReply;
-    const ref = choices.explicit;
-    if (inventory && !chat.overflow) {
-      if (!chat.interrupted) return { agreement: chat.continuous, anchor: undefined, independent: false };
-      if (refreshed && (!ref || ref === refreshed)) return { agreement: false, anchor: refreshed, independent: false };
-    }
-    if (!ref || !ranges.has(ref) || (choices.identifier !== ref && (!inventory || chat.truncated)))
-      return "the interrupted exchange needs a unique verified target";
-    return { agreement: false, anchor: ref, independent: true };
-  };
-  const initial = continuity();
-  if (typeof initial === "string") return initial;
+  const relevant = proposalAt < 0 ? latest : Math.min(latest, proposalAt);
+  const authority = exchangeContinuity(chat, choices, ranges, party.actorId, relevant, refreshed);
+  if (typeof authority === "string") return authority;
+  const { initial, check: continuity } = authority;
   const referenced = reportsFor(choices.named);
   const span = pending && !choices.explicit && proposalAt < latest;
   if (span && !referenced.has(proposalAt)) choices.offered.delete(pullRef(pending).toLowerCase());

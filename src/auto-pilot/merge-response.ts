@@ -20,24 +20,29 @@ const phrase = z.strictObject({
   text: literal,
 });
 const order = z.strictObject({
+  intent: z.enum(["instruction", "answer"]),
   action: literal,
-  verb: z.string().describe("The literal operative verb. Empty string for an answer without a verb."),
+  directiveVerb: z
+    .string()
+    .nullable()
+    .describe("Only for an instruction: the literal verb in action. Null for agreement, refusal or uncertainty."),
   group: z.boolean(),
   targets: z.array(target),
   phrases: z.array(phrase).describe("Shared qualifications or an unnamed subject. Empty for plain numbered orders."),
 });
-const intent = order.extend({ intent: z.enum(["merge", "decline", "unclear", "earlier"]) });
+const intent = order.extend({ intent: z.enum(["instruction", "answer", "decline", "unclear", "earlier"]) });
 const limits = intent.extend({
   consent: z.enum(["allow", "deny", "ask"]),
   allowed: z.array(reference),
-  source: z.enum(["instruction", "answer", "none"]),
   prior: z.enum(["clear", "unresolved"]),
   decisions: z.array(z.enum(["merge", "other"])),
   reason: z.enum(["none", ...refusalReasons.keys()]),
 });
 
 const attributes = { timing: "timings", immediate: "immediate", pin: "pins", otherVerb: "operations" } as const;
-function selection({ action, verb, group, targets, phrases }: z.infer<typeof order>) {
+function selection({ intent: source, action, directiveVerb, group, targets, phrases }: z.infer<typeof intent>) {
+  if (source === "instruction" ? !directiveVerb?.trim() : source !== "answer" || directiveVerb !== null)
+    throw new InvalidDecision("missing or contradictory directive evidence");
   const roles = new Map<string, string>();
   const requests: string[] = [];
   const exclusions: Record<string, Record<string, string>> = {};
@@ -70,7 +75,7 @@ function selection({ action, verb, group, targets, phrases }: z.infer<typeof ord
   return {
     intent: "merge",
     action,
-    ...(verb && { operation: verb }),
+    ...(directiveVerb && { operation: directiveVerb }),
     group,
     requests,
     roles: Object.fromEntries(roles),
@@ -122,55 +127,46 @@ function format<S extends z.ZodObject>(schema: S, convert: (value: z.infer<S>) =
   };
 }
 
-const earlierInput = z.strictObject({
-  kind: z.enum(["inquiry", "order", "hold"]),
-  inquiry: z.string().describe("Complete verbatim inquiry, including any time phrase. Empty otherwise."),
-  timing: z.string().describe("Retrospective before/after phrase in this inquiry only. Empty otherwise."),
-});
+const history = {
+  earlier: z
+    .array(
+      z.strictObject({
+        instruction: z.number().describe("Instruction number in prior_bindings, in order."),
+        kind: z.enum(["inquiry", "order", "hold"]),
+        orders: z.array(order).describe("One row for an earlier order or assent, otherwise empty."),
+      }),
+    )
+    .nonempty(),
+};
 export const standalone = z.strictObject({ requests: z.array(z.string()), group: z.boolean() });
 const fixed = {
   standalone: format(standalone, (value) => value),
   followUp: format(z.strictObject({ consent: z.boolean() }), (value) => value),
 };
 export function policyFormatsFor(groups: readonly { instruction: number }[]) {
-  const keys = groups.map((g) => `input_${g.instruction}`);
-  const earlier = z.strictObject(Object.fromEntries(keys.map((key) => [key, earlierInput] as const)));
-  const earlierOrders = order.extend({ input: z.enum(keys) }).array();
-  const history = { earlier, earlierOrders };
-  const decision = (
-    value: z.infer<typeof order> & {
-      earlier?: Record<string, z.infer<typeof earlierInput>>;
-      earlierOrders?: z.infer<typeof earlierOrders>;
-    },
-  ) => {
-    const orders = new Map(value.earlierOrders?.map((entry) => [entry.input, entry]));
-    if (orders.size !== (value.earlierOrders?.length ?? 0)) throw new InvalidDecision("repeated earlier order");
-    const readings = keys.map((key) => {
-      const { kind, inquiry, timing } = value.earlier![key]!;
-      if (kind === "inquiry")
-        return { intent: "status", action: inquiry, ...(timing && { observation: inquiry, timing }) };
-      if (kind === "hold") return "hold";
-      const prior = orders.get(key);
-      if (!prior || inquiry || timing) throw new InvalidDecision("incomplete earlier order");
-      orders.delete(key);
-      return selection(prior);
+  const decision = (value: z.infer<typeof intent> & { earlier?: z.infer<typeof history.earlier> }) => {
+    if ((value.earlier?.length ?? 0) !== groups.length) throw new InvalidDecision("incomplete earlier coverage");
+    const earlier = groups.map(({ instruction }, i) => {
+      const row = value.earlier![i]!;
+      if (row.instruction !== instruction || row.orders.length !== Number(row.kind === "order"))
+        throw new InvalidDecision(`inconsistent evidence for earlier input ${instruction}`);
+      if (row.kind === "order") return selection(row.orders[0]!);
+      return row.kind === "inquiry" ? "status" : "hold";
     });
-    if (orders.size) throw new InvalidDecision("unmatched earlier order");
-    return { ...selection(value), earlier: readings };
+    return { ...selection(value), earlier };
   };
   return {
     ...fixed,
-    intent: format(keys.length ? intent.extend(history) : intent, (value) =>
-      value.intent === "merge" ? decision(value) : { intent: value.intent },
+    intent: format(groups.length ? intent.extend(history) : intent, (value) =>
+      value.intent === "instruction" || value.intent === "answer" ? decision(value) : { intent: value.intent },
     ),
-    limits: format(keys.length ? limits.extend(history) : limits, (value) => {
-      const { consent, source, prior, allowed, decisions, reason } = value;
+    limits: format(groups.length ? limits.extend(history) : limits, (value) => {
+      const { consent, intent: source, prior, allowed, decisions, reason } = value;
       if (consent !== "allow")
         return { consent: consent === "ask" && value.intent !== "decline" ? "ask" : false, reason };
       if (
         reason !== "none" ||
-        value.intent !== "merge" ||
-        source === "none" ||
+        (source !== "instruction" && source !== "answer") ||
         (source === "instruction" && decisions.length)
       )
         throw new InvalidDecision("contradictory policy permission");
