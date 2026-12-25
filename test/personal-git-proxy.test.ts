@@ -110,7 +110,17 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
   await built.autoPilotReviews!.put(sha, { ...review, tier: { ...review.tier!, decision: "needs-human" } });
   const writes: unknown[] = [];
   let reads = 0;
+  const samePatch = new Set<string>();
   const brokerFetch: BrokerFetch = async (path, init) => {
+    if (init.method === "GET" && samePatch.has(path))
+      return {
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            merge_base_commit: { sha: from },
+            files: [{ filename: "doc.md", status: "modified", patch: "+Note" }],
+          }),
+      };
     if (init.method === "PUT") {
       writes.push([path, JSON.parse(init.body!)]);
       return { status: 200, text: async () => '{"merged":true}' };
@@ -238,7 +248,7 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
     };
     return { ref, call, finish, post, register, merge, status, expectQuestion };
   }
-  return { built, sha, from, url, pull, review, writes, reads: () => reads, turn, scope, verified };
+  return { built, sha, from, url, pull, review, writes, reads: () => reads, turn, scope, verified, samePatch };
 }
 
 const chooseSeven = { consent: true, source: "instruction", requests: ["o/r#7"] };
@@ -584,6 +594,38 @@ test("a refreshed report supersedes the earlier revision but keeps its disclosur
   assert.ok(judged.at(-1)?.includes("Adds a service fee") && judged.at(-1)?.includes("Keep costs down"));
   assert.ok(judged.every((prompt) => !prompt.includes("unrelated report")));
   await reply.finish();
+});
+
+test("a named pin checks the current review without revealing the attempted revision to the first readers", async () => {
+  for (const pin of ["ddddddd", "ccccccc"]) {
+    const current = "d".repeat(40),
+      ref = "o/r#7";
+    const { built, turn, sha, review, from, verified, writes, samePatch } = await consentFixture(async (prompt) => {
+      if (!prompt.includes("<update>")) assert.ok(!prompt.includes(current));
+      return {
+        ...chooseSeven,
+        roles: { [ref]: "pinned" },
+        pins: { [ref]: pin },
+        grants: { [ref]: { pin, from: null, until: null } },
+      };
+    });
+    const thread = randomUUID(),
+      report = await turn(thread, "Check 7");
+    await report.status(7);
+    await report.post(`https://github.com/o/r/pull/7 at ${sha}`);
+    for (const head of [sha, current])
+      samePatch.add(`https://api.github.com/repos/o/r/compare/${from}...${head}?per_page=1`);
+    await built.autoPilotReviews!.put(current, {
+      ...review,
+      id: current,
+      tier: { ...review.tier!, decision: "needs-human" },
+    });
+    Object.assign(verified, githubPull(current, from));
+    const reply = await turn(thread, `Land #7 only at ${pin}`);
+    assert.equal((await reply.merge(7, { revision: current })).status, current.startsWith(pin) ? 200 : 403);
+    assert.equal(writes.length, Number(current.startsWith(pin)));
+    await reply.finish();
+  }
 });
 
 test("a refreshed disclosure binds neither a different change nor extra conditions", async () => {

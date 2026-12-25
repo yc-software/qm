@@ -338,7 +338,9 @@ export function mergeIntent(
       const subjects = expanded ? new Set(ranges.keys()) : choices.offered;
       const inventory = Object.fromEntries([...ranges].filter(([id]) => subjects.has(id)));
       const chat = exchange(await evidence.context(subjects, expanded));
+      const current = { base: target.from, head: target.sha };
       const review = async (reviewed: Revisions, extra: string[] = []): Promise<Verdict> => {
+        const verified = changed ? { ...reviewed, [ref]: current } : reviewed;
         const prompt = [
           chat,
           `<limits>${untrustedText(JSON.stringify({ repo, policy, holds, guidance }))}</limits>`,
@@ -351,12 +353,12 @@ export function mergeIntent(
             check(ask, "limits", prompt, reply, {
               instructedAt: replied.createdAt,
               timezone,
-              reviewed,
+              reviewed: verified,
               restrictions,
               binding,
               choices,
             }),
-          hashId([prompts.limits, revision, prompt, binding, canonicalJson(restrictions)], 64),
+          hashId([prompts.limits, revision, prompt, binding, canonicalJson([restrictions, verified])], 64),
         );
         if (result.consent === true && source !== "either" && result.source !== source)
           return { hold: "the reply and the verified source of consent disagree" };
@@ -364,7 +366,7 @@ export function mergeIntent(
       };
       const initial = await review(inventory);
       if (!("until" in initial) || (!changed && !recorded.disclosure)) return initial;
-      const update = await review({ [ref]: { base: target.from, head: target.sha } }, [
+      const update = await review({ [ref]: current }, [
         `<update>${untrustedText(ref)}</update>`,
         ...(changed ? [`<revision>Prior ${recorded.from}..${recorded.sha}</revision>`] : []),
         ...(recorded.disclosure
