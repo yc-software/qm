@@ -1693,6 +1693,33 @@ test("earlier choices exclude unrelated reports, not intervening instructions or
   }
 });
 
+test("a report-scoped group does not depend on earlier table layout or erase an earlier hold", async () => {
+  const { turn, writes } = await consentFixture(async (prompt) =>
+    prompt.includes("<limits>") && prompt.includes("Wait for legal")
+      ? { consent: false, reason: "condition" }
+      : {
+          ...chooseSeven,
+          group: true,
+          subject: { quote: "all in this report", kind: "all" },
+          roles: { "o/r#8": "excluded" },
+        },
+  );
+  for (const hold of [false, true]) {
+    const thread = randomUUID();
+    const prior = await turn(thread, hold ? "Wait for legal" : "Show a table");
+    await prior.context("r", 9);
+    await prior.post("| PR |\n| --- |\n| https://github.com/o/r/pull/9 |");
+    const current = await turn(thread, "Current report");
+    for (const n of [7, 8]) await current.status(n);
+    await current.post("https://github.com/o/r/pull/7 and https://github.com/o/r/pull/8");
+    const order = await turn(thread, "Land all in this report except #8");
+    assert.equal((await order.merge()).status, hold ? 403 : 200);
+    assert.equal((await order.merge(8)).status, 403);
+    await order.finish();
+  }
+  assert.equal(writes.length, 1);
+});
+
 test("a position in a report binds the visible item, not the latest PR or the readers' guess", async () => {
   const first = "Merge the first one in the first report";
   for (const [text, intent, selection, expected, variant] of [

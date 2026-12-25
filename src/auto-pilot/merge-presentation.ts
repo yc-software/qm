@@ -60,8 +60,11 @@ export function reportPresentation(
       qualified: boolean,
       collectLabels: boolean,
       matches: (opening: number, turnId: string, ref: string, receipts: ReadonlyMap<string, Receipt>) => boolean,
+      scope?: "latest",
     ) {
-      const focused = (opening: number) => opening >= latest || (expanded ? comparison : referenced).has(opening);
+      const last = scope && [...comparison].at(-1);
+      const focused = (opening: number) =>
+        scope ? opening === last : opening >= latest || (expanded ? comparison : referenced).has(opening);
       if (qualified && chat.truncated)
         throw new MergeDecisionError("cannot verify presentation: incomplete delivery history");
       const ambiguous = new Set(rows.filter((row) => row.ambiguous).map((row) => openings.get(row.key)!));
@@ -71,7 +74,7 @@ export function reportPresentation(
       const shown = new Map<number, (description?: string) => Presentation[number]>();
       for (const post of chat.posts) {
         const { opening, sourceSeq, turnId } = post;
-        if (!qualified && !focused(opening)) continue;
+        if ((scope || !qualified) && !focused(opening)) continue;
         if (ambiguous.has(opening)) {
           shown.set(opening, () => []);
           continue;

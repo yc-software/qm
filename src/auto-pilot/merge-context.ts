@@ -309,20 +309,27 @@ async function visibleEvidence(
     if (!expanded && choices.explicit) return chat.overflow ? chat.replyOpening : Math.max(latest, chat.latestOpening);
     return span && (expanded || referenced.has(proposalAt)) ? proposalAt : latest;
   };
-  const presentation = (expanded: boolean, qualified: boolean, collectLabels: boolean) =>
-    order(referenced, expanded, qualified, collectLabels, (opening, turnId, ref, receipts) => {
-      const binding = bindings.get(ref);
-      if (!binding || binding.conflict) return false;
-      const matches = (key: string) => {
-        const row = receipts.get(key);
-        return (
-          row && openings.get(key) === opening && pullRef(row).toLowerCase() === ref && sameRange(row, binding.range)
+  const presentation = (expanded: boolean, qualified: boolean, collectLabels: boolean, scope?: "latest") =>
+    order(
+      referenced,
+      expanded,
+      qualified,
+      collectLabels,
+      (opening, turnId, ref, receipts) => {
+        const binding = bindings.get(ref);
+        if (!binding || binding.conflict) return false;
+        const matches = (key: string) => {
+          const row = receipts.get(key);
+          return (
+            row && openings.get(key) === opening && pullRef(row).toLowerCase() === ref && sameRange(row, binding.range)
+          );
+        };
+        return [turnId, origins.get(turnId) ?? turnId].some(
+          (id) => matches(contextKey(id, ref)) || matches(questionKey(id)),
         );
-      };
-      return [turnId, origins.get(turnId) ?? turnId].some(
-        (id) => matches(contextKey(id, ref)) || matches(questionKey(id)),
-      );
-    });
+      },
+      scope,
+    );
   return {
     groups: chat.groups,
     linkReview: link?.record,
@@ -350,10 +357,13 @@ async function visibleEvidence(
             comparison: expanded,
             beforeSeq,
           });
-      let displayed = choices.qualified ? presentation(expanded, true, true) : undefined;
+      let displayed = choices.qualified && !choices.named.size ? presentation(expanded, true, true) : undefined;
       return {
         text,
-        order: (label?: string) => (displayed ??= presentation(expanded, choices.qualified, true))(label),
+        order: (label?: string, report?: "latest") =>
+          report
+            ? presentation(expanded, choices.qualified, true, report)(label)
+            : (displayed ??= presentation(expanded, choices.qualified, true))(label),
       };
     },
     complete: ![...comparison].some((opening) => opening < dialogueStart(false) && !referenced.has(opening)),

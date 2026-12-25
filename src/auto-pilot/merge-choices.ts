@@ -233,9 +233,8 @@ function independentExclusion(text: string, clause: Span, target: Span, effect: 
   )
     return false;
   if (rest.includes(operation ?? "")) return false;
-  if (predicate.some(reservation)) return true;
   const state = predicate.filter((w) => !connectors.has(w));
-  return state.length > 0 && !state.includes(operation ?? "") && (rest.length > 0 || state.length > 1);
+  return state.length > 0 && (predicate.some(reservation) || !state.includes(operation ?? ""));
 }
 
 function acceptsChange(quote: string, disclosure: string) {
