@@ -259,11 +259,15 @@ test("x-admin-actor cannot escalate a capability token — the header is the por
 test("a wrong-audience or aud-less token never opens the admin door", async () => {
   const s = await start();
   try {
-    for (const aud of [EGRESS_PROXY_AUD, null]) {
+    for (const [aud, message] of [
+      [EGRESS_PROXY_AUD, /audience not valid/],
+      [null, /per-turn agent token/],
+    ] as const) {
       const res = await fetch(`${s.base}/v1/admin/memory?scope=${encodeURIComponent(ORG)}`, {
         headers: { "x-agent-capability": await capFor("admin-alice", { aud }) },
       });
       assert.equal(res.status, 403, String(aud));
+      assert.match(((await res.json()) as any).message, message);
     }
   } finally {
     await s.close();
@@ -691,6 +695,9 @@ for (const room of [scopeId("channel", "C1"), scopeId("group", "G1")]) {
         "Open and a spoofed header cannot grant admin authority",
       );
       assert.equal(await write(nonAdmin), 403, "Open does not give members admin write access");
+      await s.built.admin.revokeGrant(tenant, { id: "admin-bob", type: "internal" }, "admin-alice", ORG, "org_admin");
+      assert.equal((await read()).status, 403, "revocation applies to an existing Open token");
+      assert.equal(await write(), 403, "revocation also stops writes on an existing Open token");
     } finally {
       await s.close();
     }
