@@ -1,0 +1,178 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { indexChoices } from "../src/auto-pilot/merge-choices.ts";
+import { hashId } from "../src/util/crypto.ts";
+import { validateGrants } from "../src/auto-pilot/merge-grants.ts";
+
+const seven = ["o/r#7"],
+  eight = ["o/r#8"],
+  both = [...seven, ...eight];
+
+test("the instruction anchors elapsed durations and local days across year boundaries", (t) => {
+  const instructedAt = Date.parse("2026-12-31T23:59:59Z");
+  t.mock.timers.enable({ apis: ["Date"], now: instructedAt });
+  const from = "2027-01-01T00:00:00Z",
+    until = "2027-01-02T00:00:00Z";
+  const decision = (start: string | null, end: string | null, timing = "Tomorrow", timezone = "UTC") =>
+    validateGrants(
+      { prior: "clear", source: "instruction", grants: { "o/r#7": { from: start, until: end, timing, pin: null } } },
+      `Merge it ${timing}`,
+      {
+        instructedAt,
+        timezone,
+        reviewed: { "o/r#7": { base: "a", head: "c" } },
+        restrictions: { "o/r#7": { timing: hashId([timing], 64), pin: null } },
+      },
+    ).grants?.["o/r#7"];
+  assert.equal(decision(from, until), "condition");
+  t.mock.timers.tick(2000);
+  assert.equal(decision(from, until), Date.parse(until));
+  assert.equal(decision(from, null), "timing");
+  const reply = new Date(instructedAt).toISOString();
+  assert.equal(decision(reply, until), "timing");
+  assert.equal(decision(from, until, "Tomorrow", "America/Los_Angeles"), "timing");
+  assert.equal(decision(from, until, "after 2 days"), "timing");
+  assert.equal(decision(reply, null, "after two days"), "timing");
+  assert.equal(decision(null, until, "within an hour"), "timing");
+  assert.equal(decision(null, until, "today"), "timing");
+  assert.equal(decision(from, null, "at 8 pm"), "timing");
+  assert.equal(decision(from, null, "after lunch"), "timing");
+});
+
+test("numeric repository components belong to one qualified PR identity", () => {
+  for (const repo of ["team-2/product", "org/2026", "team-2-west/service", "org/service-2-west"]) {
+    const expected = new Set([`${repo}#7`]);
+    const choices = indexChoices(`Land https://github.com/${repo}/pull/7`, new Map([[1, expected]]), 1);
+    assert.deepEqual(choices.named, expected);
+    const evidence = { roles: {}, timings: {}, immediate: {}, pins: {}, group: false };
+    assert.equal(typeof choices.resolve(expected, evidence), "object");
+    assert.equal(choices.resolve(new Set(["o/r#7"]), evidence), "target-set");
+    const resolve = (suffix: string) =>
+      indexChoices(`Land ${repo}#7${suffix}`, new Map([[1, [...expected, ...eight]]]), 1).resolve(expected, evidence);
+    assert.equal(typeof resolve(""), "object");
+    const delayed = resolve(" after 2 days");
+    assert.ok(typeof delayed !== "string" && delayed.restrictions[`${repo}#7`]?.timing);
+    for (const suffix of [", 8", " and o/r#8", " after 2027-01-02", " at abcdef1"])
+      assert.equal(typeof resolve(suffix), "string", suffix);
+  }
+});
+
+test("a repeated immediate direction must occur in each selected PR's own clause", () => {
+  const refs = ["o/r#7", "o/r#8", "o/r#9"];
+  const roles = Object.fromEntries(refs.map((ref) => [ref, "selected"]));
+  const resolve = (text: string, timings: Record<string, string> = { "o/r#9": "tomorrow" }) => {
+    const immediate = Object.fromEntries(refs.filter((ref) => !timings[ref]).map((ref) => [ref, "now"]));
+    return indexChoices(text, new Map([[1, refs]]), 1).resolve(new Set(refs), {
+      roles,
+      timings,
+      immediate,
+      pins: {},
+      group: false,
+    });
+  };
+  assert.equal(typeof resolve("Land #7 now, #8 now, #9 tomorrow"), "object");
+  assert.equal(typeof resolve("Land #7 now, 8 now and merge 9 tomorrow"), "object");
+  const shared = Object.fromEntries(refs.map((ref) => [ref, "tomorrow"]));
+  assert.equal(typeof resolve("Land #7, #8 and #9 tomorrow", shared), "object");
+  assert.equal(typeof resolve("Land #7 tomorrow, #8 and #9 next week", shared), "string");
+  assert.equal(typeof resolve("Land #7 next week, #8 and #9 tomorrow", shared), "string");
+  assert.equal(typeof resolve("Land #7 now, #8 now and merge PR 9 tomorrow"), "object");
+  assert.equal(typeof resolve("Land #7 now, #8 now after lunch and merge PR 9 tomorrow"), "string");
+  assert.equal(resolve("Land #7 now, #8, #9 tomorrow"), "timing-binding");
+  assert.equal(resolve("Land #7 once snow clears, #8 now, #9 tomorrow"), "timing-binding");
+  const times = { "o/r#7": "at 5 pm", "o/r#8": "at 5 pm" };
+  assert.equal(typeof resolve("Land #7 at 5 pm, #8 at 5 pm, #9 now", times), "object");
+});
+
+test("bare selections preserve direct orders but not an unexplained qualifier in a list", () => {
+  const reports = new Map([[1, both]]);
+  const evidence = { roles: {}, timings: {}, immediate: {}, pins: {}, group: false };
+  for (const text of ["Merge only 8", "Only 8", "Just 8", "8 please", "8 now", "Ship 8", "Merge 8 if green"]) {
+    const result = indexChoices(text, reports, 1).resolve(new Set(eight), evidence);
+    assert.ok(typeof result !== "string" && result.restrictions["o/r#8"]?.timing === null, text);
+  }
+  const roles = { "o/r#7": "selected", "o/r#8": "selected" };
+  for (const phrase of ["immediately", "right now"]) {
+    const choices = indexChoices(`Land 7 ${phrase}, 8 after 2 days`, reports, 1);
+    const result = choices.resolve(new Set(both), {
+      ...evidence,
+      roles,
+      immediate: { "o/r#7": phrase },
+      timings: { "o/r#8": "after 2 days" },
+    });
+    assert.ok(
+      typeof result !== "string" && !result.restrictions["o/r#7"]?.timing && result.restrictions["o/r#8"]?.timing,
+    );
+  }
+  const mislabeled = indexChoices("Land 7 after lunch, 8 tomorrow", reports, 1).resolve(new Set(both), {
+    ...evidence,
+    roles,
+    immediate: { "o/r#7": "after lunch" },
+    timings: { "o/r#8": "tomorrow" },
+  });
+  assert.equal(typeof mislabeled, "string");
+  for (const condition of ["if approved", "if green and approved", "if green after lunch"]) {
+    const choices = indexChoices(`Merge 7 ${condition}, 8 immediately`, reports, 1);
+    const result = choices.resolve(new Set(both), {
+      ...evidence,
+      roles,
+      immediate: { "o/r#8": "immediately" },
+    });
+    assert.equal(typeof result, "string", condition);
+  }
+  const conditional = indexChoices("Merge 7 and 8 if green", reports, 1).resolve(new Set(both), {
+    ...evidence,
+    roles,
+  });
+  assert.ok(typeof conditional !== "string" && Object.values(conditional.restrictions).every(({ timing }) => !timing));
+  const result = indexChoices("Merge 7, 8 PT", reports, 1).resolve(new Set(both), {
+    ...evidence,
+    roles,
+  });
+  assert.equal(typeof result, "string");
+});
+
+test("an implicit clock time preserves the sole proposal's restriction but cannot choose among reports", () => {
+  const requested = new Set(eight);
+  const evidence = { roles: {}, timings: { "o/r#8": "at 8 pm" }, immediate: {}, pins: {}, group: false };
+  const reports = new Map([[2, eight]]);
+  const solve = () => indexChoices("Land it at 8 pm", reports, 2).resolve(requested, evidence);
+  for (const [text, quote] of [
+    ["Land it tomorrow at 8 pm", "at 8 pm"],
+    ["Merge the first one after an hour and a half", "after an hour"],
+  ] as const) {
+    const choice = indexChoices(text, reports, 2);
+    assert.equal(choice.resolve(requested, { ...evidence, timings: { "o/r#8": quote } }), "timing-binding");
+  }
+  const sole = solve();
+  assert.ok(typeof sole !== "string" && sole.restrictions["o/r#8"]?.timing);
+  for (const text of ["Land it at 8 tonight", "Land at 8 PT"]) {
+    assert.equal(indexChoices(text, reports, 2).resolve(requested, { ...evidence, timings: {} }), "unaccounted-number");
+  }
+  reports.set(1, seven);
+  assert.equal(solve(), "unbound-timing");
+});
+
+test("a counted choice needs the exact distinct verified prefix, not just a matching count", () => {
+  const order = ["o/r#8", "o/r#7", "o/r#9"];
+  const evidence = { roles: {}, timings: {}, immediate: {}, pins: {}, group: false };
+  const check = (phrase: string, requested: string[], slots: (string | undefined)[] = order) =>
+    typeof indexChoices(`Land the ${phrase}`, new Map([[1, order]]), 1).resolve(new Set(requested), evidence, [slots]);
+  for (const phrase of ["first two", "first two PRs", "first two in the first report"]) {
+    assert.equal(check(phrase, both), "object");
+    for (const wrong of [seven, order, order.slice(1)]) assert.equal(check(phrase, wrong), "string");
+    for (const slots of [
+      [undefined, ...both],
+      [...seven, ...both],
+    ])
+      assert.equal(check(phrase, both, slots), "string");
+  }
+  for (const phrase of ["first available", "first, thanks", "first two docs PRs", "first two once I approve"])
+    assert.equal(check(phrase, both), "string");
+});
+
+test("a timing quote cannot replace the only numbered choice", () => {
+  const choices = indexChoices("Merge 7", new Map([[1, both]]), 1);
+  const evidence = { roles: {}, timings: { "o/r#8": "Merge 7" }, immediate: {}, pins: {}, group: false };
+  assert.equal(typeof choices.resolve(new Set(eight), evidence), "string");
+});

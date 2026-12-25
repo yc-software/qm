@@ -3,9 +3,14 @@ import { hashId } from "../util/crypto.ts";
 import { isPullKey } from "./pull-watch.ts";
 
 const words = new Intl.Segmenter("en", { granularity: "word" });
-const units = new Set(
-  ["second", "minute", "hour", "day", "week", "month", "year"].flatMap((unit) => [unit, `${unit}s`]),
-);
+const elapsedSeconds = new Map([
+  ["second", 1],
+  ["minute", 60],
+  ["hour", 3600],
+  ["day", 86400],
+  ["week", 604800],
+]);
+const units = new Set([...elapsedSeconds.keys(), "month", "year"].flatMap((unit) => [unit, `${unit}s`]));
 
 const meridiems = ["am", "pm", "a.m", "p.m"];
 const decimal = (value: string) => !!value && [...value].every((c) => "0123456789".includes(c));
@@ -13,20 +18,47 @@ const mergeVerb = (word?: string) => word === "merge" || word === "land" || word
 const choiceWords = (text: string) =>
   Array.from(words.segment(text.replaceAll(",", " ").replaceAll("\u202f", " ").replaceAll("\u00a0", " ")));
 
+export const calendarDay = (phrase: string) => phrase === "today" || phrase === "tomorrow";
+
+const elapsedRelation = (word?: string) => word === "within" || word === "after";
+const one = (amount?: string) => amount === "a" || amount === "an";
+
+export function durationBound(phrase: string) {
+  const [relation, amount, unit, extra] = phrase.split(" ");
+  if (extra !== undefined || !unit || !elapsedRelation(relation)) return;
+  const seconds = elapsedSeconds.get(unit.endsWith("s") ? unit.slice(0, -1) : unit);
+  const count = one(amount) ? 1 : Number(decimal(amount ?? "") && amount);
+  if (!seconds || !count || !Number.isSafeInteger(count * seconds * 1000)) return;
+  return { relation, ms: count * seconds * 1000 };
+}
+
 type Span = { start: number; end: number };
 const contains = (outer: Span, inner: Span) => outer.start <= inner.start && inner.end <= outer.end;
 
-function numericChoice(text: string) {
+function numericChoice(text: string, aliases: ReadonlyMap<string, Set<string>>) {
   const tokens = choiceWords(text);
   const mentions = [];
-  const durations: Span[] = [];
+  const timeSpans: Span[] = [];
   const pins = new Set<string>();
   let start: number | undefined;
   let consumed = 0;
+  let scanned = -1;
   for (const [i, { segment, index, isWordLike }] of tokens.entries()) {
     if (index < consumed) continue;
     if (!segment.trim() || ";()[]<>".includes(segment)) start = undefined;
-    if (isWordLike || segment === "#") start ??= index;
+    if (start === undefined && (isWordLike || segment === "#")) {
+      start = index;
+      for (let j = i; j > scanned && j < tokens.length; j++) {
+        scanned = j;
+        const part = tokens[j]!;
+        if (!part.isWordLike && !"-._:/#".includes(part.segment)) break;
+        if (!part.isWordLike || !decimal(part.segment)) continue;
+        if (text[part.index - 1] !== "#" && !text.endsWith("/pull/", part.index)) continue;
+        if (aliases.has(text.slice(index, part.index + part.segment.length))) consumed = part.index;
+        break;
+      }
+      if (index < consumed) continue;
+    }
     if (start === undefined || !isWordLike) continue;
     if (
       segment.length >= 7 &&
@@ -37,16 +69,17 @@ function numericChoice(text: string) {
       pins.add(segment);
       continue;
     }
+    const unit = tokens[i + 2];
+    if ((decimal(segment) || one(segment)) && !tokens[i + 1]?.segment.trim() && unit && units.has(unit.segment)) {
+      timeSpans.push({ start: index, end: unit.index + unit.segment.length });
+      if (start === index && decimal(segment)) continue;
+    }
+    if (calendarDay(segment) || elapsedRelation(segment)) timeSpans.push({ start: index, end: index + segment.length });
     const digits = segment.startsWith("pr") ? segment.slice(2) : segment;
     const bare = start === index && decimal(segment.charAt(0));
     if (!bare && !decimal(digits)) continue;
     let end = index + segment.length;
     if (text[end] === "/" || text[end] === "#") continue;
-    const unit = tokens[i + 2];
-    if (bare && decimal(segment) && !tokens[i + 1]?.segment.trim() && unit && units.has(unit.segment)) {
-      durations.push({ start, end: unit.index + unit.segment.length });
-      continue;
-    }
     if (bare) {
       let j = i;
       while (tokens[j + 1]?.segment === ":" && decimal(tokens[j + 2]?.segment.charAt(0) ?? "")) j += 2;
@@ -77,31 +110,149 @@ function numericChoice(text: string) {
     mentions.push({ token: key, bare: bare && (!prefixed || compound), reference: reference && !compound, start, end });
     start = undefined;
   }
-  return { mentions, durations, pins };
+  return { mentions, timeSpans, pins, parts: tokens.filter((part) => part.isWordLike) };
 }
+
+function assentLength(parts: string[]) {
+  const start = ["yes", "ok", "sure", "approved"].includes(parts[0] ?? "") ? 1 : 0;
+  return parts[start] === "go" && parts[start + 1] === "ahead" ? start + 2 : start;
+}
+
+const passing = (word?: string) => word === "green" || word === "passing";
+const conditionWord = (word?: string) => word === "if" || word === "when" || word === "once" || word === "after";
+const ordinals = new Map([
+  ["first", 0],
+  ["second", 1],
+  ["third", 2],
+  ["last", -1],
+]);
+const pullNoun = (word?: string) => word === "pr" || word === "prs";
 
 function commandPrefix(prefix: string, group: boolean, exclusion: boolean) {
   const parts = choiceWords(prefix)
     .filter((part) => part.isWordLike)
     .map((part) => part.segment);
-  if (parts.at(-1) === "pr") parts.pop();
+  const take = (...allowed: string[]) => allowed.includes(parts.at(-1) ?? "") && !!parts.pop();
+  const assent = () => !!parts.length && assentLength(parts) === parts.length;
+  take("pr");
   if (exclusion && !group) {
-    if (parts.pop() !== "not" || parts.shift() !== "yes") return false;
-    if (parts[0] === "to") parts.shift();
-    if (parts[0] === "that") parts.shift();
-    return !parts.length || (parts.length === 1 && parts[0] === "one");
+    if (!take("not")) return false;
+    take("one");
+    take("that");
+    take("to");
+    return assent();
   }
-  if (group) {
-    if (!["but", "except"].includes(parts.pop() ?? "")) return false;
-    if (!["both", "all"].includes(parts.pop() ?? "")) return false;
-  }
-  if (parts.at(-1) === "only" || parts.at(-1) === "just") parts.pop();
+  if (group && !(take("but", "except") && take("both", "all"))) return false;
+  take("only", "just");
   if (!parts.length) return true;
   if (!mergeVerb(parts.pop())) return false;
-  if (parts.at(-1) === "please") parts.pop();
-  if (parts.at(-1) === "you" && ["can", "could", "would"].includes(parts.at(-2) ?? "")) parts.splice(-2);
-  if (parts.at(-1) === "actually") parts.pop();
-  return !parts.length;
+  take("please");
+  if (take("you") && !take("can", "could", "would")) return false;
+  take("actually");
+  if (!parts.length) return true;
+  take("and");
+  return assent();
+}
+
+type RevisionEvidence = { ref: string; refreshed?: string };
+
+function disclosedObject(words: string[]) {
+  return one(words[0]) || words[0] === "the" ? words.slice(1) : words;
+}
+
+function implicitSubject(
+  parts: Intl.SegmentData[],
+  evidence?: RevisionEvidence,
+):
+  | (Span & {
+      report?: number;
+      item?: number;
+      filtered?: true;
+      count?: number;
+      description?: string;
+      revision?: string;
+    })
+  | undefined {
+  const verb = parts.findIndex((part) => mergeVerb(part.segment));
+  const object = parts.slice(verb + 1).map((part) => part.segment);
+  const article = object[0] === "the" ? 1 : 0;
+  const rank = ordinals.get(object[article] ?? "");
+  const start = verb < 0 ? 0 : parts[verb]!.index + parts[verb]!.segment.length;
+  const noun = object.findIndex(
+    (word) => pullNoun(word) || word === "one" || conditionWord(word) || elapsedRelation(word),
+  );
+  const singular = object[noun] === "pr" || object[noun] === "one";
+  const addressed = singular || pullNoun(object[noun]);
+  const item = addressed && noun === article + 1 ? rank : undefined;
+  const count =
+    rank === 0 && object[article + 1] === "two" && (!addressed || (noun === article + 2 && !singular)) ? 2 : undefined;
+  if (rank !== undefined && item === undefined && !count) {
+    const last = parts[verb + 1 + article]!;
+    const end = last.index + last.segment.length;
+    if (addressed) return { start, end, filtered: true };
+    const tail = unboundQualifier(last.input.slice(end), undefined, false);
+    if (!tail || durationBound(tail) || calendarDay(tail)) return { start, end, item: rank };
+    return { start, end, filtered: true };
+  }
+  if (article && !addressed && !count) {
+    const revision = article + Number(object[article] === "reviewed");
+    if (evidence && (object[revision] === "revision" || object[revision] === "update")) {
+      let last = parts[verb + 1 + revision]!;
+      if (evidence.refreshed !== undefined) {
+        if (verb < 0 || noun >= 0 || object[revision + 1] !== "including")
+          return { start, end: last.index, filtered: true };
+        const included = disclosedObject(object.slice(revision + 2));
+        const disclosure = reportLabel(evidence.refreshed).split(" ");
+        const subject = disclosedObject(disclosure[0] === "adds" ? disclosure.slice(1) : disclosure);
+        if (!included.length || !isDeepStrictEqual(included, subject))
+          return { start, end: last.index, filtered: true };
+        last = parts.at(-1)!;
+      }
+      return { start, end: last.index + last.segment.length, revision: evidence.ref };
+    }
+    const first = parts[verb + 1 + article];
+    const last = parts[verb + (noun < 0 ? object.length : noun)];
+    if (!first || !last || first.index > last.index) return;
+    const end = last.index + last.segment.length;
+    const description = unboundQualifier(first.input.slice(first.index, end), undefined, false);
+    if (description) return { start, end, description: reportLabel(description) };
+  }
+  const description =
+    item === undefined && singular && noun > article && !assentLength(object) && !(noun === 1 && object[0] === "that")
+      ? object.slice(article, noun).join(" ")
+      : undefined;
+  if (verb < 0 && item === undefined && !description && !count) {
+    const last = parts[assentLength(object) - 1];
+    if (last) return { start: 0, end: last.index + last.segment.length };
+    return;
+  }
+  let length = ["it", "both", "all", "them", "these", "those"].includes(object[0] ?? "") ? 1 : 0;
+  if (count) length = article + 2 + Number(addressed);
+  else if (description || item !== undefined || (noun === article && singular)) length = noun + 1;
+  else {
+    if (article) {
+      if (noun < 0) return;
+      length = noun;
+    }
+    if (passing(object[length]) && pullNoun(object[length + 1])) length++;
+    if (pullNoun(object[length])) length++;
+  }
+  const link = object[length];
+  const selector = {
+    ...(description && { description }),
+    ...(item !== undefined && { item }),
+    ...(count && { count }),
+  };
+  if ((count || (addressed && length === noun + 1)) && (link === "in" || link === "from")) {
+    const position = length + (object[length + 1] === "the" ? 2 : 1);
+    const report = ordinals.get(object[position] ?? "");
+    if (report !== undefined && object[position + 1] === "report") {
+      const last = parts[verb + position + 2]!;
+      return { start, end: last.index + last.segment.length, report, ...selector };
+    }
+  }
+  const last = parts[verb + length]!;
+  return { start, end: last.index + last.segment.length, ...selector };
 }
 
 function unboundQualifier(tail: string, pin: string | undefined, listed: boolean) {
@@ -117,7 +268,16 @@ function unboundQualifier(tail: string, pin: string | undefined, listed: boolean
   const first = remaining[0],
     last = remaining.at(-1);
   if (!first || !last) return;
-  if (remaining.length === 2 && first.segment.toLowerCase() === "if" && last.segment.toLowerCase() === "green") return;
+  const [condition, ...requirement] = remaining.map(({ segment }) => segment.toLowerCase());
+  if (conditionWord(condition)) {
+    if (requirement[0] === "all" && requirement[1] === "checks") requirement.shift();
+    const [subject, verb, state] = requirement;
+    if (requirement.length === 1 && passing(subject)) return;
+    if (subject === "ci" || subject === "checks") {
+      if (requirement.length === 2 && (verb === "passes" || verb === "pass")) return;
+      if (requirement.length === 3 && (verb === "is" || verb === "are") && passing(state)) return;
+    }
+  }
   return tail.slice(first.index, last.index + last.segment.length);
 }
 
@@ -155,7 +315,29 @@ export function annotations(parsed: Record<string, unknown>, selected: ReadonlyS
 
 export type Restrictions = Record<string, { timing: string | null; pin: string | null }>;
 
-export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterable<string>>, latest: number) {
+export function unboundReportNumber(text: string, ref?: string) {
+  if (![...text].some(decimal)) return false;
+  if (!ref) return true;
+  const label = text.trim().toLowerCase();
+  const number = ref.split("#")[1]!;
+  return ![ref, number, `#${number}`, `pr${number}`, `pr#${number}`, `pr ${number}`, `pr #${number}`].includes(label);
+}
+
+export type Presentation = (string | undefined)[][];
+
+export function reportLabel(text: string) {
+  return choiceWords(text.toLowerCase())
+    .filter((part) => part.isWordLike)
+    .map((part) => part.segment)
+    .join(" ");
+}
+
+export function indexChoices(
+  reply: string,
+  reports: ReadonlyMap<number, Iterable<string>>,
+  latest: number,
+  revision?: RevisionEvidence,
+) {
   const offered = new Set<string>();
   const named = new Set<string>();
   const alternatives = new Set<string>();
@@ -181,8 +363,13 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
     }
   }
   const text = reply.toLowerCase();
-  const { mentions, durations, pins } = numericChoice(text);
-  let compare = false;
+  const { mentions, timeSpans, pins, parts } = numericChoice(text, aliases);
+  const implicit = implicitSubject(parts, revision);
+  const qualified = parts.some((part, i) => part.segment === "report" && ordinals.has(parts[i - 1]?.segment ?? ""));
+  const description = mentions.some(({ bare, reference }) => !bare || reference) ? undefined : implicit?.description;
+  const positional =
+    qualified || implicit?.item !== undefined || !!implicit?.filtered || !!implicit?.count || !!description;
+  let compare = qualified;
   const candidates = mentions.map(({ token, bare, reference, start, end }) => {
     const matches = aliases.get(token) ?? new Set(isPullKey(`github.com/${token}`) ? [token] : []);
     for (const ref of matches) {
@@ -197,11 +384,18 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
   return {
     offered,
     named,
-    durations: durations.map(({ start, end }) => text.slice(start, end)),
     compare,
+    qualified,
+    description,
+    positional,
+    comparable(evidence: ReturnType<typeof annotations>) {
+      if (!positional || mentions.length || evidence.group || Object.keys(evidence.roles).length !== 1) return evidence;
+      return Object.values(evidence.roles)[0] === "selected" ? { ...evidence, roles: {} } : evidence;
+    },
     resolve(
       requested: ReadonlySet<string>,
       { roles, timings, immediate, pins: revisions, group }: ReturnType<typeof annotations>,
+      presentation?: Presentation,
     ) {
       if (text.length !== reply.length) return "ambiguous-offset";
       const boundaries = new Set(Array.from(words.segment(text), ({ index }) => index)).add(text.length);
@@ -266,9 +460,8 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
         schedule.set(ref, { kind: timings[ref] ? "timing" : "immediate", span: match });
       }
       const windows = [...schedule.values()].filter(({ kind }) => kind === "timing");
-      const uncoveredNumber = (n: Span) => !windows.some((w) => contains(w.span, n));
-      if (numbers.some(uncoveredNumber)) return "unaccounted-number";
-      if (requested.size > 1 && durations.some(uncoveredNumber)) return "missing-duration";
+      const uncoveredTime = (n: Span) => !windows.some((w) => contains(w.span, n));
+      if (numbers.some(uncoveredTime)) return "unaccounted-number";
       if (Object.keys(roles).some((ref) => !expected.has(ref) && !requested.has(ref))) return "unknown-role";
       if (expected.size > 1 && [...expected].some((ref) => !roles[ref])) return "missing-role";
       const positive = new Set([...expected].filter((ref) => roles[ref] !== "excluded"));
@@ -288,6 +481,36 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
           ? reply.slice(start, evidence.start) + " " + reply.slice(evidence.end, end)
           : reply.slice(start, end);
       let qualifier: string | undefined;
+      const subject = positions.length ? undefined : implicit;
+      if (subject?.revision && (requested.size !== 1 || !requested.has(subject.revision))) return "report-target";
+      if (positional) {
+        if (!subject || subject.filtered || (qualified && subject.report === undefined)) return "unbound-report";
+        const order = presentation ?? Array.from(reports.values(), (refs) => [...refs]);
+        if (!qualified && order.length !== 1) return "ambiguous-report";
+        const refs = order.at(subject.report ?? 0);
+        if (subject.count) {
+          if (
+            requested.size !== subject.count ||
+            !presentation ||
+            !refs ||
+            !isDeepStrictEqual(requested, new Set(refs.slice(0, subject.count)))
+          )
+            return "report-target";
+        } else {
+          const matches = description ? presentation && refs?.filter(Boolean) : refs;
+          const ref = subject.item === undefined && matches?.length !== 1 ? undefined : matches?.at(subject.item ?? 0);
+          if (!ref || requested.size !== 1 || !requested.has(ref)) return "report-target";
+        }
+      }
+      if (!positions.length) {
+        if (subject || implicitPin) {
+          if (!commandPrefix(uncovered(0, subject?.start ?? 0, common).toLowerCase(), false, false))
+            return "unbound-prefix";
+          const pin = implicitPin ? revisions[pinned[0]!]!.toLowerCase() : undefined;
+          qualifier = unboundQualifier(uncovered(subject?.end ?? 0, text.length, common), pin, false);
+          if (qualifier && (pin || common || requested.size !== 1)) return "timing-binding";
+        } else if (common) return "timing-binding";
+      }
       const seen = new Set<string>();
       for (const [i, { matches, end }] of positions.entries()) {
         const ref = matches.values().next().value!;
@@ -307,6 +530,13 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
         if (timings[ref] || revisions[ref] || positions.length !== 1 || requested.size !== 1 || !requested.has(ref))
           return "unbound-number";
         qualifier = residual;
+      }
+      const fallback = qualifier && span(qualifier);
+      for (const time of timeSpans) {
+        if (!uncoveredTime(time) || (fallback && contains(fallback, time))) continue;
+        if (text.slice(time.start, time.end) === "after" && !unboundQualifier(text.slice(time.start), undefined, false))
+          continue;
+        return "timing-binding";
       }
       if (group) {
         if (!pinned.length && positive.size === expected.size) return "missing-exception";
@@ -337,7 +567,7 @@ export function indexChoices(reply: string, reports: ReadonlyMap<number, Iterabl
         };
       }
       if (group) return { restrictions, source: "instruction" };
-      return { restrictions, source: exclusion || implicitPin ? "answer" : "either" };
+      return { restrictions, source: exclusion || implicitPin || subject?.start === 0 ? "answer" : "either" };
     },
   };
 }

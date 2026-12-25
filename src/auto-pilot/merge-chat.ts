@@ -4,13 +4,14 @@ import { samePerson } from "../directory/person.ts";
 import type { ChatInput, RunSignalStore } from "../runs/run-signal-store.ts";
 import type { Run } from "../runs/run-store.ts";
 import { isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
-import { assistantText, backwardMessages } from "../sessions/session-share.ts";
+import { assistantText, backwardMessages, visibleMessages } from "../sessions/session-share.ts";
 import { PARENT_INTERRUPT, USER_STOP, USER_STOP_ALL } from "../sessions/session-syscalls.ts";
 import { messageRevision } from "../sessions/message-revisions.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { withAbort } from "../util/async.ts";
-import { HISTORY_BUDGET_DEFAULT_TOKENS } from "../model/pi-models.ts";
+import { CONFIG_DEFAULTS } from "../config.ts";
+import { MAX_LLM_REQUEST_BYTES } from "../core/attachments.ts";
 import { hashId } from "../util/crypto.ts";
 import { MergeDecisionError } from "./merge-intent.ts";
 
@@ -81,34 +82,34 @@ const projections = new WeakMap<
 export async function chatBefore(
   sessions: Pick<SessionStore, "getItems"> & Partial<Pick<SessionStore, "latestItemSeq">>,
   { sessionId, reply }: History,
-  { budget, deadline = Infinity, signal, tenant }: { budget?: number; tenant?: Tenant } & Partial<HistoryWindow> = {},
+  {
+    budget,
+    deadline = Date.now() + CONFIG_DEFAULTS.leaseTtlMs,
+    signal,
+    tenant,
+  }: { budget?: number; tenant?: Tenant } & Partial<HistoryWindow> = {},
 ) {
-  const window = { deadline, signal };
+  const window = signal ? { deadline, signal } : historyWindow(deadline);
   const speaker = typedBy(reply);
   const scope = JSON.stringify([tenant?.id, sessionId, speaker, budget]);
-  const rowBudget = budget ?? HISTORY_BUDGET_DEFAULT_TOKENS;
-  let reusable = !!speaker && reply.seq <= rowBudget;
+  let reusable = !!speaker;
   async function* pages(): AsyncGenerator<HistoryPage, void, void> {
     const otherSpeaker = (item: Item) => speaker && spoke(item) && !samePerson(typedBy(item), speaker);
     let pastSpeaker = false;
     const project = backwardMessages(reply.seq);
-    const revisions = new Map<string, Item[]>();
-    const instructions: Item[] = [];
-    let rows = rowBudget;
+    const revisions = new Map<string, { seq: number; text: string }[]>();
+    let pendingBytes = 0;
     for (let beforeSeq = reply.seq; ;) {
-      const limit = Math.min(CHAT_PAGE, rows + 1);
       const page = await readHistory(window, () =>
         sessions.getItems(sessionId, {
           beforeSeq,
-          signal,
+          signal: window.signal,
           sinceClear: beforeSeq === reply.seq || pastSpeaker,
           messagesOnly: pastSpeaker ? "instructions" : "chat",
-          limit,
+          limit: CHAT_PAGE,
         }),
       );
       if (!page) return yield expired;
-      rows -= page.length;
-      if (rows < 0) return yield { why: "the history budget cannot cover the conversation" };
       reusable &&= !page.some(
         (item) =>
           item.kind === "Retraction" ||
@@ -130,6 +131,7 @@ export async function chatBefore(
         ? page.length
         : page.findLastIndex((item) => item.kind === "Retraction" || otherSpeaker(item));
       pastSpeaker ||= boundary >= 0;
+      const earlier = [];
       for (let i = Math.min(boundary, page.length - 1); i >= 0; i--) {
         const item = page[i]!;
         if (item.kind === "Retraction") {
@@ -138,31 +140,32 @@ export async function chatBefore(
           if (change.sourceRole === "agent") continue;
           if (!change.ts || change.targetSeq !== undefined) return yield { why: "unverified instruction revision" };
           const edits = revisions.get(change.ts) ?? [];
+          if (!revisions.has(change.ts)) pendingBytes += Buffer.byteLength(change.ts);
           if (change.action === "edited") {
             if (typeof change.text !== "string" || !change.text.trim()) return yield { why: "missing edit text" };
-            edits.push({ ...item, text: change.text });
+            pendingBytes += Buffer.byteLength(change.text) + Float64Array.BYTES_PER_ELEMENT;
+            edits.push({ seq: item.seq, text: change.text });
           }
           revisions.set(change.ts, edits);
         } else if (spoke(item)) {
           const ts = messageTs(item);
           const edits = ts && revisions.get(ts);
-          if (ts) revisions.delete(ts);
-          if (otherSpeaker(item)) continue;
-          instructions.push(item);
-          if (edits)
-            for (const edit of edits)
-              instructions.push({
-                ...item,
-                seq: edit.seq,
-                text: edit.text,
-                body: { ...item.body, display: edit.text },
-              });
+          if (ts && edits) {
+            revisions.delete(ts);
+            pendingBytes -= Buffer.byteLength(ts);
+            for (const edit of edits) {
+              pendingBytes -= Buffer.byteLength(edit.text) + Float64Array.BYTES_PER_ELEMENT;
+              if (!otherSpeaker(item)) earlier.push(edit);
+            }
+          }
+          if (!otherSpeaker(item))
+            for (const { text } of visibleMessages([item])) earlier.push({ seq: item.seq, text });
         }
       }
-      const done = cut >= 0 || page.length < limit;
-      const earlier = done ? instructions.sort((a, b) => a.seq - b.seq) : [];
+      const done = cut >= 0 || page.length < CHAT_PAGE;
+      if (pendingBytes > MAX_LLM_REQUEST_BYTES) return yield { why: "the pending edits exceed the history budget" };
       const shown = project(page.slice(boundary + 1), done || pastSpeaker);
-      yield { earlier, shown };
+      yield { earlier, shown, truncated: pastSpeaker };
       if (cut >= 0 && prefix) yield { prefix };
       if (done || first === undefined) break;
       beforeSeq = first;
@@ -201,7 +204,12 @@ export async function chatBefore(
   if (projection.why !== undefined) return projection;
   const { prefix: _prefix, ...result } = projection;
   if (key && !previous) projections.set(sessions, { key, value: new WeakRef(projection), scope, reusable });
-  return { ...result, focus: projection.focus.bind(null, reload) };
+  const texts = new Map<number, string>();
+  return {
+    ...result,
+    focus: projection.focus.bind(null, reload, texts),
+    focusedText: (post: Projection["posts"][number]) => texts.get(post.sourceSeq) ?? post.text,
+  };
 }
 
 export type ChatSignals = Pick<RunSignalStore, "chatSignals">;

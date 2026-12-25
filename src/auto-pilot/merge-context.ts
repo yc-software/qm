@@ -1,4 +1,5 @@
-import { indexChoices } from "./merge-choices.ts";
+import { indexChoices, type Presentation, reportLabel } from "./merge-choices.ts";
+import { reportSlots } from "./merge-evidence.ts";
 import { hashId } from "../util/crypto.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import type { Run } from "../runs/run-store.ts";
@@ -7,7 +8,7 @@ import { swallow } from "../util/errors.ts";
 import { delegationBatch, liveBrokerRun, originalChatReply } from "./broker-chat-run.ts";
 import { chatBefore } from "./merge-chat.ts";
 import { pullRef, sameRange, type ReviewedTarget } from "./merge-gate.ts";
-import { mergeIntent } from "./merge-intent.ts";
+import { MergeDecisionError, mergeIntent } from "./merge-intent.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
 import type { MergeReviewers } from "./service.ts";
 
@@ -177,16 +178,85 @@ async function visibleEvidence(
     verified.set(start, unique && !row.ambiguous ? row.number : undefined);
   }
   const ordered = new Map([...reports].sort(([a], [b]) => a - b));
-  const choices = indexChoices(replied.request.text, ordered, latest);
+  const proposed = proposals[0] && pullRef(proposals[0]).toLowerCase();
+  const unique =
+    proposed && proposals.every((p) => pullRef(p).toLowerCase() === proposed && !p.ambiguous) ? proposed : undefined;
+  const revision = () => {
+    if (!unique || !ranges.has(unique)) return;
+    if (proposalAt === latest) return { ref: unique };
+    const current = bindings.get(unique);
+    const prior = proposals[0];
+    if (
+      current?.opening === latest &&
+      current.status &&
+      prior?.disclosure &&
+      current.status.sha !== prior.sha &&
+      disclosures.get(unique)?.size === 1
+    )
+      return { ref: unique, refreshed: prior.disclosure };
+    return;
+  };
+  const choices = indexChoices(replied.request.text, ordered, latest, revision());
   const referenced = reportsFor(choices.named);
   const comparison = new Set(ordered.keys());
+  const presentation = (expanded: boolean, description?: string): Presentation => {
+    const incomplete = new MergeDecisionError("the presentation order of the reports cannot be verified");
+    const focused = (opening: number) => opening >= latest || (expanded ? comparison : referenced).has(opening);
+    if ((choices.qualified && chat.truncated) || rows.some((row) => row.ambiguous && focused(openings.get(row.key)!)))
+      throw incomplete;
+    const receipts = new Map(rows.map((row) => [row.key, row]));
+    const shown = new Map<number, (string | undefined)[]>();
+    for (const post of chat.posts) {
+      const { opening, sourceSeq, turnId } = post;
+      if (!choices.qualified && !focused(opening)) continue;
+      const mentioned = new Set<number | undefined>();
+      const exact = new Set<number>();
+      const label = (index: number | undefined, text: string) => {
+        const normalized = reportLabel(text);
+        if (` ${normalized} `.includes(` ${description} `)) mentioned.add(index);
+        if (index !== undefined && normalized === description) exact.add(index);
+      };
+      const slots = reportSlots(chat.focusedText(post), description ? label : undefined);
+      if (!slots) throw incomplete;
+      if (!slots.length) continue;
+      const links = chat.links.get(sourceSeq)!;
+      if (!turnId || !links.length || shown.has(opening) || links.length !== reports.get(opening)?.length)
+        throw incomplete;
+      const origin = origins.get(turnId) ?? turnId;
+      const seen = new Set<string>();
+      const eligible = slots.map((ref, index) => {
+        if (!ref || seen.has(ref)) return undefined;
+        seen.add(ref);
+        if (description && (mentioned.size !== 1 || !exact.has(index))) return undefined;
+        const binding = bindings.get(ref);
+        if (slots[index + 1] === ref || !binding || binding.conflict) return undefined;
+        const matches = (key: string) => {
+          const row = receipts.get(key);
+          return (
+            row && openings.get(key) === opening && pullRef(row).toLowerCase() === ref && sameRange(row, binding.range)
+          );
+        };
+        return [turnId, origin].some((id) => matches(contextKey(id, ref)) || matches(questionKey(id)))
+          ? ref
+          : undefined;
+      });
+      shown.set(opening, eligible);
+    }
+    if ([...comparison].some((opening) => focused(opening) && !shown.has(opening))) throw incomplete;
+    if (expanded && !choices.qualified) shown.delete(latest);
+    return [...shown.values()];
+  };
   return {
     proposals,
     ranges,
     context: (refs: ReadonlySet<string>, expanded = false) =>
       chat.focus(latest, reportsFor(refs), expanded ? comparison : referenced, { verified }),
-    dialogue: (expanded = false) =>
-      chat.focus(latest, undefined, expanded ? comparison : referenced, { comparison: expanded }),
+    async dialogue(expanded = false) {
+      const text = choices.qualified
+        ? await chat.focus(0)
+        : await chat.focus(latest, undefined, expanded ? comparison : referenced, { comparison: expanded });
+      return { text, order: choices.positional ? presentation(expanded, choices.description) : undefined };
+    },
     complete: ![...comparison].some((opening) => opening < latest && !referenced.has(opening)),
     choices,
     fingerprint: hashId([chat.fingerprint, JSON.stringify(rows)], 64),
@@ -197,8 +267,12 @@ async function visibleEvidence(
       if (b.conflict) return "conflicting registrations for this PR";
       const proposal = b.opening === proposalAt ? b.proposal : undefined;
       if (!proposal && !b.status) return;
-      const unique = !!proposal && proposals.every((p) => pullRef(p).toLowerCase() === ref && !p.ambiguous);
-      return { proposal, status: b.status, unique, required: [...(disclosures.get(ref) ?? [])].join("\n") };
+      return {
+        proposal,
+        status: b.status,
+        unique: !!proposal && unique === ref,
+        required: [...(disclosures.get(ref) ?? [])].join("\n"),
+      };
     },
   };
 }

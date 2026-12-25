@@ -128,18 +128,17 @@ function projectMessages(
       if (hidden || isOverheard(item)) continue;
       const text = typeof body.display === "string" && body.display.trim() ? body.display : (item.text ?? "");
       emit("user", text, attachmentIds(body.attachments), item, item.kind === "UserMessage" ? item.turnId : null);
-    } else if (hidden) continue;
-    else if (item.kind === "ToolCall" && body.action === "post") {
+    } else if (item.kind === "ToolCall" && body.action === "post") {
       if (item.callId) posts.set(item.callId, item);
     } else if (item.kind === "ToolResult") {
       const callId = item.callId ?? "";
       const post = posts.get(callId);
+      if (!post || post.turnId !== item.turnId || post.seq >= item.seq) continue;
       posts.delete(callId);
       if (item.isError === true || body.ok === false) continue;
-      if (post) {
-        emit("assistant", assistantText(post), attachmentIds(body.files), post, item.turnId, item.createdAt, item.seq);
-        posted = true;
-      }
+      posted = true;
+      if (!post.turnId || hidden || isHidden(post)) continue;
+      emit("assistant", assistantText(post), attachmentIds(body.files), post, item.turnId, item.createdAt, item.seq);
     } else if (isAgentReply(item)) {
       if (deferFirst && !firstBoundary && !posted) pending = item;
       else
@@ -153,7 +152,7 @@ function projectMessages(
       firstBoundary ??= item;
       posted = false;
       posts.clear();
-    } else if (item.kind === "AgentMessage" && item.variant === "files_delivered") {
+    } else if (!hidden && item.kind === "AgentMessage" && item.variant === "files_delivered") {
       const ids = attachmentIds(body.files);
       const last = messages.at(-1);
       if (ids.length && last?.role === "assistant")

@@ -80,7 +80,7 @@ const CHAT_FIELDS = `${ITEM_FIELDS}, CASE WHEN i.kind = 'ToolCall' THEN (
     SELECT ${itemFields("r")} FROM items r
     WHERE r.tenant_id = i.tenant_id AND r.session_id = i.session_id AND r.kind = 'ToolResult'
       AND md5(r.call_id) = md5(i.call_id) AND r.call_id = i.call_id
-      AND r.turn_id = i.turn_id AND r.seq > i.seq
+      AND r.turn_id IS NOT DISTINCT FROM i.turn_id AND r.seq > i.seq
   ) receipt) END AS post_receipt`;
 const ITEM_FROM = "items i";
 const RETAINED_FROM = `coalesce((SELECT c.through_seq + 1 FROM items c

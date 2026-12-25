@@ -1,4 +1,5 @@
-import { InvalidDecision, type Restrictions } from "./merge-choices.ts";
+import { calendarDay, durationBound, InvalidDecision, type Restrictions } from "./merge-choices.ts";
+import { advanceNextFireAt } from "../cron/schedule.ts";
 import { hashId } from "../util/crypto.ts";
 import { isPullKey } from "./pull-watch.ts";
 
@@ -22,15 +23,46 @@ function instant(value: unknown) {
 
 export type Revisions = Record<string, { base: string; head: string }>;
 export interface GrantEvidence {
+  instructedAt: number;
+  timezone: string | undefined;
   reviewed: Revisions;
   restrictions: Restrictions;
-  durations: readonly string[];
+}
+
+function anchoredWindow(
+  timing: string,
+  at: number,
+  timezone: string | undefined,
+  start: number | null,
+  end: number | null,
+) {
+  if (!Number.isSafeInteger(at) || (start !== null && start < at)) return false;
+  if (end !== null && end <= (start ?? at)) return false;
+  const phrase = timing.trim().toLowerCase();
+  const duration = durationBound(phrase);
+  if (duration) {
+    const bound = at + duration.ms;
+    return duration.relation === "within" ? end !== null && end <= bound : start !== null && start >= bound;
+  }
+  if (!timezone) return false;
+  if (calendarDay(phrase)) {
+    const day = { cron: "0 0 * * *", timezone };
+    const midnight = advanceNextFireAt(day, at);
+    if (!midnight || end === null) return false;
+    if (phrase === "today") return end <= midnight;
+    const following = advanceNextFireAt(day, midnight);
+    return start !== null && start >= midnight && following !== undefined && end <= following;
+  }
+  if (!phrase.startsWith("at ") || start === null || start % 60000 !== 0) return false;
+  const format = new Intl.DateTimeFormat("en-US", { timeZone: timezone, hour: "numeric", minute: "2-digit" });
+  const rendered = format.format(start).toLowerCase().replace(":00", "").replace(" ", "");
+  return phrase.slice(3).replace(" ", "") === rendered;
 }
 
 export function validateGrants(
   parsed: Record<string, unknown>,
   reply: string,
-  { reviewed, restrictions, durations }: GrantEvidence,
+  { instructedAt, timezone, reviewed, restrictions }: GrantEvidence,
 ) {
   const { source, decisions } = parsed;
   if (parsed.prior !== "clear") return { consent: false, reason: "earlier restrictions were not resolved" } as const;
@@ -52,11 +84,8 @@ export function validateGrants(
     const required = restrictions[ref];
     if (!required)
       return { consent: false, reason: "the policy check named a PR outside the requested scope" } as const;
-    const missingDuration = durations.some(
-      (phrase) => typeof timing !== "string" || !timing.toLowerCase().includes(phrase),
-    );
     if (
-      missingDuration ||
+      (!required.timing && timed) ||
       (required.timing && (typeof timing !== "string" || hashId([timing], 64) !== required.timing)) ||
       (timed ? typeof timing !== "string" || !timing.trim() || !reply.includes(timing) : timing != null)
     ) {
@@ -73,7 +102,9 @@ export function validateGrants(
     }
     const start = instant(from),
       end = instant(until);
-    grants[ref] = start !== null && start > Date.now() ? "condition" : end;
+    if (typeof timing === "string" && !anchoredWindow(timing, instructedAt, timezone, start, end))
+      grants[ref] = "timing";
+    else grants[ref] = start !== null && start > Date.now() ? "condition" : end;
   }
   return { consent: true, source, grants } as const;
 }
