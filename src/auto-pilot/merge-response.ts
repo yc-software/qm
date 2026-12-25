@@ -164,8 +164,30 @@ export function policyFormatsFor(
   const receipt = proposal ? earlier : earlier.extend({ intent: earlier.shape.intent.exclude(["answer"]) });
   const history = { earlier: z.array(receipt).nonempty() };
   const direct = intent.shape.intent.exclude(["answer"]);
-  const scope = proposal ? intent : intent.extend({ intent: direct });
+  const scope = proposal
+    ? z.strictObject({
+        proposedPull: reference
+          .nullable()
+          .describe(
+            "The one PR in QM's visible merge question, as owner/repo#number, not a URL, bare number or another listed PR. Null if missing or ambiguous.",
+          ),
+        ...intent.shape,
+      })
+    : intent.extend({ intent: direct });
   const policy = proposal ? limits : limits.extend({ intent: direct });
+  const answer = <T extends z.infer<typeof intent>>(value: T, identified: string | null | undefined): T => {
+    if (value.intent !== "answer") return value;
+    if (!proposal || !identified || identified.toLowerCase() !== proposal.ref)
+      throw new InvalidDecision("the reader did not identify the verified proposal");
+    if (value.targets.length) {
+      const selected = value.targets.filter((t) => t.role !== "excluded");
+      if (selected.length !== 1 || selected[0]!.pr.toLowerCase() !== proposal.ref)
+        throw new InvalidDecision("conflicting proposal selection");
+      return value;
+    }
+    if (!wholeReply(value, proposal.reply)) throw new InvalidDecision("incomplete answer to the proposal");
+    return { ...value, targets: [{ pr: identified, role: "selected", terms: [] }] };
+  };
   const previous = (value: ReceiptRows) => {
     if ((value.earlier?.length ?? 0) !== groups.length) throw new InvalidDecision("incomplete earlier coverage");
     const readings = groups.map(({ instruction, text }, i) => {
@@ -200,11 +222,15 @@ export function policyFormatsFor(
   };
   return {
     ...fixed,
-    intent: format(groups.length ? scope.extend(history) : scope, (value: z.infer<typeof intent> & ReceiptRows) => {
-      const current =
-        value.intent === "instruction" || value.intent === "answer" ? selection(value) : { intent: value.intent };
-      return { ...current, ...previous(value) };
-    }),
+    intent: format(
+      groups.length ? scope.extend(history) : scope,
+      (raw: z.infer<typeof intent> & ReceiptRows & { proposedPull?: string | null }) => {
+        const value = answer(raw, raw.proposedPull);
+        const current =
+          value.intent === "instruction" || value.intent === "answer" ? selection(value) : { intent: value.intent };
+        return { ...current, ...previous(value) };
+      },
+    ),
     limits: format(groups.length ? policy.extend(history) : policy, (value: z.infer<typeof limits> & ReceiptRows) => {
       const { consent, intent: source, prior, allowed, decisions, reason } = value;
       if (consent !== "allow")
@@ -212,25 +238,12 @@ export function policyFormatsFor(
       if (
         reason !== "none" ||
         (source !== "instruction" && source !== "answer") ||
-        (source === "instruction" && decisions.length)
+        (source === "instruction" && (decisions.length || !value.targets.length)) ||
+        (source === "answer" && (prior !== "clear" || allowed.length !== 1 || !onePendingMerge(decisions)))
       )
         throw new InvalidDecision("contradictory policy permission");
-      if (!value.targets.length) {
-        const [pr, other] = allowed;
-        if (
-          source !== "answer" ||
-          !proposal ||
-          !wholeReply(value, proposal.reply) ||
-          prior !== "clear" ||
-          !pr ||
-          other ||
-          pr.toLowerCase() !== proposal.ref ||
-          !onePendingMerge(decisions)
-        )
-          throw new InvalidDecision("missing or inconsistent policy selection");
-        value = { ...value, targets: [{ pr, role: "selected", terms: [] }] };
-      }
-      return { ...selection(value), ...previous(value), consent: true, allowed, source, prior, decisions };
+      const verified = answer(value, allowed[0]);
+      return { ...selection(verified), ...previous(verified), consent: true, allowed, source, prior, decisions };
     }),
   };
 }

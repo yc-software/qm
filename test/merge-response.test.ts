@@ -185,6 +185,24 @@ test("each earlier receipt needs its own observation or order, even with gaps in
   const agreed = JSON.parse(answers.limits.decode(JSON.stringify(claim), "test-model"));
   const proof = earlierReadings(agreed.earlier, [{ text: before.action }]);
   const bare = { instruction: 1, ...before, targets: [] };
+  const reply = { ...before, targets: [], action: assent.action, earlier: [bare] };
+  const recover = (value: unknown) => JSON.parse(answers.intent.decode(JSON.stringify(value), "test-model"));
+  const response = recover({ ...reply, proposedPull: pr });
+  assert.deepEqual(response.requests, [pr]);
+  assert.deepEqual(earlierReadings(response.earlier, [{ text: before.action }]), proof);
+  for (const mismatch of [
+    reply,
+    { ...reply, proposedPull: null },
+    { ...reply, proposedPull: other },
+    { ...reply, proposedPull: pr, targets: [{ ...target, pr: other }] },
+    { ...reply, proposedPull: pr, action: "Yes" },
+  ])
+    assert.throws(() => recover(mismatch), InvalidDecision);
+  const differentOffer = policyFormatsFor([], { ref: other, reply: action });
+  assert.deepEqual(
+    JSON.parse(differentOffer.intent.decode(JSON.stringify({ ...order, proposedPull: other }), "test-model")).requests,
+    [pr],
+  );
   const namedOnce = { ...assent, targets: [], earlier: [bare] };
   const check = (update: object) =>
     JSON.parse(answers.limits.decode(JSON.stringify({ ...namedOnce, ...update }), "test-model"));
