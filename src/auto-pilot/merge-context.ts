@@ -357,7 +357,7 @@ async function visibleEvidence(
             comparison: expanded,
             beforeSeq,
           });
-      let displayed = choices.qualified && !choices.named.size ? presentation(expanded, true, true) : undefined;
+      let displayed = choices.qualified && choices.displayRequired ? presentation(expanded, true, true) : undefined;
       return {
         text,
         order: (label?: string, report?: "latest") =>
