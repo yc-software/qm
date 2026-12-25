@@ -170,7 +170,7 @@ export function policyFormatsFor(
   const direct = intent.shape.intent.exclude(["answer"]);
   const scope = hasProposal ? intent : intent.extend({ intent: direct });
   const policy = hasProposal ? limits : limits.extend({ intent: direct });
-  const decision = (value: z.infer<typeof intent> & ReceiptRows) => {
+  const previous = (value: ReceiptRows) => {
     if ((value.earlier?.length ?? 0) !== groups.length) throw new InvalidDecision("incomplete earlier coverage");
     const earlier = groups.map(({ instruction }, i) => {
       const row = value.earlier![i]!;
@@ -179,24 +179,26 @@ export function policyFormatsFor(
       if (row.kind === "order") return selection(row.orders[0]!);
       return row.kind === "inquiry" ? "status" : "hold";
     });
-    return { ...selection(value), earlier };
+    return groups.length ? { earlier } : {};
   };
   return {
     ...fixed,
-    intent: format(groups.length ? scope.extend(history) : scope, (value: z.infer<typeof intent> & ReceiptRows) =>
-      value.intent === "instruction" || value.intent === "answer" ? decision(value) : { intent: value.intent },
-    ),
+    intent: format(groups.length ? scope.extend(history) : scope, (value: z.infer<typeof intent> & ReceiptRows) => {
+      const current =
+        value.intent === "instruction" || value.intent === "answer" ? selection(value) : { intent: value.intent };
+      return { ...current, ...previous(value) };
+    }),
     limits: format(groups.length ? policy.extend(history) : policy, (value: z.infer<typeof limits> & ReceiptRows) => {
       const { consent, intent: source, prior, allowed, decisions, reason } = value;
       if (consent !== "allow")
-        return { consent: consent === "ask" && value.intent !== "decline" ? "ask" : false, reason };
+        return { consent: consent === "ask" && value.intent !== "decline" ? "ask" : false, reason, ...previous(value) };
       if (
         reason !== "none" ||
         (source !== "instruction" && source !== "answer") ||
         (source === "instruction" && decisions.length)
       )
         throw new InvalidDecision("contradictory policy permission");
-      return { ...decision(value), consent: true, allowed, source, prior, decisions };
+      return { ...selection(value), ...previous(value), consent: true, allowed, source, prior, decisions };
     }),
   };
 }

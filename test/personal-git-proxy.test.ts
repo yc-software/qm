@@ -144,7 +144,13 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
         answer: JSON.stringify({ requests, group: "group" in decision ? decision.group : false }),
       };
     const reply = prompt.split("<reply>\n")[1]?.split("\n</reply>")[0];
-    const previous = prompt.split("</chat_before>")[0]!.split("\nPerson: ").at(-1)?.split("\n")[0];
+    const input = prompt
+      .split("</chat_before>")[0]!
+      .split("\nEarlier personal input: ")
+      .slice(1)
+      .at(-1)
+      ?.split("\n")[0];
+    const previous = input ? (JSON.parse(input) as { text: string }).text : undefined;
     const action =
       "action" in decision && typeof decision.action === "string"
         ? decision.action
@@ -520,6 +526,9 @@ test("a shorter personal order cannot discard earlier limits on the same PR", as
     ["Did #7 pass before lunch?", true],
     ["Did #7 pass all checks?", true],
     ["Did CI succeed?", true],
+    ["Is CI successful?", true],
+    ["Did #7 pass all the checks?", true],
+    ["Did #7 pass all the checks and postpone the release?", false],
     ["Did #7 pass CI before lunch?", true],
     ["Did #7 and #8 pass CI before lunch?", true],
     ["Did #7 pass CI before #8?", false],
@@ -649,6 +658,26 @@ test("a fresh steering command cannot turn an outstanding hold into an approval 
   await live.finish();
 });
 
+test("earlier vetoes take precedence over clarification in either reading", async () => {
+  for (const stage of ["intent", "limits"]) {
+    const { turn, writes } = await consentFixture(async (prompt) => {
+      if (!prompt.includes("<limits>"))
+        return stage === "intent" ? { intent: "unclear", earlier: ["hold"] } : { ...chooseSeven, action: "Yes, merge" };
+      return { consent: "ask", reason: "scope", earlier: ["hold"] };
+    });
+    const thread = randomUUID(),
+      report = await turn(thread, "Status?");
+    await report.status(7);
+    await report.post("https://github.com/o/r/pull/7");
+    const live = await turn(thread, stage === "intent" ? "Check CI plus freeze all merges." : "Status?");
+    await live.steer("Yes, merge #7.");
+    await live.expectQuestion(7, "auto_pilot_merge_held");
+    assert.equal((await live.merge()).status, 403);
+    assert.deepEqual(writes, []);
+    await live.finish();
+  }
+});
+
 test("a potentially limiting question needs explicit policy confirmation before it can be set aside", async () => {
   for (const missing of ["both", "scope", "policy"]) {
     const { turn, writes } = await consentFixture(async (prompt) => {
@@ -734,6 +763,14 @@ test("an intervening update separates repeated orders in the policy evidence", a
     const choice = { ...chooseSeven, earlier: [order, order] };
     if (!prompt.includes("<limits>")) return choice;
     const entries = JSON.parse(prompt.split("<prior_bindings>")[1]!.split("</prior_bindings>")[0]!);
+    const inputs = prompt
+      .split("\nEarlier personal input: ")
+      .slice(1)
+      .map((line) => JSON.parse(line.split("\n")[0]!));
+    assert.deepEqual(inputs, [
+      { instruction: 1, text: command },
+      { instruction: 3, text: command },
+    ]);
     return entries.length === 2 &&
       entries[0].through === 2 &&
       entries[1].instruction === 3 &&

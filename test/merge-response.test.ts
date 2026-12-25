@@ -155,6 +155,17 @@ test("each earlier receipt needs its own observation or order, even with gaps in
     JSON.parse(priorCheck.limits.decode(JSON.stringify({ ...allowed, earlier: [row] }), "test-model")).earlier;
   assert.deepEqual(withStatus({ instruction: 1, kind: "inquiry" }), ["status"]);
   assert.deepEqual(withStatus({ instruction: 1, kind: "hold" }), ["hold"]);
+  const veto = {
+    ...order,
+    intent: "unclear",
+    directiveVerb: null,
+    targets: [],
+    earlier: [{ instruction: 1, kind: "hold", orders: [] }],
+  };
+  const full = policyFormatsFor([{ instruction: 1 }]);
+  assert.deepEqual(JSON.parse(full.intent.decode(JSON.stringify(veto), "test-model")).earlier, ["hold"]);
+  const ask = { ...allowed, ...veto, allowed: [], consent: "ask", prior: "unresolved", reason: "scope" };
+  assert.deepEqual(JSON.parse(full.limits.decode(JSON.stringify(ask), "test-model")).earlier, ["hold"]);
   assert.throws(() => withStatus({ ...previous, instruction: 1 }), InvalidDecision);
 });
 

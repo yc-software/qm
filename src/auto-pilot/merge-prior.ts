@@ -14,18 +14,16 @@ import {
 } from "./merge-choices.ts";
 import { digits, labels, numericChoice, words, type ReadPresentation } from "./merge-references.ts";
 
-const questions = new Set(
-  "what which where how who why when did does has have had is was are were can could any".split(" "),
-);
+const auxiliary = new Set("did does has have had is was are were".split(" "));
+const questions = new Set([...auxiliary, ..."what which where how who why when can could any".split(" ")]);
+const articles = new Set(["a", "an", "the"]);
 const topics = new Set(
   "status update updates progress result results ci tests checks build builds conflicts pr prs review reviews ready green passing passed pass failed fail finish finished happened".split(
     " ",
   ),
 );
 const contextWords = new Set(
-  "a an the of for on me you it this that these those many minutes take go current latest today yet please to".split(
-    " ",
-  ),
+  "of for on me you it this that these those many minutes take go current latest today yet please to".split(" "),
 );
 const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
 
@@ -66,6 +64,7 @@ export function observation(text: string) {
     const terms: string[] = [];
     const sentence = segment.trimEnd().toLowerCase();
     for (const { segment: term, isWordLike, index } of words.segment(sentence)) {
+      if (articles.has(term)) continue;
       if (isWordLike) terms.push(term);
       else if (term.trim() && term !== "#" && index + term.length < sentence.length) return false;
     }
@@ -75,14 +74,14 @@ export function observation(text: string) {
     const lookup = first === "check" || first === "show" || first === "status";
     if (!asking && !lookup) return false;
     let subject = false;
-    let past = false;
+    let auxiliaryVerb: string | undefined;
     for (const [i, word] of terms.entries()) {
-      if (word === "did") past = true;
+      if (auxiliary.has(word)) auxiliaryVerb = word;
       const previous = terms[i - 1] ?? "",
         next = terms[i + 1] ?? "";
       const afterSubject = digits(previous) || topics.has(previous);
-      if (past && afterSubject && !restricted(word) && word !== "and" && !digits(word)) {
-        past = false;
+      if (auxiliaryVerb && afterSubject && !restricted(word) && word !== "and" && word !== "merge" && !digits(word)) {
+        auxiliaryVerb = undefined;
         subject = true;
         continue;
       }
@@ -96,9 +95,9 @@ export function observation(text: string) {
       if (word !== "merge") return false;
       const noun = terms[i + 1] === "status" || terms[i + 1] === "checks";
       const readiness = terms[i - 1] === "to" && terms[i - 2] === "ready";
-      if (!noun && !past && !readiness) return false;
-      subject ||= past;
-      past = false;
+      if (!noun && auxiliaryVerb !== "did" && !readiness) return false;
+      subject ||= auxiliaryVerb === "did";
+      auxiliaryVerb = undefined;
     }
     if (!subject) return false;
     recognized = true;

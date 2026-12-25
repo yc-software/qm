@@ -266,7 +266,12 @@ export async function projectEvidence(
       i = end;
     }
   }
-  const currentInputs = new Map(groups.map(({ instruction }) => [prior![instruction - 1]!.seq, instruction]));
+  const earlierInputs = new Map(
+    groups.map(({ instruction }) => {
+      const item = prior![instruction - 1]!;
+      return [item.seq, { instruction, text: item.text! }] as const;
+    }),
+  );
   const original = (message: Messages[number]) => message.role === "user" && message.sourceSeq >= firstReply;
   if (!late && prior?.length && !continuous) {
     const visible = new Set(dialogue.filter(original).map((m) => m.sourceSeq));
@@ -360,9 +365,9 @@ export async function projectEvidence(
         flush();
         const text = texts.get(m.sourceSeq) ?? m.text;
         charge(text);
-        const input = currentInputs.get(m.sourceSeq);
-        const marker = input && m.role === "user" ? `Earlier instruction ${input} (before the reply)\n` : "";
-        lines.push(`${marker}${m.role === "assistant" ? "QM" : "Person"}: ${text}`);
+        const input = earlierInputs.get(m.sourceSeq);
+        if (input && m.role === "user") lines.push(`Earlier personal input: ${JSON.stringify(input)}`);
+        else lines.push(`${m.role === "assistant" ? "QM" : "Person"}: ${text}`);
       }
     }
     includeUpdates(Infinity);
