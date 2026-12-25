@@ -1980,13 +1980,7 @@ impl Desk {
                 }
             }
             if matches!(a, Action::Raise) {
-                if let Some(mut guard) = focus.take() {
-                    if let Err(mut error) = guard.finish() {
-                        error.action = Some(i as u32);
-                        failure = Some(error);
-                        break;
-                    }
-                }
+                drop(focus.take());
                 if let Err(mut error) = self.enforcers.remove(app.pid, true) {
                     error.action = Some(i as u32);
                     failure = Some(error);
@@ -2027,15 +2021,7 @@ impl Desk {
             }
             previous = Instant::now();
         }
-        if let Some(mut guard) = focus.take() {
-            if let Err(error) = guard.finish() {
-                if let Some(failure) = &mut failure {
-                    failure.message += &format!("; background focus cleanup also failed: {}", error.message);
-                } else {
-                    failure = Some(error);
-                }
-            }
-        }
+        drop(focus);
         let outcome = match (already, expect) {
             (Some(already), _) => Some(already),
             (None, Some(expect)) if failure.is_none() => {
