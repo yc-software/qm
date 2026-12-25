@@ -123,7 +123,6 @@ const ordinals = new Map([
 ]);
 const pullNoun = (word?: string) => word === "pr" || word === "prs";
 const collective = new Set(["both", "all", "them", "these", "those", "prs"]);
-const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
 
 const reservations = new Set(["not", "no", "never", "unless", "until", "before", "without", "except", "hold", "wait"]);
 function qualifiedAction(words: string[]) {
@@ -508,20 +507,21 @@ export function indexChoices(
         if (!match || reply.slice(match.start, match.end) !== pin) return "pin-binding";
         revisionSpans.set(ref, match);
       }
-      const subject = positions.length ? undefined : implicit;
-      if (subject?.revision && (requested.size !== 1 || !requested.has(subject.revision))) return "report-target";
       let contentEnd = text.length;
+      let subject = positions.length ? undefined : implicit;
       if (closing) {
-        const last = sentences.segment(reply).containing(reply.length - 1);
-        if (
-          !last?.index ||
-          reportLabel(last.segment) !== closing ||
-          qualifiedAction(closing.split(" ")) ||
-          last.index <= (positions.at(-1)?.end ?? subject?.end ?? 0)
-        )
+        if (closing !== "thanks" && closing !== "thank you") return "unbound-qualifier";
+        const start = parts.at(-closing.split(" ").length)?.index;
+        if (!start || start <= (positions.at(-1)?.end ?? 0) || reportLabel(text.slice(start)) !== closing)
           return "unbound-qualifier";
-        contentEnd = last.index;
+        contentEnd = start;
+        if (!positions.length)
+          subject = implicitSubject(
+            choiceWords(text.slice(0, start)).filter((p) => p.isWordLike),
+            revision,
+          );
       }
+      if (subject?.revision && (requested.size !== 1 || !requested.has(subject.revision))) return "report-target";
       if (acceptance || (subject?.revision && revision?.disclosure)) {
         const end = subject?.revision ? subject.end : positions.length === 1 ? positions[0]!.end : undefined;
         if (

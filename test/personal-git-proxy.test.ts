@@ -1083,12 +1083,17 @@ test("an acknowledged directive still needs the exact target, complete wording a
 test("an independent closing cannot absorb a condition or a withdrawal", async () => {
   for (const [closing, expected] of [
     ["Thanks!", 200],
+    ["Cancel that.", 403],
+    ["Remove the fee.", 403],
+    ["Pending approval.", 403],
     ["After lunch.", 403],
     ["Not now.", 403],
     ["If approved.", 403],
   ] as const) {
     const run = await mergeExchange(`Yes, merge #7. ${closing}`, { ...chooseSeven, action: "Yes, merge", closing });
     await run.expectMerges([7, expected]);
+    const ordinal = await mergeExchange(`Merge the first, ${closing}`, { ...chooseSeven, closing });
+    await ordinal.expectMerges([7, expected], [8, 403]);
   }
 });
 
