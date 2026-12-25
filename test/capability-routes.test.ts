@@ -118,13 +118,15 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
+  const request = (method: string, path: string, headers: Record<string, string> = {}, body?: unknown) =>
     fetch(`${base}${path}`, {
-      method: "POST",
-      headers: { "content-type": "application/json", ...headers },
-      body: JSON.stringify(body),
+      method,
+      headers: body === undefined ? headers : { "content-type": "application/json", ...headers },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
-  const get = (path: string, headers: Record<string, string> = {}) => fetch(`${base}${path}`, { headers });
+  const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
+    request("POST", path, headers, body);
+  const get = (path: string, headers: Record<string, string> = {}) => request("GET", path, headers);
   const capHeader = async (token: Promise<string>) => ({ "x-agent-capability": await token });
   const registerWebhook = (actorId: string, body: unknown, token: string) => {
     const action = { method: "POST", path: "/v1/webhooks", body };
@@ -132,13 +134,8 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     return sendApproved(built.inProcessApi, token, action, signOff.approve(run, action));
   };
   const patch = (path: string, body: unknown, headers: Record<string, string> = {}) =>
-    fetch(`${base}${path}`, {
-      method: "PATCH",
-      headers: { "content-type": "application/json", ...headers },
-      body: JSON.stringify(body),
-    });
-  const del = (path: string, headers: Record<string, string> = {}) =>
-    fetch(`${base}${path}`, { method: "DELETE", headers });
+    request("PATCH", path, headers, body);
+  const del = (path: string, headers: Record<string, string> = {}) => request("DELETE", path, headers);
 
   const MEMBERS = [
     { id: "U1", type: "internal" as const },
@@ -1059,11 +1056,7 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     });
     const tok = await capChannel("U1", { members, personAuthority: true });
     const call = (method: string, path: string, cap = tok, body?: object) =>
-      fetch(`${base}${path}`, {
-        method,
-        headers: { ...(body ? { "content-type": "application/json" } : {}), "x-agent-capability": cap },
-        ...(body ? { body: JSON.stringify(body) } : {}),
-      });
+      request(method, path, { "x-agent-capability": cap }, body);
     for (const k of ["webhooks", "crons"] as const)
       assert.ok(((await (await call("GET", `/v1/${k}`)).json()) as any)[k].length >= 1);
     for (const p of [`/v1/shares/file/${cFile}`, `/v1/shares/cron/${cron.id}`])

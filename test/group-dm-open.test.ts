@@ -10,6 +10,28 @@ import type { SurfaceContextQuery, SurfaceContextResult } from "../src/reach/rea
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 
+function slackDirectory(
+  core: object,
+  paginate: (method: string, args: Record<string, unknown>) => AsyncGenerator<unknown>,
+  syncRetryMs?: number,
+) {
+  const client = {
+    users: { info: async () => ({ user: undefined }) },
+    bots: { info: async () => ({}) },
+    conversations: { info: async () => ({ channel: undefined }) },
+    paginate,
+  };
+  const ids = {
+    ownTeamId: "T1",
+    botUserId: "UBOT",
+    ownBotId: "BBOT",
+    botHandle: "qm",
+    ownWorkspaceUrl: "",
+    identityMode: "email" as const,
+  };
+  return { client, dir: createDirectory({ tenant: testTenant, core: core as never, syncRetryMs, ids }) };
+}
+
 const MEMBERS = [
   { principalId: "alice@acme.dev", displayName: "alice", type: "internal" as const },
   { principalId: "kai@acme.dev", displayName: "kai", type: "internal" as const },
@@ -302,34 +324,17 @@ describe("pushing the group roster when Slack won't list group DMs", () => {
       holdDirectorySync: (_team: string, fn: (lost: Promise<void>) => Promise<unknown>) =>
         fn(new Promise<void>(() => {})),
     };
-    const client = {
-      users: { info: async () => ({ user: undefined }) },
-      bots: { info: async () => ({}) },
-      conversations: { info: async () => ({ channel: undefined }) },
-      async *paginate(method: string, args: Record<string, unknown>) {
-        if (method === "users.list") {
-          yield { members: [{ id: "U1", team_id: "T1", name: "alice", profile: { email: "alice@x.com" } }] };
-          return;
-        }
-        if (method === "conversations.list") {
-          if (args.types === "mpim") throw new Error("ratelimited");
-          yield { channels: [{ id: "C1", name: "eng", is_member: true }] };
-          return;
-        }
-        yield { members: [] };
-      },
-    };
-    const dir = createDirectory({
-      tenant: testTenant,
-      core: core as never,
-      ids: {
-        ownTeamId: "T1",
-        botUserId: "UBOT",
-        ownBotId: "BBOT",
-        botHandle: "qm",
-        ownWorkspaceUrl: "",
-        identityMode: "email",
-      },
+    const { client, dir } = slackDirectory(core, async function* (method, args) {
+      if (method === "users.list") {
+        yield { members: [{ id: "U1", team_id: "T1", name: "alice", profile: { email: "alice@x.com" } }] };
+        return;
+      }
+      if (method === "conversations.list") {
+        if (args.types === "mpim") throw new Error("ratelimited");
+        yield { channels: [{ id: "C1", name: "eng", is_member: true }] };
+        return;
+      }
+      yield { members: [] };
     });
 
     await dir.getUserSnapshot(client);
@@ -352,29 +357,13 @@ describe("the directory crawl when another instance holds the sync lease", () =>
       },
       holdDirectorySync: async () => null,
     };
-    const client = {
-      users: { info: async () => ({ user: undefined }) },
-      bots: { info: async () => ({}) },
-      async *paginate(method: string) {
-        listedMethods.push(method);
-        if (method === "users.list") {
-          yield { members: [{ id: "U1", team_id: "T1", name: "alice", profile: { email: "alice@x.com" } }] };
-          return;
-        }
-        yield { channels: [{ id: "C1", name: "eng", is_member: true }] };
-      },
-    };
-    const dir = createDirectory({
-      tenant: testTenant,
-      core: core as never,
-      ids: {
-        ownTeamId: "T1",
-        botUserId: "UBOT",
-        ownBotId: "BBOT",
-        botHandle: "qm",
-        ownWorkspaceUrl: "",
-        identityMode: "email",
-      },
+    const { client, dir } = slackDirectory(core, async function* (method) {
+      listedMethods.push(method);
+      if (method === "users.list") {
+        yield { members: [{ id: "U1", team_id: "T1", name: "alice", profile: { email: "alice@x.com" } }] };
+        return;
+      }
+      yield { channels: [{ id: "C1", name: "eng", is_member: true }] };
     });
 
     const snap = await dir.getUserSnapshot(client);
@@ -396,10 +385,9 @@ describe("the directory crawl when another instance holds the sync lease", () =>
       holdDirectorySync: async (_team: string, fn: (lost: Promise<void>) => Promise<unknown>) =>
         locked ? null : fn(new Promise<void>(() => {})),
     };
-    const client = {
-      users: { info: async () => ({ user: undefined }) },
-      bots: { info: async () => ({}) },
-      async *paginate(method: string) {
+    const { client, dir } = slackDirectory(
+      core,
+      async function* (method) {
         if (method === "users.list") {
           yield {
             members: [
@@ -415,20 +403,8 @@ describe("the directory crawl when another instance holds the sync lease", () =>
         }
         yield { members: ["U1"] };
       },
-    };
-    const dir = createDirectory({
-      tenant: testTenant,
-      core: core as never,
-      syncRetryMs: 5,
-      ids: {
-        ownTeamId: "T1",
-        botUserId: "UBOT",
-        ownBotId: "BBOT",
-        botHandle: "qm",
-        ownWorkspaceUrl: "",
-        identityMode: "email",
-      },
-    });
+      5,
+    );
 
     await dir.forceDirectorySync(client, "C1", "kai@x.com");
     await new Promise((r) => setTimeout(r, 30));
@@ -453,10 +429,9 @@ describe("the directory crawl when another instance holds the sync lease", () =>
       holdDirectorySync: async (_team: string, fn: (lost: Promise<void>) => Promise<unknown>) =>
         fn(new Promise<void>(() => {})),
     };
-    const client = {
-      users: { info: async () => ({ user: undefined }) },
-      bots: { info: async () => ({}) },
-      async *paginate(method: string) {
+    const { client, dir } = slackDirectory(
+      core,
+      async function* (method) {
         if (method === "users.list") {
           yield {
             members: [
@@ -472,20 +447,8 @@ describe("the directory crawl when another instance holds the sync lease", () =>
         }
         yield { members: ["U1"] };
       },
-    };
-    const dir = createDirectory({
-      tenant: testTenant,
-      core: core as never,
-      syncRetryMs: 5,
-      ids: {
-        ownTeamId: "T1",
-        botUserId: "UBOT",
-        ownBotId: "BBOT",
-        botHandle: "qm",
-        ownWorkspaceUrl: "",
-        identityMode: "email",
-      },
-    });
+      5,
+    );
 
     await dir.forceDirectorySync(client, "C1", "kai@x.com");
     const deadline = Date.now() + 2000;
@@ -505,32 +468,16 @@ describe("the directory crawl when another instance holds the sync lease", () =>
       },
       holdDirectorySync: async (_team: string, fn: (lost: Promise<void>) => Promise<unknown>) => fn(Promise.resolve()),
     };
-    const client = {
-      users: { info: async () => ({ user: undefined }) },
-      bots: { info: async () => ({}) },
-      async *paginate(method: string) {
-        if (method === "users.list") {
-          yield { members: [{ id: "U1", team_id: "T1", name: "alice", profile: { email: "alice@x.com" } }] };
-          return;
-        }
-        if (method === "conversations.list") {
-          yield { channels: [{ id: "C1", name: "eng", is_member: true }] };
-          return;
-        }
-        yield { members: ["U1"] };
-      },
-    };
-    const dir = createDirectory({
-      tenant: testTenant,
-      core: core as never,
-      ids: {
-        ownTeamId: "T1",
-        botUserId: "UBOT",
-        ownBotId: "BBOT",
-        botHandle: "qm",
-        ownWorkspaceUrl: "",
-        identityMode: "email",
-      },
+    const { client, dir } = slackDirectory(core, async function* (method) {
+      if (method === "users.list") {
+        yield { members: [{ id: "U1", team_id: "T1", name: "alice", profile: { email: "alice@x.com" } }] };
+        return;
+      }
+      if (method === "conversations.list") {
+        yield { channels: [{ id: "C1", name: "eng", is_member: true }] };
+        return;
+      }
+      yield { members: ["U1"] };
     });
 
     const snap = await dir.getUserSnapshot(client);
