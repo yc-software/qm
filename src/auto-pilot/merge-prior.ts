@@ -18,11 +18,16 @@ const inquiry = new Set(
   "what which where how who why when can could any did does has have had is was are were".split(" "),
 );
 const lookup = new Set(["check", "show", "status"]);
-const report = new Set(
-  "status news update updates progress result results ci tests checks build builds conflicts pr prs review reviews ready green passing passed pass failed fail finish finished happened succeed successful".split(
+const reportNouns = new Set(
+  "update result test check build conflict pr review failure".split(" ").flatMap((noun) => [noun, `${noun}s`]),
+);
+const report = new Set([
+  ...reportNouns,
+  ..."status news progress ci ready green passing passed pass failed fail finish finished happened succeed successful".split(
     " ",
   ),
-);
+]);
+const possessives = new Set(["its", "their", "our", "your", "my"]);
 const context = new Set(
   "of for on me you it this that these those many minutes take go current latest today yet please".split(" "),
 );
@@ -61,6 +66,7 @@ function readOnlyClause(sentence: string) {
       continue;
     }
     if (context.has(term) || inquiry.has(term) || lookup.has(term)) continue;
+    if (possessives.has(term) && reportNouns.has(next)) continue;
     if (term === "and" && digits(previous) && digits(next)) continue;
     if ((term === "all" || term === "both") && report.has(next)) continue;
     if (term === "to" && previous === "ready" && next === "merge") continue;

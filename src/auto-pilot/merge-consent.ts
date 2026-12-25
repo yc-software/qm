@@ -129,10 +129,9 @@ export async function chatMergeConsent(
   const requested = "requested" in decision ? decision.requested : undefined;
   if (requested && !requested.has(ref)) return refuse(`${pullRef(target)} is not among the requested PRs`);
   if (!binding) return requested || !evidence.ranges.size ? askAgain(missing, source) : refuse(missing);
-  const { proposal, status, unique, required } = binding;
+  const { proposal, status, required } = binding;
   if ("ask" in decision && !proposal) return askAgain(decision.ask, source, required);
-  const allowAnswer =
-    requested?.size === 1 && unique && evidence.agreement && !!proposal && proposal.at <= replied.createdAt;
+  const allowAnswer = requested?.size === 1 && evidence.answerable === ref;
   const request =
     allowAnswer || !requested
       ? null

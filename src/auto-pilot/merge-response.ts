@@ -153,23 +153,39 @@ const fixed = {
   standalone: format(standalone, (value) => value),
   followUp: format(z.strictObject({ consent: z.boolean() }), (value) => value),
 };
-type ReceiptRows = { earlier?: z.infer<typeof earlier>[] };
-export function policyFormatsFor(groups: readonly { instruction: number; text: string }[], hasProposal = false) {
-  const receipt = hasProposal ? earlier : earlier.extend({ intent: earlier.shape.intent.exclude(["answer"]) });
+type ReceiptRows = Pick<z.infer<typeof order>, "targets" | "group"> & { earlier?: z.infer<typeof earlier>[] };
+export function policyFormatsFor(groups: readonly { instruction: number; text: string }[], proposal?: string) {
+  const receipt = proposal ? earlier : earlier.extend({ intent: earlier.shape.intent.exclude(["answer"]) });
   const history = { earlier: z.array(receipt).nonempty() };
   const direct = intent.shape.intent.exclude(["answer"]);
-  const scope = hasProposal ? intent : intent.extend({ intent: direct });
-  const policy = hasProposal ? limits : limits.extend({ intent: direct });
+  const scope = proposal ? intent : intent.extend({ intent: direct });
+  const policy = proposal ? limits : limits.extend({ intent: direct });
   const previous = (value: ReceiptRows) => {
     if ((value.earlier?.length ?? 0) !== groups.length) throw new InvalidDecision("incomplete earlier coverage");
     const readings = groups.map(({ instruction, text }, i) => {
       const row = value.earlier![i]!;
       if (row.instruction !== instruction) throw new InvalidDecision(`wrong receipt for earlier input ${instruction}`);
       if (row.intent === "hold") return "hold";
+      const whole =
+        row.action === text && !!text.trim() && row.directiveVerb === null && !row.group && !row.phrases.length;
       if (row.intent === "inquiry") {
-        if (row.action !== text || row.targets.length || row.phrases.length || row.group || row.directiveVerb !== null)
+        if (!whole || row.targets.length)
           throw new InvalidDecision(`conflicting observation for earlier input ${instruction}`);
         return "status";
+      }
+      if (row.intent === "answer" && !row.targets.length) {
+        const [selected, other] = value.targets;
+        if (
+          !whole ||
+          !proposal ||
+          value.group ||
+          !selected ||
+          other ||
+          selected.role === "excluded" ||
+          selected.pr.toLowerCase() !== proposal
+        )
+          throw new InvalidDecision(`unbound assent for earlier input ${instruction}`);
+        return { intent: "merge", action: text, requests: [proposal] };
       }
       if (!row.action.trim() || !text.includes(row.action) || !row.targets.some((t) => t.role !== "excluded"))
         throw new InvalidDecision(`unverified order for earlier input ${instruction}`);

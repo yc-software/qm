@@ -229,10 +229,21 @@ async function visibleEvidence(
     bindings.set(ref, current);
   }
   const proposals = rows.filter((row) => !subjects.has(row.key) && openings.get(row.key) === proposalAt);
+  const pending = proposals[0];
+  const proposed = pending && pullRef(pending).toLowerCase();
+  const unique =
+    proposed && proposals.every((p) => !p.ambiguous && pullRef(p).toLowerCase() === proposed) ? proposed : undefined;
+  const bindingFor = (ref: string) => {
+    const record = bindings.get(ref);
+    if (!record) return;
+    if (record.conflict) return "conflicting registrations for this PR";
+    const proposal = record.opening === proposalAt ? record.proposal : undefined;
+    if (!proposal && !record.status) return;
+    const required = [...(disclosures.get(ref) ?? [])].join("\n");
+    return { proposal, status: record.status, required };
+  };
   const linked = pullRef(target).toLowerCase();
-  const existing = bindings.get(linked);
-  const bound = existing?.status ?? (existing?.opening === proposalAt ? existing.proposal : undefined);
-  const named = direct && !bound && !existing?.conflict && chat.literal.has(linked);
+  const named = direct && chat.literal.has(linked) && bindingFor(linked) === undefined;
   const link = named
     ? await linkedReview(tenant, deps, party, contextKey(replied.id, linked), target, issuedAt)
     : undefined;
@@ -257,16 +268,11 @@ async function visibleEvidence(
     }
     return selected;
   };
-  const required = (ref: string) => [...(disclosures.get(ref) ?? [])].join("\n");
   const { comparison, ordered, freshStatus, order } = reportPresentation(chat, rows, openings, latest, ranges);
   const refreshed = freshStatus(prior?.at(-1)?.seq, replied.id, (ref) => {
     const status = bindings.get(ref)?.status;
     return status?.key === contextKey(replied.id, ref) ? status : undefined;
   });
-  const pending = proposals[0];
-  const proposed = pending && pullRef(pending).toLowerCase();
-  const unique =
-    proposed && proposals.every((p) => !p.ambiguous && pullRef(p).toLowerCase() === proposed) ? proposed : undefined;
   const revision = () => {
     if (!unique || !ranges.has(unique)) return;
     if (proposalAt === latest) return { ref: unique, disclosure: pending?.disclosure };
@@ -286,6 +292,16 @@ async function visibleEvidence(
   const authority = exchangeContinuity(chat, choices, ranges, party.actorId, relevant, refreshed);
   if (typeof authority === "string") return authority;
   const { initial, check: continuity } = authority;
+  const offered = unique ? bindingFor(unique) : undefined;
+  const answerable =
+    initial.agreement &&
+    proposals.length === 1 &&
+    offered &&
+    typeof offered !== "string" &&
+    offered.proposal &&
+    offered.proposal.at <= replied.createdAt
+      ? unique
+      : undefined;
   const referenced = reportsFor(choices.named);
   const span = pending && !choices.explicit && proposalAt < latest;
   if (span && !referenced.has(proposalAt)) choices.offered.delete(pullRef(pending).toLowerCase());
@@ -318,7 +334,7 @@ async function visibleEvidence(
     groups: chat.groups,
     linkReview: link?.record,
     anchor: initial.anchor,
-    agreement: initial.agreement,
+    answerable,
     continuity,
     proposals,
     ranges,
@@ -377,14 +393,7 @@ async function visibleEvidence(
       64,
     ),
     questionRunId: chat.questionRunId,
-    target(ref: string) {
-      const b = bindings.get(ref);
-      if (!b) return;
-      if (b.conflict) return "conflicting registrations for this PR";
-      const proposal = b.opening === proposalAt ? b.proposal : undefined;
-      if (!proposal && !b.status) return;
-      return { proposal, status: b.status, unique: !!proposal && unique === ref, required: required(ref) };
-    },
+    target: bindingFor,
   };
 }
 

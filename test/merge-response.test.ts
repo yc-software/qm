@@ -161,7 +161,7 @@ test("each earlier receipt needs its own observation or order, even with gaps in
   assert.match(String(verify({ ...observed, intent: "hold" })), /hold/);
   const assent = { ...allowed, action: "Yes, please do", intent: "answer", decisions: ["merge"], directiveVerb: null };
   const withProposal = (value: unknown) =>
-    JSON.parse(policyFormatsFor([], true).limits.decode(JSON.stringify(value), "test-model"));
+    JSON.parse(policyFormatsFor([], pr).limits.decode(JSON.stringify(value), "test-model"));
   assert.equal(withProposal(assent).source, "answer");
   assert.throws(() => withProposal({ ...assent, directiveVerb: "merge" }), InvalidDecision);
   assert.throws(() => read(assent), InvalidDecision);
@@ -179,10 +179,23 @@ test("each earlier receipt needs its own observation or order, even with gaps in
   assert.deepEqual(JSON.parse(full.limits.decode(JSON.stringify(ask), "test-model")).earlier, ["hold"]);
   assert.throws(() => withStatus({ ...previous, instruction: 1 }), InvalidDecision);
   const before = { ...order, intent: "answer", directiveVerb: null, action: "Sounds good" };
-  const answers = policyFormatsFor([{ instruction: 1, text: before.action }], true);
+  const answers = policyFormatsFor([{ instruction: 1, text: before.action }], pr);
   const claim = { ...assent, earlier: [{ instruction: 1, ...before }] };
   const agreed = JSON.parse(answers.limits.decode(JSON.stringify(claim), "test-model"));
   const proof = earlierReadings(agreed.earlier, [{ text: before.action }]);
+  const bare = { instruction: 1, ...before, targets: [] };
+  const interpret = (row: object, current = target) =>
+    JSON.parse(answers.limits.decode(JSON.stringify({ ...assent, targets: [current], earlier: [row] }), "test-model"));
+  assert.deepEqual(earlierReadings(interpret(bare).earlier, [{ text: before.action }]), proof);
+  assert.throws(() => interpret(bare, { ...target, pr: other }), InvalidDecision);
+  for (const bad of [
+    { action: "Sounds" },
+    { directiveVerb: "do" },
+    { group: true },
+    { intent: "instruction" },
+    { phrases: [{ kind: "all", text: "good" }] },
+  ])
+    assert.throws(() => interpret({ ...bare, ...bad }), InvalidDecision);
   const originals = [{ instruction: 1, times: [1], choice: index.earlier(before.action, "o/r") }];
   assert.ok(Array.isArray(priorRestrictions(originals, proof, pr, undefined)));
   for (const absent of [other, undefined])
