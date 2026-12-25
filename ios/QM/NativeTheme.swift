@@ -96,7 +96,7 @@ struct NativeThemePalette: Codable, Equatable {
       throw QMError.message(
         "The VS Code theme needs an editor.background color or a light/dark type.")
     }
-    let fallback =
+    let defaultForeground =
       background.luminance < 0.5
       ? RGB(red: 212 / 255, green: 212 / 255, blue: 212 / 255)
       : RGB(red: 51 / 255, green: 51 / 255, blue: 51 / 255)
@@ -104,7 +104,7 @@ struct NativeThemePalette: Codable, Equatable {
       (colors["editor.foreground"] ?? colors["foreground"]).flatMap {
         RGB.hex($0, over: background)
       }
-      ?? fallback
+      ?? defaultForeground
     return .init(
       name: object["name"] as? String ?? name, background: background, foreground: foreground)
   }
