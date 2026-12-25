@@ -53,7 +53,14 @@ test("the utility route asks for strict sampling and rejects a missing target fi
   assert.deepEqual(JSON.parse(result!.answer).requests, [pr]);
   await assert.rejects(
     ask,
-    (error: unknown) => error instanceof InvalidDecision && String(error.cause).includes("targets.0.terms"),
+    (error: unknown) =>
+      error instanceof InvalidDecision &&
+      error.message.includes(result!.model) &&
+      String(error.cause).includes("targets.0.terms"),
+  );
+  assert.throws(
+    () => policyFormats.intent.decode('{"private property":"private sample"}', "private route"),
+    (e: unknown) => e instanceof InvalidDecision && !`${e.message} ${e.cause}`.includes("private"),
   );
   assert.equal(seen.length, 2);
   for (const tools of seen) {

@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import type { Context, ImageContent, TextContent, ToolCall } from "@earendil-works/pi-ai";
+import { providerTurnError } from "./provider-error.ts";
+import type { ProviderErrorCode } from "../core/turn-error.ts";
 import { errMessage } from "../util/errors.ts";
 import { buildModelRuntime, zeroUsage } from "./model-runtime.ts";
 import { routeLabel, type ModelRoute } from "./model-route.ts";
@@ -19,8 +21,10 @@ export interface ChatCompletionUsage {
 export class ChatCompletionError extends Error {
   readonly status: number;
   readonly usage: ChatCompletionUsage | undefined;
-  constructor(message: string, status = 400, usage?: ChatCompletionUsage) {
+  readonly failure?: ProviderErrorCode | "aborted" | "length" | "missing_tool";
+  constructor(message: string, status = 400, usage?: ChatCompletionUsage, failure?: ChatCompletionError["failure"]) {
     super(message);
+    this.failure = failure;
     this.status = status;
     this.usage = usage;
   }
@@ -187,6 +191,7 @@ export async function completeChatRequest(
       `${routeLabel(route)} could not complete the ${purpose} request: ${result.errorMessage ?? result.stopReason}`,
       502,
       usage,
+      result.stopReason === "error" ? providerTurnError(result).code : result.stopReason,
     );
   const structured = schema
     ? result.content.find((part) => part.type === "toolCall" && part.name === "structured_result")
@@ -209,6 +214,7 @@ export async function completeChatRequest(
       `${routeLabel(route)} did not call ${wanted}; it called ${JSON.stringify(called)} and replied ${JSON.stringify(text)}`,
       502,
       usage,
+      "missing_tool",
     );
   return {
     id: `${purpose}-${randomUUID()}`,

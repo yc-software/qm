@@ -181,14 +181,8 @@ export function unboundReportNumber(text: string, ref?: string) {
   );
 }
 
-const negative = new Set([
+const holds = new Set([
   "not",
-  "no",
-  "never",
-  "unless",
-  "until",
-  "before",
-  "without",
   "except",
   "hold",
   "wait",
@@ -204,6 +198,7 @@ const negative = new Set([
   "exclude",
   "omit",
 ]);
+const negative = new Set([...holds, "no", "never", "unless", "until", "before", "without"]);
 const condition = new Set([
   "if",
   "when",
@@ -234,22 +229,33 @@ function independentExclusion(text: string, clause: Span, target: Span, effect: 
     !(target.end <= effect.start || effect.end <= target.start)
   )
     return false;
-  const predicate = labels(text.slice(effect.start, effect.end));
   const [first, last] = target.start < effect.start ? [target, effect] : [effect, target];
-  const rest = labels(`${text.slice(clause.start, first.start)} ${text.slice(first.end, last.start)}`).filter(
-    (w) => !connectors.has(w),
+  if (reportLabel(text.slice(last.end, clause.end))) return false;
+  const lead = labels(text.slice(clause.start, first.start));
+  const gap = labels(text.slice(first.end, last.start));
+  const subject = first === target ? lead : gap;
+  if (subject.at(-1) === "pr") subject.pop();
+  let start = 0;
+  while (connectors.has(lead[start] ?? "") || lead[start] === "kindly") start++;
+  const preface = ["go", "ahead", "and"];
+  if (preface.every((word, i) => lead[start + i] === word)) start += preface.length;
+  const verb = lead.slice(start).join(" ");
+  const predicate = reportLabel(text.slice(effect.start, effect.end));
+  if (first === effect && !verb && !gap.length) {
+    if (holds.has(predicate)) return true;
+    const negated = predicate.split(" ");
+    const action = negated.pop();
+    return (
+      ["do not", "don't", "don’t", "never", "not"].includes(negated.join(" ")) &&
+      ["merge", "integrate", "land", "ship", operation].includes(action)
+    );
+  }
+  const link = gap.join(" ");
+  if (verb === "put" && first === target) return ["on hold", "aside"].includes([...gap, predicate].join(" "));
+  if (!unchanged.has(predicate)) return false;
+  return (
+    (!link && ["keep", "leave"].includes(verb)) || (!verb && first === target && ["stays", "remains"].includes(link))
   );
-  if (
-    !predicate.length ||
-    reportLabel(text.slice(last.end, clause.end)) ||
-    rest.some(restricted) ||
-    predicate.some((w) => condition.has(w))
-  )
-    return false;
-  if (rest.includes(operation ?? "")) return false;
-  const vetoes = predicate.filter(reservation);
-  if (vetoes.length) return vetoes.length === 1;
-  return !predicate.includes(operation ?? "") && unchanged.has(predicate.join(" "));
 }
 
 function acceptsChange(quote: string, disclosure: string) {
@@ -526,7 +532,7 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
           const proof = exclusions?.[p.ref];
           const clause = proof && find(proof.clause, positions[i - 1]?.end, positions[i + 1]?.start);
           const effect = clause && find(proof.effect, clause.start, clause.end);
-          if (!clause || !effect || !independentExclusion(text, clause, p, effect, operation))
+          if (!i || !clause || !effect || !independentExclusion(text, clause, p, effect, operation))
             return "unbound-exclusion";
           positions[i] = { ref: p.ref, ...clause };
         }
@@ -602,9 +608,12 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
         for (const [i, p] of positions.entries()) {
           seen.add(p.ref);
           const next = positions[i + 1];
-          const rest = labels(remaining(p.end, next?.start ?? end)).filter(
-            (w) => !neutral(w) && !(next && (connectors.has(w) || w === operation)),
-          );
+          const gap = labels(remaining(p.end, next?.start ?? end));
+          if (next && roles[next.ref] === "excluded" && !group) {
+            if (gap.some((w) => !connectors.has(w))) return "unbound-exclusion";
+            continue;
+          }
+          const rest = gap.filter((w) => !neutral(w) && !(next && (connectors.has(w) || w === operation)));
           if (next && predicates.has(next.ref)) {
             if (rest.join(" ") !== reportLabel(predicates.get(next.ref)!)) return "unbound-action";
             predicates.delete(next.ref);

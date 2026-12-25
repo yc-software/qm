@@ -67,7 +67,7 @@ test("the policy judge spends only the room left by the complete evidence and sc
   const built = buildApp(testConfig({ modelId: "claude-haiku-4-5", modelGateway: gateway }));
   t.after(() => built.runtime.stop());
   const route = (await built.modelRoutes.utility())!;
-  const model = { ...route.model, contextWindow: 2000, maxTokens: 1900 };
+  const model = { ...route.model, contextWindow: 8000, maxTokens: 7900 };
   t.mock.method(built.modelRoutes, "utility", async () => ({ ...route, model }));
   const requests = recordRequests(t);
   const prompt = "evidence ".repeat(500);
@@ -77,9 +77,9 @@ test("the policy judge spends only the room left by the complete evidence and sc
   await assert.rejects(policy.ask("judge", prompt, { schema: { type: "object" }, decode }), /did not call/);
   const sent = JSON.parse(requests.at(-1)!.body);
   assert.equal(sent.messages[0].content[0].text, prompt);
-  assert.ok(sent.max_tokens > 0 && sent.max_tokens < model.contextWindow - 500);
+  assert.ok(sent.max_tokens > 1 && sent.max_tokens < model.contextWindow - 500);
   await assert.rejects(
-    policy.ask("judge", prompt, { schema: { type: "object", description: prompt.repeat(4) }, decode }),
+    policy.ask("judge", prompt, { schema: { type: "object", description: prompt.repeat(18) }, decode }),
     /too large/,
   );
   assert.equal(requests.length, 1);
