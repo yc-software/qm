@@ -1085,9 +1085,13 @@ test("an acknowledged directive still needs the exact target, complete wording a
     const run = await mergeExchange(text, { ...chooseSeven, action: "merge" });
     await run.expectMerges([7, 403]);
   }
-  const run = await mergeExchange("Definitely, please merge #7", { ...chooseSeven, action: "merge" });
-  await run.expectMerges([7, 403]);
-  assert.equal(run.calls.limits, 0);
+  for (const witnessed of [true, false]) {
+    const action = witnessed ? "Definitely, please merge" : "merge";
+    const run = await mergeExchange("Definitely, please merge #7", { ...chooseSeven, action });
+    run.judge.limits = async () => ({ ...chooseSeven, action: "merge" });
+    await run.expectMerges([7, 403]);
+    assert.equal(run.calls.limits, Number(witnessed));
+  }
 });
 
 test("an independent closing cannot absorb a condition or a withdrawal", async () => {
