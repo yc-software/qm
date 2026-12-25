@@ -326,6 +326,7 @@ test("an exclusion must identify one whole distinct clause without absorbing an 
     "but hold #8",
     "please hold #8",
     "kindly hold #8",
+    "put #8 on hold",
     "but please hold PR #8",
     "leave #8 unmerged",
     "put #8 aside",
@@ -465,8 +466,17 @@ test("a redundant literal subject and action bind the same choice, not a new sel
   const plain = annotations(proof, request, text);
   const withSubject = (quote: string, reply = text) =>
     annotations({ ...proof, action: reply, subject: { quote, kind: "one" } }, request, reply);
-  assert.deepEqual(withSubject("#7"), plain);
+  for (const quote of ["#7", "merge #7", text]) assert.deepEqual(withSubject(quote), plain);
   assert.throws(() => withSubject("#8", "Yes, merge #8."), InvalidDecision);
+  assert.throws(
+    () =>
+      annotations(
+        { ...proof, subject: { quote: "after lunch #7", kind: "one" } },
+        request,
+        "Yes, merge after lunch #7",
+      ),
+    InvalidDecision,
+  );
   assert.throws(() => withSubject("#7 after lunch", "Yes, merge #7 after lunch."), InvalidDecision);
 });
 

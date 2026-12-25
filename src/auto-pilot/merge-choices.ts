@@ -99,9 +99,9 @@ export function annotations(input: Record<string, unknown>, selected: ReadonlySe
     closing = quote(parsed.closing);
   if (checks && (!reply.includes(checks) || !hostChecks(checks)))
     throw new InvalidDecision("unverified check requirement");
-  const withoutReference = (raw: string | undefined) => {
+  const citedPhrase = (raw: string | undefined) => {
     const normalized = quote(raw);
-    if (!raw || !normalized || ![...normalized].some(digits)) return normalized;
+    if (!raw || !normalized || ![...normalized].some(digits)) return { words: normalized };
     const { mentions, text, amounts, pins } = numericChoice(raw);
     const [target, other] = mentions;
     if (
@@ -120,14 +120,22 @@ export function annotations(input: Record<string, unknown>, selected: ReadonlySe
     if (matches.length !== 1) throw new InvalidDecision("action target outside the selection");
     const prefix = labels(text.slice(0, target.start));
     if (prefix.at(-1) === "pr") prefix.pop();
-    return prefix.join(" ");
+    return { words: prefix.join(" "), ref: matches[0]! };
   };
-  const action = withoutReference(parsed.action);
+  const { words: action } = citedPhrase(parsed.action);
   if (parsed.action && !action) throw new InvalidDecision("missing cited action");
-  const descriptor = withoutReference(parsed.subject?.quote);
-  if (descriptor === "" && (parsed.subject?.kind !== "one" || selected.size !== 1))
+  const descriptor = citedPhrase(parsed.subject?.quote);
+  if (
+    descriptor.ref &&
+    (parsed.subject?.kind !== "one" ||
+      selected.size !== 1 ||
+      (descriptor.words && !` ${action ?? ""}`.endsWith(` ${descriptor.words}`)))
+  )
     throw new InvalidDecision("inconsistent subject");
-  const subject = parsed.subject && descriptor ? { kind: parsed.subject.kind, quote: descriptor } : undefined;
+  const subject =
+    parsed.subject && !descriptor.ref && descriptor.words
+      ? { kind: parsed.subject.kind, quote: descriptor.words }
+      : undefined;
   if (operation && action?.split(" ").at(-1) !== operation) throw new InvalidDecision("invalid operation evidence");
   return {
     roles,
@@ -225,7 +233,7 @@ function independentExclusion(text: string, clause: Span, target: Span, effect: 
   )
     return false;
   if (rest.includes(operation ?? "")) return false;
-  if (predicate.some(reservation)) return effect.end <= target.start;
+  if (predicate.some(reservation)) return true;
   const state = predicate.filter((w) => !connectors.has(w));
   return state.length > 0 && !state.includes(operation ?? "") && (rest.length > 0 || state.length > 1);
 }

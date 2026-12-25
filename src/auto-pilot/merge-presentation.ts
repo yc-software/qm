@@ -61,28 +61,37 @@ export function reportPresentation(
       collectLabels: boolean,
       matches: (opening: number, turnId: string, ref: string, receipts: ReadonlyMap<string, Receipt>) => boolean,
     ) {
-      const incomplete = new MergeDecisionError("the presentation order of the reports cannot be verified");
       const focused = (opening: number) => opening >= latest || (expanded ? comparison : referenced).has(opening);
-      if ((qualified && chat.truncated) || rows.some((row) => row.ambiguous && focused(openings.get(row.key)!)))
-        throw incomplete;
+      if (qualified && chat.truncated)
+        throw new MergeDecisionError("cannot verify presentation: incomplete delivery history");
+      const ambiguous = new Set(rows.filter((row) => row.ambiguous).map((row) => openings.get(row.key)!));
+      if (!qualified && [...ambiguous].some(focused))
+        throw new MergeDecisionError("cannot verify presentation: conflicting receipt");
       const receipts = new Map(rows.map((row) => [row.key, row]));
       const shown = new Map<number, (description?: string) => Presentation[number]>();
       for (const post of chat.posts) {
         const { opening, sourceSeq, turnId } = post;
         if (!qualified && !focused(opening)) continue;
+        if (ambiguous.has(opening)) {
+          shown.set(opening, () => []);
+          continue;
+        }
         const report = presentedReport(
           chat.focusedText(post),
           collectLabels,
           (ref) => !!turnId && matches(opening, turnId, ref, receipts),
         );
-        if (!report) throw incomplete;
+        if (!report) throw new MergeDecisionError("cannot verify presentation: ambiguous report slots");
         if (!report.length) continue;
         const links = chat.links.get(sourceSeq)!;
-        if (!turnId || !links.length || shown.has(opening) || links.length !== reports.get(opening)?.length)
-          throw incomplete;
+        if (!turnId || !links.length)
+          throw new MergeDecisionError("cannot verify presentation: missing report reference");
+        if (shown.has(opening) || links.length !== reports.get(opening)?.length)
+          throw new MergeDecisionError("cannot verify presentation: link inventory mismatch");
         shown.set(opening, report.select);
       }
-      if ([...comparison].some((opening) => focused(opening) && !shown.has(opening))) throw incomplete;
+      if ([...comparison].some((opening) => focused(opening) && !shown.has(opening)))
+        throw new MergeDecisionError("cannot verify presentation: registered report missing");
       if (expanded && !qualified) shown.delete(latest);
       return (description?: string): Presentation => [...shown.values()].map((select) => select(description));
     },
