@@ -207,7 +207,7 @@ function independentExclusion(text: string, clause: Span, target: Span, effect: 
     predicate.some((w) => condition.has(w))
   )
     return false;
-  if (effect.end <= target.start) return !rest.length && predicate.some(reservation);
+  if (effect.end <= target.start) return predicate.some(reservation) && !rest.includes(operation ?? "");
   return rest.length > 0 && ![...rest, ...predicate].some((w) => reservation(w) || w === operation);
 }
 
@@ -536,8 +536,15 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
               return "report-target";
           } else if (subject.kind === "one") {
             if (requested.size !== 1 || (operation && offered.size > 1)) return "group-set";
-          } else if (!isDeepStrictEqual(requested, offered) || (subject.kind === "pair" && requested.size !== 2))
-            return "group-set";
+          } else {
+            const mentioned = new Set([...requested].filter((ref) => alternatives.has(ref)));
+            if (
+              !offered.size ||
+              !isDeepStrictEqual(mentioned, offered) ||
+              (subject.kind === "pair" && (requested.size !== 2 || mentioned.size !== 2))
+            )
+              return "group-set";
+          }
         } else if (phrase) {
           const read = typeof presentation === "function" ? presentation : () => presentation;
           if (!matchesDisplay(phrase, requested, read)) return timed ? "timing-binding" : "report-target";
