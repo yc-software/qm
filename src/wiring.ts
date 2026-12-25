@@ -1808,7 +1808,6 @@ export function buildApp(
       ...(sharedClient ? { sandboxClient: sharedClient } : {}),
       store: renderDeployBodies,
       ...deployAppEnv,
-      setEndpoint: deployStore.setEndpoint,
       artifacts: renderArtifacts,
       advisoryLock,
       onError: sandboxOnError,

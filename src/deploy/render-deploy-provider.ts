@@ -82,7 +82,6 @@ export interface RenderDeployProviderOptions {
   workspaceId: string;
   store: DurableMap<StoredRenderDeploy>;
   appEnv?: (app: PublishedApp) => Promise<Record<string, string>>;
-  setEndpoint: (id: string, endpoint: DeployEndpoint) => Promise<void>;
   artifacts: RenderDeployArtifacts;
   sandboxClient?: RenderClient;
   onError?: AppErrorSink;
@@ -535,8 +534,7 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
         const target = app.versions.find((candidate) => candidate.version === record.liveVersion);
         if (!target) throw new Error("Cannot find the deployed Render app version");
         const env = { ...target.env, ...(await opts.appEnv?.(app)) };
-        const endpoint = await applyInternal({ ...app, alwaysOn }, { ...target, env });
-        await opts.setEndpoint(app.id, endpoint);
+        await applyInternal({ ...app, alwaysOn }, { ...target, env });
       }),
 
     async resolveEndpoint(app) {

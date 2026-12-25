@@ -117,12 +117,8 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
     },
   };
   const store = testMap<StoredRenderDeploy>();
-  let updatedHost: string | undefined;
   const platform = {
     appEnv: async () => ({ CONNECTION_TOKEN: "injected" }),
-    setEndpoint: async (_id: string, endpoint: { host: string }) => {
-      updatedHost = endpoint.host;
-    },
   };
   const provider = createRenderDeployProvider({
     ...platform,
@@ -273,7 +269,7 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
   assert.partialDeepStrictEqual(creations.at(-1), { timeoutSeconds: 0, idleTimeoutSeconds: 0 });
   const alwaysOn = (await store.get(app.id))!;
   assert.equal(alwaysOn.liveVersion, 2);
-  assert.equal(updatedHost, alwaysOn.host);
+  assert.equal((await provider.resolveEndpoint!(app, v2))?.host, alwaysOn.host);
   assert.partialDeepStrictEqual(live.get(alwaysOn.host!), { commit: v2.commit, runtimeEnv: activeEnv });
   assert.equal((await provider.apply(app, { ...v2, env: activeEnv })).host, alwaysOn.host);
   await provider.apply(app, { ...v3, env: activeEnv });
