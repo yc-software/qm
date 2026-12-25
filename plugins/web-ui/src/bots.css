@@ -896,51 +896,42 @@ button.bot-head-description:focus-visible svg {
   outline: 2px solid var(--ring, var(--foreground));
   outline-offset: 4px;
 }
-.bot-inline-title {
+.bot-inline-title,
+.bot-inline-desc,
+.bot-inline-instructions {
   display: block;
   width: calc(100% + 16px);
   box-sizing: border-box;
-  margin: 0 -8px 4px;
   padding: 4px 8px;
   border: 0;
   border-radius: 8px;
   background: transparent;
   font: inherit;
+}
+.bot-inline-title {
+  margin: 0 -8px 4px;
   font-size: 28px;
   font-weight: 650;
   letter-spacing: -0.025em;
   line-height: 1.2;
   color: var(--foreground);
 }
-input.bot-inline-title:hover {
-  background: color-mix(in srgb, var(--foreground) 4%, transparent);
-}
-input.bot-inline-title:focus {
-  outline: none;
-  background: color-mix(in srgb, var(--foreground) 5%, transparent);
-  box-shadow: inset 0 0 0 1px var(--border);
-}
 .bot-inline-desc {
-  display: block;
-  width: calc(100% + 16px);
-  box-sizing: border-box;
   margin: 0 -8px 8px;
-  padding: 4px 8px;
-  border: 0;
   border-radius: 7px;
-  background: transparent;
-  font: inherit;
-  font-size: var(--font-15, 15px);
+  font-size: var(--font-15);
   line-height: 1.45;
   color: var(--muted-foreground);
 }
-input.bot-inline-desc:hover {
+input:is(.bot-inline-title, .bot-inline-desc):hover {
   background: color-mix(in srgb, var(--foreground) 4%, transparent);
 }
-input.bot-inline-desc:focus {
+input:is(.bot-inline-title, .bot-inline-desc):focus {
   outline: none;
   background: color-mix(in srgb, var(--foreground) 5%, transparent);
   box-shadow: inset 0 0 0 1px var(--border);
+}
+input.bot-inline-desc:focus {
   color: var(--foreground);
 }
 .bot-notion-meta {
@@ -971,15 +962,8 @@ input.bot-inline-desc:focus {
   opacity: 0.75;
 }
 .bot-inline-instructions {
-  display: block;
-  width: calc(100% + 16px);
-  box-sizing: border-box;
   margin: 0 -8px;
   padding: 8px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  font: inherit;
   font-size: var(--font-14);
   line-height: 1.6;
   color: var(--foreground);
