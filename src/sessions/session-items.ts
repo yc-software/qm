@@ -1,7 +1,7 @@
 import { readMessageSource } from "../../plugins/chassis/src/client-surface.ts";
 import { rosterIds } from "../directory/person.ts";
 import { type PgPool, type PoolClient, withPgTransaction } from "../persistence/pg-pool.ts";
-import { createMergeHistoryStore, type ItemQuery } from "./merge-history-store.ts";
+import { createMergeHistoryStore } from "./merge-history-store.ts";
 import { jsonbStringify, pgTextSafe } from "../util/text.ts";
 import type { GoalRecord } from "../agent/goal.ts";
 import { isRecallRoom } from "../types.ts";
@@ -72,7 +72,8 @@ const RETAINED_FROM = `coalesce((SELECT c.through_seq + 1 FROM items c
 const clearMarker = (alias: string) =>
   `${alias}.kind = 'ContextCompaction' AND ${alias}.body @> '${JSON.stringify(CLEARED)}'`;
 export const followUpBoundary = (alias: "i" | "m") => `${alias}.kind = 'Retraction' OR (${clearMarker(alias)})`;
-const LAST_CLEAR = `SELECT MAX(c.seq) FROM items c WHERE c.tenant_id = ${TENANT} AND c.session_id = $1 AND ${clearMarker("c")}`;
+const lastClear = (tenant: typeof TENANT | "$3" = TENANT) =>
+  `SELECT MAX(c.seq) FROM items c WHERE c.tenant_id = ${tenant} AND c.session_id = $1 AND ${clearMarker("c")}`;
 
 const LAST_ACTIVITY_DEBOUNCE_MS = 60_000;
 const FIRST_PREVIEW_LEN = 160;
@@ -129,23 +130,30 @@ export function createSessionItems(deps: {
   const { db, now } = deps;
   const { pool, q } = db;
 
-  const queryItems: ItemQuery = (tenant, sql, params, options) => {
-    const query = tenant ? db.forTenant(tenant).q : q;
-    return query(sql, params, options);
-  };
-  const { readHistory, indexReports } = createMergeHistoryStore(db, queryItems, ITEM_FIELDS, rowToItem);
+  const { readHistory, indexReports } = createMergeHistoryStore(db, ITEM_FIELDS, rowToItem);
   const readItems = async (
     sessionId: string,
     opts?: GetItemsOptions & { receiptsFor?: readonly string[] },
     principalId?: string,
   ): Promise<TranscriptItem[]> => {
+    const tenant = opts?.evidenceTenant;
+    if (
+      !tenant &&
+      (opts?.historyPage ||
+        opts?.messagesOnly === "chat" ||
+        opts?.messagesOnly === "instructions" ||
+        opts?.messagesOnly === "followUps")
+    )
+      throw new Error("merge evidence requires an explicit tenant");
     const params: unknown[] = [sessionId, opts?.sinceSeq ?? 0];
-    let sql = `WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
+    if (tenant) params.push(tenant.id);
+    const tenantParam = tenant ? "$3" : TENANT;
+    let sql = `WHERE i.tenant_id = ${tenantParam} AND i.session_id = $1 AND i.seq >= $2`;
     if (principalId !== undefined) {
       params.push(rosterIds(principalId));
       sql += ` AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = i.session_id AND p.principal_id = ANY($${params.length}::text[]))`;
     }
-    if (opts?.sinceClear) sql += ` AND i.seq >= COALESCE((${LAST_CLEAR}), 0)`;
+    if (opts?.sinceClear) sql += ` AND i.seq >= COALESCE((${lastClear(tenantParam)}), 0)`;
     if (opts?.seqs) {
       if (!opts.seqs.length) return [];
       params.push(opts.seqs);
@@ -164,7 +172,7 @@ export function createSessionItems(deps: {
     else if (opts?.messagesOnly === "followUps")
       sql += ` AND ((i.kind IN ${USER_KINDS} AND i.variant IS NULL
         AND (i.hidden IS NOT TRUE OR i.seq = (
-          SELECT MAX(u.seq) FROM items u WHERE u.tenant_id = ${TENANT} AND u.session_id = $1
+          SELECT MAX(u.seq) FROM items u WHERE u.tenant_id = $3 AND u.session_id = $1
             AND u.kind IN ${USER_KINDS} AND u.variant IS NULL))) OR ${followUpBoundary("i")})`;
     else if (opts?.messagesOnly === "instructions")
       sql += ` AND ((i.kind IN ${USER_KINDS} AND i.hidden IS NOT TRUE) OR i.kind = 'Retraction')`;
@@ -189,9 +197,8 @@ export function createSessionItems(deps: {
       params.push(opts.limit);
       sql += ` LIMIT $${params.length}`;
     }
-    if (opts?.messagesOnly === "chat" || (opts?.messagesOnly === "instructions" && opts.historyPage))
-      return readHistory(opts, sql, params);
-    const rows = await queryItems(undefined, `SELECT ${ITEM_FIELDS} FROM ${ITEM_FROM} ${sql}`, params, {
+    if (tenant && opts) return readHistory(tenant, opts, sql, params);
+    const rows = await q(`SELECT ${ITEM_FIELDS} FROM ${ITEM_FROM} ${sql}`, params, {
       ...(opts?.signal && { signal: opts.signal }),
     });
     const items = rows.map(rowToItem).reverse();
@@ -325,7 +332,7 @@ export function createSessionItems(deps: {
     },
 
     async appendClear(tenant, writer, clear) {
-      const SEQS = `SELECT (SELECT MAX(seq) FROM items WHERE tenant_id = ${TENANT} AND session_id = $1) AS last, (${LAST_CLEAR}) AS cleared`;
+      const SEQS = `SELECT (SELECT MAX(seq) FROM items WHERE tenant_id = ${TENANT} AND session_id = $1) AS last, (${lastClear()}) AS cleared`;
       for (;;) {
         const [busy, seqs, carry] = await Promise.all([
           clear.busy(),
@@ -395,10 +402,11 @@ export function createSessionItems(deps: {
       );
     },
 
-    async latestItemSeq(sessionId): Promise<number> {
-      const rows = await q(
-        `SELECT COALESCE(MAX(seq), -1) AS n FROM items WHERE tenant_id = ${TENANT} AND session_id = $1`,
-        [sessionId],
+    async latestItemSeq(sessionId, tenant): Promise<number> {
+      const read = tenant ? db.forTenant(tenant).q : q;
+      const rows = await read(
+        `SELECT COALESCE(MAX(seq), -1) AS n FROM items WHERE tenant_id = ${tenant ? "$2" : TENANT} AND session_id = $1`,
+        tenant ? [sessionId, tenant.id] : [sessionId],
       );
       return Number(rows[0]?.n ?? -1);
     },

@@ -99,7 +99,7 @@ export async function chatMergeConsent(
   if (delegated && !(await refresh(run))) return refuse("the delegated request does not trace to the person");
   const deadline = Math.min(run.leaseExpiresAt!, claims.exp || Infinity);
   const window = historyWindow(deadline, disconnect);
-  const start = await recordedReply(deps.sessions, replied, window);
+  const start = await recordedReply(tenant, deps.sessions, replied, window);
   if (start.why) return refuse(start.why);
   if (replied.request.attachments?.length || hasChatAttachments(start.reply))
     return refuse("the merge reply includes attachments");

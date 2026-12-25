@@ -26,6 +26,7 @@ import { LIST_COLUMNS, rowToParticipantSession, rowToSession } from "./session-r
 import { cronIdOf, sessionOrigin } from "./session-store.ts";
 import { authoredUserTurn, TENANT } from "./items.ts";
 import { tenantLookup } from "../tenants/lookup.ts";
+import type { Tenant } from "../tenants/context.ts";
 import { jsonbStringify } from "../util/text.ts";
 import { lockThreadsRuns, purgeRunChildren } from "../runs/postgres-run-store.ts";
 
@@ -70,18 +71,22 @@ async function purgeSessionRows(
 export function createPostgresSessionStore(connectionString: string, opts: StoreOptions = {}): SessionStore {
   const now = opts.now ?? (() => Date.now());
 
-  async function getMany({
-    ids,
-    threadRefs,
-  }: {
-    ids: readonly string[];
-    threadRefs: readonly string[];
-  }): Promise<Session[]> {
+  async function getMany(
+    {
+      ids,
+      threadRefs,
+    }: {
+      ids: readonly string[];
+      threadRefs: readonly string[];
+    },
+    tenant?: Tenant,
+  ): Promise<Session[]> {
     if (!ids.length && !threadRefs.length) return [];
+    const read = tenant ? db.forTenant(tenant).q : q;
     return (
-      await q(
-        `SELECT * FROM sessions WHERE tenant_id = ${TENANT} AND (id = ANY($1::text[]) OR thread_ref = ANY($2::text[]))`,
-        [ids, threadRefs],
+      await read(
+        `SELECT * FROM sessions WHERE tenant_id = ${tenant ? "$3" : TENANT} AND (id = ANY($1::text[]) OR thread_ref = ANY($2::text[]))`,
+        tenant ? [ids, threadRefs, tenant.id] : [ids, threadRefs],
       )
     ).map(rowToSession);
   }
@@ -272,8 +277,8 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     },
 
     getMany,
-    async getByThread(threadRef): Promise<Session | null> {
-      return (await getMany({ ids: [], threadRefs: [threadRef] }))[0] ?? null;
+    async getByThread(threadRef, tenant): Promise<Session | null> {
+      return (await getMany({ ids: [], threadRefs: [threadRef] }, tenant))[0] ?? null;
     },
 
     async get(id): Promise<Session | null> {

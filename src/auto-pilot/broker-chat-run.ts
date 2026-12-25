@@ -75,10 +75,13 @@ function lookup<T>(rows: T[], key: (row: T) => string) {
 
 export async function delegationBatch(tenant: Tenant, deps: DelegationStores, ids: string[]) {
   const chain = await deps.runs.delegationRuns(tenant, ids);
-  const sessions = await deps.sessions.getMany({
-    ids: [...new Set(chain.flatMap(({ request }) => (request.sessionSenderId ? [request.sessionSenderId] : [])))],
-    threadRefs: [...new Set(chain.map(({ request }) => request.conversation.threadRef))],
-  });
+  const sessions = await deps.sessions.getMany(
+    {
+      ids: [...new Set(chain.flatMap(({ request }) => (request.sessionSenderId ? [request.sessionSenderId] : [])))],
+      threadRefs: [...new Set(chain.map(({ request }) => request.conversation.threadRef))],
+    },
+    tenant,
+  );
   const prior = {
     runs: { get: lookup(chain, (run) => run.id) },
     sessions: { get: lookup(sessions, (s) => s.id), getByThread: lookup(sessions, (s) => s.threadRef) },

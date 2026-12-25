@@ -69,8 +69,9 @@ export const isWebThread = (threadRef: string): boolean => threadRef.startsWith(
 export type ReportSummary = { digest: string; bytes: number; links: string[] };
 
 export interface GetItemsOptions {
+  evidenceTenant?: Tenant;
   historyPage?: {
-    index?: { tenant: Tenant; reports: Map<number, ReportSummary> };
+    index?: Map<number, ReportSummary>;
     maxBytes: number;
     maxRowBytes: number;
     compact: boolean;
@@ -491,9 +492,9 @@ export interface SessionStore {
   ensureWebHomes(
     homes: readonly { threadRef: string; scopeId: ScopeId; principalId: string }[],
   ): Promise<Map<string, string>>;
-  getByThread(threadRef: string): Promise<Session | null>;
+  getByThread(threadRef: string, tenant?: Tenant): Promise<Session | null>;
   get(sessionId: string): Promise<Session | null>;
-  getMany(refs: { ids: readonly string[]; threadRefs: readonly string[] }): Promise<Session[]>;
+  getMany(refs: { ids: readonly string[]; threadRefs: readonly string[] }, tenant?: Tenant): Promise<Session[]>;
   userItemSeqs(
     ranges: readonly { sessionId: string; sinceSeq: number; throughSeq?: number }[],
   ): Promise<Array<{ sessionId: string; seq: number }>>;
@@ -536,7 +537,7 @@ export interface SessionStore {
   latestRosterItem(sessionId: string): Promise<Item | undefined>;
   screeningState(tenant: Tenant, sessionId: string, includeSpeakers: boolean): Promise<SessionScreeningState>;
   getItem(sessionId: string, seq: number): Promise<Item | undefined>;
-  latestItemSeq(sessionId: string): Promise<number>;
+  latestItemSeq(sessionId: string, tenant?: Tenant): Promise<number>;
   appendClear(
     tenant: Tenant,
     writer: SessionWriter,

@@ -72,6 +72,7 @@ async function watchScope(
   const window = historyWindow(deadline, disconnect);
   const { signal } = window;
   const [reply] = await deps.sessions.getItems(sessionId, {
+    evidenceTenant: tenant,
     signal,
     turnId: run.id,
     seqs: [run.turnUserSeq],

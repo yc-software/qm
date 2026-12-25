@@ -2,12 +2,22 @@ import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
-import { chatBefore } from "../src/auto-pilot/merge-chat.ts";
+import { chatBefore as readChat } from "../src/auto-pilot/merge-chat.ts";
 import { indexChoices } from "../src/auto-pilot/merge-choices.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { backwardMessages, visibleMessages } from "../src/sessions/session-share.ts";
 import { DuplicateCallError } from "../src/sessions/session-store.ts";
 import { mergeSession, hiddenMessages } from "./support/merge-session.ts";
+
+const chatBefore = readChat.bind(undefined, testTenant);
+
+test("merge evidence cannot be read without its tenant even in a bound session", async () => {
+  const { sessions, sessionId, userReply } = await mergeSession();
+  await userReply("Hold the release");
+  for (const messagesOnly of ["chat", "instructions", "followUps"] as const) {
+    await assert.rejects(sessions.getItems(sessionId, { messagesOnly }), /tenant/);
+  }
+});
 
 test("a group exception covers the full report and each revision belongs to its own PR", async () => {
   const { sessions, sessionId, userReply } = await mergeSession();
@@ -66,7 +76,10 @@ test("hidden traffic cannot exhaust a small budget for a short visible proposal"
   const users = await sessions.getItems(sessionId, { sinceSeq: 1, messagesOnly: "user" });
   assert.equal(users.length, 4801);
   assert.deepEqual(users.at(-1), reply);
-  assert.deepEqual(await sessions.getItems(sessionId, { sinceSeq: 1, messagesOnly: "followUps" }), [reply]);
+  assert.deepEqual(
+    await sessions.getItems(sessionId, { evidenceTenant: testTenant, sinceSeq: 1, messagesOnly: "followUps" }),
+    [reply],
+  );
   const result = await chatBefore(sessions, { sessionId, reply }, { budget: 1000 });
   assert.equal(result.why, undefined);
   assert.equal(await result.focus(0), "QM: Merge o/r#7?");
@@ -195,7 +208,7 @@ test("a cold reader reuses old delivered reports and verifies only selected bodi
     ...Array.from({ length: 60 }, () => ({ kind: "UserMessage" as const, text: "Status?", body: { speakerId: "U1" } })),
   ]);
   const reply = await userReply("Land 7");
-  const cold = () => chatBefore({ ...sessions }, { sessionId, reply }, { tenant: testTenant });
+  const cold = () => chatBefore({ ...sessions }, { sessionId, reply });
   const writes = t.mock.method(sessions, "indexReports");
   const original = await cold();
   assert.equal(original.why, undefined);
@@ -446,7 +459,7 @@ test("long histories retain the earliest hold across repeated and distinct repor
       );
       const reply = await sessions.append(writer, { kind: "UserMessage", text: "Merge 7", body });
       const cold = t.mock.method(sessions, "getItems");
-      const chat = await chatBefore(sessions, { sessionId, reply }, { tenant: testTenant });
+      const chat = await chatBefore(sessions, { sessionId, reply });
       assert.deepEqual(
         cold.mock.calls.map(({ arguments: [, opts] }) => opts?.limit),
         [50, 8192],
@@ -456,7 +469,7 @@ test("long histories retain the earliest hold across repeated and distinct repor
       assert.match(await chat.focus(chat.latestOpening, new Set()), /Do not merge/);
       await sessions.append(writer, { kind: "AgentMessage", text: "Not a proposal", body: {} });
       const reads = t.mock.method(sessions, "getItems");
-      const refreshed = await chatBefore(sessions, { sessionId, reply }, { tenant: testTenant });
+      const refreshed = await chatBefore(sessions, { sessionId, reply });
       assert.equal(reads.mock.callCount(), 1);
       reads.mock.restore();
       assert.equal(refreshed.why, undefined);
@@ -476,8 +489,8 @@ test("full and partial pages use the selected evidence budget even after warming
   );
   for (const count of [100, 101]) {
     const reply = await sessions.append(writer, { kind: "UserMessage", text: "yes", body });
-    for (const tenant of [testTenant, undefined]) {
-      const result = await chatBefore(sessions, { sessionId, reply }, { budget: 75, ...(tenant && { tenant }) });
+    for (const store of [sessions, { getItems: sessions.getItems }]) {
+      const result = await chatBefore(store, { sessionId, reply }, { budget: 75 });
       assert.equal(result.why, undefined);
       assert.equal(result.latestOpening, count - 1);
       assert.match(await result.focus(result.latestOpening, new Set()), /Status/);

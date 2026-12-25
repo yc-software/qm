@@ -1,6 +1,7 @@
 import { createMergeQuestionStore } from "./auto-pilot/merge-questions.ts";
 import type { ReviewRecord } from "./auto-pilot/review.ts";
 import { assertReviewFits, type AskReviewer } from "./auto-pilot/service.ts";
+import { InvalidDecision } from "./auto-pilot/merge-choices.ts";
 import { completeChatRequest } from "./model/chat-completion.ts";
 import type { LoadSample } from "./sandbox/load-probe.ts";
 import type { PromptSnapshot } from "./core/orchestrator/prompt-snapshot.ts";
@@ -3405,7 +3406,7 @@ export function buildApp(
           "judge",
         );
         const [reply] = result.choices;
-        if (!reply || reply.message.tool_calls) throw new Error("expected one policy verdict");
+        if (!reply || reply.message.tool_calls) throw new InvalidDecision("expected one policy verdict");
         return { answer: reply.message.content, model: result.model };
       },
       workers: config.workers,
