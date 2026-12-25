@@ -394,7 +394,7 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
     targetPlan?: SandboxPlan,
   ): Promise<{ coldStart: boolean }> {
     const plan = targetPlan ?? stored?.plan ?? DEFAULT_RENDER_SANDBOX_PLAN.plan;
-    let snapshotId: string | undefined;
+    let checkpointSnapshot: RenderSnapshot | undefined;
     if (stored) {
       if (info?.status === "running") {
         const running = stored;
@@ -415,9 +415,9 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
           if (error instanceof SandboxSnapshotNotFoundError) return null;
           throw error;
         });
-        if (snapshot?.status === "available") snapshotId = snapshot.id;
+        if (snapshot?.status === "available") checkpointSnapshot = snapshot;
       }
-      if (!snapshotId) {
+      if (!checkpointSnapshot) {
         throw new Error(
           "Render sandbox has no available native snapshot; refusing an empty replacement. Restore a recovery copy or delete this computer to start again.",
         );
@@ -426,9 +426,13 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
     const chosen = stored ? undefined : await opts.imageFor?.(scope);
     const chosenBase = chosen ? opts.chosenBases?.get(chosen) : undefined;
     if (chosen && !chosenBase) throw new Error(`Render sandbox image ${chosen} has no prepared base`);
-    let source: { ref: string; snapshotId?: string; imageId?: string };
+    let source: { ref: string; snapshotId?: string; imageId?: string; sandboxGroupId?: string };
     if (stored) {
-      source = { ref: stored.baseImage, snapshotId: snapshotId! };
+      source = {
+        ref: stored.baseImage,
+        snapshotId: checkpointSnapshot!.id,
+        sandboxGroupId: checkpointSnapshot!.sandboxGroupId,
+      };
     } else {
       const golden = await (chosenBase ? chosenBase.ready(onStatus) : readyGolden(onStatus));
       source =
@@ -461,12 +465,13 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
   async function start(
     scope: string,
     stored: StoredRenderSandbox | null,
-    source: { ref: string; snapshotId?: string; imageId?: string },
+    source: { ref: string; snapshotId?: string; imageId?: string; sandboxGroupId?: string },
     plan: SandboxPlan,
   ): Promise<void> {
     const created = await client.create({
       name: await nameSandbox(),
       ...(source.snapshotId ? { snapshotId: source.snapshotId } : { image: source.imageId }),
+      ...(source.sandboxGroupId ? { sandboxGroupId: source.sandboxGroupId } : {}),
       plan,
       ...egress,
       onCreated: (sandboxId) => holdForCleanup(scope, sandboxId),

@@ -29,9 +29,9 @@ Set these keys in `qm.config.jsonc`:
   builds to it. Existing MinIO keeps its selected source commit unless
   `--upgrade-minio` is set. Automatic deploys are off so `qm up` controls the
   update order.
-- `render.region`: the region for the core services, Postgres, and MinIO.
-  Render creates each sandbox in the default sandbox group of the workspace, so
-  this setting does not place sandboxes.
+- `render.region`: the region for the core services, Postgres, and MinIO. Render
+  currently offers sandboxes only in Oregon, so the deployment's sandbox group
+  (`<appPrefix>-sandboxes`) runs there whatever this setting is.
 - `sandbox.baseImage`: optional. Names the QM sandbox base image that Render
   computers start from, as `<repository>:<tag>@sha256:<digest>`; without it
   `qm up` uses the package's pinned sandbox base. A CLI built from source pins
@@ -71,17 +71,19 @@ npm exec qm -- check --live
 ```
 
 `qm up` creates one project with one production environment for core (which
-also serves the web UI and sign-in), Render Postgres, and bundled MinIO,
+also serves the web UI and sign-in), Render Postgres, bundled MinIO, and a
+dedicated sandbox group (`<appPrefix>-sandboxes`, passed to core as
+`RENDER_SANDBOX_GROUP_ID`),
 initializes MinIO before it deploys core, applies registered database
 migrations, and uploads the deployment layer.
-Published apps run in native Render Sandboxes in the workspace and mount a
+Published apps run in the deployment's sandbox group and mount a
 per-app Render shared filesystem (`qm-app-<app-id>`) at `/data` with
 `DATA_DIR=/data`. Files under `/data` survive updates, native suspension,
 sandbox replacements, archive, and restore. App updates stage a candidate
 process alongside the serving process and switch traffic once readiness passes.
 App code rollback does not reverse database schema changes.
-Native Render Sandboxes and Shared Filesystems are workspace resources; do not
-create a second project for them. The CLI records resource IDs and the selected MinIO repository,
+Shared Filesystems are workspace resources; do not create a second project for
+them. The CLI records resource IDs and the selected MinIO repository,
 branch, and commit in `render.resources.json`. Existing deployments record
 their successful MinIO source before the first update with this CLI. Retain this
 file so updates act on the same resources. `qm up`, `qm down`, `qm rollback`,
@@ -150,7 +152,7 @@ repositories, and shared session files.
 
 ## Published apps
 
-Published apps run in Render Sandboxes in the workspace's default sandbox group.
+Published apps run in Render Sandboxes in the deployment's sandbox group.
 Scoped `RENDER_API_KEY` credentials must include Sandboxes and Shared
 Filesystems read and write permissions.
 

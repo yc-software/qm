@@ -31,6 +31,7 @@ function deployment(t: TestContext, change?: (raw: ScaffoldConfig) => void) {
 const connections = {
   databaseUrl: "postgres://qm:password@postgres/qm",
   coreUrl: "http://core-assigned:8080",
+  sandboxGroupId: "sbg-acme",
 };
 
 test("Render rejects services that require TCP ingress", (t) => {
@@ -162,6 +163,10 @@ test("Render core receives scoped storage credentials and assigned URLs", (t) =>
   assert.equal(core.AWS_ENDPOINT_URL_S3, "https://minio-assigned.onrender.com");
   assert.equal(core.AWS_SESSION_TOKEN, "");
   assert.equal(core.S3_BUCKET, "qm-storage");
+  assert.equal(core.RENDER_SANDBOX_GROUP_ID, connections.sandboxGroupId);
+  config.env.core!.RENDER_SANDBOX_GROUP_ID = "sbg-manual";
+  assert.ok(renderConfigErrors(config, []).some((error) => /derives core RENDER_SANDBOX_GROUP_ID/.test(error.message)));
+  delete config.env.core!.RENDER_SANDBOX_GROUP_ID;
   assert.equal(core.PUBLIC_API_URL, config.apiUrl);
   assert.equal(core.PUBLIC_WEB_URL, config.publicUrl);
   assert.equal(core.DATABASE_URL, connections.databaseUrl);

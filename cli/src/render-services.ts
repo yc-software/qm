@@ -92,6 +92,7 @@ export function renderServiceEnv(
   connections: {
     databaseUrl: string;
     coreUrl: string;
+    sandboxGroupId?: string;
     commit?: string;
     storage?: { endpoint: string; secretKey: string };
   },
@@ -141,6 +142,7 @@ export function renderServiceEnv(
       ...securityScreenEnv(config),
       ...renderManagedCoreEnv(render, config.sandbox?.baseImage),
       ...managedValues,
+      ...(connections.sandboxGroupId ? { RENDER_SANDBOX_GROUP_ID: connections.sandboxGroupId } : {}),
       ...(connections.commit ? { GIT_SHA: connections.commit } : {}),
       ...(config.model ? { PI_MODEL: config.model } : {}),
       ...(config.modelProvider ? { MODEL_PROVIDER: config.modelProvider } : {}),

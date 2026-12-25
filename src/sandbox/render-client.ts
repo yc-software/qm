@@ -64,6 +64,7 @@ interface RenderCreateOptions {
   snapshotId?: string;
   snapshotName?: string;
   image?: string;
+  sandboxGroupId?: string;
   plan?: SandboxPlan;
   lifetimeSec?: number;
   idleTimeoutSec?: number;
@@ -123,6 +124,7 @@ export interface RenderClient {
 export interface SdkRenderClientOptions {
   apiKey: string;
   workspaceId: string;
+  sandboxGroupId?: string;
 }
 
 export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClient {
@@ -165,7 +167,8 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
   };
   const listGroups = () =>
     retryOperation(() => api.listGroups(), "idempotent", { ...sdkErrors, timeoutMs: CONTROL_TIMEOUT_MS });
-  const defaultGroupId = async (createIfEmpty = false): Promise<string> => {
+  const targetGroupId = async (createIfEmpty = false): Promise<string> => {
+    if (opts.sandboxGroupId) return opts.sandboxGroupId;
     let listed = await listGroups();
     if (createIfEmpty && !listed.length) {
       await retryOperation(
@@ -293,6 +296,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
       snapshotId,
       snapshotName,
       image,
+      sandboxGroupId,
       plan,
       lifetimeSec,
       idleTimeoutSec,
@@ -305,6 +309,8 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
       if (snapshotId) source = { snapshotId };
       else if (snapshotName) source = { snapshotName };
       else if (image) source = { image };
+      const groupId = sandboxGroupId ?? opts.sandboxGroupId;
+      const group = groupId ? { sandboxGroupId: groupId } : {};
       const label = name ? { name } : {};
       const created = await retryOperation(
         () =>
@@ -317,6 +323,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
             networkPolicy: egressAllowlist
               ? { type: "allow-list", rules: egressAllowlist.map((domain) => ({ domain })) }
               : { type: "allow-all" },
+            ...group,
             ...label,
             ...source,
           }),
@@ -345,7 +352,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
       }
     },
     async importImage(source, name) {
-      const sandboxGroupId = await defaultGroupId(true);
+      const sandboxGroupId = await targetGroupId(true);
       return normalizeImage(
         await retryOperation(() => api.images.import({ sandboxGroupId, name, source }), "idempotent", {
           ...sdkErrors,
@@ -355,7 +362,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
     },
     async waitImage(image) {
       if (image.status === "succeeded") return image;
-      const sandboxGroupId = image.sandboxGroupId ?? (await defaultGroupId());
+      const sandboxGroupId = image.sandboxGroupId ?? (await targetGroupId());
       return normalizeImage(
         await retryOperation(
           (signal) =>
@@ -366,7 +373,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
       );
     },
     async deleteImage(name, sourceDigest) {
-      const sandboxGroupId = await defaultGroupId();
+      const sandboxGroupId = await targetGroupId();
       const versions = await listAll((after) =>
         api.images.list({ sandboxGroupId, name, limit: LIST_PAGE_SIZE, ...after }),
       );
@@ -453,7 +460,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
       );
     },
     async findSnapshot(name) {
-      const sandboxGroupId = await defaultGroupId();
+      const sandboxGroupId = await targetGroupId();
       const entries = await listAll(
         (after) => api.snapshots.list({ sandboxGroupId, status: ["available"], limit: LIST_PAGE_SIZE, ...after }),
         (page) => page.some((entry) => entry.snapshot.name === name),
@@ -462,7 +469,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
       return match ? normalizeSnapshot(match) : null;
     },
     async listSnapshots(namePrefix) {
-      const sandboxGroupId = await defaultGroupId();
+      const sandboxGroupId = await targetGroupId();
       const snapshots = await listAll((after) =>
         api.snapshots.list({
           sandboxGroupId,
