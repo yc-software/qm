@@ -155,6 +155,7 @@ test("compaction summarizes on the session's own provider while the shared gatew
       assert.match(text, /summary of the work/);
       assert.deepEqual(calls, []);
       assert.deepEqual(direct, ["claude-opus-5-5"]);
+      assert.equal((await createModelRoutes().route("custom/direct/claude-opus-5-5")).source, "Direct");
     },
   );
 });
