@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { parse } from "yaml";
 import {
   CI_JOBS,
   PR_JOBS,
@@ -397,19 +398,17 @@ test("receipt parser rejects missing, multiple and malformed job output", () => 
   assert.throws(() => readReceipt(line + line));
 });
 
-const workflow = readFileSync(new URL("../.github/workflows/cicd.yml", import.meta.url), "utf8");
-const jobs = Object.fromEntries(
-  [...workflow.split("jobs:\n")[1]!.matchAll(/^ {2}([a-z-]+):\n(.*?)(?=^ {2}[a-z-]+:|$(?![\s\S]))/gms)].map(
-    (match): [string, string] => [match[1]!, match[2]!],
-  ),
+const workflow: { permissions: unknown; jobs: Record<string, any> } = parse(
+  readFileSync(new URL("../.github/workflows/cicd.yml", import.meta.url), "utf8"),
 );
+const { jobs } = workflow;
 
 test("all quality jobs keep successful names and missing proof or selection runs full checks", () => {
-  assert.ok(workflow.includes("permissions:\n  contents: read"));
-  assert.ok(jobs.core!.includes("if: always() && !cancelled()"));
+  assert.deepEqual(workflow.permissions, { contents: "read" });
+  assert.equal(jobs.core.if, "always() && !cancelled()");
   const passed = { SELECT: "success", TYPECHECK: "success", AUDIT: "success", TESTS: "success", SHARDS: "2" };
   const gate = (over: object) =>
-    spawnSync("bash", ["-e", "-c", jobs.core!.split("run: |\n")[1]!], { env: { ...process.env, ...passed, ...over } });
+    spawnSync("bash", ["-e", "-c", jobs.core.steps[0].run], { env: { ...process.env, ...passed, ...over } });
   assert.deepEqual([gate({}).status, gate({ TESTS: "skipped", SHARDS: "0" }).status], [0, 0]);
   for (const over of [{ SELECT: "failure" }, { TYPECHECK: "failure" }, { TESTS: "failure" }, { TESTS: "skipped" }])
     assert.notEqual(gate(over).status, 0, JSON.stringify(over));
@@ -417,102 +416,97 @@ test("all quality jobs keep successful names and missing proof or selection runs
   for (const AUDIT of ["failure", "skipped", "cancelled", ""])
     assert.notEqual(gate({ AUDIT, TESTS: "skipped", SHARDS: "0" }).status, 0, AUDIT);
   const names = ["Core tests (${{ matrix.shard }}/${{ needs.select.outputs.shard-count }})"];
-  for (const [id, block] of Object.entries(jobs)) {
+  for (const [id, job] of Object.entries(jobs)) {
     if (["reuse", "certify", "notify-deployments", "core-tests"].includes(id)) continue;
-    const name = block.match(/^ {4}name: (.+)$/m)![1]!;
-    if (id !== "web-ui-checks") names.push(name);
+    if (id !== "web-ui-checks") names.push(job.name);
     if (["select", "core", "web-ui-plugin", "dependency-audit", "coauthor-trailers"].includes(id)) continue;
     const suite = { cli: "needs.select.outputs.cli", "web-ui-checks": "env.SELECTED" }[id];
-    assert.ok(block.includes(`needs: ${suite ? "[reuse, select]" : "reuse"}\n    if: always() && !cancelled()`), id);
-    const steps = block.split(/(?=^ {6}- (?:name|uses):)/m).slice(1);
+    assert.deepEqual([job.needs, job.if], [suite ? ["reuse", "select"] : "reuse", "always() && !cancelled()"], id);
+    const [first, ...rest] = job.steps;
     const run = `needs.reuse.outputs.reusable != 'true'${suite ? ` && ${suite} == 'true'` : ""}`;
     const skip = `needs.reuse.outputs.reusable == 'true'${suite ? ` || ${suite} != 'true'` : ""}`;
-    assert.ok(steps[0]!.includes(`if: ${skip}\n`), id);
-    for (const step of steps.slice(1)) assert.ok(step.includes(`if: ${run}`), id);
+    assert.equal(first.if, skip, id);
+    for (const step of rest) assert.ok(step.if?.startsWith(run), id);
   }
   assert.deepEqual(
     names.filter((name) => !name.startsWith("Core tests")).sort(),
     PR_JOBS.filter((name) => name !== "Certify tested tree").sort(),
   );
-  assert.ok(jobs["core-tests"]!.includes("if: always() && !cancelled() && needs.select.result == 'success'"));
-  assert.ok(jobs["core-tests"]!.includes("shard: ${{ fromJSON(needs.select.outputs.shards) }}"));
-  assert.ok(jobs.reuse!.includes("continue-on-error: true"));
-  assert.ok(jobs.reuse!.includes("steps.proof.outcome == 'success' && steps.proof.outputs.reusable == 'true'"));
-  assert.ok(
-    jobs.reuse!.includes("if: github.event_name == 'merge_group' || (github.event_name == 'push' && !inputs.full)\n"),
+  assert.ok(jobs["core-tests"].if.startsWith("always() && !cancelled() && needs.select.result == 'success'"));
+  assert.equal(jobs["core-tests"].strategy.matrix.shard, "${{ fromJSON(needs.select.outputs.shards) }}");
+  assert.equal(jobs.reuse["continue-on-error"], true);
+  assert.equal(
+    jobs.reuse.outputs.reusable,
+    "${{ steps.proof.outcome == 'success' && steps.proof.outputs.reusable == 'true' }}",
+  );
+  assert.equal(jobs.reuse.if, "github.event_name == 'merge_group' || (github.event_name == 'push' && !inputs.full)");
+  assert.equal(
+    jobs["web-ui-checks"].env.SELECTED,
+    "${{ matrix.check == 'core image' && needs.select.outputs.core-image || needs.select.outputs.web-ui }}",
   );
   assert.ok(
-    jobs["web-ui-checks"]!.includes(
-      "SELECTED: ${{ matrix.check == 'core image' && needs.select.outputs.core-image || needs.select.outputs.web-ui }}",
+    JSON.stringify(jobs.select.steps).includes(
+      "github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha",
     ),
-  );
-  assert.ok(
-    jobs.select!.includes("github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha"),
   );
 });
 
 test("deployment notice fires only for a fully green main push and holds no repository access", () => {
-  const job = jobs["notify-deployments"]!;
-  assert.ok(
-    job.includes(
-      "if: always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.full",
-    ),
+  const job = jobs["notify-deployments"];
+  assert.equal(
+    job.if,
+    "always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.full",
   );
-  assert.ok(
-    job.includes(
-      "needs: [core, cli, lint, dependency-audit, core-postgres, web-ui-plugin, auth-plugin, portal-plugin]",
-    ),
-  );
-  assert.ok(job.includes("permissions: {}"));
-  assert.ok(job.includes("continue-on-error: true"));
-  assert.ok(!job.includes("exit 1"));
-  assert.ok(job.includes(`all(. == "success")`));
-  assert.equal([...job.matchAll(/^ {6}- /gm)].length, 1);
-  assert.ok(!job.includes("uses: actions/checkout"));
-});
-
-test("receipt is an isolated immutable checkout with no secrets, artifacts, caches or repository scripts", () => {
-  const job = jobs.certify!;
-  assert.ok(job.includes("continue-on-error: true"));
-  assert.ok(job.includes("github.event_name == 'pull_request'"));
-  assert.ok(job.includes("PR_REPOSITORY_ID: ${{ github.event.pull_request.head.repo.id }}"));
-  assert.ok(job.includes('test "$PR_REPOSITORY_ID" = "$GITHUB_REPOSITORY_ID"'));
-  assert.ok(job.includes('if (checks[id]?.result !== "success") throw new Error'));
-  assert.ok(job.includes("always() && !cancelled()"));
-  assert.ok(job.includes("permissions:\n      contents: read"));
-  assert.ok(
-    job.includes(
-      "needs: [core, cli, lint, core-postgres, web-ui-plugin, auth-plugin, portal-plugin, coauthor-trailers]",
-    ),
-  );
-  assert.equal([...job.matchAll(/^ {6}- /gm)].length, 3);
-  assert.ok(job.includes("ref: ${{ github.sha }}\n          persist-credentials: false"));
-  assert.match(job, /uses: actions\/checkout@[a-f0-9]{40}/);
-  assert.ok(job.includes('test "$(git rev-parse HEAD)" = "$GITHUB_SHA"'));
-  assert.ok(job.includes("QM_CI_TREE="));
-  assert.doesNotMatch(job, /secrets\.|npm |scripts\/|artifact|cache|id-token/);
-});
-
-test("inline receipt eligibility rejects missing or failed prerequisites, not an unrelated skipped resolver", () => {
-  const script = jobs
-    .certify!.split("      - name: Validate receipt eligibility")[1]!
-    .split("      - name: Checkout tested commit")[0]!
-    .split("        run: |\n")[1]!
-    .replace(/^ {10}/gm, "");
-  const ids = [
+  assert.deepEqual(job.needs, [
     "core",
     "cli",
     "lint",
+    "dependency-audit",
     "core-postgres",
     "web-ui-plugin",
     "auth-plugin",
     "portal-plugin",
-    "coauthor-trailers",
-  ];
-  const checks = Object.fromEntries(ids.map((id) => [id, { result: "success" }]));
+  ]);
+  assert.deepEqual(job.permissions, {});
+  assert.equal(job["continue-on-error"], true);
+  assert.equal(job.steps.length, 1);
+  assert.ok(!job.steps[0].run.includes("exit 1"));
+  assert.ok(job.steps[0].run.includes(`all(. == "success")`));
+});
+
+const receiptChecks = [
+  "core",
+  "cli",
+  "lint",
+  "core-postgres",
+  "web-ui-plugin",
+  "auth-plugin",
+  "portal-plugin",
+  "coauthor-trailers",
+];
+
+test("receipt is an isolated immutable checkout with no secrets, artifacts, caches or repository scripts", () => {
+  const job = jobs.certify;
+  assert.equal(job["continue-on-error"], true);
+  assert.equal(job.if, "always() && !cancelled() && github.event_name == 'pull_request'");
+  assert.deepEqual(job.permissions, { contents: "read" });
+  assert.deepEqual(job.needs, receiptChecks);
+  const [, checkout, record] = job.steps;
+  assert.equal(job.steps.length, 3);
+  assert.deepEqual(checkout.with, { ref: "${{ github.sha }}", "persist-credentials": false });
+  assert.match(checkout.uses, /^actions\/checkout@[a-f0-9]{40}$/);
+  assert.ok(record.run.includes('test "$(git rev-parse HEAD)" = "$GITHUB_SHA"'));
+  assert.ok(record.run.includes("QM_CI_TREE="));
+  assert.doesNotMatch(JSON.stringify(job), /secrets\.|npm |scripts\/|artifact|cache|id-token/);
+});
+
+test("inline receipt eligibility rejects missing or failed prerequisites, not an unrelated skipped resolver", () => {
+  const checks: Record<string, { result: string }> = Object.fromEntries(
+    receiptChecks.map((id) => [id, { result: "success" }]),
+  );
   checks.reuse = { result: "skipped" };
   const execute = (source = "123", target = "123") =>
-    spawnSync("bash", ["-eo", "pipefail", "-c", script], {
+    spawnSync("bash", ["-eo", "pipefail", "-c", jobs.certify.steps[0].run], {
       env: { ...process.env, PR_REPOSITORY_ID: source, GITHUB_REPOSITORY_ID: target, CHECKS: JSON.stringify(checks) },
       encoding: "utf8",
     });
@@ -524,7 +518,7 @@ test("inline receipt eligibility rejects missing or failed prerequisites, not an
     ["123", ""],
   ])
     assert.notEqual(execute(source, target).status, 0, `${source}/${target}`);
-  for (const id of ids) {
+  for (const id of receiptChecks) {
     checks[id] = { result: "failure" };
     assert.notEqual(execute().status, 0, id);
     delete checks[id];
