@@ -1,9 +1,9 @@
 import { html, nothing, render } from "lit";
 import { errMessage, swallowAs } from "../../../chassis/src/errors.ts";
 import type { AdminPage } from "./sections.ts";
+import { connectorName } from "../keychain-state.ts";
 type Data = Record<string, any>;
 type Context = Pick<AdminPage, "api" | "orgScope" | "host" | "href" | "current">;
-const connectorName = (id: string) => (id === "x" ? "X" : id.charAt(0).toUpperCase() + id.slice(1));
 const providerLabels: Record<string, string> = {
   anthropic: "Anthropic",
   openai: "OpenAI",
@@ -92,7 +92,7 @@ export class Onboarding {
     if (this.context.host.isConnected) render(this.page(), this.context.host);
   }
   label(provider: string) {
-    return providerLabels[provider] || connectorName(provider);
+    return providerLabels[provider] || provider.charAt(0).toUpperCase() + provider.slice(1);
   }
   resetLookup() {
     this.lookupRequest++;
@@ -223,7 +223,7 @@ export class Onboarding {
           this.mergeModels(fresh.data.models || []);
           this.draw();
         })
-        .catch(() => {});
+        .catch(swallowAs("admin: refresh model catalog", undefined));
   }
   keepsBaseModel() {
     return Boolean(this.baseModel) && !(this.models[this.provider] || []).some((m) => m.id === this.baseModel);
@@ -273,7 +273,7 @@ export class Onboarding {
       apiKey = this.apiKey.trim(),
       modelId = this.model;
     if (!apiKey) return this.say("Enter the provider API key.", "err");
-    this.providerMessage = "Validating with " + connectorName(provider) + "…";
+    this.providerMessage = "Validating with " + this.label(provider) + "…";
     this.providerTone = "saving";
     await this.busy(async () => {
       const saved = await this.context.api("PUT", "/api/model-providers/" + encodeURIComponent(provider), { apiKey });
@@ -291,7 +291,7 @@ export class Onboarding {
   async disableProvider() {
     if (this.providerBusy) return;
     const provider = this.provider;
-    if (!confirm("Disable the " + connectorName(provider) + " model key? Models from this provider will stop working."))
+    if (!confirm("Disable the " + this.label(provider) + " model key? Models from this provider will stop working."))
       return;
     await this.busy(async () => {
       const response = await this.context.api("DELETE", "/api/model-providers/" + encodeURIComponent(provider));

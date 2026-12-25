@@ -17,6 +17,7 @@ import type { Tenant } from "../tenants/context.ts";
 export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["GET /api/sessions", "/v1/sessions"],
   ["GET /api/sessions/row", "/v1/sessions/row"],
+  ["GET /api/sessions/tails", "/v1/sessions/tails"],
   ["GET /api/sessions/:id/children", "/v1/sessions/:id/children"],
   ["GET /api/sessions/:id/side-chats", "/v1/sessions/:id/side-chats"],
   ["GET /api/sessions/:id/approvals", "/v1/sessions/:id/approvals"],
@@ -80,6 +81,7 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["POST /api/sessions/:id/title", "/v1/sessions/:id/title"],
   ["POST /api/sessions/:id/next-prompt", "/v1/sessions/:id/next-prompt"],
   ["POST /api/sessions/:id/detach", "/v1/sessions/:id/detach"],
+  ["POST /api/sessions/:id/clear", "/v1/sessions/:id/clear"],
   ["POST /api/sessions/:id/goal/cancel", "/v1/sessions/:id/goal/cancel"],
   ["POST /api/sessions/:id/goal/resume", "/v1/sessions/:id/goal/resume"],
   ["POST /api/sessions/:id/expand", "/v1/sessions/:id/expand"],

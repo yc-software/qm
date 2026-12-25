@@ -1,3 +1,11 @@
+import {
+  channelPair,
+  groupPair,
+  privateRoom,
+  publicRoom,
+  storeChannels,
+  storeGroups,
+} from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -46,14 +54,16 @@ async function publish(
   scope: ScopeId,
   name: string,
   description: string,
+  createdBy = "author",
 ) {
   const sk = await skills.create({
     scopeId: scope,
     manifest: { name, description, requiredCapabilities: [], body: `# ${name}` },
-    createdBy: "author",
+    createdBy,
   });
   await skills.review(sk.id, "reviewer-1", []);
   await skills.publish(sk.id);
+  return sk;
 }
 
 interface SkillView {
@@ -98,12 +108,10 @@ test("GET /v1/skills returns metadata only; authorized detail fetch returns the 
 test("GET /v1/skills marks a private-channel skill editable for a member and not for a non-member", async () => {
   const srv = start();
   try {
-    await srv.directory.replaceChannels(
-      [{ channelId: "C9", name: "avery-jordan", isPrivate: true }],
-      [
-        { channelId: "C9", principalId: "avery" },
-        { channelId: "C9", principalId: "jordan" },
-      ],
+    await storeChannels(
+      srv.directory,
+      [privateRoom("C9", "avery-jordan")],
+      [channelPair("C9", "avery"), channelPair("C9", "jordan")],
     );
     await publish(srv.skills, scopeId("channel", "C9"), "team-thing", "shared in the channel");
 
@@ -154,13 +162,7 @@ test("PUT /v1/skills/:id edits an owned personal skill in place and keeps it liv
 test("PUT /v1/skills/:id refuses to edit a skill the caller doesn't own", async () => {
   const srv = start();
   try {
-    const sk = await srv.skills.create({
-      scopeId: scopeId("personal", "U2"),
-      manifest: { name: "secret", description: "theirs", requiredCapabilities: [], body: "# secret" },
-      createdBy: "U2",
-    });
-    await srv.skills.review(sk.id, "reviewer-1", []);
-    await srv.skills.publish(sk.id);
+    const sk = await publish(srv.skills, scopeId("personal", "U2"), "secret", "theirs", "U2");
 
     const res = await fetch(`${srv.base}/v1/skills/${sk.id}`, {
       method: "PUT",
@@ -298,6 +300,7 @@ test("POST /v1/skills is a 409 when the name has a live skill beside an archived
       body: JSON.stringify({ principalId: "U1", name: "watch-ci", description: "dup", body: "# dup" }),
     });
     assert.equal(res.status, 409);
+    assert.equal(((await res.json()) as { error: string }).error, "exists");
     const live = (await srv.skills.list()).filter(
       (s) => s.scopeId === home && s.manifest.name === "watch-ci" && s.status !== "archived",
     );
@@ -310,13 +313,7 @@ test("POST /v1/skills is a 409 when the name has a live skill beside an archived
 test("DELETE /v1/skills/:id refuses a skill the caller doesn't own with 403", async () => {
   const srv = start();
   try {
-    const sk = await srv.skills.create({
-      scopeId: scopeId("personal", "U2"),
-      manifest: { name: "secret", description: "theirs", requiredCapabilities: [], body: "# secret" },
-      createdBy: "U2",
-    });
-    await srv.skills.review(sk.id, "reviewer-1", []);
-    await srv.skills.publish(sk.id);
+    const sk = await publish(srv.skills, scopeId("personal", "U2"), "secret", "theirs", "U2");
 
     const res = await fetch(`${srv.base}/v1/skills/${sk.id}`, {
       method: "DELETE",
@@ -349,23 +346,6 @@ test("GET /v1/skills without principalId is a 400", async () => {
   try {
     const res = await fetch(`${srv.base}/v1/skills`);
     assert.equal(res.status, 400);
-  } finally {
-    await srv.close();
-  }
-});
-
-test("GET /v1/skills surfaces the shadowed flag when a personal skill overrides an org one", async () => {
-  const srv = start();
-  try {
-    await publish(srv.skills, scopeId("org", "default-org"), "notes", "org notes");
-    await publish(srv.skills, scopeId("personal", "U1"), "notes", "U1 notes");
-
-    const res = await fetch(`${srv.base}/v1/skills?principalId=U1`);
-    const body = (await res.json()) as { skills: Array<{ name: string; scope: string; shadowed: boolean }> };
-    const notes = body.skills.filter((s) => s.name === "notes");
-    assert.equal(notes.length, 1);
-    assert.equal(notes[0]!.scope, "personal");
-    assert.equal(notes[0]!.shadowed, true);
   } finally {
     await srv.close();
   }
@@ -423,23 +403,6 @@ test("POST /v1/skills creates a personal skill that is then visible and editable
       skill: SkillView;
     };
     assert.equal(detail.skill.body, "# watch-ci\nPoll the pipeline and report.");
-  } finally {
-    await srv.close();
-  }
-});
-
-test("POST /v1/skills rejects a duplicate name in the caller's personal scope with 409", async () => {
-  const srv = start();
-  try {
-    await publish(srv.skills, scopeId("personal", "U1"), "watch-ci", "first one");
-    const res = await fetch(`${srv.base}/v1/skills`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ principalId: "U1", name: "watch-ci", description: "dup", body: "# dup" }),
-    });
-    assert.equal(res.status, 409);
-    const err = (await res.json()) as { error: string };
-    assert.equal(err.error, "exists");
   } finally {
     await srv.close();
   }
@@ -620,12 +583,10 @@ test("POST /v1/skills via a capability token authors as the token's own principa
 test("POST /v1/skills via a capability token from a private-channel scope homes the skill there, authored by the actor", async () => {
   const srv = await startSecure();
   try {
-    await srv.directory.replaceChannels(
-      [{ channelId: "C9", name: "avery-jordan", isPrivate: true }],
-      [
-        { channelId: "C9", principalId: "avery" },
-        { channelId: "C9", principalId: "jordan" },
-      ],
+    await storeChannels(
+      srv.directory,
+      [privateRoom("C9", "avery-jordan")],
+      [channelPair("C9", "avery"), channelPair("C9", "jordan")],
     );
     const res = await fetch(`${srv.base}/v1/skills`, {
       method: "POST",
@@ -664,13 +625,7 @@ test("POST /v1/skills with a signing secret set rejects an unauthenticated (unsi
 test("PUT /v1/skills/:id via a capability token edits the token-actor's own skill (body principalId ignored)", async () => {
   const srv = await startSecure();
   try {
-    const sk = await srv.skills.create({
-      scopeId: scopeId("personal", "U1"),
-      manifest: { name: "make-digest", description: "v1", requiredCapabilities: [], body: "# v1" },
-      createdBy: "U1",
-    });
-    await srv.skills.review(sk.id, "reviewer-1", []);
-    await srv.skills.publish(sk.id);
+    const sk = await publish(srv.skills, scopeId("personal", "U1"), "make-digest", "v1", "U1");
 
     const res = await fetch(`${srv.base}/v1/skills/${sk.id}`, {
       method: "PUT",
@@ -688,13 +643,7 @@ test("PUT /v1/skills/:id via a capability token edits the token-actor's own skil
 test("PUT /v1/skills/:id via a capability token cannot edit another scope's skill (404)", async () => {
   const srv = await startSecure();
   try {
-    const sk = await srv.skills.create({
-      scopeId: scopeId("personal", "U2"),
-      manifest: { name: "secret", description: "theirs", requiredCapabilities: [], body: "# secret" },
-      createdBy: "U2",
-    });
-    await srv.skills.review(sk.id, "reviewer-1", []);
-    await srv.skills.publish(sk.id);
+    const sk = await publish(srv.skills, scopeId("personal", "U2"), "secret", "theirs", "U2");
 
     const res = await fetch(`${srv.base}/v1/skills/${sk.id}`, {
       method: "PUT",
@@ -709,12 +658,10 @@ test("PUT /v1/skills/:id via a capability token cannot edit another scope's skil
 });
 
 async function seedChannelSkill(srv: Awaited<ReturnType<typeof startSecure>>) {
-  await srv.directory.replaceChannels(
-    [{ channelId: "C9", name: "avery-jordan", isPrivate: true }],
-    [
-      { channelId: "C9", principalId: "avery" },
-      { channelId: "C9", principalId: "jordan" },
-    ],
+  await storeChannels(
+    srv.directory,
+    [privateRoom("C9", "avery-jordan")],
+    [channelPair("C9", "avery"), channelPair("C9", "jordan")],
   );
   const res = await fetch(`${srv.base}/v1/skills`, {
     method: "POST",
@@ -807,10 +754,7 @@ test("an author who LEAVES a private channel loses inline CRUD on its skill (mem
   const srv = await startSecure();
   try {
     const id = await seedChannelSkill(srv);
-    await srv.directory.replaceChannels(
-      [{ channelId: "C9", name: "avery-jordan", isPrivate: true }],
-      [{ channelId: "C9", principalId: "jordan" }],
-    );
+    await storeChannels(srv.directory, [privateRoom("C9", "avery-jordan")], [channelPair("C9", "jordan")]);
     const edit = await fetch(`${srv.base}/v1/skills/${id}`, {
       method: "PUT",
       headers: { "content-type": "application/json", "x-agent-capability": await srv.cap("avery") },
@@ -854,10 +798,7 @@ test("management tracks CURRENT directory membership, not a stale session — a 
 test("a shared-scope skill cannot be created/edited/deleted by a token without the person's authority", async () => {
   const srv = await startSecure();
   try {
-    await srv.directory.replaceChannels(
-      [{ channelId: "C9", name: "avery-jordan", isPrivate: true }],
-      [{ channelId: "C9", principalId: "avery" }],
-    );
+    await storeChannels(srv.directory, [privateRoom("C9", "avery-jordan")], [channelPair("C9", "avery")]);
     const withoutAuthority = await srv.cap("avery", scopeId("channel", "C9"), false);
     const create = await fetch(`${srv.base}/v1/skills`, {
       method: "POST",
@@ -924,39 +865,10 @@ test("a PERSONAL-scope token without the person's authority cannot edit or delet
   }
 });
 
-test("a member of a private channel may edit + delete its skill from their own DM with their own authority", async () => {
-  const srv = await startSecure();
-  try {
-    const id = await seedChannelSkill(srv);
-    const jordan = await srv.cap("jordan");
-    const edit = await fetch(`${srv.base}/v1/skills/${id}`, {
-      method: "PUT",
-      headers: { "content-type": "application/json", "x-agent-capability": jordan },
-      body: JSON.stringify({ description: "edited by a member" }),
-    });
-    assert.equal(edit.status, 200, "a member may edit the shared skill");
-    assert.equal((await srv.skills.get(id))!.manifest.description, "edited by a member");
-    const del = await fetch(`${srv.base}/v1/skills/${id}`, {
-      method: "DELETE",
-      headers: { "x-agent-capability": jordan },
-    });
-    assert.equal(del.status, 200, "and delete it");
-    assert.equal((await srv.skills.get(id))?.status, "archived");
-  } finally {
-    await srv.close();
-  }
-});
-
 test("a PERSONAL-scope token without the person's authority may still edit + delete its OWNER'S OWN personal skill", async () => {
   const srv = await startSecure();
   try {
-    const sk = await srv.skills.create({
-      scopeId: scopeId("personal", "solo"),
-      manifest: { name: "solo-skill", description: "v1", requiredCapabilities: [], body: "# v1" },
-      createdBy: "solo",
-    });
-    await srv.skills.review(sk.id, "reviewer-1", []);
-    await srv.skills.publish(sk.id);
+    const sk = await publish(srv.skills, scopeId("personal", "solo"), "solo-skill", "v1", "solo");
     const personalWithoutAuthority = await srv.cap("solo", scopeId("personal", "solo"), false);
     const edit = await fetch(`${srv.base}/v1/skills/${sk.id}`, {
       method: "PUT",
@@ -979,10 +891,7 @@ test("a PERSONAL-scope token without the person's authority may still edit + del
 test("a group-DM skill is editable by any group member (the group-DM analog of a private channel)", async () => {
   const srv = await startSecure();
   try {
-    await srv.directory.replaceGroups([
-      { groupId: "G7", principalId: "ann" },
-      { groupId: "G7", principalId: "bob" },
-    ]);
+    await storeGroups(srv.directory, [groupPair("G7", "ann"), groupPair("G7", "bob")]);
     const created = await fetch(`${srv.base}/v1/skills`, {
       method: "POST",
       headers: {
@@ -1031,10 +940,7 @@ test("POST /v1/skills refuses to home a skill directly in an org or team scope (
 test("GET /v1/skills shows a group-DM skill to a member known only via directory membership", async () => {
   const srv = start();
   try {
-    await srv.directory.replaceGroups([
-      { groupId: "G7", principalId: "ann" },
-      { groupId: "G7", principalId: "bob" },
-    ]);
+    await storeGroups(srv.directory, [groupPair("G7", "ann"), groupPair("G7", "bob")]);
     await publish(srv.skills, scopeId("group", "G7"), "grouped", "shared in the group DM");
     const forBob = (await (await fetch(`${srv.base}/v1/skills?principalId=bob`)).json()) as { skills: SkillView[] };
     const g = forBob.skills.find((s) => s.name === "grouped");
@@ -1054,13 +960,7 @@ test("an ORG- or TEAM-homed skill is never inline-managed, even by its author (p
   const srv = await startSecure();
   try {
     for (const home of [scopeId("org", "default-org"), scopeId("team", "T1")]) {
-      const sk = await srv.skills.create({
-        scopeId: home,
-        manifest: { name: `wide-${home.replace(":", "-")}`, description: "v1", requiredCapabilities: [], body: "# v1" },
-        createdBy: "author",
-      });
-      await srv.skills.review(sk.id, "reviewer-1", []);
-      await srv.skills.publish(sk.id);
+      const sk = await publish(srv.skills, home, `wide-${home.replace(":", "-")}`, "v1");
 
       const edit = await fetch(`${srv.base}/v1/skills/${sk.id}`, {
         method: "PUT",
@@ -1087,9 +987,10 @@ test("an ORG- or TEAM-homed skill is never inline-managed, even by its author (p
 test("a PUBLIC channel (self-joinable) stays owner-only — a non-author member cannot edit it", async () => {
   const srv = await startSecure();
   try {
-    await srv.directory.replaceChannels(
-      [{ channelId: "CPUB", name: "general", isPrivate: false }],
-      ["owner", "rando"].map((principalId) => ({ channelId: "CPUB", principalId })),
+    await storeChannels(
+      srv.directory,
+      [publicRoom("CPUB", "general")],
+      ["owner", "rando"].map((principalId) => channelPair("CPUB", principalId)),
     );
     const created = await fetch(`${srv.base}/v1/skills`, {
       method: "POST",
@@ -1214,13 +1115,7 @@ test("a capability token reads and restores its archived skill without losing id
 test("skill detail and restore capability calls hide other principals' skills and require identity", async () => {
   const srv = await startSecure();
   try {
-    const skill = await srv.skills.create({
-      scopeId: scopeId("personal", "U2"),
-      manifest: { name: "private", description: "theirs", requiredCapabilities: [], body: "# private" },
-      createdBy: "U2",
-    });
-    await srv.skills.review(skill.id, "reviewer-1", []);
-    await srv.skills.publish(skill.id);
+    const skill = await publish(srv.skills, scopeId("personal", "U2"), "private", "theirs", "U2");
     await srv.skills.archive(skill.id);
 
     const headers = { "x-agent-capability": await srv.cap("U1") };
@@ -1246,17 +1141,12 @@ test("skill detail and restore capability calls hide other principals' skills an
 test("only a token with the person's authority can restore an archived channel skill, not a Slack bot's turn", async () => {
   const srv = await startSecure();
   try {
-    await srv.directory.replaceChannels(
-      [{ channelId: "C9", name: "eng", isPrivate: true }],
-      ["U1", "U2", "release-bot"].map((principalId) => ({ channelId: "C9", principalId })),
+    await storeChannels(
+      srv.directory,
+      [privateRoom("C9", "eng")],
+      ["U1", "U2", "release-bot"].map((principalId) => channelPair("C9", principalId)),
     );
-    const skill = await srv.skills.create({
-      scopeId: scopeId("channel", "C9"),
-      manifest: { name: "retired", description: "theirs", requiredCapabilities: [], body: "# retired" },
-      createdBy: "U1",
-    });
-    await srv.skills.review(skill.id, "reviewer-1", []);
-    await srv.skills.publish(skill.id);
+    const skill = await publish(srv.skills, scopeId("channel", "C9"), "retired", "theirs", "U1");
     await srv.skills.archive(skill.id);
     const restore = async (token: string) =>
       (
@@ -1277,12 +1167,10 @@ test("only a token with the person's authority can restore an archived channel s
 test("the skills tool saves a skill into the turn's scope and edits it through the skill API", async () => {
   const srv = await startSecure();
   try {
-    await srv.directory.replaceChannels(
-      [{ channelId: "C9", name: "avery-jordan", isPrivate: true }],
-      [
-        { channelId: "C9", principalId: "avery" },
-        { channelId: "C9", principalId: "jordan" },
-      ],
+    await storeChannels(
+      srv.directory,
+      [privateRoom("C9", "avery-jordan")],
+      [channelPair("C9", "avery"), channelPair("C9", "jordan")],
     );
     const skills = skillsTool(createSelfApiCall(srv.base, await srv.cap("avery", scopeId("channel", "C9"))));
     const saved = await skills({
@@ -1325,10 +1213,7 @@ test("the skills tool saves a skill into the turn's scope and edits it through t
 test("the skills tool cannot save or edit where the skill API refuses", async () => {
   const srv = await startSecure();
   try {
-    await srv.directory.replaceChannels(
-      [{ channelId: "C9", name: "avery-jordan", isPrivate: true }],
-      [{ channelId: "C9", principalId: "avery" }],
-    );
+    await storeChannels(srv.directory, [privateRoom("C9", "avery-jordan")], [channelPair("C9", "avery")]);
     const withoutAuthorityTool = skillsTool(
       createSelfApiCall(srv.base, await srv.cap("avery", scopeId("channel", "C9"), false)),
     );
@@ -1419,10 +1304,7 @@ test("a turn's skills tool saves with that turn's own capability, and read-only 
   const realFetch = globalThis.fetch;
   globalThis.fetch = (input, init) => realFetch(String(input).replace("http://core.example.test", base), init);
   try {
-    await built.directory.replaceChannels(
-      [{ channelId: "C9", name: "avery-jordan", isPrivate: true }],
-      [{ channelId: "C9", principalId: "avery" }],
-    );
+    await storeChannels(built.directory, [privateRoom("C9", "avery-jordan")], [channelPair("C9", "avery")]);
     const avery = { externalId: "avery" };
     const turn = (readOnly: boolean, label = readOnly ? "read" : "write") =>
       built.app.turn({

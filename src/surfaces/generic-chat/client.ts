@@ -11,8 +11,8 @@ import {
   type GenericChatAction,
 } from "./protocol.ts";
 
-const REQUEST_TIMEOUT_MS = 15_000;
-export const GENERIC_CHAT_CLAIM_MS = 4 * REQUEST_TIMEOUT_MS;
+export const GENERIC_CHAT_REQUEST_TIMEOUT_MS = 15_000;
+export const GENERIC_CHAT_CLAIM_MS = 4 * GENERIC_CHAT_REQUEST_TIMEOUT_MS;
 
 export class GenericChatHttpError extends Error {
   readonly status: number;
@@ -110,7 +110,7 @@ export function createGenericChatClient(deps: {
         [SIGNATURE_HEADER]: signGenericChatRequest(deps.secret, timestamp, source.id, path, body),
       },
       body,
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(GENERIC_CHAT_REQUEST_TIMEOUT_MS),
       redirect: "error",
     });
     const reply = await res.text();

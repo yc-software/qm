@@ -53,9 +53,9 @@ import { turnModelOptions } from "../agent/runtime-choice.ts";
 import { canonicalPerson, personIds, samePerson } from "../directory/person.ts";
 import { reportFailureAs, swallowAs } from "../util/errors.ts";
 import { APPROVAL_DECISION_SIGNAL_TEXT, executesOnApprove } from "../core/orchestrator/approvals.ts";
-import { visibleCall } from "../core/approval-requester.ts";
+import { visibleApproval } from "../core/approval-requester.ts";
 import { sleep } from "../util/async.ts";
-import { APPROVAL_SURFACE } from "../triggers/approval-continuation.ts";
+import { APPROVAL_SURFACE } from "../surfaces/approval-cards.ts";
 
 import type { App, AppDeps } from "./app-types.ts";
 import { STALE_LEASE_GRACE_MS } from "./app-types.ts";
@@ -477,6 +477,7 @@ export function createTurnMethods(
         ...(req.linkedWebContinuation ? { linkedWebContinuation: req.linkedWebContinuation } : {}),
         ...(req.surfaceOrigin ? { surfaceOrigin: req.surfaceOrigin } : {}),
         ...(req.spawned && req.sessionSenderId ? { sessionSenderId: req.sessionSenderId } : {}),
+        ...(req.spawned && req.reportTo ? { reportTo: req.reportTo } : {}),
         ...(req.spawned && req.delegatingRunId ? { delegatingRunId: req.delegatingRunId } : {}),
         ...(sameApprovedMessage && approvedRequest?.sessionSenderId
           ? { sessionSenderId: approvedRequest.sessionSenderId }
@@ -817,7 +818,7 @@ export function createTurnMethods(
         ...(record.grant ? { grantCovers: record.grant.covers } : {}),
         ...(record.grant?.caution ? { grantCaution: record.grant.caution } : {}),
         ...executesOnApprove(record),
-        ...visibleCall(record),
+        ...visibleApproval(record),
       };
     },
 

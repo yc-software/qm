@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createModelRoutes } from "../src/model/model-route.ts";
 import { moveGatewayDefaultsToProvider } from "../src/model/own-provider-defaults.ts";
-import { defaultModelForProvider } from "../src/model/pi-models.ts";
+import { auxiliaryModelForProvider, defaultModelForProvider } from "../src/model/pi-models.ts";
 import type { ScopedConfigStore } from "../src/resolution/config-store.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { TEST_TENANT } from "./support/test-tenant.ts";
@@ -13,6 +13,7 @@ const routes = (own: string[]) =>
   createModelRoutes({
     defaultModelId: claude,
     modelGateway: {
+      name: "Acme Labs",
       url: "http://gateway.invalid",
       apiKey: "k",
       apiKeyHeader: "x-api-key",
@@ -23,15 +24,33 @@ const routes = (own: string[]) =>
   });
 const summary = (r: { modelId: string; billing: string }) => [r.modelId, r.billing];
 
-test("a plain model id uses the organization's own key for its provider; other gateway models stay on the gateway", () =>
+test("once a provider key is saved, company routes never bill the gateway and move other providers' models onto the key", () =>
   withTenant(TEST_TENANT, async () => {
     assert.deepEqual(summary(await routes([]).route(claude)), [claude, "model_gateway"]);
     assert.deepEqual(summary(await routes(["anthropic"]).route(claude)), [claude, "org_key"]);
-    assert.deepEqual(summary(await routes(["openai"]).route(claude)), [claude, "model_gateway"]);
+    assert.deepEqual(summary(await routes(["openai"]).route(claude)), [gpt, "org_key"]);
+    assert.deepEqual(summary((await routes(["openai"]).utility(claude))!), [
+      auxiliaryModelForProvider("openai"),
+      "org_key",
+    ]);
+    assert.equal(await routes(["openai"]).companyGateway(), undefined);
     assert.deepEqual(summary(await routes(["openai"]).route(claude, { anthropic: "mine" })), [
       claude,
       "personal_account",
     ]);
+  }));
+
+test("each route names the gateway, key or subscription that pays for it", () =>
+  withTenant(TEST_TENANT, async () => {
+    const source = async (own: string[], personal?: Record<string, string>) =>
+      (await routes(own).route(claude, personal)).source;
+    assert.equal(await source([]), "Acme Labs");
+    assert.equal(await source(["openai"]), "Company OpenAI key");
+    assert.equal(await source([], { anthropic: "mine" }), "Personal Anthropic key");
+    assert.equal(await source([], { anthropic: "sk-ant-oat01-mine" }), "Personal Claude subscription");
+    assert.deepEqual(await routes(["anthropic"]).companyPayers([claude]), {
+      [claude]: { billing: "org_key", source: "Company Anthropic key" },
+    });
   }));
 
 test("saving a key for another provider moves the defaults that ran on the gateway", async () => {

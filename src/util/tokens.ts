@@ -2,6 +2,7 @@ import { getTokenizer } from "@anthropic-ai/tokenizer";
 
 let tokenizer: ReturnType<typeof getTokenizer> | undefined;
 
+export const CHARS_PER_TOKEN = 4;
 const CHUNK_CHARS = 4_000;
 const SAMPLE_CAP_CHARS = 64_000;
 

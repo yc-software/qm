@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { isVisible, type VisibilityDirectory } from "../src/directory/visibility.ts";
 import { runTrigger, type TriggerDeps } from "../src/triggers/run-trigger.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { scopeId, type Destination, type TurnRequest, type TurnResult } from "../src/types.ts";
@@ -81,7 +81,7 @@ describe("isVisible: the shared action gate", () => {
 
 function triggerDeps(run: (req: TurnRequest) => Promise<TurnResult>): TriggerDeps {
   return {
-    deliveries: createDeliveryStore(),
+    deliveries: createMemoryDeliveryStore(),
     idempotency: createIdempotencyStore(testMap()),
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     run,

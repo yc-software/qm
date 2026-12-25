@@ -1,4 +1,4 @@
-import { GmailApiError, gmailApi } from "./gmail-api.ts";
+import { GmailApiError, gmailApi, gmailHeader, walkParts, type GmailMessage } from "./gmail-api.ts";
 
 export interface SentEmail {
   id: string;
@@ -7,23 +7,6 @@ export interface SentEmail {
   subject: string;
   snippet: string;
   sentAt: number;
-}
-
-interface GmailPart {
-  mimeType?: string;
-  filename?: string;
-  body?: { data?: string };
-  headers?: { name: string; value: string }[];
-  parts?: GmailPart[];
-}
-
-interface GmailMessage {
-  id: string;
-  threadId: string;
-  snippet?: string;
-  internalDate?: string;
-  labelIds?: string[];
-  payload?: GmailPart;
 }
 
 export async function listSentEmails(
@@ -51,8 +34,7 @@ export async function listSentEmails(
           if (error instanceof GmailApiError && error.status === 404) return null;
           throw error;
         }
-        const header = (name: string): string =>
-          message.payload?.headers?.find((h) => h.name.toLowerCase() === name)?.value ?? "";
+        const header = (name: string): string => gmailHeader(message.payload, name) ?? "";
         return {
           id: message.id,
           threadId: message.threadId,
@@ -83,14 +65,8 @@ export async function getSentEmail(
   const path = `messages/${encodeURIComponent(id)}?format=full`;
   const message = await gmailApi(token, fetchImpl)<GmailMessage>(path, { timeoutMs: 15_000 });
   if (!message.labelIds?.includes("SENT")) throw new GmailApiError(path, 404, 0, "");
-  const header = (name: string): string =>
-    message.payload?.headers?.find((h) => h.name.toLowerCase() === name)?.value ?? "";
-  const parts: GmailPart[] = [];
-  const visit = (part: GmailPart): void => {
-    parts.push(part);
-    for (const child of part.parts ?? []) visit(child);
-  };
-  if (message.payload) visit(message.payload);
+  const header = (name: string): string => gmailHeader(message.payload, name) ?? "";
+  const parts = walkParts(message.payload);
   const content =
     parts.find((part) => !part.filename && part.mimeType === "text/plain" && part.body?.data) ??
     parts.find((part) => !part.filename && part.mimeType === "text/html" && part.body?.data);

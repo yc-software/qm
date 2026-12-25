@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { PgPool } from "../persistence/pg-pool.ts";
+import { TENANT } from "./items.ts";
 import { claimRows } from "../tenants/claim.ts";
 import type { ScopeId } from "../types.ts";
 import type { LlmRequestRecord, NewLlmRequest, SessionStore } from "./session-store.ts";
@@ -38,10 +39,13 @@ export function createLlmCaptures(deps: {
       : "r.*, e.body AS prompt_body";
     const from = omitRequest
       ? "session_llm_requests r"
-      : "session_llm_requests r LEFT JOIN llm_prompt_envelopes e ON e.hash = r.prompt_hash";
-    return (await q(`SELECT ${cols} FROM ${from} WHERE ${condition} ORDER BY r.created_at ASC, r.step ASC`, args)).map(
-      rowToLlmRequest,
-    );
+      : "session_llm_requests r LEFT JOIN llm_prompt_envelopes e ON e.tenant_id = r.tenant_id AND e.hash = r.prompt_hash";
+    return (
+      await q(
+        `SELECT ${cols} FROM ${from} WHERE r.tenant_id = ${TENANT} AND (${condition}) ORDER BY r.created_at ASC, r.step ASC`,
+        args,
+      )
+    ).map(rowToLlmRequest);
   }
   return {
     async recordLlmRequest(sessionId, rec: NewLlmRequest): Promise<LlmRequestRecord> {

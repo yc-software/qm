@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createMonitorBroker } from "../src/monitors/monitor-broker.ts";
 import { createMonitorPoller } from "../src/monitors/monitor-poller.ts";
 import { createMonitorStore } from "../src/monitors/monitor-store.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import type { LeaderLease } from "../src/persistence/leader-lease.ts";
@@ -87,7 +87,7 @@ async function agent(opts?: {
   const fake = fakeSandbox();
   const monitors = createMonitorStore(testMap());
   const processes = createPostgresProcessRegistry(testDatabaseUrl());
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const calls: TurnRequest[] = [];
   const run = async (req: TurnRequest): Promise<TurnResult> => {
     calls.push(req);

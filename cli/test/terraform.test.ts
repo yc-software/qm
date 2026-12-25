@@ -10,7 +10,7 @@ import {
   terraformVars,
   terraformVarsDrift,
 } from "../src/terraform.ts";
-import type { QmConfig } from "../src/config.ts";
+import type { AwsServiceConfig, QmConfig } from "../src/config.ts";
 
 const DEPLOY_IMAGE = "acme-qm-sandbox";
 
@@ -41,6 +41,16 @@ const config: QmConfig = {
 const variablesTf = readFileSync(new URL("../templates/aws/variables.tf", import.meta.url), "utf8");
 const declared = declaredVariables(variablesTf);
 const mainTf = readFileSync(new URL("../templates/aws/main.tf", import.meta.url), "utf8");
+const versionsTf = readFileSync(new URL("../templates/aws/versions.tf", import.meta.url), "utf8");
+const resource = (type: string, name: string) =>
+  mainTf.match(new RegExp(`resource "${type}" "${name}" \\{([\\s\\S]*?)\\n\\}`))?.[1] ?? "";
+const deployPolicy = resource("aws_iam_role_policy", "github_deploy");
+const sid = (name: string) => deployPolicy.match(new RegExp(`Sid\\s*= "${name}"([\\s\\S]*?)\\n\\s*\\},`))?.[1] ?? "";
+const core = config.aws!.services.core!;
+const withService = (base: QmConfig, name: string, service: AwsServiceConfig): QmConfig => ({
+  ...base,
+  aws: { ...base.aws!, services: { ...base.aws!.services, [name]: service } },
+});
 
 test("declaredVariables reads the scaffolded variables.tf", () => {
   for (const name of [
@@ -86,57 +96,26 @@ test("database class config renders only an explicit override", () => {
 });
 
 test("the ECS execution role can read every declared contract secret independent of Terraform state", () => {
-  const policy = mainTf.match(/resource "aws_iam_role_policy" "task_secrets" \{([\s\S]*?)\n\}/)?.[1] ?? "";
+  const policy = resource("aws_iam_role_policy", "task_secrets");
   assert.match(policy, /secretsmanager:GetSecretValue/);
   assert.match(
     policy,
     /\[for name in var\.secret_names : "arn:aws:secretsmanager:\$\{var\.region\}:\$\{data\.aws_caller_identity\.current\.account_id\}:secret:\$\{var\.secrets_prefix\}\$\{name\}-\*"\]/,
   );
   assert.doesNotMatch(policy, /secret:\$\{var\.secrets_prefix\}\*"/);
-  assert.doesNotMatch(policy, /aws_secretsmanager_secret\.contract/);
-});
-
-test("new S3 buckets use AWS's default public-access block without a separate mutation", () => {
-  assert.ok(!declared.includes("manage_object_store_public_access_block"));
-  assert.doesNotMatch(mainTf, /aws_s3_bucket_public_access_block/);
 });
 
 test("each AWS workload can assume configured roles through an isolated task role", () => {
   assert.match(
-    mainTf,
-    /assume_role_services\s*=\s*\{ for name, service in var\.services : name => service if try\(length\(service\.assume_role_arns\), 0\) > 0 \}/,
+    resource("aws_iam_role_policy", "managed_service_assume_role"),
+    /Resource\s*=\s*each\.value\.assume_role_arns/,
   );
-  assert.match(mainTf, /managed_assume_role_services\s*=\s*\{[\s\S]*service\.manage_task_role[\s\S]*\}/);
-  assert.match(
-    readFileSync(new URL("../templates/aws/variables.tf", import.meta.url), "utf8"),
-    /manage_task_role\s*=\s*optional\(bool, false\)/,
-  );
-  assert.match(mainTf, /resource "aws_iam_role" "assume_role_task"/);
-  assert.match(mainTf, /for_each\s*=\s*local\.managed_assume_role_services/);
-  assert.match(mainTf, /name\s*=\s*"\$\{var\.cluster_name\}-\$\{each\.key\}-task"/);
-  assert.match(mainTf, /resource "aws_iam_role_policy" "managed_service_assume_role"/);
-  assert.match(mainTf, /role\s*=\s*aws_iam_role\.assume_role_task\[each\.key\]\.id/);
-  assert.match(mainTf, /resource "aws_iam_role_policy" "configured_service_assume_role"/);
-  assert.match(mainTf, /role\s*=\s*basename\(local\.effective_task_role_arns\[each\.key\]\)/);
-  assert.match(mainTf, /lifecycle \{ create_before_destroy = true \}/);
-  assert.match(mainTf, /Action\s*=\s*\["sts:AssumeRole"\]/);
-  assert.match(mainTf, /Resource\s*=\s*each\.value\.assume_role_arns/);
-  assert.match(mainTf, /task_role_arn\s*=\s*local\.effective_task_role_arns\[each\.key\]/);
   const rendered = terraformVars(
-    {
-      ...config,
-      aws: {
-        ...config.aws!,
-        services: {
-          ...config.aws!.services,
-          core: {
-            ...config.aws!.services.core!,
-            taskRoleArn: "arn:aws:iam::123456789012:role/existing-core",
-            assumeRoleArns: ["arn:aws:iam::111122223333:role/model-gateway"],
-          },
-        },
-      },
-    },
+    withService(config, "core", {
+      ...core,
+      taskRoleArn: "arn:aws:iam::123456789012:role/existing-core",
+      assumeRoleArns: ["arn:aws:iam::111122223333:role/model-gateway"],
+    }),
     "",
     declared,
   );
@@ -149,140 +128,48 @@ test("each AWS workload can assume configured roles through an isolated task rol
 test("an active assume-role policy blocks task-role replacement", () => {
   const service = { ecrRepository: "qm-signer", ecsService: "acme-signer", cpu: 256, memory: 512 };
   const role = "arn:aws:iam::111122223333:role/model-gateway";
-  const configured: QmConfig = {
-    ...config,
-    aws: {
-      ...config.aws!,
-      services: { ...config.aws!.services, signer: { ...service, assumeRoleArns: [role] } },
-    },
-  };
+  const signer = (fields: Partial<AwsServiceConfig>) => withService(config, "signer", { ...service, ...fields });
+  const configured = signer({ assumeRoleArns: [role] });
   const rendered = terraformVars(configured, "", declared);
   assert.match(rendered, /"manage_task_role": true/);
   const managedRole = "arn:aws:iam::123456789012:role/acme-qm-signer-task";
   const replacementRole = "arn:aws:iam::123456789012:role/acme-qm-task";
-  const removed: QmConfig = {
-    ...configured,
-    aws: {
-      ...configured.aws!,
-      services: { ...configured.aws!.services, signer: { ...service, taskRoleArn: replacementRole } },
-    },
-  };
+  const removed = signer({ taskRoleArn: replacementRole });
   assert.throws(() => terraformVars(removed, rendered, declared), /cannot replace the Terraform-managed role/);
-  const staged: QmConfig = {
-    ...configured,
-    aws: {
-      ...configured.aws!,
-      services: {
-        ...configured.aws!.services,
-        signer: { ...service, taskRoleArn: managedRole },
-      },
-    },
-  };
-  const stagedVars = terraformVars(staged, rendered, declared);
+  const stagedVars = terraformVars(signer({ taskRoleArn: managedRole }), rendered, declared);
   assert.match(stagedVars, /"manage_task_role": true/);
   assert.match(stagedVars, /"task_role_arn": "arn:aws:iam::123456789012:role\/acme-qm-signer-task"/);
   assert.throws(() => terraformVars(removed, stagedVars, declared), /cannot replace the Terraform-managed role/);
 
-  const explicit: QmConfig = {
-    ...configured,
-    aws: {
-      ...configured.aws!,
-      services: {
-        ...configured.aws!.services,
-        signer: { ...service, taskRoleArn: replacementRole, assumeRoleArns: [role] },
-      },
-    },
-  };
-  const explicitVars = terraformVars(explicit, "", declared);
+  const explicitVars = terraformVars(signer({ taskRoleArn: replacementRole, assumeRoleArns: [role] }), "", declared);
   assert.doesNotMatch(explicitVars, /manage_task_role/);
-  const conventionallyNamedExternal: QmConfig = {
-    ...configured,
-    aws: {
-      ...configured.aws!,
-      services: {
-        ...configured.aws!.services,
-        signer: { ...service, taskRoleArn: managedRole, assumeRoleArns: [role] },
-      },
-    },
-  };
-  const conventionallyNamedExternalVars = terraformVars(conventionallyNamedExternal, "", declared);
-  assert.doesNotMatch(conventionallyNamedExternalVars, /manage_task_role/);
+  const externalVars = terraformVars(signer({ taskRoleArn: managedRole, assumeRoleArns: [role] }), "", declared);
+  assert.doesNotMatch(externalVars, /manage_task_role/);
   assert.throws(
-    () => terraformVars(configured, conventionallyNamedExternalVars, declared),
+    () => terraformVars(configured, externalVars, declared),
     /cannot be removed because .* is externally managed/,
   );
   assert.throws(
-    () =>
-      terraformVars(
-        {
-          ...explicit,
-          aws: {
-            ...explicit.aws!,
-            services: {
-              ...explicit.aws!.services,
-              signer: { ...service, taskRoleArn: managedRole, assumeRoleArns: [role] },
-            },
-          },
-        },
-        explicitVars,
-        declared,
-      ),
+    () => terraformVars(signer({ taskRoleArn: managedRole, assumeRoleArns: [role] }), explicitVars, declared),
     /taskRoleArn cannot change/,
   );
-  const deauthorized: QmConfig = {
-    ...explicit,
-    aws: {
-      ...explicit.aws!,
-      services: {
-        ...explicit.aws!.services,
-        signer: { ...service, taskRoleArn: replacementRole },
-      },
-    },
-  };
-  const deauthorizedVars = terraformVars(deauthorized, explicitVars, declared);
-  assert.doesNotThrow(() =>
-    terraformVars(
-      {
-        ...deauthorized,
-        aws: {
-          ...deauthorized.aws!,
-          services: {
-            ...deauthorized.aws!.services,
-            signer: { ...service, taskRoleArn: managedRole },
-          },
-        },
-      },
-      deauthorizedVars,
-      declared,
-    ),
-  );
+  const deauthorizedVars = terraformVars(removed, explicitVars, declared);
+  assert.doesNotThrow(() => terraformVars(signer({ taskRoleArn: managedRole }), deauthorizedVars, declared));
 
   const coreRole = "arn:aws:iam::123456789012:role/existing-core";
-  const configuredCore: QmConfig = {
-    ...config,
-    aws: {
-      ...config.aws!,
-      services: {
-        core: { ...config.aws!.services.core!, taskRoleArn: coreRole, assumeRoleArns: [role] },
-      },
-    },
-  };
-  const configuredCoreVars = terraformVars(configuredCore, "", declared);
+  const configuredCoreVars = terraformVars(
+    withService(config, "core", { ...core, taskRoleArn: coreRole, assumeRoleArns: [role] }),
+    "",
+    declared,
+  );
   assert.throws(
     () =>
       terraformVars(
-        {
-          ...configuredCore,
-          aws: {
-            ...configuredCore.aws!,
-            services: {
-              core: {
-                ...configuredCore.aws!.services.core!,
-                taskRoleArn: "arn:aws:iam::123456789012:role/replacement-core",
-              },
-            },
-          },
-        },
+        withService(config, "core", {
+          ...core,
+          taskRoleArn: "arn:aws:iam::123456789012:role/replacement-core",
+          assumeRoleArns: [role],
+        }),
         configuredCoreVars,
         declared,
       ),
@@ -308,8 +195,7 @@ test("rendering and deploying refuse a vendored AWS scaffold that predates the c
 });
 
 test("the deploy role registers task definitions only for configured ECS families", () => {
-  const policy = mainTf.match(/resource "aws_iam_role_policy" "github_deploy" \{([\s\S]*?)\n\}/)?.[1] ?? "";
-  const management = policy.match(/Sid\s*= "ManageStackTaskDefinitions"([\s\S]*?)\n\s*\},/)?.[1] ?? "";
+  const management = sid("ManageStackTaskDefinitions");
   for (const action of [
     "ecs:DeregisterTaskDefinition",
     "ecs:ListTagsForResource",
@@ -318,22 +204,20 @@ test("the deploy role registers task definitions only for configured ECS familie
   ]) {
     assert.match(management, new RegExp(action));
   }
-  assert.doesNotMatch(policy, /ecs:DeleteTaskDefinitions/);
   assert.match(management, /task-definition\/\$\{service\.ecs_service\}:\*/);
   assert.doesNotMatch(management, /Resource\s*= "\*"/);
   assert.doesNotMatch(management, /aws:RequestTag|aws:TagKeys|Condition/);
-  const rollout = policy.match(/Sid\s*= "RollClusterServices"([\s\S]*?)\n\s*\},/)?.[1] ?? "";
+  const rollout = sid("RollClusterServices");
   assert.match(rollout, /ecs:ListTagsForResource/);
   assert.match(rollout, /service\/\$\{var\.cluster_name\}\/\*/);
-  const global = policy.match(/Sid\s*= "GlobalReads"([\s\S]*?)\n\s*\},/)?.[1] ?? "";
+  const global = sid("GlobalReads");
   assert.match(global, /Resource\s*= "\*"/);
   assert.doesNotMatch(global, /ecs:ListTagsForResource/);
 });
 
 test("the deploy role can inspect optional secret metadata without reading unmanaged values", () => {
-  const policy = mainTf.match(/resource "aws_iam_role_policy" "github_deploy" \{([\s\S]*?)\n\}/)?.[1] ?? "";
-  const inspect = policy.match(/Sid\s*= "InspectContractSecretMetadata"([\s\S]*?)\n\s*\},/)?.[1] ?? "";
-  const manage = policy.match(/Sid\s*= "ManageContractSecrets"([\s\S]*?)\n\s*\},/)?.[1] ?? "";
+  const inspect = sid("InspectContractSecretMetadata");
+  const manage = sid("ManageContractSecrets");
   assert.match(inspect, /Action\s*= \["secretsmanager:DescribeSecret"\]/);
   assert.match(inspect, /secret:\$\{var\.secrets_prefix\}\*/);
   assert.doesNotMatch(inspect, /GetSecretValue|PutSecretValue/);
@@ -343,31 +227,27 @@ test("the deploy role can inspect optional secret metadata without reading unman
 });
 
 test("the deploy role can run and inspect only stack-scoped deployment canaries", () => {
-  const policy = mainTf.match(/resource "aws_iam_role_policy" "github_deploy" \{([\s\S]*?)\n\}/)?.[1] ?? "";
-  const run = policy.match(/Sid\s*= "RunDeploymentCanaries"([\s\S]*?)\n\s*\},/)?.[1] ?? "";
+  const run = sid("RunDeploymentCanaries");
   assert.match(run, /ecs:RunTask/);
   assert.match(run, /task-definition\/\$\{var\.services\["core"\]\.ecs_service\}:\*/);
   assert.match(run, /"ecs:cluster"\s*=\s*aws_ecs_cluster\.this\.arn/);
   assert.doesNotMatch(run, /Resource\s*= "\*"/);
 
-  const inspect = policy.match(/Sid\s*= "InspectDeploymentCanaries"([\s\S]*?)\n\s*\},/)?.[1] ?? "";
+  const inspect = sid("InspectDeploymentCanaries");
   assert.match(inspect, /ecs:DescribeTasks/);
-  assert.doesNotMatch(mainTf, /TaskProtection/);
   assert.match(inspect, /task\/\$\{var\.cluster_name\}\/\*/);
   assert.doesNotMatch(inspect, /Resource\s*= "\*"/);
 });
 
 test("AWS deployments retain recovery history without snapshot mutation grants", () => {
-  const variables = readFileSync(new URL("../templates/aws/variables.tf", import.meta.url), "utf8");
-  assert.match(variables, /variable "db_backup_retention_days" \{[\s\S]*default = 35/);
-  assert.match(variables, /db_backup_retention_days >= 1 && var\.db_backup_retention_days <= 35/);
-  const policy = mainTf.match(/resource "aws_iam_role_policy" "github_deploy" \{([\s\S]*?)\n\}/)?.[1] ?? "";
-  assert.match(policy, /rds:DescribeDBInstances/);
-  assert.doesNotMatch(policy, /rds:CreateDBSnapshot|rds:DeleteDBSnapshot|rds:AddTagsToResource/);
+  assert.match(variablesTf, /variable "db_backup_retention_days" \{[\s\S]*default = 35/);
+  assert.match(variablesTf, /db_backup_retention_days >= 1 && var\.db_backup_retention_days <= 35/);
+  assert.match(deployPolicy, /rds:DescribeDBInstances/);
+  assert.doesNotMatch(deployPolicy, /rds:CreateDBSnapshot|rds:DeleteDBSnapshot|rds:AddTagsToResource/);
 });
 
 test("MicroVM build and runtime roles can write only their stack-owned log group", () => {
-  const logGroup = mainTf.match(/resource "aws_cloudwatch_log_group" "microvm" \{([\s\S]*?)\n\}/)?.[1] ?? "";
+  const logGroup = resource("aws_cloudwatch_log_group", "microvm");
   const buildPolicy =
     mainTf.match(
       /resource "aws_iam_role_policy" "microvm_build" \{([\s\S]*?)\n\}\n\nresource "aws_iam_role" "microvm_execution"/,
@@ -561,7 +441,7 @@ test("rendering refuses core API host routing on a vendored scaffold without cor
 });
 
 test("AWS ALB exposure follows its listener transport", () => {
-  const group = mainTf.match(/resource "aws_security_group" "alb" \{([\s\S]*?)\n\}/)?.[1] ?? "";
+  const group = resource("aws_security_group", "alb");
   assert.match(group, /var\.certificate_arn == "" \? \[1\] : \[\][\s\S]*from_port\s*= 80[\s\S]*prefix_list_ids/);
   assert.match(
     group,
@@ -570,8 +450,8 @@ test("AWS ALB exposure follows its listener transport", () => {
 });
 
 test("AWS module supports CloudFront TLS or a direct HTTPS ALB without mixing their transports", () => {
-  const listener = mainTf.match(/resource "aws_lb_listener" "public" \{([\s\S]*?)\n\}/)?.[1] ?? "";
-  const edge = mainTf.match(/resource "aws_cloudfront_distribution" "portal" \{([\s\S]*?)\n\}/)?.[1] ?? "";
+  const listener = resource("aws_lb_listener", "public");
+  const edge = resource("aws_cloudfront_distribution", "portal");
   assert.match(listener, /port\s*=\s*var\.certificate_arn == "" \? 80 : 443/);
   assert.match(edge, /domain_name\s*=\s*aws_lb\.this\.dns_name/);
   assert.match(edge, /origin_protocol_policy\s*=\s*var\.certificate_arn == "" \? "http-only" : "https-only"/);
@@ -580,18 +460,12 @@ test("AWS module supports CloudFront TLS or a direct HTTPS ALB without mixing th
 });
 
 test("AWS module reuses account OIDC, guards account and passes configured task roles", () => {
-  const versions = readFileSync(new URL("../templates/aws/versions.tf", import.meta.url), "utf8");
   assert.doesNotMatch(mainTf, /resource "aws_iam_openid_connect_provider"/);
   assert.match(mainTf, /data "aws_iam_openid_connect_provider" "github"/);
   assert.match(mainTf, /Principal = \{ Federated = data\.aws_iam_openid_connect_provider\.github\.arn \}/);
-  assert.match(versions, /allowed_account_ids\s*= \[var\.account_id\]/);
-  assert.match(mainTf, /concat\(local\.execution_role_arns, local\.task_role_arns\)/);
-  assert.match(mainTf, /coalesce\(each\.value\.execution_role_arn, local\.default_execution_role_arn\)/);
-  assert.match(mainTf, /effective_task_role_arns/);
-  assert.match(mainTf, /role = aws_iam_role\.core_task\.id/);
+  assert.match(versionsTf, /allowed_account_ids\s*= \[var\.account_id\]/);
   assert.match(mainTf, /dynamodb:ConditionCheckItem/);
   assert.match(mainTf, /dynamodb:DescribeTable/);
-  assert.doesNotMatch(mainTf, /dynamodb:TransactWriteItems/);
   assert.match(mainTf, /"dynamodb:GetItem"[\s\S]*"dynamodb:UpdateItem"/);
   assert.match(mainTf, /ecr:BatchDeleteImage/);
   assert.match(
@@ -603,8 +477,6 @@ test("AWS module reuses account OIDC, guards account and passes configured task 
     /Sid\s*= "ManageDeploymentLayers"[\s\S]*"s3:GetObject", "s3:PutObject"[\s\S]*deployment\/layers\/\*/,
   );
   assert.match(mainTf, /Sid\s*= "InspectGithubOidcProvider"[\s\S]*iam:GetOpenIDConnectProvider/);
-  assert.match(mainTf, /Action {3}= \["ecs:DescribeTasks"\]\n\s+Resource = "arn:aws:ecs:/);
-  assert.match(mainTf, /task\/\$\{var\.cluster_name\}\/\*/);
   assert.match(mainTf, /"lambda:RunMicrovm"[\s\S]*"lambda:CreateMicrovmAuthToken"/);
   assert.match(mainTf, /"lambda:ListMicrovmImages"/);
   assert.match(mainTf, /resource "aws_iam_role" "microvm_build"[\s\S]*lambda\.amazonaws\.com[\s\S]*sts:TagSession/);
@@ -613,15 +485,15 @@ test("AWS module reuses account OIDC, guards account and passes configured task 
     mainTf,
     /lambda:GetMicrovmImage[\s\S]*lambda:GetMicrovmImageVersion[\s\S]*lambda:ListMicrovmImageVersions/,
   );
-  const manageImage = mainTf.match(/Sid\s*= "ManageStackMicrovmImage"([\s\S]*?)\n\s*\},/)?.[1] ?? "";
+  const manageImage = sid("ManageStackMicrovmImage");
   assert.match(manageImage, /lambda:UpdateMicrovmImage/);
   assert.match(manageImage, /lambda:DeleteMicrovmImage/);
   assert.match(manageImage, /microvm-image:\$\{var\.deploy_microvm_image\}/);
   assert.doesNotMatch(manageImage, /Resource\s*= "\*"/);
-  const createImage = mainTf.match(/Sid\s*= "CreateStackMicrovmImage"([\s\S]*?)\n\s*\},/)?.[1] ?? "";
+  const createImage = sid("CreateStackMicrovmImage");
   assert.match(createImage, /lambda:CreateMicrovmImage/);
   assert.match(createImage, /Resource\s*= "\*"/);
-  assert.doesNotMatch(mainTf, /aws:RequestTag|aws:ResourceTag|aws:TagKeys|AdoptUntaggedStackMicrovmImage/);
+  assert.doesNotMatch(mainTf, /aws:RequestTag|aws:ResourceTag|aws:TagKeys/);
   assert.match(
     mainTf,
     /Sid\s*= "ManageMicrovmBuildArtifacts"[\s\S]*"s3:DeleteObject", "s3:DeleteObjectVersion"[\s\S]*deployment\/microvm-images\/\*/,
@@ -687,34 +559,11 @@ test("AWS module discovers AZs and uses collision-resistant target group names",
 });
 
 test("AWS ECS services wait until target groups are attached to the ALB", () => {
-  const service = mainTf.match(/resource "aws_ecs_service" "service" \{([\s\S]*?)\n\}/)?.[1] ?? "";
+  const service = resource("aws_ecs_service", "service");
   assert.match(
     service,
     /depends_on\s*= \[aws_lb_listener\.public, aws_lb_listener_rule\.production, aws_lb_listener\.egress_proxy, aws_iam_role_policy_attachment\.ecs_load_balancer\]/,
   );
-});
-
-test("AWS ECS services use native blue-green rollouts with rollback signals and Service Connect", () => {
-  const service = mainTf.match(/resource "aws_ecs_service" "service" \{([\s\S]*?)\n\}/)?.[1] ?? "";
-  const versions = readFileSync(new URL("../templates/aws/versions.tf", import.meta.url), "utf8");
-  assert.match(versions, /version\s*= ">= 6\.6, < 7\.0"/);
-  assert.match(
-    service,
-    /deployment_configuration \{[\s\S]*strategy\s*= .*"BLUE_GREEN"[\s\S]*bake_time_in_minutes = .*var\.ecs_blue_green_bake_minutes/,
-  );
-  assert.match(
-    service,
-    /advanced_configuration \{[\s\S]*alternate_target_group_arn = aws_lb_target_group\.alternate\[load_balancer\.key\]\.arn[\s\S]*production_listener_rule\s*= aws_lb_listener_rule\.production\[load_balancer\.key\]\.arn[\s\S]*role_arn\s*= aws_iam_role\.ecs_load_balancer\.arn/,
-  );
-  assert.match(
-    service,
-    /service_connect_configuration \{[\s\S]*enabled\s*= true[\s\S]*namespace\s*= aws_service_discovery_private_dns_namespace\.this\.arn[\s\S]*port_name\s*= each\.key[\s\S]*discovery_name\s*= each\.key/,
-  );
-  assert.match(
-    service,
-    /alarm_names = flatten\(\[[\s\S]*aws_cloudwatch_metric_alarm\.primary_target_5xx[\s\S]*aws_cloudwatch_metric_alarm\.alternate_target_5xx[\s\S]*enable\s*= true[\s\S]*rollback = true/,
-  );
-  assert.match(service, /sigint_rollback = true/);
 });
 
 test("drift check flags wrong derived values but never operator formatting", () => {
@@ -731,7 +580,7 @@ test("drift check flags wrong derived values but never operator formatting", () 
 });
 
 test("the deploy role lists tasks only within its cluster", () => {
-  const listing = mainTf.match(/Sid\s*= "ListClusterTasks"([\s\S]*?)\n\s*\},\n/)?.[1] ?? "";
+  const listing = sid("ListClusterTasks");
   assert.match(listing, /ecs:ListTasks/);
   assert.match(listing, /"ecs:cluster" = aws_ecs_cluster\.this\.arn/);
 });

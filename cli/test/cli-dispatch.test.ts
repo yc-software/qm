@@ -145,9 +145,6 @@ test("check flag typos are invocation errors and never print a success first", a
   const buildFrom = await run(["check", "--build-from", "/tmp/checkout"], dir);
   assert.equal(buildFrom.exitCode, 2, buildFrom.out);
   assert.match(buildFrom.out, /unknown option: --build-from/);
-  const live = await run(["check", "--live"], dir);
-  assert.equal(live.exitCode, 2, live.out);
-  assert.doesNotMatch(live.out, /check passed/);
 });
 
 test("non-JSON check --live fails when the target has no live drift implementation (exit 2, like --json)", async () => {
@@ -155,6 +152,7 @@ test("non-JSON check --live fails when the target has no live drift implementati
   const { out, exitCode } = await run(["check", "--live"], dir);
   assert.equal(exitCode, 2, out);
   assert.match(out, /check --live is not implemented for target docker/);
+  assert.doesNotMatch(out, /check passed/);
 });
 
 test("check --live on aws runs live drift checks in plain and JSON modes", async () => {

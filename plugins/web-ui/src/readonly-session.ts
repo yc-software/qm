@@ -6,7 +6,7 @@ import { draftAhead, flushDrafts, saveDraft, storedDraft } from "./drafts";
 import {
   runApprovalTurn,
   unresolvedApprovals,
-  type ApprovalDecision,
+  type ApprovalAnswer,
   type CoreSession,
   type PendingApproval,
 } from "./core-bridge";
@@ -40,7 +40,7 @@ export type ReadOnlySessionController = {
   consumeFollowSend: () => boolean;
   activate: (s: CoreSession, container: HTMLElement, sameSession: boolean, messages: AgentMessage[]) => void;
   refreshApprovals: () => Promise<void>;
-  approve: (decision: ApprovalDecision) => Promise<void> | null;
+  approve: (decision: ApprovalAnswer) => Promise<void> | null;
   clear: () => void;
 };
 
@@ -96,7 +96,7 @@ export function createReadOnlySession(deps: ReadOnlySessionDeps): ReadOnlySessio
     deps.onRedraw();
   }
 
-  function approve(decision: ApprovalDecision): Promise<void> | null {
+  function approve(decision: ApprovalAnswer): Promise<void> | null {
     const s = currentSession;
     const gen = generation;
     if (!s) return null;

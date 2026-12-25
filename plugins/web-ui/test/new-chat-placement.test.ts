@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { JSDOM } from "jsdom";
-import { testViteServer } from "./vite-server.ts";
+import { browserEnv } from "./browser-env.ts";
 import type { Conversation } from "../src/conv-types.ts";
 import { MAX_PANES, MAX_TILES } from "../src/split-layout.ts";
 
@@ -29,32 +28,12 @@ async function withCanvas(
   run: (canvas: Canvas) => void | Promise<void>,
   stacked: boolean | "single" = false,
 ): Promise<void> {
-  const dom = new JSDOM('<!doctype html><div id="app"></div>', { url: "http://localhost/web-ui/" });
-  const globals = {
-    window: dom.window,
-    document: dom.window.document,
-    location: dom.window.location,
-    history: dom.window.history,
-    localStorage: dom.window.localStorage,
-    navigator: dom.window.navigator,
-    HTMLElement: dom.window.HTMLElement,
-    Element: dom.window.Element,
-    Node: dom.window.Node,
-    Event: dom.window.Event,
-    PointerEvent: dom.window.PointerEvent,
-    MouseEvent: dom.window.MouseEvent,
-    customElements: dom.window.customElements,
-    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
-    requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => callback(Date.now()), 0),
-    cancelAnimationFrame: clearTimeout,
-    ResizeObserver: class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-    fetch: async (input: string) =>
+  const { dom, vite, close } = await browserEnv({
+    html: '<!doctype html><div id="app"></div>',
+    dom: { url: "http://localhost/web-ui/" },
+    fetch: async (input) =>
       Response.json({
-        scopeId: new URL(input, "http://localhost").searchParams.get("scopeId") ?? "personal:tester",
+        scopeId: new URL(String(input), "http://localhost").searchParams.get("scopeId") ?? "personal:tester",
         models: [],
         modelCatalog: {},
         fastModeModelIds: [],
@@ -63,16 +42,7 @@ async function withCanvas(
         sessions: [],
         items: [],
       }),
-  };
-  const descriptors = new Map<string, PropertyDescriptor | undefined>();
-  for (const [key, value] of Object.entries(globals)) {
-    descriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  }
-  Object.defineProperty(dom.window, "matchMedia", {
-    value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   });
-  const vite = await testViteServer();
   try {
     const { appState } = await vite.ssrLoadModule("/src/shell.ts");
     const split = await vite.ssrLoadModule("/src/split.ts");
@@ -188,14 +158,9 @@ async function withCanvas(
         appState.mainEl.replaceChildren();
       },
     });
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise((resolve) => setTimeout(resolve, 0));
   } finally {
-    await vite.close();
-    dom.window.close();
-    for (const [key, descriptor] of descriptors) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else delete (globalThis as Record<string, unknown>)[key];
-    }
+    await close();
   }
 }
 

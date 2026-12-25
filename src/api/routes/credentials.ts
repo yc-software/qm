@@ -7,6 +7,7 @@ import {
 } from "../credential-broker.ts";
 import { personalScope, scopeId as makeScopeId } from "../../types.ts";
 import { brokerConnectorCall } from "../connector-broker.ts";
+import { watchCreatedPull, watchFailure } from "../../auto-pilot/watch-created-pull.ts";
 import { watchSubmissionHold } from "../../auto-pilot/watch-submission.ts";
 import { sendJson } from "../http.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
@@ -52,6 +53,16 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
   const slug = (body as { credential?: unknown }).credential;
   const reader = brokerCredentialReader(typeof slug === "string" ? slug : "", deps, capability!.actorId, "api");
   if (!reader) return sendJson(res, 404, { error: "not_found" });
+  const policyFor = async (repo: string) =>
+    readApprovalPolicy(
+      tenantOf(ctx),
+      repo,
+      capability!,
+      await memoryForRequest(ctx, "read"),
+      deps.config,
+      capability?.memory,
+    );
+  const questions = typeof slug === "string" && personalCredentialId(slug) ? deps.mergeQuestions : undefined;
   const call = (approvedMerge?: ConsentCheck) =>
     brokerCredentialCall({
       tenant: tenantOf(ctx),
@@ -60,30 +71,40 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       orgScopeId: orgScope,
       reader,
       appBorrows: appBorrows(ctx),
-      scheduledSubmission: async (id, target) =>
-        watchSubmissionHold(await app.getCron(id), deps.sessions, capability!, target),
+      scheduledSubmission: async (id, target, mode) => {
+        const watch = await deps.crons.get(id);
+        const decision = await watchSubmissionHold(watch, deps.sessions, capability!, target);
+        if (decision !== true) return decision;
+        return (
+          (await deps.crons.admitWatchWrite(watch!, mode)) ||
+          "Watch changed, already attempted, or lacks queue follow-up. Check status; do not retry."
+        );
+      },
       fetchImpl: deps.brokerFetch ?? realBrokerFetch,
       usage: deps.credentialUsage,
       audit,
-      approvalRevision: async (repo) =>
-        (
-          await readApprovalPolicy(
-            tenantOf(ctx),
-            repo,
-            capability!,
-            await memoryForRequest(ctx, "read"),
-            deps.config,
-            capability?.memory,
-          )
-        ).revision,
+      approvalRevision: async (repo) => (await policyFor(repo)).revision,
+      ...(questions && capability
+        ? { recordPullRead: (verify) => recordMergeContext(tenantOf(ctx), questions, deps, capability, verify) }
+        : {}),
       ...(deps.autoPilotReviews ? { reviews: deps.autoPilotReviews } : {}),
       ...(approvedMerge ? { approvedMerge } : {}),
     });
   const result = await call();
-  if (!deps.mergeQuestions || typeof slug !== "string" || !personalCredentialId(slug) || !capability)
-    return sendJson(res, result.status, result.json);
-  if (result.mergeContext)
-    await recordMergeContext(tenantOf(ctx), deps.mergeQuestions, deps, capability, result.mergeContext);
+  if (capability && upstreamStatus(result) === 201) {
+    const enrollment = await watchCreatedPull(
+      tenantOf(ctx),
+      deps,
+      capability,
+      body as BrokerRequest,
+      result,
+      policyFor,
+      ctx.req && "signal" in ctx.req && ctx.req.signal instanceof AbortSignal ? ctx.req.signal : undefined,
+    ).catch((error: unknown) => watchFailure(error, capability.runId));
+    if (enrollment && typeof result.json === "object" && result.json) result.json = { ...result.json, ...enrollment };
+  }
+  if (!questions || !capability) return sendJson(res, result.status, result.json);
+  if (result.mergeContext) await recordMergeContext(tenantOf(ctx), questions, deps, capability, result.mergeContext);
   const target = result.mergeQuestion ?? result.mergeConsent;
   if (!target) return sendJson(res, result.status, result.json);
   const decision = await chatMergeConsent(
@@ -91,7 +112,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
     {
       runs: deps.runs,
       sessions: deps.sessions,
-      questions: deps.mergeQuestions,
+      questions,
       signals: deps.signals,
       changesAt: result.changesAt,
       questionOnly: !!result.mergeQuestion,

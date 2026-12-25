@@ -30,7 +30,17 @@ Google reaches you one of two ways; the requests are the same either way.
 
   The reply is the provider's own status and body; the composio skill's "Raw requests"
   section covers `409` answers, choosing an account, and file bodies. `gmail.py` picks the route itself
-  (`--account ca_…` before the command selects a connection).
+  (`--account ca_…` before the command selects that app connection even with a direct token).
+
+### Gmail push
+
+For setup, edits or status only, read `references/gmail-watches.md`.
+
+On a wake, request only the exact `credential` handle for a shared inbox. For an
+`accountId`, use `--account ca_…` for an app or request only
+`connector:gmail.googleapis.com:<accountId>` for a direct account. Check that
+`gmail.py profile` matches `email` before reading or acting. If access is gone,
+stop. Never substitute another account. A watch grants no permission to send.
 
 Do not ask the user for a token, log it, or use another principal's. A 401/403 from Google
 means they haven't connected it, or connected before this permission existed — have them

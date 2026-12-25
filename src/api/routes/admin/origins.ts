@@ -4,38 +4,25 @@ import type { Cron } from "../../../triggers/types.ts";
 import type { SessionSummary } from "../../../sessions/session-store.ts";
 import { parseWakeFireKey, wakeTriggerLabel } from "../../../triggers/provenance.ts";
 
-function adminCron(
-  c: Cron | null,
-): Pick<
-  Cron,
-  | "id"
-  | "ownerScopeId"
-  | "title"
-  | "action"
-  | "message"
-  | "owner"
-  | "createdBy"
-  | "enabled"
-  | "archived"
-  | "schedule"
-  | "createdAt"
-  | "lastFiredAt"
-> | null {
-  if (!c) return null;
-  return {
-    id: c.id,
-    ownerScopeId: c.ownerScopeId,
-    title: c.title,
-    action: c.action,
-    message: c.message,
-    owner: c.owner,
-    createdBy: c.createdBy,
-    enabled: c.enabled,
-    archived: c.archived,
-    schedule: c.schedule,
-    createdAt: c.createdAt,
-    lastFiredAt: c.lastFiredAt,
-  };
+const ADMIN_CRON_FIELDS = [
+  "id",
+  "ownerScopeId",
+  "title",
+  "action",
+  "message",
+  "owner",
+  "createdBy",
+  "enabled",
+  "archived",
+  "schedule",
+  "createdAt",
+  "lastFiredAt",
+] as const;
+
+type AdminCron = Pick<Cron, (typeof ADMIN_CRON_FIELDS)[number]>;
+
+function adminCron(c: Cron | null): AdminCron | null {
+  return c && (Object.fromEntries(ADMIN_CRON_FIELDS.map((k) => [k, c[k]])) as AdminCron);
 }
 
 type AdminCronOrigin = {
@@ -45,7 +32,7 @@ type AdminCronOrigin = {
   fireKey: string;
   fireSlot: string | null;
   monologue?: boolean;
-  cron: ReturnType<typeof adminCron>;
+  cron: AdminCron | null;
 };
 
 type AdminWakeOrigin = {
@@ -87,27 +74,17 @@ export function sessionKind(session: Pick<Session, "type" | "threadRef"> | Sessi
 }
 
 function wakeSessionLabel(trigger: string, monologue?: boolean): string {
-  if (!monologue) return wakeTriggerLabel(trigger);
-  switch (trigger) {
-    case "cron":
-      return "Cron monologue";
-    case "monitor":
-      return "Monitor monologue";
-    case "webhook":
-      return "Webhook monologue";
-    default:
-      return "Background monologue";
-  }
+  const label = wakeTriggerLabel(trigger);
+  return monologue ? `${label.replace(" wake", "")} monologue` : label;
 }
 
-async function cronWakeOrigin(
-  app: App,
+function cronWakeOrigin(
   parsed: AdminWakeRef,
   requestedScope: string,
   sourceScope: string,
-  cronLookup?: Map<string, Cron>,
-): Promise<AdminCronOrigin> {
-  const cron = cronLookup ? (cronLookup.get(parsed.sourceId) ?? null) : await app.getCron(parsed.sourceId);
+  cronLookup: Map<string, Cron>,
+): AdminCronOrigin {
+  const cron = cronLookup.get(parsed.sourceId) ?? null;
   const orgWide = parseScopeId(requestedScope).kind === "org";
   return {
     kind: "cron",
@@ -132,15 +109,14 @@ export async function cronOrigins(app: App, refs: readonly (string | undefined)[
   return new Map((await app.listCrons(ids)).map((cron) => [cron.id, cron]));
 }
 
-export async function sessionOrigin(
-  app: App,
+export function adminSessionOrigin(
   session: Pick<Session, "threadRef" | "scopeId">,
   requestedScope: string,
-  cronLookup?: Map<string, Cron>,
-): Promise<AdminOrigin | null> {
+  cronLookup: Map<string, Cron>,
+): AdminOrigin | null {
   const parsed = parseSessionWakeRef(session.threadRef);
   if (!parsed) return null;
-  if (parsed.trigger === "cron") return cronWakeOrigin(app, parsed, requestedScope, session.scopeId, cronLookup);
+  if (parsed.trigger === "cron") return cronWakeOrigin(parsed, requestedScope, session.scopeId, cronLookup);
   return {
     kind: "background_wake",
     label: wakeSessionLabel(parsed.trigger, parsed.monologue),
@@ -152,18 +128,17 @@ export async function sessionOrigin(
   };
 }
 
-export async function deliveryOrigin(
-  app: App,
+export function deliveryOrigin(
   delivery: Delivery,
   requestedScope: string,
-  cronLookup?: Map<string, Cron>,
-): Promise<AdminOrigin | null> {
+  cronLookup: Map<string, Cron>,
+): AdminOrigin | null {
   const provenance = delivery.provenance;
   const parsed = parseWakeFireKey(provenance?.fireKey ?? delivery.idempotencyKey);
   const trigger = parsed?.trigger ?? provenance?.trigger;
   if (!trigger || trigger === "conversation") return null;
   if (trigger === "cron" && parsed?.trigger === "cron")
-    return cronWakeOrigin(app, parsed, requestedScope, requestedScope, cronLookup);
+    return cronWakeOrigin(parsed, requestedScope, requestedScope, cronLookup);
   return {
     kind: "background_wake",
     label: wakeTriggerLabel(trigger),

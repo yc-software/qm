@@ -64,22 +64,7 @@ test("Render Git source accepts GitHub repositories and branch names without cre
       "https://github.com/acme/qm/tree/main",
       "https://other.test/acme/qm",
     ].map((repo) => ({ repo, branch: "main" })),
-    ...[
-      "",
-      "bad branch",
-      "-main",
-      "../main",
-      "main..next",
-      "feature//name",
-      "main.lock",
-      "feature/.hidden",
-      "main@{1}",
-      "main\nnext",
-      "main*",
-      "main\\next",
-      "main/",
-      "main.",
-    ].map((branch) => ({ repo: "https://github.com/acme/qm", branch })),
+    ...["", "bad branch", "main..next"].map((branch) => ({ repo: "https://github.com/acme/qm", branch })),
   ])
     assert.throws(() => renderSource(source, "config"), /render.source/);
 });

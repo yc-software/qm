@@ -8,6 +8,7 @@ import {
   latestOwnedFile,
   type FileArtifactStore,
 } from "../../files/file-artifact-store.ts";
+import { ownsMainChat } from "../../sessions/main-chat.ts";
 import type { SessionStore } from "../../sessions/session-store.ts";
 import type { TranscriptSource } from "../../sessions/transcript-source.ts";
 import type { Tenant } from "../../tenants/context.ts";
@@ -90,6 +91,7 @@ export function createNextPromptSuggester(deps: {
       if (!complete) return null;
       const recent = await deps.transcripts.forViewer(session.id, principalId, {
         messagesOnly: true,
+        sinceClear: ownsMainChat(principalId, session, session.personaId),
         limit: READ_ITEMS,
       });
       const transcript = renderNextPromptTranscript(recent.items);

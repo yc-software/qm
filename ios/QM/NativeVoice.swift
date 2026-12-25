@@ -394,9 +394,6 @@ final class NativeVoiceModel: NSObject {
     } catch { Log.background.failure("Voice proximity route", error) }
     updatePlaybackVolume()
   }
-  func toggleMute() {
-    setMuted(!muted)
-  }
   func setMuted(_ mute: Bool) {
     guard !audioInterrupted, mute != muted else { return }
     if !mute {
@@ -540,11 +537,11 @@ final class NativeVoiceModel: NSObject {
           resuming ? NativeVoiceBridge.resumed : NativeVoiceBridge.greeting, delegation: nil)
         flushEvents()
       case "error":
+        Log.background.error(
+          "Voice error event: \(String(describing: event["error"]), privacy: .public)")
         guard (event["error"] as? [String: Any])?["client_event_id"] is String else {
           return fail("Voice reported an error. Check QM before retrying a task.")
         }
-        Log.background.error(
-          "Voice update rejected: \(String(describing: event["error"]), privacy: .public)")
         transcript.appendStatus("Voice could not take an update. Results stay in QM.")
       default:
         if (event["type"] as? String)?.hasSuffix("_transcript.delta") == true,
@@ -690,6 +687,7 @@ final class NativeVoiceModel: NSObject {
         await submit(text, delegation: delegation, revision: current)
       }
     } catch {
+      Log.background.failure("Steering voice hand-off", error)
       guard current == revision, !Task.isCancelled, !remark else { return }
       bridge.unconfirmed(delegation: delegation)
       flushEvents()
@@ -728,6 +726,7 @@ final class NativeVoiceModel: NSObject {
         failures = 0
         transcript.appendActivity(run.activity ?? [], runID: runID)
       } catch {
+        Log.background.failure("Fetching voice hand-off result", error)
         failures += 1
       }
     }
@@ -995,7 +994,7 @@ struct VoiceView: View {
         VoiceCircleButton(
           label: model.muted ? "Unmute" : "Mute", icon: model.muted ? "mic.slash.fill" : "mic.fill",
           size: 60, tint: model.muted ? QMTheme.ink : nil
-        ) { model.toggleMute() }
+        ) { model.setMuted(!model.muted) }
         .disabled(!model.connected || model.stopping)
         .transition(.scale.combined(with: .opacity))
         VoiceCircleButton(label: "End voice", icon: "xmark", size: 60, tint: QMTheme.ink) {

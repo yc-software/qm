@@ -1,12 +1,6 @@
 import { personLabel } from "../identity/person-names.ts";
 import { LRUCache } from "lru-cache";
-
-export interface ActorAssertion {
-  externalId: string;
-  isExternalGuest?: boolean;
-  isBot?: boolean;
-  displayName?: string;
-}
+import type { ActorAssertion } from "../types.ts";
 
 export interface SlackUser {
   id?: string;

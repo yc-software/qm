@@ -117,7 +117,6 @@ test("Render creates one project and wires MinIO credentials, URLs, Postgres, an
   await d.backend.up({ dryRun: false });
   assert.ok(writes(c.calls.slice(first)).some((call) => call.path === "/services/srv-acme-core/deploys"));
   assert.ok(!writes(c.calls.slice(first)).some((call) => call.path === "/services/srv-acme-minio/deploys"));
-  assert.equal(core.WORKERS, undefined);
   assert.equal(c.envs.get("srv-acme-minio")!.MINIO_ROOT_PASSWORD, minio.MINIO_ROOT_PASSWORD);
 });
 

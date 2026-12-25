@@ -14,21 +14,14 @@ import { createMcpMemoryProvider } from "../src/memory/mcp-memory-provider.ts";
 import { recallText } from "./support/recall-text.ts";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { personalScope } from "../src/types.ts";
+import { memoryStub } from "./support/memory-stub.ts";
+import { settle } from "./support/settle.ts";
 
-const notebook: MemoryService = {
-  async recall() {
-    return [{ text: "notebook fact" }];
-  },
-  async capture(_scope, facts) {
-    return facts.length;
-  },
-  async query() {
-    return [{ text: "notebook hit" }];
-  },
-  async read() {
-    return "";
-  },
-};
+const notebook = memoryStub({
+  recall: async () => [{ text: "notebook fact" }],
+  capture: async (_scope, facts) => facts.length,
+  query: async () => [{ text: "notebook hit" }],
+});
 
 const ENV = { RO_ID: "ro", RO_SECRET: "x", RW_ID: "rw", RW_SECRET: "y" };
 const TOOLS = ["search_knowledge", "write_knowledge"].map((name) => ({
@@ -354,10 +347,8 @@ function stalled() {
   return { gate, release };
 }
 
-async function settled(mcp: { requests: Array<{ method: string }> }, deletes: number) {
-  for (let i = 0; i < 200 && mcp.requests.filter((request) => request.method === "DELETE").length < deletes; i++)
-    await new Promise((resolve) => setTimeout(resolve, 10));
-}
+const settled = (mcp: { requests: Array<{ method: string }> }, deletes: number) =>
+  settle(() => mcp.requests.filter((request) => request.method === "DELETE").length >= deletes);
 
 test("recall timeouts are recorded and the notebook still answers", async (t) => {
   const { gate, release } = stalled();

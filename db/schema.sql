@@ -46,6 +46,47 @@ CREATE FUNCTION public.acl_grants_bump_version() RETURNS trigger
       END
       $$;
 
+CREATE FUNCTION public.adjust_daily_user_turns() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  total daily_user_turns%ROWTYPE;
+BEGIN
+  FOR total IN
+    INSERT INTO daily_user_turns (tenant_id, author, day, turns)
+    SELECT tenant_id, author, (created_at AT TIME ZONE 'UTC')::date, CASE WHEN TG_OP = 'INSERT' THEN COUNT(*) ELSE -COUNT(*) END
+      FROM changed WHERE qm_authored_user_turn(author, kind, body)
+     GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
+    ON CONFLICT (tenant_id, author, day) DO UPDATE SET turns = daily_user_turns.turns + EXCLUDED.turns
+    RETURNING *
+  LOOP
+    IF total.turns = 0 THEN
+      DELETE FROM daily_user_turns WHERE tenant_id = total.tenant_id AND author = total.author AND day = total.day;
+    END IF;
+  END LOOP;
+  RETURN NULL;
+END $$;
+
+CREATE FUNCTION public.adjust_session_count() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  total session_counts%ROWTYPE;
+BEGIN
+  FOR total IN
+    INSERT INTO session_counts (tenant_id, sessions)
+    SELECT tenant_id, CASE WHEN TG_OP = 'INSERT' THEN COUNT(*) ELSE -COUNT(*) END
+      FROM changed GROUP BY tenant_id ORDER BY tenant_id
+    ON CONFLICT (tenant_id) DO UPDATE SET sessions = session_counts.sessions + EXCLUDED.sessions
+    RETURNING *
+  LOOP
+    IF total.sessions = 0 THEN
+      DELETE FROM session_counts WHERE tenant_id = total.tenant_id;
+    END IF;
+  END LOOP;
+  RETURN NULL;
+END $$;
+
 CREATE FUNCTION public.claim_ack_emoji() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -791,11 +832,15 @@ CREATE FUNCTION public.claim_pending_returns(lim integer, after_id text, now big
            SELECT * FROM runs WHERE status IN ('done','failed') AND returned_at IS NULL
            AND session_id LIKE 'agent:main:subagent:%' AND id > $2
            UNION
+           SELECT * FROM runs WHERE status IN ('done','failed') AND returned_at IS NULL
+           AND (request::jsonb ->> 'reportTo') IS NOT NULL AND id > $2
+           UNION
            SELECT child.* FROM runs wake JOIN runs child
            ON child.tenant_id = wake.tenant_id AND child.id = substring(wake.idempotency_key FROM length('subagent-return:') + 1)
            WHERE wake.status = 'pending' AND wake.attempts = 0 AND wake.turn_user_seq IS NULL
            AND wake.idempotency_key LIKE 'subagent-return:%'
-           AND child.status IN ('done','failed') AND child.session_id LIKE 'agent:main:subagent:%'
+           AND child.status IN ('done','failed')
+           AND (child.session_id LIKE 'agent:main:subagent:%' OR (child.request::jsonb ->> 'reportTo') IS NOT NULL)
            AND child.id > $2
          ) pending) due WHERE retry_after <= $3 AND due.tenant_id IN (SELECT qm_serving_tenants()) ORDER BY id LIMIT $1 $_$;
 
@@ -1332,6 +1377,23 @@ CREATE FUNCTION public.claim_waiting_runs(created_before bigint, now bigint) RET
   ) AND candidate.tenant_id IN (SELECT qm_serving_tenants())
          AND candidate.claim_priority=0 AND candidate.created_at <= $1 LIMIT 1 $_$;
 
+CREATE FUNCTION public.claim_watchers(route text, after_tenant uuid, after_id text, page_size integer) RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM (
+        SELECT tenant_id,id FROM watchers
+        WHERE json->>'enabled' = 'true' AND json->>'route' = route
+        UNION ALL
+        SELECT tenant_id,id FROM watchers WHERE route IS NULL AND json->>'enabled' = 'true'
+            AND (json->>'nextCheckAt')::bigint <= (extract(epoch FROM now()) * 1000)::bigint
+        UNION ALL
+        SELECT DISTINCT m.tenant_id,m.watch_id FROM watch_receipts m
+        JOIN watchers w ON w.tenant_id=m.tenant_id AND w.id=m.watch_id
+        WHERE route IS NULL AND m.run_key IS NULL AND w.json->>'enabled'='true' AND w.json->>'nextCheckAt' IS NULL
+    ) targets WHERE tenant_id IN (SELECT qm_serving_tenants())
+        AND (after_tenant IS NULL OR (tenant_id, id) > (after_tenant, after_id))
+        ORDER BY tenant_id, id LIMIT page_size $$;
+
 CREATE FUNCTION public.claim_web_activity() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -1483,6 +1545,12 @@ CREATE FUNCTION public.qm_app_host_label(settings jsonb, name text) RETURNS text
     SET search_path TO 'public', 'pg_temp'
     AS $$
   SELECT qm_tenant_handle(settings) || '-' || name
+$$;
+
+CREATE FUNCTION public.qm_authored_user_turn(author text, kind public.item_kind, body jsonb) RETURNS boolean
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    AS $$
+  SELECT author IS NOT NULL AND author NOT LIKE 'system:%' AND qm_user_turn(kind, body)
 $$;
 
 CREATE FUNCTION public.qm_boot_tenant() RETURNS uuid
@@ -2018,6 +2086,12 @@ CREATE FUNCTION public.qm_tenants_with_slack() RETURNS SETOF uuid
     SET search_path TO 'public', 'pg_temp'
     AS $$ BEGIN RETURN QUERY SELECT DISTINCT tenant_id FROM slack_installation WHERE json->>'disabled' IS DISTINCT FROM 'true' AND tenant_id IN (SELECT qm_serving_tenants()); END $$;
 
+CREATE FUNCTION public.qm_user_turn(kind public.item_kind, body jsonb) RETURNS boolean
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    AS $$
+  SELECT kind IN ('UserMessage','SteeringMessage') AND NOT (body @> '{"overheard":true}')
+$$;
+
 CREATE FUNCTION public.retire_file_edit_blob() RETURNS trigger
     LANGUAGE plpgsql
     SET search_path TO 'public', 'pg_temp'
@@ -2515,6 +2589,13 @@ CREATE TABLE public.custom_model_providers (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
+
+CREATE TABLE public.daily_user_turns (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    author text NOT NULL,
+    day date NOT NULL,
+    turns bigint NOT NULL
 );
 
 CREATE TABLE public.deactivated_principals (
@@ -3371,6 +3452,11 @@ CREATE TABLE public.security_postures (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
 
+CREATE TABLE public.session_counts (
+    tenant_id uuid NOT NULL,
+    sessions bigint NOT NULL
+);
+
 CREATE TABLE public.session_goals (
     session_id text NOT NULL,
     objective text NOT NULL,
@@ -3677,6 +3763,21 @@ CREATE TABLE public.users (
     CONSTRAINT users_source_check CHECK ((source = ANY (ARRAY['turn'::text, 'invite'::text, 'admin'::text])))
 );
 
+CREATE TABLE public.watch_receipts (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    watch_id text NOT NULL,
+    id text NOT NULL,
+    thread_id text,
+    claimed boolean DEFAULT false NOT NULL,
+    run_key text
+);
+
+CREATE TABLE public.watchers (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    id text NOT NULL,
+    json jsonb NOT NULL
+);
+
 CREATE TABLE public.web_activity (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -3858,6 +3959,9 @@ ALTER TABLE ONLY public.crons
 
 ALTER TABLE ONLY public.custom_model_providers
     ADD CONSTRAINT custom_model_providers_pkey PRIMARY KEY (tenant_id, id);
+
+ALTER TABLE ONLY public.daily_user_turns
+    ADD CONSTRAINT daily_user_turns_pkey PRIMARY KEY (tenant_id, author, day);
 
 ALTER TABLE ONLY public.deactivated_principals
     ADD CONSTRAINT deactivated_principals_pkey PRIMARY KEY (tenant_id, id);
@@ -4141,6 +4245,9 @@ ALTER TABLE ONLY public.secret_drops
 ALTER TABLE ONLY public.security_postures
     ADD CONSTRAINT security_postures_pkey PRIMARY KEY (tenant_id, id);
 
+ALTER TABLE ONLY public.session_counts
+    ADD CONSTRAINT session_counts_pkey PRIMARY KEY (tenant_id);
+
 ALTER TABLE ONLY public.session_goals
     ADD CONSTRAINT session_goals_pkey PRIMARY KEY (tenant_id, session_id);
 
@@ -4260,6 +4367,12 @@ ALTER TABLE ONLY public.users
 
 ALTER TABLE ONLY public.users
     ADD CONSTRAINT users_primary_alias_key UNIQUE (tenant_id, primary_alias);
+
+ALTER TABLE ONLY public.watch_receipts
+    ADD CONSTRAINT watch_receipts_pkey PRIMARY KEY (tenant_id, watch_id, id);
+
+ALTER TABLE ONLY public.watchers
+    ADD CONSTRAINT watchers_pkey PRIMARY KEY (tenant_id, id);
 
 ALTER TABLE ONLY public.web_activity
     ADD CONSTRAINT web_activity_pkey PRIMARY KEY (tenant_id, id);
@@ -4454,6 +4567,8 @@ CREATE INDEX idx_runs_pending_child_returns ON public.runs USING btree (id) WHER
 
 CREATE INDEX idx_runs_pending_priority ON public.runs USING btree (claim_priority, created_at, seq) WHERE (status = 'pending'::text);
 
+CREATE INDEX idx_runs_pending_reports ON public.runs USING btree (id) WHERE ((status = ANY (ARRAY['done'::text, 'failed'::text])) AND (returned_at IS NULL) AND (((request)::jsonb ->> 'reportTo'::text) IS NOT NULL));
+
 CREATE INDEX idx_runs_session_active_created ON public.runs USING btree (session_id, created_at DESC) WHERE (status = ANY (ARRAY['pending'::text, 'running'::text]));
 
 CREATE INDEX idx_runs_session_created_seq ON public.runs USING btree (session_id, created_at DESC, seq DESC);
@@ -4527,6 +4642,10 @@ CREATE INDEX oauth_flows_inbound_id ON public.oauth_flows USING btree (id);
 CREATE INDEX participants_archived_by_principal ON public.participants USING btree (principal_id, session_id) WHERE archived;
 
 CREATE INDEX participants_by_principal ON public.participants USING btree (principal_id, session_id);
+
+CREATE INDEX participants_by_tenant_mixed_email ON public.participants USING btree (tenant_id, lower(principal_id)) WHERE ((strpos(principal_id, '@'::text) > 0) AND (principal_id <> lower(principal_id)));
+
+CREATE INDEX participants_by_tenant_principal ON public.participants USING btree (tenant_id, principal_id);
 
 CREATE INDEX participants_pinned_or_archived_by_principal ON public.participants USING btree (principal_id, session_id) WHERE (pinned OR archived);
 
@@ -4612,6 +4731,16 @@ CREATE UNIQUE INDEX tenants_discord_guild_uidx ON public.tenants USING btree (((
 
 CREATE UNIQUE INDEX tenants_teams_tenant ON public.tenants USING btree ((((settings -> 'teams'::text) ->> 'tenantId'::text)));
 
+CREATE INDEX watch_receipts_pending ON public.watch_receipts USING btree (tenant_id, watch_id, claimed DESC, id) WHERE (run_key IS NULL);
+
+CREATE INDEX watch_receipts_run ON public.watch_receipts USING btree (tenant_id, run_key) WHERE (run_key IS NOT NULL);
+
+CREATE INDEX watchers_due ON public.watchers USING btree ((((json ->> 'nextCheckAt'::text))::bigint)) WHERE ((json ->> 'enabled'::text) = 'true'::text);
+
+CREATE INDEX watchers_owner ON public.watchers USING btree (tenant_id, lower((json ->> 'ownerScopeId'::text)));
+
+CREATE INDEX watchers_route ON public.watchers USING btree (((json ->> 'route'::text)), tenant_id, id) WHERE ((json ->> 'enabled'::text) = 'true'::text);
+
 CREATE INDEX webhooks_inbound_id ON public.webhooks USING btree (id);
 
 CREATE INDEX webhooks_ownerscopeid_fold ON public.webhooks USING hash (lower((json ->> 'ownerScopeId'::text)));
@@ -4670,15 +4799,23 @@ CREATE TRIGGER file_artifacts_retire_edit_blob AFTER DELETE OR UPDATE OF blob_ke
 
 CREATE TRIGGER items_append_only BEFORE UPDATE ON public.items FOR EACH ROW EXECUTE FUNCTION public.forbid_mutation();
 
+CREATE TRIGGER items_count_turn AFTER INSERT ON public.items REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION public.adjust_daily_user_turns();
+
 CREATE TRIGGER items_delete_through_session BEFORE DELETE ON public.items FOR EACH ROW EXECUTE FUNCTION public.forbid_direct_delete();
 
 CREATE TRIGGER items_no_truncate BEFORE TRUNCATE ON public.items FOR EACH STATEMENT EXECUTE FUNCTION public.forbid_mutation();
+
+CREATE TRIGGER items_remove_turn AFTER DELETE ON public.items REFERENCING OLD TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION public.adjust_daily_user_turns();
 
 CREATE TRIGGER memory_facts_text_hash BEFORE INSERT OR UPDATE OF text ON public.memory_facts FOR EACH ROW EXECUTE FUNCTION public.memory_facts_text_hash();
 
 CREATE TRIGGER projects_read_only BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON public.projects FOR EACH STATEMENT EXECUTE FUNCTION public.qm_refuse_project_write();
 
 CREATE TRIGGER session_llm_requests_spend_dirty AFTER INSERT OR DELETE OR UPDATE OF created_at, session_id, model, usage_json ON public.session_llm_requests FOR EACH ROW EXECUTE FUNCTION public.invalidate_request_spend();
+
+CREATE TRIGGER sessions_count AFTER INSERT ON public.sessions REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION public.adjust_session_count();
+
+CREATE TRIGGER sessions_remove_count AFTER DELETE ON public.sessions REFERENCING OLD TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION public.adjust_session_count();
 
 CREATE TRIGGER sessions_spend_dirty AFTER INSERT OR DELETE OR UPDATE OF id, scope_id, origin, thread_ref, parent_session_id ON public.sessions FOR EACH ROW EXECUTE FUNCTION public.invalidate_session_spend();
 
@@ -4804,6 +4941,9 @@ ALTER TABLE ONLY public.crons
 
 ALTER TABLE ONLY public.custom_model_providers
     ADD CONSTRAINT custom_model_providers_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.daily_user_turns
+    ADD CONSTRAINT daily_user_turns_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.deactivated_principals
     ADD CONSTRAINT deactivated_principals_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -5096,6 +5236,9 @@ ALTER TABLE ONLY public.secret_drops
 ALTER TABLE ONLY public.security_postures
     ADD CONSTRAINT security_postures_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.session_counts
+    ADD CONSTRAINT session_counts_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.session_goals
     ADD CONSTRAINT session_goals_session_id_fkey FOREIGN KEY (tenant_id, session_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE;
 
@@ -5216,6 +5359,15 @@ ALTER TABLE ONLY public.users
 ALTER TABLE ONLY public.users
     ADD CONSTRAINT users_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.watch_receipts
+    ADD CONSTRAINT watch_receipts_tenant_id_run_key_fkey FOREIGN KEY (tenant_id, run_key) REFERENCES public.runs(tenant_id, idempotency_key) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.watch_receipts
+    ADD CONSTRAINT watch_receipts_tenant_id_watch_id_fkey FOREIGN KEY (tenant_id, watch_id) REFERENCES public.watchers(tenant_id, id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.watchers
+    ADD CONSTRAINT watchers_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.web_activity
     ADD CONSTRAINT web_activity_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
@@ -5310,6 +5462,8 @@ ALTER TABLE public.cron_fires ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.crons ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.custom_model_providers ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.daily_user_turns ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.deactivated_principals ENABLE ROW LEVEL SECURITY;
 
@@ -5481,6 +5635,8 @@ ALTER TABLE public.secret_drops ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.security_postures ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.session_counts ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.session_goals ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.session_llm_requests ENABLE ROW LEVEL SECURITY;
@@ -5618,6 +5774,8 @@ CREATE POLICY tenant_isolation ON public.cron_fires USING ((tenant_id = public.q
 CREATE POLICY tenant_isolation ON public.crons USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.custom_model_providers USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.daily_user_turns USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.deactivated_principals USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -5789,6 +5947,8 @@ CREATE POLICY tenant_isolation ON public.secret_drops USING ((tenant_id = public
 
 CREATE POLICY tenant_isolation ON public.security_postures USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.session_counts USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.session_goals USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.session_llm_requests USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5855,6 +6015,10 @@ CREATE POLICY tenant_isolation ON public.user_links USING ((tenant_id = public.q
 
 CREATE POLICY tenant_isolation ON public.users USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.watch_receipts USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.watchers USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.web_activity USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.web_ui_state USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5872,6 +6036,10 @@ ALTER TABLE public.todo_profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.user_links ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.watch_receipts ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.watchers ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.web_activity ENABLE ROW LEVEL SECURITY;
 
@@ -5952,3 +6120,14 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0057-d
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0058-user-link-origin', '934c41147c8ecd4bdf1b2140e562d2b3d7909efcb6fe75cee4b1ade830385caf');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0059-ando-workspace', 'd7c6fdfa2c6ff3adb7ba11b8d4e91b80926a801b0a05b8dd69585e7869955be9');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0060-teams-tenant', 'c7d5347780196c2e8e2d87d04d42c11fa9e128cf93caf4a2b0e2f524c9e58dc4');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0061-title-main-chats', 'aaf12c6d5a500cf4915a12e59780b09bdb38cc98302e623b4ddb3a47171de0b4');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0062-claim-pending-reports', 'e8b670c3216c1be84605cb65eecab8a757f5d52f8e41e9d41e52eca5eb5535ff');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0063-run-pending-reports-index', 'e82612378799481bd2367c4ab2bb61af75b1c7f7e6a6765bc6c78ca8720bbc9d');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0064-fold-soul-history', '807b5334f7014449c5a306fc462ef3055efa6a3ae5956bd1e72cf4275f580cbe');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0065-daily-user-turns', 'a4c44c79b3271cb79b8484360b2f289b23c5868f3f84525b2f02595daf4190d6');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0066-backfill-daily-user-turns', 'f9b1eaadd5c5e873afb6420d6a85c4bdee128aa9ff2c5f69d0c70855a5622621');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0067-participants-tenant-principal', 'b5e93bdf96326931ea29a2fa203a824f51baf11276e3eb44601b101444177bfa');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0068-session-counts', '26f8b75e1792e2a6e0505e6d88492f2b250a115fd2f95d4a62a7d7d8e9b4cbcd');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0069-backfill-session-counts', 'c3f7a184315d39ffe29a8a7913685735cd66815739052c4c2a93666aca2d0329');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0070-watchers', 'baecb0993efbdd7cf83442e6cf92862b82180bf26963a6e2bb14ffd28cad7e0b');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0071-participants-mixed-email', '085227f5074c31ac8d1497402d02f0996add9e0f81432015d633bbc3acf5f924');

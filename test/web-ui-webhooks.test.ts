@@ -1,3 +1,4 @@
+import { seedMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test, after } from "node:test";
@@ -68,6 +69,17 @@ test("create scopes the webhook to the user; list, disable, and re-enable are ow
   assert.match(created.webhook.verification.secret ?? "", /^[0-9a-f]{64}$/);
 
   const id = created.webhook.id;
+  assert.ok(await built.app.isOrgAdmin("admin-alice"));
+  const adminEdit = await fetch(
+    `${coreBase}/api/webhooks/${id}/update`,
+    asUser("admin-alice", {
+      method: "POST",
+      body: JSON.stringify({ action: "revised task", filters: [{ path: "kind", in: ["push"] }] }),
+    }),
+  );
+  assert.equal(adminEdit.status, 403);
+  const stored = await built.app.getWebhook(id);
+  assert.deepEqual([stored?.owner, stored?.action, stored?.filters], ["alice", "triage issues", undefined]);
 
   const aliceList = (await (await fetch(`${coreBase}/api/webhooks`, asUser("alice"))).json()) as {
     webhooks: Array<{ id: string; url: string; enabled: boolean; verification: { secret?: string } }>;
@@ -102,10 +114,10 @@ test("create scopes the webhook to the user; list, disable, and re-enable are ow
 });
 
 test("removed shared-chat members cannot list or disable their former shared-chat webhook", async () => {
-  await built.app.upsertDirectory([
-    { principalId: "chat-owner", displayName: "Chat Owner", type: "internal" },
-    { principalId: "hook-owner", displayName: "Hook Owner", type: "internal" },
-    { principalId: "chat-teammate", displayName: "Chat Teammate", type: "internal" },
+  await seedMembers(built.app, [
+    testMember("chat-owner", "Chat Owner"),
+    testMember("hook-owner", "Hook Owner"),
+    testMember("chat-teammate", "Chat Teammate"),
   ]);
   const chat = (await built.app.spawnSession("chat-owner", { scopeId: personalScope("chat-owner") }))!.session;
   assert.equal(

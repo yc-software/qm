@@ -80,10 +80,10 @@ export function createDirectFileUploads(options: {
       }));
   const now = options.now ?? Date.now;
   const { store, files } = options;
-  const legacyKey = (id: string) => `${UPLOAD_BLOB_PREFIX}${id}`;
+  const untenantedUploadKey = (id: string) => `${UPLOAD_BLOB_PREFIX}${id}`;
   const blobKeyFor = (tenant: Tenant, row: FileUpload): string => {
     const tenantId = explicitTenantId(tenant);
-    if (row.blobKey === undefined) return legacyKey(row.id);
+    if (row.blobKey === undefined) return untenantedUploadKey(row.id);
     const parsed = typeof row.blobKey === "string" ? parseUploadBlobKey(row.blobKey) : null;
     if (!parsed || parsed.id !== row.id || (parsed.tenantId && parsed.tenantId !== tenantId))
       throw new FileUploadError("invalid upload storage key", 409);
@@ -175,7 +175,7 @@ export function createDirectFileUploads(options: {
         id,
         partSize: FILE_UPLOAD_PART_SIZE,
         uploadId: "",
-        blobKey: legacyKey(id),
+        blobKey: untenantedUploadKey(id),
         state: "pending",
         createdAt: now(),
         lastActivityAt: now(),
@@ -402,7 +402,7 @@ export function createDirectFileUploads(options: {
               return (
                 row?.state === "completing" &&
                 row.uploadId === upload.UploadId &&
-                (row.blobKey ?? legacyKey(row.id)) === blobKey
+                (row.blobKey ?? untenantedUploadKey(row.id)) === blobKey
               );
             },
           );

@@ -11,7 +11,7 @@ const send = (to: string, requestId = `req-${to}`): PendingApproval => ({
   requestId,
   command: `slack_send_message {"channel":"${to}","text":"hi"}`,
   summary: "slack_send_message",
-  call: { tool: "slack_send_message", input: { channel: to, text: "hi" } },
+  call: { tool: "slack_send_message", input: { channel: to, text: "hi" }, complete: true },
   reason: "asks before each call",
   grantCovers: "Slack / send message",
 });

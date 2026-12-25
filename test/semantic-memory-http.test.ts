@@ -1,10 +1,11 @@
+import { channelPair, privateRoom, storeChannels } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { boundUrl, seedTestTenant, testTenant } from "./support/test-tenant.ts";
 import { test, type TestContext } from "node:test";
 import pg from "pg";
 import { createPostgresVectorStore } from "../src/memory/postgres-vector-store.ts";
 import { createMemoryEmbedder } from "../src/model/embeddings.ts";
-import { factHash } from "../src/memory/facts.ts";
+import { hashId } from "../src/util/crypto.ts";
 import type { MemoryService } from "../src/memory/memory-service.ts";
 import assert from "node:assert/strict";
 import { createServer as httpServer, type Server } from "node:http";
@@ -64,7 +65,7 @@ async function seedVectors(
           scope,
           model: embedder.id,
           factId: fact.id,
-          hash: factHash(fact.text),
+          hash: hashId([fact.text], 64),
           vector: vectors[i]!,
         })),
       );
@@ -235,15 +236,10 @@ pgTest("HTTP Open DM combines room and current memory, then blocks reads after m
   const personal = personalScope("U1"),
     room = "channel:C1",
     denied = "channel:C2";
-  await built.directory.replaceChannels(
-    [
-      { channelId: "C1", name: "room", isPrivate: true },
-      { channelId: "C2", name: "closed", isPrivate: true },
-    ],
-    [
-      { channelId: "C1", principalId: "U1" },
-      { channelId: "C2", principalId: "U1" },
-    ],
+  await storeChannels(
+    built.directory,
+    [privateRoom("C1", "room"), privateRoom("C2", "closed")],
+    [channelPair("C1", "U1"), channelPair("C2", "U1")],
   );
   for (const scope of [room, denied]) {
     const session = await built.sessions.getOrCreateByThread(`${scope}:seed`, "channel", scope);
@@ -291,7 +287,7 @@ pgTest("HTTP Open DM combines room and current memory, then blocks reads after m
   assert.equal(inputs.filter((batch) => batch.length === 1 && batch[0]!.includes("verify the change")).length, 1);
   assert.match(await turn("!memoryread channel:C1", "read-shared"), /REMOTE_BEST/);
   assert.doesNotMatch(await turn("!memoryread channel:C2", "read-denied"), /DENIED_NOTEBOOK/);
-  await built.directory.replaceChannels([{ channelId: "C1", name: "room", isPrivate: true }], []);
+  await storeChannels(built.directory, [privateRoom("C1", "room")], []);
   assert.doesNotMatch(await turn("!memoryread channel:C1", "read-revoked"), /REMOTE_BEST/);
   assert.doesNotMatch(await turn("!sysprompt\nverify the change", "recall-revoked"), /REMOTE_BEST/);
   assert.ok(

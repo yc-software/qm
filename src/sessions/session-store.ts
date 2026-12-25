@@ -67,6 +67,7 @@ export interface SessionPin extends NewSessionPin {
 export const isWebThread = (threadRef: string): boolean => threadRef.startsWith("web:");
 
 export interface GetItemsOptions {
+  sinceClear?: boolean;
   seqs?: readonly number[];
   targetSeqs?: readonly number[];
   messagesOnly?: boolean | "user" | "chat";
@@ -252,6 +253,8 @@ export interface EntrySearchHit extends Pick<Session, "scopeId" | "title" | "cha
   author?: string;
   text: string;
   createdAt: number;
+  score: number;
+  chatMatches: number;
 }
 
 export interface SessionSummary {
@@ -483,7 +486,7 @@ export interface SessionStore {
   get(sessionId: string): Promise<Session | null>;
   getMany(refs: { ids: readonly string[]; threadRefs: readonly string[] }): Promise<Session[]>;
   userItemSeqs(
-    ranges: readonly { sessionId: string; sinceSeq: number }[],
+    ranges: readonly { sessionId: string; sinceSeq: number; throughSeq?: number }[],
   ): Promise<Array<{ sessionId: string; seq: number }>>;
 
   updateTitle(sessionId: string, title: string): Promise<void>;
@@ -519,6 +522,11 @@ export interface SessionStore {
   screeningState(tenant: Tenant, sessionId: string, includeSpeakers: boolean): Promise<SessionScreeningState>;
   getItem(sessionId: string, seq: number): Promise<Item | undefined>;
   latestItemSeq(sessionId: string): Promise<number>;
+  appendClear(
+    tenant: Tenant,
+    writer: SessionWriter,
+    clear: { text: string; busy: () => Promise<boolean>; carry: () => Promise<Record<string, unknown>> },
+  ): Promise<"cleared" | "busy">;
   latestToolSteps(turnIds: readonly string[]): Promise<Map<string, ToolStep>>;
   goals(sessionIds: readonly string[]): Promise<Map<string, GoalRecord>>;
   setGoal(writer: SessionWriter, goal: GoalRecord, notices?: readonly NewItem[]): Promise<void>;
@@ -577,7 +585,12 @@ export interface SessionStore {
 
   latestVisiblePromptAt(sessionId: string, principalId: string): Promise<number | undefined>;
   visibleItems(sessionId: string, principalId: string, opts?: GetItemsOptions): Promise<Item[]>;
-  visibleItemsMany(sessionIds: readonly string[], principalId: string, limit: number): Promise<Map<string, Item[]>>;
+  visibleItemsMany(
+    sessionIds: readonly string[],
+    principalId: string,
+    limit: number,
+    opts?: Pick<GetItemsOptions, "transcript">,
+  ): Promise<Map<string, Item[]>>;
 
   recentPrompts(
     tenant: Tenant,
@@ -592,6 +605,7 @@ export interface SessionStore {
     botActor?: boolean,
     room?: SessionSearchRoom,
     shared?: boolean,
+    signal?: AbortSignal,
   ): Promise<EntrySearchHit[]>;
 
   searchSessionTitles(
@@ -601,6 +615,7 @@ export interface SessionStore {
     botActor?: boolean,
     room?: SessionSearchRoom,
     shared?: boolean,
+    signal?: AbortSignal,
   ): Promise<Session[]>;
 
   countSessions(): Promise<number>;
@@ -631,7 +646,7 @@ export interface SessionStore {
 
   listParticipants(): Promise<Participant[]>;
 
-  distinctParticipants(): Promise<string[]>;
+  distinctParticipants(only?: { tenant: Tenant; ids: readonly string[] }): Promise<string[]>;
 
   participantsOf(sessionId: string): Promise<string[]>;
   participantsOfMany(sessionIds: readonly string[]): Promise<Map<string, string[]>>;

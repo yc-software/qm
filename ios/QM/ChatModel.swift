@@ -303,6 +303,7 @@ final class ChatModel {
           text: draft, pending: pending, conversation: conversation, attachments: attachments,
           runtime: runtimeSelection))
     } catch {
+      Log.background.failure("Saving draft", error)
       self.error = "Could not save your draft on this device."
     }
   }
@@ -417,7 +418,6 @@ final class ChatModel {
     } else {
       restored = await refresh()
     }
-    guard !Task.isCancelled, current == generation else { return }
     guard !Task.isCancelled, current == generation else { return }
     if !conversation.canReply && !conversation.isSubagent {
       monitor = Task {
@@ -694,8 +694,7 @@ final class ChatModel {
     }
     let active: QueuedInputsResponse?
     do {
-      active = try await client.fetch(
-        "api/runs/active", query: [.init(name: "threadRef", value: conversation.threadRef)])
+      active = try await fetchActiveRun()
     } catch {
       Log.background.failure("Active run check after submission", error)
       active = nil
@@ -959,6 +958,14 @@ final class ChatModel {
     return false
   }
 
+  private func observe(_ run: Run, id: String) {
+    activeRunStatus = run.status
+    if let activity = run.activity { liveActivity = activity }
+    if let input = run.input, input.runId == id {
+      updatePresentation(id: id) { $0.input = input }
+    }
+  }
+
   private func follow(_ id: String) {
     guard visible, !completedRunIDs.contains(id) else { return }
     guard monitoredRunID != id || monitor == nil else { return }
@@ -1006,11 +1013,7 @@ final class ChatModel {
             if event.name == "delta" || event.name == "run" || event.name == "reasoning" {
               textChanged = true
             }
-            if let run = event.run { activeRunStatus = run.status }
-            if let activity = event.run?.activity { liveActivity = activity }
-            if let input = event.run?.input, input.runId == id {
-              updatePresentation(id: id) { $0.input = input }
-            }
+            if let run = event.run { observe(run, id: id) }
             reconnectingStream = false
             if let run = event.run, run.isFinished {
               terminal = run
@@ -1039,12 +1042,8 @@ final class ChatModel {
           let run: Run = try await client.fetch("api/runs/\(id)")
           guard current == generation, !Task.isCancelled else { return }
           text.apply(run)
-          activeRunStatus = run.status
           streamState = text
-          if let activity = run.activity { liveActivity = activity }
-          if let input = run.input, input.runId == id {
-            updatePresentation(id: id) { $0.input = input }
-          }
+          observe(run, id: id)
           publish(text)
           reconnectingStream = false
           if run.isFinished {

@@ -56,12 +56,6 @@ export function installFakeMicrovm(): FakeMicrovm {
         latestActiveImageVersion: "1.0",
       };
     },
-    async createImage({ name }): Promise<MicrovmImageSummary> {
-      return { name, imageArn: `arn:fake:${name}`, state: "CREATED", latestActiveImageVersion: "1.0" };
-    },
-    async updateImage({ imageIdentifier }): Promise<MicrovmImageSummary> {
-      return { name: imageIdentifier, imageArn: imageIdentifier, state: "UPDATED", latestActiveImageVersion: "1.0" };
-    },
     async runMicrovm(): Promise<MicrovmDescription> {
       const id = `mvm-${++n}`;
       mkdirSync(join(root, id, "root"), { recursive: true });

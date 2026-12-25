@@ -5,7 +5,7 @@ import type { DurableMap } from "../persistence/durable-map.ts";
 import { createKeyedQueue } from "../util/async.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
-import { commandScript, turnEnv, LINK_DEV_FD_IF_MISSING } from "./sandbox-env.ts";
+import { commandScript, turnEnv, LINK_DEV_FD_IF_MISSING, WORKSPACE_BASENAME } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import { createLayerToolInstaller } from "./layer-tool-install.ts";
 import type { LayerInstallFile } from "../deployment/load-layer.ts";
@@ -56,7 +56,6 @@ import type {
 const WORKSPACE_ROOT = "/workspace";
 const HOME_DIR = `${WORKSPACE_ROOT}/home`;
 const TRANSFER_RELAY_BASENAME = ".qm-transfer.";
-const WORKSPACE_BASENAME = "workspace";
 const HOME_TAR = `${HOME_DIR}/.qm-home.tar`;
 const EGRESS_FORWARD_DIR = `${WORKSPACE_ROOT}/.qm-egress`;
 const EGRESS_FORWARD_PORT = 3129;
@@ -499,8 +498,7 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
           `mkdir -p ${shq(workspaceDir)}${credLinks}${forward}${LINK_DEV_FD_IF_MISSING}`,
           60,
         );
-        if (prep.code !== 0)
-          throw new Error(`do-managed-agents provision prep failed: ${(prep.stderr || prep.stdout).slice(0, 200)}`);
+        if (prep.code !== 0) throw new Error(`do-managed-agents provision prep failed: ${prep.stderr || prep.stdout}`);
 
         await installLayerTools?.({
           exec: (script, t) => execRaw(name, script, t),
@@ -645,7 +643,7 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
       } catch (e) {
         return {
           recovery,
-          machine: `${machine} (${errMessage(e).slice(0, 120)})`,
+          machine: `${machine} (${errMessage(e)})`,
           provisioned: !(e instanceof ManagedAgentsSandboxGoneError),
           guestResponsive: false,
         };

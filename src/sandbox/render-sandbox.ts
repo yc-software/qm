@@ -10,7 +10,7 @@ import { orgId } from "../config.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { CredentialPathSpec } from "../credentials/resident-paths.ts";
-import { ephemeralCredLinkPaths } from "../credentials/resident-paths.ts";
+import { EPHEMERAL_CRED_DIR, ephemeralCredLinkPaths } from "../credentials/resident-paths.ts";
 import type { LayerInstallFile } from "../deployment/load-layer.ts";
 import { createLayerToolInstaller } from "./layer-tool-install.ts";
 import { errMessage, swallow, swallowAs } from "../util/errors.ts";
@@ -348,7 +348,7 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
   }
 
   async function clearCredentials(sandboxId: string): Promise<void> {
-    const scrub = await client.runScript(sandboxId, `rm -rf /tmp/agent-creds ${shq(homeDir)}/.cred-state*`, 30);
+    const scrub = await client.runScript(sandboxId, `rm -rf ${EPHEMERAL_CRED_DIR} ${shq(homeDir)}/.cred-state*`, 30);
     if (scrub.exitCode !== 0) throw new Error(`Render sandbox could not clear expired credentials: ${scrub.stderr}`);
   }
 

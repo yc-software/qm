@@ -16,6 +16,15 @@ function internalDeliveryAudience(capability: CapabilityClaims): boolean {
   );
 }
 
+export function canManageWatchers(capability: CapabilityClaims): boolean {
+  if (!capability.personAuthority || capability.botActor || capability.deployment) return false;
+  const { inOwnPrivate, internalRoom } = selfReadAudience(capability, capability.actorId);
+  return (
+    (inOwnPrivate && capability.ownerConnections === true) ||
+    (internalRoom && parseScopeId(capability.scopeId).kind === "group")
+  );
+}
+
 export function selfReadAudience(
   capability: CapabilityClaims | null | undefined,
   principalId: string,

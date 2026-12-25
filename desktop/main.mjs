@@ -27,7 +27,7 @@ import {
   permissionNames,
 } from "./permissions.mjs";
 import { createLogin, loginCallback } from "./login.mjs";
-import { readInstance, redeemInstall, saveInstance, takeInstallHandoff } from "./install.mjs";
+import { readInstance, redeem, redeemInstall, saveInstance, takeInstallHandoff } from "./install.mjs";
 import { startUpdates } from "./updates.mjs";
 import {
   configureMeetings,
@@ -198,16 +198,11 @@ async function finishBrowserSignIn(url) {
   const attempt = pendingLogin;
   attempt.redeeming = true;
   try {
-    const response = await instanceSession(attempt.instance).fetch(
-      new URL("/auth/desktop/redeem", attempt.instance).href,
-      {
-        method: "POST",
-        redirect: "error",
-        credentials: "include",
-        headers: { "content-type": "application/x-www-form-urlencoded", origin: new URL(attempt.instance).origin },
-        body: new URLSearchParams({ code, verifier: attempt.verifier, state: attempt.state }).toString(),
-        signal: AbortSignal.any([attempt.controller.signal, AbortSignal.timeout(15_000)]),
-      },
+    const response = await redeem(
+      instanceSession(attempt.instance),
+      attempt.instance,
+      { code, verifier: attempt.verifier, state: attempt.state },
+      attempt.controller.signal,
     );
     if (pendingLogin !== attempt) return;
     if (!response.ok) throw new Error("Sign-in could not be completed. Please connect again to get a fresh link.");

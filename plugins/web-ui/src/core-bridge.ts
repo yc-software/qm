@@ -138,7 +138,7 @@ export interface DeliveredFile {
 }
 
 export interface CoreSession {
-  mainChatPreview?: string;
+  replyPreview?: string;
   id: string;
   type: "dm" | "channel" | "group";
   scopeId: string;
@@ -492,6 +492,10 @@ export async function suggestNextPrompt(id: string): Promise<{ suggestion: strin
   });
 }
 
+export async function clearMainChat(id: string): Promise<void> {
+  await api(`/api/sessions/${encodeURIComponent(id)}/clear`, { method: "POST" });
+}
+
 export async function detachSession(id: string): Promise<{ detached: true }> {
   return api<{ detached: true }>(`/api/sessions/${encodeURIComponent(id)}/detach`, { method: "POST" });
 }
@@ -565,7 +569,7 @@ export function approvalDecidableDuringRun(approval: PendingApproval): boolean {
   return approval.executesOnApprove === true && approval.blocksInput === false;
 }
 
-export interface ApprovalDecision {
+export interface ApprovalAnswer {
   requestId: string;
   approved: boolean;
   scope?: "once" | "session" | "always";
@@ -865,7 +869,7 @@ const CHAT_PREF_DEFAULTS: Record<ChatPrefKey, boolean> = {
 const CHAT_PREF_CACHE_PREFIX = "chat-pref:";
 
 const chatPrefValues = new Map<ChatPrefKey, boolean>();
-const chatPrefTouched = new Set<ChatPrefKey>();
+const chatPrefChosenAt = new Map<ChatPrefKey, number>();
 const chatPrefListeners = new Set<() => void>();
 
 function cachedChatPref(key: ChatPrefKey): boolean {
@@ -901,9 +905,10 @@ function applyChatPref(key: ChatPrefKey, value: boolean): void {
 }
 
 function writeChatPref(key: ChatPrefKey, value: boolean): void {
-  chatPrefTouched.add(key);
+  const at = Date.now();
+  chatPrefChosenAt.set(key, at);
   applyChatPref(key, value);
-  void putUiState(key, value, Date.now()).catch((error: unknown) => reportHandledError("web:save_chat_pref", error));
+  void putUiState(key, value, at).catch((error: unknown) => reportHandledError("web:save_chat_pref", error));
 }
 
 export function pinLatestPrompt(): boolean {
@@ -922,6 +927,10 @@ export function setAlwaysSteer(value: boolean): void {
   writeChatPref(ALWAYS_STEER_KEY, value);
 }
 
+export function reloadChatPref(key: string | undefined): void {
+  if (key && Object.hasOwn(CHAT_PREF_DEFAULTS, key)) void loadChatPrefs();
+}
+
 export function onChatPrefsChange(listener: () => void): () => void {
   chatPrefListeners.add(listener);
   return () => chatPrefListeners.delete(listener);
@@ -932,7 +941,7 @@ export async function loadChatPrefs(): Promise<void> {
     (Object.keys(CHAT_PREF_DEFAULTS) as ChatPrefKey[]).map(async (key) => {
       try {
         const rec = await fetchUiState(key);
-        if (chatPrefTouched.has(key)) return;
+        if (rec.updatedAt < (chatPrefChosenAt.get(key) ?? 0)) return;
         applyChatPref(key, typeof rec.value === "boolean" ? rec.value : CHAT_PREF_DEFAULTS[key]);
       } catch (error) {
         reportHandledError("web:load_chat_pref", error);
@@ -1146,7 +1155,7 @@ export interface LocatedRun {
 export type ApprovalSubmission =
   { status: "gone" } | { status: "settled" } | { status: "queued" } | { status: "resumed"; runId: string };
 
-export async function resolveApproval(decision: ApprovalDecision): Promise<ApprovalSubmission> {
+export async function resolveApproval(decision: ApprovalAnswer): Promise<ApprovalSubmission> {
   if (decision.requestId.startsWith("keychain:")) {
     if (resolvedCredentialApprovals.has(decision.requestId)) return { status: "settled" };
     const id = decision.requestId.slice("keychain:".length);
@@ -1180,7 +1189,7 @@ export async function resolveApproval(decision: ApprovalDecision): Promise<Appro
 
 export async function runApprovalTurn(
   agent: Agent,
-  decision: ApprovalDecision,
+  decision: ApprovalAnswer,
   onWork: WorkObserver | undefined,
   slot?: RunSlot,
 ): Promise<void> {
@@ -1202,7 +1211,7 @@ const APPROVAL_NOT_APPLIED_MESSAGE =
 async function driveApproval(
   stream: AssistantMessageEventStream,
   model: Model<Api>,
-  decision: ApprovalDecision,
+  decision: ApprovalAnswer,
   onWork?: WorkObserver,
   slot?: RunSlot,
 ): Promise<void> {
@@ -1979,7 +1988,7 @@ function deliveredFilesFromAttachments(attachments: UserAttachment[] | undefined
     }));
 }
 
-function sleep(ms: number): Promise<void> {
+export function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
@@ -2084,7 +2093,7 @@ export type HistorySystemNote = MessageRevisionNote | GoalCancelledNote | Transc
 export interface HistoryApprovalDecision {
   role: "approval-decision";
   entrySeq?: number;
-  requestId?: string;
+  requestId: string;
   approved: boolean;
   command: string;
   scope?: string;
@@ -2122,24 +2131,21 @@ function approvalDecisionMessage(item: Item): HistoryApprovalDecision | null {
 export function messagesWithStreaming(messages: AgentMessage[], streaming?: AgentMessage | null): AgentMessage[] {
   const source = streaming ? [...messages, streaming] : messages;
   const out: AgentMessage[] = [];
-  const recorded = source.filter(
-    (message) => (message as { role: string }).role === "approval-decision",
-  ) as unknown as HistoryApprovalDecision[];
+  const recorded = new Set<string>();
+  const decidedAt = new Map<string, number>();
+  const record = (decision: HistoryApprovalDecision): void => {
+    recorded.add(`${decision.requestId}\n${decision.timestamp}`);
+    decidedAt.set(decision.requestId, Math.max(decidedAt.get(decision.requestId) ?? -Infinity, decision.timestamp));
+  };
+  for (const message of source)
+    if ((message as { role: string }).role === "approval-decision")
+      record(message as unknown as HistoryApprovalDecision);
   for (const message of source) {
     for (const item of activityItems((message as AssistantWork).work?.activity ?? [])) {
       const decision = approvalDecisionMessage(item);
-      if (!decision) continue;
-      const exists = recorded.some((existing) =>
-        decision.requestId
-          ? existing.requestId === decision.requestId && existing.timestamp === decision.timestamp
-          : existing.timestamp === decision.timestamp &&
-            existing.command === decision.command &&
-            existing.approved === decision.approved,
-      );
-      if (!exists) {
-        out.push(decision as unknown as AgentMessage);
-        recorded.push(decision);
-      }
+      if (!decision || recorded.has(`${decision.requestId}\n${decision.timestamp}`)) continue;
+      out.push(decision as unknown as AgentMessage);
+      record(decision);
     }
     out.push(message);
   }
@@ -2149,8 +2155,7 @@ export function messagesWithStreaming(messages: AgentMessage[], streaming?: Agen
     if (!work?.pendingApprovals?.length) return message;
     const requestedAt = work.activity.length ? Math.max(...work.activity.map(activityCreatedAt)) : assistant.timestamp;
     const pendingApprovals = work.pendingApprovals.filter(
-      (approval) =>
-        !recorded.some((decision) => decision.requestId === approval.requestId && decision.timestamp >= requestedAt),
+      (approval) => !((decidedAt.get(approval.requestId) ?? -Infinity) >= requestedAt),
     );
     if (pendingApprovals.length === work.pendingApprovals.length) return message;
     return { ...assistant, work: { ...work, pendingApprovals } };

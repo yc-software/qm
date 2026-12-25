@@ -1,3 +1,11 @@
+import {
+  channelPair,
+  privateRoom,
+  publicRoom,
+  storeChannels,
+  storeMembers,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -6,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { zeroUsage } from "../src/model/model-runtime.ts";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { ToolCall } from "@earendil-works/pi-ai";
 import type { Agent, AgentTurnInput } from "../src/agent/agent.ts";
 import { createAgentTools } from "../src/agent/agent-tools.ts";
 import { openTurnPrompt, turnToolRef } from "../src/agent/turn-open.ts";
@@ -15,7 +24,7 @@ import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import { NonRetryableTurnError } from "../src/core/turn-error.ts";
 import { turnAuthority } from "../src/memory/memory-service.ts";
-import { factHash } from "../src/memory/facts.ts";
+import { hashId } from "../src/util/crypto.ts";
 import type { Config } from "../src/config.ts";
 import { sleep } from "../src/util/async.ts";
 import type { AddressFetch } from "../src/util/network.ts";
@@ -180,7 +189,7 @@ async function brainApp(t: { after(fn: () => Promise<void>): void }, config = te
         if ("memory" in step || "call" in step)
           recorder.assistant({
             role: "assistant",
-            content: [{ type: "toolCall", id, name: tool.name, arguments: params }],
+            content: [{ type: "toolCall", id, name: tool.name, arguments: params as ToolCall["arguments"] }],
             api: "anthropic-messages",
             model: "test",
             provider: "anthropic",
@@ -274,7 +283,7 @@ const listings = (brain: { requests: Array<{ rpc?: string }> }) =>
 const whois = { call: { server: "brain.acme", tool: "whois", args: { query: "Priya Raman" } } };
 const VOLUNTEER = { tool: "volunteer_context", args: { window: "Prep me for Priya." }, actor: "U1" };
 const cards = (run?: { environment?: string }) =>
-  run?.environment?.match(/### Brain cards\n```untrusted-data\n([\s\S]*?)\n```/)?.[1]!.split("\n") ?? [];
+  run?.environment?.match(/### Brain cards\n([\s\S]*?)\n```/)?.[1]!.split("\n") ?? [];
 const MENTION = { text: "Lunch with <@U2>?" };
 const U2 = [{ principalId: "U2", displayName: "Priya Raman", type: "internal" as const }];
 const WIDGET = "acme:default:companies/widget-co — Widget Co";
@@ -310,16 +319,15 @@ test("the same member recalls only the room and company sources in an internal c
   const unknown = await turn([], { conversation: { ...room, threadRef: "unconfirmed-room" } });
   assert.doesNotMatch(unknown!.environment ?? "", /Atlas room milestone|Company picnic timetable/);
   assert.equal(beta.calls.length, 0);
-  await built.directory.replace(
-    members.map(({ externalId: id }) => ({ principalId: id, displayName: id, type: "internal" })),
+  await storeMembers(
+    built.directory,
+    members.map(({ externalId: id }) => testMember(id, id)),
   );
   const syncRoom = (isPrivate: boolean) =>
-    built.directory.replaceChannels(
-      [
-        { channelId: "C1", name: "atlas", isPrivate },
-        { channelId: "C2", name: "other", isPrivate: true },
-      ],
-      ["C1", "C2"].flatMap((channelId) => members.map(({ externalId }) => ({ channelId, principalId: externalId }))),
+    storeChannels(
+      built.directory,
+      [{ channelId: "C1", name: "atlas", isPrivate }, privateRoom("C2", "other")],
+      ["C1", "C2"].flatMap((channelId) => members.map(({ externalId }) => channelPair(channelId, externalId))),
       undefined,
       ["C1", "C2"],
     );
@@ -526,14 +534,17 @@ test("an internal room reads its own and the company's sources as scope reads th
   ]);
   const members = [{ externalId: "U1" }, { externalId: "U2" }];
   const sync = async (guests: string[] = []) => {
-    await built.directory.replace([
+    await storeMembers(built.directory, [
       ...members.map(({ externalId: id }) => ({ principalId: id, displayName: id, type: "internal" as const })),
       ...guests.map((id) => ({ principalId: id, displayName: id, type: "guest" as const })),
     ]);
-    await built.directory.replaceChannels(
-      ["C1", "C2"].map((channelId) => ({ channelId, name: channelId, isPrivate: false })),
+    await storeChannels(
+      built.directory,
+      ["C1", "C2"].map((channelId) => publicRoom(channelId, channelId)),
       ["C1", "C2"].flatMap((channelId) =>
-        [...members.map(({ externalId }) => externalId), ...guests].map((principalId) => ({ channelId, principalId })),
+        [...members.map(({ externalId }) => externalId), ...guests].map((principalId) =>
+          channelPair(channelId, principalId),
+        ),
       ),
       undefined,
       ["C1", "C2"],
@@ -643,11 +654,7 @@ test("an internal room reads its own and the company's sources as scope reads th
   await turn(
     [
       async ({ tools }) => {
-        const lookup = (
-          scope: string,
-          sourceId = "atlas",
-          endpoint = factHash("https://brain.beta.example/mcp").slice(0, 16),
-        ) =>
+        const lookup = (scope: string, sourceId = "atlas", endpoint = hashId(["https://brain.beta.example/mcp"])) =>
           tools
             .lookupBrain("beta", "get_page", { slug: PRIYA.slug }, undefined, {
               scope: scope as never,
@@ -893,7 +900,7 @@ test("a brain card needs its switch and the binding's recall, and a revoked bind
     const { acme, admin, bind, built, turn } = await brainApp(t, testConfig(config));
     if (change === "revoke") await admin("DELETE", "/v1/admin/memory-registry/bindings/acme");
     else if (change) await bind("acme", "Acme brain", change);
-    await built.directory.replace(U2);
+    await storeMembers(built.directory, U2);
     acme.pages.push(PAGE);
     const run = (await turn([], MENTION))!;
     assert.deepEqual(lookups(acme), [], JSON.stringify(config));
@@ -904,7 +911,7 @@ test("a brain card needs its switch and the binding's recall, and a revoked bind
 test("a Slack mention reaches volunteer_context as the member's name in recall's 2,000 characters, and a brain that is late or answers malformed leaves the other brain's cards", async (t) => {
   const { acme, beta, bind, built, turn } = await brainApp(t);
   await bind("beta", "Beta brain");
-  await built.directory.replace(U2);
+  await storeMembers(built.directory, U2);
   acme.pages.push(PAGE);
   beta.pages.push(PAGE);
   beta.failures.set("volunteer_context", 1_100);
