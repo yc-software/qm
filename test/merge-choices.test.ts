@@ -228,7 +228,17 @@ test("an exclusion must identify one whole distinct clause without absorbing an 
     assert.equal(typeof select(text, clause), "object", text);
     assert.equal(typeof select(text, "#8"), "string", text);
   }
-  for (const clause of ["or #8", "and #8", "after two days but keep #8 open", "#8 if approved", "#8 tomorrow"]) {
+  for (const clause of [
+    "or #8",
+    "and #8",
+    "after two days but keep #8 open",
+    "#8 if approved",
+    "#8 tomorrow",
+    "before Friday, but keep #8 open",
+    "unless legal objects, but hold #8",
+    "only with approval, but leave #8 out",
+    "and merge #8",
+  ]) {
     assert.equal(typeof select(`Merge #7 ${clause}`, clause), "string", clause);
   }
   assert.equal(typeof select("Merge #7 but keep #8 open", "#7 but keep #8 open"), "string");

@@ -139,6 +139,19 @@ function qualifiedAction(words: string[]) {
   );
 }
 
+function excludesOnly(text: string, clause: Span, target: Span) {
+  if (!contains(clause, target)) return false;
+  const before = reportLabel(text.slice(clause.start, target.start)).split(" ").filter(Boolean);
+  const after = reportLabel(text.slice(target.end, clause.end));
+  if (before[0] === "but" || before[0] === "and") before.shift();
+  if (before.at(-1) === "pr") before.pop();
+  if (!before.length) return after === "stays open";
+  if (before.length !== 1) return false;
+  const [verb] = before;
+  if (!after) return verb === "hold" || verb === "exclude" || verb === "skip";
+  return (verb === "keep" || verb === "leave") && (after === "open" || after === "out");
+}
+
 function bindsAction(prefix: string, group: boolean, exclusion: boolean, action?: string) {
   const parts = choiceWords(prefix)
     .filter((part) => part.isWordLike)
@@ -475,17 +488,7 @@ export function indexChoices(
           if (roles[position.ref] !== "excluded") continue;
           const quote = exclusions?.[position.ref];
           const clause = quote && span(quote, positions[i - 1]?.end, positions[i + 1]?.start);
-          if (!clause || !contains(clause, position)) return "unbound-exclusion";
-          const label = reportLabel(
-            text.slice(clause.start, position.start) + " " + text.slice(position.end, clause.end),
-          );
-          const qualifiers = label.split(" ");
-          if (
-            !label ||
-            label === "and" ||
-            qualifiers.some((w) => w === "or" || conditionWord(w) || elapsedRelation(w) || calendarDay(w))
-          )
-            return "unbound-exclusion";
+          if (!clause || !excludesOnly(text, clause, position)) return "unbound-exclusion";
           positions[i] = { ...clause, ref: position.ref };
         }
       }
