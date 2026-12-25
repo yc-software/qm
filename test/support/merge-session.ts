@@ -2,8 +2,7 @@ import { randomUUID } from "node:crypto";
 import { buildApp, signedConfig } from "./orchestrator-app.ts";
 import { scopeId } from "../../src/types.ts";
 
-export async function mergeSession() {
-  const built = buildApp(signedConfig());
+export async function mergeSession(built = buildApp(signedConfig())) {
   const threadRef = randomUUID();
   const scope = scopeId("personal", "U1");
   const { id: sessionId } = await built.sessions.getOrCreateByThread(threadRef, "dm", scope, undefined, "web");

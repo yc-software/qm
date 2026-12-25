@@ -88,14 +88,14 @@ export function annotations(input: Record<string, unknown>, selected: ReadonlySe
   };
   const operation = quote(parsed.operation),
     acceptance = quote(parsed.acceptance),
-    subject = parsed.subject && { kind: parsed.subject.kind, quote: quote(parsed.subject.quote)! },
     checks = parsed.checks,
     closing = quote(parsed.closing);
   if (checks && (!reply.includes(checks) || !hostChecks(checks)))
     throw new InvalidDecision("unverified check requirement");
-  let action = quote(parsed.action);
-  if (parsed.action && action && [...action].some(digits)) {
-    const { mentions, text, amounts, pins } = numericChoice(parsed.action);
+  const withoutReference = (raw: string | undefined) => {
+    const normalized = quote(raw);
+    if (!raw || !normalized || ![...normalized].some(digits)) return normalized;
+    const { mentions, text, amounts, pins } = numericChoice(raw);
     const [target, other] = mentions;
     if (
       !target ||
@@ -103,7 +103,7 @@ export function annotations(input: Record<string, unknown>, selected: ReadonlySe
       target.compound ||
       amounts.length ||
       pins.size ||
-      text.length !== parsed.action.length ||
+      text.length !== raw.length ||
       reportLabel(text.slice(target.end))
     )
       throw new InvalidDecision("invalid action target");
@@ -113,9 +113,14 @@ export function annotations(input: Record<string, unknown>, selected: ReadonlySe
     if (matches.length !== 1) throw new InvalidDecision("action target outside the selection");
     const prefix = labels(text.slice(0, target.start));
     if (prefix.at(-1) === "pr") prefix.pop();
-    action = prefix.join(" ");
-    if (!action) throw new InvalidDecision("missing cited action");
-  }
+    return prefix.join(" ");
+  };
+  const action = withoutReference(parsed.action);
+  if (parsed.action && !action) throw new InvalidDecision("missing cited action");
+  const descriptor = withoutReference(parsed.subject?.quote);
+  if (descriptor === "" && (parsed.subject?.kind !== "one" || selected.size !== 1))
+    throw new InvalidDecision("inconsistent subject");
+  const subject = parsed.subject && descriptor ? { kind: parsed.subject.kind, quote: descriptor } : undefined;
   if (operation && action?.split(" ").at(-1) !== operation) throw new InvalidDecision("invalid operation evidence");
   return {
     roles,

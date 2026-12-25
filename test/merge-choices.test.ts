@@ -414,6 +414,18 @@ test("an action may repeat its exact target but cannot omit conditions or substi
     assert.equal(typeof resolveChoice(text, seven, {}, seven), "string", text);
 });
 
+test("a redundant literal subject and action bind the same choice, not a new selector", () => {
+  const text = "Yes, merge #7.";
+  const proof = { action: "Yes, merge", operation: "merge" };
+  const request = new Set(seven);
+  const plain = annotations(proof, request, text);
+  const withSubject = (quote: string, reply = text) =>
+    annotations({ ...proof, action: reply, subject: { quote, kind: "one" } }, request, reply);
+  assert.deepEqual(withSubject("#7"), plain);
+  assert.throws(() => withSubject("#8", "Yes, merge #8."), InvalidDecision);
+  assert.throws(() => withSubject("#7 after lunch", "Yes, merge #7 after lunch."), InvalidDecision);
+});
+
 test("a quoted operation still needs an unambiguous target", () => {
   const instruction = { action: "Please integrate", operation: "integrate" };
   const text = "Please integrate 7";
