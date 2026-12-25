@@ -58,6 +58,18 @@ is named `job-<id>`, and home snapshots and provider checkpoints skip those scop
 job writes to its home outlives the computer. A provider that cannot retire computers (Porter today) refuses such
 jobs; the command must run in the foreground.
 
+A subagent opened with `isolation: "sandbox"` gets a computer of its own, whose ID is the
+subagent's session ID. Once neither has been used for `SUBAGENT_COMPUTER_IDLE_MS` (12 hours by
+default; `0` turns it off), a sweep every five minutes destroys the computer and deletes its
+record. Used means a turn that held the computer (any session's, including children that share
+it), or the subagent's own last activity. The sweep skips the computer while a run that holds it,
+or a run of the subagent, is pending or running, or a background job is live on it. It never
+touches persistent subagents, swarm computers, job computers, a scope's default, or a provider
+that cannot retire computers. It decides under the computer's exclusive lock, and a subagent turn
+holds its computer under the shared lock before it starts it, so the subagent's turn either keeps
+the computer or finds it gone. A subagent that runs again after that gets a new, empty computer
+under the same ID. A destroy that fails keeps the record retired, and the next sweep retries it.
+
 The `background` tool controls existing jobs with `poll`, `send_input`, `stop`, `list`,
 `watch`, and `unwatch`. A job that names a saved file login runs on a job computer, so it
 takes no `send_input`. When it saves that login's changes on exit, a bot's turn cannot stop

@@ -30,7 +30,11 @@ import { startedBy } from "./support/live-run.ts";
 import { sleep } from "../src/util/async.ts";
 import { randomUUID } from "node:crypto";
 import { withTenant } from "../src/tenants/context.ts";
-import { personalScope } from "../src/types.ts";
+import { personalScope, type Session } from "../src/types.ts";
+import { createChildComputerSweep } from "../src/sandbox/child-computers.ts";
+import { ensureChildSandbox } from "../src/sessions/child-isolation.ts";
+import type { Run } from "../src/runs/run-store.ts";
+import type { ProcessRecord } from "../src/processes/process-registry.ts";
 
 async function jobComputers(resources: SandboxResources): Promise<SandboxResource[]> {
   const found: SandboxResource[] = [];
@@ -1214,6 +1218,65 @@ test("a job computer whose destroy fails keeps its record for retry, and is refu
     cannotRetire.create("alice", "personal:alice", "local", "background job", undefined, true),
     /need a computer that local can retire/,
   );
+});
+
+test("a subagent's own computer is retired once it and its subagent are idle past the limit, and comes back empty", async () => {
+  const destroyed: string[] = [];
+  const { resources, router, records } = fixture((backend) => {
+    const destroy = backend.destroyScope!.bind(backend);
+    backend.destroyScope = async (id) => {
+      destroyed.push(id);
+      await destroy(id);
+    };
+  });
+  const later = Date.now() + 13 * 60 * 60_000;
+  const owner = (id: string, extra: Partial<Session["spawnMeta"]> = {}, lastActivityAt = 0) =>
+    ({
+      id,
+      threadRef: `thread-${id}`,
+      createdAt: 0,
+      lastActivityAt,
+      spawnMeta: { isolation: { mode: "sandbox", sandboxId: id }, ...extra },
+    }) as Session;
+  const sessions = [
+    owner("idle"),
+    owner("recent", {}, later - 60_000),
+    owner("held"),
+    owner("persistent", { persistent: true }),
+    owner("default"),
+    owner("busy"),
+    owner("leftover", {}, later),
+  ];
+  for (const { id } of [...sessions, { id: "plain" }])
+    await resources.create("alice", "personal:alice", "local", id, id);
+  await resources.setDefault("alice", "personal:alice", "default");
+  await records.update("leftover", (current) => ({ ...current, state: "retired", cleanupPending: true }));
+  const child = {
+    session: sessions[2]!,
+    actorId: "alice",
+    scopeId: "personal:alice",
+    backendScopeId: "personal:alice",
+    personUsed: true,
+  } as const;
+  await ensureChildSandbox(resources, { ...child, id: "held", runId: "run-held" });
+  await router.writeFile(await router.provision("personal:alice", { sandboxId: "idle" }), "work", "done");
+  const sweep = createChildComputerSweep({
+    idleMs: 12 * 60 * 60_000,
+    resources,
+    sessions: { getMany: async ({ ids }) => sessions.filter((s) => ids.includes(s.id)) },
+    runs: { get: async (id) => ({ id, status: "running" }) as Run, inFlightForThreads: async () => [] },
+    processes: { listLive: async () => [{ sandboxId: "busy" }] as ProcessRecord[] },
+    onError: (error) => assert.fail(String(error)),
+    now: () => later,
+  });
+  await sweep();
+  assert.deepEqual(destroyed.sort(), ["sandbox-idle", "sandbox-leftover"]);
+  for (const id of ["idle", "leftover"]) await assert.rejects(resources.get(id), /sandbox not found/);
+  for (const id of ["recent", "held", "persistent", "default", "busy", "plain"])
+    assert.equal((await resources.get(id)).state, "ready");
+  await ensureChildSandbox(resources, { ...child, session: sessions[0]!, id: "idle", runId: "run-again" });
+  assert.equal((await resources.get("idle")).state, "ready");
+  assert.equal(await router.readFile(await router.provision("personal:alice", { sandboxId: "idle" }), "work"), null);
 });
 
 const shellRun = (backend: Sandbox, stdoutOf?: (command: string) => string) => {
