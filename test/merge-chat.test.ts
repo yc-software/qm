@@ -86,6 +86,28 @@ test("a compact history fits even when metadata and repeated instructions would 
   await assert.rejects(chat.focus(0), /history budget/);
 });
 
+test("the byte budget charges a shared instruction prefix only once", async () => {
+  const { sessionId, userReply } = await mergeSession();
+  const item = await userReply("Wait for legal");
+  const prefix = "Check" + " document".repeat(21200) + " #";
+  const rows = Array.from({ length: 100 }, (_, i) => ({ ...item, seq: i + 1, text: prefix + (i + 1) }));
+  const reply = { ...item, seq: 102, text: "Land 7" };
+  rows.push({ ...item, seq: 101, text: "Wait for legal" });
+  const chat = await chatBefore(
+    { getItems: async (_, o) => rows.filter((r) => r.seq < o!.beforeSeq!).slice(-o!.limit!) },
+    { sessionId, reply },
+  );
+  assert.equal(chat.why, undefined);
+  const text = await chat.focus(chat.latestOpening, new Set(), undefined, {
+    verified: new Map(rows.map((r, i) => [i, r.seq])),
+  });
+  assert.ok(
+    text.includes(JSON.stringify({ prefix, suffixes: rows.slice(0, -1).map((r) => r.seq) })) &&
+      text.includes("Wait for legal"),
+  );
+  await assert.rejects(chat.focus(0), /history budget/);
+});
+
 test("an unselected report's file inventory does not spend the model request budget", async () => {
   const { sessionId, userReply } = await mergeSession();
   const first = await userReply("Do not merge");

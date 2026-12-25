@@ -182,17 +182,25 @@ export async function projectEvidence(
         last.repeats++;
         return;
       }
-      charge(text);
       const number = verified?.get(opening);
       const suffix = number && text.endsWith(`#${number}`) ? number : text.slice(text.lastIndexOf(" ") + 1);
       const prefix = text.slice(0, text.length - String(suffix).length);
       prior.push({ text, repeats: 1, prefix, suffix });
     };
     const flush = () => {
-      if (prior.length)
-        lines.push(
-          `Earlier instructions from this person (reports omitted; repeats counts consecutive copies; join prefixes to suffixes in order): ${JSON.stringify(compactEarlier(prior))}`,
-        );
+      if (!prior.length) return;
+      const earlier = compactEarlier(prior);
+      for (const entry of earlier) {
+        if (typeof entry === "string") charge(entry);
+        else if ("text" in entry) charge(entry.text);
+        else {
+          charge(entry.prefix);
+          for (const suffix of entry.suffixes) charge(String(suffix));
+        }
+      }
+      lines.push(
+        `Earlier instructions from this person (reports omitted; repeats counts consecutive copies; join prefixes to suffixes in order): ${JSON.stringify(earlier)}`,
+      );
       prior.length = 0;
     };
     if (reports) for (const { text } of restrictions) remember(text, -1);
