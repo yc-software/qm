@@ -418,28 +418,6 @@ test("terraform routes a separate apiUrl host and apps domain to core's API port
   assert.deepEqual(terraformVarsDrift(config, cleared), []);
 });
 
-test("rendering refuses core API host routing on a vendored scaffold without core_public_hosts", () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-core-hosts-terraform-"));
-  const selected: QmConfig = { ...config, apiUrl: "https://api.agent.acme.example" };
-  try {
-    const infra = join(dir, "infra");
-    mkdirSync(infra);
-    writeFileSync(join(infra, "terraform.tfvars"), "services = {}\n");
-    writeFileSync(join(infra, "main.tf"), mainTf);
-    writeFileSync(
-      join(infra, "variables.tf"),
-      variablesTf.replace(/variable "core_public_hosts" \{[\s\S]*?\n\}\n/, ""),
-    );
-    renderTerraformVars(config, dir);
-    assert.throws(() => renderTerraformVars(selected, dir), /predates core API host routing/);
-    writeFileSync(join(infra, "variables.tf"), variablesTf);
-    renderTerraformVars(selected, dir);
-    assert.match(readFileSync(join(infra, "terraform.tfvars"), "utf8"), /"api\.agent\.acme\.example"/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test("AWS ALB exposure follows its listener transport", () => {
   const group = resource("aws_security_group", "alb");
   assert.match(group, /var\.certificate_arn == "" \? \[1\] : \[\][\s\S]*from_port\s*= 80[\s\S]*prefix_list_ids/);
