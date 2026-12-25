@@ -2,6 +2,12 @@
 
 The conversation is the source of instructions. A GitHub read establishes identity and revision, not intent. One reader names the requested set without seeing the attempted PR. The independent policy reader must recover that same set and restrictions; it can narrow permission, not widen it. The submission claim checks the recorded conversation and deadlines again. Neither a cached decision nor a follow-up job is a substitute for that claim.
 
+## Verifying positions and times
+
+The server renders the ordinal of a verified slot, not a guessed PR number. `Intl.PluralRules` supplies a category, not the words needed for a match such as “twenty-first”. `number-to-words` supplies both ordinal and cardinal spellings with no runtime dependencies. Only bounded integers derived from the displayed report are spelled out. At 53 KB unpacked it also avoids loading a multi-locale conversion library. `chrono-node` supplies English date and duration parsing. Only complete supported intervals are used, with local calendar boundaries supplied by the existing scheduler. Neither library decides whether to merge.
+
+The npm registry publication times checked on 2026-12-25 were 2026-10-11T12:17:49Z for `number-to-words@1.2.5`, 2026-10-12T01:22:35Z for `chrono-node@2.10.3` and 2023-11-07T12:10:41Z for the development declarations `@types/number-to-words@1.2.3`. The exact versions and registry integrity values are pinned in the lockfile. Both runtime packages have no transitive dependencies. The repository's seven-day cooldown is unchanged.
+
 ## How much history fits
 
 `src/auto-pilot/merge-evidence.ts` accounts for the retained index separately from the model input. A report can be too long to send without making the PRs it mentions disappear. Old report bodies are replaced by their sequence, ordered references, digest and byte size. On demand the reader reloads the selected bodies and checks their digests. Earlier instructions can restrict a request even when the accompanying reports are omitted. Compaction is lossless and order preserving. If evidence cannot be verified within budget, the merge stays on hold.

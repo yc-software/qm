@@ -14,13 +14,16 @@ import { MergeDecisionError } from "./merge-intent.ts";
 
 const tooLong = { why: "the selected evidence exceeds the policy model's history budget" } as const;
 export function historyIndexBudget(workers: number = CONFIG_DEFAULTS.workers) {
-  if (!Number.isSafeInteger(workers) || workers < 0) throw new MergeDecisionError("invalid history concurrency");
+  if (!Number.isSafeInteger(workers) || workers < 0)
+    throw new MergeDecisionError("invalid history concurrency for the per-worker heap share (docs/merge-evidence.md)");
   const reserveForOtherCoreWork = Math.max(0, CONFIG_DEFAULTS.workers - workers);
   return Math.floor(getHeapStatistics().heap_size_limit / (workers + reserveForOtherCoreWork));
 }
 const node24RetainedBytesPerLinkedReport = { at10k: 734, at50k: 721 };
 const projectedMessageBytes = Math.ceil(Math.max(...Object.values(node24RetainedBytesPerLinkedReport)) / 1024) * 1024;
-const indexFull = { why: "the conversation index exceeds the history memory budget" } as const;
+const indexFull = {
+  why: "the conversation index exceeds the history memory budget; a lower worker count must still reserve heap for other core work (docs/merge-evidence.md)",
+} as const;
 type Messages = ReturnType<typeof visibleMessages>;
 type Report = { digest: string; bytes: number };
 interface HistoryIndex {

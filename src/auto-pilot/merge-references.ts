@@ -113,7 +113,8 @@ export function matchesDisplay(subject: string, selected: ReadonlySet<string>, p
     const reference = parts.splice(split).slice(1);
     if (reference[0] === "the") reference.shift();
     const name = reference.join(" ");
-    order = name === "last" ? shown.at(-1) : shown.find((_, i) => ordinal(i + 1).includes(name));
+    if (name === "latest" || name === "last") order = shown.at(-1);
+    else if (name !== "earliest") order = shown.find((_, i) => ordinal(i + 1).includes(name));
   } else if (shown.length !== 1) return false;
   if (!order?.length) return false;
   if (["one", "pr", "prs"].includes(parts.at(-1) ?? "")) parts.pop();

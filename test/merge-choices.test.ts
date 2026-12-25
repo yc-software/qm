@@ -262,10 +262,17 @@ test("an unnumbered order cannot change quantity and alternatives are not a list
 test("an exclusion must identify one whole distinct clause without absorbing an order or time limit", () => {
   const reports = new Map([[1, both]]);
   const roles = { "o/r#7": "selected", "o/r#8": "excluded" };
-  const select = (text: string, clause: string) =>
+  const select = (
+    text: string,
+    clause: string,
+    effect = clause
+      .split(" ")
+      .filter((s) => s !== "#8")
+      .at(-1) ?? "#8",
+  ) =>
     indexChoices(text, reports, 1).resolve(new Set(seven), {
       roles,
-      exclusions: { "o/r#8": clause },
+      exclusions: { "o/r#8": { clause, effect } },
       group: false,
       timings: {},
       immediate: {},
@@ -275,14 +282,19 @@ test("an exclusion must identify one whole distinct clause without absorbing an 
     "but keep #8 open",
     "#8 stays open",
     "leave #8 out",
+    "leave #8 alone",
+    "keep #8 untouched",
     "but hold #8",
     "leave #8 unmerged",
     "put #8 aside",
     "do not integrate #8",
   ]) {
     const text = `Merge #7, ${clause}`;
-    assert.equal(typeof select(text, clause), "object", text);
+    const effect = clause.startsWith("do not") ? "do not integrate" : undefined;
+    assert.equal(typeof select(text, clause, effect), "object", text);
     assert.equal(typeof select(text, "#8"), "string", text);
+    assert.equal(typeof select(text, clause, "#8"), "string", text);
+    assert.equal(typeof select(text, clause, "Merge"), "string", text);
   }
   for (const clause of [
     "or #8",
@@ -323,6 +335,10 @@ test("only the cited slot of a long report can be selected", () => {
   ] as const) {
     const choice = indexChoices(`Merge the ${phrase} one`, reports, 0);
     const ref = refs[n - 1]!;
+    const latest = indexChoices(`Merge the ${phrase} one in the latest report`, reports, 0);
+    const slots = [refs.slice().reverse(), refs];
+    assert.equal(typeof latest.resolve(new Set([ref]), evidence, slots), "object", phrase);
+    assert.equal(typeof latest.resolve(new Set([slots[0]![n - 1]!]), evidence, slots), "string", phrase);
     assert.equal(typeof choice.resolve(new Set([ref]), evidence, [refs]), "object", phrase);
     assert.equal(typeof choice.resolve(new Set([refs[0]!]), evidence, [refs]), "string", phrase);
     assert.equal(typeof choice.resolve(new Set([ref]), evidence, [refs.slice(0, n - 1)]), "string", phrase);
