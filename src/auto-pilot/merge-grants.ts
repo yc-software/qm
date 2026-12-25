@@ -1,6 +1,6 @@
-import { calendarDay, durationBound, InvalidDecision, pullIdentity, type Restrictions } from "./merge-choices.ts";
+import { InvalidDecision, pullIdentity, type Restrictions } from "./merge-choices.ts";
+import { permissionWindow } from "./merge-time.ts";
 import { z } from "zod";
-import { advanceNextFireAt } from "../cron/schedule.ts";
 import { hashId } from "../util/crypto.ts";
 
 export const refusalReasons = new Map([
@@ -11,7 +11,7 @@ export const refusalReasons = new Map([
   ["disclosure", "the necessary disclosure or its acceptance is missing"],
   ["revision", "the request does not clearly cover this revision"],
 ]);
-const grantsByPull = z.record(
+export const grantsByPull = z.record(
   pullIdentity,
   z.strictObject({
     from: z.iso.datetime().nullable(),
@@ -37,34 +37,27 @@ export interface GrantEvidence {
   restrictions: Restrictions;
 }
 
-function anchoredWindow(
-  timing: string,
+function grantLimit(
+  head: string | undefined,
+  pin: string | null,
+  timing: string | null,
   at: number,
   timezone: string | undefined,
-  start: number | null,
-  end: number | null,
+  supplied?: { from: number | null; until: number | null },
 ) {
-  if (!Number.isSafeInteger(at) || (start !== null && start < at)) return false;
-  if (end !== null && end <= (start ?? at)) return false;
-  const phrase = timing.trim().toLowerCase();
-  const duration = durationBound(phrase);
-  if (duration) {
-    const bound = at + duration.ms;
-    return duration.relation === "within" ? end !== null && end <= bound : start !== null && start >= bound;
-  }
-  if (!timezone) return false;
-  if (calendarDay(phrase)) {
-    const day = { cron: "0 0 * * *", timezone };
-    const midnight = advanceNextFireAt(day, at);
-    if (!midnight || end === null) return false;
-    if (phrase === "today") return end <= midnight;
-    const following = advanceNextFireAt(day, midnight);
-    return start !== null && start >= midnight && following !== undefined && end <= following;
-  }
-  if (!phrase.startsWith("at ") || start === null || start % 60000 !== 0) return false;
-  const format = new Intl.DateTimeFormat("en-US", { timeZone: timezone, hour: "numeric", minute: "2-digit" });
-  const rendered = format.format(start).toLowerCase().replace(":00", "").replace(" ", "");
-  return phrase.slice(3).replace(" ", "") === rendered;
+  if (pin !== null && !head?.startsWith(pin.toLowerCase())) return "revision";
+  if (!timing) return null;
+  const window = permissionWindow(timing, at, timezone);
+  if (!window) return "timing";
+  const { from, until } = supplied ?? window;
+  if (
+    (window.exact && from !== window.from) ||
+    (from ?? at) < window.from ||
+    (until !== null && until <= (from ?? at)) ||
+    (window.until !== null && (until === null || until > window.until))
+  )
+    return "timing";
+  return from !== null && from > Date.now() ? "condition" : until;
 }
 
 export function validateGrants(
@@ -98,18 +91,14 @@ export function validateGrants(
       grants[ref] = "timing";
       continue;
     }
-    if (
-      (required.pin && (pin === null || hashId([pin.toLowerCase()], 64) !== required.pin)) ||
-      (pin !== null && !reviewed[ref]?.head.startsWith(pin.toLowerCase()))
-    ) {
+    if (required.pin && (pin === null || hashId([pin.toLowerCase()], 64) !== required.pin)) {
       grants[ref] = "revision";
       continue;
     }
-    const start = instant(from),
-      end = instant(until);
-    if (typeof timing === "string" && !anchoredWindow(timing, instructedAt, timezone, start, end))
-      grants[ref] = "timing";
-    else grants[ref] = start !== null && start > Date.now() ? "condition" : end;
+    grants[ref] = grantLimit(reviewed[ref]?.head, pin, timing ?? null, instructedAt, timezone, {
+      from: instant(from),
+      until: instant(until),
+    });
   }
   return { consent: true, source, grants } as const;
 }

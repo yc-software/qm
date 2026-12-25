@@ -181,6 +181,39 @@ test("cold history reads report text and files without unrelated message metadat
   for (const b of batches) for (const row of await b.result!) assert.ok(!Object.hasOwn(row.body, "note"));
 });
 
+test("a cold reader reuses old delivered reports and verifies only selected bodies", async (t) => {
+  const { sessions, sessionId, userReply } = await mergeSession();
+  const writer = { sessionId, turnId: randomUUID() };
+  await userReply("Hold until release");
+  const text = "[first](https://github.com/o/r/pull/7) " + "x".repeat(65536);
+  const [post, , report] = await sessions.appendMany(writer, [
+    { kind: "ToolCall", callId: "a", body: { action: "post", text } },
+    { kind: "ToolResult", callId: "a", body: { ok: true, files: [{ artifactId: "notes" }] } },
+    { kind: "AgentMessage", text: "Not delivered", body: {} },
+    { kind: "AgentMessage", text, body: {} },
+    ...hiddenMessages(1),
+    ...Array.from({ length: 60 }, () => ({ kind: "UserMessage" as const, text: "Status?", body: { speakerId: "U1" } })),
+  ]);
+  const reply = await userReply("Land 7");
+  const cold = () => chatBefore({ ...sessions }, { sessionId, reply }, { tenant: testTenant });
+  const writes = t.mock.method(sessions, "indexReports");
+  const original = await cold();
+  assert.equal(original.why, undefined);
+  assert.equal(writes.mock.callCount(), 1);
+  assert.ok(!writes.mock.calls[0]!.arguments[2].some((r) => r.seq === report!.seq));
+  const reads = t.mock.method(sessions, "getItems");
+  const chat = await cold();
+  assert.equal(chat.why, undefined);
+  assert.equal(writes.mock.callCount(), 1);
+  assert.equal(chat.fingerprint, original.fingerprint);
+  assert.deepEqual(chat.links, original.links);
+  assert.deepEqual(chat.posts, original.posts);
+  assert.deepEqual(chat.posts.find((m) => m.sourceSeq === post!.seq)?.attachmentIds, ["notes"]);
+  for (const call of reads.mock.calls) assert.ok(!JSON.stringify(await call.result).includes(text));
+  assert.match(await chat.focus(chat.latestOpening, new Set()), /Hold until release/);
+  assert.equal((await chat.focus(0)).split(text).length, 3);
+});
+
 test("wide history pages size the next read from encoded bytes", async (t) => {
   const { sessions, sessionId, userReply } = await mergeSession();
   await userReply("Do not merge");
@@ -368,6 +401,33 @@ test("repeated historical questions fit without dropping or reordering restricti
   verified.delete(15);
   assert.deepEqual(restore(await chat.focus(62, new Set(), undefined, { verified })), messages.slice(0, -2));
   await assert.rejects(chat.focus(0), /history budget/);
+});
+
+test("numbered instructions retain every condition in order without repeating the wording", async () => {
+  const { sessions, sessionId, userReply } = await mergeSession();
+  const rows = Array.from({ length: 100 }, (_, i) => `Hold batch ${i + 1} for ${i * i + 20} days`);
+  const messages = [...rows.slice(0, 50), "Stop all merges", ...rows.slice(50)];
+  await sessions.appendMany(
+    { sessionId, turnId: randomUUID() },
+    messages.map((text) => ({ kind: "UserMessage", text, body: { speakerId: "U1" } })),
+  );
+  await userReply("Status?");
+  const chat = await chatBefore(sessions, { sessionId, reply: await userReply("Land 7") }, { budget: 500 });
+  assert.equal(chat.why, undefined);
+  const policy = await chat.focus(chat.latestOpening, new Set());
+  const entries = JSON.parse(policy.slice(policy.indexOf("["), policy.lastIndexOf("]") + 1));
+  assert.deepEqual(
+    entries.flatMap(
+      (entry: string | { words: [string, string, { first: number; last: number }, string, number[], string] }) => {
+        if (typeof entry === "string") return [entry];
+        const [action, noun, range, prep, values, unit] = entry.words;
+        return Array.from({ length: range.last - range.first + 1 }, (_, i) =>
+          [action, noun, range.first + i, prep, values[i], unit].join(" "),
+        );
+      },
+    ),
+    messages,
+  );
 });
 
 test("long histories retain the earliest hold across repeated and distinct reports", async (t) => {

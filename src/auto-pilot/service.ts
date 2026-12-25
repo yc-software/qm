@@ -27,9 +27,16 @@ export type AskReviewer = (
   signal?: AbortSignal,
 ) => Promise<{ answer: string; model: string } | undefined>;
 
+export type AskPolicy = (
+  system: string,
+  prompt: string,
+  schema: Record<string, unknown>,
+  signal?: AbortSignal,
+) => ReturnType<AskReviewer>;
+
 export interface MergeReviewers {
   review: AskReviewer;
-  policy: AskReviewer;
+  policy: AskPolicy;
   workers?: number;
   historyBudget(): Promise<number | undefined>;
 }

@@ -66,14 +66,16 @@ function rowToItem(r: Record<string, unknown>): Item {
 
 const receiptKeys = new Set(["kind", "turnId", "callId", "isError", "hidden", "body"]);
 const historyKeys = new Set([...receiptKeys, "author", "externalId", "variant", "text", "targetSeq"]);
-function itemFields(alias: "i" | "r", compact = false) {
+function itemFields(alias: "i" | "r", compact = false, indexed = false) {
   const fields = ITEM_COLUMNS.flatMap(([column, key]) => {
     if (compact && !historyKeys.has(key)) return [];
+    if (indexed && key === "text")
+      return `CASE WHEN i.kind = 'AgentMessage' THEN COALESCE(m.digest, i.text) ELSE i.text END AS text`;
     if (compact && key === "body")
       return `CASE i.kind
         WHEN 'AgentMessage' THEN jsonb_build_object('hidden', i.body->'hidden',
           'files', CASE WHEN i.variant = 'files_delivered' THEN i.body->'files' END)
-        WHEN 'ToolCall' THEN jsonb_build_object('hidden', i.body->'hidden', 'action', i.body->'action', 'text', i.body->'text')
+        WHEN 'ToolCall' THEN jsonb_build_object('hidden', i.body->'hidden', 'action', i.body->'action', 'text', ${indexed ? "COALESCE(to_jsonb(m.digest), i.body->'text')" : "i.body->'text'"})
         ELSE i.body - 'wire' - '${ROOM_SOURCES_FIELD}' END AS body`;
     if (alias === "r" && !receiptKeys.has(key)) return [];
     const field = `${alias}.${column}`;
@@ -98,6 +100,9 @@ const POST_RECEIPT = `, CASE WHEN i.kind = 'ToolCall' THEN (
     ORDER BY r.seq LIMIT 1
   ) receipt) END AS post_receipt`;
 const ITEM_FROM = "items i";
+const INDEXED_FIELDS = `${itemFields("i", true, true)}, m.digest, m.bytes, m.links`;
+const INDEXED_FROM = `${ITEM_FROM} LEFT JOIN LATERAL (SELECT digest, bytes, links FROM merge_report_index r
+  WHERE r.tenant_id = i.tenant_id AND r.session_id = i.session_id AND r.seq = i.seq LIMIT 1) m ON true`;
 const RETAINED_FROM = `coalesce((SELECT c.through_seq + 1 FROM items c
   WHERE c.tenant_id = ${TENANT} AND c.session_id = $1 AND c.kind = 'ContextCompaction'
     AND c.through_seq IS NOT NULL AND c.text IS NOT NULL ORDER BY c.seq DESC LIMIT 1), 0)`;
@@ -146,6 +151,7 @@ export function createSessionItems(deps: {
   | "setGoal"
   | "appendDelivery"
   | "getItems"
+  | "indexReports"
   | "turnRoomSources"
   | "userItemSeqs"
   | "getContextWindow"
@@ -168,11 +174,13 @@ export function createSessionItems(deps: {
     const params: unknown[] = [sessionId, opts?.sinceSeq ?? 0];
     const history =
       opts?.messagesOnly === "chat" || opts?.messagesOnly === "instructions" ? opts.historyPage : undefined;
+    const index = history?.compact && !opts?.seqs && opts?.messagesOnly === "chat" ? history.index : undefined;
+    const compactFields = index ? INDEXED_FIELDS : HISTORY_FIELDS;
     const fields =
       history?.compact && opts?.seqs && opts.messagesOnly === "chat"
         ? REPORT_FIELDS
-        : (history?.compact ? HISTORY_FIELDS : ITEM_FIELDS) + (opts?.messagesOnly === "chat" ? POST_RECEIPT : "");
-    let sql = `SELECT ${fields} FROM ${ITEM_FROM} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
+        : (history?.compact ? compactFields : ITEM_FIELDS) + (opts?.messagesOnly === "chat" ? POST_RECEIPT : "");
+    let sql = `SELECT ${fields} FROM ${index ? INDEXED_FROM : ITEM_FROM} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
     if (principalId !== undefined) {
       params.push(rosterIds(principalId));
       sql += ` AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = i.session_id AND p.principal_id = ANY($${params.length}::text[]))`;
@@ -236,12 +244,27 @@ export function createSessionItems(deps: {
           SELECT * FROM sized LIMIT COALESCE((SELECT position - 1 FROM overflow), ${rowLimit})
         ) page ORDER BY seq DESC`;
     }
-    const rows = await q(sql, params, opts?.signal ? { signal: opts.signal } : undefined);
+    const query = index ? db.forTenant(index.tenant).q : q;
+    const rows = await query(sql, params, {
+      ...(history && { jit: false }),
+      ...(opts?.signal && { signal: opts.signal }),
+    });
     const items = rows
       .map((entry) => {
         const row = history ? entry.history_item : entry;
         if (!isObj(row)) throw new Error("a conversation row exceeds the history memory budget");
         const item = rowToItem(row);
+        if (index && row.digest != null) {
+          const { digest, bytes, links } = row;
+          if (
+            typeof digest !== "string" ||
+            typeof bytes !== "number" ||
+            !Array.isArray(links) ||
+            !links.every((link) => typeof link === "string")
+          )
+            throw new Error("invalid report index");
+          index.reports.set(item.seq, { digest, bytes, links });
+        }
         return isObj(row.post_receipt) ? { ...item, postReceipt: rowToItem(row.post_receipt) } : item;
       })
       .reverse();
@@ -541,6 +564,15 @@ export function createSessionItems(deps: {
       ).map((row) => ({ sessionId: row.session_id as string, seq: Number(row.seq) }));
     },
 
+    async indexReports(tenant, sessionId, reports, signal) {
+      await db.forTenant(tenant).q(
+        `INSERT INTO merge_report_index(tenant_id, session_id, seq, digest, bytes, links)
+         SELECT $1, $2, seq, digest, bytes, links FROM jsonb_to_recordset($3::jsonb)
+           AS m(seq bigint, digest text, bytes integer, links text[]) ORDER BY seq ON CONFLICT DO NOTHING`,
+        [tenant.id, sessionId, jsonbStringify(reports)],
+        signal ? { signal } : undefined,
+      );
+    },
     getItems: (sessionId, opts) => readItems(sessionId, opts),
     async turnRoomSources(tenant, sessionId, turnId) {
       const id = normalizeTurnId(turnId);

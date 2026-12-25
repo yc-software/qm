@@ -1,4 +1,5 @@
-import { indexChoices, type Presentation, reportLabel } from "./merge-choices.ts";
+import { indexChoices } from "./merge-choices.ts";
+import { type Presentation, reportLabel } from "./merge-references.ts";
 import { reportSlots } from "./merge-evidence.ts";
 import { hashId } from "../util/crypto.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
@@ -68,7 +69,13 @@ export async function readExchange(
     ok: true,
     chat,
     evidence,
-    intent: mergeIntent(tenant, questions, (system, prompt) => ask.policy(system, prompt, signal), replied, evidence),
+    intent: mergeIntent(
+      tenant,
+      questions,
+      (system, prompt, schema) => ask.policy(system, prompt, schema, signal),
+      replied,
+      evidence,
+    ),
   } as const;
 }
 
@@ -255,7 +262,11 @@ async function visibleEvidence(
       const text = choices.qualified
         ? await chat.focus(0)
         : await chat.focus(latest, undefined, expanded ? comparison : referenced, { comparison: expanded });
-      return { text, order: choices.positional ? presentation(expanded, choices.description) : undefined };
+      let displayed = choices.qualified ? presentation(expanded) : undefined;
+      return {
+        text,
+        order: (label?: string) => (label ? presentation(expanded, label) : (displayed ??= presentation(expanded))),
+      };
     },
     complete: ![...comparison].some((opening) => opening < latest && !referenced.has(opening)),
     choices,

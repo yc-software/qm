@@ -7,7 +7,7 @@ import { isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from
 import { assistantText, backwardMessages, visibleMessages } from "../sessions/session-share.ts";
 import { PARENT_INTERRUPT, USER_STOP, USER_STOP_ALL } from "../sessions/session-syscalls.ts";
 import { messageRevision } from "../sessions/message-revisions.ts";
-import type { SessionStore } from "../sessions/session-store.ts";
+import type { ReportSummary, SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { withAbort } from "../util/async.ts";
 import { CONFIG_DEFAULTS } from "../config.ts";
@@ -81,7 +81,7 @@ const projections = new WeakMap<
 >();
 
 export async function chatBefore(
-  sessions: Pick<SessionStore, "getItems"> & Partial<Pick<SessionStore, "latestItemSeq">>,
+  sessions: Pick<SessionStore, "getItems"> & Partial<Pick<SessionStore, "latestItemSeq" | "indexReports">>,
   { sessionId, reply }: History,
   {
     budget,
@@ -99,6 +99,8 @@ export async function chatBefore(
   async function* pages(): AsyncGenerator<HistoryPage, void, void> {
     const otherSpeaker = (item: Item) => speaker && spoke(item) && !samePerson(typedBy(item), speaker);
     let pastSpeaker = false;
+    let pastOpening = false;
+    const reports = new Map<number, ReportSummary>();
     const project = backwardMessages(reply.seq);
     const revisions = new Map<string, { seq: number; text: string }[]>();
     let pendingBytes = 0;
@@ -117,6 +119,7 @@ export async function chatBefore(
             maxBytes: HISTORY_PAGE_BYTES,
             maxRowBytes: historyHeapBytes,
             compact: true,
+            ...(pastOpening && tenant && { index: { tenant, reports } }),
             onPage: (bytes, more) => {
               pageBytes = bytes;
               overflow = more;
@@ -182,7 +185,14 @@ export async function chatBefore(
       const estimatedRows = Math.ceil((HISTORY_PAGE_BYTES * page.length) / Math.max(1, pageBytes));
       limit = Math.min(HISTORY_PAGE_ROWS, Math.max(2, estimatedRows));
       const shown = project(page.slice(boundary + 1), done || pastSpeaker);
-      yield { earlier, shown, truncated: pastSpeaker };
+      const missing: (ReportSummary & { seq: number })[] = [];
+      yield { earlier, shown, truncated: pastSpeaker, reports, missing };
+      const save = sessions.indexReports;
+      if (pastOpening && tenant && save && missing.length) {
+        await readHistory(window, () => save(tenant, sessionId, missing, window.signal));
+        if (stopped(window)) return yield expired;
+      }
+      pastOpening ||= shown.some((m) => m.role === "user" && m.turnId);
       if (cut >= 0 && prefix) yield { prefix };
       if (done || first === undefined) break;
       beforeSeq = first;

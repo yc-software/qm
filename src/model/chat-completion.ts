@@ -44,7 +44,7 @@ export async function completeChatRequest(
   route: ModelRoute,
   body: Record<string, unknown>,
   signal: AbortSignal,
-  purpose: "browser" | "sandbox",
+  purpose: "browser" | "sandbox" | "judge",
 ) {
   const { model } = route;
   const tools = body.tools ?? [];

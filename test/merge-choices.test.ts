@@ -37,6 +37,10 @@ test("the instruction anchors elapsed durations and local days across year bound
   assert.equal(decision(null, until, "today"), "timing");
   assert.equal(decision(from, null, "at 8 pm"), "timing");
   assert.equal(decision(from, null, "after lunch"), "timing");
+  assert.equal(decision(from, until, "Tomorrow at 8 pm"), "timing");
+  assert.equal(decision(reply, until, "today at 5 pm"), "timing");
+  assert.equal(decision(null, "2027-01-01T01:59:59Z", "within two hours"), Date.parse("2027-01-01T01:59:59Z"));
+  assert.equal(decision(null, "2027-01-01T02:00:00Z", "within two hours"), "timing");
 });
 
 test("numeric repository components belong to one qualified PR identity", () => {
@@ -230,6 +234,7 @@ test("an exclusion must identify one whole distinct clause without absorbing an 
     "but hold #8",
     "leave #8 unmerged",
     "put #8 aside",
+    "do not integrate #8",
   ]) {
     const text = `Merge #7, ${clause}`;
     assert.equal(typeof select(text, clause), "object", text);
@@ -260,6 +265,24 @@ test("an exclusion must identify one whole distinct clause without absorbing an 
   ])
     assert.equal(typeof select(`Merge #7, ${clause}`, clause), "string", clause);
   assert.equal(typeof select("Merge #7 but keep #8 open", "#7 but keep #8 open"), "string");
+});
+
+test("only the cited slot of a long report can be selected", () => {
+  const refs = Array.from({ length: 32 }, (_, i) => `o/r#${200 - i}`);
+  const reports = new Map([[0, refs]]);
+  const evidence = { roles: {}, timings: {}, pins: {}, immediate: {}, group: false };
+  for (const [phrase, n] of [
+    ["fourth", 4],
+    ["ninth", 9],
+    ["twenty-first", 21],
+    ["32nd", 32],
+  ] as const) {
+    const choice = indexChoices(`Merge the ${phrase} one`, reports, 0);
+    const ref = refs[n - 1]!;
+    assert.equal(typeof choice.resolve(new Set([ref]), evidence, [refs]), "object", phrase);
+    assert.equal(typeof choice.resolve(new Set([refs[0]!]), evidence, [refs]), "string", phrase);
+    assert.equal(typeof choice.resolve(new Set([ref]), evidence, [refs.slice(0, n - 1)]), "string", phrase);
+  }
 });
 
 test("a timing quote cannot replace the only numbered choice", () => {

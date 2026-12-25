@@ -2,11 +2,12 @@ import { getHeapStatistics } from "node:v8";
 import { CONFIG_DEFAULTS } from "../config.ts";
 import { MAX_LLM_REQUEST_BYTES } from "../core/attachments.ts";
 import type { Item } from "../sessions/items.ts";
+import type { ReportSummary } from "../sessions/session-store.ts";
 import { deliveryOrder, type visibleMessages } from "../sessions/session-share.ts";
 import { countTokens, countTokensUntilOverBudget } from "../util/tokens.ts";
 import { HISTORY_BUDGET_DEFAULT_TOKENS } from "../model/pi-models.ts";
 import { marked, type Token } from "marked";
-import { isPullKey } from "./pull-watch.ts";
+import { pullLink } from "./merge-references.ts";
 import { unboundReportNumber } from "./merge-choices.ts";
 import { hashId } from "../util/crypto.ts";
 import { MergeDecisionError } from "./merge-intent.ts";
@@ -14,11 +15,11 @@ import { MergeDecisionError } from "./merge-intent.ts";
 const tooLong = { why: "the selected evidence exceeds the policy model's history budget" } as const;
 export function historyIndexBudget(workers: number = CONFIG_DEFAULTS.workers) {
   if (!Number.isSafeInteger(workers) || workers < 0) throw new MergeDecisionError("invalid history concurrency");
-  const slots = Math.max(CONFIG_DEFAULTS.workers, workers);
-  return Math.floor(getHeapStatistics().heap_size_limit / slots);
+  const reserveForOtherCoreWork = Math.max(0, CONFIG_DEFAULTS.workers - workers);
+  return Math.floor(getHeapStatistics().heap_size_limit / (workers + reserveForOtherCoreWork));
 }
-const measuredBytesPerLinkedReport = 734;
-const projectedMessageBytes = Math.ceil(measuredBytesPerLinkedReport / 1024) * 1024;
+const node24RetainedBytesPerLinkedReport = { at10k: 734, at50k: 721 };
+const projectedMessageBytes = Math.ceil(Math.max(...Object.values(node24RetainedBytesPerLinkedReport)) / 1024) * 1024;
 const indexFull = { why: "the conversation index exceeds the history memory budget" } as const;
 type Messages = ReturnType<typeof visibleMessages>;
 type Report = { digest: string; bytes: number };
@@ -29,11 +30,33 @@ interface HistoryIndex {
   archived: Map<number, Report>;
 }
 export type HistoryPage =
-  | { earlier: { seq: number; text: string }[]; shown: Messages; truncated: boolean }
+  | {
+      earlier: { seq: number; text: string }[];
+      shown: Messages;
+      truncated: boolean;
+      reports: Map<number, ReportSummary>;
+      missing: (ReportSummary & { seq: number })[];
+    }
   | { prefix: HistoryIndex }
   | { why: string };
 
 type Earlier = { text: string; repeats: number; prefix: string; suffix: string | number };
+
+function column(values: (string | number)[]) {
+  const first = values[0];
+  if (typeof first === "number" && values.every((value, i) => value === first + i)) {
+    const range = { first, last: first + values.length - 1 };
+    if (JSON.stringify(range).length < JSON.stringify({ suffixes: values }).length) return range;
+  }
+  return values;
+}
+
+function numberedWords(text: string) {
+  return text.split(" ").map((word) => {
+    const n = Number(word);
+    return Number.isSafeInteger(n) && String(n) === word ? n : word;
+  });
+}
 
 function compactEarlier(prior: Earlier[]) {
   const entries: (
@@ -41,6 +64,7 @@ function compactEarlier(prior: Earlier[]) {
     | { text: string; repeats: number }
     | { prefix: string; suffixes: (string | number)[] }
     | { prefix: string; first: number; last: number }
+    | { words: (string | ReturnType<typeof column>)[] }
   )[] = [];
   let overhead: number | undefined;
   let end = 0;
@@ -53,19 +77,33 @@ function compactEarlier(prior: Earlier[]) {
     end = i + 1;
     while (prefix && prior[end]?.prefix === prefix && prior[end]?.repeats === 1) end++;
     const copies = end - i - 1;
-    if (!copies) entries.push(text);
-    else if (typeof suffix === "number" || copies > (overhead ??= countTokens('{"prefix":"","suffixes":[]}'))) {
-      const suffixes = prior.slice(i, end).map((item) => item.suffix);
-      const range =
-        typeof suffix === "number" && suffixes.every((value, index) => value === suffix + index)
-          ? { first: suffix, last: suffix + copies }
-          : undefined;
-      entries.push(
-        range && JSON.stringify(range).length < JSON.stringify({ suffixes }).length
-          ? { prefix, ...range }
-          : { prefix, suffixes },
-      );
-    } else for (const item of prior.slice(i, end)) entries.push(item.text);
+    if (copies && (typeof suffix === "number" || copies > (overhead ??= countTokens('{"prefix":"","suffixes":[]}')))) {
+      const values = column(prior.slice(i, end).map((item) => item.suffix));
+      entries.push(Array.isArray(values) ? { prefix, suffixes: values } : { prefix, ...values });
+      continue;
+    }
+    if (!copies && end < prior.length && typeof suffix === "string") {
+      const first = numberedWords(text);
+      const rows = [first];
+      while (prior[end]?.repeats === 1) {
+        const row = numberedWords(prior[end]!.text);
+        if (
+          row.length !== first.length ||
+          first.some((word, j) => (typeof word === "number" ? typeof row[j] !== "number" : word !== row[j]))
+        )
+          break;
+        rows.push(row);
+        end++;
+      }
+      if (rows.length > 1) {
+        const words = first.map((word, j) => (typeof word === "string" ? word : column(rows.map((row) => row[j]!))));
+        if (JSON.stringify({ words }).length < rows.reduce((n, _, j) => n + prior[i + j]!.text.length, 0)) {
+          entries.push({ words });
+          continue;
+        }
+      }
+    }
+    for (const item of prior.slice(i, end)) entries.push(item.text);
   }
   return entries;
 }
@@ -133,10 +171,19 @@ export async function projectEvidence(
     for (let i = shown.length - 1; i >= 0; i--) {
       const message = shown[i]!;
       const { role, text, sourceSeq } = message;
-      if (role === "assistant") links.set(sourceSeq, linkedPulls(text));
-      if (!recent && role === "assistant" && text) {
-        archived.set(sourceSeq, { digest: hashId([text], 64), bytes: Buffer.byteLength(text) });
-        message.text = "";
+      if (role === "assistant") {
+        const hit = page.reports.get(sourceSeq);
+        if (hit && (recent || hit.digest !== text))
+          throw new MergeDecisionError("the archived report does not match its delivery");
+        const refs = hit?.links ?? linkedPulls(text);
+        links.set(sourceSeq, refs);
+        if (!recent && text) {
+          const report = hit ?? { digest: hashId([text], 64), bytes: Buffer.byteLength(text) };
+          archived.set(sourceSeq, report);
+          if (!hit && text.trim()) page.missing.push({ seq: sourceSeq, ...report, links: refs });
+          page.reports.delete(sourceSeq);
+          message.text = "";
+        }
       }
       if (!recent) continue;
       remaining -= countTokensUntilOverBudget(text, remaining);
@@ -210,17 +257,21 @@ export async function projectEvidence(
     const flush = () => {
       if (!prior.length) return;
       const earlier = compactEarlier(prior);
+      let columns = "";
       for (const entry of earlier) {
         if (typeof entry === "string") charge(entry);
         else if ("text" in entry) charge(entry.text);
-        else {
+        else if ("words" in entry) {
+          charge(JSON.stringify(entry));
+          columns = "; for words, join with spaces taking matching positions in each array or range";
+        } else {
           charge(entry.prefix);
           if ("suffixes" in entry) for (const suffix of entry.suffixes) charge(String(suffix));
           else charge(`${entry.first},${entry.last}`);
         }
       }
       lines.push(
-        `Earlier instructions from this person (reports omitted; repeat text as counted; append suffixes in order or each integer first through last): ${JSON.stringify(earlier)}`,
+        `Earlier instructions from this person (reports omitted; repeat text as counted; append suffixes in order or each integer first through last${columns}): ${JSON.stringify(earlier)}`,
       );
       prior.length = 0;
     };
@@ -261,20 +312,15 @@ export async function projectEvidence(
   };
 }
 
-function pullLink(token: Token) {
-  if (token.type !== "link" || !token.text.trim()) return;
-  const url = URL.parse(token.href);
-  if (url?.origin !== "https://github.com") return;
-  const [, owner, repo, resource, number, extra] = url.pathname.toLowerCase().split("/");
-  if (resource !== "pull" || !number || extra !== undefined) return;
-  const ref = `${owner}/${repo}#${number}`;
-  if (isPullKey(`github.com/${ref}`)) return ref;
+function linkedIdentity(token: Token) {
+  if (token.type === "link" && token.text.trim()) return pullLink(token.href)?.ref;
+  return;
 }
 
 function linkedPulls(text: string) {
   const links: string[] = [];
   marked.walkTokens(marked.lexer(text), (token) => {
-    const ref = pullLink(token);
+    const ref = linkedIdentity(token);
     if (ref) links.push(ref);
   });
   return links;
@@ -288,7 +334,7 @@ export function reportSlots(text: string, label?: (index: number | undefined, te
     const start = slots.length;
     const caption: string[] = [];
     marked.walkTokens(tokens, (token) => {
-      const ref = pullLink(token);
+      const ref = linkedIdentity(token);
       if (ref && token.type === "link") {
         uncertain ||= token.text !== token.href && unboundReportNumber(token.text, ref);
         if (token.text !== token.href) label?.(slots.length, token.text);

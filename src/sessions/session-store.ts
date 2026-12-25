@@ -66,8 +66,11 @@ export interface SessionPin extends NewSessionPin {
 
 export const isWebThread = (threadRef: string): boolean => threadRef.startsWith("web:");
 
+export type ReportSummary = { digest: string; bytes: number; links: string[] };
+
 export interface GetItemsOptions {
   historyPage?: {
+    index?: { tenant: Tenant; reports: Map<number, ReportSummary> };
     maxBytes: number;
     maxRowBytes: number;
     compact: boolean;
@@ -519,6 +522,12 @@ export interface SessionStore {
   appendMany(writer: SessionWriter, items: readonly NewItem[]): Promise<Item[]>;
   appendEdit(writer: SessionWriter, edit: NewItem<"Retraction">, replaces: number): Promise<Item | null>;
   appendCopies(writer: SessionWriter, items: readonly Item[]): Promise<Item[]>;
+  indexReports(
+    tenant: Tenant,
+    sessionId: string,
+    reports: (ReportSummary & { seq: number })[],
+    signal?: AbortSignal,
+  ): Promise<void>;
   getItems(sessionId: string, opts?: GetItemsOptions): Promise<TranscriptItem[]>;
   turnRoomSources(tenant: Tenant, sessionId: string, turnId: string): Promise<ScopeId[]>;
   appendDelivery(writer: SessionWriter, item: NewItem): Promise<boolean>;

@@ -1,6 +1,7 @@
 import { createMergeQuestionStore } from "./auto-pilot/merge-questions.ts";
 import type { ReviewRecord } from "./auto-pilot/review.ts";
 import { assertReviewFits, type AskReviewer } from "./auto-pilot/service.ts";
+import { completeChatRequest } from "./model/chat-completion.ts";
 import type { LoadSample } from "./sandbox/load-probe.ts";
 import type { PromptSnapshot } from "./core/orchestrator/prompt-snapshot.ts";
 import { onTenantLoad } from "./tenants/cache.ts";
@@ -3386,7 +3387,27 @@ export function buildApp(
     mergeQuestions: createMergeQuestionStore(pgArtifactMap.pool),
     autoPilotAsk: {
       review: autoPilot.ask,
-      policy: reviewer(() => modelRoutes.utility()),
+      async policy(system, prompt, schema, signal) {
+        const route = await modelRoutes.utility();
+        if (!route) return;
+        assertReviewFits(system, JSON.stringify([schema, prompt]), route.model.contextWindow);
+        const result = await completeChatRequest(
+          route,
+          {
+            messages: [
+              { role: "system", content: system },
+              { role: "user", content: prompt },
+            ],
+            response_format: { type: "json_schema", json_schema: { schema } },
+            parallel_tool_calls: false,
+          },
+          signal ?? new AbortController().signal,
+          "judge",
+        );
+        const [reply] = result.choices;
+        if (!reply || reply.message.tool_calls) throw new Error("expected one policy verdict");
+        return { answer: reply.message.content, model: result.model };
+      },
       workers: config.workers,
       async historyBudget() {
         const [route, settings] = await Promise.all([
