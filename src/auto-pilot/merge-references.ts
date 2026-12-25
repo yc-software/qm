@@ -5,7 +5,7 @@ import { isPullKey } from "./pull-watch.ts";
 
 export type Span = { start: number; end: number };
 export type Presentation = (string | undefined)[][];
-export type ReadPresentation = (description?: string) => Presentation | undefined;
+export type ReadPresentation = (description?: string, report?: "latest") => Presentation | undefined;
 
 export const words = new Intl.Segmenter("en", { granularity: "word" });
 export const digits = (s: string) => !!s && [...s].every((c) => "0123456789".includes(c));
@@ -98,12 +98,10 @@ export function numericChoice(reply: string) {
 
 const ordinal = (index: number) => [reportLabel(numbers.toWordsOrdinal(index)), numbers.toOrdinal(index)];
 export function matchesDisplay(subject: string, selected: ReadonlySet<string>, presentation: ReadPresentation) {
-  const shown = presentation();
-  if (!shown) return false;
   const parts = subject.split(" ");
   if (parts[0] === "the") parts.shift();
   const report = parts.at(-1) === "report";
-  let order = shown[0];
+  let order: Presentation[number] | undefined;
   if (report) {
     parts.pop();
     const split = parts.findLastIndex((s) => s === "from" || s === "in");
@@ -111,9 +109,14 @@ export function matchesDisplay(subject: string, selected: ReadonlySet<string>, p
     const reference = parts.splice(split).slice(1);
     if (reference[0] === "the") reference.shift();
     const name = reference.join(" ");
-    if (name === "this" || name === "latest" || name === "last") order = shown.at(-1);
-    else if (name !== "earliest") order = shown.find((_, i) => ordinal(i + 1).includes(name));
-  } else if (shown.length !== 1) return false;
+    if (name === "this" || name === "latest" || name === "last") order = presentation(undefined, "latest")?.at(-1);
+    else if (name === "earliest") order = presentation()?.[0];
+    else order = presentation()?.find((_, i) => ordinal(i + 1).includes(name));
+  } else {
+    const shown = presentation();
+    if (shown?.length !== 1) return false;
+    order = shown[0];
+  }
   if (!order?.length) return false;
   if (["one", "pr", "prs"].includes(parts.at(-1) ?? "")) parts.pop();
   const name = parts.join(" ");

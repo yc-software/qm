@@ -210,8 +210,10 @@ async function visibleEvidence(
   const choices = indexChoices(replied.request.text, ordered, latest, revision());
   const referenced = reportsFor(choices.named);
   const comparison = new Set(ordered.keys());
-  const presentation = (expanded: boolean, description?: string): Presentation => {
-    const focused = (opening: number) => opening >= latest || (expanded ? comparison : referenced).has(opening);
+  const presentation = (expanded: boolean, description?: string, report?: "latest"): Presentation => {
+    const last = report && [...comparison].at(-1);
+    const focused = (opening: number) =>
+      report ? opening === last : opening >= latest || (expanded ? comparison : referenced).has(opening);
     if (choices.qualified && chat.truncated)
       throw new MergeDecisionError("cannot verify presentation: incomplete delivery history");
     const ambiguous = new Set(rows.filter((row) => row.ambiguous).map((row) => openings.get(row.key)!));
@@ -221,7 +223,7 @@ async function visibleEvidence(
     const shown = new Map<number, (string | undefined)[]>();
     for (const post of chat.posts) {
       const { opening, sourceSeq, turnId } = post;
-      if (!choices.qualified && !focused(opening)) continue;
+      if ((report || !choices.qualified) && !focused(opening)) continue;
       if (ambiguous.has(opening)) {
         shown.set(opening, []);
         continue;
@@ -275,10 +277,11 @@ async function visibleEvidence(
       const text = choices.qualified
         ? await chat.focus(0)
         : await chat.focus(latest, undefined, expanded ? comparison : referenced, { comparison: expanded });
-      let displayed = choices.qualified ? presentation(expanded) : undefined;
+      let displayed = choices.qualified && !choices.named.size ? presentation(expanded) : undefined;
       return {
         text,
-        order: (label?: string) => (label ? presentation(expanded, label) : (displayed ??= presentation(expanded))),
+        order: (label?: string, report?: "latest") =>
+          label || report ? presentation(expanded, label, report) : (displayed ??= presentation(expanded)),
       };
     },
     complete: ![...comparison].some((opening) => opening < latest && !referenced.has(opening)),

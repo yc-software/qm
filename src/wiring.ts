@@ -3390,7 +3390,7 @@ export function buildApp(
       async policy(system, prompt, schema, signal) {
         const route = await modelRoutes.utility();
         if (!route) return;
-        assertReviewFits(system, JSON.stringify([schema, prompt]), route.model.contextWindow);
+        assertReviewFits(system, JSON.stringify([schema, prompt]), route.model.contextWindow, route.model.maxTokens);
         const result = await completeChatRequest(
           route,
           {
@@ -3411,7 +3411,7 @@ export function buildApp(
       workers: config.workers,
       async historyBudget() {
         const route = await modelRoutes.utility();
-        return reviewInputBudget(route?.model.contextWindow);
+        return route && reviewInputBudget(route.model.contextWindow, route.model.maxTokens);
       },
     },
     idempotency,
