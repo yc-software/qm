@@ -31,7 +31,7 @@ OAuth:
 - Google hosted-domain check: the `hd` parameter and the check of the id token's `hd` claim apply only when the account type is `company` and the client has a hosted domain (org record, or secret `GOOGLE_WORKSPACE_DOMAIN`) (`src/connectors/oauth.ts#googleExchange`).
 - Slack connects as the user: scopes go in `user_scope`, and the exchange keeps the user token, falling back to the bot token (`src/connectors/oauth.ts#slackExchange`). It stores no refresh token or expiry.
 - Token endpoints: unless the caller passes `fetchImpl`, exchange and refresh go through `publicFetch` with a 15-second timeout (`src/connectors/oauth.ts#realFetch`). Private-network rules for that fetch: `src/util/INDEX.md` (Can and can't).
-- OAuth state lasts ten minutes and is single use. A flow record is deleted by `finish` (`src/connectors/oauth-flow-store.ts#OAUTH_FLOW_TTL_MS`); a sealed blob is age-checked by `src/connectors/oauth.ts#openOAuthState`. For both, the callback claims the state nonce in the replay store (`src/api/routes/connectors.ts#replayDedupe.claim`).
+- OAuth state lasts ten minutes and is single use. A flow record is deleted by `finish` (`src/connectors/oauth-flow-store.ts#OAUTH_FLOW_TTL_MS`). The callback claims the state nonce in the replay store (`src/api/routes/connectors.ts#replayDedupe.claim`).
 - Consent links last 24 hours (`src/connectors/consent-link.ts#CONSENT_LINK_TTL_MS`).
 - Who may start and finish a flow, mint a consent link or use a redirect URI is decided in `src/api/routes/connectors.ts`; see `src/api/routes/INDEX.md`.
 
@@ -89,7 +89,7 @@ Background jobs (`src/connectors/background-exec-broker.ts#createBackgroundBroke
 - Provider lookup that includes public clients: `src/connectors/oauth.ts#oauthProvider`, `src/connectors/oauth.ts#oauthProviderEntries`. Host to provider label: `src/connectors/oauth.ts#connectorHostLabel`.
 - The callback URL for a provider: `src/connectors/oauth.ts#oauthCallbackUrl`. The session id in a return path ending `/s/<id>`: `src/connectors/connection-wake.ts#returnPathSession`.
 - Lookalikes. `exchangeCode` here is for connector tokens; sign-in uses `plugins/portal/src/oidc.ts#exchangeCode`. `oauthCallbackUrl` here builds `/v1/connectors/oauth/<provider>/callback`; `src/surfaces/slack-installation.ts#oauthCallbackUrl` is a local function for the Slack app install. Connections made through Composio are separate code (`src/api/routes/composio.ts#composioRoutes`).
-- Two carriers of OAuth state: the flow store (`src/connectors/oauth-flow-store.ts#createOAuthFlowStore`) and the sealed blob (`src/connectors/oauth.ts#sealOAuthState`). `buildApp` always wires the flow store, so a built app never seals at start (`src/api/routes/connectors.ts#beginOAuthFlow`); the callback also accepts a sealed blob when the store holds no record for the state (`src/api/routes/connectors.ts#resumeOAuthFlow`).
+- OAuth state lives only in the flow store (`src/connectors/oauth-flow-store.ts#createOAuthFlowStore`), which `buildApp` always wires; start writes it (`src/api/routes/connectors.ts#ctx.deps.oauthFlows.start`) and the callback consumes it, refusing a state with no record (`src/api/routes/connectors.ts#invalid OAuth state`).
 
 ## Files
 
@@ -114,7 +114,7 @@ Background jobs (`src/connectors/background-exec-broker.ts#createBackgroundBroke
 ## Tests
 
 - Runner and Postgres needs: root `INDEX.md` (Tests).
-- `test/oauth.test.ts`: authorize URL, exchange and refresh per provider with an injected fetch; sealed state expiry; flow ids are single use. It asserts that `x` is the only built-in provider with `pkce: true`; enabling PKCE on another one fails it.
+- `test/oauth.test.ts`: authorize URL, exchange and refresh per provider with an injected fetch; flow ids are single use. It asserts that `x` is the only built-in provider with `pkce: true`; enabling PKCE on another one fails it.
 - `test/oauth-routes.test.ts`, `test/oauth-consent-bridge.test.ts`, `test/connector-invariants.test.ts`: full app over HTTP with the token endpoint stubbed. The callback works only for the signed-in starter; state is single use and stays within X's 500-character limit; foreign-org state and empty tokens are rejected; consent links name only the actor.
 - `test/mcp-oauth-user.test.ts`, `test/connector-status.test.ts`: public clients from `oauth-user` MCP servers; refresh matches exact hosts.
 - `test/public-fetch.test.ts`: `exchangeCode` refuses a token URL on a private address.
