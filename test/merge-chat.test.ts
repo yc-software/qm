@@ -91,6 +91,11 @@ test("a group exception covers the full report and each revision belongs to its 
   reports.set(0, ["o/r#6"]);
   const scoped = indexChoices("Land all in this report except #9", reports, 1);
   assert.equal(scoped.resolve(selected, evidence), "group-set");
+  const local = { ...evidence, subject: { kind: "all" as const, quote: "all in this report" } };
+  const order = [["o/r#6"], ["o/r#7", "o/r#8", "o/r#9"]];
+  assert.equal(typeof scoped.resolve(selected, local, order), "object");
+  assert.equal(typeof scoped.resolve(new Set([...selected, "o/r#6"]), local, order), "string");
+  assert.equal(typeof scoped.resolve(selected, local, [["o/r#7", "o/r#8", undefined]]), "string");
 });
 
 test("byte paging keeps the proposal and its files together before the first personal reply", async () => {
