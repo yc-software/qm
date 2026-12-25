@@ -1,6 +1,6 @@
 import { fakeRes } from "./support/route-response.ts";
 import { refusalReasons } from "../src/auto-pilot/merge-grants.ts";
-import { assertReviewFits } from "../src/auto-pilot/service.ts";
+import { assertReviewFits, type AskPolicy } from "../src/auto-pilot/service.ts";
 import { providerTurnError } from "../src/model/provider-error.ts";
 import { clearedReview, githubPull } from "./support/reviewed-pull.ts";
 import "./support/auto-fake-sprites.ts";
@@ -88,7 +88,11 @@ async function call(path: string, claims: CapabilityClaims, deps: ServerDeps) {
   return { status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") };
 }
 
-async function consentFixture(decide: (prompt: string) => Promise<object | undefined>, budget = 8000) {
+const policyModel =
+  (ask: AskPolicy, budget = 8000) =>
+  async () => ({ budget, ask });
+
+async function consentFixture(decide: (prompt: string) => Promise<object | undefined>, budget?: number) {
   const { built, github } = await setup();
   const actor = { id: "U1", type: "internal" as const },
     scope = scopeId("personal", actor.id);
@@ -223,8 +227,7 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
           ...built,
           brokerFetch,
           autoPilotAsk: {
-            policy,
-            historyBudget: async () => budget,
+            policy: policyModel(policy, budget),
             review: () => assert.fail("no revision changed"),
           },
         },
@@ -469,6 +472,7 @@ test("a position in a report binds the visible item, not the latest PR or the re
   for (const [text, intent, selection, expected, variant] of [
     [first, chooseSeven, chooseSeven, 7],
     [first, chooseSeven, chooseSeven, 7, "greeting"],
+    ["Merge the first PR in the latest report", chooseEight, chooseEight, 8, "table"],
     [first, chooseEight, chooseEight, null],
     [first, chooseSeven, chooseEight, null],
     [first, chooseEight, chooseEight, null, "unverified"],
@@ -486,6 +490,7 @@ test("a position in a report binds the visible item, not the latest PR or the re
     });
     const thread = randomUUID();
     if (variant === "greeting") await (await turn(thread, "Hello")).post("How can I help?");
+    if (variant === "table") await (await turn(thread, "Show costs")).post("| Cost |\n| --- |\n| $5 |");
     for (const n of [7, 8]) {
       const report = await turn(thread, "Give me a report");
       if (variant !== "unverified" || n !== 7) await report.status(n);
@@ -2413,7 +2418,6 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
       },
     },
     autoPilotAsk: {
-      historyBudget: async () => 8000,
       review: async (_system: string, prompt: string) => {
         judged.push(prompt);
         return {
@@ -2421,7 +2425,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           model: "review",
         };
       },
-      policy: async (_system: string, prompt: string) => {
+      policy: policyModel(async (_system, prompt) => {
         judged.push(prompt);
         if (prompt.includes("resolve the list"))
           return { answer: JSON.stringify({ intent: "maybe", reason: "private sample" }), model: "m" };
@@ -2485,7 +2489,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           }),
           model: "m",
         };
-      },
+      }),
     },
     autoPilotReviews: {
       get: async () => ({

@@ -64,7 +64,7 @@ test("labels and ordinals must select the requested PR in the displayed report",
   const labeled = `1. API: ${link}\n2. Docs: https://github.com/o/r/pull/7`;
   const docs = `1. Docs: ${link}`;
   const unexpected = () => assert.fail("report selection needs no model");
-  const ask = { historyBudget: async () => 8000, review: unexpected, policy: unexpected };
+  const ask = { review: unexpected, policy: async () => ({ budget: 8000, ask: unexpected }) };
   const facts = { action: "merge", operation: "merge", roles: {}, timings: {}, immediate: {}, pins: {}, group: false };
   const built = buildApp(signedConfig()),
     questions = built.mergeQuestions!;

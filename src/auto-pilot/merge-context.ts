@@ -59,9 +59,15 @@ export async function readExchange(
   deadline: number,
   signal?: AbortSignal,
 ) {
-  const budget = await ask.historyBudget();
-  if (!budget) return { ok: false, why: "no verification history budget is available for the policy model" } as const;
-  const chat = await chatBefore(tenant, deps.sessions, message, { budget, deadline, signal, workers: ask.workers });
+  const policy = await ask.policy(signal);
+  if (!policy?.budget)
+    return { ok: false, why: "no verification history budget is available for the policy model" } as const;
+  const chat = await chatBefore(tenant, deps.sessions, message, {
+    budget: policy.budget,
+    deadline,
+    signal,
+    workers: ask.workers,
+  });
   if (chat.why !== undefined) return { ok: false, why: chat.why } as const;
   if (chat.posts.some((post) => !(post.deliveredAt <= replied.createdAt)))
     return { ok: false, why: "a message was delivered after the reply was submitted" } as const;
@@ -71,13 +77,7 @@ export async function readExchange(
     ok: true,
     chat,
     evidence,
-    intent: mergeIntent(
-      tenant,
-      questions,
-      (system, prompt, schema) => ask.policy(system, prompt, schema, signal),
-      replied,
-      evidence,
-    ),
+    intent: mergeIntent(tenant, questions, policy.ask, replied, evidence),
   } as const;
 }
 
@@ -297,11 +297,12 @@ async function visibleEvidence(
       const text = choices.qualified
         ? await chat.focus(0)
         : await chat.focus(latest, undefined, expanded ? comparison : referenced, { comparison: expanded });
-      let displayed = choices.qualified && !choices.named.size ? presentation(expanded) : undefined;
+      const scope = choices.latestOnly ? "latest" : undefined;
+      const displayed = choices.qualified && !choices.named.size ? presentation(expanded, undefined, scope) : undefined;
       return {
         text,
         order: (label?: string, report?: "latest") =>
-          label || report ? presentation(expanded, label, report) : (displayed ??= presentation(expanded)),
+          !label && report === scope && displayed ? displayed : presentation(expanded, label, report),
       };
     },
     complete: ![...comparison].some((opening) => opening < latest && !referenced.has(opening)),

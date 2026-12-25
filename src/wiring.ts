@@ -1,8 +1,8 @@
 import { createMergeQuestionStore } from "./auto-pilot/merge-questions.ts";
 import type { ReviewRecord } from "./auto-pilot/review.ts";
-import { assertReviewFits, reviewInputBudget, type AskReviewer } from "./auto-pilot/service.ts";
+import { assertReviewFits, reviewRoom, type AskReviewer } from "./auto-pilot/service.ts";
 import { InvalidDecision } from "./auto-pilot/merge-choices.ts";
-import { completeChatRequest } from "./model/chat-completion.ts";
+import { completeChatRequest, structuredResult } from "./model/chat-completion.ts";
 import type { LoadSample } from "./sandbox/load-probe.ts";
 import type { PromptSnapshot } from "./core/orchestrator/prompt-snapshot.ts";
 import { onTenantLoad } from "./tenants/cache.ts";
@@ -3387,32 +3387,43 @@ export function buildApp(
     mergeQuestions: createMergeQuestionStore(pgArtifactMap.pool),
     autoPilotAsk: {
       review: autoPilot.ask,
-      async policy(system, prompt, { schema, decode }, signal) {
+      async policy(signal) {
         const route = await modelRoutes.utility();
         if (!route) return;
-        assertReviewFits(system, JSON.stringify([schema, prompt]), route.model.contextWindow, route.model.maxTokens);
-        const result = await completeChatRequest(
-          route,
-          {
-            messages: [
-              { role: "system", content: system },
-              { role: "user", content: prompt },
-            ],
-            response_format: { type: "json_schema", json_schema: { schema } },
-            parallel_tool_calls: false,
+        const { contextWindow, maxTokens } = route.model;
+        if (![contextWindow, maxTokens].every((n) => Number.isSafeInteger(n) && n > 0)) return;
+        return {
+          budget: contextWindow,
+          async ask(system, prompt, { schema, decode }) {
+            const { tool, instruction } = structuredResult(schema, "judge");
+            const available = reviewRoom(
+              contextWindow,
+              1,
+              `${system}\n\n${instruction}`,
+              JSON.stringify([tool]),
+              prompt,
+            );
+            const result = await completeChatRequest(
+              route,
+              {
+                max_tokens: Math.min(maxTokens, available),
+                messages: [
+                  { role: "system", content: system },
+                  { role: "user", content: prompt },
+                ],
+                response_format: { type: "json_schema", json_schema: { schema } },
+                parallel_tool_calls: false,
+              },
+              signal ?? new AbortController().signal,
+              "judge",
+            );
+            const [reply] = result.choices;
+            if (!reply || reply.message.tool_calls) throw new InvalidDecision("expected one policy verdict");
+            return { answer: decode(reply.message.content, result.model), model: result.model };
           },
-          signal ?? new AbortController().signal,
-          "judge",
-        );
-        const [reply] = result.choices;
-        if (!reply || reply.message.tool_calls) throw new InvalidDecision("expected one policy verdict");
-        return { answer: decode(reply.message.content, result.model), model: result.model };
+        };
       },
       workers: config.workers,
-      async historyBudget() {
-        const route = await modelRoutes.utility();
-        return route && reviewInputBudget(route.model.contextWindow, route.model.maxTokens);
-      },
     },
     idempotency,
     modelGatewayTransport: gatewayTransport,

@@ -40,11 +40,24 @@ function toolOptions(api: string, choice: unknown, parallel: unknown): Record<st
   };
 }
 
+type Purpose = "browser" | "sandbox" | "judge";
+export function structuredResult(schema: Record<string, unknown>, purpose: Purpose) {
+  return {
+    tool: {
+      name: "structured_result",
+      description: "Return the structured result.",
+      parameters: schema,
+      ...(purpose === "judge" && { constrainedSampling: { type: "json_schema", strict: "prefer" } as const }),
+    },
+    instruction: "Return your result by calling structured_result exactly once.",
+  };
+}
+
 export async function completeChatRequest(
   route: ModelRoute,
   body: Record<string, unknown>,
   signal: AbortSignal,
-  purpose: "browser" | "sandbox" | "judge",
+  purpose: Purpose,
 ) {
   const { model } = route;
   const tools = body.tools ?? [];
@@ -134,13 +147,9 @@ export async function completeChatRequest(
   if (format && (format.type !== "json_schema" || !schema))
     throw new ChatCompletionError("response_format must be a json_schema with a schema");
   if (schema) {
-    context.tools.push({
-      name: "structured_result",
-      description: "Return the structured result.",
-      parameters: schema,
-      ...(purpose === "judge" && { constrainedSampling: { type: "json_schema", strict: "prefer" } as const }),
-    });
-    systems.push("Return your result by calling structured_result exactly once.");
+    const { tool, instruction } = structuredResult(schema, purpose);
+    context.tools.push(tool);
+    systems.push(instruction);
   }
   const structuredChoice = { type: "function", function: { name: "structured_result" } };
   const choice = schema && !tools.length ? structuredChoice : body.tool_choice;

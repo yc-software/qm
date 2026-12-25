@@ -7,6 +7,7 @@ import {
   contains,
   digits,
   labels,
+  latestReport,
   matchesDisplay,
   numericChoice,
   pullLink,
@@ -342,7 +343,8 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
   const offered = new Set(index.offered),
     named = new Set<string>();
   const { text, mentions, pins, parts, amounts } = numericChoice(reply);
-  const qualified = parts.some((p) => p.segment === "report");
+  const report = parts.findIndex((p) => p.segment === "report");
+  const qualified = report >= 0;
   let compare = qualified;
   const candidates = mentions.map((m) => {
     const key = m.compound ? `#${m.token.split(":")[0]}` : (m.alias ?? m.token);
@@ -361,6 +363,7 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
     named,
     compare,
     qualified,
+    latestOnly: latestReport(parts[report - 1]?.segment),
     comparable({ roles, ...facts }: Claims) {
       const optionalRole =
         !facts.group &&
