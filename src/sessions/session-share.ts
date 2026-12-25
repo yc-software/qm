@@ -36,6 +36,7 @@ interface ProjectedMessage {
   role: "user" | "assistant";
   text: string;
   attachmentIds?: string[];
+  pendingFiles?: { seq: number; ids: string[] }[];
 }
 
 export function attachmentIds(value: unknown): string[] {
@@ -68,6 +69,29 @@ export function assistantText(item: Item) {
 
 export function visibleMessages(items: Item[], deliveredAttachments?: ReadonlyMap<number, string[]>) {
   return projectMessages(items, deliveredAttachments).messages;
+}
+
+function attach(message: ProjectedMessage, ids: string[]) {
+  message.attachmentIds = [...new Set([...(message.attachmentIds ?? []), ...ids])];
+}
+
+export function deliveryOrder(messages: ProjectedMessage[]) {
+  messages.sort((a, b) => a.deliveredSeq - b.deliveredSeq);
+  const deliveries = [];
+  for (const message of messages) {
+    if (!message.pendingFiles) continue;
+    for (const file of message.pendingFiles) deliveries.push(file);
+    delete message.pendingFiles;
+  }
+  let i = 0;
+  for (const { seq, ids } of deliveries.sort((a, b) => a.seq - b.seq)) {
+    while (messages[i + 1] && messages[i + 1]!.deliveredSeq < seq) i++;
+    const target = messages[i];
+    if (!target || target.role !== "assistant" || target.deliveredSeq >= seq)
+      throw new Error("cannot identify the delivered attachment recipient");
+    attach(target, ids);
+  }
+  return messages;
 }
 
 export function backwardMessages(before: number) {
@@ -156,8 +180,10 @@ function projectMessages(
       const last = messages.at(-1);
       if (!ids.length) continue;
       if (deferFirst && !last) pending.push(item);
-      else if (last?.role === "assistant") last.attachmentIds = [...new Set([...(last.attachmentIds ?? []), ...ids])];
-      else emit("assistant", "", ids, item);
+      else if (last?.role !== "assistant") emit("assistant", "", ids, item);
+      else if (deferFirst && (!firstBoundary || last.deliveredSeq < firstBoundary.seq))
+        (last.pendingFiles ??= []).push({ seq: item.seq, ids });
+      else attach(last, ids);
     }
   }
   return { messages, firstBoundary, pending };

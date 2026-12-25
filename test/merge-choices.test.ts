@@ -251,6 +251,14 @@ test("an exclusion must identify one whole distinct clause without absorbing an 
   ]) {
     assert.equal(typeof select(`Merge #7 ${clause}`, clause), "string", clause);
   }
+  for (const clause of [
+    "pending approval of #8",
+    "#8 needs signoff",
+    "await #8",
+    "pending approval of #8 staying open",
+    "keeping #8 open until review",
+  ])
+    assert.equal(typeof select(`Merge #7, ${clause}`, clause), "string", clause);
   assert.equal(typeof select("Merge #7 but keep #8 open", "#7 but keep #8 open"), "string");
 });
 

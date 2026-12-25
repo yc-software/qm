@@ -58,7 +58,7 @@ export async function readExchange(
 ) {
   const budget = await ask.historyBudget();
   if (!budget) return { ok: false, why: "no verification history budget is available for the policy model" } as const;
-  const chat = await chatBefore(deps.sessions, message, { budget, deadline, signal, tenant });
+  const chat = await chatBefore(deps.sessions, message, { budget, deadline, signal, tenant, workers: ask.workers });
   if (chat.why !== undefined) return { ok: false, why: chat.why } as const;
   if (chat.posts.some((post) => !(post.deliveredAt <= replied.createdAt)))
     return { ok: false, why: "a message was delivered after the reply was submitted" } as const;

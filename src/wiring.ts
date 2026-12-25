@@ -3381,6 +3381,7 @@ export function buildApp(
     autoPilotAsk: {
       review: autoPilot.ask,
       policy: reviewer(() => modelRoutes.utility()),
+      workers: config.workers,
       async historyBudget() {
         const [route, settings] = await Promise.all([
           modelRoutes.utility(),

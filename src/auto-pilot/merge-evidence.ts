@@ -2,7 +2,7 @@ import { getHeapStatistics } from "node:v8";
 import { CONFIG_DEFAULTS } from "../config.ts";
 import { MAX_LLM_REQUEST_BYTES } from "../core/attachments.ts";
 import type { Item } from "../sessions/items.ts";
-import type { visibleMessages } from "../sessions/session-share.ts";
+import { deliveryOrder, type visibleMessages } from "../sessions/session-share.ts";
 import { countTokens, countTokensUntilOverBudget } from "../util/tokens.ts";
 import { HISTORY_BUDGET_DEFAULT_TOKENS } from "../model/pi-models.ts";
 import { marked, type Token } from "marked";
@@ -12,8 +12,13 @@ import { hashId } from "../util/crypto.ts";
 import { MergeDecisionError } from "./merge-intent.ts";
 
 const tooLong = { why: "the selected evidence exceeds the policy model's history budget" } as const;
-export const historyHeapBytes = Math.floor(getHeapStatistics().heap_size_limit / CONFIG_DEFAULTS.workers);
-const projectedMessageBytes = 1024;
+export function historyIndexBudget(workers: number = CONFIG_DEFAULTS.workers) {
+  if (!Number.isSafeInteger(workers) || workers < 0) throw new MergeDecisionError("invalid history concurrency");
+  const slots = Math.max(CONFIG_DEFAULTS.workers, workers);
+  return Math.floor(getHeapStatistics().heap_size_limit / slots);
+}
+const measuredBytesPerLinkedReport = 734;
+const projectedMessageBytes = Math.ceil(measuredBytesPerLinkedReport / 1024) * 1024;
 const indexFull = { why: "the conversation index exceeds the history memory budget" } as const;
 type Messages = ReturnType<typeof visibleMessages>;
 type Report = { digest: string; bytes: number };
@@ -69,6 +74,7 @@ export async function projectEvidence(
   reply: Item,
   pages: AsyncIterable<HistoryPage>,
   budget = HISTORY_BUDGET_DEFAULT_TOKENS,
+  historyHeapBytes = historyIndexBudget(),
 ) {
   const blocks: Messages[] = [];
   const restrictions: { seq: number; text: string }[] = [];
@@ -92,6 +98,10 @@ export async function projectEvidence(
     const report = archived.get(sourceSeq);
     bytes += projectedMessageBytes + (turnId?.length ?? 0) * 2;
     for (const id of attachmentIds ?? []) bytes += id.length * 2 + 64;
+    for (const { ids } of message.pendingFiles ?? []) {
+      bytes += projectedMessageBytes;
+      for (const id of ids) bytes += id.length * 2 + 64;
+    }
     if (role === "user") return { ...message, text: instruction(text) };
     bytes += text.length * 2 + (report?.digest.length ?? 0);
     for (const link of links.get(sourceSeq)!) bytes += link.length * 2 + 64;
@@ -137,10 +147,7 @@ export async function projectEvidence(
     if (bytes > historyHeapBytes) return indexFull;
   }
   restrictions.sort((a, b) => a.seq - b.seq);
-  const context = blocks
-    .reverse()
-    .flat()
-    .sort((a, b) => a.deliveredSeq - b.deliveredSeq);
+  const context = deliveryOrder(blocks.reverse().flat());
   const questionRunId = context.findLast((message) => message.role === "assistant")?.turnId ?? reply.turnId!;
   let opening = 0;
   const dialogue = context.map((m, index) => {

@@ -1113,6 +1113,20 @@ test("an acknowledged directive still needs the exact target, complete wording a
     const run = await mergeExchange(text, { ...chooseSeven, action });
     await run.expectMerges([8, 403], [7, status]);
   }
+  const instruction = { ...chooseSeven, action: "Please integrate", operation: "integrate" };
+  for (const [text, confirmed] of [
+    ["Please integrate #7", true],
+    ["Please integrate 7", true],
+    ["Please integrate #7 when approved", false],
+    ["Do not integrate #7", false],
+    ["Please integrate #8", false],
+  ] as const) {
+    const run = await mergeExchange(text, instruction);
+    await run.expectMerges([7, confirmed ? 200 : 403], [8, 403]);
+  }
+  const disputed = await mergeExchange("Please integrate #7", instruction);
+  disputed.judge.limits = async () => ({ ...chooseSeven, action: instruction.action });
+  await disputed.expectMerges([7, 403]);
   for (const text of ["Only after signoff, merge #7", "I object, merge #7", "Tomorrow, merge #7"]) {
     const run = await mergeExchange(text, { ...chooseSeven, action: "merge" });
     await run.expectMerges([7, 403]);
@@ -1620,7 +1634,11 @@ test("decision diagnostics explain plain failures and their causes without echoi
   run.judge.limits = async () => {
     throw new Error("fetch failed: https://private.invalid/secret", {
       cause: new AggregateError(
-        [new Error("socket hang up at private-host"), "request timed out: Bearer private"],
+        [
+          new Error("socket hang up at private-host"),
+          "request timed out: Bearer private",
+          new Error("429: rate limit exceeded. private"),
+        ],
         `private prompt\n    at ${new URL("../src/private-id.ts", import.meta.url)}:1:2`,
       ),
     });
@@ -1631,7 +1649,7 @@ test("decision diagnostics explain plain failures and their causes without echoi
   assert.equal(result.status, 403);
   assert.doesNotMatch(JSON.stringify(result.body), /fetch failed|socket hang up|timed out|private/);
   assert.doesNotMatch(log, /private|secret|Bearer/);
-  assert.match(log, /fetch failed.*socket hang up.*timed out/);
+  assert.match(log, /fetch failed.*socket hang up.*timed out.*429.*rate limit exceeded/);
   await run.finish();
 });
 

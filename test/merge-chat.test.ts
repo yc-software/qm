@@ -172,6 +172,13 @@ test("cold history reads report text and files without unrelated message metadat
   assert.deepEqual(chat.links.get(chat.posts[0]!.sourceSeq), ["o/r#7"]);
   assert.match(await chat.focus(chat.latestOpening, new Set()), /Do not merge/);
   assert.equal(reads.mock.callCount(), 2);
+  const request = await userReply("Check again");
+  const next = await chatBefore(sessions, { sessionId, reply: request });
+  assert.equal(next.why, undefined);
+  assert.equal((await next.focus(0)).split(text).length, 121);
+  const batches = reads.mock.calls.filter(({ arguments: [, opts] }) => opts?.seqs);
+  assert.ok(batches.length > 0);
+  for (const b of batches) for (const row of await b.result!) assert.ok(!Object.hasOwn(row.body, "note"));
 });
 
 test("wide history pages size the next read from encoded bytes", async (t) => {
@@ -473,6 +480,25 @@ test("chat pages skip unrelated results and respect reply boundaries between pos
     pages.map((page) => page.length),
     [50, 1],
   );
+});
+
+test("files belong to the last receipt even when its call was on the previous page", async () => {
+  const { sessions, sessionId, userReply } = await mergeSession();
+  const rows = await sessions.appendMany({ sessionId, turnId: randomUUID() }, [
+    { kind: "ToolCall", callId: "a", body: { action: "post", text: "Second to arrive" } },
+    { kind: "ToolCall", callId: "b", body: { action: "post", text: "First to arrive" } },
+    { kind: "ToolResult", callId: "b", body: { ok: true } },
+    { kind: "ToolResult", callId: "a", body: { ok: true } },
+    { kind: "AgentMessage", variant: "files_delivered", body: { files: [{ artifactId: "report" }] } },
+    ...Array.from({ length: 48 }, () => ({ kind: "AgentMessage" as const, text: "Update", body: {} })),
+  ]);
+  const chat = await chatBefore(sessions, { sessionId, reply: await userReply("Status?") });
+  assert.equal(chat.why, undefined);
+  assert.deepEqual(
+    chat.posts.map(({ opening: _opening, ...post }) => post),
+    visibleMessages(rows),
+  );
+  assert.deepEqual(chat.posts[1]?.attachmentIds, ["report"]);
 });
 
 test("delivery receipts agree with the shared projection across pages", async () => {

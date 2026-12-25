@@ -30,6 +30,7 @@ export type AskReviewer = (
 export interface MergeReviewers {
   review: AskReviewer;
   policy: AskReviewer;
+  workers?: number;
   historyBudget(): Promise<number | undefined>;
 }
 

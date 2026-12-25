@@ -85,6 +85,10 @@ function itemFields(alias: "i" | "r", compact = false) {
 }
 const ITEM_FIELDS = itemFields("i");
 const HISTORY_FIELDS = itemFields("i", true);
+const REPORT_FIELDS = `i.session_id, i.seq, i.kind, i.hidden, i.variant, ${msOf("i.created_at")} AS created_at,
+  CASE WHEN i.kind = 'AgentMessage' THEN i.text END AS text,
+  jsonb_build_object('hidden', i.body->'hidden', 'action', i.body->'action',
+    'text', CASE WHEN i.kind = 'ToolCall' THEN i.body->'text' END) AS body`;
 const POST_RECEIPT = `, CASE WHEN i.kind = 'ToolCall' THEN (
   SELECT to_jsonb(receipt) FROM (
     SELECT ${itemFields("r")} FROM items r
@@ -165,7 +169,9 @@ export function createSessionItems(deps: {
     const history =
       opts?.messagesOnly === "chat" || opts?.messagesOnly === "instructions" ? opts.historyPage : undefined;
     const fields =
-      (history?.compact ? HISTORY_FIELDS : ITEM_FIELDS) + (opts?.messagesOnly === "chat" ? POST_RECEIPT : "");
+      history?.compact && opts?.seqs && opts.messagesOnly === "chat"
+        ? REPORT_FIELDS
+        : (history?.compact ? HISTORY_FIELDS : ITEM_FIELDS) + (opts?.messagesOnly === "chat" ? POST_RECEIPT : "");
     let sql = `SELECT ${fields} FROM ${ITEM_FROM} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
     if (principalId !== undefined) {
       params.push(rosterIds(principalId));

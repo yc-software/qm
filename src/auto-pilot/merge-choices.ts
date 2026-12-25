@@ -125,7 +125,24 @@ const ordinals = new Map([
 const pullNoun = (word?: string) => word === "pr" || word === "prs";
 const collective = new Set(["both", "all", "them", "these", "those", "prs"]);
 
-const reservations = new Set(["not", "no", "never", "unless", "until", "before", "without", "except", "hold", "wait"]);
+const reservations = new Set([
+  "not",
+  "no",
+  "never",
+  "unless",
+  "until",
+  "before",
+  "without",
+  "except",
+  "hold",
+  "wait",
+  "stop",
+  "cancel",
+  "withdraw",
+  "revoke",
+  "pause",
+  "delay",
+]);
 function qualifiedAction(words: string[]) {
   return words.some(
     (word) =>
@@ -140,26 +157,21 @@ function qualifiedAction(words: string[]) {
   );
 }
 
+const inactive = new Set(["open", "unmerged", "out", "aside"]);
+const exclusions = new Set(["hold", "exclude", "skip", "defer", "omit"]);
 function isolatedClause(text: string, clause: Span, target: Span) {
   if (!contains(clause, target)) return false;
-  const context = text.slice(clause.start, target.start) + " " + text.slice(target.end, clause.end);
-  const predicate = reportLabel(context).split(" ").filter(Boolean);
-  const joined = predicate[0] === "but" || predicate[0] === "and";
-  if (joined) predicate.shift();
-  const separator = text.slice(0, clause.start).trimEnd().at(-1);
-  if (!joined && separator && !",;.!?".includes(separator)) return false;
-  if (predicate.at(-1) === "pr") predicate.pop();
-  return (
-    predicate.length > 0 &&
-    !qualifiedAction(predicate.filter((word) => word !== "hold")) &&
-    !predicate.some(
-      (word) => mergeVerb(word) || word === "or" || word === "and" || word === "but" || word === "only",
-    ) &&
-    !Array.from(context).some((c) => ",;.!?".includes(c))
-  );
+  const before = reportLabel(text.slice(clause.start, target.start)).split(" ").filter(Boolean);
+  const after = reportLabel(text.slice(target.end, clause.end)).split(" ").filter(Boolean);
+  if (before[0] === "but" || before[0] === "and") before.shift();
+  if (before.at(-1) === "pr") before.pop();
+  if (!after.length) return before.length === 1 && exclusions.has(before[0]!);
+  const state = after.pop()!;
+  const predicate = [...before, ...after];
+  return inactive.has(state) && predicate.length === 1 && !qualifiedAction(predicate) && !mergeVerb(predicate[0]);
 }
 
-function bindsAction(prefix: string, group: boolean, exclusion: boolean, action?: string) {
+function bindsAction(prefix: string, group: boolean, exclusion: boolean, action?: string, operation?: string) {
   const parts = choiceWords(prefix)
     .filter((part) => part.isWordLike)
     .map((part) => part.segment);
@@ -173,8 +185,9 @@ function bindsAction(prefix: string, group: boolean, exclusion: boolean, action?
   }
   if (parts.at(-1) === "only" || parts.at(-1) === "just") parts.pop();
   if (!parts.length) return !action;
-  if (!mergeVerb(parts.at(-1)) || qualifiedAction(parts)) return false;
-  return action ? parts.join(" ") === action : parts.length === 1;
+  if (qualifiedAction(parts)) return false;
+  if (operation) return !group && parts.at(-1) === operation && parts.join(" ") === action;
+  return mergeVerb(parts.at(-1)) && (action ? parts.join(" ") === action : parts.length === 1);
 }
 
 type RevisionEvidence = { ref: string; disclosure?: string };
@@ -195,88 +208,68 @@ function acceptsChange(phrase: string, disclosure: string) {
   );
 }
 
-function implicitSubject(
-  parts: Intl.SegmentData[],
-  evidence?: RevisionEvidence,
-):
-  | (Span & {
-      report?: number;
-      item?: number;
-      filtered?: true;
-      count?: number;
-      description?: string;
-      revision?: string;
-    })
-  | undefined {
+type Selector = { item?: number; count?: number; description?: string; revision?: string; filtered?: true };
+
+function implicitSubject(parts: Intl.SegmentData[], evidence?: RevisionEvidence) {
   const verb = parts.findIndex((part) => mergeVerb(part.segment));
   const object = parts.slice(verb + 1).map((part) => part.segment);
-  const article = object[0] === "the" ? 1 : 0;
-  const rank = ordinals.get(object[article] ?? "");
-  const start = verb < 0 ? 0 : parts[verb]!.index + parts[verb]!.segment.length;
+  const end = (length: number) => {
+    const last = parts[verb + length];
+    return last ? last.index + last.segment.length : 0;
+  };
+  const subject = (length: number, selector: Selector = {}, report?: number) => ({
+    start: end(0),
+    end: end(length),
+    ...selector,
+    report,
+  });
+  const anchored = (length: number, selector: Selector = {}) => {
+    if (object[length] === "in" || object[length] === "from") {
+      const position = length + 1 + Number(object[length + 1] === "the");
+      const report = ordinals.get(object[position] ?? "");
+      if (report !== undefined && object[position + 1] === "report") return subject(position + 2, selector, report);
+    }
+    return subject(length, selector);
+  };
+  const article = Number(object[0] === "the");
   const noun = object.findIndex(
     (word) => pullNoun(word) || word === "one" || conditionWord(word) || elapsedRelation(word),
   );
   const singular = object[noun] === "pr" || object[noun] === "one";
-  const addressed = singular || pullNoun(object[noun]);
-  const item = addressed && noun === article + 1 ? rank : undefined;
-  const count =
-    rank === 0 && object[article + 1] === "two" && (!addressed || (noun === article + 2 && !singular)) ? 2 : undefined;
-  if (rank !== undefined && item === undefined && !count) {
-    const last = parts[verb + 1 + article]!;
-    const end = last.index + last.segment.length;
-    if (addressed) return { start, end, filtered: true };
-    const tail = unboundQualifier(last.input.slice(end), undefined, false);
-    if (!tail || durationBound(tail) || calendarDay(tail)) return { start, end, item: rank };
-    return { start, end, filtered: true };
+  const addressed = singular || object[noun] === "prs";
+  const first = parts[verb + 1 + article];
+  const item = first && ordinals.get(first.segment);
+  if (first && item !== undefined) {
+    if (addressed && noun === article + 1) return anchored(noun + 1, { item });
+    if (item === 0 && object[article + 1] === "two" && (!addressed || (noun === article + 2 && !singular)))
+      return anchored(article + 2 + Number(addressed), { count: 2 });
+    const tail = unboundQualifier(first.input.slice(end(article + 1)), undefined, false);
+    return subject(
+      article + 1,
+      addressed || (tail && !durationBound(tail) && !calendarDay(tail)) ? { filtered: true } : { item },
+    );
   }
-  if (article && !addressed && !count) {
+  if (article && !addressed) {
     const revision = article + Number(object[article] === "reviewed");
-    if (evidence && (object[revision] === "revision" || object[revision] === "update")) {
-      const last = parts[verb + 1 + revision]!;
-      if (verb < 0 && evidence.disclosure !== undefined) return { start, end: last.index, filtered: true };
-      return { start, end: last.index + last.segment.length, revision: evidence.ref };
-    }
-    const first = parts[verb + 1 + article];
-    const last = parts[verb + (noun < 0 ? object.length : noun)];
-    if (!first || !last || first.index > last.index) return;
-    const end = last.index + last.segment.length;
-    const description = unboundQualifier(first.input.slice(first.index, end), undefined, false);
-    if (description) return { start, end, description: reportLabel(description) };
+    if (evidence && (object[revision] === "revision" || object[revision] === "update"))
+      return subject(
+        revision + 1,
+        verb < 0 && evidence.disclosure !== undefined ? { filtered: true } : { revision: evidence.ref },
+      );
+    const length = noun < 0 ? object.length : noun;
+    if (!first || length <= article) return;
+    const label = unboundQualifier(first.input.slice(first.index, end(length)), undefined, false);
+    if (label) return subject(length, { description: reportLabel(label) });
+    if (noun < 0) return;
   }
-  const description =
-    item === undefined && singular && noun > article && !(noun === 1 && object[0] === "that")
-      ? object.slice(article, noun).join(" ")
-      : undefined;
-  if (verb < 0 && item === undefined && !description && !count) {
-    return;
-  }
-  let length = object[0] === "it" || collective.has(object[0] ?? "") ? 1 : 0;
-  if (count) length = article + 2 + Number(addressed);
-  else if (description || item !== undefined || (noun === article && singular)) length = noun + 1;
-  else {
-    if (article) {
-      if (noun < 0) return;
-      length = noun;
-    }
-    if (passing(object[length]) && pullNoun(object[length + 1])) length++;
-    if (pullNoun(object[length])) length++;
-  }
-  const link = object[length];
-  const selector = {
-    ...(description && { description }),
-    ...(item !== undefined && { item }),
-    ...(count && { count }),
-  };
-  if ((count || (addressed && length === noun + 1)) && (link === "in" || link === "from")) {
-    const position = length + (object[length + 1] === "the" ? 2 : 1);
-    const report = ordinals.get(object[position] ?? "");
-    if (report !== undefined && object[position + 1] === "report") {
-      const last = parts[verb + position + 2]!;
-      return { start, end: last.index + last.segment.length, report, ...selector };
-    }
-  }
-  const last = parts[verb + length]!;
-  return { start, end: last.index + last.segment.length, ...selector };
+  if (singular && noun > article && !(noun === 1 && object[0] === "that"))
+    return anchored(noun + 1, { description: object.slice(article, noun).join(" ") });
+  if (verb < 0) return;
+  if (singular && noun === article) return anchored(noun + 1);
+  let length = article ? noun : Number(object[0] === "it" || collective.has(object[0] ?? ""));
+  if (passing(object[length]) && pullNoun(object[length + 1])) length++;
+  if (pullNoun(object[length])) length++;
+  return addressed && length === noun + 1 ? anchored(length) : subject(length);
 }
 
 function unboundQualifier(tail: string, pin: string | undefined, listed: boolean) {
@@ -316,6 +309,7 @@ const claims = z.object({
   pins: citations,
   exclusions: citations,
   action: z.string().optional(),
+  operation: z.string().optional(),
   acceptance: z.string().optional(),
   closing: z.string().optional(),
   group: z.boolean().optional(),
@@ -354,8 +348,10 @@ export function annotations(input: Record<string, unknown>, selected: ReadonlySe
     return label;
   };
   const action = quote(parsed.action),
+    operation = quote(parsed.operation),
     acceptance = quote(parsed.acceptance),
     closing = quote(parsed.closing);
+  if (operation && action?.split(" ").at(-1) !== operation) throw new InvalidDecision("invalid operation evidence");
   return {
     roles,
     timings,
@@ -363,6 +359,7 @@ export function annotations(input: Record<string, unknown>, selected: ReadonlySe
     pins,
     group: parsed.group === true,
     ...(action && { action }),
+    ...(operation && !mergeVerb(operation) && { operation }),
     ...(Object.keys(exclusions).length > 0 && { exclusions }),
     ...(acceptance && { acceptance }),
     ...(closing && { closing }),
@@ -458,6 +455,7 @@ export function indexChoices(
         exclusions,
         group,
         action,
+        operation,
         acceptance,
         closing,
       }: ReturnType<typeof annotations>,
@@ -486,7 +484,9 @@ export function indexChoices(
             left >= 0 && left + quote.length >= end && quote.trim().length > end - start && quote.trim() !== text.trim()
           );
         });
-        if (candidate.reference && matches.size && !scheduled) return true;
+        const ordered =
+          candidate.reference || (operation && bindsAction(text.slice(0, start), false, false, action, operation));
+        if (ordered && matches.size && !scheduled) return true;
         numbers.push(candidate);
         return false;
       });
@@ -499,6 +499,8 @@ export function indexChoices(
         positions.push({ ref, start, end });
       }
       const positive = new Set([...expected].filter((ref) => roles[ref] !== "excluded"));
+      if (operation && (group || !positive.size || !positions[0] || !positive.has(positions[0].ref)))
+        return "unbound-action";
       if (!group && positive.size) {
         for (const [i, position] of positions.entries()) {
           if (roles[position.ref] !== "excluded") continue;
@@ -668,6 +670,7 @@ export function indexChoices(
           group,
           exclusion,
           action,
+          operation,
         )
       )
         return "unbound-action";
@@ -682,7 +685,7 @@ export function indexChoices(
           pin: pin ? hashId([text.slice(pin.start, pin.end)], 64) : null,
         };
       }
-      if (group) return { restrictions, source: "instruction" };
+      if (group || operation) return { restrictions, source: "instruction" };
       const agreement = exclusion || implicitPin || (!positions.length && requested.size === 1 && !subject?.start);
       return { restrictions, source: agreement ? "answer" : "either" };
     },

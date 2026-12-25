@@ -14,7 +14,7 @@ import { CONFIG_DEFAULTS } from "../config.ts";
 import { hashId } from "../util/crypto.ts";
 import { MergeDecisionError } from "./merge-intent.ts";
 
-import { historyHeapBytes, projectEvidence, type HistoryPage } from "./merge-evidence.ts";
+import { historyIndexBudget, projectEvidence, type HistoryPage } from "./merge-evidence.ts";
 
 const CHAT_PAGE = 50;
 const HISTORY_PAGE_BYTES = 4 * 1024 * 1024;
@@ -85,14 +85,16 @@ export async function chatBefore(
   { sessionId, reply }: History,
   {
     budget,
+    workers,
     deadline = Date.now() + CONFIG_DEFAULTS.leaseTtlMs,
     signal,
     tenant,
-  }: { budget?: number; tenant?: Tenant } & Partial<HistoryWindow> = {},
+  }: { budget?: number; workers?: number | undefined; tenant?: Tenant } & Partial<HistoryWindow> = {},
 ) {
   const window = signal ? { deadline, signal } : historyWindow(deadline);
   const speaker = typedBy(reply);
-  const scope = JSON.stringify([tenant?.id, sessionId, speaker, budget]);
+  const historyHeapBytes = historyIndexBudget(workers);
+  const scope = JSON.stringify([tenant?.id, sessionId, speaker, budget, historyHeapBytes]);
   let reusable = !!speaker;
   async function* pages(): AsyncGenerator<HistoryPage, void, void> {
     const otherSpeaker = (item: Item) => speaker && spoke(item) && !samePerson(typedBy(item), speaker);
@@ -191,16 +193,33 @@ export async function chatBefore(
     if (stopped(window)) throw new MergeDecisionError(expired.why);
     const texts = new Map<number, string>();
     for (let i = 0; i < seqs.length; i += CHAT_PAGE) {
-      const batch = seqs.slice(i, i + CHAT_PAGE);
-      const items = await readHistory(window, () =>
-        sessions.getItems(sessionId, {
-          seqs: batch,
-          sinceClear: i + batch.length === seqs.length,
-          signal: window.signal,
-        }),
-      );
-      if (!items) throw new MergeDecisionError(expired.why);
-      for (const item of items) texts.set(item.seq, assistantText(item));
+      const remaining = new Set(seqs.slice(i, i + CHAT_PAGE));
+      while (remaining.size) {
+        let overflow = false;
+        const items = await readHistory(window, () =>
+          sessions.getItems(sessionId, {
+            seqs: [...remaining],
+            sinceClear: true,
+            signal: window.signal,
+            limit: remaining.size,
+            messagesOnly: "chat",
+            historyPage: {
+              compact: true,
+              maxBytes: HISTORY_PAGE_BYTES,
+              maxRowBytes: historyHeapBytes,
+              onPage: (_, more) => {
+                overflow = more;
+              },
+            },
+          }),
+        );
+        if (!items) throw new MergeDecisionError(expired.why);
+        for (const item of items) {
+          if (!remaining.delete(item.seq)) throw new MergeDecisionError("unexpected report in the selected history");
+          texts.set(item.seq, assistantText(item));
+        }
+        if (!overflow || !items.length) break;
+      }
     }
     return texts;
   };
@@ -208,14 +227,11 @@ export async function chatBefore(
     tenant && sessions.latestItemSeq ? await readHistory(window, () => sessions.latestItemSeq!(sessionId)) : undefined;
   if (stopped(window)) return expired;
   const key =
-    tenant &&
-    latest !== undefined &&
-    latest >= reply.seq &&
-    hashId([JSON.stringify([tenant.id, sessionId, reply, budget, latest])], 64);
+    tenant && latest !== undefined && latest >= reply.seq && hashId([JSON.stringify([scope, reply, latest])], 64);
   const cached = key ? projections.get(sessions) : undefined;
   const indexed = cached?.value.deref();
   const previous = cached?.key === key ? indexed : undefined;
-  const projection = previous ?? (await projectEvidence(reply, pages(), budget));
+  const projection = previous ?? (await projectEvidence(reply, pages(), budget, historyHeapBytes));
   if (projection.why !== undefined) return projection;
   const { prefix: _prefix, ...result } = projection;
   if (key && !previous) projections.set(sessions, { key, value: new WeakRef(projection), scope, reusable });

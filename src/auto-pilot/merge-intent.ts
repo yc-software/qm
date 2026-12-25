@@ -56,7 +56,7 @@ const interpretation = readFileSync(new URL("./merge-consent.md", import.meta.ur
 const ANNOTATE = `Return a single JSON object. For a positive decision use this shape:
 {"intent":"merge","requests":["owner/repo#123"],"action":"Sure, go ahead and merge","roles":{"owner/repo#123":"selected"}}
 requests is an array of full GitHub identity STRINGS, never objects. All evidence fields are siblings of requests. Copy literal quotes only from <reply>, without trailing punctuation. Omit absent fields.
-- action: the entire affirmative predicate including lead-in through the merge verb, excluding the object and any conditions. For agreement quote the assent alone. Never include reservations, denials or conditions in action. Put explicit acceptance of a disclosed change in acceptance and trailing thanks in closing.
+- action: quote the complete affirmative predicate including any lead-in up to and including its verb. Exclude the object and all conditions. For an explicit directive naming a PR also copy its exact operative verb into operation, only when that verb expressly means to merge. Never use an acknowledgment, a request for review or a condition as an operation. For agreement quote only the assent in action. Put explicit acceptance of a disclosed change in acceptance and trailing thanks in closing.
 - roles: map each numbered PR to selected, excluded (only an explicit exclusion), or pinned. Use full owner/repo#number keys, including for URLs and bare numbers. For pinned include pins with the literal commit prefix. Use group:true only for unnamed group members alongside an exclusion or pin. For a mixed list, quote each separate exclusion including its identifier in exclusions. Never include the preceding order, a condition or another target in an exclusion. If an exclusion cannot be separated, withhold.
 - timings: map each time-limited PR to the complete timing phrase; repeat shared limits for every affected PR. Put explicit immediate directions in immediate instead. Never infer immediate from silence. Use maps, never scalar strings. Example for “Merge #7 now and #8 tomorrow only at abc1234”:
 {"intent":"merge","requests":["o/r#7","o/r#8"],"action":"Merge","roles":{"o/r#7":"selected","o/r#8":"pinned"},"pins":{"o/r#8":"abc1234"},"immediate":{"o/r#7":"now"},"timings":{"o/r#8":"tomorrow"}}`;
@@ -110,14 +110,23 @@ const diagnosticWords = new Set(
   ).split(" "),
 );
 
+const errorTerms = new Intl.Segmenter("en", { granularity: "word" });
 function judgeFailure(error: unknown) {
   const message = errText(error);
-  const summary = redactSecrets(snippet(message.split("\n", 1)[0]!, 160))
-    .split(":", 1)[0]!
-    .toLowerCase();
-  const detail = summary
-    .split(" ")
-    .map((word) => (diagnosticWords.has(word) ? word : "…"))
+  const summary = redactSecrets(snippet(message.split("\n", 1)[0]!, 160));
+  const detail = [...errorTerms.segment(summary)]
+    .flatMap(({ segment, isWordLike, index }) => {
+      if (!isWordLike) return [];
+      if (
+        (index === 0 || summary.slice(0, index).trimEnd().endsWith("HTTP")) &&
+        segment.length === 3 &&
+        Number(segment) >= 400 &&
+        Number(segment) < 600
+      )
+        return `HTTP ${segment}`;
+      const word = segment.toLowerCase();
+      return diagnosticWords.has(word) ? word : "…";
+    })
     .join(" ");
   const stack = error instanceof Error ? error.stack : undefined;
   const frames = ((message.includes("\n") ? stack?.replace(message, "") : stack) ?? "").split("\n").flatMap((line) => {
@@ -202,6 +211,7 @@ async function check(
         "intent",
         "consent",
         "action",
+        "operation",
         "acceptance",
         "closing",
         "requests",
