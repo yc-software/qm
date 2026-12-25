@@ -636,7 +636,15 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
   }
 
   async function alwaysOnLocked(d: PublishedApp, alwaysOn: boolean) {
-    if (d.status === "running" && Boolean(d.alwaysOn) !== alwaysOn) await deps.provider.setAlwaysOn?.(d, alwaysOn);
+    if (d.status === "running" && Boolean(d.alwaysOn) !== alwaysOn && deps.provider.setAlwaysOn) {
+      const running =
+        d.appliedVersion !== undefined && d.appliedVersion !== d.currentVersion
+          ? d.versions.find((v) => v.version === d.appliedVersion)
+          : await liveEdits.runningVersion(d);
+      const placed = running ? await withAppEnv(d, running) : undefined;
+      const updated = await deps.provider.setAlwaysOn(d, alwaysOn, placed);
+      if (updated) await deps.deployStore.setEndpoint(d.id, updated);
+    }
     await deps.deployStore.setAlwaysOn(d.id, alwaysOn);
     recordAudit({
       at: Date.now(),

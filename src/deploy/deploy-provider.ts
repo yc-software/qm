@@ -20,7 +20,7 @@ export interface DeployProvider {
   applyBundle?(d: PublishedApp, version: AppVersion, gitBundle: Uint8Array): Promise<DeployEndpoint>;
   liveEdit?(d: PublishedApp, version: AppVersion, edit: DeployLiveEdit): Promise<boolean>;
   destroy(d: PublishedApp): Promise<void>;
-  setAlwaysOn?(d: PublishedApp, alwaysOn: boolean): Promise<void>;
+  setAlwaysOn?(d: PublishedApp, alwaysOn: boolean, version?: AppVersion): Promise<DeployEndpoint | void>;
   resolveEndpoint?(d: PublishedApp, version: AppVersion): Promise<DeployEndpoint | null>;
   rotationDue?(d: PublishedApp): Promise<boolean>;
   park?(d: PublishedApp): Promise<void>;
