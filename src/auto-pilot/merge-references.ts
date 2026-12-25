@@ -52,7 +52,8 @@ export function numericChoice(reply: string) {
   const pins = new Set<string>();
   const amounts: Span[] = [],
     clocks: Span[] = [];
-  for (const date of parse(text, { instant: new Date(0), timezone: 0 })) {
+  const dates = parse(text, { instant: new Date(0), timezone: 0 });
+  for (const date of dates) {
     const span = { start: date.index, end: date.index + date.text.length };
     if (date.tags().has("result/relativeDate")) amounts.push(span);
     else if (date.start.isCertain("hour")) clocks.push(span);
@@ -93,7 +94,7 @@ export function numericChoice(reply: string) {
     const alias = shorthand && !compound ? `#${n}` : undefined;
     mentions.push({ token, start, end, alias, compound, bare });
   }
-  return { text, mentions, pins, amounts, parts: tokens.filter((p) => p.isWordLike) };
+  return { text, mentions, pins, amounts, dates, parts: tokens.filter((p) => p.isWordLike) };
 }
 
 const ordinal = (index: number) => [reportLabel(numbers.toWordsOrdinal(index)), numbers.toOrdinal(index)];

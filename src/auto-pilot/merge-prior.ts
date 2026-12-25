@@ -41,19 +41,17 @@ export function earlierReadings(entries: unknown, originals: readonly { text: st
       const full = reportLabel(data.action);
       if (!full || !text.includes(data.action) || reportLabel(text) !== full)
         throw new InvalidDecision(`incomplete status evidence for instruction ${i + 1}`);
-      if (data.timing && (!data.observation || !data.action.includes(data.timing) || !reportLabel(data.timing)))
-        throw new InvalidDecision(`unverified time for instruction ${i + 1}`);
-      if (!data.observation) return "status" as const;
-      const predicate = reportLabel(data.observation);
-      const start = text.indexOf(data.observation);
+      if (!data.timing && !data.observation) return "status" as const;
+      const { observation, timing } = data;
       if (
-        !predicate ||
-        !data.action.includes(data.observation) ||
-        !` ${full} `.includes(` ${predicate} `) ||
-        start !== text.lastIndexOf(data.observation)
+        !observation ||
+        !timing ||
+        !data.action.includes(observation) ||
+        !data.action.includes(timing) ||
+        ![`${observation} ${timing}`, `${timing} ${observation}`].some((order) => reportLabel(order) === full)
       )
-        throw new InvalidDecision(`invalid observation for instruction ${i + 1}`);
-      return { observed: start + data.observation.length, ...(data.timing && { timing: reportLabel(data.timing) }) };
+        throw new InvalidDecision(`incomplete observation for instruction ${i + 1}`);
+      return { observed: observation, timing };
     }
     const targets = new Set(data.requests.map((id) => id.toLowerCase()));
     if (targets.size !== data.requests.length)
@@ -83,7 +81,7 @@ export function priorRestrictions(
   for (const [i, { instruction, at, choice }] of originals.entries()) {
     const entry = entries[i]!;
     if (entry === "hold") return `the readers identified a hold in earlier instruction ${instruction}`;
-    if (entry === "status" || "observed" in entry) {
+    if (entry === "status" || entry.observed !== undefined) {
       if (!choice.statusCompatible(entry === "status" ? undefined : entry))
         return `the status classification conflicts with a restriction in earlier instruction ${instruction}`;
       continue;

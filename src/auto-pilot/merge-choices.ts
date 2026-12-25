@@ -319,35 +319,27 @@ export function directiveReference(reply: string, parsed = numericChoice(reply))
 }
 
 const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
-type Observation = { observed: number; timing?: string };
-function statusObservation(text: string, parsed: ReturnType<typeof numericChoice>, evidence?: Observation) {
-  const observedEnd = evidence?.observed;
-  const { pins, mentions, amounts, parts } = parsed;
-  if (pins.size || amounts.length || mentions.some((m) => m.compound)) return false;
-  const relations = parts.filter((p) => p.segment === "before" || p.segment === "after");
-  const relation = relations[0];
-  if (relation) {
-    if (relations.length !== 1 || observedEnd === undefined || mentions.some((m) => m.end >= observedEnd)) return false;
-    const timing = evidence?.timing;
-    if (!timing || Array.from(sentences.segment(text)).length !== 1 || !timing.startsWith(relation.segment + " "))
-      return false;
-    if (relation.index >= observedEnd) {
-      if (reportLabel(text.slice(observedEnd)) !== timing) return false;
-    } else if (
-      relation.index !== 0 ||
-      !reportLabel(text).startsWith(timing + " ") ||
-      labels(text.slice(observedEnd)).length
+type Observation = { observed: string; timing: string };
+function statusObservation(parsed: ReturnType<typeof numericChoice>, evidence?: Observation) {
+  const { text, pins, mentions, amounts, parts, dates } = parsed;
+  if (pins.size || amounts.length || mentions.some((m) => m.compound) || dates.some((d) => d.text !== "today"))
+    return false;
+  if (Array.from(sentences.segment(text)).length !== 1) return false;
+  const time = evidence?.timing.toLowerCase();
+  if (time && evidence) {
+    const event = evidence.observed.toLowerCase(),
+      end = text.indexOf(event) + event.length;
+    if (
+      !reportLabel(event) ||
+      mentions.some((m) => m.end >= end) ||
+      !["before", "after"].includes(labels(time)[0] ?? "")
     )
       return false;
   }
   return !parts.some(({ segment, index }) => {
-    if (index === relation?.index) return false;
-    if (
-      ((!index && mentions.length) || (observedEnd !== undefined && index >= observedEnd)) &&
-      ["land", "merge", "ship"].includes(segment)
-    )
-      return true;
-    return reservation(segment) || (condition.has(segment) && segment !== "today" && segment !== "when");
+    if (time && index === text.indexOf(time)) return false;
+    if (!index && mentions.length && ["land", "merge", "ship"].includes(segment)) return true;
+    return reservation(segment) || (condition.has(segment) && !["today", "when", "review"].includes(segment));
   });
 }
 
@@ -381,7 +373,7 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
     qualified,
     explicit,
     identifier: explicit && (single?.alias ?? explicit),
-    statusCompatible: (evidence?: Observation) => statusObservation(text, parsed, evidence),
+    statusCompatible: (evidence?: Observation) => statusObservation(parsed, evidence),
     displayRequired: !mentions.length && parts.some((p) => p.segment === "the" || p.segment === "report"),
     comparable({ roles, ...facts }: Claims) {
       const optionalRole =
