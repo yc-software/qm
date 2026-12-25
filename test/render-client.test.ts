@@ -148,7 +148,7 @@ test("Render SDK adapter maps sandbox and snapshot records and forwards the crea
   ]);
 });
 
-test("Render SDK adapter pins create, listLive, importImage, and deleteImage to sandboxGroupId when set", async (t) => {
+test("Render SDK adapter pins creates, images, and snapshots to sandboxGroupId and finds sandboxes in any group", async (t) => {
   const seen: Array<{ method: string; path: string; query: string; body?: unknown }> = [];
   const digest = `sha256:${"a".repeat(64)}`;
   t.mock.method(globalThis, "fetch", async (input: Request | string | URL, init?: RequestInit) => {
@@ -160,6 +160,7 @@ test("Render SDK adapter pins create, listLive, importImage, and deleteImage to 
     if (request.method === "DELETE") return new Response(null, { status: 204 });
     if (url.pathname === "/v1/sandboxes" && request.method === "GET")
       return Response.json([{ sandbox, cursor: sandbox.id }]);
+    if (url.pathname === "/v1/sandbox-groups/sbg-dedicated/snapshots") return Response.json([]);
     if (url.pathname === "/v1/sandbox-groups/sbg-dedicated/builds")
       return Response.json(
         request.method === "POST"
@@ -174,8 +175,9 @@ test("Render SDK adapter pins create, listLive, importImage, and deleteImage to 
   await client.create({ snapshotId: "snp-old", sandboxGroupId: "sbg-old" });
   assert.equal((seen[2]!.body as { sandboxGroupId?: string }).sandboxGroupId, "sbg-old");
   assert.equal((await client.listLive("qm-test")).length, 1);
-  assert.match(seen[4]!.query, /sandboxGroupId=sbg-dedicated/);
+  assert.doesNotMatch(seen[4]!.query, /sandboxGroupId/);
   assert.equal((await client.importImage("ghcr.io/acme/base:v1", "qm-base")).id, "sbb-1");
+  assert.equal(await client.findSnapshot("qm-app-runner-1"), null);
   await client.deleteImage("qm-base", digest);
   assert.ok(
     seen.some((req) => req.method === "DELETE" && req.path === "/v1/sandbox-groups/sbg-dedicated/builds/sbb-1"),

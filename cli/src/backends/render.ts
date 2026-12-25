@@ -186,9 +186,8 @@ function workloads(ctx: DeployContext): RenderWorkload[] {
 }
 async function inventory(ctx: DeployContext, request: RenderRequest, state: State, missing = false) {
   const desired = workloads(ctx);
-  let project: Project | undefined;
   if (state.projectId) {
-    project = await request<Project>(`/projects/${state.projectId}`);
+    const project = await request<Project>(`/projects/${state.projectId}`);
     if (
       project.owner.id !== state.workspaceId ||
       project.name !== `${state.appPrefix}-qm` ||
@@ -262,12 +261,49 @@ async function inventory(ctx: DeployContext, request: RenderRequest, state: Stat
       (sandboxGroup.id !== state.sandboxGroupId ||
         sandboxGroup.ownerId !== state.workspaceId ||
         sandboxGroup.name !== `${state.appPrefix}-sandboxes` ||
-        sandboxGroup.environmentId !== state.environmentId ||
-        sandboxGroup.region !== state.region)
+        sandboxGroup.environmentId !== state.environmentId)
     )
       throw new CliError("The saved Render sandbox group does not match this deployment");
   }
-  return { services, postgres, sandboxGroup, environmentIds: project?.environmentIds ?? [] };
+  return { services, postgres, sandboxGroup };
+}
+async function checkWorkspaceAccess(request: RenderRequest, workspaceId: string): Promise<void> {
+  const ownerQuery = new URLSearchParams({ ownerId: workspaceId });
+  try {
+    await request(`/owners/${workspaceId}`);
+    await requestArray(request, `/sandbox-groups?${ownerQuery}`);
+    await requestArray(request, `/shared-filesystems?${ownerQuery}`);
+  } catch (error) {
+    if (error instanceof RenderApiError && error.status === 403)
+      throw new CliError(
+        `RENDER_API_KEY requires workspace access plus Sandboxes and Shared Filesystems read/write permissions: ${error.message}`,
+        { cause: error },
+      );
+    throw error;
+  }
+}
+
+async function warnActiveSandboxes(request: RenderRequest, workspaceId: string): Promise<void> {
+  try {
+    const query = new URLSearchParams({ ownerId: workspaceId });
+    for (const status of ["creating", "running", "resuming"]) query.append("status", status);
+    const active = await list<{ id: string; name?: string }>(request, `/sandboxes?${query}`, "sandbox");
+    if (!active.length) return;
+    const sample = active
+      .slice(0, 5)
+      .map((item) => item.id)
+      .join(", ");
+    const plural = active.length !== 1;
+    note(
+      `${active.length} active Render sandbox${plural ? "es" : ""} remain${plural ? "" : "s"} running in the workspace (${sample}${active.length > 5 ? ", ..." : ""}) and continue${plural ? "" : "s"} incurring compute charges until suspended or terminated`,
+    );
+  } catch (error) {
+    if (error instanceof RenderApiError && (error.status === 403 || error.status === 404)) {
+      note(`Could not check active Render sandboxes (${error.message})`);
+      return;
+    }
+    throw error;
+  }
 }
 async function assertAvailable(
   request: RenderRequest,
@@ -494,7 +530,6 @@ async function provision(
     const group = await createResource<RenderSandboxGroup>(ctx, request, state, "sandbox-groups", {
       name,
       ownerId: state.workspaceId,
-      region: state.region,
       environmentId: state.environmentId,
     });
     state.sandboxGroupId = group.id;
@@ -536,10 +571,7 @@ function serviceEnv(
     {
       ...connections,
       coreUrl: core ? renderInternalUrl(core) : "http://127.0.0.1:8080",
-      projectId: state.projectId,
-      environmentId: state.environmentId,
       sandboxGroupId: state.sandboxGroupId,
-      minioServiceId: state.services.minio?.id,
     },
     workload.plugin,
   );
@@ -664,15 +696,7 @@ export function renderConfigErrors(
   for (const key of [...Object.keys(managed), ...derived]) {
     if (config.secretEnv?.core?.[key]) add(`Render derives core ${key}; remove its secretEnv entry`);
   }
-  for (const key of [
-    "RENDER_DEPLOY_REPO",
-    "RENDER_DEPLOY_BRANCH",
-    "GIT_SHA",
-    "RENDER_PROJECT_ID",
-    "RENDER_ENVIRONMENT_ID",
-    "RENDER_SANDBOX_GROUP_ID",
-    "RENDER_MINIO_SERVICE_ID",
-  ]) {
+  for (const key of ["GIT_SHA", "RENDER_SANDBOX_GROUP_ID"]) {
     if (config.env.core?.[key] !== undefined || config.secretEnv?.core?.[key] !== undefined)
       add(`Render derives core ${key}; remove its env or secretEnv entry`);
   }
@@ -728,7 +752,7 @@ export function createRenderBackend(ctx: DeployContext): Backend {
         requireSecrets(ctx, values);
         await doctorCommon(ctx.config, values, { configDir: ctx.configDir });
         const request = api(ctx);
-        await request(`/owners/${state.workspaceId}`);
+        await checkWorkspaceAccess(request, state.workspaceId);
         await recoverPendingCreate(ctx, request, state, desired);
         const bound = await inventory(ctx, request, state);
         for (const name of Object.keys(state.services))
@@ -969,30 +993,6 @@ export function createRenderBackend(ctx: DeployContext): Backend {
         await recoverPendingCreate(ctx, request, state, workloads(ctx));
         if (state.pendingPurge && !opts.purge) throw new CliError("Render cleanup is incomplete; run qm down --purge");
         const bound = await inventory(ctx, request, state, !!opts.purge);
-        const hosted = await list<RenderService>(
-          request,
-          `/services?${new URLSearchParams({ ownerId: state.workspaceId })}`,
-          "service",
-        );
-        const owned = new Set(Object.values(state.services).map((service) => service.id));
-        const environments = new Set(bound.environmentIds);
-        for (const service of hosted) {
-          if (
-            owned.has(service.id) ||
-            service.ownerId !== state.workspaceId ||
-            !environments.has(service.environmentId) ||
-            !["web_service", "private_service"].includes(service.type) ||
-            (!opts.purge && service.suspended === "suspended")
-          )
-            continue;
-          const env = await envVars(request, service.id);
-          if (/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(env.QM_DEPLOYMENT_ID ?? ""))
-            throw new CliError(
-              opts.purge
-                ? "Published apps still use this deployment's object storage and SQLite backups. Back up app data and delete their Render services before qm down --purge"
-                : "Published apps still use this deployment. Archive or stop them before qm down",
-            );
-        }
         if (opts.purge) {
           if (bound.sandboxGroup?.isDefault)
             throw new CliError(
@@ -1027,10 +1027,16 @@ export function createRenderBackend(ctx: DeployContext): Backend {
             environmentId: state.environmentId,
             services: {},
           });
+          await warnActiveSandboxes(request, state.workspaceId);
           note(
-            "QM services, sandbox group, Postgres, and the MinIO disk are deleted. The project and production environment are retained for future deployment",
+            "QM services, the sandbox group and its sandboxes, Postgres, and the MinIO disk are deleted. The project, production environment, and shared filesystems are retained",
           );
-        } else note("Postgres, persistent disks, and stored objects are retained. Storage charges continue");
+        } else {
+          await warnActiveSandboxes(request, state.workspaceId);
+          note(
+            "Postgres, persistent disks, stored objects, and workspace sandboxes are retained. Storage and any running sandbox compute charges continue",
+          );
+        }
       }),
     rollback: async (to) =>
       locked(ctx, async () => {
@@ -1089,7 +1095,7 @@ export function createRenderBackend(ctx: DeployContext): Backend {
       await doctorCommon(ctx.config, values, { configDir: ctx.configDir });
       const render = coordinates(ctx.config);
       const request = api(ctx);
-      await request(`/owners/${render.workspaceId}`);
+      await checkWorkspaceAccess(request, render.workspaceId);
       workloads(ctx);
       if (existsSync(statePath(ctx))) await inventory(ctx, request, readState(ctx));
       ok(`Render workspace: ${render.workspaceId}`);
