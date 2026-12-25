@@ -5,9 +5,9 @@ import { CONTEXT_REQUEST_EXPIRY_MS } from "./app-types.ts";
 import { sleep } from "../util/async.ts";
 import { errMessage, swallow } from "../util/errors.ts";
 
-const FULFILL_WAIT_MS = 25_000;
+export const FULFILL_WAIT_MS = 25_000;
 export const SURFACE_FILE_WAIT_MS = CONTEXT_REQUEST_EXPIRY_MS;
-const FULFILL_POLL_MS = 100;
+export const FULFILL_POLL_MS = 100;
 
 interface SurfaceContextApp {
   createContextRequest(source: string, query: SurfaceContextQuery): Promise<{ id: string }>;

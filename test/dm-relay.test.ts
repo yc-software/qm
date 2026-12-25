@@ -1,3 +1,14 @@
+import {
+  channelPair,
+  groupPair,
+  privateRoom,
+  seedChannels,
+  seedGroups,
+  seedMembers,
+  storeMembers,
+  testChannel,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
@@ -9,7 +20,7 @@ import { type Core } from "../src/wiring.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
 import { createApp, type AppDeps } from "../src/api/app.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createSlackCoreClient, type SlackCoreClientDeps } from "../src/api/slack-core-client.ts";
 import { scopeId, personalScope } from "../src/types.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS } from "../src/auth/capability-token.ts";
@@ -49,29 +60,27 @@ describe("agent → teammate DM: the cron recipient route (§10)", () => {
         signingSecret: SECRET,
       }),
     );
-    await built.app.upsertDirectory([
-      { principalId: "U-alice", displayName: "Alice", type: "internal" },
-      { principalId: "U-carol", displayName: "Carol", type: "internal" },
-      { principalId: "U-sam1", displayName: "Sam Lee", type: "internal" },
-      { principalId: "U-sam2", displayName: "Sam Park", type: "internal" },
+    await seedMembers(built.app, [
+      testMember("U-alice", "Alice"),
+      testMember("U-carol", "Carol"),
+      testMember("U-sam1", "Sam Lee"),
+      testMember("U-sam2", "Sam Park"),
     ]);
-    await built.app.upsertChannels(
+    await seedChannels(
+      built.app,
       [
-        { channelId: "C", name: "current" },
-        { channelId: "C-eng", name: "eng" },
-        { channelId: "C-d1", name: "design-frontend" },
-        { channelId: "C-d2", name: "design-backend" },
-        { channelId: "C-secret", name: "secret", isPrivate: true },
+        testChannel("C", "current"),
+        testChannel("C-eng", "eng"),
+        testChannel("C-d1", "design-frontend"),
+        testChannel("C-d2", "design-backend"),
+        privateRoom("C-secret", "secret"),
       ],
-      [
-        { channelId: "C", principalId: "U-carol" },
-        { channelId: "C-secret", principalId: "U-carol" },
-      ],
+      [channelPair("C", "U-carol"), channelPair("C-secret", "U-carol")],
     );
-    await built.app.upsertGroups([
-      { groupId: "G-jrs", principalId: "U-carol" },
-      { groupId: "G-jrs", principalId: "U-alice" },
-      { groupId: "G-jrs", principalId: "U-sam1" },
+    await seedGroups(built.app, [
+      groupPair("G-jrs", "U-carol"),
+      groupPair("G-jrs", "U-alice"),
+      groupPair("G-jrs", "U-sam1"),
     ]);
     server = createServer(built.app, {
       ...testCore(built),
@@ -400,10 +409,10 @@ describe("agent → teammate DM: the cron recipient route (§10)", () => {
 
 describe("agent → teammate DM: delivery events in the recipient's session (anti-amnesia, §10)", () => {
   it("records a recipient delivery event without appending a normal assistant turn", async () => {
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const sessions = createPostgresSessionStore(testDatabaseUrl());
     const directory = createPostgresDirectoryStore(testDatabaseUrl());
-    await directory.replace([{ principalId: "U-carol", displayName: "Carol", type: "internal" }]);
+    await storeMembers(directory, [testMember("U-carol", "Carol")]);
     const app = createApp({ deliveries, sessions, directory } as unknown as AppDeps);
 
     const d = await deliveries.enqueue({
@@ -449,7 +458,7 @@ describe("agent → teammate DM: delivery events in the recipient's session (ant
   });
 
   it("is a no-op for a non-principal delivery", async () => {
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const sessions = createPostgresSessionStore(testDatabaseUrl());
     const directory = createPostgresDirectoryStore(testDatabaseUrl());
     const app = createApp({ deliveries, sessions, directory } as unknown as AppDeps);
@@ -463,7 +472,7 @@ describe("agent → teammate DM: delivery events in the recipient's session (ant
   });
 
   it("keeps the posted message ts when a DM delivery is acked with its thread", async () => {
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const sessions = createPostgresSessionStore(testDatabaseUrl());
     const directory = createPostgresDirectoryStore(testDatabaseUrl());
     const app = createApp({ deliveries, sessions, directory } as unknown as AppDeps);

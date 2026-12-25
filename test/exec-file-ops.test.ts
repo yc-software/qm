@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { createExecFileOps, posixJoin, workspacePathOf } from "../src/sandbox/exec-file-ops.ts";
+import { createServer } from "node:net";
+import { once } from "node:events";
+import { createExecByteFiles, createExecFileOps, posixJoin, workspacePathOf } from "../src/sandbox/exec-file-ops.ts";
 
 const exec = promisify(execFile);
 
@@ -112,4 +114,18 @@ test("listDir lists nothing for a missing directory but surfaces a failed listin
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }
+});
+
+test("a byte read whose size probe cannot open the file reports the shell's stderr", async (t) => {
+  const socket = join(await mkdtemp(join(tmpdir(), "qm-read-")), "socket");
+  const server = createServer().listen(socket);
+  t.after(() => server.close());
+  await once(server, "listening");
+  const files = createExecByteFiles("test", (_id, script) =>
+    exec("sh", ["-c", script]).then(
+      (r) => ({ ...r, code: 0 }),
+      (e: { code: number; stdout: string; stderr: string }) => e,
+    ),
+  );
+  await assert.rejects(files.readAbsBytes("test", socket), /failed \(1\): .*No such device or address/);
 });

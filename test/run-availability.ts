@@ -8,6 +8,7 @@ import { createMemoryEventBus } from "../src/util/event-bus.ts";
 import { createWorker } from "../src/runs/worker.ts";
 import type { Orchestrator, OrchestratorInput } from "../src/core/orchestrator.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { settle } from "./support/settle.ts";
 
 const actor = { id: "internal:U1", type: "internal" as const };
 const request: OrchestratorInput = {
@@ -16,14 +17,6 @@ const request: OrchestratorInput = {
   origin: { kind: "direct" },
   text: "availability",
 };
-async function until(predicate: () => boolean | Promise<boolean>): Promise<void> {
-  const deadline = Date.now() + 3_000;
-  while (!(await predicate())) {
-    assert.ok(Date.now() < deadline, "condition reached before deadline");
-    await sleep(5);
-  }
-}
-
 async function isolatedPostgres(): Promise<{ url: string; admin: pg.Pool; cleanup(): Promise<void> }> {
   const url = new URL(testDatabaseUrl());
   url.searchParams.set("application_name", `run_availability_${randomUUID().replaceAll("-", "")}`);
@@ -67,13 +60,13 @@ for (const duringClaim of [false, true]) {
     worker.start();
     try {
       if (!duringClaim) {
-        await until(() => claims === 1);
+        await settle(() => claims === 1);
         await sleep(100);
         assert.equal(claims, 1, "healthy idle listener does not repeatedly claim");
         await runs.enqueue({ sessionId: "availability", request });
         bus.emit(null);
       }
-      await until(() => finished);
+      await settle(() => finished);
     } finally {
       await worker.stop();
     }
@@ -103,10 +96,10 @@ test("missed notifications recover and reconnect checks immediately", async () =
   });
   worker.start();
   try {
-    await until(() => claims >= 2);
+    await settle(() => claims >= 2);
     bus.resync();
     const reconnectClaims = claims;
-    await until(() => claims > reconnectClaims);
+    await settle(() => claims > reconnectClaims);
     const healthyClaims = claims;
     await sleep(50);
     assert.equal(claims, healthyClaims);
@@ -131,12 +124,12 @@ test(
     const ids: string[] = [];
     try {
       await writer.runs.list();
-      await until(() => resyncs === 1);
+      await settle(() => resyncs === 1);
       const sessionId = randomUUID();
       const enqueue = async (): Promise<void> => {
         const before = notifications;
         ids.push((await writer.runs.enqueue({ sessionId, request })).run.id);
-        await until(() => notifications > before);
+        await settle(() => notifications > before);
       };
       await enqueue();
       let claimed = await writer.runs.claimById(ids[0]!, "test", 5_000);
@@ -145,35 +138,35 @@ test(
       assert.equal(await reader.runs.claimById(ids[1]!, "test2", 5_000), null);
       let before = notifications;
       await writer.runs.complete(claimed.id, claimed.leaseToken!, { status: "ok", sessionId });
-      await until(() => notifications > before);
+      await settle(() => notifications > before);
       claimed = await reader.runs.claimById(ids[1]!, "test2", 5_000);
       assert.ok(claimed);
       before = notifications;
       await writer.runs.fail(claimed.id, claimed.leaseToken!, "retry");
-      await until(() => notifications > before);
+      await settle(() => notifications > before);
       claimed = await reader.runs.claimById(ids[1]!, "test2", 5_000);
       assert.ok(claimed);
       before = notifications;
       await writer.runs.releaseLease(claimed.id, claimed.leaseToken!);
-      await until(() => notifications > before);
+      await settle(() => notifications > before);
       claimed = await reader.runs.claimById(ids[1]!, "test2", 5_000);
       assert.ok(claimed);
       before = notifications;
       await writer.runs.fail(claimed.id, claimed.leaseToken!, "terminal", { retry: false });
-      await until(() => notifications > before);
+      await settle(() => notifications > before);
       await enqueue();
       claimed = await reader.runs.claimById(ids[2]!, "expired", 1);
       assert.ok(claimed);
       await sleep(5);
       before = notifications;
       assert.equal((await writer.runs.reapExpired()).requeued, 1);
-      await until(() => notifications > before);
+      await settle(() => notifications > before);
       await admin.query(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=current_database() AND query='LISTEN qm_run_available' AND application_name=$1",
         [new URL(url).searchParams.get("application_name")],
       );
       ids.push((await writer.runs.enqueue({ sessionId, request })).run.id);
-      await until(() => resyncs === 2);
+      await settle(() => resyncs === 2);
       await enqueue();
     } finally {
       off();
@@ -222,7 +215,7 @@ test(
     try {
       await writer.runs.list();
       for (const worker of workers) worker.start();
-      await until(() => claims >= readers.length * 2);
+      await settle(() => claims >= readers.length * 2);
       const before = claims;
       await sleep(1_000);
       assert.equal(claims, before, "idle workers issue no claim queries between recovery polls");
@@ -233,7 +226,7 @@ test(
           sessionId,
           request: { ...request, conversation: { ...request.conversation, threadRef: sessionId } },
         });
-        await until(() => observed.has(sessionId));
+        await settle(() => observed.has(sessionId));
       }
       assert.equal(observed.size, 20);
       assert.ok([...observed.values()].every((count) => count === 1));
@@ -282,7 +275,7 @@ test(
       const deadline = Number(rows[0].retry_after);
       await writer.runs.enqueue({ sessionId: "scheduled", request: { ...request, text: "second" } });
       worker.start();
-      await until(() => observed.length === 2);
+      await settle(() => observed.length === 2);
       assert.deepEqual(
         observed.map(({ id }) => id),
         ["first", "second"],
@@ -297,7 +290,7 @@ test(
         "INSERT INTO runs(id, session_id, status, request, created_at) VALUES($1,$2,'pending',$3,$4)",
         [randomUUID(), "missed", JSON.stringify({ ...request, text: "missed" }), insertedAt],
       );
-      await until(() => observed.length === 3);
+      await settle(() => observed.length === 3);
       assert.equal(observed[2]!.id, "missed");
       assert.ok(observed[2]!.at - insertedAt < 750, "missing NOTIFY retains the original polling cadence");
     } finally {
@@ -379,14 +372,14 @@ test("one claim fills every free slot, and a freed slot claims the backlog", asy
         request: { ...request, conversation: { ...request.conversation, threadRef: `slots-${i}` } },
       });
     worker.start();
-    await until(() => release.length === 3);
+    await settle(() => release.length === 3);
     assert.equal(batches[0], 3, "the first claim takes a run for every free slot");
     assert.equal(worker.held().length, 3);
     release.shift()!();
     release.shift()!();
-    await until(() => release.length === 3);
+    await settle(() => release.length === 3);
     release.splice(0).forEach((resolve) => resolve());
-    await until(() => worker.held().length === 0);
+    await settle(() => worker.held().length === 0);
     assert.equal(peak, 3, "never more turns than slots");
     assert.deepEqual(
       (await runs.list()).map((run) => run.status),
@@ -429,13 +422,13 @@ test("a batch claimed as claiming pauses is handed back, and claiming resumes", 
         request: { ...request, conversation: { ...request.conversation, threadRef: `paused-${i}` } },
       });
     worker.start();
-    await until(() => claims === 1);
+    await settle(() => claims === 1);
     const statuses = async () => (await runs.list()).map((run) => run.status);
-    await until(async () => !(await statuses()).includes("running"));
+    await settle(async () => !(await statuses()).includes("running"));
     assert.deepEqual(await statuses(), ["pending", "pending", "pending"]);
     assert.equal(handled.length, 0);
     open = true;
-    await until(() => handled.length === 3);
+    await settle(() => handled.length === 3);
   } finally {
     await worker.stop();
     await close();
@@ -473,15 +466,15 @@ test("a full worker answers wakeups without claim queries and claims again once 
         request: { ...request, conversation: { ...request.conversation, threadRef } },
       });
     worker.start();
-    await until(() => release.length === 1);
+    await settle(() => release.length === 1);
     const held = claims;
     for (let i = 0; i < 20; i++) bus.emit(null);
     await sleep(50);
     assert.equal(claims, held, "no claim queries while every slot is busy");
     release.shift()!();
-    await until(() => release.length === 1);
+    await settle(() => release.length === 1);
     release.shift()!();
-    await until(() => worker.held().length === 0);
+    await settle(() => worker.held().length === 0);
   } finally {
     await worker.stop();
     await close();

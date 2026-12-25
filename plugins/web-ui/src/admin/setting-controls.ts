@@ -205,6 +205,37 @@ export function reviewChange(r: Review): Promise<boolean> {
   });
 }
 
+export function inputRow(o: {
+  id: string;
+  title: string;
+  note: unknown;
+  value: string;
+  set: (value: string) => void;
+  type?: string;
+  width?: string;
+  maxLength?: number;
+  placeholder?: string;
+  plain?: boolean;
+}) {
+  return html`<div class="settings-row">
+    <div class="settings-row-copy">
+      <label class="settings-row-title" for=${o.id}>${o.title}</label>
+      <div class="settings-row-note">${o.note}</div>
+    </div>
+    <input
+      type=${o.type ?? "text"}
+      id=${o.id}
+      style=${`width: ${o.width ?? "300px"}; max-width: 100%`}
+      maxlength=${ifDefined(o.maxLength)}
+      placeholder=${ifDefined(o.placeholder)}
+      autocapitalize=${ifDefined(o.plain ? "off" : undefined)}
+      spellcheck=${ifDefined(o.plain ? "false" : undefined)}
+      .value=${o.value}
+      @input=${(e: Event) => o.set((e.target as HTMLInputElement).value)}
+    />
+  </div>`;
+}
+
 export function savedSection(
   title: string,
   id: string,

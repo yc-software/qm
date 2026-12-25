@@ -164,13 +164,6 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-.bot-roster-dot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--bot-state-color);
-}
 
 .bot-list {
   display: flex;
@@ -369,6 +362,7 @@ button.bot-status:hover .bot-status-subject {
   color: inherit;
 }
 .bot-status-dot {
+  flex: none;
   width: 8px;
   height: 8px;
   border-radius: 50%;

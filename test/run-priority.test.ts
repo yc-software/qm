@@ -7,6 +7,7 @@ import { handbackStop, PARKED, type Run, type RunStore } from "../src/runs/run-s
 import type { Principal, TurnResult } from "../src/types.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import type { InputExtra } from "./support/turn-extra.ts";
+import { settle } from "./support/settle.ts";
 
 const actor: Principal = { id: "internal:U1", type: "internal" };
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -138,11 +139,6 @@ function scripted(log: string[]): Orchestrator {
   } as unknown as Orchestrator;
 }
 
-async function until(check: () => Promise<boolean>): Promise<void> {
-  for (let i = 0; i < 200 && !(await check()); i++) await sleep(10);
-  assert.ok(await check(), "timed out");
-}
-
 async function withWorkers(
   slots: number,
   body: (ctx: { runs: RunStore; log: string[]; sweep: () => Promise<boolean>; worker: Worker }) => Promise<void>,
@@ -202,10 +198,10 @@ test("a busy worker parks a cron turn for a person's turn, then resumes it", () 
     1,
     async ({ runs, log, sweep, worker }) => {
       const background = (await runs.enqueue({ sessionId: "cron", request: cron("long cron") })).run;
-      await until(held(worker, background));
+      await settle(held(worker, background));
       await runs.enqueue({ sessionId: "dm", request: request("quick person") });
       assert.equal(await sweep(), true);
-      await until(status(runs, background, "done"));
+      await settle(status(runs, background, "done"));
       assert.equal((await runs.get(background.id))?.preemptions, 1);
       assert.deepEqual(log, [
         "start long cron #1",
@@ -222,19 +218,19 @@ test("a park waiting for its step does not hold back a park for a person in anot
   withWorkers(2, async ({ runs, sweep, worker }) => {
     const busy = (await runs.enqueue({ sessionId: "dm", request: cron("busy cron") })).run;
     const other = (await runs.enqueue({ sessionId: "other", request: cron("forever other") })).run;
-    for (const run of [busy, other]) await until(held(worker, run));
+    for (const run of [busy, other]) await settle(held(worker, run));
     await runs.enqueue({ sessionId: "dm", request: request("quick person in its conversation") });
     assert.equal(await sweep(), true);
     assert.equal((await runs.get(busy.id))!.status, "running", "the busy cron is still inside its step");
     await runs.enqueue({ sessionId: "elsewhere", request: request("quick person elsewhere") });
     assert.equal(await sweep(), true, "the full worker parks another run for the second person");
-    await until(async () => (await runs.get(other.id))!.preemptions === 1);
+    await settle(async () => (await runs.get(other.id))!.preemptions === 1);
   }));
 
 test("a park request is withdrawn when the person it was for no longer waits", () =>
   withWorkers(2, async ({ runs, sweep, worker }) => {
     const busy = (await runs.enqueue({ sessionId: "dm", request: cron("busy cron") })).run;
-    await until(held(worker, busy));
+    await settle(held(worker, busy));
     const person = (await runs.enqueue({ sessionId: "dm", request: request("quick person") })).run;
     assert.equal(await sweep(), true);
     assert.equal(worker.held()[0]!.parkRequested, true);
@@ -246,12 +242,12 @@ test("a park request is withdrawn when the person it was for no longer waits", (
 test("a run parked to free a slot and claimed again can be parked again", () =>
   withWorkers(1, async ({ runs, sweep, worker }) => {
     const background = (await runs.enqueue({ sessionId: "c", request: cron("forever cron") })).run;
-    await until(held(worker, background));
+    await settle(held(worker, background));
     const first = (await runs.enqueue({ sessionId: "p1", request: request("quick first person") })).run;
     assert.equal(await sweep(), true);
-    await until(status(runs, first, "done"));
-    await until(async () => (await runs.get(background.id))!.attempts === 2);
-    await until(held(worker, background));
+    await settle(status(runs, first, "done"));
+    await settle(async () => (await runs.get(background.id))!.attempts === 2);
+    await settle(held(worker, background));
     await runs.enqueue({ sessionId: "p2", request: request("quick second person") });
     assert.equal(await sweep(), true, "the re-claimed run is not mistaken for the earlier park");
   }));
@@ -259,11 +255,11 @@ test("a run parked to free a slot and claimed again can be parked again", () =>
 test("a person's turn parks the background turn running in its conversation, which then resumes once", () =>
   withWorkers(2, async ({ runs, log, sweep, worker }) => {
     const background = (await runs.enqueue({ sessionId: "dm", request: cron("long cron") })).run;
-    await until(held(worker, background));
+    await settle(held(worker, background));
     assert.equal(await sweep(), false, "nothing waits behind it yet");
     await runs.enqueue({ sessionId: "dm", request: request("quick person") });
     assert.equal(await sweep(), true);
-    await until(status(runs, background, "done"));
+    await settle(status(runs, background, "done"));
     const resumed = (await runs.get(background.id))!;
     assert.deepEqual([resumed.preemptions, resumed.attempts], [1, 2]);
     assert.deepEqual(log, [
@@ -280,10 +276,10 @@ test("one waiting turn parks one run, even while that run is slow to stop", () =
     const crons: Run[] = [];
     for (const name of ["a", "b", "c"])
       crons.push((await runs.enqueue({ sessionId: name, request: cron(`slow ${name}`) })).run);
-    for (const run of crons) await until(held(worker, run));
+    for (const run of crons) await settle(held(worker, run));
     const person = (await runs.enqueue({ sessionId: "dm", request: request("quick person") })).run;
     assert.deepEqual([await sweep(), await sweep(), await sweep()], [true, false, false]);
-    await until(status(runs, person, "done"));
+    await settle(status(runs, person, "done"));
     const parks = await Promise.all(crons.map(async (run) => (await runs.get(run.id))!.preemptions));
     assert.deepEqual(parks.sort(), [0, 0, 1]);
   }));
@@ -294,12 +290,12 @@ test("subagents of a person's turn and thrice-parked runs keep their worker", ()
     2,
     async ({ runs, sweep, worker }) => {
       const parent = (await runs.enqueue({ sessionId: "parent", request: request("quick parent") })).run;
-      await until(status(runs, parent, "done"));
+      await settle(status(runs, parent, "done"));
       const child = (await runs.enqueue({ sessionId: "child", request: subagentOf(parent, "forever child") })).run;
-      for (const run of [capped, child]) await until(held(worker, run));
+      for (const run of [capped, child]) await settle(held(worker, run));
       await runs.enqueue({ sessionId: "dm", request: request("quick person") });
       assert.equal(await sweep(), false);
-      assert.equal((await runs.get(capped.id))?.attempts, 4, "parks don't spend a swarm worker's claim budget");
+      assert.equal((await runs.get(capped.id))?.attempts, 4, "parks don't count as claims");
     },
     undefined,
     async (runs) => {

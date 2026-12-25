@@ -8,6 +8,7 @@ import type { SlackCoreClient } from "../src/api/slack-core-client.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { settle } from "./support/settle.ts";
+import { pushIntoStore } from "./support/directory-fixtures.ts";
 
 const channel = (id: string, isPrivate = false) => ({
   id,
@@ -66,33 +67,15 @@ function fixture(t: TestContext) {
         registerGroupRoster: (tenant, id, ids, at) => store.upsertGroup(tenant, id, ids, "slack", at),
         holdDirectorySync: async (_team: string, fn: (lost: Promise<void>) => Promise<boolean>) =>
           fn(new Promise(() => {})),
-        pushDirectory: async (body: Parameters<SlackCoreClient["pushDirectory"]>[0]) => {
+        pushDirectory: async (body, tenant) => {
+          assert.equal(tenant, testTenant);
           if (state.rejectPush) {
             pushes.push(body);
             return false;
           }
-          const members = await store.replace(body.members ?? [], body.membersSyncedAt);
-          const channels = body.channels
-            ? await store.replaceChannels(
-                body.channels,
-                body.channelMembers,
-                body.channelsSyncedAt,
-                body.channelRosterIds,
-                body.channelRevocations,
-                body.partialChannels,
-              )
-            : true;
-          const groups = body.groupMembers
-            ? await store.replaceGroups(
-                body.groupMembers,
-                body.groupsSyncedAt,
-                body.groupIds,
-                body.groupRosterIds,
-                body.groupObservedIds,
-              )
-            : true;
+          const applied = await pushIntoStore(store, body, tenant);
           pushes.push(body);
-          return members && channels && groups;
+          return applied;
         },
       } as SlackCoreClient,
       ids: {
@@ -270,7 +253,7 @@ for (const change of ["absent", "unavailable"] as const) {
     await a.refresh();
     if (change === "absent") a.state.groups.shift();
     else {
-      await store.replace([], Date.now() + 1);
+      await store.replace(testTenant, [], Date.now() + 1);
       a.state.failMembers = true;
     }
     advance(2);

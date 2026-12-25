@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import { WebClient } from "@slack/web-api";
 import { trimTrailingSlashes } from "../../src/util/text.ts";
+import { sleep } from "../../src/util/async.ts";
 
 export interface SlackMessage {
   ts: string;
@@ -113,6 +114,14 @@ export function slackSignatureHeaders(secret: string, body: string): Record<stri
   return { "X-Slack-Request-Timestamp": ts, "X-Slack-Signature": signature };
 }
 
-export function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+export function slackEventsUrl(): string {
+  return (
+    process.env.SLACK_EVENTS_TARGET_URL ?? `http://127.0.0.1:${process.env.SLACK_EVENTS_PORT ?? "8182"}/slack/events`
+  );
+}
+
+export function requireEnv(name: string): string {
+  const v = process.env[name];
+  if (!v) throw new Error(`${name} is required`);
+  return v;
 }

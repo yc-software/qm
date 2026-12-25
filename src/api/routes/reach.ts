@@ -9,6 +9,8 @@ import {
   BotComputerRefusedError,
   botMayUseComputers,
   defaultComputer,
+  INTERNAL_ONLY_REFUSAL,
+  refusesSender,
   SandboxAccessError,
   type SandboxResource,
 } from "../../sandbox/sandbox-resources.ts";
@@ -192,6 +194,7 @@ async function reachNow(ctx: ApiCtx): Promise<void> {
           (scope) => scope === capability.scopeId || scope === envScope,
           botMayUse,
         );
+        if (refusesSender(resource, capability.actAsActor)) throw new SandboxAccessError(INTERNAL_ONLY_REFUSAL);
       } catch (e) {
         if (!(e instanceof SandboxAccessError)) throw e;
         return sendJson(res, 403, {

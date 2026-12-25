@@ -1,6 +1,18 @@
+import { rosterIds } from "./person.ts";
 import type { TeamsBot } from "../surfaces/teams/ids.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { PrincipalType, ScopeId } from "../types.ts";
+
+export async function hasChannelAccess(
+  directory: Pick<DirectoryStore, "channelRosters"> | undefined,
+  tenant: Tenant,
+  channelId: string,
+  owner: string,
+) {
+  const roster = (await directory?.channelRosters?.(tenant, [channelId], [owner]))?.get(channelId);
+  if (!roster) throw new Error("Slack channel roster unavailable");
+  return rosterIds(owner).some((id) => roster.includes(id));
+}
 
 export interface MemberRecallRoom {
   label: string;
@@ -85,8 +97,9 @@ export type ChannelResolution =
   { kind: "one"; channel: DirectoryChannel } | { kind: "ambiguous"; candidates: DirectoryChannel[] } | { kind: "none" };
 
 export interface DirectoryStore {
-  replace(members: DirectoryMember[], syncedAt?: number): Promise<boolean>;
+  replace(tenant: Tenant, members: DirectoryMember[], syncedAt?: number): Promise<boolean>;
   replaceChannels(
+    tenant: Tenant,
     channels: DirectoryChannel[],
     channelMembers?: ChannelMembership[],
     syncedAt?: number,
@@ -94,7 +107,7 @@ export interface DirectoryStore {
     revocations?: ChannelMembership[],
     partial?: boolean,
   ): Promise<boolean>;
-  list(): Promise<DirectoryMember[]>;
+  list(principalIds?: readonly string[]): Promise<DirectoryMember[]>;
   people(tenant: Tenant, limit: number): Promise<DirectoryMember[]>;
   teammateName(tenant: Tenant, principalId: string): Promise<string | null>;
   listChannels(): Promise<DirectoryChannel[]>;
@@ -108,13 +121,18 @@ export interface DirectoryStore {
   channelMembership(channelId: string, principalId: string): Promise<boolean | undefined>;
   channelMemberships(channelIds: readonly string[], principalId: string): Promise<Map<string, ChannelMembershipFacts>>;
   channelMemberIds(channelId: string): Promise<string[] | undefined>;
-  channelRosters?(tenant: Tenant, channelIds: readonly string[]): Promise<Map<string, string[]>>;
+  channelRosters?(
+    tenant: Tenant,
+    channelIds: readonly string[],
+    principals?: readonly string[],
+  ): Promise<Map<string, string[]>>;
   rosterPrincipalIds(kind: "channel" | "group", id: string): Promise<string[]>;
   channelPrivacy(channelId: string): Promise<boolean | undefined>;
   channelsByIds(tenant: Tenant, channelIds: readonly string[]): Promise<Map<string, DirectoryChannel>>;
   rosterCoversAudience(id: string, kind?: "channel" | "group"): Promise<boolean | undefined>;
   rosterCoverage(tenant: Tenant, rooms: readonly RosterCoverageRoom[]): Promise<RosterCoverageResult>;
   replaceGroups(
+    tenant: Tenant,
     groupMembers: GroupMembership[],
     syncedAt?: number,
     groupIds?: string[],
@@ -143,13 +161,12 @@ export interface DirectoryStore {
     isActiveMember?: (principalId: string) => boolean,
     readableBots?: readonly { id: string; name: string }[],
   ): Promise<Map<ScopeId, MemberRecallRoom>>;
-  setWorkspace(meta: DirectoryMeta): Promise<void>;
+  setWorkspace(tenant: Tenant, meta: DirectoryMeta): Promise<void>;
   meta(): Promise<DirectoryMeta>;
   tenantsForEmail?(email: string): Promise<SignInTenant[]>;
   tenantsForPrincipal?(principal: string): Promise<SignInTenant[]>;
   setAppHandle?(handle: string): Promise<"ok" | "taken" | "app_taken">;
   setTeamsBot?(tenant: Tenant, bot: TeamsBot | null): Promise<"ok" | "taken">;
-  tenantForAppHost?(label: string): Promise<string | undefined>;
 }
 
 export const MAX_CANDIDATES = 10;

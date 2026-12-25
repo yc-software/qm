@@ -1,3 +1,4 @@
+import { storeGroups } from "./support/directory-fixtures.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -242,6 +243,7 @@ describe("the Slack surface opening a group DM", () => {
       core: core as never,
       directory: directory as never,
       serializer: {} as never,
+      readHistory: async () => ({ raw: [], hasMore: false }),
       externalParticipantsEnabled: async () => true,
       botToken: "xoxb-test",
       clientOptions: {},
@@ -542,7 +544,7 @@ describe("the directory crawl when another instance holds the sync lease", () =>
 describe("directory resolution by Slack id", () => {
   it("resolves a teammate the agent named by their Slack member id", async () => {
     const store = createPostgresDirectoryStore(testDatabaseUrl());
-    await store.replace([
+    await store.replace(testTenant, [
       { principalId: "kai@acme.dev", displayName: "kai", type: "internal", slackId: "U09LKC3KATS" },
       { principalId: "alice@acme.dev", displayName: "alice", type: "internal", slackId: "U07QR5C33S7" },
     ]);
@@ -563,7 +565,7 @@ describe("directory resolution by Slack id", () => {
 describe("directory group upsert", () => {
   it("makes a just-opened group resolvable and its members visible at once", async () => {
     const store = createPostgresDirectoryStore(testDatabaseUrl());
-    await store.replaceGroups([]);
+    await storeGroups(store, []);
     assert.equal((await store.resolveGroupByParticipants(["a", "b"], "slack")).kind, "none");
 
     await store.upsertGroup(testTenant, "C-new", ["a", "b"], "slack");

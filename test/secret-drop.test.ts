@@ -1,3 +1,11 @@
+import {
+  channelPair,
+  privateRoom,
+  publicRoom,
+  seedMembers,
+  storeChannels,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { describe, it, before, after } from "node:test";
@@ -16,7 +24,7 @@ import { createServer } from "../src/api/server.ts";
 import { KeychainError } from "../src/credentials/keychain.ts";
 import { createSecretDropStore, SECRET_DROP_TTL_MS } from "../src/credentials/secret-drop.ts";
 import { fireDropResolution, type DropResolution } from "../src/triggers/keychain-ask.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore, type IdempotencyRecord } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
@@ -103,7 +111,7 @@ describe("SecretDropStore", () => {
 
 describe("fireDropResolution", () => {
   const depsWith = (run: (req: TurnRequest) => Promise<TurnResult>, parentOf?: Session) => ({
-    deliveries: createDeliveryStore(),
+    deliveries: createMemoryDeliveryStore(),
     idempotency: createIdempotencyStore(testMap<IdempotencyRecord>()),
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     run,
@@ -276,12 +284,10 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
 
   before(async () => {
     built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "secret-drop-")), signingSecret: SECRET }));
-    await built.directory.replaceChannels(
-      [{ channelId: "C1", name: "drops", isPrivate: false }],
-      [
-        { channelId: "C1", principalId: "U_A" },
-        { channelId: "C1", principalId: "U_SPEAKER" },
-      ],
+    await storeChannels(
+      built.directory,
+      [publicRoom("C1", "drops")],
+      [channelPair("C1", "U_A"), channelPair("C1", "U_SPEAKER")],
     );
     server = createServer(built.app, {
       ...testCore(built),
@@ -439,10 +445,10 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
   });
 
   it("a shared-chat roster change refuses an unredeemed drop on every attempt", async () => {
-    await built.app.upsertDirectory([
-      { principalId: "U_CHAT_OWNER", displayName: "Owner", type: "internal" },
-      { principalId: "U_CHAT_MEMBER", displayName: "Member", type: "internal" },
-      { principalId: "U_CHAT_EXTRA", displayName: "Extra", type: "internal" },
+    await seedMembers(built.app, [
+      testMember("U_CHAT_OWNER", "Owner"),
+      testMember("U_CHAT_MEMBER", "Member"),
+      testMember("U_CHAT_EXTRA", "Extra"),
     ]);
     const spawned = await built.app.spawnSession("U_CHAT_OWNER", { scopeId: personalScope("U_CHAT_OWNER") });
     assert.ok(spawned);
@@ -607,13 +613,19 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
     assert.match((JSON.parse(stdout) as { formPath: string }).formPath, /^\/drop\//);
   });
 
-  it("rejects a malformed fields[] at mint", async () => {
-    const bad = await post(
-      "/v1/keychain/drops",
-      { service: "x", purpose: "p", fields: [{ key: "not a valid env key" }] },
-      await capFor("U_A", scopeId("channel", "C1")),
-    );
-    assert.equal(bad.status, 400);
+  it("rejects at mint an env key the keychain would refuse at save", async () => {
+    for (const extra of [
+      { fields: [{ key: "not a valid env key" }] },
+      { fields: [{ key: "AGENT_API_TOKEN" }] },
+      { envKey: "AGENT_API_TOKEN" },
+    ]) {
+      const bad = await post(
+        "/v1/keychain/drops",
+        { service: "x", purpose: "p", ...extra },
+        await capFor("U_A", scopeId("channel", "C1")),
+      );
+      assert.equal(bad.status, 400, JSON.stringify(extra));
+    }
   });
 
   it("redeem rejects a missing secret and an unknown link", async () => {
@@ -753,10 +765,7 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
   });
 
   it("a live bot attestation survives mint and private-scope redemption", async () => {
-    await built.directory.replaceChannels(
-      [{ channelId: "C1", name: "drops", isPrivate: true }],
-      [{ channelId: "C1", principalId: "U_A" }],
-    );
+    await storeChannels(built.directory, [privateRoom("C1", "drops")], [channelPair("C1", "U_A")]);
     const minted = await post(
       "/v1/keychain/drops",
       { service: "botsvc", purpose: "bot credential" },
@@ -803,10 +812,7 @@ describe("/v1/keychain/drops — sibling-aware resume", () => {
     const built = buildApp(
       testConfig({ dataDir: mkdtempSync(join(tmpdir(), "secret-drop-sib-")), signingSecret: SECRET }),
     );
-    await built.directory.replaceChannels(
-      [{ channelId: "C1", name: "drops", isPrivate: false }],
-      [{ channelId: "C1", principalId: "U_A" }],
-    );
+    await storeChannels(built.directory, [publicRoom("C1", "drops")], [channelPair("C1", "U_A")]);
     const fires: DropResolution[] = [];
     let fired: (() => void) | undefined;
     const server = createServer(built.app, {

@@ -43,8 +43,8 @@ export function turnTools(kit: ToolKit) {
       reason: Type.Optional(Type.String({ description: "Short phrase for the audit log." })),
     }),
     async execute(callId, params) {
+      await recordCall(callId, { tool: "finish_silently", ...(params.reason ? { reason: params.reason } : {}) });
       if (!ref.replyOptional && !surfaceTools) {
-        await recordCall(callId, { tool: "finish_silently", ...(params.reason ? { reason: params.reason } : {}) });
         return recordResult(
           callId,
           { tool: "finish_silently", noop: "reply_required" },
@@ -56,7 +56,6 @@ export function turnTools(kit: ToolKit) {
       }
       ref.silentRequested = true;
       try {
-        await recordCall(callId, { tool: "finish_silently", ...(params.reason ? { reason: params.reason } : {}) });
         return await recordResult(
           callId,
           { tool: "finish_silently", silent: true },
@@ -74,12 +73,12 @@ export function turnTools(kit: ToolKit) {
     label: "context",
     description:
       "Shrink model context to recent entries, the saved summary if it fits, and goal state (stored history is untouched). The unfinished request then resumes; do not repeat completed actions. Call it alone after other tools finish.",
-    parameters: Type.Object({ action: Type.Literal("compact"), mode: Type.Literal("recent") }),
-    async execute(callId, params) {
-      await recordCall(callId, { tool: "context", ...params });
+    parameters: Type.Object({}),
+    async execute(callId) {
+      await recordCall(callId, { tool: "context" });
       const result = await recordCoreAuthoredResult(
         callId,
-        { tool: "context", ...params, ok: true },
+        { tool: "context", ok: true },
         {
           ...text("Recent-context recovery requested. Continue from recorded results after the context is reduced."),
           terminate: true,

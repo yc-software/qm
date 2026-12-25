@@ -1,9 +1,8 @@
 import { html, render, nothing } from "lit";
-import { classMap } from "lit/directives/class-map.js";
 import { repeat } from "lit/directives/repeat.js";
 import { VIEW_TITLE, type AdminPage } from "./sections.ts";
 import { pageHeader, skeletonCards } from "./shared.ts";
-import { saveButton, settingStatus, reviewChange } from "./setting-controls.ts";
+import { reviewChange, savedSection } from "./setting-controls.ts";
 import { SettingState, putSetting } from "./setting-state.ts";
 import {
   credentialsCard,
@@ -13,10 +12,10 @@ import {
   credentialState,
 } from "./settings-credentials.ts";
 import { providersSection, useProviders, loadProviders } from "./settings-providers.ts";
-import { flagsCard, loadFlags } from "./settings-flags.ts";
-import { decisionsCard, loadDecisions } from "./settings-decisions.ts";
-import { brandingCard } from "./settings-branding.ts";
-import { appHandleCard, appHandleError } from "./settings-app-handle.ts";
+import { flagsSection, loadFlags } from "./settings-flags.ts";
+import { decisionProvidersSection, loadDecisions, rulesSection } from "./settings-decisions.ts";
+import { brandingSection } from "./settings-branding.ts";
+import { appHandleSection, appHandleError } from "./settings-app-handle.ts";
 import { defaultModelsSection, memorySection } from "./settings-runtimes.ts";
 import { modelListSection } from "./settings-model-list.ts";
 import { errMessage } from "../../../chassis/src/errors.ts";
@@ -300,11 +299,12 @@ function template() {
     models: () => [defaultModelsSection(), modelListSection(s("webui-models")), providersSection(), memorySection()],
     credentials: () => [credentialsCard(), keychainCard()],
     customize: () => [
-      soulCard(s("soul")),
-      brandingCard(s("branding")),
-      appHandleCard(s("app-handle")),
-      flagsCard(),
-      decisionsCard(),
+      soulSection(s("soul")),
+      brandingSection(s("branding")),
+      appHandleSection(s("app-handle")),
+      flagsSection(),
+      decisionProvidersSection(),
+      rulesSection(),
     ],
   };
   if (loading)
@@ -312,114 +312,127 @@ function template() {
       <div id="view-governance">${skeletonCards(`Loading ${(VIEW_TITLE[view] || view).toLowerCase()}…`, 3)}</div>`;
   return html`${pageHeader({ actions: view === "credentials" ? credentialActions() : nothing })}
     <div id="view-governance">
-      <div class=${view === "customize" ? "governance-content" : "settings-sections"}>
+      <div class="settings-sections">
         ${status ? html`<p class="hint" role="status">${status}</p>` : nothing}${cards[view]()}
       </div>
     </div>`;
 }
 
 const value = (event: Event) => (event.target as HTMLInputElement).value;
-function soulCard(s: SettingsState) {
+function soulSection(s: SettingsState) {
   const saved = JSON.parse(s.baseline).content || "";
   const content = s.draft.content || "";
-  return html`<section
-    class=${classMap({ card: true, "sv-customize": true, "is-editing": s.editing, dirty: s.dirty })}
-    id="card-soul"
-  >
-    <div class="head">
-      <h2>Organization SOUL</h2>
-      <p>
-        Write the standing instructions composed into every system prompt for this scope. Saving creates a durable
-        revision; restoring an older revision creates a new one.
-      </p>
-    </div>
-    <div class="body soul-preview-body">
-      <div class="soul-preview-label" id="soul-preview-label">Standing instructions</div>
-      <p class="soul-preview" id="soul-preview" aria-labelledby="soul-preview-label">
-        ${saved || "No saved instructions"}
-      </p>
-    </div>
-    <div class="body soul-workbench">
-      <label for="soul">Standing instructions</label
-      ><textarea
-        id="soul"
-        maxlength="100000"
-        placeholder="No scope-specific instructions"
-        .value=${content}
-        @input=${(e: Event) => s.change("content", value(e))}
-      ></textarea>
-      <div class="soul-meta">
-        <span id="soul-ver"
-          >${s.draft.expectedVersion ? "Saved version " + s.draft.expectedVersion : "No saved revision"}</span
-        ><span id="soul-size"
-          >${content.length.toLocaleString() + " characters · about " + Math.ceil(content.length / 4).toLocaleString() + " tokens"}</span
-        ><span id="soul-validation">${content.length >= 100000 ? "Maximum length reached" : "Draft valid"}</span>
+  return savedSection(
+    "Instructions",
+    "instructions",
+    "What QM is told in every conversation, for the whole organization.",
+    [s],
+    { soul: "Instructions" },
+    html`<div class="settings-row">
+        <div class="settings-row-copy">
+          <div class="settings-row-title">Organization SOUL</div>
+          <div class="settings-row-note">
+            The standing instructions composed into every system prompt for this scope. Saving creates a durable
+            revision; restoring an older revision creates a new one.
+          </div>
+        </div>
+        <span class="soul-actions"
+          ><button
+            type="button"
+            class="btn"
+            id="soul-history-link"
+            @click=${() => {
+              s.editing = true;
+              s.render();
+              document.getElementById("soul-history")?.scrollIntoView({ behavior: "smooth", block: "center" });
+            }}
+          >
+            View history ›</button
+          ><button
+            class="btn"
+            type="button"
+            id="soul-edit"
+            @click=${() => {
+              s.editing = !s.editing;
+              if (!s.editing) s.draft.content = saved;
+              s.changed();
+              if (s.editing) document.getElementById("soul")?.focus();
+            }}
+          >
+            ${s.editing ? "Cancel" : "Edit"}
+          </button></span
+        >
       </div>
-      <div class="soul-diff" id="soul-diff">
-        <section>
-          <h3>Saved revision</h3>
-          <pre id="soul-saved">${saved || "No saved instructions"}</pre>
-        </section>
-        <section>
-          <h3>Current draft</h3>
-          <pre id="soul-draft">
-${content === saved ? "No draft changes" : content || "Instructions will be cleared"}</pre>
-        </section>
-      </div>
-      <div class="soul-history" id="soul-history" aria-label="SOUL version history">
-        <h3>Version history</h3>
-        ${
-          s.history.length
-            ? repeat(
-                s.history,
-                (r) => r.version,
-                (r) =>
-                  html`<div class="soul-revision">
-                    <p>
-                      Version ${r.version}<small
-                        >${r.updatedBy || "Author unavailable"} ·
-                        ${r.updatedAt ? new Date(r.updatedAt).toLocaleString() : "Time unavailable"}</small
-                      >
-                    </p>
-                    <button
-                      class="btn"
-                      type="button"
-                      ?disabled=${r.version === s.draft.expectedVersion || s.saving}
-                      @click=${() => restoreSoul({ ...r })}
-                    >
-                      ${r.version === s.draft.expectedVersion ? "Current" : "Restore"}
-                    </button>
-                  </div>`,
-              )
-            : html`<p class="hint">History begins with the next saved revision.</p>`
-        }
-      </div>
-    </div>
-    <div class="foot">
-      <button
-        type="button"
-        class="viewlink"
-        id="soul-history-link"
-        @click=${() => {
-          s.editing = true;
-          s.render();
-          document.getElementById("soul-history")?.scrollIntoView({ behavior: "smooth", block: "center" });
-        }}
-      >
-        View history ›</button
-      ><button
-        class="btn"
-        type="button"
-        id="soul-edit"
-        @click=${() => {
-          s.editing = !s.editing;
-          if (!s.editing) s.draft.content = saved;
-          s.changed();
-          if (s.editing) document.getElementById("soul")?.focus();
-        }}
-      >
-        ${s.editing ? "Cancel" : "Edit"}</button
-      >${saveButton(s, "Save")}${settingStatus(s)}
-    </div>
-  </section>`;
+      <div class="settings-row">${s.editing ? soulWorkbench(s, saved, content) : soulPreview(saved)}</div>`,
+  );
 }
+
+const soulPreview = (saved: string) =>
+  html`<div class="soul-block soul-preview-body">
+    <div class="soul-preview-label" id="soul-preview-label">Standing instructions</div>
+    <p class="soul-preview" id="soul-preview" aria-labelledby="soul-preview-label">
+      ${saved || "No saved instructions"}
+    </p>
+  </div>`;
+
+const soulWorkbench = (s: SettingsState, saved: string, content: string) =>
+  html`<div class="soul-block soul-workbench">
+    <label for="soul">Standing instructions</label
+    ><textarea
+      id="soul"
+      maxlength="100000"
+      placeholder="No scope-specific instructions"
+      .value=${content}
+      @input=${(e: Event) => s.change("content", value(e))}
+    ></textarea>
+    <div class="soul-meta">
+      <span id="soul-ver"
+        >${s.draft.expectedVersion ? "Saved version " + s.draft.expectedVersion : "No saved revision"}</span
+      ><span id="soul-size"
+        >${
+          content.length.toLocaleString() +
+          " characters · about " +
+          Math.ceil(content.length / 4).toLocaleString() +
+          " tokens"
+        }</span
+      ><span id="soul-validation">${content.length >= 100000 ? "Maximum length reached" : "Draft valid"}</span>
+    </div>
+    <div class="soul-diff" id="soul-diff">
+      <section>
+        <h3>Saved revision</h3>
+        <pre id="soul-saved">${saved || "No saved instructions"}</pre>
+      </section>
+      <section>
+        <h3>Current draft</h3>
+        <pre id="soul-draft">${content === saved ? "No draft changes" : content || "Instructions will be cleared"}</pre>
+      </section>
+    </div>
+    <div class="soul-history" id="soul-history" aria-label="SOUL version history">
+      <h3>Version history</h3>
+      ${
+        s.history.length
+          ? repeat(
+              s.history,
+              (r) => r.version,
+              (r) =>
+                html`<div class="soul-revision">
+                  <p>
+                    Version ${r.version}<small
+                      >${r.updatedBy || "Author unavailable"} ·
+                      ${r.updatedAt ? new Date(r.updatedAt).toLocaleString() : "Time unavailable"}</small
+                    >
+                  </p>
+                  <button
+                    class="btn"
+                    type="button"
+                    ?disabled=${r.version === s.draft.expectedVersion || s.saving}
+                    @click=${() => restoreSoul({ ...r })}
+                  >
+                    ${r.version === s.draft.expectedVersion ? "Current" : "Restore"}
+                  </button>
+                </div>`,
+            )
+          : html`<p class="hint">History begins with the next saved revision.</p>`
+      }
+    </div>
+  </div>`;

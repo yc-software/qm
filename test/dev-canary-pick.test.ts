@@ -31,7 +31,7 @@ test("discoverCanaryChannel paginates and finds dev-canary on a later page", asy
   assert.equal(call, 2);
 });
 
-test("discoverCanaryChannel survives a mid-pagination failure with what it has", async () => {
+test("discoverCanaryChannel surfaces a mid-pagination failure", async () => {
   const first = { ok: true, channels: [{ id: "C3", name: "ci-ping-99" }], response_metadata: { next_cursor: "p2" } };
   let call = 0;
   const fakeFetch = (async () => {
@@ -39,8 +39,7 @@ test("discoverCanaryChannel survives a mid-pagination failure with what it has",
     if (call === 1) return { json: async () => first };
     throw new Error("network blip");
   }) as unknown as typeof fetch;
-  const found = await discoverCanaryChannel("xoxb-test", fakeFetch);
-  assert.equal(found?.id, "C3");
+  await assert.rejects(discoverCanaryChannel("xoxb-test", fakeFetch), /network blip/);
 });
 
 test("pickCanaryChannel skips archived channels", () => {

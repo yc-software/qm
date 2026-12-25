@@ -10,12 +10,13 @@ import {
   type McpRemoteTool,
 } from "../mcp/mcp-client.ts";
 import { TimeoutError, withTimeout } from "../util/async.ts";
+import { hashId } from "../util/crypto.ts";
 import { reportFailure, reportFailureAs } from "../util/errors.ts";
 import { attestedPerson, attestedActorHeaders, OutsideAudience, ownPrivateConversation } from "../directory/person.ts";
 import { isPage } from "./brain-card.ts";
 import { MemoryRecallWithheld } from "./disclosure.ts";
 import { queryMatcher, type MemoryRecallContext, type MemoryService } from "./memory-service.ts";
-import { factHash, type MemoryCandidate } from "./facts.ts";
+import type { MemoryCandidate } from "./facts.ts";
 import {
   DENIED_CODES,
   failedOutcome,
@@ -462,7 +463,7 @@ export function createMcpMemoryProvider(
 
     ...(opts.attestActor
       ? {
-          brain: { endpoint: factHash(opts.url).slice(0, 16), timeoutMs: opts.read.timeoutMs },
+          brain: { endpoint: hashId([opts.url]), timeoutMs: opts.read.timeoutMs },
           lookupTools: (scopeId, { actorId, audienceScopeId }, { allowStale }) =>
             lookupTools(scopeId, actorId, audienceScopeId, allowStale),
           lookup: async (scopeId, tool, args, by, context) => {

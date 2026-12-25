@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { isDeploymentJunkFile } from "../../cli/src/deployment-files.ts";
+import { isDeploymentJunkFile, isProbablyBinary } from "../../cli/src/deployment-files.ts";
 import {
   compileApproval,
   parseToolDescriptor,
@@ -211,9 +211,8 @@ function readLayerTextFile(path: string): string {
   const stat = lstatSync(path);
   if (stat.isSymbolicLink() || !stat.isFile()) throw new Error(`${path} must be a regular file`);
   const bytes = readFileSync(path);
-  const text = bytes.toString("utf8");
-  if (bytes.includes(0) || !Buffer.from(text, "utf8").equals(bytes)) {
+  if (isProbablyBinary(bytes)) {
     throw new Error(`${path} must be UTF-8 text — the deployment layer delivers text tools only`);
   }
-  return text;
+  return bytes.toString("utf8");
 }

@@ -13,16 +13,16 @@ import { settle } from "./support/settle.ts";
 import { createPostgresMap } from "../src/persistence/durable-map.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { twoTenants } from "./support/two-tenants.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
 
-const databaseUrl = process.env.DATABASE_URL;
-const skip = !databaseUrl;
+const databaseUrl = testDatabaseUrl();
 
 function names(): { id: string; table: string } {
   const suffix = randomUUID().replaceAll("-", "");
   return { id: `test/integration/${suffix}/0001`, table: `migration_test_${suffix}` };
 }
 
-test("concurrent index migrations adopt prebuilt indexes and serialize retries", { skip }, async () => {
+test("concurrent index migrations adopt prebuilt indexes and serialize retries", async () => {
   const a = new pg.Pool({ connectionString: databaseUrl });
   const b = new pg.Pool({ connectionString: databaseUrl });
   const { id, table } = names();
@@ -47,7 +47,7 @@ test("concurrent index migrations adopt prebuilt indexes and serialize retries",
   }
 });
 
-test("failed concurrent index builds are unrecorded and rebuild invalid indexes on retry", { skip }, async () => {
+test("failed concurrent index builds are unrecorded and rebuild invalid indexes on retry", async () => {
   const pool = new pg.Pool({ connectionString: databaseUrl });
   const { id, table } = names();
   const index = `${table}_idx`;
@@ -75,7 +75,7 @@ test("failed concurrent index builds are unrecorded and rebuild invalid indexes 
   }
 });
 
-test("concurrent index migrations reject mixed transactional statements before execution", { skip }, async () => {
+test("concurrent index migrations reject mixed transactional statements before execution", async () => {
   const pool = new pg.Pool({ connectionString: databaseUrl });
   const { id, table } = names();
   try {
@@ -97,7 +97,7 @@ test("concurrent index migrations reject mixed transactional statements before e
   }
 });
 
-test("concurrent index retry resolves indexes in the target table schema", { skip }, async () => {
+test("concurrent index retry resolves indexes in the target table schema", async () => {
   const pool = new pg.Pool({ connectionString: databaseUrl });
   const { id, table } = names();
   const schema = `s_${table}`;
@@ -129,7 +129,7 @@ test("concurrent index retry resolves indexes in the target table schema", { ski
   }
 });
 
-test("concurrent migrators apply one version exactly once", { skip }, async () => {
+test("concurrent migrators apply one version exactly once", async () => {
   const a = new pg.Pool({ connectionString: databaseUrl });
   const b = new pg.Pool({ connectionString: databaseUrl });
   const { id, table } = names();
@@ -150,7 +150,7 @@ test("concurrent migrators apply one version exactly once", { skip }, async () =
   }
 });
 
-test("an applied migration rejects checksum drift", { skip }, async () => {
+test("an applied migration rejects checksum drift", async () => {
   const pool = new pg.Pool({ connectionString: databaseUrl });
   const { id, table } = names();
   try {
@@ -168,7 +168,7 @@ test("an applied migration rejects checksum drift", { skip }, async () => {
   }
 });
 
-test("a failed migration rolls back and is not recorded", { skip }, async () => {
+test("a failed migration rolls back and is not recorded", async () => {
   const pool = new pg.Pool({ connectionString: databaseUrl });
   const { id, table } = names();
   try {
@@ -191,54 +191,49 @@ test("a failed migration rolls back and is not recorded", { skip }, async () => 
   }
 });
 
-for (const lock of ["qm:schema-migrations"]) {
-  test(`waiting for the ${lock} lock does not deadlock a concurrent index build`, { skip }, async () => {
-    const admin = new pg.Pool({ connectionString: databaseUrl });
-    const holder = new pg.Client({ connectionString: databaseUrl });
-    const { id, table } = names();
-    const store = createPgPool(databaseUrl!);
-    await holder.connect();
-    try {
-      await admin.query(`CREATE TABLE ${table}(value INT NOT NULL)`);
-      await admin.query(`INSERT INTO ${table}(value) VALUES (1)`);
-      const holderPid = (await holder.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0]!.pid;
-      await holder.query("SELECT pg_advisory_lock(hashtext($1))", [lock]);
-      const ready = migrateDatabase(databaseUrl!);
-      let startFailure: unknown;
-      ready.catch((error: unknown) => {
-        startFailure = error;
-      });
-      let waiting = 0;
-      await settle(async () => {
-        const waiters = await admin.query(
-          "SELECT 1 FROM pg_stat_activity WHERE pid NOT IN (pg_backend_pid(), $1) AND query LIKE '%advisory_lock(hashtext(%'",
-          [holderPid],
-        );
-        waiting = waiters.rowCount ?? 0;
-        return waiting > 0;
-      });
-      assert.ok(
-        waiting,
-        `the store never waited for the schema lock${startFailure ? `: ${String(startFailure)}` : ""}`,
+test("waiting for the qm:schema-migrations lock does not deadlock a concurrent index build", async () => {
+  const admin = new pg.Pool({ connectionString: databaseUrl });
+  const holder = new pg.Client({ connectionString: databaseUrl });
+  const { id, table } = names();
+  const store = createPgPool(databaseUrl);
+  await holder.connect();
+  try {
+    await admin.query(`CREATE TABLE ${table}(value INT NOT NULL)`);
+    await admin.query(`INSERT INTO ${table}(value) VALUES (1)`);
+    const holderPid = (await holder.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0]!.pid;
+    await holder.query("SELECT pg_advisory_lock(hashtext($1))", ["qm:schema-migrations"]);
+    const ready = migrateDatabase(databaseUrl);
+    let startFailure: unknown;
+    ready.catch((error: unknown) => {
+      startFailure = error;
+    });
+    let waiting = 0;
+    await settle(async () => {
+      const waiters = await admin.query(
+        "SELECT 1 FROM pg_stat_activity WHERE pid NOT IN (pg_backend_pid(), $1) AND query LIKE '%advisory_lock(hashtext(%'",
+        [holderPid],
       );
-      try {
-        await holder.query(`CREATE INDEX CONCURRENTLY ${table}_idx ON ${table}(value)`);
-      } finally {
-        await holder.query("SELECT pg_advisory_unlock(hashtext($1))", [lock]);
-      }
-      await ready;
-      assert.deepEqual(await store.q(`SELECT value FROM ${table}`), [{ value: 1 }]);
+      waiting = waiters.rowCount ?? 0;
+      return waiting > 0;
+    });
+    assert.ok(waiting, `the store never waited for the schema lock${startFailure ? `: ${String(startFailure)}` : ""}`);
+    try {
+      await holder.query(`CREATE INDEX CONCURRENTLY ${table}_idx ON ${table}(value)`);
     } finally {
-      await holder.end();
-      await store.close();
-      await admin.query(`DROP TABLE IF EXISTS ${table}`);
-      await admin.query(`DELETE FROM ${PG_MIGRATIONS_TABLE} WHERE id = $1`, [id]);
-      await admin.end();
+      await holder.query("SELECT pg_advisory_unlock(hashtext($1))", ["qm:schema-migrations"]);
     }
-  });
-}
+    await ready;
+    assert.deepEqual(await store.q(`SELECT value FROM ${table}`), [{ value: 1 }]);
+  } finally {
+    await holder.end();
+    await store.close();
+    await admin.query(`DROP TABLE IF EXISTS ${table}`);
+    await admin.query(`DELETE FROM ${PG_MIGRATIONS_TABLE} WHERE id = $1`, [id]);
+    await admin.end();
+  }
+});
 
-test("a migration recorded by an earlier step's SQL in the same run is not applied again", { skip }, async () => {
+test("a migration recorded by an earlier step's SQL in the same run is not applied again", async () => {
   const pool = new pg.Pool({ connectionString: databaseUrl });
   const { id, table } = names();
   const sibling = definePgMigration({ id: `${id}/b`, statements: [`INSERT INTO ${table}(value) VALUES (2)`] });
@@ -259,46 +254,38 @@ test("a migration recorded by an earlier step's SQL in the same run is not appli
   }
 });
 
-test(
-  "a migration that replaces earlier ones is recorded without running once all of them are applied",
-  { skip },
-  async () => {
-    const pool = new pg.Pool({ connectionString: databaseUrl });
-    const { id, table } = names();
-    const created = definePgMigration({ id: `${id}/a`, statements: [`CREATE TABLE ${table}(value INT)`] });
-    const filled = definePgMigration({ id: `${id}/b`, statements: [`INSERT INTO ${table}(value) VALUES (1)`] });
-    const baseline = definePgMigration({
-      id: `${id}/baseline`,
-      statements: [`CREATE TABLE ${table}(value INT)`],
-      replaces: [created.id, filled.id],
-    });
-    try {
-      await applyPgMigrations(pool, [created]);
-      await assert.rejects(applyPgMigrations(pool, [baseline]), /missing 1 of them \(.*\/b\)/);
-      await applyPgMigrations(pool, [filled, baseline]);
-      assert.deepEqual((await pool.query(`SELECT value FROM ${table}`)).rows, [{ value: 1 }]);
-      const ledger = await pool.query(`SELECT 1 FROM ${PG_MIGRATIONS_TABLE} WHERE id = $1`, [baseline.id]);
-      assert.equal(ledger.rowCount, 1);
-    } finally {
-      await pool.query(`DROP TABLE IF EXISTS ${table}`);
-      await pool.query(`DELETE FROM ${PG_MIGRATIONS_TABLE} WHERE id LIKE $1`, [`${id}/%`]);
-      await pool.end();
-    }
-  },
-);
+test("a migration that replaces earlier ones is recorded without running once all of them are applied", async () => {
+  const pool = new pg.Pool({ connectionString: databaseUrl });
+  const { id, table } = names();
+  const created = definePgMigration({ id: `${id}/a`, statements: [`CREATE TABLE ${table}(value INT)`] });
+  const filled = definePgMigration({ id: `${id}/b`, statements: [`INSERT INTO ${table}(value) VALUES (1)`] });
+  const baseline = definePgMigration({
+    id: `${id}/baseline`,
+    statements: [`CREATE TABLE ${table}(value INT)`],
+    replaces: [created.id, filled.id],
+  });
+  try {
+    await applyPgMigrations(pool, [created]);
+    await assert.rejects(applyPgMigrations(pool, [baseline]), /missing 1 of them \(.*\/b\)/);
+    await applyPgMigrations(pool, [filled, baseline]);
+    assert.deepEqual((await pool.query(`SELECT value FROM ${table}`)).rows, [{ value: 1 }]);
+    const ledger = await pool.query(`SELECT 1 FROM ${PG_MIGRATIONS_TABLE} WHERE id = $1`, [baseline.id]);
+    assert.equal(ledger.rowCount, 1);
+  } finally {
+    await pool.query(`DROP TABLE IF EXISTS ${table}`);
+    await pool.query(`DELETE FROM ${PG_MIGRATIONS_TABLE} WHERE id LIKE $1`, [`${id}/%`]);
+    await pool.end();
+  }
+});
 
-test(
-  "migrated schema creates tenant-isolated render_sandbox_namespace and e2b_deploy_bodies maps",
-  { skip },
-  async (t) => {
-    const db = await twoTenants();
-    t.after(() => db.close());
-    const [first, second] = db.tenants;
-    for (const table of ["render_sandbox_namespace", "e2b_deploy_bodies"]) {
-      const map = createPostgresMap<{ id: string }>(db.app, table);
-      await withTenant(first, () => map.putIfAbsent("singleton", { id: `${table}-a` }));
-      assert.deepEqual(await withTenant(first, () => map.get("singleton")), { id: `${table}-a` });
-      assert.equal(await withTenant(second, () => map.get("singleton")), null);
-    }
-  },
-);
+test("migrated schema creates tenant-isolated render_sandbox_namespace and e2b_deploy_bodies maps", async (t) => {
+  const db = await twoTenants();
+  t.after(() => db.close());
+  const [first, second] = db.tenants;
+  for (const table of ["render_sandbox_namespace", "e2b_deploy_bodies"]) {
+    const map = createPostgresMap<{ id: string }>(db.app, table);
+    await withTenant(first, () => map.putIfAbsent("singleton", { id: `${table}-a` }));
+    assert.deepEqual(await withTenant(first, () => map.get("singleton")), { id: `${table}-a` });
+    assert.equal(await withTenant(second, () => map.get("singleton")), null);
+  }
+});

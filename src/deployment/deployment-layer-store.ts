@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { safeSkillFilePath, type CatalogSkill, type SkillFile, type SkillManifest } from "../skills/skill-store.ts";
-import { parseSeedSkill } from "../skills/seed.ts";
+import { parseSkillFrontmatter } from "../../cli/src/frontmatter.ts";
 import { detectPathCollisions, skillRecordPaths } from "../skills/skill-collision.ts";
 import { createKeyedQueue, sleep } from "../util/async.ts";
 import { errMessage } from "../util/errors.ts";
@@ -169,7 +169,7 @@ function skillManifests(files: DeploymentLayerFile[]): SkillManifest[] {
   })) {
     const root = entries.find((file) => file.path === `skills/${dir}/SKILL.md`);
     if (!root) throw new Error(`deployment layer skill ${dir} has no SKILL.md`);
-    const manifest = parseSeedSkill(root.content, root.path);
+    const manifest = parseSkillFrontmatter(root.content, root.path);
     if (names.has(manifest.name)) throw new Error(`duplicate deployment skill name: ${manifest.name}`);
     names.add(manifest.name);
     const assets: SkillFile[] = entries
@@ -179,8 +179,7 @@ function skillManifests(files: DeploymentLayerFile[]): SkillManifest[] {
         content: file.content,
         ...(file.executable === true ? { executable: true } : {}),
       }));
-    manifest.files = assets;
-    manifests.push(manifest);
+    manifests.push({ ...manifest, files: assets });
   }
   const claimed = new Map<string, string>();
   for (const manifest of manifests) {

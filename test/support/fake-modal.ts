@@ -11,6 +11,7 @@ import {
 import { hostScript, runOnHost } from "./host-shell.ts";
 
 const GUEST_HOME = /\/root(?![A-Za-z0-9_-])/g;
+const hostPath = (home: string, absPath: string) => absPath.replace(/^\/root(?![A-Za-z0-9_-])/, home);
 
 interface FakeRecord {
   sandboxId: string;
@@ -79,15 +80,15 @@ export function installFakeModal(): FakeModal {
     },
     async readFileBytes(absPath): Promise<Uint8Array | null> {
       alive(r);
-      const hostPath = absPath.replace(/^\/root(?![A-Za-z0-9_-])/, r.home);
-      if (!existsSync(hostPath)) return null;
-      return new Uint8Array(readFileSync(hostPath));
+      const path = hostPath(r.home, absPath);
+      if (!existsSync(path)) return null;
+      return new Uint8Array(readFileSync(path));
     },
     async writeFileBytes(absPath, data): Promise<void> {
       alive(r);
-      const hostPath = absPath.replace(/^\/root(?![A-Za-z0-9_-])/, r.home);
-      mkdirSync(dirname(hostPath), { recursive: true });
-      writeFileSync(hostPath, Buffer.from(data));
+      const path = hostPath(r.home, absPath);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, Buffer.from(data));
     },
     async terminate(): Promise<void> {
       if (terminateFailures > 0) {

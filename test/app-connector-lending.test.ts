@@ -1,3 +1,4 @@
+import { channelPair, privateRoom, seedChannels, seedMembers } from "./support/directory-fixtures.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -296,10 +297,11 @@ test("a guest in the room blocks a public-link change before it is stored", asyn
     { principalId: PUBLISHER, displayName: "Publisher", type: "internal" as const },
     { principalId: "guest@ext.test", displayName: "Guest", type: "guest" as const },
   ];
-  await h.app.upsertDirectory(people);
-  await h.app.upsertChannels(
-    [{ channelId: "C1", name: "eng", isPrivate: true }],
-    people.map(({ principalId }) => ({ channelId: "C1", principalId })),
+  await seedMembers(h.app, people);
+  await seedChannels(
+    h.app,
+    [privateRoom("C1", "eng")],
+    people.map(({ principalId }) => channelPair("C1", principalId)),
   );
   const room = scopeId("channel", "C1");
   const path = `/v1/shares/deploy/${h.d.id}`;

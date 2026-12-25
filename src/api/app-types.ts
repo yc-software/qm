@@ -68,6 +68,7 @@ import type { CapabilityClaims, ScopeAuthorizationClaims } from "../auth/capabil
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import { type AdminService } from "../admin/admin-service.ts";
 import type { CronStore, CreateCronInput, CronPatch } from "../cron/cron-store.ts";
+import type { WatchCheck } from "../auto-pilot/pull-watch.ts";
 import type { CronFireRecord } from "../cron/fire-store.ts";
 import type { WebhookStore, WebhookEvent, CreateWebhookInput, WebhookPatch } from "../webhooks/webhook-store.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
@@ -97,6 +98,7 @@ import type {
 } from "../surface-cache/surface-cache.ts";
 import { type TriggerBot, type ChannelPolicy, type ChannelPolicyStore } from "../surface-cache/channel-policy-store.ts";
 import { type AmbientDecision } from "../surface-cache/ambient-judge.ts";
+import type { BeforeCommit } from "../surface-cache/types.ts";
 import type { SurfaceRegistry } from "../surfaces/registry.ts";
 import type { AmbientJudgmentStore } from "../surface-cache/ambient-judgment-store.ts";
 import type { AckEmojiPickStore } from "../surface-cache/ack-emoji-pick-store.ts";
@@ -334,6 +336,8 @@ export interface SessionSearchHit {
   snippet: string;
   createdAt: number;
   archived?: boolean;
+  score?: number;
+  chatMatches?: number;
 }
 
 export interface App {
@@ -443,6 +447,10 @@ export interface App {
   unpinConversationItem(threadRef: string, pinId: string): Promise<boolean | null>;
   listSessions(viewer: SessionViewer): Promise<Session[]>;
   listSessionPage(principalId: string, query: SessionPageQuery): Promise<SessionPageResult>;
+  sessionTails(
+    principalId: string,
+    ids: string[],
+  ): Promise<Array<{ id: string; preview: TranscriptItem[]; hasEarlier: boolean }>>;
   botOverview(tenant: Tenant, principalId: string, query: { surface?: string }): Promise<Session[]>;
   sideChats(principalId: string, sessionId: string): Promise<Session[] | null>;
   expandSideChat(principalId: string, sessionId: string): Promise<Session | null>;
@@ -458,7 +466,7 @@ export interface App {
   searchSessions(
     viewer: Pick<CapabilityClaims, "actorId" | "botActor">,
     query: string,
-    opts?: { limit?: number; titlesOnly?: boolean; room?: SessionSearchRoom; shared?: boolean },
+    opts?: { limit?: number; titlesOnly?: boolean; room?: SessionSearchRoom; shared?: boolean; signal?: AbortSignal },
   ): Promise<SessionSearchHit[]>;
   search: CoreSearch["search"];
   sessionBackground(sessionId: string, viewer: string): Promise<SessionBackgroundView | null>;
@@ -678,7 +686,8 @@ export interface App {
     actorId: string,
     opts?: { botActor?: boolean; expectedVersion?: number; sessionId?: string },
   ): Promise<number>;
-  createCron(input: CreateCronInput, trial?: CronScriptTrial): Promise<Cron>;
+  createCron(input: CreateCronInput, trial?: CronScriptTrial, watchCheck?: WatchCheck): Promise<Cron>;
+  delegatedWatchOrigin(claims: CapabilityClaims): Promise<string | undefined | null>;
   getCron(id: string): Promise<Cron | null>;
   listCrons(ids?: readonly string[]): Promise<Cron[]>;
   scopedCrons(scope: ScopeId, id?: string): Promise<Cron[]>;
@@ -701,7 +710,11 @@ export interface App {
   getWebhook(id: string): Promise<Webhook | null>;
   listWebhookEvents(id: string, viewer: string): Promise<Array<WebhookEvent & { sessionId?: string }>>;
   listWebhooks(): Promise<Webhook[]>;
-  setWebhookEnabled(id: string, enabled: boolean): Promise<void>;
+  setWebhookEnabled(
+    id: string,
+    enabled: boolean,
+    sharedPause?: { webhook: Pick<Webhook, "ownerScopeId" | "owner">; editorId: string },
+  ): Promise<void>;
   updateWebhook(id: string, patch: WebhookPatch): Promise<Webhook | null>;
   pendingDeliveries(type: string, claimMs?: number): Promise<Delivery[]>;
   enqueueDelivery(input: {
@@ -731,6 +744,7 @@ export interface App {
     events: IngestEvent[],
     surface?: string,
     self?: { name?: string; mentionId?: string },
+    beforeCommit?: BeforeCommit,
   ): Promise<{ upserted: number }>;
   searchSurface(query: string, opts?: SearchOpts): Promise<CachedMessage[]>;
   readSurfaceMessages(container: string, opts?: ReadMessagesOpts): Promise<CachedMessage[]>;
@@ -754,8 +768,9 @@ export interface App {
   failDelivery(id: string, reason: string): Promise<Delivery | null>;
   ackDeliveryByKey(idempotencyKey: string): Promise<void>;
   setRunDeliveryState(runId: string, state: RunDeliveryState): Promise<boolean>;
-  upsertDirectory(members: DirectoryMember[], syncedAt?: number): Promise<boolean>;
+  upsertDirectory(tenant: Tenant, members: DirectoryMember[], syncedAt?: number): Promise<boolean>;
   upsertChannels(
+    tenant: Tenant,
     channels: DirectoryChannel[],
     channelMembers?: ChannelMembership[],
     syncedAt?: number,
@@ -764,6 +779,7 @@ export interface App {
     partial?: boolean,
   ): Promise<boolean>;
   upsertGroups(
+    tenant: Tenant,
     groupMembers: GroupMembership[],
     syncedAt?: number,
     groupIds?: string[],
@@ -776,7 +792,7 @@ export interface App {
     principalIds: readonly string[] | undefined,
     observedAt: number,
   ): Promise<boolean>;
-  setDirectoryWorkspace(meta: DirectoryMeta): Promise<void>;
+  setDirectoryWorkspace(tenant: Tenant, meta: DirectoryMeta): Promise<void>;
   directoryMeta(): Promise<DirectoryMeta>;
   resolveRecipient(query: string): Promise<RecipientResolution>;
   resolveChannel(query: string): Promise<ChannelResolution>;

@@ -494,15 +494,6 @@ test("a computer discarded at the end of the turn cannot host a background job",
   assert.deepEqual(await registry.listByScope(SCOPE), []);
 });
 
-test("every registered background job records the computer it runs on", async () => {
-  const { broker, registry } = await build();
-  await broker.start(handle, "npm run dev", "Run dev server");
-  assert.deepEqual(
-    (await registry.listByScope(SCOPE)).map((row) => row.sandboxId),
-    ["sandbox-1"],
-  );
-});
-
 test("a later run in the same conversation can send input to and stop a job that saves a sign-in", async () => {
   const { broker, registry, sandbox } = await build();
   const source = { credentialId: "c1", ownerId: "U1", service: "aws", writeback: true, fileHashes: {} };

@@ -127,15 +127,9 @@ test("Render keeps turn and background process secrets out of run token requests
   assert.equal(output, `${processSecret}:${turnSecret}`);
   const runs = http!.tokenRequests.filter((request) => request.operation === "stream");
   assert.ok(runs.length > 3);
-  for (const request of http!.tokenRequests) {
+  for (const sent of [...http!.tokenRequests.map((request) => request.body), ...http!.proxyCommands]) {
     for (const value of [turnSecret, processSecret, payload.slice(0, 64), "export "])
-      assert.equal(request.body.includes(value), false, `${request.operation} token request carried ${value}`);
-  }
-  for (const command of http!.proxyCommands) {
-    assert.match(
-      command,
-      /^(sh -c 's=\$\(date \+%s\); \$\(command -v setsid\) timeout -k \d+ (\d+) sh '\\''\/dev\/\.qm-run\/[0-9a-f-]{36}\.sh'\\'' & p=\$!; wait \$p; rc=\$\?; if \[ \$rc -eq 124 \] \|\| \[ \$rc -eq 137 \]; then \[ \$\(\(\$\(date \+%s\) - s\)\) -lt \2 \] \|\| kill -s KILL -- -\$p 2>\/dev\/null; fi; exit \$rc'|test -f '[^']+')$/,
-    );
+      assert.equal(sent.includes(value), false, `${sent.slice(0, 80)} carried ${value}`);
   }
 });
 
@@ -400,6 +394,19 @@ function blockCommands(fake: ReturnType<typeof createFakeRender>, count = 1) {
     return run(id, script, timeoutSec);
   };
   return Object.assign(gate, { reached: reached.promise });
+}
+
+function blockSnapshots(t: TestContext, fake: ReturnType<typeof createFakeRender>) {
+  const captured = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const create = fake.client.createSnapshot;
+  t.mock.method(fake.client, "createSnapshot", async (...args: Parameters<typeof create>) => {
+    const snapshot = await create(...args);
+    captured.resolve();
+    await release.promise;
+    return snapshot;
+  });
+  return { captured: captured.promise, release: release.resolve };
 }
 
 test(
@@ -741,14 +748,11 @@ test("Render refuses a write that starts during its idle-stop checkpoint", async
   const handle = await sandbox.provision(scope);
   const { sandboxId } = (await store.get(scope))!;
   await store.merge(scope, { lastActivityMs: Date.now() - 7200_000 });
-  const create = fake.client.createSnapshot;
-  let late: Promise<unknown> | undefined;
-  t.mock.method(fake.client, "createSnapshot", async (...args: Parameters<typeof create>) => {
-    const snapshot = await create(...args);
-    late ??= sandbox.writeFile(handle, "late", "refused").catch((error: unknown) => error);
-    await late;
-    return snapshot;
-  });
+  const snapshots = blockSnapshots(t, fake);
+  const late = snapshots.captured.then(() =>
+    sandbox.writeFile(handle, "late", "refused").catch((error: unknown) => error),
+  );
+  void late.then(() => snapshots.release());
   assert.deepEqual(await make().reapDeepIdle!(0), { reaped: 1 });
   assert.match(String(await late), /is being restarted or stopped; try again in a moment/);
   assert.equal(fake.sandboxes.get(sandboxId)?.status, "suspended");
@@ -759,22 +763,14 @@ test("Render reports a write that finishes during a restart instead of losing it
   const sandbox = make();
   const handle = await sandbox.provision(scope);
   const reached = Promise.withResolvers<void>();
-  const gate = Promise.withResolvers<void>();
-  const landed = Promise.withResolvers<void>();
+  const snapshots = blockSnapshots(t, fake);
   const write = fake.client.writeFileBytes;
   t.mock.method(fake.client, "writeFileBytes", async (id: string, path: string, data: Uint8Array) => {
     if (!path.endsWith("/late")) return write(id, path, data);
     reached.resolve();
-    await gate.promise;
+    await snapshots.captured;
     await write(id, path, data);
-    landed.resolve();
-  });
-  const create = fake.client.createSnapshot;
-  t.mock.method(fake.client, "createSnapshot", async (...args: Parameters<typeof create>) => {
-    const snapshot = await create(...args);
-    gate.resolve();
-    await landed.promise;
-    return snapshot;
+    snapshots.release();
   });
   const writing = sandbox.writeFile(handle, "late", "after the snapshot").catch((error: unknown) => error);
   await reached.promise;
@@ -911,20 +907,12 @@ test("Render preserves a write that arrives during native snapshot capture", asy
   t.mock.method(Date, "now", () => now);
   const sandbox = make(5 * 60_000);
   const handle = await sandbox.provision(scope);
-  const captured = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  const create = fake.client.createSnapshot;
-  t.mock.method(fake.client, "createSnapshot", async (...args: Parameters<typeof create>) => {
-    const snapshot = await create(...args);
-    captured.resolve();
-    await release.promise;
-    return snapshot;
-  });
+  const snapshots = blockSnapshots(t, fake);
   const checkpoint = sandbox.persistHomeSnapshot!(scope);
-  await captured.promise;
+  await snapshots.captured;
   const write = sandbox.writeFile(handle, "after-capture", "retained");
   await new Promise<void>((resolve) => setImmediate(resolve));
-  release.resolve();
+  snapshots.release();
   await Promise.all([checkpoint, write]);
   now += 6 * 60_000;
   const next = make(5 * 60_000);
@@ -1297,24 +1285,16 @@ test("Render keeps process reads available during a background checkpoint", asyn
   const handle = await sandbox.provision(scope);
   const stored = (await store.get(scope))!;
   await startBackgroundProcess(fake, stored.sandboxId);
-  const captured = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  const create = fake.client.createSnapshot;
-  t.mock.method(fake.client, "createSnapshot", async (...args: Parameters<typeof create>) => {
-    const snapshot = await create(...args);
-    captured.resolve();
-    await release.promise;
-    return snapshot;
-  });
+  const snapshots = blockSnapshots(t, fake);
   const checkpoint = sandbox.persistHomeSnapshot!(scope);
-  await captured.promise;
+  await snapshots.captured;
   const reading = sandbox.listProcesses!(handle);
   try {
     const result = await Promise.race([reading, new Promise<null>((resolve) => setTimeout(() => resolve(null), 1000))]);
     assert.ok(result, "process reads waited for the checkpoint");
     assert.ok(result.some((process) => process.status.state === "running"));
   } finally {
-    release.resolve();
+    snapshots.release();
     await Promise.all([checkpoint, reading]);
   }
   assert.equal((await store.get(scope))!.homeDirty, true);

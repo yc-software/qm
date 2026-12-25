@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { SANDBOX_BACKEND_NAMES } from "../../cli/src/sandbox-providers.ts";
 import { parseRenderSandboxImage, RENDER_SANDBOX_TTL_SEC } from "./render-limits.ts";
 import type { LegacySandboxScopeDefaults } from "./sandbox-resource-upgrade.ts";
 import type { SandboxBackendName } from "./sandbox-routing.ts";
@@ -47,15 +48,8 @@ interface AwsSandboxEnv {
 }
 
 function awsSandboxEnv(env: NodeJS.ProcessEnv): AwsSandboxEnv {
-  const csv = (s: string | undefined): string[] | undefined =>
-    s
-      ? s
-          .split(",")
-          .map((x) => x.trim())
-          .filter(Boolean)
-      : undefined;
-  const ingress = csv(env.AWS_SANDBOX_INGRESS_CONNECTORS);
-  const egress = csv(env.AWS_SANDBOX_EGRESS_CONNECTORS);
+  const ingress = csvList(env.AWS_SANDBOX_INGRESS_CONNECTORS);
+  const egress = csvList(env.AWS_SANDBOX_EGRESS_CONNECTORS);
   return {
     region: env.AWS_SANDBOX_REGION ?? env.AWS_REGION ?? env.AWS_DEFAULT_REGION ?? "us-west-2",
     ...(env.AWS_SANDBOX_PROFILE ? { profile: env.AWS_SANDBOX_PROFILE } : {}),
@@ -145,18 +139,13 @@ function checkRetiredEgressProxyKeys(env: NodeJS.ProcessEnv): void {
 }
 
 function spritesSandboxEnv(env: NodeJS.ProcessEnv): SpritesSandboxEnv {
+  const additionalUrls = csvList(env.SPRITES_EGRESS_PROXY_ADDITIONAL_URLS);
   return {
     ...(env.SPRITES_TOKEN ? { token: env.SPRITES_TOKEN } : {}),
     ...(env.SPRITES_BASE_URL ? { baseUrl: env.SPRITES_BASE_URL } : {}),
     ...(env.SPRITES_NAME_PREFIX ? { namePrefix: env.SPRITES_NAME_PREFIX } : {}),
     ...egressProxyFor(env, "sprites"),
-    ...(env.SPRITES_EGRESS_PROXY_ADDITIONAL_URLS?.trim()
-      ? {
-          egressProxyAdditionalUrls: env.SPRITES_EGRESS_PROXY_ADDITIONAL_URLS.split(",")
-            .map((url) => url.trim())
-            .filter(Boolean),
-        }
-      : {}),
+    ...(additionalUrls ? { egressProxyAdditionalUrls: additionalUrls } : {}),
     ...(env.SPRITES_SNAPSHOT_S3_BUCKET ? { snapshotS3Bucket: env.SPRITES_SNAPSHOT_S3_BUCKET } : {}),
     ...optNum(env, "SANDBOX_TIMEOUT_SEC", "defaultTimeoutSec"),
   };
@@ -263,6 +252,7 @@ interface ModalSandboxEnv {
 }
 
 function modalSandboxEnv(env: NodeJS.ProcessEnv): ModalSandboxEnv {
+  const regions = csvList(env.MODAL_REGIONS);
   return {
     ...optNum(env, "MODAL_NATIVE_SNAPSHOT_INTERVAL_SEC", "nativeSnapshotIntervalSec"),
     ...optNum(env, "MODAL_SNAPSHOT_RETENTION_SEC", "snapshotRetentionSec"),
@@ -273,13 +263,7 @@ function modalSandboxEnv(env: NodeJS.ProcessEnv): ModalSandboxEnv {
     ...(env.MODAL_IMAGE ? { image: env.MODAL_IMAGE } : {}),
     ...(env.MODAL_NAME_PREFIX ? { namePrefix: env.MODAL_NAME_PREFIX } : {}),
     ...optNum(env, "MODAL_CPUS", "cpus"),
-    ...(env.MODAL_REGIONS?.trim()
-      ? {
-          regions: env.MODAL_REGIONS.split(",")
-            .map((r) => r.trim())
-            .filter(Boolean),
-        }
-      : {}),
+    ...(regions ? { regions } : {}),
     ...optNum(env, "MODAL_SANDBOX_TIMEOUT_SEC", "sandboxTimeoutSec"),
     ...optNum(env, "MODAL_ROTATE_AFTER_SEC", "rotateAfterSec"),
     ...optNum(env, "MODAL_REAP_IDLE_SEC", "reapIdleSec"),
@@ -504,23 +488,10 @@ export function enabledSandboxBackends(config: SandboxSettings): SandboxBackendN
 
 function sandboxBackendEnvStrict(value: string | undefined, name = "SANDBOX_BACKEND"): SandboxBackendName {
   if (value === undefined || value.trim() === "") return "local";
-  const backend = value.trim();
-  if (
-    backend === "aws" ||
-    backend === "local" ||
-    backend === "sprites" ||
-    backend === "smolmachines" ||
-    backend === "e2b" ||
-    backend === "modal" ||
-    backend === "agent37" ||
-    backend === "superserve" ||
-    backend === "do-managed-agents" ||
-    backend === "porter" ||
-    backend === "render"
-  )
-    return backend;
+  const backend = SANDBOX_BACKEND_NAMES.find((n) => n === value.trim());
+  if (backend) return backend;
   throw new Error(
-    `${name}=${JSON.stringify(value)} is not recognized — use aws, local, sprites, smolmachines, e2b, modal, porter, agent37, superserve, do-managed-agents, or render, or unset it.`,
+    `${name}=${JSON.stringify(value)} is not recognized — use ${SANDBOX_BACKEND_NAMES.join(", ")}, or unset it.`,
   );
 }
 
@@ -570,9 +541,7 @@ export function sandboxSettings(env: NodeJS.ProcessEnv): SandboxSettings {
     );
   }
   if (env.NODE_ENV === "production" && !env.SANDBOX_BACKEND?.trim()) {
-    throw new Error(
-      "SANDBOX_BACKEND must be set explicitly in production — use sprites, smolmachines, e2b, modal, porter, agent37, superserve, do-managed-agents, render, aws, or local.",
-    );
+    throw new Error(`SANDBOX_BACKEND must be set explicitly in production — use ${SANDBOX_BACKEND_NAMES.join(", ")}.`);
   }
   const sandboxBackend = sandboxBackendEnvStrict(env.SANDBOX_BACKEND);
   if (sandboxBackend === "render" && !env.RENDER_WORKSPACE_ID?.trim())

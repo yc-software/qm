@@ -13,6 +13,7 @@ import "./onboarding-welcome";
 import { MODEL_BUDGET_SPENT } from "./model-connect";
 import { setupCardsIn, type SetupCard } from "./setup-cards";
 import { welcomeLayout } from "./welcome-session";
+import { captureWelcomeShown } from "./product-analytics";
 import { connectorCard } from "./connector-widget";
 import {
   activityDescription,
@@ -29,6 +30,7 @@ import { Agent } from "@earendil-works/pi-agent-core";
 import type { Attachment } from "@earendil-works/pi-web-ui";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { SlackOutbox } from "./slack-outbox";
+import { reconnectSlackLink } from "./slack-reply";
 import { appTag, openInSurface, reactionChips, slackTitle, slackWireBubble } from "./slack-thread-view";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { UserMessageWithAttachments } from "@earendil-works/pi-web-ui";
@@ -117,7 +119,7 @@ import {
   unresolvedApprovals,
   type RunPoll,
   TAIL_TURNS,
-  type ApprovalDecision,
+  type ApprovalAnswer,
   type ApprovalSubmission,
   type AssistantWork,
   type CoreSession,
@@ -135,6 +137,7 @@ import {
   deleteEphemeralSession,
   onChatPrefsChange,
   pinLatestPrompt,
+  sleep,
   switchedDefault,
 } from "./core-bridge";
 import { withBase, api, fileContentUrl } from "./core-fetch";
@@ -198,7 +201,7 @@ import { htmlPreviewCard } from "./html-preview";
 import { filePreviewKind } from "./file-open";
 import { audioPlayer, dataUrl, mediaFeed, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { checkedReplyStep, createLiveStepLine, currentStep, preStepWork, THINKING_STEP } from "./live-step";
-import { appState, renderSidebarTop, syncUrlFromState } from "./shell";
+import { appState, botRailLayout, renderSidebarTop, syncUrlFromState } from "./shell";
 import { freshThreadRef } from "./shell-state";
 import { contextScope, contextsState, scopeCrumb } from "./contexts";
 import { openContextPage, sessionTopbarTpl } from "./session-scope";
@@ -249,7 +252,14 @@ import { createForkOriginController, forkOriginView } from "./fork-origin";
 import { personaById, sessionPersonaChip } from "./personas";
 import { projectIconUrl } from "./project-icon";
 import { base64ToBytes } from "./paste-text";
-import { latestSeq, pageAnchor, storeTranscript, withEarlierItems, withNewerItems } from "./transcript-cache";
+import {
+  type CachedTranscript,
+  latestSeq,
+  pageAnchor,
+  storeTranscript,
+  withEarlierItems,
+  withNewerItems,
+} from "./transcript-cache";
 import { tip } from "./tooltip";
 import { goalWorked, workSeconds, workedLabel } from "./work-duration";
 import { liveWorkDuration } from "./live-work-duration";
@@ -314,8 +324,6 @@ function nextChatCta(): string {
 const connectedConnectors = new Set<string>();
 const redrawHooks = new Set<() => void>();
 
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-
 export function markConnectorConnected(provider: string): void {
   if (!provider) return;
   connectedConnectors.add(provider);
@@ -332,7 +340,10 @@ export function createChatSurface(
   const sideChats = createSideChatController(ctx);
   let pendingFork: { index: number } | null = null;
   const transcriptViewport = createTranscriptViewport({ pinPrompt: pinLatestPrompt });
-  const stopPrefsWatch = onChatPrefsChange(() => transcriptViewport.refresh());
+  const stopPrefsWatch = onChatPrefsChange(() => {
+    transcriptViewport.refresh();
+    drawActiveChat();
+  });
   let preserveConnectionScroll = isConnectionReturn();
   let connectionReturnMessageCount: number | null = null;
   const transcriptFetcher = dependencies.fetchTranscript ?? fetchTranscript;
@@ -362,7 +373,7 @@ export function createChatSurface(
     resolvingApprovals: new Set<string>(),
     declineApprovalsOnSend: false,
     transcriptAnchorSeq: null as number | null,
-    loadedPage: null as { sessionId: string; page: TranscriptPage } | null,
+    loadedPage: null as { sessionId: string; page: CachedTranscript } | null,
     earlierCount: 0,
     loadingEarlier: false,
     forkSession: null as CoreSession | null,
@@ -770,6 +781,7 @@ export function createChatSurface(
       },
       convertToLlm: () => [],
     });
+    transcriptViewport.open(messages);
     chatState.agent = agent;
     clearLiveWork();
     resetBackgroundPanel();
@@ -947,7 +959,7 @@ export function createChatSurface(
 
   async function decideInPlace(
     agent: Agent,
-    decision: ApprovalDecision,
+    decision: ApprovalAnswer,
     landed?: (submitted: ApprovalSubmission) => void,
   ): Promise<ApprovalSubmission | undefined> {
     if (chatState.resolvingApprovals.has(decision.requestId)) return undefined;
@@ -968,7 +980,7 @@ export function createChatSurface(
     return undefined;
   }
 
-  async function approveCommand(agent: Agent, decision: ApprovalDecision): Promise<void> {
+  async function approveCommand(agent: Agent, decision: ApprovalAnswer): Promise<void> {
     if (agent !== chatState.agent || !chatState.threadRef) return;
     if (agent.state.isStreaming) {
       if (activePendingApprovals().some((approval) => approval.requestId === decision.requestId))
@@ -1033,7 +1045,7 @@ export function createChatSurface(
     }
   }
 
-  async function resolveCommandApproval(decision: ApprovalDecision): Promise<void> {
+  async function resolveCommandApproval(decision: ApprovalAnswer): Promise<void> {
     const agent = chatState.agent;
     if (agent && subagentUi.approvals.some((a) => a.requestId === decision.requestId))
       return resolveSubagentApproval(agent, decision);
@@ -1145,9 +1157,7 @@ export function createChatSurface(
 
   function commitTranscriptPage(agent: Agent, page: TranscriptPage, messages: AgentMessage[]): void {
     const fork = chatState.forkSession ?? {};
-    chatState.pins = page.pins ?? [];
-    chatState.goal = page.goal ?? null;
-    if (page.runtime) chatState.turnRuntime = page.runtime;
+    setTranscriptMetadata(page, chatState.turnRuntime);
     const refreshedInherited = inheritedRefreshItems(fork, page.items, chatState.inheritedLoaded);
     if (refreshedInherited) chatState.inheritedMessages = itemsToMessages(refreshedInherited, transcriptModel());
     agent.state.messages = messages;
@@ -1155,6 +1165,19 @@ export function createChatSurface(
     chatState.earlierCount = currentEarlierCount(fork, page.earlierItems ?? 0);
     chatState.transcriptAnchorSeq = pageAnchor(page);
     chatState.loadedPage = chatState.sessionId ? { sessionId: chatState.sessionId, page } : null;
+  }
+
+  function transcriptGuard(sessionId: string, agent: Agent): () => boolean {
+    const generation = ++transcriptRefreshGeneration;
+    const original = agent.state.messages;
+    const last = original.at(-1);
+    return () =>
+      generation === transcriptRefreshGeneration &&
+      sessionId === chatState.sessionId &&
+      agent === chatState.agent &&
+      !agent.state.isStreaming &&
+      agent.state.messages === original &&
+      original.at(-1) === last;
   }
 
   function transcriptAnchor(): number | null {
@@ -1171,14 +1194,7 @@ export function createChatSurface(
       return Promise.resolve();
     const agent = chatState.agent;
     if (!agent || agent.state.isStreaming) return Promise.resolve();
-    const generation = ++transcriptRefreshGeneration;
-    const original = agent.state.messages;
-    const isCurrent = (): boolean =>
-      generation === transcriptRefreshGeneration &&
-      s.id === chatState.sessionId &&
-      agent === chatState.agent &&
-      !agent.state.isStreaming &&
-      agent.state.messages === original;
+    const isCurrent = transcriptGuard(s.id, agent);
     const refresh = (async () => {
       const messages = pageMessages(page);
       if (approvals) {
@@ -1195,16 +1211,9 @@ export function createChatSurface(
   async function replaceTranscriptFromItems(agent: Agent): Promise<void> {
     const sessionId = chatState.sessionId;
     if (!sessionId || agent !== chatState.agent || agent.state.isStreaming) return drawActiveChat(agent);
-    const generation = ++transcriptRefreshGeneration;
     const originalMessages = agent.state.messages;
     const last = originalMessages.at(-1) as AssistantWork | undefined;
-    const isCurrent = (): boolean =>
-      generation === transcriptRefreshGeneration &&
-      sessionId === chatState.sessionId &&
-      agent === chatState.agent &&
-      !agent.state.isStreaming &&
-      agent.state.messages === originalMessages &&
-      agent.state.messages.at(-1) === last;
+    const isCurrent = transcriptGuard(sessionId, agent);
     if (last?.stopReason === "error" && !last.interruptedRunId) return drawActiveChat(agent);
     try {
       if (last?.stopReason === "error" && last.interruptedRunId) {
@@ -1221,7 +1230,7 @@ export function createChatSurface(
       }
       const anchor = chatState.transcriptAnchorSeq;
       const loaded = chatState.loadedPage?.sessionId === sessionId ? chatState.loadedPage.page : null;
-      const latest = loaded ? latestSeq(loaded) : null;
+      const latest = loaded && !loaded.hasEarlier ? latestSeq(loaded) : null;
       const page =
         loaded && latest !== null
           ? withNewerItems(loaded, await transcriptFetcher(sessionId, { sinceSeq: latest + 1 }))
@@ -1537,6 +1546,7 @@ export function createChatSurface(
       initialState: { systemPrompt: "", model: transcriptModel(), messages, tools: [] },
       convertToLlm: () => [],
     });
+    if (!sameSession) transcriptViewport.open(messages);
     chatState.agent = agent;
     chatState.resolvingApprovals.clear();
     openThinking.clear();
@@ -1555,10 +1565,10 @@ export function createChatSurface(
       afterRefresh: () => void readOnly.refreshApprovals(),
     });
     void readOnly.refreshApprovals();
-    drawActiveChat(agent);
+    const forceScroll = !restoreScroll || readOnly.consumeFollowSend();
+    drawActiveChat(agent, { forceScroll });
     if (!priorHost) container.replaceChildren(host);
-    if (!restoreScroll || readOnly.consumeFollowSend()) scrollToBottom();
-    else restoreScroll();
+    if (!forceScroll) restoreScroll();
     ctx.ensureDeliveryStream();
     const runningSince = s.working ? s.workingSince : undefined;
     void resumeTrackedRun(agent, s.threadRef, normalStreamFn, onWork, runningSince, s.workingRun);
@@ -1570,12 +1580,11 @@ export function createChatSurface(
     mountReadOnly(
       s,
       itemsToMessages(split.current, transcriptModel()),
-      currentEarlierCount(s, page.earlierItems ?? 0),
-      page.items?.[0]?.seq ?? null,
+      0,
+      null,
       itemsToMessages(split.inherited, transcriptModel()),
     );
-    if (chatState.sessionId === s.id) chatState.loadedPage = { sessionId: s.id, page };
-    setPins(page.pins ?? []);
+    if (chatState.sessionId === s.id) setTranscriptWindow(page);
   }
 
   function welcomeGreeting(animate = true): TemplateResult {
@@ -1593,19 +1602,10 @@ export function createChatSurface(
     `;
   }
 
-  function setTurnRuntime(runtime: TurnRuntime | null): void {
-    chatState.turnRuntime = runtime;
-    if (chatState.agent) drawActiveChat(chatState.agent);
-  }
-
-  function setGoal(goal: GoalStripState | null): void {
-    chatState.goal = goal;
-    if (chatState.agent) drawActiveChat(chatState.agent);
-  }
-
-  function setPins(pins: SessionPin[]): void {
-    chatState.pins = pins;
-    drawActiveChat();
+  function setTranscriptMetadata(page: TranscriptPage, currentRuntime: TurnRuntime | null = null): void {
+    chatState.turnRuntime = page.runtime ?? currentRuntime;
+    chatState.goal = page.goal ?? null;
+    chatState.pins = page.pins ?? [];
   }
 
   function togglePins(e: Event): void {
@@ -1665,17 +1665,25 @@ export function createChatSurface(
     chatState.transcriptAnchorSeq = pageAnchor(page);
     chatState.earlierCount = currentEarlierCount(chatState.forkSession ?? {}, page.earlierItems ?? 0);
     chatState.loadedPage = chatState.sessionId ? { sessionId: chatState.sessionId, page } : null;
-    if (chatState.agent) drawActiveChat(chatState.agent);
+    setTranscriptMetadata(page);
+    drawActiveChat();
   }
 
-  function earlierNotice(): TemplateResult {
+  function earlierNotice(hidden: number): TemplateResult | typeof nothing {
     const first = chatState.loadedPage?.page.items[0];
+    const preview = chatState.loadedPage?.page.hasEarlier;
+    if (!hidden && !preview && !chatState.earlierCount) return nothing;
     return html`<div class="earlier-messages">
       <button
         class="earlier-messages-btn"
-        ?data-manual=${!!first && clearsChat(first)}
+        ?data-manual=${!hidden && (preview || (!!first && clearsChat(first)))}
         ?disabled=${chatState.loadingEarlier}
-        @click=${() => void loadEarlierMessages()}
+        @click=${() => {
+          transcriptViewport.open(chatState.agent?.state.messages.slice(0, hidden) ?? []);
+          if (hidden) drawActiveChat();
+          else if (preview && chatState.agent) void replaceTranscriptFromItems(chatState.agent);
+          else void loadEarlierMessages();
+        }}
       >
         ${chatState.loadingEarlier ? "Loading earlier messages…" : "Show earlier messages"}
       </button>
@@ -1816,10 +1824,13 @@ export function createChatSurface(
       draft: Boolean(ctx.composer.state.draft),
     });
     const showWelcome = !chatState.ephemeral && !ctx.inbox && !editingApp && welcome.show;
+    if (showWelcome) captureWelcomeShown(welcome.variant);
     let messageContent: Array<TemplateResult | typeof nothing> | TemplateResult | typeof nothing = nothing;
     const inheritedOffset = chatState.inheritedExpanded ? chatState.inheritedMessages.length : 0;
+    const start = !botRailLayout() || ctx.inbox || chatState.inheritedExpanded ? 0 : transcriptViewport.start(messages);
     if (messages.length) {
-      messageContent = messages.map((m, i) => {
+      messageContent = messages.slice(start).map((m, offset) => {
+        const i = start + offset;
         const at = workRows.drawn.get(i) ?? i;
         const row = messages[at]!;
         const live = (workRows.tails.get(row) ?? row) === liveRow;
@@ -1912,7 +1923,7 @@ export function createChatSurface(
           <section class="chat-scroll readonly-scroll" tabindex="0" aria-label="Conversation">
             ${pinnedStrip()}
             <div class="message-stack">
-              ${inheritedHeader()} ${chatState.earlierCount > 0 ? earlierNotice() : nothing} ${messageContent}
+              ${inheritedHeader()} ${earlierNotice(start)} ${messageContent}
               ${
                 !messages.length && !agent.state.isStreaming
                   ? html`<div class="empty compact">No readable messages in this conversation.</div>`
@@ -1930,8 +1941,8 @@ export function createChatSurface(
     } else if (ctx.inbox) {
       content = assistantSidebar({
         context: ctx.inbox.context(),
-        messages: html`${pinnedStrip()} ${inheritedHeader()} ${chatState.earlierCount > 0 ? earlierNotice() : nothing}
-        ${messageContent} ${waitingSteerRows(agent)}
+        messages: html`${pinnedStrip()} ${inheritedHeader()} ${earlierNotice(start)} ${messageContent}
+        ${waitingSteerRows(agent)}
         ${showStateError(messages, agent.state.errorMessage) ? html`<div class="composer-error inline">${agent.state.errorMessage}</div>` : nothing}`,
         status: liveWorkStatus(agent),
         busy: agent.state.isStreaming,
@@ -1972,7 +1983,7 @@ export function createChatSurface(
                 class="message-stack ${emptyChat ? "empty-stack" : ""} ${sideChats.hasChats() ? "with-side-chats" : ""} ${chatState.groupLayout ? "group-chat" : ""}"
               >
                 ${showWelcome ? welcomeGreeting(!messages.length) : nothing} ${inheritedHeader()}
-                ${chatState.earlierCount > 0 ? earlierNotice() : nothing} ${messageContent} ${waitingSteerRows(agent)}
+                ${earlierNotice(start)} ${messageContent} ${waitingSteerRows(agent)}
                 ${glanceTier ? nothing : liveWorkStatus(agent)}
                 ${emptyChat && chatState.ephemeral ? ephemeralEmptyTpl() : nothing}
                 ${emptyChat && !chatState.ephemeral && !editingApp && !showWelcome ? emptyHeading() : nothing}
@@ -2249,6 +2260,7 @@ export function createChatSurface(
             <button class="btn compact" type="button" @click=${() => void retryFailedSend(message, index)}>
               ${icon(RefreshCw, 12)} Retry
             </button>
+            ${reconnectSlackLink(message)}
             ${
               readOnly.editableSlackMessage(message)
                 ? html`<button class="btn compact" type="button" @click=${() => readOnly.editSlackMessage(message)}>
@@ -3120,7 +3132,7 @@ export function createChatSurface(
     if (sessionId) void loadApprovals(sessionId).then(() => drawActiveChat());
   }
 
-  async function resolveSubagentApproval(agent: Agent, decision: ApprovalDecision): Promise<void> {
+  async function resolveSubagentApproval(agent: Agent, decision: ApprovalAnswer): Promise<void> {
     const submitted = await decideInPlace(agent, decision, ({ status }) => {
       if (status === "gone") ctx.composer.state.error = APPROVAL_GONE_MESSAGE;
       subagentUi.approvals = subagentUi.approvals.filter((a) => a.requestId !== decision.requestId);
@@ -4143,6 +4155,7 @@ export function createChatSurface(
     scrollToBottom,
     holdTranscript: (element) => transcriptViewport.hold(element),
     revealEntry: (seq: number) => {
+      if (transcriptViewport.reveal(seq)) drawActiveChat();
       if (chatState.inheritedMessages.some((message) => messageEntrySeqs(message).includes(seq))) {
         chatState.inheritedExpanded = true;
         drawActiveChat();
@@ -4158,9 +4171,6 @@ export function createChatSurface(
     },
     drawActiveChat,
     setTranscriptWindow,
-    setPins,
-    setGoal,
-    setTurnRuntime,
     requestBackgroundPanel,
     activePendingApprovals,
     decidedTogether,

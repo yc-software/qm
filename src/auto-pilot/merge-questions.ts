@@ -155,15 +155,22 @@ export function createMergeQuestionStore(pg: PgPool) {
       if (row!.unchanged == null) return "expired";
       return row!.unchanged === true ? "used" : "changed";
     },
-    async record(tenant: Tenant, question: MergeQuestion): Promise<boolean> {
+    async record(tenant: Tenant, question: MergeQuestion, questionOnly = false): Promise<boolean> {
       const at = Date.now();
       const [row] = await pg.forTenant(tenant).q(
         `INSERT INTO idempotency (tenant_id, id, json) VALUES ($1, $2, $3)
          ON CONFLICT (tenant_id, id) DO UPDATE SET json = idempotency.json || '{"ambiguous":true}'::jsonb
          WHERE idempotency.tenant_id = $1 AND NOT (idempotency.json ? 'ambiguous')
+           AND NOT ($4::boolean AND NOT (idempotency.json ? 'disclosure')
+             AND idempotency.json @> (EXCLUDED.json - 'at' - 'sha' - 'from' - 'owner' - 'repo' - 'number'))
            AND NOT (idempotency.json @> (EXCLUDED.json - 'at' - 'sha' - 'from'))
          RETURNING NOT (json ? 'ambiguous') AS valid`,
-        [tenant.id, question.key, jsonbStringify({ ...question, at })],
+        [
+          tenant.id,
+          question.key,
+          jsonbStringify({ ...question, at }),
+          questionOnly && question.disclosure === undefined,
+        ],
       );
       if (row) return row.valid === true;
       const existing = await matches(tenant, question, at);

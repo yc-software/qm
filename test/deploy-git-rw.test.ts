@@ -1,3 +1,4 @@
+import { channelPair, seedMembers, storeChannels } from "./support/directory-fixtures.ts";
 import { execFile } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -11,10 +12,8 @@ import assert from "node:assert/strict";
 import { createApp } from "../src/api/app.ts";
 import { createServer } from "../src/api/server.ts";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
-import { createDeployService } from "../src/deploy/deploy-service.ts";
-import { createAclStore, type AclStore } from "../src/acl/acl-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
-import { mintDeployGitAccess, verifyDeployGitAccess } from "../src/deploy/access-token.ts";
+import { verifyDeployGitAccess } from "../src/deploy/access-token.ts";
 import {
   mintCapabilityToken,
   CAPABILITY_TTL_MS,
@@ -29,9 +28,9 @@ import { createPostgresUserStore } from "../src/identity/user-store.ts";
 import { createSharedChats, sharedChatScope } from "../src/sessions/shared-chat.ts";
 import { testDatabaseUrl, testDeployBackings, testMap } from "./support/test-database.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
-import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 import { testCore } from "./support/build-app.ts";
+import { deployGitUrl, testDeployService } from "./support/deploy-service.ts";
 
 const execFileP = promisify(execFile);
 const SECRET = "deploy-git-rw-secret".repeat(3);
@@ -46,20 +45,8 @@ const GIT_ENV = {
 function fixture(urls: { apiBaseUrl?: string; publicUrl?: string } = {}) {
   const backings = testDeployBackings({ git: { repoRoot: mkdtempSync(join(tmpdir(), "git-rw-repo-")) } });
   const deployStore = createDeployStore(backings);
-  const acl: AclStore = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
   const single = singleProcessDeps();
-  const deploy = createDeployService({
-    ...single,
-    deployStore,
-    provider: {
-      profile: { managedScaleToZero: false },
-      apply: async () => ({ host: "127.0.0.1", port: 19998 }),
-      destroy: async () => {},
-    },
-    auditLog: { record() {}, events: async () => [], tail: async () => [] },
-    acl,
-    deployDir: mkdtempSync(join(tmpdir(), "git-rw-deploy-")),
-  });
+  const { deploy, acl } = testDeployService({ ...single, deployStore });
   const deactivations = testMap() as Parameters<typeof createIdentityService>[0];
   const externalMembers = testMap() as Parameters<typeof createIdentityService>[1]["externalMembers"];
   const identity = createIdentityService(deactivations, { externalMembers });
@@ -104,18 +91,8 @@ function fixture(urls: { apiBaseUrl?: string; publicUrl?: string } = {}) {
   return { app, deploy, acl, identity, peerIdentity, directory, sessions, managedGroups, users, base, close };
 }
 
-async function gitUrl(base: string, appId: string, permission: "read" | "write"): Promise<string> {
-  const token = await mintDeployGitAccess(SECRET, {
-    deploymentId: appId,
-    permission,
-    principalId: "U1",
-    exp: Date.now() + 60_000,
-  });
-  const url = new URL(`/v1/apps/${encodeURIComponent(appId)}/git`, base);
-  url.username = "app";
-  url.password = token;
-  return url.toString();
-}
+const gitUrl = (base: string, appId: string, permission: "read" | "write") =>
+  deployGitUrl(SECRET, base, appId, permission, "U1");
 
 function gitReq(url: string, suffix: string) {
   const parsed = new URL(url);
@@ -414,7 +391,7 @@ test("a garbage push body that git rejects early fails the request without crash
 test("room/shared-chat Git URLs enforce live roomAudience, shared-chat scopeVersion, private-channel app parity, and O(1) listApps", async () => {
   const f = fixture();
   try {
-    await f.app.upsertDirectory([
+    await seedMembers(f.app, [
       ...["U1", "U2", "U3"].map((principalId) => ({
         principalId,
         displayName: principalId,
@@ -424,9 +401,10 @@ test("room/shared-chat Git URLs enforce live roomAudience, shared-chat scopeVers
       { principalId: "G1", displayName: "Guest", type: "guest" },
     ]);
     const seed = (members: string[], opts: { isPrivate?: boolean; isExternal?: boolean; rosterKnown?: boolean } = {}) =>
-      f.directory.replaceChannels(
+      storeChannels(
+        f.directory,
         [{ channelId: "C1", name: "priv", isPrivate: opts.isPrivate ?? true, isExternal: opts.isExternal ?? false }],
-        members.map((principalId) => ({ channelId: "C1", principalId })),
+        members.map((principalId) => channelPair("C1", principalId)),
         undefined,
         opts.rosterKnown === false ? [] : ["C1"],
       );
@@ -477,7 +455,7 @@ test("room/shared-chat Git URLs enforce live roomAudience, shared-chat scopeVers
       ["guest-joined", () => seed(["U1", "U2", "G1"])],
       ["unconfirmed", () => seed(["U1", "U2"], { rosterKnown: false })],
       ["external", () => seed(["U1", "U2"], { isExternal: true })],
-      ["deleted", () => f.directory.replaceChannels([], [], undefined, [])],
+      ["deleted", () => storeChannels(f.directory, [], [], undefined, [])],
       ["actor-left", () => seed(["U2"])],
     ];
     for (const [label, mutate] of cases) {
@@ -582,16 +560,8 @@ test("room/shared-chat Git URLs enforce live roomAudience, shared-chat scopeVers
     assert.equal(await refsStatus(pUrl), 200);
     await f.peerIdentity.deactivate("U1");
     assert.deepEqual([await refsStatus(u2PostRemove), await refsStatus(pUrl)], [403, 403]);
-    const renderTok = await mintDeployGitAccess(SECRET, {
-      deploymentId: orgApp.id,
-      permission: "read",
-      principalId: "render-deploy:orphan",
-      exp: Date.now() + 60_000,
-    });
-    const renderUrl = new URL(`/v1/apps/${orgApp.id}/git`, f.base);
-    renderUrl.username = "app";
-    renderUrl.password = renderTok;
-    assert.equal(await refsStatus(renderUrl.toString()), 403);
+    const renderUrl = await deployGitUrl(SECRET, f.base, orgApp.id, "read", "render-deploy:orphan");
+    assert.equal(await refsStatus(renderUrl), 403);
   } finally {
     await f.close();
   }

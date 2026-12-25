@@ -1,3 +1,4 @@
+import { channelPair, storeChannels, storeMembers, testMember } from "./support/directory-fixtures.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -5,7 +6,7 @@ import { createMemoryTidyService, withMemoryTidy, type MemoryTidyProfile } from 
 import type { MemoryService } from "../src/memory/memory-service.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
 import { createScheduler } from "../src/cron/scheduler.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import type { MemoryFact } from "../src/memory/facts.ts";
@@ -41,7 +42,7 @@ function fixture(extra: Partial<Parameters<typeof createScheduler>[0]> = {}) {
   const scheduler = createScheduler({
     ...singleProcessDeps(),
     crons,
-    deliveries: createDeliveryStore(),
+    deliveries: createMemoryDeliveryStore(),
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     idempotency: createIdempotencyStore(testMap()),
     skipFire: (cron) => service.skipFire(cron),
@@ -203,8 +204,8 @@ test("never overrides the owner's edits or recreates a deleted tidy cron", async
 test("room-owned tidy skips external or invalidated rooms without counting as tidied, then runs once internal", async () => {
   const directory = createPostgresDirectoryStore(testDatabaseUrl());
   const ch = { channelId: "C-ext", name: "shared", isPrivate: true };
-  await directory.replace([{ principalId: "alice", displayName: "Alice", type: "internal" }]);
-  await directory.replaceChannels([{ ...ch, isExternal: true }], [], 1, []);
+  await storeMembers(directory, [testMember("alice", "Alice")]);
+  await storeChannels(directory, [{ ...ch, isExternal: true }], [], 1, []);
   const f = fixture({ directory });
   const room = scopeId("channel", "C-ext");
   f.notebooks.set(room, [f.fact(10)]);
@@ -216,7 +217,7 @@ test("room-owned tidy skips external or invalidated rooms without counting as ti
     [0, true, "refused"],
   );
   assert.equal(await f.service.skipFire(await f.cronOf(room)), undefined);
-  await directory.replaceChannels([ch], [{ channelId: "C-ext", principalId: "alice" }], 2, ["C-ext"]);
+  await storeChannels(directory, [ch], [channelPair("C-ext", "alice")], 2, ["C-ext"]);
   await f.fireAt(room, Date.now() + 240_000);
   assert.equal(f.calls.length, 1);
   const gc = scopeId("group", "partner-chat:1:group:9");

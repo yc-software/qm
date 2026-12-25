@@ -222,15 +222,17 @@ export async function stopPid(pid: number | undefined, graceSec = 5): Promise<vo
   killTree(pid!, "SIGKILL");
 }
 
-export function waitForLog(file: string, pattern: RegExp, timeoutSec: number): Promise<boolean> {
-  return pollUntil(() => {
-    if (!existsSync(file)) return false;
+export async function waitForLog(file: string, pattern: RegExp, timeoutSec: number): Promise<string[] | undefined> {
+  let match: string[] | null = null;
+  await pollUntil(() => {
     try {
-      return pattern.test(readFileSync(file, "utf8"));
+      match = readFileSync(file, "utf8").match(pattern);
     } catch {
       return false;
     }
+    return match !== null;
   }, timeoutSec);
+  return match ?? undefined;
 }
 
 export const tailString = (s: string, lines: number): string => s.split("\n").slice(-lines).join("\n");
@@ -247,22 +249,25 @@ export function isMissingOrPlaceholder(value: string | undefined): boolean {
   return !candidate || /^(replace-me|placeholder|changeme|todo)$/i.test(candidate);
 }
 
+export function adminGrantEntries(raw: string | undefined): { principal: string; role: string }[] {
+  return (raw ?? "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      const separator = entry.lastIndexOf(":");
+      if (separator === -1) return { principal: entry, role: "" };
+      return { principal: entry.slice(0, separator).trim(), role: entry.slice(separator + 1).trim() };
+    });
+}
+
 export function isInvalidSecret(name: string, value: string | undefined): boolean {
   if (isMissingOrPlaceholder(value)) return true;
   const candidate = value!.trim();
   if (name === "DEPLOYMENT_CONTROL_SECRET" && candidate !== value) return true;
   if (name === "ADMIN_GRANTS") {
-    const entries = candidate
-      .split(",")
-      .map((entry) => entry.trim())
-      .filter(Boolean);
-    return (
-      entries.length === 0 ||
-      !entries.every((entry) => {
-        const separator = entry.lastIndexOf(":");
-        return separator > 0 && entry.slice(separator + 1).trim() === "org_admin";
-      })
-    );
+    const entries = adminGrantEntries(candidate);
+    return entries.length === 0 || !entries.every((entry) => entry.principal && entry.role === "org_admin");
   }
   return (
     (name === "CONNECTOR_SECRET_KEY" ||

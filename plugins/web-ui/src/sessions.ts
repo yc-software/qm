@@ -2570,12 +2570,9 @@ function mountTranscript(
     );
     conv.setTranscriptWindow(page);
     if (approvals) conv.attachApprovalsWhenLoaded(s.id, approvals);
-    conv.setPins(page.pins ?? []);
   } else {
     conv.mountReadOnlyPage(s, page);
   }
-  conv.setGoal(page.goal ?? null);
-  conv.setTurnRuntime(page.runtime ?? null);
 }
 
 async function reconcileCachedTranscript(

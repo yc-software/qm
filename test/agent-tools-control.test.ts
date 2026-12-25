@@ -65,6 +65,36 @@ test("cron create dispatches and reports the created cron + resolved recipient",
   assert.match(out, /Addressed to Bob \(DM\)/);
 });
 
+test("cron details show verified read-only heads without implying submission", async () => {
+  const sha = "a".repeat(40);
+  for (const watchedHeadSha of [undefined, sha]) {
+    const cron = cronRecord({
+      watchKey: "github.com/example/app#42",
+      watchedHeadSha,
+      nextFireAt: 1000,
+      deferUntil: 3000,
+    });
+    const tc = {
+      ...fakeToolContext(),
+      cronGet: async () => ({ ok: true as const, cron }),
+      cronList: async () => ({ crons: [cron], visible: [] }),
+    };
+    for (const action of ["get", "list"]) {
+      const result = textOut(await call(tool("cron", tc), { action, id: cron.id }));
+      assert.ok(result.includes(`read-only, head ${watchedHeadSha ?? "unverified"}`));
+      assert.doesNotMatch(result, /submit only/);
+      assert.ok(result.includes(new Date(3000).toISOString()));
+    }
+    Object.assign(cron, { watchSubmitSha: sha, watchedHeadSha: undefined, directMergeClaimed: true });
+    const claimed = textOut(await call(tool("cron", tc), { action: "get", id: cron.id }));
+    assert.ok(claimed.includes(sha) && claimed.includes("read-only"));
+    assert.doesNotMatch(claimed, /submit only/);
+    Object.assign(cron.schedule, { until: Date.now() + 60000 });
+    cron.deferUntil = Date.now() + 120000;
+    assert.doesNotMatch(textOut(await call(tool("cron", tc), { action: "get", id: cron.id })), /\(next /);
+  }
+});
+
 test("cron create requires a schedule and a task/text — crisp [error], no throw", async () => {
   assert.match(textOut(await call(tool("cron"), { action: "create", task: "x" })), /\[error\].*requires `schedule`/);
   assert.match(

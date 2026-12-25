@@ -876,9 +876,9 @@ for (const [card, securityPosture, text] of [
       card = (await turn(card.requestId)).pendingApprovals?.[0];
     }
     if (card) assert.equal((await turn(card.requestId, false)).pendingApprovals?.length ?? 0, 0);
-    const last = (await built.sessions.listLlmRequests(held.sessionId!)).findLast((r) => r.model === "mock");
-    assert.match(JSON.stringify(last), /shared tool\.txt \(Files ID/);
-    assert.doesNotMatch(JSON.stringify(last), /shared SCREENING_FIXTURE_BLOCK\.txt \(Files ID/);
+    const sent = (await built.sessions.listLlmRequests(held.sessionId!)).filter((r) => r.model === "mock");
+    assert.match(JSON.stringify(sent), /shared tool\.txt \(Files ID/);
+    assert.doesNotMatch(JSON.stringify(sent), /shared SCREENING_FIXTURE_BLOCK\.txt \(Files ID/);
   });
 }
 

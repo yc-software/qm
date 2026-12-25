@@ -47,7 +47,9 @@ export interface CronFireNote {
 
 export interface Cron extends TriggerBase {
   watchKey?: string;
+  watchedHeadSha?: string;
   watchSubmitSha?: string;
+  directMergeClaimed?: true;
   runtime?: RuntimeChoice | null;
   schedule: CronSchedule;
   nextFireAt?: number;

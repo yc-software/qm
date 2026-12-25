@@ -4,11 +4,6 @@ import os
 @testable import QM
 
 enum LoopsFixture {
-  struct Seen {
-    let method: String
-    let path: String
-    let body: String
-  }
   struct State {
     var loopState = "enabled"
     var triage: String?
@@ -24,21 +19,11 @@ enum LoopsFixture {
     server.state.withLock {
       $0.responder = { call in
         state.withLock { state in
-          let reply = answer(
-            &state, method: call.method, path: call.url.path,
-            body: String(decoding: call.body, as: UTF8.self))
+          let reply = answer(&state, call)
           return .init(status: reply.status, body: reply.body)
         }
       }
     }
-  }
-  static func seen(_ method: String, _ path: String) -> [Seen] {
-    server.calls.filter { $0.method == method && $0.url.path == path }.map {
-      Seen(method: $0.method, path: $0.url.path, body: String(decoding: $0.body, as: UTF8.self))
-    }
-  }
-  static func object(_ text: String) -> [String: Any] {
-    (try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]) ?? [:]
   }
   static func loop(_ state: State) -> String {
     let health = state.loopState == "quarantined" ? "quarantined" : "healthy"
@@ -49,10 +34,10 @@ enum LoopsFixture {
       + #""state":"\#(state.loopState)","health":"\#(health)","owner":"alice"\#(triage)}"#
   }
   private static func answer(
-    _ state: inout State, method: String, path: String, body: String
+    _ state: inout State, _ call: NativeRouteProtocol.Call
   ) -> (status: Int, body: String) {
-    let sent = object(body)
-    switch (method, path) {
+    let sent = call.json
+    switch (call.method, call.url.path) {
     case ("GET", "/api/loops"):
       return (200, "{\"loops\":[\(loop(state))]}")
     case ("GET", "/api/loops/l1"):
@@ -103,13 +88,6 @@ enum LoopsFixture {
       return (404, #"{"error":"not_found"}"#)
     }
   }
-  static func release() {
-    let routes = server.state.withLock { state in
-      state.onCall = nil
-      return state.holding
-    }
-    routes.forEach(server.release)
-  }
 }
 
 @MainActor
@@ -145,8 +123,8 @@ final class NativeLoopsTests: XCTestCase {
     XCTAssertEqual(model.detail?.loop.health, "quarantined")
     let cleared = await model.setState("enabled")
     XCTAssertTrue(cleared)
-    let sent = LoopsFixture.seen("PATCH", "/api/loops/l1").map {
-      LoopsFixture.object($0.body)["state"] as? String
+    let sent = LoopsFixture.server.calls(to: "PATCH /api/loops/l1").map {
+      $0.json["state"] as? String
     }
     XCTAssertEqual(sent, ["enabled"])
     XCTAssertEqual(model.detail?.loop.state, "enabled")
@@ -171,7 +149,7 @@ final class NativeLoopsTests: XCTestCase {
     let changed = await model.setState("enabled")
     XCTAssertTrue(changed)
     XCTAssertEqual(loops.loops.map(\.state), ["enabled"])
-    LoopsFixture.release()
+    LoopsFixture.server.release("GET /api/loops")
     await stale
     XCTAssertEqual(loops.loops.map(\.state), ["enabled"])
     XCTAssertFalse(loops.loading)
@@ -199,8 +177,8 @@ final class NativeLoopsTests: XCTestCase {
     XCTAssertNil(model.detail?.loop.triage(.prioritize))
     let saved = await model.saveTriage(.prioritize, enabled: true, instructions: "Outages first")
     XCTAssertTrue(saved)
-    let sent = LoopsFixture.seen("PATCH", "/api/loops/l1").map {
-      LoopsFixture.object($0.body)["triage"] as? [String: [String: AnyHashable]]
+    let sent = LoopsFixture.server.calls(to: "PATCH /api/loops/l1").map {
+      $0.json["triage"] as? [String: [String: AnyHashable]]
     }
     XCTAssertEqual(sent, [["prioritize": ["enabled": true, "instructions": "Outages first"]]])
     XCTAssertEqual(model.detail?.loop.triage(.prioritize)?.enabled, true)
@@ -226,7 +204,7 @@ final class NativeLoopsTests: XCTestCase {
     let previewed = await model.previewTriage(.prioritize, instructions: "  \n ")
     XCTAssertFalse(previewed)
     XCTAssertNil(model.preview)
-    XCTAssertTrue(LoopsFixture.seen("POST", "/api/loops/l1/triage/preview").isEmpty)
+    XCTAssertTrue(LoopsFixture.server.calls(to: "POST /api/loops/l1/triage/preview").isEmpty)
   }
 
   func testPreviewListsTheReturnedItems() async {
@@ -237,8 +215,8 @@ final class NativeLoopsTests: XCTestCase {
       })
     let previewed = await model.previewTriage(.prioritize, instructions: " Money first ")
     XCTAssertTrue(previewed)
-    let sent = LoopsFixture.seen("POST", "/api/loops/l1/triage/preview").map {
-      LoopsFixture.object($0.body)["triage"] as? [String: [String: AnyHashable]]
+    let sent = LoopsFixture.server.calls(to: "POST /api/loops/l1/triage/preview").map {
+      $0.json["triage"] as? [String: [String: AnyHashable]]
     }
     XCTAssertEqual(sent, [["prioritize": ["enabled": true, "instructions": "Money first"]]])
     XCTAssertEqual(model.preview?.map(\.id), ["i1", "i7"])
@@ -282,7 +260,7 @@ final class NativeLoopsTests: XCTestCase {
     await fulfillment(of: [held], timeout: 2)
     XCTAssertTrue(model.previewing)
     model.clearPreview()
-    LoopsFixture.release()
+    LoopsFixture.server.release("POST /api/loops/l1/triage/preview")
     let applied = await late
     XCTAssertFalse(applied)
     XCTAssertNil(model.preview)
@@ -310,8 +288,8 @@ final class NativeLoopsTests: XCTestCase {
     XCTAssertEqual(model.detail?.triageKinds, [.consolidate])
     let saved = await model.saveTriage(.consolidate, enabled: false, instructions: "Same sender")
     XCTAssertTrue(saved)
-    let sent = LoopsFixture.seen("PATCH", "/api/loops/l1").map {
-      LoopsFixture.object($0.body)["triage"] as? [String: [String: AnyHashable]]
+    let sent = LoopsFixture.server.calls(to: "PATCH /api/loops/l1").map {
+      $0.json["triage"] as? [String: [String: AnyHashable]]
     }
     XCTAssertEqual(sent, [["consolidate": ["enabled": false, "instructions": "Same sender"]]])
     XCTAssertEqual(model.detail?.triageKinds, [])
@@ -337,10 +315,10 @@ final class NativeLoopsTests: XCTestCase {
     let held = hold("GET /api/loops/l1")
     async let loading: Void = model.load()
     await fulfillment(of: [held], timeout: 2)
-    try await eventually { !LoopsFixture.seen("GET", "/api/loops/l1/ingestion").isEmpty }
-    XCTAssertEqual(LoopsFixture.seen("GET", "/api/loops/l1/ingestion").count, 1)
+    try await eventually { !LoopsFixture.server.calls(to: "GET /api/loops/l1/ingestion").isEmpty }
+    XCTAssertEqual(LoopsFixture.server.calls(to: "GET /api/loops/l1/ingestion").count, 1)
     XCTAssertNil(model.detail)
-    LoopsFixture.release()
+    LoopsFixture.server.release("GET /api/loops/l1")
     await loading
     XCTAssertNotNil(model.detail)
     XCTAssertNotNil(model.ingestion)
@@ -352,7 +330,7 @@ final class NativeLoopsTests: XCTestCase {
     XCTAssertEqual(model.opened?.id, "i1")
     XCTAssertEqual(model.opened?.loopId, "l1")
     XCTAssertEqual(model.opened?.title, "Invoice overdue")
-    XCTAssertEqual(LoopsFixture.seen("GET", "/api/loops/l1/items/i1").count, 1)
+    XCTAssertEqual(LoopsFixture.server.calls(to: "GET /api/loops/l1/items/i1").count, 1)
     XCTAssertNil(model.error)
     XCTAssertFalse(model.busy)
   }
