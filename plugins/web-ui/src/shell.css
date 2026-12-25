@@ -7,7 +7,7 @@
   --brand-font: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
   --sidebar-w: 280px;
   --text-scale: 1;
-  --font-boost: 1.15;
+  --font-boost: 1;
   --session-title-size: calc(13.5px * var(--font-boost));
   --work-fold-space: calc(18px * var(--text-scale));
   --chat-edge-space: calc(24px * var(--text-scale));

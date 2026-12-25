@@ -128,19 +128,19 @@ export class MermaidBlock extends LitElement {
     }
     summary {
       cursor: pointer;
-      font: calc(12px * var(--font-boost, 1.15)) var(--app-font, system-ui);
+      font: calc(12px * var(--font-boost, 1)) var(--app-font, system-ui);
       color: var(--muted-foreground, #858b95);
     }
     pre {
       max-height: 600px;
       overflow: auto;
-      font: calc(13px * var(--font-boost, 1.15))/1.5 monospace;
+      font: calc(13px * var(--font-boost, 1))/1.5 monospace;
       white-space: pre-wrap;
       overflow-wrap: anywhere;
     }
     p {
       margin: 12px 14px;
-      font: calc(13px * var(--font-boost, 1.15)) system-ui;
+      font: calc(13px * var(--font-boost, 1)) system-ui;
     }
   `;
 

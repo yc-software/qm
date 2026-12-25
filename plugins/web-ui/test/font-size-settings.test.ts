@@ -49,12 +49,12 @@ test("font size setting scales the app and persists per browser", async (t) => {
       .map((el) => el.textContent?.trim());
 
   settings.applyFontSize();
-  assert.equal(root.style.getPropertyValue("--font-boost"), "1.15");
+  assert.equal(root.style.getPropertyValue("--font-boost"), "1");
   settings.renderSettings();
   assert.deepEqual(selected(), ["Default"]);
 
   choice("Large").click();
-  assert.equal(root.style.getPropertyValue("--font-boost"), "1.3");
+  assert.equal(root.style.getPropertyValue("--font-boost"), "1.15");
   assert.equal(win.localStorage.getItem("font-size"), "large");
   settings.renderSettings();
   assert.deepEqual(selected(), ["Large"]);
@@ -62,15 +62,15 @@ test("font size setting scales the app and persists per browser", async (t) => {
   settings.watchSystemTheme();
   win.localStorage.setItem("font-size", "xlarge");
   win.dispatchEvent(new win.StorageEvent("storage", { key: "font-size" }));
-  assert.equal(root.style.getPropertyValue("--font-boost"), "1.45");
+  assert.equal(root.style.getPropertyValue("--font-boost"), "1.3");
 
   win.localStorage.setItem("font-size", "huge");
   settings.applyFontSize();
-  assert.equal(root.style.getPropertyValue("--font-boost"), "1.15");
-
-  choice("Compact").click();
   assert.equal(root.style.getPropertyValue("--font-boost"), "1");
+
+  choice("Extra large").click();
+  assert.equal(root.style.getPropertyValue("--font-boost"), "1.3");
   choice("Default").click();
-  assert.equal(root.style.getPropertyValue("--font-boost"), "1.15");
+  assert.equal(root.style.getPropertyValue("--font-boost"), "1");
   assert.equal(win.localStorage.getItem("font-size"), null);
 });

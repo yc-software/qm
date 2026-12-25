@@ -44,11 +44,10 @@ const THEME_OPTIONS: Array<{ value: ThemeChoice; label: string; glyph: IconNode 
   { value: "system", label: "System", glyph: Monitor },
 ];
 
-export type FontSizeChoice = "compact" | "default" | "large" | "xlarge";
+export type FontSizeChoice = "default" | "large" | "xlarge";
 export const FONT_SIZE_KEY = "font-size";
-const FONT_SIZE_SCALES: Record<FontSizeChoice, number> = { compact: 1, default: 1.15, large: 1.3, xlarge: 1.45 };
+const FONT_SIZE_SCALES: Record<FontSizeChoice, number> = { default: 1, large: 1.15, xlarge: 1.3 };
 const FONT_SIZE_OPTIONS: Array<{ value: FontSizeChoice; label: string }> = [
-  { value: "compact", label: "Compact" },
   { value: "default", label: "Default" },
   { value: "large", label: "Large" },
   { value: "xlarge", label: "Extra large" },
