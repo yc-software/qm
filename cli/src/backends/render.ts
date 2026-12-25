@@ -715,9 +715,7 @@ export function createRenderBackend(ctx: DeployContext): Backend {
       if (opts.dryRun) {
         step(`create or reconcile Render project ${appPrefixOf(ctx.config)}-qm and its production environment`);
         step(`create or reconcile Postgres (${coordinates(ctx.config).postgresPlan})`);
-        step(
-          `create or reconcile sandbox group ${appPrefixOf(ctx.config)}-sandboxes (${coordinates(ctx.config).region})`,
-        );
+        step(`create or reconcile sandbox group ${appPrefixOf(ctx.config)}-sandboxes`);
         for (const workload of desired)
           step(
             `${workload.name}: ${workload.type}, ${workload.plan}, ${workload.source.repo} branch ${workload.source.branch}, ${workload.dockerfile}${workload.diskSizeGB ? `, ${workload.diskSizeGB} GB persistent disk` : ""}`,
