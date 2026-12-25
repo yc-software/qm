@@ -3387,7 +3387,7 @@ export function buildApp(
     mergeQuestions: createMergeQuestionStore(pgArtifactMap.pool),
     autoPilotAsk: {
       review: autoPilot.ask,
-      async policy(system, prompt, schema, signal) {
+      async policy(system, prompt, { schema, decode }, signal) {
         const route = await modelRoutes.utility();
         if (!route) return;
         assertReviewFits(system, JSON.stringify([schema, prompt]), route.model.contextWindow, route.model.maxTokens);
@@ -3406,7 +3406,7 @@ export function buildApp(
         );
         const [reply] = result.choices;
         if (!reply || reply.message.tool_calls) throw new InvalidDecision("expected one policy verdict");
-        return { answer: reply.message.content, model: result.model };
+        return { answer: decode(reply.message.content, result.model), model: result.model };
       },
       workers: config.workers,
       async historyBudget() {

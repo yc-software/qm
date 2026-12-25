@@ -213,6 +213,7 @@ const condition = new Set([
 const reservation = (s: string) => negative.has(s) || s.endsWith("n't") || s.endsWith("n’t");
 const restricted = (s: string) => reservation(s) || condition.has(s) || [...s].some(digits);
 
+const unchanged = new Set(["open", "unmerged", "untouched", "alone", "out", "aside", "as is"]);
 function independentExclusion(text: string, clause: Span, target: Span, effect: Span, operation?: string) {
   if (
     !contains(clause, target) ||
@@ -233,9 +234,9 @@ function independentExclusion(text: string, clause: Span, target: Span, effect: 
   )
     return false;
   if (rest.includes(operation ?? "")) return false;
-  const state = predicate.filter((w) => !connectors.has(w));
-  if (predicate.some(reservation)) return true;
-  return state.length > 0 && !state.includes(operation ?? "") && (rest.length > 0 || state.length > 1);
+  const vetoes = predicate.filter(reservation);
+  if (vetoes.length) return vetoes.length === 1;
+  return !predicate.includes(operation ?? "") && unchanged.has(predicate.join(" "));
 }
 
 function acceptsChange(quote: string, disclosure: string) {

@@ -1,4 +1,5 @@
 import { contentId } from "../sandbox/review-gate.ts";
+import type { PolicyFormat } from "./merge-response.ts";
 import type { DeployFile } from "../deploy/deploy-service.ts";
 import { errMessage, swallow } from "../util/errors.ts";
 import { countTokensUntilOverBudget } from "../util/tokens.ts";
@@ -30,7 +31,7 @@ export type AskReviewer = (
 export type AskPolicy = (
   system: string,
   prompt: string,
-  schema: Record<string, unknown>,
+  format: PolicyFormat,
   signal?: AbortSignal,
 ) => ReturnType<AskReviewer>;
 
