@@ -207,8 +207,10 @@ function independentExclusion(text: string, clause: Span, target: Span, effect: 
     predicate.some((w) => condition.has(w))
   )
     return false;
-  if (effect.end <= target.start) return predicate.some(reservation) && !rest.includes(operation ?? "");
-  return rest.length > 0 && ![...rest, ...predicate].some((w) => reservation(w) || w === operation);
+  if (rest.includes(operation ?? "")) return false;
+  if (predicate.some(reservation)) return effect.end <= target.start;
+  const state = predicate.filter((w) => !connectors.has(w));
+  return state.length > 0 && !state.includes(operation ?? "") && (rest.length > 0 || state.length > 1);
 }
 
 function acceptsChange(quote: string, disclosure: string) {
@@ -343,7 +345,20 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
     },
     resolve(requested: ReadonlySet<string>, facts: Claims, presentation?: Presentation | ReadPresentation) {
       if (text.length !== reply.length) return "ambiguous-offset";
-      const { roles, timings, pins: revisions, exclusions, group, action, operation, closing, acceptance } = facts;
+      const {
+        roles,
+        timings,
+        pins: revisions,
+        exclusions,
+        group,
+        action,
+        operation,
+        closing,
+        acceptance,
+        subject,
+        checks,
+      } = facts;
+      const read = typeof presentation === "function" ? presentation : () => presentation;
       const citations = citationsFor(reply);
       const { find, remaining } = citations;
       const positions: Position[] = [];
@@ -378,8 +393,10 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
       if (group) {
         if (!pins.size && positive.size === expected.size) return "missing-exception";
         if ([...expected].some((ref) => !alternatives.has(ref))) return "unknown-group";
-        if (!isDeepStrictEqual(new Set([...alternatives].filter((ref) => roles[ref] !== "excluded")), requested))
-          return "group-set";
+        const whole = new Set([...requested, ...expected]);
+        if (qualified) {
+          if (subject?.kind !== "all" || !matchesDisplay(subject.quote, whole, read)) return "group-set";
+        } else if (!isDeepStrictEqual(whole, alternatives)) return "group-set";
       } else if (exclusion) {
         if (requested.size !== 1) return "proposal-set";
       } else
@@ -419,7 +436,6 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
           return "report-target";
         end = start;
       }
-      const { subject, checks } = facts;
       if (checks) {
         const span = find(checks, 0, end);
         if (
@@ -450,11 +466,13 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
       };
       const neutral = (w: string) => w === "please" || w === "only" || w === "now" || (!!pins.size && w === "at");
       if (first) {
-        if (subject) return "unbound-action";
+        if (subject && !group) return "unbound-action";
         if (lead.at(-1) === "pr") lead.pop();
         if (group) {
-          if (!["except", "but"].includes(lead.pop() ?? "") || !["all", "both"].includes(lead.pop() ?? ""))
-            return "group-set";
+          if (!["except", "but"].includes(lead.pop() ?? "")) return "group-set";
+          const scope = lead.splice(0).join(" ");
+          if (subject && scope !== subject.quote) return "group-set";
+          if (!qualified && !["all", "both"].includes(scope)) return "group-set";
         } else if (exclusion && (!action || operation || lead.pop() !== "not")) return "unbound-action";
         if (lead.some((w) => w !== "just" && !neutral(w)))
           return candidates[0]?.bare ? "unaccounted-number" : "unbound-action";
@@ -503,7 +521,6 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
               return "group-set";
           }
         } else if (phrase) {
-          const read = typeof presentation === "function" ? presentation : () => presentation;
           if (!matchesDisplay(phrase, requested, read)) return timed ? "timing-binding" : "report-target";
         } else if (requested.size !== 1 || (operation && offered.size > 1)) return "group-set";
       }

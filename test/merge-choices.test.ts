@@ -276,6 +276,7 @@ test("an exclusion must identify one whole distinct clause without absorbing an 
     "but keep #8 open",
     "#8 stays open",
     "leave #8 out",
+    "leave out #8",
     "leave #8 alone",
     "keep #8 untouched",
     "but hold #8",

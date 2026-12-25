@@ -111,13 +111,14 @@ export function matchesDisplay(subject: string, selected: ReadonlySet<string>, p
     const reference = parts.splice(split).slice(1);
     if (reference[0] === "the") reference.shift();
     const name = reference.join(" ");
-    if (name === "latest" || name === "last") order = shown.at(-1);
+    if (name === "this" || name === "latest" || name === "last") order = shown.at(-1);
     else if (name !== "earliest") order = shown.find((_, i) => ordinal(i + 1).includes(name));
   } else if (shown.length !== 1) return false;
   if (!order?.length) return false;
   if (["one", "pr", "prs"].includes(parts.at(-1) ?? "")) parts.pop();
   const name = parts.join(" ");
   if (!name) return false;
+  if (report && name === "all") return order.length === selected.size && isDeepStrictEqual(new Set(order), selected);
   if (selected.size > 1) {
     const count = selected.size;
     return (
