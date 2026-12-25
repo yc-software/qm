@@ -1745,6 +1745,42 @@ export function buildApp(
       ...(byteBucket ? { archiveBytes: durableBytes("deploy-git/", "deploy-git") } : {}),
     },
   });
+  const deployGitSecret = config.signingSecret;
+  const deployGitBase = config.apiBaseUrl;
+  const deployAppEnv =
+    deployGitSecret && deployGitBase
+      ? {
+          appEnv: async (publishedApp: PublishedApp): Promise<Record<string, string>> => {
+            const orgScope = scopeId("org", config.orgId);
+            const tenant = ambientTenant();
+            const credentials = appCredentialSlugs(
+              await serviceCreds.listServiceCredentials(orgScope),
+              await appCredentialGrants(publishedApp, {
+                tenant,
+                orgScope,
+                acl,
+                teams,
+              }),
+            );
+            return {
+              VIEWER_IDENTITY_KEY: viewerIdentityKey(deployGitSecret, publishedApp.id),
+              AGENT_API_URL: deployGitBase,
+              AGENT_CREDENTIAL_TOKEN: await mintCapabilityToken(
+                {
+                  actorId: publishedApp.createdBy,
+                  scopeId: personalScope(publishedApp.createdBy),
+                  aud: CREDENTIAL_BROKER_AUD,
+                  credentials,
+                  deployment: publishedApp.id,
+                  exp: Date.now() + APP_CREDENTIAL_TTL_MS,
+                },
+                config.capabilitySecret ?? deployGitSecret,
+                config.capabilityTokenCompression,
+              ),
+            };
+          },
+        }
+      : {};
   const renderDeployBodies = artifactMap<StoredRenderDeploy>("render_deploy_bodies");
   const renderArtifacts =
     config.deployProvider === "render"
@@ -1771,6 +1807,8 @@ export function buildApp(
       ...render,
       ...(sharedClient ? { sandboxClient: sharedClient } : {}),
       store: renderDeployBodies,
+      ...deployAppEnv,
+      setEndpoint: deployStore.setEndpoint,
       artifacts: renderArtifacts,
       advisoryLock,
       onError: sandboxOnError,
@@ -1944,8 +1982,6 @@ export function buildApp(
     identity.isInternal(identity.classify(actorId)) &&
     ((await isOrgAdmin(actorId)) || (await canWriteScope(actorId, scopeId)));
   membership.managesArtifactHome = managesArtifactHome;
-  const deployGitSecret = config.signingSecret;
-  const deployGitBase = config.apiBaseUrl;
   const deliveries = withOffChatRecipients(
     withWebTranscriptDeliveries(createPostgresDeliveryStore(databaseUrl), sessions, runs, sessionStateBus),
     {
@@ -1975,39 +2011,7 @@ export function buildApp(
       (identity.isInternal(identity.classify(email)) && identity.externalMember(email) !== undefined),
     managesArtifactHome,
     isOrgAdmin,
-    ...(deployGitSecret && deployGitBase
-      ? {
-          appEnv: async (publishedApp: PublishedApp): Promise<Record<string, string>> => {
-            const orgScope = scopeId("org", config.orgId);
-            const tenant = ambientTenant();
-            const credentials = appCredentialSlugs(
-              await serviceCreds.listServiceCredentials(orgScope),
-              await appCredentialGrants(publishedApp, {
-                tenant,
-                orgScope,
-                acl,
-                teams,
-              }),
-            );
-            return {
-              VIEWER_IDENTITY_KEY: viewerIdentityKey(deployGitSecret, publishedApp.id),
-              AGENT_API_URL: deployGitBase,
-              AGENT_CREDENTIAL_TOKEN: await mintCapabilityToken(
-                {
-                  actorId: publishedApp.createdBy,
-                  scopeId: personalScope(publishedApp.createdBy),
-                  aud: CREDENTIAL_BROKER_AUD,
-                  credentials,
-                  deployment: publishedApp.id,
-                  exp: Date.now() + APP_CREDENTIAL_TTL_MS,
-                },
-                config.capabilitySecret ?? deployGitSecret,
-                config.capabilityTokenCompression,
-              ),
-            };
-          },
-        }
-      : {}),
+    ...deployAppEnv,
   });
   const environments = createPostgresEnvironmentStore(databaseUrl);
   const monitors = createMonitorStore(artifactMap<Monitor>("monitors", ["ownerScopeId"]));

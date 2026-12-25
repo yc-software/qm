@@ -117,7 +117,15 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
     },
   };
   const store = testMap<StoredRenderDeploy>();
+  let updatedHost: string | undefined;
+  const platform = {
+    appEnv: async () => ({ CONNECTION_TOKEN: "injected" }),
+    setEndpoint: async (_id: string, endpoint: { host: string }) => {
+      updatedHost = endpoint.host;
+    },
+  };
   const provider = createRenderDeployProvider({
+    ...platform,
     apiKey: "test",
     workspaceId: "team",
     store,
@@ -260,17 +268,17 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
   );
   const activeEnv = { ...v2.env, CONNECTION_TOKEN: "injected" };
   await provider.apply(app, { ...v2, env: activeEnv });
-  const alwaysOnEndpoint = await provider.setAlwaysOn!(app, true, { ...v2, env: activeEnv });
+  await provider.setAlwaysOn!(app, true);
   app.alwaysOn = true;
   assert.partialDeepStrictEqual(creations.at(-1), { timeoutSeconds: 0, idleTimeoutSeconds: 0 });
   const alwaysOn = (await store.get(app.id))!;
   assert.equal(alwaysOn.liveVersion, 2);
-  assert.equal(alwaysOnEndpoint?.host, alwaysOn.host);
+  assert.equal(updatedHost, alwaysOn.host);
   assert.partialDeepStrictEqual(live.get(alwaysOn.host!), { commit: v2.commit, runtimeEnv: activeEnv });
   assert.equal((await provider.apply(app, { ...v2, env: activeEnv })).host, alwaysOn.host);
   await provider.apply(app, { ...v3, env: activeEnv });
   assert.equal((await store.get(app.id))!.sandboxId, alwaysOn.sandboxId);
-  await provider.setAlwaysOn!(app, false, v3);
+  await provider.setAlwaysOn!(app, false);
   assert.partialDeepStrictEqual(creations.at(-1), { timeoutSeconds: 0, idleTimeoutSeconds: 600 });
   const deadId = (await store.get(app.id))!.sandboxId!;
   live.delete((await store.get(app.id))!.host!);
@@ -285,6 +293,7 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
   await provider.apply(app, v3);
   let probeCalls = 0;
   const cachedProvider = createRenderDeployProvider({
+    ...platform,
     apiKey: "test",
     workspaceId: "team",
     store,
@@ -309,6 +318,7 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
   );
   let oldLiveDuringRebuild: string | undefined;
   const rebuilding = createRenderDeployProvider({
+    ...platform,
     apiKey: "test",
     workspaceId: "team",
     store,
@@ -342,7 +352,7 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
     if (snapshot.id !== staleRunnerSnapshot.id && fake.snapshotSource(snapshot.id)?.name.startsWith("qm-app-runner-"))
       await fake.client.deleteSnapshot(snapshot);
   }
-  await rebuilding.setAlwaysOn!(app, false, v3);
+  await rebuilding.setAlwaysOn!(app, false);
   assert.equal(oldLiveDuringRebuild, "running");
   assert.equal(fake.snapshots.has(staleRunnerSnapshot.id), false);
   await provider.destroy(app);
