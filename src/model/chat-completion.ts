@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import type { Context, ImageContent, TextContent, ToolCall } from "@earendil-works/pi-ai";
 import { providerTurnError } from "./provider-error.ts";
-import type { ProviderErrorCode } from "../core/turn-error.ts";
+import type { CapturedAssistantMessage } from "./provider-capture.ts";
 import { errMessage } from "../util/errors.ts";
 import { buildModelRuntime, zeroUsage } from "./model-runtime.ts";
 import { routeLabel, type ModelRoute } from "./model-route.ts";
@@ -18,10 +18,43 @@ export interface ChatCompletionUsage {
   total_tokens: number;
 }
 
+const strictSchemaHint = "for strict schemas, list every property in required and set additionalProperties to false";
+const validationCodes = new Map([
+  ["invalid_function_parameters", `check the tool parameters: ${strictSchemaHint}`],
+  ["invalid_json_schema", `check the response schema: ${strictSchemaHint}`],
+  ["unsupported_parameter", "remove the unsupported parameter"],
+  ["unsupported_value", "check the parameter's allowed values"],
+  ["missing_required_parameter", "supply the required parameter"],
+]);
+const judgeParameters = new Set([
+  "tools",
+  "tools[0].parameters",
+  "tools[0].function.parameters",
+  "tools[0].input_schema",
+  "tools[0].strict",
+  "tools[0].function.strict",
+  "tool_choice",
+  "parallel_tool_calls",
+  "response_format",
+  "text.format.schema",
+  "max_tokens",
+  "max_output_tokens",
+]);
+
+function completionFailure(result: CapturedAssistantMessage) {
+  const { code, status } = providerTurnError(result);
+  const validation = result.providerError?.code;
+  const param = object(result.providerError?.body)?.param;
+  const hint = code === "bad_request" && validation ? validationCodes.get(validation) : undefined;
+  const parameter =
+    code === "bad_request" && typeof param === "string" && judgeParameters.has(param) ? param : undefined;
+  return { code, status, parameter, reason: hint ? `${validation}: ${hint}` : undefined };
+}
+
 export class ChatCompletionError extends Error {
   readonly status: number;
   readonly usage: ChatCompletionUsage | undefined;
-  readonly failure?: ProviderErrorCode | "aborted" | "length" | "missing_tool";
+  readonly failure?: ReturnType<typeof completionFailure> | "aborted" | "length" | "missing_tool";
   constructor(message: string, status = 400, usage?: ChatCompletionUsage, failure?: ChatCompletionError["failure"]) {
     super(message);
     this.failure = failure;
@@ -191,7 +224,7 @@ export async function completeChatRequest(
       `${routeLabel(route)} could not complete the ${purpose} request: ${result.errorMessage ?? result.stopReason}`,
       502,
       usage,
-      result.stopReason === "error" ? providerTurnError(result).code : result.stopReason,
+      result.stopReason === "error" ? completionFailure(result) : result.stopReason,
     );
   const structured = schema
     ? result.content.find((part) => part.type === "toolCall" && part.name === "structured_result")

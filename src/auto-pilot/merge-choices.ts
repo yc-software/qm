@@ -7,12 +7,12 @@ import {
   contains,
   digits,
   labels,
-  latestReport,
   matchesDisplay,
   numericChoice,
   pullLink,
   reportIndex,
   reportLabel,
+  reportScope,
   words,
   type Presentation,
   type ReadPresentation,
@@ -369,7 +369,12 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
     named,
     compare,
     qualified,
-    latestOnly: latestReport(parts[report - 1]?.segment),
+    scope: qualified
+      ? reportScope(
+          parts.slice(0, report + 1).map((p) => p.segment),
+          index.reports.size,
+        )
+      : undefined,
     comparable({ roles, ...facts }: Claims) {
       const optionalRole =
         !facts.group &&

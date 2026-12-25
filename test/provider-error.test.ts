@@ -6,6 +6,8 @@ import type { CapturedAssistantMessage, ProviderErrorInfo } from "../src/model/p
 import { buildModelRuntime } from "../src/model/model-runtime.ts";
 import { getRequiredModel } from "../src/model/pi-models.ts";
 import { providerTurnError } from "../src/model/provider-error.ts";
+import { completeChatRequest } from "../src/model/chat-completion.ts";
+import { judgeFailureChain } from "../src/auto-pilot/merge-diagnostics.ts";
 import { isNonRetryable } from "../src/core/turn-error.ts";
 
 async function serve(t: test.TestContext, reply: (res: ServerResponse) => void): Promise<string> {
@@ -14,6 +16,43 @@ async function serve(t: test.TestContext, reply: (res: ServerResponse) => void):
   t.after(() => server.close());
   return `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 }
+
+test("judge failures identify rejected schema parameters without echoing provider data", async (t) => {
+  const error = {
+    type: "invalid_request_error",
+    code: "invalid_function_parameters",
+    param: "tools[0].parameters",
+    message: "private https://private.invalid",
+  };
+  const baseUrl = await serve(t, (res) => {
+    res.writeHead(400, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error }));
+  });
+  const model = { ...getRequiredModel("gpt-5.5"), baseUrl } as Model<Api>;
+  const route = {
+    model,
+    modelId: "private-route",
+    source: "private",
+    keys: { openai: "test-key" },
+    billing: "org_key",
+  } as const;
+  const body = {
+    messages: [{ role: "user", content: "private" }],
+    response_format: { type: "json_schema", json_schema: { schema: { type: "object", properties: {} } } },
+  };
+  for (const known of [true, false]) {
+    if (!known) Object.assign(error, { code: "private-code", param: "tools[0].parameters.private" });
+    await assert.rejects(completeChatRequest(route, body, new AbortController().signal, "judge"), (failure) => {
+      const diagnostic = judgeFailureChain(failure);
+      assert.match(diagnostic, /HTTP 400.*bad_request/);
+      assert.equal(diagnostic.includes("invalid_function_parameters"), known);
+      assert.equal(diagnostic.includes("tools[0].parameters"), known);
+      assert.equal(diagnostic.includes("additionalProperties"), known);
+      assert.doesNotMatch(diagnostic, /private|https:|test-key/);
+      return true;
+    });
+  }
+});
 
 async function failedCall(model: Model<Api>, provider: string): Promise<CapturedAssistantMessage> {
   const runtime = await buildModelRuntime({ [provider]: "test-key" });

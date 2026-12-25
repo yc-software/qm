@@ -473,6 +473,9 @@ test("a position in a report binds the visible item, not the latest PR or the re
     [first, chooseSeven, chooseSeven, 7],
     [first, chooseSeven, chooseSeven, 7, "greeting"],
     ["Merge the first PR in the latest report", chooseEight, chooseEight, 8, "table"],
+    ["Merge the first PR in the second report", chooseEight, chooseEight, 8, "table"],
+    ["Merge the first PR in the third report", chooseEight, chooseEight, null, "table"],
+    ["Merge the first PR in the second report", chooseEight, chooseEight, null, "gap"],
     [first, chooseEight, chooseEight, null],
     [first, chooseSeven, chooseEight, null],
     [first, chooseEight, chooseEight, null, "unverified"],
@@ -492,6 +495,7 @@ test("a position in a report binds the visible item, not the latest PR or the re
     if (variant === "greeting") await (await turn(thread, "Hello")).post("How can I help?");
     if (variant === "table") await (await turn(thread, "Show costs")).post("| Cost |\n| --- |\n| $5 |");
     for (const n of [7, 8]) {
+      if (n === 8 && variant === "gap") await (await turn(thread, "Check again")).post("Green: #9");
       const report = await turn(thread, "Give me a report");
       if (variant !== "unverified" || n !== 7) await report.status(n);
       const links = [`https://github.com/o/r/pull/${n}`];
@@ -507,6 +511,7 @@ test("a position in a report binds the visible item, not the latest PR or the re
     for (const n of [8, 7]) assert.equal((await reply.merge(n)).status, expected === n ? 200 : 403, text);
     assert.deepEqual(writes, expected ? [[mergeUrl(expected), { sha }]] : []);
     if (expected) assert.equal(seen.length, 2);
+    if (variant === "unlinked" || variant === "gap") assert.equal(seen.length, 0);
     for (const prompt of seen) {
       const earlier = prompt.indexOf("github.com/o/r/pull/7");
       assert.ok(earlier >= 0 && earlier < prompt.indexOf("github.com/o/r/pull/8"));

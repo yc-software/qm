@@ -1,5 +1,5 @@
 import { indexChoices } from "./merge-choices.ts";
-import { type Presentation, reportLabel } from "./merge-references.ts";
+import { numericChoice, type Presentation, reportLabel } from "./merge-references.ts";
 import { reportSlots } from "./merge-evidence.ts";
 import { hashId } from "../util/crypto.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
@@ -204,10 +204,12 @@ async function visibleEvidence(
   const choices = indexChoices(replied.request.text, ordered, latest, revision());
   const referenced = reportsFor(choices.named);
   const comparison = new Set(ordered.keys());
-  const presentation = (expanded: boolean, description?: string, report?: "latest"): Presentation => {
-    const last = report && [...comparison].at(-1);
+  const selected = choices.scope && [...comparison][choices.scope.index];
+  const presentation = (expanded: boolean, description?: string): Presentation => {
     const focused = (opening: number) =>
-      report ? opening === last : opening >= latest || (expanded ? comparison : referenced).has(opening);
+      selected !== undefined
+        ? opening === selected
+        : opening >= latest || (expanded ? comparison : referenced).has(opening);
     if (choices.qualified && chat.truncated)
       throw new MergeDecisionError("cannot verify presentation: incomplete delivery history");
     const ambiguous = new Set(rows.filter((row) => row.ambiguous).map((row) => openings.get(row.key)!));
@@ -217,7 +219,11 @@ async function visibleEvidence(
     const shown = new Map<number, (string | undefined)[]>();
     for (const post of chat.posts) {
       const { opening, sourceSeq, turnId } = post;
-      if ((report || !choices.qualified) && !focused(opening)) continue;
+      if (selected !== undefined && opening < selected && !choices.scope?.latest && !comparison.has(opening)) {
+        if (numericChoice(chat.focusedText(post)).mentions.some((m) => !m.bare))
+          throw new MergeDecisionError("cannot verify presentation: missing report reference");
+      }
+      if ((selected !== undefined || !choices.qualified) && !focused(opening)) continue;
       if (ambiguous.has(opening)) {
         shown.set(opening, []);
         continue;
@@ -259,6 +265,7 @@ async function visibleEvidence(
     }
     if ([...comparison].some((opening) => focused(opening) && !shown.has(opening)))
       throw new MergeDecisionError("cannot verify presentation: registered report missing");
+    if (selected !== undefined) return Array.from(comparison, (opening) => shown.get(opening) ?? []);
     if (expanded && !choices.qualified) shown.delete(latest);
     return [...shown.values()];
   };
@@ -291,13 +298,8 @@ async function visibleEvidence(
       const text = choices.qualified
         ? await chat.focus(0)
         : await chat.focus(latest, undefined, expanded ? comparison : referenced, { comparison: expanded });
-      const scope = choices.latestOnly ? "latest" : undefined;
-      const displayed = choices.qualified && !choices.named.size ? presentation(expanded, undefined, scope) : undefined;
-      return {
-        text,
-        order: (label?: string, report?: "latest") =>
-          !label && report === scope && displayed ? displayed : presentation(expanded, label, report),
-      };
+      const displayed = choices.qualified && !choices.named.size ? presentation(expanded) : undefined;
+      return { text, order: (label?: string) => (!label && displayed ? displayed : presentation(expanded, label)) };
     },
     complete: ![...comparison].some((opening) => opening < latest && !referenced.has(opening)),
     choices,
