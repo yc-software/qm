@@ -1,0 +1,11 @@
+# Merge evidence
+
+The conversation is the source of instructions. A GitHub read establishes identity and revision, not intent. One reader names the requested set without seeing the attempted PR. The independent policy reader must recover that same set and restrictions; it can narrow permission, not widen it. The submission claim checks the recorded conversation and deadlines again. Neither a cached decision nor a follow-up job is a substitute for that claim.
+
+## How much history fits
+
+`src/auto-pilot/merge-evidence.ts` accounts for the retained index separately from the model input. A report can be too long to send without making the PRs it mentions disappear. Old report bodies are replaced by their sequence, ordered references, digest and byte size. On demand the reader reloads the selected bodies and checks their digests. Earlier instructions can restrict a request even when the accompanying reports are omitted. Compaction is lossless and order preserving. If evidence cannot be verified within budget, the merge stays on hold.
+
+The heap guard divides V8's advertised heap limit among the default concurrent workers. This is a ceiling for one index, not a memory reservation or an estimate of remaining free memory. It charges 1 KiB per projected record plus the retained strings, links and attachments. In a Node 24 probe with collections before and after retaining a projection, 10,000 linked reports averaged 734 bytes per record and 50,000 averaged 721. The fixed charge rounds the larger measurement up to a KiB for container and allocator variation. Recheck it when changing the retained shape: keep the result of `projectEvidence` reachable, release the input pages, collect and compare `heapUsed` with the empty process. Check distinct links, short repeated reports and distinct instructions separately.
+
+The PostgreSQL page target limits transfer, not the number of messages consulted. A cold read still has to inspect the visible text for links and earlier instructions. Compact pages omit unrelated assistant metadata; ordinary session reads are unchanged. For example, 8,192 short reports with 64 KiB of unrelated metadata each took two pages on PostgreSQL 16, versus 131 pages when the 64 KiB was actual Markdown. The model's history and byte limits apply to the rendered evidence, not the database page or the size of the original thread.

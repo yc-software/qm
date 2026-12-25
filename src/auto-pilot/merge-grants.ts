@@ -1,7 +1,7 @@
-import { calendarDay, durationBound, InvalidDecision, type Restrictions } from "./merge-choices.ts";
+import { calendarDay, durationBound, InvalidDecision, pullIdentity, type Restrictions } from "./merge-choices.ts";
+import { z } from "zod";
 import { advanceNextFireAt } from "../cron/schedule.ts";
 import { hashId } from "../util/crypto.ts";
-import { isPullKey } from "./pull-watch.ts";
 
 export const refusalReasons = new Map([
   ["denied", "the person did not authorize this merge"],
@@ -11,9 +11,17 @@ export const refusalReasons = new Map([
   ["disclosure", "the necessary disclosure or its acceptance is missing"],
   ["revision", "the request does not clearly cover this revision"],
 ]);
-function instant(value: unknown) {
+const grantsByPull = z.record(
+  pullIdentity,
+  z.strictObject({
+    from: z.iso.datetime().nullable(),
+    until: z.iso.datetime().nullable(),
+    pin: z.string().nonempty().nullable(),
+    timing: z.string().nonempty().nullish(),
+  }),
+);
+function instant(value: string | null) {
   if (value === null) return null;
-  if (typeof value !== "string") throw new InvalidDecision("invalid permission window");
   const time = Date.parse(value);
   if (!Number.isFinite(time)) throw new InvalidDecision("invalid UTC instant");
   const utc = new Date(time).toISOString();
@@ -66,20 +74,18 @@ export function validateGrants(
 ) {
   const { source, decisions } = parsed;
   if (parsed.prior !== "clear") return { consent: false, reason: "earlier restrictions were not resolved" } as const;
-  if (!parsed.grants || typeof parsed.grants !== "object" || Array.isArray(parsed.grants))
-    throw new InvalidDecision("missing approved PRs");
-  const entries = Object.entries(parsed.grants);
+  const checked = grantsByPull.safeParse(parsed.grants);
+  if (!checked.success) throw new InvalidDecision("invalid PR grant");
+  const entries = Object.entries(checked.data);
   if (!entries.length) throw new InvalidDecision("empty grants");
   if (source === "answer") {
     if (entries.length !== 1 || !Array.isArray(decisions) || decisions.length !== 1 || decisions[0] !== "merge")
       return { consent: false, reason: "the reply must answer just one pending merge decision" };
   } else if (source !== "instruction") throw new InvalidDecision("unknown source of merge consent");
   const grants: Record<string, number | null | "revision" | "condition" | "timing"> = {};
-  for (const [id, item] of entries) {
+  for (const [id, { from, until, pin, timing }] of entries) {
     const ref = id.toLowerCase();
-    if (!isPullKey(`github.com/${ref}`) || Object.hasOwn(grants, ref) || !item || typeof item !== "object")
-      throw new InvalidDecision("invalid PR grant");
-    const { from, until, pin, timing } = item as Record<string, unknown>;
+    if (Object.hasOwn(grants, ref)) throw new InvalidDecision("duplicate PR grant");
     const timed = from !== null || until !== null;
     const required = restrictions[ref];
     if (!required)
@@ -92,7 +98,6 @@ export function validateGrants(
       grants[ref] = "timing";
       continue;
     }
-    if (pin !== null && (typeof pin !== "string" || !pin)) throw new InvalidDecision("invalid revision limit");
     if (
       (required.pin && (pin === null || hashId([pin.toLowerCase()], 64) !== required.pin)) ||
       (pin !== null && !reviewed[ref]?.head.startsWith(pin.toLowerCase()))

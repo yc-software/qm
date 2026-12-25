@@ -12,7 +12,7 @@ import { hashId } from "../util/crypto.ts";
 import { MergeDecisionError } from "./merge-intent.ts";
 
 const tooLong = { why: "the selected evidence exceeds the policy model's history budget" } as const;
-export const historyHeapBytes = getHeapStatistics().heap_size_limit / CONFIG_DEFAULTS.workers;
+export const historyHeapBytes = Math.floor(getHeapStatistics().heap_size_limit / CONFIG_DEFAULTS.workers);
 const projectedMessageBytes = 1024;
 const indexFull = { why: "the conversation index exceeds the history memory budget" } as const;
 type Messages = ReturnType<typeof visibleMessages>;
@@ -31,8 +31,12 @@ export type HistoryPage =
 type Earlier = { text: string; repeats: number; prefix: string; suffix: string | number };
 
 function compactEarlier(prior: Earlier[]) {
-  const entries: (string | { text: string; repeats: number } | { prefix: string; suffixes: (string | number)[] })[] =
-    [];
+  const entries: (
+    | string
+    | { text: string; repeats: number }
+    | { prefix: string; suffixes: (string | number)[] }
+    | { prefix: string; first: number; last: number }
+  )[] = [];
   let overhead: number | undefined;
   let end = 0;
   for (const [i, { text, repeats, prefix, suffix }] of prior.entries()) {
@@ -45,9 +49,18 @@ function compactEarlier(prior: Earlier[]) {
     while (prefix && prior[end]?.prefix === prefix && prior[end]?.repeats === 1) end++;
     const copies = end - i - 1;
     if (!copies) entries.push(text);
-    else if (typeof suffix === "number" || copies > (overhead ??= countTokens('{"prefix":"","suffixes":[]}')))
-      entries.push({ prefix, suffixes: prior.slice(i, end).map((item) => item.suffix) });
-    else for (const item of prior.slice(i, end)) entries.push(item.text);
+    else if (typeof suffix === "number" || copies > (overhead ??= countTokens('{"prefix":"","suffixes":[]}'))) {
+      const suffixes = prior.slice(i, end).map((item) => item.suffix);
+      const range =
+        typeof suffix === "number" && suffixes.every((value, index) => value === suffix + index)
+          ? { first: suffix, last: suffix + copies }
+          : undefined;
+      entries.push(
+        range && JSON.stringify(range).length < JSON.stringify({ suffixes }).length
+          ? { prefix, ...range }
+          : { prefix, suffixes },
+      );
+    } else for (const item of prior.slice(i, end)) entries.push(item.text);
   }
   return entries;
 }
@@ -195,11 +208,12 @@ export async function projectEvidence(
         else if ("text" in entry) charge(entry.text);
         else {
           charge(entry.prefix);
-          for (const suffix of entry.suffixes) charge(String(suffix));
+          if ("suffixes" in entry) for (const suffix of entry.suffixes) charge(String(suffix));
+          else charge(`${entry.first},${entry.last}`);
         }
       }
       lines.push(
-        `Earlier instructions from this person (reports omitted; repeats counts consecutive copies; join prefixes to suffixes in order): ${JSON.stringify(earlier)}`,
+        `Earlier instructions from this person (reports omitted; repeat text as counted; append suffixes in order or each integer first through last): ${JSON.stringify(earlier)}`,
       );
       prior.length = 0;
     };

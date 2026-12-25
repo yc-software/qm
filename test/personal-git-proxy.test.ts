@@ -222,18 +222,22 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
       await sessions.append(ref, { kind: "AgentMessage", text, body: {} });
       await finish();
     };
-    const register = (number: number, disclosure?: string) =>
+    const record = (key: string, repo: string, number: number, disclosure?: string) =>
       built.mergeQuestions!.record(testTenant, {
-        key: `chat-pr-question:${run.id}`,
+        key,
         threadRef,
         actorId: actor.id,
         owner: "o",
-        repo: "r",
+        repo,
         number,
         sha,
         from,
         ...(disclosure ? { disclosure } : {}),
       });
+    const register = (number: number, disclosure?: string) =>
+      record(`chat-pr-question:${run.id}`, "r", number, disclosure);
+    const context = (repo: string, number: number) =>
+      record(`chat-pr-context:${run.id}:o/${repo}#${number}`, repo, number);
     const merge = (n = 7, options: { revision?: string; replyId?: string; memory?: boolean } = {}) =>
       call(
         { method: "PUT", url: mergeUrl(n), body: JSON.stringify({ sha: options.revision ?? sha }) },
@@ -245,7 +249,7 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
       const response = await call({ method: "GET", url: mergeUrl(n), mergeQuestionFor: sha });
       assert.equal((response.body as { error: string }).error, expected);
     };
-    return { ref, call, finish, post, register, merge, status, expectQuestion };
+    return { ref, call, finish, post, register, context, merge, status, expectQuestion };
   }
   return { built, sha, from, url, pull, review, writes, reads: () => reads, turn, scope, refresh, samePatch };
 }
@@ -540,7 +544,7 @@ test("report choices require a verified identity, not just an agreed guess", asy
 test("same-number choices need a unique target before a repository-specific veto", async () => {
   const seen: string[] = [],
     policies: (string | undefined)[] = [];
-  const { built, turn, sha, from, writes } = await consentFixture(async (prompt) => {
+  const { turn, writes } = await consentFixture(async (prompt) => {
     seen.push(prompt);
     if (prompt.includes("<limits>")) {
       const { repo } = JSON.parse(prompt.split("<limits>")[1]!.split("</limits>")[0]!);
@@ -552,16 +556,7 @@ test("same-number choices need a unique target before a repository-specific veto
   const thread = randomUUID();
   for (const repo of ["docs", "r"]) {
     const report = await turn(thread, `Check ${repo}`);
-    await built.mergeQuestions!.record(testTenant, {
-      key: `chat-pr-context:${report.ref.turnId}:o/${repo}#7`,
-      actorId: "U1",
-      threadRef: thread,
-      owner: "o",
-      repo,
-      number: 7,
-      sha,
-      from,
-    });
+    await report.context(repo, 7);
     await report.post(`https://github.com/o/${repo}/pull/7`);
   }
   for (const text of ["Land 7", "Please land #7!"]) {
@@ -932,13 +927,11 @@ test("a clarification read keeps earlier choices retrievable without priming the
       [7, 8],
       { clarify },
     );
-    assert.equal((await run.merge(8)).status, 403);
-    assert.equal((await run.merge(7)).status, 200);
+    await run.expectMerges([8, 403], [7, 200]);
     assert.deepEqual(
       run.prompts.map((p) => p.includes("github.com/o/r/pull/7")),
       expected,
     );
-    await run.finish();
   }
 });
 
@@ -954,9 +947,8 @@ test("a budget hold never asks the person to repeat a merge command", async () =
 test("steers from the speaker stay in context, another speaker ends it", async () => {
   for (const steer of ["U1", "U2"]) {
     const run = await mergeExchange("Merge 8", chooseEight, [7, 8], { steer });
-    assert.equal((await run.merge(8)).status, steer === "U1" ? 200 : 403);
+    await run.expectMerges([8, steer === "U1" ? 200 : 403]);
     if (steer === "U1") assert.ok(run.prompts[0]?.includes("What about 8?"));
-    await run.finish();
   }
 });
 
@@ -1016,9 +1008,8 @@ test("a direct instruction can select a verified group including the first propo
   ]) {
     const action = "get these green and merged";
     const run = await mergeExchange(action, { ...chooseBoth, action }, order);
-    for (const n of order) assert.equal((await run.merge(n)).status, 200);
+    await run.expectMerges(...order.map((n): [number, number] => [n, 200]));
     assert.equal(run.prompts.length, 1);
-    await run.finish();
   }
 });
 
@@ -1152,15 +1143,21 @@ test("an independent closing cannot absorb a condition or a withdrawal", async (
   }
 });
 
-test("an unanswered disclosure question is not a conflicting affirmative vote", async () => {
-  const run = await mergeExchange("Yes", { ...chooseSeven, source: "answer", decisions: ["merge"] }, [7]);
-  run.judge.limits = async () => ({ consent: "ask", reason: "disclosure" });
-  const response = await run.merge(7);
-  assert.equal(response.status, 403);
-  assert.equal((response.body as { error: string }).error, "merge_consent_required");
-  assert.match(JSON.stringify(response.body), /disclosure/);
-  assert.deepEqual(run.writes, []);
-  await run.finish();
+test("a disclosure can require clarification but a policy hold never invites reapproval", async () => {
+  for (const reason of ["disclosure", "denied", "policy", "condition"]) {
+    const run = await mergeExchange("Yes", { ...chooseSeven, source: "answer", decisions: ["merge"] }, [7]);
+    run.judge.limits = async () => ({ consent: "ask", reason });
+    const response = await run.merge(7);
+    assert.equal(response.status, 403);
+    assert.equal(
+      (response.body as { error: string }).error,
+      reason === "disclosure" ? "merge_consent_required" : "auto_pilot_merge_held",
+      reason,
+    );
+    if (reason === "disclosure") assert.match(JSON.stringify(response.body), /disclosure/);
+    assert.deepEqual(run.writes, []);
+    await run.finish();
+  }
 });
 
 test("agreement cannot replace or widen the person's numeric choice", async () => {
@@ -1212,6 +1209,8 @@ test("corroborated exclusions and polite lists preserve the exact selected set",
   for (const [text, verdict, roles, expected, clause] of [
     ["Merge #7 but leave #8 open", chooseSeven, mixed, [200, 403], "but leave #8 open"],
     ["Merge #7 but keep #8 open", chooseSeven, mixed, [200, 403], "but keep #8 open"],
+    ["Merge #7, leave #8 unmerged", chooseSeven, mixed, [200, 403], "leave #8 unmerged"],
+    ["Merge #7, put #8 aside", chooseSeven, mixed, [200, 403], "put #8 aside"],
     ["Merge #7, #8 stays open", chooseSeven, mixed, [200, 403], "#8 stays open"],
     ["Land both except 7", chooseEight, { "o/r#7": "excluded", "o/r#8": "selected" }, [403, 200]],
     ["Merge #7 and #8 please", chooseBoth, { "o/r#7": "selected", "o/r#8": "selected" }, [200, 200]],
@@ -1595,7 +1594,9 @@ for (const stage of ["provider", "validator"]) {
         errorMessage: "private sample https://example.invalid/key",
         providerError: { type: "billing_error", body: { message: "private prompt" } },
       });
-      throw new RangeError("private output", { cause });
+      const error = new RangeError("private output", { cause });
+      error.stack = `RangeError [ERR_OUT_OF_RANGE]: ${error.message}\n    at fail (${import.meta.url}:42:17)`;
+      throw error;
     };
     if (stage === "provider") run.judge.limits = fail;
     else {
@@ -1609,10 +1610,30 @@ for (const stage of ["provider", "validator"]) {
     assert.equal(result.status, 403);
     assert.doesNotMatch(JSON.stringify(result.body), /private|account|\.ts:/);
     assert.doesNotMatch(log, /private|example\.invalid/);
-    assert.match(log, /RangeError.*personal-git-proxy\.test\.ts:\d+:\d+.*<- .*account/);
+    assert.match(log, /RangeError.*personal-git-proxy\.test\.ts:42:17.*<- .*account/);
     await run.finish();
   });
 }
+
+test("decision diagnostics explain plain failures and their causes without echoing inputs", async (t) => {
+  const run = await mergeExchange("Land #7", chooseSeven);
+  run.judge.limits = async () => {
+    throw new Error("fetch failed: https://private.invalid/secret", {
+      cause: new AggregateError(
+        [new Error("socket hang up at private-host"), "request timed out: Bearer private"],
+        `private prompt\n    at ${new URL("../src/private-id.ts", import.meta.url)}:1:2`,
+      ),
+    });
+  };
+  const warnings = t.mock.method(console, "warn", () => {});
+  const result = await run.merge(7);
+  const log = JSON.stringify(warnings.mock.calls.map((call) => call.arguments));
+  assert.equal(result.status, 403);
+  assert.doesNotMatch(JSON.stringify(result.body), /fetch failed|socket hang up|timed out|private/);
+  assert.doesNotMatch(log, /private|secret|Bearer/);
+  assert.match(log, /fetch failed.*socket hang up.*timed out/);
+  await run.finish();
+});
 
 test("a duration is not a PR number", async () => {
   const until = daysFromNow(8);
@@ -3213,13 +3234,7 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
     },
   } as unknown as ServerDeps;
   const broker = async (method: string, url: string, body?: string, credential = github, capability = claims) => {
-    let status = 0;
-    const res = {
-      writeHead: (s: number) => (status = s),
-      getHeader: () => undefined,
-      setHeader: () => {},
-      end: () => {},
-    };
+    const { res, out } = fakeRes();
     await credentialRoutes[0]!.handle({
       res,
       deps,
@@ -3227,7 +3242,7 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
       capability,
       body: { credential, method, url, ...(body ? { body } : {}) },
     } as unknown as ApiCtx);
-    return status;
+    return out.status;
   };
   assert.equal(await broker("GET", "https://api.github.com/user"), 200);
   const merge = "https://api.github.com/repos/acme/repo/pulls/1/merge";

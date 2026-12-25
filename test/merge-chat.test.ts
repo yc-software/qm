@@ -6,6 +6,7 @@ import { chatBefore } from "../src/auto-pilot/merge-chat.ts";
 import { indexChoices } from "../src/auto-pilot/merge-choices.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { backwardMessages, visibleMessages } from "../src/sessions/session-share.ts";
+import { DuplicateCallError } from "../src/sessions/session-store.ts";
 import { mergeSession, hiddenMessages } from "./support/merge-session.ts";
 
 test("a group exception covers the full report and each revision belongs to its own PR", async () => {
@@ -106,9 +107,12 @@ test("the byte budget charges a shared instruction prefix only once", async () =
   const text = await chat.focus(chat.latestOpening, new Set(), undefined, {
     verified: new Map(rows.map((r, i) => [i, r.seq])),
   });
-  assert.ok(
-    text.includes(JSON.stringify({ prefix, suffixes: rows.slice(0, -1).map((r) => r.seq) })) &&
-      text.includes("Wait for legal"),
+  assert.ok(text.includes("Wait for legal"));
+  const [group] = JSON.parse(text.slice(text.indexOf("["), text.lastIndexOf("]") + 1));
+  assert.deepEqual(group, { prefix, first: 1, last: 100 });
+  assert.deepEqual(
+    Array.from({ length: group.last - group.first + 1 }, (_, i) => group.first + i),
+    rows.slice(0, -1).map((row) => row.seq),
   );
   await assert.rejects(chat.focus(0), /history budget/);
 });
@@ -149,10 +153,35 @@ test("byte paging matches a revision to its original across oversized rows", asy
   assert.equal(reads.mock.callCount(), 3);
 });
 
+test("cold history reads report text and files without unrelated message metadata", async (t) => {
+  const { sessions, sessionId, userReply } = await mergeSession();
+  await userReply("Do not merge");
+  const body = { note: "x".repeat(65536) };
+  const text = "[fix](https://github.com/o/r/pull/7)";
+  await sessions.appendMany({ sessionId, turnId: randomUUID() }, [
+    ...Array.from({ length: 120 }, () => ({ kind: "AgentMessage" as const, text, body })),
+    { kind: "AgentMessage", variant: "files_delivered", body: { ...body, files: [{ artifactId: "report" }] } },
+    { kind: "AgentMessage", text: "Hidden", body: { ...body, hidden: true } },
+  ]);
+  const reply = await userReply("Land it");
+  const reads = t.mock.method(sessions, "getItems");
+  const chat = await chatBefore(sessions, { sessionId, reply });
+  assert.equal(chat.why, undefined);
+  assert.equal(chat.posts.length, 120);
+  assert.deepEqual(chat.posts.at(-1)?.attachmentIds, ["report"]);
+  assert.deepEqual(chat.links.get(chat.posts[0]!.sourceSeq), ["o/r#7"]);
+  assert.match(await chat.focus(chat.latestOpening, new Set()), /Do not merge/);
+  assert.equal(reads.mock.callCount(), 2);
+});
+
 test("wide history pages size the next read from encoded bytes", async (t) => {
   const { sessions, sessionId, userReply } = await mergeSession();
   await userReply("Do not merge");
-  const report = { kind: "AgentMessage" as const, text: "Status", body: { note: "x".repeat(65536) } };
+  const report = {
+    kind: "AgentMessage" as const,
+    variant: "files_delivered" as const,
+    body: { files: [{ artifactId: "x".repeat(65536) }] },
+  };
   await sessions.appendMany(
     { sessionId, turnId: randomUUID() },
     Array.from({ length: 120 }, () => report),
@@ -307,8 +336,16 @@ test("repeated historical questions fit without dropping or reordering restricti
   const policy = await chat.focus(62, new Set());
   const restore = (text: string) => {
     const entries = JSON.parse(text.slice(text.indexOf("["), text.lastIndexOf("]") + 1));
-    return entries.flatMap((entry: string | { prefix: string; suffixes: (string | number)[] }) =>
-      typeof entry === "string" ? [entry] : entry.suffixes.map((suffix) => entry.prefix + suffix),
+    return entries.flatMap(
+      (
+        entry:
+          string | { prefix: string; suffixes: (string | number)[] } | { prefix: string; first: number; last: number },
+      ) => {
+        if (typeof entry === "string") return [entry];
+        if ("first" in entry)
+          return Array.from({ length: entry.last - entry.first + 1 }, (_, i) => entry.prefix + (entry.first + i));
+        return entry.suffixes.map((suffix) => entry.prefix + suffix);
+      },
     );
   };
   assert.deepEqual(restore(policy), messages.slice(0, -2));
@@ -318,6 +355,11 @@ test("repeated historical questions fit without dropping or reordering restricti
   const compact = await chat.focus(62, new Set(), undefined, { verified });
   assert.deepEqual(restore(compact), messages.slice(0, -2));
   assert.ok(compact.length < policy.length);
+  const bounded = await chatBefore(sessions, { sessionId, reply }, { budget: 120 });
+  assert.equal(bounded.why, undefined);
+  assert.deepEqual(restore(await bounded.focus(62, new Set(), undefined, { verified })), messages.slice(0, -2));
+  verified.delete(15);
+  assert.deepEqual(restore(await chat.focus(62, new Set(), undefined, { verified })), messages.slice(0, -2));
   await assert.rejects(chat.focus(0), /history budget/);
 });
 
@@ -377,26 +419,17 @@ test("full and partial pages use the selected evidence budget even after warming
   }
 });
 
-test("a long assistant exchange stops reading when delivered messages exceed the budget", async () => {
+test("a long assistant exchange stops reading when delivered messages exceed the budget", async (t) => {
   const { sessions, sessionId, userReply } = await mergeSession();
   await sessions.appendMany(
     { sessionId, turnId: randomUUID() },
     Array.from({ length: 120 }, () => ({ kind: "AgentMessage" as const, text: "Another visible update", body: {} })),
   );
   const reply = await userReply("yes");
-  let pages = 0;
-  const chat = await chatBefore(
-    {
-      getItems: (session, opts) => {
-        if (opts?.messagesOnly === "chat") pages++;
-        return sessions.getItems(session, opts);
-      },
-    },
-    { sessionId, reply },
-    { budget: 10 },
-  );
+  const reads = t.mock.method(sessions, "getItems");
+  const chat = await chatBefore(sessions, { sessionId, reply }, { budget: 10 });
   assert.ok(chat.why?.includes("history budget"));
-  assert.equal(pages, 1);
+  assert.equal(reads.mock.calls.filter(({ arguments: [, opts] }) => opts?.messagesOnly === "chat").length, 1);
 });
 
 test("chat receipts must follow the post in its own turn", async () => {
@@ -420,7 +453,7 @@ test("chat receipts must follow the post in its own turn", async () => {
   );
 });
 
-test("chat pages skip unrelated results and respect reply boundaries between post and receipt", async () => {
+test("chat pages skip unrelated results and respect reply boundaries between post and receipt", async (t) => {
   const { sessions, sessionId, userReply } = await mergeSession();
   const turnId = randomUUID();
   await sessions.appendMany({ sessionId, turnId }, [
@@ -431,20 +464,15 @@ test("chat pages skip unrelated results and respect reply boundaries between pos
     ...Array.from({ length: 49 }, () => ({ kind: "AgentMessage" as const, text: "Update", body: {} })),
   ]);
   const reply = await userReply("yes");
-  const pages: number[] = [];
-  const chat = await chatBefore(
-    {
-      getItems: async (id, opts) => {
-        const items = await sessions.getItems(id, opts);
-        pages.push(items.length);
-        return items;
-      },
-    },
-    { sessionId, reply },
-  );
+  const reads = t.mock.method(sessions, "getItems");
+  const chat = await chatBefore(sessions, { sessionId, reply });
   assert.equal(chat.why, undefined);
   assert.equal(chat.posts[0]?.text, "Fallback");
-  assert.deepEqual(pages, [50, 1]);
+  const pages = await Promise.all(reads.mock.calls.map((call) => call.result!));
+  assert.deepEqual(
+    pages.map((page) => page.length),
+    [50, 1],
+  );
 });
 
 test("delivery receipts agree with the shared projection across pages", async () => {
@@ -458,7 +486,8 @@ test("delivery receipts agree with the shared projection across pages", async ()
     [false, true],
   ] as const) {
     const { sessions, sessionId, userReply } = await mergeSession();
-    await sessions.appendMany({ sessionId, turnId: randomUUID() }, [
+    const writer = { sessionId, turnId: randomUUID() };
+    await sessions.appendMany(writer, [
       { kind: "UserMessage", text: "Check", body: { speakerId: "U1" } },
       { kind: "ToolCall", callId: "posted", body: { action: "post", text: post } },
       { kind: "ToolCall", callId: "second", body: { action: "post", text: "First to arrive" } },
@@ -467,6 +496,10 @@ test("delivery receipts agree with the shared projection across pages", async ()
       { kind: "AgentMessage", text: "Fallback", body: {} },
       ...Array.from({ length: updates }, (_, i) => ({ kind: "AgentMessage" as const, text: `Update ${i}`, body: {} })),
     ]);
+    await assert.rejects(
+      sessions.append(writer, { kind: "ToolResult", callId: "posted", body: { ok: !ok } }),
+      DuplicateCallError,
+    );
     const reply = await userReply("yes");
     const chat = await chatBefore(sessions, { sessionId, reply });
     assert.equal(chat.why, undefined);

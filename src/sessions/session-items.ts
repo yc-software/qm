@@ -69,7 +69,12 @@ const historyKeys = new Set([...receiptKeys, "author", "externalId", "variant", 
 function itemFields(alias: "i" | "r", compact = false) {
   const fields = ITEM_COLUMNS.flatMap(([column, key]) => {
     if (compact && !historyKeys.has(key)) return [];
-    if (compact && key === "body") return `i.body - 'wire' - '${ROOM_SOURCES_FIELD}' AS body`;
+    if (compact && key === "body")
+      return `CASE i.kind
+        WHEN 'AgentMessage' THEN jsonb_build_object('hidden', i.body->'hidden',
+          'files', CASE WHEN i.variant = 'files_delivered' THEN i.body->'files' END)
+        WHEN 'ToolCall' THEN jsonb_build_object('hidden', i.body->'hidden', 'action', i.body->'action', 'text', i.body->'text')
+        ELSE i.body - 'wire' - '${ROOM_SOURCES_FIELD}' END AS body`;
     if (alias === "r" && !receiptKeys.has(key)) return [];
     const field = `${alias}.${column}`;
     if (alias === "r" && key === "body")
@@ -86,6 +91,7 @@ const POST_RECEIPT = `, CASE WHEN i.kind = 'ToolCall' THEN (
     WHERE r.tenant_id = i.tenant_id AND r.session_id = i.session_id AND r.kind = 'ToolResult'
       AND md5(r.call_id) = md5(i.call_id) AND r.call_id = i.call_id
       AND r.turn_id IS NOT DISTINCT FROM i.turn_id AND r.seq > i.seq
+    ORDER BY r.seq LIMIT 1
   ) receipt) END AS post_receipt`;
 const ITEM_FROM = "items i";
 const RETAINED_FROM = `coalesce((SELECT c.through_seq + 1 FROM items c

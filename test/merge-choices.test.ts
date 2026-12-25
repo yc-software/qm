@@ -223,7 +223,14 @@ test("an exclusion must identify one whole distinct clause without absorbing an 
       immediate: {},
       pins: {},
     });
-  for (const clause of ["but keep #8 open", "#8 stays open", "leave #8 out", "but hold #8"]) {
+  for (const clause of [
+    "but keep #8 open",
+    "#8 stays open",
+    "leave #8 out",
+    "but hold #8",
+    "leave #8 unmerged",
+    "put #8 aside",
+  ]) {
     const text = `Merge #7, ${clause}`;
     assert.equal(typeof select(text, clause), "object", text);
     assert.equal(typeof select(text, "#8"), "string", text);
@@ -237,6 +244,9 @@ test("an exclusion must identify one whole distinct clause without absorbing an 
     "before Friday, but keep #8 open",
     "unless legal objects, but hold #8",
     "only with approval, but leave #8 out",
+    "pending review, leave #8 out",
+    "unless authorized leave #8 unmerged",
+    "merge #8",
     "and merge #8",
   ]) {
     assert.equal(typeof select(`Merge #7 ${clause}`, clause), "string", clause);

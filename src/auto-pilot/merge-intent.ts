@@ -7,6 +7,7 @@ import { ProviderTurnError } from "../core/turn-error.ts";
 import {
   annotations,
   InvalidDecision,
+  pullIdentity,
   type indexChoices,
   type Presentation,
   type Restrictions,
@@ -14,24 +15,25 @@ import {
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { hashId } from "../util/crypto.ts";
-import { errorCategory, swallow } from "../util/errors.ts";
-import { untrustedText } from "../util/text.ts";
+import { errorCategory, errText, swallow } from "../util/errors.ts";
+import { snippet, untrustedText } from "../util/text.ts";
+import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 import type { ApprovalPolicy } from "./approval-policy.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { Run } from "../runs/run-store.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
 import { pullRef, sameRange, type MergeTarget, type ReviewedTarget } from "./merge-gate.ts";
-import { isPullKey } from "./pull-watch.ts";
 import { endingJson } from "./review.ts";
 import type { AskReviewer } from "./service.ts";
 
 const reassessAfterHours = 24;
 
+const identities = pullIdentity.array().nonempty();
 function requestedPulls(requests: unknown) {
-  if (!Array.isArray(requests) || !requests.every((pr) => typeof pr === "string")) return undefined;
-  const targets = new Set(requests.map((pr) => pr.toLowerCase()));
-  if (targets.size === requests.length && [...targets].every((target) => isPullKey(`github.com/${target}`)))
-    return targets;
+  const validated = identities.safeParse(requests);
+  if (!validated.success) return;
+  const targets = new Set(validated.data.map((ref) => ref.toLowerCase()));
+  if (targets.size === validated.data.length) return targets;
 }
 
 export async function reassessScope(
@@ -55,7 +57,7 @@ const ANNOTATE = `Return a single JSON object. For a positive decision use this 
 {"intent":"merge","requests":["owner/repo#123"],"action":"Sure, go ahead and merge","roles":{"owner/repo#123":"selected"}}
 requests is an array of full GitHub identity STRINGS, never objects. All evidence fields are siblings of requests. Copy literal quotes only from <reply>, without trailing punctuation. Omit absent fields.
 - action: the entire affirmative predicate including lead-in through the merge verb, excluding the object and any conditions. For agreement quote the assent alone. Never include reservations, denials or conditions in action. Put explicit acceptance of a disclosed change in acceptance and trailing thanks in closing.
-- roles: map each numbered PR to selected, excluded (only an explicit exclusion), or pinned. Use full owner/repo#number keys, including for URLs and bare numbers. For pinned include pins with the literal commit prefix. Use group:true only for unnamed group members alongside an exclusion or pin. For a list naming both selected and excluded PRs, quote each complete exclusion including its identifier, e.g. "exclusions":{"owner/repo#124":"but keep #124 open"}.
+- roles: map each numbered PR to selected, excluded (only an explicit exclusion), or pinned. Use full owner/repo#number keys, including for URLs and bare numbers. For pinned include pins with the literal commit prefix. Use group:true only for unnamed group members alongside an exclusion or pin. For a mixed list, quote each separate exclusion including its identifier in exclusions. Never include the preceding order, a condition or another target in an exclusion. If an exclusion cannot be separated, withhold.
 - timings: map each time-limited PR to the complete timing phrase; repeat shared limits for every affected PR. Put explicit immediate directions in immediate instead. Never infer immediate from silence. Use maps, never scalar strings. Example for “Merge #7 now and #8 tomorrow only at abc1234”:
 {"intent":"merge","requests":["o/r#7","o/r#8"],"action":"Merge","roles":{"o/r#7":"selected","o/r#8":"pinned"},"pins":{"o/r#8":"abc1234"},"immediate":{"o/r#7":"now"},"timings":{"o/r#8":"tomorrow"}}`;
 const INTENT = `${interpretation}
@@ -97,34 +99,54 @@ type Selection = {
   restrictions: Restrictions;
   source: "answer" | "instruction" | "either";
 };
-function judgeFailure(error: Error) {
-  const root = new URL("../../", import.meta.url).href;
-  const header = error.message ? `${error.name}: ${error.message}\n` : `${error.name}\n`;
-  const frames = (error.stack?.startsWith(header) ? error.stack.slice(header.length) : "")
-    .split("\n")
-    .flatMap((line) => {
-      if (!line.startsWith("    at ") || !line.includes(root)) return [];
-      const [path, row, column] = line
-        .slice(line.indexOf(root) + root.length)
-        .split(")")[0]!
-        .split(":");
-      if (!path?.endsWith(".ts") || !Number.isSafeInteger(Number(row)) || !Number.isSafeInteger(Number(column)))
-        return [];
-      const name = path.split("/").at(-1)!;
-      if (![...name].every((c) => "abcdefghijklmnopqrstuvwxyz0123456789.-_".includes(c))) return [];
-      return `${name}:${Number(row)}:${Number(column)}`;
-    });
-  const status = "statusCode" in error ? error.statusCode : undefined;
+
+const projectRoot = new URL("../../", import.meta.url).href;
+const diagnosticWords = new Set(
+  (
+    "aborted authentication budget call cannot closed connect connection context deadline decode denied empty error " +
+    "exceeded failed failure fetch gateway hang invalid json limit malformed missing model network null out overloaded " +
+    "parse parser properties provider rate read refused request reset response retry review schema server socket " +
+    "terminated timed timeout too large transport unavailable unauthorized undefined unexpected up validation validator"
+  ).split(" "),
+);
+
+function judgeFailure(error: unknown) {
+  const message = errText(error);
+  const summary = redactSecrets(snippet(message.split("\n", 1)[0]!, 160))
+    .split(":", 1)[0]!
+    .toLowerCase();
+  const detail = summary
+    .split(" ")
+    .map((word) => (diagnosticWords.has(word) ? word : "…"))
+    .join(" ");
+  const stack = error instanceof Error ? error.stack : undefined;
+  const frames = ((message.includes("\n") ? stack?.replace(message, "") : stack) ?? "").split("\n").flatMap((line) => {
+    if (!line.startsWith("    at ") || !line.includes(projectRoot)) return [];
+    const [path, row, column] = line
+      .slice(line.indexOf(projectRoot) + projectRoot.length)
+      .split(")")[0]!
+      .split(":");
+    if (!path?.endsWith(".ts") || !Number.isSafeInteger(Number(row)) || !Number.isSafeInteger(Number(column)))
+      return [];
+    const name = path.split("/").at(-1)!;
+    if (![...name].every((c) => "abcdefghijklmnopqrstuvwxyz0123456789.-_".includes(c))) return [];
+    return `${name}:${Number(row)}:${Number(column)}`;
+  });
+  const status = error instanceof Error && "statusCode" in error ? error.statusCode : undefined;
   const http =
     typeof status === "number" && Number.isInteger(status) && status >= 100 && status < 600 ? ` HTTP ${status}` : "";
   const reason = error instanceof ProviderTurnError ? ` provider ${error.code} retryable=${error.retryable}` : "";
-  return `${errorCategory(error)}${http}${reason} id ${hashId([error.stack ?? error.message])} ${frames.join(" ")}`;
+  return `${errorCategory(error)}${http}${reason}: ${detail} (${message.length} chars) id ${hashId([stack ?? message])} ${frames.join(" ")}`;
 }
 
 function judgeFailureChain(error: unknown) {
-  const causes = new Set<Error>();
-  for (let e = error; e instanceof Error && !causes.has(e); e = e.cause) causes.add(e);
-  return [...causes].map(judgeFailure).join(" <- ") || "non-error rejection";
+  const causes = new Set([error]);
+  for (const cause of causes) {
+    if (cause instanceof Error && cause.cause != null) causes.add(cause.cause);
+    if (cause instanceof AggregateError && Array.isArray(cause.errors))
+      for (const nested of cause.errors) causes.add(nested);
+  }
+  return [...causes].map(judgeFailure).join(" <- ");
 }
 
 async function check(
@@ -160,7 +182,8 @@ async function check(
           `auto-pilot: ${stage} from ${judged.model}`,
           `unknown refusal reason (${typeof reason}, ${JSON.stringify(reason ?? null).length} chars) ${hashId([JSON.stringify(reason ?? null)])}`,
         );
-      return { consent, reason: known } as const;
+      const hold = reason === "denied" || reason === "condition" || reason === "policy";
+      return { consent: hold ? false : consent, reason: known } as const;
     }
     if (intent !== "merge") throw new InvalidDecision("invalid merge intent");
     const targets = requestedPulls(requests);

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { z } from "zod";
 import { hashId } from "../util/crypto.ts";
 import { isPullKey } from "./pull-watch.ts";
 
@@ -139,17 +140,23 @@ function qualifiedAction(words: string[]) {
   );
 }
 
-function excludesOnly(text: string, clause: Span, target: Span) {
+function isolatedClause(text: string, clause: Span, target: Span) {
   if (!contains(clause, target)) return false;
-  const before = reportLabel(text.slice(clause.start, target.start)).split(" ").filter(Boolean);
-  const after = reportLabel(text.slice(target.end, clause.end));
-  if (before[0] === "but" || before[0] === "and") before.shift();
-  if (before.at(-1) === "pr") before.pop();
-  if (!before.length) return after === "stays open";
-  if (before.length !== 1) return false;
-  const [verb] = before;
-  if (!after) return verb === "hold" || verb === "exclude" || verb === "skip";
-  return (verb === "keep" || verb === "leave") && (after === "open" || after === "out");
+  const context = text.slice(clause.start, target.start) + " " + text.slice(target.end, clause.end);
+  const predicate = reportLabel(context).split(" ").filter(Boolean);
+  const joined = predicate[0] === "but" || predicate[0] === "and";
+  if (joined) predicate.shift();
+  const separator = text.slice(0, clause.start).trimEnd().at(-1);
+  if (!joined && separator && !",;.!?".includes(separator)) return false;
+  if (predicate.at(-1) === "pr") predicate.pop();
+  return (
+    predicate.length > 0 &&
+    !qualifiedAction(predicate.filter((word) => word !== "hold")) &&
+    !predicate.some(
+      (word) => mergeVerb(word) || word === "or" || word === "and" || word === "but" || word === "only",
+    ) &&
+    !Array.from(context).some((c) => ",;.!?".includes(c))
+  );
 }
 
 function bindsAction(prefix: string, group: boolean, exclusion: boolean, action?: string) {
@@ -300,24 +307,34 @@ function unboundQualifier(tail: string, pin: string | undefined, listed: boolean
 
 export class InvalidDecision extends Error {}
 
-export function annotations(parsed: Record<string, unknown>, selected: ReadonlySet<string>, reply: string) {
-  const read = (field: string, valid: (ref: string, value: string) => boolean) => {
-    const result: Record<string, string> = {};
-    const values = parsed[field];
-    if (values === undefined) return result;
-    if (!values || typeof values !== "object" || Array.isArray(values)) throw new InvalidDecision(`invalid ${field}`);
-    for (const [id, value] of Object.entries(values)) {
-      const ref = id.toLowerCase();
-      if (
-        !isPullKey(`github.com/${ref}`) ||
-        Object.hasOwn(result, ref) ||
-        typeof value !== "string" ||
-        !valid(ref, value)
-      )
-        throw new InvalidDecision(`invalid ${field}`);
-      result[ref] = value;
+export const pullIdentity = z.string().refine((id) => isPullKey(`github.com/${id}`));
+const citations = z.record(pullIdentity, z.string().nonempty()).optional();
+const claims = z.object({
+  roles: z.record(pullIdentity, z.enum(["selected", "pinned", "excluded"])).optional(),
+  timings: citations,
+  immediate: citations,
+  pins: citations,
+  exclusions: citations,
+  action: z.string().optional(),
+  acceptance: z.string().optional(),
+  closing: z.string().optional(),
+  group: z.boolean().optional(),
+});
+export function annotations(input: Record<string, unknown>, selected: ReadonlySet<string>, reply: string) {
+  const result = claims.safeParse(input);
+  if (!result.success) throw new InvalidDecision(`invalid ${String(result.error.issues[0]?.path[0] ?? "evidence")}`);
+  const parsed = result.data;
+  const read = (
+    field: "roles" | "timings" | "immediate" | "pins" | "exclusions",
+    valid: (ref: string, value: string) => boolean,
+  ) => {
+    const values: Record<string, string> = {};
+    for (const [key, value] of Object.entries(parsed[field] ?? {})) {
+      const ref = key.toLowerCase();
+      if (Object.hasOwn(values, ref) || !valid(ref, value)) throw new InvalidDecision(`invalid ${field}`);
+      values[ref] = value;
     }
-    return result;
+    return values;
   };
   const roles = read("roles", (ref, role) =>
     selected.has(ref) ? role === "selected" || role === "pinned" : role === "excluded",
@@ -330,12 +347,11 @@ export function annotations(parsed: Record<string, unknown>, selected: ReadonlyS
     "exclusions",
     (ref, quote) => roles[ref] === "excluded" && !!quote.trim() && reply.includes(quote),
   );
-  if (parsed.group !== undefined && typeof parsed.group !== "boolean") throw new InvalidDecision("invalid group");
-  const quote = (value: unknown) => {
+  const quote = (value?: string) => {
     if (value === undefined) return;
-    if (typeof value !== "string" || !value.trim() || !reply.includes(value) || !reportLabel(value))
-      throw new InvalidDecision("invalid action evidence");
-    return reportLabel(value);
+    const label = reportLabel(value);
+    if (!label || !reply.includes(value)) throw new InvalidDecision("invalid action evidence");
+    return label;
   };
   const action = quote(parsed.action),
     acceptance = quote(parsed.acceptance),
@@ -488,7 +504,7 @@ export function indexChoices(
           if (roles[position.ref] !== "excluded") continue;
           const quote = exclusions?.[position.ref];
           const clause = quote && span(quote, positions[i - 1]?.end, positions[i + 1]?.start);
-          if (!clause || !excludesOnly(text, clause, position)) return "unbound-exclusion";
+          if (!clause || !isolatedClause(text, clause, position)) return "unbound-exclusion";
           positions[i] = { ...clause, ref: position.ref };
         }
       }
