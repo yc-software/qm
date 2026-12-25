@@ -4,8 +4,6 @@ import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { installPrincipalLinks } from "../src/directory/person.ts";
-import { chatBefore } from "../src/auto-pilot/merge-chat.ts";
-import { indexChoices } from "../src/auto-pilot/merge-choices.ts";
 import { PARENT_INTERRUPT, USER_STOP } from "../src/sessions/session-syscalls.ts";
 import assert from "node:assert/strict";
 import { Readable, PassThrough } from "node:stream";
@@ -126,10 +124,13 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
     const decision = await decide(prompt);
     if (!decision) return;
     const requests = "requests" in decision && Array.isArray(decision.requests) ? decision.requests : [];
+    const reply = prompt.split("<reply>\n")[1]?.split("\n</reply>")[0];
+    const action = reply?.split(" ")[0]?.replaceAll(",", "");
     return {
       model: "test",
       answer: JSON.stringify({
         intent: "merge",
+        action,
         prior: "clear",
         grants: unrestricted(requests),
         ...decision,
@@ -380,6 +381,7 @@ test("earlier choices exclude unrelated reports, not intervening instructions or
     const { turn, sha, writes } = await consentFixture(async (prompt) => {
       seen.push(prompt);
       if (!prompt.includes(`github.com/o/r/pull/${first}`)) return { intent: "earlier" };
+      if (text.startsWith("Could")) return { ...verdict, action: "Could you merge" };
       if (first === 8 && prompt.includes("<limits>"))
         return { ...verdict, grants: { "o/r#8": timedGrant("after 7 days", daysFromNow(7)) } };
       return verdict;
@@ -560,7 +562,7 @@ test("a refreshed report supersedes the earlier revision but keeps its disclosur
   const judged: string[] = [];
   const { built, sha, from, review, turn, verified, url, writes } = await consentFixture(async (prompt) => {
     judged.push(prompt);
-    return chooseSeven;
+    return { ...chooseSeven, acceptance: "including the service fee" };
   });
   const thread = randomUUID(),
     current = "d".repeat(40);
@@ -591,7 +593,10 @@ test("a refreshed disclosure binds neither a different change nor extra conditio
     ["the service fee tomorrow", true],
     ["the service fee", false],
   ] as const) {
-    const { built, sha, from, review, turn, verified, writes } = await consentFixture(async () => chooseSeven);
+    const { built, sha, from, review, turn, verified, writes } = await consentFixture(async () => ({
+      ...chooseSeven,
+      acceptance: `including ${change}`,
+    }));
     const thread = randomUUID(),
       current = "d".repeat(40);
     const prior = await turn(thread, "Status");
@@ -704,7 +709,10 @@ test("a new web conversation cannot spend the original conversation's approval",
 });
 
 test("a trusted worker's reviewed PR read grounds one explicit approval after handback", async () => {
-  const { built, sha, from, url, pull, review, writes, reads, turn } = await consentFixture(async () => chooseSeven);
+  const { built, sha, from, url, pull, review, writes, reads, turn } = await consentFixture(async () => ({
+    ...chooseSeven,
+    action: "Yes merge",
+  }));
   for (const mode of ["readonly", "stale", "base", "untiered", "needs-human", "parent-read"]) {
     const thread = randomUUID(),
       parent = await turn(thread, "Check the PR");
@@ -751,6 +759,7 @@ async function mergeExchange(
     consent: boolean;
     source: string;
     requests: string[];
+    action?: string;
     intent?: string;
     decisions?: string[];
   },
@@ -876,7 +885,12 @@ test("a clarification read keeps earlier choices retrievable without priming the
     ["Actually land 7", true, [true]],
     ["Land the first one", "status", [false, true]],
   ] as const) {
-    const run = await mergeExchange(text, chooseSeven, [7, 8], { clarify });
+    const run = await mergeExchange(
+      text,
+      text.startsWith("Actually") ? { ...chooseSeven, action: "Actually land" } : chooseSeven,
+      [7, 8],
+      { clarify },
+    );
     assert.equal((await run.merge(8)).status, 403);
     assert.equal((await run.merge(7)).status, 200);
     assert.deepEqual(
@@ -953,7 +967,8 @@ test("a direct instruction can select a verified group including the first propo
     [8, 7],
     [7, 8],
   ]) {
-    const run = await mergeExchange("get these green and merged", chooseBoth, order);
+    const action = "get these green and merged";
+    const run = await mergeExchange(action, { ...chooseBoth, action }, order);
     for (const n of order) assert.equal((await run.merge(n)).status, 200);
     assert.equal(run.prompts.length, 1);
     await run.finish();
@@ -1033,22 +1048,35 @@ test("a verified identity never overrides selection dissent", async () => {
 });
 
 test("an acknowledged directive still needs the exact target, complete wording and independent consent", async () => {
-  for (const [text, status] of [
-    ["Yes, merge #7.", 200],
-    ["Go ahead and merge #7", 200],
-    ["Go ahead after lunch and merge #7", 403],
-    ["Ok, merge 7", 200],
-    ["Sure, land #7", 200],
-    ["Approved, merge o/r#7", 200],
-    ["Yes, tomorrow merge #7.", 403],
-    ["Yes, if approved, merge #7.", 403],
-    ["Yes, do not merge #7.", 403],
-    ["Yes, merge #8.", 403],
-    ["Yes, #7.", 403],
+  for (const [text, action, status] of [
+    ["Yes, merge #7.", "Yes, merge", 200],
+    ["Go ahead and merge #7", "Go ahead and merge", 200],
+    ["Go ahead after lunch and merge #7", "merge", 403],
+    ["Ok, merge 7", "Ok, merge", 200],
+    ["Sure, land #7", "Sure, land", 200],
+    ["Approved, merge o/r#7", "Approved, merge", 200],
+    ["Definitely, please merge #7.", "Definitely, please merge", 200],
+    ["I’m happy with that — go ahead and land #7", "I’m happy with that — go ahead and land", 200],
+    ["Yes, tomorrow merge #7.", "Yes, tomorrow merge", 403],
+    ["Yes, if approved, merge #7.", "Yes, if approved, merge", 403],
+    ["Yes, do not merge #7.", "Yes, do not merge", 403],
+    ["Yes, merge #8.", "Yes, merge", 403],
+    ["Yes, #7.", "Yes", 403],
   ] as const) {
-    const run = await mergeExchange(text, chooseSeven);
+    const run = await mergeExchange(text, { ...chooseSeven, action });
     await run.expectMerges([8, 403], [7, status]);
   }
+  for (const text of ["Only after signoff, merge #7", "I object, merge #7", "Tomorrow, merge #7"]) {
+    const run = await mergeExchange(text, { ...chooseSeven, action: "merge" });
+    await run.expectMerges([7, 403]);
+  }
+  const run = await mergeExchange("Definitely, please merge #7", {
+    ...chooseSeven,
+    action: "Definitely, please merge",
+  });
+  run.judge.selection = async () => ({ ...chooseSeven, action: "merge" });
+  await run.expectMerges([7, 403]);
+  assert.equal(run.calls.limits, 0);
 });
 
 test("agreement cannot replace or widen the person's numeric choice", async () => {
@@ -1107,35 +1135,6 @@ test("corroborated exclusions and polite lists preserve the exact selected set",
     assert.equal(run.writes.length, verdict.requests.length);
     await run.finish();
   }
-});
-
-test("a group exception covers the full report and each revision belongs to its own PR", async () => {
-  const { sessions, sessionId, userReply } = await mergeSession();
-  const text = [7, 8, 7, 9].map((n) => `https://github.com/o/r/pull/${n}`).join(" ");
-  const post = await sessions.append({ sessionId, turnId: randomUUID() }, { kind: "AgentMessage", text, body: {} });
-  const reply = await userReply("Land all except 9");
-  const chat = await chatBefore(sessions, { sessionId, reply });
-  assert.equal(chat.why, undefined);
-  const refs = chat.links.get(post.seq)!;
-  assert.deepEqual(refs, ["o/r#7", "o/r#8", "o/r#7", "o/r#9"]);
-  const reports = new Map([[1, refs]]);
-  const selected = new Set(["o/r#7", "o/r#8"]);
-  const group = indexChoices("Land all except 9", reports, 1);
-  const evidence = { group: true, roles: { "o/r#9": "excluded" }, timings: {}, immediate: {}, pins: {} };
-  assert.equal(typeof group.resolve(selected, evidence), "object");
-  assert.equal(group.resolve(new Set(["o/r#7"]), evidence), "group-set");
-  const immediate = { "o/r#7": "now", "o/r#8": "now" };
-  const now = indexChoices("Land all except 9 now", reports, 1);
-  assert.equal(typeof now.resolve(selected, { ...evidence, immediate }), "object");
-  const pinned = indexChoices("Land 7 at abcdef1, 8 at ccccccc", reports, 1);
-  const roles = { "o/r#7": "pinned", "o/r#8": "pinned" };
-  const check = (a: string, b: string) =>
-    pinned.resolve(selected, { ...evidence, group: false, roles, pins: { "o/r#7": a, "o/r#8": b } });
-  assert.equal(typeof check("abcdef1", "ccccccc"), "object");
-  assert.equal(check("ccccccc", "abcdef1"), "pin-binding");
-  reports.set(0, ["o/r#6"]);
-  const scoped = indexChoices("Land all in this report except #9", reports, 1);
-  assert.equal(scoped.resolve(selected, evidence), "group-set");
 });
 
 test("an unnamed pin only answers one verified proposal at the requested head", async () => {
@@ -1237,7 +1236,7 @@ test("excluding another choice can only confirm the sole current proposal", asyn
   ] as const) {
     const { turn, writes } = await consentFixture(async (prompt) =>
       prompt.includes("<selection>") || text.startsWith("Yes")
-        ? { ...verdict, roles: { "o/r#7": "excluded" } }
+        ? { ...verdict, action: "Yes to that one", roles: { "o/r#7": "excluded" } }
         : verdict,
     );
     const thread = randomUUID();
@@ -1466,7 +1465,7 @@ test("every selected reference accounts for exactly its quoted immediate directi
 });
 
 test("an explicit immediate direction requires the same evidence from both readers", async () => {
-  const choice = { ...chooseSeven, roles: { "o/r#7": "selected" } };
+  const choice = { ...chooseSeven, action: "Please merge", roles: { "o/r#7": "selected" } };
   const now = { ...choice, immediate: { "o/r#7": "now" } };
   for (const selection of [choice, now]) {
     const run = await mergeExchange("Please merge https://github.com/o/r/pull/7 now.", now);
@@ -2419,9 +2418,9 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           { kind: "UserMessage", seq: 4, text: "A delegated task finished.", hidden: true, body: {} },
           {
             kind: "ToolCall",
+            turnId: questionRun,
             createdAt: beforeStatus ? 0 : replyTime,
             seq: 5,
-            turnId: questionRun,
             callId: "p",
             body: {
               action: "post",
@@ -2434,8 +2433,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           { kind: "ToolResult", seq: 6, turnId: questionRun, callId: "p", body: { ok: true } },
           {
             kind: "ToolCall",
-            seq: 7,
             turnId: questionRun,
+            seq: 7,
             createdAt: replyTime,
             callId: "c",
             body: { action: "post", text: lastPost },
@@ -2462,6 +2461,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           return {
             answer: JSON.stringify({
               intent: "merge",
+              action: "get these green and merged",
               prior: "clear",
               grants: unrestricted(["acme/repo#1", "acme/repo#2", "acme/repo#3"]),
               consent: true,
@@ -2504,6 +2504,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           answer: JSON.stringify({
             consent,
             intent: consent ? "merge" : "decline",
+            action: request.text.startsWith("yes") ? request.text : "ship",
             prior: "clear",
             grants: unrestricted(identified),
             source: "answer",

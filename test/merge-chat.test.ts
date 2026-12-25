@@ -3,9 +3,39 @@ import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import { chatBefore } from "../src/auto-pilot/merge-chat.ts";
+import { indexChoices } from "../src/auto-pilot/merge-choices.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { visibleMessages } from "../src/sessions/session-share.ts";
 import { mergeSession, hiddenMessages } from "./support/merge-session.ts";
+
+test("a group exception covers the full report and each revision belongs to its own PR", async () => {
+  const { sessions, sessionId, userReply } = await mergeSession();
+  const text = [7, 8, 7, 9].map((n) => `https://github.com/o/r/pull/${n}`).join(" ");
+  const post = await sessions.append({ sessionId, turnId: randomUUID() }, { kind: "AgentMessage", text, body: {} });
+  const reply = await userReply("Land all except 9");
+  const chat = await chatBefore(sessions, { sessionId, reply });
+  assert.equal(chat.why, undefined);
+  const refs = chat.links.get(post.seq)!;
+  assert.deepEqual(refs, ["o/r#7", "o/r#8", "o/r#7", "o/r#9"]);
+  const reports = new Map([[1, refs]]);
+  const selected = new Set(["o/r#7", "o/r#8"]);
+  const group = indexChoices("Land all except 9", reports, 1);
+  const evidence = { group: true, roles: { "o/r#9": "excluded" }, timings: {}, immediate: {}, pins: {} };
+  assert.equal(typeof group.resolve(selected, evidence), "object");
+  assert.equal(group.resolve(new Set(["o/r#7"]), evidence), "group-set");
+  const immediate = { "o/r#7": "now", "o/r#8": "now" };
+  const now = indexChoices("Land all except 9 now", reports, 1);
+  assert.equal(typeof now.resolve(selected, { ...evidence, immediate }), "object");
+  const pinned = indexChoices("Land 7 at abcdef1, 8 at ccccccc", reports, 1);
+  const roles = { "o/r#7": "pinned", "o/r#8": "pinned" };
+  const check = (a: string, b: string) =>
+    pinned.resolve(selected, { ...evidence, group: false, roles, pins: { "o/r#7": a, "o/r#8": b } });
+  assert.equal(typeof check("abcdef1", "ccccccc"), "object");
+  assert.equal(check("ccccccc", "abcdef1"), "pin-binding");
+  reports.set(0, ["o/r#6"]);
+  const scoped = indexChoices("Land all in this report except #9", reports, 1);
+  assert.equal(scoped.resolve(selected, evidence), "group-set");
+});
 
 test("a visible proposal can precede the first human reply", async () => {
   const { sessions, sessionId, userReply } = await mergeSession();

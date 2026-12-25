@@ -171,6 +171,21 @@ test("a counted choice needs the exact distinct verified prefix, not just a matc
     assert.equal(check(phrase, both), "string");
 });
 
+test("a refreshed change requires positive acceptance of exactly the recorded effect", () => {
+  const receipts = new Map([[1, seven]]);
+  const revision = { ref: "o/r#7", refreshed: "Adds a service fee" };
+  for (const verb of ["including", "with", "without", "excluding", "removing"]) {
+    const acceptance = `${verb} the service fee`;
+    const choice = indexChoices(`Land the reviewed update ${acceptance}`, receipts, 1, revision);
+    const evidence = { group: false, roles: {}, timings: {}, immediate: {}, pins: {}, action: "land" };
+    assert.equal(
+      typeof choice.resolve(new Set(seven), { ...evidence, acceptance }) === "object",
+      verb === "including" || verb === "with",
+    );
+    assert.equal(typeof choice.resolve(new Set(seven), evidence), "string");
+  }
+});
+
 test("a timing quote cannot replace the only numbered choice", () => {
   const choices = indexChoices("Merge 7", new Map([[1, both]]), 1);
   const evidence = { roles: {}, timings: { "o/r#8": "Merge 7" }, immediate: {}, pins: {}, group: false };

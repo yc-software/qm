@@ -113,11 +113,6 @@ function numericChoice(text: string, aliases: ReadonlyMap<string, Set<string>>) 
   return { mentions, timeSpans, pins, parts: tokens.filter((part) => part.isWordLike) };
 }
 
-function assentLength(parts: string[]) {
-  const start = ["yes", "ok", "sure", "approved"].includes(parts[0] ?? "") ? 1 : 0;
-  return parts[start] === "go" && parts[start + 1] === "ahead" ? start + 2 : start;
-}
-
 const passing = (word?: string) => word === "green" || word === "passing";
 const conditionWord = (word?: string) => word === "if" || word === "when" || word === "once" || word === "after";
 const ordinals = new Map([
@@ -128,30 +123,37 @@ const ordinals = new Map([
 ]);
 const pullNoun = (word?: string) => word === "pr" || word === "prs";
 
-function commandPrefix(prefix: string, group: boolean, exclusion: boolean) {
+const reservations = new Set(["not", "no", "never", "unless", "until", "before", "without", "except", "hold", "wait"]);
+function qualifiedAction(words: string[]) {
+  return words.some(
+    (word) =>
+      reservations.has(word) ||
+      word.endsWith("n't") ||
+      word.endsWith("n’t") ||
+      conditionWord(word) ||
+      elapsedRelation(word) ||
+      calendarDay(word) ||
+      units.has(word) ||
+      [...word].some(decimal),
+  );
+}
+
+function bindsAction(prefix: string, group: boolean, exclusion: boolean, action?: string) {
   const parts = choiceWords(prefix)
     .filter((part) => part.isWordLike)
     .map((part) => part.segment);
-  const take = (...allowed: string[]) => allowed.includes(parts.at(-1) ?? "") && !!parts.pop();
-  const assent = () => !!parts.length && assentLength(parts) === parts.length;
-  take("pr");
-  if (exclusion && !group) {
-    if (!take("not")) return false;
-    take("one");
-    take("that");
-    take("to");
-    return assent();
+  if (parts.at(-1) === "pr") parts.pop();
+  if (group) {
+    const [collective, except] = parts.splice(-2);
+    if ((collective !== "all" && collective !== "both") || (except !== "except" && except !== "but")) return false;
+  } else if (exclusion) {
+    if (parts.pop() !== "not") return false;
+    return !!action && parts.join(" ") === action && !qualifiedAction(parts);
   }
-  if (group && !(take("but", "except") && take("both", "all"))) return false;
-  take("only", "just");
-  if (!parts.length) return true;
-  if (!mergeVerb(parts.pop())) return false;
-  take("please");
-  if (take("you") && !take("can", "could", "would")) return false;
-  take("actually");
-  if (!parts.length) return true;
-  take("and");
-  return assent();
+  if (parts.at(-1) === "only" || parts.at(-1) === "just") parts.pop();
+  if (!parts.length) return !action;
+  if (!mergeVerb(parts.at(-1)) || qualifiedAction(parts)) return false;
+  return action ? parts.join(" ") === action : parts.length === 1;
 }
 
 type RevisionEvidence = { ref: string; refreshed?: string };
@@ -171,6 +173,7 @@ function implicitSubject(
       count?: number;
       description?: string;
       revision?: string;
+      acceptance?: string;
     })
   | undefined {
   const verb = parts.findIndex((part) => mergeVerb(part.segment));
@@ -198,17 +201,22 @@ function implicitSubject(
     const revision = article + Number(object[article] === "reviewed");
     if (evidence && (object[revision] === "revision" || object[revision] === "update")) {
       let last = parts[verb + 1 + revision]!;
-      if (evidence.refreshed !== undefined) {
-        if (verb < 0 || noun >= 0 || object[revision + 1] !== "including")
-          return { start, end: last.index, filtered: true };
-        const included = disclosedObject(object.slice(revision + 2));
-        const disclosure = reportLabel(evidence.refreshed).split(" ");
-        const subject = disclosedObject(disclosure[0] === "adds" ? disclosure.slice(1) : disclosure);
-        if (!included.length || !isDeepStrictEqual(included, subject))
-          return { start, end: last.index, filtered: true };
-        last = parts.at(-1)!;
-      }
-      return { start, end: last.index + last.segment.length, revision: evidence.ref };
+      if (evidence.refreshed === undefined)
+        return { start, end: last.index + last.segment.length, revision: evidence.ref };
+      const change = object.slice(revision + 1);
+      const disclosure = reportLabel(evidence.refreshed).split(" ");
+      const subject = disclosedObject(disclosure[0] === "adds" ? disclosure.slice(1) : disclosure);
+      if (
+        verb < 0 ||
+        noun >= 0 ||
+        !subject.length ||
+        (change[0] !== "with" && change[0] !== "including") ||
+        qualifiedAction(change) ||
+        !isDeepStrictEqual(disclosedObject(change.slice(1)), subject)
+      )
+        return { start, end: last.index, filtered: true };
+      last = parts.at(-1)!;
+      return { start, end: last.index + last.segment.length, revision: evidence.ref, acceptance: change.join(" ") };
     }
     const first = parts[verb + 1 + article];
     const last = parts[verb + (noun < 0 ? object.length : noun)];
@@ -218,12 +226,10 @@ function implicitSubject(
     if (description) return { start, end, description: reportLabel(description) };
   }
   const description =
-    item === undefined && singular && noun > article && !assentLength(object) && !(noun === 1 && object[0] === "that")
+    item === undefined && singular && noun > article && !(noun === 1 && object[0] === "that")
       ? object.slice(article, noun).join(" ")
       : undefined;
   if (verb < 0 && item === undefined && !description && !count) {
-    const last = parts[assentLength(object) - 1];
-    if (last) return { start: 0, end: last.index + last.segment.length };
     return;
   }
   let length = ["it", "both", "all", "them", "these", "those"].includes(object[0] ?? "") ? 1 : 0;
@@ -310,7 +316,23 @@ export function annotations(parsed: Record<string, unknown>, selected: ReadonlyS
   const immediate = read("immediate", (ref, quote) => !timings[ref] && literal(ref, quote));
   const pins = read("pins", (ref, quote) => roles[ref] === "pinned" && literal(ref, quote));
   if (parsed.group !== undefined && typeof parsed.group !== "boolean") throw new InvalidDecision("invalid group");
-  return { roles, timings, immediate, pins, group: parsed.group === true };
+  const quote = (value: unknown) => {
+    if (value === undefined) return;
+    if (typeof value !== "string" || !value.trim() || !reply.includes(value) || !reportLabel(value))
+      throw new InvalidDecision("invalid action evidence");
+    return reportLabel(value);
+  };
+  const action = quote(parsed.action),
+    acceptance = quote(parsed.acceptance);
+  return {
+    roles,
+    timings,
+    immediate,
+    pins,
+    group: parsed.group === true,
+    ...(action && { action }),
+    ...(acceptance && { acceptance }),
+  };
 }
 
 export type Restrictions = Record<string, { timing: string | null; pin: string | null }>;
@@ -394,7 +416,7 @@ export function indexChoices(
     },
     resolve(
       requested: ReadonlySet<string>,
-      { roles, timings, immediate, pins: revisions, group }: ReturnType<typeof annotations>,
+      { roles, timings, immediate, pins: revisions, group, action, acceptance }: ReturnType<typeof annotations>,
       presentation?: Presentation,
     ) {
       if (text.length !== reply.length) return "ambiguous-offset";
@@ -482,7 +504,11 @@ export function indexChoices(
           : reply.slice(start, end);
       let qualifier: string | undefined;
       const subject = positions.length ? undefined : implicit;
-      if (subject?.revision && (requested.size !== 1 || !requested.has(subject.revision))) return "report-target";
+      if (
+        subject?.revision &&
+        (requested.size !== 1 || !requested.has(subject.revision) || subject.acceptance !== acceptance)
+      )
+        return "report-target";
       if (positional) {
         if (!subject || subject.filtered || (qualified && subject.report === undefined)) return "unbound-report";
         const order = presentation ?? Array.from(reports.values(), (refs) => [...refs]);
@@ -503,13 +529,17 @@ export function indexChoices(
         }
       }
       if (!positions.length) {
-        if (subject || implicitPin) {
-          if (!commandPrefix(uncovered(0, subject?.start ?? 0, common).toLowerCase(), false, false))
-            return "unbound-prefix";
-          const pin = implicitPin ? revisions[pinned[0]!]!.toLowerCase() : undefined;
-          qualifier = unboundQualifier(uncovered(subject?.end ?? 0, text.length, common), pin, false);
-          if (qualifier && (pin || common || requested.size !== 1)) return "timing-binding";
-        } else if (common) return "timing-binding";
+        const pin = implicitPin ? revisions[pinned[0]!]!.toLowerCase() : undefined;
+        if (subject) {
+          if (!bindsAction(uncovered(0, subject.start, common).toLowerCase(), false, false, action))
+            return "unbound-action";
+          qualifier = unboundQualifier(uncovered(subject.end, text.length, common), pin, false);
+        } else {
+          const remaining = unboundQualifier(uncovered(0, text.length, common), pin, false);
+          if (remaining && reportLabel(remaining) !== action) return "unbound-action";
+          if (action && qualifiedAction(action.split(" "))) return "unbound-action";
+        }
+        if (qualifier && (pin || common || requested.size !== 1)) return "timing-binding";
       }
       const seen = new Set<string>();
       for (const [i, { matches, end }] of positions.entries()) {
@@ -548,13 +578,14 @@ export function indexChoices(
       } else if (expected.size && !isDeepStrictEqual(positive, requested)) return "target-set";
       if (
         positions.length &&
-        !commandPrefix(
+        !bindsAction(
           uncovered(0, positions[0]!.start, quotes.length ? common : undefined).toLowerCase(),
           group,
           exclusion,
+          action,
         )
       )
-        return "unbound-prefix";
+        return "unbound-action";
       const restrictions: Restrictions = {};
       for (const ref of requested) {
         const constraint = schedule.get(ref);
@@ -567,7 +598,8 @@ export function indexChoices(
         };
       }
       if (group) return { restrictions, source: "instruction" };
-      return { restrictions, source: exclusion || implicitPin || subject?.start === 0 ? "answer" : "either" };
+      const agreement = exclusion || implicitPin || (!positions.length && requested.size === 1 && !subject?.start);
+      return { restrictions, source: agreement ? "answer" : "either" };
     },
   };
 }
