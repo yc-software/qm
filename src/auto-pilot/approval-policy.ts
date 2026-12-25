@@ -1,6 +1,6 @@
 import type { Tenant } from "../tenants/context.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
-import { readMemoryNotebook, type MemoryService } from "../memory/memory-service.ts";
+import { readMemoryNotebooks, type MemoryService } from "../memory/memory-service.ts";
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import { isOwnScopeBotWork } from "../resolution/context-filter.ts";
 import { hashId } from "../util/crypto.ts";
@@ -38,19 +38,17 @@ export async function readApprovalPolicy(
   if (!config) throw new Error("Guidance store unavailable");
   const prefixes = [repo, "*"].map((name) => `auto-pilot approval [${name.toLowerCase()}]`);
   const [notebooks, soul] = await Promise.all([
-    Promise.all(
-      access.read.map(async (scope) => {
-        const read = await readMemoryNotebook(memory, scope, { tenant, containsAny: prefixes });
-        const texts = "facts" in read ? read.facts.map((fact) => fact.text) : read.content.split("\n");
-        return texts
-          .map((text) => text.trim())
-          .filter((text) => prefixes.some((prefix) => text.toLowerCase().startsWith(prefix)))
-          .map((text) => ({ text, org: scope.startsWith("org:") }));
-      }),
-    ),
+    readMemoryNotebooks(memory, access.read, { tenant, containsAny: prefixes }),
     config.captureSoulSnapshot(claims.scopeId),
   ]);
-  const facts = notebooks.flat();
+  const facts = access.read.flatMap((scope) => {
+    const read = notebooks.get(scope)!;
+    const texts = "facts" in read ? read.facts.map((fact) => fact.text) : read.content.split("\n");
+    return texts
+      .map((text) => text.trim())
+      .filter((text) => prefixes.some((prefix) => text.toLowerCase().startsWith(prefix)))
+      .map((text) => ({ text, org: scope.startsWith("org:") }));
+  });
   const policy = [...new Set(facts.filter((fact) => fact.org).map((fact) => fact.text))];
   const holds = [...new Set(facts.filter((fact) => !fact.org && !policy.includes(fact.text)).map((fact) => fact.text))];
   const guidance = soul?.content.trim() ?? "";

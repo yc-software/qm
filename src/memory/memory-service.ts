@@ -179,6 +179,7 @@ export interface MemoryService {
   query(scopeId: ScopeId, q: string, limit?: number, context?: MemoryRecallContext): Promise<MemoryCandidate[]>;
   read(scopeId: ScopeId): Promise<string>;
   readNotebook?(scopeId: ScopeId, hint?: NotebookHint): Promise<NotebookRead>;
+  readNotebooks?(scopes: readonly ScopeId[], hint: NotebookHint): Promise<ReadonlyMap<ScopeId, NotebookRead>>;
   facts?(scopeId: ScopeId, hint?: NotebookHint): Promise<MemoryFact[]>;
   roomNotes?(input: RoomNotesInput, context?: MemoryRecallContext): Promise<RoomNoteRow[]>;
   edit?(scopeId: ScopeId, edits: MemoryEdit[], by?: MemoryAuthority, context?: MemoryCaptureMetadata): Promise<void>;
@@ -194,6 +195,17 @@ export async function readMemoryNotebook(
   if (memory.readNotebook) return memory.readNotebook(scopeId, hint);
   if (memory.facts) return { facts: await memory.facts(scopeId, hint) };
   return { content: await memory.read(scopeId) };
+}
+
+export async function readMemoryNotebooks(memory: MemoryService, scopes: readonly ScopeId[], hint: NotebookHint) {
+  if (!memory.readNotebooks)
+    return new Map(
+      await Promise.all(scopes.map(async (scope) => [scope, await readMemoryNotebook(memory, scope, hint)] as const)),
+    );
+  const reads = await memory.readNotebooks(scopes, hint);
+  if (reads.size !== new Set(scopes).size || scopes.some((scope) => !reads.has(scope)))
+    throw new Error("Notebook batch does not match the authorized scopes");
+  return reads;
 }
 
 export function queryMatcher(q: string): ((text: string) => boolean) | undefined {

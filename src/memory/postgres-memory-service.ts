@@ -1,12 +1,12 @@
 import type { PoolClient } from "pg";
 import type { ScopeId } from "../types.ts";
 import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
-import { createNotebookMemory, type FactStoreTx, type MemoryService } from "./memory-service.ts";
+import { createNotebookMemory, type FactStoreTx, type MemoryService, type NotebookHint } from "./memory-service.ts";
 import { factFromRow, queryRoomNotes } from "./room-notes-sql.ts";
 
-const FACTS = `SELECT id, text, sensitivity, sources, source_unknown, author, session_id, created_at, updated_at
-  FROM memory_facts WHERE scope_id = $1 AND deleted_at IS NULL`;
-const LIVE = `${FACTS} ORDER BY id`;
+const FACTS = `id, text, sensitivity, sources, source_unknown, author, session_id, created_at, updated_at
+  FROM memory_facts WHERE deleted_at IS NULL`;
+const LIVE = `SELECT ${FACTS} AND scope_id = $1 ORDER BY id`;
 
 export function createPostgresMemoryService(connectionString: string): MemoryService {
   const pg = createPgPool(connectionString);
@@ -58,17 +58,23 @@ export function createPostgresMemoryService(connectionString: string): MemorySer
     };
   }
 
+  async function readNotebooks(scopes: readonly ScopeId[], hint: NotebookHint) {
+    const rows = await pg.forTenant(hint.tenant).q(
+      `SELECT scope_id, ${FACTS} AND scope_id = ANY($1::text[]) AND tenant_id = $2 AND EXISTS (
+        SELECT FROM unnest($3::text[]) AS part WHERE strpos(lower(text COLLATE "C"),part) > 0
+      ) ORDER BY id`,
+      [scopes, hint.tenant.id, hint.containsAny],
+    );
+    const byScope = Map.groupBy(rows, (row) => row.scope_id);
+    return new Map(scopes.map((scope) => [scope, { facts: (byScope.get(scope) ?? []).map(factFromRow) }] as const));
+  }
+
   return {
+    readNotebooks,
     ...createNotebookMemory({
       async list(scopeId, hint) {
-        if (!hint) return (await q(LIVE, [scopeId])).map(factFromRow);
-        const rows = await pg.forTenant(hint.tenant).q(
-          `${FACTS} AND tenant_id = $2 AND EXISTS (
-            SELECT FROM unnest($3::text[]) AS part WHERE strpos(lower(text COLLATE "C"),part) > 0
-          ) ORDER BY id`,
-          [scopeId, hint.tenant.id, hint.containsAny],
-        );
-        return rows.map(factFromRow);
+        if (hint) return (await readNotebooks([scopeId], hint)).get(scopeId)!.facts;
+        return (await q(LIVE, [scopeId])).map(factFromRow);
       },
       transact: async (scopeId, fn) =>
         withPgTransaction(await pool(), async (client) => {
