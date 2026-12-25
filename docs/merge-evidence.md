@@ -2,6 +2,12 @@
 
 The conversation is the source of instructions. A GitHub read establishes identity and revision, not intent. One reader names the requested set without seeing the attempted PR. The independent policy reader must recover that same set and restrictions; it can narrow permission, not widen it. The submission claim checks the recorded conversation and deadlines again. Neither a cached decision nor a follow-up job is a substitute for that claim.
 
+## When a person starts with a PR link
+
+Three reads can establish the same verified context in that turn: a merge URL GET with `mergeQuestionFor`, a merge URL GET with `mergeStatusFor`, and an ordinary GET of the exact PR API URL. For an ordinary read the broker also requires a complete open, non-draft response, the person's own review, and a separate status check against the same head and base. A failed or conflicting read, a shorthand reference, and a link hidden behind another label are not first-link evidence.
+
+None of those reads is an instruction. Only `mergeQuestionFor` can prepare a question or pin a request. For a linked directive the accepted review must already belong to the person and precede the personal message. The broker checks the conversation, PR and entire reviewed range, then compares the original review again when claiming consent. A bare answer cannot use a link or a status in place of a proposal.
+
 ## Verifying positions and times
 
 The policy response is an allow-list of PR identities, not a set of timestamped grants. Both readers quote the person's restrictions. The server checks the quotations, binds each one to its target, and derives the window from the original receipt instant and the person's calendar zone. A model-supplied clock or grant is invalid. A timestamp, decimal or duration cannot stand in for another PR. Only an explicitly quoted revision can pin a review.

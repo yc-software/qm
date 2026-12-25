@@ -377,12 +377,13 @@ test("a PR read and linked in chat binds the author's review without a separate 
 
 test("a linked order needs the person's earlier review, a same-turn read and the unchanged review at claim", async () => {
   let replace: (() => Promise<void>) | undefined;
-  const { built, sha, turn, review, writes } = await consentFixture(async () => {
+  const { built, sha, turn, review, writes, url } = await consentFixture(async () => {
     await replace?.();
     return chooseSeven;
   });
+  const current = ["status", "question", "pull"];
   for (const prefix of ["https://github.com/o/r/pull/", "o/r#"]) {
-    for (const mode of ["no read", "other", "later", "mismatch", "hidden", "changed", "exact"]) {
+    for (const mode of ["no read", "other", "later", "mismatch", "hidden", "changed", ...current]) {
       const link = `${prefix}${mode === "mismatch" ? 8 : 7}`;
       const reply = await turn(randomUUID(), `Land ${mode === "hidden" ? `[another change](${link})` : link}`);
       const accepted = {
@@ -398,13 +399,19 @@ test("a linked order needs the person's earlier review, a same-turn read and the
               await built.autoPilotReviews!.put(sha, { ...accepted, model: "replacement" });
             }
           : undefined;
-      if (mode !== "no read") await reply.status(7);
-      const linked = prefix.startsWith("https:") && mode === "exact";
+      const linked = prefix.startsWith("https:") && current.includes(mode);
+      if (mode === "pull") assert.equal((await reply.call({ url, method: "GET" })).status, 200);
+      else if (mode === "question")
+        await reply.expectQuestion(7, linked ? "merge_request_recorded" : "merge_consent_required");
+      else if (mode !== "no read") await reply.status(7);
       assert.equal((await reply.merge()).status, linked ? 200 : 403, `${mode}: ${link}`);
       await reply.finish();
     }
   }
-  assert.deepEqual(writes, [[mergeUrl(7), { sha }]]);
+  assert.deepEqual(
+    writes,
+    current.map(() => [mergeUrl(7), { sha }]),
+  );
 });
 
 test("a replay cannot authorize a reviewed status or answer a proposal", async () => {
@@ -532,7 +539,9 @@ test("a shorter personal order cannot discard earlier limits on the same PR", as
     ["Is CI successful?", true],
     ["Did #7 pass all the checks?", true],
     ["Did #7 pass its checks?", true],
+    ["Did #7 pass its CI checks?", true],
     ["Did #7 and #8 pass their checks?", true],
+    ["Did #7 pass its CI checks? Hold #7.", false],
     ["Did #7 pass its checks and freeze #8?", false],
     ["Did #7 pass all the checks and postpone the release?", false],
     ["Did #7 pass CI before lunch?", true],
@@ -746,6 +755,8 @@ test("both readers must classify the complete earlier input and cannot supply a 
     ["Any CI updates?", "status", "status", true],
     ["Any CI news?", "status", "status", true],
     ["Any CI failures?", "status", "status", true],
+    ["Any CI errors?", "status", "status", true],
+    ["Any CI errors? Wait for authorization.", "status", "status", false],
     ["Any CI failures? Delay #7.", "status", "status", false],
     ["#7 status?", "status", "status", true],
     ["Did #7 and #8 pass CI before lunch?", "status", "status", true],

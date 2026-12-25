@@ -160,8 +160,9 @@ test("each earlier receipt needs its own observation or order, even with gaps in
   assert.throws(() => verify({ ...observed, inquiry: "Did CI pass?" }), InvalidDecision);
   assert.match(String(verify({ ...observed, intent: "hold" })), /hold/);
   const assent = { ...allowed, action: "Yes, please do", intent: "answer", decisions: ["merge"], directiveVerb: null };
+  const proposal = { ref: pr, reply: assent.action };
   const withProposal = (value: unknown) =>
-    JSON.parse(policyFormatsFor([], pr).limits.decode(JSON.stringify(value), "test-model"));
+    JSON.parse(policyFormatsFor([], proposal).limits.decode(JSON.stringify(value), "test-model"));
   assert.equal(withProposal(assent).source, "answer");
   assert.throws(() => withProposal({ ...assent, directiveVerb: "merge" }), InvalidDecision);
   assert.throws(() => read(assent), InvalidDecision);
@@ -179,11 +180,27 @@ test("each earlier receipt needs its own observation or order, even with gaps in
   assert.deepEqual(JSON.parse(full.limits.decode(JSON.stringify(ask), "test-model")).earlier, ["hold"]);
   assert.throws(() => withStatus({ ...previous, instruction: 1 }), InvalidDecision);
   const before = { ...order, intent: "answer", directiveVerb: null, action: "Sounds good" };
-  const answers = policyFormatsFor([{ instruction: 1, text: before.action }], pr);
+  const answers = policyFormatsFor([{ instruction: 1, text: before.action }], proposal);
   const claim = { ...assent, earlier: [{ instruction: 1, ...before }] };
   const agreed = JSON.parse(answers.limits.decode(JSON.stringify(claim), "test-model"));
   const proof = earlierReadings(agreed.earlier, [{ text: before.action }]);
   const bare = { instruction: 1, ...before, targets: [] };
+  const namedOnce = { ...assent, targets: [], earlier: [bare] };
+  const check = (update: object) =>
+    JSON.parse(answers.limits.decode(JSON.stringify({ ...namedOnce, ...update }), "test-model"));
+  assert.deepEqual(check({}).requests, [pr]);
+  assert.deepEqual(earlierReadings(check({}).earlier, [{ text: before.action }]), proof);
+  for (const contradict of [
+    { allowed: [] },
+    { allowed: [other] },
+    { allowed: [pr, other] },
+    { decisions: ["merge", "other"] },
+    { group: true },
+    { action: "Yes" },
+    { intent: "instruction", directiveVerb: "do" },
+    { prior: "unresolved" },
+  ])
+    assert.throws(() => check(contradict), InvalidDecision);
   const interpret = (row: object, current = target) =>
     JSON.parse(answers.limits.decode(JSON.stringify({ ...assent, targets: [current], earlier: [row] }), "test-model"));
   assert.deepEqual(earlierReadings(interpret(bare).earlier, [{ text: before.action }]), proof);

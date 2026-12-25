@@ -4,15 +4,14 @@ import { MAX_LLM_REQUEST_BYTES } from "../core/attachments.ts";
 import type { Item } from "../sessions/items.ts";
 import type { ReportSummary } from "../sessions/session-store.ts";
 import { deliveryOrder, type visibleMessages } from "../sessions/session-share.ts";
-import { countTokensUntilOverBudget } from "../util/tokens.ts";
+import { instructionTimeline, recentMessageBudget, tooLong } from "./merge-timeline.ts";
 import { HISTORY_BUDGET_DEFAULT_TOKENS } from "../model/pi-models.ts";
 import { marked, type Token } from "marked";
-import { pullLink, words } from "./merge-references.ts";
-import { unboundReportNumber, directiveReference } from "./merge-choices.ts";
+import { pullLink } from "./merge-references.ts";
+import { unboundReportNumber } from "./merge-choices.ts";
 import { hashId } from "../util/crypto.ts";
 import { MergeDecisionError } from "./merge-intent.ts";
 
-const tooLong = { why: "the selected evidence exceeds the policy model's history budget" } as const;
 export function historyIndexBudget(workers: number = CONFIG_DEFAULTS.workers) {
   if (!Number.isSafeInteger(workers) || workers < 0)
     throw new MergeDecisionError("invalid history concurrency for the per-worker heap share (docs/merge-evidence.md)");
@@ -49,63 +48,6 @@ export type HistoryPage =
   | { prefix: HistoryIndex }
   | { why: string };
 
-type Earlier = { text: string; repeats: number };
-
-function columns(text: string) {
-  const parts: (string | number)[] = [];
-  let start = 0;
-  for (const { segment, index, isWordLike } of words.segment(text)) {
-    const n = Number(segment);
-    if (!isWordLike || !Number.isSafeInteger(n) || String(n) !== segment) continue;
-    parts.push(text.slice(start, index), n);
-    start = index + segment.length;
-  }
-  if (parts.length) return [...parts, text.slice(start)];
-  const split = text.lastIndexOf(" ") + 1;
-  return [text.slice(0, split), text.slice(split), ""];
-}
-
-function* compactEarlier(prior: Earlier[]) {
-  for (let end = 0; end < prior.length;) {
-    const first = prior[end++]!;
-    if (first.repeats > 1 || prior[end]?.repeats !== 1) {
-      yield first.repeats > 1 ? first : first.text;
-      continue;
-    }
-    const pattern = columns(first.text);
-    const rows = [pattern];
-    let length = first.text.length;
-    while (prior[end]?.repeats === 1) {
-      const text = prior[end]!.text;
-      const row = columns(text);
-      if (
-        row.length !== pattern.length ||
-        pattern.some((value, i) => (i % 2 ? typeof row[i] !== typeof value : row[i] !== value))
-      )
-        break;
-      rows.push(row);
-      length += text.length;
-      end++;
-    }
-    if (rows.length === 1) {
-      yield first.text;
-      continue;
-    }
-    const entry = {
-      words: pattern.map((value, i) => {
-        if (i % 2 === 0) return String(value);
-        const values = rows.map((row) => row[i]!);
-        if (values.every((v) => v === value)) return String(value);
-        if (typeof value === "number" && values.every((v, j) => v === value + j))
-          return { first: value, last: value + values.length - 1 };
-        return values;
-      }),
-    };
-    if (JSON.stringify(entry).length < length) yield entry;
-    else for (let i = end - rows.length; i < end; i++) yield prior[i]!.text;
-  }
-}
-
 export async function projectEvidence(
   reply: Item,
   pages: AsyncIterable<HistoryPage>,
@@ -124,7 +66,7 @@ export async function projectEvidence(
   linkedPulls(reply.text ?? "", literal);
   let interrupted = false;
   let late = false;
-  let overflow = false;
+  const window = recentMessageBudget(reply.text ?? "", budget);
   const instructions = new Map<string, { text: string; digest: string }>();
   let bytes = 0;
   const instruction = (text: string) => {
@@ -150,12 +92,6 @@ export async function projectEvidence(
   };
   let recent = true;
   let truncated = false;
-  let remaining = budget;
-  const fits = (text: string) => {
-    remaining -= countTokensUntilOverBudget(text, remaining);
-    overflow = remaining < 0;
-    return !overflow || !!directiveReference(reply.text ?? "");
-  };
   const firstReply = prior?.[0]?.seq ?? reply.seq;
   for await (const page of pages) {
     if ("why" in page) return page;
@@ -195,8 +131,8 @@ export async function projectEvidence(
       const message = shown[i]!;
       const { role, text, sourceSeq } = message;
       if (recent && (role !== "user" || sourceSeq < firstReply)) {
-        if (!fits(text)) return tooLong;
-        if (overflow || (role === "user" && message.turnId)) recent = false;
+        if (!window.fits(text)) return tooLong;
+        if (window.overflow || (role === "user" && message.turnId)) recent = false;
       }
       if (role === "assistant") {
         const hit = page.reports.get(sourceSeq);
@@ -219,15 +155,9 @@ export async function projectEvidence(
   }
   restrictions.sort((a, b) => a.seq - b.seq);
   const context = deliveryOrder(blocks.reverse().flat());
-  const continuous =
-    !prior?.length ||
-    (context.length >= prior.length &&
-      context
-        .slice(-prior.length)
-        .every((message, i) => message.role === "user" && message.sourceSeq === prior[i]!.seq));
   const questionRunId = context.findLast((message) => message.role === "assistant")?.turnId ?? reply.turnId!;
   let opening = 0;
-  const dialogue = context.map((m, index) => {
+  const entries = context.map((m, index) => {
     if (m.role === "user" && m.turnId) opening = index;
     return { ...m, opening };
   });
@@ -238,7 +168,7 @@ export async function projectEvidence(
     [
       JSON.stringify(updates),
       JSON.stringify(restrictions.map(({ seq, text }) => [seq, instructions.get(text)!.digest])),
-      ...dialogue.map((m) =>
+      ...entries.map((m) =>
         JSON.stringify([
           m.sourceSeq,
           m.turnId,
@@ -249,40 +179,20 @@ export async function projectEvidence(
     ],
     64,
   );
-  const groups: { instruction: number; through?: number }[] = [];
-  if (!late && prior?.length) {
-    const replies = continuous ? dialogue.splice(-prior.length) : [];
-    let next = 0;
-    for (let i = 0; i < prior.length;) {
-      const first = replies[i];
-      let end = i + 1;
-      if (first) {
-        while (updates[next] && updates[next]!.seq < first.sourceSeq) next++;
-        const boundary = updates[next]?.seq ?? Infinity;
-        while (end < replies.length && replies[end]!.text === first.text && replies[end]!.sourceSeq < boundary) end++;
-        dialogue.push(end - i === 1 ? first : { ...first, text: `[repeated ${end - i} times] ${first.text}` });
-      }
-      groups.push({ instruction: i + 1, ...(end > i + 1 && { through: end }) });
-      i = end;
-    }
-  }
-  const earlierInputs = new Map(
-    groups.map(({ instruction, through }) => {
-      const item = prior![instruction - 1]!;
-      return [item.seq, { instruction, through, text: item.text! }] as const;
-    }),
-  );
-  const original = (message: Messages[number]) => message.role === "user" && message.sourceSeq >= firstReply;
-  if (!late && prior?.length && !continuous) {
-    const visible = new Set(dialogue.filter(original).map((m) => m.sourceSeq));
-    if (visible.size !== prior.length || prior.some((item) => !visible.has(item.seq)))
-      return { why: "cannot verify the earlier instructions" } as const;
-  }
-  if (!late && prior?.length && !overflow) {
+  const timeline = instructionTimeline(entries, {
+    prior: late ? [] : (prior ?? []),
+    firstReply,
+    updates,
+    restrictions,
+    budget,
+  });
+  if (timeline.why !== undefined) return timeline;
+  const { dialogue, groups, original, render } = timeline;
+  if (groups.length && !window.overflow) {
     for (const message of dialogue) {
       if (!original(message)) continue;
-      if (!fits(message.text)) return tooLong;
-      if (overflow) break;
+      if (!window.fits(message.text)) return tooLong;
+      if (window.overflow) break;
     }
   }
   const focus = async (
@@ -294,7 +204,7 @@ export async function projectEvidence(
     subjects?: ReadonlySet<number>,
     { comparison, beforeSeq = Infinity }: { comparison?: boolean; beforeSeq?: number | undefined } = {},
   ) => {
-    const selected = (opening: number) => opening >= latest || subjects?.has(opening) || reports?.has(opening);
+    const selected = (opening: number) => opening >= latest || !!subjects?.has(opening) || !!reports?.has(opening);
     const messages = dialogue.filter(
       (m) =>
         m.sourceSeq < beforeSeq &&
@@ -311,78 +221,7 @@ export async function projectEvidence(
         throw new MergeDecisionError("the selected report changed or disappeared");
       texts.set(seq, text);
     }
-    const lines: string[] = [];
-    let rendered = 0;
-    const charge = (text: string) => {
-      rendered += Buffer.byteLength(text);
-      if (rendered > MAX_LLM_REQUEST_BYTES) throw new MergeDecisionError(tooLong.why);
-    };
-    const prior: Earlier[] = [];
-    const remember = (text: string) => {
-      const last = prior.at(-1);
-      if (last?.text === text) last.repeats++;
-      else prior.push({ text, repeats: 1 });
-    };
-    const flush = () => {
-      if (!prior.length) return;
-      const earlier = [];
-      const formats = new Set<string>();
-      for (const entry of compactEarlier(prior)) {
-        const encoded = JSON.stringify(entry);
-        charge(encoded);
-        earlier.push(encoded);
-        if (typeof entry === "string") continue;
-        if ("words" in entry) formats.add("concatenate words at matching array or inclusive range positions");
-        else formats.add("repeat text as counted");
-      }
-      lines.push(`Earlier from Person (${["reports omitted", ...formats].join("; ")}): [${earlier.join(",")}]`);
-      prior.length = 0;
-    };
-    if (reports) for (const { text } of restrictions) remember(text);
-    let next = 0;
-    const includeUpdates = (before: number) => {
-      while (reports && next < updates.length && updates[next]!.seq < before) {
-        flush();
-        const start = next;
-        const { position } = updates[next++]!;
-        while (updates[next]?.position === position && updates[next]!.seq < before) next++;
-        const group = [];
-        for (let i = start; i < next;) {
-          const { text } = updates[i]!;
-          let end = i + 1;
-          while (end < next && updates[end]!.text === text) end++;
-          group.push(end === i + 1 ? text : { text, repeats: end - i });
-          i = end;
-        }
-        const line = `Non-personal restrictions only, ${position}: ${JSON.stringify(group)}`;
-        charge(line);
-        lines.push(line);
-      }
-    };
-    for (const m of messages) {
-      includeUpdates(m.deliveredSeq);
-      if (!original(m) && !selected(m.opening)) remember(m.text);
-      else {
-        flush();
-        const text = texts.get(m.sourceSeq) ?? m.text;
-        charge(text);
-        const input = earlierInputs.get(m.sourceSeq);
-        if (input && m.role === "user") {
-          const source = sources[input.instruction - 1];
-          if (!source || source.text !== input.text || !Number.isSafeInteger(source.at))
-            throw new MergeDecisionError("unverified prior input metadata");
-          const { instruction, text, through } = input;
-          const row = through === undefined ? [instruction, text] : [instruction, text, through];
-          lines.push(`Earlier personal input: ${JSON.stringify(row)}`);
-        } else lines.push(`${m.role === "assistant" ? "QM" : "Person"}: ${text}`);
-      }
-    }
-    includeUpdates(Infinity);
-    flush();
-    const text = lines.join("\n\n");
-    if (Buffer.byteLength(text) > MAX_LLM_REQUEST_BYTES || countTokensUntilOverBudget(text, budget) > budget)
-      throw new MergeDecisionError(tooLong.why);
-    return text;
+    return render(messages, texts, sources, selected, !!reports);
   };
   return {
     why: undefined,
@@ -400,9 +239,9 @@ export async function projectEvidence(
     steers,
     fingerprint,
     literal,
-    overflow,
+    overflow: window.overflow,
     replyOpening: context.length,
-    continuous,
+    continuous: !late && timeline.continuous,
     interrupted,
     late,
     groups,

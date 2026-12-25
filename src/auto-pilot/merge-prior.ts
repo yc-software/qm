@@ -18,14 +18,16 @@ const inquiry = new Set(
   "what which where how who why when can could any did does has have had is was are were".split(" "),
 );
 const lookup = new Set(["check", "show", "status"]);
-const reportNouns = new Set(
-  "update result test check build conflict pr review failure".split(" ").flatMap((noun) => [noun, `${noun}s`]),
-);
+const reportNouns = new Set([
+  "ci",
+  "status",
+  "news",
+  "progress",
+  ..."update result test check build conflict pr review failure error".split(" ").flatMap((noun) => [noun, `${noun}s`]),
+]);
 const report = new Set([
   ...reportNouns,
-  ..."status news progress ci ready green passing passed pass failed fail finish finished happened succeed successful".split(
-    " ",
-  ),
+  ..."ready green passing passed pass failed fail finish finished happened succeed successful".split(" "),
 ]);
 const possessives = new Set(["its", "their", "our", "your", "my"]);
 const context = new Set(

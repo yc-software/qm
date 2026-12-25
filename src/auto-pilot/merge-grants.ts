@@ -62,6 +62,10 @@ export function priorDeadline(
   return until === null || until > Date.now() ? until : { hold: "the merge permission expired during verification" };
 }
 
+export function onePendingMerge(decisions: unknown) {
+  return Array.isArray(decisions) && decisions.length === 1 && decisions[0] === "merge";
+}
+
 export function validateGrants(
   parsed: Record<string, unknown>,
   allowed: ReadonlySet<string>,
@@ -73,7 +77,7 @@ export function validateGrants(
   if (parsed.prior !== "clear") return { consent: false, reason: "earlier restrictions were not resolved" } as const;
   if (!allowed.size) throw new InvalidDecision("empty permission set");
   if (source === "answer") {
-    if (allowed.size !== 1 || !Array.isArray(decisions) || decisions.length !== 1 || decisions[0] !== "merge")
+    if (allowed.size !== 1 || !onePendingMerge(decisions))
       return { consent: false, reason: "the reply must answer just one pending merge decision" };
   } else if (source !== "instruction") throw new InvalidDecision("unknown source of merge consent");
   const grants: Record<string, number | null | "revision" | "condition" | "timing"> = {};

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { hashId } from "../util/crypto.ts";
 import { claimKinds, InvalidDecision, pullIdentity } from "./merge-choices.ts";
-import { refusalReasons } from "./merge-grants.ts";
+import { onePendingMerge, refusalReasons } from "./merge-grants.ts";
 import { judgeLabel } from "./merge-diagnostics.ts";
 
 const reference = pullIdentity.describe("Full owner/repo#number, not a URL or a bare number.");
@@ -154,7 +154,13 @@ const fixed = {
   followUp: format(z.strictObject({ consent: z.boolean() }), (value) => value),
 };
 type ReceiptRows = Pick<z.infer<typeof order>, "targets" | "group"> & { earlier?: z.infer<typeof earlier>[] };
-export function policyFormatsFor(groups: readonly { instruction: number; text: string }[], proposal?: string) {
+const wholeReply = (row: Omit<z.infer<typeof order>, "intent">, text: string) =>
+  row.action === text && !!text.trim() && row.directiveVerb === null && !row.group && !row.phrases.length;
+
+export function policyFormatsFor(
+  groups: readonly { instruction: number; text: string }[],
+  proposal?: { ref: string; reply: string },
+) {
   const receipt = proposal ? earlier : earlier.extend({ intent: earlier.shape.intent.exclude(["answer"]) });
   const history = { earlier: z.array(receipt).nonempty() };
   const direct = intent.shape.intent.exclude(["answer"]);
@@ -166,8 +172,7 @@ export function policyFormatsFor(groups: readonly { instruction: number; text: s
       const row = value.earlier![i]!;
       if (row.instruction !== instruction) throw new InvalidDecision(`wrong receipt for earlier input ${instruction}`);
       if (row.intent === "hold") return "hold";
-      const whole =
-        row.action === text && !!text.trim() && row.directiveVerb === null && !row.group && !row.phrases.length;
+      const whole = wholeReply(row, text);
       if (row.intent === "inquiry") {
         if (!whole || row.targets.length)
           throw new InvalidDecision(`conflicting observation for earlier input ${instruction}`);
@@ -182,10 +187,10 @@ export function policyFormatsFor(groups: readonly { instruction: number; text: s
           !selected ||
           other ||
           selected.role === "excluded" ||
-          selected.pr.toLowerCase() !== proposal
+          selected.pr.toLowerCase() !== proposal.ref
         )
           throw new InvalidDecision(`unbound assent for earlier input ${instruction}`);
-        return { intent: "merge", action: text, requests: [proposal] };
+        return { intent: "merge", action: text, requests: [proposal.ref] };
       }
       if (!row.action.trim() || !text.includes(row.action) || !row.targets.some((t) => t.role !== "excluded"))
         throw new InvalidDecision(`unverified order for earlier input ${instruction}`);
@@ -210,6 +215,21 @@ export function policyFormatsFor(groups: readonly { instruction: number; text: s
         (source === "instruction" && decisions.length)
       )
         throw new InvalidDecision("contradictory policy permission");
+      if (!value.targets.length) {
+        const [pr, other] = allowed;
+        if (
+          source !== "answer" ||
+          !proposal ||
+          !wholeReply(value, proposal.reply) ||
+          prior !== "clear" ||
+          !pr ||
+          other ||
+          pr.toLowerCase() !== proposal.ref ||
+          !onePendingMerge(decisions)
+        )
+          throw new InvalidDecision("missing or inconsistent policy selection");
+        value = { ...value, targets: [{ pr, role: "selected", terms: [] }] };
+      }
       return { ...selection(value), ...previous(value), consent: true, allowed, source, prior, decisions };
     }),
   };
