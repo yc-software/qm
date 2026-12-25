@@ -523,7 +523,8 @@ export function indexChoices(
       }
       if (subject?.revision && (requested.size !== 1 || !requested.has(subject.revision))) return "report-target";
       if (acceptance || (subject?.revision && revision?.disclosure)) {
-        const end = subject?.revision ? subject.end : positions.length === 1 ? positions[0]!.end : undefined;
+        const namedEnd = positions.length === 1 ? positions[0]!.end : undefined;
+        const end = subject?.revision ? subject.end : namedEnd;
         if (
           end === undefined ||
           !revision?.disclosure ||
