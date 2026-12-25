@@ -264,16 +264,16 @@ async function visibleEvidence(
     latest,
     ranges,
   );
-  const currentStatus = existing?.status?.key === contextKey(replied.id, linked) ? existing.status : undefined;
+  const refreshed = freshStatus(prior?.at(-1)?.seq, replied.id, (ref) => {
+    const status = bindings.get(ref)?.status;
+    return status?.key === contextKey(replied.id, ref) ? status : undefined;
+  });
   const relevant = Math.min(latest, proposalAt < 0 ? latest : proposalAt);
   const delivered = chat.posts.find((post) => post.opening === relevant)?.deliveredSeq ?? 0;
   const crossedSender =
     chat.crossedSender ||
     [...chat.steers.values()].some((s) => s.seq > delivered && !samePerson(s.author, party.actorId));
-  const requireExplicit =
-    crossedSender ||
-    chat.overflow ||
-    (!!prior && chat.interrupted && !freshStatus(prior.at(-1)?.seq, replied.id, currentStatus));
+  const lostContext = crossedSender || chat.overflow || (!!prior && chat.interrupted && !refreshed);
   const pending = proposals[0];
   const proposed = pending && pullRef(pending).toLowerCase();
   const unique =
@@ -292,9 +292,16 @@ async function visibleEvidence(
       return { ref: unique, disclosure: pending.disclosure };
     return;
   };
-  const choices = indexChoices(text, ordered, latest, requireExplicit, revision());
-  const explicit = choices.explicit && ranges.has(choices.explicit) ? choices.explicit : false;
-  if (chat.overflow && !explicit) return "the exchange exceeds the history budget without a unique verified target";
+  const choices = indexChoices(text, ordered, latest, revision());
+  const independentTarget = (later: boolean) => {
+    if (!lostContext && !later) return;
+    const ref = choices.explicit;
+    if (!ref || !ranges.has(ref)) return false;
+    const intactInventory = !later && !crossedSender && !chat.truncated;
+    return choices.identifier === ref || intactInventory ? ref : false;
+  };
+  const anchor = independentTarget(false);
+  if (anchor === false) return "the interrupted exchange needs a unique verified target";
   const referenced = reportsFor(choices.named);
   const span = pending && !choices.explicit && proposalAt < latest;
   if (span && !referenced.has(proposalAt)) choices.offered.delete(pullRef(pending).toLowerCase());
@@ -320,11 +327,8 @@ async function visibleEvidence(
     groups: chat.groups,
     linkReview: link?.record,
     crossedSender,
-    independentTarget(interrupted: boolean) {
-      if (!requireExplicit && !interrupted) return;
-      const complete = !interrupted && !crossedSender && !chat.truncated;
-      return choices.identifier === explicit || complete ? explicit : false;
-    },
+    anchor,
+    independentTarget,
     proposals,
     ranges,
     context: (refs: ReadonlySet<string>, expanded = false) =>
@@ -360,7 +364,7 @@ async function visibleEvidence(
         JSON.stringify(rows),
         String(dialogueStart(false)),
         String(dialogueStart(true)),
-        String(requireExplicit),
+        JSON.stringify([anchor, refreshed]),
       ],
       64,
     ),

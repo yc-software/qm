@@ -14,7 +14,7 @@ function resolveChoice(text: string, refs: string[], evidence: Record<string, un
   const revision = offered.length === 1 ? { ref: offered[0]! } : undefined;
   const op = typeof evidence.action === "string" ? evidence.action.split(" ").at(-1) : text.split(" ")[0];
   const verb = op && ["merge", "ship", "land"].includes(op.toLowerCase()) ? op : undefined;
-  return indexChoices(text, new Map([[1, offered]]), 1, false, revision).resolve(
+  return indexChoices(text, new Map([[1, offered]]), 1, revision).resolve(
     requested,
     annotations({ action: verb, operation: verb, ...evidence }, requested, text),
     (description) => (description ? [] : [offered]),
@@ -259,7 +259,7 @@ test("a refreshed change requires positive acceptance of exactly the recorded ef
   for (const verb of ["including", "with", "without", "excluding", "removing"]) {
     const acceptance = `${verb} the service fee`;
     for (const target of ["the reviewed update", "#7"]) {
-      const choice = indexChoices(`Land ${target} ${acceptance}`, receipts, 1, false, revision);
+      const choice = indexChoices(`Land ${target} ${acceptance}`, receipts, 1, revision);
       const evidence = {
         ...land,
         ...(target !== "#7" && { subject: { quote: target, kind: "revision" as const } }),

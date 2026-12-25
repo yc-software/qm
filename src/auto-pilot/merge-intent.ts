@@ -333,6 +333,7 @@ async function check(
 }
 
 interface Evidence {
+  anchor: string | undefined;
   groups: { instruction: number; through?: number }[];
   questionRunId: string;
   priorOrder: (collectLabels: boolean) => Promise<ReadPresentation | undefined>;
@@ -420,6 +421,8 @@ export function mergeIntent(
         const selected = expanded ? await read(dialogue.text, true) : first;
         if ("requests" in selected && selected.requests) {
           const intent = new Set(selected.requests);
+          if (evidence.anchor && (!selected.evidence.operation || intent.size !== 1 || !intent.has(evidence.anchor)))
+            return { consent: false, reason: "the personal instruction must identify the target independently" };
           const binding = choices.resolve(intent, selected.evidence, dialogue.order);
           if (typeof binding === "string") {
             swallow(`auto-pilot: choice from ${selected.model}`, binding);

@@ -38,13 +38,21 @@ export function reportPresentation(
     verified,
     comparison,
     ordered: new Map([...reports].sort(([a], [b]) => a - b)),
-    freshStatus(previousSeq: number | undefined, runId: string, status: Receipt | undefined) {
+    freshStatus(previousSeq: number | undefined, runId: string, receipt: (ref: string) => Receipt | undefined) {
       const last = chat.posts.at(-1);
-      if (previousSeq === undefined || !last || last.turnId !== runId || last.deliveredSeq <= previousSeq) return false;
-      if (last.opening !== latest || members.get(latest)?.size !== 1 || !status || status.at > last.createdAt)
-        return false;
+      if (
+        previousSeq === undefined ||
+        !last ||
+        last.turnId !== runId ||
+        last.deliveredSeq <= previousSeq ||
+        last.opening !== latest ||
+        members.get(latest)?.size !== 1
+      )
+        return;
       const slots = reportSlots(last.text);
-      return slots?.length === 1 && slots[0] === pullRef(status).toLowerCase();
+      if (slots?.length !== 1 || !slots[0] || !ranges.has(slots[0])) return;
+      const status = receipt(slots[0]);
+      if (status && status.at <= last.createdAt && slots[0] === pullRef(status).toLowerCase()) return slots[0];
     },
     order(
       referenced: ReadonlySet<number>,

@@ -583,7 +583,6 @@ export function indexChoices(
   reply: string,
   reports: ReadonlyMap<number, Iterable<string>>,
   latest: number,
-  requireExplicit = false,
   revision?: RevisionEvidence,
 ) {
   const index = reportIndex(reports, latest);
@@ -592,11 +591,6 @@ export function indexChoices(
     ...current,
     earlier: (text: string, repo: string) => selection(text, index, undefined, repo),
     resolve(...args: Parameters<typeof current.resolve>) {
-      if (
-        requireExplicit &&
-        (!args[1].operation || !current.explicit || args[0].size !== 1 || !args[0].has(current.explicit))
-      )
-        return "target-set" as const;
       const binding = current.resolve(...args);
       if (typeof binding !== "string")
         for (const limit of Object.values(binding.restrictions)) {
