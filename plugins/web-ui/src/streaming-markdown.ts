@@ -18,15 +18,9 @@ export function markdownFence(line: string): MarkdownFence | null {
   };
 }
 
-export function fenceDelimiter(line: string): string | null {
-  return markdownFence(line)?.marker ?? null;
-}
-
-export function stableSplitPoint(text: string): number {
-  let inFence = false;
-  let fenceChar = "";
+function* safeBoundaries(text: string): Generator<number> {
+  let fenceChar: string | null = null;
   let mathDelims = 0;
-  let lastSafe = 0;
   let pos = 0;
   let prevIndented = false;
   const lines = text.split("\n");
@@ -34,17 +28,13 @@ export function stableSplitPoint(text: string): number {
     const line = lines[i] ?? "";
     const lineStart = pos;
     pos += line.length + 1;
-    const fence = fenceDelimiter(line);
+    const fence = markdownFence(line)?.marker;
     if (fence) {
-      if (!inFence) {
-        inFence = true;
-        fenceChar = fence;
-      } else if (fence === fenceChar) {
-        inFence = false;
-      }
+      if (fenceChar === null) fenceChar = fence;
+      else if (fence === fenceChar) fenceChar = null;
       continue;
     }
-    if (inFence) continue;
+    if (fenceChar !== null) continue;
     mathDelims += (line.match(/\$\$/g) ?? []).length;
     if (line.trim() !== "") {
       prevIndented = /^(?: {4}|\t)/.test(line);
@@ -53,18 +43,18 @@ export function stableSplitPoint(text: string): number {
     if (i === lines.length - 1) continue;
     if (lineStart === 0 || mathDelims % 2 !== 0) continue;
     if (prevIndented) {
-      let next: string | null = null;
-      for (let j = i + 1; j < lines.length; j++) {
-        const candidate = lines[j] ?? "";
-        if (candidate.trim() !== "") {
-          next = candidate;
-          break;
-        }
-      }
-      if (next === null || /^(?: {4}|\t)/.test(next)) continue;
+      let j = i + 1;
+      while (lines[j]?.trim() === "") j++;
+      const next = lines[j];
+      if (next === undefined || /^(?: {4}|\t)/.test(next)) continue;
     }
-    lastSafe = Math.min(pos, text.length);
+    yield Math.min(pos, text.length);
   }
+}
+
+export function stableSplitPoint(text: string): number {
+  let lastSafe = 0;
+  for (const at of safeBoundaries(text)) lastSafe = at;
   return lastSafe;
 }
 
@@ -88,47 +78,6 @@ export function splitStreamingMarkdown(
 }
 
 function firstSafeBoundaryAtOrAfter(text: string, min: number): number {
-  let inFence = false;
-  let fenceChar = "";
-  let mathDelims = 0;
-  let pos = 0;
-  let prevIndented = false;
-  const lines = text.split("\n");
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i] ?? "";
-    const lineStart = pos;
-    pos += line.length + 1;
-    const fence = fenceDelimiter(line);
-    if (fence) {
-      if (!inFence) {
-        inFence = true;
-        fenceChar = fence;
-      } else if (fence === fenceChar) {
-        inFence = false;
-      }
-      continue;
-    }
-    if (inFence) continue;
-    mathDelims += (line.match(/\$\$/g) ?? []).length;
-    if (line.trim() !== "") {
-      prevIndented = /^(?: {4}|\t)/.test(line);
-      continue;
-    }
-    if (i === lines.length - 1) continue;
-    if (lineStart === 0 || mathDelims % 2 !== 0) continue;
-    if (prevIndented) {
-      let next: string | null = null;
-      for (let j = i + 1; j < lines.length; j++) {
-        const candidate = lines[j] ?? "";
-        if (candidate.trim() !== "") {
-          next = candidate;
-          break;
-        }
-      }
-      if (next === null || /^(?: {4}|\t)/.test(next)) continue;
-    }
-    const at = Math.min(pos, text.length);
-    if (at >= min) return at;
-  }
+  for (const at of safeBoundaries(text)) if (at >= min) return at;
   return 0;
 }
