@@ -283,8 +283,10 @@ test("an exclusion must identify one whole distinct clause without absorbing an 
     ["as is after lunch", false],
     ["as is pending signoff", false],
   ] as const) {
-    const clause = `leave #8 ${effect}`;
-    assert.equal(typeof select(`Merge #7, ${clause}`, clause, effect), allowed ? "object" : "string", clause);
+    for (const verb of ["leave", "please leave", "go ahead and leave"]) {
+      const clause = `${verb} #8 ${effect}`;
+      assert.equal(typeof select(`Merge #7, ${clause}`, clause, effect), allowed ? "object" : "string", clause);
+    }
   }
 });
 

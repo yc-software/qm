@@ -1145,6 +1145,29 @@ test("an acknowledged directive still needs the exact target, complete wording a
   }
 });
 
+test("a whole action citation may repeat its target but cannot substitute it or discard conditions", async () => {
+  for (const [text, short, expected] of [
+    ["Yes, merge #7.", "Yes, merge", 200],
+    ["Merge o/r#7", "Merge", 200],
+    ["Land https://github.com/o/r/pull/7", "Land", 200],
+    ["Please merge PR #7", "Please merge", 200],
+    ["Yes, merge #8.", "Yes, merge", 403],
+    ["Do not merge #7", "Do not merge", 403],
+    ["Merge #7 after lunch", "Merge", 403],
+    ["Land 7:30", "Land", 403],
+    ["Land other/repo#7", "Land", 403],
+    ["Hold until Friday, then merge #7", "Hold until Friday, then merge", 403],
+  ] as const) {
+    const operation = short.split(" ").at(-1);
+    for (const full of [true, false]) {
+      const decision = { ...chooseSeven, operation, action: full ? text : short };
+      const run = await mergeExchange(text, decision);
+      run.judge.limits = async () => ({ ...decision, action: full ? short : text });
+      await run.expectMerges([8, 403], [7, expected]);
+    }
+  }
+});
+
 test("an independent closing cannot absorb a condition or a withdrawal", async () => {
   for (const [closing, expected] of [
     ["Thanks!", 200],
