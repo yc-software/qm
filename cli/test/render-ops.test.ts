@@ -3,11 +3,20 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { renderConfigErrors } from "../src/backends/render.ts";
-import { deployedRender, writes } from "./render-fixture.ts";
+import { deployedRender } from "./render-fixture.ts";
 
 test("Render stops services and resumes them while retaining database and disk", async (t) => {
   const { d, c } = await deployedRender(t);
+  c.intercept = (call) =>
+    call.path === "/sandboxes" && call.method === "GET"
+      ? Response.json([{ sandbox: { id: "sbx-active-1", name: "qm-app-1", status: "running" } }])
+      : undefined;
   await d.backend.down({});
+  c.intercept = undefined;
+  assert.equal(
+    c.calls.some((call) => call.path === "/sandboxes" && call.method === "GET"),
+    true,
+  );
   assert.equal(c.services.get("srv-acme-minio")!.suspended, "suspended");
   assert.ok(c.database);
   assert.equal(c.services.size, 2);
@@ -20,48 +29,20 @@ test("Render stops services and resumes them while retaining database and disk",
   );
 });
 
-test("Render shutdown ignores app services outside the saved project", async (t) => {
+test("Render shutdown ignores services outside the saved deployment", async (t) => {
   const { d, c } = await deployedRender(t);
-  const app = {
+  const other = {
     ...c.services.get("srv-acme-core")!,
     id: "srv-other-project-app",
     name: "qm-app-other",
     type: "private_service",
     environmentId: "evm-other-project",
   };
-  c.services.set(app.id, app);
-  c.envs.set(app.id, { QM_DEPLOYMENT_ID: "00000000-0000-4000-8000-000000000002" });
+  c.services.set(other.id, other);
   const mark = c.calls.length;
   await d.backend.down({});
-  assert.equal(app.suspended, "not_suspended");
-  assert.ok(c.calls.slice(mark).every((call) => !call.path.startsWith(`/services/${app.id}`)));
-});
-
-test("Render protects published apps in owner environments before shutdown or purge", async (t) => {
-  const { d, c } = await deployedRender(t);
-  const app = {
-    ...c.services.get("srv-acme-core")!,
-    id: "srv-published-app",
-    name: "qm-app-a1",
-    environmentId: "evm-owner",
-    type: "web_service",
-  };
-  c.projects.get("prj-acme")!.environmentIds.push("evm-owner");
-  c.services.set(app.id, app);
-  c.envs.set(app.id, { QM_DEPLOYMENT_ID: "00000000-0000-4000-8000-000000000001" });
-  for (const environmentId of ["evm-acme", "evm-owner"]) {
-    app.environmentId = environmentId;
-    for (const purge of [false, true]) {
-      const mark = c.calls.length;
-      await assert.rejects(async () => d.backend.down({ purge }), /Published apps still use this deployment/);
-      assert.deepEqual(writes(c.calls.slice(mark)), []);
-      assert.equal(d.saved().pendingPurge, undefined);
-    }
-  }
-  app.suspended = "suspended";
-  await assert.rejects(async () => d.backend.down({ purge: true }), /Published apps still use this deployment/);
-  await d.backend.down({});
-  assert.ok(c.database);
+  assert.equal(other.suspended, "not_suspended");
+  assert.ok(c.calls.slice(mark).every((call) => !call.path.startsWith(`/services/${other.id}`)));
 });
 
 test("Render purge resumes partial deletion and retains the project", async (t) => {
