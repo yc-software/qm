@@ -282,17 +282,14 @@ export async function supersedeEarlierApprovals(
   for (const [id] of earlier.toSorted((a, b) => filedUnder(a) - filedUnder(b))) await pending.take(id);
 }
 
-export const quarantinePreview = (payload: string): string => {
-  const cleaned = payload
-    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  return cleaned.length > 240 ? `${cleaned.slice(0, 240)}…` : cleaned;
+const clipped = (text: string, max: number): string => {
+  const cleaned = text.trim();
+  return cleaned.length > max ? `${cleaned.slice(0, max)}…` : cleaned;
 };
-export const quarantineFullText = (payload: string): string => {
-  const cleaned = payload.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " ").trim();
-  return cleaned.length > 16_000 ? `${cleaned.slice(0, 16_000)}…` : cleaned;
-};
+export const quarantinePreview = (payload: string): string =>
+  clipped(payload.replace(/[\s\u0000-\u001f\u007f]+/g, " "), 240);
+export const quarantineFullText = (payload: string): string =>
+  clipped(payload.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " "), 16_000);
 
 export type QuarantineReleaseApproval = {
   command: string;
