@@ -93,6 +93,7 @@ export function createMergeQuestionStore(pg: PgPool) {
         requests,
         reason,
         grants,
+        binding,
         expanded,
         restrictions,
       }: Record<string, unknown>) => ({
@@ -101,6 +102,7 @@ export function createMergeQuestionStore(pg: PgPool) {
         requests,
         reason,
         grants,
+        binding,
         restrictions,
         expanded,
         age,

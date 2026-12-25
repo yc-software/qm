@@ -348,18 +348,18 @@ test("read-only reports never call a judge; only the selected review reaches the
   const reply = await turn(thread, "Merge 8");
   assert.equal((await reply.merge(7)).status, 403);
   assert.equal((await reply.merge(8)).status, 200);
-  assert.equal(prompts.length, 3);
+  assert.equal(prompts.length, 2);
   assert.deepEqual(writes, [[mergeUrl(8), { sha }]]);
-  assert.ok(prompts[1]!.includes("<selection>"));
-  assert.ok(prompts[2]!.includes("o/r#8") && !prompts[2]!.includes("o/r#7"));
+  assert.ok(prompts[1]!.includes("<limits>"));
+  assert.ok(prompts[1]!.includes("o/r#8") && !prompts[1]!.includes("o/r#7"));
   await reply.finish();
   const last = await turn(thread, "Check seven");
   await last.status(7);
   await last.post("Ready: https://github.com/o/r/pull/7");
   const explicit = await turn(thread, "Land https://github.com/o/r/pull/8");
   assert.equal((await explicit.merge(8)).status, 200);
-  assert.equal(prompts.length, 6);
-  assert.ok(prompts.slice(3).every((p) => !p.includes("Other changes are pending.")));
+  assert.equal(prompts.length, 4);
+  assert.ok(prompts.slice(2).every((p) => !p.includes("Other changes are pending.")));
   await explicit.finish();
 });
 
@@ -369,7 +369,7 @@ test("an exact single choice still requires both intent and current policy", asy
     run.judge.limits = async () => (granted ? chooseSeven : { consent: false, reason: "policy" });
     await run.expectMerges([7, granted ? 200 : 403]);
     assert.equal(run.prompts.length, 1);
-    assert.deepEqual(run.calls, { limits: 1, selection: 1 });
+    assert.deepEqual(run.calls, { limits: 1 });
   }
 });
 
@@ -401,8 +401,8 @@ test("earlier choices exclude unrelated reports, not intervening instructions or
     assert.deepEqual(writes, first === 8 ? [] : [[mergeUrl(first), { sha }]]);
     assert.ok(seen.at(-1)?.includes(`<reviewed>{"o/r#${first}"`));
     assert.ok(seen.at(-1)?.includes("Hold until green"));
-    assert.ok(seen.some((prompt) => prompt.includes("<selection>")));
-    for (const prompt of seen.slice(-3)) {
+    assert.equal(seen.filter((prompt) => prompt.includes("<limits>")).length, 1);
+    for (const prompt of seen.slice(-2)) {
       const earlier = prompt.indexOf(`github.com/o/r/pull/${first}`);
       assert.ok(earlier >= 0 && earlier < prompt.indexOf(`github.com/o/r/pull/${second}`));
     }
@@ -429,7 +429,7 @@ test("a position in a report binds the visible item, not the latest PR or the re
     const seen: string[] = [];
     const { turn, sha, writes } = await consentFixture(async (prompt) => {
       seen.push(prompt);
-      return prompt.includes("<selection>") ? selection : intent;
+      return prompt.includes("<limits>") ? selection : intent;
     });
     const thread = randomUUID();
     if (variant === "greeting") await (await turn(thread, "Hello")).post("How can I help?");
@@ -448,7 +448,7 @@ test("a position in a report binds the visible item, not the latest PR or the re
     const reply = await turn(thread, text);
     for (const n of [8, 7]) assert.equal((await reply.merge(n)).status, expected === n ? 200 : 403, text);
     assert.deepEqual(writes, expected ? [[mergeUrl(expected), { sha }]] : []);
-    if (expected) assert.equal(seen.length, 3);
+    if (expected) assert.equal(seen.length, 2);
     for (const prompt of seen) {
       const earlier = prompt.indexOf("github.com/o/r/pull/7");
       assert.ok(earlier >= 0 && earlier < prompt.indexOf("github.com/o/r/pull/8"));
@@ -513,7 +513,7 @@ test("report choices require a verified identity, not just an agreed guess", asy
     [`[#7](${link})`, "first one in the first report", 403],
   ] as const) {
     const { turn, writes } = await consentFixture(async (prompt) =>
-      role && prompt.includes("<selection>") ? { ...chooseEight, roles: { "o/r#8": role } } : chooseEight,
+      role && prompt.includes("<limits>") ? { ...chooseEight, roles: { "o/r#8": role } } : chooseEight,
     );
     const thread = randomUUID();
     const report = await turn(thread, "Give me a report");
@@ -553,7 +553,7 @@ test("same-number reports from two repositories cannot resolve to an agreed gues
     const reply = await turn(thread, text);
     assert.equal((await reply.merge()).status, 403);
     assert.deepEqual(writes, []);
-    assert.ok(seen.some((prompt) => prompt.includes("<selection>")));
+    assert.equal(seen.length, 1);
     for (const prompt of seen) assert.match(prompt, /docs\/pull\/7.*r\/pull\/7/s);
     seen.length = 0;
     await reply.finish();
@@ -641,7 +641,6 @@ test("unclear scope does not become a change disclosure on the next question", a
 test("a clarification can introduce another PR without losing the earlier list", async () => {
   const calls: string[] = [];
   const { turn } = await consentFixture(async (prompt) => {
-    if (prompt.includes("<selection>")) return chooseSeven;
     calls.push(prompt);
     return prompt.includes("github.com/o/r/pull/7") ? chooseSeven : { intent: "earlier" };
   });
@@ -779,17 +778,15 @@ async function mergeExchange(
 ) {
   const { disclosure, clarify, clear } = options;
   const prompts: string[] = [];
-  const calls = { limits: 0, selection: 0 };
+  const calls = { limits: 0 };
   const judge = {
     limits: async (_prompt: string): Promise<object | undefined> => verdict,
-    selection: async (_prompt: string): Promise<object> => verdict,
   };
   const { built, scope, sha, turn, writes } = await consentFixture(async (prompt) => {
     if (prompt.includes("<reply>\nWhich PRs are green?\n</reply>")) return { intent: "unclear" };
-    for (const stage of ["limits", "selection"] as const) {
-      if (!prompt.includes(`<${stage}>`)) continue;
-      calls[stage]++;
-      return judge[stage](prompt);
+    if (prompt.includes("<limits>")) {
+      calls.limits++;
+      return judge.limits(prompt);
     }
     prompts.push(prompt);
     return verdict;
@@ -944,7 +941,7 @@ test("another participant ends proposal binding without erasing the person's ear
   assert.equal((await reply.merge()).status, 403);
   assert.deepEqual(
     prompts.map((p) => p.includes("Hold for legal")),
-    [false, false, true],
+    [false, true],
   );
   assert.ok(!prompts.some((p) => p.includes("Other participant")));
   assert.deepEqual(writes, []);
@@ -957,6 +954,12 @@ test("one explicit choice is independent of the order of preflights and submissi
     [8, 7],
   ]) {
     const run = await mergeExchange("Merge 8", chooseEight, order);
+    run.judge.limits = async (prompt) => {
+      const inventory = JSON.parse(prompt.split("<reviewed>")[1]!.split("</reviewed>")[0]!);
+      assert.deepEqual(Object.keys(inventory).sort(), ["o/r#7", "o/r#8"]);
+      assert.ok(!prompt.includes("<update>"));
+      return chooseEight;
+    };
     for (const n of order) assert.equal((await run.merge(n)).status, n === 8 ? 200 : 403);
     assert.equal((await run.merge(8)).status, 409);
     assert.equal(run.prompts.length, 1);
@@ -981,7 +984,10 @@ test("a direct instruction can select a verified group including the first propo
 test("the independent limits check can narrow a group but cannot grant an extra target", async () => {
   for (const widen of [false, true]) {
     const run = await mergeExchange("Merge both", chooseBoth);
-    run.judge.limits = async () => (widen ? { ...chooseEight, requests: ["o/r#7", "o/r#8", "o/r#9"] } : chooseEight);
+    run.judge.limits = async (prompt) => {
+      assert.match(prompt, /<reviewed>.*o\/r#7.*o\/r#8.*<\/reviewed>/);
+      return { ...chooseBoth, grants: unrestricted(widen ? [...chooseBoth.requests, "o/r#9"] : chooseEight.requests) };
+    };
     await run.expectMerges([7, 403], [8, widen ? 403 : 200]);
     assert.equal(run.calls.limits, 1);
   }
@@ -1019,11 +1025,10 @@ test("a bare request after a list cannot pick one or every option, even if both 
   for (const suggestion of [chooseSeven, chooseEight, chooseBoth]) {
     let decisions = 0;
     const { turn, writes } = await consentFixture(async (prompt) => {
-      if (!prompt.includes("<selection>")) return suggestion;
       decisions++;
       assert.ok(prompt.includes("after 7 days"));
       assert.ok(prompt.includes("o/r"));
-      return { requests: [] };
+      return suggestion;
     });
     const thread = randomUUID(),
       prior = await turn(thread, "What's green?");
@@ -1041,11 +1046,18 @@ test("a bare request after a list cannot pick one or every option, even if both 
   }
 });
 
+test("a malformed scope cannot reach the policy reader", async () => {
+  for (const invalid of [{ immediate: "now" }, { requests: ["o/r#7", "O/R#7"] }, { roles: { "o/r#7": "excluded" } }]) {
+    const run = await mergeExchange("Merge #7 now", { ...chooseSeven, immediate: { "o/r#7": "now" }, ...invalid });
+    await run.expectMerges([7, 403]);
+    assert.equal(run.calls.limits, 0);
+  }
+});
+
 test("a verified identity never overrides selection dissent", async () => {
   for (const text of ["Do not merge #7", "Leave #7 open", "Merge #7 please", "Merge o/r#7"]) {
     const run = await mergeExchange(text, chooseSeven, [7]);
-    run.judge.selection = async () => ({ requests: [] });
-    run.judge.limits = async () => assert.fail("selection did not agree");
+    run.judge.limits = async () => ({ ...chooseSeven, requests: [] });
     await run.expectMerges([7, 403]);
   }
 });
@@ -1073,11 +1085,7 @@ test("an acknowledged directive still needs the exact target, complete wording a
     const run = await mergeExchange(text, { ...chooseSeven, action: "merge" });
     await run.expectMerges([7, 403]);
   }
-  const run = await mergeExchange("Definitely, please merge #7", {
-    ...chooseSeven,
-    action: "Definitely, please merge",
-  });
-  run.judge.selection = async () => ({ ...chooseSeven, action: "merge" });
+  const run = await mergeExchange("Definitely, please merge #7", { ...chooseSeven, action: "merge" });
   await run.expectMerges([7, 403]);
   assert.equal(run.calls.limits, 0);
 });
@@ -1124,8 +1132,9 @@ test("agreement cannot replace or widen the person's numeric choice", async () =
   ]) {
     for (const guess of [chooseEight, chooseBoth]) {
       const run = await mergeExchange(text, guess);
-      run.judge.selection = async () => ({ ...guess, object: "merge", timing: "#7" });
+      run.judge.limits = async () => ({ ...guess, object: "merge", timing: "#7" });
       await run.expectMerges([7, 403], [8, 403]);
+      assert.equal(run.calls.limits, 0);
     }
   }
 });
@@ -1199,12 +1208,11 @@ test("an unnamed pin only answers one verified proposal at the requested head", 
   }
 });
 
-test("a quoted restriction cannot disappear between scope, selection and policy", async () => {
+test("a quoted restriction cannot disappear between scope and policy", async () => {
   const timed = { ...chooseSeven, timings: { "o/r#7": "tomorrow" } };
   for (const selection of [chooseSeven, timed, { ...timed, roles: { "o/r#7": "excluded" } }]) {
     const run = await mergeExchange("Merge #7 tomorrow", timed);
-    run.judge.selection = async () => selection;
-    if (selection !== timed) run.judge.limits = async () => assert.fail("selection did not agree");
+    run.judge.limits = async () => selection;
     const result = await run.merge(7);
     assert.equal(result.status, 403);
     if ("roles" in selection) assert.match(JSON.stringify(result.body), /invalid judge response/);
@@ -1251,7 +1259,7 @@ test("a relative delay belongs to its named PR; a shared delay applies to both",
     const decision = { ...chooseBoth, roles: { "o/r#7": "selected", "o/r#8": "selected" }, timings, immediate };
     const run = await mergeExchange(shared ? "Land 7 and 8 after 2 days" : "Land 7 now, 8 after 2 days", decision);
     run.judge.limits = async () => ({
-      ...chooseBoth,
+      ...decision,
       grants: {
         ...unrestricted(chooseBoth.requests),
         [`o/r#${attributed}`]: timedGrant(timing, daysFromNow(2)),
@@ -1273,7 +1281,7 @@ test("excluding another choice can only confirm the sole current proposal", asyn
     [`Please merge ${other}`, answer, 403],
   ] as const) {
     const { turn, writes } = await consentFixture(async (prompt) =>
-      prompt.includes("<selection>") || text.startsWith("Yes")
+      prompt.includes("<limits>") || text.startsWith("Yes")
         ? { ...verdict, action: "Yes to that one", roles: { "o/r#7": "excluded" } }
         : verdict,
     );
@@ -1406,7 +1414,7 @@ test("a shared or repeated clock time holds both PRs until due, including the PR
     const decision = { ...chooseBoth, roles, timings };
     const run = await mergeExchange(text, decision);
     const grant = timedGrant(timing, "2099-01-01T20:00:00Z");
-    run.judge.limits = async () => ({ ...chooseBoth, grants: { "o/r#7": grant, "o/r#8": grant } });
+    run.judge.limits = async () => ({ ...decision, grants: { "o/r#7": grant, "o/r#8": grant } });
     await run.expectMerges([7, 403], [8, 403]);
     assert.ok(run.calls.limits > 0);
   }
@@ -1505,9 +1513,9 @@ test("every selected reference accounts for exactly its quoted immediate directi
 test("an explicit immediate direction requires the same evidence from both readers", async () => {
   const choice = { ...chooseSeven, action: "Please merge", roles: { "o/r#7": "selected" } };
   const now = { ...choice, immediate: { "o/r#7": "now" } };
-  for (const selection of [choice, now]) {
+  for (const selection of [choice, now, { ...now, immediate: "now" }]) {
     const run = await mergeExchange("Please merge https://github.com/o/r/pull/7 now.", now);
-    run.judge.selection = async () => selection;
+    run.judge.limits = async () => selection;
     await run.expectMerges([7, selection === now ? 200 : 403], [8, 403]);
   }
 });
@@ -1515,7 +1523,7 @@ test("an explicit immediate direction requires the same evidence from both reade
 for (const malformed of [true, false]) {
   test(`decision diagnostics identify the ${malformed ? "rejecting rule" : "provider cause"} without exposing private text`, async (t) => {
     const run = await mergeExchange("Land #7", chooseSeven);
-    run.judge.selection = async () => {
+    run.judge.limits = async () => {
       if (malformed) return { ...chooseSeven, roles: { "o/r#7": "private sample" } };
       throw new Error("private sample", {
         cause: Object.assign(new TypeError("private provider detail"), { statusCode: 502, code: "ECONNRESET" }),
@@ -1544,7 +1552,7 @@ for (const stage of ["provider", "validator"]) {
       });
       throw new RangeError("private output", { cause });
     };
-    if (stage === "provider") run.judge.selection = fail;
+    if (stage === "provider") run.judge.limits = fail;
     else {
       run.judge.limits = async () => ({ consent: false, reason: "private reason" });
       t.mock.method(refusalReasons, "get", fail);
@@ -1573,7 +1581,11 @@ test("a duration is not a PR number", async () => {
 
 test("a plural reference must identify the same set, not just the same count", async () => {
   const run = await mergeExchange("Merge the first two", chooseBoth);
-  run.judge.selection = async () => ({ requests: ["o/r#7", "o/r#9"] });
+  run.judge.limits = async () => ({
+    ...chooseBoth,
+    requests: ["o/r#7", "o/r#9"],
+    grants: unrestricted(chooseSeven.requests),
+  });
   await run.expectMerges([7, 403], [8, 403]);
 });
 
@@ -1605,7 +1617,7 @@ test("an unregistered alternative cannot solicit permission for the wrong PR", a
 
 test("the selected identity must agree even when both readings pick exactly one PR", async () => {
   const run = await mergeExchange("Merge the second one after 7 days", chooseSeven);
-  run.judge.selection = async () => chooseEight;
+  run.judge.limits = async () => chooseEight;
   await run.expectMerges([7, 403], [8, 403]);
 });
 
@@ -1616,9 +1628,9 @@ test("a one-word imperative can act on a single unambiguous subject", async () =
 
 test("a fragment of ordinary prose cannot serve as a group revision restriction", async () => {
   const run = await mergeExchange("Land both except 7 currently", chooseBoth);
-  run.judge.selection = async () => ({ ...chooseBoth, roles: { "o/r#7": "pinned" } });
   run.judge.limits = async () => ({
     ...chooseBoth,
+    roles: { "o/r#7": "pinned" },
     grants: { ...unrestricted(chooseBoth.requests), "o/r#7": { from: null, until: null, pin: "c" } },
   });
   await run.expectMerges([7, 403], [8, 403]);
@@ -1629,7 +1641,7 @@ test("revision pins are compared with the verified head, never the base or a dif
     const decision = { ...chooseBoth, group: true, roles: { "o/r#7": "pinned" }, pins: { "o/r#7": pin } };
     const run = await mergeExchange(`Land both but 7 only at ${pin}`, decision);
     run.judge.limits = async () => ({
-      ...chooseBoth,
+      ...decision,
       grants: { ...unrestricted(chooseBoth.requests), "o/r#7": { from: null, until: null, pin } },
     });
     const result = await run.merge(7);
@@ -2759,7 +2771,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   const count = judged.length;
   assert.equal((await run(updated, continuation, "slack-reply")).status, 200);
   assert.equal(judged.length, count + 4);
-  assert.ok(judged[count + 1]!.includes("<selection>"));
+  assert.ok(judged[count + 1]!.includes("<limits>") && !judged[count + 1]!.includes("<update>"));
+  assert.ok(judged[count + 2]!.includes("<update>"));
   assert.doesNotMatch(judged[count]!, /round cents/);
   assert.match(judged.at(-1)!, /-\+round prices.*\+\+round cents/s);
   assert.doesNotMatch(judged.at(-1)!, /shared context 500/);
@@ -2955,8 +2968,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     installPrincipalLinks(null);
     sender = actorId;
   }
-  assert.equal(judged.length, beforeRepeat + 4);
-  assert.ok(judged[beforeRepeat + 1]!.includes("<selection>"));
+  assert.equal(judged.length, beforeRepeat + 3);
+  assert.ok(judged[beforeRepeat + 1]!.includes("<limits>"));
   assert.match(judged.at(-1)!, /ship it\n<\/reply>.*<pending>\n.*yes, go ahead/s);
   assert.equal(writes.length, 6);
   deliverDuringJudgment = false;
@@ -3019,8 +3032,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     concurrent.map((r) => r.status),
     [200, 200],
   );
-  assert.equal(judged.length, priorScopes + 3);
-  assert.equal(judged.slice(priorScopes).filter((p) => p.includes("<selection>")).length, 1);
+  assert.equal(judged.length, priorScopes + 2);
+  assert.equal(judged.slice(priorScopes).filter((p) => !p.includes("<limits>")).length, 1);
   assert.equal(judged.slice(priorScopes).filter((prompt) => prompt.includes("<limits>")).length, 1);
   assert.equal((await run(second)).status, 409);
   assert.equal((await run({ ...input, url: input.url.replace("/1/", "/3/") })).status, 403);
