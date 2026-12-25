@@ -1360,7 +1360,7 @@ for (const malformed of [true, false]) {
   test(`decision diagnostics identify the ${malformed ? "rejecting rule" : "provider cause"} without exposing private text`, async (t) => {
     const run = await mergeExchange("Land #7", chooseSeven);
     run.judge.limits = async () => {
-      if (malformed) return { ...chooseSeven, roles: { "o/r#7": "private sample" } };
+      if (malformed) return { ...chooseSeven, action: "private quote", roles: { "o/r#7": "private sample" } };
       throw new Error("private sample", {
         cause: Object.assign(new TypeError("private provider detail"), { statusCode: 502, code: "ECONNRESET" }),
       });
@@ -1371,8 +1371,11 @@ for (const malformed of [true, false]) {
     warnings.mock.restore();
     assert.equal(result.status, 403);
     assert.doesNotMatch(JSON.stringify(result.body), /invalid roles|TypeError|private/);
-    assert.doesNotMatch(log, /private sample|private provider detail/);
-    assert.match(log, malformed ? /invalid roles/ : /TypeError ECONNRESET HTTP 502/);
+    assert.doesNotMatch(log, /private sample|private provider detail|private quote/);
+    assert.match(
+      log,
+      malformed ? /invalid roles.*roles:invalid_value.*action:13 chars, absent/ : /TypeError ECONNRESET HTTP 502/,
+    );
     if (!malformed) assert.match(log, /personal-git-proxy\.test\.ts:\d+:\d+/);
     await run.finish();
   });
@@ -1429,7 +1432,8 @@ test("decision diagnostics explain plain failures and their causes without echoi
     throw new Error("fetch failed: https://private.invalid/secret", {
       cause: new AggregateError(
         [
-          new Error("socket hang up at private-host"),
+          Object.assign(new Error("socket hang up at private-host"), { code: "UND_ERR_SOCKET" }),
+          Object.assign(new Error("request model field timeout"), { code: "PRIVATE_CODE" }),
           "request timed out: Bearer private",
           new Error("429: rate limit exceeded. private"),
         ],
@@ -1442,8 +1446,8 @@ test("decision diagnostics explain plain failures and their causes without echoi
   const log = JSON.stringify(warnings.mock.calls.map((call) => call.arguments));
   assert.equal(result.status, 403);
   assert.doesNotMatch(JSON.stringify(result.body), /fetch failed|socket hang up|timed out|private/);
-  assert.doesNotMatch(log, /private|secret|Bearer/);
-  assert.match(log, /fetch failed.*socket hang up.*timed out.*429.*rate limit exceeded/);
+  assert.doesNotMatch(log, /private|secret|Bearer|PRIVATE_CODE|request model field timeout/);
+  assert.match(log, /fetch failed.*UND_ERR_SOCKET.*socket hang up.*timed out.*429.*rate limit exceeded/);
   await run.finish();
 });
 

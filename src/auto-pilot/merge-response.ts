@@ -2,6 +2,7 @@ import { z } from "zod";
 import { hashId } from "../util/crypto.ts";
 import { InvalidDecision, pullIdentity } from "./merge-choices.ts";
 import { refusalReasons } from "./merge-grants.ts";
+import { judgeLabel } from "./merge-diagnostics.ts";
 
 const reference = pullIdentity.describe("Full owner/repo#number, not a URL or a bare number.");
 const literal = z.string().describe("Exact words from this personal message, never a report or paraphrase.");
@@ -111,8 +112,10 @@ function format<S extends z.ZodObject>(schema: S, convert: (value: z.infer<S>) =
         return JSON.stringify(convert(result.data));
       } catch (cause) {
         throw new InvalidDecision(
-          `malformed structured result from ${model} (${content.length} chars, id ${hashId([content])})`,
-          { cause },
+          `malformed structured result from ${judgeLabel(model)} (${content.length} chars, id ${hashId([content])})`,
+          {
+            cause,
+          },
         );
       }
     },
