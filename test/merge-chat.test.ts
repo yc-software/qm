@@ -252,15 +252,13 @@ test("the byte budget charges a shared instruction prefix only once", async () =
     { sessionId, reply },
   );
   assert.equal(chat.why, undefined);
-  const text = await chat.focus(chat.latestOpening, new Set(), undefined, {
-    verified: new Map(rows.map((r, i) => [i, r.seq])),
-  });
+  const text = await chat.focus(chat.latestOpening, new Set());
   assert.ok(text.includes("Wait for legal"));
   const [group] = JSON.parse(text.slice(text.indexOf("["), text.lastIndexOf("]") + 1));
-  assert.deepEqual(group, { prefix, first: 1, last: 100 });
+  assert.deepEqual(group, { words: [prefix, { first: 1, last: 100 }, ""] });
   assert.deepEqual(
-    Array.from({ length: group.last - group.first + 1 }, (_, i) => group.first + i),
-    rows.slice(0, -1).map((row) => row.seq),
+    restoreEarlier(text),
+    rows.slice(0, -1).map((row) => row.text),
   );
   await assert.rejects(chat.focus(0), /history budget/);
 });
@@ -592,6 +590,25 @@ test("older reports are retrieved together only on demand and a changed report c
   assert.deepEqual(reads, [2, 1, 1]);
 });
 
+function restoreEarlier(text: string) {
+  type Column = string | (string | number)[] | { first: number; last: number };
+  const entries: (string | { words: Column[] } | { text: string; repeats: number })[] = JSON.parse(
+    text.slice(text.indexOf("["), text.lastIndexOf("]") + 1),
+  );
+  return entries.flatMap((entry) => {
+    if (typeof entry === "string") return [entry];
+    if ("repeats" in entry) return Array<string>(entry.repeats).fill(entry.text);
+    const columns = entry.words.map((w) =>
+      typeof w === "string" || Array.isArray(w)
+        ? w
+        : Array.from({ length: w.last - w.first + 1 }, (_, i) => w.first + i),
+    );
+    const values = columns.find(Array.isArray);
+    assert.ok(values);
+    return values.map((_, i) => columns.map((c) => (typeof c === "string" ? c : c[i])).join(""));
+  });
+}
+
 test("repeated historical questions fit without dropping or reordering restrictions", async () => {
   const { sessions, sessionId } = await mergeSession();
   const ids = Array.from({ length: 60 }, (_, i) => `#${i}`);
@@ -611,32 +628,15 @@ test("repeated historical questions fit without dropping or reordering restricti
   assert.equal(chat.why, undefined);
   assert.equal(await chat.focus(62), "Person: Check the badge");
   const policy = await chat.focus(62, new Set());
-  const restore = (text: string) => {
-    const entries = JSON.parse(text.slice(text.indexOf("["), text.lastIndexOf("]") + 1));
-    return entries.flatMap(
-      (
-        entry:
-          string | { prefix: string; suffixes: (string | number)[] } | { prefix: string; first: number; last: number },
-      ) => {
-        if (typeof entry === "string") return [entry];
-        if ("first" in entry)
-          return Array.from({ length: entry.last - entry.first + 1 }, (_, i) => entry.prefix + (entry.first + i));
-        return entry.suffixes.map((suffix) => entry.prefix + suffix);
-      },
-    );
-  };
-  assert.deepEqual(restore(policy), messages.slice(0, -2));
+  assert.deepEqual(restoreEarlier(policy), messages.slice(0, -2));
   assert.ok(policy.length < JSON.stringify(messages.slice(0, -2)).length);
   assert.ok(policy.endsWith("Person: Check the badge"));
-  const verified = new Map(ids.map((_, i) => [i + 1, i]));
-  const compact = await chat.focus(62, new Set(), undefined, { verified });
-  assert.deepEqual(restore(compact), messages.slice(0, -2));
-  assert.ok(compact.length < policy.length);
   const bounded = await chatBefore(sessions, { sessionId, reply }, { budget: 120 });
   assert.equal(bounded.why, undefined);
-  assert.deepEqual(restore(await bounded.focus(62, new Set(), undefined, { verified })), messages.slice(0, -2));
-  verified.delete(15);
-  assert.deepEqual(restore(await chat.focus(62, new Set(), undefined, { verified })), messages.slice(0, -2));
+  const compact = await bounded.focus(62, new Set());
+  assert.deepEqual(restoreEarlier(compact), messages.slice(0, -2));
+  assert.equal(compact, policy);
+  assert.ok(compact.length < JSON.stringify(ids).length);
   await assert.rejects(chat.focus(0), /history budget/);
 });
 
@@ -653,19 +653,7 @@ test("numbered instructions retain every condition in order without repeating th
   const chat = await chatBefore(sessions, { sessionId, reply: await userReply("Land 7") }, { budget: 500 });
   assert.equal(chat.why, undefined);
   const policy = await chat.focus(chat.latestOpening, new Set());
-  const entries = JSON.parse(policy.slice(policy.indexOf("["), policy.lastIndexOf("]") + 1));
-  assert.deepEqual(
-    entries.flatMap(
-      (entry: string | { words: [string, { first: number; last: number }, string, number[]?, string?] }) => {
-        if (typeof entry === "string") return [entry];
-        const [prefix, range, middle, values, suffix] = entry.words;
-        return Array.from({ length: range.last - range.first + 1 }, (_, i) =>
-          [prefix, range.first + i, middle, values?.[i], suffix].join(""),
-        );
-      },
-    ),
-    messages,
-  );
+  assert.deepEqual(restoreEarlier(policy), messages);
 });
 
 test("long histories retain the earliest hold across repeated and distinct reports", async (t) => {

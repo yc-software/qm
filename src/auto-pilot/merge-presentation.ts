@@ -25,17 +25,10 @@ export function reportPresentation(
     members.set(opening, seen.add(ref));
   };
   for (const { sourceSeq, opening } of chat.posts) for (const ref of chat.links.get(sourceSeq)!) include(opening, ref);
-  const verified = new Map<number, number | undefined>();
-  for (const row of rows) {
-    const start = openings.get(row.key)!;
-    include(start, pullRef(row).toLowerCase(), true);
-    const unique = !verified.has(start) || verified.get(start) === row.number;
-    verified.set(start, unique && !row.ambiguous ? row.number : undefined);
-  }
+  for (const row of rows) include(openings.get(row.key)!, pullRef(row).toLowerCase(), true);
   const comparison = new Set(reports.keys());
   for (const ref of chat.literal) if (ranges.has(ref)) include(chat.replyOpening, ref, true);
   return {
-    verified,
     comparison,
     ordered: new Map([...reports].sort(([a], [b]) => a - b)),
     freshStatus(previousSeq: number | undefined, runId: string, receipt: (ref: string) => Receipt | undefined) {

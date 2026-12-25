@@ -261,13 +261,7 @@ async function visibleEvidence(
     return selected;
   };
   const required = (ref: string) => [...(disclosures.get(ref) ?? [])].join("\n");
-  const { verified, comparison, ordered, freshStatus, order } = reportPresentation(
-    chat,
-    rows,
-    openings,
-    latest,
-    ranges,
-  );
+  const { comparison, ordered, freshStatus, order } = reportPresentation(chat, rows, openings, latest, ranges);
   const refreshed = freshStatus(prior?.at(-1)?.seq, replied.id, (ref) => {
     const status = bindings.get(ref)?.status;
     return status?.key === contextKey(replied.id, ref) ? status : undefined;
@@ -367,7 +361,6 @@ async function visibleEvidence(
         dialogueStart(expanded),
         choices.explicit && !expanded ? referenced : reportsFor(refs),
         expanded ? comparison : referenced,
-        { verified },
       ),
     async priorOrder(collectLabels: boolean) {
       if (chat.interrupted || chat.overflow || !prior?.length) return;
