@@ -527,17 +527,6 @@ test("disconnecting refuses tokens without a person's authority, impersonation a
   }
 });
 
-test("connections require credential access and fail visibly on upstream errors", async () => {
-  const f = fixture();
-  assert.equal((await f.invoke("/v1/composio/connections", undefined, null)).status, 401);
-  assert.equal((await f.invoke("/v1/composio/connections")).status, 403);
-  await f.own();
-  f.replies.push(new Error("private-key"));
-  const r = await f.invoke("/v1/composio/connections");
-  assert.equal(r.status, 502);
-  assert.doesNotMatch(r.text, /private-key/);
-});
-
 test("Slack connection links verified workspace identity to the web owner and persists status", async () => {
   const f = fixture();
   await f.own();

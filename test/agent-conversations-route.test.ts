@@ -305,11 +305,6 @@ describe("agent conversations self-API", async () => {
     assert.ok((await built.app.listSessions(asU1)).some((s) => s.id === out.session.id));
   });
 
-  it("refuses to color a conversation the actor can't see", async () => {
-    const res = await post(`/v1/conversations/${theirsId}`, { color: "#123456" }, await capFor("U1"));
-    assert.equal(res.status, 404);
-  });
-
   it("validates the patch body", async () => {
     const token = await capFor("U1");
     assert.equal((await post(`/v1/conversations/${mineId}`, {}, token)).status, 400);

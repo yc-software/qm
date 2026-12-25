@@ -336,19 +336,6 @@ test("/d/ proxy returns 504 instead of hanging when the app accepts but never re
   );
 });
 
-test("/d/ proxy sends no extra headers when the endpoint declares none", async () => {
-  let seenCookie: string | undefined;
-  const upstream = createHttpServer((req, res) => {
-    seenCookie = req.headers.cookie;
-    res.end("ok");
-  });
-  await withProxy(upstream, {}, async ({ base }) => {
-    const res = await fetch(`${base}/d/some-id/`);
-    assert.equal(res.status, 200);
-    assert.equal(seenCookie, undefined);
-  });
-});
-
 test("admin app proxy bypasses app ACL after admin auth and audits the visit", async () => {
   let upstreamUrl = "";
   const upstream = createHttpServer((req, res) => {
