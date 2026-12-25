@@ -1,7 +1,9 @@
+import { getHeapStatistics } from "node:v8";
+import { CONFIG_DEFAULTS } from "../config.ts";
 import { MAX_LLM_REQUEST_BYTES } from "../core/attachments.ts";
 import type { Item } from "../sessions/items.ts";
 import type { visibleMessages } from "../sessions/session-share.ts";
-import { countTokensUntilOverBudget } from "../util/tokens.ts";
+import { countTokens, countTokensUntilOverBudget } from "../util/tokens.ts";
 import { HISTORY_BUDGET_DEFAULT_TOKENS } from "../model/pi-models.ts";
 import { marked, type Token } from "marked";
 import { isPullKey } from "./pull-watch.ts";
@@ -10,6 +12,9 @@ import { hashId } from "../util/crypto.ts";
 import { MergeDecisionError } from "./merge-intent.ts";
 
 const tooLong = { why: "the selected evidence exceeds the policy model's history budget" } as const;
+export const historyHeapBytes = getHeapStatistics().heap_size_limit / CONFIG_DEFAULTS.workers;
+const projectedMessageBytes = 1024;
+const indexFull = { why: "the conversation index exceeds the history memory budget" } as const;
 type Messages = ReturnType<typeof visibleMessages>;
 type Report = { digest: string; bytes: number };
 interface HistoryIndex {
@@ -22,6 +27,30 @@ export type HistoryPage =
   | { earlier: { seq: number; text: string }[]; shown: Messages; truncated: boolean }
   | { prefix: HistoryIndex }
   | { why: string };
+
+type Earlier = { text: string; repeats: number; prefix: string; suffix: string | number };
+
+function compactEarlier(prior: Earlier[]) {
+  const entries: (string | { text: string; repeats: number } | { prefix: string; suffixes: (string | number)[] })[] =
+    [];
+  let overhead: number | undefined;
+  let end = 0;
+  for (const [i, { text, repeats, prefix, suffix }] of prior.entries()) {
+    if (i < end) continue;
+    if (repeats > 1) {
+      entries.push({ text, repeats });
+      continue;
+    }
+    end = i + 1;
+    while (prefix && prior[end]?.prefix === prefix && prior[end]?.repeats === 1) end++;
+    const copies = end - i - 1;
+    if (!copies) entries.push(text);
+    else if (typeof suffix === "number" || copies > (overhead ??= countTokens('{"prefix":"","suffixes":[]}')))
+      entries.push({ prefix, suffixes: prior.slice(i, end).map((item) => item.suffix) });
+    else for (const item of prior.slice(i, end)) entries.push(item.text);
+  }
+  return entries;
+}
 
 export async function projectEvidence(
   reply: Item,
@@ -37,8 +66,8 @@ export async function projectEvidence(
   const instruction = (text: string) => {
     const copy = instructions.get(text);
     if (copy) return copy.text;
-    bytes += Buffer.byteLength(text);
-    if (bytes <= MAX_LLM_REQUEST_BYTES) {
+    bytes += text.length * 2;
+    if (bytes <= historyHeapBytes) {
       const digest = hashId([JSON.stringify(text)], 64);
       bytes += digest.length;
       instructions.set(text, { text, digest });
@@ -48,11 +77,11 @@ export async function projectEvidence(
   const retain = (message: Messages[number]) => {
     const { text, role, sourceSeq, turnId, attachmentIds } = message;
     const report = archived.get(sourceSeq);
-    bytes += 4 * Float64Array.BYTES_PER_ELEMENT + Buffer.byteLength(turnId ?? "");
-    for (const id of attachmentIds ?? []) bytes += Buffer.byteLength(id) + 1;
+    bytes += projectedMessageBytes + (turnId?.length ?? 0) * 2;
+    for (const id of attachmentIds ?? []) bytes += id.length * 2 + 64;
     if (role === "user") return { ...message, text: instruction(text) };
-    bytes += Buffer.byteLength(text) + (report?.digest.length ?? 0);
-    for (const link of links.get(sourceSeq)!) bytes += Buffer.byteLength(link);
+    bytes += text.length * 2 + (report?.digest.length ?? 0);
+    for (const link of links.get(sourceSeq)!) bytes += link.length * 2 + 64;
     return message;
   };
   let recent = true;
@@ -69,13 +98,13 @@ export async function projectEvidence(
         if (report) archived.set(sourceSeq, report);
       }
       blocks.push(page.prefix.messages.map(retain));
-      if (bytes > MAX_LLM_REQUEST_BYTES) return tooLong;
+      if (bytes > historyHeapBytes) return indexFull;
       continue;
     }
     const { earlier, shown } = page;
     truncated ||= page.truncated;
     for (const { seq, text } of earlier) {
-      bytes += Float64Array.BYTES_PER_ELEMENT;
+      bytes += projectedMessageBytes;
       restrictions.push({ seq, text: instruction(text) });
     }
     for (let i = shown.length - 1; i >= 0; i--) {
@@ -92,7 +121,7 @@ export async function projectEvidence(
       if (role === "user" && message.turnId) recent = false;
     }
     if (shown.length) blocks.push(shown.map(retain));
-    if (bytes > MAX_LLM_REQUEST_BYTES) return tooLong;
+    if (bytes > historyHeapBytes) return indexFull;
   }
   restrictions.sort((a, b) => a.seq - b.seq);
   const context = blocks
@@ -146,37 +175,25 @@ export async function projectEvidence(
       rendered += Buffer.byteLength(text);
       if (rendered > MAX_LLM_REQUEST_BYTES) throw new MergeDecisionError(tooLong.why);
     };
-    const prior: (string | { prefix: string; suffixes: number[] } | { text: string; repeats: number })[] = [];
-    let previousPrefix: string | undefined;
+    const prior: Earlier[] = [];
     const remember = (text: string, opening: number) => {
-      const number = verified?.get(opening);
-      const prefix = number && text.endsWith(`#${number}`) ? text.slice(0, -String(number).length) : undefined;
       const last = prior.at(-1);
-      if (last === text) prior[prior.length - 1] = { text, repeats: 2 };
-      else if (last && typeof last !== "string" && "repeats" in last && last.text === text) last.repeats++;
-      else if (
-        number &&
-        prefix &&
-        prefix === previousPrefix &&
-        last &&
-        (typeof last === "string" || "suffixes" in last)
-      ) {
-        if (typeof last === "string")
-          prior[prior.length - 1] = { prefix, suffixes: [Number(last.slice(prefix.length)), number] };
-        else last.suffixes.push(number);
-      } else {
-        charge(text);
-        prior.push(text);
+      if (last?.text === text) {
+        last.repeats++;
+        return;
       }
-      previousPrefix = prefix;
+      charge(text);
+      const number = verified?.get(opening);
+      const suffix = number && text.endsWith(`#${number}`) ? number : text.slice(text.lastIndexOf(" ") + 1);
+      const prefix = text.slice(0, text.length - String(suffix).length);
+      prior.push({ text, repeats: 1, prefix, suffix });
     };
     const flush = () => {
       if (prior.length)
         lines.push(
-          `Earlier instructions from this person (reports omitted; repeats counts consecutive copies; join prefixes to suffixes in order): ${JSON.stringify(prior)}`,
+          `Earlier instructions from this person (reports omitted; repeats counts consecutive copies; join prefixes to suffixes in order): ${JSON.stringify(compactEarlier(prior))}`,
         );
       prior.length = 0;
-      previousPrefix = undefined;
     };
     if (reports) for (const { text } of restrictions) remember(text, -1);
     for (const m of messages) {

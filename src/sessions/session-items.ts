@@ -2,6 +2,7 @@ import { readMessageSource } from "../../plugins/chassis/src/client-surface.ts";
 import { rosterIds } from "../directory/person.ts";
 import { type PgPool, type PoolClient, withPgTransaction } from "../persistence/pg-pool.ts";
 import { jsonbStringify, pgTextSafe } from "../util/text.ts";
+import { isObj } from "../util/objects.ts";
 import type { GoalRecord } from "../agent/goal.ts";
 import { isRecallRoom } from "../types.ts";
 import type {
@@ -64,8 +65,11 @@ function rowToItem(r: Record<string, unknown>): Item {
 }
 
 const receiptKeys = new Set(["kind", "turnId", "callId", "isError", "hidden", "body"]);
-function itemFields(alias: "i" | "r") {
+const historyKeys = new Set([...receiptKeys, "author", "externalId", "variant", "text", "targetSeq"]);
+function itemFields(alias: "i" | "r", compact = false) {
   const fields = ITEM_COLUMNS.flatMap(([column, key]) => {
+    if (compact && !historyKeys.has(key)) return [];
+    if (compact && key === "body") return `i.body - 'wire' - '${ROOM_SOURCES_FIELD}' AS body`;
     if (alias === "r" && !receiptKeys.has(key)) return [];
     const field = `${alias}.${column}`;
     if (alias === "r" && key === "body")
@@ -75,7 +79,8 @@ function itemFields(alias: "i" | "r") {
   return `${alias}.session_id, ${alias}.seq, ${fields.join(",")}, ${msOf(`${alias}.created_at`)} AS created_at`;
 }
 const ITEM_FIELDS = itemFields("i");
-const CHAT_FIELDS = `${ITEM_FIELDS}, CASE WHEN i.kind = 'ToolCall' THEN (
+const HISTORY_FIELDS = itemFields("i", true);
+const POST_RECEIPT = `, CASE WHEN i.kind = 'ToolCall' THEN (
   SELECT to_jsonb(receipt) FROM (
     SELECT ${itemFields("r")} FROM items r
     WHERE r.tenant_id = i.tenant_id AND r.session_id = i.session_id AND r.kind = 'ToolResult'
@@ -151,7 +156,10 @@ export function createSessionItems(deps: {
     principalId?: string,
   ): Promise<TranscriptItem[]> => {
     const params: unknown[] = [sessionId, opts?.sinceSeq ?? 0];
-    const fields = opts?.messagesOnly === "chat" ? CHAT_FIELDS : ITEM_FIELDS;
+    const history =
+      opts?.messagesOnly === "chat" || opts?.messagesOnly === "instructions" ? opts.historyPage : undefined;
+    const fields =
+      (history?.compact ? HISTORY_FIELDS : ITEM_FIELDS) + (opts?.messagesOnly === "chat" ? POST_RECEIPT : "");
     let sql = `SELECT ${fields} FROM ${ITEM_FROM} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
     if (principalId !== undefined) {
       params.push(rosterIds(principalId));
@@ -201,16 +209,30 @@ export function createSessionItems(deps: {
       params.push(opts.limit);
       sql += ` LIMIT $${params.length}`;
     }
-    const items = (await q(sql, params, opts?.signal ? { signal: opts.signal } : undefined))
-      .map((row) => {
+    if (history) {
+      params.push(history.maxBytes, history.maxRowBytes);
+      sql = `SELECT CASE WHEN page_bytes <= $${params.length} THEN payload END AS history_item, next_seq FROM (
+        SELECT payload, seq, SUM(octet_length(payload::text)) OVER page AS page_bytes,
+          ROW_NUMBER() OVER page AS position, LEAD(seq) OVER page AS next_seq
+        FROM (SELECT row_to_json(candidate) AS payload, seq FROM (${sql}) candidate OFFSET 0) encoded
+        WINDOW page AS (ORDER BY seq DESC ROWS UNBOUNDED PRECEDING)
+      ) sized WHERE position = 1 OR page_bytes <= $${params.length - 1} ORDER BY seq DESC`;
+    }
+    const rows = await q(sql, params, opts?.signal ? { signal: opts.signal } : undefined);
+    const items = rows
+      .map((entry) => {
+        const row = history ? entry.history_item : entry;
+        if (!isObj(row)) throw new Error("a conversation row exceeds the history memory budget");
         const item = rowToItem(row);
-        return row.post_receipt
-          ? { ...item, postReceipt: rowToItem(row.post_receipt as Record<string, unknown>) }
-          : item;
+        return isObj(row.post_receipt) ? { ...item, postReceipt: rowToItem(row.post_receipt) } : item;
       })
       .reverse();
-    if (opts?.messagesOnly === "chat")
-      return items.slice(items.findLastIndex((i) => i.kind === "ContextCompaction") + 1);
+    if (opts?.messagesOnly === "chat" || history) {
+      const clear = items.findLastIndex((i) => i.kind === "ContextCompaction");
+      if (clear >= 0) return items.slice(clear + 1);
+      if (rows.at(-1)?.next_seq != null) history?.onOverflow();
+      return items;
+    }
     const delivered =
       opts?.transcript && opts.sinceSeq !== undefined ? items.flatMap((item) => item.externalId ?? []) : [];
     if (!delivered.length) return items;

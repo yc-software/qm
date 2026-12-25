@@ -1,4 +1,6 @@
 import { fakeRes } from "./support/route-response.ts";
+import { refusalReasons } from "../src/auto-pilot/merge-grants.ts";
+import { providerTurnError } from "../src/model/provider-error.ts";
 import { clearedReview, githubPull } from "./support/reviewed-pull.ts";
 import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
@@ -1521,6 +1523,33 @@ for (const malformed of [true, false]) {
     assert.doesNotMatch(log, /private sample|private provider detail/);
     assert.match(log, malformed ? /invalid roles/ : /TypeError ECONNRESET HTTP 502/);
     if (!malformed) assert.match(log, /personal-git-proxy\.test\.ts:\d+:\d+/);
+    await run.finish();
+  });
+}
+
+for (const stage of ["provider", "validator"]) {
+  test(`decision diagnostics retain the ${stage} failure chain but not its payload`, async (t) => {
+    const run = await mergeExchange("Land #7", chooseSeven);
+    const fail = () => {
+      const cause = providerTurnError({
+        errorMessage: "private sample https://example.invalid/key",
+        providerError: { type: "billing_error", body: { message: "private prompt" } },
+      });
+      throw new RangeError("private output", { cause });
+    };
+    if (stage === "provider") run.judge.selection = fail;
+    else {
+      run.judge.limits = async () => ({ consent: false, reason: "private reason" });
+      t.mock.method(refusalReasons, "get", fail);
+    }
+    const warnings = t.mock.method(console, "warn", () => {});
+    const result = await run.merge(7);
+    const log = JSON.stringify(warnings.mock.calls.map((call) => call.arguments));
+    warnings.mock.restore();
+    assert.equal(result.status, 403);
+    assert.doesNotMatch(JSON.stringify(result.body), /private|account|\.ts:/);
+    assert.doesNotMatch(log, /private|example\.invalid/);
+    assert.match(log, /RangeError.*personal-git-proxy\.test\.ts:\d+:\d+.*<- .*account/);
     await run.finish();
   });
 }

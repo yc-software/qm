@@ -86,6 +86,42 @@ test("a compact history fits even when metadata and repeated instructions would 
   await assert.rejects(chat.focus(0), /history budget/);
 });
 
+test("an unselected report's file inventory does not spend the model request budget", async () => {
+  const { sessionId, userReply } = await mergeSession();
+  const first = await userReply("Do not merge");
+  const files = Array.from({ length: 400 }, (_, i) => ({ artifactId: `${i}-${"x".repeat(46_000)}` }));
+  const report = {
+    ...first,
+    seq: 2,
+    kind: "AgentMessage" as const,
+    variant: "files_delivered" as const,
+    body: { files },
+  };
+  const rows = [first, report, { ...first, seq: 3, text: "Check" }];
+  const reply = { ...first, seq: 4, text: "Land it" };
+  const chat = await chatBefore({ getItems: async () => rows }, { sessionId, reply });
+  assert.equal(chat.why, undefined);
+  assert.equal(chat.posts[0]?.attachmentIds?.length, files.length);
+  assert.match(await chat.focus(chat.latestOpening, new Set()), /Do not merge/);
+});
+
+test("byte paging matches a revision to its original across oversized rows", async (t) => {
+  const { sessions, sessionId, userReply } = await mergeSession();
+  const writer = { sessionId, turnId: randomUUID() };
+  await sessions.appendMany(writer, [
+    { kind: "UserMessage", externalId: "1", text: "Hold", body: { speakerId: "U1" } },
+    { kind: "UserMessage", text: "船".repeat(1_400_000), body: { speakerId: "U2" } },
+    { kind: "Retraction", body: { ts: "1", action: "edited", text: "Wait for legal" } },
+  ]);
+  const reply = await userReply("Land it");
+  const reads = t.mock.method(sessions, "getItems");
+  const chat = await chatBefore(sessions, { sessionId, reply });
+  assert.equal(chat.why, undefined);
+  const rendered = await chat.focus(chat.latestOpening, new Set());
+  assert.ok(rendered.includes("Hold") && rendered.indexOf("Wait for legal") > rendered.indexOf("Hold"));
+  assert.equal(reads.mock.callCount(), 3);
+});
+
 test("a conflicting author cannot hide an earlier hold", async () => {
   const { sessions, sessionId } = await mergeSession();
   const body = { speakerId: "U1" };
@@ -223,15 +259,18 @@ test("repeated historical questions fit without dropping or reordering restricti
   assert.equal(chat.why, undefined);
   assert.equal(await chat.focus(62), "Person: Check the badge");
   const policy = await chat.focus(62, new Set());
-  assert.ok(policy.includes(JSON.stringify(messages.slice(0, -2))));
+  const restore = (text: string) => {
+    const entries = JSON.parse(text.slice(text.indexOf("["), text.lastIndexOf("]") + 1));
+    return entries.flatMap((entry: string | { prefix: string; suffixes: (string | number)[] }) =>
+      typeof entry === "string" ? [entry] : entry.suffixes.map((suffix) => entry.prefix + suffix),
+    );
+  };
+  assert.deepEqual(restore(policy), messages.slice(0, -2));
+  assert.ok(policy.length < JSON.stringify(messages.slice(0, -2)).length);
   assert.ok(policy.endsWith("Person: Check the badge"));
   const verified = new Map(ids.map((_, i) => [i + 1, i]));
   const compact = await chat.focus(62, new Set(), undefined, { verified });
-  const entries = JSON.parse(compact.slice(compact.indexOf("["), compact.lastIndexOf("]") + 1));
-  const restored = entries.flatMap((entry: string | { prefix: string; suffixes: number[] }) =>
-    typeof entry === "string" ? [entry] : entry.suffixes.map((n) => entry.prefix + n),
-  );
-  assert.deepEqual(restored, messages.slice(0, -2));
+  assert.deepEqual(restore(compact), messages.slice(0, -2));
   assert.ok(compact.length < policy.length);
   await assert.rejects(chat.focus(0), /history budget/);
 });
@@ -251,7 +290,10 @@ test("long histories retain the earliest hold across repeated and distinct repor
         ]).flat(),
       );
       const reply = await sessions.append(writer, { kind: "UserMessage", text: "Merge 7", body });
+      const cold = t.mock.method(sessions, "getItems");
       const chat = await chatBefore(sessions, { sessionId, reply }, { tenant: testTenant });
+      assert.equal(cold.mock.callCount(), 2);
+      cold.mock.restore();
       assert.equal(chat.why, undefined);
       assert.match(await chat.focus(chat.latestOpening, new Set()), /Do not merge/);
       await sessions.append(writer, { kind: "AgentMessage", text: "Not a proposal", body: {} });

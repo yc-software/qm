@@ -2,6 +2,7 @@ import { permission, refusalReasons, validateGrants, type GrantEvidence, type Re
 import { isValidCapabilityTimezone } from "../auth/capability-token.ts";
 import { DEFAULT_CRON_TIMEZONE } from "../cron/schedule.ts";
 import { MAX_LLM_REQUEST_BYTES } from "../core/attachments.ts";
+import { ProviderTurnError } from "../core/turn-error.ts";
 import {
   annotations,
   InvalidDecision,
@@ -110,7 +111,14 @@ function judgeFailure(error: Error) {
   const status = "statusCode" in error ? error.statusCode : undefined;
   const http =
     typeof status === "number" && Number.isInteger(status) && status >= 100 && status < 600 ? ` HTTP ${status}` : "";
-  return `${errorCategory(error)}${http} id ${hashId([error.stack ?? error.message])} ${frames.join(" ")}`;
+  const reason = error instanceof ProviderTurnError ? ` provider ${error.code} retryable=${error.retryable}` : "";
+  return `${errorCategory(error)}${http}${reason} id ${hashId([error.stack ?? error.message])} ${frames.join(" ")}`;
+}
+
+function judgeFailureChain(error: unknown) {
+  const causes = new Set<Error>();
+  for (let e = error; e instanceof Error && !causes.has(e); e = e.cause) causes.add(e);
+  return [...causes].map(judgeFailure).join(" <- ") || "non-error rejection";
 }
 
 async function check(
@@ -123,11 +131,8 @@ async function check(
   if (Buffer.byteLength(JSON.stringify({ system: prompts[stage], prompt })) > MAX_LLM_REQUEST_BYTES)
     throw new MergeDecisionError("the assembled policy request exceeds the model's byte budget");
   const judged = await ask(prompts[stage], prompt).catch((error) => {
-    const causes = new Set<Error>();
-    for (let e: unknown = error; e instanceof Error && !causes.has(e); e = e.cause) causes.add(e);
-    const detail = [...causes].map(judgeFailure).join(" <- ");
     throw new MergeDecisionError(`the ${stage} judge failed: ${errorCategory(error)}`, {
-      cause: new Error(detail || "non-error rejection"),
+      cause: new Error(judgeFailureChain(error)),
     });
   });
   if (!judged) throw new MergeDecisionError("no judge is available");
@@ -171,7 +176,7 @@ async function check(
     if (!evidence) throw new InvalidDecision("missing grant evidence");
     return validateGrants(parsed, reply, evidence);
   } catch (cause) {
-    const failure = cause instanceof InvalidDecision ? cause.message : errorCategory(cause);
+    const failure = cause instanceof InvalidDecision ? cause.message : judgeFailureChain(cause);
     const sample = Object.fromEntries(
       [
         "intent",
@@ -196,7 +201,7 @@ async function check(
     const details = `${judged.answer.length} chars, id ${hashId([judged.answer])}, redacted fields ${JSON.stringify(sample)}`;
     throw new MergeDecisionError("invalid judge response", {
       cause: new Error(
-        `malformed ${stage} decision from ${judged.model}: ${parsed ? failure : "invalid-json"}, ${details}`,
+        `malformed ${stage} decision from ${judged.model}: ${parsed ? "" : "invalid-json: "}${failure}, ${details}`,
       ),
     });
   }

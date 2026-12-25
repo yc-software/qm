@@ -11,13 +11,14 @@ import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { withAbort } from "../util/async.ts";
 import { CONFIG_DEFAULTS } from "../config.ts";
-import { MAX_LLM_REQUEST_BYTES } from "../core/attachments.ts";
 import { hashId } from "../util/crypto.ts";
 import { MergeDecisionError } from "./merge-intent.ts";
 
-import { projectEvidence, type HistoryPage } from "./merge-evidence.ts";
+import { historyHeapBytes, projectEvidence, type HistoryPage } from "./merge-evidence.ts";
 
 const CHAT_PAGE = 50;
+const HISTORY_PAGE_BYTES = 4 * 1024 * 1024;
+const HISTORY_PAGE_ROWS = HISTORY_PAGE_BYTES / 512;
 const expired = { why: "the submission deadline elapsed or the request was cancelled while checking history" } as const;
 type History = { sessionId: string; reply: Item };
 type HistoryWindow = { deadline: number; signal?: AbortSignal | undefined };
@@ -99,14 +100,24 @@ export async function chatBefore(
     const project = backwardMessages(reply.seq);
     const revisions = new Map<string, { seq: number; text: string }[]>();
     let pendingBytes = 0;
+    let limit = CHAT_PAGE;
     for (let beforeSeq = reply.seq; ;) {
+      let overflow = false;
       const page = await readHistory(window, () =>
         sessions.getItems(sessionId, {
           beforeSeq,
           signal: window.signal,
           sinceClear: beforeSeq === reply.seq || pastSpeaker,
           messagesOnly: pastSpeaker ? "instructions" : "chat",
-          limit: CHAT_PAGE,
+          limit,
+          historyPage: {
+            maxBytes: HISTORY_PAGE_BYTES,
+            maxRowBytes: historyHeapBytes,
+            compact: true,
+            onOverflow: () => {
+              overflow = true;
+            },
+          },
         }),
       );
       if (!page) return yield expired;
@@ -140,10 +151,10 @@ export async function chatBefore(
           if (change.sourceRole === "agent") continue;
           if (!change.ts || change.targetSeq !== undefined) return yield { why: "unverified instruction revision" };
           const edits = revisions.get(change.ts) ?? [];
-          if (!revisions.has(change.ts)) pendingBytes += Buffer.byteLength(change.ts);
+          if (!revisions.has(change.ts)) pendingBytes += change.ts.length * 2 + 128;
           if (change.action === "edited") {
             if (typeof change.text !== "string" || !change.text.trim()) return yield { why: "missing edit text" };
-            pendingBytes += Buffer.byteLength(change.text) + Float64Array.BYTES_PER_ELEMENT;
+            pendingBytes += change.text.length * 2 + 64;
             edits.push({ seq: item.seq, text: change.text });
           }
           revisions.set(change.ts, edits);
@@ -152,9 +163,9 @@ export async function chatBefore(
           const edits = ts && revisions.get(ts);
           if (ts && edits) {
             revisions.delete(ts);
-            pendingBytes -= Buffer.byteLength(ts);
+            pendingBytes -= ts.length * 2 + 128;
             for (const edit of edits) {
-              pendingBytes -= Buffer.byteLength(edit.text) + Float64Array.BYTES_PER_ELEMENT;
+              pendingBytes -= edit.text.length * 2 + 64;
               if (!otherSpeaker(item)) earlier.push(edit);
             }
           }
@@ -162,8 +173,9 @@ export async function chatBefore(
             for (const { text } of visibleMessages([item])) earlier.push({ seq: item.seq, text });
         }
       }
-      const done = cut >= 0 || page.length < CHAT_PAGE;
-      if (pendingBytes > MAX_LLM_REQUEST_BYTES) return yield { why: "the pending edits exceed the history budget" };
+      const done = cut >= 0 || (!overflow && page.length < limit);
+      if (pendingBytes > historyHeapBytes) return yield { why: "the pending edits exceed the history memory budget" };
+      limit = beforeSeq === reply.seq && !overflow ? HISTORY_PAGE_ROWS : Math.min(HISTORY_PAGE_ROWS, 2 * page.length);
       const shown = project(page.slice(boundary + 1), done || pastSpeaker);
       yield { earlier, shown, truncated: pastSpeaker };
       if (cut >= 0 && prefix) yield { prefix };

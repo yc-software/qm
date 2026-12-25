@@ -67,6 +67,7 @@ export interface SessionPin extends NewSessionPin {
 export const isWebThread = (threadRef: string): boolean => threadRef.startsWith("web:");
 
 export interface GetItemsOptions {
+  historyPage?: { maxBytes: number; maxRowBytes: number; compact: boolean; onOverflow: () => void };
   signal?: AbortSignal | undefined;
   sinceClear?: boolean;
   seqs?: readonly number[];
