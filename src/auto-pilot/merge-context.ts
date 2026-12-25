@@ -94,9 +94,6 @@ export async function readExchange(
   if (typeof binding === "string") return { ok: false, why: binding } as const;
   return {
     ok: true,
-    interrupted: chat.interrupted,
-    continuous: (replies: number) =>
-      !evidence.crossedSender && chat.continuous && !chat.overflow && (replies === 1 || !chat.interrupted),
     binding,
     linkReview: evidence.linkReview,
     evidence,
@@ -271,7 +268,6 @@ async function visibleEvidence(
   const crossedSender =
     chat.crossedSender ||
     [...chat.steers.values()].some((s) => s.seq > delivered && !samePerson(s.author, party.actorId));
-  const lostContext = crossedSender || chat.overflow || (!!prior && chat.interrupted && !refreshed);
   const pending = proposals[0];
   const proposed = pending && pullRef(pending).toLowerCase();
   const unique =
@@ -291,15 +287,20 @@ async function visibleEvidence(
     return;
   };
   const choices = indexChoices(text, ordered, latest, revision());
-  const independentTarget = (later: boolean) => {
-    if (!lostContext && !later) return;
+  const continuity = ({ intervened, changed } = { intervened: false, changed: false }) => {
+    const inventory = !crossedSender && !intervened;
+    if (changed && (!inventory || chat.interrupted)) return interruptedReply;
     const ref = choices.explicit;
-    if (!ref || !ranges.has(ref)) return false;
-    const intactInventory = !later && !crossedSender && !chat.truncated;
-    return choices.identifier === ref || intactInventory ? ref : false;
+    if (inventory && !chat.overflow) {
+      if (!chat.interrupted) return { agreement: chat.continuous, anchor: undefined, independent: false };
+      if (refreshed && (!ref || ref === refreshed)) return { agreement: false, anchor: refreshed, independent: false };
+    }
+    if (!ref || !ranges.has(ref) || (choices.identifier !== ref && (!inventory || chat.truncated)))
+      return "the interrupted exchange needs a unique verified target";
+    return { agreement: false, anchor: ref, independent: true };
   };
-  const anchor = independentTarget(false);
-  if (anchor === false) return "the interrupted exchange needs a unique verified target";
+  const initial = continuity();
+  if (typeof initial === "string") return initial;
   const referenced = reportsFor(choices.named);
   const span = pending && !choices.explicit && proposalAt < latest;
   if (span && !referenced.has(proposalAt)) choices.offered.delete(pullRef(pending).toLowerCase());
@@ -331,9 +332,9 @@ async function visibleEvidence(
   return {
     groups: chat.groups,
     linkReview: link?.record,
-    crossedSender,
-    anchor,
-    independentTarget,
+    anchor: initial.anchor,
+    agreement: initial.agreement,
+    continuity,
     proposals,
     ranges,
     reportedCheck(quote: string, refs: ReadonlySet<string>) {
@@ -393,7 +394,7 @@ async function visibleEvidence(
         JSON.stringify(rows),
         String(dialogueStart(false)),
         String(dialogueStart(true)),
-        JSON.stringify([anchor, refreshed]),
+        JSON.stringify(initial),
       ],
       64,
     ),

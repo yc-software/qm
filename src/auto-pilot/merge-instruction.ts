@@ -12,7 +12,6 @@ import {
   CHAT_PAGE,
   expired,
   interveningDelivery,
-  interruptedReply,
   readHistory,
   type HistoryWindow,
   spoke,
@@ -55,7 +54,7 @@ export function currentInstruction(
   }
   const count = prior.length + 1;
   let checkedThrough = start.reply.seq;
-  let interruptedOrder = false;
+  let intervened = false;
   return {
     ...start,
     reply,
@@ -84,26 +83,20 @@ export function currentInstruction(
         interrupted: InterruptionCheck;
         nonPersonal: Item[];
       },
-      {
-        answer,
-        intakeInterrupted,
-        crossedSender,
-      }: { answer: boolean; intakeInterrupted: boolean; crossedSender: boolean },
+      answer: boolean,
     ) {
       if (!isDeepStrictEqual(latest, nonPersonal)) return { why: "the steering history changed" } as const;
-      const repeated = !answer && evidence.slice(count).every((entry) => entry.steer && entry.text === reply.text);
-      interruptedOrder ||= evidence.length > count && (repeated ? crossedSender : intakeInterrupted);
-      if (!interruptedOrder && evidence.length > count && through > checkedThrough) {
+      const following = evidence.slice(count);
+      if (!intervened && following.length && through > checkedThrough) {
         const delivered = await interrupted(
           checkedThrough,
           answer ? start.reply.seq : reply.seq,
           answer ? replied.createdAt : at,
         );
         if (typeof delivered === "string") return { why: delivered } as const;
-        interruptedOrder = delivered;
+        intervened = delivered;
         if (!delivered) checkedThrough = Math.min(through, lastUserItem.seq);
       }
-      if (interruptedOrder && !repeated) return { why: interruptedReply } as const;
       let i = 0;
       for (const previous of verified) {
         while (evidence[i]?.text === previous.text && evidence[i]?.id !== previous.id) i++;
@@ -116,7 +109,8 @@ export function currentInstruction(
         )
           return { why: "the recorded approval changed" } as const;
       }
-      return { pending: timeline(evidence, i), interruptedOrder } as const;
+      const changed = following.some((entry) => answer || !entry.steer || entry.text !== reply.text);
+      return { pending: timeline(evidence, i), intervened, changed } as const;
     },
   };
 }

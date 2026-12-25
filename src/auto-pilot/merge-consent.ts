@@ -8,7 +8,7 @@ import { describeMerge, MergeDecisionError } from "./merge-intent.ts";
 import { compareRevisions } from "./revision-evidence.ts";
 import type { MergeReviewers } from "./service.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
-import { hasChatAttachments, recordedReply, historyWindow, interruptedReply } from "./merge-chat.ts";
+import { hasChatAttachments, recordedReply, historyWindow } from "./merge-chat.ts";
 import { currentInstruction, followUps, type ChatSignals } from "./merge-instruction.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
@@ -132,11 +132,7 @@ export async function chatMergeConsent(
   const { proposal, status, unique, required } = binding;
   if ("ask" in decision && !proposal) return askAgain(decision.ask, source, required);
   const allowAnswer =
-    requested?.size === 1 &&
-    unique &&
-    exchange.continuous(initial.evidence.length) &&
-    !!proposal &&
-    proposal.at <= replied.createdAt;
+    requested?.size === 1 && unique && evidence.agreement && !!proposal && proposal.at <= replied.createdAt;
   const request =
     allowAnswer || !requested
       ? null
@@ -185,15 +181,12 @@ export async function chatMergeConsent(
   }
   let independent = false;
   const checkReplies = async (verified: typeof initial.evidence, latest: typeof initial) => {
-    const update = await message.update(verified, latest, {
-      answer: "answer" in permission && permission.answer,
-      intakeInterrupted: exchange.interrupted,
-      crossedSender: evidence.crossedSender,
-    });
+    const update = await message.update(verified, latest, "answer" in permission && permission.answer);
     if (update.why !== undefined) return refuse(update.why);
-    const requiredTarget = evidence.independentTarget(update.interruptedOrder);
-    if (requiredTarget !== undefined) {
-      if (!message.personal || requiredTarget !== ref)
+    const continuity = evidence.continuity(update);
+    if (typeof continuity === "string") return refuse(continuity);
+    if (continuity.independent) {
+      if (!message.personal || continuity.anchor !== ref)
         return refuse("the personal instruction does not independently identify this PR");
       if (independent) return update;
       const proof = await intent.independent().catch(failed("independent merge instruction"));
@@ -253,7 +246,6 @@ export async function chatMergeConsent(
     while (!window.signal.aborted && Date.now() < deadline) {
       const latest = await snapshot();
       if ("why" in latest) return refuse(latest.why);
-      if (permission.answer && !exchange.continuous(latest.evidence.length)) return refuse(interruptedReply);
       const update = await checkReplies(verified, latest);
       if ("refusal" in update) return update;
       if (Date.now() >= deadline) break;

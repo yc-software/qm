@@ -1015,72 +1015,58 @@ test("another sender's update is not a personal merge request", async () => {
   assert.deepEqual(writes, []);
 });
 
-test("an update from another sender breaks proposal continuity", async () => {
-  const { turn, writes } = await consentFixture(async () => acceptSeven);
-  for (const sender of ["U1", "U2"]) {
-    const thread = randomUUID();
-    const first = await turn(thread, "Check 7");
-    await first.propose(7);
-    const live = await turn(thread, "Yes");
-    await live.steer("Internal update", "session", sender);
-    assert.equal((await live.merge()).status, sender === "U1" ? 200 : 403);
-    await live.finish();
-  }
-  assert.equal(writes.length, 1);
-});
-
-test("a completed intervening update breaks agreement only across senders", async () => {
-  const { turn, writes } = await consentFixture(async () => acceptSeven);
-  for (const source of ["bot", "session"])
+for (const source of ["in flight", "bot", "session"]) {
+  test(`an intervening ${source} update breaks agreement only across senders`, async () => {
+    const { turn, writes } = await consentFixture(async () => acceptSeven);
     for (const sender of ["U1", "U2"]) {
       const thread = randomUUID();
       await (await turn(thread, "Check 7")).propose(7);
-      const earlier = await turn(thread, "Check progress");
-      await earlier.steer("Review complete", source, sender);
-      await earlier.finish();
+      if (source !== "in flight") {
+        const earlier = await turn(thread, "Check progress");
+        await earlier.steer("Review complete", source, sender);
+        await earlier.finish();
+      }
       const live = await turn(thread, "Yes");
-      assert.equal((await live.merge()).status, sender === "U1" ? 200 : 403, `${source}:${sender}`);
+      if (source === "in flight") await live.steer("Internal update", "session", sender);
+      assert.equal((await live.merge()).status, sender === "U1" ? 200 : 403, sender);
       await live.finish();
     }
-  assert.equal(writes.length, 2);
-});
+    assert.equal(writes.length, 1);
+  });
+}
 
-test("a personal steer across a sender boundary has to identify its own target", async () => {
-  const { turn, writes } = await consentFixture(async () => chooseSeven);
-  for (const order of ["Land it", "Land o/r#7"]) {
-    const thread = randomUUID();
-    const first = await turn(thread, "Check 7");
-    await first.propose(7);
-    const live = await turn(thread, "Status?");
-    await live.steer("Internal update", "session", "U2");
-    await live.steer(order);
-    assert.equal((await live.merge()).status, order === "Land it" ? 403 : 200, order);
-    await live.finish();
-  }
-  assert.equal(writes.length, 1);
-});
-
-test("a repeated order across senders must identify its own target", async () => {
-  let veto = false;
-  const { turn, writes } = await consentFixture(async (prompt) =>
-    veto && prompt.startsWith("<reply>") ? { requests: [] } : chooseSeven,
-  );
-  for (const order of ["Land it", "Land o/r#7", "veto"]) {
-    veto = order === "veto";
-    const text = veto ? "Land o/r#7" : order;
-    const thread = randomUUID();
-    const report = await turn(thread, "Check 7");
-    await report.status(7);
-    await report.post("Ready: https://github.com/o/r/pull/7");
-    const live = await turn(thread, text);
-    await live.steer("Internal update", "session", "U2");
-    await live.steer(text);
-    const result = await live.merge();
-    await live.finish();
-    assert.equal(result.status, order === "Land o/r#7" ? 200 : 403, order);
-  }
-  assert.equal(writes.length, 1);
-});
+for (const boundary of ["another sender", "a repeated order across senders", "a fresh status for another PR"]) {
+  test(`the personal order must identify its own target after ${boundary}`, async () => {
+    let veto = false;
+    const { built, turn, writes } = await consentFixture(async (prompt) =>
+      veto && prompt.startsWith("<reply>") ? { requests: [] } : chooseSeven,
+    );
+    for (const order of ["Land it", "veto", "Land o/r#7"]) {
+      veto = order === "veto";
+      const text = veto ? "Land o/r#7" : order;
+      const thread = randomUUID(),
+        report = await turn(thread, "Check 7");
+      if (boundary === "another sender") await report.propose(7);
+      else {
+        await report.status(7);
+        await report.post("Ready: https://github.com/o/r/pull/7");
+      }
+      const live = await turn(thread, boundary === "a repeated order across senders" ? text : "Status?");
+      if (boundary === "a fresh status for another PR") {
+        await live.status(8);
+        await built.sessions.append(live.ref, {
+          kind: "AgentMessage",
+          text: "Ready: https://github.com/o/r/pull/8",
+          body: {},
+        });
+      } else await live.steer("Internal update", "session", "U2");
+      await live.steer(text);
+      assert.equal((await live.merge()).status, order === "Land o/r#7" ? 200 : 403, order);
+      await live.finish();
+    }
+    assert.equal(writes.length, 1);
+  });
+}
 
 test("a completed handoff can restrict but cannot replace a personal order", async () => {
   for (const update of ["Hold all merges", "Worker finished", "Land o/r#8"]) {
