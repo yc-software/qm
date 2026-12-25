@@ -1,4 +1,4 @@
-import { fenceDelimiter } from "./streaming-markdown.ts";
+import { markdownFence } from "./streaming-markdown.ts";
 
 const CODE_SENTINEL = "\u0000";
 const LIST_ITEM_LINE = /^([ \t]*(?:[-*+]|\d{1,9}[.)])([ \t]+))/;
@@ -26,11 +26,11 @@ export function escapeLoneDollars(text: string): string {
     .split("\n")
     .map((line) => {
       if (inFence) {
-        if (fenceDelimiter(line) === fenceChar) inFence = false;
+        if (markdownFence(line)?.marker === fenceChar) inFence = false;
         prevBlank = false;
         return line;
       }
-      const fence = fenceDelimiter(line);
+      const fence = markdownFence(line)?.marker;
       if (fence) {
         inFence = true;
         fenceChar = fence;
