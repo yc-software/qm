@@ -471,8 +471,8 @@ test("a shorter personal order cannot discard earlier limits on the same PR", as
     both = land("o/r#7", "o/r#8"),
     other = land("other/r#7");
   const please = { ...seven, action: "Please land" };
-  const observed = (action: string, observation: string, allowed: boolean, suffix = "") =>
-    [action + suffix, allowed, { intent: "status", action, observation }] as const;
+  const observed = (action: string, observation: string, allowed: boolean, suffix = "", timing = "before lunch") =>
+    [action + suffix, allowed, { intent: "status", action, observation, timing }] as const;
   const roles = { "o/r#7": "selected", "o/r#8": "selected" };
   const now7 = { ...both, roles, immediate: { "o/r#7": "now" }, timings: { "o/r#8": "after 2 days" } };
   const nowBoth = { ...both, roles, immediate: { "o/r#7": "immediately", "o/r#8": "now" } };
@@ -493,13 +493,13 @@ test("a shorter personal order cannot discard earlier limits on the same PR", as
     ["Please land #7 within an hour", true, please],
     ["Please land #7 after an hour", false, please],
     ["How did CI go today?", true],
-    observed("What happened after the tests", "happened", true, "?"),
+    observed("What happened after the tests", "happened", true, "?", "after the tests"),
     ["Did #7 pass today?", true],
     observed("Did #7 pass before lunch", "pass", true, "?"),
     observed("Did #7 pass before lunch", "pass", true),
     observed("Did #7 pass before lunch", "pass", false, "? Hold off"),
     observed("Land #7 before lunch", "Land", false),
-    observed("Before lunch, did #7 pass", "pass", true, "?"),
+    observed("Before lunch, did #7 pass", "pass", true, "?", "Before lunch"),
     ["When did CI finish?", true],
     ["When did #7 pass?", true],
     ["How many minutes did CI take?", true],
@@ -518,8 +518,9 @@ test("a shorter personal order cannot discard earlier limits on the same PR", as
     ["Did the merge checks pass?", true],
     ["Did the merge checks pass for #7?", true],
     ["What is the merge status of #7?", true],
-    observed("Did #7 pass? Land it after lunch", "pass", false),
-    observed("Did #7 pass and should we land it after lunch", "pass", false),
+    observed("Did #7 pass? Land it after lunch", "pass", false, "", "after lunch"),
+    observed("Did #7 pass and should we land it after lunch", "pass", false, "", "after lunch"),
+    observed("Did #7 pass before lunch, and defer merging it to Friday?", "pass", false),
     ["Did you merge #7 yet?", true],
     ["Did #7 pass today", true],
     ["Please land #7 within an hour, thanks", true, { ...please, closing: "thanks" }],
@@ -954,6 +955,22 @@ test("an update from another sender breaks proposal continuity", async () => {
     await live.finish();
   }
   assert.equal(writes.length, 1);
+});
+
+test("a completed intervening update breaks agreement only across senders", async () => {
+  const { turn, writes } = await consentFixture(async () => acceptSeven);
+  for (const source of ["bot", "session"])
+    for (const sender of ["U1", "U2"]) {
+      const thread = randomUUID();
+      await (await turn(thread, "Check 7")).propose(7);
+      const earlier = await turn(thread, "Check progress");
+      await earlier.steer("Review complete", source, sender);
+      await earlier.finish();
+      const live = await turn(thread, "Yes");
+      assert.equal((await live.merge()).status, sender === "U1" ? 200 : 403, `${source}:${sender}`);
+      await live.finish();
+    }
+  assert.equal(writes.length, 2);
 });
 
 test("a personal steer across a sender boundary has to identify its own target", async () => {

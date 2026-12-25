@@ -300,17 +300,26 @@ export function directiveReference(reply: string, parsed = numericChoice(reply))
 }
 
 const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
-function statusObservation(text: string, parsed: ReturnType<typeof numericChoice>, observedEnd?: number) {
+type Observation = { observed: number; timing?: string };
+function statusObservation(text: string, parsed: ReturnType<typeof numericChoice>, evidence?: Observation) {
+  const observedEnd = evidence?.observed;
   const { pins, mentions, amounts, parts } = parsed;
   if (pins.size || amounts.length || mentions.some((m) => m.compound)) return false;
   const relations = parts.filter((p) => p.segment === "before" || p.segment === "after");
   const relation = relations[0];
   if (relation) {
     if (relations.length !== 1 || observedEnd === undefined || mentions.some((m) => m.end >= observedEnd)) return false;
-    if (Array.from(sentences.segment(text)).length !== 1) return false;
+    const timing = evidence?.timing;
+    if (!timing || Array.from(sentences.segment(text)).length !== 1 || !timing.startsWith(relation.segment + " "))
+      return false;
     if (relation.index >= observedEnd) {
-      if (labels(text.slice(observedEnd, relation.index)).length) return false;
-    } else if (labels(text.slice(observedEnd)).length) return false;
+      if (reportLabel(text.slice(observedEnd)) !== timing) return false;
+    } else if (
+      relation.index !== 0 ||
+      !reportLabel(text).startsWith(timing + " ") ||
+      labels(text.slice(observedEnd)).length
+    )
+      return false;
   }
   return !parts.some(({ segment, index }) => {
     if (index === relation?.index) return false;
@@ -350,7 +359,7 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
     qualified,
     explicit,
     identifier: explicit && (single?.alias ?? explicit),
-    statusCompatible: (observedEnd?: number) => statusObservation(text, parsed, observedEnd),
+    statusCompatible: (evidence?: Observation) => statusObservation(text, parsed, evidence),
     displayRequired: !mentions.length && parts.some((p) => p.segment === "the" || p.segment === "report"),
     comparable({ operation, roles, ...facts }: Claims) {
       const optionalRole =

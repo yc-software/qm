@@ -1,7 +1,7 @@
 import { indexChoices } from "./merge-choices.ts";
 import { reportPresentation, type Exchange, type Receipt } from "./merge-presentation.ts";
 import { steerKey } from "./merge-evidence.ts";
-import { isSessionTurn } from "../core/turn-origin.ts";
+import { matchesUpdate, type ChatSignals, type currentInstruction } from "./merge-instruction.ts";
 import { samePerson } from "../directory/person.ts";
 import { hashId } from "../util/crypto.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
@@ -10,7 +10,6 @@ import type { Tenant } from "../tenants/context.ts";
 import { swallow } from "../util/errors.ts";
 import { delegationBatch, liveBrokerRun, originalChatReply } from "./broker-chat-run.ts";
 import { chatBefore, interruptedReply } from "./merge-chat.ts";
-import type { ChatSignals, currentInstruction } from "./merge-instruction.ts";
 import { pullRef, reviewedHead, sameRange, type ReviewedTarget } from "./merge-gate.ts";
 import { mergeIntent } from "./merge-intent.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
@@ -72,25 +71,12 @@ export async function readExchange(
   if (chat.why !== undefined) return { ok: false, why: chat.why } as const;
   if (chat.late) return { ok: false, why: interruptedReply } as const;
   if (chat.steers.size) {
-    const ids = new Set(Array.from(chat.steers.values(), (item) => item.turnId));
-    const receipts = await deps.signals.chatSignals(tenant, [...ids], [], {}, signal);
+    const receipts = await deps.signals.steerReceipts(tenant, [...chat.steers.values()], signal);
     const matched = new Set<string>();
     for (const input of receipts) {
-      if (input.kind !== "steer" || !input.ts) continue;
-      const key = steerKey(input.runId, input.ts);
+      const key = steerKey(input.runId, input.ts ?? "");
       const item = chat.steers.get(key);
-      if (!item) continue;
-      if (
-        matched.has(key) ||
-        !input.consumed ||
-        input.attachments ||
-        input.threadRef !== replied.sessionId ||
-        input.conversationKind !== replied.request.conversation.kind ||
-        !samePerson(input.actorId, item.author) ||
-        input.text !== item.text ||
-        !(input.createdAt <= item.createdAt) ||
-        (input.origin?.kind === "automation" ? input.origin.mixedAmbientBatch : !isSessionTurn(input))
-      )
+      if (!item || matched.has(key) || !matchesUpdate(input, item, replied))
         return { ok: false, why: "the earlier steer does not match its receipt" } as const;
       matched.add(key);
     }
@@ -103,7 +89,8 @@ export async function readExchange(
   return {
     ok: true,
     interrupted: chat.interrupted,
-    continuous: (replies: number) => chat.continuous && !chat.overflow && (replies === 1 || !chat.interrupted),
+    continuous: (replies: number) =>
+      !evidence.crossedSender && chat.continuous && !chat.overflow && (replies === 1 || !chat.interrupted),
     binding,
     linkReview: evidence.linkReview,
     evidence,
@@ -267,8 +254,13 @@ async function visibleEvidence(
     ranges,
   );
   const currentStatus = existing?.status?.key === contextKey(replied.id, linked) ? existing.status : undefined;
-  const requireExplicit =
+  const relevant = Math.min(latest, proposalAt < 0 ? latest : proposalAt);
+  const delivered = chat.posts.find((post) => post.opening === relevant)?.deliveredSeq ?? 0;
+  const crossedSender =
     chat.crossedSender ||
+    [...chat.steers.values()].some((s) => s.seq > delivered && !samePerson(s.author, party.actorId));
+  const requireExplicit =
+    crossedSender ||
     chat.overflow ||
     (!!prior && chat.interrupted && !freshStatus(prior.at(-1)?.seq, replied.id, currentStatus));
   const pending = proposals[0];
@@ -316,10 +308,10 @@ async function visibleEvidence(
   return {
     groups: chat.groups,
     linkReview: link?.record,
-    crossedSender: chat.crossedSender,
+    crossedSender,
     independentTarget(interrupted: boolean) {
       if (!requireExplicit && !interrupted) return;
-      const complete = !interrupted && !chat.crossedSender && !chat.truncated;
+      const complete = !interrupted && !crossedSender && !chat.truncated;
       return choices.identifier === explicit || complete ? explicit : false;
     },
     proposals,

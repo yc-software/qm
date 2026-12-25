@@ -130,7 +130,27 @@ function timeline(entries: Reply[], from: number) {
   return JSON.stringify(distinct.map(({ text, confirmed }) => ({ text, confirmed })));
 }
 
-export type ChatSignals = Pick<RunSignalStore, "chatSignals">;
+export type ChatSignals = Pick<RunSignalStore, "chatSignals" | "steerReceipts">;
+
+export function matchesUpdate(input: ChatInput, item: Pick<Item, "author" | "text" | "createdAt">, replied: Run) {
+  if (
+    input.attachments ||
+    !samePerson(input.actorId, item.author) ||
+    input.text !== item.text ||
+    !(input.createdAt <= item.createdAt && item.createdAt <= Date.now())
+  )
+    return false;
+  if (input.threadRef !== replied.sessionId || input.conversationKind !== replied.request.conversation.kind)
+    return false;
+  if (input.kind === "done") return samePerson(input.actorId, replied.request.actor.id);
+  if (input.kind !== "steer" || !input.consumed || input.queuedRunId) return false;
+  if (input.origin?.kind === "automation") return !input.origin.mixedAmbientBatch;
+  return (
+    isSessionTurn(input) ||
+    !!input.botActor ||
+    (input.isApproval && samePerson(input.actorId, replied.request.actor.id))
+  );
+}
 
 export async function followUps(
   tenant: Tenant,
@@ -267,16 +287,8 @@ export async function followUps(
       item.message.createdAt <= Date.now();
     if (!personal) {
       if (saved) {
-        if (
-          !samePerson(item.author, input.actorId) ||
-          (!samePerson(item.author, actor.id) &&
-            !isSessionTurn(input) &&
-            !input.botActor &&
-            origin?.kind !== "automation")
-        )
-          return { why: "the recorded steer does not match its sender" };
-        if (input.attachments) return { why: "the steering receipt has attachments" };
-        if (!timely) return { why: "the steering timestamp is inconsistent" };
+        if (!timely || !matchesUpdate(input, item.message, replied))
+          return { why: "the recorded update does not match its receipt or sender" };
         nonPersonal.push(item.message);
       }
       continue;

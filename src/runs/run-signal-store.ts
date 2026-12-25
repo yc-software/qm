@@ -73,6 +73,11 @@ export interface RunSignalStore {
   acknowledge(runId: string, id: string, replayOutcome?: SignalReplayOutcome): Promise<void>;
   outcome(runId: string, ref: SignalLookupRef): Promise<SignalOutcome | undefined>;
   steerAuthors(runId: string): Promise<string[]>;
+  steerReceipts(
+    tenant: Tenant,
+    pairs: readonly { turnId: string; ts: string }[],
+    signal?: AbortSignal,
+  ): Promise<ChatInput[]>;
   chatSignals(
     tenant: Tenant,
     runIds: string[],

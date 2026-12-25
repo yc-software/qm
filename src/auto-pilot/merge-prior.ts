@@ -17,6 +17,7 @@ export const earlierClaim = z.union([
     intent: z.literal("status"),
     action: z.string().nonempty(),
     observation: z.string().nonempty().optional(),
+    timing: z.string().nonempty().optional(),
   }),
   claims.extend({ intent: z.literal("merge"), requests: pullIdentity.array().nonempty() }).strict(),
 ]);
@@ -40,6 +41,8 @@ export function earlierReadings(entries: unknown, originals: readonly { text: st
       const full = reportLabel(data.action);
       if (!full || !text.includes(data.action) || reportLabel(text) !== full)
         throw new InvalidDecision(`incomplete status evidence for instruction ${i + 1}`);
+      if (data.timing && (!data.observation || !data.action.includes(data.timing) || !reportLabel(data.timing)))
+        throw new InvalidDecision(`unverified time for instruction ${i + 1}`);
       if (!data.observation) return "status" as const;
       const predicate = reportLabel(data.observation);
       const start = text.indexOf(data.observation);
@@ -50,7 +53,7 @@ export function earlierReadings(entries: unknown, originals: readonly { text: st
         start !== text.lastIndexOf(data.observation)
       )
         throw new InvalidDecision(`invalid observation for instruction ${i + 1}`);
-      return { observed: start + data.observation.length };
+      return { observed: start + data.observation.length, ...(data.timing && { timing: reportLabel(data.timing) }) };
     }
     const targets = new Set(data.requests.map((id) => id.toLowerCase()));
     if (targets.size !== data.requests.length)
@@ -81,7 +84,7 @@ export function priorRestrictions(
     const entry = entries[i]!;
     if (entry === "hold") return `the readers identified a hold in earlier instruction ${instruction}`;
     if (entry === "status" || "observed" in entry) {
-      if (!choice.statusCompatible(entry === "status" ? undefined : entry.observed))
+      if (!choice.statusCompatible(entry === "status" ? undefined : entry))
         return `the status classification conflicts with a restriction in earlier instruction ${instruction}`;
       continue;
     }
