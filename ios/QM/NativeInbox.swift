@@ -34,6 +34,9 @@ struct NativeInboxItem: Decodable, Identifiable {
       let subject: String?
     }
     let gmail: Gmail?
+    struct Slack: Decodable { let channelLabel: String? }
+    let slack: Slack?
+    let receivedAt: Double?
     struct Context: Decodable {
       let author: String
       let at: Double?
@@ -80,6 +83,19 @@ struct NativeInboxItem: Decodable, Identifiable {
   var priority: String { triage?.priority ?? "normal" }
   var canReopen: Bool { state == "dismissed" }
   var leadsGroup: Bool { !handled && triage?.groupId == id }
+  var receivedAt: Double { sourceAt ?? sourcePayload.receivedAt ?? updatedAt }
+  var badge: String? {
+    if handled {
+      return state == "actioned" && canReply
+        ? "Sent" : actionKind == "replied" && state == "dismissed" ? "Replied" : "Dismissed"
+    }
+    return ["urgent", "high"].contains(priority) ? priority.capitalized : nil
+  }
+  func heading(loopName: String?) -> (String, String) {
+    let from = sourcePayload.from ?? ""
+    if kind == "gmail" { return (from.isEmpty ? title : from, title) }
+    return (sourcePayload.slack?.channelLabel ?? title, from.isEmpty ? loopName ?? "" : from)
+  }
 }
 struct NativeInboxLoop: Decodable, Identifiable {
   struct Sync: Decodable {
@@ -129,8 +145,17 @@ final class InboxModel {
   private var completedQuery = ""
   private var requested = (view: "open", loop: "all")
   static let filters = [
-    (id: "all", label: "All emails"), (id: "human", label: "Light filtering"),
-    (id: "triaged", label: "Heavy filtering"),
+    (
+      id: "all", label: "Everything",
+      description: "Every synced conversation, including newsletters, notifications and bot chatter"
+    ),
+    (
+      id: "human", label: "People",
+      description: "Conversations with people, including ones that probably need no reply"
+    ),
+    (
+      id: "triaged", label: "Needs a reply", description: "Only conversations waiting on your reply"
+    ),
   ]
   init(client: APIClient) { self.client = client }
   func completed(view: String, loop: String) -> Bool { completedQuery == "\(view)|\(loop)" }
@@ -267,14 +292,24 @@ struct NativeInboxView: View {
     self.user = user
     _model = State(initialValue: InboxModel(client: client))
   }
+  private var statusPicker: some View {
+    Picker("Status", selection: $view) {
+      Text("Open").tag("open")
+      Text("Handled").tag("handled")
+      Text("Sent").tag("sent")
+    }.pickerStyle(.segmented)
+  }
   var body: some View {
+    if view == "sent" {
+      NativeSentMailView(client: model.client, user: user) { statusPicker }
+        .navigationTitle("Inbox")
+    } else {
+      inbox
+    }
+  }
+  private var inbox: some View {
     QMList {
-      Picker("Status", selection: $view) {
-        Text("Open").tag("open")
-        Text("Handled").tag("handled")
-        Text("Sent actions").tag("sent")
-      }.pickerStyle(.segmented)
-      NavigationLink("Sent mail") { NativeSentMailView(client: model.client, user: user) }
+      statusPicker
       Picker("Source", selection: $loop) {
         Text(model.loaded ? "All (\(model.openCount("all")))" : "All").tag("all")
         ForEach(model.selected) { Text("\($0.name) (\(model.openCount($0.id)))").tag($0.id) }
@@ -288,6 +323,9 @@ struct NativeInboxView: View {
         ) {
           ForEach(InboxModel.filters, id: \.id) { Text($0.label).tag($0.id) }
         }
+        if let filter = InboxModel.filters.first(where: { $0.id == model.filter }) {
+          Text(filter.description).font(.caption).foregroundStyle(.secondary)
+        }
       }
       if let notice = model.notice { Text(notice).foregroundStyle(QMTheme.warning) }
       if let error = model.error { Text(error).foregroundStyle(.red) }
@@ -299,16 +337,26 @@ struct NativeInboxView: View {
           opened = item
           opening = true
         } label: {
+          let heading = item.heading(loopName: model.selected.first { $0.id == item.loopId }?.name)
+          let size = model.groupSize(item)
           VStack(alignment: .leading, spacing: 7) {
-            Text(item.title).font(.headline).lineLimit(2)
-            if let from = item.sourcePayload.from { Text(from).font(.subheadline) }
+            HStack(alignment: .firstTextBaseline) {
+              Text("\(size > 1 ? "\(size) similar · " : "")\(heading.0)").font(.headline).lineLimit(
+                2)
+              Spacer()
+              if let badge = item.badge { Text(badge).font(.caption.bold()) }
+              Text(
+                Date(timeIntervalSince1970: item.receivedAt / 1000).formatted(
+                  .relative(presentation: .named))
+              ).font(.caption).foregroundStyle(.secondary)
+            }
+            if !heading.1.isEmpty { Text(heading.1).font(.subheadline).lineLimit(1) }
             Text(
               item.sourcePayload.snippet.map(item.sourcePayload.readable) ?? item.parkedReason
                 ?? item.summary ?? ""
             ).font(
               .subheadline
             ).foregroundStyle(.secondary).lineLimit(3)
-            Text(caption(item)).font(.caption)
           }
         }
       }
@@ -328,15 +376,10 @@ struct NativeInboxView: View {
         ContentUnavailableView(
           view == "handled"
             ? "No handled items"
-            : view == "sent"
-              ? "No sent actions" : loop == "all" ? "You're caught up" : "No open items",
-          systemImage: "tray",
-          description: Text(
-            view == "open" && model.filter == "triaged" && model.filtersEmail(loop)
-              ? "Choose Light filtering or All emails to see more."
-              : loop == "all"
-                ? "Items from your selected loops will appear here."
-                : "No items in this source match the selected status."))
+            : model.filter == "triaged" && model.filtersEmail(loop)
+              ? "Nothing is waiting on you. Choose People or Everything to see more conversations."
+              : "Nothing here needs your attention.",
+          systemImage: "tray")
       }
     }
     .navigationTitle("Inbox").scrollContentBackground(.hidden).background(QMTheme.paper)
@@ -375,17 +418,6 @@ struct NativeInboxView: View {
     await model.load(view: view, loop: loop)
   }
 
-  private func caption(_ item: NativeInboxItem) -> String {
-    var parts = [item.kind.capitalized, item.state]
-    if !item.handled && item.priority != "normal" { parts.append(item.priority.capitalized) }
-    let size = model.groupSize(item)
-    if size > 1 {
-      parts.append("Group of \(size)")
-    } else if !item.handled && item.triage?.groupId != nil {
-      parts.append("Grouped")
-    }
-    return parts.joined(separator: " · ")
-  }
 }
 
 struct NativeInboxSources: View {

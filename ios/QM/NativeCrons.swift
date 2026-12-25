@@ -6,16 +6,15 @@ struct NativeCron: Decodable, Identifiable {
     let firstFireAt: Double?
     let cron: String?
     let timezone: String?
-    var label: String {
-      if let cron { return "\(cron) · \(timezone ?? "UTC")" }
-      if let everyMs { return "Every \(String(format: "%.0f", everyMs / 60000)) minutes" }
-      if let firstFireAt { return Date(timeIntervalSince1970: firstFireAt / 1000).formatted() }
-      return "Unscheduled"
-    }
   }
   struct Destination: Decodable {
     let type: String
     let target: String
+    let audienceScopeId: String?
+  }
+  struct FireNote: Decodable {
+    let text: String
+    let by: String?
   }
   let id: String
   let ownerScopeId: String
@@ -33,25 +32,43 @@ struct NativeCron: Decodable, Identifiable {
   let createdAt: Double?
   let scopeName: String?
   let permission: String?
-  var label: String { title ?? action ?? message ?? "Scheduled task" }
+  let lastFireNote: FireNote?
+  let sharedFrom: String?
+  let forkedAt: Double?
+  var label: String {
+    [title, action, message].lazy.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .first { !$0.isEmpty } ?? "Scheduled task"
+  }
   var task: String { message ?? action ?? "" }
-  var canEditTask: Bool { message == nil && loopId == nil && action != nil }
+  var canEditTask: Bool { message == nil }
+  var awaitsAcceptance: Bool { sharedFrom != nil && forkedAt == nil && !enabled }
 
-  func editPatch(title: String, task: String, schedule: Schedule) -> [String: Any] {
+  func matches(_ query: String) -> Bool {
+    query.isEmpty
+      || "\(label) \(task) \(scopeName ?? "")".localizedCaseInsensitiveContains(query)
+  }
+
+  func destinationLabel(mine: Bool) -> String {
+    guard let destination else { return mine ? "This chat" : "Its owner’s chat" }
+    switch destination.type {
+    case "web": return mine ? "Your chat" : "A chat"
+    case "principal": return "A direct message"
+    case "slack": return destination.target.hasPrefix("D") ? "A Slack DM" : "A Slack channel"
+    case "group": return "A group DM"
+    default: return "Somewhere else"
+    }
+  }
+
+  func editPatch(title: String, task: String, calendar: (cron: String, timezone: String)?)
+    -> [String: Any]
+  {
     var patch: [String: Any] = [:]
     if title != (self.title ?? "") { patch["title"] = title }
     if canEditTask && task != self.task { patch["task"] = task }
-    if schedule != self.schedule {
-      var value: [String: Any] = [:]
-      if let cron = schedule.cron {
-        value["cron"] = cron
-        value["timezone"] = schedule.timezone
-      } else if let everyMs = schedule.everyMs {
-        value["everyMs"] = everyMs
-      } else if let firstFireAt = schedule.firstFireAt {
-        value["firstFireAt"] = firstFireAt
-      }
-      patch["schedule"] = value
+    if let calendar,
+      calendar.cron != schedule.cron || calendar.timezone != schedule.calendarTimezone
+    {
+      patch["schedule"] = ["cron": calendar.cron, "timezone": calendar.timezone]
     }
     return patch
   }
@@ -69,6 +86,14 @@ struct NativeCronRun: Decodable, Identifiable {
   let reply: String?
   let sessionId: String?
   var id: String { fireKey }
+  var tone: Color {
+    switch status {
+    case "failed", "refused": .red
+    case "running": .orange
+    case "completed", nil: .green
+    default: .secondary
+    }
+  }
 }
 struct NativeCronRuns: Decodable { let runs: [NativeCronRun] }
 struct MutationReceipt: Decodable {}
@@ -125,62 +150,85 @@ struct NativeCronsView: View {
   @State private var tab = "Yours"
   @State private var query = ""
   @State private var creating = false
-  init(client: APIClient, user: String) {
+  @State private var showDisabled = false
+  let scope: String?
+  init(client: APIClient, user: String, scope: String? = nil) {
     self.user = user
+    self.scope = scope
     _model = State(initialValue: CronsModel(client: client))
   }
-  private var crons: [NativeCron] {
-    (tab == "Yours" ? model.owned : tab == "Shared" ? model.shared : model.owned + model.shared)
-      .filter {
-        ($0.archived == true) == (tab == "Archived")
-          && (query.isEmpty || $0.label.localizedCaseInsensitiveContains(query))
-      }
+  private func sorted(_ crons: [NativeCron]) -> [NativeCron] {
+    crons.filter { (scope == nil || $0.ownerScopeId == scope) && $0.matches(query) }
       .sorted { ($0.createdAt ?? 0) > ($1.createdAt ?? 0) }
+  }
+  private var yours: [NativeCron] { sorted(model.owned.filter { $0.archived != true }) }
+  private var shared: [NativeCron] { sorted(model.shared.filter { $0.archived != true }) }
+  private var archived: [NativeCron] {
+    sorted((model.owned + model.shared).filter { $0.archived == true })
+  }
+  private var tabs: [(name: String, count: Int)] {
+    [
+      ("Yours", yours.filter(\.enabled).count), ("Shared", shared.count),
+      ("Archived", archived.count),
+    ]
+  }
+  private var crons: [NativeCron] {
+    switch tab {
+    case "Shared": shared
+    case "Archived": archived
+    default: yours.filter(\.enabled)
+    }
+  }
+  private var disabled: [NativeCron] { tab == "Yours" ? yours.filter { !$0.enabled } : [] }
+  private func row(_ cron: NativeCron) -> some View {
+    NavigationLink {
+      NativeCronDetail(model: model, original: cron, user: user)
+    } label: {
+      VStack(alignment: .leading, spacing: 6) {
+        Text(cron.label).font(.headline).lineLimit(2)
+        HStack(spacing: 6) {
+          if ScopeKind(scopeId: cron.ownerScopeId) != .personal, let scope = cron.scopeName {
+            Text(scope).lineLimit(1)
+            Text("·")
+          }
+          Text(cron.runSummary())
+        }.font(.caption).foregroundStyle(.secondary)
+      }.padding(.vertical, 6)
+    }
   }
   var body: some View {
     QMList {
-      Picker("Show", selection: $tab) {
-        ForEach(["Yours", "Shared", "Archived"], id: \.self) { Text($0) }
-      }.pickerStyle(.segmented)
+      NativeCountedTabs(counts: tabs, selection: $tab)
       if let error = model.error {
         Text(error).foregroundStyle(.red)
         Button("Retry loading") { Task { await model.load() } }.disabled(model.loading)
       }
-      ForEach(crons) { cron in
-        NavigationLink {
-          NativeCronDetail(model: model, original: cron, user: user)
-        } label: {
-          VStack(alignment: .leading, spacing: 6) {
-            Text(cron.label).font(.headline).lineLimit(2)
-            Text(cron.schedule.label).font(.caption).foregroundStyle(.secondary)
-            Label(
-              cron.enabled ? "Active" : "Paused",
-              systemImage: cron.enabled ? "clock" : "pause.circle"
-            ).font(.caption)
-          }.padding(.vertical, 6)
+      ForEach(crons) { row($0) }
+      if model.loaded && model.error == nil && crons.isEmpty && query.isEmpty {
+        ContentUnavailableView(
+          tab == "Shared"
+            ? "No crons shared with you"
+            : tab == "Archived"
+              ? "Nothing archived"
+              : disabled.isEmpty ? "None of your own crons yet" : "No active crons",
+          systemImage: "clock")
+      }
+      if !disabled.isEmpty {
+        Section {
+          if showDisabled { ForEach(disabled) { row($0) } }
+        } header: {
+          NativeHiddenToggle(noun: "disabled", count: disabled.count, isOn: $showDisabled)
         }
       }
       if model.loading && !model.loaded && model.error == nil {
-        NativeCollectionLoading(label: "Loading scheduled tasks", symbol: "clock")
-      } else if crons.isEmpty && model.loaded && model.error == nil {
-        if !query.isEmpty {
-          ContentUnavailableView.search(text: query)
-        } else {
-          ContentUnavailableView(
-            tab == "Shared"
-              ? "No shared tasks"
-              : tab == "Archived" ? "No archived tasks" : "No scheduled tasks",
-            systemImage: "clock",
-            description: Text(
-              tab == "Shared"
-                ? "Tasks shared with you will appear here."
-                : tab == "Archived"
-                  ? "Archived tasks will appear here."
-                  : "Ask QM to schedule a task and it will appear here."))
-        }
+        NativeCollectionLoading(label: "Loading crons", symbol: "clock")
+      } else if crons.isEmpty && disabled.isEmpty && model.loaded && model.error == nil
+        && !query.isEmpty
+      {
+        ContentUnavailableView.search(text: query)
       }
     }
-    .navigationTitle("Crons").searchable(text: $query)
+    .navigationTitle("Crons").searchable(text: $query, prompt: "Search crons")
     .scrollContentBackground(.hidden).background(QMTheme.paper)
     .toolbar { Button("New cron", systemImage: "plus") { creating = true } }
     .task { await model.load() }.refreshable { await model.load() }
@@ -208,55 +256,86 @@ struct NativeCronDetail: View {
   @State private var runsLoaded = false
   @State private var editing = false
   @State private var deleting = false
-  @State private var running = false
+  @State private var agentChat: ChatModel?
   private var cron: NativeCron {
     (model.owned + model.shared).first { $0.id == original.id } ?? original
   }
-  private var canManage: Bool {
-    cron.permission == "manage"
-      || (cron.permission == nil && model.owned.contains { $0.id == cron.id })
+  private var mine: Bool { model.owned.contains { $0.id == cron.id } }
+  private var canManage: Bool { cron.permission.map { $0 == "manage" } ?? mine }
+  private var canRetire: Bool { cron.permission == "retire" }
+  private var scheduleDetail: String {
+    [
+      cron.schedule.cron != nil ? cron.schedule.timezoneLabel : nil,
+      cron.nextFire.map {
+        "next \(NativeCron.Schedule.dateTime($0, timezone: cron.schedule.displayTimezone))"
+      },
+    ].compactMap { $0 }.joined(separator: " · ")
   }
   var body: some View {
     QMList {
       if let error = model.error { Text(error).foregroundStyle(.red) }
+      if cron.awaitsAcceptance && canManage {
+        Section {
+          Text("This cron was shared with you. It runs as you once you turn it on.")
+          HStack {
+            Button("Decline", role: .destructive) { deleting = true }
+            Spacer()
+            Button("Turn on") { Task { _ = await model.mutate(cron, action: "enable") } }
+              .buttonStyle(.borderedProminent)
+          }.buttonStyle(.borderless)
+        }.disabled(model.busy)
+      }
       Section("Task") { Text(cron.task).textSelection(.enabled) }
       Section("Schedule") {
-        LabeledContent("Timing", value: cron.schedule.label)
-        LabeledContent(
-          "Status", value: cron.archived == true ? "Archived" : cron.enabled ? "Active" : "Paused")
-        if cron.enabled, cron.archived != true, let next = cron.nextFireAt {
-          LabeledContent("Next run", value: Date(timeIntervalSince1970: next / 1000).formatted())
+        VStack(alignment: .leading, spacing: 4) {
+          Text(cron.schedule.label())
+          if !scheduleDetail.isEmpty {
+            Text(scheduleDetail).font(.caption).foregroundStyle(.secondary)
+          }
         }
+        LabeledContent(
+          "Status", value: cron.archived == true ? "Archived" : cron.enabled ? "On" : "Paused")
         if let last = cron.lastFiredAt {
           LabeledContent("Last run", value: Date(timeIntervalSince1970: last / 1000).formatted())
         }
-        if let destination = cron.destination {
-          LabeledContent("Deliver to", value: destination.target)
-        }
-        if let scope = cron.scopeName { LabeledContent("Workspace", value: scope) }
+        if let scope = cron.scopeName { LabeledContent("Context", value: scope) }
+      }
+      Section("Delivers to") {
+        LabeledContent(mine ? "You" : "Its owner", value: cron.destinationLabel(mine: mine))
       }
       if canManage {
         Section {
-          Button("Edit task and schedule", systemImage: "pencil") { editing = true }
+          Button("Edit", systemImage: "pencil") { editing = true }
+          Button("Change with QM…", systemImage: "sparkles") { changeWithQM() }
           if cron.archived != true {
-            if cron.enabled { Button("Run now", systemImage: "play") { running = true } }
+            if cron.enabled {
+              Button("Run now", systemImage: "play") {
+                Task { if await model.mutate(cron, action: "run") { await loadRuns() } }
+              }
+            }
             Button(
-              cron.enabled ? "Pause" : "Enable", systemImage: cron.enabled ? "pause" : "play.circle"
+              cron.enabled ? "Pause" : "Turn on",
+              systemImage: cron.enabled ? "pause" : "play.circle"
             ) {
               Task { _ = await model.mutate(cron, action: cron.enabled ? "disable" : "enable") }
             }
           }
           Button(
-            cron.archived == true ? "Restore from archive" : "Archive",
+            cron.archived == true ? "Unarchive" : "Archive",
             systemImage: cron.archived == true ? "arrow.uturn.backward" : "archivebox"
           ) {
             Task { _ = await model.mutate(cron, patch: ["archived": cron.archived != true]) }
           }
           Button("Delete cron", role: .destructive) { deleting = true }
         }.disabled(model.busy)
-      }
-      if canManage {
         Section("Recent runs") {
+          if let note = cron.lastFireNote {
+            VStack(alignment: .leading, spacing: 4) {
+              Text(note.by.map { "Note from \($0)" } ?? "Note for the next run")
+                .font(.caption).foregroundStyle(.secondary)
+              Text(note.text).textSelection(.enabled)
+            }
+          }
           if let historyError { Text(historyError).foregroundStyle(.red) }
           if loadingRuns && !runsLoaded && historyError == nil {
             NativeCollectionLoading(label: "Loading runs", rows: 3)
@@ -265,13 +344,20 @@ struct NativeCronDetail: View {
           }
           ForEach(runs.sorted { $0.firedAt > $1.firedAt }) { run in
             VStack(alignment: .leading, spacing: 8) {
-              Text(
-                Date(timeIntervalSince1970: run.firedAt / 1000)
-                  .formatted(date: .abbreviated, time: .shortened))
-              Text(run.status ?? "Completed").font(.caption).foregroundStyle(.secondary)
-              if let detail = run.note ?? run.reply { Text(detail).textSelection(.enabled) }
+              Label {
+                Text(
+                  Date(timeIntervalSince1970: run.firedAt / 1000)
+                    .formatted(date: .abbreviated, time: .shortened))
+              } icon: {
+                Image(systemName: "circle.fill").font(.system(size: 8)).foregroundStyle(run.tone)
+              }.accessibilityHint(run.status ?? "completed")
+              if let note = run.note {
+                Text(note).foregroundStyle(.red).textSelection(.enabled)
+              } else if let reply = run.reply {
+                Text(reply).lineLimit(6).textSelection(.enabled)
+              }
               if let id = run.sessionId {
-                NavigationLink("Open conversation") {
+                NavigationLink("Worklog") {
                   NativeConversationDestination(client: model.client, user: user, sessionID: id)
                 }
               }
@@ -279,8 +365,17 @@ struct NativeCronDetail: View {
           }
           Button("Refresh runs") { Task { await loadRuns() } }.disabled(loadingRuns)
         }
+      } else if canRetire {
+        Section {
+          if cron.enabled && cron.archived != true {
+            Button("Pause", systemImage: "pause") {
+              Task { _ = await model.mutate(cron, action: "disable") }
+            }
+          }
+          Button("Delete cron", role: .destructive) { deleting = true }
+        }.disabled(model.busy)
       } else {
-        Text("You can view this task, but not change it.").foregroundStyle(.secondary)
+        Text("You can view this cron, but not change it.").foregroundStyle(.secondary)
       }
     }
     .navigationTitle(cron.label).navigationBarTitleDisplayMode(.inline)
@@ -296,10 +391,10 @@ struct NativeCronDetail: View {
       await loadRuns()
     }
     .sheet(isPresented: $editing) { NativeCronEditor(model: model, cron: cron) }
-    .confirmationDialog("Run this task now?", isPresented: $running) {
-      Button("Run now") { Task { if await model.mutate(cron, action: "run") { await loadRuns() } } }
-    } message: {
-      Text("QM will execute the task and deliver its result to the configured destination.")
+    .navigationDestination(
+      isPresented: Binding(get: { agentChat != nil }, set: { if !$0 { agentChat = nil } })
+    ) {
+      if let agentChat { ChatView(model: agentChat) }
     }
     .confirmationDialog("Permanently delete this cron?", isPresented: $deleting) {
       Button("Delete cron", role: .destructive) {
@@ -309,13 +404,20 @@ struct NativeCronDetail: View {
       Text("This cannot be undone. Archive it to keep its history instead.")
     }
   }
+  private func changeWithQM() {
+    let chat = ChatModel.prefilled(
+      "Help me edit cron \(cron.id) (\"\(cron.label)\"). Its current schedule is \(cron.schedule.label()). Ask what I want changed, then update its task, schedule, timezone, destination, or run mode as requested.",
+      client: model.client, user: user)
+    agentChat = chat
+    Task { _ = await chat.send() }
+  }
   private func loadRuns() async {
     guard canManage else { return }
     loadingRuns = true
     defer { loadingRuns = false }
     do {
       let result: NativeCronRuns = try await model.client.fetch(
-        "api/crons/\(cron.id.apiComponent)/runs")
+        "api/crons/\(cron.id.apiComponent)/runs", query: [.init(name: "limit", value: "20")])
       try Task.checkCancellation()
       runs = result.runs
       runsLoaded = true
@@ -325,32 +427,65 @@ struct NativeCronDetail: View {
 }
 
 struct NativeCronEditor: View {
+  enum Kind: String, CaseIterable, Identifiable {
+    case hourly = "Hourly"
+    case daily = "Daily"
+    case weekdays = "Weekdays"
+    case weekly = "Weekly"
+    case custom = "Custom"
+    var id: String { rawValue }
+  }
   @Bindable var model: CronsModel
   let cron: NativeCron
   @Environment(\.dismiss) private var dismiss
   @State private var title: String
   @State private var task: String
-  @State private var timing: String
+  @State private var kind: Kind
+  @State private var time: Date
+  @State private var minute: Int
+  @State private var day: Int
   @State private var expression: String
-  @State private var minutes: String
   @State private var timezone: String
-  @State private var firstFire: Date
   @State private var error: String?
   init(model: CronsModel, cron: NativeCron) {
     self.model = model
     self.cron = cron
     _title = State(initialValue: cron.title ?? "")
     _task = State(initialValue: cron.task)
-    _timing = State(
-      initialValue: cron.schedule.cron != nil
-        ? "Calendar" : cron.schedule.everyMs != nil ? "Interval" : "Once")
-    _expression = State(initialValue: cron.schedule.cron ?? "0 9 * * 1-5")
-    _minutes = State(initialValue: String((cron.schedule.everyMs ?? 3_600_000) / 60000))
-    _timezone = State(initialValue: cron.schedule.timezone ?? "UTC")
-    _firstFire = State(
-      initialValue: Date(
-        timeIntervalSince1970: (cron.schedule.firstFireAt ?? Date().timeIntervalSince1970 * 1000)
-          / 1000))
+    _expression = State(initialValue: cron.schedule.cron ?? "")
+    _timezone = State(initialValue: cron.schedule.calendarTimezone)
+    var kind = Kind.custom
+    var hour = 9
+    var minute = 0
+    var day = 1
+    switch cron.schedule.cron.flatMap(CronPreset.init(expression:)) {
+    case .hourly(let m)?: (kind, minute) = (Kind.hourly, m)
+    case .daily(let h, let m)?: (kind, hour, minute) = (Kind.daily, h, m)
+    case .weekdays(let h, let m)?: (kind, hour, minute) = (Kind.weekdays, h, m)
+    case .weekly(let d, let h, let m)?: (kind, day, hour, minute) = (Kind.weekly, d, h, m)
+    case nil: break
+    }
+    _kind = State(initialValue: kind)
+    _minute = State(initialValue: minute)
+    _day = State(initialValue: day)
+    _time = State(initialValue: CronPreset.time(hour: hour, minute: minute))
+  }
+  private var preset: CronPreset? {
+    let (hour, minute) = CronPreset.clock(of: time)
+    switch kind {
+    case .hourly: return .hourly(minute: self.minute)
+    case .daily: return .daily(hour: hour, minute: minute)
+    case .weekdays: return .weekdays(hour: hour, minute: minute)
+    case .weekly: return .weekly(day: day, hour: hour, minute: minute)
+    case .custom: return nil
+    }
+  }
+  private var calendarExpression: String {
+    preset?.expression ?? expression.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+  }
+  private static let knownTimezones = TimeZone.knownTimeZoneIdentifiers.sorted()
+  private var timezones: [String] {
+    Self.knownTimezones.contains(timezone) ? Self.knownTimezones : [timezone] + Self.knownTimezones
   }
   var body: some View {
     NavigationStack {
@@ -361,27 +496,10 @@ struct NativeCronEditor: View {
             TextEditor(text: $task).frame(minHeight: 140)
           } else {
             Text(cron.task)
-            Text("Use QM to change this task’s behavior.").font(.caption)
+            Text("Use QM to change this cron’s behavior.").font(.caption)
           }
         }
-        Section("Schedule") {
-          Picker("Timing", selection: $timing) {
-            ForEach(["Calendar", "Interval", "Once"], id: \.self) { Text($0) }
-          }
-          if timing == "Calendar" {
-            TextField("Cron expression", text: $expression).textInputAutocapitalization(.never)
-              .autocorrectionDisabled()
-            Text(
-              "Minute, hour, day of month, month, day of week. Example: 0 9 * * 1-5 runs at 9am on weekdays."
-            ).font(.caption)
-            TextField("Timezone", text: $timezone).textInputAutocapitalization(.never)
-              .autocorrectionDisabled()
-          } else if timing == "Interval" {
-            TextField("Minutes between runs", text: $minutes).keyboardType(.decimalPad)
-          } else {
-            DatePicker("Run at", selection: $firstFire)
-          }
-        }
+        if cron.schedule.cron != nil { scheduleSection }
         if let error = error ?? model.error { Text(error).foregroundStyle(.red) }
       }
       .disabled(model.busy).navigationTitle("Edit cron")
@@ -401,34 +519,51 @@ struct NativeCronEditor: View {
       }.interactiveDismissDisabled(model.busy)
     }
   }
-  private func save() async {
-    let schedule: NativeCron.Schedule
-    if timing == "Calendar" {
-      guard expression.split(whereSeparator: \.isWhitespace).count == 5,
-        TimeZone(identifier: timezone) != nil
-      else {
-        error = "Enter a five-field cron expression and a valid timezone."
-        return
+  private var scheduleSection: some View {
+    Section {
+      Picker("How often", selection: $kind) {
+        ForEach(Kind.allCases) { Text($0.rawValue).tag($0) }
       }
-      schedule = .init(everyMs: nil, firstFireAt: nil, cron: expression, timezone: timezone)
-    } else if timing == "Interval" {
-      guard let value = Double(minutes), value.isFinite, value > 0 else {
-        error = "Enter a positive interval in minutes."
-        return
+      switch kind {
+      case .hourly:
+        Picker("Minute past the hour", selection: $minute) {
+          ForEach(0..<60, id: \.self) { Text(String(format: ":%02d", $0)).tag($0) }
+        }
+      case .custom:
+        TextField("Cron expression", text: $expression).textInputAutocapitalization(.never)
+          .autocorrectionDisabled().font(.body.monospaced())
+      default:
+        if kind == .weekly {
+          Picker("Day", selection: $day) {
+            ForEach(CronPreset.weekdayNames.indices, id: \.self) {
+              Text(CronPreset.weekdayNames[$0]).tag($0)
+            }
+          }
+        }
+        DatePicker("Time", selection: $time, displayedComponents: .hourAndMinute)
+          .environment(\.timeZone, .gmt)
       }
-      schedule = .init(
-        everyMs: (value * 60000).rounded(), firstFireAt: cron.schedule.firstFireAt, cron: nil,
-        timezone: cron.schedule.timezone)
-    } else {
-      schedule = .init(
-        everyMs: nil, firstFireAt: (firstFire.timeIntervalSince1970 * 1000).rounded(), cron: nil,
-        timezone: cron.schedule.timezone)
+      Picker("Timezone", selection: $timezone) {
+        ForEach(timezones, id: \.self) { Text($0).tag($0) }
+      }.pickerStyle(.navigationLink)
+    } header: {
+      Text("Schedule")
+    } footer: {
+      Text(
+        "\(NativeCron.Schedule(everyMs: nil, firstFireAt: nil, cron: calendarExpression, timezone: timezone).label()) · \(NativeCron.Schedule(everyMs: nil, firstFireAt: nil, cron: nil, timezone: timezone).timezoneLabel)"
+      )
     }
-    let unchangedCalendar =
-      timing == "Calendar" && cron.schedule.cron == expression
-      && timezone == (cron.schedule.timezone ?? "UTC")
-    let patch = cron.editPatch(
-      title: title, task: task, schedule: unchangedCalendar ? cron.schedule : schedule)
+  }
+  private func save() async {
+    var calendar: (cron: String, timezone: String)?
+    if cron.schedule.cron != nil {
+      guard calendarExpression.split(separator: " ").count == 5 else {
+        error = "Enter a five-field cron expression."
+        return
+      }
+      calendar = (calendarExpression, timezone)
+    }
+    let patch = cron.editPatch(title: title, task: task, calendar: calendar)
     if patch.isEmpty {
       dismiss()
       return
@@ -455,12 +590,9 @@ struct NativeCronCreation: View {
           TextEditor(text: $text).frame(minHeight: 160)
         }
         Button("Ask QM to set it up") {
-          let model = ChatModel(
-            conversation: .draft(user: user), client: client, user: user, knownSession: false)
-          model.draft =
-            "Set up a cron for me: \(text.trimmingCharacters(in: .whitespacesAndNewlines))\n\nUse your scheduling API, a calendar schedule with timezone for daily, weekly or monthly timing, and a short distinctive title. Confirm what you created."
-          model.saveDraft()
-          chat = model
+          chat = .prefilled(
+            "Set up a cron for me: \(text.trimmingCharacters(in: .whitespacesAndNewlines))\n\nUse your scheduling API, a calendar schedule with timezone for daily, weekly or monthly timing, and a short distinctive title. Confirm what you created.",
+            client: client, user: user)
         }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       }
       .navigationTitle("New cron")

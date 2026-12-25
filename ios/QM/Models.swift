@@ -85,7 +85,7 @@ struct Conversation: Codable, Identifiable, Hashable {
     case .personal: return nil
     case .group: return "Group conversation"
     case .channel: return "Slack channel"
-    case nil: return "Shared conversation"
+    default: return "Shared conversation"
     }
   }
 

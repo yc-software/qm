@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct NativeSkill: Decodable, Identifiable {
+  var usableInChat: Bool { !archived && scope != "persona" }
   struct Pack: Decodable {
     let packId: String
     let commit: String
@@ -26,12 +27,85 @@ struct NativeSkill: Decodable, Identifiable {
   let assetCount: Int?
   let requiredCapabilities: [String]?
   let files: [Asset]?
+  let createdBy: String?
+  let updatedAt: Double?
   var id: String { resourceID ?? "\(scopeId ?? scope):\(name)" }
   var canEdit: Bool { editable == true && !(resourceID ?? "").isEmpty }
+  var archived: Bool { status == "archived" }
+  var shelf: String { scopeId ?? scope }
+  var author: String? {
+    guard pack == nil, var principal = createdBy?.trimmingCharacters(in: .whitespaces),
+      !principal.hasPrefix("system:"), !principal.hasPrefix("pack:")
+    else { return nil }
+    if principal.hasPrefix("personal:") { principal.removeFirst("personal:".count) }
+    let local = String(principal.prefix { $0 != "@" })
+    guard !local.isEmpty, !local.hasPrefix("system:"), !local.hasPrefix("pack:") else {
+      return nil
+    }
+    if local.contains(":") || UUID(uuidString: local) != nil { return "Unknown person" }
+    return local.split(whereSeparator: { "._-".contains($0) }).map {
+      $0.prefix(1).uppercased() + $0.dropFirst()
+    }.joined(separator: " ")
+  }
+  func matches(_ query: String) -> Bool {
+    let trimmed = query.trimmingCharacters(in: .whitespaces)
+    let text = "\(name) \(description) \(pack.map { "pack \($0.upstreamName)" } ?? "")".lowercased()
+    return (trimmed.hasPrefix("/") ? String(trimmed.dropFirst()) : trimmed).lowercased()
+      .split(whereSeparator: \.isWhitespace).allSatisfy { text.contains($0) }
+  }
   enum CodingKeys: String, CodingKey {
     case resourceID = "id"
     case name, description, body, scope, shadowed, editable, scopeId, status, version, source, pack,
-      assetCount, requiredCapabilities, files
+      assetCount, requiredCapabilities, files, createdBy, updatedAt
+  }
+}
+
+struct NativeSkillPlaces {
+  let personalScope: String
+  let orgName: String?
+  let contexts: [WorkspaceContext]
+  let personas: [String: String]
+  private static let order = ["personal", "group", "channel", "persona", "team", "org"]
+  func own(_ skill: NativeSkill) -> Bool {
+    skill.scope == "personal" && skill.scopeId == personalScope
+  }
+  func label(_ skill: NativeSkill) -> String {
+    let ref = skill.scopeId.map(ScopeKind.ref) ?? ""
+    if own(skill) { return "Yours" }
+    switch skill.scope {
+    case "org": return orgName ?? "Organization"
+    case "persona": return personas[ref] ?? "Bot"
+    case "team": return "Team \(ref)"
+    case "personal", "channel", "group":
+      guard let scopeId = skill.scopeId else { break }
+      if let context = contexts.first(where: { $0.scopeId == scopeId }) { return context.title }
+      if skill.scope == "channel" { return "Shared channel" }
+      return skill.scope == "group" ? "Group" : "Shared personal space"
+    default: break
+    }
+    return skill.scope.isEmpty
+      ? "Skills" : skill.scope.prefix(1).uppercased() + skill.scope.dropFirst()
+  }
+  func audience(_ skill: NativeSkill) -> String {
+    if own(skill) { return "Only you" }
+    switch skill.scope {
+    case "org": return "Everyone at \(orgName ?? "your organization")"
+    case "persona": return "Anyone using \(label(skill))"
+    case "personal": return label(skill)
+    default: return "Everyone in \(label(skill))"
+    }
+  }
+  func shelves(_ skills: [NativeSkill]) -> [(key: String, label: String, skills: [NativeSkill])] {
+    func rank(_ skill: NativeSkill) -> Int {
+      own(skill) ? -1 : Self.order.firstIndex(of: skill.scope) ?? Self.order.count
+    }
+    return Dictionary(grouping: skills, by: \.shelf).values.map {
+      (key: $0[0].shelf, label: label($0[0]), skills: $0)
+    }.sorted {
+      rank($0.skills[0]) != rank($1.skills[0])
+        ? rank($0.skills[0]) < rank($1.skills[0])
+        : $0.label.localizedCompare($1.label) == .orderedAscending
+    }
   }
 }
 struct NativeSkillList: Decodable { let skills: [NativeSkill] }
@@ -60,6 +134,7 @@ final class SkillsModel {
         && ($0.kind == "group" || ($0.kind == "channel" && $0.isPrivate == true))
     }
   }
+  var personaNames: [String: String] = [:]
   func load(afterMutation: Bool = false) async {
     guard !busy || afterMutation else { return }
     await loader.run {
@@ -77,6 +152,34 @@ final class SkillsModel {
     } failed: {
       error = $0.localizedDescription
     }
+    if personaNames.isEmpty && skills.contains(where: { $0.scope == "persona" }) {
+      struct Persona: Decodable {
+        let id: String
+        let name: String
+      }
+      struct Personas: Decodable { let personas: [Persona] }
+      do {
+        let result: Personas = try await client.fetch("api/personas")
+        personaNames = Dictionary(
+          result.personas.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+      } catch { Log.background.failure("Loading bot names for skills", error) }
+    }
+  }
+  func variants(_ skill: NativeSkill) -> [NativeSkill] {
+    guard skill.resourceID != nil, !skill.archived else { return [] }
+    return skills.filter {
+      $0.resourceID != nil && !$0.archived && $0.name == skill.name && $0.id != skill.id
+    }
+  }
+  func places(orgName: String?) -> NativeSkillPlaces {
+    NativeSkillPlaces(
+      personalScope: personalScope, orgName: orgName, contexts: contexts, personas: personaNames)
+  }
+  func chat(_ draft: String, in scopeId: String?, user: String) -> ChatModel {
+    let shared = contexts.first { $0.scopeId == scopeId && !$0.isPersonal }
+    return .prefilled(
+      draft, client: client, user: user, scopeId: shared?.scopeId ?? personalScope,
+      channelName: shared?.name)
   }
   func mutate(path: String, method: String, body: [String: Any] = [:]) async -> Bool {
     guard !busy else { return false }
@@ -97,80 +200,124 @@ final class SkillsModel {
 struct NativeSkillsView: View {
   @State private var model: SkillsModel
   @State private var query = ""
-  @State private var status = "Active"
+  @State private var showArchived = false
   @State private var scope = "all"
-  @State private var source = "All sources"
+  @State private var chat: ChatModel?
   @State private var creating = false
   init(client: APIClient, user: String, scope: String? = nil) {
     _model = State(initialValue: SkillsModel(client: client, user: user))
     _scope = State(initialValue: scope ?? "all")
   }
-  private var skills: [NativeSkill] {
-    model.skills.filter {
-      (status == "All" || ($0.status == "archived") == (status == "Archived"))
-        && (scope == "all" || $0.scopeId == scope)
-        && (source == "All sources"
-          || (source == "Packs" ? $0.source == "pack" : $0.source != "pack"))
-        && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
-          || $0.description.localizedCaseInsensitiveContains(query))
+  @Environment(\.qmIdentity) private var identity
+  private var places: NativeSkillPlaces { model.places(orgName: identity?.companyName) }
+  private func start(_ draft: String, in scopeId: String? = nil) {
+    guard let identity else { return }
+    chat = model.chat(draft, in: scopeId, user: identity.user)
+  }
+  private func row(_ skill: NativeSkill) -> some View {
+    let tags = [
+      skill.pack == nil ? "" : "Pack",
+      model.variants(skill).isEmpty
+        ? ""
+        : "Also in \(model.variants(skill).map(places.label).joined(separator: ", "))",
+    ].filter { !$0.isEmpty }
+    return NavigationLink {
+      NativeSkillDetail(model: model, original: skill)
+    } label: {
+      VStack(alignment: .leading, spacing: 6) {
+        Text("/\(skill.name)").font(.headline)
+        Text(skill.description).font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
+        if !tags.isEmpty { Text(tags.joined(separator: " · ")).font(.caption) }
+      }.padding(.vertical, 6)
+    }
+    .swipeActions(edge: .leading) {
+      if skill.usableInChat {
+        Button("Use in a chat", systemImage: "bubble.left") {
+          start("/\(skill.name) ", in: skill.scopeId)
+        }
+      }
     }
   }
   var body: some View {
+    let shelves = places.shelves(model.skills.filter { !$0.archived })
+    let shelf = shelves.contains { $0.key == scope } ? scope : "all"
+    let visible = model.skills.filter { (shelf == "all" || $0.shelf == shelf) && $0.matches(query) }
+    let found = places.shelves(visible.filter { !$0.archived })
+    let archived = model.skills.filter(\.archived)
+    let shownArchived = showArchived ? visible.filter(\.archived) : []
     QMList {
-      Section {
-        Picker("Status", selection: $status) {
-          ForEach(["Active", "Archived", "All"], id: \.self) { Text($0) }
-        }.pickerStyle(.segmented)
-        Picker("Scope", selection: $scope) {
-          Text("All scopes").tag("all")
-          Text("Personal").tag(model.personalScope)
-          ForEach(model.createContexts) { Text($0.title).tag($0.scopeId) }
-        }
-        Picker("Source", selection: $source) {
-          ForEach(["All sources", "Native", "Packs"], id: \.self) { Text($0) }
+      if shelves.count > 1 {
+        Picker("Show skills from", selection: $scope) {
+          Text("All \(model.skills.filter { !$0.archived && $0.matches(query) }.count)").tag("all")
+          ForEach(shelves, id: \.key) { group in
+            Text("\(group.label) \(group.skills.filter { $0.matches(query) }.count)").tag(
+              group.key)
+          }
         }
       }
       if let error = model.error {
         Text(error).foregroundStyle(.red)
         Button("Retry loading") { Task { await model.load() } }.disabled(model.loading)
       }
-      ForEach(skills) { skill in
-        NavigationLink {
-          NativeSkillDetail(model: model, original: skill)
-        } label: {
-          VStack(alignment: .leading, spacing: 6) {
-            Text("/\(skill.name)").font(.headline)
-            Text(skill.description).font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
-            Text(
-              "\(skill.scope)\(skill.shadowed == true ? " · Overrides another version" : "")\(skill.status == "archived" ? " · Archived" : "")"
-            ).font(.caption)
-          }.padding(.vertical, 6)
+      if shelf != "all" || shelves.count < 2 {
+        ForEach(found.flatMap(\.skills)) { row($0) }
+      } else {
+        ForEach(found, id: \.key) { group in
+          Section("\(group.label) · \(group.skills.count)") { ForEach(group.skills) { row($0) } }
+        }
+      }
+      if !archived.isEmpty {
+        Section {
+          ForEach(shownArchived) { row($0) }
+        } header: {
+          NativeHiddenToggle(noun: "archived", count: archived.count, isOn: $showArchived)
         }
       }
       if model.loading && !model.loaded && model.error == nil {
         NativeCollectionLoading(label: "Loading skills", symbol: "text.book.closed")
-      } else if skills.isEmpty && model.loaded && model.error == nil {
-        if !query.isEmpty {
-          ContentUnavailableView.search(text: query)
-        } else {
-          ContentUnavailableView(
-            "No matching skills", systemImage: "shippingbox",
-            description: Text("Create reusable instructions for QM or change your filters."))
+      } else if found.isEmpty && shownArchived.isEmpty && model.loaded && model.error == nil {
+        let about = query.trimmingCharacters(in: .whitespaces)
+        ContentUnavailableView {
+          Label(
+            about.isEmpty ? "No skills yet" : "Nothing matches “\(about)”",
+            systemImage: "text.book.closed")
+        } description: {
+          if about.isEmpty {
+            Text("Show QM how you like something done once, then call it by name in any chat.")
+          }
+        } actions: {
+          Button(about.isEmpty ? "New skill" : "Teach QM “\(about)”") {
+            start(about.isEmpty ? "Let's add a new skill that " : "Let's add a new skill: \(about)")
+          }
         }
       }
+      Section {
+        Button("Write one by hand", systemImage: "pencil") { creating = true }
+      } footer: {
+        Text("Type / in any chat to use a skill.")
+      }
     }
-    .navigationTitle("Skills").searchable(text: $query)
+    .navigationTitle("Skills").searchable(text: $query, prompt: "Search skills")
     .scrollContentBackground(.hidden).background(QMTheme.paper)
-    .toolbar { Button("Create skill", systemImage: "plus") { creating = true } }
+    .toolbar {
+      Button("New skill", systemImage: "plus") { start("Let's add a new skill that ") }
+    }
     .modifier(
       NativeCollectionRefresh(
         active: model.loading && (model.loaded || model.error != nil) && !model.busy,
         label: "Refreshing skills")
     )
     .task { await model.load() }.refreshable { await model.load() }
+    .navigationDestination(
+      isPresented: Binding(get: { chat != nil }, set: { if !$0 { chat = nil } })
+    ) {
+      if let chat { ChatView(model: chat) }
+    }
     .sheet(isPresented: $creating) {
       NativeSkillEditor(
-        model: model, skill: nil, initialScope: scope == "all" ? model.personalScope : scope)
+        model: model, skill: nil,
+        initialScope: model.createContexts.contains { $0.scopeId == shelf }
+          ? shelf : model.personalScope)
     }
   }
 }
@@ -183,9 +330,12 @@ struct NativeSkillDetail: View {
   @State private var editing = false
   @State private var archive = false
   @State private var error: String?
+  @State private var chat: ChatModel?
+  @Environment(\.qmIdentity) private var identity
   private var skill: NativeSkill {
     detail ?? model.skills.first { $0.id == original.id } ?? original
   }
+  private var places: NativeSkillPlaces { model.places(orgName: identity?.companyName) }
   var body: some View {
     QMList {
       Section("Description") { Text(skill.description).textSelection(.enabled) }
@@ -203,28 +353,53 @@ struct NativeSkillDetail: View {
         }
       }
       Section("Details") {
-        LabeledContent(
-          "Scope",
-          value: skill.scopeId.flatMap { scope in
-            model.contexts.first { $0.scopeId == scope }?.title
-          } ?? skill.scope)
-        if let version = skill.version { LabeledContent("Version", value: String(version)) }
-        LabeledContent("Status", value: skill.status ?? "Active")
-        if skill.shadowed == true {
-          Text("This skill takes precedence over a broader version with the same name.").font(
-            .caption)
+        LabeledContent("Available to", value: places.audience(skill))
+        LabeledContent("Version") {
+          VStack(alignment: .trailing) {
+            Text(
+              "v\(skill.version ?? 1)\(detail?.updatedAt.map { " · edited \(Date(timeIntervalSince1970: $0 / 1000).formatted(.relative(presentation: .named)))" } ?? "")"
+            )
+            if let author = skill.author { Text("Added by \(author)").font(.caption) }
+          }
         }
         if let pack = skill.pack {
-          LabeledContent("Pack", value: pack.packId)
-          LabeledContent("Revision", value: pack.commit)
+          LabeledContent("From") {
+            VStack(alignment: .trailing) {
+              Text("A skill pack")
+              Text("\(pack.upstreamName) at \(pack.commit.prefix(7))").font(.caption)
+            }
+          }
         }
-        ForEach(skill.requiredCapabilities ?? [], id: \.self) { Text($0).font(.caption) }
+        if let needs = skill.requiredCapabilities, !needs.isEmpty {
+          LabeledContent("Needs", value: needs.joined(separator: ", "))
+        }
+        if skill.files?.isEmpty != false, detail == nil, let count = skill.assetCount, count > 0 {
+          LabeledContent("Files", value: "\(count) bundled")
+        }
       }
       if let files = skill.files, !files.isEmpty {
-        Section("Assets") {
+        Section("Files") {
           ForEach(files) { file in
             Label(file.path, systemImage: file.executable == true ? "terminal" : "doc")
           }
+        }
+      }
+      if !model.variants(skill).isEmpty {
+        Section {
+          ForEach(model.variants(skill)) { variant in
+            NavigationLink(places.label(variant)) {
+              NativeSkillDetail(model: model, original: variant)
+            }
+          }
+        } header: {
+          Text("Also in")
+        } footer: {
+          Text("QM uses the one closest to the conversation.")
+        }
+      }
+      if skill.usableInChat, let identity {
+        Button("Use in a chat", systemImage: "bubble.left") {
+          chat = model.chat("/\(skill.name) ", in: skill.scopeId, user: identity.user)
         }
       }
       if let error = model.error { Text(error).foregroundStyle(.red) }
@@ -247,6 +422,11 @@ struct NativeSkillDetail: View {
         label: "Refreshing skill")
     )
     .task { await load() }.refreshable { await load() }
+    .navigationDestination(
+      isPresented: Binding(get: { chat != nil }, set: { if !$0 { chat = nil } })
+    ) {
+      if let chat { ChatView(model: chat) }
+    }
     .sheet(isPresented: $editing, onDismiss: { Task { await load() } }) {
       NativeSkillEditor(
         model: model, skill: skill, initialScope: skill.scopeId ?? model.personalScope)
