@@ -21,15 +21,20 @@ import {
 
 export class InvalidDecision extends Error {}
 export const pullIdentity = z.string().refine((id) => isPullKey(`github.com/${id}`));
+export const claimKinds = {
+  role: z.enum(["selected", "pinned", "excluded"]),
+  subject: z.enum(["one", "pair", "all", "revision"]),
+  polarity: z.enum(["prohibit", "preserve"]),
+};
 const citation = z.string().nonempty();
 const citations = z.record(pullIdentity, citation).optional();
 const exclusionProof = z.strictObject({
   clause: citation,
   effect: citation,
-  polarity: z.enum(["prohibit", "preserve"]),
+  polarity: claimKinds.polarity,
 });
 export const claims = z.object({
-  roles: z.record(pullIdentity, z.enum(["selected", "pinned", "excluded"])).optional(),
+  roles: z.record(pullIdentity, claimKinds.role).optional(),
   timings: citations,
   immediate: citations,
   pins: citations,
@@ -37,7 +42,7 @@ export const claims = z.object({
   action: citation.optional(),
   operation: citation.optional(),
   operations: citations,
-  subject: z.strictObject({ quote: citation, kind: z.enum(["one", "pair", "all", "revision"]) }).optional(),
+  subject: z.strictObject({ quote: citation, kind: claimKinds.subject }).optional(),
   checks: citation.optional(),
   acceptance: citation.optional(),
   closing: citation.optional(),

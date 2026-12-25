@@ -14,7 +14,7 @@ import {
   type Restrictions,
 } from "./merge-choices.ts";
 import type { ReadPresentation } from "./merge-references.ts";
-import { policyFormats } from "./merge-response.ts";
+import { policyFormats, verdictKinds } from "./merge-response.ts";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { hashId } from "../util/crypto.ts";
@@ -72,15 +72,15 @@ const prompts = {
 
 const consent = z.union([z.boolean(), z.literal("ask")]);
 const scopeFields = evidenceFields.extend({
-  intent: z.enum(["merge", "decline", "unclear", "earlier"]),
+  intent: verdictKinds.intent,
   requests: identities.optional(),
 });
 const policyFields = scopeFields.partial().extend({
   consent,
-  prior: z.enum(["clear", "unresolved"]).optional(),
-  source: z.enum(["instruction", "answer"]).optional(),
+  prior: verdictKinds.prior.optional(),
+  source: verdictKinds.source.optional(),
   allowed: pullIdentity.array(),
-  decisions: z.array(z.enum(["merge", "other"])).optional(),
+  decisions: verdictKinds.decisions.optional(),
   reason: z.string().optional(),
 });
 
