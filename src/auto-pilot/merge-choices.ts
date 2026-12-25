@@ -165,7 +165,19 @@ function isolatedClause(text: string, clause: Span, target: Span) {
   const after = reportLabel(text.slice(target.end, clause.end)).split(" ").filter(Boolean);
   if (before[0] === "but" || before[0] === "and") before.shift();
   if (before.at(-1) === "pr") before.pop();
-  if (!after.length) return before.length === 1 && exclusions.has(before[0]!);
+  if (!after.length) {
+    const verb = before.pop();
+    if (!verb) return false;
+    if (!before.length) return exclusions.has(verb);
+    if (!mergeVerb(verb)) return false;
+    if (before[0] === "do") before.shift();
+    const [negation] = before;
+    return (
+      before.length === 1 &&
+      !!negation &&
+      (negation === "not" || negation === "never" || negation.endsWith("n't") || negation.endsWith("n’t"))
+    );
+  }
   const state = after.pop()!;
   const predicate = [...before, ...after];
   return inactive.has(state) && predicate.length === 1 && !qualifiedAction(predicate) && !mergeVerb(predicate[0]);
@@ -484,9 +496,16 @@ export function indexChoices(
             left >= 0 && left + quote.length >= end && quote.trim().length > end - start && quote.trim() !== text.trim()
           );
         });
-        const ordered =
-          candidate.reference || (operation && bindsAction(text.slice(0, start), false, false, action, operation));
-        if (ordered && matches.size && !scheduled) return true;
+        if (
+          decimal(text.slice(start, end)) &&
+          matches.size &&
+          !scheduled &&
+          (candidate.reference ||
+            (candidate === candidates[0] &&
+              operation &&
+              bindsAction(text.slice(0, start), false, false, action, operation)))
+        )
+          return true;
         numbers.push(candidate);
         return false;
       });
