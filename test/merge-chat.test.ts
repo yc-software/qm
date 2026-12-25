@@ -54,7 +54,15 @@ test("a group exception covers the full report and each revision belongs to its 
   const reports = new Map([[1, refs]]);
   const selected = new Set(["o/r#7", "o/r#8"]);
   const group = indexChoices("Land all except 9", reports, 1);
-  const evidence = { group: true, roles: { "o/r#9": "excluded" }, timings: {}, immediate: {}, pins: {} };
+  const evidence = {
+    action: "land",
+    operation: "land",
+    group: true,
+    roles: { "o/r#9": "excluded" },
+    timings: {},
+    immediate: {},
+    pins: {},
+  };
   assert.equal(typeof group.resolve(selected, evidence), "object");
   assert.equal(group.resolve(new Set(["o/r#7"]), evidence), "group-set");
   const immediate = { "o/r#7": "now", "o/r#8": "now" };
