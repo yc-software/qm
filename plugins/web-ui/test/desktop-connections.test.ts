@@ -73,9 +73,27 @@ test("the browser starts the connect flow the desktop app handed off", async () 
   });
   h.releaseSessions();
   await h.boot();
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await settle(() => bodies.length > 0);
+  assert.equal(document.querySelector(".sidebar, .connection-picker"), null);
+  const lookups = h.requests.filter((path) => path.startsWith("/api/composio/toolkits"));
+  assert.deepEqual(
+    lookups.map((path) => new URL(path, location.href).searchParams.get("toolkit")),
+    ["gmail"],
+  );
   assert.equal(JSON.parse(bodies[0]!).toolkit, "gmail");
   assert.equal(JSON.parse(sessionStorage.getItem("qm-connection-return:test:tester")!).replaces, "ca_old");
   assert.equal(location.search, "");
   await h.close();
+});
+
+test("an unavailable app offers a path back to connections without starting another app", async () => {
+  const h = await harness({ path: "/settings/connections?connect=granola" });
+  try {
+    await h.boot();
+    await settle(() => Boolean(document.querySelector('[role="alert"] a')));
+    assert.equal(document.querySelector('[role="alert"] a')?.getAttribute("href"), "/settings/connections");
+    assert.equal(h.requests.includes("/api/composio/authorize"), false);
+  } finally {
+    await h.close();
+  }
 });
