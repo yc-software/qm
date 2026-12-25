@@ -830,6 +830,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           { kind: "UserMessage", seq: 4, text: "A delegated task finished.", hidden: true, body: {} },
           {
             kind: "ToolCall",
+            turnId: questionRun,
             createdAt: beforeStatus ? 0 : replyTime,
             seq: 5,
             callId: "p",
@@ -843,6 +844,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           },
           {
             kind: "ToolCall",
+            turnId: questionRun,
             seq: 7,
             createdAt: replyTime,
             callId: "c",
