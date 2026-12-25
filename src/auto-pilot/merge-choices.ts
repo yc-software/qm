@@ -383,22 +383,22 @@ function statusObservation(parsed: ReturnType<typeof numericChoice>, evidence?: 
   if (pins.size || amounts.length || mentions.some((m) => m.compound) || dates.some((d) => d.text !== "today"))
     return false;
   const time = evidence?.timing.toLowerCase();
-  if (mentions.length) {
-    for (const sentence of sentences.segment(evidence?.observed ?? text)) {
-      const [first] = labels(sentence.segment);
-      if (!first || (!inquiry.has(first) && !observational.has(first))) return false;
-    }
+  for (const { segment } of sentences.segment(evidence?.observed ?? text)) {
+    const terms = labels(segment);
+    const first = terms[0];
+    if (!first) return false;
+    const subjectQuestion =
+      !mentions.length && segment.trimEnd().endsWith("?") && (first === "any" || terms.at(-1) === "status");
+    if (!inquiry.has(first) && !observational.has(first) && !subjectQuestion) return false;
   }
   if (time && evidence) {
     const event = evidence.observed.toLowerCase(),
       end = text.indexOf(event) + event.length;
     if (!reportLabel(event) || !["before", "after"].includes(labels(time)[0] ?? "")) return false;
-    const [target, other] = mentions;
-    if (
-      other ||
-      (target && (target.start < text.indexOf(event) || target.end >= end || !reportLabel(text.slice(target.end, end))))
-    )
-      return false;
+    const start = text.indexOf(event);
+    if (start < 0 || mentions.some((target) => target.start < start || target.end >= end)) return false;
+    const last = mentions.at(-1);
+    if (last && !reportLabel(text.slice(last.end, end))) return false;
   }
   return !parts.some(({ segment, index }) => {
     if (time && index === text.indexOf(time)) return false;

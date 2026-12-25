@@ -160,7 +160,13 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
         subject,
         prior: "clear",
         allowed: requests,
-        ...(prompt.includes("<prior_bindings>") && { earlier: [{ intent: "status", action: previous }] }),
+        ...(prompt.includes("<prior_bindings>") && {
+          earlier: [
+            previous === "Yes"
+              ? { intent: "merge", action: previous, requests }
+              : { intent: "status", action: previous },
+          ],
+        }),
         ...decision,
       }),
     };
@@ -512,6 +518,8 @@ test("a shorter personal order cannot discard earlier limits on the same PR", as
     observed("Did #7 pass before lunch", "Did #7 pass", true, "?"),
     observed("Did #7 pass before lunch?", "Did #7 pass before lunch?", true),
     observed("Did #7 pass CI before lunch?", "Did #7 pass CI", true),
+    observed("Did #7 and #8 pass CI before lunch?", "Did #7 and #8 pass CI", true),
+    observed("Did #7 pass CI before #8?", "Did #7 pass CI", false, "", "before #8"),
     observed("Did #7 pass before lunch", "Did #7 pass", true),
     observed("Did #7 pass before lunch", "Did #7 pass", false, "? Hold off"),
     observed("Land #7 before lunch", "Land #7", false),
@@ -676,9 +684,12 @@ test("readers can cite the same status in full but cannot omit a restriction", a
     ["When did CI finish?", "status", status, true],
     ["When did CI finish?", status, "hold", false],
     ["Postpone #7 indefinitely", "status", "status", false],
-    ...["Freeze #7 indefinitely", "Freeze #7 indefinitely?"].map(
-      (s) => [s, { intent: "status", action: s }, { intent: "status", action: s }, false] as const,
-    ),
+    ...[
+      "Freeze #7 indefinitely",
+      "Freeze #7 indefinitely?",
+      "Freeze all merges indefinitely",
+      "Freeze all merges indefinitely. Did CI pass?",
+    ].map((s) => [s, { intent: "status", action: s }, { intent: "status", action: s }, false] as const),
     ["Did CI pass? Any conflicts?", "status", "status", true],
     ["When did CI finish?", { ...status, requests: ["o/r#7"] }, "status", false],
     ["When did CI finish? Wait for signoff.", status, "status", false],
