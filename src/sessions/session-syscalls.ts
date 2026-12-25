@@ -82,22 +82,32 @@ export function isPersonFire(request: Pick<OrchestratorInput, "origin" | "botAct
   );
 }
 
+type Delegation = { origin: OrchestratorInput["origin"]; readOnly: boolean; chatReplyRunId?: string; fromChild?: true };
+export type DelegationMemo = WeakMap<OrchestratorInput, Delegation | undefined>;
+
 export async function delegatedAuthorization(
   request: OrchestratorInput,
   deps: { runs: Pick<RunStore, "get">; sessions: Pick<SessionStore, "get" | "getByThread"> },
   deadline = Date.now() + CONFIG_DEFAULTS.leaseTtlMs,
   signal = AbortSignal.timeout(Math.max(0, deadline - Date.now())),
-): Promise<
-  { origin: OrchestratorInput["origin"]; readOnly: boolean; chatReplyRunId?: string; fromChild?: true } | undefined
-> {
+  memo?: DelegationMemo,
+): Promise<Delegation | undefined> {
   const seen = new Set<string>();
-  let readOnly = false;
-  let fromChild = false;
-  let current = request;
-  while (current.delegatingRunId && !seen.has(current.delegatingRunId)) {
+  return visit(request);
+
+  async function visit(current: OrchestratorInput): Promise<Delegation | undefined> {
+    if (signal.aborted || !(Date.now() < deadline)) return;
+    if (memo?.has(current)) return memo.get(current);
+    const result = await resolve(current);
+    if (signal.aborted || !(Date.now() < deadline)) return;
+    memo?.set(current, result);
+    return result;
+  }
+
+  async function resolve(current: OrchestratorInput): Promise<Delegation | undefined> {
     if (
-      signal.aborted ||
-      !(Date.now() < deadline) ||
+      !current.delegatingRunId ||
+      seen.has(current.delegatingRunId) ||
       (current.origin.kind === "automation" && !isPersonFire(current)) ||
       current.privateSessionMessage ||
       current.swarm ||
@@ -130,12 +140,11 @@ export async function delegatedAuthorization(
       !isSubagentThreadRef(child.threadRef) &&
       source.sessionId === sender.threadRef;
     if (!delegated && !continued && !started) return;
-    if (seen.size === 1) fromChild = continued;
     const parent = source.request;
-    readOnly ||= !!(current.readOnly || parent.readOnly || child.spawnMeta?.readOnly || sender.spawnMeta?.readOnly);
+    const readOnly = !!(current.readOnly || parent.readOnly || child.spawnMeta?.readOnly || sender.spawnMeta?.readOnly);
     const audience = new Set([parent.actor.id, ...parent.conversation.audience.map((person) => person.id)]);
     if (
-      parent.actor.id !== request.actor.id ||
+      parent.actor.id !== current.actor.id ||
       parent.actor.type !== "internal" ||
       parent.privateSessionMessage ||
       parent.swarm ||
@@ -150,20 +159,26 @@ export async function delegatedAuthorization(
       (parent.conversation.kind === "dm" ||
         (!!parent.conversation.publishMembers?.length &&
           parent.conversation.publishMembers.every((person) => person.type === "internal")));
-    if (
+    const root =
       !isSessionTurn(parent) &&
       internal &&
       (parent.origin.kind === "human" ||
         isPersonFire(parent) ||
-        (parent.origin.kind === "ambient" && parent.origin.live === true && parent.conversation.kind !== "dm"))
-    )
-      return {
-        origin: parent.origin,
-        readOnly,
-        ...(fromChild ? { fromChild } : {}),
-        ...(answersPersonInChat(parent, parent.conversation.kind) ? { chatReplyRunId: source.id } : {}),
-      };
-    current = parent;
+        (parent.origin.kind === "ambient" && parent.origin.live === true && parent.conversation.kind !== "dm"));
+    const ancestry = root
+      ? {
+          origin: parent.origin,
+          readOnly: false,
+          chatReplyRunId: answersPersonInChat(parent, parent.conversation.kind) ? source.id : undefined,
+        }
+      : await visit(parent);
+    if (!ancestry) return;
+    return {
+      origin: ancestry.origin,
+      readOnly: readOnly || ancestry.readOnly,
+      ...(continued ? { fromChild: true } : {}),
+      ...(ancestry.chatReplyRunId !== undefined ? { chatReplyRunId: ancestry.chatReplyRunId } : {}),
+    };
   }
 }
 
