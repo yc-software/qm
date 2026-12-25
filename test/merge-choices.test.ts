@@ -310,6 +310,8 @@ test("an exclusion must identify one whole distinct clause without absorbing an 
     "unless authorized leave #8 unmerged",
     "merge #8",
     "and merge #8",
+    "ship #8",
+    "and land #8",
   ]) {
     assert.equal(typeof select(`Merge #7 ${clause}`, clause), "string", clause);
   }

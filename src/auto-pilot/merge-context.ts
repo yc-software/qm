@@ -271,6 +271,26 @@ async function visibleEvidence(
   return {
     proposals,
     ranges,
+    reportedCheck(quote: string, refs: ReadonlySet<string>) {
+      return chat.posts.some((post) => {
+        const turn = post.turnId;
+        if (!turn || !chat.focusedText(post).includes(quote)) return false;
+        const linked = new Set(chat.links.get(post.sourceSeq));
+        for (const ref of refs) {
+          const bound = bindings.get(ref);
+          if (
+            !bound?.status ||
+            bound.conflict ||
+            bound.opening !== post.opening ||
+            !linked.has(ref) ||
+            bound.status.key !== contextKey(turn, ref) ||
+            bound.status.at > post.createdAt
+          )
+            return false;
+        }
+        return refs.size > 0;
+      });
+    },
     context: (refs: ReadonlySet<string>, expanded = false) =>
       chat.focus(latest, reportsFor(refs), expanded ? comparison : referenced, { verified }),
     async dialogue(expanded = false) {

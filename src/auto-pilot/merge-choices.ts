@@ -41,7 +41,12 @@ export const claims = z.object({
 export type Restrictions = Record<string, { timing: string | null; pin: string | null }>;
 type RevisionEvidence = { ref: string; disclosure?: string };
 
-export function annotations(input: Record<string, unknown>, selected: ReadonlySet<string>, reply: string) {
+export function annotations(
+  input: Record<string, unknown>,
+  selected: ReadonlySet<string>,
+  reply: string,
+  reportedCheck?: (quote: string, refs: ReadonlySet<string>) => boolean,
+) {
   const result = claims.safeParse(input);
   if (!result.success) throw new InvalidDecision(`invalid ${String(result.error.issues[0]?.path[0] ?? "evidence")}`);
   const parsed = result.data;
@@ -88,10 +93,16 @@ export function annotations(input: Record<string, unknown>, selected: ReadonlySe
   };
   const operation = quote(parsed.operation),
     acceptance = quote(parsed.acceptance),
-    checks = parsed.checks,
     closing = quote(parsed.closing);
-  if (checks && (!reply.includes(checks) || !hostChecks(checks)))
-    throw new InvalidDecision("unverified check requirement");
+  let checks = parsed.checks;
+  if (checks) {
+    if (!hostChecks(checks)) throw new InvalidDecision("unverified check requirement");
+    if (!reply.includes(checks)) {
+      if (labels(checks).some((term) => condition.has(term)) || !reportedCheck?.(checks, selected))
+        throw new InvalidDecision("unverified check observation");
+      checks = undefined;
+    }
+  }
   const citedPhrase = (raw: string | undefined) => {
     const normalized = quote(raw);
     if (!raw || !normalized || ![...normalized].some(digits)) return { words: normalized };
@@ -175,6 +186,7 @@ const negative = new Set([
   "pause",
   "delay",
   "defer",
+  "postpone",
   "skip",
   "exclude",
   "omit",
@@ -222,7 +234,8 @@ function independentExclusion(text: string, clause: Span, target: Span, effect: 
     return false;
   if (rest.includes(operation ?? "")) return false;
   const state = predicate.filter((w) => !connectors.has(w));
-  return state.length > 0 && (predicate.some(reservation) || !state.includes(operation ?? ""));
+  if (predicate.some(reservation)) return true;
+  return state.length > 0 && !state.includes(operation ?? "") && (rest.length > 0 || state.length > 1);
 }
 
 function acceptsChange(quote: string, disclosure: string) {
@@ -238,11 +251,11 @@ const connectors = new Set(["and", "but", "please", "pr"]);
 const checkTerms = new Set(["if", "when", "once", "after", "all", "checks", "ci", "are", "is"]);
 function hostChecks(quote: string) {
   const words = labels(quote);
-  const result = words.pop();
+  const [result, unknown] = words.filter((word) => !checkTerms.has(word));
   return (
     !!result &&
+    !unknown &&
     ["green", "passing", "pass", "passes"].includes(result) &&
-    words.every((w) => checkTerms.has(w)) &&
     (result === "green" || words.includes("ci") || words.includes("checks"))
   );
 }

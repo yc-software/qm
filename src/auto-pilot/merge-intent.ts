@@ -170,6 +170,7 @@ async function check(
   stage: keyof typeof prompts,
   prompt: string,
   reply: string,
+  reportedCheck: Evidence["reportedCheck"],
   evidence?: GrantEvidence & { binding: string; choices: Evidence["choices"] },
 ) {
   const schema = formats[stage];
@@ -205,7 +206,7 @@ async function check(
     if (intent !== "merge") throw new InvalidDecision("invalid merge intent");
     const targets = requestedPulls(requests);
     if (!targets?.size) throw new InvalidDecision("missing or invalid requested PR set");
-    const claims = annotations(parsed, targets, reply);
+    const claims = annotations(parsed, targets, reply, reportedCheck);
     if (stage === "intent")
       return { consent: true, model: judged.model, requests: [...targets], evidence: claims } as const;
     if (!evidence) throw new InvalidDecision("missing grant evidence");
@@ -252,6 +253,7 @@ async function check(
 }
 
 interface Evidence {
+  reportedCheck: (quote: string, refs: ReadonlySet<string>) => boolean;
   questionRunId: string;
   dialogue: (expanded?: boolean) => Promise<{ text: string; order: ReadPresentation }>;
   fingerprint: string;
@@ -282,7 +284,8 @@ export function mergeIntent(
   const fingerprint = hashId([evidence.fingerprint, prompts.intent, canonicalJson(formats.intent)], 64);
   const scope = (resolve: () => Promise<Record<string, unknown>>, limits?: string) =>
     questions.scope(tenant, replied, questionRunId, fingerprint, reply, age, resolve, limits);
-  const judge = (stage: keyof typeof prompts, prompt: string) => check(ask, stage, prompt, reply);
+  const judge = (stage: keyof typeof prompts, prompt: string) =>
+    check(ask, stage, prompt, reply, evidence.reportedCheck);
   const original = `<reply>\n${untrustedText(reply)}\n</reply>`;
   const exchange = (text: string) => `<chat_before>\n${untrustedText(text)}\n</chat_before>\n${original}`;
   return {
@@ -398,7 +401,7 @@ export function mergeIntent(
         ].join("\n");
         const result = await scope(
           () =>
-            check(ask, "limits", prompt, reply, {
+            check(ask, "limits", prompt, reply, evidence.reportedCheck, {
               instructedAt: replied.createdAt,
               timezone,
               reviewed: verified,

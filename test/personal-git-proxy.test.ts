@@ -1203,6 +1203,27 @@ test("policy can narrow a direct order but cannot manufacture a clock or pin", a
   }
 });
 
+test("verified CI observations do not create user conditions or bypass a user restriction", async () => {
+  const order = { ...chooseSeven, action: "Yes, merge", operation: "merge" };
+  for (const [report, condition, status] of [
+    ["passing checks", "", 200],
+    ["not reported", "", 403],
+    ["passing checks", " after lunch", 403],
+  ] as const) {
+    const { turn, writes } = await consentFixture(async (prompt) =>
+      prompt.includes("<limits>") ? { ...order, checks: "passing checks" } : order,
+    );
+    const thread = randomUUID(),
+      prior = await turn(thread, "Report");
+    await prior.status(7);
+    await prior.post(`${report}: https://github.com/o/r/pull/7`);
+    const reply = await turn(thread, `Yes, merge #7${condition}.`);
+    assert.equal((await reply.merge()).status, status);
+    assert.equal(writes.length, Number(status === 200));
+    await reply.finish();
+  }
+});
+
 test("a quoted restriction cannot disappear between scope and policy", async () => {
   const timed = { ...chooseSeven, timings: { "o/r#7": "tomorrow" } };
   for (const selection of [chooseSeven, timed, { ...timed, roles: { "o/r#7": "excluded" } }]) {
