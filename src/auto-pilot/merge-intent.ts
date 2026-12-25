@@ -202,7 +202,7 @@ async function check(
     binding: string;
     choices: Evidence["choices"];
     originals: Earlier[];
-    presentation: ReadPresentation | undefined;
+    presentation: () => Promise<ReadPresentation | undefined>;
     proposal: string | undefined;
   },
 ) {
@@ -289,7 +289,9 @@ async function check(
       evidence.originals,
       readings,
       parsed.source === "answer" ? evidence.proposal : undefined,
-      evidence.presentation,
+      readings.some((r, i) => typeof r === "object" && r.requests && evidence.originals[i]!.choice.displayRequired)
+        ? await evidence.presentation()
+        : undefined,
     );
     if (typeof earlier === "string") return { consent: false, reason: earlier } as const;
     return validateGrants(parsed, allowed, claims, evidence, earlier);
@@ -493,9 +495,8 @@ export function mergeIntent(
       const mixed = [...subjects].some((id) => !id.startsWith(`${repo}#`));
       const chat = exchange(await evidence.context(subjects, expanded));
       const originals = prior.map((entry) => ({ ...entry, choice: choices.earlier(entry.text, repo) }));
-      const presentation = originals.some(({ choice }) => choice.displayRequired)
-        ? await evidence.priorOrder(true)
-        : undefined;
+      let shown: ReturnType<Evidence["priorOrder"]> | undefined;
+      const presentation = () => (shown ??= evidence.priorOrder(true));
       const current = { base: target.from, head: target.sha };
       const proposal = allowAnswer ? ref : undefined;
       const review = async (reviewed: Revisions, extra: string[] = []): Promise<Verdict> => {

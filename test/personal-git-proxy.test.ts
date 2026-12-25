@@ -536,6 +536,11 @@ test("a shorter personal order cannot discard earlier limits on the same PR", as
     observed("Did #7 pass before lunch, and defer merging it to Friday?", "pass", false),
     observed("Postpone #7 to Friday and tell me whether it passed before lunch?", "passed", false),
     observed(
+      "Postpone #7 and tell me whether it passed before lunch?",
+      "Postpone #7 and tell me whether it passed",
+      false,
+    ),
+    observed(
       "Postpone #7 to Friday and tell me whether it passed before lunch?",
       "Postpone #7 to Friday and tell me whether it passed",
       false,

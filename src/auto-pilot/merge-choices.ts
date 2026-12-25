@@ -314,10 +314,11 @@ export function directiveReference(reply: string, parsed = numericChoice(reply))
   const ref = mentions[0];
   if (mentions.length !== 1 || !ref || ref.compound) return;
   const prefix = parts.filter((p) => p.index < ref.start).map((p) => p.segment);
-  if (!prefix.length || prefix.some(restricted)) return;
+  if (!prefix.length || prefix.some(restricted) || inquiry.has(prefix[0]!)) return;
   return ref;
 }
 
+const inquiry = new Set(["what", "which", "where", "how", "who", "why", "when"]);
 const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
 type Observation = { observed: string; timing: string };
 function statusObservation(parsed: ReturnType<typeof numericChoice>, evidence?: Observation) {
@@ -329,10 +330,12 @@ function statusObservation(parsed: ReturnType<typeof numericChoice>, evidence?: 
   if (time && evidence) {
     const event = evidence.observed.toLowerCase(),
       end = text.indexOf(event) + event.length;
+    if (!reportLabel(event) || !["before", "after"].includes(labels(time)[0] ?? "")) return false;
+    const [target, other] = mentions;
     if (
-      !reportLabel(event) ||
-      mentions.some((m) => m.end >= end) ||
-      !["before", "after"].includes(labels(time)[0] ?? "")
+      other ||
+      (target &&
+        (target.start < text.indexOf(event) || target.end >= end || labels(text.slice(target.end, end)).length !== 1))
     )
       return false;
   }
