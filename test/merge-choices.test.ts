@@ -307,6 +307,7 @@ test("an exclusion must identify one whole distinct clause without absorbing an 
     "keep #8 untouched",
     "but hold #8",
     "please hold #8",
+    "kindly hold #8",
     "but please hold PR #8",
     "leave #8 unmerged",
     "put #8 aside",
