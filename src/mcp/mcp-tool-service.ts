@@ -455,9 +455,13 @@ export function createMcpToolService(opts: {
     name: unknown,
   ): Promise<McpRemoteTool> {
     if (typeof name !== "string" || !name) throw new Error("tool is required");
-    const entry = (await catalogTools(server, principalId)).find((t) => t.name === name);
-    if (!entry) throw new Error(`Unknown ${server.name} tool: ${name}. Search for it first.`);
-    return entry;
+    const tools = await catalogTools(server, principalId);
+    const entry = tools.find((t) => t.name === name);
+    if (entry) return entry;
+    const family = name.split(".")[0];
+    const kin = tools.filter((t) => t.name.split(".")[0] === family).map((t) => t.name);
+    const hint = kin.length ? `${family} tools: ${kin.join(", ")}.` : "Search for it first.";
+    throw new Error(`Unknown ${server.name} tool: ${name}. ${hint}`);
   }
 
   async function callCatalog(

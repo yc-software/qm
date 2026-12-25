@@ -390,12 +390,12 @@ test("a catalog server is one tool that searches, describes, and invokes as the 
   await assert.rejects(
     service.call(
       "records",
-      { operation: "invoke", tool: "send_message" },
+      { operation: "invoke", tool: "send-message.reply" },
       "alice@example.com",
       undefined,
       personalScope("alice@example.com"),
     ),
-    /Unknown Records tool: send_message\. Search for it first/,
+    /Unknown Records tool: send-message\.reply\. send-message tools: send-message\./,
   );
   await assert.rejects(
     service.call(
