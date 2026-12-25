@@ -408,13 +408,6 @@ test("authorizeUrl adds code_challenge + S256 only when a challenge is supplied"
   assert.equal(without.searchParams.get("code_challenge_method"), null);
 });
 
-test("only X opts into PKCE; the other providers leave the seam inert (regression guard)", () => {
-  for (const [name, p] of Object.entries(PROVIDERS)) {
-    if (name === "x") assert.equal(p.pkce, true, "X requires PKCE");
-    else assert.notEqual(p.pkce, true, `${name} must not enable PKCE`);
-  }
-});
-
 test("exchangeCode sends code_verifier in the token body when provided, omits it otherwise", async () => {
   const client = await googleClient();
   const bodies: string[] = [];

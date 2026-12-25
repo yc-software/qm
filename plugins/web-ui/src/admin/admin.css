@@ -2091,10 +2091,12 @@
   list-style: none;
   cursor: pointer;
 }
-#app-view .slack-own-app summary::-webkit-details-marker {
+#app-view .slack-own-app summary::-webkit-details-marker,
+#app-view #discord-setup-guide summary::-webkit-details-marker {
   display: none;
 }
-#app-view .slack-own-app[open] .slack-guide-arrow {
+#app-view .slack-own-app[open] .slack-guide-arrow,
+#app-view #discord-setup-guide[open] .slack-guide-arrow {
   transform: rotate(90deg);
 }
 #app-view .slack-own-app-note {
@@ -2213,15 +2215,9 @@
   font-weight: 400;
   color: var(--muted-foreground);
 }
-#app-view #discord-setup-guide summary::-webkit-details-marker {
-  display: none;
-}
 #app-view #discord-setup-guide summary:hover {
   background: var(--secondary);
   color: var(--foreground);
-}
-#app-view #discord-setup-guide[open] .slack-guide-arrow {
-  transform: rotate(90deg);
 }
 #app-view #discord-setup-guide > p,
 #app-view #discord-setup-guide > ol,
@@ -2799,11 +2795,6 @@
   gap: 16px;
   min-width: 0;
 }
-#app-view dialog.cd .cd-section.hidden,
-#app-view .form-field.hidden,
-#app-view dialog.cd .cd-row.hidden {
-  display: none;
-}
 #app-view dialog.cd .cd-section > h3 {
   margin: 0 0 -4px;
   color: var(--foreground);
@@ -3054,10 +3045,6 @@ html.dark #app-view dialog.custom-provider-dialog.cd::backdrop {
   }
 }
 
-#app-view #discord-connection-editor {
-  max-width: 560px;
-  margin-top: 20px;
-}
 #app-view .app-card > .head h2 {
   color: var(--muted-foreground);
 }

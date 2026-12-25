@@ -474,6 +474,7 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
     scopeId,
     audienceScopeId: ctx.audienceScopeId,
     openResourceAccess,
+    botActor: input.botActor,
     botMayUse,
   });
   const provisionJobComputer = async (): Promise<SandboxHandle> => {

@@ -73,6 +73,7 @@ import {
 } from "./agent.ts";
 import {
   coreToolOptions,
+  type CoreToolOptions,
   createAgentTools,
   endedOnPurpose,
   pauseStampAfterToolCall,
@@ -142,19 +143,12 @@ import {
 import { createFloorCapPolicy, createGrindMeter, enforceGoal, goalFloorUnmet, type GovernorVerdict } from "./goal.ts";
 import { steeringCheckpoints } from "../decisions/steer.ts";
 
-export interface AgentOptions {
+export interface AgentOptions extends Omit<CoreToolOptions, "sessionTools" | "mcpTools" | "sandboxCapabilityTtlMs"> {
   routes?: ModelRoutes;
   titleModelId?: string;
   tempDirPrefix?: string;
   captureRequests?: boolean;
-  controlTools?: boolean;
-  memorySizedBackends?: string[];
-  sandboxImages?: string[];
   turnWallClockMs?: number;
-  execTimeoutMs?: number;
-  execTimeoutCeilingMs?: number;
-  backgroundJobTtlMs?: number;
-  backgroundJobTtlMaxMs?: number;
   signals?: RunSignalStore;
 }
 
@@ -329,22 +323,22 @@ export function createAgent(opts?: AgentOptions): Agent {
     return createAgentTools(ref, {
       sessionTools: Boolean(turn.tools.sessionSyscalls),
       delegateWork: turn.delegateWork === true,
-      ...(turn.mcpTools?.length ? { mcpTools: turn.mcpTools } : {}),
       controlTools,
-      ...(turn.surfaceTools ? { surfaceTools: true } : {}),
-      ...(turn.surfaceName ? { surfaceName: turn.surfaceName } : {}),
-      ...(turn.surfacePrompt ? { surfacePrompt: turn.surfacePrompt } : {}),
-      ...(turn.clientTools?.length ? { clientTools: turn.clientTools } : {}),
-      ...(turn.readOnly ? { readOnly: true } : {}),
-      ...(turn.ephemeral ? { ephemeral: true } : {}),
-      ...(turn.botActor ? { botActor: true } : {}),
-      ...(turn.memoryNotebookOnly ? { memoryNotebookOnly: true } : {}),
-      ...(opts?.execTimeoutMs !== undefined ? { execTimeoutMs: opts.execTimeoutMs } : {}),
-      ...(opts?.execTimeoutCeilingMs !== undefined ? { execTimeoutCeilingMs: opts.execTimeoutCeilingMs } : {}),
-      ...(opts?.backgroundJobTtlMs !== undefined ? { backgroundJobTtlMs: opts.backgroundJobTtlMs } : {}),
-      ...(opts?.backgroundJobTtlMaxMs !== undefined ? { backgroundJobTtlMaxMs: opts.backgroundJobTtlMaxMs } : {}),
-      ...(opts?.memorySizedBackends?.length ? { memorySizedBackends: opts.memorySizedBackends } : {}),
-      ...(opts?.sandboxImages?.length ? { sandboxImages: opts.sandboxImages } : {}),
+      mcpTools: turn.mcpTools,
+      surfaceTools: turn.surfaceTools,
+      surfaceName: turn.surfaceName || undefined,
+      surfacePrompt: turn.surfacePrompt,
+      clientTools: turn.clientTools,
+      readOnly: turn.readOnly,
+      ephemeral: turn.ephemeral,
+      botActor: turn.botActor,
+      memoryNotebookOnly: turn.memoryNotebookOnly,
+      execTimeoutMs: opts?.execTimeoutMs,
+      execTimeoutCeilingMs: opts?.execTimeoutCeilingMs,
+      backgroundJobTtlMs: opts?.backgroundJobTtlMs,
+      backgroundJobTtlMaxMs: opts?.backgroundJobTtlMaxMs,
+      memorySizedBackends: opts?.memorySizedBackends,
+      sandboxImages: opts?.sandboxImages,
     });
   }
   async function createTurnSession(
@@ -439,7 +433,7 @@ export function createAgent(opts?: AgentOptions): Agent {
 
   const agent: Agent = {
     async runTurn(dispatched: AgentTurnInput): Promise<AgentTurnResult> {
-      const route = await sessionRoute(dispatched);
+      const route = dispatched.modelRoute ?? (await sessionRoute(dispatched));
       const desiredModelId = route.modelId;
       const wantFast = wantsFastMode(dispatched.runtime?.fastMode, desiredModelId);
       const ref = turnToolRef(dispatched);

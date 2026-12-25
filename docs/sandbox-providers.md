@@ -30,7 +30,9 @@ interface SandboxProviderContext {
   installFiles(): readonly LayerInstallFile[];
   blobStaging: BlobStagingOptions;
   creatorOf(backingScopeId: string): Promise<string | undefined>;
+  createdBy(backingScopeId: string): Promise<string | undefined>;
   creatorHeaders(backingScopeId: string): Promise<Record<string, string>>;
+  createdByHeaders(backingScopeId: string): Promise<Record<string, string>>;
   onError(e: { category: string; code: string; message: string; scopeLabel?: string }, error?: unknown): void;
 }
 ```
@@ -41,17 +43,19 @@ interface SandboxProviderContext {
 
 `ctx` carries what core hands its built-in providers:
 
-| Field               | Meaning                                                                                                                                                                                                                     |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `env`               | Core's environment. A provider reads its own settings from it and returns `undefined` without them.                                                                                                                         |
-| `defaultTimeoutSec` | The deployment's default command timeout.                                                                                                                                                                                   |
-| `credentialPaths`   | The home paths that hold logins (`.aws`, `.netrc`, `.config/gh` and those the deployment's tools declare). Passed to `createExecSandboxBase`, they are what `execute` with `credentials` fills.                             |
-| `advertisedTools`   | Names of the deployment's sandbox tools, for `profile.spec.tools`.                                                                                                                                                          |
-| `installFiles`      | The deployment's sandbox tool files, for `createLayerToolInstaller`.                                                                                                                                                        |
-| `blobStaging`       | Options for `createBackendBlobStaging`, which moves large files between core and the computer.                                                                                                                              |
-| `creatorOf`         | The person a computer that [acts as its creator](#computers-that-act-as-their-creator) acts as, from its sandbox record. `undefined` for any other computer, which several people may use.                                  |
-| `creatorHeaders`    | The `x-qm-actor` and `x-qm-actor-aliases` headers that name that person to another service, as [memory providers](./memory-providers.md) receive them. It throws for any other computer, and for a person QM cannot attest. |
-| `onError`           | Core's error log.                                                                                                                                                                                                           |
+| Field               | Meaning                                                                                                                                                                                                                                            |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `env`               | Core's environment. A provider reads its own settings from it and returns `undefined` without them.                                                                                                                                                |
+| `defaultTimeoutSec` | The deployment's default command timeout.                                                                                                                                                                                                          |
+| `credentialPaths`   | The home paths that hold logins (`.aws`, `.netrc`, `.config/gh` and those the deployment's tools declare). Passed to `createExecSandboxBase`, they are what `execute` with `credentials` fills.                                                    |
+| `advertisedTools`   | Names of the deployment's sandbox tools, for `profile.spec.tools`.                                                                                                                                                                                 |
+| `installFiles`      | The deployment's sandbox tool files, for `createLayerToolInstaller`.                                                                                                                                                                               |
+| `blobStaging`       | Options for `createBackendBlobStaging`, which moves large files between core and the computer.                                                                                                                                                     |
+| `creatorOf`         | The person a computer that [acts as its creator](#computers-that-act-as-their-creator) acts as, from its sandbox record. `undefined` for any other computer, which several people may use.                                                         |
+| `createdBy`         | The person who created a computer, from its sandbox record, for any computer. It is a record of who asked, for a provider's own logs and its service's audit trail; it is not attested and grants nothing.                                         |
+| `creatorHeaders`    | The `x-qm-actor` and `x-qm-actor-aliases` headers that name that person to another service, as [memory providers](./memory-providers.md) receive them. It throws for any other computer, and for a person QM cannot attest.                        |
+| `createdByHeaders`  | The same headers for the person who created any computer, from `createdBy`. They name who asked, for the provider's service to log; the computer does not act as that person. It throws for an unknown computer and for a person QM cannot attest. |
+| `onError`           | Core's error log.                                                                                                                                                                                                                                  |
 
 ## What a provider imports
 
@@ -183,6 +187,17 @@ A provider sets `profile.actsAsCreator` when a machine holds the identity and lo
 Such a provider leaves `credentialPaths` out of `createExecSandboxBase`, so core does not touch the home's login paths: they are the person's own. It finds the person with `ctx.creatorOf` and names them to its own machines' service with `ctx.creatorHeaders`, so that service can check the machine belongs to them.
 
 The flag belongs to a computer from the moment it is created and does not change afterwards. A provider that starts setting it later leaves its earlier computers as they were, shared and with no creator for `ctx.creatorOf` to return, so set it before the provider's first computer is made.
+
+## Computers for members only
+
+A provider sets `profile.internalOnly` when its machines must take commands only from the organization's own members, for example machines that reach internal systems on a service identity. Core stores the flag on each sandbox record when the computer is created, and then:
+
+- Refuses it to a turn whose sender is not a member acting as themselves, whether the turn names it to run a command, read or write a file, or attach its files to a message. A turn from a member in the same conversation can still use it.
+- Never makes it a scope's default computer, a background job's computer, or a swarm's board or worker, so every command names it with `sandbox_id`. A deployment's provider can never be `SANDBOX_BACKEND`, so it is never the default backend either.
+
+A member acting as themselves is a turn whose sender the identity service classifies `internal` and that is not bot work: people in the organization's directory and external members an admin invited, while their invitation lasts, including in turns their API tokens, crons and subagents run for them. The same rule decides a turn's `actAsActor`. Everyone else is refused: guests and other workspaces' members in a channel shared with another organization, deactivated or offboarded people, people whose invitation expired or was revoked, and bot work such as another bot's Slack message.
+
+As with `actsAsCreator`, the flag belongs to a computer from the moment it is created.
 
 ## How a provider reaches core
 

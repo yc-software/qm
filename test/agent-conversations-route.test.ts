@@ -97,6 +97,7 @@ describe("agent conversations self-API", async () => {
       scopeId: scopeId("personal", "U1"),
       text: "investigate the flaky test",
       title: "Flaky test hunt",
+      origin: { kind: "automation", fire: true, destination: { type: "slack", target: "C1:171.001" } },
     });
     assert.ok("session" in out);
     assert.notEqual(out.session.id, mineId);
@@ -104,6 +105,7 @@ describe("agent conversations self-API", async () => {
     const [run] = await built.runs.inFlightForThread(out.session.threadRef);
     assert.equal(run?.request.text, "investigate the flaky test");
     assert.equal(run?.request.surface, "web");
+    assert.deepEqual(run?.request.origin, { kind: "automation", screenData: "investigate the flaky test" });
     const entries = await built.sessions.getItems(out.session.id);
     assert.ok(!entries.some((e) => e.text?.includes("plan the launch")));
     const listed = await built.app.listSessions(asU1);

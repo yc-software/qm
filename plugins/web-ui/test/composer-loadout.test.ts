@@ -238,4 +238,13 @@ test("picker models group by provider label, branded providers first and the res
       ["Gateway", ["gateway/wafer/glm-5.3", "gateway/router/grok", "gateway/bedrock/glm"], 2],
     ],
   );
+  const sourced = [
+    { ...as("a", "OpenAI", "openai"), source: "Shared gateway" },
+    { ...as("b", "OpenAI", "openai"), source: "Company OpenAI key" },
+    { ...as("c", "Anthropic", "anthropic"), source: "Shared gateway" },
+  ];
+  assert.deepEqual(
+    groupModelsByProvider(sourced).map(({ label }) => label),
+    ["Company OpenAI key", "Shared gateway · Anthropic", "Shared gateway · OpenAI"],
+  );
 });
