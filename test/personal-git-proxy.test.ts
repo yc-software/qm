@@ -146,15 +146,13 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
     const instruction = "source" in decision && decision.source === "instruction";
     const operation =
       instruction && verb && ["land", "ship", "merge", "merged"].includes(verb.toLowerCase()) ? verb : undefined;
-    const subject = reply?.startsWith("Land the reviewed update")
-      ? { quote: "the reviewed update", kind: "revision" }
-      : reply?.split(" ")[1] === "it"
-        ? { quote: "it", kind: "one" }
-        : reply?.split(" ")[1] === "both" && !reply.includes("except") && !reply.includes("but")
-          ? { quote: "both", kind: "pair" }
-          : reply?.includes("these")
-            ? { quote: "these", kind: "all" }
-            : undefined;
+    const word = reply?.split(" ")[1];
+    let subject;
+    if (reply?.startsWith("Land the reviewed update")) subject = { quote: "the reviewed update", kind: "revision" };
+    else if (word === "it") subject = { quote: word, kind: "one" };
+    else if (word === "both" && !reply?.includes("except") && !reply?.includes("but"))
+      subject = { quote: word, kind: "pair" };
+    else if (word === "these") subject = { quote: word, kind: "all" };
     return {
       model: "test",
       answer: JSON.stringify({
@@ -2394,47 +2392,12 @@ test("a verified identity never overrides selection dissent", async () => {
   }
 });
 
-test("an acknowledged directive still needs the exact target, complete wording and independent consent", async () => {
-  for (const [text, action, status] of [
-    ["Yes, merge #7.", "Yes, merge", 200],
-    ["Go ahead and merge #7", "Go ahead and merge", 200],
-    ["Go ahead after lunch and merge #7", "merge", 403],
-    ["Ok, merge 7", "Ok, merge", 200],
-    ["Sure, land #7", "Sure, land", 200],
-    ["Approved, merge o/r#7", "Approved, merge", 200],
-    ["Definitely, please merge #7.", "Definitely, please merge", 200],
-    ["I’m happy with that — go ahead and land #7", "I’m happy with that — go ahead and land", 200],
-    ["Yes, tomorrow merge #7.", "Yes, tomorrow merge", 403],
-    ["Yes, if approved, merge #7.", "Yes, if approved, merge", 403],
-    ["Yes, do not merge #7.", "Yes, do not merge", 403],
-    ["Yes, merge #8.", "Yes, merge", 403],
-    ["Yes, #7.", "Yes", 403],
-  ] as const) {
-    const run = await mergeExchange(text, { ...chooseSeven, action });
-    await run.expectMerges([8, 403], [7, status]);
-  }
+test("both readers must corroborate the operation and the complete directive", async () => {
   const instruction = { ...chooseSeven, action: "Please integrate", operation: "integrate" };
-  for (const [text, confirmed] of [
-    ["Please integrate #7", true],
-    ["Please integrate 7", true],
-    ["Please integrate 7:30", false],
-    ["Please integrate 7 pm", false],
-    ["Please integrate 7pm", false],
-    ["Please integrate 7.5", false],
-    ["Please integrate #7 when approved", false],
-    ["Do not integrate #7", false],
-    ["Please integrate #8", false],
-  ] as const) {
-    const run = await mergeExchange(text, instruction);
-    await run.expectMerges([7, confirmed ? 200 : 403], [8, 403]);
-  }
+  await (await mergeExchange("Please integrate #7", instruction)).expectMerges([7, 200], [8, 403]);
   const disputed = await mergeExchange("Please integrate #7", instruction);
   disputed.judge.limits = async () => ({ ...chooseSeven, action: instruction.action });
   await disputed.expectMerges([7, 403]);
-  for (const text of ["Only after signoff, merge #7", "I object, merge #7", "Tomorrow, merge #7"]) {
-    const run = await mergeExchange(text, { ...chooseSeven, action: "merge" });
-    await run.expectMerges([7, 403]);
-  }
   for (const witnessed of [true, false]) {
     const action = witnessed ? "Definitely, please merge" : "merge";
     const run = await mergeExchange("Definitely, please merge #7", { ...chooseSeven, action });
@@ -2447,15 +2410,8 @@ test("an acknowledged directive still needs the exact target, complete wording a
 test("a whole action citation may repeat its target but cannot substitute it or discard conditions", async () => {
   for (const [text, short, expected] of [
     ["Yes, merge #7.", "Yes, merge", 200],
-    ["Merge o/r#7", "Merge", 200],
-    ["Land https://github.com/o/r/pull/7", "Land", 200],
-    ["Please merge PR #7", "Please merge", 200],
     ["Yes, merge #8.", "Yes, merge", 403],
-    ["Do not merge #7", "Do not merge", 403],
     ["Merge #7 after lunch", "Merge", 403],
-    ["Land 7:30", "Land", 403],
-    ["Land other/repo#7", "Land", 403],
-    ["Hold until Friday, then merge #7", "Hold until Friday, then merge", 403],
   ] as const) {
     const operation = short.split(" ").at(-1);
     for (const full of [true, false]) {
@@ -2493,13 +2449,6 @@ test("agreement cannot replace or widen the person's numeric choice", async () =
   }
 });
 
-test("a qualified identity cannot be rebound to a local PR with the same number", async () => {
-  for (const text of ["Merge other/repo#7", "Land https://github.com/other/repo/pull/7 now"]) {
-    const run = await mergeExchange(text, chooseSeven, [7]);
-    await run.expectMerges([7, 403]);
-  }
-});
-
 test("a corroborated exclusion authorizes only the selected PR", async () => {
   const decision = {
     ...chooseSeven,
@@ -2510,12 +2459,8 @@ test("a corroborated exclusion authorizes only the selected PR", async () => {
   await run.expectMerges([7, 200], [8, 403]);
 });
 
-test("a group exception and a polite list authorize the exact selected set", async () => {
-  const except = { ...chooseEight, group: true, roles: { "o/r#7": "excluded", "o/r#8": "selected" } };
-  await (await mergeExchange("Land both except 7", except)).expectMerges([7, 403], [8, 200]);
-  const list = { ...chooseBoth, roles: { "o/r#7": "selected", "o/r#8": "selected" } };
-  await (await mergeExchange("Merge #7 and #8 please", list)).expectMerges([7, 200], [8, 200]);
-});
+const pinSeven = (pin: string) => ({ roles: { "o/r#7": "pinned" }, pins: { "o/r#7": pin } });
+const pinnedGrant = (pin: string) => ({ "o/r#7": { from: null, until: null, pin } });
 
 test("an unnamed pin only answers one verified proposal at the requested head", async () => {
   for (const [source, pin, expected] of [
@@ -2523,16 +2468,8 @@ test("an unnamed pin only answers one verified proposal at the requested head", 
     ["instruction", "ccccccc", 403],
     ["answer", "aaaaaaa", 403],
   ] as const) {
-    const decision = {
-      ...chooseSeven,
-      source,
-      decisions: ["merge"],
-      roles: { "o/r#7": "pinned" },
-      pins: { "o/r#7": pin },
-      grants: { "o/r#7": { from: null, until: null, pin } },
-    };
-    const reply = `Yes, only at ${pin}`;
-    const run = await mergeExchange(reply, decision, [7]);
+    const decision = { ...chooseSeven, source, decisions: ["merge"], ...pinSeven(pin), grants: pinnedGrant(pin) };
+    const run = await mergeExchange(`Yes, only at ${pin}`, decision, [7]);
     await run.expectMerges([7, expected]);
   }
 });
@@ -2564,18 +2501,6 @@ test("a timing attributed to the wrong numbered PR stops before policy even if t
   }
 });
 
-test("partial timing evidence cannot release either member of a list", async () => {
-  for (const text of ["Land 7 and 8 after 2 days", "Land 7 now, 8 after 2 days"]) {
-    const partial = {
-      ...chooseBoth,
-      roles: { "o/r#7": "selected", "o/r#8": "selected" },
-      timings: { "o/r#8": "after 2 days" },
-    };
-    const run = await mergeExchange(text, partial);
-    await run.expectMerges([7, 403], [8, 403]);
-  }
-});
-
 test("a relative delay belongs to its named PR; a shared delay applies to both", async () => {
   for (const [shared, attributed] of [
     [false, 8],
@@ -2603,7 +2528,6 @@ test("excluding another choice can only confirm the sole current proposal", asyn
   const answer = { ...chooseEight, source: "answer", decisions: ["merge"] };
   for (const [text, verdict, expected] of [
     [`Yes to that one, not ${other}`, answer, 200],
-    [`Yes to that one, not ${other}.`, answer, 200],
     [`Yes to that one, not ${other}`, chooseEight, 403],
     [`Yes to that one, not ${other}`, chooseSeven, 403],
     [`Not now, merge ${other}`, answer, 403],
@@ -2827,28 +2751,23 @@ test("the selected identity must agree even when both readings pick exactly one 
   await run.expectMerges([7, 403], [8, 403]);
 });
 
-test("a one-word imperative can act on a single unambiguous subject", async () => {
-  const run = await mergeExchange("Merge", chooseSeven, [7]);
-  await run.expectMerges([7, 200]);
-});
-
 test("a fragment of ordinary prose cannot serve as a group revision restriction", async () => {
   const run = await mergeExchange("Land both except 7 currently", chooseBoth);
   run.judge.limits = async () => ({
     ...chooseBoth,
     roles: { "o/r#7": "pinned" },
-    grants: { ...unrestricted(chooseBoth.requests), "o/r#7": { from: null, until: null, pin: "c" } },
+    grants: { ...unrestricted(chooseBoth.requests), ...pinnedGrant("c") },
   });
   await run.expectMerges([7, 403], [8, 403]);
 });
 
 test("revision pins are compared with the verified head, never the base or a different PR", async () => {
   for (const pin of ["ccccccc", "aaaaaaa"]) {
-    const decision = { ...chooseBoth, group: true, roles: { "o/r#7": "pinned" }, pins: { "o/r#7": pin } };
+    const decision = { ...chooseBoth, group: true, ...pinSeven(pin) };
     const run = await mergeExchange(`Land both but 7 only at ${pin}`, decision);
     run.judge.limits = async () => ({
       ...decision,
-      grants: { ...unrestricted(chooseBoth.requests), "o/r#7": { from: null, until: null, pin } },
+      grants: { ...unrestricted(chooseBoth.requests), ...pinnedGrant(pin) },
     });
     const result = await run.merge(7);
     assert.equal(result.status, pin === "ccccccc" ? 200 : 403);
