@@ -175,7 +175,7 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
         subject,
         prior: "clear",
         allowed: requests,
-        ...(prompt.includes("<prior_bindings>") && {
+        ...(input && {
           earlier: [previous === "Yes" ? { intent: "merge", action: previous, requests } : "status"],
         }),
         ...decision,
@@ -493,7 +493,7 @@ test("a shorter personal order cannot discard earlier limits on the same PR", as
   let entry: unknown;
   const { turn, writes } = await consentFixture(async (prompt) => ({
     ...chooseSeven,
-    ...(prompt.includes("<prior_bindings>") && { earlier: [entry] }),
+    ...(prompt.includes("\nEarlier personal input: ") && { earlier: [entry] }),
   }));
   const land = (...requests: string[]) => ({ intent: "merge", action: "Land", operation: "Land", requests });
   const seven = land("o/r#7"),
@@ -762,21 +762,18 @@ test("an intervening update separates repeated orders in the policy evidence", a
     const order = { intent: "merge", action: "Land", operation: "Land", requests: chooseSeven.requests };
     const choice = { ...chooseSeven, earlier: [order, order] };
     if (!prompt.includes("<limits>")) return choice;
-    const entries = JSON.parse(prompt.split("<prior_bindings>")[1]!.split("</prior_bindings>")[0]!);
     const inputs = prompt
       .split("\nEarlier personal input: ")
       .slice(1)
       .map((line) => JSON.parse(line.split("\n")[0]!));
-    assert.deepEqual(inputs, [
-      { instruction: 1, text: command },
-      { instruction: 3, text: command },
-    ]);
-    return entries.length === 2 &&
-      entries[0].through === 2 &&
-      entries[1].instruction === 3 &&
-      entries.every((e: { at: string }) => Number.isFinite(Date.parse(e.at)))
-      ? choice
-      : { consent: false };
+    assert.deepEqual(
+      inputs.map(({ at: _at, ...fields }) => fields),
+      [
+        { instruction: 1, through: 2, text: command },
+        { instruction: 3, text: command },
+      ],
+    );
+    return inputs.every(({ at }) => Number.isFinite(Date.parse(at))) ? choice : { consent: false };
   });
   const thread = randomUUID(),
     report = await turn(thread, "Status");

@@ -267,9 +267,9 @@ export async function projectEvidence(
     }
   }
   const earlierInputs = new Map(
-    groups.map(({ instruction }) => {
+    groups.map(({ instruction, through }) => {
       const item = prior![instruction - 1]!;
-      return [item.seq, { instruction, text: item.text! }] as const;
+      return [item.seq, { instruction, through, text: item.text! }] as const;
     }),
   );
   const original = (message: Messages[number]) => message.role === "user" && message.sourceSeq >= firstReply;
@@ -288,6 +288,7 @@ export async function projectEvidence(
   const focus = async (
     reload: (seqs: number[]) => Promise<Map<number, string>>,
     texts: Map<number, string>,
+    sources: readonly { text: string; at: number }[],
     latest: number,
     reports?: ReadonlySet<number>,
     subjects?: ReadonlySet<number>,
@@ -366,8 +367,12 @@ export async function projectEvidence(
         const text = texts.get(m.sourceSeq) ?? m.text;
         charge(text);
         const input = earlierInputs.get(m.sourceSeq);
-        if (input && m.role === "user") lines.push(`Earlier personal input: ${JSON.stringify(input)}`);
-        else lines.push(`${m.role === "assistant" ? "QM" : "Person"}: ${text}`);
+        if (input && m.role === "user") {
+          const source = sources[input.instruction - 1];
+          if (!source || source.text !== input.text || !Number.isSafeInteger(source.at))
+            throw new MergeDecisionError("unverified prior input metadata");
+          lines.push(`Earlier personal input: ${JSON.stringify({ ...input, at: new Date(source.at).toISOString() })}`);
+        } else lines.push(`${m.role === "assistant" ? "QM" : "Person"}: ${text}`);
       }
     }
     includeUpdates(Infinity);

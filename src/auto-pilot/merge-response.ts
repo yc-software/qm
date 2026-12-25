@@ -142,16 +142,21 @@ function format<S extends z.ZodObject>(schema: S, convert: (value: z.infer<S>) =
 }
 
 const receipt = z.strictObject({
-  instruction: z.number().describe("Earlier instruction number in prior_bindings. Never the reply."),
-  kind: z.enum(["inquiry", "hold"]),
+  instruction: z.number().describe("Instruction number of the earlier personal input, never the reply."),
+  veto: z
+    .boolean()
+    .describe(
+      "True for a hold or uncertainty. False certifies the entire input as read-only or accounts for its merge request in orders.",
+    ),
 });
 const checkOnly = { earlier: z.array(receipt).nonempty() };
 const detailed = {
   earlier: z
     .array(
       receipt.extend({
-        kind: z.enum([...receipt.shape.kind.options, "order"]),
-        orders: z.array(order).describe("One row only for a distinct earlier order or assent, otherwise empty."),
+        orders: z
+          .array(order)
+          .describe("One row for a prior merge request or agreement. Empty for a hold or read-only observation."),
       }),
     )
     .nonempty(),
@@ -163,7 +168,7 @@ const fixed = {
 };
 type ReceiptRows = { earlier?: z.infer<typeof checkOnly.earlier> | z.infer<typeof detailed.earlier> };
 export function policyFormatsFor(
-  groups: readonly { instruction: number; observational?: boolean }[],
+  groups: readonly { instruction: number; observational: boolean }[],
   hasProposal = false,
 ) {
   const history = groups.every((g) => g.observational) ? checkOnly : detailed;
@@ -172,12 +177,14 @@ export function policyFormatsFor(
   const policy = hasProposal ? limits : limits.extend({ intent: direct });
   const previous = (value: ReceiptRows) => {
     if ((value.earlier?.length ?? 0) !== groups.length) throw new InvalidDecision("incomplete earlier coverage");
-    const earlier = groups.map(({ instruction }, i) => {
+    const earlier = groups.map(({ instruction, observational }, i) => {
       const row = value.earlier![i]!;
-      if (row.instruction !== instruction || ("orders" in row && row.orders.length !== Number(row.kind === "order")))
-        throw new InvalidDecision(`inconsistent evidence for earlier input ${instruction}`);
-      if (row.kind === "order") return selection(row.orders[0]!);
-      return row.kind === "inquiry" ? "status" : "hold";
+      if (row.instruction !== instruction) throw new InvalidDecision(`wrong receipt for earlier input ${instruction}`);
+      const orders = "orders" in row ? row.orders : [];
+      if (orders.length !== Number(!row.veto && !observational))
+        throw new InvalidDecision(`incomplete or conflicting evidence for earlier input ${instruction}`);
+      if (row.veto) return "hold";
+      return observational ? "status" : selection(orders[0]!);
     });
     return groups.length ? { earlier } : {};
   };

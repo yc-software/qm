@@ -110,10 +110,13 @@ test("independent readers can echo a numbered subject without authorizing a diff
 
 test("each earlier receipt needs its own observation or order, even with gaps in the sequence", () => {
   const first = "Did #7 and #8 pass CI before lunch?";
-  const observed = { instruction: 1, kind: "inquiry", orders: [] };
-  const previous = { instruction: 3, kind: "order", orders: [order] };
-  const formats = policyFormatsFor([{ instruction: 1 }, { instruction: 3 }]);
-  assert.deepEqual(formats.limits.schema, policyFormatsFor([{ instruction: 5 }]).limits.schema);
+  const observed = { instruction: 1, veto: false, orders: [] };
+  const previous = { instruction: 3, veto: false, orders: [order] };
+  const formats = policyFormatsFor([
+    { instruction: 1, observational: true },
+    { instruction: 3, observational: false },
+  ]);
+  assert.deepEqual(formats.limits.schema, policyFormatsFor([{ instruction: 5, observational: false }]).limits.schema);
   const readPrevious = (earlier: unknown) =>
     JSON.parse(formats.limits.decode(JSON.stringify({ ...allowed, earlier }), "test-model")).earlier;
   for (const invalid of [
@@ -126,6 +129,9 @@ test("each earlier receipt needs its own observation or order, even with gaps in
     [previous, observed],
     [{ ...observed, targets: [target] }, previous],
     [{ ...observed, orders: [order] }, previous],
+    [observed, { ...previous, veto: true }],
+    [observed, { ...previous, kind: "inquiry" }],
+    [observed, { ...previous, veto: undefined }],
   ])
     assert.throws(() => readPrevious(invalid), InvalidDecision);
   for (const orders of [[], [order, order]])
@@ -143,7 +149,7 @@ test("each earlier receipt needs its own observation or order, even with gaps in
     );
   assert.deepEqual(verify(observed), [{ instruction: 3, at: 3, restrictions: { [pr]: { timing: null, pin: null } } }]);
   assert.throws(() => verify({ ...observed, inquiry: "Did CI pass?" }), InvalidDecision);
-  assert.match(String(verify({ ...observed, kind: "hold" })), /hold/);
+  assert.match(String(verify({ ...observed, veto: true })), /hold/);
   const assent = { ...allowed, action: "Yes, please do", intent: "answer", decisions: ["merge"], directiveVerb: null };
   const withProposal = (value: unknown) =>
     JSON.parse(policyFormatsFor([], true).limits.decode(JSON.stringify(value), "test-model"));
@@ -153,20 +159,29 @@ test("each earlier receipt needs its own observation or order, even with gaps in
   const priorCheck = policyFormatsFor([{ instruction: 1, observational: true }]);
   const withStatus = (row: unknown) =>
     JSON.parse(priorCheck.limits.decode(JSON.stringify({ ...allowed, earlier: [row] }), "test-model")).earlier;
-  assert.deepEqual(withStatus({ instruction: 1, kind: "inquiry" }), ["status"]);
-  assert.deepEqual(withStatus({ instruction: 1, kind: "hold" }), ["hold"]);
+  assert.deepEqual(withStatus({ instruction: 1, veto: false }), ["status"]);
+  assert.deepEqual(withStatus({ instruction: 1, veto: true }), ["hold"]);
   const veto = {
     ...order,
     intent: "unclear",
     directiveVerb: null,
     targets: [],
-    earlier: [{ instruction: 1, kind: "hold", orders: [] }],
+    earlier: [{ instruction: 1, veto: true, orders: [] }],
   };
-  const full = policyFormatsFor([{ instruction: 1 }]);
+  const full = policyFormatsFor([{ instruction: 1, observational: false }]);
   assert.deepEqual(JSON.parse(full.intent.decode(JSON.stringify(veto), "test-model")).earlier, ["hold"]);
   const ask = { ...allowed, ...veto, allowed: [], consent: "ask", prior: "unresolved", reason: "scope" };
   assert.deepEqual(JSON.parse(full.limits.decode(JSON.stringify(ask), "test-model")).earlier, ["hold"]);
   assert.throws(() => withStatus({ ...previous, instruction: 1 }), InvalidDecision);
+  const before = { ...order, intent: "answer", directiveVerb: null, action: "Sounds good" };
+  const answers = policyFormatsFor([{ instruction: 1, observational: false }], true);
+  const claim = { ...assent, earlier: [{ instruction: 1, veto: false, orders: [before] }] };
+  const agreed = JSON.parse(answers.limits.decode(JSON.stringify(claim), "test-model"));
+  const proof = earlierReadings(agreed.earlier, [{ text: before.action }]);
+  const originals = [{ instruction: 1, at: 1, choice: index.earlier(before.action, "o/r") }];
+  assert.ok(Array.isArray(priorRestrictions(originals, proof, pr, undefined)));
+  assert.equal(typeof priorRestrictions(originals, proof, other, undefined), "string");
+  assert.throws(() => earlierReadings(agreed.earlier, [{ text: "Leave it open" }]), InvalidDecision);
 });
 
 test("target terms never cross PRs or silently overwrite a restriction", () => {

@@ -94,10 +94,17 @@ export async function chatBefore(
     sessionId,
     reply,
     prior,
+    sources = [],
     at,
     originalAt = at,
     nonPersonal = [],
-  }: History & { prior?: readonly Item[]; at?: number; originalAt?: number; nonPersonal?: readonly Item[] },
+  }: History & {
+    prior?: readonly Item[];
+    sources?: readonly { text: string; at: number }[];
+    at?: number;
+    originalAt?: number;
+    nonPersonal?: readonly Item[];
+  },
   {
     budget,
     workers,
@@ -329,7 +336,7 @@ export async function chatBefore(
     continuous: projection.continuous && !otherSenders.length,
     interrupted: projection.interrupted || crossedSender,
     crossedSender,
-    focus: projection.focus.bind(null, reload, texts),
+    focus: projection.focus.bind(null, reload, texts, sources),
     focusedText: (post: Projection["posts"][number]) => texts.get(post.sourceSeq) ?? post.text,
   };
 }
