@@ -211,6 +211,29 @@ test("an unnumbered order cannot change quantity and alternatives are not a list
   }
 });
 
+test("an exclusion must identify one whole distinct clause without absorbing an order or time limit", () => {
+  const reports = new Map([[1, both]]);
+  const roles = { "o/r#7": "selected", "o/r#8": "excluded" };
+  const select = (text: string, clause: string) =>
+    indexChoices(text, reports, 1).resolve(new Set(seven), {
+      roles,
+      exclusions: { "o/r#8": clause },
+      group: false,
+      timings: {},
+      immediate: {},
+      pins: {},
+    });
+  for (const clause of ["but keep #8 open", "#8 stays open", "leave #8 out", "but hold #8"]) {
+    const text = `Merge #7, ${clause}`;
+    assert.equal(typeof select(text, clause), "object", text);
+    assert.equal(typeof select(text, "#8"), "string", text);
+  }
+  for (const clause of ["or #8", "and #8", "after two days but keep #8 open", "#8 if approved", "#8 tomorrow"]) {
+    assert.equal(typeof select(`Merge #7 ${clause}`, clause), "string", clause);
+  }
+  assert.equal(typeof select("Merge #7 but keep #8 open", "#7 but keep #8 open"), "string");
+});
+
 test("a timing quote cannot replace the only numbered choice", () => {
   const choices = indexChoices("Merge 7", new Map([[1, both]]), 1);
   const evidence = { roles: {}, timings: { "o/r#8": "Merge 7" }, immediate: {}, pins: {}, group: false };

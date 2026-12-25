@@ -313,6 +313,10 @@ export function annotations(parsed: Record<string, unknown>, selected: ReadonlyS
   const timings = read("timings", literal);
   const immediate = read("immediate", (ref, quote) => !timings[ref] && literal(ref, quote));
   const pins = read("pins", (ref, quote) => roles[ref] === "pinned" && literal(ref, quote));
+  const exclusions = read(
+    "exclusions",
+    (ref, quote) => roles[ref] === "excluded" && !!quote.trim() && reply.includes(quote),
+  );
   if (parsed.group !== undefined && typeof parsed.group !== "boolean") throw new InvalidDecision("invalid group");
   const quote = (value: unknown) => {
     if (value === undefined) return;
@@ -330,6 +334,7 @@ export function annotations(parsed: Record<string, unknown>, selected: ReadonlyS
     pins,
     group: parsed.group === true,
     ...(action && { action }),
+    ...(Object.keys(exclusions).length > 0 && { exclusions }),
     ...(acceptance && { acceptance }),
     ...(closing && { closing }),
   };
@@ -421,6 +426,7 @@ export function indexChoices(
         timings,
         immediate,
         pins: revisions,
+        exclusions,
         group,
         action,
         acceptance,
@@ -442,7 +448,7 @@ export function indexChoices(
       const quotes = Object.values(timings).map((q) => q.toLowerCase());
       const expected = new Set<string>();
       const numbers: typeof candidates = [];
-      const positions = candidates.filter((candidate) => {
+      const identifiers = candidates.filter((candidate) => {
         const { bare, start, end, matches } = candidate;
         if (!bare) return true;
         const scheduled = quotes.some((quote) => {
@@ -455,23 +461,45 @@ export function indexChoices(
         numbers.push(candidate);
         return false;
       });
-      for (const { matches, bare } of positions) {
+      const positions: (Span & { ref: string })[] = [];
+      for (const { matches, bare, start, end } of identifiers) {
         if (matches.size !== 1) return "ambiguous-identifier";
         const ref = matches.values().next().value!;
         if (bare && expected.has(ref)) return "unbound-number";
         expected.add(ref);
+        positions.push({ ref, start, end });
+      }
+      const positive = new Set([...expected].filter((ref) => roles[ref] !== "excluded"));
+      if (!group && positive.size) {
+        for (const [i, position] of positions.entries()) {
+          if (roles[position.ref] !== "excluded") continue;
+          const quote = exclusions?.[position.ref];
+          const clause = quote && span(quote, positions[i - 1]?.end, positions[i + 1]?.start);
+          if (!clause || !contains(clause, position)) return "unbound-exclusion";
+          const label = reportLabel(
+            text.slice(clause.start, position.start) + " " + text.slice(position.end, clause.end),
+          );
+          const qualifiers = label.split(" ");
+          if (
+            !label ||
+            label === "and" ||
+            qualifiers.some((w) => w === "or" || conditionWord(w) || elapsedRelation(w) || calendarDay(w))
+          )
+            return "unbound-exclusion";
+          positions[i] = { ...clause, ref: position.ref };
+        }
       }
       if (!expected.size && numbers.some(({ matches }) => matches.size) && !isDeepStrictEqual(requested, alternatives))
         return "unbound-timing";
       const bound = (ref: string, value: string) => {
         for (const [i, position] of positions.entries()) {
-          if (!position.matches.has(ref)) continue;
+          if (position.ref !== ref) continue;
           const match = span(value, position.end, positions[i + 1]?.start);
           if (match) return match;
         }
         return;
       };
-      const selected = positions.filter(({ matches }) => requested.has(matches.values().next().value!));
+      const selected = positions.filter(({ ref }) => requested.has(ref));
       const phrases = new Set([...requested].map((ref) => (quotes.length ? timings : immediate)[ref]));
       const phrase = phrases.values().next().value;
       const common =
@@ -495,7 +523,6 @@ export function indexChoices(
       if (numbers.some(uncoveredTime)) return "unaccounted-number";
       if (Object.keys(roles).some((ref) => !expected.has(ref) && !requested.has(ref))) return "unknown-role";
       if (expected.size > 1 && [...expected].some((ref) => !roles[ref])) return "missing-role";
-      const positive = new Set([...expected].filter((ref) => roles[ref] !== "excluded"));
       const exclusion = expected.size > 0 && !positive.size;
       const pinned = Object.keys(roles).filter((ref) => roles[ref] === "pinned");
       if (!isDeepStrictEqual(pins, new Set(Object.values(revisions).map((pin) => pin.toLowerCase())))) return "pin-set";
@@ -584,21 +611,16 @@ export function indexChoices(
         if (qualifier && (pin || common || requested.size !== 1)) return "timing-binding";
       }
       const seen = new Set<string>();
-      for (const [i, { matches, end }] of positions.entries()) {
-        const ref = matches.values().next().value!;
+      for (const [i, { ref, end }] of positions.entries()) {
         seen.add(ref);
         const next = positions[i + 1];
-        const following = next?.matches.values().next().value;
         const residual = unboundQualifier(
           uncovered(end, next?.start, schedule.get(ref)?.span),
           revisions[ref]?.toLowerCase(),
           !!next,
         );
         if (!residual) continue;
-        const connector = residual.toLowerCase();
-        if (following && roles[following] === "excluded" && connector === "but leave") continue;
-        if (following && seen.has(following) && connector === "starting with") continue;
-        if (roles[ref] === "excluded" && (connector === "open" || connector === "stays open")) continue;
+        if (next && seen.has(next.ref) && residual.toLowerCase() === "starting with") continue;
         if (timings[ref] || revisions[ref] || positions.length !== 1 || requested.size !== 1 || !requested.has(ref))
           return "unbound-number";
         qualifier = residual;
