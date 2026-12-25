@@ -191,6 +191,7 @@ async function check(
   stage: keyof typeof prompts,
   prompt: string,
   reply: string,
+  reportedCheck: Evidence["reportedCheck"],
   originals: readonly { text: string }[],
   evidence?: GrantEvidence & {
     binding: string;
@@ -252,7 +253,7 @@ async function check(
     if (intent !== "merge") throw new InvalidDecision("invalid merge intent");
     const targets = requestedPulls(requests);
     if (!targets?.size) throw new InvalidDecision("missing or invalid requested PR set");
-    const claims = annotations(parsed, targets, reply);
+    const claims = annotations(parsed, targets, reply, reportedCheck);
     const readings = earlierReadings(parsed.earlier, originals);
     if (readings.length !== originals.length)
       swallow(
@@ -330,6 +331,7 @@ async function check(
 }
 
 interface Evidence {
+  reportedCheck: (quote: string, refs: ReadonlySet<string>) => boolean;
   anchor: string | undefined;
   groups: { instruction: number; through?: number }[];
   questionRunId: string;
@@ -377,7 +379,8 @@ export function mergeIntent(
   const scope = (resolve: () => Promise<Record<string, unknown>>, limits?: string) =>
     questions.scope(tenant, replied, questionRunId, fingerprint, reply, age, resolve, limits);
   const prior = evidence.groups.map((group) => ({ ...group, ...sources[group.instruction - 1]! }));
-  const judge = (stage: keyof typeof prompts, prompt: string) => check(ask, stage, prompt, reply, prior);
+  const judge = (stage: keyof typeof prompts, prompt: string) =>
+    check(ask, stage, prompt, reply, evidence.reportedCheck, prior);
   const original = `<reply>\n${untrustedText(reply)}\n</reply>`;
   const bindings = prior.map(({ instruction, through, at }) => ({
     instruction,
@@ -511,7 +514,7 @@ export function mergeIntent(
         ].join("\n");
         const result = await scope(
           () =>
-            check(ask, "limits", prompt, reply, prior, {
+            check(ask, "limits", prompt, reply, evidence.reportedCheck, prior, {
               instructedAt: at,
               originals,
               presentation,
