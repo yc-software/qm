@@ -381,36 +381,29 @@ export function statusQuestions(text: string) {
 }
 type Observation = { observed: string; timing: string };
 const interrogative = (word?: string) => !!word && (inquiry.has(word) || observational.has(word));
-function observationClauses(text: string, numbered: boolean) {
-  let observed = false;
+function* clauses(text: string) {
   for (const { segment } of sentences.segment(text.toLowerCase())) {
-    const question = segment.trimEnd().endsWith("?");
-    const parts = Array.from(words.segment(segment)).filter((p) => p.segment.trim());
-    const terms: string[] = [];
-    const complete = () => {
-      if (!terms.length) return true;
-      observed = true;
-      const [first, second] = terms;
-      const addressed = second === "you" && interrogative(terms.slice(2).find((w) => !connectors.has(w)));
-      const topic = first === "any" || (!numbered && terms.at(-1) === "status");
-      return interrogative(first) || (question && (addressed || topic));
-    };
-    for (const [i, part] of parts.entries()) {
-      const word = part.segment;
-      if (!part.isWordLike && ["#", "?", ".", "!"].includes(word)) continue;
-      if (
-        word === "and" &&
-        digits(terms.at(-1) ?? "") &&
-        digits(parts[i + (parts[i + 1]?.segment === "#" ? 2 : 1)]?.segment ?? "")
-      )
-        continue;
-      if (part.isWordLike && word !== "and" && word !== "but" && word !== "then") terms.push(word);
-      else {
-        if (!complete()) return false;
-        terms.length = 0;
+    const parts = Array.from(words.segment(segment)).filter((p) => p.segment.trim() && p.segment !== "#");
+    let terms: string[] = [];
+    for (const [i, { segment: word, isWordLike }] of parts.entries()) {
+      if (word === "and" && digits(terms.at(-1) ?? "") && digits(parts[i + 1]?.segment ?? "")) continue;
+      if (isWordLike && word !== "and" && word !== "but" && word !== "then") terms.push(word);
+      else if (terms.length) {
+        yield { terms, question: word === "?" };
+        terms = [];
       }
     }
-    if (!complete()) return false;
+    if (terms.length) yield { terms, question: false };
+  }
+}
+function observationClauses(text: string, numbered: boolean) {
+  let observed = false;
+  for (const { terms, question } of clauses(text)) {
+    const [first, second] = terms;
+    const addressed = second === "you" && interrogative(terms.slice(2).find((w) => !connectors.has(w)));
+    const topic = first === "any" || (!numbered && terms.at(-1) === "status");
+    if (!interrogative(first) && !(question && (addressed || topic))) return false;
+    observed = true;
   }
   return observed;
 }
@@ -423,7 +416,8 @@ function statusObservation(parsed: ReturnType<typeof numericChoice>, evidence?: 
   if (time && evidence) {
     const event = evidence.observed.toLowerCase(),
       end = text.indexOf(event) + event.length;
-    if (!reportLabel(event) || !["before", "after"].includes(labels(time)[0] ?? "")) return false;
+    const [when, additional] = clauses(time);
+    if (!when || additional || when.terms.length < 2 || !["before", "after"].includes(when.terms[0]!)) return false;
     const start = text.indexOf(event);
     if (start < 0 || mentions.some((target) => target.start < start || target.end >= end)) return false;
     const last = mentions.at(-1);

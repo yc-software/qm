@@ -530,6 +530,9 @@ test("a shorter personal order cannot discard earlier limits on the same PR", as
     observed("Did #7 pass CI before #8?", "Did #7 pass CI", false, "", "before #8"),
     observed("Did #7 pass before lunch", "Did #7 pass", true),
     observed("Did #7 pass before lunch", "Did #7 pass", false, "? Hold off"),
+    ...["before lunch, then freeze all merges", "before lunch and freeze all merges"].map((time) =>
+      observed(`Did #7 pass ${time}`, "Did #7 pass", false, "", time),
+    ),
     observed("Land #7 before lunch", "Land #7", false),
     observed("Before lunch, did #7 pass", "did #7 pass", true, "?", "Before lunch"),
     ["When did CI finish?", true],
@@ -699,6 +702,7 @@ test("readers can cite the same status in full but cannot omit a restriction", a
       "Freeze all merges indefinitely. Did CI pass?",
       "Check CI and freeze all merges indefinitely",
       "Check CI, then freeze all merges indefinitely",
+      "Check CI. freeze all merges indefinitely",
       "Check CI — freeze #7.",
       "Check CI; freeze all merges indefinitely?",
       "Did CI pass? Freeze #7.",
