@@ -6,10 +6,13 @@ import { delegationBatch } from "../src/auto-pilot/broker-chat-run.ts";
 import { actor, conversation, rig, scope } from "./support/session-syscalls.ts";
 import { chatBefore as readChat } from "../src/auto-pilot/merge-chat.ts";
 import { indexChoices } from "../src/auto-pilot/merge-choices.ts";
+import { readExchange } from "../src/auto-pilot/merge-context.ts";
+import { currentInstruction } from "../src/auto-pilot/merge-instruction.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { backwardMessages, deliveryOrder, visibleMessages } from "../src/sessions/session-share.ts";
 import { DuplicateCallError } from "../src/sessions/session-store.ts";
 import { mergeSession, hiddenMessages } from "./support/merge-session.ts";
+import { buildApp, signedConfig } from "./support/orchestrator-app.ts";
 
 const chatBefore = readChat.bind(undefined, testTenant);
 
@@ -53,6 +56,88 @@ test("merge evidence cannot be read without its tenant even in a bound session",
   await userReply("Hold the release");
   for (const messagesOnly of ["chat", "instructions", "followUps"] as const) {
     await assert.rejects(sessions.getItems(sessionId, { messagesOnly }), /tenant/);
+  }
+});
+
+test("labels and ordinals must select the requested PR in the displayed report", async () => {
+  const link = "https://github.com/o/r/pull/8";
+  const other = "https://github.com/b/r/pull/8";
+  const labeled = `1. API: ${link}\n2. Docs: https://github.com/o/r/pull/7`;
+  const docs = `1. Docs: ${link}`;
+  const unexpected = () => assert.fail("report selection needs no model");
+  const ask = { historyBudget: async () => 8000, review: unexpected, policy: unexpected };
+  const facts = { action: "merge", operation: "merge", roles: {}, timings: {}, immediate: {}, pins: {}, group: false };
+  const built = buildApp(signedConfig()),
+    questions = built.mergeQuestions!;
+  const target = { owner: "o", repo: "r", from: "a".repeat(40), sha: "c".repeat(40) };
+  for (const [text, subject, allowed] of [
+    [labeled, "docs PR", false],
+    [labeled, "API PR", true],
+    [labeled.replace("Docs", "API"), "API PR", false],
+    [`1. API: #7\n2. Docs: ${link}`, "docs PR", true],
+    [`1. Docs: #7\n2. Docs: ${link}`, "docs PR", false],
+    [`[Docs](${link})`, "docs one", true],
+    [`Docs: ${other} and [Docs](${link})`, "docs PR", false],
+    [`API: ${other} and [Docs](${link})`, "docs PR", true],
+    [docs, "fourth", false],
+    [docs, "fourth please", false],
+    [docs, "reviewed update", false],
+    [docs, "docs", true],
+    [labeled, "fourth", false],
+    [labeled, "fourth please", false],
+    [labeled, "API please", true],
+    [labeled, "first two", false],
+    [labeled, "first available", false],
+    [labeled, "first, thanks", false],
+    [labeled, "fourth PR", false],
+    [labeled, "fourth docs PR", false],
+    [labeled, "fourth one", false],
+    [labeled, "first docs PR in the first report", false],
+    [labeled, "first green PR", false],
+    [labeled, "first passing one", false],
+    [labeled, "first PR in the first report", true],
+    [labeled, "first", true],
+    [labeled, "second", false],
+    [labeled, "first please", true],
+    [labeled, "second please", false],
+  ] as const) {
+    const { sessions, sessionId, threadRef, userReply } = await mergeSession(built);
+    const turnId = randomUUID();
+    await userReply("Give me a report");
+    for (const number of [7, 8])
+      await questions.record(testTenant, {
+        key: `chat-pr-context:${turnId}:o/r#${number}`,
+        threadRef,
+        actorId: actor.id,
+        ...target,
+        number,
+      });
+    await sessions.append({ sessionId, turnId }, { kind: "AgentMessage", text, body: {} });
+    const request = `Merge the ${subject}`;
+    const message = { sessionId, reply: await userReply(request) };
+    const room = { ...conversation, threadRef };
+    const { run } = await built.runs.enqueue({
+      sessionId: threadRef,
+      request: { actor, conversation: room, surface: "web", text: request, origin: { kind: "human" } },
+    });
+    const input = currentInstruction(message, run, run, {
+      evidence: [{ id: run.id, text: request, confirmed: true }],
+      nonPersonal: [],
+    });
+    const exchange = await readExchange(
+      testTenant,
+      { ...built, questions, reviews: built.autoPilotReviews! },
+      ask,
+      run,
+      input,
+      { ...target, number: 8 },
+      Date.now() + 60000,
+    );
+    assert.ok(exchange.ok);
+    const { choices, dialogue } = exchange.evidence;
+    const { order } = await dialogue();
+    const binding = choices.resolve(new Set(["o/r#8"]), facts, order);
+    assert.equal(typeof binding !== "string", allowed, `${request}: ${text}`);
   }
 });
 
