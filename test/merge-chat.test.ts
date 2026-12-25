@@ -481,7 +481,8 @@ test("repeated historical questions fit without dropping or reordering restricti
 test("numbered instructions retain every condition in order without repeating the wording", async () => {
   const { sessions, sessionId, userReply } = await mergeSession();
   const rows = Array.from({ length: 100 }, (_, i) => `Hold batch ${i + 1} for ${i * i + 20} days`);
-  const messages = [...rows.slice(0, 50), "Stop all merges", ...rows.slice(50)];
+  const questions = Array.from({ length: 100 }, (_, i) => `How is #${i} looking today?`);
+  const messages = [...rows.slice(0, 50), "Stop all merges", ...questions, ...rows.slice(50)];
   await sessions.appendMany(
     { sessionId, turnId: randomUUID() },
     messages.map((text) => ({ kind: "UserMessage", text, body: { speakerId: "U1" } })),
@@ -493,11 +494,11 @@ test("numbered instructions retain every condition in order without repeating th
   const entries = JSON.parse(policy.slice(policy.indexOf("["), policy.lastIndexOf("]") + 1));
   assert.deepEqual(
     entries.flatMap(
-      (entry: string | { words: [string, string, { first: number; last: number }, string, number[], string] }) => {
+      (entry: string | { words: [string, { first: number; last: number }, string, number[]?, string?] }) => {
         if (typeof entry === "string") return [entry];
-        const [action, noun, range, prep, values, unit] = entry.words;
+        const [prefix, range, middle, values, suffix] = entry.words;
         return Array.from({ length: range.last - range.first + 1 }, (_, i) =>
-          [action, noun, range.first + i, prep, values[i], unit].join(" "),
+          [prefix, range.first + i, middle, values?.[i], suffix].join(""),
         );
       },
     ),

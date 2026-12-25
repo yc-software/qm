@@ -4,10 +4,10 @@ import { MAX_LLM_REQUEST_BYTES } from "../core/attachments.ts";
 import type { Item } from "../sessions/items.ts";
 import type { ReportSummary } from "../sessions/session-store.ts";
 import { deliveryOrder, type visibleMessages } from "../sessions/session-share.ts";
-import { countTokens, countTokensUntilOverBudget } from "../util/tokens.ts";
+import { countTokensUntilOverBudget } from "../util/tokens.ts";
 import { HISTORY_BUDGET_DEFAULT_TOKENS } from "../model/pi-models.ts";
 import { marked, type Token } from "marked";
-import { pullLink } from "./merge-references.ts";
+import { pullLink, words } from "./merge-references.ts";
 import { unboundReportNumber } from "./merge-choices.ts";
 import { hashId } from "../util/crypto.ts";
 import { MergeDecisionError } from "./merge-intent.ts";
@@ -55,40 +55,34 @@ function column(values: (string | number)[]) {
 }
 
 function numberedWords(text: string) {
-  return text.split(" ").map((word) => {
-    const n = Number(word);
-    return Number.isSafeInteger(n) && String(n) === word ? n : word;
-  });
+  const parts: (string | number)[] = [];
+  let start = 0;
+  for (const { segment, index, isWordLike } of words.segment(text)) {
+    const n = Number(segment);
+    if (!isWordLike || !Number.isSafeInteger(n) || String(n) !== segment) continue;
+    parts.push(text.slice(start, index), n);
+    start = index + segment.length;
+  }
+  return [...parts, text.slice(start)];
 }
 
-function compactEarlier(prior: Earlier[]) {
-  const entries: (
-    | string
-    | { text: string; repeats: number }
-    | { prefix: string; suffixes: (string | number)[] }
-    | { prefix: string; first: number; last: number }
-    | { words: (string | ReturnType<typeof column>)[] }
-  )[] = [];
-  let overhead: number | undefined;
-  let end = 0;
-  for (const [i, { text, repeats, prefix, suffix }] of prior.entries()) {
-    if (i < end) continue;
+function* compactEarlier(prior: Earlier[]) {
+  for (let end = 0; end < prior.length;) {
+    const i = end++;
+    const { text, repeats, prefix, suffix } = prior[i]!;
     if (repeats > 1) {
-      entries.push({ text, repeats });
+      yield { text, repeats };
       continue;
     }
-    end = i + 1;
     while (prefix && prior[end]?.prefix === prefix && prior[end]?.repeats === 1) end++;
-    const copies = end - i - 1;
-    if (copies && (typeof suffix === "number" || copies > (overhead ??= countTokens('{"prefix":"","suffixes":[]}')))) {
+    let entry;
+    if (end > i + 1) {
       const values = column(prior.slice(i, end).map((item) => item.suffix));
-      entries.push(Array.isArray(values) ? { prefix, suffixes: values } : { prefix, ...values });
-      continue;
-    }
-    if (!copies && end < prior.length && typeof suffix === "string") {
+      entry = Array.isArray(values) ? { prefix, suffixes: values } : { prefix, ...values };
+    } else if (end < prior.length && typeof suffix === "string") {
       const first = numberedWords(text);
       const rows = [first];
-      while (prior[end]?.repeats === 1) {
+      while (prior[end]?.repeats === 1 && typeof prior[end]?.suffix === "string") {
         const row = numberedWords(prior[end]!.text);
         if (
           row.length !== first.length ||
@@ -100,15 +94,13 @@ function compactEarlier(prior: Earlier[]) {
       }
       if (rows.length > 1) {
         const words = first.map((word, j) => (typeof word === "string" ? word : column(rows.map((row) => row[j]!))));
-        if (JSON.stringify({ words }).length < rows.reduce((n, _, j) => n + prior[i + j]!.text.length, 0)) {
-          entries.push({ words });
-          continue;
-        }
+        entry = { words };
       }
     }
-    for (const item of prior.slice(i, end)) entries.push(item.text);
+    const group = prior.slice(i, end);
+    if (entry && JSON.stringify(entry).length < group.reduce((n, item) => n + item.text.length, 0)) yield entry;
+    else for (const item of group) yield item.text;
   }
-  return entries;
 }
 
 export async function projectEvidence(
@@ -249,29 +241,25 @@ export async function projectEvidence(
         return;
       }
       const number = verified?.get(opening);
-      const suffix = number && text.endsWith(`#${number}`) ? number : text.slice(text.lastIndexOf(" ") + 1);
+      const suffix =
+        number !== undefined && text.endsWith(`#${number}`) ? number : text.slice(text.lastIndexOf(" ") + 1);
       const prefix = text.slice(0, text.length - String(suffix).length);
       prior.push({ text, repeats: 1, prefix, suffix });
     };
     const flush = () => {
       if (!prior.length) return;
-      const earlier = compactEarlier(prior);
-      let columns = "";
-      for (const entry of earlier) {
-        if (typeof entry === "string") charge(entry);
-        else if ("text" in entry) charge(entry.text);
-        else if ("words" in entry) {
-          charge(JSON.stringify(entry));
-          columns = "; for words, join with spaces taking matching positions in each array or range";
-        } else {
-          charge(entry.prefix);
-          if ("suffixes" in entry) for (const suffix of entry.suffixes) charge(String(suffix));
-          else charge(`${entry.first},${entry.last}`);
-        }
+      const earlier = [];
+      const formats = new Set<string>();
+      for (const entry of compactEarlier(prior)) {
+        const encoded = JSON.stringify(entry);
+        charge(encoded);
+        earlier.push(encoded);
+        if (typeof entry === "string") continue;
+        if ("words" in entry) formats.add("concatenate words at matching array or inclusive range positions");
+        else if ("prefix" in entry) formats.add("append suffixes in order or integers first through last");
+        else formats.add("repeat text as counted");
       }
-      lines.push(
-        `Earlier instructions from this person (reports omitted; repeat text as counted; append suffixes in order or each integer first through last${columns}): ${JSON.stringify(earlier)}`,
-      );
+      lines.push(`Earlier from Person (${["reports omitted", ...formats].join("; ")}): [${earlier.join(",")}]`);
       prior.length = 0;
     };
     if (reports) for (const { text } of restrictions) remember(text, -1);

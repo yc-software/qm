@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { annotations, indexChoices } from "../src/auto-pilot/merge-choices.ts";
+import { annotations, indexChoices, InvalidDecision } from "../src/auto-pilot/merge-choices.ts";
 import { hashId } from "../src/util/crypto.ts";
 import { validateGrants } from "../src/auto-pilot/merge-grants.ts";
 
@@ -21,6 +21,8 @@ function resolveChoice(text: string, refs: string[], evidence: Record<string, un
 }
 
 const selected = { "o/r#7": "selected", "o/r#8": "selected" };
+const land = { action: "land", operation: "land", roles: {}, timings: {}, immediate: {}, pins: {}, group: false };
+const merge = { ...land, action: "merge", operation: "merge" };
 
 function assertUnrestricted(result: ReturnType<typeof resolveChoice>, refs: string[], text: string) {
   assert.ok(typeof result !== "string", text);
@@ -71,15 +73,7 @@ test("numeric repository components belong to one qualified PR identity", () => 
     const expected = new Set([`${repo}#7`]);
     const choices = indexChoices(`Land https://github.com/${repo}/pull/7`, new Map([[1, expected]]), 1);
     assert.deepEqual(choices.named, expected);
-    const evidence = {
-      roles: {},
-      timings: {},
-      immediate: {},
-      pins: {},
-      group: false,
-      action: "land",
-      operation: "land",
-    };
+    const evidence = land;
     assert.equal(typeof choices.resolve(expected, evidence), "object");
     assert.equal(choices.resolve(new Set(["o/r#7"]), evidence), "target-set");
     const resolve = (suffix: string) =>
@@ -98,14 +92,11 @@ test("a repeated immediate direction must occur in each selected PR's own clause
   const resolve = (text: string, timings: Record<string, string> = { "o/r#9": "tomorrow" }) => {
     const immediate = Object.fromEntries(refs.filter((ref) => !timings[ref]).map((ref) => [ref, "now"]));
     return indexChoices(text, new Map([[1, refs]]), 1).resolve(new Set(refs), {
-      action: "land",
-      operation: "land",
+      ...land,
       ...(text.includes("and merge") && { operations: { "o/r#9": "merge" } }),
       roles,
       timings,
       immediate,
-      pins: {},
-      group: false,
     });
   };
   assert.equal(typeof resolve("Land #7 now, #8 now, #9 tomorrow"), "object");
@@ -162,14 +153,9 @@ test("bare selections preserve direct orders but not an unexplained qualifier in
 test("an implicit clock time preserves the sole proposal's restriction but cannot choose among reports", () => {
   const requested = new Set(eight);
   const evidence = {
-    action: "land",
-    operation: "land",
+    ...land,
     subject: { quote: "it", kind: "one" as const },
-    roles: {},
     timings: { "o/r#8": "at 8 pm" },
-    immediate: {},
-    pins: {},
-    group: false,
   };
   const reports = new Map([[2, eight]]);
   const solve = () => indexChoices("Land it at 8 pm", reports, 2).resolve(requested, evidence);
@@ -198,9 +184,8 @@ test("an implicit clock time preserves the sole proposal's restriction but canno
 
 test("a counted choice needs the exact distinct verified prefix, not just a matching count", () => {
   const order = ["o/r#8", "o/r#7", "o/r#9"];
-  const evidence = { action: "land", operation: "land", roles: {}, timings: {}, immediate: {}, pins: {}, group: false };
   const check = (phrase: string, requested: string[], slots: (string | undefined)[] = order) =>
-    typeof indexChoices(`Land the ${phrase}`, new Map([[1, order]]), 1).resolve(new Set(requested), evidence, [slots]);
+    typeof indexChoices(`Land the ${phrase}`, new Map([[1, order]]), 1).resolve(new Set(requested), land, [slots]);
   for (const phrase of ["first two", "first two PRs", "first two in the first report"]) {
     assert.equal(check(phrase, both), "object");
     for (const wrong of [seven, order, order.slice(1)]) assert.equal(check(phrase, wrong), "string");
@@ -222,13 +207,7 @@ test("a refreshed change requires positive acceptance of exactly the recorded ef
     for (const target of ["the reviewed update", "#7"]) {
       const choice = indexChoices(`Land ${target} ${acceptance}`, receipts, 1, revision);
       const evidence = {
-        group: false,
-        roles: {},
-        timings: {},
-        immediate: {},
-        pins: {},
-        action: "land",
-        operation: "land",
+        ...land,
         ...(target !== "#7" && { subject: { quote: target, kind: "revision" as const } }),
       };
       const bound = choice.resolve(new Set(seven), { ...evidence, acceptance });
@@ -242,12 +221,12 @@ test("a refreshed change requires positive acceptance of exactly the recorded ef
 });
 
 test("an unnumbered order cannot change quantity and alternatives are not a list", () => {
-  for (const [text, requests] of [
+  for (const [text, requests, kind] of [
     ["Merge", both],
-    ["Merge it", both],
-    ["Merge the PR", both],
-    ["Merge both", seven],
-    ["Merge all", eight],
+    ["Merge it", both, "one"],
+    ["Merge the PR", both, "one"],
+    ["Merge both", seven, "pair"],
+    ["Merge all", eight, "all"],
     ["Merge #7 or #8", both],
     ["Merge #7 or #8", seven],
   ] as const) {
@@ -257,20 +236,9 @@ test("an unnumbered order cannot change quantity and alternatives are not a list
     const choice = indexChoices(text, new Map([[1, both]]), 1);
     assert.equal(
       typeof choice.resolve(new Set(requests), {
-        action: "merge",
-        operation: "merge",
+        ...merge,
         roles,
-        pins: {},
-        timings: {},
-        immediate: {},
-        group: false,
-        ...(text.includes(" ") &&
-          !text.includes("#") && {
-            subject: {
-              quote: text.slice(6).toLowerCase(),
-              kind: text.includes("both") ? "pair" : text.includes("all") ? "all" : "one",
-            },
-          }),
+        ...(kind && { subject: { quote: text.slice(6).toLowerCase(), kind } }),
       }),
       "string",
       text,
@@ -290,14 +258,9 @@ test("an exclusion must identify one whole distinct clause without absorbing an 
       .at(-1) ?? "#8",
   ) =>
     indexChoices(text, reports, 1).resolve(new Set(seven), {
-      action: "merge",
-      operation: "merge",
+      ...merge,
       roles,
       exclusions: { "o/r#8": { clause, effect } },
-      group: false,
-      timings: {},
-      immediate: {},
-      pins: {},
     });
   for (const clause of [
     "but keep #8 open",
@@ -363,15 +326,7 @@ test("an exclusion must identify one whole distinct clause without absorbing an 
 test("only the cited slot of a long report can be selected", () => {
   const refs = Array.from({ length: 32 }, (_, i) => `o/r#${200 - i}`);
   const reports = new Map([[0, refs]]);
-  const evidence = {
-    action: "merge",
-    operation: "merge",
-    roles: {},
-    timings: {},
-    pins: {},
-    immediate: {},
-    group: false,
-  };
+  const evidence = merge;
   for (const [phrase, n] of [
     ["fourth", 4],
     ["ninth", 9],
@@ -413,6 +368,50 @@ test("an independent closing cannot absorb a condition or a withdrawal", () => {
   }
 });
 
+test("an action may repeat its exact target but cannot omit conditions or substitute a different PR", () => {
+  for (const [short, target] of [
+    ["Yes, merge", "#7."],
+    ["Go ahead and merge", "#7"],
+    ["Ok, merge", "7"],
+    ["Sure, land", "#7"],
+    ["Approved, merge", "o/r#7"],
+    ["Definitely, please merge", "#7."],
+    ["I’m happy with that — go ahead and land", "#7"],
+    ["Merge", "o/r#7"],
+    ["Land", "https://github.com/o/r/pull/7"],
+    ["Please merge", "PR #7"],
+  ] as const) {
+    const text = `${short} ${target}`;
+    for (const action of [short, text])
+      assertUnrestricted(resolveChoice(text, seven, { action, operation: short.split(" ").at(-1) }), seven, text);
+  }
+  assert.equal(typeof resolveChoice("Yes, #7.", seven, { action: "Yes" }), "string");
+  for (const action of ["Yes, tomorrow merge", "Yes, if approved, merge", "Yes, do not merge"])
+    assert.equal(typeof resolveChoice(`${action} #7.`, seven, { action }), "string", action);
+  for (const prefix of ["Go ahead after lunch and", "Only after signoff,", "I object,", "Tomorrow,"])
+    assert.equal(typeof resolveChoice(`${prefix} merge #7`, seven, { action: "merge" }), "string", prefix);
+  for (const short of ["Do not merge", "Hold until Friday, then merge"]) {
+    const text = `${short} #7`;
+    for (const action of [short, text])
+      assert.equal(typeof resolveChoice(text, seven, { action, operation: "merge" }), "string", text);
+  }
+  for (const text of ["Land 7:30", "Land other/repo#7"]) {
+    assert.equal(typeof resolveChoice(text, seven), "string", text);
+    assert.throws(() => resolveChoice(text, seven, { action: text, operation: "Land" }), InvalidDecision);
+  }
+  for (const text of ["Merge other/repo#7", "Land https://github.com/other/repo/pull/7 now"])
+    assert.equal(typeof resolveChoice(text, seven, {}, seven), "string", text);
+});
+
+test("a quoted operation still needs an unambiguous target", () => {
+  const instruction = { action: "Please integrate", operation: "integrate" };
+  const text = "Please integrate 7";
+  assertUnrestricted(resolveChoice(text, seven, instruction), seven, text);
+  for (const target of ["7:30", "7 pm", "7pm", "7.5", "#7 when approved", "#8"])
+    assert.equal(typeof resolveChoice(`Please integrate ${target}`, seven, instruction), "string", target);
+  assert.throws(() => resolveChoice("Do not integrate #7", seven, instruction), InvalidDecision);
+});
+
 test("agreement cannot replace or widen the person's numeric choice", () => {
   for (const text of [
     "Merge #7",
@@ -430,6 +429,15 @@ test("agreement cannot replace or widen the person's numeric choice", () => {
 });
 
 test("a mixed instruction cannot silently become a list, nor a list become a subset", () => {
+  const answer = { action: "Yes to that one", roles: { "o/r#7": "excluded" } };
+  const reply = "Yes to that one, not https://github.com/o/r/pull/7.";
+  assertUnrestricted(resolveChoice(reply, eight, answer), eight, reply);
+  const except = { group: true, roles: { ...selected, "o/r#7": "excluded" } };
+  assertUnrestricted(resolveChoice("Land both except 7", eight, except), eight, "group exception");
+  assertUnrestricted(resolveChoice("Merge #7 and #8 please", both, { roles: selected }), both, "polite list");
+  const partial = { roles: selected, timings: { "o/r#8": "after 2 days" } };
+  for (const text of ["Land 7 and 8 after 2 days", "Land 7 now, 8 after 2 days"])
+    assert.equal(typeof resolveChoice(text, both, partial), "string", text);
   for (const [text, guess] of [
     ["Merge #7, #8 stays open", both],
     ["Merge #7 and #8 within 8 days", both],
@@ -499,6 +507,7 @@ test("a corroborated clock binds its full time only to the selected PR", () => {
 });
 
 test("implicit commands retain qualifiers omitted by every reader", () => {
+  assertUnrestricted(resolveChoice("Merge", seven, {}, seven), seven, "Merge");
   for (const subject of ["the fourth", "the fourth please", "the fourth revision"]) {
     assert.equal(resolveChoice(`Merge ${subject}`, seven, {}, seven), "report-target", subject);
   }
