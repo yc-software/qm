@@ -76,10 +76,32 @@ export function annotations(input: Record<string, unknown>, selected: ReadonlySe
     if (!label || !reply.includes(value)) throw new InvalidDecision("invalid action evidence");
     return label;
   };
-  const action = quote(parsed.action),
-    operation = quote(parsed.operation),
+  const operation = quote(parsed.operation),
     acceptance = quote(parsed.acceptance),
     closing = quote(parsed.closing);
+  let action = quote(parsed.action);
+  if (parsed.action && action && [...action].some(digits)) {
+    const { mentions, text, amounts, pins } = numericChoice(parsed.action);
+    const [target, other] = mentions;
+    if (
+      !target ||
+      other ||
+      target.compound ||
+      amounts.length ||
+      pins.size ||
+      text.length !== parsed.action.length ||
+      reportLabel(text.slice(target.end))
+    )
+      throw new InvalidDecision("invalid action target");
+    const { alias, token } = target;
+    const ref = pullLink(token)?.ref ?? token;
+    const matches = [...selected].filter((id) => (alias ? id.endsWith(alias) : id === ref));
+    if (matches.length !== 1) throw new InvalidDecision("action target outside the selection");
+    const prefix = labels(text.slice(0, target.start));
+    if (prefix.at(-1) === "pr") prefix.pop();
+    action = prefix.join(" ");
+    if (!action) throw new InvalidDecision("missing cited action");
+  }
   if (operation && action?.split(" ").at(-1) !== operation) throw new InvalidDecision("invalid operation evidence");
   return {
     roles,
@@ -162,9 +184,8 @@ function independentExclusion(text: string, clause: Span, target: Span, effect: 
   }
   return (
     !cite.some((word) => restricted(word) || standardAction.has(word)) &&
-    uncovered.length === 1 &&
-    !restricted(uncovered[0]!) &&
-    !standardAction.has(uncovered[0]!)
+    uncovered.length > 0 &&
+    !uncovered.some((word) => restricted(word) || standardAction.has(word))
   );
 }
 
