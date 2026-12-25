@@ -84,6 +84,8 @@ test("Render creates one project and wires MinIO credentials, URLs, Postgres, an
   assert.notEqual(minio.MINIO_ROOT_PASSWORD, core.AWS_SECRET_ACCESS_KEY);
   assert.equal(core.AWS_ACCESS_KEY_ID, "qm-storage");
   assert.equal(core.AWS_ENDPOINT_URL_S3, "https://acme-minio-assigned.onrender.com");
+  assert.equal(core.RENDER_SANDBOX_GROUP_ID, "sbg-acme");
+  assert.equal(d.saved().sandboxGroupId, "sbg-acme");
   assert.equal(core.DATABASE_URL, "postgresql://qm:private-password@pg/qm");
   assert.equal(core.PUBLIC_API_URL, "https://acme-core-assigned.onrender.com");
   assert.equal(minio.MINIO_API_CORS_ALLOW_ORIGIN, "https://acme-core-assigned.onrender.com");
