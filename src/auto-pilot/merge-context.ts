@@ -36,7 +36,9 @@ export async function recordMergeContext(
     const live = await liveBrokerRun(deps.runs, claims);
     if (!live || live.request.approval) return;
     if (live.id === chatReplyRunId) return originalChatReply(deps.runs, live, chatReplyRunId);
-    return (await delegationBatch(tenant, deps, [live.id])).evidence(live, chatReplyRunId);
+    return (
+      await delegationBatch(tenant, deps, [live.id], Math.min(live.leaseExpiresAt!, claims.exp || Infinity))
+    ).evidence(live, chatReplyRunId);
   };
   const original = await source();
   if (!original) return;
@@ -63,7 +65,7 @@ export async function readExchange(
   if (chat.why !== undefined) return { ok: false, why: chat.why } as const;
   if (chat.posts.some((post) => !(post.deliveredAt <= replied.createdAt)))
     return { ok: false, why: "a message was delivered after the reply was submitted" } as const;
-  const evidence = await visibleEvidence(tenant, deps, questions, chat, replied);
+  const evidence = await visibleEvidence(tenant, deps, questions, chat, replied, deadline, signal);
   if (typeof evidence === "string") return { ok: false, why: evidence } as const;
   return {
     ok: true,
@@ -93,10 +95,12 @@ async function visibleEvidence(
   questions: MergeQuestionStore,
   chat: Exchange,
   replied: Run,
+  deadline: number,
+  signal?: AbortSignal,
 ) {
   const party = { actorId: replied.request.actor.id, threadRef: replied.sessionId };
   const visible = new Set(chat.posts.flatMap((m) => (m.turnId ? [m.turnId] : [])));
-  const { chain, evidence } = await delegationBatch(tenant, deps, [...visible]);
+  const { chain, evidence } = await delegationBatch(tenant, deps, [...visible], deadline, signal);
   const origins = new Map<string, string>();
   for (const run of chain) {
     if (!visible.has(run.id) || run.sessionId !== party.threadRef || run.request.actor.id !== party.actorId) continue;

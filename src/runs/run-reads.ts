@@ -42,8 +42,11 @@ export function createRunReads(
       return rows[0] ? rowToRun(rows[0]) : null;
     },
 
-    async delegationRuns(tenant, runIds) {
+    async delegationRuns(tenant, runIds, deadline, signal) {
+      signal.throwIfAborted();
       if (!runIds.length) return [];
+      const timeoutMs = deadline - Date.now();
+      if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) throw new Error("delegation evidence deadline elapsed");
       const rows = await pg.forTenant(tenant).q(
         `WITH RECURSIVE chain(id, parent) AS (
            SELECT id, request::jsonb->>'delegatingRunId' FROM runs
@@ -54,6 +57,7 @@ export function createRunReads(
          )
          SELECT * FROM runs WHERE tenant_id = $1 AND id IN (SELECT id FROM chain)`,
         [tenant.id, runIds],
+        { timeoutMs, signal },
       );
       return rows.map(rowToRun);
     },

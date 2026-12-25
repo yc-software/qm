@@ -8,7 +8,8 @@ import { ambientActorId } from "../resolution/ambient-wake.ts";
 import { hasAllPeople, ownPrivateConversation, personKey, samePerson } from "../directory/person.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
-import { sleep } from "../util/async.ts";
+import { sleep, withAbort } from "../util/async.ts";
+import { CONFIG_DEFAULTS } from "../config.ts";
 import { pgTextSafe, snippet } from "../util/text.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
@@ -84,6 +85,8 @@ export function isPersonFire(request: Pick<OrchestratorInput, "origin" | "botAct
 export async function delegatedAuthorization(
   request: OrchestratorInput,
   deps: { runs: Pick<RunStore, "get">; sessions: Pick<SessionStore, "get" | "getByThread"> },
+  deadline = Date.now() + CONFIG_DEFAULTS.leaseTtlMs,
+  signal = AbortSignal.timeout(Math.max(0, deadline - Date.now())),
 ): Promise<
   { origin: OrchestratorInput["origin"]; readOnly: boolean; chatReplyRunId?: string; fromChild?: true } | undefined
 > {
@@ -93,17 +96,26 @@ export async function delegatedAuthorization(
   let current = request;
   while (current.delegatingRunId && !seen.has(current.delegatingRunId)) {
     if (
+      signal.aborted ||
+      !(Date.now() < deadline) ||
       (current.origin.kind === "automation" && !isPersonFire(current)) ||
       current.privateSessionMessage ||
       current.swarm ||
       !current.sessionSenderId
     )
       return;
-    seen.add(current.delegatingRunId);
-    const source = await deps.runs.get(current.delegatingRunId);
-    const sender = await deps.sessions.get(current.sessionSenderId);
-    const child = await deps.sessions.getByThread(current.conversation.threadRef);
-    if (!source || !sender || !child) return;
+    const { delegatingRunId, sessionSenderId, conversation } = current;
+    seen.add(delegatingRunId);
+    const [source, sender, child] = await withAbort(
+      () =>
+        Promise.all([
+          deps.runs.get(delegatingRunId),
+          deps.sessions.get(sessionSenderId),
+          deps.sessions.getByThread(conversation.threadRef),
+        ]),
+      signal,
+    );
+    if (signal.aborted || !(Date.now() < deadline) || !source || !sender || !child) return;
     const delegated =
       isSubagentThreadRef(child.threadRef) &&
       child.parentSessionId === sender.id &&

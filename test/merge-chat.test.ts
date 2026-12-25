@@ -26,8 +26,12 @@ test("repeated child returns preserve the original chat reply beyond 32 delegati
     const request = { ...root.request, sessionSenderId: child.id, delegatingRunId: run.id };
     run = (await r.runs.enqueue({ sessionId: r.room.threadRef, request })).run;
   }
-  const batch = await delegationBatch(testTenant, r, [run.id]);
+  await assert.rejects(delegationBatch(testTenant, r, [run.id], Date.now() - 1), /deadline/);
+  const stop = new AbortController();
+  const batch = await delegationBatch(testTenant, r, [run.id], Date.now() + 60000, stop.signal);
   assert.equal((await batch.evidence(run, root.id))?.id, root.id);
+  stop.abort();
+  assert.equal(await batch.evidence(run, root.id), undefined);
 });
 
 test("merge evidence cannot be read without its tenant even in a bound session", async () => {
