@@ -208,17 +208,22 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     let (bytes, response) = try await session.bytes(for: request, delegate: redirects)
     defer { bytes.task.cancel() }
     try check(response, generation: current)
-    guard response.expectedContentLength <= maximumBytes else {
-      throw QMError.message("This image is too large for an inline preview.")
-    }
+    let data = try await Self.readImage(
+      bytes, expected: response.expectedContentLength, maximumBytes: maximumBytes)
+    try check(response, generation: current)
+    return data
+  }
+
+  nonisolated private static func readImage(
+    _ bytes: URLSession.AsyncBytes, expected: Int64, maximumBytes: Int
+  ) async throws -> Data {
     var data = Data()
     for try await byte in bytes {
-      guard data.count < maximumBytes else {
+      guard expected <= maximumBytes, data.count < maximumBytes else {
         throw QMError.message("This image is too large for an inline preview.")
       }
       data.append(byte)
     }
-    try check(response, generation: current)
     return data
   }
 
