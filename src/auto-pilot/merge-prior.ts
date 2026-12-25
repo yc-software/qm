@@ -16,6 +16,7 @@ import { numericChoice, reportLabel, type ReadPresentation } from "./merge-refer
 
 export const earlierClaim = z.union([
   z.enum(["status", "hold"]),
+  z.object({ intent: z.enum(["decline", "hold"]) }),
   z.strictObject({
     intent: z.literal("status"),
     action: z.string().nonempty(),
@@ -55,11 +56,20 @@ export function earlierReadings(entries: unknown, originals: readonly { text: st
         !timing ||
         !data.action.includes(observation) ||
         !data.action.includes(timing) ||
-        ![`${observation} ${timing}`, `${timing} ${observation}`].some((order) => reportLabel(order) === full)
+        text.indexOf(timing) !== text.lastIndexOf(timing)
+      )
+        throw new InvalidDecision(`unverified observation for instruction ${i + 1}`);
+      const [before, after] = text.split(timing);
+      const event = reportLabel(before!) ? before! : after!;
+      if (
+        !reportLabel(event) ||
+        (reportLabel(before!) && reportLabel(after!)) ||
+        ![full, reportLabel(event)].includes(reportLabel(observation))
       )
         throw new InvalidDecision(`incomplete observation for instruction ${i + 1}`);
-      return { observed: observation, timing };
+      return { observed: event.trim(), timing };
     }
+    if (!("requests" in data)) return "hold" as const;
     const targets = requestedPulls(data.requests);
     if (!targets) throw new InvalidDecision(`invalid earlier selection for instruction ${i + 1}`);
     const evidence = comparableEvidence(annotations(data, targets, text), numericChoice(text).mentions.length);

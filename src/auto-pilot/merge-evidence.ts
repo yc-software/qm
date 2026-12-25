@@ -174,9 +174,9 @@ export async function projectEvidence(
       if (bytes > historyHeapBytes) return indexFull;
       continue;
     }
+    late = page.late;
     truncated ||= page.truncated;
     interrupted ||= page.interrupted;
-    late ||= page.late;
     const { earlier, shown } = page;
     for (const item of page.handbacks) {
       bytes += projectedMessageBytes + (item.turnId.length + item.text.length) * 2;
@@ -218,6 +218,7 @@ export async function projectEvidence(
     }
     if (shown.length) blocks.push(shown.map(retain));
     if (bytes > historyHeapBytes) return indexFull;
+    if (late) break;
   }
   restrictions.sort((a, b) => a.seq - b.seq);
   const context = deliveryOrder(blocks.reverse().flat());
@@ -252,7 +253,7 @@ export async function projectEvidence(
     64,
   );
   const groups: { instruction: number; through?: number }[] = [];
-  if (prior?.length) {
+  if (!late && prior?.length) {
     const replies = continuous ? dialogue.splice(-prior.length) : [];
     let next = 0;
     for (let i = 0; i < prior.length;) {
@@ -269,12 +270,12 @@ export async function projectEvidence(
     }
   }
   const original = (message: Messages[number]) => message.role === "user" && message.sourceSeq >= firstReply;
-  if (prior?.length && !continuous) {
+  if (!late && prior?.length && !continuous) {
     const visible = new Set(dialogue.filter(original).map((m) => m.sourceSeq));
     if (visible.size !== prior.length || prior.some((item) => !visible.has(item.seq)))
       return { why: "cannot verify the earlier instructions" } as const;
   }
-  if (prior?.length && !overflow) {
+  if (!late && prior?.length && !overflow) {
     for (const message of dialogue) {
       if (!original(message)) continue;
       if (!fits(message.text)) return tooLong;
@@ -357,8 +358,17 @@ export async function projectEvidence(
         const start = next;
         const { position } = updates[next++]!;
         while (updates[next]?.position === position && updates[next]!.seq < before) next++;
-        const group = updates.slice(start, next).map(({ text }) => text);
-        lines.push(`Non-personal restrictions only, ${position}: ${JSON.stringify(group)}`);
+        const group = [];
+        for (let i = start; i < next;) {
+          const { text } = updates[i]!;
+          let end = i + 1;
+          while (end < next && updates[end]!.text === text) end++;
+          group.push(end === i + 1 ? text : { text, repeats: end - i });
+          i = end;
+        }
+        const line = `Non-personal restrictions only, ${position}: ${JSON.stringify(group)}`;
+        charge(line);
+        lines.push(line);
       }
     };
     for (const m of messages) {
@@ -409,16 +419,15 @@ export async function projectEvidence(
 }
 
 function linkedIdentity(token: Token) {
-  if (token.type === "link" && token.text.trim()) return pullLink(token.href)?.ref;
+  if (token.type === "link" && token.text.trim()) return pullLink(token.href);
   return;
 }
 
 function linkedPulls(text: string, literal?: Set<string>) {
   const links: string[] = [];
   marked.walkTokens(marked.lexer(text), (token) => {
-    if (token.type !== "link" || !token.text.trim()) return;
-    const link = pullLink(token.href);
-    if (!link) return;
+    const link = linkedIdentity(token);
+    if (!link || token.type !== "link") return;
     links.push(link.ref);
     if (token.text === link.url.href) literal?.add(link.ref);
   });
@@ -433,7 +442,7 @@ export function reportSlots(text: string, label?: (index: number | undefined, te
     const start = slots.length;
     const caption: string[] = [];
     marked.walkTokens(tokens, (token) => {
-      const ref = linkedIdentity(token);
+      const ref = linkedIdentity(token)?.ref;
       if (ref && token.type === "link") {
         uncertain ||= token.text !== token.href && unboundReportNumber(token.text, ref);
         if (token.text !== token.href) label?.(slots.length, token.text);

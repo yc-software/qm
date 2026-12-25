@@ -253,8 +253,9 @@ async function check(
     if (intent !== "merge") throw new InvalidDecision("invalid merge intent");
     const targets = requestedPulls(requests);
     if (!targets?.size) throw new InvalidDecision("missing or invalid requested PR set");
-    const claims = annotations(parsed, targets, reply, reportedCheck);
     const readings = earlierReadings(parsed.earlier, originals);
+    if (readings.includes("hold")) return { consent: false, reason: "an earlier instruction holds the merge" } as const;
+    const claims = annotations(parsed, targets, reply, reportedCheck);
     if (readings.length !== originals.length)
       swallow(
         `auto-pilot: ${stage} from ${judged.model}`,

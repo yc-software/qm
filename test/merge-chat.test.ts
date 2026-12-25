@@ -505,6 +505,23 @@ test("a non-personal steer still separates a post from the next page of reports"
   assert.equal(chat.posts[1]?.text, "Changed 0");
 });
 
+test("repeated bot restrictions stay in position without duplicating text", async () => {
+  const { sessions, sessionId, userReply } = await mergeSession();
+  const reply = await userReply("Merge #7");
+  const row = { ...reply, kind: "SteeringMessage" as const, author: "U2", body: { speakerId: "U2" } };
+  const update = "Wait for release review";
+  const nonPersonal = Array.from({ length: 201 }, (_, i) => ({
+    ...row,
+    seq: reply.seq + i + 1,
+    text: i === 100 ? "Do not merge" : update,
+  }));
+  const chat = await chatBefore(sessions, { sessionId, reply, nonPersonal }, { budget: 150 });
+  assert.equal(chat.why, undefined);
+  const policy = await chat.focus(0, new Set());
+  const repeated = { text: update, repeats: 100 };
+  assert.deepEqual(JSON.parse(policy.slice(policy.indexOf("["))), [repeated, "Do not merge", repeated]);
+});
+
 test("steering counts delivery time, not suppressed replies or file markers", async () => {
   const { sessions, sessionId } = await mergeSession();
   const ref = { sessionId, turnId: randomUUID() };
@@ -683,7 +700,10 @@ test("long histories retain the earliest hold across repeated and distinct repor
       assert.equal(refreshed.why, undefined);
       assert.equal(refreshed.fingerprint, chat.fingerprint);
       assert.deepEqual(refreshed.links, chat.links);
+      const premature = t.mock.method(sessions, "getItems");
       const early = await chatBefore(sessions, { sessionId, reply, at: 0 });
+      assert.equal(premature.mock.callCount(), 1);
+      premature.mock.restore();
       assert.equal(early.why, undefined);
       assert.ok(early.late && early.interrupted);
       assert.deepEqual(early.posts, []);

@@ -510,6 +510,8 @@ test("a shorter personal order cannot discard earlier limits on the same PR", as
     observed("What happened after the tests", "What happened", true, "?", "after the tests"),
     ["Did #7 pass today?", true],
     observed("Did #7 pass before lunch", "Did #7 pass", true, "?"),
+    observed("Did #7 pass before lunch?", "Did #7 pass before lunch?", true),
+    observed("Did #7 pass CI before lunch?", "Did #7 pass CI", true),
     observed("Did #7 pass before lunch", "Did #7 pass", true),
     observed("Did #7 pass before lunch", "Did #7 pass", false, "? Hold off"),
     observed("Land #7 before lunch", "Land #7", false),
@@ -674,6 +676,9 @@ test("readers can cite the same status in full but cannot omit a restriction", a
     ["When did CI finish?", "status", status, true],
     ["When did CI finish?", status, "hold", false],
     ["Postpone #7 indefinitely", "status", "status", false],
+    ...["Freeze #7 indefinitely", "Freeze #7 indefinitely?"].map(
+      (s) => [s, { intent: "status", action: s }, { intent: "status", action: s }, false] as const,
+    ),
     ["Did CI pass? Any conflicts?", "status", "status", true],
     ["When did CI finish?", { ...status, requests: ["o/r#7"] }, "status", false],
     ["When did CI finish? Wait for signoff.", status, "status", false],

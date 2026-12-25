@@ -358,6 +358,20 @@ export function directiveReference(reply: string, parsed = numericChoice(reply))
 }
 
 const inquiry = new Set(["what", "which", "where", "how", "who", "why", "when"]);
+const observational = new Set([
+  "did",
+  "does",
+  "has",
+  "have",
+  "had",
+  "is",
+  "was",
+  "are",
+  "were",
+  "check",
+  "show",
+  "status",
+]);
 const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
 export function statusQuestions(text: string) {
   const parts = Array.from(sentences.segment(text));
@@ -369,6 +383,12 @@ function statusObservation(parsed: ReturnType<typeof numericChoice>, evidence?: 
   if (pins.size || amounts.length || mentions.some((m) => m.compound) || dates.some((d) => d.text !== "today"))
     return false;
   const time = evidence?.timing.toLowerCase();
+  if (mentions.length) {
+    for (const sentence of sentences.segment(evidence?.observed ?? text)) {
+      const [first] = labels(sentence.segment);
+      if (!first || (!inquiry.has(first) && !observational.has(first))) return false;
+    }
+  }
   if (time && evidence) {
     const event = evidence.observed.toLowerCase(),
       end = text.indexOf(event) + event.length;
@@ -376,15 +396,12 @@ function statusObservation(parsed: ReturnType<typeof numericChoice>, evidence?: 
     const [target, other] = mentions;
     if (
       other ||
-      (target &&
-        (target.start < text.indexOf(event) || target.end >= end || labels(text.slice(target.end, end)).length !== 1))
+      (target && (target.start < text.indexOf(event) || target.end >= end || !reportLabel(text.slice(target.end, end))))
     )
       return false;
   }
-  const boundaries = new Set(Array.from(sentences.segment(text), (s) => s.index));
   return !parts.some(({ segment, index }) => {
     if (time && index === text.indexOf(time)) return false;
-    if (boundaries.has(index) && mentions.length && ["land", "merge", "ship"].includes(segment)) return true;
     return reservation(segment) || (condition.has(segment) && !["today", "when", "review"].includes(segment));
   });
 }
