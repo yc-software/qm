@@ -105,14 +105,13 @@ function customModelsPath(): string | null {
 }
 
 export async function buildModelRuntime(
-  keys: ProviderKeys | string,
+  keys: ProviderKeys,
   modelGateway?: ModelGatewayTransportConfig,
   purpose?: ModelRequestPurpose,
   cacheRetention?: "long",
 ): Promise<ModelRuntime> {
   await modelGateway?.refresh?.();
-  const { [CODEX_SUBSCRIPTION_PROVIDER]: subscriptionToken, ...apiKeys }: ProviderKeys =
-    typeof keys === "string" ? { anthropic: keys } : keys;
+  const { [CODEX_SUBSCRIPTION_PROVIDER]: subscriptionToken, ...apiKeys } = keys;
   const credentials = new InMemoryCredentialStore();
   if (subscriptionToken)
     await credentials.modify(CODEX_SUBSCRIPTION_PROVIDER, async () => ({
@@ -150,96 +149,68 @@ export async function buildModelRuntime(
       return getAuth(model, overrides);
     }) as typeof runtime.getAuth;
   }
-  const thenPayload =
-    (options: Pick<ModelsSimpleStreamOptions, "onPayload"> | undefined, model: Model<Api>, step: PayloadStep) =>
-    async (payload: unknown) => {
-      const transformed = options?.onPayload ? await options.onPayload(payload, model) : undefined;
-      return step(transformed === undefined ? payload : transformed);
-    };
-  const retained = <T extends ModelsSimpleStreamOptions | undefined>(options: T): T =>
-    ({
-      ...options,
-      disableContinuation: true,
-      ...(cacheRetention
-        ? {
-            cacheRetention,
-            onPayload: (payload: unknown, model: Model<Api>) =>
-              thenPayload(options, model, (body) => shortConversationCache(body, model.api))(payload),
-          }
-        : {}),
-    }) as T;
-  const wireModelId = <T extends Pick<ModelsSimpleStreamOptions, "onPayload"> | undefined>(
-    options: T,
-    model: Model<Api>,
-    target: () => Promise<string>,
-  ): T =>
-    ({
-      ...options,
-      onPayload: thenPayload(options, model, async (body) => {
-        if (!body || typeof body !== "object" || Array.isArray(body)) {
-          throw new Error("model request payload must be an object");
-        }
-        return { ...body, ...modelRequestOverrides(model.id), model: await target() };
-      }),
-    }) as T;
   const route = <T extends ModelsSimpleStreamOptions | undefined>(
     model: Model<Api>,
     options: T,
   ): { model: Model<Api>; options: T } => {
     const request = modelGatewayRequest(modelGateway, model, purpose);
-    if (!request) {
-      const custom = resolveCustomModel(model.id);
-      const providerModelId =
-        model.provider === CODEX_SUBSCRIPTION_PROVIDER
-          ? codexProviderModelId(model.id)
-          : (modelRequestOverrides(model.id)?.model ?? custom?.upstreamId ?? model.id);
-      const unregistered = !custom && hasCustomModelPrefix(model.id);
-      const candidate = withRequestHeaders(model, true, false, apiKeys[String(model.provider)]);
-      const base = retained(options);
-      const passthrough = {
-        ...base,
-        ...(hasCustomModelPrefix(model.id)
-          ? {
-              fetch: (input: string | URL, init?: RequestInit) =>
-                publicFetch(input, init).catch((error: unknown) => {
-                  if (error instanceof PrivateNetworkAddressError)
-                    console.error(`[model] custom provider ${String(model.provider)}: ${errMessage(error)}`);
-                  throw error;
-                }),
-            }
-          : {}),
-        onPayload: thenPayload(base, model, (body) => applyThinkingBinding(body, candidate)),
-      } as T;
-      return {
-        model: candidate,
-        options:
-          providerModelId === model.id && !unregistered
-            ? passthrough
-            : wireModelId(passthrough, model, async () => {
-                if (unregistered) throw new ModelUnavailableError(model.id);
-                return providerModelId;
-              }),
-      };
-    }
-    const base = retained(options);
-    const routed = {
-      ...base,
-      apiKey: request.apiKey,
-      onPayload: thenPayload(base, model, (body) => applyThinkingBinding(body, request.model)),
-      transformHeaders: async (headers: ProviderHeaders) => ({
-        ...(options?.transformHeaders ? await options.transformHeaders(headers) : headers),
-        ...request.headers,
-      }),
-    } as T;
-    return {
-      model: request.model,
-      options: wireModelId(routed, model, async () => {
+    const custom = request ? undefined : resolveCustomModel(model.id);
+    const unregistered = !request && !custom && hasCustomModelPrefix(model.id);
+    const providerModelId =
+      model.provider === CODEX_SUBSCRIPTION_PROVIDER
+        ? codexProviderModelId(model.id)
+        : (modelRequestOverrides(model.id)?.model ?? custom?.upstreamId ?? model.id);
+    const routedModel = request?.model ?? withRequestHeaders(model, true, false, apiKeys[String(model.provider)]);
+    let target: (() => Promise<string>) | undefined;
+    if (request)
+      target = async () => {
         await modelGateway?.refresh?.();
         const current = modelGatewayRequest(modelGateway, model, purpose);
         if (!current) throw new GatewayModelUnavailableError(model.id);
         return current.target;
-      }),
+      };
+    else if (providerModelId !== model.id || unregistered)
+      target = async () => {
+        if (unregistered) throw new ModelUnavailableError(model.id);
+        return providerModelId;
+      };
+    const onPayload = async (payload: unknown) => {
+      const transformed = options?.onPayload ? await options.onPayload(payload, model) : undefined;
+      let body = transformed === undefined ? payload : transformed;
+      if (cacheRetention) body = shortConversationCache(body, model.api);
+      body = applyThinkingBinding(body, routedModel);
+      if (!target) return body;
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        throw new Error("model request payload must be an object");
+      }
+      return { ...body, ...modelRequestOverrides(model.id), model: await target() };
     };
+    const base = { ...options, disableContinuation: true, ...(cacheRetention ? { cacheRetention } : {}), onPayload };
+    if (request) {
+      const routed = {
+        ...base,
+        apiKey: request.apiKey,
+        transformHeaders: async (headers: ProviderHeaders) => ({
+          ...(options?.transformHeaders ? await options.transformHeaders(headers) : headers),
+          ...request.headers,
+        }),
+      } as T;
+      return { model: routedModel, options: routed };
+    }
+    const direct = {
+      ...base,
+      ...(hasCustomModelPrefix(model.id)
+        ? {
+            fetch: (input: string | URL, init?: RequestInit) =>
+              publicFetch(input, init).catch((error: unknown) => {
+                if (error instanceof PrivateNetworkAddressError)
+                  console.error(`[model] custom provider ${String(model.provider)}: ${errMessage(error)}`);
+                throw error;
+              }),
+          }
+        : {}),
+    } as T;
+    return { model: routedModel, options: direct };
   };
   const stream = runtime.stream.bind(runtime);
   runtime.stream = (<TApi extends Api>(
@@ -342,8 +313,6 @@ export function applyThinkingBinding<T>(
   }
   return payload;
 }
-
-type PayloadStep = (payload: unknown) => unknown;
 
 function shortConversationCache(payload: unknown, api: Api): unknown {
   const messages = (payload as { messages?: Array<{ content?: unknown }> } | undefined)?.messages;

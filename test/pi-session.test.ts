@@ -146,7 +146,7 @@ test("seeded history keeps the system prompt on top, and omitted messages are ab
   await resourceLoader.reload();
   const { session } = await createAgentSession({
     model: getRequiredModel("claude-opus-5"),
-    modelRuntime: await buildModelRuntime("sk-test"),
+    modelRuntime: await buildModelRuntime({ anthropic: "sk-test" }),
     resourceLoader,
     settingsManager,
     tools: [],

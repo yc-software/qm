@@ -223,7 +223,7 @@ function removeIsolatedDirs(dirs: { agentDir: string; ephemeralCwd?: string }): 
 export async function oneShot(
   prefix: string,
   model: Model<Api>,
-  keys: ProviderKeys | string,
+  keys: ProviderKeys,
   systemPrompt: string,
   prompt: string,
   opts?: {
