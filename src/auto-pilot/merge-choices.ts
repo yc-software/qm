@@ -384,12 +384,19 @@ function statusObservation(parsed: ReturnType<typeof numericChoice>, evidence?: 
     return false;
   const time = evidence?.timing.toLowerCase();
   for (const { segment } of sentences.segment(evidence?.observed ?? text)) {
-    const terms = labels(segment);
-    const first = terms[0];
-    if (!first) return false;
-    const subjectQuestion =
-      !mentions.length && segment.trimEnd().endsWith("?") && (first === "any" || terms.at(-1) === "status");
-    if (!inquiry.has(first) && !observational.has(first) && !subjectQuestion) return false;
+    for (const clause of segment.split(";")) {
+      const terms = labels(clause);
+      const question = clause.trimEnd().endsWith("?");
+      const lookup = (term?: string) => !!term && (inquiry.has(term) || observational.has(term));
+      const addressed = question && terms[1] === "you" && lookup(terms.slice(2).find((term) => !connectors.has(term)));
+      const topic = question && !mentions.length && (terms[0] === "any" || terms.at(-1) === "status");
+      if (!lookup(terms[0]) && !addressed && !topic) return false;
+      for (const [i, word] of terms.entries()) {
+        if (word !== "and" && word !== "but") continue;
+        const jointReference = digits(terms[i - 1] ?? "") && digits(terms[i + 1] ?? "");
+        if (!jointReference && !lookup(terms[i + 1])) return false;
+      }
+    }
   }
   if (time && evidence) {
     const event = evidence.observed.toLowerCase(),

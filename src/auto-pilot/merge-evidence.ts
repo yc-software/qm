@@ -269,6 +269,7 @@ export async function projectEvidence(
       i = end;
     }
   }
+  const currentInputs = new Map(groups.map(({ instruction }) => [prior![instruction - 1]!.seq, instruction]));
   const original = (message: Messages[number]) => message.role === "user" && message.sourceSeq >= firstReply;
   if (!late && prior?.length && !continuous) {
     const visible = new Set(dialogue.filter(original).map((m) => m.sourceSeq));
@@ -378,7 +379,9 @@ export async function projectEvidence(
         flush();
         const text = texts.get(m.sourceSeq) ?? m.text;
         charge(text);
-        lines.push(`${m.role === "assistant" ? "QM" : "Person"}: ${text}`);
+        const input = currentInputs.get(m.sourceSeq);
+        const marker = input && m.role === "user" ? `Current input ${input}\n` : "";
+        lines.push(`${marker}${m.role === "assistant" ? "QM" : "Person"}: ${text}`);
       }
     }
     includeUpdates(Infinity);
