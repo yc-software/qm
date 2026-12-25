@@ -74,9 +74,14 @@ const ANSWER_ROOM_TOKENS = 16_000;
 
 export class ReviewTooLarge extends Error {}
 
+export function reviewInputBudget(contextWindow: number | undefined) {
+  if (!contextWindow || !Number.isSafeInteger(contextWindow)) return;
+  return Math.max(0, contextWindow - ANSWER_ROOM_TOKENS);
+}
+
 export function assertReviewFits(system: string, prompt: string, contextWindow: number | undefined): void {
-  if (!contextWindow) return;
-  const budget = contextWindow - ANSWER_ROOM_TOKENS;
+  const budget = reviewInputBudget(contextWindow);
+  if (budget === undefined) return;
   const systemTokens = countTokensUntilOverBudget(system, budget);
   const remaining = budget - systemTokens;
   const measured = systemTokens + (remaining < 0 ? 0 : countTokensUntilOverBudget(prompt, remaining));

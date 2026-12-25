@@ -211,15 +211,21 @@ async function visibleEvidence(
   const referenced = reportsFor(choices.named);
   const comparison = new Set(ordered.keys());
   const presentation = (expanded: boolean, description?: string): Presentation => {
-    const incomplete = new MergeDecisionError("the presentation order of the reports cannot be verified");
     const focused = (opening: number) => opening >= latest || (expanded ? comparison : referenced).has(opening);
-    if ((choices.qualified && chat.truncated) || rows.some((row) => row.ambiguous && focused(openings.get(row.key)!)))
-      throw incomplete;
+    if (choices.qualified && chat.truncated)
+      throw new MergeDecisionError("cannot verify presentation: incomplete delivery history");
+    const ambiguous = new Set(rows.filter((row) => row.ambiguous).map((row) => openings.get(row.key)!));
+    if (!choices.qualified && [...ambiguous].some(focused))
+      throw new MergeDecisionError("cannot verify presentation: conflicting receipt");
     const receipts = new Map(rows.map((row) => [row.key, row]));
     const shown = new Map<number, (string | undefined)[]>();
     for (const post of chat.posts) {
       const { opening, sourceSeq, turnId } = post;
       if (!choices.qualified && !focused(opening)) continue;
+      if (ambiguous.has(opening)) {
+        shown.set(opening, []);
+        continue;
+      }
       const mentioned = new Set<number | undefined>();
       const exact = new Set<number>();
       const label = (index: number | undefined, text: string) => {
@@ -228,11 +234,13 @@ async function visibleEvidence(
         if (index !== undefined && normalized === description) exact.add(index);
       };
       const slots = reportSlots(chat.focusedText(post), description ? label : undefined);
-      if (!slots) throw incomplete;
+      if (!slots) throw new MergeDecisionError("cannot verify presentation: ambiguous report slots");
       if (!slots.length) continue;
       const links = chat.links.get(sourceSeq)!;
-      if (!turnId || !links.length || shown.has(opening) || links.length !== reports.get(opening)?.length)
-        throw incomplete;
+      if (!turnId || !links.length)
+        throw new MergeDecisionError("cannot verify presentation: missing report reference");
+      if (shown.has(opening) || links.length !== reports.get(opening)?.length)
+        throw new MergeDecisionError("cannot verify presentation: link inventory mismatch");
       const origin = origins.get(turnId) ?? turnId;
       const seen = new Set<string>();
       const eligible = slots.map((ref, index) => {
@@ -253,7 +261,8 @@ async function visibleEvidence(
       });
       shown.set(opening, eligible);
     }
-    if ([...comparison].some((opening) => focused(opening) && !shown.has(opening))) throw incomplete;
+    if ([...comparison].some((opening) => focused(opening) && !shown.has(opening)))
+      throw new MergeDecisionError("cannot verify presentation: registered report missing");
     if (expanded && !choices.qualified) shown.delete(latest);
     return [...shown.values()];
   };

@@ -1,6 +1,6 @@
 import { createMergeQuestionStore } from "./auto-pilot/merge-questions.ts";
 import type { ReviewRecord } from "./auto-pilot/review.ts";
-import { assertReviewFits, type AskReviewer } from "./auto-pilot/service.ts";
+import { assertReviewFits, reviewInputBudget, type AskReviewer } from "./auto-pilot/service.ts";
 import { InvalidDecision } from "./auto-pilot/merge-choices.ts";
 import { completeChatRequest } from "./model/chat-completion.ts";
 import type { LoadSample } from "./sandbox/load-probe.ts";
@@ -426,7 +426,6 @@ import { createPostgresAckEmojiPickStore, type AckEmojiPickStore } from "./surfa
 import {
   CODEX_SUBSCRIPTION_PROVIDER,
   companyModelId,
-  contextTokenBudgetForModel,
   defaultModel,
   resolveDeploymentModel,
   modelSupported,
@@ -3411,11 +3410,8 @@ export function buildApp(
       },
       workers: config.workers,
       async historyBudget() {
-        const [route, settings] = await Promise.all([
-          modelRoutes.utility(),
-          configStore.getCompactionSettingsDurable(),
-        ]);
-        return route && contextTokenBudgetForModel(route.modelId, settings.historyBudgetTokens ?? undefined);
+        const route = await modelRoutes.utility();
+        return reviewInputBudget(route?.model.contextWindow);
       },
     },
     idempotency,
