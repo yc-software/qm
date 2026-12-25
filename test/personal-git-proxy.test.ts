@@ -107,20 +107,19 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
   };
   const verified = githubPull(sha, from);
   const review = (await clearedReview(sha, from).get(sha))!;
-  await built.autoPilotReviews!.put(sha, { ...review, tier: { ...review.tier!, decision: "needs-human" } });
+  const refresh = async (id: string) => {
+    await built.autoPilotReviews!.put(id, { ...review, id, tier: { ...review.tier!, decision: "needs-human" } });
+    Object.assign(verified, githubPull(id, from));
+  };
+  await refresh(sha);
   const writes: unknown[] = [];
   let reads = 0;
   const samePatch = new Set<string>();
   const brokerFetch: BrokerFetch = async (path, init) => {
-    if (init.method === "GET" && samePatch.has(path))
-      return {
-        status: 200,
-        text: async () =>
-          JSON.stringify({
-            merge_base_commit: { sha: from },
-            files: [{ filename: "doc.md", status: "modified", patch: "+Note" }],
-          }),
-      };
+    if (init.method === "GET" && samePatch.has(path)) {
+      const files = [{ filename: "doc.md", status: "modified", patch: "+Note" }];
+      return { status: 200, text: async () => JSON.stringify({ merge_base_commit: { sha: from }, files }) };
+    }
     if (init.method === "PUT") {
       writes.push([path, JSON.parse(init.body!)]);
       return { status: 200, text: async () => '{"merged":true}' };
@@ -248,7 +247,7 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
     };
     return { ref, call, finish, post, register, merge, status, expectQuestion };
   }
-  return { built, sha, from, url, pull, review, writes, reads: () => reads, turn, scope, verified, samePatch };
+  return { built, sha, from, url, pull, review, writes, reads: () => reads, turn, scope, refresh, samePatch };
 }
 
 const chooseSeven = { consent: true, source: "instruction", requests: ["o/r#7"] };
@@ -572,7 +571,7 @@ test("same-number reports from two repositories cannot resolve to an agreed gues
 
 test("a refreshed report supersedes the earlier revision but keeps its disclosure and the person's limits", async () => {
   const judged: string[] = [];
-  const { built, sha, from, review, turn, verified, url, writes } = await consentFixture(async (prompt) => {
+  const { sha, refresh, turn, url, writes } = await consentFixture(async (prompt) => {
     judged.push(prompt);
     return { ...chooseSeven, acceptance: "including the service fee" };
   });
@@ -581,8 +580,7 @@ test("a refreshed report supersedes the earlier revision but keeps its disclosur
   const previous = await turn(thread, "Keep costs down. Summarize the docs.");
   await previous.post("A long, unrelated report. ".repeat(32000));
   for (const id of [sha, current]) {
-    await built.autoPilotReviews!.put(id, { ...review, id, tier: { ...review.tier!, decision: "needs-human" } });
-    Object.assign(verified, githubPull(id, from));
+    await refresh(id);
     const start = await turn(thread, "What is the latest revision?");
     if (id === sha) await start.register(7, "Adds a service fee");
     assert.equal((await start.status(7, id)).status, 200);
@@ -600,7 +598,7 @@ test("a named pin checks the current review without revealing the attempted revi
   for (const pin of ["ddddddd", "ccccccc"]) {
     const current = "d".repeat(40),
       ref = "o/r#7";
-    const { built, turn, sha, review, from, verified, writes, samePatch } = await consentFixture(async (prompt) => {
+    const { turn, sha, refresh, from, writes, samePatch } = await consentFixture(async (prompt) => {
       if (!prompt.includes("<update>")) assert.ok(!prompt.includes(current));
       return {
         ...chooseSeven,
@@ -615,12 +613,7 @@ test("a named pin checks the current review without revealing the attempted revi
     await report.post(`https://github.com/o/r/pull/7 at ${sha}`);
     for (const head of [sha, current])
       samePatch.add(`https://api.github.com/repos/o/r/compare/${from}...${head}?per_page=1`);
-    await built.autoPilotReviews!.put(current, {
-      ...review,
-      id: current,
-      tier: { ...review.tier!, decision: "needs-human" },
-    });
-    Object.assign(verified, githubPull(current, from));
+    await refresh(current);
     const reply = await turn(thread, `Land #7 only at ${pin}`);
     assert.equal((await reply.merge(7, { revision: current })).status, current.startsWith(pin) ? 200 : 403);
     assert.equal(writes.length, Number(current.startsWith(pin)));
@@ -637,7 +630,7 @@ test("a refreshed disclosure binds neither a different change nor extra conditio
     ["the service fee tomorrow", true],
     ["the service fee", false],
   ] as const) {
-    const { built, sha, from, review, turn, verified, writes } = await consentFixture(async () => ({
+    const { sha, refresh, turn, writes } = await consentFixture(async () => ({
       ...chooseSeven,
       acceptance: `including ${change}`,
     }));
@@ -646,12 +639,7 @@ test("a refreshed disclosure binds neither a different change nor extra conditio
     const prior = await turn(thread, "Status");
     await prior.register(7, disclosure);
     await prior.post(`https://github.com/o/r/pull/7 at ${sha}`);
-    await built.autoPilotReviews!.put(current, {
-      ...review,
-      id: current,
-      tier: { ...review.tier!, decision: "needs-human" },
-    });
-    Object.assign(verified, githubPull(current, from));
+    await refresh(current);
     const status = await turn(thread, "Refresh");
     if (recorded) assert.equal((await status.status(7, current)).status, 200);
     await status.post(`https://github.com/o/r/pull/7 at ${current}`);
