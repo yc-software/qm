@@ -48,6 +48,8 @@ final class ConnectedAppsModel {
   var loading = false
   var connecting = false
   var disconnecting: String?
+  enum SwitchAction: String, Decodable { case retry, reconnect, manual }
+  var pendingSwitches: [String: (replacement: String, action: SwitchAction)] = [:]
   var busy: Bool { loading || connecting || disconnecting != nil }
   var loadingMore: Bool { loading && loadingCursor != nil }
   var loaded = false
@@ -165,14 +167,36 @@ final class ConnectedAppsModel {
     } while cursor != nil
     accounts = result
   }
-  func disconnect(_ account: NativeConnectedAccount) async {
+  func disconnect(_ account: NativeConnectedAccount, replacementId: String? = nil) async {
     guard !connecting, disconnecting == nil else { return }
     disconnecting = account.id
     error = nil
     defer { disconnecting = nil }
     do {
-      let _: MutationReceipt = try await client.fetch(
-        "api/composio/disconnect", body: ["accountId": account.id], accepting: [404])
+      var body: [String: Any] = ["accountId": account.id]
+      if account.toolkit == "gmail" { body["replacementId"] = replacementId as Any? ?? NSNull() }
+      if account.toolkit == "gmail", let replacementId {
+        struct SwitchResult: Decodable {
+          let disconnected: String?
+          let error: String?
+          let message: String?
+          let recovery: SwitchAction?
+        }
+        pendingSwitches[account.id] = (replacementId, .retry)
+        let result: SwitchResult = try await client.fetch(
+          "api/composio/disconnect", body: body, accepting: [404, 409])
+        guard result.disconnected == account.id || result.error == "connection_not_found" else {
+          pendingSwitches[account.id]?.action = result.recovery ?? .retry
+          throw QMError.message(
+            result.message ?? "Could not verify Gmail. Both connections were kept.")
+        }
+      } else {
+        let _: MutationReceipt = try await client.fetch(
+          "api/composio/disconnect", body: body, accepting: [404])
+      }
+      pendingSwitches = pendingSwitches.filter {
+        $0.key != account.id && $0.value.replacement != account.id
+      }
       accounts.removeAll { $0.id == account.id }
     } catch {
       if !Task.isCancelled { self.error = error.localizedDescription }
@@ -181,7 +205,7 @@ final class ConnectedAppsModel {
   func reconnect(_ stale: NativeConnectedAccount) async {
     guard let fresh = await connect(toolkit(for: stale), replacing: stale.id), fresh != stale.id
     else { return }
-    await disconnect(stale)
+    await disconnect(stale, replacementId: fresh)
   }
   @discardableResult
   func connect(_ toolkit: NativeToolkit, replacing: String? = nil) async -> String? {
@@ -263,12 +287,21 @@ struct NativeConnectedApps: View {
         Section("Connected") {
           ForEach(model.accounts) { account in
             let toolkit = model.toolkit(for: account)
+            let pending = model.pendingSwitches[account.id]
+            let reconnect = pending.map { $0.action == .reconnect } ?? account.needsReconnect
+            let detail = reconnect ? "Reconnect to grant access" : "Connected"
+            let pendingDetail =
+              pending?.action == .manual ? "Access denied" : "Verification pending"
             NativeConnectionRow(
               service: toolkit.id, logo: toolkit.logo, name: toolkit.name,
-              detail: account.needsReconnect ? "Reconnect to grant access" : "Connected",
-              needsAttention: account.needsReconnect
+              detail: pending != nil && !reconnect ? pendingDetail : detail,
+              needsAttention: pending != nil || reconnect
             ) {
-              if account.needsReconnect {
+              if let retry = pending, !reconnect {
+                Button(retry.action == .manual ? "Verify restored access" : "Check again") {
+                  Task { await model.disconnect(account, replacementId: retry.replacement) }
+                }.primaryConnectionAction()
+              } else if reconnect {
                 Button("Reconnect") { Task { await model.reconnect(account) } }
                   .primaryConnectionAction()
               }

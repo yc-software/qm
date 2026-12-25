@@ -62,6 +62,14 @@ Each account in `connections` lists `missingScopes`: permissions the app's confi
 - Elsewhere, `authorize` a new link (step 3 below) with `replaces` set to the old account ID, so it isn't announced as an added account. Once the new account ID is listed in `connections`, remove the old one with `apps("disconnect", {accountId})`, never before.
 - When asked to remove or reset a connection, call `apps("disconnect", {accountId})`; it raises an approval card to the user, only removes their own connections and can't be undone.
 
+### Gmail reconnects and removals
+
+For Gmail, use these steps in place of the general reconnect and disconnect instructions above.
+
+- In web chat, call `card` with kind `apps` and toolkit `gmail`.
+- Elsewhere, call `authorize` with the old ID in `replaces`. Keep the returned `accountId` and `replaces` together across consent. Call `apps("disconnect", {accountId: oldId, replacementId: newId})`. QM verifies the Google identity and probes only the replacement inbox before requesting approval. Keep both accounts on failure. Follow `recovery` by retrying the pair for `retry`, getting fresh consent for `reconnect`, or leaving removal to the user for `manual`.
+- Only use `apps("disconnect", {accountId, replacementId: null})` when the user explicitly requests removal without replacement. Removal requires approval and cannot be undone.
+
 ## Backend API
 
 Use the authenticated QM API from the computer through `execute` with an explicit `sandbox_id`. The Composio project key stays in QM's backend. Do not request it from the keychain, install the Composio SDK, use old SDK scripts, or call Composio directly. Existing execute approval and command policies still apply.

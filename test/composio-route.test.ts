@@ -1616,6 +1616,7 @@ test("each added account wakes the conversation it started from once; reconnects
   const user = composioUserId(orgId(), "alice");
   const active = (id: string) => ({ items: [{ id, user_id: user, status: "ACTIVE", toolkit: { slug: "gmail" } }] });
   const connect = async (account: string, replaces?: string) => {
+    if (replaces) f.replies.push(active(replaces).items[0]);
     f.link(account);
     const body = { toolkit: "gmail", returnTo: "/s/chat", state: STATE, ...(replaces ? { replaces } : {}) };
     assert.equal((await f.invoke("/v1/composio/authorize", body)).status, 200);
@@ -1635,4 +1636,79 @@ test("each added account wakes the conversation it started from once; reconnects
       sessionId: "chat",
     })),
   );
+});
+
+test("Gmail reconnects verify identity and inbox access before approval and removal", async () => {
+  const f = fixture();
+  await f.own();
+  const user_id = composioUserId(orgId(), "alice");
+  const current = { id: "ca_new", user_id, status: "ACTIVE", toolkit: { slug: "gmail" } };
+  const old = { ...current, id: "ca_old" };
+  f.replies.push(old);
+  f.link("ca_new");
+  const body = { toolkit: "gmail", replaces: "ca_old", callbackUrl: RETURN_URL };
+  const started = await f.invoke("/v1/composio/authorize", body, null, privateCap);
+  assert.equal(started.data.accountId, "ca_new");
+  assert.equal(started.data.replaces, old.id);
+  await f.deps.composioReturns!.deleteBefore("expiresAt", Date.now() + 3600000);
+  const path = "/v1/composio/disconnect";
+  const retire = { accountId: old.id, replacementId: current.id };
+  const disconnect = (body: object, approved?: string) => f.invoke(path, body, null, privateCap, false, approved);
+  const identity = { status: 200, data: { id: "same" } };
+  const read = { status: 200, data: { resultSizeEstimate: 0 } };
+  f.replies.push(old, old, old, current, identity, { status: 200, data: { id: "other" } });
+  assert.equal((await disconnect({ accountId: old.id })).status, 409);
+  assert.equal((await disconnect({ ...retire, replacementId: "ca_unrelated" })).data.recovery, "reconnect");
+  assert.equal((await disconnect(retire)).status, 409);
+  f.replies.push(old, current, identity, { status: 200, data: {} });
+  const unavailable = await disconnect(retire);
+  assert.equal(unavailable.data.reason, "identity_unavailable");
+  assert.equal(unavailable.data.recovery, "retry");
+  const insufficientScope = {
+    status: 403,
+    data: { error: { details: [{ reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT" }] } },
+  };
+  f.replies.push(old, current, identity, { status: 403 });
+  assert.equal((await disconnect(retire)).data.recovery, "retry");
+  f.replies.push(old, current, insufficientScope, identity);
+  assert.equal((await disconnect(retire)).data.recovery, "manual");
+  f.replies.push(old, current, identity, insufficientScope);
+  assert.equal((await disconnect(retire)).data.recovery, "reconnect");
+  f.replies.push(old, current, identity, identity, { status: 403 });
+  assert.equal((await disconnect(retire)).status, 409);
+  f.replies.push(old, current, identity, identity, read);
+  assert.equal((await disconnect(retire)).status, 202);
+  const probe = JSON.parse(String(f.calls.at(-1)!.init!.body));
+  assert.equal(probe.connected_account_id, current.id);
+  assert.equal(probe.user_id, user_id);
+  assert.equal(new URL(probe.endpoint).searchParams.get("fields"), "resultSizeEstimate");
+  const approved = f.signOff.approve(
+    { actorId: "alice", sessionId: privateCap.sessionId!, runId: privateCap.runId! },
+    { method: "POST", path, body: retire },
+  );
+  f.replies.push(old, current, identity, identity, { status: 200, data: {} });
+  assert.equal((await disconnect(retire, approved)).status, 409);
+  assert.equal(
+    f.calls.some((call) => call.init?.method === "DELETE"),
+    false,
+  );
+  f.replies.push(old, current, identity, identity, { status: 403 });
+  const denied = await f.invoke(path, retire);
+  assert.equal(denied.data.reason, "inbox_unavailable");
+  assert.equal(denied.data.status, 403);
+  assert.equal(denied.data.recovery, "retry");
+  f.replies.push(old, current, identity, identity, { status: 401 });
+  assert.equal((await f.invoke(path, retire)).data.recovery, "reconnect");
+  assert.ok(denied.data.message.includes("Try again"));
+  f.replies.push(old, current, identity, identity, insufficientScope);
+  const insufficient = await f.invoke(path, retire);
+  assert.equal(insufficient.data.recovery, "reconnect");
+  assert.ok(insufficient.data.message.includes("allow Gmail inbox access"));
+  f.replies.push(old);
+  assert.equal((await disconnect({ accountId: old.id, replacementId: null })).status, 202);
+  f.replies.push(old, current, identity, identity, read, {});
+  await f.deps.composioReturns!.deleteBefore("expiresAt", Date.now() + 7200000);
+  assert.equal((await disconnect(retire, approved)).status, 200);
+  assert.equal(f.calls.at(-1)?.init?.method, "DELETE");
+  assert.equal((await f.deps.composioReturns!.entries()).length, 0);
 });

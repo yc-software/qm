@@ -93,6 +93,13 @@ export class OnboardingWelcome extends LitElement {
   private slackLinked = false;
   private workspaceRetry: ReturnType<typeof setTimeout> | undefined;
   private realReturn: ConnectionAttempt | null = null;
+  private pendingSwitches = new Map<string, { attempt: ConnectionAttempt; action: "retry" | "reconnect" | "manual" }>();
+  private switchError = false;
+  private recheckSwitch(attempt: ConnectionAttempt): void {
+    this.realReturn = attempt;
+    this.returnAccount = attempt.accountId;
+    void this.loadConnections();
+  }
   private connectionsController?: AbortController;
   private restoreScrollTop: number | null = null;
   private returnError = "";
@@ -287,20 +294,47 @@ export class OnboardingWelcome extends LitElement {
       ? this.connections.find((account) => account.toolkit === toolkit)?.id
       : undefined;
   }
-  private async disconnect(account: ConnectedAccount, name: string): Promise<boolean> {
+  private async disconnect(
+    account: ConnectedAccount,
+    name: string,
+    replacementId?: string,
+  ): Promise<boolean | "retry" | "reconnect" | "manual"> {
     this.disconnecting = account.id;
     this.connectionError = "";
+    this.switchError = false;
     this.requestUpdate();
     try {
       const response = await fetch(`${this.base}api/composio/disconnect`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ accountId: account.id }),
+        body: JSON.stringify({
+          accountId: account.id,
+          ...(account.toolkit === "gmail" ? { replacementId: replacementId ?? null } : {}),
+        }),
       });
-      if (!response.ok && response.status !== 404) throw new Error(`Could not disconnect ${name}. Please try again.`);
+      if (replacementId && account.toolkit === "gmail" && response.status === 409) {
+        const failure = await response.json();
+        if (failure?.error === "gmail_replacement_unverified") {
+          this.connectionError = failure.message ?? "Could not verify the switch. Both connections are still listed.";
+          if (failure.recovery === "manual" || failure.recovery === "reconnect") return failure.recovery;
+          return "retry";
+        }
+      }
+      if (!response.ok && response.status !== 404) {
+        if (replacementId && account.toolkit === "gmail")
+          throw new Error(`Gmail switch failed (HTTP ${response.status})`);
+        throw new Error(`Could not disconnect ${name}. Please try again.`);
+      }
       this.connections = this.connections.filter((candidate) => candidate.id !== account.id);
+      for (const [original, pending] of this.pendingSwitches)
+        if (original === account.id || pending.attempt.accountId === account.id) this.pendingSwitches.delete(original);
       return true;
     } catch (error) {
+      if (replacementId && account.toolkit === "gmail") {
+        reportHandledError("gmail_reconnect", error);
+        this.connectionError = "Could not confirm the Gmail switch. Check both connections and try again.";
+        return "retry";
+      }
       this.connectionError = errMessage(error, `Could not disconnect ${name}.`);
       return false;
     } finally {
@@ -323,23 +357,28 @@ export class OnboardingWelcome extends LitElement {
           description: "",
           popularity: 0,
         };
+        const pending = this.pendingSwitches.get(account.id);
         const stale = Boolean(account.missingScopes?.length);
-        return html`<li class=${stale ? "stale" : ""}>
+        let state = stale ? "Needs new permissions" : "Connected";
+        if (pending?.action === "retry") state = "Verification pending";
+        if (pending?.action === "reconnect") state = "Reconnect to grant access";
+        if (pending?.action === "manual") state = "Access denied";
+        const busy = Boolean(this.authorizing || this.disconnecting);
+        const reconnect = pending ? pending.action === "reconnect" : stale;
+        return html`<li class=${pending || stale ? "stale" : ""}>
           ${connectorLogo(service.id, service.logoUrl)}
           <span class="connection-connected-name"
             ><strong>${service.name}</strong
             >${account.displayName ? html`<small>${account.displayName}</small>` : nothing}</span
           >
-          <span class="connection-connected-state"
-            >${icon(stale ? TriangleAlert : Check, 13)}${stale ? "Needs new permissions" : "Connected"}</span
-          >
+          <span class="connection-connected-state">${icon(pending || stale ? TriangleAlert : Check, 13)}${state}</span>
           ${
             account.id
               ? html`<span class="connection-connected-actions"
-                  >${connectionActions(
+                  >${pending && !reconnect ? html`<button class="kc-text-action" type="button" aria-label=${pending.action === "manual" ? `Verify restored ${service.name} access` : `Check ${service.name} again`} ?disabled=${busy} @click=${() => this.recheckSwitch(pending.attempt)}>${pending.action === "manual" ? "Verify restored access" : "Check again"}</button>` : nothing}${connectionActions(
                     service.name,
-                    Boolean(this.authorizing || this.disconnecting),
-                    stale ? () => void this.authorize(service, account.id) : undefined,
+                    busy,
+                    reconnect ? () => void this.authorize(service, account.id) : undefined,
                     () => this.confirmDisconnect(account, service.name),
                   )}</span
                 >`
@@ -386,6 +425,7 @@ export class OnboardingWelcome extends LitElement {
     this.connectionsController?.abort();
     const controller = (this.connectionsController = new AbortController());
     this.connectionError = "";
+    this.switchError = false;
     try {
       const accounts: ConnectedAccount[] = [];
       const seen = new Set<string>();
@@ -422,14 +462,21 @@ export class OnboardingWelcome extends LitElement {
           );
         clearConnectionAttempt(this.previewUser());
         if (this.connectionOutcome === "success") {
-          completeConnectionReturn(this.previewUser(), attempt.state);
           this.realReturn = null;
           const replaced = accounts.find(
             (account) => account.id === attempt.replaces && account.id !== attempt.accountId,
           );
-          if (replaced && !(await this.disconnect(replaced, attempt.service.name)))
-            this.connectionError = `${attempt.service.name} is reconnected, but the old connection is still there. Disconnect it below.`;
-          else returnToHost("apps");
+          const removed = !replaced || (await this.disconnect(replaced, attempt.service.name, attempt.accountId));
+          if (typeof removed === "string") {
+            this.pendingSwitches.set(replaced!.id, { attempt, action: removed });
+            this.switchError = true;
+            this.connectionOutcome = "";
+          } else {
+            completeConnectionReturn(this.previewUser(), attempt.state);
+            if (!removed)
+              this.connectionError = `${attempt.service.name} is reconnected, but the old connection is still there. Disconnect it below.`;
+            else returnToHost("apps");
+          }
         }
       }
       await this.updateComplete;
@@ -746,7 +793,7 @@ export class OnboardingWelcome extends LitElement {
                     </div>`
                   : nothing
               }
-              ${this.connectionError && !this.error && !this.loading ? html`<div class="welcome-connection-status" role="status">${this.connectionError} <button class="btn" @click=${() => void this.loadConnections()}>Check again</button></div>` : nothing}
+              ${this.connectionError && !this.error && !this.loading ? html`<div class="welcome-connection-status" role="status">${this.connectionError} ${this.switchError ? nothing : html`<button class="btn" @click=${() => void this.loadConnections()}>Check again</button>`}</div>` : nothing}
               ${!this.preview && this.connectionOutcome === "failed" ? html`<button class="btn" @click=${() => void this.loadConnections()}>Check again</button>` : nothing}
               ${connectedAccounts.length ? this.accountRows(connectedAccounts) : nothing}
               <div class="welcome-picker" ?inert=${Boolean(this.authorizing)}></div>
