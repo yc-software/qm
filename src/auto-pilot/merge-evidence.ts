@@ -8,7 +8,7 @@ import { countTokens, countTokensUntilOverBudget } from "../util/tokens.ts";
 import { HISTORY_BUDGET_DEFAULT_TOKENS } from "../model/pi-models.ts";
 import { marked, type Token } from "marked";
 import { pullLink } from "./merge-references.ts";
-import { unboundReportNumber } from "./merge-choices.ts";
+import { unboundReportNumber, directiveReference } from "./merge-choices.ts";
 import { hashId } from "../util/crypto.ts";
 import { MergeDecisionError } from "./merge-intent.ts";
 
@@ -29,9 +29,15 @@ interface HistoryIndex {
   links: Map<number, string[]>;
   archived: Map<number, Report>;
 }
+type Handback = { turnId: string; seq: number; text: string; createdAt: number };
+type PastSteer = Handback & { author: string; ts: string };
+export const steerKey = (turnId: string, ts: string) => JSON.stringify([turnId, ts]);
 export type HistoryPage =
   | {
       earlier: { seq: number; text: string }[];
+      handbacks: (Handback | PastSteer)[];
+      interrupted: boolean;
+      late: boolean;
       shown: Messages;
       truncated: boolean;
       reports: Map<number, ReportSummary>;
@@ -113,11 +119,20 @@ export async function projectEvidence(
   pages: AsyncIterable<HistoryPage>,
   budget = HISTORY_BUDGET_DEFAULT_TOKENS,
   historyHeapBytes = historyIndexBudget(),
+  prior?: readonly Item[],
+  nonPersonal: readonly Item[] = [],
 ) {
   const blocks: Messages[] = [];
+  const handbacks = new Map<string, Handback>();
+  const steers = new Map<string, PastSteer>();
   const restrictions: { seq: number; text: string }[] = [];
   const links = new Map<number, string[]>();
   const archived = new Map<number, Report>();
+  const literal = new Set<string>();
+  linkedPulls(reply.text ?? "", literal);
+  let interrupted = false;
+  let late = false;
+  let overflow = false;
   const instructions = new Map<string, { text: string; digest: string }>();
   let bytes = 0;
   const instruction = (text: string) => {
@@ -148,6 +163,12 @@ export async function projectEvidence(
   let recent = true;
   let truncated = false;
   let remaining = budget;
+  const fits = (text: string) => {
+    remaining -= countTokensUntilOverBudget(text, remaining);
+    overflow = remaining < 0;
+    return !overflow || !!directiveReference(reply.text ?? "");
+  };
+  const firstReply = prior?.[0]?.seq ?? reply.seq;
   for await (const page of pages) {
     if ("why" in page) return page;
     if ("prefix" in page) {
@@ -162,8 +183,22 @@ export async function projectEvidence(
       if (bytes > historyHeapBytes) return indexFull;
       continue;
     }
-    const { earlier, shown } = page;
     truncated ||= page.truncated;
+    interrupted ||= page.interrupted;
+    late ||= page.late;
+    const { earlier, shown } = page;
+    for (const item of page.handbacks) {
+      bytes += projectedMessageBytes + (item.turnId.length + item.text.length) * 2;
+      if ("ts" in item) {
+        const key = steerKey(item.turnId, item.ts);
+        if (steers.has(key)) return { why: "ambiguous earlier steer" } as const;
+        bytes += (key.length + item.ts.length + item.author.length) * 2;
+        steers.set(key, item);
+      } else {
+        if (handbacks.has(item.turnId)) return { why: "ambiguous worker handback" } as const;
+        handbacks.set(item.turnId, item);
+      }
+    }
     for (const { seq, text } of earlier) {
       bytes += projectedMessageBytes;
       restrictions.push({ seq, text: instruction(text) });
@@ -171,6 +206,10 @@ export async function projectEvidence(
     for (let i = shown.length - 1; i >= 0; i--) {
       const message = shown[i]!;
       const { role, text, sourceSeq } = message;
+      if (recent && (role !== "user" || sourceSeq < firstReply)) {
+        if (!fits(text)) return tooLong;
+        if (overflow || (role === "user" && message.turnId)) recent = false;
+      }
       if (role === "assistant") {
         const hit = page.reports.get(sourceSeq);
         if (hit && (recent || hit.digest !== text))
@@ -185,24 +224,30 @@ export async function projectEvidence(
           message.text = "";
         }
       }
-      if (!recent) continue;
-      remaining -= countTokensUntilOverBudget(text, remaining);
-      if (remaining < 0) return tooLong;
-      if (role === "user" && message.turnId) recent = false;
     }
     if (shown.length) blocks.push(shown.map(retain));
     if (bytes > historyHeapBytes) return indexFull;
   }
   restrictions.sort((a, b) => a.seq - b.seq);
   const context = deliveryOrder(blocks.reverse().flat());
+  const continuous =
+    !prior?.length ||
+    (context.length >= prior.length &&
+      context
+        .slice(-prior.length)
+        .every((message, i) => message.role === "user" && message.sourceSeq === prior[i]!.seq));
   const questionRunId = context.findLast((message) => message.role === "assistant")?.turnId ?? reply.turnId!;
   let opening = 0;
   const dialogue = context.map((m, index) => {
     if (m.role === "user" && m.turnId) opening = index;
     return { ...m, opening };
   });
+  const updates = [...nonPersonal, ...handbacks.values(), ...steers.values()]
+    .map(({ seq, text }) => ({ seq, text, position: seq < reply.seq ? "before reply" : "after reply" }))
+    .sort((a, b) => a.seq - b.seq);
   const fingerprint = hashId(
     [
+      JSON.stringify(updates),
       JSON.stringify(restrictions.map(({ seq, text }) => [seq, instructions.get(text)!.digest])),
       ...dialogue.map((m) =>
         JSON.stringify([
@@ -215,16 +260,58 @@ export async function projectEvidence(
     ],
     64,
   );
+  const groups: { instruction: number; through?: number }[] = [];
+  if (prior?.length) {
+    const replies = continuous ? dialogue.splice(-prior.length) : [];
+    let next = 0;
+    for (let i = 0; i < prior.length;) {
+      const first = replies[i];
+      let end = i + 1;
+      if (first) {
+        while (updates[next] && updates[next]!.seq < first.sourceSeq) next++;
+        const boundary = updates[next]?.seq ?? Infinity;
+        while (end < replies.length && replies[end]!.text === first.text && replies[end]!.sourceSeq < boundary) end++;
+        dialogue.push(end - i === 1 ? first : { ...first, text: `[repeated ${end - i} times] ${first.text}` });
+      }
+      groups.push({ instruction: i + 1, ...(end > i + 1 && { through: end }) });
+      i = end;
+    }
+  }
+  const original = (message: Messages[number]) => message.role === "user" && message.sourceSeq >= firstReply;
+  if (prior?.length && !continuous) {
+    const visible = new Set(dialogue.filter(original).map((m) => m.sourceSeq));
+    if (visible.size !== prior.length || prior.some((item) => !visible.has(item.seq)))
+      return { why: "cannot verify the earlier instructions" } as const;
+  }
+  if (prior?.length && !overflow) {
+    for (const message of dialogue) {
+      if (!original(message)) continue;
+      if (!fits(message.text)) return tooLong;
+      if (overflow) break;
+    }
+  }
   const focus = async (
     reload: (seqs: number[]) => Promise<Map<number, string>>,
     texts: Map<number, string>,
     latest: number,
     reports?: ReadonlySet<number>,
     subjects?: ReadonlySet<number>,
-    { verified, comparison }: { verified?: ReadonlyMap<number, number | undefined>; comparison?: boolean } = {},
+    {
+      verified,
+      comparison,
+      beforeSeq = Infinity,
+    }: {
+      verified?: ReadonlyMap<number, number | undefined>;
+      comparison?: boolean;
+      beforeSeq?: number | undefined;
+    } = {},
   ) => {
     const selected = (opening: number) => opening >= latest || subjects?.has(opening) || reports?.has(opening);
-    const messages = dialogue.filter((m) => selected(m.opening) || ((reports || comparison) && m.role === "user"));
+    const messages = dialogue.filter(
+      (m) =>
+        m.sourceSeq < beforeSeq &&
+        (original(m) || selected(m.opening) || ((reports || comparison) && m.role === "user")),
+    );
     const selectedReports = messages.filter((m) => archived.has(m.sourceSeq));
     if (selectedReports.reduce((n, m) => n + archived.get(m.sourceSeq)!.bytes, 0) > MAX_LLM_REQUEST_BYTES)
       throw new MergeDecisionError(tooLong.why);
@@ -276,8 +363,20 @@ export async function projectEvidence(
       prior.length = 0;
     };
     if (reports) for (const { text } of restrictions) remember(text, -1);
+    let next = 0;
+    const includeUpdates = (before: number) => {
+      while (reports && next < updates.length && updates[next]!.seq < before) {
+        flush();
+        const start = next;
+        const { position } = updates[next++]!;
+        while (updates[next]?.position === position && updates[next]!.seq < before) next++;
+        const group = updates.slice(start, next).map(({ text }) => text);
+        lines.push(`Non-personal restrictions only, ${position}: ${JSON.stringify(group)}`);
+      }
+    };
     for (const m of messages) {
-      if (!selected(m.opening)) remember(m.text, m.opening);
+      includeUpdates(m.deliveredSeq);
+      if (!original(m) && !selected(m.opening)) remember(m.text, m.opening);
       else {
         flush();
         const text = texts.get(m.sourceSeq) ?? m.text;
@@ -285,6 +384,7 @@ export async function projectEvidence(
         lines.push(`${m.role === "assistant" ? "QM" : "Person"}: ${text}`);
       }
     }
+    includeUpdates(Infinity);
     flush();
     const text = lines.join("\n\n");
     if (Buffer.byteLength(text) > MAX_LLM_REQUEST_BYTES || countTokensUntilOverBudget(text, budget) > budget)
@@ -294,7 +394,7 @@ export async function projectEvidence(
   return {
     why: undefined,
     prefix:
-      opening > 0
+      opening > 0 && !interrupted && !late
         ? {
             boundary: context[opening]!.sourceSeq,
             messages: context.slice(0, opening),
@@ -303,7 +403,16 @@ export async function projectEvidence(
           }
         : undefined,
     links,
+    handbacks,
+    steers,
     fingerprint,
+    literal,
+    overflow,
+    replyOpening: context.length,
+    continuous,
+    interrupted,
+    late,
+    groups,
     focus,
     questionRunId,
     latestOpening: opening,
@@ -317,11 +426,14 @@ function linkedIdentity(token: Token) {
   return;
 }
 
-function linkedPulls(text: string) {
+function linkedPulls(text: string, literal?: Set<string>) {
   const links: string[] = [];
   marked.walkTokens(marked.lexer(text), (token) => {
-    const ref = linkedIdentity(token);
-    if (ref) links.push(ref);
+    if (token.type !== "link" || !token.text.trim()) return;
+    const link = pullLink(token.href);
+    if (!link) return;
+    links.push(link.ref);
+    if (token.text === link.url.href) literal?.add(link.ref);
   });
   return links;
 }

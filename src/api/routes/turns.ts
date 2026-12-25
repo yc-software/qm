@@ -1,7 +1,6 @@
 import { fromJSONSchema, z, ZodObject } from "zod";
 import type { ClientToolDeclaration, SurfaceBriefing, TurnRequest } from "../../types.ts";
 import { promptText } from "../../util/text.ts";
-import { samePerson } from "../../directory/person.ts";
 import { LINKED_CHAT_QUEUE_ONLY } from "../linked-web-session.ts";
 import { isTerminal } from "../../runs/run-store.ts";
 import { sendJson } from "../http.ts";
@@ -231,9 +230,6 @@ export async function postRunSignal(ctx: ApiCtx): Promise<void> {
     if (!isTurnRequest(body.request)) {
       return sendJson(res, 400, { error: "bad_request", message: "request must be a TurnRequest" });
     }
-    if (actor && !samePerson(body.request.actor.externalId, actor.p)) {
-      return sendJson(res, 403, { error: "forbidden", message: "portal identity does not match the requested actor" });
-    }
     const sanitized = sanitizedTurnRequest(body.request);
     if ("error" in sanitized) return sendJson(res, 400, { error: "bad_request", message: sanitized.error });
     request = sanitized.request;
@@ -254,6 +250,8 @@ export async function postRunSignal(ctx: ApiCtx): Promise<void> {
   );
   if (outcome.accepted) return sendJson(res, 200, outcome);
   if (outcome.reason === "not_found") return sendJson(res, 404, { error: "not_found" });
+  if (outcome.reason === "actor_mismatch")
+    return sendJson(res, 403, { error: "forbidden", message: "portal identity does not match the requested actor" });
   if (outcome.reason === LINKED_CHAT_QUEUE_ONLY.reason)
     return sendJson(res, 400, { error: outcome.reason, message: outcome.why, ...outcome });
   if (outcome.reason === "text_required")

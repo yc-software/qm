@@ -1,3 +1,4 @@
+import { followUps } from "./merge-instruction.ts";
 import type { BrokerRequest, BrokerResult } from "../api/credential-broker.ts";
 import type { ServerDeps } from "../api/deps.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
@@ -11,7 +12,7 @@ import { errorCategory, swallow } from "../util/errors.ts";
 import { ProviderTurnError } from "../core/turn-error.ts";
 import { isCommit } from "../util/git.ts";
 import { WatchConflict } from "../cron/cron-store.ts";
-import { historyWindow, followUps, hasChatAttachments } from "./merge-chat.ts";
+import { historyWindow, hasChatAttachments } from "./merge-chat.ts";
 import { CI_WINDOW, pullWatchKey, withinWatchWindow } from "./pull-watch.ts";
 import type { ApprovalPolicy } from "./approval-policy.ts";
 import { brokerChatRun, liveBrokerRun } from "./broker-chat-run.ts";

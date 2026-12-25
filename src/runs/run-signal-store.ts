@@ -58,6 +58,7 @@ export type ChatInput = Pick<
   reason: string | null;
   text: string | null;
   pending: boolean;
+  consumed: boolean | null;
   actorId: string | null;
   threadRef: string;
   conversationKind: TurnRequest["conversation"]["kind"];

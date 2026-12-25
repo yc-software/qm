@@ -115,6 +115,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       runs: deps.runs,
       sessions: deps.sessions,
       questions,
+      reviews: deps.autoPilotReviews,
       policyFor,
       signals: deps.signals,
       changesAt: result.changesAt,

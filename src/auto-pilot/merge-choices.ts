@@ -9,6 +9,7 @@ import {
   labels,
   matchesDisplay,
   numericChoice,
+  pullLink,
   reportIndex,
   reportLabel,
   words,
@@ -245,30 +246,72 @@ function schedules(
   return restrictions;
 }
 
-function selection(reply: string, index: ReturnType<typeof reportIndex>, revision?: RevisionEvidence) {
+export function directiveReference(reply: string, parsed = numericChoice(reply)) {
+  const { mentions, parts } = parsed;
+  const ref = mentions[0];
+  if (mentions.length !== 1 || !ref || ref.compound) return;
+  const prefix = parts.filter((p) => p.index < ref.start).map((p) => p.segment);
+  if (
+    prefix.some((word) => collective.has(word) || restricted(word)) ||
+    !prefix.some((word) => standardAction.has(word))
+  )
+    return;
+  return ref;
+}
+
+const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
+function statusObservation(text: string, parsed: ReturnType<typeof numericChoice>, observedEnd?: number) {
+  const { pins, mentions, amounts, parts } = parsed;
+  if (pins.size || amounts.length || mentions.some((m) => m.compound)) return false;
+  const relations = parts.filter((p) => p.segment === "before" || p.segment === "after");
+  const relation = relations[0];
+  if (relation) {
+    if (relations.length !== 1 || observedEnd === undefined || mentions.some((m) => m.end >= observedEnd)) return false;
+    if (Array.from(sentences.segment(text)).length !== 1) return false;
+    if (relation.index >= observedEnd) {
+      if (labels(text.slice(observedEnd, relation.index)).length) return false;
+    } else if (labels(text.slice(observedEnd)).length) return false;
+  }
+  return !parts.some(({ segment, index }) => {
+    if (index === relation?.index) return false;
+    if (standardAction.has(segment))
+      return (index === 0 && !!mentions.length) || (observedEnd !== undefined && index >= observedEnd);
+    return reservation(segment) || (condition.has(segment) && segment !== "today" && segment !== "when");
+  });
+}
+
+function selection(reply: string, index: ReturnType<typeof reportIndex>, revision?: RevisionEvidence, repo?: string) {
   const { alternatives, aliases } = index;
   const offered = new Set(index.offered),
     named = new Set<string>();
-  const { text, mentions, pins, parts, amounts } = numericChoice(reply);
+  const parsed = numericChoice(reply);
+  const { text, mentions, pins, parts, amounts } = parsed;
+  const single = directiveReference(reply, parsed);
   const qualified = parts.some((p) => p.segment === "report");
   let compare = qualified;
   const candidates = mentions.map((m) => {
     const key = m.compound ? `#${m.token.split(":")[0]}` : (m.alias ?? m.token);
-    const matches = aliases.get(key) ?? new Set(isPullKey(`github.com/${m.token}`) ? [m.token] : []);
+    const qualifiedRef = repo && m.alias ? `${repo}${m.alias}` : (pullLink(m.token)?.ref ?? m.token);
+    const matches = aliases.get(key) ?? new Set(isPullKey(`github.com/${qualifiedRef}`) ? [qualifiedRef] : []);
     for (const ref of matches) {
-      if (m.bare || m.compound) compare ||= !offered.has(ref) || matches.size > 1;
+      if (m.compound || (m.alias && !(single && matches.size === 1))) compare ||= !offered.has(ref) || matches.size > 1;
       else {
         named.add(ref);
-        offered.add(ref);
+        if (!repo) offered.add(ref);
       }
     }
     return { ...m, matches };
   });
+  const explicit = single && named.size === 1 ? named.values().next().value : undefined;
   return {
     offered,
     named,
     compare,
     qualified,
+    explicit,
+    identifier: explicit && (single?.alias ?? explicit),
+    statusCompatible: (observedEnd?: number) => statusObservation(text, parsed, observedEnd),
+    displayRequired: !mentions.length && parts.some((p) => p.segment === "the" || p.segment === "report"),
     comparable({ operation, roles, ...facts }: Claims) {
       const optionalRole =
         !facts.group &&
@@ -359,6 +402,7 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
         end = start;
       }
       const first = positions[0];
+      let explicitSubject = !!first;
       const intro = remaining(0, first?.start ?? end);
       const lead = labels(intro);
       const witness = action?.split(" ") ?? [];
@@ -444,13 +488,14 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
           const read = typeof presentation === "function" ? presentation : () => presentation;
           if (!matchesDisplay(subject, requested, read))
             return Object.keys(timings).length ? "timing-binding" : "report-target";
+          explicitSubject = true;
         }
       }
       if (amounts.length && Object.values(restrictions).every((r) => !r.timing)) return "timing-binding";
       if (group || (operation && !standardAction.has(operation)))
-        return { restrictions, source: "instruction" } as const;
+        return { restrictions, source: "instruction", explicitSubject } as const;
       const agreement = exclusion || (!first && requested.size === 1 && ((!verb && action) || pins.size > 0));
-      return { restrictions, source: agreement ? "answer" : "either" } as const;
+      return { restrictions, source: agreement ? "answer" : "either", explicitSubject } as const;
     },
   };
 }
@@ -459,12 +504,17 @@ export function indexChoices(
   reply: string,
   reports: ReadonlyMap<number, Iterable<string>>,
   latest: number,
+  requireExplicit = false,
   revision?: RevisionEvidence,
 ) {
-  const current = selection(reply, reportIndex(reports, latest), revision);
+  const index = reportIndex(reports, latest);
+  const current = selection(reply, index, revision);
   return {
     ...current,
+    earlier: (text: string, repo: string) => selection(text, index, undefined, repo),
     resolve(...args: Parameters<typeof current.resolve>) {
+      if (requireExplicit && (!current.explicit || args[0].size !== 1 || !args[0].has(current.explicit)))
+        return "target-set" as const;
       const binding = current.resolve(...args);
       if (typeof binding !== "string")
         for (const limit of Object.values(binding.restrictions)) {

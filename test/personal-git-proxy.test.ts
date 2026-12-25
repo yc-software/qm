@@ -6,7 +6,7 @@ import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { installPrincipalLinks } from "../src/directory/person.ts";
-import { PARENT_INTERRUPT, USER_STOP } from "../src/sessions/session-syscalls.ts";
+import { PARENT_INTERRUPT, renderSubagentMessage, USER_STOP } from "../src/sessions/session-syscalls.ts";
 import assert from "node:assert/strict";
 import { Readable, PassThrough } from "node:stream";
 import { finished } from "node:stream/promises";
@@ -125,8 +125,9 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
       return { status: 200, text: async () => '{"merged":true}' };
     }
     if (path === url) return { status: 200, text: async () => JSON.stringify(pull) };
-    if (path === "https://api.github.com/repos/o/r/pulls/8")
-      return { status: 200, text: async () => JSON.stringify({ ...pull, url: path, number: 8 }) };
+    for (const number of [8, 9])
+      if (path === `https://api.github.com/repos/o/r/pulls/${number}`)
+        return { status: 200, text: async () => JSON.stringify({ ...pull, url: path, number }) };
     assert.equal(path, "https://api.github.com/graphql");
     reads++;
     return { status: 200, text: async () => JSON.stringify(verified) };
@@ -144,6 +145,7 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
         action,
         prior: "clear",
         grants: unrestricted(requests),
+        ...(prompt.includes("<prior_bindings>") && { earlier: ["status"] }),
         ...decision,
       }),
     };
@@ -162,7 +164,9 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
       | { sessionSenderId: string; delegatingRunId: string; readOnly?: boolean }
       | { approval: { requestId: string; approved: boolean } }
       | { origin: { kind: "ambient"; live: boolean } },
+    delivery: "original" | "signal-replay" | null = "original",
     beforeIntake?: () => Promise<void>,
+    message: { author?: string; body: { speakerId?: string } } = { body: { speakerId: actor.id } },
   ) {
     const { sessions, runs } = built;
     const channel = extra && "origin" in extra;
@@ -173,7 +177,15 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
     const conversation = { ...room, threadRef, audience: [actor] };
     const { run } = await runs.enqueue({
       sessionId: threadRef,
-      request: { actor, surface, origin: { kind: "human" }, conversation, text, ...extra },
+      request: {
+        actor,
+        surface,
+        origin: { kind: "human" },
+        ...(delivery ? { chatDelivery: delivery } : {}),
+        conversation,
+        text,
+        ...extra,
+      },
     });
     await beforeIntake?.();
     const lease = (await runs.claimById(run.id, "test", 60000))!.leaseToken!;
@@ -182,7 +194,7 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
       kind: "UserMessage",
       text,
       hidden: !!extra && "approval" in extra,
-      body: { speakerId: actor.id },
+      ...message,
     });
     await runs.noteTurnUserSeq(run.id, item.seq);
     const call = async (body: BrokerRequest, chatReplyRunId = run.id, memory = true) => {
@@ -238,6 +250,10 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
       record(`chat-pr-question:${run.id}`, "r", number, disclosure);
     const context = (repo: string, number: number) =>
       record(`chat-pr-context:${run.id}:o/${repo}#${number}`, repo, number);
+    const propose = async (n = 7) => {
+      await register(n);
+      await post(`Merge o/r#${n}?`);
+    };
     const merge = (n = 7, options: { revision?: string; replyId?: string; memory?: boolean } = {}) =>
       call(
         { method: "PUT", url: mergeUrl(n), body: JSON.stringify({ sha: options.revision ?? sha }) },
@@ -249,12 +265,56 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
       const response = await call({ method: "GET", url: mergeUrl(n), mergeQuestionFor: sha });
       assert.equal((response.body as { error: string }).error, expected);
     };
-    return { ref, call, finish, post, register, context, merge, status, expectQuestion };
+    const steer = async (text: string, mode?: string, sender = actor.id) => {
+      const ts = randomUUID();
+      const id = await built.signals.send(run.id, {
+        kind: "steer",
+        text,
+        ts,
+        request: {
+          actor: { externalId: sender },
+          surface,
+          origin: { kind: "human" },
+          conversation: { ...room, threadRef },
+          text,
+          ...(mode?.startsWith("session")
+            ? {
+                sessionSenderId: "other",
+                text: renderSubagentMessage({ title: "Worker", sessionId: "other" }, text),
+                displayText: text,
+              }
+            : {}),
+          ...(mode === "session-receipt"
+            ? { attachments: [{ name: "report.txt", mimetype: "text/plain", sizeBytes: 3, blobId: "b1" }] }
+            : {}),
+          ...(mode === "bot" ? { origin: { kind: "automation" } } : {}),
+          ...(mode === "approval" ? { approval: { requestId: "decision", approved: true } } : {}),
+        },
+      });
+      if (mode === "late") {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        await sessions.append(ref, { kind: "AgentMessage", text: "Late: https://github.com/o/r/pull/7", body: {} });
+      }
+      await sessions.append(ref, {
+        kind: "SteeringMessage",
+        text,
+        author: mode === "author" || mode === "session-author" ? "U2" : sender,
+        body: {
+          ts,
+          ...(mode === "session" || mode === "bot" ? {} : { speakerId: mode === "session-speaker" ? "U2" : sender }),
+          ...(mode === "session-file" ? { attachments: [{ artifactId: randomUUID() }] } : {}),
+        },
+      });
+      if (mode !== "pending")
+        await built.signals.acknowledge(run.id, id!, mode === "replayed" ? { kind: "replayed" } : undefined);
+    };
+    return { ref, call, finish, post, register, context, merge, status, expectQuestion, steer, propose };
   }
   return { built, sha, from, url, pull, review, writes, reads: () => reads, turn, scope, refresh, samePatch };
 }
 
 const chooseSeven = { consent: true, source: "instruction", requests: ["o/r#7"] };
+const acceptSeven = { ...chooseSeven, source: "answer", decisions: ["merge"] };
 const mergeUrl = (n: number) => `https://api.github.com/repos/o/r/pulls/${n}/merge`;
 const timedGrant = (timing: string, from: string | null, until: string | null = null) => ({
   from,
@@ -281,6 +341,1157 @@ test("a PR read and linked in chat binds the author's review without a separate 
   assert.equal(writes.length, 1);
 });
 
+test("a linked order needs the person's earlier review, a same-turn read and the unchanged review at claim", async () => {
+  let replace: (() => Promise<void>) | undefined;
+  const { built, sha, turn, review, writes } = await consentFixture(async () => {
+    await replace?.();
+    return chooseSeven;
+  });
+  for (const prefix of ["https://github.com/o/r/pull/", "o/r#"]) {
+    for (const mode of ["no read", "other", "later", "mismatch", "hidden", "changed", "exact"]) {
+      const link = `${prefix}${mode === "mismatch" ? 8 : 7}`;
+      const reply = await turn(randomUUID(), `Land ${mode === "hidden" ? `[another change](${link})` : link}`);
+      const accepted = {
+        ...review,
+        by: mode === "other" ? "U2" : "U1",
+        at: mode === "later" ? Date.now() + 60000 : review.at,
+        tier: { ...review.tier!, decision: "needs-human" as const },
+      };
+      await built.autoPilotReviews!.put(sha, accepted);
+      replace =
+        mode === "changed"
+          ? async () => {
+              await built.autoPilotReviews!.put(sha, { ...accepted, model: "replacement" });
+            }
+          : undefined;
+      if (mode !== "no read") await reply.status(7);
+      const linked = prefix.startsWith("https:") && mode === "exact";
+      assert.equal((await reply.merge()).status, linked ? 200 : 403, `${mode}: ${link}`);
+      await reply.finish();
+    }
+  }
+  assert.deepEqual(writes, [[mergeUrl(7), { sha }]]);
+});
+
+test("a replay cannot authorize a reviewed status or answer a proposal", async () => {
+  const { turn, writes } = await consentFixture(async () => chooseSeven);
+  for (const proposal of [false, true]) {
+    const thread = randomUUID(),
+      prior = await turn(thread, "Check");
+    if (proposal) await prior.register(7);
+    else await prior.status(7);
+    await prior.post("Ready: https://github.com/o/r/pull/7");
+    const replay = await turn(thread, "Ship it", undefined, "signal-replay");
+    assert.equal((await replay.merge()).status, 403);
+    await replay.finish();
+  }
+  assert.deepEqual(writes, []);
+});
+
+test("an unmarked reply and its continuation need a new personal instruction", async () => {
+  const { turn, writes } = await consentFixture(async () => chooseSeven);
+  const thread = randomUUID();
+  const prior = await turn(thread, "Check");
+  await prior.propose(7);
+  const original = await turn(thread, "Ship it", undefined, null);
+  const held = await original.merge();
+  await original.finish();
+  const resume = await turn(thread, "Tool approved", { approval: { requestId: randomUUID(), approved: true } });
+  const resumed = await resume.merge(7, { replyId: original.ref.turnId });
+  await resume.finish();
+  for (const denial of [held, resumed]) {
+    assert.equal(denial.status, 403);
+    assert.match(JSON.stringify(denial.body), /fresh message/);
+  }
+  assert.deepEqual(writes, []);
+  const fresh = await turn(thread, "Merge o/r#7");
+  assert.equal((await fresh.merge()).status, 200);
+  await fresh.finish();
+  assert.equal(writes.length, 1);
+});
+
+test("only a consumed first-party steer may direct a merge; prior restrictions stay in context", async () => {
+  const { built, turn, sha, writes } = await consentFixture(async (prompt) => {
+    if (!prompt.includes("<reply>\nLand ")) return { intent: "unclear" };
+    if (prompt.includes("<limits>") && prompt.includes("Do not merge")) return { consent: false };
+    return chooseSeven;
+  });
+  const duplicates = ["repeat", "between", "late"];
+  const approvals = ["report", "link", "repeat"];
+  const blocked = ["pending", "replayed", "session", "approval", "hold", "withdrawn"];
+  for (const mode of [...blocked, "report", "link", ...duplicates]) {
+    const threadRef = randomUUID(),
+      live = await turn(threadRef, mode === "hold" ? "Do not merge" : "What is ready?");
+    const check = () => live.call({ method: "GET", url: mergeUrl(7), mergeStatusFor: sha });
+    const link = "https://github.com/o/r/pull/7";
+    if (mode !== "link") {
+      await check();
+      await built.sessions.append(live.ref, { kind: "AgentMessage", text: `Ready: ${link}`, body: {} });
+    }
+    if (mode === "withdrawn") await live.steer("Do not merge");
+    await live.steer(mode === "link" ? `Land ${link}` : "Land 7", mode);
+    if (mode === "link") await check();
+    if (mode === "between") await built.sessions.append(live.ref, { kind: "AgentMessage", text: "Hold #7?", body: {} });
+    if (duplicates.includes(mode)) await live.steer("Land 7");
+    assert.equal((await live.merge()).status, approvals.includes(mode) ? 200 : 403, mode);
+    await live.finish();
+  }
+  assert.equal(writes.length, 3);
+});
+
+test("a new directive can select the sole fresh status, but an interruption cannot carry assent", async () => {
+  const { built, turn, writes } = await consentFixture(async (prompt) =>
+    prompt.includes("<reply>\nYes\n") ? acceptSeven : chooseSeven,
+  );
+  for (const mode of ["report", "assent", "repeat", "other", "multiple"]) {
+    const live = await turn(randomUUID(), mode === "repeat" ? "Land it" : "Status?");
+    await live.status(7);
+    if (mode === "assent") await live.register(7);
+    const post = (text: string) => built.sessions.append(live.ref, { kind: "AgentMessage", text, body: {} });
+    await post("Ready: https://github.com/o/r/pull/7");
+    if (mode === "other") await post("Send the logs?");
+    if (mode === "multiple") await post("Also: https://github.com/o/r/pull/8");
+    await live.steer(mode === "assent" ? "Yes" : "Land it");
+    assert.equal((await live.merge()).status, mode === "report" ? 200 : 403, mode);
+    await live.finish();
+  }
+  assert.equal(writes.length, 1);
+});
+
+test("a shorter personal order cannot discard earlier limits on the same PR", async () => {
+  let entry: unknown;
+  const { turn, writes } = await consentFixture(async (prompt) => ({
+    ...chooseSeven,
+    ...(prompt.includes("<prior_bindings>") && { earlier: [entry] }),
+  }));
+  const land = (...requests: string[]) => ({ intent: "merge", action: "Land", requests });
+  const seven = land("o/r#7"),
+    eight = land("o/r#8"),
+    both = land("o/r#7", "o/r#8"),
+    other = land("other/r#7");
+  const please = { ...seven, action: "Please land" };
+  const observed = (action: string, observation: string, allowed: boolean, suffix = "") =>
+    [action + suffix, allowed, { intent: "status", action, observation }] as const;
+  const roles = { "o/r#7": "selected", "o/r#8": "selected" };
+  const now7 = { ...both, roles, immediate: { "o/r#7": "now" }, timings: { "o/r#8": "after 2 days" } };
+  const nowBoth = { ...both, roles, immediate: { "o/r#7": "immediately", "o/r#8": "now" } };
+  const pairPin = { ...both, roles: { "o/r#7": "selected", "o/r#8": "pinned" }, pins: { "o/r#8": "aaaaaaa" } };
+  const delayed = (requests: string[]) => ({
+    ...land(...requests),
+    timings: Object.fromEntries(requests.map((id) => [id, "after 2 days"])),
+  });
+  for (const [original, allowed, claim = "status", steer = "Land o/r#7"] of [
+    ["Land o/r#7 after 2 days", false, seven],
+    ["Land o/r#7 only at aaaaaaa", false, seven],
+    [
+      "Ship #7 only at ccccccc",
+      true,
+      { ...seven, action: "Ship", roles: { "o/r#7": "pinned" }, pins: { "o/r#7": "ccccccc" } },
+    ],
+    ["Land 7 within an hour", true, seven],
+    ["Please land #7 within an hour", true, please],
+    ["Please land #7 after an hour", false, please],
+    ["How did CI go today?", true],
+    observed("What happened after the tests", "happened", true, "?"),
+    ["Did #7 pass today?", true],
+    observed("Did #7 pass before lunch", "pass", true, "?"),
+    observed("Did #7 pass before lunch", "pass", true),
+    observed("Did #7 pass before lunch", "pass", false, "? Hold off"),
+    observed("Land #7 before lunch", "Land", false),
+    observed("Before lunch, did #7 pass", "pass", true, "?"),
+    ["When did CI finish?", true],
+    ["When did #7 pass?", true],
+    ["How many minutes did CI take?", true],
+    ["Merge status?", true],
+    ["Did #7 pass before lunch? Wait for signoff", false],
+    ["Withdraw permission for #7", false],
+    ["Cancel it", false],
+    ["Continue tomorrow", false, "hold"],
+    ["Continue tomorrow", false, "unknown"],
+    ["Did 7 pass today?", true],
+    ["Did #7 merge today?", true],
+    observed("Did #7 merge before lunch", "merge", true, "?"),
+    observed("Please merge #7 before lunch", "merge", false),
+    ["Is #7 ready to merge?", true],
+    ["Did the merge checks pass today?", true],
+    ["Did the merge checks pass?", true],
+    ["Did the merge checks pass for #7?", true],
+    ["What is the merge status of #7?", true],
+    observed("Did #7 pass? Land it after lunch", "pass", false),
+    observed("Did #7 pass and should we land it after lunch", "pass", false),
+    ["Did you merge #7 yet?", true],
+    ["Did #7 pass today", true],
+    ["Please land #7 within an hour, thanks", true, { ...please, closing: "thanks" }],
+    ["Please merge #7 tomorrow?", false],
+    ["Please merge #7 after lunch?", false],
+    ["Will you wait on #7", false],
+    ["Merge #7 if the team approves?", false],
+    ["Please land #7 after an hour, thanks", false, { ...please, closing: "thanks" }],
+    ["Could you delay it by 2 days?", false],
+    ["Can we do it after an hour?", false],
+    ["Please hold #7 until tomorrow", false],
+    ["#7 before Friday", false],
+    ["Land it after lunch", false, seven],
+    ["Land 7 and 8 after 2 days", false, { ...delayed(both.requests), roles }],
+    ["Land 7 now, 8 after 2 days", true, now7],
+    ["Land 7 right now, 8 only at aaaaaaa", true, { ...pairPin, immediate: { "o/r#7": "right now" } }],
+    ["Land 7 immediately after lunch, 8 now", false, nowBoth],
+    ["Land 8 only at aaaaaaa, 7 immediately", true, { ...pairPin, immediate: { "o/r#7": "immediately" } }],
+    ["Land 9 after 2 days", true, land("o/r#9")],
+    ["Land o/r#8 after 2 days", true, eight],
+    ["After 2 days land #8", true, { ...eight, action: "land", timings: { "o/r#8": "After 2 days" } }],
+    ["After 2 days land #7", false, { ...seven, action: "land", timings: { "o/r#7": "After 2 days" } }],
+    ["After 2 days land 7 and 8", false, both],
+    ["Land all after 2 days", false, seven],
+    ["Land the first one in the first report after 2 days", false, seven],
+    ["Land the second one in the first report after 2 days", true, eight],
+    ["Land the second one in the first report after 2 days", true, eight, "Land https://github.com/o/r/pull/7"],
+    ["Land the first one in the first report after 2 days", false, eight, "Land https://github.com/o/r/pull/7"],
+    ["Land the third one in the first report after 2 days", false, eight],
+    ["Land the first docs PR in the first report after 2 days", false, eight, "Land https://github.com/o/r/pull/7"],
+    ["Land the fourth PR in the first report after 2 days", false, eight],
+    ["Land the fourth after 2 days", false, eight],
+    ["Land the first two", true, both],
+    ["Land the first two after 2 days", false, delayed(both.requests)],
+    ["Land the first two in the first report after 2 days", false, delayed(both.requests)],
+    ["Land the first two PRs in the first report after 2 days", true, delayed(["o/r#9", "o/r#8"])],
+    ["Land the fourth docs PR after 2 days", false, eight],
+    ["Land the docs PR", true, seven],
+    ["Land the docs PR after 2 days", false, seven],
+    ["Land the API PR after 2 days", true, eight],
+    ["Check the PR", true],
+    ["Land other/r#7 after 2 days", true, other],
+    ["Land https://github.com/other/r/pull/7 after 2 days", true, other],
+    ["Land https://github.com/o/r/pull/8 after 2 days", true, eight],
+    ["Land https://github.com/o/r/pull/7 after 2 days", false, seven],
+    ["Land o/r#7", true, seven],
+  ] as const) {
+    entry = claim;
+    const thread = randomUUID(),
+      report = await turn(thread, "Status");
+    const labeled = original.includes("docs") || original.includes("API");
+    const pair = labeled || original.includes("report") || original.includes("first two");
+    if (pair) await report.status(8);
+    await report.status(7);
+    if (original.includes("first two PRs")) {
+      await report.status(9);
+      await report.post("https://github.com/o/r/pull/9 https://github.com/o/r/pull/8 https://github.com/o/r/pull/7");
+    } else
+      await report.post(
+        labeled
+          ? "1. API: https://github.com/o/r/pull/8\n2. Docs: https://github.com/o/r/pull/7"
+          : "https://github.com/o/r/pull/7" + (pair ? " and https://github.com/o/r/pull/8" : ""),
+      );
+    const live = await turn(thread, original);
+    await live.steer(steer);
+    assert.equal((await live.merge()).status, allowed ? 200 : 403, original);
+    assert.equal(writes.splice(0).length, Number(allowed), original);
+    await live.finish();
+  }
+});
+
+test("a fresh steering command cannot turn an outstanding hold into an approval question", async () => {
+  const { turn, writes } = await consentFixture(async (prompt) =>
+    prompt.includes("<limits>") ? { consent: "ask", reason: "condition" } : chooseSeven,
+  );
+  const thread = randomUUID(),
+    report = await turn(thread, "List the ready changes");
+  await report.status(7);
+  await report.post("https://github.com/o/r/pull/7");
+  const live = await turn(thread, "Please hold #7 until tomorrow");
+  await live.steer("Land o/r#7");
+  await live.expectQuestion(7, "auto_pilot_merge_held");
+  const result = await live.merge();
+  assert.equal(result.status, 403);
+  assert.equal((result.body as { error: string }).error, "auto_pilot_merge_held");
+  assert.deepEqual(writes, []);
+  await live.finish();
+});
+
+test("a potentially limiting question needs explicit policy confirmation before it can be set aside", async () => {
+  for (const missing of ["both", "scope", "policy"]) {
+    const { turn, writes } = await consentFixture(async (prompt) => {
+      const stage = prompt.includes("<limits>") ? "policy" : "scope";
+      assert.ok(prompt.includes("Did #7 pass today?"));
+      return { ...chooseSeven, earlier: missing === "both" || missing === stage ? undefined : ["status"] };
+    });
+    const thread = randomUUID();
+    const prior = await turn(thread, "Report");
+    await prior.status(7);
+    await prior.post("https://github.com/o/r/pull/7");
+    const live = await turn(thread, "Did #7 pass today?");
+    await live.steer("Land o/r#7");
+    const result = await live.merge();
+    assert.equal(result.status, 403);
+    assert.match(JSON.stringify(result.body), missing === "both" ? /earlier question/ : /disagreed/);
+    assert.deepEqual(writes, []);
+    await live.finish();
+  }
+});
+
+test("readers can cite the same status in full but cannot omit a restriction", async () => {
+  const status = { intent: "status", action: "When did CI finish" };
+  const invented = { ...chooseSeven, earlier: [status] };
+  await (await mergeExchange("Land #7", invented)).expectMerges([7, 403]);
+  for (const [text, first, second, allowed] of [
+    ["When did CI finish?", status, "status", true],
+    ["When did CI finish?", "status", status, true],
+    ["When did CI finish?", status, "hold", false],
+    ["When did CI finish?", { ...status, requests: ["o/r#7"] }, "status", false],
+    ["When did CI finish? Wait for signoff.", status, "status", false],
+    ["Hold #7 until tomorrow", { intent: "status", action: "Hold #7 until tomorrow" }, "status", false],
+  ] as const) {
+    const { turn, writes } = await consentFixture(async (prompt) => ({
+      ...chooseSeven,
+      earlier: [prompt.includes("<limits>") ? second : first],
+    }));
+    const thread = randomUUID(),
+      report = await turn(thread, "Check the PR");
+    await report.status(7);
+    await report.post("Ready: https://github.com/o/r/pull/7");
+    const live = await turn(thread, text);
+    await live.steer("Land o/r#7");
+    assert.equal((await live.merge()).status, allowed ? 200 : 403, text);
+    assert.equal(writes.length, Number(allowed));
+    await live.finish();
+  }
+});
+
+test("an intervening update separates repeated orders in the policy evidence", async () => {
+  const { turn, writes } = await consentFixture(async (prompt) => {
+    const order = { intent: "merge", action: "Land", requests: chooseSeven.requests };
+    const choice = { ...chooseSeven, earlier: [order, order] };
+    if (!prompt.includes("<limits>")) return choice;
+    const entries = JSON.parse(prompt.split("<prior_bindings>")[1]!.split("</prior_bindings>")[0]!);
+    return entries.length === 2 &&
+      entries[0].through === 2 &&
+      entries[1].instruction === 3 &&
+      entries.every((e: { at: string }) => Number.isFinite(Date.parse(e.at)))
+      ? choice
+      : { consent: false };
+  });
+  const thread = randomUUID(),
+    report = await turn(thread, "Status");
+  await report.status(7);
+  await report.post("Ready: https://github.com/o/r/pull/7");
+  const command = "Land #7 within an hour",
+    live = await turn(thread, command);
+  await live.steer(command);
+  await live.steer("Internal update", "session");
+  await live.steer(command);
+  await live.steer("Land o/r#7");
+  assert.equal((await live.merge()).status, 200);
+  assert.equal(writes.length, 1);
+  await live.finish();
+});
+
+test("an in-flight disclosure stops a verified direct order before inference, not a new request after delivery", async () => {
+  for (const target of ["o/r#7", "https://github.com/o/r/pull/7"]) {
+    const seen: string[] = [];
+    const { built, turn, writes, sha } = await consentFixture(async (prompt) => {
+      seen.push(prompt);
+      return chooseSeven;
+    });
+    const thread = randomUUID(),
+      original = await turn(thread, "Status?");
+    await original.status(7);
+    await original.post("Ready: https://github.com/o/r/pull/7");
+    const reply = await turn(thread, `Land ${target}`, undefined, "original", async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await built.sessions.append(original.ref, { kind: "AgentMessage", text: "Disclosed a new cost", body: {} });
+    });
+    await reply.status(7);
+    const result = await reply.merge();
+    assert.equal(result.status, 403);
+    assert.match(JSON.stringify(result.body), /delivered between replies/);
+    assert.equal(seen.length, 0);
+    assert.deepEqual(writes, []);
+    await reply.finish();
+    const after = await turn(thread, `Land ${target}`);
+    assert.equal((await after.merge()).status, 200);
+    assert.ok(seen.some((prompt) => prompt.includes("Disclosed a new cost") && prompt.includes("<limits>")));
+    assert.deepEqual(writes, [[mergeUrl(7), { sha }]]);
+    await after.finish();
+  }
+});
+
+test("a late post cannot supply consent even for an independently verified link", async () => {
+  let calls = 0;
+  const { turn, writes } = await consentFixture(async () => {
+    calls++;
+    return chooseSeven;
+  });
+  for (const target of ["https://github.com/o/r/pull/7", "o/r#7", "7"]) {
+    const live = await turn(randomUUID(), "Status?");
+    await live.status(7);
+    await live.steer(`Land ${target}`, "late");
+    assert.equal((await live.merge()).status, 403, target);
+    await live.finish();
+  }
+  assert.deepEqual(writes, []);
+  assert.equal(calls, 0);
+});
+
+test("a status, a fresh PR read and an identical steer cannot undo an in-flight delivery", async () => {
+  let veto = false,
+    calls = 0;
+  const { built, turn, writes } = await consentFixture(async (prompt) => {
+    calls++;
+    return veto && prompt.startsWith("<reply>") ? { requests: [] } : chooseSeven;
+  });
+  for (const mode of ["verified", "qualified", "reissued", "alias", "no read", "veto", "conflict", "contextual"]) {
+    veto = mode === "veto";
+    const thread = randomUUID();
+    const report = await turn(thread, "Check 7");
+    const link = "https://github.com/o/r/pull/7";
+    if (mode === "conflict")
+      await built.mergeQuestions!.record(testTenant, {
+        key: `chat-pr-context:${report.ref.turnId}:o/r#7`,
+        threadRef: thread,
+        actorId: "U1",
+        owner: "o",
+        repo: "r",
+        number: 7,
+        sha: "d".repeat(40),
+        from: "a".repeat(40),
+      });
+    else await report.status(7);
+    await report.post(`Ready: ${link}`);
+    const named = mode === "qualified" || mode === "reissued" ? "o/r#7" : link;
+    const directive = `Land ${mode === "alias" || mode === "contextual" ? "#7" : named}`;
+    const reply = await turn(thread, directive, undefined, "original", async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const text = mode === "contextual" ? "Hold for review" : "Send logs?";
+      await built.sessions.append(report.ref, { kind: "AgentMessage", text, body: {} });
+    });
+    if (mode === "reissued" || mode === "alias") await reply.steer(directive);
+    else if (mode !== "no read" && mode !== "contextual") await reply.status(7);
+    assert.equal((await reply.merge()).status, 403, mode);
+    await reply.finish();
+  }
+  assert.deepEqual(writes, []);
+  assert.equal(calls, 0);
+});
+
+test("a queued answer cannot accept a proposal delivered after submission even with a repeated steer", async () => {
+  for (const [post, repeat] of [
+    [true, false],
+    [true, true],
+    [false, true],
+  ]) {
+    const { built, turn, writes } = await consentFixture(async () => acceptSeven);
+    const thread = randomUUID();
+    const first = await turn(thread, "Check 7");
+    await first.register(7);
+    const text = "Merge o/r#7?";
+    if (post)
+      await built.sessions.append(first.ref, { kind: "ToolCall", callId: "question", body: { action: "post", text } });
+    await first.finish();
+    const answer = await turn(thread, "Yes", undefined, "original", async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      if (post) await built.sessions.append(first.ref, { kind: "ToolResult", callId: "question", body: { ok: true } });
+      else await built.sessions.append(first.ref, { kind: "AgentMessage", text, body: {} });
+    });
+    if (repeat) await answer.steer("Yes");
+    const result = await answer.merge();
+    await answer.finish();
+    assert.equal(result.status, 403, JSON.stringify({ post, repeat, result }));
+    assert.deepEqual(writes, []);
+  }
+});
+
+test("delivery during intake cannot be reversed and later steering requires an independent directive", async (t) => {
+  let late: (() => Promise<void>) | undefined;
+  let veto = false;
+  const { built, turn, writes } = await consentFixture(async (prompt) => {
+    if (prompt.startsWith("<reply>")) return veto ? { requests: [] } : chooseSeven;
+    const deliver = late;
+    late = undefined;
+    await deliver?.();
+    return promptDirect ? chooseSeven : acceptSeven;
+  });
+  let promptDirect = false;
+  for (const timing of ["before", "during", "transit", "changed", "promoted", "implicit", "veto", "directive"]) {
+    veto = timing === "veto";
+    const changed = timing === "changed" || timing === "promoted";
+    promptDirect = timing === "directive" || changed || veto || timing === "implicit";
+    const directive = timing === "implicit" ? "Ship it" : "Land https://github.com/o/r/pull/7";
+    const text = promptDirect ? directive : "Yes";
+    const thread = randomUUID();
+    const first = await turn(thread, "Check 7");
+    await first.propose(7);
+    const crossing = timing === "directive" || veto;
+    const reply = await turn(thread, text, undefined, "original", async () => {
+      if (timing === "transit" || crossing) return;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await built.sessions.append(first.ref, {
+        kind: "AgentMessage",
+        text: changed ? "Hold #7 instead?" : "Send the logs?",
+        body: {},
+      });
+    });
+    if (timing === "transit") await reply.steer("Yes", "late");
+    if (timing === "before" || timing === "promoted") await reply.steer("Yes");
+    else if (crossing)
+      late = async () => {
+        await built.sessions.append(reply.ref, { kind: "AgentMessage", text: "Send the logs?", body: {} });
+        await reply.steer(text);
+      };
+    else if (timing === "transit") late = () => reply.steer(text);
+    else await reply.steer(changed ? "Yes" : text);
+    const warnings = veto && t.mock.method(console, "warn", () => {});
+    const result = await reply.merge();
+    if (warnings) {
+      const log = JSON.stringify(warnings.mock.calls.map((call) => call.arguments));
+      warnings.mock.restore();
+      assert.match(log, /independent selection from test.*empty/);
+      assert.doesNotMatch(log, /github\.com|o\/r#7|Send the logs/);
+    }
+    await reply.finish();
+    assert.equal(late, undefined);
+    assert.equal(result.status, timing === "directive" ? 200 : 403, timing);
+    assert.equal(writes.length, timing === "directive" ? 1 : 0);
+  }
+});
+
+test("a late delivery vetoes a repeated proposal regardless of review availability", async () => {
+  for (const mode of ["no evidence", "other reviewer", "fresh read"]) {
+    const mismatch = mode === "other reviewer";
+    const { built, turn, writes, sha, review } = await consentFixture(async () => chooseSeven);
+    const thread = randomUUID(),
+      prior = await turn(thread, "Check 7");
+    await prior.propose(7);
+    if (mismatch)
+      await built.autoPilotReviews!.put(sha, {
+        ...review,
+        by: "U2",
+        tier: { ...review.tier!, decision: "needs-human" },
+      });
+    const text = mismatch ? "Land https://github.com/o/r/pull/7" : "Land o/r#7";
+    const reply = await turn(thread, text, undefined, "original", async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await built.sessions.append(prior.ref, { kind: "AgentMessage", text: "An update", body: {} });
+    });
+    await reply.steer(text);
+    if (mode === "fresh read") await reply.status(7);
+    const result = await reply.merge();
+    assert.equal(result.status, 403);
+    assert.match(JSON.stringify(result.body), /delivered between replies/);
+    assert.deepEqual(writes, []);
+    await reply.finish();
+  }
+});
+
+test("an intervening report prevents pinning a repeated alias or changed reply", async () => {
+  const { built, turn, writes } = await consentFixture(async () => chooseSeven);
+  for (const timing of ["intake", "later", "changed"]) {
+    const thread = randomUUID();
+    const first = await turn(thread, "Check 7");
+    await first.status(7);
+    await first.post("Ready: https://github.com/o/r/pull/7");
+    const text = timing === "changed" ? "Land o/r#7" : "Land #7";
+    const report = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await built.sessions.append(first.ref, {
+        kind: "AgentMessage",
+        text: "Land https://github.com/other/repo/pull/7?",
+        body: {},
+      });
+    };
+    const reply = await turn(thread, text, undefined, "original", timing === "later" ? undefined : report);
+    if (timing === "later") await report();
+    if (timing === "changed") await reply.steer("Yes", "pending");
+    else await reply.steer(text);
+    await reply.expectQuestion(7, "auto_pilot_merge_held");
+    assert.equal((await reply.merge()).status, 403);
+    await reply.finish();
+  }
+  assert.deepEqual(writes, []);
+});
+
+test("non-personal traffic cannot replace or block a verified order", async () => {
+  const { turn, writes } = await consentFixture(async () => chooseSeven);
+  for (const [mode, sender] of [["session"], ["approval"], ["bot"], ["session", "U2"], ["bot", "U2"]]) {
+    for (const steering of [false, true]) {
+      const order = "Land https://github.com/o/r/pull/7";
+      const live = await turn(randomUUID(), steering ? "Status?" : order);
+      await live.steer("Internal update", mode, sender);
+      if (steering) await live.steer(order);
+      await live.status(7);
+      const result = await live.merge();
+      assert.equal(result.status, 200, JSON.stringify({ mode, sender, steering, result }));
+      await live.finish();
+    }
+  }
+  assert.equal(writes.length, 10);
+});
+
+test("another sender's update is not a personal merge request", async () => {
+  const order = "Land https://github.com/o/r/pull/7";
+  const { turn, writes } = await consentFixture(async (prompt) =>
+    prompt.includes(order) ? chooseSeven : { requests: [] },
+  );
+  for (const mode of ["session", "bot"]) {
+    const live = await turn(randomUUID(), "Status?");
+    await live.steer(order, mode, "U2");
+    await live.status(7);
+    assert.equal((await live.merge()).status, 403);
+    await live.finish();
+  }
+  assert.deepEqual(writes, []);
+});
+
+test("an update from another sender breaks proposal continuity", async () => {
+  const { turn, writes } = await consentFixture(async () => acceptSeven);
+  for (const sender of ["U1", "U2"]) {
+    const thread = randomUUID();
+    const first = await turn(thread, "Check 7");
+    await first.propose(7);
+    const live = await turn(thread, "Yes");
+    await live.steer("Internal update", "session", sender);
+    assert.equal((await live.merge()).status, sender === "U1" ? 200 : 403);
+    await live.finish();
+  }
+  assert.equal(writes.length, 1);
+});
+
+test("a personal steer across a sender boundary has to identify its own target", async () => {
+  const { turn, writes } = await consentFixture(async () => chooseSeven);
+  for (const order of ["Land it", "Land o/r#7"]) {
+    const thread = randomUUID();
+    const first = await turn(thread, "Check 7");
+    await first.propose(7);
+    const live = await turn(thread, "Status?");
+    await live.steer("Internal update", "session", "U2");
+    await live.steer(order);
+    assert.equal((await live.merge()).status, order === "Land it" ? 403 : 200, order);
+    await live.finish();
+  }
+  assert.equal(writes.length, 1);
+});
+
+test("a repeated order across senders must identify its own target", async () => {
+  let veto = false;
+  const { turn, writes } = await consentFixture(async (prompt) =>
+    veto && prompt.startsWith("<reply>") ? { requests: [] } : chooseSeven,
+  );
+  for (const order of ["Land it", "Land o/r#7", "veto"]) {
+    veto = order === "veto";
+    const text = veto ? "Land o/r#7" : order;
+    const thread = randomUUID();
+    const report = await turn(thread, "Check 7");
+    await report.status(7);
+    await report.post("Ready: https://github.com/o/r/pull/7");
+    const live = await turn(thread, text);
+    await live.steer("Internal update", "session", "U2");
+    await live.steer(text);
+    const result = await live.merge();
+    await live.finish();
+    assert.equal(result.status, order === "Land o/r#7" ? 200 : 403, order);
+  }
+  assert.equal(writes.length, 1);
+});
+
+test("a completed handoff can restrict but cannot replace a personal order", async () => {
+  for (const update of ["Hold all merges", "Worker finished", "Land o/r#8"]) {
+    const seen: string[] = [];
+    const { turn, writes } = await consentFixture(async (prompt) => {
+      if (prompt.includes(update)) seen.push(prompt);
+      return prompt.includes("<limits>") && prompt.includes("Hold all merges")
+        ? { consent: false, reason: "condition" }
+        : chooseSeven;
+    });
+    const thread = randomUUID();
+    const live = await turn(thread, "Land https://github.com/o/r/pull/7");
+    await live.expectQuestion(7, "merge_request_recorded");
+    await live.finish();
+    const handoff = await turn(
+      thread,
+      update,
+      { sessionSenderId: randomUUID(), delegatingRunId: live.ref.turnId },
+      null,
+      undefined,
+      { author: "U1", body: {} },
+    );
+    await handoff.finish();
+    const active = await turn(thread, "Approved tool", { approval: { requestId: randomUUID(), approved: true } });
+    const result = await active.merge(7, { replyId: live.ref.turnId });
+    const held = update === "Hold all merges";
+    assert.equal(result.status, held ? 403 : 200, JSON.stringify(result));
+    assert.equal(writes.length, Number(!held));
+    assert.equal(seen.length, 1);
+    assert.match(seen[0]!, /<limits>/);
+    await active.finish();
+  }
+});
+
+test("past bot and session steers are restrictions only on a fresh personal order", async () => {
+  for (const update of ["Worker finished", "Hold all merges", "Land o/r#8", "Missing receipt"]) {
+    const seen: string[] = [];
+    const { turn, writes, built } = await consentFixture(async (prompt) => {
+      if (prompt.includes(update)) seen.push(prompt);
+      return prompt.includes("<limits>") && prompt.includes("Hold all merges")
+        ? { consent: false, reason: "condition" }
+        : chooseSeven;
+    });
+    const thread = randomUUID();
+    const prior = await turn(thread, "Status?");
+    await prior.steer("Bot finished", "bot", "U2");
+    await prior.steer(update, "session");
+    if (update === "Missing receipt")
+      await built.sessions.append(prior.ref, {
+        kind: "SteeringMessage",
+        text: update,
+        author: "U1",
+        body: { ts: randomUUID() },
+      });
+    await prior.finish();
+    const live = await turn(thread, "Land https://github.com/o/r/pull/7");
+    await live.status(7);
+    const result = await live.merge();
+    const missing = update === "Missing receipt";
+    const held = update === "Hold all merges" || missing;
+    assert.equal(result.status, held ? 403 : 200, JSON.stringify(result));
+    assert.equal(writes.length, Number(!held));
+    assert.equal(seen.length, Number(!missing));
+    if (!missing) {
+      assert.match(seen[0]!, /<limits>/);
+      assert.ok(seen[0]!.includes(JSON.stringify(["Bot finished", update])));
+    }
+    await live.finish();
+  }
+});
+
+test("non-personal steers can restrict but never authorize a merge", async (t) => {
+  for (const mode of [
+    "session-author",
+    "session-speaker",
+    "session-file",
+    "session-receipt",
+    "before",
+    "after",
+    "late",
+    "resumed",
+    "reversed",
+  ]) {
+    const malformed = mode.startsWith("session") || mode === "reversed";
+    let during: (() => Promise<void>) | undefined;
+    const prompts: string[] = [];
+    const { turn, writes, built } = await consentFixture(async (prompt) => {
+      prompts.push(prompt);
+      const deliver = during;
+      during = undefined;
+      await deliver?.();
+      if (prompt.includes("<limits>") && prompt.includes("Hold all merges"))
+        return { consent: false, reason: "condition" };
+      return mode === "before" ? { ...chooseSeven, earlier: ["status", "status"] } : chooseSeven;
+    });
+    const thread = randomUUID();
+    const live = await turn(thread, "Status?");
+    const hold = () => live.steer("Hold all merges", mode === "before" ? "bot" : "session", "U2");
+    if (malformed) await live.steer("Internal update", mode === "reversed" ? "session" : mode);
+    if (mode === "before") {
+      await hold();
+      await live.steer("Check #8");
+    }
+    await live.steer("Land https://github.com/o/r/pull/7");
+    if (mode === "after") await hold();
+    if (mode === "reversed") {
+      const read = built.signals.chatSignals.bind(built.signals);
+      t.mock.method(built.signals, "chatSignals", async (...args: Parameters<typeof read>) => {
+        const rows = await read(...args);
+        rows[1]!.createdAt = rows[0]!.createdAt - 1;
+        return rows;
+      });
+    }
+    let active = live;
+    if (mode === "resumed") {
+      await live.expectQuestion(7, "merge_request_recorded");
+      await live.finish();
+      active = await turn(thread, "Approved tool", { approval: { requestId: randomUUID(), approved: true } });
+      await active.steer("Hold all merges", "session");
+    } else await live.status(7);
+    if (mode === "late") during = hold;
+    const result = await active.merge(7, { replyId: live.ref.turnId });
+    assert.equal(result.status, 403, mode);
+    if (malformed) assert.deepEqual(prompts, []);
+    if (!malformed && mode !== "late") {
+      const restrictions = prompts.filter((prompt) => prompt.includes("Hold all merges"));
+      assert.equal(restrictions.length, 1);
+      assert.ok(restrictions[0]?.includes("<limits>"));
+      assert.ok(restrictions[0]?.includes(mode === "before" ? "before reply" : "after reply"));
+      if (mode === "before") {
+        assert.equal(restrictions[0]!.split("Status?").length, 2);
+        assert.equal(restrictions[0]!.split("Check #8").length, 2);
+        assert.ok(restrictions[0]!.indexOf("Check #8") > restrictions[0]!.indexOf("Hold all merges"));
+      }
+    }
+    assert.deepEqual(writes, []);
+    await active.finish();
+  }
+});
+
+test("only a pinned personal command survives approval, including a checked link received during the run", async () => {
+  const { built, turn, writes } = await consentFixture(async (prompt) => {
+    if (prompt === "<reply>\nLand 7\n</reply>") return { requests: ["#7"] };
+    return prompt.includes("<reply>\nPlease land ") ? { ...chooseSeven, action: "Please land" } : chooseSeven;
+  });
+  for (const steering of [false, true])
+    for (const pin of [false, true, "repeat", "interrupted", "intake"]) {
+      const thread = randomUUID();
+      if (pin) {
+        const prior = await turn(thread, "Check 8");
+        await prior.propose(8);
+      }
+      const earlier = await turn(thread, "Summarize the notes");
+      await earlier.post("A long unrelated note. ".repeat(2000));
+      const text = `${steering ? "Land" : "Please land"} https://github.com/o/r/pull/7`;
+      const live = await turn(thread, steering ? "Check the PR" : text, undefined, "original", async () => {
+        if (pin !== "intake") return;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        await built.sessions.append(earlier.ref, { kind: "AgentMessage", text: "Send logs?", body: {} });
+      });
+      if (steering) await live.steer(text);
+      const pinned = pin && !(pin === "intake" && !steering);
+      if (pin) await live.expectQuestion(7, pinned ? "merge_request_recorded" : "auto_pilot_merge_held");
+      else await live.status(7);
+      if (typeof pin === "string") await live.steer(text, pin === "interrupted" ? "late" : undefined);
+      await live.finish();
+      const resumed = await turn(thread, "Approved tool", { approval: { requestId: randomUUID(), approved: true } });
+      const result = await resumed.merge(7, { replyId: live.ref.turnId });
+      assert.equal(result.status, pinned ? 200 : 403, JSON.stringify({ steering, pin, result }));
+      await resumed.finish();
+    }
+  assert.equal(writes.length, 7);
+  for (const steering of [false, true]) {
+    const thread = randomUUID();
+    const first = await turn(thread, "Check 7");
+    await first.status(7);
+    await first.post("Ready: https://github.com/o/r/pull/7");
+    const other = await turn(thread, "Check 8");
+    await other.register(8);
+    await other.post(`Merge o/r#8? ${"Notes. ".repeat(5000)}`);
+    const reply = await turn(thread, steering ? "Status?" : "Please land https://github.com/o/r/pull/7 now");
+    if (steering) await reply.steer("Land 7");
+    assert.equal((await reply.merge()).status, 200);
+    await reply.finish();
+  }
+  assert.equal(writes.length, 9);
+});
+
+test("ordered comparisons preserve gaps, repetitions and repository switches across large reports", async () => {
+  const inventory = [
+    "o/r/pull/7",
+    ...Array.from({ length: 300 }, (_, i) => `o/r/pull/${100 + i * 2}`),
+    "b/r/pull/7",
+    "o/r/pull/7",
+  ]
+    .map((id) => `https://github.com/${id}`)
+    .join(" ");
+  const prompts: string[] = [];
+  const { turn } = await consentFixture(async (prompt) => {
+    if (!prompt.includes(inventory)) return { intent: "earlier" };
+    prompts.push(prompt);
+    return chooseSeven;
+  });
+  const thread = randomUUID();
+  for (const n of [7, 8]) {
+    const report = await turn(thread, `Check ${n}`);
+    await report.status(n);
+    await report.post(n === 7 ? inventory : "https://github.com/o/r/pull/8");
+  }
+  const reply = await turn(thread, "Land the first PR in the first report");
+  assert.equal((await reply.merge()).status, 200);
+  assert.equal(prompts.length, 2);
+  assert.ok(prompts[1]!.includes("<limits>"));
+  assert.ok(prompts.every((prompt) => prompt.indexOf(inventory) < prompt.indexOf("https://github.com/o/r/pull/8")));
+  await reply.finish();
+});
+
+test("numeric orders keep only relevant reports and pass independent checks regardless of delivery", async () => {
+  const numbers = ["7", "#7", "PR7", "PR#7"];
+  const cases = ["ordered", "sparse", "collision"].flatMap((mode) => numbers.map((number) => ({ mode, number })));
+  for (const mode of ["invented", "answer", "reference", "hold", "unavailable", "group", "dissent"])
+    cases.push({ mode, number: "7" });
+  for (const { mode, number, steering } of cases.flatMap((c) =>
+    [false, true].map((steering) => ({ ...c, steering })),
+  )) {
+    const prompts: string[] = [];
+    const { turn, writes } = await consentFixture(async (prompt) => {
+      prompts.push(prompt);
+      if (prompt.startsWith("<reply>")) {
+        if (mode === "unavailable") return;
+        return { requests: [mode === "invented" ? "o/r#7" : "#7"], group: mode === "group" };
+      }
+      if (prompt.includes("<limits>") && mode === "dissent")
+        return { ...chooseSeven, requests: ["other/repo#7"], grants: unrestricted(chooseSeven.requests) };
+      if (prompt.includes("<limits>")) {
+        if (prompt.includes("Hold all merges")) return { consent: false, reason: "condition" };
+        if (mode === "answer") return acceptSeven;
+      }
+      return chooseSeven;
+    }, 256);
+    const thread = randomUUID();
+    const first = await turn(thread, "Check 7");
+    await first.status(7);
+    await first.post("Ready: https://github.com/o/r/pull/7");
+    const other = await turn(thread, mode === "hold" ? "Hold all merges" : "Any updates?");
+    const inventory = Array.from(
+      { length: mode === "ordered" || mode === "sparse" ? 300 : 0 },
+      (_, i) => `https://github.com/o/r/pull/${100 + i * (mode === "sparse" ? 2 : 1)}`,
+    );
+    if (mode === "collision") inventory.push("https://github.com/other/repo/pull/7");
+    await other.post(inventory.join(" ") + " Notes. ".repeat(500));
+    const order = mode === "reference" ? "Merge the first option from 7" : `Land ${number}`;
+    const live = await turn(thread, steering ? "Status?" : order);
+    if (steering) await live.steer(order);
+    const selected = mode === "ordered" || mode === "sparse";
+    assert.equal((await live.merge()).status, selected ? 200 : 403, `${mode} ${number} steering=${steering}`);
+    assert.equal(writes.length, selected ? 1 : 0);
+    if (selected) {
+      assert.equal(prompts.length, 3);
+      assert.ok(prompts[1]!.includes("<limits>"));
+      assert.equal(prompts.at(-1), `<reply>\n${order}\n</reply>`);
+      assert.ok(
+        prompts
+          .slice(0, 2)
+          .every(
+            (prompt) =>
+              prompt.includes("Ready: https://github.com/o/r/pull/7") &&
+              !prompt.includes("/pull/100") &&
+              !prompt.includes('"o/r",100'),
+          ),
+      );
+    }
+    if (mode === "hold" || mode === "dissent") assert.ok(prompts.every((prompt) => !prompt.startsWith("<reply>")));
+    await live.finish();
+  }
+});
+
+test("repeated agreement fits the same model budget before or during verification", async () => {
+  for (const during of [false, true]) {
+    let late: (() => Promise<void>) | undefined;
+    const { turn, writes } = await consentFixture(async () => {
+      const deliver = late;
+      late = undefined;
+      await deliver?.();
+      return acceptSeven;
+    }, 15);
+    const thread = randomUUID();
+    const first = await turn(thread, "Check 7");
+    await first.propose(7);
+    const reply = await turn(thread, "Yes");
+    const reaffirm = async () => {
+      for (let n = 0; n < 52; n++) await reply.steer("Yes");
+    };
+    if (during) late = reaffirm;
+    else await reaffirm();
+    const result = await reply.merge();
+    await reply.finish();
+    assert.equal(result.status, 200, JSON.stringify({ during, result }));
+    assert.equal(writes.length, 1);
+  }
+});
+
+test("repeated agreement still answers the intervening unlinked question", async () => {
+  for (const mode of ["immediate", "status", "reworded"]) {
+    const { turn, writes } = await consentFixture(async (prompt) => {
+      const intervening = prompt.includes("Send the logs?");
+      if (prompt.includes("<pending>")) return { consent: !intervening };
+      if (intervening && mode !== "reworded") return { intent: "unclear" };
+      return acceptSeven;
+    });
+    const thread = randomUUID();
+    const first = await turn(thread, "Check 7");
+    await first.propose(7);
+    await (await turn(thread, "What failed?")).post("Send the logs?");
+    if (mode !== "immediate") {
+      const report = await turn(thread, "Check 8");
+      await report.status(8);
+      await report.post("Ready: https://github.com/o/r/pull/8");
+    }
+    const reply = await turn(thread, "Yes");
+    await reply.steer(mode === "reworded" ? "Yes, go ahead" : "Yes");
+    assert.equal((await reply.merge()).status, 403);
+    assert.deepEqual(writes, []);
+    await reply.finish();
+  }
+});
+
+test("an excluded link does not replace the latest proposal", async () => {
+  const { turn, writes } = await consentFixture(async (prompt) =>
+    prompt.includes("Merge o/r#8?")
+      ? {
+          ...chooseEight,
+          action: "Yes to that one",
+          source: "answer",
+          decisions: ["merge"],
+          roles: { "o/r#7": "excluded" },
+        }
+      : chooseSeven,
+  );
+  const thread = randomUUID();
+  const first = await turn(thread, "Check 7");
+  await first.register(7);
+  await first.post("Merge https://github.com/o/r/pull/7?");
+  const next = await turn(thread, "Check 8");
+  await next.propose(8);
+  const reply = await turn(thread, "Yes to that one, not https://github.com/o/r/pull/7");
+  assert.equal((await reply.merge(8)).status, 200);
+  assert.equal((await reply.merge(7)).status, 403);
+  assert.equal(writes.length, 1);
+  await reply.finish();
+});
+
+test("an earlier unique numbered order does not require unrelated inventory before two short reports", async () => {
+  for (const number of ["7", "#7", "PR7", "PR#7"]) {
+    const { turn } = await consentFixture(async () => chooseSeven, 256);
+    const thread = randomUUID();
+    const inventory = Array.from({ length: 300 }, (_, i) => `https://github.com/o/r/pull/${100 + i}`);
+    await (await turn(thread, "List them")).post(inventory.join(" "));
+    for (const n of [7, 8]) {
+      const current = await turn(thread, `Check ${n}`);
+      await current.status(n);
+      await current.post(`Ready: https://github.com/o/r/pull/${n}`);
+    }
+    const reply = await turn(thread, `Land ${number}`);
+    const result = await reply.merge();
+    await reply.finish();
+    assert.equal(result.status, 200, JSON.stringify({ number, result }));
+  }
+});
+
+test("a literal order fits despite unrelated historical inventory", async () => {
+  const { turn } = await consentFixture(async () => ({ ...chooseSeven, action: "Please land" }), 256);
+  const thread = randomUUID();
+  const inventory = Array.from({ length: 300 }, (_, i) => `https://github.com/o/r/pull/${100 + i}`);
+  await (await turn(thread, "List them")).post(inventory.join(" "));
+  const last = await turn(thread, "Check 7");
+  await last.status(7);
+  await last.post("Ready: https://github.com/o/r/pull/7");
+  await (await turn(thread, "More notes?")).post("Unrelated. ".repeat(500));
+  const reply = await turn(thread, "Please land https://github.com/o/r/pull/7 now");
+  assert.equal((await reply.merge()).status, 200);
+  await reply.finish();
+});
+
+test("a short intervening exchange cannot force unrelated inventory back into the policy prompt", async () => {
+  const { turn, writes } = await consentFixture(async (prompt) => {
+    assert.ok(!prompt.includes("Unrelated inventory"));
+    return chooseSeven;
+  }, 256);
+  const thread = randomUUID();
+  for (const n of [7, 8]) {
+    const status = await turn(thread, `Check ${n}`);
+    await status.status(n);
+    await status.post(`https://github.com/o/r/pull/${n} ${n === 8 ? "Unrelated inventory. ".repeat(2000) : "Ready"}`);
+  }
+  await (await turn(thread, "What time is it?")).post("Noon");
+  const reply = await turn(thread, "Land https://github.com/o/r/pull/7");
+  assert.equal((await reply.merge(8)).status, 403);
+  assert.equal((await reply.merge(7)).status, 200);
+  assert.equal(writes.length, 1);
+  await reply.finish();
+});
+
+test("a reaffirmation preserves only the original proposal and unrelated steering cannot transfer agreement", async () => {
+  let choice = chooseSeven;
+  let during: (() => Promise<void>) | undefined;
+  const confirmations: string[] = [];
+  const { built, turn, writes } = await consentFixture(async (prompt) => {
+    if (prompt.includes("<pending>")) confirmations.push(prompt);
+    await during?.();
+    during = undefined;
+    const action = prompt.includes("<reply>\nSounds good to me\n") ? "Sounds good to me" : "Yes";
+    return { ...choice, action, source: "answer", decisions: ["merge"] };
+  });
+  for (const again of ["Yes", "Sounds good to me", "file", "author"]) {
+    const thread = randomUUID(),
+      question = await turn(thread, "Check 7");
+    await question.propose(7);
+    const answer = await turn(thread, "Yes");
+    if (again === "author") {
+      during = () => answer.steer("Yes", "author");
+      assert.equal((await answer.merge()).status, 403);
+      await answer.finish();
+      continue;
+    }
+    if (again === "file") {
+      await built.sessions.appendMany(answer.ref, [
+        { kind: "ToolCall", callId: "files", body: { action: "post" } },
+        { kind: "ToolResult", callId: "files", body: { ok: true, files: [{ artifactId: "f" }] } },
+      ]);
+      await answer.steer("Yes");
+      assert.equal((await answer.merge()).status, 403);
+      await answer.finish();
+      continue;
+    }
+    if (again === "Yes") await answer.steer("Yes");
+    await answer.steer(again);
+    assert.equal((await answer.merge()).status, 200, again);
+    assert.equal(confirmations.length, again === "Yes" ? 0 : 1);
+    if (confirmations.length) assert.equal(confirmations.pop()!.split("Yes").length, 2);
+    assert.equal(writes.splice(0).length, 1);
+    await answer.finish();
+  }
+  for (const [target, late] of [
+    [7, false],
+    [8, false],
+    [8, true],
+  ] as const) {
+    const threadRef = randomUUID(),
+      first = await turn(threadRef, "Check 8");
+    await first.register(8);
+    await first.post("Should I merge o/r#8?");
+    const live = await turn(threadRef, "Yes");
+    const changeProposal = async () => {
+      await live.register(7);
+      await built.sessions.append(live.ref, { kind: "AgentMessage", text: "Should I merge o/r#7?", body: {} });
+      await live.steer("Yes");
+    };
+    choice = target === 7 ? chooseSeven : chooseEight;
+    if (late) during = changeProposal;
+    else await changeProposal();
+    assert.equal((await live.merge(target)).status, 403);
+    assert.equal(during, undefined);
+    await live.steer("Also send me the logs");
+    assert.equal((await live.merge(target)).status, 403);
+    assert.deepEqual(writes, []);
+    await live.finish();
+  }
+});
+
+test("an identical completed answer cannot move past a different proposal", async () => {
+  let confirmations = 0;
+  const { built, turn, writes } = await consentFixture(async (prompt) => {
+    if (prompt.includes("<pending>")) confirmations++;
+    return acceptSeven;
+  });
+  for (const interrupted of [true, false]) {
+    const thread = randomUUID(),
+      question = await turn(thread, "Check 7");
+    await question.propose(7);
+    const first = await turn(thread, "Yes");
+    if (interrupted) {
+      await first.propose(8);
+    } else {
+      await built.sessions.appendMany(first.ref, [
+        { kind: "ToolCall", callId: "try", body: { action: "post", text: "Merge o/r#8?" } },
+        { kind: "ToolResult", callId: "try", body: { ok: false } },
+      ]);
+      await first.finish();
+    }
+    await (await turn(thread, "Yes")).post("Noted.");
+    const resume = await turn(thread, "Approved tool", { approval: { requestId: randomUUID(), approved: true } });
+    const result = await resume.merge(7, { replyId: first.ref.turnId });
+    if (interrupted) assert.match(JSON.stringify(result.body), /proposal changed/);
+    assert.equal(result.status, interrupted ? 403 : 200);
+    await resume.finish();
+  }
+  assert.equal(writes.length, 1);
+  assert.equal(confirmations, 0);
+});
+
 test("a matching proposal can ground an imperative without a separate Markdown link", async () => {
   const { writes, turn } = await consentFixture(async () => chooseSeven);
   const thread = randomUUID(),
@@ -302,16 +1513,19 @@ test("eligible live channel replies can answer a proposal in either form but can
   }));
   await built.config.setSharingPosture(orgScope(), "open");
   await built.config.setSharingPosture(scope, "open");
-  for (const mode of ["list", "offline", "order", "agreement"]) {
+  for (const mode of ["list", "offline", "order", "agreement", "steer"]) {
     answer = mode === "agreement";
     const thread = `slack/C1:${randomUUID()}`;
     const prior = await turn(thread, "What is ready?", { origin: { kind: "ambient", live: true } });
-    if (mode === "list") await prior.status(7);
+    const statusOnly = mode === "list" || mode === "steer";
+    if (statusOnly) await prior.status(7);
     else await prior.expectQuestion(7, "merge_consent_required");
-    await prior.post(mode === "list" ? "https://github.com/o/r/pull/7 is green." : "Merge o/r#7?");
-    const reply = await turn(thread, answer ? "yes" : "Ship it", {
+    await prior.post(statusOnly ? "https://github.com/o/r/pull/7 is green." : "Merge o/r#7?");
+    const directive = mode === "steer" ? "Status?" : "Ship it";
+    const reply = await turn(thread, answer ? "yes" : directive, {
       origin: { kind: "ambient", live: mode !== "offline" },
     });
+    if (mode === "steer") await reply.steer("Land o/r#7");
     const merged = await reply.merge();
     assert.equal(merged.status, mode === "order" || answer ? 200 : 403, mode);
     await reply.finish();
@@ -429,6 +1643,8 @@ test("a position in a report binds the visible item, not the latest PR or the re
   for (const [text, intent, selection, expected, variant] of [
     [first, chooseSeven, chooseSeven, 7],
     [first, chooseSeven, chooseSeven, 7, "greeting"],
+    [first, chooseSeven, chooseSeven, 7, "steer"],
+    [first, chooseEight, chooseEight, null, "steer"],
     [first, chooseEight, chooseEight, null],
     [first, chooseSeven, chooseEight, null],
     [first, chooseEight, chooseEight, null, "unverified"],
@@ -458,7 +1674,8 @@ test("a position in a report binds the visible item, not the latest PR or the re
       }
       await report.post(`Green: ${links.join(", ")}`);
     }
-    const reply = await turn(thread, text);
+    const reply = await turn(thread, variant === "steer" ? "Status?" : text);
+    if (variant === "steer") await reply.steer(text);
     for (const n of [8, 7]) assert.equal((await reply.merge(n)).status, expected === n ? 200 : 403, text);
     assert.deepEqual(writes, expected ? [[mergeUrl(expected), { sha }]] : []);
     if (expected) assert.equal(seen.length, 2);
@@ -746,11 +1963,14 @@ test("a new web conversation cannot spend the original conversation's approval",
 });
 
 test("a trusted worker's reviewed PR read grounds one explicit approval after handback", async () => {
-  const { built, sha, from, url, pull, review, writes, reads, turn } = await consentFixture(async () => ({
-    ...chooseSeven,
-    action: "Yes merge",
-  }));
-  for (const mode of ["readonly", "stale", "base", "untiered", "needs-human", "parent-read"]) {
+  const { built, sha, from, url, pull, review, writes, reads, turn } = await consentFixture(async (prompt) => {
+    if (prompt.includes("Worker finished")) {
+      assert.match(prompt, /<limits>/);
+      if (prompt.includes("Hold all merges")) return { consent: false, reason: "condition" };
+    }
+    return { ...chooseSeven, action: "Yes merge" };
+  });
+  for (const mode of ["readonly", "stale", "base", "hold", "untiered", "needs-human", "parent-read"]) {
     const thread = randomUUID(),
       parent = await turn(thread, "Check the PR");
     const delegatingRunId = parent.ref.turnId,
@@ -776,13 +1996,20 @@ test("a trusted worker's reviewed PR read grounds one explicit approval after ha
     }
     await worker.finish();
     await parent.finish();
-    const handback = await turn(thread, "Worker finished", { sessionSenderId: worker.ref.sessionId, delegatingRunId });
+    const handback = await turn(
+      thread,
+      mode === "hold" ? "Worker finished. Hold all merges" : "Worker finished",
+      { sessionSenderId: worker.ref.sessionId, delegatingRunId },
+      null,
+      undefined,
+      { author: "U1", body: {} },
+    );
     if (mode === "parent-read")
       assert.equal((await handback.call({ method: "GET", url }, delegatingRunId)).status, 200);
     await handback.post("[PR 7](https://github.com/o/r/pull/7) is ready for your merge approval.");
     const reply = await turn(thread, "Yes merge");
     const put = { method: "PUT", url: `${url}/merge`, body: JSON.stringify({ sha }) };
-    const held = readOnly || mode === "stale" || mode === "base";
+    const held = readOnly || mode === "stale" || mode === "base" || mode === "hold";
     assert.equal((await reply.call(put)).status, held ? 403 : 200, mode);
     if (!held) assert.equal((await reply.call(put)).status, 409);
     assert.deepEqual(writes.splice(0), held ? [] : [[put.url, { sha }]]);
@@ -867,7 +2094,7 @@ async function mergeExchange(
       body: { speakerId: options.steer },
     });
   const zone = options.timezone ? { timezone: options.timezone } : undefined;
-  const reply = await turn(thread, text, zone, options.beforeIntake);
+  const reply = await turn(thread, text, zone, "original", options.beforeIntake);
   async function expectMerges(...attempts: [pr: number, status: number][]) {
     for (const [pr, status] of attempts) assert.equal((await reply.merge(pr)).status, status, `${text} (PR ${pr})`);
     const successful = attempts.filter(([, status]) => status === 200);
@@ -881,6 +2108,7 @@ async function mergeExchange(
   return {
     expectMerges,
     merge: reply.merge,
+    steer: reply.steer,
     writes,
     prompts,
     calls,
@@ -1022,6 +2250,27 @@ test("the independent limits check can narrow a group but cannot grant an extra 
     };
     await run.expectMerges([7, 403], [8, widen ? 403 : 200]);
     assert.equal(run.calls.limits, 1);
+  }
+});
+
+test("a redundant selection label on an earlier answer does not change the requested set", async () => {
+  for (const role of ["selected", "pinned", "excluded"] as const) {
+    const earlier = { intent: "merge", action: "Yes", requests: chooseSeven.requests };
+    const verdict = { ...acceptSeven, earlier: [earlier] };
+    const run = await mergeExchange("Yes", verdict);
+    run.judge.limits = async () => ({ ...acceptSeven, earlier: [{ ...earlier, roles: { "o/r#7": role } }] });
+    await run.steer("Sure");
+    await run.expectMerges([8, 403], [7, role === "selected" ? 200 : 403]);
+  }
+});
+
+test("reworded agreement stays on the sole proposal in a mixed status report", async () => {
+  for (const prior of [chooseSeven, chooseEight, chooseBoth]) {
+    const earlier = [{ intent: "merge", action: "Yes", requests: prior.requests }];
+    const verdict = { ...acceptSeven, earlier };
+    const run = await mergeExchange("Yes", verdict);
+    await run.steer("Sure");
+    await run.expectMerges([8, 403], [7, prior === chooseSeven ? 200 : 403]);
   }
 });
 
@@ -2212,7 +3461,10 @@ test("a submission claim checks the transcript, queue, lease and question in the
   assert.equal(await claim(before), "changed");
   const fresh = await read();
   assert.equal(await claim(fresh, { ...live, leaseToken: "superseded" }), "expired");
-  assert.equal(await questions.claim(testTenant, recorded, live, run, fresh, last, {}, Date.now() - 1), "expired");
+  assert.equal(
+    await questions.claim(testTenant, recorded, live, run, fresh, last, {}, { until: Date.now() - 1 }),
+    "expired",
+  );
   assert.deepEqual((await Promise.all([claim(fresh), claim(fresh)])).sort(), ["claimed", "used"]);
   await sessions.append({ sessionId }, { kind: "Retraction", body: { action: "deleted", ts: "original" } });
   assert.equal(await claim(fresh), "changed");
@@ -2274,28 +3526,45 @@ test("reassess a shared instruction once per age and ask when the PR set changes
 });
 
 test("long histories and repeated follow-up snapshots use fixed pages without losing the proposal", async (t) => {
-  const { built, turn, writes } = await consentFixture(async () => chooseSeven);
+  let late: (() => Promise<void>) | undefined;
+  const { built, turn, writes } = await consentFixture(async () => {
+    await late?.();
+    late = undefined;
+    return repeat ? { ...chooseSeven, source: "answer", decisions: ["merge"] } : chooseSeven;
+  });
   const { sessions } = built;
-  for (const extra of [0, 100]) {
+  let repeat = false;
+  for (const [extra, reaffirm, expected] of [
+    [0, false, 6],
+    [100, false, 8],
+    [0, true, 7],
+    [101, true, 11],
+  ] as const) {
     const thread = randomUUID(),
       report = await turn(thread, "Status?");
-    await report.status(7);
+    repeat = reaffirm;
+    if (repeat) {
+      await report.register(7);
+      await report.post("Merge o/r#7?");
+    } else await report.status(7);
     for (let i = 0; i < 8; i++) await sessions.appendMany(report.ref, hiddenMessages(600));
-    await report.post("Ready: https://github.com/o/r/pull/7");
-    const reply = await turn(thread, "Land it");
-    if (extra) await sessions.appendMany(reply.ref, hiddenMessages(extra));
+    if (!repeat) await report.post("Ready: https://github.com/o/r/pull/7");
+    const reply = await turn(thread, repeat ? "Yes" : "Land it");
+    if (repeat) late = () => reply.steer(extra ? "Yes, go ahead" : "Yes");
+    if (extra > 0) await sessions.appendMany(reply.ref, hiddenMessages(extra));
     const reads = t.mock.method(sessions, "getItems");
     const result = await reply.merge();
     const pages = await Promise.all(reads.mock.calls.map((call) => call.result!));
     reads.mock.restore();
     assert.equal(result.status, 200);
-    assert.equal(pages.flat().length, extra ? 8 : 6);
-    assert.equal(pages.length, 4);
-    assert.equal(pages.flat().filter((item) => item.text?.includes("github.com/o/r/pull/7")).length, 1);
+    assert.equal(pages.flat().length, expected);
+    assert.equal(pages.length, repeat && extra ? 6 : 4);
+    const proposal = repeat ? "Merge o/r#7?" : "Ready: https://github.com/o/r/pull/7";
+    assert.equal(pages.flat().filter((item) => item.text === proposal).length, 1);
     assert.ok(pages.every((page) => page.length <= 50));
     await reply.finish();
   }
-  assert.equal(writes.length, 2);
+  assert.equal(writes.length, 4);
 });
 
 test("edits invalidate earlier proposals without dropping restrictions or blocking fresh proposals", async () => {
@@ -2324,30 +3593,6 @@ test("edits invalidate earlier proposals without dropping restrictions or blocki
     await next.finish();
   }
   assert.equal(writes.length, 1);
-});
-
-test("a queued answer cannot accept a post delivered after submission", async () => {
-  const { built, turn, writes } = await consentFixture(async () => ({
-    ...chooseSeven,
-    source: "answer",
-    decisions: ["merge"],
-  }));
-  const thread = randomUUID();
-  const first = await turn(thread, "Check 7");
-  await first.register(7);
-  await built.sessions.append(first.ref, {
-    kind: "ToolCall",
-    callId: "question",
-    body: { action: "post", text: "Merge o/r#7?" },
-  });
-  await first.finish();
-  const answer = await turn(thread, "Yes", undefined, async () => {
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    await built.sessions.append(first.ref, { kind: "ToolResult", callId: "question", body: { ok: true } });
-  });
-  assert.equal((await answer.merge()).status, 403);
-  assert.deepEqual(writes, []);
-  await answer.finish();
 });
 
 test("chat consent follows one PR through reviewed fixes, using the approver's own credential", async () => {
@@ -2526,6 +3771,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
         createdAt: replyTime,
         request: {
           ...request,
+          chatDelivery: "original",
           ...(id.endsWith("continuation") ? { text: "yes", approval: { requestId: "log-card", approved: true } } : {}),
           actor: { ...request.actor, id: id === "other-reply" ? "other" : actorId, type: "internal" },
           ...(id === worker
@@ -2575,9 +3821,11 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           assert.deepEqual(opts.seqs, [10]);
           return [original];
         }
-        if (opts.sinceSeq && !opts.beforeSeq) {
-          if (withdrawOnRead && --withdrawOnRead === 0) queued = "wait";
-          return [original, ...later.filter((item) => item.seq > opts.sinceSeq!)];
+        if (opts.sinceSeq !== undefined) {
+          if (opts.beforeSeq === undefined && withdrawOnRead && --withdrawOnRead === 0) queued = "wait";
+          return [original, ...later].filter(
+            (item) => item.seq >= opts.sinceSeq! && item.seq < (opts.beforeSeq ?? Infinity),
+          );
         }
         return [
           { kind: "UserMessage", seq: 3, text: "fix the flaky test", body: {} },

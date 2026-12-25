@@ -1,0 +1,111 @@
+import type { chatBefore } from "./merge-chat.ts";
+import { reportLabel, type Presentation } from "./merge-references.ts";
+import { reportSlots } from "./merge-evidence.ts";
+import { pullRef } from "./merge-gate.ts";
+import { MergeDecisionError } from "./merge-intent.ts";
+import type { MergeQuestionStore } from "./merge-questions.ts";
+
+export type Exchange = Extract<Awaited<ReturnType<typeof chatBefore>>, { posts: unknown }>;
+export type Receipt = Exclude<Awaited<ReturnType<MergeQuestionStore["bindings"]>>, string>[number];
+
+export function reportPresentation(
+  chat: Exchange,
+  rows: readonly Receipt[],
+  openings: ReadonlyMap<string, number>,
+  latest: number,
+  ranges: ReadonlyMap<string, unknown>,
+) {
+  const reports = new Map<number, string[]>();
+  const members = new Map<number, Set<string>>();
+  const include = (opening: number, ref: string, receipt = false) => {
+    const refs = reports.get(opening) ?? [];
+    const seen = members.get(opening) ?? new Set<string>();
+    if (!receipt || !seen.has(ref)) refs.push(ref);
+    reports.set(opening, refs);
+    members.set(opening, seen.add(ref));
+  };
+  for (const { sourceSeq, opening } of chat.posts) for (const ref of chat.links.get(sourceSeq)!) include(opening, ref);
+  const verified = new Map<number, number | undefined>();
+  for (const row of rows) {
+    const start = openings.get(row.key)!;
+    include(start, pullRef(row).toLowerCase(), true);
+    const unique = !verified.has(start) || verified.get(start) === row.number;
+    verified.set(start, unique && !row.ambiguous ? row.number : undefined);
+  }
+  const comparison = new Set(reports.keys());
+  for (const ref of chat.literal) if (ranges.has(ref)) include(chat.replyOpening, ref, true);
+  return {
+    verified,
+    comparison,
+    ordered: new Map([...reports].sort(([a], [b]) => a - b)),
+    freshStatus(previousSeq: number | undefined, runId: string, status: Receipt | undefined) {
+      const last = chat.posts.at(-1);
+      if (previousSeq === undefined || !last || last.turnId !== runId || last.deliveredSeq <= previousSeq) return false;
+      if (last.opening !== latest || members.get(latest)?.size !== 1 || !status || status.at > last.createdAt)
+        return false;
+      const slots = reportSlots(last.text);
+      return slots?.length === 1 && slots[0] === pullRef(status).toLowerCase();
+    },
+    order(
+      referenced: ReadonlySet<number>,
+      expanded: boolean,
+      qualified: boolean,
+      collectLabels: boolean,
+      matches: (opening: number, turnId: string, ref: string, receipts: ReadonlyMap<string, Receipt>) => boolean,
+    ) {
+      const incomplete = new MergeDecisionError("the presentation order of the reports cannot be verified");
+      const focused = (opening: number) => opening >= latest || (expanded ? comparison : referenced).has(opening);
+      if ((qualified && chat.truncated) || rows.some((row) => row.ambiguous && focused(openings.get(row.key)!)))
+        throw incomplete;
+      const receipts = new Map(rows.map((row) => [row.key, row]));
+      const shown = new Map<number, (description?: string) => Presentation[number]>();
+      for (const post of chat.posts) {
+        const { opening, sourceSeq, turnId } = post;
+        if (!qualified && !focused(opening)) continue;
+        const report = presentedReport(
+          chat.focusedText(post),
+          collectLabels,
+          (ref) => !!turnId && matches(opening, turnId, ref, receipts),
+        );
+        if (!report) throw incomplete;
+        if (!report.length) continue;
+        const links = chat.links.get(sourceSeq)!;
+        if (!turnId || !links.length || shown.has(opening) || links.length !== reports.get(opening)?.length)
+          throw incomplete;
+        shown.set(opening, report.select);
+      }
+      if ([...comparison].some((opening) => focused(opening) && !shown.has(opening))) throw incomplete;
+      if (expanded && !qualified) shown.delete(latest);
+      return (description?: string): Presentation => [...shown.values()].map((select) => select(description));
+    },
+  };
+}
+
+function presentedReport(text: string, collectLabels: boolean, verified: (ref: string) => boolean) {
+  const labels: [number | undefined, string][] = [];
+  const slots = reportSlots(
+    text,
+    collectLabels ? (index, label) => labels.push([index, reportLabel(label)]) : undefined,
+  );
+  if (!slots) return;
+  const seen = new Set<string>();
+  const eligible = slots.map((ref, index) => {
+    if (!ref || seen.has(ref)) return undefined;
+    seen.add(ref);
+    if (slots[index + 1] !== ref && verified(ref)) return ref;
+    return undefined;
+  });
+  return {
+    length: slots.length,
+    select(description?: string) {
+      if (!description) return eligible;
+      const mentioned = new Set<number | undefined>();
+      const exact = new Set<number>();
+      for (const [index, normalized] of labels) {
+        if (` ${normalized} `.includes(` ${description} `)) mentioned.add(index);
+        if (index !== undefined && normalized === description) exact.add(index);
+      }
+      return eligible.map((ref, index) => (mentioned.size === 1 && exact.has(index) ? ref : undefined));
+    },
+  };
+}

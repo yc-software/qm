@@ -318,6 +318,61 @@ test("paging across hidden boundaries preserves the next reply after a successfu
   );
 });
 
+test("a non-personal steer still separates a post from the next page of reports", async () => {
+  const { sessions, sessionId } = await mergeSession();
+  const ref = { sessionId, turnId: randomUUID() };
+  await sessions.append(ref, { kind: "ToolCall", callId: "p", body: { action: "post", text: "Ready" } });
+  await sessions.append(ref, { kind: "ToolResult", callId: "p", body: { ok: true } });
+  const update = await sessions.append(ref, {
+    kind: "SteeringMessage",
+    text: "Internal",
+    author: "U1",
+    body: {},
+  });
+  await sessions.appendMany(
+    ref,
+    Array.from({ length: 50 }, (_, i) => ({ kind: "AgentMessage" as const, text: `Changed ${i}`, body: {} })),
+  );
+  const reply = await sessions.append(ref, { kind: "SteeringMessage", text: "Land", body: { speakerId: "U1" } });
+  const chat = await chatBefore(sessions, { sessionId, reply, nonPersonal: [update] });
+  assert.equal(chat.why, undefined);
+  assert.equal(chat.posts.length, 51);
+  assert.equal(chat.posts[1]?.text, "Changed 0");
+});
+
+test("steering counts delivery time, not suppressed replies or file markers", async () => {
+  const { sessions, sessionId } = await mergeSession();
+  const ref = { sessionId, turnId: randomUUID() };
+  const start = await sessions.append(ref, { kind: "UserMessage", text: "Check", body: { speakerId: "U1" } });
+  await sessions.append(ref, { kind: "ToolCall", callId: "p", body: { action: "post", text: "Ready" } });
+  const receipt = await sessions.append(ref, { kind: "ToolResult", callId: "p", body: { ok: true } });
+  await sessions.append(ref, { kind: "AgentMessage", text: "Suppressed", body: {} });
+  await sessions.append(ref, {
+    kind: "AgentMessage",
+    variant: "files_delivered",
+    body: { files: [{ artifactId: "f" }] },
+  });
+  const reply = await sessions.append(ref, { kind: "SteeringMessage", text: "Land", body: { speakerId: "U1" } });
+  const check = (at: number) =>
+    chatBefore(
+      {
+        getItems: async (id, opts) =>
+          (await sessions.getItems(id, opts)).map((item) => ({
+            ...item,
+            createdAt: item.seq,
+            ...(item.postReceipt ? { postReceipt: { ...item.postReceipt, createdAt: item.postReceipt.seq } } : {}),
+          })),
+      },
+      { sessionId, reply, prior: [{ ...start, createdAt: start.seq }], at },
+    );
+  const visible = await check(receipt.seq);
+  assert.equal(visible.why, undefined);
+  assert.equal(await visible.focus(0), "Person: Check\n\nQM: Ready");
+  const early = await check(receipt.seq - 1);
+  assert.equal(early.why, undefined);
+  assert.equal(await early.focus(0), "Person: Check");
+});
+
 test("older reports are retrieved together only on demand and a changed report cannot be substituted", async () => {
   const { sessions, sessionId, userReply } = await mergeSession();
   const add = async (n: number) =>
@@ -456,12 +511,16 @@ test("long histories retain the earliest hold across repeated and distinct repor
       assert.match(await chat.focus(chat.latestOpening, new Set()), /Do not merge/);
       await sessions.append(writer, { kind: "AgentMessage", text: "Not a proposal", body: {} });
       const reads = t.mock.method(sessions, "getItems");
-      const refreshed = await chatBefore(sessions, { sessionId, reply }, { tenant: testTenant });
+      const refreshed = await chatBefore(sessions, { sessionId, reply, at: reply.createdAt }, { tenant: testTenant });
       assert.equal(reads.mock.callCount(), 1);
       reads.mock.restore();
       assert.equal(refreshed.why, undefined);
       assert.equal(refreshed.fingerprint, chat.fingerprint);
       assert.deepEqual(refreshed.links, chat.links);
+      const early = await chatBefore(sessions, { sessionId, reply, at: 0 }, { tenant: testTenant });
+      assert.equal(early.why, undefined);
+      assert.ok(early.late && early.interrupted);
+      assert.deepEqual(early.posts, []);
     }
   }
 });
@@ -486,17 +545,32 @@ test("full and partial pages use the selected evidence budget even after warming
   }
 });
 
-test("a long assistant exchange stops reading when delivered messages exceed the budget", async (t) => {
+test("only a direct candidate can keep paging beyond the exchange budget", async (t) => {
   const { sessions, sessionId, userReply } = await mergeSession();
   await sessions.appendMany(
     { sessionId, turnId: randomUUID() },
-    Array.from({ length: 120 }, () => ({ kind: "AgentMessage" as const, text: "Another visible update", body: {} })),
+    Array.from({ length: 120 }, () => ({
+      kind: "AgentMessage" as const,
+      text: "Another visible update" + "船".repeat(21_000),
+      body: {},
+    })),
   );
   const reply = await userReply("yes");
-  const reads = t.mock.method(sessions, "getItems");
-  const chat = await chatBefore(sessions, { sessionId, reply }, { budget: 10 });
-  assert.ok(chat.why?.includes("history budget"));
-  assert.equal(reads.mock.calls.filter(({ arguments: [, opts] }) => opts?.messagesOnly === "chat").length, 1);
+  for (const text of ["yes", "What about https://github.com/o/r/pull/7?", "Land 7"]) {
+    const reads = t.mock.method(sessions, "getItems");
+    const chat = await chatBefore(sessions, { sessionId, reply: { ...reply, text } }, { budget: 10 });
+    const pages = reads.mock.callCount();
+    reads.mock.restore();
+    if (text === "Land 7") {
+      assert.equal(chat.why, undefined);
+      assert.ok(chat.overflow);
+      await assert.rejects(chat.focus(0), /history budget/);
+      assert.equal(pages, 3);
+    } else {
+      assert.ok(chat.why?.includes("history budget"));
+      assert.equal(pages, 1);
+    }
+  }
 });
 
 test("chat receipts must follow the post in its own turn", async () => {
