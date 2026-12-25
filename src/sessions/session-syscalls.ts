@@ -34,7 +34,7 @@ import { filterSessionsByParticipants } from "./session-participants.ts";
 import { openRuntime, parentRuntime } from "./subagent-runtime.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
 import type { OrchestratorInput } from "../core/orchestrator/types.ts";
-import { MAX_AUTHORIZED_DELEGATION_HOPS, type Run, type RunStore } from "../runs/run-store.ts";
+import type { Run, RunStore } from "../runs/run-store.ts";
 import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import {
   classifySteerResult,
@@ -91,14 +91,12 @@ export async function delegatedAuthorization(
   let readOnly = false;
   let fromChild = false;
   let current = request;
-  for (let depth = 0; depth < MAX_AUTHORIZED_DELEGATION_HOPS; depth++) {
+  while (current.delegatingRunId && !seen.has(current.delegatingRunId)) {
     if (
       (current.origin.kind === "automation" && !isPersonFire(current)) ||
       current.privateSessionMessage ||
       current.swarm ||
-      !current.delegatingRunId ||
-      !current.sessionSenderId ||
-      seen.has(current.delegatingRunId)
+      !current.sessionSenderId
     )
       return;
     seen.add(current.delegatingRunId);
@@ -120,7 +118,7 @@ export async function delegatedAuthorization(
       !isSubagentThreadRef(child.threadRef) &&
       source.sessionId === sender.threadRef;
     if (!delegated && !continued && !started) return;
-    if (depth === 0) fromChild = continued;
+    if (seen.size === 1) fromChild = continued;
     const parent = source.request;
     readOnly ||= !!(current.readOnly || parent.readOnly || child.spawnMeta?.readOnly || sender.spawnMeta?.readOnly);
     const audience = new Set([parent.actor.id, ...parent.conversation.audience.map((person) => person.id)]);

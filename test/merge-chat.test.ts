@@ -2,14 +2,33 @@ import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
+import { delegationBatch } from "../src/auto-pilot/broker-chat-run.ts";
+import { actor, conversation, rig, scope } from "./support/session-syscalls.ts";
 import { chatBefore as readChat } from "../src/auto-pilot/merge-chat.ts";
 import { indexChoices } from "../src/auto-pilot/merge-choices.ts";
 import { testTenant } from "./support/test-tenant.ts";
-import { backwardMessages, visibleMessages } from "../src/sessions/session-share.ts";
+import { backwardMessages, deliveryOrder, visibleMessages } from "../src/sessions/session-share.ts";
 import { DuplicateCallError } from "../src/sessions/session-store.ts";
 import { mergeSession, hiddenMessages } from "./support/merge-session.ts";
 
 const chatBefore = readChat.bind(undefined, testTenant);
+
+test("repeated child returns preserve the original chat reply beyond 32 delegations", async () => {
+  const r = await rig();
+  const child = await r.sessions.getOrCreateByThread("agent:main:subagent:worker", "dm", scope);
+  await r.sessions.setParentSession(child.id, r.room.id);
+  const { run: root } = await r.runs.enqueue({
+    sessionId: r.room.threadRef,
+    request: { actor, conversation, surface: "slack", origin: { kind: "human" }, text: "review" },
+  });
+  let run = root;
+  for (let i = 0; i < 33; i++) {
+    const request = { ...root.request, sessionSenderId: child.id, delegatingRunId: run.id };
+    run = (await r.runs.enqueue({ sessionId: r.room.threadRef, request })).run;
+  }
+  const batch = await delegationBatch(testTenant, r, [run.id]);
+  assert.equal((await batch.evidence(run, root.id))?.id, root.id);
+});
 
 test("merge evidence cannot be read without its tenant even in a bound session", async () => {
   const { sessions, sessionId, userReply } = await mergeSession();
@@ -63,7 +82,7 @@ test("byte paging keeps the proposal and its files together before the first per
   assert.deepEqual(chat.posts[0]?.attachmentIds, ["report"]);
   const project = backwardMessages(reply.seq);
   const files = project(rows.slice(-1), false);
-  assert.deepEqual([...project(rows.slice(0, -1), true), ...files], visibleMessages(rows));
+  assert.deepEqual(deliveryOrder([...project(rows.slice(0, -1), true), ...files]), visibleMessages(rows));
   assert.equal(await chat.focus(0), "QM: Should I merge the fix?");
 });
 
@@ -248,6 +267,23 @@ test("wide history pages size the next read from encoded bytes", async (t) => {
     reads.mock.calls.map(({ arguments: [, opts] }) => opts?.limit),
     [50, 64, 64],
   );
+});
+
+test("unresolved deliveries spend the history heap budget before reading older pages", async () => {
+  const { sessionId, userReply } = await mergeSession();
+  const reply = { ...(await userReply("Land it")), seq: 101 };
+  const page = Array.from({ length: 50 }, (_, i) => ({
+    ...reply,
+    seq: 51 + i,
+    kind: "AgentMessage" as const,
+    variant: "files_delivered" as const,
+    body: { files: [{ artifactId: `${i}-${"x".repeat(4096)}` }] },
+  }));
+  let reads = 0;
+  const store = { getItems: async () => (reads++ ? [] : page) };
+  const chat = await chatBefore(store, { sessionId, reply }, { workers: 100_000 });
+  assert.match(chat.why ?? "", /history memory budget/);
+  assert.equal(reads, 1);
 });
 
 test("a conflicting author cannot hide an earlier hold", async () => {
@@ -561,9 +597,15 @@ test("files belong to the last receipt even when its call was on the previous pa
     { kind: "ToolCall", callId: "a", body: { action: "post", text: "Second to arrive" } },
     { kind: "ToolCall", callId: "b", body: { action: "post", text: "First to arrive" } },
     { kind: "ToolResult", callId: "b", body: { ok: true } },
+    { kind: "AgentMessage", variant: "files_delivered", body: { files: [{ artifactId: "first" }] } },
     { kind: "ToolResult", callId: "a", body: { ok: true } },
     { kind: "AgentMessage", variant: "files_delivered", body: { files: [{ artifactId: "report" }] } },
-    ...Array.from({ length: 48 }, () => ({ kind: "AgentMessage" as const, text: "Update", body: {} })),
+    {
+      kind: "AgentMessage",
+      variant: "files_delivered",
+      body: { files: [{ artifactId: "report" }, { artifactId: "notes" }] },
+    },
+    ...Array.from({ length: 46 }, () => ({ kind: "AgentMessage" as const, text: "Update", body: {} })),
   ]);
   const chat = await chatBefore(sessions, { sessionId, reply: await userReply("Status?") });
   assert.equal(chat.why, undefined);
@@ -571,7 +613,8 @@ test("files belong to the last receipt even when its call was on the previous pa
     chat.posts.map(({ opening: _opening, ...post }) => post),
     visibleMessages(rows),
   );
-  assert.deepEqual(chat.posts[1]?.attachmentIds, ["report"]);
+  assert.deepEqual(chat.posts[0]?.attachmentIds, ["first"]);
+  assert.deepEqual(chat.posts[1]?.attachmentIds, ["report", "notes"]);
 });
 
 test("delivery receipts agree with the shared projection across pages", async () => {

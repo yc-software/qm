@@ -12,7 +12,6 @@ type RunStatus = "pending" | "running" | "done" | "failed";
 
 export type RunPriority = 0 | 1 | 2;
 export const MAX_PREEMPTIONS = 3;
-export const MAX_AUTHORIZED_DELEGATION_HOPS = 32;
 
 export function withTraceCarrier(request: OrchestratorInput): OrchestratorInput {
   const { trace: _stale, ...rest } = request;

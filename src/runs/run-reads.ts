@@ -1,11 +1,6 @@
 import type { PgPool } from "../persistence/pg-pool.ts";
 import type { TurnRequest } from "../types.ts";
-import {
-  MAX_AUTHORIZED_DELEGATION_HOPS,
-  type ApprovalDecisionsInFlight,
-  type Run,
-  type RunStore,
-} from "./run-store.ts";
+import type { ApprovalDecisionsInFlight, Run, RunStore } from "./run-store.ts";
 import { rowToRun, turnOrder } from "./run-rows.ts";
 
 export function createRunReads(
@@ -50,15 +45,15 @@ export function createRunReads(
     async delegationRuns(tenant, runIds) {
       if (!runIds.length) return [];
       const rows = await pg.forTenant(tenant).q(
-        `WITH RECURSIVE chain(id, parent, hops) AS (
-           SELECT id, request::jsonb->>'delegatingRunId', 0 FROM runs
+        `WITH RECURSIVE chain(id, parent) AS (
+           SELECT id, request::jsonb->>'delegatingRunId' FROM runs
            WHERE tenant_id = $1 AND id = ANY($2::text[]) AND request::jsonb->>'delegatingRunId' IS NOT NULL
            UNION
-           SELECT r.id, r.request::jsonb->>'delegatingRunId', c.hops + 1 FROM runs r JOIN chain c ON r.id = c.parent
-           WHERE r.tenant_id = $1 AND c.hops < $3
-         ) CYCLE id SET cyclic USING path
-         SELECT * FROM runs WHERE tenant_id = $1 AND id IN (SELECT id FROM chain WHERE NOT cyclic)`,
-        [tenant.id, runIds, MAX_AUTHORIZED_DELEGATION_HOPS],
+           SELECT r.id, r.request::jsonb->>'delegatingRunId' FROM runs r JOIN chain c ON r.id = c.parent
+           WHERE r.tenant_id = $1
+         )
+         SELECT * FROM runs WHERE tenant_id = $1 AND id IN (SELECT id FROM chain)`,
+        [tenant.id, runIds],
       );
       return rows.map(rowToRun);
     },
