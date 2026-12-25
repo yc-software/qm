@@ -138,7 +138,7 @@ import { onPinsChange, pinDropHandlers, pinnedRows, pinsState, refreshPins } fro
 import { renderInbox, resetActiveInboxItem, resetInboxState, routeInboxHistory } from "./inbox";
 import { openSkillById, renderSkills, resetActiveSkill, routeSkillsHistory } from "./skills";
 import { watchAppPage } from "./app-page";
-import { applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
+import { applyFontSize, applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
 import { contextsState, ensureContexts, renderContexts, resetContextsState, resolveContextScope } from "./contexts";
 import { resetScopeLabels } from "./scope-labels";
 import { appState, can, canView, isView, personasState, type AuthMode, type Me, type View } from "./shell-state";
@@ -157,6 +157,7 @@ let userMenuOpen = false;
 let footerEl: HTMLElement | null = null;
 
 applyTheme();
+applyFontSize();
 watchSystemTheme();
 
 function toggleUserMenu(e: Event): void {

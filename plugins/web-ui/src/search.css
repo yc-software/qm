@@ -84,7 +84,7 @@
   padding: 12px 10px 5px;
   background: var(--background);
   color: var(--muted-foreground);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-boost));
   font-weight: 600;
   letter-spacing: 0.01em;
 }
@@ -132,7 +132,7 @@
 }
 .chat-search-row.more {
   color: var(--foreground);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-boost));
   font-weight: 500;
 }
 .chat-search-row.more svg {
@@ -164,7 +164,7 @@
   max-width: 32%;
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   text-overflow: ellipsis;
 }
 .chat-search-row .row-context::after {
@@ -177,7 +177,7 @@
   border: 1px solid var(--border);
   border-radius: 999px;
   color: var(--muted-foreground);
-  font-size: 10px;
+  font-size: calc(10px * var(--font-boost));
   font-style: normal;
   line-height: 16px;
 }
@@ -187,7 +187,7 @@
   max-width: 9ch;
   overflow: hidden;
   color: var(--foreground);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -225,7 +225,7 @@
   border-top: 1px solid var(--border);
   background: color-mix(in srgb, var(--secondary) 34%, var(--background));
   color: var(--muted-foreground);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-boost));
 }
 .chat-search-row.chat-search-ask {
   flex: 0 1 auto;
@@ -247,7 +247,7 @@
   border-radius: 5px;
   color: var(--muted-foreground);
   font-family: ui-monospace, Menlo, monospace;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
 }
 .chat-search-cancel {
   display: none;
@@ -310,7 +310,7 @@
 }
 .browse-tile-blurb {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   line-height: 1.35;
 }
 
@@ -358,7 +358,7 @@
   }
   :where(html:not(.desktop-embed)) .chat-search-input {
     min-height: 44px;
-    font-size: 16px;
+    font-size: calc(16px * var(--font-boost));
   }
   :where(html:not(.desktop-embed)) .chat-search-inputrow .chat-search-kbd,
   :where(html:not(.desktop-embed)) .chat-search-foot > span,
@@ -382,10 +382,10 @@
     background: transparent;
     color: var(--cta);
     font: inherit;
-    font-size: 16px;
+    font-size: calc(16px * var(--font-boost));
   }
   :where(html:not(.desktop-embed)) .chat-search-row:not(.hit) {
     min-height: 48px;
-    font-size: 15px;
+    font-size: calc(15px * var(--font-boost));
   }
 }

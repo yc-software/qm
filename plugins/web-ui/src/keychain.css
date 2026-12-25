@@ -66,7 +66,7 @@
   border-radius: 999px;
   background: var(--secondary);
   color: var(--foreground);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   white-space: nowrap;
 }
 .kc-connected {
@@ -176,7 +176,7 @@
   color: var(--muted-foreground);
 }
 .kc-access-terms {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .kc-fact > span:last-child {
   display: flex;
@@ -204,7 +204,7 @@
 .keychain-page .project-name-field em {
   margin-left: 4px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   font-style: normal;
 }
 @media (max-width: 1100px) {

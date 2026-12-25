@@ -7,23 +7,24 @@
   --brand-font: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
   --sidebar-w: 280px;
   --text-scale: 1;
-  --session-title-size: 13.5px;
+  --font-boost: 1.15;
+  --session-title-size: calc(13.5px * var(--font-boost));
   --work-fold-space: calc(18px * var(--text-scale));
   --chat-edge-space: calc(24px * var(--text-scale));
-  --font-12-5: max(12px, 12.5px * var(--text-scale));
-  --font-13: max(12px, 13px * var(--text-scale));
-  --font-13-5: max(12px, 13.5px * var(--text-scale));
-  --font-14: max(12px, 14px * var(--text-scale));
-  --font-15: max(12px, 15px * var(--text-scale));
-  --font-16: max(12px, 16px * var(--text-scale));
-  --font-17: max(12px, 17px * var(--text-scale));
-  --font-18: max(12px, 18px * var(--text-scale));
-  --font-19: max(12px, 19px * var(--text-scale));
-  --font-20: max(12px, 20px * var(--text-scale));
-  --font-21: max(12px, 21px * var(--text-scale));
-  --font-22: max(12px, 22px * var(--text-scale));
-  --font-24: max(12px, 24px * var(--text-scale));
-  --font-26: max(12px, 26px * var(--text-scale));
+  --font-12-5: max(12px, 12.5px * var(--text-scale) * var(--font-boost));
+  --font-13: max(12px, 13px * var(--text-scale) * var(--font-boost));
+  --font-13-5: max(12px, 13.5px * var(--text-scale) * var(--font-boost));
+  --font-14: max(12px, 14px * var(--text-scale) * var(--font-boost));
+  --font-15: max(12px, 15px * var(--text-scale) * var(--font-boost));
+  --font-16: max(12px, 16px * var(--text-scale) * var(--font-boost));
+  --font-17: max(12px, 17px * var(--text-scale) * var(--font-boost));
+  --font-18: max(12px, 18px * var(--text-scale) * var(--font-boost));
+  --font-19: max(12px, 19px * var(--text-scale) * var(--font-boost));
+  --font-20: max(12px, 20px * var(--text-scale) * var(--font-boost));
+  --font-21: max(12px, 21px * var(--text-scale) * var(--font-boost));
+  --font-22: max(12px, 22px * var(--text-scale) * var(--font-boost));
+  --font-24: max(12px, 24px * var(--text-scale) * var(--font-boost));
+  --font-26: max(12px, 26px * var(--text-scale) * var(--font-boost));
   --content-w: 820px;
   --radius-sm: 8px;
   --radius-md: 10px;
@@ -61,7 +62,7 @@
 @media (min-width: 861px) and (hover: hover) {
   :root {
     --text-scale: 0.9;
-    --session-title-size: 12.5px;
+    --session-title-size: calc(12.5px * var(--font-boost));
     --content-w: 740px;
     --text-xs: 0.75rem;
     --text-sm: 0.7875rem;
@@ -466,7 +467,7 @@ a.navrow {
 }
 
 .section-label {
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   font-weight: 400;
   color: var(--muted-foreground);
   padding: 12px 11px 6px 9px;
@@ -528,7 +529,7 @@ a.navrow {
   border-radius: 6px;
   background: color-mix(in srgb, #7a3f24 88%, var(--foreground));
   color: #fff7ed;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-boost));
   font-weight: 700;
   line-height: 1;
 }
@@ -552,7 +553,7 @@ a.navrow {
   color: inherit;
 }
 .badge {
-  font-size: 10px;
+  font-size: calc(10px * var(--font-boost));
   padding: 1px 6px;
   border-radius: 5px;
   background: var(--secondary);
@@ -693,7 +694,7 @@ a.navrow {
   color: var(--muted-foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   text-align: left;
 }
 .archived-toggle:hover {
@@ -713,7 +714,7 @@ a.navrow {
   flex: 0 0 auto;
   min-width: 16px;
   margin-left: auto;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-boost));
   text-align: center;
   opacity: 0.75;
 }
@@ -1063,7 +1064,7 @@ a.navrow {
   container: chat / inline-size;
 }
 :is(.custom-chat-shell, .meeting-note) {
-  --chat-font-size: 15px;
+  --chat-font-size: calc(15px * var(--font-boost));
 }
 .custom-chat-shell {
   flex: 1;
@@ -1160,7 +1161,7 @@ a.navrow {
 }
 .chat-subtitle {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   line-height: 1.25;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1211,7 +1212,7 @@ a.navrow {
   border-radius: 999px;
   background: var(--muted);
   color: var(--muted-foreground);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-boost));
   font-weight: 550;
   cursor: pointer;
   white-space: nowrap;
@@ -1263,7 +1264,7 @@ a.navrow {
   height: 22px;
   border-color: var(--background);
   border-radius: 6px;
-  font-size: 9px;
+  font-size: calc(9px * var(--font-boost));
 }
 .members-sub {
   margin: 4px 0 0;
@@ -1333,7 +1334,7 @@ a.navrow {
 .members-chip > .inbox-avatar {
   width: 22px;
   height: 22px;
-  font-size: 9px;
+  font-size: calc(9px * var(--font-boost));
 }
 .mention-add-dialog .project-dialog-head h2 {
   margin: 2px 0 0;
@@ -1429,7 +1430,7 @@ a.navrow {
   background: var(--muted);
   color: var(--muted-foreground);
   font: inherit;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   cursor: pointer;
 }
 
@@ -1496,7 +1497,7 @@ a.navrow {
   padding: 2px 0;
   cursor: pointer;
   text-align: left;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   color: var(--muted-foreground);
 }
 .pinned-strip-head svg {
@@ -1515,10 +1516,10 @@ a.navrow {
 .pinned-strip-count {
   flex: none;
   font-weight: 600;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
 }
 .pinned-strip-label {
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   font-weight: 400;
 }
 .pinned-strip-peek {
@@ -1749,7 +1750,7 @@ a.navrow {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   font-weight: 600;
   color: var(--muted-foreground);
   margin: 2px 4px 3px 0;
@@ -1822,7 +1823,7 @@ a.navrow {
   width: 26px;
   height: 26px;
   border-radius: 7px;
-  font-size: 10px;
+  font-size: calc(10px * var(--font-boost));
   pointer-events: auto;
 }
 .group-chat .others-row:is(.stuck, :has(+ .continued-row)) > .inbox-avatar {
@@ -1834,7 +1835,7 @@ a.navrow {
 .group-chat :is(.user-row, .assistant-row) > .speaker-label {
   min-height: 0;
   margin-bottom: 2px;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   color: var(--muted-foreground);
   line-height: 1.3;
 }
@@ -1898,14 +1899,14 @@ a.navrow {
   width: 20px;
   height: 20px;
   flex: 0 0 20px;
-  font-size: 9px;
+  font-size: calc(9px * var(--font-boost));
 }
 .group-chat :is(.user-row, .assistant-row) > .speaker-label > :is(.inbox-avatar, .brand-mark) {
   width: 14px;
   height: 14px;
   flex-basis: 14px;
   border-radius: 4px;
-  font-size: 7px;
+  font-size: calc(7px * var(--font-boost));
 }
 .named-user-row > .speaker-label > span[title] {
   min-width: 0;
@@ -1947,7 +1948,7 @@ a.navrow {
 }
 
 .revision-badge {
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   color: var(--muted-foreground);
   margin-left: 6px;
   user-select: none;
@@ -1964,7 +1965,7 @@ a.navrow {
   justify-content: center;
 }
 .system-note {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   color: var(--muted-foreground);
   text-align: center;
   padding: 2px 10px;
@@ -1984,7 +1985,7 @@ a.navrow {
   width: 16px;
   height: 16px;
   border-color: var(--background);
-  font-size: 7px;
+  font-size: calc(7px * var(--font-boost));
 }
 .approval-record-row {
   display: block;
@@ -2088,7 +2089,7 @@ button.subagent-chip:hover {
   padding: 0 2px;
   border-radius: 6px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.12s ease;
@@ -2351,7 +2352,7 @@ qm-markdown .tok-in {
   margin: 6px 0 0 auto;
   padding: 0;
   background: none;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .pin-toggle:is(:hover, :focus-visible) {
   color: var(--foreground);
@@ -2433,7 +2434,7 @@ qm-markdown .tok-in {
   border-radius: 14px 14px 10px 10px;
   background: color-mix(in srgb, var(--background) 88%, var(--secondary));
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   line-height: 1.2;
 }
 .queued-editing {
@@ -2458,7 +2459,7 @@ qm-markdown .tok-in {
 }
 .queued-tag {
   flex: none;
-  font-size: 10px;
+  font-size: calc(10px * var(--font-boost));
   opacity: 0.75;
 }
 .queued-text {
@@ -2479,7 +2480,7 @@ qm-markdown .tok-in {
   border-radius: 999px;
   background: var(--background);
   color: var(--foreground);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   cursor: pointer;
   transition: background 0.12s ease;
 }
@@ -2505,7 +2506,7 @@ qm-markdown .tok-in {
   border-radius: 8px;
   background: var(--background);
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   line-height: 1.2;
 }
 .file-chip span {
@@ -2592,7 +2593,7 @@ qm-markdown .tok-in {
     border-radius: 8px;
     background: var(--background);
     color: var(--muted-foreground);
-    font-size: 12px;
+    font-size: calc(12px * var(--font-boost));
     line-height: 1.2;
   }
   .user-row > .message-files .file-image > :is(img, video) {
@@ -2627,7 +2628,7 @@ qm-markdown .tok-in {
   border-radius: 8px;
   background: var(--background);
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   line-height: 1.2;
 }
 .message-stack .user-row.stuck > .message-files .file-image > :is(img, video) {
@@ -3164,7 +3165,7 @@ qm-markdown .tok-in {
 .tool-payload-label {
   padding: 7px 10px 3px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -3176,14 +3177,14 @@ qm-markdown .tok-in {
   overflow: auto;
   color: var(--foreground);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
 }
 .tool-disclosure .code-card-foot {
   font-family: var(--font-sans);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   padding: 0 10px 7px;
 }
 
@@ -3207,7 +3208,7 @@ qm-markdown .tok-in {
   border-radius: 999px;
   background: var(--background);
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   padding: 3px 10px;
   cursor: pointer;
 }
@@ -3449,7 +3450,7 @@ qm-markdown .tok-in {
   max-width: 45%;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   white-space: nowrap;
 }
 .suggested-activity:has(+ .suggested-activity-dismiss) {
@@ -3534,7 +3535,7 @@ qm-markdown .tok-in {
   padding: 0 5px;
   height: 15px;
   border-radius: 8px;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-boost));
   font-variant-numeric: tabular-nums;
   color: var(--muted-foreground);
   background: color-mix(in srgb, var(--muted-foreground) 14%, transparent);
@@ -3577,7 +3578,7 @@ qm-markdown .tok-in {
 .chat-bottom-dock > .bg-activity > .bg-activity-strip {
   min-height: 20px;
   padding: 0;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .readonly-chat .bg-activity {
   width: min(var(--content-w), calc(100% - 32px));
@@ -3650,7 +3651,7 @@ qm-markdown .tok-in {
   align-items: center;
   gap: 6px;
   padding: 3px 6px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   border-radius: 6px;
 }
 .subagent-row-head:hover,
@@ -3693,7 +3694,7 @@ qm-markdown .tok-in {
   flex: 0 0 auto;
   padding: 2px 6px;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 
 .bg-panel {
@@ -3714,7 +3715,7 @@ qm-markdown .tok-in {
 
 .bg-panel-note {
   padding: 6px 8px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .bg-row-head {
   text-decoration: none;
@@ -3725,7 +3726,7 @@ qm-markdown .tok-in {
   margin: 0;
   padding: 5px 8px;
   border-radius: 7px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .bg-row-head:hover {
   background: color-mix(in srgb, var(--muted-foreground) 10%, transparent);
@@ -3744,23 +3745,23 @@ qm-markdown .tok-in {
   white-space: nowrap;
   text-overflow: ellipsis;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-boost));
 }
 .bg-row.watch .bg-row-cmd,
 .bg-row-cmd.bg-job-purpose {
   font-family: inherit;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .bg-row-meta {
   flex: 0 0 auto;
   margin-left: auto;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   opacity: 0.85;
 }
 .bg-row-meta code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-boost));
 }
 .bg-row-toggle {
   flex: 0 0 auto;
@@ -3776,7 +3777,7 @@ qm-markdown .tok-in {
   border-radius: 7px;
   background: color-mix(in srgb, var(--muted-foreground) 8%, transparent);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   line-height: 1.45;
   white-space: pre-wrap;
   word-break: break-word;
@@ -3930,12 +3931,12 @@ qm-draft .draft-card-body {
   padding: 4px 8px 8px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-size: 10px;
+  font-size: calc(10px * var(--font-boost));
   line-height: 1.4;
 }
 .assistant-body code-block[language="text"] pre code,
 .user-bubble code-block[language="text"] pre code {
-  font-size: 10px;
+  font-size: calc(10px * var(--font-boost));
   line-height: 1.4;
 }
 .assistant-body code-block[language="text"] > div,
@@ -3954,7 +3955,7 @@ qm-draft .draft-card-body {
   justify-content: flex-end;
   gap: 2px;
   padding: 0 2px;
-  font-size: 10px;
+  font-size: calc(10px * var(--font-boost));
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.12s ease;
@@ -3990,7 +3991,7 @@ qm-draft .draft-card-body {
   background: transparent;
   color: var(--muted-foreground);
   font: inherit;
-  font-size: 10px;
+  font-size: calc(10px * var(--font-boost));
   cursor: pointer;
 }
 .text-code-toggle:hover {
@@ -4117,7 +4118,7 @@ qm-draft .draft-card-body {
   border-radius: 10px;
   background: color-mix(in srgb, var(--accent) 14%, var(--background));
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .runtime-upgrade span {
   flex: 1;
@@ -4129,7 +4130,7 @@ qm-draft .draft-card-body {
   background: transparent;
   color: var(--muted-foreground);
   font: inherit;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   white-space: nowrap;
   cursor: pointer;
 }
@@ -4195,7 +4196,7 @@ qm-draft .draft-card-body {
   height: 22px;
   align-items: center;
   justify-content: center;
-  font-size: 18px;
+  font-size: calc(18px * var(--font-boost));
   line-height: 1;
 }
 .mention-completion {
@@ -4214,7 +4215,7 @@ qm-draft .draft-card-body {
 }
 .mention-completion .slash-icon .inbox-avatar {
   border-radius: 7px;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
 }
 .completion-names {
   flex: 1 1 0;
@@ -4345,7 +4346,7 @@ qm-draft .draft-card-body {
 }
 .composer-note,
 .composer-error {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   margin-top: 8px;
   color: var(--muted-foreground);
 }
@@ -4834,7 +4835,7 @@ summary.stopped-head:focus-visible {
   gap: 8px;
 }
 .card-meta {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   color: var(--muted-foreground);
   word-break: break-word;
 }
@@ -4894,7 +4895,7 @@ a.connector-widget:focus-visible {
   font-weight: 600;
 }
 .connector-widget-text small {
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   color: var(--muted-foreground);
   overflow-wrap: anywhere;
 }
@@ -4934,7 +4935,7 @@ a.connector-widget:focus-visible {
   color: var(--muted-foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   font-weight: 550;
 }
 .kc-text-action:hover {
@@ -5084,7 +5085,7 @@ a.connector-widget:focus-visible {
 .copyrow .mono {
   flex: 1;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   padding: 8px 11px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -5104,7 +5105,7 @@ a.connector-widget:focus-visible {
 }
 .resource-form .hint {
   font-weight: 400;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   color: var(--muted-foreground);
 }
 .resource-form input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),
@@ -5149,7 +5150,7 @@ a.connector-widget:focus-visible {
 }
 .field label {
   display: block;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   font-weight: 400;
   color: var(--muted-foreground);
   margin-bottom: 4px;
@@ -5168,7 +5169,7 @@ a.connector-widget:focus-visible {
   word-break: break-word;
 }
 .field .hint {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   color: var(--muted-foreground);
   margin-top: 4px;
 }
@@ -5187,7 +5188,7 @@ a.connector-widget:focus-visible {
   color: var(--destructive);
 }
 .form-error {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   color: var(--destructive);
   min-height: 1em;
 }
@@ -5229,7 +5230,7 @@ a.connector-widget:focus-visible {
   border-radius: var(--radius-md);
 }
 .signin .hint {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   color: var(--muted-foreground);
   line-height: 1.45;
 }
@@ -5526,7 +5527,7 @@ a.connector-widget:focus-visible {
 .cron-section-head h3 {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-boost));
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -5822,7 +5823,7 @@ a.connector-widget:focus-visible {
 }
 .cron-id {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-boost));
 }
 @media (max-width: 560px) {
   .cron-heading {
@@ -5867,7 +5868,7 @@ a.connector-widget:focus-visible {
   padding: 0 6px 6px;
   border-bottom: 1px solid var(--border);
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   font-weight: 400;
 }
 .project-group-count {
@@ -5962,7 +5963,7 @@ a.connector-widget:focus-visible {
   color: var(--muted-foreground);
 }
 .list-select > span:not(.field-select) {
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   font-weight: 600;
 }
 .list-select .field-select {
@@ -6000,7 +6001,7 @@ a.connector-widget:focus-visible {
   padding: 1px 5px;
   border-radius: 999px;
   background: var(--secondary);
-  font-size: 10px;
+  font-size: calc(10px * var(--font-boost));
 }
 .context-resource-heading {
   display: flex;
@@ -6009,7 +6010,7 @@ a.connector-widget:focus-visible {
 }
 .context-resource-heading a {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   text-decoration: none;
 }
 .context-resource-heading a:hover {
@@ -6029,7 +6030,7 @@ a.connector-widget:focus-visible {
   margin: 0;
   padding: 0 12px 5px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   font-weight: 600;
 }
 .file-grid {
@@ -6057,7 +6058,7 @@ a.file-card:hover {
 }
 .btn.compact {
   padding: 4px 8px;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
 }
 .list-footer {
   width: min(960px, 100%);
@@ -6208,7 +6209,7 @@ a.file-card:hover {
   border-radius: 999px;
   background: var(--secondary);
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   text-align: center;
 }
 .context-inline-empty,
@@ -6268,7 +6269,7 @@ a.file-card:hover {
   border-radius: 5px;
   background: var(--secondary);
   color: var(--muted-foreground);
-  font-size: 10px;
+  font-size: calc(10px * var(--font-boost));
   font-weight: 650;
 }
 .speaker-label > .inbox-avatar {
@@ -6279,13 +6280,13 @@ a.file-card:hover {
 .project-member-result > .inbox-avatar {
   width: 36px;
   height: 36px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .permission-person > .inbox-avatar,
 .permission-row > .inbox-avatar {
   width: 28px;
   height: 28px;
-  font-size: 10px;
+  font-size: calc(10px * var(--font-boost));
 }
 .project-member-name {
   min-width: 0;
@@ -6324,7 +6325,7 @@ a.file-card:hover {
   display: block;
   margin-bottom: 6px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   font-weight: 600;
 }
 .project-member-search-row {
@@ -6376,7 +6377,7 @@ a.file-card:hover {
   min-height: 17px;
   padding-top: 5px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .project-member-status.error {
   color: var(--destructive);
@@ -6544,7 +6545,7 @@ a.file-card:hover {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   color: var(--muted-foreground);
 }
 
@@ -6726,7 +6727,7 @@ a.file-card:hover {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   color: var(--muted-foreground);
 }
 .list-row-date {
@@ -6753,7 +6754,7 @@ a.file-card:hover {
   color: var(--muted-foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   font-weight: 600;
 }
 .cron-filter-chip:hover {
@@ -6824,7 +6825,7 @@ a.file-card:hover {
   align-items: center;
   gap: 5px;
   flex-shrink: 0;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-boost));
   color: var(--muted-foreground);
 }
 .app-status > span {
@@ -6852,7 +6853,7 @@ a.file-card:hover {
   border-radius: 999px;
   background: color-mix(in srgb, var(--secondary) 65%, transparent);
   color: var(--muted-foreground);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-boost));
   font-weight: 600;
   line-height: 1;
 }
@@ -6930,7 +6931,7 @@ a.file-card:hover {
   gap: 6px 16px;
   margin-top: 12px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .app-access-line {
   display: flex;
@@ -6948,7 +6949,7 @@ a.file-card:hover {
   gap: 5px;
 }
 .app-secondary-context {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   color: var(--muted-foreground);
 }
 .app-setting-row {
@@ -6969,7 +6970,7 @@ a.file-card:hover {
 }
 .app-setting-row > div:first-child span {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .app-setting-value {
   display: flex;
@@ -7009,7 +7010,7 @@ a.file-card:hover {
   padding: 1px 6px;
   border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   border-radius: 999px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   white-space: nowrap;
 }
 .app-embed-empty {
@@ -7038,7 +7039,7 @@ a.file-card:hover {
   flex: 1;
   min-width: 0;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .app-embed-actions {
   display: flex;
@@ -7049,10 +7050,10 @@ a.file-card:hover {
   flex: 1;
 }
 .app-embed-hint {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .app-embed-hint code {
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
 }
 
 .app-edit-form label {
@@ -7069,7 +7070,7 @@ a.file-card:hover {
   background: var(--background);
   color: var(--muted-foreground);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .app-slug-input:focus-within {
   border-color: color-mix(in srgb, var(--foreground) 32%, var(--border));
@@ -7111,7 +7112,7 @@ a.file-card:hover {
 .app-version-row > div:last-child {
   justify-content: flex-end;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .app-version-row code {
   color: var(--foreground);
@@ -7306,7 +7307,7 @@ a.file-card:hover {
   border-radius: 999px;
   background: var(--secondary);
   color: var(--muted-foreground);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-boost));
   font-weight: 500;
   vertical-align: middle;
 }
@@ -7428,7 +7429,7 @@ a.file-card:hover {
 .context-model-status {
   flex-basis: 100%;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .context-model-status.error {
   color: var(--destructive);
@@ -7445,7 +7446,7 @@ a.file-card:hover {
 .channel-header-hint {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   line-height: 1.45;
 }
 .ambient-policy {
@@ -7455,7 +7456,7 @@ a.file-card:hover {
 }
 .ambient-policy-hint {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   line-height: 1.45;
 }
 .ambient-group {
@@ -7562,7 +7563,7 @@ h3.ambient-field-label {
 }
 .ambient-policy-status {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .ambient-policy-status.error {
   color: var(--destructive);
@@ -7945,11 +7946,11 @@ h3.ambient-field-label {
   --chat-pad: 13px;
   --composer-inset: 10px;
   --meta-lane: 19px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 
 .split-canvas:not(.single-pane) .split-pane-chat :is(.custom-chat-shell, .meeting-note) {
-  --chat-font-size: 12px;
+  --chat-font-size: calc(12px * var(--font-boost));
 }
 
 .split-canvas:not(.single-pane) .split-pane-chat .chat-cta {
@@ -8065,7 +8066,7 @@ h3.ambient-field-label {
   justify-content: center;
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-boost));
   font-weight: 500;
   line-height: 1.35;
   text-align: center;
@@ -8169,7 +8170,7 @@ h3.ambient-field-label {
   border-radius: var(--radius-sm);
   background: var(--popover);
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   text-align: center;
   pointer-events: none;
 }
@@ -8361,7 +8362,7 @@ h3.ambient-field-label {
 
 .split-canvas:not(.single-pane) .split-pane-chat .custom-chat-shell .composer-wrap:not(.side-chat-panel *) {
   --composer-control-size: 28px;
-  --composer-font-size: 12px;
+  --composer-font-size: calc(12px * var(--font-boost));
   --composer-pad-block: 10px;
   --composer-pad-inline: 10px;
   width: auto;
@@ -8416,7 +8417,7 @@ h3.ambient-field-label {
 }
 .pane-card-now-label {
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   font-weight: 400;
   color: var(--primary);
 }
@@ -8472,7 +8473,7 @@ h3.ambient-field-label {
   border-radius: 9px;
   background: var(--accent);
   color: var(--accent-foreground);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   font-weight: 600;
   letter-spacing: -0.035em;
   line-height: 14px;
@@ -8531,7 +8532,7 @@ h3.ambient-field-label {
   right: 0;
 }
 .assistant-sidebar {
-  --chat-font-size: 13.5px;
+  --chat-font-size: calc(13.5px * var(--font-boost));
   position: relative;
   flex: 1;
   min-height: 0;
@@ -8744,7 +8745,7 @@ h3.ambient-field-label {
 }
 .inbox-chip-count {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
@@ -8815,7 +8816,7 @@ h3.ambient-field-label {
   font-weight: 500;
 }
 .inbox-setup-description {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   color: var(--muted-foreground);
 }
 .inbox-setup-action {
@@ -8831,7 +8832,7 @@ h3.ambient-field-label {
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   white-space: nowrap;
   cursor: pointer;
 }
@@ -8947,7 +8948,7 @@ h3.ambient-field-label {
   width: 40px;
   height: 40px;
   border-radius: 8px;
-  font-size: 14px;
+  font-size: calc(14px * var(--font-boost));
 }
 .inbox-sender-avatar > .inbox-avatars {
   display: grid;
@@ -8961,7 +8962,7 @@ h3.ambient-field-label {
   width: 19px;
   height: 19px;
   border-radius: 5px;
-  font-size: 8px;
+  font-size: calc(8px * var(--font-boost));
 }
 .inbox-sender-avatar > .inbox-avatars:has(> :nth-child(2):last-child) {
   position: relative;
@@ -9069,7 +9070,7 @@ h3.ambient-field-label {
   align-items: center;
   justify-content: center;
   border-radius: 5px;
-  font-size: 8px;
+  font-size: calc(8px * var(--font-boost));
   font-weight: 600;
   letter-spacing: 0.01em;
   background: oklch(0.92 0.05 var(--avatar-hue, 250));
@@ -9104,7 +9105,7 @@ h3.ambient-field-label {
   border: 1px solid var(--border);
   border-radius: 999px;
   padding: 0 6px;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   line-height: 16px;
 }
 .inbox-item-time {
@@ -9316,7 +9317,7 @@ h3.ambient-field-label {
 }
 .inbox-context-at {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
 }
 .inbox-context-text {
   margin-top: 1px;
@@ -9335,7 +9336,7 @@ h3.ambient-field-label {
 }
 .inbox-draft-label {
   margin-right: auto;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   color: var(--muted-foreground);
 }
 .inbox-session-link,
@@ -9343,7 +9344,7 @@ h3.ambient-field-label {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   color: var(--muted-foreground);
   text-decoration: none;
 }
@@ -9366,7 +9367,7 @@ h3.ambient-field-label {
   max-width: 100%;
   padding: 2px 0;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   cursor: pointer;
   list-style: none;
 }
@@ -9611,7 +9612,7 @@ h3.ambient-field-label {
   align-items: center;
   gap: 6px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .inbox-chat-working .working-wave {
   flex: 0 0 auto;
@@ -9751,7 +9752,7 @@ h3.ambient-field-label {
   border-radius: 8px;
   background: var(--accent);
   color: var(--accent-foreground);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   font-weight: 600;
   letter-spacing: -0.035em;
   line-height: 14px;
@@ -9788,10 +9789,10 @@ h3.ambient-field-label {
 }
 .loop-row-meta {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .loop-health {
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   padding: 2px 8px;
   border-radius: 999px;
   text-transform: capitalize;
@@ -9850,7 +9851,7 @@ h3.ambient-field-label {
   font-weight: 600;
 }
 .loop-autopilot-sublabel {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   color: var(--muted-foreground);
 }
 .loop-autopilot.on .loop-autopilot-sublabel {
@@ -9888,7 +9889,7 @@ h3.ambient-field-label {
   gap: 8px;
 }
 .loop-count {
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   background: var(--muted);
   border-radius: 999px;
   padding: 1px 7px;
@@ -9910,7 +9911,7 @@ h3.ambient-field-label {
   min-width: 0;
 }
 .loop-output-action {
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   color: var(--muted-foreground);
 }
 .loop-output-title {
@@ -9938,7 +9939,7 @@ h3.ambient-field-label {
   border-style: dashed;
 }
 .loop-output-state {
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   text-transform: capitalize;
 }
 .loop-output-shipped {
@@ -9948,7 +9949,7 @@ h3.ambient-field-label {
   color: var(--warning);
 }
 .loop-output-meta {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   color: var(--muted-foreground);
 }
 .loop-item {
@@ -9960,7 +9961,7 @@ h3.ambient-field-label {
   border-bottom: 1px solid var(--border);
 }
 .loop-item-status {
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   min-width: 84px;
   text-transform: capitalize;
   color: var(--muted-foreground);
@@ -9982,7 +9983,7 @@ h3.ambient-field-label {
   color: var(--muted-foreground);
 }
 .loop-item-meta {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   color: var(--muted-foreground);
 }
 .loop-item-group {
@@ -10049,7 +10050,7 @@ h3.ambient-field-label {
   margin-top: 6px;
 }
 .loop-success-condition {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   color: var(--muted-foreground);
 }
 
@@ -10063,7 +10064,7 @@ h3.ambient-field-label {
   margin: 0 auto 6px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   color: var(--muted-foreground);
   background: var(--card);
 }
@@ -10130,7 +10131,7 @@ h3.ambient-field-label {
   margin-top: 10px;
 }
 .inbox-resolved-head {
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   font-weight: 400;
   color: var(--muted-foreground);
   padding: 6px 10px 4px;
@@ -10225,7 +10226,7 @@ h3.ambient-field-label {
     height: 44px;
   }
   :where(html:not(.desktop-embed)) .sidebar .navrow {
-    font-size: 15px;
+    font-size: calc(15px * var(--font-boost));
   }
   :where(html:not(.desktop-embed)) .sidebar-footer .icon-btn.subtle {
     width: 44px;
@@ -10250,7 +10251,7 @@ h3.ambient-field-label {
   :where(html:not(.desktop-embed)) .session-topbar .session-heading {
     justify-content: center;
     text-align: center;
-    font-size: 15px;
+    font-size: calc(15px * var(--font-boost));
     font-weight: 550;
   }
   :where(html:not(.desktop-embed)) .chat-topbar .topbar-actions .icon-btn {
@@ -10279,7 +10280,7 @@ h3.ambient-field-label {
     padding-left: 48px;
   }
   :where(html:not(.desktop-embed)) .pane-title {
-    font-size: 20px;
+    font-size: calc(20px * var(--font-boost));
     line-height: 1.2;
   }
   :where(html:not(.desktop-embed)) .pane-head-actions .menu-button,
@@ -10291,7 +10292,7 @@ h3.ambient-field-label {
   :where(html:not(.desktop-embed)) .pane textarea,
   :where(html:not(.desktop-embed)) .list-search,
   :where(html:not(.desktop-embed)) .list-search input {
-    font-size: 16px;
+    font-size: calc(16px * var(--font-boost));
   }
   :where(html:not(.desktop-embed)) .list-search {
     height: 46px;
@@ -10314,12 +10315,12 @@ h3.ambient-field-label {
   }
   :where(html:not(.desktop-embed)) .assistant-body,
   :where(html:not(.desktop-embed)) .user-bubble {
-    font-size: 16px;
+    font-size: calc(16px * var(--font-boost));
     line-height: 1.55;
   }
   :where(html:not(.desktop-embed)) .assistant-body :is(markdown-block, qm-markdown) pre code,
   :where(html:not(.desktop-embed)) .user-bubble :is(markdown-block, qm-markdown) pre code {
-    font-size: 13.5px;
+    font-size: calc(13.5px * var(--font-boost));
   }
   :where(html:not(.desktop-embed)) .assistant-body :is(markdown-block, qm-markdown) pre,
   :where(html:not(.desktop-embed)) .user-bubble :is(markdown-block, qm-markdown) pre {
@@ -10331,7 +10332,7 @@ h3.ambient-field-label {
   }
 
   :where(html:not(.desktop-embed)) .composer-wrap {
-    --composer-font-size: 16px;
+    --composer-font-size: calc(16px * var(--font-boost));
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
@@ -10429,7 +10430,7 @@ h3.ambient-field-label {
   :where(html:not(.desktop-embed)) .session-menu-option {
     min-height: 48px;
     padding-inline: 12px;
-    font-size: 16px;
+    font-size: calc(16px * var(--font-boost));
     border-radius: 12px;
   }
   :where(html:not(.desktop-embed)) .menu-option svg:first-child {
@@ -10441,7 +10442,7 @@ h3.ambient-field-label {
   }
   :where(html:not(.desktop-embed)) .menu-title {
     padding: 10px 12px 6px;
-    font-size: 13px;
+    font-size: calc(13px * var(--font-boost));
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.04em;
@@ -10467,7 +10468,7 @@ h3.ambient-field-label {
   }
   :where(html:not(.desktop-embed)) .file-chip {
     min-height: 44px;
-    font-size: 15px;
+    font-size: calc(15px * var(--font-boost));
   }
   :where(html:not(.desktop-embed)) .file-chip-download {
     min-width: 44px;
@@ -10476,7 +10477,7 @@ h3.ambient-field-label {
   :where(html:not(.desktop-embed)) .field-select > select,
   :where(html:not(.desktop-embed)) .field-select.compact > select {
     min-height: 42px;
-    font-size: 15px;
+    font-size: calc(15px * var(--font-boost));
     border-radius: 10px;
   }
   :where(html:not(.desktop-embed)) .chip-x {
@@ -10500,7 +10501,7 @@ h3.ambient-field-label {
   }
   :where(html:not(.desktop-embed)) .slash-option {
     min-height: 44px;
-    font-size: 15px;
+    font-size: calc(15px * var(--font-boost));
   }
 
   :where(html:not(.desktop-embed)) .navrow,
@@ -10532,7 +10533,7 @@ h3.ambient-field-label {
   }
   :where(html:not(.desktop-embed)) .context-back {
     min-height: 44px;
-    font-size: 15px;
+    font-size: calc(15px * var(--font-boost));
     margin-bottom: 6px;
   }
   :where(html:not(.desktop-embed)) .context-resource-link {
@@ -10553,7 +10554,7 @@ h3.ambient-field-label {
   :where(html:not(.desktop-embed)) .resource-form input:not([type="checkbox"]):not([type="radio"]),
   :where(html:not(.desktop-embed)) .resource-form select,
   :where(html:not(.desktop-embed)) .resource-form textarea {
-    font-size: 16px;
+    font-size: calc(16px * var(--font-boost));
   }
   :where(html:not(.desktop-embed)) .resource-heading {
     flex-wrap: wrap;
@@ -10596,7 +10597,7 @@ h3.ambient-field-label {
 }
 .share-privacy-note,
 .share-access-label {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   color: var(--muted-foreground);
 }
 .share-access-label {
@@ -10612,7 +10613,7 @@ h3.ambient-field-label {
   min-width: 0;
   flex: 1;
   height: 36px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .share-link-row .btn {
   flex-shrink: 0;
@@ -10644,7 +10645,7 @@ h3.ambient-field-label {
 }
 .share-external-warning {
   margin: -4px 0 20px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   line-height: 1.6;
   color: var(--foreground);
 }
@@ -10671,7 +10672,7 @@ h3.ambient-field-label {
   align-items: center;
   gap: 5px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   white-space: nowrap;
 }
 .shared-conversation .session-title {
@@ -10689,7 +10690,7 @@ h3.ambient-field-label {
   gap: 6px;
   padding: 18px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 @media (max-width: 620px) {
   .shared-brand {
@@ -10711,7 +10712,7 @@ h3.ambient-field-label {
   gap: 8px;
   margin-top: 6px;
   color: var(--destructive);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .send-failure .btn {
   color: var(--foreground);
@@ -10824,7 +10825,7 @@ h3.ambient-field-label {
   background: var(--dev-accent);
   color: #fff;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: calc(10px * var(--font-boost));
   font-weight: 700;
   letter-spacing: 0.1em;
 }
@@ -10841,7 +10842,7 @@ h3.ambient-field-label {
   color: var(--foreground);
 }
 .signin label {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   font-weight: 600;
   color: var(--muted-foreground);
   margin-bottom: -6px;
@@ -10889,7 +10890,7 @@ h3.ambient-field-label {
   padding: 5px 7px;
   border-radius: 6px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   text-decoration: none;
 }
 .playground-actions a:hover,
@@ -11015,11 +11016,11 @@ h3.ambient-field-label {
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .connection-picker-caption {
   margin: 0 0 8px;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   color: var(--muted-foreground);
 }
 .connection-picker-grid {
@@ -11059,7 +11060,7 @@ h3.ambient-field-label {
 }
 .connection-picker-name {
   flex: 1;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   font-weight: 500;
   overflow-wrap: anywhere;
 }
@@ -11077,7 +11078,7 @@ h3.ambient-field-label {
 .connection-picker-empty {
   padding: 18px 4px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   text-align: center;
 }
 @media (max-width: 400px) {
@@ -11123,7 +11124,7 @@ body.app-edit-embed .main {
   box-shadow: none;
 }
 :is(body.app-edit-embed, .app-chat-panel) .custom-chat-shell {
-  --chat-font-size: 13px;
+  --chat-font-size: calc(13px * var(--font-boost));
 }
 :is(body.app-edit-embed, .app-chat-panel) :is(.assistant-body, .user-bubble) {
   line-height: 1.6;
@@ -11170,7 +11171,7 @@ body.app-edit-embed .main {
 .share-dialog .project-dialog-head p {
   margin: 4px 0 0;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .permission-search {
   margin-bottom: 24px;
@@ -11182,7 +11183,7 @@ body.app-edit-embed .main {
   margin-top: 20px;
 }
 .permission-section-label {
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   font-weight: 500;
   color: var(--muted-foreground);
   margin-bottom: 8px;
@@ -11219,11 +11220,11 @@ body.app-edit-embed .main {
 }
 .permission-person-label small {
   display: block;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   color: var(--muted-foreground);
 }
 .permission-owner {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   color: var(--muted-foreground);
   padding-right: 10px;
 }
@@ -11235,7 +11236,7 @@ body.app-edit-embed .main {
   flex: none;
 }
 .permission-control .menu-button {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   min-height: 30px;
   border: 0;
   background: transparent;
@@ -11259,7 +11260,7 @@ body.app-edit-embed .main {
   background: transparent;
 }
 .permission-control .menu-option {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .permission-invite {
   display: grid;
@@ -11276,7 +11277,7 @@ body.app-edit-embed .main {
   justify-content: space-between;
 }
 .permission-note {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   color: var(--muted-foreground);
   margin: 10px 0 0;
 }
@@ -11382,7 +11383,7 @@ body.app-edit-embed .main {
 }
 .subagent-mail-row .subagent-chip {
   padding: 2px 8px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   background: transparent;
 }
 .subagent-mail-row + .assistant-row {
@@ -11404,11 +11405,11 @@ body.app-edit-embed .main {
 .inbox-sent-recipients {
   margin-top: 2px;
   color: var(--muted-foreground);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-boost));
 }
 .inbox-sent-attachments {
   margin-top: 8px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-boost));
   color: var(--muted-foreground);
   overflow-wrap: anywhere;
 }
@@ -11538,7 +11539,7 @@ body.app-edit-embed .main {
   color: var(--muted-foreground);
 }
 .inbox-subject-label {
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
 }
 .inbox-subject ul {
   display: flex;
@@ -11557,7 +11558,7 @@ body.app-edit-embed .main {
 .inbox-subject-key {
   flex: none;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
 }
 .inbox-subject-text {
   flex: 1;
@@ -11569,7 +11570,7 @@ body.app-edit-embed .main {
 }
 .inbox-subject-at {
   flex: none;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
 }
 .inbox-subject-more {
   align-self: flex-start;
@@ -11578,7 +11579,7 @@ body.app-edit-embed .main {
   background: none;
   color: var(--muted-foreground);
   font: inherit;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   cursor: pointer;
 }
 .inbox-subject-more:hover {
@@ -11597,7 +11598,7 @@ body.app-edit-embed .main {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   color: var(--muted-foreground);
 }
 .inbox-artifact h2 {
@@ -11647,7 +11648,7 @@ body.app-edit-embed .main {
 .loop-ingestion-source-head > span,
 .loop-ingestion p {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   line-height: 1.5;
 }
 .loop-ingestion-source-head .btn {
@@ -11663,7 +11664,7 @@ body.app-edit-embed .main {
   flex-direction: column;
   gap: 6px;
   margin-top: 12px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .loop-ingestion input,
 .loop-ingestion select {
@@ -11798,7 +11799,7 @@ body.app-edit-embed .main {
   display: block;
   margin-top: 8px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   line-height: 1.5;
 }
 
@@ -11859,7 +11860,7 @@ body.app-edit-embed .main {
   color: var(--muted-foreground);
 }
 .inbox-source-notice {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   padding: 8px 0;
 }
 .inbox-earlier {
@@ -11868,7 +11869,7 @@ body.app-edit-embed .main {
   border: 0;
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .inbox-earlier:hover {
   color: var(--foreground);
@@ -11948,7 +11949,7 @@ body.app-edit-embed .main {
   gap: 12px;
 }
 .loop-triage-dialog-status {
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   color: var(--muted-foreground);
 }
 .loop-triage-list {
@@ -11975,7 +11976,7 @@ body.app-edit-embed .main {
   width: 128px;
 }
 .loop-triage-was {
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   color: var(--muted-foreground);
 }
 .loop-triage-none {
@@ -12014,7 +12015,7 @@ body.app-edit-embed .main {
   align-items: center;
   gap: 2px;
   padding: 2px 4px 2px 10px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--background);
@@ -12187,7 +12188,7 @@ body.app-edit-embed .main {
   border-radius: 6px;
   background: none;
   cursor: pointer;
-  font-size: 22px;
+  font-size: calc(22px * var(--font-boost));
   line-height: 1;
   font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
 }
@@ -13351,7 +13352,7 @@ button:disabled .qm-switch {
 }
 .get-started-emoji {
   flex: 0 0 17px;
-  font-size: 15px;
+  font-size: calc(15px * var(--font-boost));
   line-height: 17px;
   text-align: center;
 }

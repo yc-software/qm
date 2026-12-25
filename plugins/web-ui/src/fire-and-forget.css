@@ -33,7 +33,7 @@
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--muted);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   color: var(--muted-foreground);
 }
 @keyframes quick-fire-in {

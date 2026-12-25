@@ -17,7 +17,7 @@
   max-width: min(320px, calc(100vw - 14px));
   padding: 4px 8px;
   border-radius: 6px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-boost));
   line-height: 1.35;
   color: var(--foreground);
   background: var(--popover);

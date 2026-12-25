@@ -22,7 +22,7 @@
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-boost));
   line-height: 1.2;
   cursor: pointer;
 }
@@ -89,7 +89,7 @@
 @media (max-width: 860px) {
   :where(html:not(.desktop-embed)) .chat-menu-tile {
     padding-block: 12px 10px;
-    font-size: 12px;
+    font-size: calc(12px * var(--font-boost));
   }
   :where(html:not(.desktop-embed)) .session-menu-colors {
     padding: 10px 12px 4px;

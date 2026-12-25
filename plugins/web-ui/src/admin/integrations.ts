@@ -525,14 +525,14 @@ function emojiChips(s: SlackSetting) {
     (name: string) =>
       html`<span
         data-chip=${name}
-        style="display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid var(--border, #d4d4d4);border-radius:999px;font-size:13px"
+        style="display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid var(--border, #d4d4d4);border-radius:999px;font-size:calc(13px * var(--font-boost))"
         ><span
           >${emoji.catalog[name] ? html`<img src=${emoji.catalog[name]} alt=${name} class="ack-emoji-img" style="margin-right:4px" />` : (emoji.standard.find((e) => e[0] === name)?.[1] || "") + " "}${":" + name + ":"}</span
         ><button
           class="btn"
           type="button"
           aria-label=${"Remove " + name}
-          style="border:0;background:none;cursor:pointer;padding:0;font-size:14px;line-height:1"
+          style="border:0;background:none;cursor:pointer;padding:0;font-size:calc(14px * var(--font-boost));line-height:1"
           @click=${() => s.change({ names: s.draft.names.filter((v: string) => v !== name) })}
         >
           ×

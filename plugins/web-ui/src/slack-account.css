@@ -25,12 +25,12 @@ qm-onboarding-slack {
 }
 .welcome-slack strong {
   display: block;
-  font-size: 14px;
+  font-size: calc(14px * var(--font-boost));
   font-weight: 600;
 }
 .welcome-slack small {
   display: block;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   color: var(--muted-foreground);
   margin-top: 4px;
 }
@@ -47,7 +47,7 @@ qm-onboarding-slack {
   align-items: center;
   gap: 6px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   margin: 0 0 16px;
 }
 .slack-connected svg {
@@ -170,7 +170,7 @@ qm-onboarding-slack {
   transform: rotate(-35deg);
 }
 .slack-account-error {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   margin: 0 0 12px;
 }
 

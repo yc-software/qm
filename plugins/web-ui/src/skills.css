@@ -152,7 +152,7 @@
   gap: 4px;
   max-width: 220px;
   overflow: hidden;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   line-height: 1.2;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -209,7 +209,7 @@
   padding: 32px 0 8px;
 }
 .skills-empty-mark {
-  font-size: 56px;
+  font-size: calc(56px * var(--font-boost));
   line-height: 1;
   animation: skill-swing 0.7s var(--skill-spring) both;
 }
@@ -370,7 +370,7 @@
   display: block;
   box-sizing: border-box;
   width: 100%;
-  --chat-font-size: 16px;
+  --chat-font-size: calc(16px * var(--font-boost));
 }
 .skill-sheet :is(h1, h2, h3, h4) {
   font-weight: 650;
@@ -421,7 +421,7 @@
 .skill-fact h3 {
   margin: 0 0 7px;
   color: var(--muted-foreground);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-boost));
   font-weight: 600;
   line-height: 1.2;
   letter-spacing: 0.06em;
@@ -452,7 +452,7 @@
   padding: 2px 7px;
   color: var(--foreground);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   overflow-wrap: anywhere;
 }
 .skill-files {
@@ -462,7 +462,7 @@
   display: grid;
   gap: 5px;
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-boost));
 }
 .skill-files li {
   display: flex;

@@ -31,7 +31,7 @@ qm-slack-reply {
   max-width: 100%;
   padding: 0 8px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   line-height: 16px;
   white-space: nowrap;
 }

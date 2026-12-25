@@ -66,7 +66,7 @@
   position: sticky;
   top: 0;
   background: var(--card);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   font-weight: 400;
   color: var(--muted-foreground);
   padding: 6px 2px 4px;
@@ -545,7 +545,7 @@
   border-radius: 6px;
   background: var(--secondary);
   color: var(--muted-foreground);
-  font-size: 10px;
+  font-size: calc(10px * var(--font-boost));
   font-weight: 600;
 }
 #app-view .file-thumb img {
@@ -813,7 +813,7 @@
 #app-view .tool-label {
   color: var(--muted-foreground);
   flex: 0 1 auto;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   font-weight: 600;
   letter-spacing: 0.02em;
   font-variant-numeric: tabular-nums;
@@ -851,7 +851,7 @@
   outline-offset: 2px;
 }
 #app-view .entry .who .when {
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   font-variant-numeric: tabular-nums;
 }
 #app-view .entry-label {
@@ -877,7 +877,7 @@
   border: 1px solid var(--border);
   background: var(--card);
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   padding: 2px 7px;
   border-radius: 5px;
   line-height: 1.5;
@@ -1003,7 +1003,7 @@
   border-radius: 999px;
   background: var(--card);
   color: var(--foreground);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
 }
 #app-view .identity-chip small {
   overflow: hidden;
@@ -1099,13 +1099,13 @@
 }
 #app-view .sc-picker-group {
   padding: 6px 9px 2px;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   font-weight: 700;
   color: var(--muted-foreground);
 }
 #app-view .sc-picker-more {
   padding: 4px 9px 6px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-boost));
   font-style: italic;
   color: var(--muted-foreground);
 }
@@ -1115,7 +1115,7 @@
 #app-view .governance-eyebrow {
   margin: 0 0 3px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
 }
 #app-view .environment-notice {
   justify-content: space-between;
@@ -1132,7 +1132,7 @@
   align-items: start;
 }
 #app-view #view-governance .setting-row > .body label:not(.setting-toggle) {
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   font-weight: 500;
 }
 #app-view #view-governance .setting-row > .foot {
@@ -1168,7 +1168,7 @@
   display: block;
   margin-top: 1px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   line-height: 1.35;
 }
 #app-view .policy-result {
@@ -1202,7 +1202,7 @@
   align-items: center;
   justify-content: center;
   background: var(--warning);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   font-weight: 800;
 }
 #app-view .governance-capability span {
@@ -2472,7 +2472,7 @@
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   color: var(--muted-foreground);
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -2523,7 +2523,7 @@
   grid-column: 2;
   display: flex;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   gap: 3px;
 }
 #app-view .spend-chart-dates span {

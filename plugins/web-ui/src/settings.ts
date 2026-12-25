@@ -44,6 +44,41 @@ const THEME_OPTIONS: Array<{ value: ThemeChoice; label: string; glyph: IconNode 
   { value: "system", label: "System", glyph: Monitor },
 ];
 
+export type FontSizeChoice = "compact" | "default" | "large" | "xlarge";
+export const FONT_SIZE_KEY = "font-size";
+const FONT_SIZE_SCALES: Record<FontSizeChoice, number> = { compact: 1, default: 1.15, large: 1.3, xlarge: 1.45 };
+const FONT_SIZE_OPTIONS: Array<{ value: FontSizeChoice; label: string }> = [
+  { value: "compact", label: "Compact" },
+  { value: "default", label: "Default" },
+  { value: "large", label: "Large" },
+  { value: "xlarge", label: "Extra large" },
+];
+
+function storedFontSize(): FontSizeChoice {
+  try {
+    const stored = localStorage.getItem(FONT_SIZE_KEY);
+    if (stored && stored in FONT_SIZE_SCALES) return stored as FontSizeChoice;
+  } catch {
+    void 0;
+  }
+  return "default";
+}
+
+export function applyFontSize(): void {
+  document.documentElement.style.setProperty("--font-boost", String(FONT_SIZE_SCALES[storedFontSize()]));
+}
+
+function setFontSize(choice: FontSizeChoice): void {
+  try {
+    if (choice === "default") localStorage.removeItem(FONT_SIZE_KEY);
+    else localStorage.setItem(FONT_SIZE_KEY, choice);
+  } catch {
+    void 0;
+  }
+  applyFontSize();
+  drawSettings();
+}
+
 let settingsHost: HTMLElement | null = null;
 let themeImportError: string | null = null;
 
@@ -109,6 +144,7 @@ export function watchSystemTheme(): void {
   answerEmbedder("qm:theme-request", publishTheme);
   window.addEventListener("storage", (event) => {
     if (event.key === null || event.key === THEME_KEY || event.key === CUSTOM_THEME_KEY) applyTheme();
+    if (event.key === null || event.key === FONT_SIZE_KEY) applyFontSize();
   });
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
     if (storedTheme() === "system") applyTheme();
@@ -122,6 +158,18 @@ function themeSwatches(palette: Palette): TemplateResult {
     <span class="theme-swatches" aria-hidden="true">
       ${swatches.map((color) => html`<span class="theme-swatch" style="background:${color}"></span>`)}
     </span>
+  `;
+}
+
+function fontSizeRow(): TemplateResult {
+  return html`
+    <div class="settings-row">
+      <div class="settings-row-copy">
+        <div class="settings-row-title">Font size</div>
+        <div class="settings-row-note">Scales text across the app in this browser.</div>
+      </div>
+      ${settingsChoice("Font size", FONT_SIZE_OPTIONS, storedFontSize(), setFontSize)}
+    </div>
   `;
 }
 
@@ -507,7 +555,7 @@ function generalPane(): TemplateResult {
     <div class="settings-general">
       ${titledSection("Plan", html`<qm-model-connect></qm-model-connect>`)}
       ${titledSection("Desktop", html`${notificationsSettingsRow()} ${desktopRow()}`)}
-      ${titledSection("Appearance", themeRow())}
+      ${titledSection("Appearance", html`${themeRow()}${fontSizeRow()}`)}
       ${titledSection("Chat", html`${openBehaviorRow()} ${pinPromptRow()} ${sendWhileWorkingRow()}`)}
       ${can("voice") ? titledSection("Voice", voiceRow()) : nothing}
       ${titledSection("Sidebar", html`${sidebarSurfaceRow()} ${sidebarGroupingRow()}`)}

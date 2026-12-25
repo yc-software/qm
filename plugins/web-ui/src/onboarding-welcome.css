@@ -28,13 +28,13 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
   margin-top: 12px;
 }
 .welcome-content h1 {
-  font-size: 26px;
+  font-size: calc(26px * var(--font-boost));
   letter-spacing: -0.7px;
   font-weight: 550;
   margin: 0 0 14px;
 }
 .welcome-content > p {
-  font-size: 15px;
+  font-size: calc(15px * var(--font-boost));
   line-height: 1.7;
   margin: 0 0 18px;
 }
@@ -43,7 +43,7 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
   border: 1px solid var(--border);
   border-radius: 14px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .welcome-load p {
   margin: 0 0 10px;
@@ -70,7 +70,7 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
 }
 
 .welcome-connection-status {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   line-height: 1.5;
   padding-top: 10px;
   color: var(--muted-foreground);
@@ -81,7 +81,7 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
   border: 1px solid var(--border);
   border-radius: 12px;
   margin-bottom: 12px;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-boost));
 }
 .connection-connected {
   margin: 0 0 12px;
@@ -113,7 +113,7 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-boost));
 }
 .connection-connected-name strong {
   font-weight: 550;
@@ -121,7 +121,7 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
 .connection-connected-name small {
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -131,7 +131,7 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
   align-items: center;
   gap: 5px;
   color: var(--success);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   font-weight: 500;
 }
 .connection-connected .stale .connection-connected-state,
@@ -144,7 +144,7 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
   gap: 2px;
 }
 .connection-connected .kc-text-action {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
 }
 .connection-picker-app.connected {
   border-color: color-mix(in srgb, var(--success) 45%, var(--border));
@@ -168,7 +168,7 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
   border-radius: 10px;
 }
 .connection-card .kc-text-action {
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   font-weight: inherit;
 }
 .connection-card.compact .kc-text-action {
@@ -256,7 +256,7 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
 }
 .welcome-greeting .connection-result p {
   margin: 5px 0 0;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-boost));
   line-height: 1.6;
 }
 .connection-result button {

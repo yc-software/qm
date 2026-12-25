@@ -106,7 +106,7 @@
   background: var(--files-lip);
   box-shadow: 0 -3px 7px -2px rgb(0 0 0 / 0.12);
   color: var(--muted-foreground);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-boost));
   font-variant-numeric: tabular-nums;
 }
 .file-tile-lip::before {
@@ -129,7 +129,7 @@
   border-radius: 5px;
   background: color-mix(in srgb, var(--look) 17%, transparent);
   color: color-mix(in srgb, var(--look) 70%, var(--foreground));
-  font-size: 9.5px;
+  font-size: calc(9.5px * var(--font-boost));
   font-weight: 700;
   letter-spacing: 0.04em;
 }
@@ -145,7 +145,7 @@
   border-radius: 6px;
   background: rgb(0 0 0 / 0.62);
   color: #fff;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-boost));
   font-variant-numeric: tabular-nums;
   line-height: 16px;
 }
@@ -268,7 +268,7 @@ a.file-tile:hover .file-sheet {
   transform: scale(var(--peek));
   transform-origin: 0 0;
   color: color-mix(in srgb, var(--foreground) 72%, var(--files-paper));
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-boost));
   line-height: 1.5;
   mask-image: linear-gradient(to right, #000 80%, transparent 97%);
 }
@@ -277,12 +277,12 @@ a.file-tile:hover .file-sheet {
 }
 .file-sheet-page.brief {
   padding-right: 22px;
-  font-size: 19px;
+  font-size: calc(19px * var(--font-boost));
   line-height: 1.35;
   mask-image: none;
 }
 .file-sheet-page.brief .file-peek-code {
-  font-size: 19px;
+  font-size: calc(19px * var(--font-boost));
   line-height: 1.35;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -291,14 +291,14 @@ a.file-tile:hover .file-sheet {
   white-space: normal;
 }
 .file-sheet-page.brief .file-peek-title {
-  font-size: 22px;
+  font-size: calc(22px * var(--font-boost));
 }
 .file-peek-title {
   display: -webkit-box;
   overflow: hidden;
   margin: 0 22px 9px 0;
   color: var(--foreground);
-  font-size: 17px;
+  font-size: calc(17px * var(--font-boost));
   font-weight: 650;
   line-height: 1.22;
   letter-spacing: -0.01em;
@@ -315,7 +315,7 @@ a.file-tile:hover .file-sheet {
 .file-peek-code {
   overflow: hidden;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-boost));
   line-height: 1.55;
   white-space: pre;
 }
@@ -325,7 +325,7 @@ a.file-tile:hover .file-sheet {
   margin-right: 22px;
   border-top: 1px solid var(--files-hair);
   border-left: 1px solid var(--files-hair);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-boost));
   font-variant-numeric: tabular-nums;
 }
 .file-peek-table > span {
@@ -350,7 +350,7 @@ a.file-tile:hover .file-sheet {
   display: -webkit-box;
   overflow: hidden;
   color: var(--foreground);
-  font-size: 21px;
+  font-size: calc(21px * var(--font-boost));
   font-weight: 650;
   line-height: 1.18;
   letter-spacing: -0.015em;
