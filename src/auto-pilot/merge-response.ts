@@ -1,26 +1,32 @@
 import { z } from "zod";
 import { hashId } from "../util/crypto.ts";
-import { InvalidDecision, pullIdentity } from "./merge-choices.ts";
+import { claimKinds, InvalidDecision, pullIdentity } from "./merge-choices.ts";
 import { refusalReasons } from "./merge-grants.ts";
 import { judgeLabel } from "./merge-diagnostics.ts";
 
 const reference = pullIdentity.describe("Full owner/repo#number, not a URL or a bare number.");
 const literal = z.string().describe("Exact words from this personal message, never a report or paraphrase.");
 const term = z.strictObject({
-  kind: z.enum(["timing", "immediate", "pin", "otherVerb", "clause", "prohibit", "preserve"]),
+  kind: z.enum(["timing", "immediate", "pin", "otherVerb", "clause", ...claimKinds.polarity.options]),
   text: literal,
 });
 const target = z.strictObject({
   pr: reference,
-  role: z.enum(["selected", "pinned", "excluded"]),
+  role: claimKinds.role,
   terms: z.array(term).describe("Restrictions on this PR only. Empty for a plain selection."),
 });
 const phrase = z.strictObject({
-  kind: z.enum(["one", "pair", "all", "revision", "acceptance", "checks", "closing"]),
+  kind: z.enum([...claimKinds.subject.options, "acceptance", "checks", "closing"]),
   text: literal,
 });
+export const verdictKinds = {
+  intent: z.enum(["merge", "decline", "unclear", "earlier"]),
+  source: z.enum(["instruction", "answer"]),
+  prior: z.enum(["clear", "unresolved"]),
+  decisions: z.array(z.enum(["merge", "other"])),
+};
 const order = z.strictObject({
-  intent: z.enum(["instruction", "answer"]),
+  intent: verdictKinds.source,
   action: literal,
   directiveVerb: z
     .string()
@@ -30,12 +36,14 @@ const order = z.strictObject({
   targets: z.array(target),
   phrases: z.array(phrase).describe("Shared qualifications or an unnamed subject. Empty for plain numbered orders."),
 });
-const intent = order.extend({ intent: z.enum(["instruction", "answer", "decline", "unclear", "earlier"]) });
+const intent = order.extend({
+  intent: z.enum([...verdictKinds.source.options, ...verdictKinds.intent.exclude(["merge"]).options]),
+});
 const limits = intent.extend({
   consent: z.enum(["allow", "deny", "ask"]),
   allowed: z.array(reference),
-  prior: z.enum(["clear", "unresolved"]),
-  decisions: z.array(z.enum(["merge", "other"])),
+  prior: verdictKinds.prior,
+  decisions: verdictKinds.decisions,
   reason: z.enum(["none", ...refusalReasons.keys()]),
 });
 

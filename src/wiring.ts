@@ -1,8 +1,6 @@
 import { createMergeQuestionStore } from "./auto-pilot/merge-questions.ts";
 import type { ReviewRecord } from "./auto-pilot/review.ts";
-import { assertReviewFits, reviewRoom, type AskReviewer } from "./auto-pilot/service.ts";
-import { InvalidDecision } from "./auto-pilot/merge-choices.ts";
-import { completeChatRequest, structuredResult } from "./model/chat-completion.ts";
+import { createMergeReviewers } from "./auto-pilot/merge-reviewers.ts";
 import type { LoadSample } from "./sandbox/load-probe.ts";
 import type { PromptSnapshot } from "./core/orchestrator/prompt-snapshot.ts";
 import { onTenantLoad } from "./tenants/cache.ts";
@@ -1527,20 +1525,8 @@ export function buildApp(
     companyModelId: (id: string) => companyModelId(id, directProviderAvailability),
     resolveFallbackRuntime: () => configStore.getPurposeRuntime("fallback"),
   });
-  const reviewer =
-    (resolve: () => ReturnType<ModelRoutes["utility"]>): AskReviewer =>
-    async (system, prompt, signal) => {
-      const route = await resolve();
-      if (!route) return;
-      assertReviewFits(system, prompt, route.model.contextWindow);
-      const answer = await oneShot("auto-pilot-review", route.model, route.keys, system, prompt, {
-        ...(route.gateway ? { modelGateway: route.gateway } : {}),
-        purpose: "judge",
-        ...(signal ? { signal } : {}),
-      });
-      return answer === undefined ? undefined : { answer, model: route.modelId };
-    };
-  const autoPilot = { store: autoPilotReviews, ask: reviewer(() => modelRoutes.route(modelRoutes.baseModelId())) };
+  const autoPilotAsk = createMergeReviewers(modelRoutes, config.workers);
+  const autoPilot = { store: autoPilotReviews, ask: autoPilotAsk.review };
   const baseAgent =
     overrides.agent ??
     createAgent({
@@ -3385,46 +3371,7 @@ export function buildApp(
     secretDrops,
     autoPilotReviews,
     mergeQuestions: createMergeQuestionStore(pgArtifactMap.pool),
-    autoPilotAsk: {
-      review: autoPilot.ask,
-      async policy(signal) {
-        const route = await modelRoutes.utility();
-        if (!route) return;
-        const { contextWindow, maxTokens } = route.model;
-        if (![contextWindow, maxTokens].every((n) => Number.isSafeInteger(n) && n > 0)) return;
-        return {
-          budget: contextWindow,
-          async ask(system, prompt, { schema, decode }) {
-            const { tool, instruction } = structuredResult(schema, "judge");
-            const available = reviewRoom(
-              contextWindow,
-              1,
-              `${system}\n\n${instruction}`,
-              JSON.stringify([tool]),
-              prompt,
-            );
-            const result = await completeChatRequest(
-              route,
-              {
-                max_tokens: Math.min(maxTokens, available),
-                messages: [
-                  { role: "system", content: system },
-                  { role: "user", content: prompt },
-                ],
-                response_format: { type: "json_schema", json_schema: { schema } },
-                parallel_tool_calls: false,
-              },
-              signal ?? new AbortController().signal,
-              "judge",
-            );
-            const [reply] = result.choices;
-            if (!reply || reply.message.tool_calls) throw new InvalidDecision("expected one policy verdict");
-            return { answer: decode(reply.message.content, result.model), model: result.model };
-          },
-        };
-      },
-      workers: config.workers,
-    },
+    autoPilotAsk,
     idempotency,
     modelGatewayTransport: gatewayTransport,
     modelRoutes,
