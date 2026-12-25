@@ -120,13 +120,13 @@ test("Render SDK adapter maps sandbox and snapshot records and forwards the crea
     },
   });
   assert.equal(disposable.expiresAtMs, Date.parse(sandbox.createdAt) + 86400_000);
-  await client.create({ image: "sbb-0000000000000000000a", lifetimeSec: 3600 });
+  await client.create({ image: "sbb-0000000000000000000a", plan: "4c-8g", lifetimeSec: 3600 });
   assert.deepEqual(requests[4], {
     method: "POST",
     path: "/v1/sandboxes",
     body: {
       ownerId: "tea-test",
-      plan: "2c-4g",
+      plan: "4c-8g",
       timeoutSeconds: 3600,
       idleTimeoutSeconds: 0,
       networkPolicy: { type: "allow-all" },

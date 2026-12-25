@@ -1,7 +1,31 @@
+import type { SandboxPlan } from "@renderinc/sdk";
 import { isIP } from "node:net";
 
 export const RENDER_SANDBOX_TTL_SEC = 86400;
 export const RENDER_IDLE_STOP_MS = 3600_000;
+
+const RENDER_SANDBOX_PLANS = [
+  { plan: "1c-2g", cpus: 1, memoryGb: 2 },
+  { plan: "2c-4g", cpus: 2, memoryGb: 4 },
+  { plan: "4c-8g", cpus: 4, memoryGb: 8 },
+  { plan: "8c-16g", cpus: 8, memoryGb: 16 },
+] as const satisfies ReadonlyArray<{ plan: SandboxPlan; cpus: number; memoryGb: number }>;
+
+export const DEFAULT_RENDER_SANDBOX_PLAN = RENDER_SANDBOX_PLANS[1];
+
+export function renderSandboxPlan(memoryGb?: number): SandboxPlan {
+  if (memoryGb === undefined) return DEFAULT_RENDER_SANDBOX_PLAN.plan;
+  if (!Number.isFinite(memoryGb) || memoryGb <= 0)
+    throw new Error(`Render sandbox memory must be a positive number of GiB, got ${memoryGb}`);
+  const match = RENDER_SANDBOX_PLANS.find((tier) => tier.memoryGb >= memoryGb);
+  if (!match) {
+    const largest = RENDER_SANDBOX_PLANS[RENDER_SANDBOX_PLANS.length - 1]!;
+    throw new Error(
+      `Render sandboxes offer up to ${largest.memoryGb} GiB (${RENDER_SANDBOX_PLANS.map((tier) => tier.plan).join(", ")}); requested ${memoryGb} GiB`,
+    );
+  }
+  return match.plan;
+}
 
 export const RENDER_BASE_TOOLS: ReadonlyArray<readonly [label: string, command: string]> = [
   ["git", "git"],
