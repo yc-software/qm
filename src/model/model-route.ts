@@ -43,9 +43,10 @@ export function modelBilling(viaGateway: boolean, personal: boolean): ModelBilli
 
 export function accountSource(owner: "Company" | "Personal", provider: string, subscription: boolean): string {
   if (provider === CODEX_SUBSCRIPTION_PROVIDER) return `${owner} ChatGPT subscription`;
+  const custom = customProviderName(provider);
+  if (custom) return custom;
   if (subscription) return `${owner} ${provider === "anthropic" ? "Claude" : "ChatGPT"} subscription`;
-  const name = isModelProvider(provider) ? MODEL_PROVIDER_NAMES[provider] : customProviderName(provider);
-  return `${owner} ${name ?? provider} key`;
+  return `${owner} ${isModelProvider(provider) ? MODEL_PROVIDER_NAMES[provider] : provider} key`;
 }
 
 export function gatewaySource(gateway: Pick<ModelGatewayTransportConfig, "name"> | undefined): string {
