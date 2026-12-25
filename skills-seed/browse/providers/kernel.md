@@ -29,12 +29,8 @@ the status and body on stderr. Define it once per shell:
 ```bash
 kapi() {
   if [ -n "${KERNEL_API_KEY:-}" ]; then
-    if [ -n "${3:-}" ]; then
-      curl -fsS -X "$1" "https://api.onkernel.com$2" -H "Authorization: Bearer $KERNEL_API_KEY" \
-        -H 'content-type: application/json' -d "$3"
-    else
-      curl -fsS -X "$1" "https://api.onkernel.com$2" -H "Authorization: Bearer $KERNEL_API_KEY"
-    fi
+    curl -fsS -X "$1" "https://api.onkernel.com$2" -H "Authorization: Bearer $KERNEL_API_KEY" \
+      ${3:+-H 'content-type: application/json' -d "$3"}
   else
     python3 - "$1" "$2" "${3:-}" <<'PY'
 import json, os, subprocess, sys
