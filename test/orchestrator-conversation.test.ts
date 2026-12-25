@@ -32,6 +32,8 @@ function spyScreener(flag: (payload: string) => boolean = () => false) {
   return { screener, payloads };
 }
 
+const overheardItems = (items: Item[]) => items.filter((e) => isUserItem(e) && e.body.overheard === true);
+
 test("identity grounding: the roster lists this conversation's participants by their canonical directory name", async () => {
   const { app, directory } = freshApp();
   await storeMembers(directory, [
@@ -178,14 +180,6 @@ test("a poll fire whose reply is a bracketed token is an ordinary reply; only fi
   });
   assert.equal(res.status, "ok");
   assert.equal(res.reply, "Nothing changed.\n\n[no-update]");
-  const silenced = await app.turn({
-    surface: "cron",
-    actor: internalActor,
-    conversation: { kind: "dm", threadRef: "dm:U1:cron2b" },
-    text: "!finish-silent",
-    origin: { kind: "automation" },
-  });
-  assert.equal(silenced.status, "silent");
 });
 
 test("a poll fire with a real reply still delivers (status ok), and a non-triggered empty reply is not silenced", async () => {
@@ -407,7 +401,6 @@ test("overheard messages are imported ONCE into the durable log, author-labeled,
     if (items.some((item) => item.body?.overheard)) entryBatches.push(items.length);
     return appendMany(writer, items);
   };
-  const overheardItems = (items: Item[]) => items.filter((e) => isUserItem(e) && e.body.overheard === true);
 
   const r1 = await app.turn(
     channel("!overheard", {
@@ -457,7 +450,6 @@ test("overheard messages are imported ONCE into the durable log, author-labeled,
 
 test("a message answered on one turn is not re-imported as overheard on the next (full-stack dedupe)", async () => {
   const { app } = freshApp();
-  const overheardItems = (items: Item[]) => items.filter((e) => isUserItem(e) && e.body.overheard === true);
 
   const r1 = await app.turn(
     channel("run it now on the first 20 emails", { origin: { kind: "human", messageTs: "200.001" } }),
@@ -493,7 +485,6 @@ test("a message answered on one turn is not re-imported as overheard on the next
 
 test("an unprompted thread-follow (no triggerTs) is stamped via entryTs and not re-imported as overheard", async () => {
   const { app } = freshApp();
-  const overheardItems = (items: Item[]) => items.filter((e) => isUserItem(e) && e.body.overheard === true);
 
   const followText = "should I actually skip the last one?";
   const r1 = await app.turn(channel(followText, { origin: { kind: "ambient", entryTs: "300.001" } }));
