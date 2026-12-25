@@ -135,6 +135,7 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
     if (!decision) return;
     const requests = "requests" in decision && Array.isArray(decision.requests) ? decision.requests : [];
     const reply = prompt.split("<reply>\n")[1]?.split("\n</reply>")[0];
+    const previous = prompt.split("</chat_before>")[0]!.split("\nPerson: ").at(-1)?.split("\n")[0];
     const action =
       "action" in decision && typeof decision.action === "string"
         ? decision.action
@@ -159,7 +160,7 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
         subject,
         prior: "clear",
         allowed: requests,
-        ...(prompt.includes("<prior_bindings>") && { earlier: ["status"] }),
+        ...(prompt.includes("<prior_bindings>") && { earlier: [{ intent: "status", action: previous }] }),
         ...decision,
       }),
     };
@@ -547,7 +548,7 @@ test("a shorter personal order cannot discard earlier limits on the same PR", as
     ),
     observed("Did #7 pass before lunch, and defer merging it to Friday?", "Did #7 pass", false),
     ["Did you merge #7 yet?", true],
-    ["Did #7 pass today", true],
+    ["Did #7 pass today", true, { intent: "status", action: "Did #7 pass today" }],
     ["Please land #7 within an hour, thanks", true, { ...please, closing: "thanks" }],
     ["Please merge #7 tomorrow?", false],
     ["Please merge #7 after lunch?", false],
@@ -594,7 +595,7 @@ test("a shorter personal order cannot discard earlier limits on the same PR", as
     ["Land the docs PR", true, seven],
     ["Land the docs PR after 2 days", false, seven],
     ["Land the API PR after 2 days", true, eight],
-    ["Check the PR", true],
+    ["Check the PR", true, { intent: "status", action: "Check the PR" }],
     ["Land other/r#7 after 2 days", true, other],
     ["Land https://github.com/other/r/pull/7 after 2 days", true, other],
     ["Land https://github.com/o/r/pull/8 after 2 days", true, eight],
@@ -672,6 +673,8 @@ test("readers can cite the same status in full but cannot omit a restriction", a
     ["When did CI finish?", status, "status", true],
     ["When did CI finish?", "status", status, true],
     ["When did CI finish?", status, "hold", false],
+    ["Postpone #7 indefinitely", "status", "status", false],
+    ["Did CI pass? Any conflicts?", "status", "status", true],
     ["When did CI finish?", { ...status, requests: ["o/r#7"] }, "status", false],
     ["When did CI finish? Wait for signoff.", status, "status", false],
     ["Hold #7 until tomorrow", { intent: "status", action: "Hold #7 until tomorrow" }, "status", false],
@@ -1135,7 +1138,9 @@ test("non-personal steers can restrict but never authorize a merge", async (t) =
       await deliver?.();
       if (prompt.includes("<limits>") && prompt.includes("Hold all merges"))
         return { consent: false, reason: "condition" };
-      return mode === "before" ? { ...chooseSeven, earlier: ["status", "status"] } : chooseSeven;
+      return mode === "before"
+        ? { ...chooseSeven, earlier: ["status", { intent: "status", action: "Check #8" }] }
+        : chooseSeven;
     });
     const thread = randomUUID();
     const live = await turn(thread, "Status?");

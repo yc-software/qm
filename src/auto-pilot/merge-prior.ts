@@ -5,11 +5,14 @@ import {
   annotations,
   claims,
   InvalidDecision,
-  pullIdentity,
+  identities,
+  requestedPulls,
+  comparableEvidence,
+  statusQuestions,
   type indexChoices,
   type Restrictions,
 } from "./merge-choices.ts";
-import { reportLabel, type ReadPresentation } from "./merge-references.ts";
+import { numericChoice, reportLabel, type ReadPresentation } from "./merge-references.ts";
 
 export const earlierClaim = z.union([
   z.enum(["status", "hold"]),
@@ -19,7 +22,7 @@ export const earlierClaim = z.union([
     observation: z.string().nonempty().optional(),
     timing: z.string().nonempty().optional(),
   }),
-  claims.extend({ intent: z.literal("merge"), requests: pullIdentity.array().nonempty() }).strict(),
+  claims.extend({ intent: z.literal("merge"), requests: identities }).strict(),
 ]);
 
 export type Earlier = {
@@ -36,7 +39,11 @@ export function earlierReadings(entries: unknown, originals: readonly { text: st
     const entry = earlierClaim.safeParse(entries[i]);
     if (!entry.success) throw new InvalidDecision(`invalid earlier instruction ${i + 1}`);
     const { data } = entry;
-    if (typeof data === "string") return data;
+    if (data === "hold") return data;
+    if (data === "status") {
+      if (!statusQuestions(text)) throw new InvalidDecision(`missing observation evidence for instruction ${i + 1}`);
+      return data;
+    }
     if (data.intent === "status") {
       const full = reportLabel(data.action);
       if (!full || !text.includes(data.action) || reportLabel(text) !== full)
@@ -53,17 +60,9 @@ export function earlierReadings(entries: unknown, originals: readonly { text: st
         throw new InvalidDecision(`incomplete observation for instruction ${i + 1}`);
       return { observed: observation, timing };
     }
-    const targets = new Set(data.requests.map((id) => id.toLowerCase()));
-    if (targets.size !== data.requests.length)
-      throw new InvalidDecision(`duplicate earlier target for instruction ${i + 1}`);
-    const evidence = annotations(data, targets, text);
-    if (
-      targets.size === 1 &&
-      !evidence.group &&
-      Object.keys(evidence.roles).length === 1 &&
-      Object.values(evidence.roles)[0] === "selected"
-    )
-      evidence.roles = {};
+    const targets = requestedPulls(data.requests);
+    if (!targets) throw new InvalidDecision(`invalid earlier selection for instruction ${i + 1}`);
+    const evidence = comparableEvidence(annotations(data, targets, text), numericChoice(text).mentions.length);
     return { requests: [...targets].sort(), evidence };
   });
 }

@@ -20,6 +20,13 @@ import {
 
 export class InvalidDecision extends Error {}
 export const pullIdentity = z.string().refine((id) => isPullKey(`github.com/${id}`));
+export const identities = pullIdentity.array().nonempty();
+export function requestedPulls(requests: unknown) {
+  const validated = identities.safeParse(requests);
+  if (!validated.success) return;
+  const targets = new Set(validated.data.map((ref) => ref.toLowerCase()));
+  if (targets.size === validated.data.length) return targets;
+}
 const citation = z.string().nonempty();
 const citations = z.record(pullIdentity, citation).optional();
 const exclusionProof = z.strictObject({ clause: citation, effect: citation });
@@ -140,6 +147,11 @@ export function annotations(input: Record<string, unknown>, selected: ReadonlySe
 }
 
 type Claims = ReturnType<typeof annotations>;
+export function comparableEvidence({ roles, ...facts }: Claims, mentions: number) {
+  const optionalRole =
+    !facts.group && mentions <= 1 && Object.keys(roles).length === 1 && Object.values(roles)[0] === "selected";
+  return { ...facts, roles: optionalRole ? {} : roles };
+}
 export function unboundReportNumber(text: string, ref?: string) {
   if (![...text].some(digits)) return false;
   if (!ref) return true;
@@ -327,12 +339,15 @@ export function directiveReference(reply: string, parsed = numericChoice(reply))
 
 const inquiry = new Set(["what", "which", "where", "how", "who", "why", "when"]);
 const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
+export function statusQuestions(text: string) {
+  const parts = Array.from(sentences.segment(text));
+  return parts.length > 0 && parts.every(({ segment }) => segment.trimEnd().endsWith("?"));
+}
 type Observation = { observed: string; timing: string };
 function statusObservation(parsed: ReturnType<typeof numericChoice>, evidence?: Observation) {
   const { text, pins, mentions, amounts, parts, dates } = parsed;
   if (pins.size || amounts.length || mentions.some((m) => m.compound) || dates.some((d) => d.text !== "today"))
     return false;
-  if (Array.from(sentences.segment(text)).length !== 1) return false;
   const time = evidence?.timing.toLowerCase();
   if (time && evidence) {
     const event = evidence.observed.toLowerCase(),
@@ -346,9 +361,10 @@ function statusObservation(parsed: ReturnType<typeof numericChoice>, evidence?: 
     )
       return false;
   }
+  const boundaries = new Set(Array.from(sentences.segment(text), (s) => s.index));
   return !parts.some(({ segment, index }) => {
     if (time && index === text.indexOf(time)) return false;
-    if (!index && mentions.length && ["land", "merge", "ship"].includes(segment)) return true;
+    if (boundaries.has(index) && mentions.length && ["land", "merge", "ship"].includes(segment)) return true;
     return reservation(segment) || (condition.has(segment) && !["today", "when", "review"].includes(segment));
   });
 }
@@ -385,14 +401,7 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
     identifier: explicit && (single?.alias ?? explicit),
     statusCompatible: (evidence?: Observation) => statusObservation(parsed, evidence),
     displayRequired: !mentions.length && parts.some((p) => p.segment === "the" || p.segment === "report"),
-    comparable({ roles, ...facts }: Claims) {
-      const optionalRole =
-        !facts.group &&
-        mentions.length <= 1 &&
-        Object.keys(roles).length === 1 &&
-        Object.values(roles)[0] === "selected";
-      return { ...facts, roles: optionalRole ? {} : roles };
-    },
+    comparable: (facts: Claims) => comparableEvidence(facts, mentions.length),
     resolve(requested: ReadonlySet<string>, facts: Claims, presentation?: Presentation | ReadPresentation) {
       if (text.length !== reply.length) return "ambiguous-offset";
       const {
