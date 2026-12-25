@@ -29,6 +29,20 @@ test("repeated child returns preserve the original chat reply beyond 32 delegati
   await assert.rejects(delegationBatch(testTenant, r, [run.id], Date.now() - 1), /deadline/);
   const stop = new AbortController();
   const batch = await delegationBatch(testTenant, r, [run.id], Date.now() + 60000, stop.signal);
+  const returns = batch.chain.filter((entry) => entry.id !== root.id);
+  assert.equal(returns.length, 33);
+  let checks = 0;
+  for (const { request } of returns) {
+    const { readOnly } = request;
+    Object.defineProperty(request, "readOnly", {
+      get() {
+        checks++;
+        return readOnly;
+      },
+    });
+  }
+  for (const entry of returns) assert.equal((await batch.evidence(entry))?.id, root.id);
+  assert.ok(checks <= 2 * returns.length, `${checks} read-only checks for ${returns.length} handbacks`);
   assert.equal((await batch.evidence(run, root.id))?.id, root.id);
   stop.abort();
   assert.equal(await batch.evidence(run, root.id), undefined);

@@ -5,7 +5,7 @@ import { withAbort } from "../util/async.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { delegatedAuthorization, isSubagentThreadRef } from "../sessions/session-syscalls.ts";
+import { delegatedAuthorization, type DelegationMemo, isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 
 export async function liveBrokerRun(
   runs: Pick<RunStore, "get">,
@@ -24,6 +24,7 @@ export async function liveBrokerRun(
 }
 
 type BrokerChatDeps = {
+  delegationMemo?: DelegationMemo;
   deadline?: number;
   signal?: AbortSignal;
   runs: Pick<RunStore, "get">;
@@ -37,7 +38,7 @@ export async function delegatedChatRun(deps: BrokerChatDeps, live: Run, replyId?
 
 async function delegationReply(deps: BrokerChatDeps, live: Run, replyId?: string) {
   if (live.request.approval) return null;
-  const delegation = await delegatedAuthorization(live.request, deps, deps.deadline, deps.signal);
+  const delegation = await delegatedAuthorization(live.request, deps, deps.deadline, deps.signal, deps.delegationMemo);
   if (delegation && !delegation.readOnly && !delegation.chatReplyRunId && !replyId) return null;
   if (
     !delegation?.chatReplyRunId ||
@@ -101,7 +102,8 @@ export async function delegationBatch(
       ),
     signal,
   );
-  const prior = {
+  const prior: BrokerChatDeps = {
+    delegationMemo: new WeakMap(),
     deadline,
     signal,
     runs: { get: lookup(chain, (run) => run.id) },
