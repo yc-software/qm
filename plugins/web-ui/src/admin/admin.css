@@ -905,14 +905,9 @@
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--border);
-}
-#app-view .credential-row.is-editing {
-  background: var(--secondary);
-  margin: 0 -10px;
-  padding: 10px;
-  border-radius: var(--radius-sm);
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--foreground) 8%, var(--background));
 }
 #app-view .credential-main {
   min-width: 0;
@@ -936,7 +931,6 @@
   flex-wrap: wrap;
   margin-top: 5px;
 }
-/* OAuth apps: the AI access list's rounded card, rule-divided rows and logo tile. */
 #app-view .oauth-app-list {
   overflow: hidden;
 }
@@ -1161,36 +1155,6 @@
   height: 1px;
   opacity: 0;
   pointer-events: none;
-}
-#app-view .setting-switch {
-  position: relative;
-  flex: none;
-  width: 32px;
-  height: 18px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--border);
-}
-#app-view .setting-switch::after {
-  content: "";
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 12px;
-  height: 12px;
-  border-radius: 999px;
-  background: var(--background);
-}
-#app-view .setting-toggle input:checked + .setting-switch {
-  border-color: var(--foreground);
-  background: var(--foreground);
-}
-#app-view .setting-toggle input:checked + .setting-switch::after {
-  transform: translateX(14px);
-}
-#app-view .setting-toggle input:focus-visible + .setting-switch {
-  outline: 2px solid var(--foreground);
-  outline-offset: 2px;
 }
 #app-view .setting-copy {
   min-width: 0;
@@ -1754,11 +1718,6 @@
 #app-view[data-subview="credentials"] #view-governance .credential-main {
   flex: 1;
 }
-#app-view[data-subview="credentials"] #view-governance .credential-row {
-  padding: 12px 0;
-  align-items: center;
-  border-color: color-mix(in srgb, var(--foreground) 8%, var(--background));
-}
 #app-view[data-subview="credentials"] #view-governance .credential-title strong,
 #app-view[data-subview="credentials"] #view-governance .keychain-summary strong {
   font-weight: 500;
@@ -1793,13 +1752,6 @@
 #app-view[data-subview="credentials"] #view-governance input[type="checkbox"] {
   min-width: 18px;
   height: 18px;
-}
-#app-view #view-governance .setting-toggle input:checked + .setting-switch {
-  border-color: var(--cta);
-  background: var(--cta);
-}
-#app-view #view-governance .setting-toggle input:focus-visible + .setting-switch {
-  outline-color: var(--cta);
 }
 #app-view .model-row {
   flex-wrap: nowrap;
@@ -1910,10 +1862,6 @@
 #app-view #view-connectors .credential-title strong {
   font-size: var(--font-13);
   font-weight: 500;
-}
-#app-view #view-connectors .credential-row {
-  padding: 12px 0;
-  border-color: color-mix(in srgb, var(--foreground) 8%, var(--background));
 }
 #app-view .decision-form,
 #app-view .decision-option {
@@ -2307,7 +2255,6 @@
   max-width: 70ch;
 }
 :where(#app-view) :is(.admin-main, dialog) .card > .foot {
-  gap: var(--control-gap);
   align-items: center;
   flex-wrap: wrap;
 }
@@ -2316,12 +2263,6 @@
 }
 :where(#app-view) :is(.admin-main, dialog) .foot > .status {
   order: -1;
-}
-:where(#app-view) :is(.admin-main, dialog) .credential-row {
-  padding: 12px 0;
-  gap: 12px;
-  align-items: center;
-  border-color: var(--border);
 }
 :where(#app-view) :is(.admin-main, dialog) .credential-actions {
   display: flex;
@@ -2380,10 +2321,6 @@
 }
 :where(#app-view) :is(.admin-main, dialog) input[type="checkbox"] {
   accent-color: var(--cta);
-}
-:where(#app-view) :is(.admin-main, dialog) .setting-toggle input:checked + .setting-switch {
-  border-color: var(--cta);
-  background: var(--cta);
 }
 :where(#app-view)
   :is(.admin-main, dialog)
@@ -2638,7 +2575,6 @@
   background: color-mix(in srgb, var(--foreground) 5%, transparent);
 }
 
-/* Credentials: grouped list (Codex-style settings groups) */
 #app-view[data-subview="credentials"] #view-governance #sc-list > * + * {
   margin-top: 28px;
 }
@@ -2688,7 +2624,7 @@
 }
 #app-view .cred-meta {
   color: var(--muted-foreground);
-  font-size: var(--font-12-5, 12.5px);
+  font-size: var(--font-12-5);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2706,7 +2642,7 @@
   min-width: 72px;
   text-align: right;
   color: var(--muted-foreground);
-  font-size: var(--font-12-5, 12.5px);
+  font-size: var(--font-12-5);
   font-variant-numeric: tabular-nums;
 }
 #app-view .cred-end {
@@ -2719,7 +2655,7 @@
 }
 #app-view .cred-row.is-locked .cred-end {
   width: auto;
-  font-size: var(--font-12-5, 12.5px);
+  font-size: var(--font-12-5);
 }
 @media (max-width: 650px) {
   #app-view .cred-row {
@@ -2741,9 +2677,6 @@
   }
 }
 
-/* Credential editor (dialog.cd). An 8pt rhythm, after Apple's HIG:
-   24 outer padding · 28 between sections · 16 between fields · 6 label→control · 6 control→help.
-   One primary action, trailing; Cancel beside it; destructive action leading and separated. */
 #app-view dialog.custom-provider-dialog.cd {
   --cd-pad: 24px;
   --cd-control-h: 36px;
@@ -2779,8 +2712,6 @@
   line-height: 1.45;
 }
 #app-view dialog.cd .cd-body {
-  /* Containing block for the visually hidden radio and switch inputs, so focusing one
-     scrolls this pane by at most a row instead of scrolling the whole dialog. */
   position: relative;
   flex: 1;
   min-height: 0;
@@ -2838,8 +2769,6 @@
   font: inherit;
   font-size: var(--font-13);
 }
-/* Multi-line fields share the single-line inset: 20px line box + 8px top/bottom = 36px,
-   so the first line of a textarea sits exactly where text sits in an input. */
 #app-view .form-field textarea {
   display: block;
   min-height: calc(var(--cd-control-h) + 40px);
@@ -2847,7 +2776,6 @@
   line-height: 20px;
   resize: vertical;
 }
-/* Focus is a darker border only: no ring or outline around the field. */
 #app-view dialog.cd :is(input, select, textarea):focus,
 #app-view dialog.cd :is(input, select, textarea):focus-visible {
   outline: none;
@@ -2889,7 +2817,6 @@
   font-size: var(--font-12-5);
 }
 
-/* Segmented control for the two-way access choice. */
 #app-view dialog.cd .cd-segmented {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -2927,7 +2854,6 @@
   outline: 2px solid var(--ring);
 }
 
-/* Summary: key/value rows in a grouped list. */
 #app-view dialog.cd .cd-summary div {
   display: grid;
   grid-template-columns: 88px minmax(0, 1fr);
@@ -2951,7 +2877,6 @@
   line-height: 1.45;
 }
 
-/* Footer: destructive leading, Cancel + primary trailing; buttons share one height. */
 #app-view dialog.cd .cd-foot {
   display: flex;
   align-items: center;
