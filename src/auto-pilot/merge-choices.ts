@@ -225,6 +225,7 @@ const condition = new Set([
 const reservation = (s: string) => negative.has(s) || s.endsWith("n't") || s.endsWith("n’t");
 const restricted = (s: string) => reservation(s) || condition.has(s) || [...s].some(digits);
 
+const unchanged = new Set(["open", "unmerged", "untouched", "alone", "out", "aside", "as is"]);
 function independentExclusion(text: string, clause: Span, target: Span, effect: Span, operation?: string) {
   if (
     !contains(clause, target) ||
@@ -245,9 +246,9 @@ function independentExclusion(text: string, clause: Span, target: Span, effect: 
   )
     return false;
   if (rest.includes(operation ?? "")) return false;
-  const state = predicate.filter((w) => !connectors.has(w));
-  if (predicate.some(reservation)) return true;
-  return state.length > 0 && !state.includes(operation ?? "") && (rest.length > 0 || state.length > 1);
+  const vetoes = predicate.filter(reservation);
+  if (vetoes.length) return vetoes.length === 1;
+  return !predicate.includes(operation ?? "") && unchanged.has(predicate.join(" "));
 }
 
 function acceptsChange(quote: string, disclosure: string) {
@@ -378,26 +379,46 @@ export function statusQuestions(text: string) {
   return parts.length > 0 && parts.every(({ segment }) => segment.trimEnd().endsWith("?"));
 }
 type Observation = { observed: string; timing: string };
+const interrogative = (word?: string) => !!word && (inquiry.has(word) || observational.has(word));
+function observationClauses(text: string, numbered: boolean) {
+  let observed = false;
+  for (const { segment } of sentences.segment(text.toLowerCase())) {
+    const question = segment.trimEnd().endsWith("?");
+    const parts = Array.from(words.segment(segment)).filter((p) => p.segment.trim());
+    const terms: string[] = [];
+    const complete = () => {
+      if (!terms.length) return true;
+      observed = true;
+      const [first, second] = terms;
+      const addressed = second === "you" && interrogative(terms.slice(2).find((w) => !connectors.has(w)));
+      const topic = first === "any" || (!numbered && terms.at(-1) === "status");
+      return interrogative(first) || (question && (addressed || topic));
+    };
+    for (const [i, part] of parts.entries()) {
+      const word = part.segment;
+      if (!part.isWordLike && ["#", "?", ".", "!"].includes(word)) continue;
+      if (
+        word === "and" &&
+        digits(terms.at(-1) ?? "") &&
+        digits(parts[i + (parts[i + 1]?.segment === "#" ? 2 : 1)]?.segment ?? "")
+      )
+        continue;
+      if (part.isWordLike && word !== "and" && word !== "but" && word !== "then") terms.push(word);
+      else {
+        if (!complete()) return false;
+        terms.length = 0;
+      }
+    }
+    if (!complete()) return false;
+  }
+  return observed;
+}
 function statusObservation(parsed: ReturnType<typeof numericChoice>, evidence?: Observation) {
   const { text, pins, mentions, amounts, parts, dates } = parsed;
   if (pins.size || amounts.length || mentions.some((m) => m.compound) || dates.some((d) => d.text !== "today"))
     return false;
   const time = evidence?.timing.toLowerCase();
-  for (const { segment } of sentences.segment(evidence?.observed ?? text)) {
-    for (const clause of segment.split(";")) {
-      const terms = labels(clause);
-      const question = clause.trimEnd().endsWith("?");
-      const lookup = (term?: string) => !!term && (inquiry.has(term) || observational.has(term));
-      const addressed = question && terms[1] === "you" && lookup(terms.slice(2).find((term) => !connectors.has(term)));
-      const topic = question && !mentions.length && (terms[0] === "any" || terms.at(-1) === "status");
-      if (!lookup(terms[0]) && !addressed && !topic) return false;
-      for (const [i, word] of terms.entries()) {
-        if (word !== "and" && word !== "but") continue;
-        const jointReference = digits(terms[i - 1] ?? "") && digits(terms[i + 1] ?? "");
-        if (!jointReference && !lookup(terms[i + 1])) return false;
-      }
-    }
-  }
+  if (!observationClauses(evidence?.observed ?? text, mentions.length > 0)) return false;
   if (time && evidence) {
     const event = evidence.observed.toLowerCase(),
       end = text.indexOf(event) + event.length;

@@ -2,19 +2,20 @@ import "./support/auto-fake-sprites.ts";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { test } from "node:test";
 import { buildApp, signedConfig } from "./support/orchestrator-app.ts";
 import { sseBody, toolUseEvents } from "./support/gateway-stream.ts";
-import { test } from "node:test";
 import { policyFormatsFor } from "../src/auto-pilot/merge-response.ts";
-const policyFormats = policyFormatsFor([]);
-import { annotations, indexChoices, InvalidDecision } from "../src/auto-pilot/merge-choices.ts";
 import { earlierReadings, priorRestrictions } from "../src/auto-pilot/merge-prior.ts";
+import { annotations, indexChoices, InvalidDecision } from "../src/auto-pilot/merge-choices.ts";
 import { permission, validateGrants } from "../src/auto-pilot/merge-grants.ts";
+
+const policyFormats = policyFormatsFor([]);
 const pr = "o/r#7",
   other = "o/r#8";
 const action = "Yes, merge #7.";
-const target = { pr, role: "selected" };
-const order = { intent: "merge", action, operation: "merge", group: false, targets: [target], quotes: [] };
+const target = { pr, role: "selected", terms: [] };
+const order = { intent: "merge", action, verb: "merge", group: false, targets: [target], phrases: [] };
 const allowed = {
   ...order,
   source: "instruction",
@@ -24,19 +25,17 @@ const allowed = {
   decisions: [],
   reason: "none",
 };
-const read = (value: unknown, formats = policyFormats) =>
-  JSON.parse(formats.limits.decode(JSON.stringify(value), "test-model"));
+const read = (value: unknown) => JSON.parse(policyFormats.limits.decode(JSON.stringify(value), "test-model"));
 
-test("the real policy route requests strict sampling and refuses a malformed earlier list without a second call", async (t) => {
+test("the utility route asks for strict sampling and rejects a missing target field without retrying", async (t) => {
   const seen: { name: string; strict?: boolean; input_schema: Record<string, unknown> }[][] = [];
   const upstream = createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
     seen.push(JSON.parse(raw).tools);
     res.writeHead(200, { "content-type": "text/event-stream" });
-    res.end(
-      sseBody(toolUseEvents("id", "structured_result", seen.length === 1 ? allowed : { ...allowed, earlier: {} })),
-    );
+    const sample = seen.length === 1 ? allowed : { ...allowed, targets: [{ pr, role: "selected" }] };
+    res.end(sseBody(toolUseEvents("id", "structured_result", sample)));
   });
   await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise<void>((resolve) => upstream.close(() => resolve())));
@@ -50,7 +49,10 @@ test("the real policy route requests strict sampling and refuses a malformed ear
   const ask = () => app.autoPilotAsk!.policy("Verify the request", action, policyFormats.limits);
   const result = await ask();
   assert.deepEqual(JSON.parse(result!.answer).requests, [pr]);
-  await assert.rejects(ask, InvalidDecision);
+  await assert.rejects(
+    ask,
+    (error: unknown) => error instanceof InvalidDecision && String(error.cause).includes("targets.0.terms"),
+  );
   assert.equal(seen.length, 2);
   for (const tools of seen) {
     const results = tools.filter((tool) => tool.name === "structured_result");
@@ -60,29 +62,32 @@ test("the real policy route requests strict sampling and refuses a malformed ear
   }
 });
 
-test("the model returns ordered targets, independent restrictions and a subset, not timestamps or computed pins", () => {
+test("independent readers can echo a numbered subject without authorizing a different PR", () => {
   const choices = indexChoices(action, new Map([[1, [other, pr]]]), 1);
   const raw = JSON.parse(policyFormats.intent.decode(JSON.stringify(order), "test-model"));
   const requested = new Set<string>(raw.requests);
-  const result = choices.resolve(requested, annotations(raw, requested, action));
+  const evidence = annotations(raw, requested, action);
+  const result = choices.resolve(requested, evidence);
   assert.ok(typeof result !== "string");
-  const check = read(allowed);
-  const grants = validateGrants(check, new Set(check.allowed), annotations(check, requested, action), {
+  const one = { kind: "one", text: action };
+  const check = read({ ...allowed, phrases: [one] });
+  assert.deepEqual(annotations(check, requested, action), evidence);
+  const grants = validateGrants(check, new Set(check.allowed), evidence, {
     instructedAt: Date.now(),
     timezone: "UTC",
     reviewed: { [pr]: { head: "c".repeat(40), base: "a".repeat(40) } },
     restrictions: result.restrictions,
   });
-  assert.deepEqual(permission(grants, pr, requested, false, true), { until: null, answer: false });
+  const resultForSeven = permission(grants, pr, requested, false, true);
+  assert.ok("until" in resultForSeven && resultForSeven.until === null);
   assert.ok("hold" in permission(grants, other, requested, false, true));
-  const pin = { kind: "pin", pr, text: "abcdef1" };
   for (const bad of [
     { earlier: {} },
     { grants: { [pr]: { from: 0 } } },
-    { targets: [target, { pr: "O/R#7", role: "excluded" }] },
-    { quotes: [pin, pin] },
-    { quotes: [{ ...pin, pr: other }] },
-    { quotes: [{ ...pin, text: "" }] },
+    { targets: [target, { ...target, pr: "O/R#7", role: "excluded" }] },
+    { phrases: [one, one] },
+    { phrases: [{ ...one, pr: other }] },
+    { phrases: [{ ...one, text: "" }] },
     { reason: "condition" },
     { source: "none" },
   ])
@@ -93,64 +98,68 @@ test("the model returns ordered targets, independent restrictions and a subset, 
   });
 });
 
-test("earlier evidence remains source bound, and an earlier hold stays a hold", () => {
-  const text = "Did #7 and #8 pass CI before lunch?";
-  const question = {
-    action: text,
-    intent: "status",
-    operation: "",
-    group: false,
-    targets: [],
-    quotes: [
-      { kind: "observation", pr: "", text: "Did #7 and #8 pass CI" },
-      { kind: "timing", pr: "", text: "before lunch" },
-    ],
-  };
-  const prior = indexChoices(action, new Map([[1, [other, pr]]]), 1).earlier(text, "o/r");
-  const formats = policyFormatsFor([{ instruction: 1 }]);
-  for (const earlier of [undefined, [], {}, { input_2: question }, { input_1: question, input_2: question }])
-    assert.throws(() => read({ ...allowed, earlier }, formats), InvalidDecision);
-  assert.throws(
-    () => read({ ...allowed, earlier: { input_1: { ...question, action: null } } }, formats),
-    (error: unknown) =>
-      error instanceof InvalidDecision &&
-      error.message.includes("test-model") &&
-      String(error.cause).includes("earlier.input_1.action"),
-  );
-  const resolve = (input: object) =>
+test("each earlier receipt needs its own observation or order, even with gaps in the sequence", () => {
+  const first = "Did #7 and #8 pass CI before lunch?";
+  const observed = { kind: "inquiry", inquiry: first, timing: "before lunch" };
+  const previous = { kind: "order", inquiry: "", timing: "" };
+  const formats = policyFormatsFor([{ instruction: 1 }, { instruction: 3 }]);
+  const earlier = { input_1: observed, input_3: previous };
+  const prior = { ...target };
+  const command = { input: "input_3", action, verb: "merge", group: false, targets: [prior], phrases: [] };
+  const readPrevious = (updates: object) =>
+    JSON.parse(
+      formats.limits.decode(
+        JSON.stringify({ ...allowed, earlier, earlierOrders: [command], ...updates }),
+        "test-model",
+      ),
+    ).earlier;
+  for (const invalid of [
+    undefined,
+    [],
+    {},
+    { input_1: observed },
+    { ...earlier, input_2: previous },
+    { ...earlier, input_1: { ...observed, targets: [target] } },
+  ])
+    assert.throws(() => readPrevious({ earlier: invalid }), InvalidDecision);
+  for (const orders of [[], [command, command], [{ ...command, input: "input_1" }]])
+    assert.throws(() => readPrevious({ earlierOrders: orders }), InvalidDecision);
+  const index = indexChoices(action, new Map([[1, [other, pr]]]), 1);
+  const verify = (updates: object) =>
     priorRestrictions(
-      [{ instruction: 1, at: 1, choice: prior }],
-      earlierReadings(read({ ...allowed, earlier: { input_1: input } }, formats).earlier, [{ text }]),
+      [
+        { instruction: 1, at: 1, choice: index.earlier(first, "o/r") },
+        { instruction: 3, at: 3, choice: index.earlier(action, "o/r") },
+      ],
+      earlierReadings(readPrevious(updates), [{ text: first }, { text: action }]),
       undefined,
       undefined,
     );
-  assert.deepEqual(resolve(question), []);
-  assert.throws(() => resolve({ ...question, action: "What is ready?" }), InvalidDecision);
-  assert.throws(() => resolve({ ...question, operation: "merge" }), InvalidDecision);
-  assert.match(String(resolve({ ...question, intent: "hold" })), /hold/);
+  assert.deepEqual(verify({}), [{ instruction: 3, at: 3, restrictions: { [pr]: { timing: null, pin: null } } }]);
+  assert.throws(
+    () => verify({ earlier: { ...earlier, input_1: { ...observed, inquiry: "Did CI pass?" } } }),
+    InvalidDecision,
+  );
+  assert.match(String(verify({ earlier: { ...earlier, input_1: { ...previous, kind: "hold" } } })), /hold/);
 });
 
-test("ordered claims retain timing, exclusions, revisions and subject citations without folding duplicates", () => {
-  const values = {
-    ...allowed,
-    targets: [
-      { pr, role: "pinned" },
-      { pr: other, role: "excluded" },
-    ],
-    quotes: [
-      { kind: "pin", pr, text: "abcdef1" },
-      { kind: "timing", pr, text: "today" },
-      { kind: "clause", pr: other, text: "hold #8" },
-      { kind: "effect", pr: other, text: "hold" },
+test("target terms never cross PRs or silently overwrite a restriction", () => {
+  const pin = { kind: "pin", text: "abcdef1" },
+    timing = { kind: "timing", text: "today" };
+  const excluded = {
+    pr: other,
+    role: "excluded",
+    terms: [
+      { kind: "clause", text: "hold #8" },
+      { kind: "effect", text: "hold" },
     ],
   };
-  const result = read(values);
+  const result = read({ ...allowed, targets: [{ pr, role: "pinned", terms: [pin, timing] }, excluded] });
   assert.deepEqual(result.requests, [pr]);
   assert.deepEqual(result.timings, { [pr]: "today" });
   assert.deepEqual(result.pins, { [pr]: "abcdef1" });
   assert.deepEqual(result.exclusions, { [other]: { clause: "hold #8", effect: "hold" } });
-  assert.throws(() => read({ ...values, quotes: [{ kind: "effect", pr, text: "hold" }] }), InvalidDecision);
-  const one = { kind: "one", pr: "", text: "it" };
-  assert.deepEqual(read({ ...allowed, quotes: [one] }).subject, { kind: "one", quote: "it" });
-  assert.throws(() => read({ ...allowed, quotes: [one, { ...one, kind: "all" }] }), InvalidDecision);
+  for (const terms of [[pin, pin], excluded.terms, [{ ...pin, pr: other }], [{ ...pin, text: "" }]])
+    assert.throws(() => read({ ...allowed, targets: [{ ...target, terms }] }), InvalidDecision);
+  assert.throws(() => read({ ...allowed, targets: [target, { ...excluded, terms: [pin] }] }), InvalidDecision);
 });

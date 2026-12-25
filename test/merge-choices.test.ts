@@ -356,6 +356,8 @@ test("an exclusion must identify one whole distinct clause without absorbing an 
     "and merge #8",
     "ship #8",
     "and land #8",
+    "kindly ship #8",
+    "#8 gets shipped",
   ]) {
     assert.equal(typeof select(`Merge #7 ${clause}`, clause), "string", clause);
   }
@@ -367,6 +369,8 @@ test("an exclusion must identify one whole distinct clause without absorbing an 
     "keeping #8 open until review",
   ])
     assert.equal(typeof select(`Merge #7, ${clause}`, clause), "string", clause);
+  for (const effect of ["kindly ship", "ship"])
+    assert.equal(typeof select("Merge #7, kindly ship #8", "kindly ship #8", effect), "string");
   assertUnrestricted(select("Merge #7 but keep #8 open", "but keep #8 open"), seven, "but keep #8 open");
   assert.equal(typeof select("Merge #7 but keep #8 open", "#7 but keep #8 open"), "string");
   for (const [effect, allowed] of [
