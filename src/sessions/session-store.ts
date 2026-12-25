@@ -66,12 +66,22 @@ export interface SessionPin extends NewSessionPin {
 
 export const isWebThread = (threadRef: string): boolean => threadRef.startsWith("web:");
 
+export type ReportSummary = { digest: string; bytes: number; links: string[] };
+
 export interface GetItemsOptions {
+  evidenceTenant?: Tenant;
+  historyPage?: {
+    index?: Map<number, ReportSummary>;
+    maxBytes: number;
+    maxRowBytes: number;
+    compact: boolean;
+    onPage: (bytes: number, overflow: boolean) => void;
+  };
+  signal?: AbortSignal | undefined;
   sinceClear?: boolean;
   seqs?: readonly number[];
   targetSeqs?: readonly number[];
-  messagesOnly?: boolean | "user" | "chat";
-  resultsFor?: readonly string[];
+  messagesOnly?: boolean | "user" | "followUps" | "chat" | "instructions";
   transcript?: boolean;
   turnId?: string;
   sinceSeq?: number;
@@ -287,7 +297,7 @@ export function userMessagePreview(text: string, maxLen = 160): string {
 export const ENTRY_STRING_BUDGET = 2_000;
 export const ENTRY_CHAR_BUDGET = 16_000;
 
-export type TranscriptItem = Item & { truncated?: true; replacesSeq?: number };
+export type TranscriptItem = Item & { truncated?: true; replacesSeq?: number; postReceipt?: Item };
 
 const MESSAGE_MODEL_CONTEXT: ReadonlySet<string> = new Set([
   "environment",
@@ -482,9 +492,9 @@ export interface SessionStore {
   ensureWebHomes(
     homes: readonly { threadRef: string; scopeId: ScopeId; principalId: string }[],
   ): Promise<Map<string, string>>;
-  getByThread(threadRef: string): Promise<Session | null>;
+  getByThread(threadRef: string, tenant?: Tenant): Promise<Session | null>;
   get(sessionId: string): Promise<Session | null>;
-  getMany(refs: { ids: readonly string[]; threadRefs: readonly string[] }): Promise<Session[]>;
+  getMany(refs: { ids: readonly string[]; threadRefs: readonly string[] }, tenant?: Tenant): Promise<Session[]>;
   userItemSeqs(
     ranges: readonly { sessionId: string; sinceSeq: number; throughSeq?: number }[],
   ): Promise<Array<{ sessionId: string; seq: number }>>;
@@ -513,7 +523,13 @@ export interface SessionStore {
   appendMany(writer: SessionWriter, items: readonly NewItem[]): Promise<Item[]>;
   appendEdit(writer: SessionWriter, edit: NewItem<"Retraction">, replaces: number): Promise<Item | null>;
   appendCopies(writer: SessionWriter, items: readonly Item[]): Promise<Item[]>;
-  getItems(sessionId: string, opts?: GetItemsOptions): Promise<Item[]>;
+  indexReports(
+    tenant: Tenant,
+    sessionId: string,
+    reports: (ReportSummary & { seq: number })[],
+    signal?: AbortSignal,
+  ): Promise<void>;
+  getItems(sessionId: string, opts?: GetItemsOptions): Promise<TranscriptItem[]>;
   turnRoomSources(tenant: Tenant, sessionId: string, turnId: string): Promise<ScopeId[]>;
   appendDelivery(writer: SessionWriter, item: NewItem): Promise<boolean>;
   countItemsBefore(sessionId: string, beforeSeq: number, principalId?: string): Promise<number>;
@@ -521,7 +537,7 @@ export interface SessionStore {
   latestRosterItem(sessionId: string): Promise<Item | undefined>;
   screeningState(tenant: Tenant, sessionId: string, includeSpeakers: boolean): Promise<SessionScreeningState>;
   getItem(sessionId: string, seq: number): Promise<Item | undefined>;
-  latestItemSeq(sessionId: string): Promise<number>;
+  latestItemSeq(sessionId: string, tenant?: Tenant): Promise<number>;
   appendClear(
     tenant: Tenant,
     writer: SessionWriter,

@@ -11,7 +11,7 @@ import { errorCategory, swallow } from "../util/errors.ts";
 import { ProviderTurnError } from "../core/turn-error.ts";
 import { isCommit } from "../util/git.ts";
 import { WatchConflict } from "../cron/cron-store.ts";
-import { followUps } from "./merge-chat.ts";
+import { historyWindow, followUps, hasChatAttachments } from "./merge-chat.ts";
 import { CI_WINDOW, pullWatchKey, withinWatchWindow } from "./pull-watch.ts";
 import type { ApprovalPolicy } from "./approval-policy.ts";
 import { brokerChatRun, liveBrokerRun } from "./broker-chat-run.ts";
@@ -69,21 +69,19 @@ async function watchScope(
   if (run.turnUserSeq == null) throw new WatchError("Original turn unavailable");
   if (run.request.attachments?.length) throw new WatchError("Cannot verify original attachments");
   if (!deps.autoPilotAsk) throw new WatchError("Watch reviewer unavailable");
+  const window = historyWindow(deadline, disconnect);
+  const { signal } = window;
   const [reply] = await deps.sessions.getItems(sessionId, {
+    evidenceTenant: tenant,
+    signal,
     turnId: run.id,
     seqs: [run.turnUserSeq],
     messagesOnly: "user",
   });
   if (!reply) throw new WatchError("Original watch request unavailable");
-  const files = reply.body.attachments;
-  if (files != null && (!Array.isArray(files) || files.length))
-    throw new WatchError("Cannot verify original attachments");
-  const remaining = deadline - Date.now();
-  if (remaining <= 0) throw new WatchError("Watch deadline elapsed");
-  const timeout = AbortSignal.timeout(remaining);
-  const signal = disconnect ? AbortSignal.any([disconnect, timeout]) : timeout;
+  if (hasChatAttachments(reply)) throw new WatchError("Cannot verify original attachments");
   const { repo, policy: rules, holds, guidance } = policy;
-  const snapshot = () => followUps(tenant, deps, { sessionId, reply }, live, run, signal);
+  const snapshot = () => followUps(tenant, deps, { sessionId, reply }, live, run, window);
   const prior = await snapshot();
   if ("why" in prior) {
     if (prior.stopped) return stopped(prior.why);
@@ -91,8 +89,8 @@ async function watchScope(
   }
   signal.throwIfAborted();
   const messages = prior.evidence.map(({ text, confirmed }) => ({ text, confirmed }));
-  const result = await deps
-    .autoPilotAsk(WATCH_SCOPE, JSON.stringify({ repo, rules, holds, guidance, messages, target }), signal)
+  const result = await deps.autoPilotAsk
+    .review(WATCH_SCOPE, JSON.stringify({ repo, rules, holds, guidance, messages, target }), signal)
     .catch(failed("classification"));
   signal.throwIfAborted();
   const scope = result?.answer.trim();

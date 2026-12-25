@@ -1,4 +1,5 @@
 import { contentId } from "../sandbox/review-gate.ts";
+import type { PolicyFormat } from "./merge-response.ts";
 import type { DeployFile } from "../deploy/deploy-service.ts";
 import { errMessage, swallow } from "../util/errors.ts";
 import { countTokensUntilOverBudget } from "../util/tokens.ts";
@@ -26,6 +27,14 @@ export type AskReviewer = (
   prompt: string,
   signal?: AbortSignal,
 ) => Promise<{ answer: string; model: string } | undefined>;
+
+export type AskPolicy = (system: string, prompt: string, format: PolicyFormat) => ReturnType<AskReviewer>;
+
+export interface MergeReviewers {
+  review: AskReviewer;
+  policy(signal?: AbortSignal): Promise<{ budget: number; ask: AskPolicy } | undefined>;
+  workers?: number;
+}
 
 export interface AutoPilotTurn {
   store: ReviewStore;
@@ -61,15 +70,19 @@ const ANSWER_ROOM_TOKENS = 16_000;
 export class ReviewTooLarge extends Error {}
 
 export function assertReviewFits(system: string, prompt: string, contextWindow: number | undefined): void {
-  if (!contextWindow) return;
-  const budget = contextWindow - ANSWER_ROOM_TOKENS;
-  const systemTokens = countTokensUntilOverBudget(system, budget);
-  const remaining = budget - systemTokens;
-  const measured = systemTokens + (remaining < 0 ? 0 : countTokensUntilOverBudget(prompt, remaining));
-  if (measured > budget)
-    throw new ReviewTooLarge(
-      `the change is too large to review: at least ${measured} tokens, and the reviewer reads at most ${Math.max(0, budget)}.`,
-    );
+  if (contextWindow) reviewRoom(contextWindow, ANSWER_ROOM_TOKENS, system, prompt);
+}
+
+export function reviewRoom(contextWindow: number, minimumOutput: number, ...parts: string[]) {
+  let remaining = contextWindow;
+  for (const part of parts) {
+    remaining -= countTokensUntilOverBudget(part, remaining);
+    if (remaining < minimumOutput)
+      throw new ReviewTooLarge(
+        `the change is too large to review: at least ${contextWindow - remaining} tokens, and the reviewer reads at most ${Math.max(0, contextWindow - minimumOutput)}.`,
+      );
+  }
+  return remaining;
 }
 
 export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {

@@ -1,6 +1,6 @@
 import { createMergeQuestionStore } from "./auto-pilot/merge-questions.ts";
 import type { ReviewRecord } from "./auto-pilot/review.ts";
-import { assertReviewFits } from "./auto-pilot/service.ts";
+import { createMergeReviewers } from "./auto-pilot/merge-reviewers.ts";
 import type { LoadSample } from "./sandbox/load-probe.ts";
 import type { PromptSnapshot } from "./core/orchestrator/prompt-snapshot.ts";
 import { onTenantLoad } from "./tenants/cache.ts";
@@ -1525,19 +1525,8 @@ export function buildApp(
     companyModelId: (id: string) => companyModelId(id, directProviderAvailability),
     resolveFallbackRuntime: () => configStore.getPurposeRuntime("fallback"),
   });
-  const autoPilot = {
-    store: autoPilotReviews,
-    ask: async (system: string, prompt: string, signal?: AbortSignal) => {
-      const route = await modelRoutes.route(modelRoutes.baseModelId());
-      assertReviewFits(system, prompt, route.model.contextWindow);
-      const answer = await oneShot("auto-pilot-review", route.model, route.keys, system, prompt, {
-        ...(route.gateway ? { modelGateway: route.gateway } : {}),
-        purpose: "judge",
-        ...(signal ? { signal } : {}),
-      });
-      return answer === undefined ? undefined : { answer, model: route.modelId };
-    },
-  };
+  const autoPilotAsk = createMergeReviewers(modelRoutes, config.workers);
+  const autoPilot = { store: autoPilotReviews, ask: autoPilotAsk.review };
   const baseAgent =
     overrides.agent ??
     createAgent({
@@ -3382,7 +3371,7 @@ export function buildApp(
     secretDrops,
     autoPilotReviews,
     mergeQuestions: createMergeQuestionStore(pgArtifactMap.pool),
-    autoPilotAsk: autoPilot.ask,
+    autoPilotAsk,
     idempotency,
     modelGatewayTransport: gatewayTransport,
     modelRoutes,

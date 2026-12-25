@@ -3158,6 +3158,16 @@ CREATE TABLE public.memory_tidy_profiles (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
 
+CREATE TABLE public.merge_report_index (
+    tenant_id uuid NOT NULL,
+    session_id text NOT NULL,
+    seq bigint NOT NULL,
+    digest text NOT NULL,
+    bytes integer NOT NULL,
+    links text[] NOT NULL,
+    CONSTRAINT merge_report_index_bytes_check CHECK ((bytes > 0))
+);
+
 CREATE TABLE public.modal_sandbox_bodies (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -4159,6 +4169,9 @@ ALTER TABLE ONLY public.memory_registry
 ALTER TABLE ONLY public.memory_tidy_profiles
     ADD CONSTRAINT memory_tidy_profiles_pkey PRIMARY KEY (tenant_id, id);
 
+ALTER TABLE ONLY public.merge_report_index
+    ADD CONSTRAINT merge_report_index_pkey PRIMARY KEY (tenant_id, session_id, seq);
+
 ALTER TABLE ONLY public.modal_sandbox_bodies
     ADD CONSTRAINT modal_sandbox_bodies_pkey PRIMARY KEY (tenant_id, id);
 
@@ -4609,6 +4622,8 @@ CREATE INDEX items_by_external_id ON public.items USING btree (tenant_id, sessio
 CREATE INDEX items_by_target_seq ON public.items USING btree (tenant_id, session_id, target_seq) WHERE (target_seq IS NOT NULL);
 
 CREATE INDEX items_by_turn ON public.items USING btree (tenant_id, turn_id, seq) WHERE (turn_id IS NOT NULL);
+
+CREATE INDEX items_call_lookup ON public.items USING btree (tenant_id, session_id, md5(call_id)) WHERE (call_id IS NOT NULL);
 
 CREATE INDEX items_human_prompt ON public.items USING btree (tenant_id, session_id, seq DESC) WHERE ((kind = ANY (ARRAY['UserMessage'::public.item_kind, 'SteeringMessage'::public.item_kind])) AND (hidden IS DISTINCT FROM true) AND (NOT (body @> '{"overheard": true}'::jsonb)) AND (((body ->> 'speakerId'::text) IS NOT NULL) OR (body @> '{"slackReplyReceipt": true}'::jsonb) OR ((kind = 'SteeringMessage'::public.item_kind) AND (author IS NOT NULL))));
 
@@ -5144,6 +5159,9 @@ ALTER TABLE ONLY public.memory_registry
 ALTER TABLE ONLY public.memory_tidy_profiles
     ADD CONSTRAINT memory_tidy_profiles_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.merge_report_index
+    ADD CONSTRAINT merge_report_index_tenant_id_session_id_seq_fkey FOREIGN KEY (tenant_id, session_id, seq) REFERENCES public.items(tenant_id, session_id, seq) ON DELETE CASCADE;
+
 ALTER TABLE ONLY public.modal_sandbox_bodies
     ADD CONSTRAINT modal_sandbox_bodies_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
@@ -5595,6 +5613,8 @@ ALTER TABLE public.memory_registry ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.memory_tidy_profiles ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.merge_report_index ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.modal_sandbox_bodies ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.model_credentials ENABLE ROW LEVEL SECURITY;
@@ -5909,6 +5929,8 @@ CREATE POLICY tenant_isolation ON public.memory_registry USING ((tenant_id = pub
 
 CREATE POLICY tenant_isolation ON public.memory_tidy_profiles USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.merge_report_index USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.modal_sandbox_bodies USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.model_credentials USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -6159,3 +6181,5 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0070-w
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0071-participants-mixed-email', '085227f5074c31ac8d1497402d02f0996add9e0f81432015d633bbc3acf5f924');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0072-render-sandbox-namespace-and-e2b-deploy-bodies', '792043aecabc4962c4a3ed82fe3c4c3a41440a94bb50ac04566b2fcfc44fb7d8');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0073-drop-render-app-storage', '893c84f809e4116504a7e88fd7ad4dbd64c961c35e3843ca6f98a90ae4a945af');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0074-items-call-lookup', '6637e1d6d366fc68c242e6c7e0cb39fffa1e20cb2fb67c838665b674268c019b');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0075-merge-report-index', '245c30762024381c52fd8aeb3d614daa08b57d56f43fa75408b72c352d0eb876');

@@ -250,6 +250,13 @@ function reviewedChanges(compared: Comparison, base: string, sha: string) {
 }
 
 export type ReviewedTarget = MergeTarget & { from: string };
+
+export function pullRef(target: Pull) {
+  return `${target.owner}/${target.repo}#${target.number}`;
+}
+
+export const sameRange = (a: ReviewedTarget, b: ReviewedTarget) => a.sha === b.sha && a.from === b.from;
+
 export type ChangesAt = (target: ReviewedTarget) => Promise<ReturnType<typeof reviewedChanges>>;
 
 type MergeCheck =

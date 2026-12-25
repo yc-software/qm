@@ -8,7 +8,8 @@ import { ambientActorId } from "../resolution/ambient-wake.ts";
 import { hasAllPeople, ownPrivateConversation, personKey, samePerson } from "../directory/person.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
-import { sleep } from "../util/async.ts";
+import { sleep, withAbort } from "../util/async.ts";
+import { CONFIG_DEFAULTS } from "../config.ts";
 import { pgTextSafe, snippet } from "../util/text.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
@@ -81,28 +82,50 @@ export function isPersonFire(request: Pick<OrchestratorInput, "origin" | "botAct
   );
 }
 
+type Delegation = { origin: OrchestratorInput["origin"]; readOnly: boolean; chatReplyRunId?: string; fromChild?: true };
+export type DelegationMemo = WeakMap<OrchestratorInput, Delegation | undefined>;
+
 export async function delegatedAuthorization(
   request: OrchestratorInput,
   deps: { runs: Pick<RunStore, "get">; sessions: Pick<SessionStore, "get" | "getByThread"> },
-): Promise<{ origin: OrchestratorInput["origin"]; readOnly: boolean; chatReplyRunId?: string } | undefined> {
+  deadline = Date.now() + CONFIG_DEFAULTS.leaseTtlMs,
+  signal = AbortSignal.timeout(Math.max(0, deadline - Date.now())),
+  memo?: DelegationMemo,
+): Promise<Delegation | undefined> {
   const seen = new Set<string>();
-  let readOnly = false;
-  let current = request;
-  for (let depth = 0; depth < 32; depth++) {
+  return visit(request);
+
+  async function visit(current: OrchestratorInput): Promise<Delegation | undefined> {
+    if (signal.aborted || !(Date.now() < deadline)) return;
+    if (memo?.has(current)) return memo.get(current);
+    const result = await resolve(current);
+    if (signal.aborted || !(Date.now() < deadline)) return;
+    memo?.set(current, result);
+    return result;
+  }
+
+  async function resolve(current: OrchestratorInput): Promise<Delegation | undefined> {
     if (
+      !current.delegatingRunId ||
+      seen.has(current.delegatingRunId) ||
       (current.origin.kind === "automation" && !isPersonFire(current)) ||
       current.privateSessionMessage ||
       current.swarm ||
-      !current.delegatingRunId ||
-      !current.sessionSenderId ||
-      seen.has(current.delegatingRunId)
+      !current.sessionSenderId
     )
       return;
-    seen.add(current.delegatingRunId);
-    const source = await deps.runs.get(current.delegatingRunId);
-    const sender = await deps.sessions.get(current.sessionSenderId);
-    const child = await deps.sessions.getByThread(current.conversation.threadRef);
-    if (!source || !sender || !child) return;
+    const { delegatingRunId, sessionSenderId, conversation } = current;
+    seen.add(delegatingRunId);
+    const [source, sender, child] = await withAbort(
+      () =>
+        Promise.all([
+          deps.runs.get(delegatingRunId),
+          deps.sessions.get(sessionSenderId),
+          deps.sessions.getByThread(conversation.threadRef),
+        ]),
+      signal,
+    );
+    if (signal.aborted || !(Date.now() < deadline) || !source || !sender || !child) return;
     const delegated =
       isSubagentThreadRef(child.threadRef) &&
       child.parentSessionId === sender.id &&
@@ -118,10 +141,10 @@ export async function delegatedAuthorization(
       source.sessionId === sender.threadRef;
     if (!delegated && !continued && !started) return;
     const parent = source.request;
-    readOnly ||= !!(current.readOnly || parent.readOnly || child.spawnMeta?.readOnly || sender.spawnMeta?.readOnly);
+    const readOnly = !!(current.readOnly || parent.readOnly || child.spawnMeta?.readOnly || sender.spawnMeta?.readOnly);
     const audience = new Set([parent.actor.id, ...parent.conversation.audience.map((person) => person.id)]);
     if (
-      parent.actor.id !== request.actor.id ||
+      parent.actor.id !== current.actor.id ||
       parent.actor.type !== "internal" ||
       parent.privateSessionMessage ||
       parent.swarm ||
@@ -136,19 +159,26 @@ export async function delegatedAuthorization(
       (parent.conversation.kind === "dm" ||
         (!!parent.conversation.publishMembers?.length &&
           parent.conversation.publishMembers.every((person) => person.type === "internal")));
-    if (
+    const root =
       !isSessionTurn(parent) &&
       internal &&
       (parent.origin.kind === "human" ||
         isPersonFire(parent) ||
-        (parent.origin.kind === "ambient" && parent.origin.live === true && parent.conversation.kind !== "dm"))
-    )
-      return {
-        origin: parent.origin,
-        readOnly,
-        ...(answersPersonInChat(parent, parent.conversation.kind) ? { chatReplyRunId: source.id } : {}),
-      };
-    current = parent;
+        (parent.origin.kind === "ambient" && parent.origin.live === true && parent.conversation.kind !== "dm"));
+    const ancestry = root
+      ? {
+          origin: parent.origin,
+          readOnly: false,
+          chatReplyRunId: answersPersonInChat(parent, parent.conversation.kind) ? source.id : undefined,
+        }
+      : await visit(parent);
+    if (!ancestry) return;
+    return {
+      origin: ancestry.origin,
+      readOnly: readOnly || ancestry.readOnly,
+      ...(continued ? { fromChild: true } : {}),
+      ...(ancestry.chatReplyRunId !== undefined ? { chatReplyRunId: ancestry.chatReplyRunId } : {}),
+    };
   }
 }
 

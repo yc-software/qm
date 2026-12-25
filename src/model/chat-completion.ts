@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import type { Context, ImageContent, TextContent, ToolCall } from "@earendil-works/pi-ai";
+import { providerTurnError } from "./provider-error.ts";
+import type { CapturedAssistantMessage } from "./provider-capture.ts";
 import { errMessage } from "../util/errors.ts";
 import { buildModelRuntime, zeroUsage } from "./model-runtime.ts";
 import { routeLabel, type ModelRoute } from "./model-route.ts";
@@ -16,11 +18,46 @@ export interface ChatCompletionUsage {
   total_tokens: number;
 }
 
+const strictSchemaHint = "for strict schemas, list every property in required and set additionalProperties to false";
+const validationCodes = new Map([
+  ["invalid_function_parameters", `check the tool parameters: ${strictSchemaHint}`],
+  ["invalid_json_schema", `check the response schema: ${strictSchemaHint}`],
+  ["unsupported_parameter", "remove the unsupported parameter"],
+  ["unsupported_value", "check the parameter's allowed values"],
+  ["missing_required_parameter", "supply the required parameter"],
+]);
+const judgeParameters = new Set([
+  "tools",
+  "tools[0].parameters",
+  "tools[0].function.parameters",
+  "tools[0].input_schema",
+  "tools[0].strict",
+  "tools[0].function.strict",
+  "tool_choice",
+  "parallel_tool_calls",
+  "response_format",
+  "text.format.schema",
+  "max_tokens",
+  "max_output_tokens",
+]);
+
+function completionFailure(result: CapturedAssistantMessage) {
+  const { code, status } = providerTurnError(result);
+  const validation = result.providerError?.code;
+  const param = object(result.providerError?.body)?.param;
+  const hint = code === "bad_request" && validation ? validationCodes.get(validation) : undefined;
+  const parameter =
+    code === "bad_request" && typeof param === "string" && judgeParameters.has(param) ? param : undefined;
+  return { code, status, parameter, reason: hint ? `${validation}: ${hint}` : undefined };
+}
+
 export class ChatCompletionError extends Error {
   readonly status: number;
   readonly usage: ChatCompletionUsage | undefined;
-  constructor(message: string, status = 400, usage?: ChatCompletionUsage) {
+  readonly failure?: ReturnType<typeof completionFailure> | "aborted" | "length" | "missing_tool";
+  constructor(message: string, status = 400, usage?: ChatCompletionUsage, failure?: ChatCompletionError["failure"]) {
     super(message);
+    this.failure = failure;
     this.status = status;
     this.usage = usage;
   }
@@ -40,11 +77,24 @@ function toolOptions(api: string, choice: unknown, parallel: unknown): Record<st
   };
 }
 
+type Purpose = "browser" | "sandbox" | "judge";
+export function structuredResult(schema: Record<string, unknown>, purpose: Purpose) {
+  return {
+    tool: {
+      name: "structured_result",
+      description: "Return the structured result.",
+      parameters: schema,
+      ...(purpose === "judge" && { constrainedSampling: { type: "json_schema", strict: "prefer" } as const }),
+    },
+    instruction: "Return your result by calling structured_result exactly once.",
+  };
+}
+
 export async function completeChatRequest(
   route: ModelRoute,
   body: Record<string, unknown>,
   signal: AbortSignal,
-  purpose: "browser" | "sandbox",
+  purpose: Purpose,
 ) {
   const { model } = route;
   const tools = body.tools ?? [];
@@ -134,12 +184,9 @@ export async function completeChatRequest(
   if (format && (format.type !== "json_schema" || !schema))
     throw new ChatCompletionError("response_format must be a json_schema with a schema");
   if (schema) {
-    context.tools.push({
-      name: "structured_result",
-      description: "Return the structured result.",
-      parameters: Type.Unsafe(schema),
-    });
-    systems.push("Return your result by calling structured_result exactly once.");
+    const { tool, instruction } = structuredResult(schema, purpose);
+    context.tools.push(tool);
+    systems.push(instruction);
   }
   const structuredChoice = { type: "function", function: { name: "structured_result" } };
   const choice = schema && !tools.length ? structuredChoice : body.tool_choice;
@@ -177,6 +224,7 @@ export async function completeChatRequest(
       `${routeLabel(route)} could not complete the ${purpose} request: ${result.errorMessage ?? result.stopReason}`,
       502,
       usage,
+      result.stopReason === "error" ? completionFailure(result) : result.stopReason,
     );
   const structured = schema
     ? result.content.find((part) => part.type === "toolCall" && part.name === "structured_result")
@@ -199,6 +247,7 @@ export async function completeChatRequest(
       `${routeLabel(route)} did not call ${wanted}; it called ${JSON.stringify(called)} and replied ${JSON.stringify(text)}`,
       502,
       usage,
+      "missing_tool",
     );
   return {
     id: `${purpose}-${randomUUID()}`,

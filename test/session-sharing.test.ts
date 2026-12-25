@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { sharedMessages, type SessionShare } from "../src/sessions/session-share.ts";
+import { backwardMessages, sharedMessages, visibleMessages, type SessionShare } from "../src/sessions/session-share.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { sessionSharingRoutes } from "../src/api/routes/session-sharing.ts";
 import type { ApiCtx } from "../src/api/routes/route.ts";
@@ -16,7 +16,7 @@ import { testTenant as tenant } from "./support/test-tenant.ts";
 import { testCore } from "./support/build-app.ts";
 
 function at(item: NewItem, seq: number): Item {
-  return storedItem(item, { sessionId: "s1", seq, createdAt: seq });
+  return storedItem(item, { sessionId: "s1", seq, createdAt: seq, turnId: "00000000-0000-4000-8000-000000000001" });
 }
 
 const transcript = [
@@ -39,6 +39,10 @@ const transcript = [
   at({ kind: "ToolResult", callId: "post", body: { ok: true, secret: "POST_RESULT_SECRET" } }, 10),
   at({ kind: "AgentMessage", text: "UNPUBLISHED_SECRET" }, 11),
   at({ kind: "SteeringMessage", text: "COPIED_HIDDEN_STEER_SECRET", body: { hidden: true } }, 12),
+  at({ kind: "AgentMessage", text: "HIDDEN_REPLY_SECRET", body: { hidden: true } }, 13),
+  at({ kind: "ToolCall", callId: "quiet", body: { action: "post", text: "HIDDEN_POST_SECRET" } }, 14),
+  at({ kind: "ToolResult", callId: "quiet", body: { ok: true, hidden: true } }, 15),
+  at({ kind: "AgentMessage", text: "UNPUBLISHED_FALLBACK_SECRET" }, 16),
 ];
 
 test("shared transcript allowlists visible message fields and published replies", () => {
@@ -48,14 +52,21 @@ test("shared transcript allowlists visible message fields and published replies"
     { role: "assistant", text: "Published reply" },
   ]);
   assert.equal(JSON.stringify(sharedMessages(transcript)).includes("SECRET"), false);
-  assert.deepEqual(
-    sharedMessages([
-      at({ kind: "ToolCall", callId: "p", body: { action: "post", text: "FAILED_SECRET" } }, 1),
-      at({ kind: "ToolResult", callId: "p", body: { ok: false } }, 2),
-      at({ kind: "AgentMessage", text: "Final answer" }, 3),
-    ]),
-    [{ role: "assistant", text: "Final answer" }],
-  );
+});
+
+test("only a later same-turn receipt consumes a shared post", () => {
+  const post = at({ kind: "ToolCall", callId: "p", body: { action: "post", text: "Sent" } }, 2);
+  const receipt = at({ kind: "ToolResult", callId: "p", body: { ok: true } }, 4);
+  const wrong = { ...receipt, seq: 3, turnId: "00000000-0000-4000-8000-000000000002" };
+  const failed = { ...receipt, body: { ok: false } };
+  const reply = at({ kind: "AgentMessage", text: "Final answer" }, 5);
+  assert.deepEqual(sharedMessages([post, receipt, reply].map((item) => ({ ...item, turnId: null }))), []);
+  assert.deepEqual(sharedMessages([post, failed, reply]), [{ role: "assistant", text: "Final answer" }]);
+  assert.deepEqual(sharedMessages([post, wrong]), []);
+  assert.deepEqual(sharedMessages([post, { ...receipt, seq: 1 }]), []);
+  const full = [post, wrong, receipt];
+  assert.deepEqual(sharedMessages(full), [{ role: "assistant", text: "Sent" }]);
+  assert.deepEqual(visibleMessages(full), backwardMessages(5)([{ ...post, postReceipt: receipt }], true));
 });
 
 test("a delivery into the conversation is shared as the assistant's message", () => {

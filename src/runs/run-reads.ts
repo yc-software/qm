@@ -8,6 +8,7 @@ export function createRunReads(
 ): Pick<
   RunStore,
   | "getByDedupKey"
+  | "delegationRuns"
   | "requestSources"
   | "activeForThreads"
   | "approvalDecisionsInFlight"
@@ -23,6 +24,7 @@ export function createRunReads(
   const reads: Pick<
     RunStore,
     | "getByDedupKey"
+    | "delegationRuns"
     | "requestSources"
     | "activeForThreads"
     | "approvalDecisionsInFlight"
@@ -38,6 +40,26 @@ export function createRunReads(
       const sql = `SELECT * FROM runs WHERE idempotency_key = $1`;
       const { rows } = client ? await client.query(sql, [dedupKey]) : await q(sql, [dedupKey]);
       return rows[0] ? rowToRun(rows[0]) : null;
+    },
+
+    async delegationRuns(tenant, runIds, deadline, signal) {
+      signal.throwIfAborted();
+      if (!runIds.length) return [];
+      const timeoutMs = deadline - Date.now();
+      if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) throw new Error("delegation evidence deadline elapsed");
+      const rows = await pg.forTenant(tenant).q(
+        `WITH RECURSIVE chain(id, parent) AS (
+           SELECT id, request::jsonb->>'delegatingRunId' FROM runs
+           WHERE tenant_id = $1 AND id = ANY($2::text[]) AND request::jsonb->>'delegatingRunId' IS NOT NULL
+           UNION
+           SELECT r.id, r.request::jsonb->>'delegatingRunId' FROM runs r JOIN chain c ON r.id = c.parent
+           WHERE r.tenant_id = $1
+         )
+         SELECT * FROM runs WHERE tenant_id = $1 AND id IN (SELECT id FROM chain)`,
+        [tenant.id, runIds],
+        { timeoutMs, signal },
+      );
+      return rows.map(rowToRun);
     },
 
     async requestSources(tenant, runIds) {

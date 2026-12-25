@@ -1,6 +1,7 @@
 import { readMessageSource } from "../../plugins/chassis/src/client-surface.ts";
 import { rosterIds } from "../directory/person.ts";
 import { type PgPool, type PoolClient, withPgTransaction } from "../persistence/pg-pool.ts";
+import { createMergeHistoryStore } from "./merge-history-store.ts";
 import { jsonbStringify, pgTextSafe } from "../util/text.ts";
 import type { GoalRecord } from "../agent/goal.ts";
 import { isRecallRoom } from "../types.ts";
@@ -68,8 +69,17 @@ const ITEM_FROM = "items i";
 const RETAINED_FROM = `coalesce((SELECT c.through_seq + 1 FROM items c
   WHERE c.tenant_id = ${TENANT} AND c.session_id = $1 AND c.kind = 'ContextCompaction'
     AND c.through_seq IS NOT NULL AND c.text IS NOT NULL ORDER BY c.seq DESC LIMIT 1), 0)`;
-const LAST_CLEAR = `SELECT MAX(c.seq) FROM items c WHERE c.tenant_id = ${TENANT} AND c.session_id = $1
-  AND c.kind = 'ContextCompaction' AND c.body @> '${JSON.stringify(CLEARED)}'`;
+const clearMarker = (alias: string) =>
+  `${alias}.kind = 'ContextCompaction' AND ${alias}.body @> '${JSON.stringify(CLEARED)}'`;
+const evidenceRevision = (alias: "i" | "m") => `(${alias}.kind = 'Retraction' AND (
+  ${alias}.target_seq IS NULL AND ${alias}.hidden IS NOT TRUE AND NOT ${alias}.body @> '{"hidden":true}'
+  AND ${alias}.body->>'sourceRole' = 'agent' AND jsonb_typeof(${alias}.body->'ts') = 'string'
+  AND ${alias}.body->>'ts' <> '' AND (${alias}.body->>'action' = 'deleted' OR
+    (${alias}.body->>'action' = 'edited' AND jsonb_typeof(${alias}.body->'text') = 'string' AND btrim(${alias}.body->>'text') <> ''))
+) IS NOT TRUE)`;
+export const followUpBoundary = (alias: "i" | "m") => `${evidenceRevision(alias)} OR (${clearMarker(alias)})`;
+const lastClear = (tenant: typeof TENANT | "$3" = TENANT) =>
+  `SELECT MAX(c.seq) FROM items c WHERE c.tenant_id = ${tenant} AND c.session_id = $1 AND ${clearMarker("c")}`;
 
 const LAST_ACTIVITY_DEBOUNCE_MS = 60_000;
 const FIRST_PREVIEW_LEN = 160;
@@ -111,6 +121,7 @@ export function createSessionItems(deps: {
   | "setGoal"
   | "appendDelivery"
   | "getItems"
+  | "indexReports"
   | "turnRoomSources"
   | "userItemSeqs"
   | "getContextWindow"
@@ -125,18 +136,30 @@ export function createSessionItems(deps: {
   const { db, now } = deps;
   const { pool, q } = db;
 
+  const { readHistory, indexReports } = createMergeHistoryStore(db, ITEM_FIELDS, rowToItem);
   const readItems = async (
     sessionId: string,
     opts?: GetItemsOptions & { receiptsFor?: readonly string[] },
     principalId?: string,
   ): Promise<TranscriptItem[]> => {
+    const tenant = opts?.evidenceTenant;
+    if (
+      !tenant &&
+      (opts?.historyPage ||
+        opts?.messagesOnly === "chat" ||
+        opts?.messagesOnly === "instructions" ||
+        opts?.messagesOnly === "followUps")
+    )
+      throw new Error("merge evidence requires an explicit tenant");
     const params: unknown[] = [sessionId, opts?.sinceSeq ?? 0];
-    let sql = `SELECT ${ITEM_FIELDS} FROM ${ITEM_FROM} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
+    if (tenant) params.push(tenant.id);
+    const tenantParam = tenant ? "$3" : TENANT;
+    let sql = `WHERE i.tenant_id = ${tenantParam} AND i.session_id = $1 AND i.seq >= $2`;
     if (principalId !== undefined) {
       params.push(rosterIds(principalId));
       sql += ` AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = i.session_id AND p.principal_id = ANY($${params.length}::text[]))`;
     }
-    if (opts?.sinceClear) sql += ` AND i.seq >= COALESCE((${LAST_CLEAR}), 0)`;
+    if (opts?.sinceClear) sql += ` AND i.seq >= COALESCE((${lastClear(tenantParam)}), 0)`;
     if (opts?.seqs) {
       if (!opts.seqs.length) return [];
       params.push(opts.seqs);
@@ -152,15 +175,20 @@ export function createSessionItems(deps: {
       sql += ` AND i.external_id = ANY($${params.length}::text[]) AND i.kind = 'UserMessage' AND ${receipt("i")}`;
     }
     if (opts?.messagesOnly === "user") sql += ` AND i.kind IN ${USER_KINDS} AND i.variant IS NULL`;
+    else if (opts?.messagesOnly === "followUps")
+      sql += ` AND ((i.kind IN ${USER_KINDS} AND i.variant IS NULL
+        AND (i.hidden IS NOT TRUE OR i.seq = (
+          SELECT MAX(u.seq) FROM items u WHERE u.tenant_id = $3 AND u.session_id = $1
+            AND u.kind IN ${USER_KINDS} AND u.variant IS NULL))) OR ${followUpBoundary("i")})`;
+    else if (opts?.messagesOnly === "instructions")
+      sql += ` AND ((i.kind IN ${USER_KINDS} AND i.hidden IS NOT TRUE) OR ${evidenceRevision("i")})`;
     else if (opts?.messagesOnly === "chat")
-      sql += ` AND (i.kind IN ${USER_KINDS} OR i.kind='AgentMessage' OR (i.kind='ToolCall' AND i.body->>'action'='post'))`;
+      sql += ` AND (i.kind IN ${USER_KINDS} OR i.kind = 'AgentMessage' OR (i.kind='ToolCall' AND i.body->>'action'='post') OR ${followUpBoundary("i")})
+        AND NOT (i.kind = 'UserMessage' AND i.hidden IS TRUE AND EXISTS (
+          SELECT 1 FROM items h WHERE h.tenant_id = i.tenant_id AND h.session_id = i.session_id
+            AND h.seq = i.seq - 1 AND h.kind = i.kind AND h.hidden IS TRUE))`;
     else if (opts?.messagesOnly)
       sql += " AND i.kind IN ('UserMessage', 'SteeringMessage', 'AgentMessage') AND i.variant IS NULL";
-    if (opts?.resultsFor) {
-      if (!opts.resultsFor.length) return [];
-      params.push(opts.resultsFor);
-      sql += ` AND i.kind='ToolResult' AND i.call_id=ANY($${params.length}::text[])`;
-    }
     if (opts?.transcript) sql += ` AND ${transcriptItemPredicate("i")}`;
     if (opts?.beforeSeq !== undefined) {
       params.push(opts.beforeSeq);
@@ -175,7 +203,11 @@ export function createSessionItems(deps: {
       params.push(opts.limit);
       sql += ` LIMIT $${params.length}`;
     }
-    const items = (await q(sql, params)).map(rowToItem).reverse();
+    if (tenant && opts) return readHistory(tenant, opts, sql, params);
+    const rows = await q(`SELECT ${ITEM_FIELDS} FROM ${ITEM_FROM} ${sql}`, params, {
+      ...(opts?.signal && { signal: opts.signal }),
+    });
+    const items = rows.map(rowToItem).reverse();
     const delivered =
       opts?.transcript && opts.sinceSeq !== undefined ? items.flatMap((item) => item.externalId ?? []) : [];
     if (!delivered.length) return items;
@@ -306,7 +338,7 @@ export function createSessionItems(deps: {
     },
 
     async appendClear(tenant, writer, clear) {
-      const SEQS = `SELECT (SELECT MAX(seq) FROM items WHERE tenant_id = ${TENANT} AND session_id = $1) AS last, (${LAST_CLEAR}) AS cleared`;
+      const SEQS = `SELECT (SELECT MAX(seq) FROM items WHERE tenant_id = ${TENANT} AND session_id = $1) AS last, (${lastClear()}) AS cleared`;
       for (;;) {
         const [busy, seqs, carry] = await Promise.all([
           clear.busy(),
@@ -376,10 +408,11 @@ export function createSessionItems(deps: {
       );
     },
 
-    async latestItemSeq(sessionId): Promise<number> {
-      const rows = await q(
-        `SELECT COALESCE(MAX(seq), -1) AS n FROM items WHERE tenant_id = ${TENANT} AND session_id = $1`,
-        [sessionId],
+    async latestItemSeq(sessionId, tenant): Promise<number> {
+      const read = tenant ? db.forTenant(tenant).q : q;
+      const rows = await read(
+        `SELECT COALESCE(MAX(seq), -1) AS n FROM items WHERE tenant_id = ${tenant ? "$2" : TENANT} AND session_id = $1`,
+        tenant ? [sessionId, tenant.id] : [sessionId],
       );
       return Number(rows[0]?.n ?? -1);
     },
@@ -466,6 +499,7 @@ export function createSessionItems(deps: {
       ).map((row) => ({ sessionId: row.session_id as string, seq: Number(row.seq) }));
     },
 
+    indexReports,
     getItems: (sessionId, opts) => readItems(sessionId, opts),
     async turnRoomSources(tenant, sessionId, turnId) {
       const id = normalizeTurnId(turnId);

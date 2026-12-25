@@ -77,6 +77,7 @@ export interface RunSignalStore {
     runIds: string[],
     threadRefs: string[],
     completed?: Record<string, number>,
+    signal?: AbortSignal,
   ): Promise<ChatInput[]>;
   pendingRuns(): Promise<ClaimedRow[]>;
   prune(olderThanMs: number): Promise<void>;

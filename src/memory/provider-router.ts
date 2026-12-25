@@ -5,6 +5,7 @@ import {
   brainActsAsPerson,
   changesNotebookOnly,
   readMemoryNotebook,
+  readMemoryNotebooks,
   type MemoryProviderOutcome,
   type MemoryRecallContext,
   type MemoryService,
@@ -339,6 +340,20 @@ export function createRoutedMemoryService(opts: {
     async readNotebook(scopeId, hint) {
       const manager = managerFor(scopeId);
       return manager ? readMemoryNotebook(manager, scopeId, hint) : { content: "" };
+    },
+
+    async readNotebooks(scopes, hint) {
+      const managers = scopes.map(managerFor);
+      const first = managers[0];
+      if (first && managers.every((manager) => manager === first)) return readMemoryNotebooks(first, scopes, hint);
+      return new Map(
+        await Promise.all(
+          scopes.map(async (scope, i) => {
+            const manager = managers[i];
+            return [scope, manager ? await readMemoryNotebook(manager, scope, hint) : { content: "" }] as const;
+          }),
+        ),
+      );
     },
 
     ...(Object.values(opts.providers).some((provider) => provider.facts)
