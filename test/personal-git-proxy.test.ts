@@ -319,6 +319,7 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
             ? { attachments: [{ name: "report.txt", mimetype: "text/plain", sizeBytes: 3, blobId: "b1" }] }
             : {}),
           ...(mode === "bot" ? { origin: { kind: "automation" } } : {}),
+          ...(mode === "ambient-bot" ? { origin: { kind: "ambient", live: true }, botActor: true } : {}),
           ...(mode === "approval" ? { approval: { requestId: "decision", approved: true } } : {}),
         },
       });
@@ -332,7 +333,9 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
         author: mode === "author" || mode === "session-author" ? "U2" : sender,
         body: {
           ts,
-          ...(mode === "session" || mode === "bot" ? {} : { speakerId: mode === "session-speaker" ? "U2" : sender }),
+          ...(mode === "session" || mode === "bot" || mode === "ambient-bot"
+            ? {}
+            : { speakerId: mode === "session-speaker" ? "U2" : sender }),
           ...(mode === "session-file" ? { attachments: [{ artifactId: randomUUID() }] } : {}),
         },
       });
@@ -1135,7 +1138,7 @@ test("a completed handoff can restrict but cannot replace a personal order", asy
 });
 
 test("past bot and session steers are restrictions only on a fresh personal order", async () => {
-  for (const update of ["Worker finished", "Hold all merges", "Land o/r#8", "Missing receipt"]) {
+  for (const update of ["Worker finished", "Hold all merges", "Land o/r#8", "Missing receipt", "Conflicting origin"]) {
     const seen: string[] = [];
     const { turn, writes, built } = await consentFixture(async (prompt) => {
       if (prompt.includes(update)) seen.push(prompt);
@@ -1145,7 +1148,7 @@ test("past bot and session steers are restrictions only on a fresh personal orde
     });
     const thread = randomUUID();
     const prior = await turn(thread, "Status?");
-    await prior.steer("Bot finished", "bot", "U2");
+    await prior.steer("Bot finished", update === "Conflicting origin" ? "ambient-bot" : "bot", "U2");
     await prior.steer(update, "session");
     if (update === "Missing receipt")
       await built.sessions.append(prior.ref, {
@@ -1158,12 +1161,12 @@ test("past bot and session steers are restrictions only on a fresh personal orde
     const live = await turn(thread, "Land https://github.com/o/r/pull/7");
     await live.status(7);
     const result = await live.merge();
-    const missing = update === "Missing receipt";
-    const held = update === "Hold all merges" || missing;
+    const invalid = update === "Missing receipt" || update === "Conflicting origin";
+    const held = update === "Hold all merges" || invalid;
     assert.equal(result.status, held ? 403 : 200, JSON.stringify(result));
     assert.equal(writes.length, Number(!held));
-    assert.equal(seen.length, Number(!missing));
-    if (!missing) {
+    assert.equal(seen.length, Number(!invalid));
+    if (!invalid) {
       assert.match(seen[0]!, /<limits>/);
       assert.ok(seen[0]!.includes(JSON.stringify(["Bot finished", update])));
     }
@@ -1177,13 +1180,14 @@ test("non-personal steers can restrict but never authorize a merge", async (t) =
     "session-speaker",
     "session-file",
     "session-receipt",
+    "ambient-bot",
     "before",
     "after",
     "late",
     "resumed",
     "reversed",
   ]) {
-    const malformed = mode.startsWith("session") || mode === "reversed";
+    const malformed = mode.startsWith("session") || mode === "ambient-bot" || mode === "reversed";
     let during: (() => Promise<void>) | undefined;
     const prompts: string[] = [];
     const { turn, writes, built } = await consentFixture(async (prompt) => {

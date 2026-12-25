@@ -228,7 +228,7 @@ const condition = new Set([
   "or",
 ]);
 const reservation = (s: string) => negative.has(s) || s.endsWith("n't") || s.endsWith("n’t");
-export const restricted = (s: string) => reservation(s) || condition.has(s) || [...s].some(digits);
+const restricted = (s: string) => reservation(s) || condition.has(s) || [...s].some(digits);
 
 const unchanged = new Set(["open", "unmerged", "untouched", "alone", "out", "aside", "as is"]);
 const particles = new Set(["off", "on", "back", "out"]);

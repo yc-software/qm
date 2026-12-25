@@ -126,7 +126,19 @@ function timeline(entries: Reply[], from: number) {
 
 export type ChatSignals = Pick<RunSignalStore, "chatSignals" | "steerReceipts">;
 
+function signalSource(input: ChatInput) {
+  const { origin, botActor } = input;
+  if ((origin?.kind === "automation" && origin.mixedAmbientBatch) || (origin?.kind === "ambient" && botActor))
+    return "mixed";
+  if (input.isApproval) return "approval";
+  if (isSessionTurn(input) || botActor || origin?.kind === "automation") return "update";
+  if (origin && runStarter(input, false) === "person") return "person";
+  return "unknown";
+}
+
 export function matchesUpdate(input: ChatInput, item: Pick<Item, "author" | "text" | "createdAt">, replied: Run) {
+  const source = signalSource(input);
+  if (source !== "update" && source !== "approval") return false;
   if (
     input.attachments ||
     !samePerson(input.actorId, item.author) ||
@@ -136,14 +148,9 @@ export function matchesUpdate(input: ChatInput, item: Pick<Item, "author" | "tex
     return false;
   if (input.threadRef !== replied.sessionId || input.conversationKind !== replied.request.conversation.kind)
     return false;
-  if (input.kind === "done") return samePerson(input.actorId, replied.request.actor.id);
-  if (input.kind !== "steer" || !input.consumed || input.queuedRunId) return false;
-  if (input.origin?.kind === "automation") return !input.origin.mixedAmbientBatch;
-  return (
-    isSessionTurn(input) ||
-    !!input.botActor ||
-    (input.isApproval && samePerson(input.actorId, replied.request.actor.id))
-  );
+  const sameActor = samePerson(input.actorId, replied.request.actor.id);
+  if (input.kind === "done") return sameActor;
+  return input.kind === "steer" && !!input.consumed && !input.queuedRunId && (source !== "approval" || sameActor);
 }
 
 export async function followUps(
@@ -260,13 +267,10 @@ export async function followUps(
         return { why: "a later message does not match its steering receipt" };
       index++;
     }
-    if (origin?.kind === "automation" && origin.mixedAmbientBatch)
-      return { why: "an ambient batch contains both bot and personal messages" };
-    const personal =
-      !input.isApproval &&
-      !isSessionTurn(input) &&
-      !(input.botActor && origin?.kind !== "ambient") &&
-      (!origin || runStarter(input, false) === "person");
+    const source = signalSource(input);
+    if (source === "mixed") return { why: "an ambient receipt mixes bot and personal origins" };
+    if (source === "unknown") return { why: "the message origin cannot be verified" };
+    const personal = source === "person";
     if (saved && (kind === "done" || personal) && item.author != null && !samePerson(item.author, actor.id))
       return { why: "the recorded follow-up author does not match" };
     const confirmed = !!saved && origin?.kind !== "ambient" && !input.queuedRunId;

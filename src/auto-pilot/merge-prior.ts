@@ -72,7 +72,7 @@ function readOnlyClause(sentence: string) {
   return observed;
 }
 
-export function observation(text: string, parsed = numericChoice(text)) {
+function observation(text: string, parsed: ReturnType<typeof numericChoice>) {
   const { text: normalized, pins, mentions, amounts, dates } = parsed;
   if (
     !normalized.trim() ||
@@ -111,7 +111,11 @@ export function earlierReadings(entries: unknown, originals: readonly { text: st
     const { data } = entry;
     if (data === "hold") return data;
     const parsed = numericChoice(text);
-    if (observation(text, parsed)) return data === "status" ? data : ("unverified" as const);
+    if (observation(text, parsed)) {
+      if (data === "status") return data;
+      swallow("auto-pilot: earlier instruction", `conflicting order for read-only input ${i + 1}`);
+      return "unverified" as const;
+    }
     if (data === "status") return "unverified" as const;
     const targets = requestedPulls(data.requests);
     if (!targets) throw new InvalidDecision(`invalid earlier selection for instruction ${i + 1}`);
