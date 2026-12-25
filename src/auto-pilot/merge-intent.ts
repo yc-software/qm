@@ -51,7 +51,7 @@ const ANNOTATE = `Return a single JSON object. For a positive decision use this 
 {"intent":"merge","requests":["owner/repo#123"],"action":"Sure, go ahead and merge","roles":{"owner/repo#123":"selected"}}
 requests is an array of full GitHub identity STRINGS, never objects. All evidence fields are siblings of requests. Copy literal quotes only from <reply>, without trailing punctuation. Omit absent fields.
 - action: the entire affirmative predicate including lead-in through the merge verb, excluding the object and any conditions. For agreement quote the assent alone. Never include reservations, denials or conditions in action. Put explicit acceptance of a disclosed change in acceptance and trailing thanks in closing.
-- roles: map each numbered PR to selected, excluded (only an explicit exclusion), or pinned. For pinned include pins mapping it to the literal commit prefix. Use full owner/repo#number keys throughout, including for URLs and bare numbers. Use group:true only for unnamed group members alongside an exclusion or pin.
+- roles: map each numbered PR to selected, excluded (only an explicit exclusion), or pinned. For pinned include pins mapping it to the literal commit prefix. Use full owner/repo#number keys throughout, including for URLs and bare numbers. Use group:true only for unnamed group members alongside an exclusion or pin. If a list names both selected and excluded PRs, quote each complete exclusion including its identifier, e.g. "exclusions":{"owner/repo#124":"but keep #124 open"}.
 - timings: map each time-limited PR to the complete timing phrase; repeat shared limits for every affected PR. Put explicit immediate directions in immediate instead. Never infer immediate from silence.`;
 const INTENT = `${interpretation}
 ${ANNOTATE}
@@ -186,6 +186,7 @@ async function check(
         "closing",
         "requests",
         "roles",
+        "exclusions",
         "timings",
         "pins",
         "immediate",

@@ -1154,13 +1154,20 @@ test("a mixed instruction cannot silently become a list, nor a list become a sub
 });
 
 test("corroborated exclusions and polite lists preserve the exact selected set", async () => {
-  for (const [text, verdict, roles, expected] of [
-    ["Merge #7 but leave #8 open", chooseSeven, { "o/r#7": "selected", "o/r#8": "excluded" }, [200, 403]],
-    ["Merge #7, #8 stays open", chooseSeven, { "o/r#7": "selected", "o/r#8": "excluded" }, [200, 403]],
+  const mixed = { "o/r#7": "selected", "o/r#8": "excluded" };
+  for (const [text, verdict, roles, expected, clause] of [
+    ["Merge #7 but leave #8 open", chooseSeven, mixed, [200, 403], "but leave #8 open"],
+    ["Merge #7 but keep #8 open", chooseSeven, mixed, [200, 403], "but keep #8 open"],
+    ["Merge #7, #8 stays open", chooseSeven, mixed, [200, 403], "#8 stays open"],
     ["Land both except 7", chooseEight, { "o/r#7": "excluded", "o/r#8": "selected" }, [403, 200]],
     ["Merge #7 and #8 please", chooseBoth, { "o/r#7": "selected", "o/r#8": "selected" }, [200, 200]],
   ] as const) {
-    const decision = { ...verdict, roles, group: verdict === chooseEight };
+    const decision = {
+      ...verdict,
+      roles,
+      group: verdict === chooseEight,
+      ...(clause && { exclusions: { "o/r#8": clause } }),
+    };
     const run = await mergeExchange(text, decision);
     assert.deepEqual([(await run.merge(7)).status, (await run.merge(8)).status], expected, text);
     assert.equal(run.writes.length, verdict.requests.length);
