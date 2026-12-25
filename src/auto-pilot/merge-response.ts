@@ -141,52 +141,41 @@ function format<S extends z.ZodObject>(schema: S, convert: (value: z.infer<S>) =
   };
 }
 
-const receipt = z.strictObject({
-  instruction: z.number().describe("Instruction number of the earlier personal input, never the reply."),
-  veto: z
-    .boolean()
-    .describe(
-      "True for a hold or uncertainty. False certifies the entire input as read-only or accounts for its merge request in orders.",
-    ),
+const earlier = z.strictObject({
+  instruction: z.number().describe("Number of this earlier personal input, never the reply."),
+  ...order.shape,
+  intent: z
+    .enum([...verdictKinds.source.options, "hold", "inquiry"])
+    .describe("Classify this input alone. For a read-only inquiry quote all of its text in action."),
 });
-const checkOnly = { earlier: z.array(receipt).nonempty() };
-const detailed = {
-  earlier: z
-    .array(
-      receipt.extend({
-        orders: z
-          .array(order)
-          .describe("One row for a prior merge request or agreement. Empty for a hold or read-only observation."),
-      }),
-    )
-    .nonempty(),
-};
 export const standalone = z.strictObject({ requests: z.array(z.string()), group: z.boolean() });
 const fixed = {
   standalone: format(standalone, (value) => value),
   followUp: format(z.strictObject({ consent: z.boolean() }), (value) => value),
 };
-type ReceiptRows = { earlier?: z.infer<typeof checkOnly.earlier> | z.infer<typeof detailed.earlier> };
-export function policyFormatsFor(
-  groups: readonly { instruction: number; observational: boolean }[],
-  hasProposal = false,
-) {
-  const history = groups.every((g) => g.observational) ? checkOnly : detailed;
+type ReceiptRows = { earlier?: z.infer<typeof earlier>[] };
+export function policyFormatsFor(groups: readonly { instruction: number; text: string }[], hasProposal = false) {
+  const receipt = hasProposal ? earlier : earlier.extend({ intent: earlier.shape.intent.exclude(["answer"]) });
+  const history = { earlier: z.array(receipt).nonempty() };
   const direct = intent.shape.intent.exclude(["answer"]);
   const scope = hasProposal ? intent : intent.extend({ intent: direct });
   const policy = hasProposal ? limits : limits.extend({ intent: direct });
   const previous = (value: ReceiptRows) => {
     if ((value.earlier?.length ?? 0) !== groups.length) throw new InvalidDecision("incomplete earlier coverage");
-    const earlier = groups.map(({ instruction, observational }, i) => {
+    const readings = groups.map(({ instruction, text }, i) => {
       const row = value.earlier![i]!;
       if (row.instruction !== instruction) throw new InvalidDecision(`wrong receipt for earlier input ${instruction}`);
-      const orders = "orders" in row ? row.orders : [];
-      if (orders.length !== Number(!row.veto && !observational))
-        throw new InvalidDecision(`incomplete or conflicting evidence for earlier input ${instruction}`);
-      if (row.veto) return "hold";
-      return observational ? "status" : selection(orders[0]!);
+      if (row.intent === "hold") return "hold";
+      if (row.intent === "inquiry") {
+        if (row.action !== text || row.targets.length || row.phrases.length || row.group || row.directiveVerb !== null)
+          throw new InvalidDecision(`conflicting observation for earlier input ${instruction}`);
+        return "status";
+      }
+      if (!row.action.trim() || !text.includes(row.action) || !row.targets.some((t) => t.role !== "excluded"))
+        throw new InvalidDecision(`unverified order for earlier input ${instruction}`);
+      return selection({ ...row, intent: row.intent });
     });
-    return groups.length ? { earlier } : {};
+    return groups.length ? { earlier: readings } : {};
   };
   return {
     ...fixed,

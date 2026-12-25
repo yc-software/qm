@@ -103,7 +103,7 @@ export function validateGrants(
       current,
     );
     if (deadline !== null && typeof deadline === "object") {
-      swallow("auto-pilot: prior limit", deadline.hold);
+      swallow(`auto-pilot: prior limit for ${hashId([ref])}`, deadline.hold);
       grants[ref] = "condition";
     } else grants[ref] = deadline;
   }

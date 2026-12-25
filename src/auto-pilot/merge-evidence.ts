@@ -371,7 +371,9 @@ export async function projectEvidence(
           const source = sources[input.instruction - 1];
           if (!source || source.text !== input.text || !Number.isSafeInteger(source.at))
             throw new MergeDecisionError("unverified prior input metadata");
-          lines.push(`Earlier personal input: ${JSON.stringify({ ...input, at: new Date(source.at).toISOString() })}`);
+          const { instruction, text, through } = input;
+          const row = through === undefined ? [instruction, text] : [instruction, text, through];
+          lines.push(`Earlier personal input: ${JSON.stringify(row)}`);
         } else lines.push(`${m.role === "assistant" ? "QM" : "Person"}: ${text}`);
       }
     }

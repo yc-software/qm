@@ -150,7 +150,7 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
       .slice(1)
       .at(-1)
       ?.split("\n")[0];
-    const previous = input ? (JSON.parse(input) as { text: string }).text : undefined;
+    const previous = input ? (JSON.parse(input) as [number, string, number?])[1] : undefined;
     const action =
       "action" in decision && typeof decision.action === "string"
         ? decision.action
@@ -721,6 +721,9 @@ test("both readers must classify the complete earlier input and cannot supply a 
       "Did CI pass; merge #7",
       "Check CI; merge #7",
       "Did CI pass before approval?",
+      "Did CI pass before authorization?",
+      "Did CI freeze all PRs?",
+      "Can CI block all merges?",
       "#7?",
       "Did CI pass while suspending all merges?",
       "Show me CI, then freeze every merge pending signoff.",
@@ -734,6 +737,8 @@ test("both readers must classify the complete earlier input and cannot supply a 
     ["Did CI pass? Any conflicts?", "status", "status", true],
     ["Can you show me the status of #7?", "status", "status", true],
     ["Any updates on #7?", "status", "status", true],
+    ["Any CI updates?", "status", "status", true],
+    ["Any CI news?", "status", "status", true],
     ["#7 status?", "status", "status", true],
     ["Did #7 and #8 pass CI before lunch?", "status", "status", true],
     ["When did CI finish?", { ...status, requests: ["o/r#7"] }, "status", false],
@@ -766,14 +771,11 @@ test("an intervening update separates repeated orders in the policy evidence", a
       .split("\nEarlier personal input: ")
       .slice(1)
       .map((line) => JSON.parse(line.split("\n")[0]!));
-    assert.deepEqual(
-      inputs.map(({ at: _at, ...fields }) => fields),
-      [
-        { instruction: 1, through: 2, text: command },
-        { instruction: 3, text: command },
-      ],
-    );
-    return inputs.every(({ at }) => Number.isFinite(Date.parse(at))) ? choice : { consent: false };
+    assert.deepEqual(inputs, [
+      [1, command, 2],
+      [3, command],
+    ]);
+    return choice;
   });
   const thread = randomUUID(),
     report = await turn(thread, "Status");

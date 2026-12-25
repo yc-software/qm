@@ -7,29 +7,75 @@ import {
   InvalidDecision,
   identities,
   requestedPulls,
-  restricted,
   comparableEvidence,
   type indexChoices,
   type Restrictions,
 } from "./merge-choices.ts";
-import { digits, labels, numericChoice, words, type ReadPresentation } from "./merge-references.ts";
+import { digits, numericChoice, words, type ReadPresentation } from "./merge-references.ts";
 
-const auxiliary = new Set("did does has have had is was are were".split(" "));
-const questions = new Set([...auxiliary, ..."what which where how who why when can could any".split(" ")]);
-const articles = new Set(["a", "an", "the"]);
-const topics = new Set(
-  "status update updates progress result results ci tests checks build builds conflicts pr prs review reviews ready green passing passed pass failed fail finish finished happened".split(
+const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
+const inquiry = new Set(
+  "what which where how who why when can could any did does has have had is was are were".split(" "),
+);
+const lookup = new Set(["check", "show", "status"]);
+const report = new Set(
+  "status news update updates progress result results ci tests checks build builds conflicts pr prs review reviews ready green passing passed pass failed fail finish finished happened succeed successful".split(
     " ",
   ),
 );
-const contextWords = new Set(
-  "of for on me you it this that these those many minutes take go current latest today yet please to".split(" "),
+const context = new Set(
+  "of for on me you it this that these those many minutes take go current latest today yet please".split(" "),
 );
-const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
+const pastEvents = new Set("breakfast lunch dinner build checks tests".split(" "));
 
-export function observation(text: string) {
-  const { text: normalized, pins, mentions, amounts, dates, parts } = numericChoice(text);
+function readOnlyClause(sentence: string) {
+  const terms: string[] = [];
+  for (const { segment, index, isWordLike } of words.segment(sentence)) {
+    if (isWordLike) {
+      if (!["a", "an", "the"].includes(segment)) terms.push(segment);
+    } else if (
+      segment.trim() &&
+      segment !== "#" &&
+      !(".?!".includes(segment) && index === sentence.length - 1) &&
+      !(segment === "," && terms.length === 2 && terms[0] === "before")
+    )
+      return false;
+  }
+  const at = terms.findIndex((t) => t === "before" || t === "after");
+  if (at >= 0) {
+    const anchor = terms[at + 1];
+    if (!anchor || !pastEvents.has(anchor) || (at === 0 ? !sentence.includes(",") : at + 2 !== terms.length))
+      return false;
+    terms.splice(at, 2);
+    if (!terms.includes("did") && !terms.includes("happened")) return false;
+  }
+  const first = terms[0];
+  if (!first || !(lookup.has(first) || inquiry.has(first) || sentence.endsWith("?"))) return false;
+  const past = terms.indexOf("did");
+  let observed = false;
+  for (const [i, term] of terms.entries()) {
+    const previous = terms[i - 1] ?? "",
+      next = terms[i + 1] ?? "";
+    if (report.has(term) || digits(term)) {
+      observed ||= report.has(term) || lookup.has(first);
+      continue;
+    }
+    if (context.has(term) || inquiry.has(term) || lookup.has(term)) continue;
+    if (term === "and" && digits(previous) && digits(next)) continue;
+    if ((term === "all" || term === "both") && report.has(next)) continue;
+    if (term === "to" && previous === "ready" && next === "merge") continue;
+    if (term !== "merge") return false;
+    if (next === "status" || next === "checks" || (previous === "to" && terms[i - 2] === "ready")) continue;
+    if (past < 0 || past >= i || (!digits(previous) && previous !== "you")) return false;
+    observed = true;
+  }
+  return observed;
+}
+
+export function observation(text: string, parsed = numericChoice(text)) {
+  const { text: normalized, pins, mentions, amounts, dates } = parsed;
   if (
+    !normalized.trim() ||
     normalized.length !== text.length ||
     pins.size ||
     amounts.length ||
@@ -37,72 +83,8 @@ export function observation(text: string) {
     dates.some((d) => d.text !== "today")
   )
     return false;
-  const temporal = parts.filter((p) => p.segment === "before" || p.segment === "after");
-  if (temporal.length > 1) return false;
-  const offset = temporal[0]?.index;
-  if (offset !== undefined) {
-    const comma = text.indexOf(",");
-    if (offset === 0 && comma < 0) return false;
-    const time = offset === 0 ? text.slice(0, comma) : text.slice(offset);
-    const event = offset === 0 ? text.slice(comma + 1) : text.slice(0, offset);
-    const anchors = labels(time)
-      .slice(1)
-      .filter((w) => w !== "the");
-    if (
-      anchors.length !== 1 ||
-      !anchors[0] ||
-      restricted(anchors[0]) ||
-      mentions.some((m) => (offset === 0 ? m.start < comma : m.end >= offset))
-    )
-      return false;
-    const past = labels(event);
-    if (!past.includes("did") && !past.includes("happened")) return false;
-    text = event;
-  }
-  let recognized = false;
-  for (const { segment } of sentences.segment(text)) {
-    const terms: string[] = [];
-    const sentence = segment.trimEnd().toLowerCase();
-    for (const { segment: term, isWordLike, index } of words.segment(sentence)) {
-      if (articles.has(term)) continue;
-      if (isWordLike) terms.push(term);
-      else if (term.trim() && term !== "#" && index + term.length < sentence.length) return false;
-    }
-    const [first] = terms;
-    if (!first) return false;
-    const asking = segment.trimEnd().endsWith("?") || questions.has(first);
-    const lookup = first === "check" || first === "show" || first === "status";
-    if (!asking && !lookup) return false;
-    let subject = false;
-    let auxiliaryVerb: string | undefined;
-    for (const [i, word] of terms.entries()) {
-      if (auxiliary.has(word)) auxiliaryVerb = word;
-      const previous = terms[i - 1] ?? "",
-        next = terms[i + 1] ?? "";
-      const afterSubject = digits(previous) || topics.has(previous);
-      if (auxiliaryVerb && afterSubject && !restricted(word) && word !== "and" && word !== "merge" && !digits(word)) {
-        auxiliaryVerb = undefined;
-        subject = true;
-        continue;
-      }
-      if (digits(word) || topics.has(word)) {
-        subject ||= lookup || topics.has(word);
-        continue;
-      }
-      if (questions.has(word) || contextWords.has(word) || word === "check" || word === "show") continue;
-      if (word === "and" && digits(previous) && digits(next)) continue;
-      if ((word === "all" || word === "both") && topics.has(next)) continue;
-      if (word !== "merge") return false;
-      const noun = terms[i + 1] === "status" || terms[i + 1] === "checks";
-      const readiness = terms[i - 1] === "to" && terms[i - 2] === "ready";
-      if (!noun && auxiliaryVerb !== "did" && !readiness) return false;
-      subject ||= auxiliaryVerb === "did";
-      auxiliaryVerb = undefined;
-    }
-    if (!subject) return false;
-    recognized = true;
-  }
-  return recognized;
+  for (const { segment } of sentences.segment(normalized)) if (!readOnlyClause(segment.trim())) return false;
+  return true;
 }
 
 const earlierClaim = z.union([
@@ -112,7 +94,7 @@ const earlierClaim = z.union([
 
 export type Earlier = {
   instruction: number;
-  at: number;
+  times: number[];
   choice: ReturnType<ReturnType<typeof indexChoices>["earlier"]>;
 };
 
@@ -128,10 +110,12 @@ export function earlierReadings(entries: unknown, originals: readonly { text: st
       });
     const { data } = entry;
     if (data === "hold") return data;
-    if (data === "status") return observation(text) ? data : ("unverified" as const);
+    const parsed = numericChoice(text);
+    if (observation(text, parsed)) return data === "status" ? data : ("unverified" as const);
+    if (data === "status") return "unverified" as const;
     const targets = requestedPulls(data.requests);
     if (!targets) throw new InvalidDecision(`invalid earlier selection for instruction ${i + 1}`);
-    const evidence = comparableEvidence(annotations(data, targets, text), numericChoice(text).mentions.length);
+    const evidence = comparableEvidence(annotations(data, targets, text), parsed.mentions.length);
     return { requests: [...targets].sort(), evidence };
   });
 }
@@ -146,7 +130,7 @@ export function priorRestrictions(
 ) {
   if (entries.length !== originals.length) return "an earlier question or instruction was not classified";
   const prior: { instruction: number; at: number; restrictions: Restrictions }[] = [];
-  for (const [i, { instruction, at }] of originals.entries()) {
+  for (const [i, { instruction, times }] of originals.entries()) {
     const entry = entries[i]!;
     if (entry === "hold") return `the readers identified a hold in earlier instruction ${instruction}`;
     if (entry === "unverified") return `earlier instruction ${instruction} may contain a restriction`;
@@ -160,10 +144,13 @@ export function priorRestrictions(
       swallow(`auto-pilot: earlier instruction ${instruction}`, binding);
       return `earlier instruction ${instruction} could not be verified`;
     }
-    const subject = binding.source === "answer" && proposal ? new Set([proposal]) : choice.offered;
-    if (!binding.explicitSubject && !isDeepStrictEqual(targets, subject))
+    if (binding.source === "answer" && (!proposal || targets.size !== 1 || !targets.has(proposal)))
+      return `earlier instruction ${instruction} has no matching proposal`;
+    if (binding.source === "instruction" && !binding.explicitSubject && !isDeepStrictEqual(targets, choice.offered))
       return `earlier instruction ${instruction} has unresolved scope`;
-    prior.push({ instruction, at, restrictions: binding.restrictions });
+    if (!times.length) return `earlier instruction ${instruction} has no receipt time`;
+    for (const [offset, at] of times.entries())
+      prior.push({ instruction: instruction + offset, at, restrictions: binding.restrictions });
   }
   return prior;
 }
