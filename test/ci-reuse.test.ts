@@ -472,6 +472,7 @@ test("deployment notice fires only for a fully green main push and holds no repo
   assert.equal(job.steps.length, 1);
   assert.ok(!job.steps[0].run.includes("exit 1"));
   assert.ok(job.steps[0].run.includes(`all(. == "success")`));
+  assert.equal(job.steps[0].uses, undefined);
 });
 
 const receiptChecks = [
@@ -491,7 +492,8 @@ test("receipt is an isolated immutable checkout with no secrets, artifacts, cach
   assert.equal(job.if, "always() && !cancelled() && github.event_name == 'pull_request'");
   assert.deepEqual(job.permissions, { contents: "read" });
   assert.deepEqual(job.needs, receiptChecks);
-  const [, checkout, record] = job.steps;
+  const [eligibility, checkout, record] = job.steps;
+  assert.equal(eligibility.env.PR_REPOSITORY_ID, "${{ github.event.pull_request.head.repo.id }}");
   assert.equal(job.steps.length, 3);
   assert.deepEqual(checkout.with, { ref: "${{ github.sha }}", "persist-credentials": false });
   assert.match(checkout.uses, /^actions\/checkout@[a-f0-9]{40}$/);
