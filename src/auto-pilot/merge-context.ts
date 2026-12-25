@@ -51,7 +51,7 @@ export async function recordMergeContext(
 export async function readExchange(
   tenant: Tenant,
   deps: ExchangeStores & {
-    sessions: Parameters<typeof chatBefore>[0];
+    sessions: Parameters<typeof chatBefore>[1];
     signals: ChatSignals;
     questions: MergeQuestionStore;
     reviews: Parameters<typeof reviewedHead>[1];
@@ -68,7 +68,7 @@ export async function readExchange(
   if (!budget) return { ok: false, why: "no verification history budget is available for the policy model" } as const;
   const policy = (system: string, prompt: string, schema: Record<string, unknown>) =>
     ask.policy(system, prompt, schema, signal);
-  const chat = await chatBefore(deps.sessions, message, { budget, deadline, signal, tenant, workers: ask.workers });
+  const chat = await chatBefore(tenant, deps.sessions, message, { budget, deadline, signal, workers: ask.workers });
   if (chat.why !== undefined) return { ok: false, why: chat.why } as const;
   if (chat.late) return { ok: false, why: interruptedReply } as const;
   if (chat.steers.size) {

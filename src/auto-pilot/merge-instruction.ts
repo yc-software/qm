@@ -170,6 +170,7 @@ export async function followUps(
   for (let beforeSeq: number | undefined; ;) {
     const page = await readHistory(window, () =>
       sessions.getItems(sessionId, {
+        evidenceTenant: tenant,
         sinceSeq: reply.seq,
         signal: window.signal,
         ...(beforeSeq === undefined ? {} : { beforeSeq }),
@@ -354,6 +355,7 @@ export async function followUps(
     for (let beforeSeq = through; beforeSeq > seq + 1;) {
       const page = await readHistory(window, () =>
         sessions.getItems(sessionId, {
+          evidenceTenant: tenant,
           sinceSeq: seq + 1,
           beforeSeq,
           messagesOnly: "chat",

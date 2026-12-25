@@ -321,6 +321,15 @@ test("an exclusion must identify one whole distinct clause without absorbing an 
   ])
     assert.equal(typeof select(`Merge #7, ${clause}`, clause), "string", clause);
   assert.equal(typeof select("Merge #7 but keep #8 open", "#7 but keep #8 open"), "string");
+  for (const [effect, allowed] of [
+    ["as is", true],
+    ["as is until the meeting", false],
+    ["as is after lunch", false],
+    ["as is pending signoff", false],
+  ] as const) {
+    const clause = `leave #8 ${effect}`;
+    assert.equal(typeof select(`Merge #7, ${clause}`, clause, effect), allowed ? "object" : "string", clause);
+  }
 });
 
 test("only the cited slot of a long report can be selected", () => {

@@ -26,7 +26,8 @@ import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { hashId } from "../util/crypto.ts";
 import { errorCategory, errText, swallow } from "../util/errors.ts";
-import { snippet, untrustedText } from "../util/text.ts";
+import { untrustedText } from "../util/text.ts";
+import { MAX_PROVIDER_ERROR_BODY_CHARS, truncateErrorText } from "@earendil-works/pi-ai/utils/error-body";
 import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 import type { ApprovalPolicy } from "./approval-policy.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -134,16 +135,16 @@ const diagnosticWords = new Set(
     "exceeded failed failure fetch gateway hang invalid json limit malformed missing model network null out overloaded " +
     "parse parser properties provider rate read refused request reset response retry review schema server socket " +
     "additionalproperties field format function input_schema invalid_request_error json_schema maxitems minitems parameter required response_format structured_result tool tools type unsupported " +
-    "terminated timed timeout too large transport unavailable unauthorized undefined unexpected up validation validator"
+    "additionalproperties expected not one parameter policy rejected required result returned supported terminated timed timeout too large transport unavailable unauthorized undefined unexpected up validation validator verdict"
   ).split(" "),
 );
 
 const errorTerms = new Intl.Segmenter("en", { granularity: "word" });
 function judgeFailure(error: unknown) {
   const message = errText(error);
-  const summary = redactSecrets(snippet(message.split("\n", 1)[0]!, 160));
+  const summary = redactSecrets(truncateErrorText(message.split("\n", 1)[0]!, MAX_PROVIDER_ERROR_BODY_CHARS));
   const detail =
-    error instanceof ReviewTooLarge
+    error instanceof ReviewTooLarge || error instanceof InvalidDecision
       ? summary
       : [...errorTerms.segment(summary)]
           .flatMap(({ segment, isWordLike, index }) => {

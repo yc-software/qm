@@ -161,8 +161,7 @@ function independentExclusion(text: string, clause: Span, target: Span, effect: 
     );
   }
   return (
-    cite.length === 1 &&
-    !restricted(cite[0]!) &&
+    !cite.some((word) => restricted(word) || standardAction.has(word)) &&
     uncovered.length === 1 &&
     !restricted(uncovered[0]!) &&
     !standardAction.has(uncovered[0]!)

@@ -52,15 +52,17 @@ export function historyWindow(deadline: number, disconnect?: AbortSignal) {
 }
 
 export async function recordedReply(
+  tenant: Tenant,
   sessions: Pick<SessionStore, "getByThread" | "getItems">,
   { sessionId, id, turnUserSeq }: Pick<Run, "sessionId" | "id" | "turnUserSeq">,
   window: HistoryWindow,
 ) {
   if (turnUserSeq == null) return { why: "the reply has no recorded turn boundary" } as const;
-  const session = await readHistory(window, () => sessions.getByThread(sessionId));
+  const session = await readHistory(window, () => sessions.getByThread(sessionId, tenant));
   if (!session) return stopped(window) ? expired : ({ why: "the original conversation is unavailable" } as const);
   const items = await readHistory(window, () =>
     sessions.getItems(session.id, {
+      evidenceTenant: tenant,
       turnId: id,
       seqs: [turnUserSeq],
       messagesOnly: true,
@@ -86,6 +88,7 @@ const projections = new WeakMap<
 >();
 
 export async function chatBefore(
+  tenant: Tenant,
   sessions: Pick<SessionStore, "getItems"> & Partial<Pick<SessionStore, "latestItemSeq" | "indexReports">>,
   {
     sessionId,
@@ -100,13 +103,12 @@ export async function chatBefore(
     workers,
     deadline = Date.now() + CONFIG_DEFAULTS.leaseTtlMs,
     signal,
-    tenant,
-  }: { budget?: number; workers?: number | undefined; tenant?: Tenant } & Partial<HistoryWindow> = {},
+  }: { budget?: number; workers?: number | undefined } & Partial<HistoryWindow> = {},
 ) {
   const window = signal ? { deadline, signal } : historyWindow(deadline);
   const speaker = typedBy(reply);
   const historyHeapBytes = historyIndexBudget(workers);
-  const scope = JSON.stringify([tenant?.id, sessionId, speaker, budget, historyHeapBytes]);
+  const scope = JSON.stringify([tenant.id, sessionId, speaker, budget, historyHeapBytes]);
   let reusable = !!speaker && !prior?.length && !nonPersonal.length;
   for (const item of nonPersonal) {
     if (!spoke(item) || !item.author || (item.body.speakerId != null && !samePerson(typedBy(item), item.author)))
@@ -129,6 +131,7 @@ export async function chatBefore(
       let pageBytes = 0;
       const page = await readHistory(window, () =>
         sessions.getItems(sessionId, {
+          evidenceTenant: tenant,
           beforeSeq,
           signal: window.signal,
           sinceClear: beforeSeq === reply.seq || pastSpeaker,
@@ -138,7 +141,7 @@ export async function chatBefore(
             maxBytes: HISTORY_PAGE_BYTES,
             maxRowBytes: historyHeapBytes,
             compact: !expected.size && !updates.size,
-            ...(pastOpening && tenant && { index: { tenant, reports } }),
+            ...(pastOpening && { index: reports }),
             onPage: (bytes, more) => {
               pageBytes = bytes;
               overflow = more;
@@ -251,7 +254,7 @@ export async function chatBefore(
         late: at !== undefined && interveningDelivery(shown, reply.seq, at),
       };
       const save = sessions.indexReports;
-      if (pastOpening && tenant && save && missing.length) {
+      if (pastOpening && save && missing.length) {
         await readHistory(window, () => save(tenant, sessionId, missing, window.signal));
         if (stopped(window)) return yield expired;
       }
@@ -272,6 +275,7 @@ export async function chatBefore(
         let overflow = false;
         const items = await readHistory(window, () =>
           sessions.getItems(sessionId, {
+            evidenceTenant: tenant,
             seqs: [...remaining],
             sinceClear: true,
             signal: window.signal,
@@ -297,11 +301,11 @@ export async function chatBefore(
     }
     return texts;
   };
-  const latest =
-    tenant && sessions.latestItemSeq ? await readHistory(window, () => sessions.latestItemSeq!(sessionId)) : undefined;
+  const latest = sessions.latestItemSeq
+    ? await readHistory(window, () => sessions.latestItemSeq!(sessionId, tenant))
+    : undefined;
   if (stopped(window)) return expired;
   const key =
-    tenant &&
     latest !== undefined &&
     latest >= reply.seq &&
     hashId([JSON.stringify([scope, reply, prior, nonPersonal, at, originalAt, latest])], 64);

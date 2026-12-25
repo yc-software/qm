@@ -1,4 +1,4 @@
-import type { PgPool, PgQueryOptions, Rows } from "../persistence/pg-pool.ts";
+import type { PgPool } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { isObj } from "../util/objects.ts";
 import { jsonbStringify } from "../util/text.ts";
@@ -25,33 +25,30 @@ const POST_RECEIPT = `, CASE WHEN i.kind = 'ToolCall' THEN (
     SELECT r.session_id, r.seq, r.turn_id AS "turnId", r.kind, r.call_id AS "callId", r.is_error AS "isError", r.hidden,
       jsonb_build_object('ok', r.body->'ok', 'files', r.body->'files', 'hidden', r.body->'hidden') AS body,
       ${msOf("r.created_at")} AS created_at FROM items r
-    WHERE r.tenant_id = i.tenant_id AND r.session_id = i.session_id AND r.kind = 'ToolResult'
+    WHERE r.tenant_id = $3 AND r.session_id = i.session_id AND r.kind = 'ToolResult'
       AND md5(r.call_id) = md5(i.call_id) AND r.call_id = i.call_id
       AND r.turn_id IS NOT DISTINCT FROM i.turn_id AND r.seq > i.seq
     ORDER BY r.seq LIMIT 1
   ) receipt) END AS post_receipt`;
 const INDEXED_FIELDS = `${historyFields(true)}, m.digest, m.bytes, m.links`;
 const INDEXED_JOIN = `LEFT JOIN LATERAL (SELECT digest, bytes, links FROM merge_report_index r
-  WHERE r.tenant_id = i.tenant_id AND r.session_id = i.session_id AND r.seq = i.seq LIMIT 1) m ON true`;
-
-export type ItemQuery = (
-  tenant: Tenant | undefined,
-  sql: string,
-  params: unknown[],
-  options: PgQueryOptions,
-) => Promise<Rows>;
+  WHERE r.tenant_id = $3 AND r.session_id = i.session_id AND r.seq = i.seq LIMIT 1) m ON true`;
 
 interface MergeHistoryStore extends Pick<SessionStore, "indexReports"> {
-  readHistory(opts: GetItemsOptions, where: string, params: unknown[]): Promise<TranscriptItem[]>;
+  readHistory(tenant: Tenant, opts: GetItemsOptions, where: string, params: unknown[]): Promise<TranscriptItem[]>;
 }
 
 export function createMergeHistoryStore(
   db: PgPool,
-  query: ItemQuery,
   itemFields: string,
   rowToItem: (row: Record<string, unknown>) => Item,
 ): MergeHistoryStore {
-  async function readHistory(opts: GetItemsOptions, where: string, params: unknown[]): Promise<TranscriptItem[]> {
+  async function readHistory(
+    tenant: Tenant,
+    opts: GetItemsOptions,
+    where: string,
+    params: unknown[],
+  ): Promise<TranscriptItem[]> {
     const history = opts.historyPage;
     const index = history?.compact && !opts.seqs && opts.messagesOnly === "chat" ? history.index : undefined;
     const compactFields = index ? INDEXED_FIELDS : HISTORY_FIELDS;
@@ -75,7 +72,7 @@ export function createMergeHistoryStore(
           SELECT * FROM sized LIMIT COALESCE((SELECT position - 1 FROM overflow), ${rowLimit})
         ) page ORDER BY seq DESC`;
     }
-    const rows = await query(index?.tenant, sql, params, {
+    const rows = await db.forTenant(tenant).q(sql, params, {
       ...(history && { jit: false }),
       ...(opts.signal && { signal: opts.signal }),
     });
@@ -93,11 +90,12 @@ export function createMergeHistoryStore(
             !links.every((link) => typeof link === "string")
           )
             throw new Error("invalid report index");
-          index.reports.set(item.seq, { digest, bytes, links });
+          index.set(item.seq, { digest, bytes, links });
         }
         return isObj(row.post_receipt) ? { ...item, postReceipt: rowToItem(row.post_receipt) } : item;
       })
       .reverse();
+    if (!history && opts.messagesOnly !== "chat") return items;
     const clear = items.findLastIndex((i) => i.kind === "ContextCompaction");
     if (clear >= 0) return items.slice(clear + 1);
     history?.onPage(Number(rows.at(-1)?.page_bytes ?? 0), rows[0]?.overflow === true);
