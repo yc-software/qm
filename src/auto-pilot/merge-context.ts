@@ -183,9 +183,9 @@ async function visibleEvidence(
     proposed && proposals.every((p) => pullRef(p).toLowerCase() === proposed && !p.ambiguous) ? proposed : undefined;
   const revision = () => {
     if (!unique || !ranges.has(unique)) return;
-    if (proposalAt === latest) return { ref: unique };
-    const current = bindings.get(unique);
     const prior = proposals[0];
+    if (proposalAt === latest) return { ref: unique, disclosure: prior?.disclosure };
+    const current = bindings.get(unique);
     if (
       current?.opening === latest &&
       current.status &&
@@ -193,7 +193,7 @@ async function visibleEvidence(
       current.status.sha !== prior.sha &&
       disclosures.get(unique)?.size === 1
     )
-      return { ref: unique, refreshed: prior.disclosure };
+      return { ref: unique, disclosure: prior.disclosure };
     return;
   };
   const choices = indexChoices(replied.request.text, ordered, latest, revision());

@@ -122,6 +122,8 @@ const ordinals = new Map([
   ["last", -1],
 ]);
 const pullNoun = (word?: string) => word === "pr" || word === "prs";
+const collective = new Set(["both", "all", "them", "these", "those", "prs"]);
+const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
 
 const reservations = new Set(["not", "no", "never", "unless", "until", "before", "without", "except", "hold", "wait"]);
 function qualifiedAction(words: string[]) {
@@ -156,10 +158,22 @@ function bindsAction(prefix: string, group: boolean, exclusion: boolean, action?
   return action ? parts.join(" ") === action : parts.length === 1;
 }
 
-type RevisionEvidence = { ref: string; refreshed?: string };
+type RevisionEvidence = { ref: string; disclosure?: string };
 
 function disclosedObject(words: string[]) {
   return one(words[0]) || words[0] === "the" ? words.slice(1) : words;
+}
+
+function acceptsChange(phrase: string, disclosure: string) {
+  const change = phrase.split(" ");
+  const recorded = reportLabel(disclosure).split(" ");
+  const subject = disclosedObject(recorded[0] === "adds" ? recorded.slice(1) : recorded);
+  return (
+    (change[0] === "with" || change[0] === "including") &&
+    !qualifiedAction(change) &&
+    subject.length > 0 &&
+    isDeepStrictEqual(disclosedObject(change.slice(1)), subject)
+  );
 }
 
 function implicitSubject(
@@ -173,7 +187,6 @@ function implicitSubject(
       count?: number;
       description?: string;
       revision?: string;
-      acceptance?: string;
     })
   | undefined {
   const verb = parts.findIndex((part) => mergeVerb(part.segment));
@@ -200,23 +213,9 @@ function implicitSubject(
   if (article && !addressed && !count) {
     const revision = article + Number(object[article] === "reviewed");
     if (evidence && (object[revision] === "revision" || object[revision] === "update")) {
-      let last = parts[verb + 1 + revision]!;
-      if (evidence.refreshed === undefined)
-        return { start, end: last.index + last.segment.length, revision: evidence.ref };
-      const change = object.slice(revision + 1);
-      const disclosure = reportLabel(evidence.refreshed).split(" ");
-      const subject = disclosedObject(disclosure[0] === "adds" ? disclosure.slice(1) : disclosure);
-      if (
-        verb < 0 ||
-        noun >= 0 ||
-        !subject.length ||
-        (change[0] !== "with" && change[0] !== "including") ||
-        qualifiedAction(change) ||
-        !isDeepStrictEqual(disclosedObject(change.slice(1)), subject)
-      )
-        return { start, end: last.index, filtered: true };
-      last = parts.at(-1)!;
-      return { start, end: last.index + last.segment.length, revision: evidence.ref, acceptance: change.join(" ") };
+      const last = parts[verb + 1 + revision]!;
+      if (verb < 0 && evidence.disclosure !== undefined) return { start, end: last.index, filtered: true };
+      return { start, end: last.index + last.segment.length, revision: evidence.ref };
     }
     const first = parts[verb + 1 + article];
     const last = parts[verb + (noun < 0 ? object.length : noun)];
@@ -232,7 +231,7 @@ function implicitSubject(
   if (verb < 0 && item === undefined && !description && !count) {
     return;
   }
-  let length = ["it", "both", "all", "them", "these", "those"].includes(object[0] ?? "") ? 1 : 0;
+  let length = object[0] === "it" || collective.has(object[0] ?? "") ? 1 : 0;
   if (count) length = article + 2 + Number(addressed);
   else if (description || item !== undefined || (noun === article && singular)) length = noun + 1;
   else {
@@ -268,7 +267,7 @@ function unboundQualifier(tail: string, pin: string | undefined, listed: boolean
   const remaining = parts.filter(({ segment }, i) => {
     const word = segment.toLowerCase();
     if (pin && (word === pin || (word === "at" && parts[i + 1]?.segment.toLowerCase() === pin))) return false;
-    if (listed && i === parts.length - 1 && (word === "and" || word === "or")) return false;
+    if (listed && i === parts.length - 1 && word === "and") return false;
     return word !== "now" && word !== "please" && word !== "only";
   });
   const first = remaining[0],
@@ -323,7 +322,8 @@ export function annotations(parsed: Record<string, unknown>, selected: ReadonlyS
     return reportLabel(value);
   };
   const action = quote(parsed.action),
-    acceptance = quote(parsed.acceptance);
+    acceptance = quote(parsed.acceptance),
+    closing = quote(parsed.closing);
   return {
     roles,
     timings,
@@ -332,6 +332,7 @@ export function annotations(parsed: Record<string, unknown>, selected: ReadonlyS
     group: parsed.group === true,
     ...(action && { action }),
     ...(acceptance && { acceptance }),
+    ...(closing && { closing }),
   };
 }
 
@@ -416,7 +417,16 @@ export function indexChoices(
     },
     resolve(
       requested: ReadonlySet<string>,
-      { roles, timings, immediate, pins: revisions, group, action, acceptance }: ReturnType<typeof annotations>,
+      {
+        roles,
+        timings,
+        immediate,
+        pins: revisions,
+        group,
+        action,
+        acceptance,
+        closing,
+      }: ReturnType<typeof annotations>,
       presentation?: Presentation,
     ) {
       if (text.length !== reply.length) return "ambiguous-offset";
@@ -498,17 +508,39 @@ export function indexChoices(
         if (!match || reply.slice(match.start, match.end) !== pin) return "pin-binding";
         revisionSpans.set(ref, match);
       }
-      const uncovered = (start: number, end = text.length, evidence?: Span) =>
+      const subject = positions.length ? undefined : implicit;
+      if (subject?.revision && (requested.size !== 1 || !requested.has(subject.revision))) return "report-target";
+      let contentEnd = text.length;
+      if (closing) {
+        const last = sentences.segment(reply).containing(reply.length - 1);
+        if (
+          !last?.index ||
+          reportLabel(last.segment) !== closing ||
+          qualifiedAction(closing.split(" ")) ||
+          last.index <= (positions.at(-1)?.end ?? subject?.end ?? 0)
+        )
+          return "unbound-qualifier";
+        contentEnd = last.index;
+      }
+      if (acceptance || (subject?.revision && revision?.disclosure)) {
+        const end = subject?.revision ? subject.end : positions.length === 1 ? positions[0]!.end : undefined;
+        if (
+          end === undefined ||
+          !revision?.disclosure ||
+          requested.size !== 1 ||
+          !requested.has(revision.ref) ||
+          !acceptance ||
+          reportLabel(text.slice(end, contentEnd)) !== acceptance ||
+          !acceptsChange(acceptance, revision.disclosure)
+        )
+          return "report-target";
+        contentEnd = end;
+      }
+      const uncovered = (start: number, end = contentEnd, evidence?: Span) =>
         evidence && contains({ start, end }, evidence)
           ? reply.slice(start, evidence.start) + " " + reply.slice(evidence.end, end)
           : reply.slice(start, end);
       let qualifier: string | undefined;
-      const subject = positions.length ? undefined : implicit;
-      if (
-        subject?.revision &&
-        (requested.size !== 1 || !requested.has(subject.revision) || subject.acceptance !== acceptance)
-      )
-        return "report-target";
       if (positional) {
         if (!subject || subject.filtered || (qualified && subject.report === undefined)) return "unbound-report";
         const order = presentation ?? Array.from(reports.values(), (refs) => [...refs]);
@@ -529,13 +561,22 @@ export function indexChoices(
         }
       }
       if (!positions.length) {
+        if (!positional) {
+          const object = subject
+            ? parts.filter((p) => p.index >= subject.start && p.index < subject.end).map((p) => p.segment)
+            : (action?.split(" ") ?? []);
+          if (!object.some((word) => collective.has(word)) && requested.size > 1) return "group-set";
+          if (object.includes("both") && requested.size !== 2) return "group-set";
+          if ((object.includes("both") || object.includes("all")) && !isDeepStrictEqual(requested, offered))
+            return "group-set";
+        }
         const pin = implicitPin ? revisions[pinned[0]!]!.toLowerCase() : undefined;
         if (subject) {
           if (!bindsAction(uncovered(0, subject.start, common).toLowerCase(), false, false, action))
             return "unbound-action";
-          qualifier = unboundQualifier(uncovered(subject.end, text.length, common), pin, false);
+          qualifier = unboundQualifier(uncovered(subject.end, contentEnd, common), pin, false);
         } else {
-          const remaining = unboundQualifier(uncovered(0, text.length, common), pin, false);
+          const remaining = unboundQualifier(uncovered(0, contentEnd, common), pin, false);
           if (remaining && reportLabel(remaining) !== action) return "unbound-action";
           if (action && qualifiedAction(action.split(" "))) return "unbound-action";
         }
@@ -561,6 +602,8 @@ export function indexChoices(
           return "unbound-number";
         qualifier = residual;
       }
+      if (qualifier && !durationBound(qualifier.toLowerCase()) && !calendarDay(qualifier.toLowerCase()))
+        return "unbound-qualifier";
       const fallback = qualifier && span(qualifier);
       for (const time of timeSpans) {
         if (!uncoveredTime(time) || (fallback && contains(fallback, time))) continue;

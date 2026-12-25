@@ -173,16 +173,41 @@ test("a counted choice needs the exact distinct verified prefix, not just a matc
 
 test("a refreshed change requires positive acceptance of exactly the recorded effect", () => {
   const receipts = new Map([[1, seven]]);
-  const revision = { ref: "o/r#7", refreshed: "Adds a service fee" };
+  const revision = { ref: "o/r#7", disclosure: "Adds a service fee" };
   for (const verb of ["including", "with", "without", "excluding", "removing"]) {
     const acceptance = `${verb} the service fee`;
-    const choice = indexChoices(`Land the reviewed update ${acceptance}`, receipts, 1, revision);
-    const evidence = { group: false, roles: {}, timings: {}, immediate: {}, pins: {}, action: "land" };
+    for (const target of ["the reviewed update", "#7"]) {
+      const choice = indexChoices(`Land ${target} ${acceptance}`, receipts, 1, revision);
+      const evidence = { group: false, roles: {}, timings: {}, immediate: {}, pins: {}, action: "land" };
+      const bound = choice.resolve(new Set(seven), { ...evidence, acceptance });
+      assert.equal(
+        typeof bound === "object" && bound.restrictions["o/r#7"]?.timing === null,
+        verb === "including" || verb === "with",
+      );
+      assert.equal(typeof choice.resolve(new Set(seven), evidence), "string");
+    }
+  }
+});
+
+test("an unnumbered order cannot change quantity and alternatives are not a list", () => {
+  for (const [text, requests] of [
+    ["Merge", both],
+    ["Merge it", both],
+    ["Merge the PR", both],
+    ["Merge both", seven],
+    ["Merge all", eight],
+    ["Merge #7 or #8", both],
+    ["Merge #7 or #8", seven],
+  ] as const) {
+    const roles: Record<string, string> = text.includes("#")
+      ? { "o/r#7": "selected", "o/r#8": requests === seven ? "excluded" : "selected" }
+      : {};
+    const choice = indexChoices(text, new Map([[1, both]]), 1);
     assert.equal(
-      typeof choice.resolve(new Set(seven), { ...evidence, acceptance }) === "object",
-      verb === "including" || verb === "with",
+      typeof choice.resolve(new Set(requests), { roles, pins: {}, timings: {}, immediate: {}, group: false }),
+      "string",
+      text,
     );
-    assert.equal(typeof choice.resolve(new Set(seven), evidence), "string");
   }
 });
 

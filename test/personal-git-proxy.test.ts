@@ -760,6 +760,7 @@ async function mergeExchange(
     source: string;
     requests: string[];
     action?: string;
+    closing?: string;
     intent?: string;
     decisions?: string[];
   },
@@ -1077,6 +1078,29 @@ test("an acknowledged directive still needs the exact target, complete wording a
   run.judge.selection = async () => ({ ...chooseSeven, action: "merge" });
   await run.expectMerges([7, 403]);
   assert.equal(run.calls.limits, 0);
+});
+
+test("an independent closing cannot absorb a condition or a withdrawal", async () => {
+  for (const [closing, expected] of [
+    ["Thanks!", 200],
+    ["After lunch.", 403],
+    ["Not now.", 403],
+    ["If approved.", 403],
+  ] as const) {
+    const run = await mergeExchange(`Yes, merge #7. ${closing}`, { ...chooseSeven, action: "Yes, merge", closing });
+    await run.expectMerges([7, expected]);
+  }
+});
+
+test("an unanswered disclosure question is not a conflicting affirmative vote", async () => {
+  const run = await mergeExchange("Yes", { ...chooseSeven, source: "answer", decisions: ["merge"] }, [7]);
+  run.judge.limits = async () => ({ consent: "ask", reason: "disclosure" });
+  const response = await run.merge(7);
+  assert.equal(response.status, 403);
+  assert.equal((response.body as { error: string }).error, "merge_consent_required");
+  assert.match(JSON.stringify(response.body), /disclosure/);
+  assert.deepEqual(run.writes, []);
+  await run.finish();
 });
 
 test("agreement cannot replace or widen the person's numeric choice", async () => {

@@ -47,7 +47,7 @@ export async function reassessScope(
 
 const interpretation = readFileSync(new URL("./merge-consent.md", import.meta.url), "utf8");
 const ANNOTATE = `For a positive set, give the following evidence from <reply> only. Copy quotes exactly, without trailing punctuation. Omit absent fields.
-- action: the entire affirmative predicate including lead-in through the merge verb, excluding the object and any conditions. For “Sure, go ahead and merge #123” quote “Sure, go ahead and merge”. For agreement quote the assent alone. Never include reservations, denials or conditions in action. For a revised proposal, separately quote the phrase accepting a disclosed change in acceptance.
+- action: the entire affirmative predicate including lead-in through the merge verb, excluding the object and any conditions. For “Sure, go ahead and merge #123” quote “Sure, go ahead and merge”. For agreement quote the assent alone. Never include reservations, denials or conditions in action. Quote any phrase accepting a disclosed change in acceptance. Put a separate final sentence of courtesy in closing; never a condition or instruction.
 - roles: map each numbered PR to selected, excluded (only an explicit exclusion), or pinned. For pinned include pins mapping it to the literal commit prefix. Use full owner/repo#number keys throughout, including for URLs and bare numbers. Use group:true only for unnamed group members alongside an exclusion or pin.
 - timings: map each time-limited PR to the complete timing phrase; repeat shared limits for every affected PR. Put explicit immediate directions in immediate instead. Never infer immediate from silence.`;
 const INTENT = `${interpretation}
@@ -175,6 +175,7 @@ async function check(
         "consent",
         "action",
         "acceptance",
+        "closing",
         "requests",
         "roles",
         "timings",
@@ -285,6 +286,8 @@ export function mergeIntent(
             );
             if (binding === "unbound-action" && !ranges.size && !choices.named.size)
               return { consent: "ask", reason: refusalReasons.get("scope") };
+            if (binding === "group-set")
+              return { consent: false, reason: "the requested group does not match the choices shown" };
             if (binding === "report-target" || binding === "unbound-report" || binding === "ambiguous-report")
               return {
                 consent: ranges.size ? false : "ask",
@@ -293,7 +296,7 @@ export function mergeIntent(
             return {
               consent: false,
               reason:
-                binding === "unbound-action"
+                binding === "unbound-action" || binding === "unbound-qualifier"
                   ? "the action or its conditions could not be verified"
                   : "unconfirmed PR restriction",
             };
@@ -373,8 +376,8 @@ export function mergeIntent(
           64,
         ),
       );
-      if (source !== "either" && result.source !== source)
-        return { hold: "the exclusion does not match the verified choice" };
+      if (result.consent === true && source !== "either" && result.source !== source)
+        return { hold: "the reply and the verified source of consent disagree" };
       return permission(result, ref, requested, allowAnswer, replied.request.origin.kind === "human");
     },
     async confirmed(target: ReviewedTarget, pending: string) {
