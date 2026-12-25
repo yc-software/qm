@@ -16,6 +16,21 @@ const signalStore = (): RunSignalStore => {
 after(() => Promise.allSettled(stores.map((store) => store.close?.())));
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+test("past steer lookup reads only the requested pairs without duplicate hits", async () => {
+  const store = signalStore();
+  for (const runId of ["r", "s"])
+    for (const ts of ["1", "2"]) await store.send(runId, { kind: "steer", text: runId + ts, ts });
+  const pairs = [
+    { turnId: "r", ts: "1" },
+    { turnId: "s", ts: "2" },
+  ];
+  const rows = await store.steerReceipts(testTenant, [...pairs, ...pairs]);
+  assert.deepEqual(
+    rows.map((r) => r.text),
+    ["r1", "s2"],
+  );
+});
+
 test("store: send appends, pending reads in order, acknowledge consumes", async () => {
   const store = signalStore();
   await store.send("r1", { kind: "steer", text: "a", ts: "first" });

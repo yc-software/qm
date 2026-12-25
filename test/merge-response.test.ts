@@ -5,18 +5,19 @@ import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { buildApp, signedConfig } from "./support/orchestrator-app.ts";
 import { sseBody, toolUseEvents } from "./support/gateway-stream.ts";
-import { policyFormats } from "../src/auto-pilot/merge-response.ts";
+import { policyFormatsFor } from "../src/auto-pilot/merge-response.ts";
+import { earlierReadings, priorRestrictions } from "../src/auto-pilot/merge-prior.ts";
 import { annotations, indexChoices, InvalidDecision } from "../src/auto-pilot/merge-choices.ts";
 import { permission, validateGrants } from "../src/auto-pilot/merge-grants.ts";
 
+const policyFormats = policyFormatsFor([]);
 const pr = "o/r#7",
   other = "o/r#8";
 const action = "Yes, merge #7.";
 const target = { pr, role: "selected", terms: [] };
-const order = { intent: "merge", action, verb: "merge", group: false, targets: [target], phrases: [] };
+const order = { intent: "instruction", action, directiveVerb: "merge", group: false, targets: [target], phrases: [] };
 const allowed = {
   ...order,
-  source: "instruction",
   prior: "clear",
   consent: "allow",
   allowed: [pr],
@@ -89,6 +90,7 @@ test("independent readers can echo a numbered subject without authorizing a diff
   assert.ok("until" in resultForSeven && resultForSeven.until === null);
   assert.ok("hold" in permission(grants, other, requested, false, true));
   for (const bad of [
+    { earlier: {} },
     { grants: { [pr]: { from: 0 } } },
     { targets: [target, { ...target, pr: "O/R#7", role: "excluded" }] },
     { phrases: [one, one] },
@@ -96,12 +98,144 @@ test("independent readers can echo a numbered subject without authorizing a diff
     { phrases: [{ ...one, text: "" }] },
     { reason: "condition" },
     { source: "none" },
+    { intent: "answer" },
+    { directiveVerb: null },
   ])
     assert.throws(() => read({ ...allowed, ...bad }), InvalidDecision);
   assert.deepEqual(read({ ...allowed, consent: "deny", allowed: [], reason: "denied" }), {
     consent: false,
     reason: "denied",
   });
+});
+
+test("each earlier receipt needs its own observation or order, even with gaps in the sequence", () => {
+  const first = "Did #7 and #8 pass CI before lunch?";
+  const neutral = { ...order, directiveVerb: null, targets: [] };
+  const observed = { ...neutral, instruction: 1, intent: "inquiry", action: first };
+  const previous = { instruction: 3, ...order };
+  const formats = policyFormatsFor([
+    { instruction: 1, text: first },
+    { instruction: 3, text: action },
+  ]);
+  assert.deepEqual(formats.limits.schema, policyFormatsFor([{ instruction: 5, text: action }]).limits.schema);
+  const readPrevious = (earlier: unknown) =>
+    JSON.parse(formats.limits.decode(JSON.stringify({ ...allowed, earlier }), "test-model")).earlier;
+  for (const invalid of [
+    undefined,
+    [],
+    {},
+    [observed],
+    [observed, previous, previous],
+    [observed, observed],
+    [previous, observed],
+    [{ ...observed, targets: [target] }, previous],
+    [{ ...observed, action: "Different inquiry" }, previous],
+    [{ ...observed, orders: [order] }, previous],
+    [observed, { ...previous, veto: true }],
+    [observed, { ...previous, kind: "inquiry" }],
+    [observed, { ...previous, intent: undefined }],
+    [observed, { ...previous, targets: [] }],
+    [observed, { ...previous, intent: "inquiry" }],
+    [observed, { ...previous, action: undefined }],
+    [observed, { instruction: 3, veto: false, orders: [order] }],
+  ])
+    assert.throws(() => readPrevious(invalid), InvalidDecision);
+  for (const orders of [[], [order, order]])
+    assert.throws(() => readPrevious([observed, { ...previous, orders }]), InvalidDecision);
+  const index = indexChoices(action, new Map([[1, [other, pr]]]), 1);
+  const verify = (input: object) =>
+    priorRestrictions(
+      [
+        { instruction: 1, times: [1, 2], choice: index.earlier(first, "o/r") },
+        { instruction: 3, times: [3, 4], choice: index.earlier(action, "o/r") },
+      ],
+      earlierReadings(readPrevious([input, previous]), [{ text: first }, { text: action }]),
+      undefined,
+      undefined,
+    );
+  assert.deepEqual(
+    verify(observed),
+    [3, 4].map((at) => ({ instruction: at, at, restrictions: { [pr]: { timing: null, pin: null } } })),
+  );
+  assert.throws(() => verify({ ...observed, inquiry: "Did CI pass?" }), InvalidDecision);
+  assert.match(String(verify({ ...observed, intent: "hold" })), /hold/);
+  const assent = { ...allowed, action: "Yes, please do", intent: "answer", decisions: ["merge"], directiveVerb: null };
+  const proposal = { ref: pr, reply: assent.action };
+  const withProposal = (value: unknown) =>
+    JSON.parse(policyFormatsFor([], proposal).limits.decode(JSON.stringify(value), "test-model"));
+  assert.equal(withProposal(assent).source, "answer");
+  assert.throws(() => withProposal({ ...assent, directiveVerb: "merge" }), InvalidDecision);
+  assert.throws(() => read(assent), InvalidDecision);
+  const priorCheck = policyFormatsFor([{ instruction: 1, text: first }]);
+  const withStatus = (row: unknown) =>
+    JSON.parse(priorCheck.limits.decode(JSON.stringify({ ...allowed, earlier: [row] }), "test-model")).earlier;
+  assert.deepEqual(withStatus(observed), ["status"]);
+  assert.deepEqual(withStatus({ ...observed, intent: "hold" }), ["hold"]);
+  for (const veto of [false, true]) assert.throws(() => withStatus({ instruction: 1, veto }), InvalidDecision);
+  const hold = { ...observed, intent: "hold", action: "Hold merges" };
+  const veto = { ...neutral, intent: "unclear", earlier: [hold] };
+  const full = policyFormatsFor([{ instruction: 1, text: "Hold merges" }]);
+  assert.deepEqual(JSON.parse(full.intent.decode(JSON.stringify(veto), "test-model")).earlier, ["hold"]);
+  const ask = { ...allowed, ...veto, allowed: [], consent: "ask", prior: "unresolved", reason: "scope" };
+  assert.deepEqual(JSON.parse(full.limits.decode(JSON.stringify(ask), "test-model")).earlier, ["hold"]);
+  assert.throws(() => withStatus({ ...previous, instruction: 1 }), InvalidDecision);
+  const before = { ...order, intent: "answer", directiveVerb: null, action: "Sounds good" };
+  const answers = policyFormatsFor([{ instruction: 1, text: before.action }], proposal);
+  const claim = { ...assent, earlier: [{ instruction: 1, ...before }] };
+  const agreed = JSON.parse(answers.limits.decode(JSON.stringify(claim), "test-model"));
+  const proof = earlierReadings(agreed.earlier, [{ text: before.action }]);
+  const bare = { instruction: 1, ...before, targets: [] };
+  const reply = { ...before, targets: [], action: assent.action, earlier: [bare] };
+  const recover = (value: unknown) => JSON.parse(answers.intent.decode(JSON.stringify(value), "test-model"));
+  const response = recover({ ...reply, proposedPull: pr });
+  assert.deepEqual(response.requests, [pr]);
+  assert.deepEqual(earlierReadings(response.earlier, [{ text: before.action }]), proof);
+  for (const mismatch of [
+    reply,
+    { ...reply, proposedPull: null },
+    { ...reply, proposedPull: other },
+    { ...reply, proposedPull: pr, targets: [{ ...target, pr: other }] },
+    { ...reply, proposedPull: pr, action: "Yes" },
+  ])
+    assert.throws(() => recover(mismatch), InvalidDecision);
+  const differentOffer = policyFormatsFor([], { ref: other, reply: action });
+  assert.deepEqual(
+    JSON.parse(differentOffer.intent.decode(JSON.stringify({ ...order, proposedPull: other }), "test-model")).requests,
+    [pr],
+  );
+  const namedOnce = { ...assent, targets: [], earlier: [bare] };
+  const check = (update: object) =>
+    JSON.parse(answers.limits.decode(JSON.stringify({ ...namedOnce, ...update }), "test-model"));
+  assert.deepEqual(check({}).requests, [pr]);
+  assert.deepEqual(earlierReadings(check({}).earlier, [{ text: before.action }]), proof);
+  for (const contradict of [
+    { allowed: [] },
+    { allowed: [other] },
+    { allowed: [pr, other] },
+    { decisions: ["merge", "other"] },
+    { group: true },
+    { action: "Yes" },
+    { intent: "instruction", directiveVerb: "do" },
+    { prior: "unresolved" },
+  ])
+    assert.throws(() => check(contradict), InvalidDecision);
+  const interpret = (row: object, current = target) =>
+    JSON.parse(answers.limits.decode(JSON.stringify({ ...assent, targets: [current], earlier: [row] }), "test-model"));
+  assert.deepEqual(earlierReadings(interpret(bare).earlier, [{ text: before.action }]), proof);
+  assert.throws(() => interpret(bare, { ...target, pr: other }), InvalidDecision);
+  for (const bad of [
+    { action: "Sounds" },
+    { directiveVerb: "do" },
+    { group: true },
+    { intent: "instruction" },
+    { phrases: [{ kind: "all", text: "good" }] },
+  ])
+    assert.throws(() => interpret({ ...bare, ...bad }), InvalidDecision);
+  const originals = [{ instruction: 1, times: [1], choice: index.earlier(before.action, "o/r") }];
+  assert.ok(Array.isArray(priorRestrictions(originals, proof, pr, undefined)));
+  for (const absent of [other, undefined])
+    assert.equal(typeof priorRestrictions(originals, proof, absent, undefined), "string");
+  assert.throws(() => earlierReadings(agreed.earlier, [{ text: "Leave it open" }]), InvalidDecision);
 });
 
 test("target terms never cross PRs or silently overwrite a restriction", () => {

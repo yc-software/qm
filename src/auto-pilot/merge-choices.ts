@@ -21,6 +21,13 @@ import {
 
 export class InvalidDecision extends Error {}
 export const pullIdentity = z.string().refine((id) => isPullKey(`github.com/${id}`));
+export const identities = pullIdentity.array().nonempty();
+export function requestedPulls(requests: unknown) {
+  const validated = identities.safeParse(requests);
+  if (!validated.success) return;
+  const targets = new Set(validated.data.map((ref) => ref.toLowerCase()));
+  if (targets.size === validated.data.length) return targets;
+}
 export const claimKinds = {
   role: z.enum(["selected", "pinned", "excluded"]),
   subject: z.enum(["one", "pair", "all", "revision"]),
@@ -169,6 +176,11 @@ export function annotations(
 }
 
 type Claims = ReturnType<typeof annotations>;
+export function comparableEvidence({ roles, ...facts }: Claims, mentions: number) {
+  const optionalRole =
+    !facts.group && mentions <= 1 && Object.keys(roles).length === 1 && Object.values(roles)[0] === "selected";
+  return { ...facts, roles: optionalRole ? {} : roles };
+}
 export function unboundReportNumber(text: string, ref?: string) {
   if (![...text].some(digits)) return false;
   if (!ref) return true;
@@ -373,26 +385,41 @@ function schedules(
   return restrictions;
 }
 
-function selection(reply: string, index: ReturnType<typeof reportIndex>, revision?: RevisionEvidence) {
+export function directiveReference(reply: string, parsed = numericChoice(reply)) {
+  const { mentions, parts } = parsed;
+  const ref = mentions[0];
+  if (mentions.length !== 1 || !ref || ref.compound) return;
+  const prefix = parts.filter((p) => p.index < ref.start).map((p) => p.segment);
+  if (!prefix.length || prefix.some(restricted) || inquiry.has(prefix[0]!)) return;
+  return ref;
+}
+
+const inquiry = new Set(["what", "which", "where", "how", "who", "why", "when"]);
+
+function selection(reply: string, index: ReturnType<typeof reportIndex>, revision?: RevisionEvidence, repo?: string) {
   const { alternatives, aliases } = index;
-  const offered = new Set(index.offered),
+  const offered = repo === undefined ? new Set(index.offered) : index.offered,
     named = new Set<string>();
-  const { text, mentions, pins, parts, amounts } = numericChoice(reply);
+  const parsed = numericChoice(reply);
+  const { text, mentions, pins, parts, amounts } = parsed;
+  const single = directiveReference(reply, parsed);
   const report = parts.findIndex((p) => p.segment === "report");
   const qualified = report >= 0;
   let compare = qualified;
   const candidates = mentions.map((m) => {
     const key = m.compound ? `#${m.token.split(":")[0]}` : (m.alias ?? m.token);
-    const matches = aliases.get(key) ?? new Set(isPullKey(`github.com/${m.token}`) ? [m.token] : []);
+    const qualifiedRef = repo && m.alias ? `${repo}${m.alias}` : (pullLink(m.token)?.ref ?? m.token);
+    const matches = aliases.get(key) ?? new Set(isPullKey(`github.com/${qualifiedRef}`) ? [qualifiedRef] : []);
     for (const ref of matches) {
-      if (m.bare || m.compound) compare ||= !offered.has(ref) || matches.size > 1;
+      if (m.compound || (m.alias && !(single && matches.size === 1))) compare ||= !offered.has(ref) || matches.size > 1;
       else {
         named.add(ref);
-        offered.add(ref);
+        if (repo === undefined) offered.add(ref);
       }
     }
     return { ...m, matches };
   });
+  const explicit = single && named.size === 1 ? named.values().next().value : undefined;
   return {
     offered,
     named,
@@ -404,14 +431,10 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
           index.reports.size,
         )
       : undefined,
-    comparable({ roles, ...facts }: Claims) {
-      const optionalRole =
-        !facts.group &&
-        mentions.length <= 1 &&
-        Object.keys(roles).length === 1 &&
-        Object.values(roles)[0] === "selected";
-      return { ...facts, roles: optionalRole ? {} : roles };
-    },
+    explicit,
+    identifier: explicit && (single?.alias ?? explicit),
+    displayRequired: !mentions.length && (qualified || parts.some((p) => p.segment === "the")),
+    comparable: (facts: Claims) => comparableEvidence(facts, mentions.length),
     resolve(requested: ReadonlySet<string>, facts: Claims, presentation?: Presentation | ReadPresentation) {
       if (text.length !== reply.length) return "ambiguous-offset";
       const {
@@ -516,6 +539,7 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
           return "unbound-qualifier";
       }
       const first = positions[0];
+      let explicitSubject = !!first;
       const witness = action?.split(" ") ?? [];
       const lead = labels(remaining(0, first?.start ?? end));
       if (witness.some(restricted) || witness.some((s, i) => lead[i] !== s)) return "unbound-action";
@@ -594,12 +618,13 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
           }
         } else if (phrase) {
           if (!matchesDisplay(phrase, requested, read)) return timed ? "timing-binding" : "report-target";
+          explicitSubject = true;
         } else if (requested.size !== 1 || (operation && offered.size > 1)) return "group-set";
       }
       if (predicates.size) return "unbound-action";
       if (amounts.length && Object.values(restrictions).every((r) => !r.timing)) return "timing-binding";
       if (operation && !first && pins.size) return "unbound-action";
-      return { restrictions, source: operation ? "instruction" : "answer" } as const;
+      return { restrictions, source: operation ? "instruction" : "answer", explicitSubject } as const;
     },
   };
 }
@@ -610,9 +635,11 @@ export function indexChoices(
   latest: number,
   revision?: RevisionEvidence,
 ) {
-  const current = selection(reply, reportIndex(reports, latest), revision);
+  const index = reportIndex(reports, latest);
+  const current = selection(reply, index, revision);
   return {
     ...current,
+    earlier: (text: string, repo: string) => selection(text, index, undefined, repo),
     resolve(...args: Parameters<typeof current.resolve>) {
       const binding = current.resolve(...args);
       if (typeof binding !== "string")

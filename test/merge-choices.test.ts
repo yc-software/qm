@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { annotations, indexChoices, InvalidDecision } from "../src/auto-pilot/merge-choices.ts";
 import { hashId } from "../src/util/crypto.ts";
-import { permission, validateGrants } from "../src/auto-pilot/merge-grants.ts";
+import { priorDeadline, permission, validateGrants } from "../src/auto-pilot/merge-grants.ts";
 import { permissionWindow } from "../src/auto-pilot/merge-time.ts";
 
 const seven = ["o/r#7"],
@@ -71,11 +71,55 @@ test("the instruction anchors elapsed durations and local days across year bound
   assert.equal(expiring.grants?.["o/r#7"], expiresAt);
   t.mock.timers.tick(expiresAt - Date.now() - 1);
   const check = () => permission(expiring, "o/r#7", requested, false, true);
-  assert.deepEqual(check(), { until: expiresAt });
+  assert.deepEqual(check(), { until: expiresAt, answer: false });
   t.mock.timers.tick(1);
   assert.ok("hold" in check());
   t.mock.timers.tick(1000);
   assert.ok("hold" in check());
+});
+
+test("reaffirmation intersects windows at their own submission times without restarting the clock", (t) => {
+  const at = Date.parse("2026-12-31T23:59:59Z");
+  t.mock.timers.enable({ apis: ["Date"], now: at });
+  const choices = indexChoices("Land 7", new Map([[1, both]]), 1);
+  const sources: { text: string; at: number; claim?: Record<string, unknown> }[] = [
+    { text: "Status?", at: at - 3600000 },
+    { text: "Land 7 within 2 seconds", at, claim: { action: "Land", operation: "Land" } },
+  ];
+  const deadline = (until: number | null = null) =>
+    priorDeadline(
+      sources.map(({ text, at, claim }, i) => {
+        const requested = new Set(seven);
+        const bound = claim && choices.earlier(text, "o/r").resolve(requested, annotations(claim, requested, text));
+        assert.notEqual(typeof bound, "string");
+        return { instruction: i + 1, at, limit: typeof bound === "object" ? bound.restrictions[seven[0]!] : undefined };
+      }),
+      "ccccccc",
+      "UTC",
+      until,
+    );
+  assert.equal(deadline(), at + 2000);
+  assert.equal(deadline(at + 500), at + 500);
+  sources.push({ text: "Merge #7 tomorrow", at, claim: { action: "Merge", operation: "Merge" } });
+  assert.deepEqual(deadline(), { hold: "the wait in earlier instruction 3 has not ended" });
+  t.mock.timers.tick(1000);
+  assert.equal(deadline(), at + 2000);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(deadline(), { hold: "the deadline in earlier instruction 2 has passed" });
+  sources.splice(1, 2, {
+    text: "Land #7 after lunch",
+    at,
+    claim: { action: "Land", operation: "Land", timings: { "o/r#7": "after lunch" } },
+  });
+  assert.deepEqual(deadline(), { hold: "the timing in earlier instruction 2 could not be verified" });
+  sources[1] = {
+    text: "Land #7 only at deadbee",
+    at,
+    claim: { action: "Land", operation: "Land", roles: { "o/r#7": "pinned" }, pins: { "o/r#7": "deadbee" } },
+  };
+  assert.deepEqual(deadline(), {
+    hold: "the restriction in earlier instruction 2 could not be matched to this PR and revision",
+  });
 });
 
 test("numeric repository components belong to one qualified PR identity", () => {

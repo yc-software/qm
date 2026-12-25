@@ -1,20 +1,20 @@
 import { indexChoices } from "./merge-choices.ts";
-import { numericChoice, type Presentation, reportLabel } from "./merge-references.ts";
-import { reportSlots } from "./merge-evidence.ts";
+import { reportPresentation, type Exchange, type Receipt } from "./merge-presentation.ts";
+import { steerKey } from "./merge-evidence.ts";
+import { matchesUpdate, type ChatSignals, type currentInstruction } from "./merge-instruction.ts";
+import { exchangeContinuity } from "./merge-continuity.ts";
 import { hashId } from "../util/crypto.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import type { Run } from "../runs/run-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { swallow } from "../util/errors.ts";
 import { delegationBatch, liveBrokerRun, originalChatReply } from "./broker-chat-run.ts";
-import { chatBefore } from "./merge-chat.ts";
-import { pullRef, sameRange, type ReviewedTarget } from "./merge-gate.ts";
-import { MergeDecisionError, mergeIntent } from "./merge-intent.ts";
+import { chatBefore, interruptedReply } from "./merge-chat.ts";
+import { pullRef, reviewedHead, sameRange, type ReviewedTarget } from "./merge-gate.ts";
+import { mergeIntent } from "./merge-intent.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
 import type { MergeReviewers } from "./service.ts";
 
-type Exchange = Extract<Awaited<ReturnType<typeof chatBefore>>, { posts: unknown }>;
-type Receipt = Exclude<Awaited<ReturnType<MergeQuestionStore["bindings"]>>, string>[number];
 type ExchangeStores = Parameters<typeof delegationBatch>[1];
 
 export const questionKey = (id: string) => `chat-pr-question:${id}`;
@@ -51,14 +51,20 @@ export async function recordMergeContext(
 
 export async function readExchange(
   tenant: Tenant,
-  deps: ExchangeStores & { sessions: Parameters<typeof chatBefore>[1] },
-  questions: MergeQuestionStore,
+  deps: ExchangeStores & {
+    sessions: Parameters<typeof chatBefore>[1];
+    signals: ChatSignals;
+    questions: MergeQuestionStore;
+    reviews: Parameters<typeof reviewedHead>[1];
+  },
   ask: MergeReviewers,
   replied: Run,
-  message: Parameters<typeof chatBefore>[2],
+  message: ReturnType<typeof currentInstruction>,
+  target: ReviewedTarget,
   deadline: number,
   signal?: AbortSignal,
 ) {
+  const { questions } = deps;
   const policy = await ask.policy(signal);
   if (!policy?.budget)
     return { ok: false, why: "no verification history budget is available for the policy model" } as const;
@@ -69,15 +75,29 @@ export async function readExchange(
     workers: ask.workers,
   });
   if (chat.why !== undefined) return { ok: false, why: chat.why } as const;
-  if (chat.posts.some((post) => !(post.deliveredAt <= replied.createdAt)))
-    return { ok: false, why: "a message was delivered after the reply was submitted" } as const;
-  const evidence = await visibleEvidence(tenant, deps, questions, chat, replied, deadline, signal);
+  if (chat.late) return { ok: false, why: interruptedReply } as const;
+  if (chat.steers.size) {
+    const receipts = await deps.signals.steerReceipts(tenant, [...chat.steers.values()], signal);
+    const matched = new Set<string>();
+    for (const input of receipts) {
+      const key = steerKey(input.runId, input.ts ?? "");
+      const item = chat.steers.get(key);
+      if (!item || matched.has(key) || !matchesUpdate(input, item, replied))
+        return { ok: false, why: "the earlier steer does not match its receipt" } as const;
+      matched.add(key);
+    }
+    if (matched.size !== chat.steers.size) return { ok: false, why: "missing earlier steering receipt" } as const;
+  }
+  const evidence = await visibleEvidence(tenant, deps, chat, replied, message, target, deadline, signal);
   if (typeof evidence === "string") return { ok: false, why: evidence } as const;
+  const binding = evidence.target(pullRef(target).toLowerCase());
+  if (typeof binding === "string") return { ok: false, why: binding } as const;
   return {
     ok: true,
-    chat,
+    binding,
+    linkReview: evidence.linkReview,
     evidence,
-    intent: mergeIntent(tenant, questions, policy.ask, replied, evidence),
+    intent: mergeIntent(tenant, questions, policy.ask, replied, evidence, message),
   } as const;
 }
 
@@ -89,29 +109,83 @@ interface Binding {
   status?: Receipt;
 }
 
-async function visibleEvidence(
+type Party = Pick<Receipt, "actorId" | "threadRef">;
+type EvidenceStores = ExchangeStores & { questions: MergeQuestionStore; reviews: Parameters<typeof reviewedHead>[1] };
+
+async function verifiedOrigins(
   tenant: Tenant,
   deps: ExchangeStores,
-  questions: MergeQuestionStore,
   chat: Exchange,
-  replied: Run,
+  party: Party,
   deadline: number,
   signal?: AbortSignal,
 ) {
-  const party = { actorId: replied.request.actor.id, threadRef: replied.sessionId };
   const visible = new Set(chat.posts.flatMap((m) => (m.turnId ? [m.turnId] : [])));
+  for (const id of chat.handbacks.keys()) visible.add(id);
   const { chain, evidence } = await delegationBatch(tenant, deps, [...visible], deadline, signal);
   const origins = new Map<string, string>();
   for (const run of chain) {
     if (!visible.has(run.id) || run.sessionId !== party.threadRef || run.request.actor.id !== party.actorId) continue;
+    const handback = chat.handbacks.get(run.id);
+    if (
+      handback &&
+      (run.turnUserSeq !== handback.seq ||
+        run.request.text !== handback.text ||
+        run.request.attachments?.length ||
+        !(run.createdAt <= handback.createdAt))
+    )
+      return "the worker handback does not match its turn";
     const parent = await evidence(run);
     if (parent) origins.set(run.id, parent.id);
   }
+  for (const id of chat.handbacks.keys()) if (!origins.has(id)) return "cannot verify who sent a worker handback";
+  return origins;
+}
+
+async function linkedReview(
+  tenant: Tenant,
+  { questions, reviews }: EvidenceStores,
+  party: Party,
+  key: string,
+  target: ReviewedTarget,
+  issuedAt: number,
+) {
+  const status = await questions.matches(tenant, { key, ...party, ...target }, Date.now());
+  if (typeof status === "string") return status;
+  if (!status) return null;
+  if (!sameRange(status, target)) return "the linked PR does not match the reviewed revision";
+  const review = await reviewedHead(status, reviews);
+  if (typeof review === "string") return review;
+  const { record, subject } = review;
+  if (
+    record.id !== status.sha ||
+    record.by !== party.actorId ||
+    subject.from !== status.from ||
+    !Number.isSafeInteger(record.at) ||
+    record.at > issuedAt
+  )
+    return "the linked revision has no earlier accepted review by this person";
+  return { status, record };
+}
+
+async function visibleEvidence(
+  tenant: Tenant,
+  deps: EvidenceStores,
+  chat: Exchange,
+  replied: Run,
+  { at: issuedAt, text, direct, prior }: ReturnType<typeof currentInstruction>,
+  target: ReviewedTarget,
+  deadline: number,
+  signal?: AbortSignal,
+) {
+  const party = { actorId: replied.request.actor.id, threadRef: replied.sessionId };
+  const origins = await verifiedOrigins(tenant, deps, chat, party, deadline, signal);
+  if (typeof origins === "string") return origins;
   const at = new Map<string, number>();
   const openings = new Map<string, number>();
   const subjects = new Map<string, string>();
-  for (const { sourceSeq, turnId, createdAt, opening } of chat.posts) {
-    if (!turnId) continue;
+  for (const { sourceSeq, turnId, createdAt, deliveredAt, opening } of chat.posts) {
+    if (!turnId || !(deliveredAt <= issuedAt)) continue;
     const origin = origins.get(turnId);
     const links = chat.links.get(sourceSeq)!;
     const start = openings.get(questionKey(origin ?? turnId)) ?? opening;
@@ -126,7 +200,7 @@ async function visibleEvidence(
       }
     }
   }
-  const rows = await questions.bindings(tenant, at, party);
+  const rows = await deps.questions.bindings(tenant, at, party);
   if (typeof rows === "string") return rows;
   const bindings = new Map<string, Binding>();
   const disclosures = new Map<string, Set<string>>();
@@ -155,6 +229,29 @@ async function visibleEvidence(
     bindings.set(ref, current);
   }
   const proposals = rows.filter((row) => !subjects.has(row.key) && openings.get(row.key) === proposalAt);
+  const pending = proposals[0];
+  const proposed = pending && pullRef(pending).toLowerCase();
+  const unique =
+    proposed && proposals.every((p) => !p.ambiguous && pullRef(p).toLowerCase() === proposed) ? proposed : undefined;
+  const bindingFor = (ref: string) => {
+    const record = bindings.get(ref);
+    if (!record) return;
+    if (record.conflict) return "conflicting registrations for this PR";
+    const proposal = record.opening === proposalAt ? record.proposal : undefined;
+    if (!proposal && !record.status) return;
+    const required = [...(disclosures.get(ref) ?? [])].join("\n");
+    return { proposal, status: record.status, required };
+  };
+  const linked = pullRef(target).toLowerCase();
+  const named = direct && chat.literal.has(linked) && bindingFor(linked) === undefined;
+  const link = named
+    ? await linkedReview(tenant, deps, party, contextKey(replied.id, linked), target, issuedAt)
+    : undefined;
+  if (typeof link === "string") return link;
+  if (link === null)
+    return "verify the linked PR and reviewed head with a read-only mergeQuestionFor check on this turn";
+  if (link)
+    bindings.set(linked, { opening: chat.replyOpening, range: link.status, status: link.status, conflict: false });
   const ranges = new Map<string, { base: string; head: string }>();
   for (const [ref, b] of bindings) if (!b.conflict) ranges.set(ref, { base: b.range.from, head: b.range.sha });
   const reportsFor = (refs: ReadonlySet<string>) => {
@@ -171,105 +268,74 @@ async function visibleEvidence(
     }
     return selected;
   };
-  const reports = new Map<number, string[]>();
-  const members = new Map<number, Set<string>>();
-  const include = (opening: number, ref: string, receipt = false) => {
-    const refs = reports.get(opening) ?? [];
-    const seen = members.get(opening) ?? new Set<string>();
-    if (!receipt || !seen.has(ref)) refs.push(ref);
-    reports.set(opening, refs);
-    members.set(opening, seen.add(ref));
-  };
-  for (const { sourceSeq, opening } of chat.posts) for (const ref of chat.links.get(sourceSeq)!) include(opening, ref);
-  for (const row of rows) include(openings.get(row.key)!, pullRef(row).toLowerCase(), true);
-  const ordered = new Map([...reports].sort(([a], [b]) => a - b));
-  const proposed = proposals[0] && pullRef(proposals[0]).toLowerCase();
-  const unique =
-    proposed && proposals.every((p) => pullRef(p).toLowerCase() === proposed && !p.ambiguous) ? proposed : undefined;
+  const { comparison, ordered, freshStatus, order } = reportPresentation(chat, rows, openings, latest, ranges);
+  const refreshed = freshStatus(prior?.at(-1)?.seq, replied.id, (ref) => {
+    const status = bindings.get(ref)?.status;
+    return status?.key === contextKey(replied.id, ref) ? status : undefined;
+  });
   const revision = () => {
     if (!unique || !ranges.has(unique)) return;
-    const prior = proposals[0];
-    if (proposalAt === latest) return { ref: unique, disclosure: prior?.disclosure };
+    if (proposalAt === latest) return { ref: unique, disclosure: pending?.disclosure };
     const current = bindings.get(unique);
     if (
       current?.opening === latest &&
       current.status &&
-      prior?.disclosure &&
-      current.status.sha !== prior.sha &&
+      pending?.disclosure &&
+      current.status.sha !== pending.sha &&
       disclosures.get(unique)?.size === 1
     )
-      return { ref: unique, disclosure: prior.disclosure };
+      return { ref: unique, disclosure: pending.disclosure };
     return;
   };
-  const choices = indexChoices(replied.request.text, ordered, latest, revision());
+  const choices = indexChoices(text, ordered, latest, revision());
+  const relevant = proposalAt < 0 ? latest : Math.min(latest, proposalAt);
+  const authority = exchangeContinuity(chat, choices, ranges, party.actorId, relevant, refreshed);
+  if (typeof authority === "string") return authority;
+  const { initial, check: continuity } = authority;
+  const offered = unique ? bindingFor(unique) : undefined;
+  const answerable =
+    initial.agreement &&
+    proposals.length === 1 &&
+    offered &&
+    typeof offered !== "string" &&
+    offered.proposal &&
+    offered.proposal.at <= replied.createdAt
+      ? unique
+      : undefined;
   const referenced = reportsFor(choices.named);
-  const comparison = new Set(ordered.keys());
-  const selected = choices.scope && [...comparison][choices.scope.index];
-  const presentation = (expanded: boolean, description?: string): Presentation => {
-    const focused = (opening: number) =>
-      selected !== undefined
-        ? opening === selected
-        : opening >= latest || (expanded ? comparison : referenced).has(opening);
-    if (choices.qualified && chat.truncated)
-      throw new MergeDecisionError("cannot verify presentation: incomplete delivery history");
-    const ambiguous = new Set(rows.filter((row) => row.ambiguous).map((row) => openings.get(row.key)!));
-    if (!choices.qualified && [...ambiguous].some(focused))
-      throw new MergeDecisionError("cannot verify presentation: conflicting receipt");
-    const receipts = new Map(rows.map((row) => [row.key, row]));
-    const shown = new Map<number, (string | undefined)[]>();
-    for (const post of chat.posts) {
-      const { opening, sourceSeq, turnId } = post;
-      if (selected !== undefined && opening < selected && !choices.scope?.latest && !comparison.has(opening)) {
-        if (numericChoice(chat.focusedText(post)).mentions.some((m) => !m.bare))
-          throw new MergeDecisionError("cannot verify presentation: missing report reference");
-      }
-      if ((selected !== undefined || !choices.qualified) && !focused(opening)) continue;
-      if (ambiguous.has(opening)) {
-        shown.set(opening, []);
-        continue;
-      }
-      const mentioned = new Set<number | undefined>();
-      const exact = new Set<number>();
-      const label = (index: number | undefined, text: string) => {
-        const normalized = reportLabel(text);
-        if (` ${normalized} `.includes(` ${description} `)) mentioned.add(index);
-        if (index !== undefined && normalized === description) exact.add(index);
-      };
-      const slots = reportSlots(chat.focusedText(post), description ? label : undefined);
-      if (!slots) throw new MergeDecisionError("cannot verify presentation: ambiguous report slots");
-      if (!slots.length) continue;
-      const links = chat.links.get(sourceSeq)!;
-      if (!turnId || !links.length)
-        throw new MergeDecisionError("cannot verify presentation: missing report reference");
-      if (shown.has(opening) || links.length !== reports.get(opening)?.length)
-        throw new MergeDecisionError("cannot verify presentation: link inventory mismatch");
-      const origin = origins.get(turnId) ?? turnId;
-      const seen = new Set<string>();
-      const eligible = slots.map((ref, index) => {
-        if (!ref || seen.has(ref)) return undefined;
-        seen.add(ref);
-        if (description && (mentioned.size !== 1 || !exact.has(index))) return undefined;
+  const span = pending && !choices.explicit && proposalAt < latest;
+  if (span && !referenced.has(proposalAt)) choices.offered.delete(pullRef(pending).toLowerCase());
+  const dialogueStart = (expanded: boolean) => {
+    if (!expanded && choices.explicit) return chat.overflow ? chat.replyOpening : Math.max(latest, chat.latestOpening);
+    return span && (expanded || referenced.has(proposalAt)) ? proposalAt : latest;
+  };
+  const presentation = (expanded: boolean, qualified: boolean, collectLabels: boolean, scope?: typeof choices.scope) =>
+    order(
+      referenced,
+      expanded,
+      qualified,
+      collectLabels,
+      (opening, turnId, ref, receipts) => {
         const binding = bindings.get(ref);
-        if (slots[index + 1] === ref || !binding || binding.conflict) return undefined;
+        if (!binding || binding.conflict) return false;
         const matches = (key: string) => {
           const row = receipts.get(key);
           return (
             row && openings.get(key) === opening && pullRef(row).toLowerCase() === ref && sameRange(row, binding.range)
           );
         };
-        return [turnId, origin].some((id) => matches(contextKey(id, ref)) || matches(questionKey(id)))
-          ? ref
-          : undefined;
-      });
-      shown.set(opening, eligible);
-    }
-    if ([...comparison].some((opening) => focused(opening) && !shown.has(opening)))
-      throw new MergeDecisionError("cannot verify presentation: registered report missing");
-    if (selected !== undefined) return Array.from(comparison, (opening) => shown.get(opening) ?? []);
-    if (expanded && !choices.qualified) shown.delete(latest);
-    return [...shown.values()];
-  };
+        return [turnId, origins.get(turnId) ?? turnId].some(
+          (id) => matches(contextKey(id, ref)) || matches(questionKey(id)),
+        );
+      },
+      scope,
+    );
   return {
+    groups: chat.groups,
+    linkReview: link?.record,
+    anchor: initial.anchor,
+    answerable,
+    continuity,
     proposals,
     ranges,
     reportedCheck(quote: string, refs: ReadonlySet<string>) {
@@ -293,31 +359,41 @@ async function visibleEvidence(
       });
     },
     context: (refs: ReadonlySet<string>, expanded = false) =>
-      chat.focus(latest, reportsFor(refs), expanded ? comparison : referenced),
-    async dialogue(expanded = false) {
+      chat.focus(
+        dialogueStart(expanded),
+        choices.explicit && !expanded ? referenced : reportsFor(refs),
+        expanded ? comparison : referenced,
+      ),
+    async priorOrder(collectLabels: boolean) {
+      if (chat.interrupted || chat.overflow || !prior?.length) return;
+      await chat.focus(0, undefined, undefined, { beforeSeq: prior[0]!.seq });
+      return presentation(true, true, collectLabels);
+    },
+    async dialogue(expanded = false, beforeSeq?: number) {
       const text = choices.qualified
-        ? await chat.focus(0)
-        : await chat.focus(latest, undefined, expanded ? comparison : referenced, { comparison: expanded });
-      const displayed = choices.qualified && !choices.named.size ? presentation(expanded) : undefined;
-      return { text, order: (label?: string) => (!label && displayed ? displayed : presentation(expanded, label)) };
+        ? await chat.focus(0, undefined, undefined, { beforeSeq })
+        : await chat.focus(dialogueStart(expanded), undefined, expanded ? comparison : referenced, {
+            comparison: expanded,
+            beforeSeq,
+          });
+      const display = () => presentation(expanded, choices.qualified, true, choices.scope);
+      let displayed = choices.qualified && choices.displayRequired ? display() : undefined;
+      return { text, order: (label?: string) => (displayed ??= display())(label) };
     },
-    complete: ![...comparison].some((opening) => opening < latest && !referenced.has(opening)),
+    complete: ![...comparison].some((opening) => opening < dialogueStart(false) && !referenced.has(opening)),
     choices,
-    fingerprint: hashId([chat.fingerprint, JSON.stringify(rows)], 64),
+    fingerprint: hashId(
+      [
+        chat.fingerprint,
+        JSON.stringify(rows),
+        String(dialogueStart(false)),
+        String(dialogueStart(true)),
+        JSON.stringify(initial),
+      ],
+      64,
+    ),
     questionRunId: chat.questionRunId,
-    target(ref: string) {
-      const b = bindings.get(ref);
-      if (!b) return;
-      if (b.conflict) return "conflicting registrations for this PR";
-      const proposal = b.opening === proposalAt ? b.proposal : undefined;
-      if (!proposal && !b.status) return;
-      return {
-        proposal,
-        status: b.status,
-        unique: !!proposal && unique === ref,
-        required: [...(disclosures.get(ref) ?? [])].join("\n"),
-      };
-    },
+    target: bindingFor,
   };
 }
 
@@ -328,10 +404,12 @@ export async function requestEvidence(
   resumeAt: number | undefined,
   replied: Run,
   target: ReviewedTarget,
+  steeringSeq?: number,
 ) {
   if (!recorded) return "no verified status for this person, conversation and PR";
   const { at: _at, ...binding } = recorded;
-  const request = { ...binding, key: `chat-pr-request:${replied.id}:${pullRef(target).toLowerCase()}` };
+  const source = steeringSeq === undefined ? replied.id : `${replied.id}:${steeringSeq}`;
+  const request = { ...binding, key: `chat-pr-request:${source}:${pullRef(target).toLowerCase()}` };
   if (resumeAt !== undefined) {
     const receipt = await questions.matches(tenant, request, resumeAt);
     if (!receipt || typeof receipt === "string")

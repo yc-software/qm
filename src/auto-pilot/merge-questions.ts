@@ -8,6 +8,7 @@ import type { Tenant } from "../tenants/context.ts";
 import { jsonbStringify } from "../util/text.ts";
 import { isCommit } from "../util/git.ts";
 import { pullRef, type ReviewedTarget } from "./merge-gate.ts";
+import type { ReviewRecord } from "./review.ts";
 import { reassessScope } from "./merge-intent.ts";
 import { hashId } from "../util/crypto.ts";
 
@@ -149,7 +150,15 @@ export function createMergeQuestionStore(pg: PgPool) {
       inputs: ChatInput[],
       lastUserItem: Pick<Item, "sessionId" | "seq">,
       completed: Record<string, number> = {},
-      until: number | null = null,
+      {
+        until = null,
+        issuedAt = reply.createdAt,
+        review,
+      }: {
+        until?: number | null;
+        issuedAt?: number;
+        review?: ReviewRecord | undefined;
+      } = {},
     ) {
       const key = mergeClaimKey(reply.id, question);
       const [row] = await pg.forTenant(tenant).q(
@@ -164,7 +173,11 @@ export function createMergeQuestionStore(pg: PgPool) {
            SELECT ms FROM clock, runs r, idempotency q
            WHERE r.tenant_id=$1 AND q.tenant_id=$1 AND r.id=$7 AND r.status='running'
              AND r.lease_token=$8 AND r.lease_expires_at>ms AND q.id=$9 AND NOT (q.json ? 'ambiguous')
-             AND q.json = $10::jsonb AND $11::bigint <= $6::bigint AND $6::bigint <= ms
+             AND q.json = $10::jsonb AND $11::bigint <= ms AND $6::bigint <= ms
+             AND CASE WHEN $16::jsonb IS NULL THEN $11::bigint <= $6::bigint ELSE EXISTS (
+               SELECT 1 FROM auto_pilot_reviews v WHERE v.tenant_id=$1 AND v.id=q.json->>'sha' AND v.json=$16::jsonb
+                 AND (v.json->>'at')::bigint <= $6::bigint AND v.json->>'by'=q.json->>'actorId'
+             ) END
              AND ($15::bigint IS NULL OR ms < $15::bigint)
          ), claimed AS (
            INSERT INTO idempotency(tenant_id,id,json)
@@ -177,7 +190,7 @@ export function createMergeQuestionStore(pg: PgPool) {
           [reply.sessionId, live.sessionId],
           jsonbStringify(completed),
           key,
-          reply.createdAt,
+          issuedAt,
           live.id,
           live.leaseToken,
           question.key,
@@ -187,6 +200,7 @@ export function createMergeQuestionStore(pg: PgPool) {
           lastUserItem.seq,
           jsonbStringify(inputs),
           until,
+          review ? jsonbStringify(review) : null,
         ],
       );
       if (row!.claimed === true) return "claimed";

@@ -8,6 +8,26 @@ import { claimRows } from "../tenants/claim.ts";
 
 const CHANNEL = "run_signals";
 
+const SIGNAL_INPUTS = `SELECT id, run_id, CASE WHEN kind IN ('steer','abort') THEN kind ELSE 'unknown' END AS kind,
+                  text, payload->>'ts' AS ts, consumed_at IS NULL AS pending,
+                  payload->'request' AS req, payload->'request'->'origin' AS origin,
+                  consumed_at IS NOT NULL AND replay_outcome IS NULL AND (
+                    payload->'request'->>'text'=text OR (NULLIF(payload->'request'->>'sessionSenderId','') IS NOT NULL
+                      AND payload->'request'->>'displayText'=text)
+                  ) AS consumed,
+                  false AS queued, created_at, payload->>'scope' AS scope, payload->>'reason' AS reason, payload->>'queuedRunId' AS "queuedRunId",
+                  payload->'botRunsOnly' AS "botRunsOnly", payload->>'queuedSeq' AS "queuedSeq",
+                  CASE WHEN consumed_at IS NOT NULL AND replay_outcome->>'kind'='replayed' THEN replay_outcome->>'runId' END AS "replayedTo"
+           FROM run_signals WHERE tenant_id=$1 AND kind <> 'client_result'`;
+const CHAT_ROWS = `SELECT run_id AS "runId", kind, text, ts, pending, consumed, scope, reason, "queuedRunId", "botRunsOnly", "queuedSeq", "replayedTo", created_at::float8 AS "createdAt", origin, req->>'surface' AS surface,
+                req->'actor'->>(CASE WHEN queued THEN 'id' ELSE 'externalId' END) AS "actorId",
+                req->'conversation'->>'threadRef' AS "threadRef", req->'conversation'->>'kind' AS "conversationKind",
+                req->>'sessionSenderId' AS "sessionSenderId", req->>'delegatingRunId' AS "delegatingRunId",
+                req->'approval' IS NOT NULL AS "isApproval", req->'botActor' AS "botActor",
+                req->'envelopeWrapped' AS "envelopeWrapped", req->'proactiveOpener' AS "proactiveOpener",
+                COALESCE(req->'attachments','[]'::jsonb) <> '[]'::jsonb AS attachments
+         FROM inputs ORDER BY queued, id`;
+
 export const CHAT_INPUTS = `WITH active AS (
            SELECT id, seq, status, request::jsonb AS req, created_at
            FROM runs WHERE tenant_id=$1 AND session_id=ANY($3::text[]) AND status IN ('pending','running')
@@ -17,25 +37,10 @@ export const CHAT_INPUTS = `WITH active AS (
            JOIN jsonb_each_text($4::jsonb) t ON id=t.key AND turn_user_seq=t.value::bigint
            WHERE tenant_id=$1 AND session_id=($3::text[])[1] AND status='done' AND NOT (id=ANY($2::text[]))
          ), inputs AS (
-           SELECT id, run_id, CASE WHEN kind IN ('steer','abort') THEN kind ELSE 'unknown' END AS kind,
-                  text, payload->>'ts' AS ts, consumed_at IS NULL AS pending,
-                  payload->'request' AS req, payload->'request'->'origin' AS origin,
-                  false AS queued, created_at, payload->>'scope' AS scope, payload->>'reason' AS reason, payload->>'queuedRunId' AS "queuedRunId",
-                  payload->'botRunsOnly' AS "botRunsOnly", payload->>'queuedSeq' AS "queuedSeq",
-                  CASE WHEN consumed_at IS NOT NULL AND replay_outcome->>'kind'='replayed' THEN replay_outcome->>'runId' END AS "replayedTo"
-           FROM run_signals WHERE tenant_id=$1 AND kind <> 'client_result'
-             AND run_id=ANY($2::text[] || ARRAY(SELECT id FROM active))
+           ${SIGNAL_INPUTS} AND run_id=ANY($2::text[] || ARRAY(SELECT id FROM active))
            UNION ALL
-           SELECT seq, id, status, CASE WHEN status='done' THEN req->>'text' ELSE COALESCE(req->>'displayText',req->>'text') END, NULL, status<>'done', req, req->'origin', true, created_at, NULL, NULL, NULL, NULL, seq::text, NULL FROM active
-         )
-         SELECT run_id AS "runId", kind, text, ts, pending, scope, reason, "queuedRunId", "botRunsOnly", "queuedSeq", "replayedTo", created_at::float8 AS "createdAt", origin, req->>'surface' AS surface,
-                req->'actor'->>(CASE WHEN queued THEN 'id' ELSE 'externalId' END) AS "actorId",
-                req->'conversation'->>'threadRef' AS "threadRef", req->'conversation'->>'kind' AS "conversationKind",
-                req->>'sessionSenderId' AS "sessionSenderId", req->>'delegatingRunId' AS "delegatingRunId",
-                req->'approval' IS NOT NULL AS "isApproval", req->'botActor' AS "botActor",
-                req->'envelopeWrapped' AS "envelopeWrapped", req->'proactiveOpener' AS "proactiveOpener",
-                COALESCE(req->'attachments','[]'::jsonb) <> '[]'::jsonb AS attachments
-         FROM inputs ORDER BY queued, id`;
+           SELECT seq, id, status, CASE WHEN status='done' THEN req->>'text' ELSE COALESCE(req->>'displayText',req->>'text') END, NULL, status<>'done', req, req->'origin', false, true, created_at, NULL, NULL, NULL, NULL, seq::text, NULL FROM active
+         ) ${CHAT_ROWS}`;
 
 export function createPostgresRunSignalStore(connectionString: string): RunSignalStore {
   const pg = createPgPool(connectionString);
@@ -97,6 +102,17 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
         .map((request) => request?.actor?.externalId)
         .filter((id): id is string => typeof id === "string" && id !== "");
       return [...new Set(ids)];
+    },
+
+    async steerReceipts(tenant, pairs, signal) {
+      if (!pairs.length) return [];
+      const rows = await pg.forTenant(tenant).q(
+        `WITH inputs AS (${SIGNAL_INPUTS} AND kind='steer'
+          AND (run_id, payload->>'ts') IN (SELECT * FROM unnest($2::text[], $3::text[]))) ${CHAT_ROWS}`,
+        [tenant.id, pairs.map((p) => p.turnId), pairs.map((p) => p.ts)],
+        signal ? { signal } : undefined,
+      );
+      return rows as ChatInput[];
     },
 
     async chatSignals(tenant, runIds, threadRefs, completed = {}, signal) {

@@ -92,6 +92,7 @@ interface OrchestratorInputFields extends Omit<
   actor: Principal;
   conversation: Conversation;
   origin: TurnOrigin;
+  chatDelivery?: "original" | "signal-replay";
   runId?: string;
   attempt?: number;
   resumeCause?: RunStop;

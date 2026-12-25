@@ -190,6 +190,8 @@ test("signalRun carries a bare steer from a shared-scope viewer who is not the r
   });
   const session = await built.sessions.getOrCreateByThread(threadRef, "channel", "channel:C-STEER", "C-STEER", "web");
   await built.sessions.addParticipant(session.id, "steer-member");
+  const mismatch = { kind: "steer" as const, text: "more", request: steererRequest(owner.id, threadRef, "more") };
+  assert.equal((await built.app.signalRun(testTenant, run.id, mismatch, "steer-member")).accepted, false);
   const outcome = await built.app.signalRun(testTenant, run.id, { kind: "steer", text: "try harder" }, "steer-member");
   assert.equal(outcome.accepted, true);
   const [signal] = await takeSignals(built.signals, run.id);

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { hashId } from "../util/crypto.ts";
 import { claimKinds, InvalidDecision, pullIdentity } from "./merge-choices.ts";
-import { refusalReasons } from "./merge-grants.ts";
+import { onePendingMerge, refusalReasons } from "./merge-grants.ts";
 import { judgeLabel } from "./merge-diagnostics.ts";
 
 const reference = pullIdentity.describe("Full owner/repo#number, not a URL or a bare number.");
@@ -19,31 +19,38 @@ const phrase = z.strictObject({
   kind: z.enum([...claimKinds.subject.options, "acceptance", "checks", "closing"]),
   text: literal,
 });
-const order = z.strictObject({
-  action: literal,
-  verb: z.string().describe("The literal operative verb. Empty string for an answer without a verb."),
-  group: z.boolean(),
-  targets: z.array(target),
-  phrases: z.array(phrase).describe("Shared qualifications or an unnamed subject. Empty for plain numbered orders."),
-});
 export const verdictKinds = {
   intent: z.enum(["merge", "decline", "unclear", "earlier"]),
   source: z.enum(["instruction", "answer"]),
   prior: z.enum(["clear", "unresolved"]),
   decisions: z.array(z.enum(["merge", "other"])),
 };
-const intent = order.extend({ intent: verdictKinds.intent });
+const order = z.strictObject({
+  intent: verdictKinds.source,
+  action: literal,
+  directiveVerb: z
+    .string()
+    .nullable()
+    .describe("Only for an instruction: the literal verb in action. Null for agreement, refusal or uncertainty."),
+  group: z.boolean(),
+  targets: z.array(target),
+  phrases: z.array(phrase).describe("Shared qualifications or an unnamed subject. Empty for plain numbered orders."),
+});
+const intent = order.extend({
+  intent: z.enum([...verdictKinds.source.options, ...verdictKinds.intent.exclude(["merge"]).options]),
+});
 const limits = intent.extend({
   consent: z.enum(["allow", "deny", "ask"]),
   allowed: z.array(reference),
-  source: z.enum([...verdictKinds.source.options, "none"]),
   prior: verdictKinds.prior,
   decisions: verdictKinds.decisions,
   reason: z.enum(["none", ...refusalReasons.keys()]),
 });
 
 const attributes = { timing: "timings", immediate: "immediate", pin: "pins", otherVerb: "operations" } as const;
-function selection({ action, verb, group, targets, phrases }: z.infer<typeof order>) {
+function selection({ intent: source, action, directiveVerb, group, targets, phrases }: z.infer<typeof intent>) {
+  if (source === "instruction" ? !directiveVerb?.trim() : source !== "answer" || directiveVerb !== null)
+    throw new InvalidDecision("missing or contradictory directive evidence");
   const roles = new Map<string, string>();
   const requests: string[] = [];
   const exclusions: Record<string, Record<string, string>> = {};
@@ -82,7 +89,7 @@ function selection({ action, verb, group, targets, phrases }: z.infer<typeof ord
   return {
     intent: "merge",
     action,
-    ...(verb && { operation: verb }),
+    ...(directiveVerb && { operation: directiveVerb }),
     group,
     requests,
     roles: Object.fromEntries(roles),
@@ -134,20 +141,109 @@ function format<S extends z.ZodObject>(schema: S, convert: (value: z.infer<S>) =
   };
 }
 
-export const policyFormats = {
+const earlier = z.strictObject({
+  instruction: z.number().describe("Number of this earlier personal input, never the reply."),
+  ...order.shape,
+  intent: z
+    .enum([...verdictKinds.source.options, "hold", "inquiry"])
+    .describe("Classify this input alone. For a read-only inquiry quote all of its text in action."),
+});
+export const standalone = z.strictObject({ requests: z.array(z.string()), group: z.boolean() });
+const fixed = {
+  standalone: format(standalone, (value) => value),
   followUp: format(z.strictObject({ consent: z.boolean() }), (value) => value),
-  intent: format(intent, (value) => (value.intent === "merge" ? selection(value) : { intent: value.intent })),
-  limits: format(limits, (value) => {
-    const { consent, source, prior, allowed, decisions, reason } = value;
-    if (consent !== "allow")
-      return { consent: consent === "ask" && value.intent !== "decline" ? "ask" : false, reason };
-    if (
-      reason !== "none" ||
-      value.intent !== "merge" ||
-      source === "none" ||
-      (source === "instruction" && decisions.length)
-    )
-      throw new InvalidDecision("contradictory policy permission");
-    return { ...selection(value), consent: true, allowed, source, prior, decisions };
-  }),
 };
+type ReceiptRows = Pick<z.infer<typeof order>, "targets" | "group"> & { earlier?: z.infer<typeof earlier>[] };
+const wholeReply = (row: Omit<z.infer<typeof order>, "intent">, text: string) =>
+  row.action === text && !!text.trim() && row.directiveVerb === null && !row.group && !row.phrases.length;
+
+export function policyFormatsFor(
+  groups: readonly { instruction: number; text: string }[],
+  proposal?: { ref: string; reply: string },
+) {
+  const receipt = proposal ? earlier : earlier.extend({ intent: earlier.shape.intent.exclude(["answer"]) });
+  const history = { earlier: z.array(receipt).nonempty() };
+  const direct = intent.shape.intent.exclude(["answer"]);
+  const scope = proposal
+    ? z.strictObject({
+        proposedPull: reference
+          .nullable()
+          .describe(
+            "The one PR in QM's visible merge question, as owner/repo#number, not a URL, bare number or another listed PR. Null if missing or ambiguous.",
+          ),
+        ...intent.shape,
+      })
+    : intent.extend({ intent: direct });
+  const policy = proposal ? limits : limits.extend({ intent: direct });
+  const answer = <T extends z.infer<typeof intent>>(value: T, identified: string | null | undefined): T => {
+    if (value.intent !== "answer") return value;
+    if (!proposal || !identified || identified.toLowerCase() !== proposal.ref)
+      throw new InvalidDecision("the reader did not identify the verified proposal");
+    if (value.targets.length) {
+      const selected = value.targets.filter((t) => t.role !== "excluded");
+      if (selected.length !== 1 || selected[0]!.pr.toLowerCase() !== proposal.ref)
+        throw new InvalidDecision("conflicting proposal selection");
+      return value;
+    }
+    if (!wholeReply(value, proposal.reply)) throw new InvalidDecision("incomplete answer to the proposal");
+    return { ...value, targets: [{ pr: identified, role: "selected", terms: [] }] };
+  };
+  const previous = (value: ReceiptRows) => {
+    if ((value.earlier?.length ?? 0) !== groups.length) throw new InvalidDecision("incomplete earlier coverage");
+    const readings = groups.map(({ instruction, text }, i) => {
+      const row = value.earlier![i]!;
+      if (row.instruction !== instruction) throw new InvalidDecision(`wrong receipt for earlier input ${instruction}`);
+      if (row.intent === "hold") return "hold";
+      const whole = wholeReply(row, text);
+      if (row.intent === "inquiry") {
+        if (!whole || row.targets.length)
+          throw new InvalidDecision(`conflicting observation for earlier input ${instruction}`);
+        return "status";
+      }
+      if (row.intent === "answer" && !row.targets.length) {
+        const [selected, other] = value.targets;
+        if (
+          !whole ||
+          !proposal ||
+          value.group ||
+          !selected ||
+          other ||
+          selected.role === "excluded" ||
+          selected.pr.toLowerCase() !== proposal.ref
+        )
+          throw new InvalidDecision(`unbound assent for earlier input ${instruction}`);
+        return { intent: "merge", action: text, requests: [proposal.ref] };
+      }
+      if (!row.action.trim() || !text.includes(row.action) || !row.targets.some((t) => t.role !== "excluded"))
+        throw new InvalidDecision(`unverified order for earlier input ${instruction}`);
+      return selection({ ...row, intent: row.intent });
+    });
+    return groups.length ? { earlier: readings } : {};
+  };
+  return {
+    ...fixed,
+    intent: format(
+      groups.length ? scope.extend(history) : scope,
+      (raw: z.infer<typeof intent> & ReceiptRows & { proposedPull?: string | null }) => {
+        const value = answer(raw, raw.proposedPull);
+        const current =
+          value.intent === "instruction" || value.intent === "answer" ? selection(value) : { intent: value.intent };
+        return { ...current, ...previous(value) };
+      },
+    ),
+    limits: format(groups.length ? policy.extend(history) : policy, (value: z.infer<typeof limits> & ReceiptRows) => {
+      const { consent, intent: source, prior, allowed, decisions, reason } = value;
+      if (consent !== "allow")
+        return { consent: consent === "ask" && value.intent !== "decline" ? "ask" : false, reason, ...previous(value) };
+      if (
+        reason !== "none" ||
+        (source !== "instruction" && source !== "answer") ||
+        (source === "instruction" && (decisions.length || !value.targets.length)) ||
+        (source === "answer" && (prior !== "clear" || allowed.length !== 1 || !onePendingMerge(decisions)))
+      )
+        throw new InvalidDecision("contradictory policy permission");
+      const verified = answer(value, allowed[0]);
+      return { ...selection(verified), ...previous(verified), consent: true, allowed, source, prior, decisions };
+    }),
+  };
+}

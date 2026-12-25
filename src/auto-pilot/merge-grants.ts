@@ -1,5 +1,6 @@
 import { InvalidDecision, type annotations, type Restrictions } from "./merge-choices.ts";
 import { permissionWindow } from "./merge-time.ts";
+import { swallow } from "../util/errors.ts";
 import { hashId } from "../util/crypto.ts";
 
 export const refusalReasons = new Map([
@@ -39,17 +40,44 @@ function grantLimit(
   return window.from > Date.now() ? "condition" : window.until;
 }
 
+export function priorDeadline(
+  prior: readonly { instruction: number; at: number; limit: Restrictions[string] | undefined }[],
+  head: string,
+  timezone: string | undefined,
+  until: number | null,
+) {
+  for (const { instruction, at, limit } of prior) {
+    if (!limit) continue;
+    const source = `earlier instruction ${instruction}`;
+    const end = grantLimit(head, limit.pin, limit.timing, at, timezone);
+    if (end === "revision")
+      return { hold: `the restriction in ${source} could not be matched to this PR and revision` };
+    if (end === "timing") return { hold: `the timing in ${source} could not be verified` };
+    if (end === "condition") return { hold: `the wait in ${source} has not ended` };
+    if (end !== null) {
+      if (end <= Date.now()) return { hold: `the deadline in ${source} has passed` };
+      until = Math.min(until ?? Infinity, end);
+    }
+  }
+  return until === null || until > Date.now() ? until : { hold: "the merge permission expired during verification" };
+}
+
+export function onePendingMerge(decisions: unknown) {
+  return Array.isArray(decisions) && decisions.length === 1 && decisions[0] === "merge";
+}
+
 export function validateGrants(
   parsed: Record<string, unknown>,
   allowed: ReadonlySet<string>,
   { timings, pins }: Pick<ReturnType<typeof annotations>, "timings" | "pins">,
   { instructedAt, timezone, reviewed, restrictions }: GrantEvidence,
+  earlier?: readonly { instruction: number; at: number; restrictions: Restrictions }[],
 ) {
   const { source, decisions } = parsed;
   if (parsed.prior !== "clear") return { consent: false, reason: "earlier restrictions were not resolved" } as const;
   if (!allowed.size) throw new InvalidDecision("empty permission set");
   if (source === "answer") {
-    if (allowed.size !== 1 || !Array.isArray(decisions) || decisions.length !== 1 || decisions[0] !== "merge")
+    if (allowed.size !== 1 || !onePendingMerge(decisions))
       return { consent: false, reason: "the reply must answer just one pending merge decision" };
   } else if (source !== "instruction") throw new InvalidDecision("unknown source of merge consent");
   const grants: Record<string, number | null | "revision" | "condition" | "timing"> = {};
@@ -67,7 +95,21 @@ export function validateGrants(
       grants[ref] = "revision";
       continue;
     }
-    grants[ref] = grantLimit(reviewed[ref]?.head, pin ?? null, timing ?? null, instructedAt, timezone);
+    const current = grantLimit(reviewed[ref]?.head, pin ?? null, timing ?? null, instructedAt, timezone);
+    if (typeof current === "string" || !earlier?.length) {
+      grants[ref] = current;
+      continue;
+    }
+    const deadline = priorDeadline(
+      earlier.map(({ instruction, at, restrictions }) => ({ instruction, at, limit: restrictions[ref] })),
+      reviewed[ref]?.head ?? "",
+      timezone,
+      current,
+    );
+    if (deadline !== null && typeof deadline === "object") {
+      swallow(`auto-pilot: prior limit for ${hashId([ref])}`, deadline.hold);
+      grants[ref] = "condition";
+    } else grants[ref] = deadline;
   }
   return { consent: true, source, grants } as const;
 }
@@ -98,5 +140,5 @@ export function permission(
   if (until === "timing") return hold("the time window does not match the current reply");
   if (until !== null && (typeof until !== "number" || !Number.isSafeInteger(until) || until <= Date.now()))
     return hold("the merge permission has expired or its deadline is invalid");
-  return { until } as const;
+  return { until, answer: result.source === "answer" } as const;
 }

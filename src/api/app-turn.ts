@@ -491,6 +491,9 @@ export function createTurnMethods(
         actor,
         conversation,
         origin,
+        ...(spokenByPerson(origin)
+          ? { chatDelivery: replay ? ("signal-replay" as const) : ("original" as const) }
+          : {}),
         modelAccount,
         text: req.text,
         ...(req.gatewayContext ? { gatewayContext: req.gatewayContext } : {}),
@@ -961,6 +964,8 @@ export function createTurnMethods(
     },
 
     async signalRun(tenant, runId, { remark, ...signal }, viewer) {
+      if (viewer !== undefined && signal.request && !samePerson(signal.request.actor.externalId, viewer))
+        return { accepted: false, reason: "actor_mismatch" };
       if (!deps.signals) return { accepted: false, reason: "signals_unavailable" };
       const run = await deps.runs.get(runId);
       if (!run) return { accepted: false, reason: "not_found" };
