@@ -7,7 +7,7 @@ import { judgeLabel } from "./merge-diagnostics.ts";
 const reference = pullIdentity.describe("Full owner/repo#number, not a URL or a bare number.");
 const literal = z.string().describe("Exact words from this personal message, never a report or paraphrase.");
 const term = z.strictObject({
-  kind: z.enum(["timing", "immediate", "pin", "otherVerb", "clause", "effect"]),
+  kind: z.enum(["timing", "immediate", "pin", "otherVerb", "clause", "prohibit", "preserve"]),
   text: literal,
 });
 const target = z.strictObject({
@@ -51,9 +51,15 @@ function selection({ action, verb, group, targets, phrases }: z.infer<typeof ord
     for (const { kind, text } of terms) {
       if (!text.trim() || seen.has(kind)) throw new InvalidDecision("empty or repeated target term");
       seen.add(kind);
-      if (kind === "clause" || kind === "effect") {
+      if (kind === "clause" || kind === "prohibit" || kind === "preserve") {
         if (role !== "excluded") throw new InvalidDecision("exclusion for a selected target");
-        (exclusions[ref] ??= {})[kind] = text;
+        const proof: Record<string, string> = (exclusions[ref] ??= {});
+        if (kind === "clause") proof.clause = text;
+        else {
+          if (proof.polarity) throw new InvalidDecision("conflicting exclusion polarity");
+          proof.polarity = kind;
+          proof.effect = text;
+        }
       } else {
         if (role === "excluded") throw new InvalidDecision("restriction on an excluded target");
         (restrictions[attributes[kind]] ??= {})[ref] = text;

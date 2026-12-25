@@ -195,7 +195,12 @@ export function mergeIntent(
   const judge = (stage: keyof typeof prompts, prompt: string) =>
     check(ask, stage, prompt, reply, evidence.reportedCheck);
   const original = `<reply>\n${untrustedText(reply)}\n</reply>`;
-  const exchange = (text: string) => `<chat_before>\n${untrustedText(text)}\n</chat_before>\n${original}`;
+  const exchange = (text: string) =>
+    [
+      `<chat_before>\n${untrustedText(text)}\n</chat_before>`,
+      `<recorded_proposals>${proposals.length}</recorded_proposals>`,
+      original,
+    ].join("\n");
   return {
     async resolve(): Promise<{ hold: string } | { ask: string } | Selection> {
       const preparedAt = proposals.at(-1)?.at;

@@ -1173,10 +1173,16 @@ test("a corroborated exclusion authorizes only the selected PR", async () => {
   const decision = {
     ...chooseSeven,
     roles: { "o/r#7": "selected", "o/r#8": "excluded" },
-    exclusions: { "o/r#8": { clause: "but leave #8 open", effect: "open" } },
+    exclusions: { "o/r#8": { clause: "but leave #8 open", effect: "open", polarity: "preserve" } },
   };
   const run = await mergeExchange("Merge #7 but leave #8 open", decision);
   await run.expectMerges([7, 200], [8, 403]);
+  const mismatch = await mergeExchange("Merge #7 but leave #8 open", decision);
+  mismatch.judge.limits = async () => ({
+    ...decision,
+    exclusions: { "o/r#8": { ...decision.exclusions["o/r#8"], polarity: "prohibit" } },
+  });
+  await mismatch.expectMerges([7, 403], [8, 403]);
 });
 
 const pinSeven = (pin: string) => ({ roles: { "o/r#7": "pinned" }, pins: { "o/r#7": pin } });

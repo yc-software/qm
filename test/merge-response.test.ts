@@ -112,14 +112,16 @@ test("target terms never cross PRs or silently overwrite a restriction", () => {
     role: "excluded",
     terms: [
       { kind: "clause", text: "hold #8" },
-      { kind: "effect", text: "hold" },
+      { kind: "prohibit", text: "hold" },
     ],
   };
   const result = read({ ...allowed, targets: [{ pr, role: "pinned", terms: [pin, timing] }, excluded] });
   assert.deepEqual(result.requests, [pr]);
   assert.deepEqual(result.timings, { [pr]: "today" });
   assert.deepEqual(result.pins, { [pr]: "abcdef1" });
-  assert.deepEqual(result.exclusions, { [other]: { clause: "hold #8", effect: "hold" } });
+  assert.deepEqual(result.exclusions, { [other]: { clause: "hold #8", effect: "hold", polarity: "prohibit" } });
+  const conflicting = { ...excluded, terms: [...excluded.terms, { kind: "preserve", text: "hold" }] };
+  assert.throws(() => read({ ...allowed, targets: [target, conflicting] }), InvalidDecision);
   for (const terms of [[pin, pin], excluded.terms, [{ ...pin, pr: other }], [{ ...pin, text: "" }]])
     assert.throws(() => read({ ...allowed, targets: [{ ...target, terms }] }), InvalidDecision);
   assert.throws(() => read({ ...allowed, targets: [target, { ...excluded, terms: [pin] }] }), InvalidDecision);
