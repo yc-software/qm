@@ -17,7 +17,7 @@ const state = {
 };
 export function loadDecisions(data: any, scope: string) {
   state.scope = scope;
-  state.data = scope.startsWith("org:") ? data.decisions || null : null;
+  state.data = data.decisions || null;
   state.rule = null;
   redraw();
 }
@@ -136,22 +136,24 @@ const field = (
   hint = "",
   locked = false,
   suggestions: readonly string[] = [],
-) =>
-  html`<label
+) => {
+  const list = suggestions.length ? `decision-${label.replaceAll(" ", "-")}` : "";
+  return html`<label
     >${label}<input
-      list=${suggestions.length ? `decision-${label.replace(/\s/g, "-")}` : ""}
+      list=${list}
       ?disabled=${locked}
       .value=${value}
       placeholder=${hint}
       @input=${(e: Event) => set((e.target as HTMLInputElement).value)}
     />${
-      suggestions.length
-        ? html`<datalist id=${`decision-${label.replace(/\s/g, "-")}`}>
+      list
+        ? html`<datalist id=${list}>
             ${[...new Set(suggestions)].map((v) => html`<option value=${v}></option>`)}
           </datalist>`
         : ""
     }</label
   >`;
+};
 const select = (label: string, value: string, values: readonly string[], set: (v: string) => void) =>
   html`<label
     >${label}<select @change=${(e: Event) => (set((e.target as HTMLSelectElement).value), redraw())}>
