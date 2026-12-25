@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import numbers from "number-to-words";
+import { parse } from "chrono-node/en";
 import { isPullKey } from "./pull-watch.ts";
 
 export type Span = { start: number; end: number };
@@ -44,17 +45,22 @@ export function reportIndex(reports: ReadonlyMap<number, Iterable<string>>, late
   return { reports, offered, alternatives, aliases };
 }
 
-const units = new Set(["second", "minute", "hour", "day", "week", "month", "year"].flatMap((u) => [u, u + "s"]));
 export function numericChoice(reply: string) {
   const text = reply.toLowerCase();
   const tokens = segments(text);
   const mentions = [];
   const pins = new Set<string>();
-  const amounts: Span[] = [];
+  const amounts: Span[] = [],
+    clocks: Span[] = [];
+  for (const date of parse(text, { instant: new Date(0), timezone: 0 })) {
+    const span = { start: date.index, end: date.index + date.text.length };
+    if (date.tags().has("result/relativeDate")) amounts.push(span);
+    else if (date.start.isCertain("hour")) clocks.push(span);
+  }
   let start = 0,
-    consumed = 0;
+    amount = 0,
+    clock = 0;
   for (const [i, { segment: s, index, isWordLike }] of tokens.entries()) {
-    if (index < consumed) continue;
     if (!isWordLike) {
       if (!"-._:/#".includes(s)) start = index + s.length;
       continue;
@@ -65,17 +71,6 @@ export function numericChoice(reply: string) {
       continue;
     }
     const next = tokens[i + 1];
-    const unit = tokens[i + 2];
-    if (
-      start === index &&
-      (digits(s) || s === "a" || s === "an") &&
-      !next?.segment.trim() &&
-      unit &&
-      units.has(unit.segment)
-    ) {
-      amounts.push({ start, end: unit.index + unit.segment.length });
-      continue;
-    }
     const qualified = text[index - 1] === "#" || text.endsWith("/pull/", index);
     const pr = s.startsWith("pr") && digits(s.slice(2));
     if (!qualified && !(start === index && (pr || digits(s.charAt(0))))) continue;
@@ -87,13 +82,16 @@ export function numericChoice(reply: string) {
     const bare = !qualified && !pr && tokens[i - 2]?.segment !== "pr";
     const suffix = n.slice(0, -2);
     if (bare && digits(suffix) && Number.isSafeInteger(Number(suffix)) && numbers.toOrdinal(suffix) === n) continue;
-    const clock = next?.segment === ":" && digits(tokens[i + 2]?.segment.charAt(0) ?? "");
+    while (amounts[amount] && amounts[amount]!.end <= index) amount++;
+    while (clocks[clock] && clocks[clock]!.end <= index) clock++;
+    if (bare && amounts[amount] && contains(amounts[amount]!, { start, end })) continue;
     const compound =
-      !digits(n) || clock || (!next?.segment.trim() && ["am", "pm", "a.m", "p.m"].includes(unit?.segment ?? ""));
+      !digits(n) ||
+      (bare && !!clocks[clock] && contains(clocks[clock]!, { start, end })) ||
+      (next?.segment === ":" && digits(tokens[i + 2]?.segment.charAt(0) ?? ""));
     const token = text.slice(start, end);
     const alias = shorthand && !compound ? `#${n}` : undefined;
     mentions.push({ token, start, end, alias, compound, bare });
-    consumed = end;
   }
   return { text, mentions, pins, amounts, parts: tokens.filter((p) => p.isWordLike) };
 }

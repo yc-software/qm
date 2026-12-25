@@ -133,7 +133,7 @@ type Selection = {
   requested: ReadonlySet<string>;
   expanded: boolean;
   restrictions: Restrictions;
-  source: "answer" | "instruction" | "either";
+  source: "answer" | "instruction";
 };
 
 const projectRoot = new URL("../../", import.meta.url).href;
@@ -304,6 +304,8 @@ async function check(
         "consent",
         "action",
         "operation",
+        "subject",
+        "checks",
         "acceptance",
         "closing",
         "requests",
@@ -456,7 +458,7 @@ export function mergeIntent(
         return { hold: reason ?? "the person did not authorize this merge" } as const;
       const restrictions = result.restrictions as Restrictions | undefined;
       if (
-        (result.source !== "answer" && result.source !== "instruction" && result.source !== "either") ||
+        (result.source !== "answer" && result.source !== "instruction") ||
         typeof result.binding !== "string" ||
         result.binding.length !== 64 ||
         !restrictions ||
@@ -533,7 +535,7 @@ export function mergeIntent(
             64,
           ),
         );
-        if (result.consent === true && source !== "either" && result.source !== source)
+        if (result.consent === true && result.source !== source)
           return { hold: "the reply and the verified source of consent disagree" };
         return permission(result, ref, requested, allowAnswer, personal);
       };

@@ -71,7 +71,13 @@ const RETAINED_FROM = `coalesce((SELECT c.through_seq + 1 FROM items c
     AND c.through_seq IS NOT NULL AND c.text IS NOT NULL ORDER BY c.seq DESC LIMIT 1), 0)`;
 const clearMarker = (alias: string) =>
   `${alias}.kind = 'ContextCompaction' AND ${alias}.body @> '${JSON.stringify(CLEARED)}'`;
-export const followUpBoundary = (alias: "i" | "m") => `${alias}.kind = 'Retraction' OR (${clearMarker(alias)})`;
+const evidenceRevision = (alias: "i" | "m") => `(${alias}.kind = 'Retraction' AND (
+  ${alias}.target_seq IS NULL AND ${alias}.hidden IS NOT TRUE AND NOT ${alias}.body @> '{"hidden":true}'
+  AND ${alias}.body->>'sourceRole' = 'agent' AND jsonb_typeof(${alias}.body->'ts') = 'string'
+  AND ${alias}.body->>'ts' <> '' AND (${alias}.body->>'action' = 'deleted' OR
+    (${alias}.body->>'action' = 'edited' AND jsonb_typeof(${alias}.body->'text') = 'string' AND btrim(${alias}.body->>'text') <> ''))
+) IS NOT TRUE)`;
+export const followUpBoundary = (alias: "i" | "m") => `${evidenceRevision(alias)} OR (${clearMarker(alias)})`;
 const lastClear = (tenant: typeof TENANT | "$3" = TENANT) =>
   `SELECT MAX(c.seq) FROM items c WHERE c.tenant_id = ${tenant} AND c.session_id = $1 AND ${clearMarker("c")}`;
 
@@ -175,9 +181,9 @@ export function createSessionItems(deps: {
           SELECT MAX(u.seq) FROM items u WHERE u.tenant_id = $3 AND u.session_id = $1
             AND u.kind IN ${USER_KINDS} AND u.variant IS NULL))) OR ${followUpBoundary("i")})`;
     else if (opts?.messagesOnly === "instructions")
-      sql += ` AND ((i.kind IN ${USER_KINDS} AND i.hidden IS NOT TRUE) OR i.kind = 'Retraction')`;
+      sql += ` AND ((i.kind IN ${USER_KINDS} AND i.hidden IS NOT TRUE) OR ${evidenceRevision("i")})`;
     else if (opts?.messagesOnly === "chat")
-      sql += ` AND (i.kind IN ${USER_KINDS} OR i.kind IN ('AgentMessage','Retraction') OR (i.kind='ToolCall' AND i.body->>'action'='post') OR (${clearMarker("i")}))
+      sql += ` AND (i.kind IN ${USER_KINDS} OR i.kind = 'AgentMessage' OR (i.kind='ToolCall' AND i.body->>'action'='post') OR ${followUpBoundary("i")})
         AND NOT (i.kind = 'UserMessage' AND i.hidden IS TRUE AND EXISTS (
           SELECT 1 FROM items h WHERE h.tenant_id = i.tenant_id AND h.session_id = i.session_id
             AND h.seq = i.seq - 1 AND h.kind = i.kind AND h.hidden IS TRUE))`;

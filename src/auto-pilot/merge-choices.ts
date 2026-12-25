@@ -29,10 +29,13 @@ export const claims = z.object({
   immediate: citations,
   pins: citations,
   exclusions: z.record(pullIdentity, exclusionProof).optional(),
-  action: z.string().optional(),
-  operation: z.string().optional(),
-  acceptance: z.string().optional(),
-  closing: z.string().optional(),
+  action: citation.optional(),
+  operation: citation.optional(),
+  operations: citations,
+  subject: z.strictObject({ quote: citation, kind: z.enum(["one", "pair", "all", "revision"]) }).optional(),
+  checks: citation.optional(),
+  acceptance: citation.optional(),
+  closing: citation.optional(),
   group: z.boolean().optional(),
 });
 export type Restrictions = Record<string, { timing: string | null; pin: string | null }>;
@@ -42,7 +45,10 @@ export function annotations(input: Record<string, unknown>, selected: ReadonlySe
   const result = claims.safeParse(input);
   if (!result.success) throw new InvalidDecision(`invalid ${String(result.error.issues[0]?.path[0] ?? "evidence")}`);
   const parsed = result.data;
-  const read = (field: "roles" | "timings" | "immediate" | "pins", valid: (ref: string, value: string) => boolean) => {
+  const read = (
+    field: "roles" | "timings" | "immediate" | "pins" | "operations",
+    valid: (ref: string, value: string) => boolean,
+  ) => {
     const values: Record<string, string> = {};
     for (const [key, value] of Object.entries(parsed[field] ?? {})) {
       const ref = key.toLowerCase();
@@ -55,6 +61,10 @@ export function annotations(input: Record<string, unknown>, selected: ReadonlySe
     selected.has(ref) ? role === "selected" || role === "pinned" : role === "excluded",
   );
   const literal = (ref: string, quote: string) => selected.has(ref) && !!quote.trim() && reply.includes(quote);
+  const operations = read(
+    "operations",
+    (ref, s) => literal(ref, s) && labels(s).length === 1 && !restricted(reportLabel(s)),
+  );
   const timings = read("timings", literal);
   const immediate = read("immediate", (ref, quote) => !timings[ref] && literal(ref, quote));
   const pins = read("pins", (ref, quote) => roles[ref] === "pinned" && literal(ref, quote));
@@ -78,7 +88,11 @@ export function annotations(input: Record<string, unknown>, selected: ReadonlySe
   };
   const operation = quote(parsed.operation),
     acceptance = quote(parsed.acceptance),
+    subject = parsed.subject && { kind: parsed.subject.kind, quote: quote(parsed.subject.quote)! },
+    checks = parsed.checks,
     closing = quote(parsed.closing);
+  if (checks && (!reply.includes(checks) || !hostChecks(checks)))
+    throw new InvalidDecision("unverified check requirement");
   let action = quote(parsed.action);
   if (parsed.action && action && [...action].some(digits)) {
     const { mentions, text, amounts, pins } = numericChoice(parsed.action);
@@ -111,6 +125,9 @@ export function annotations(input: Record<string, unknown>, selected: ReadonlySe
     group: parsed.group === true,
     ...(action && { action }),
     ...(operation && { operation }),
+    ...(Object.keys(operations).length && { operations }),
+    ...(subject && { subject }),
+    ...(checks && { checks }),
     ...(Object.keys(exclusions).length && { exclusions }),
     ...(acceptance && { acceptance }),
     ...(closing && { closing }),
@@ -127,9 +144,6 @@ export function unboundReportNumber(text: string, ref?: string) {
   );
 }
 
-const standardAction = new Set(["land", "ship", "merge"]);
-const collective = new Set(["both", "all", "them", "these", "those", "prs"]);
-const immediatePhrases = new Set(["now", "immediately", "right now"]);
 const negative = new Set([
   "not",
   "no",
@@ -147,46 +161,54 @@ const negative = new Set([
   "revoke",
   "pause",
   "delay",
+  "defer",
+  "skip",
+  "exclude",
+  "omit",
 ]);
-const condition = new Set(["if", "when", "once", "after", "within", "tomorrow", "today"]);
+const condition = new Set([
+  "if",
+  "when",
+  "once",
+  "after",
+  "within",
+  "tomorrow",
+  "today",
+  "before",
+  "until",
+  "unless",
+  "without",
+  "pending",
+  "review",
+  "signoff",
+  "approval",
+  "await",
+  "or",
+]);
 const reservation = (s: string) => negative.has(s) || s.endsWith("n't") || s.endsWith("n’t");
 const restricted = (s: string) => reservation(s) || condition.has(s) || [...s].some(digits);
 
-function independentExclusion(text: string, clause: Span, target: Span, effect: Span) {
+function independentExclusion(text: string, clause: Span, target: Span, effect: Span, operation?: string) {
   if (
     !contains(clause, target) ||
     !contains(clause, effect) ||
     !(target.end <= effect.start || effect.end <= target.start)
   )
     return false;
-  const cite = labels(text.slice(effect.start, effect.end));
+  const predicate = labels(text.slice(effect.start, effect.end));
   const [first, last] = target.start < effect.start ? [target, effect] : [effect, target];
-  const uncovered = labels(
-    [text.slice(clause.start, first.start), text.slice(first.end, last.start), text.slice(last.end, clause.end)].join(
-      " ",
-    ),
+  const rest = labels(`${text.slice(clause.start, first.start)} ${text.slice(first.end, last.start)}`).filter(
+    (w) => !connectors.has(w),
   );
-  if (uncovered[0] === "but" || uncovered[0] === "and") uncovered.shift();
-  if (uncovered.at(-1) === "pr") uncovered.pop();
-  const obligation = (word: string) =>
-    condition.has(word) || ["pending", "review", "signoff", "approval", "await", "or"].includes(word);
-  if (!cite.length || [...cite, ...uncovered].some(obligation)) return false;
-  if (effect.end <= target.start) {
-    if (uncovered.length) return false;
-    const verb = cite.pop()!;
-    if (!cite.length) return ["hold", "skip", "exclude", "omit", "defer"].includes(verb);
-    const denial = cite.pop()!;
-    return (
-      !restricted(verb) &&
-      (denial === "not" || denial === "never" || denial.endsWith("n't") || denial.endsWith("n’t")) &&
-      (cite.length === 0 || cite.join(" ") === "do")
-    );
-  }
-  return (
-    !cite.some((word) => restricted(word) || standardAction.has(word)) &&
-    uncovered.length > 0 &&
-    !uncovered.some((word) => restricted(word) || standardAction.has(word))
-  );
+  if (
+    !predicate.length ||
+    reportLabel(text.slice(last.end, clause.end)) ||
+    rest.some(restricted) ||
+    predicate.some((w) => condition.has(w))
+  )
+    return false;
+  if (effect.end <= target.start) return !rest.length && predicate.some(reservation);
+  return rest.length > 0 && ![...rest, ...predicate].some((w) => reservation(w) || w === operation);
 }
 
 function acceptsChange(quote: string, disclosure: string) {
@@ -198,16 +220,17 @@ function acceptsChange(quote: string, disclosure: string) {
   return change.length > 0 && isDeepStrictEqual(change, recorded);
 }
 
-function hostRequirement(terms: string[]) {
-  const [when, ...rest] = terms;
-  if (!when || !["when", "if", "once", "after"].includes(when)) return false;
-  if (rest[0] === "all" && rest[1] === "checks") rest.shift();
-  if (rest[0] === "checks" || rest[0] === "ci") {
-    rest.shift();
-    if (["are", "is"].includes(rest.at(0) ?? "")) rest.shift();
-    if (rest.length === 1 && ["pass", "passes"].includes(rest[0]!)) return true;
-  }
-  return rest.length === 1 && ["green", "passing"].includes(rest[0]!);
+const connectors = new Set(["and", "but", "please", "pr"]);
+const checkTerms = new Set(["if", "when", "once", "after", "all", "checks", "ci", "are", "is"]);
+function hostChecks(quote: string) {
+  const words = labels(quote);
+  const result = words.pop();
+  return (
+    !!result &&
+    ["green", "passing", "pass", "passes"].includes(result) &&
+    words.every((w) => checkTerms.has(w)) &&
+    (result === "green" || words.includes("ci") || words.includes("checks"))
+  );
 }
 
 function citationsFor(reply: string) {
@@ -270,7 +293,7 @@ function schedules(
     const timing = timings[ref],
       now = immediate[ref],
       pin = pins[ref];
-    if (now && !immediatePhrases.has(now.toLowerCase())) return "invalid-immediate";
+    if (now && !["now", "immediately", "right now"].includes(reportLabel(now))) return "invalid-immediate";
     if (!common && (timing || now || times)) {
       const quote = timing ?? now;
       const span = quote && bind(ref, quote);
@@ -291,11 +314,7 @@ export function directiveReference(reply: string, parsed = numericChoice(reply))
   const ref = mentions[0];
   if (mentions.length !== 1 || !ref || ref.compound) return;
   const prefix = parts.filter((p) => p.index < ref.start).map((p) => p.segment);
-  if (
-    prefix.some((word) => collective.has(word) || restricted(word)) ||
-    !prefix.some((word) => standardAction.has(word))
-  )
-    return;
+  if (!prefix.length || prefix.some(restricted)) return;
   return ref;
 }
 
@@ -323,8 +342,11 @@ function statusObservation(text: string, parsed: ReturnType<typeof numericChoice
   }
   return !parts.some(({ segment, index }) => {
     if (index === relation?.index) return false;
-    if (standardAction.has(segment))
-      return (index === 0 && !!mentions.length) || (observedEnd !== undefined && index >= observedEnd);
+    if (
+      ((!index && mentions.length) || (observedEnd !== undefined && index >= observedEnd)) &&
+      ["land", "merge", "ship"].includes(segment)
+    )
+      return true;
     return reservation(segment) || (condition.has(segment) && segment !== "today" && segment !== "when");
   });
 }
@@ -361,18 +383,13 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
     identifier: explicit && (single?.alias ?? explicit),
     statusCompatible: (evidence?: Observation) => statusObservation(text, parsed, evidence),
     displayRequired: !mentions.length && parts.some((p) => p.segment === "the" || p.segment === "report"),
-    comparable({ operation, roles, ...facts }: Claims) {
+    comparable({ roles, ...facts }: Claims) {
       const optionalRole =
         !facts.group &&
         mentions.length <= 1 &&
         Object.keys(roles).length === 1 &&
         Object.values(roles)[0] === "selected";
-      const verb = operation ?? facts.action?.split(" ").at(-1);
-      return {
-        ...facts,
-        roles: optionalRole ? {} : roles,
-        ...(verb && (operation || standardAction.has(verb)) && { operation: verb }),
-      };
+      return { ...facts, roles: optionalRole ? {} : roles };
     },
     resolve(requested: ReadonlySet<string>, facts: Claims, presentation?: Presentation | ReadPresentation) {
       if (text.length !== reply.length) return "ambiguous-offset";
@@ -421,7 +438,8 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
           const proof = exclusions?.[p.ref];
           const clause = proof && find(proof.clause, positions[i - 1]?.end, positions[i + 1]?.start);
           const effect = clause && find(proof.effect, clause.start, clause.end);
-          if (!clause || !effect || !independentExclusion(text, clause, p, effect)) return "unbound-exclusion";
+          if (!clause || !effect || !independentExclusion(text, clause, p, effect, operation))
+            return "unbound-exclusion";
           positions[i] = { ref: p.ref, ...clause };
         }
       const restrictions = schedules(requested, positions, facts, citations);
@@ -451,101 +469,93 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
           return "report-target";
         end = start;
       }
+      const { subject, checks } = facts;
+      if (checks) {
+        const span = find(checks, 0, end);
+        if (
+          !span ||
+          !hostChecks(checks) ||
+          positions.some((p) => span.start < p.end && span.end > p.start) ||
+          !citations.add(span)
+        )
+          return "unbound-qualifier";
+      }
       const first = positions[0];
       let explicitSubject = !!first;
-      const intro = remaining(0, first?.start ?? end);
-      const lead = labels(intro);
       const witness = action?.split(" ") ?? [];
-      const active = operation ?? witness.at(-1);
-      const verb = active && (!!operation || standardAction.has(active));
+      const lead = labels(remaining(0, first?.start ?? end));
       if (witness.some(restricted) || witness.some((s, i) => lead[i] !== s)) return "unbound-action";
-      if (witness.length) lead.splice(0, witness.length);
-      else if (standardAction.has(lead[0] ?? "")) lead.shift();
-      const tail = (gap: string, listed: boolean, repeated = false) => {
-        const terms = labels(gap);
-        if (listed && terms.at(-1) === "pr") terms.pop();
-        if (listed && standardAction.has(terms.at(-1) ?? "")) terms.pop();
-        if (listed && terms.at(-1) === "and") terms.pop();
-        if (repeated && terms.join(" ") === "starting with") return true;
-        if (terms.at(-1) === "please") terms.pop();
-        if (pins.size && terms.at(-1) === "at") terms.pop();
-        if (terms.at(-1) === "only") terms.pop();
-        if (terms.at(-1) === "now") terms.pop();
-        if (!terms.length || hostRequirement(terms)) return true;
-        if (requested.size !== 1 || positions.length > 1 || pins.size || Object.keys(timings).length) return false;
-        const quote = terms.join(" ");
-        const when = timeEvidence(quote);
-        if (!when || when.hour !== undefined) return false;
-        const at = text.lastIndexOf(quote, end);
-        if (at < 0) return false;
+      lead.splice(0, witness.length);
+      if (!operation && (group || requested.size !== 1 || (action && first && !exclusion))) return "unbound-action";
+      const predicates = new Map(Object.entries(facts.operations ?? {}));
+      if (predicates.size && (!first || !operation)) return "unbound-action";
+      const timed = Object.keys(timings).length > 0;
+      const duration = (terms: string[]) => {
+        if (timed || requested.size !== 1 || positions.length > 1 || pins.size) return false;
+        const quote = terms.join(" "),
+          when = timeEvidence(quote),
+          at = text.lastIndexOf(quote, end);
+        if (!when || when.hour !== undefined || at < 0) return false;
         restrictions[requested.values().next().value!]!.timing = reply.slice(at, at + quote.length);
         return true;
       };
+      const neutral = (w: string) => w === "please" || w === "only" || w === "now" || (!!pins.size && w === "at");
       if (first) {
+        if (subject) return "unbound-action";
         if (lead.at(-1) === "pr") lead.pop();
         if (group) {
           if (!["except", "but"].includes(lead.pop() ?? "") || !["all", "both"].includes(lead.pop() ?? ""))
             return "group-set";
-        } else if (exclusion) {
-          if (!action || lead.pop() !== "not") return "unbound-action";
-        }
-        if (lead.at(-1) === "only" || lead.at(-1) === "just") lead.pop();
-        if (lead.length && candidates[0]?.bare) return "unaccounted-number";
-        if (lead.length || (action && !verb && !exclusion)) return "unbound-action";
+        } else if (exclusion && (!action || operation || lead.pop() !== "not")) return "unbound-action";
+        if (lead.some((w) => w !== "just" && !neutral(w)))
+          return candidates[0]?.bare ? "unaccounted-number" : "unbound-action";
         const seen = new Set<string>();
         for (const [i, p] of positions.entries()) {
           seen.add(p.ref);
           const next = positions[i + 1];
-          if (!tail(remaining(p.end, next?.start ?? end), !!next, !!next && seen.has(next.ref)))
+          const rest = labels(remaining(p.end, next?.start ?? end)).filter(
+            (w) => !neutral(w) && !(next && (connectors.has(w) || w === operation)),
+          );
+          if (next && predicates.has(next.ref)) {
+            if (rest.join(" ") !== reportLabel(predicates.get(next.ref)!)) return "unbound-action";
+            predicates.delete(next.ref);
+            continue;
+          }
+          if (rest.length && !(next && seen.has(next.ref) && rest.join(" ") === "starting with") && !duration(rest))
             return "unbound-qualifier";
         }
       } else {
         if (group) return "group-set";
-        const limit = lead.findIndex((s) => condition.has(s));
-        if (limit >= 0 && !tail(lead.splice(limit).join(" "), false)) return "timing-binding";
-        if (lead.at(-1) === "please") lead.pop();
-        if (lead.at(-1) === "now") lead.pop();
-        if (pins.size && lead.at(-1) === "at") lead.pop();
-        if (lead.at(-1) === "only") lead.pop();
-        const subject = lead.join(" ");
-        const plural = lead.some((s) => collective.has(s)) || witness.some((s) => collective.has(s));
-        if (["the revision", "the reviewed update", "the reviewed revision", "the update"].includes(subject)) {
-          if (!revision || !requested.has(revision.ref) || requested.size !== 1 || (revision.disclosure && !acceptance))
+        const limit = lead.findIndex((w) => condition.has(w));
+        if (limit >= 0 && !duration(lead.splice(limit))) return "timing-binding";
+        const words = lead.filter((w) => !neutral(w));
+        const phrase = words.join(" ");
+        if (subject) {
+          if (subject.quote !== phrase && (phrase || !action?.split(" ").includes(subject.quote)))
             return "report-target";
-        } else if (
-          [
-            "",
-            "it",
-            "the pr",
-            "that one",
-            "the one",
-            "them",
-            "these",
-            "those",
-            "both",
-            "all",
-            "all prs",
-            "both prs",
-            "green prs",
-            "all green prs",
-          ].includes(subject)
-        ) {
-          if (!plural && requested.size !== 1) return "group-set";
-          if (lead.includes("both") && requested.size !== 2) return "group-set";
-          if ((lead.includes("all") || lead.includes("both")) && !isDeepStrictEqual(offered, requested))
+          if (subject.quote.split(" ").some(restricted)) return "unbound-qualifier";
+          if (subject.kind === "revision") {
+            if (
+              !revision ||
+              !requested.has(revision.ref) ||
+              requested.size !== 1 ||
+              (revision.disclosure && !acceptance)
+            )
+              return "report-target";
+          } else if (subject.kind === "one") {
+            if (requested.size !== 1 || (operation && offered.size > 1)) return "group-set";
+          } else if (!isDeepStrictEqual(requested, offered) || (subject.kind === "pair" && requested.size !== 2))
             return "group-set";
-        } else {
+        } else if (phrase) {
           const read = typeof presentation === "function" ? presentation : () => presentation;
-          if (!matchesDisplay(subject, requested, read))
-            return Object.keys(timings).length ? "timing-binding" : "report-target";
+          if (!matchesDisplay(phrase, requested, read)) return timed ? "timing-binding" : "report-target";
           explicitSubject = true;
-        }
+        } else if (requested.size !== 1 || (operation && offered.size > 1)) return "group-set";
       }
+      if (predicates.size) return "unbound-action";
       if (amounts.length && Object.values(restrictions).every((r) => !r.timing)) return "timing-binding";
-      if (group || (operation && !standardAction.has(operation)))
-        return { restrictions, source: "instruction", explicitSubject } as const;
-      const agreement = exclusion || (!first && requested.size === 1 && ((!verb && action) || pins.size > 0));
-      return { restrictions, source: agreement ? "answer" : "either", explicitSubject } as const;
+      if (operation && !first && pins.size) return "unbound-action";
+      return { restrictions, source: operation ? "instruction" : "answer", explicitSubject } as const;
     },
   };
 }
@@ -563,7 +573,10 @@ export function indexChoices(
     ...current,
     earlier: (text: string, repo: string) => selection(text, index, undefined, repo),
     resolve(...args: Parameters<typeof current.resolve>) {
-      if (requireExplicit && (!current.explicit || args[0].size !== 1 || !args[0].has(current.explicit)))
+      if (
+        requireExplicit &&
+        (!args[1].operation || !current.explicit || args[0].size !== 1 || !args[0].has(current.explicit))
+      )
         return "target-set" as const;
       const binding = current.resolve(...args);
       if (typeof binding !== "string")
