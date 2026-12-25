@@ -197,12 +197,7 @@ async function check(
     if (!allowed || !policyFields.strict().safeParse(policy).success)
       throw new InvalidDecision("invalid policy permission set");
     const grant = (shown?: ReadPresentation) => {
-      const earlier = priorRestrictions(
-        evidence.originals,
-        readings,
-        policy.source === "answer" ? evidence.proposal : undefined,
-        shown,
-      );
+      const earlier = priorRestrictions(evidence.originals, readings, evidence.proposal, shown);
       if (typeof earlier === "string") return { consent: false, reason: earlier } as const;
       return validateGrants(policy, allowed, claims, evidence, earlier);
     };

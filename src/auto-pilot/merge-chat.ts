@@ -19,8 +19,17 @@ const HISTORY_PAGE_ROWS = HISTORY_PAGE_BYTES / 512;
 export const interruptedReply =
   "another message was delivered between replies; cannot verify whether the proposal changed";
 
-export function interveningDelivery(messages: ReturnType<typeof visibleMessages>, seq: number, at: number) {
-  return messages.some((m) => m.role === "assistant" && (m.deliveredSeq > seq || !(m.deliveredAt <= at)));
+type Delivered = ReturnType<typeof visibleMessages>[number];
+function attachmentMetadata(message: Delivered) {
+  return (
+    message.fileDelivery === true && message.turnId === undefined && !message.text && !!message.attachmentIds?.length
+  );
+}
+
+export function interveningDelivery(messages: Delivered[], seq: number, at: number) {
+  return messages.some(
+    (m) => m.role === "assistant" && !attachmentMetadata(m) && (m.deliveredSeq > seq || !(m.deliveredAt <= at)),
+  );
 }
 export const expired = {
   why: "the submission deadline elapsed or the request was cancelled while checking history",
@@ -249,15 +258,23 @@ export async function chatBefore(
         }
       }
       const shown = project(part, done || pastSpeaker);
+      const firstReply = prior?.[0]?.seq ?? reply.seq;
       const missing: (ReportSummary & { seq: number })[] = [];
       yield {
         handbacks,
         earlier,
-        shown: at === undefined ? shown : shown.filter((m) => m.role !== "assistant" || m.deliveredAt <= at),
+        shown:
+          at === undefined
+            ? shown
+            : shown.filter(
+                (m) =>
+                  m.role !== "assistant" ||
+                  (m.deliveredAt <= at && (!attachmentMetadata(m) || m.deliveredSeq < firstReply)),
+              ),
         truncated: pastSpeaker,
         reports,
         missing,
-        interrupted: originalAt !== undefined && interveningDelivery(shown, prior?.[0]?.seq ?? reply.seq, originalAt),
+        interrupted: originalAt !== undefined && interveningDelivery(shown, firstReply, originalAt),
         late: at !== undefined && interveningDelivery(shown, reply.seq, at),
       };
       const save = sessions.indexReports;
@@ -265,7 +282,7 @@ export async function chatBefore(
         await readHistory(window, () => save(tenant, sessionId, missing, window.signal));
         if (stopped(window)) return yield expired;
       }
-      pastOpening ||= shown.some((m) => m.role === "user" && m.turnId && m.sourceSeq < (prior?.[0]?.seq ?? reply.seq));
+      pastOpening ||= shown.some((m) => m.role === "user" && m.turnId && m.sourceSeq < firstReply);
       if (cut >= 0 && prefix) yield { prefix };
       if (done || first === undefined) break;
       beforeSeq = first;

@@ -1518,7 +1518,7 @@ test("a reaffirmation preserves only the original proposal and unrelated steerin
     const action = prompt.includes("<reply>\nSounds good to me\n") ? "Sounds good to me" : "Yes";
     return { ...choice, action, source: "answer", decisions: ["merge"] };
   });
-  for (const again of ["Yes", "Sounds good to me", "file", "author"]) {
+  for (const again of ["Yes", "Sounds good to me", "delivery", "file", "author"]) {
     const thread = randomUUID(),
       question = await turn(thread, "Check 7");
     await question.propose(7);
@@ -1539,8 +1539,14 @@ test("a reaffirmation preserves only the original proposal and unrelated steerin
       await answer.finish();
       continue;
     }
+    if (again === "delivery")
+      await built.sessions.append(answer.ref, {
+        kind: "AgentMessage",
+        variant: "files_delivered",
+        body: { files: [{ artifactId: "f" }] },
+      });
     if (again === "Yes") await answer.steer("Yes");
-    await answer.steer(again);
+    await answer.steer(again === "delivery" ? "Sounds good to me" : again);
     assert.equal((await answer.merge()).status, 200, again);
     assert.equal(confirmations.length, again === "Yes" ? 0 : 1);
     if (confirmations.length) assert.equal(confirmations.pop()!.split("Yes").length, 2);
@@ -2383,10 +2389,12 @@ test("a redundant selection label on an earlier answer does not change the reque
 test("reworded agreement stays on the sole proposal in a mixed status report", async () => {
   for (const prior of [chooseSeven, chooseEight, chooseBoth]) {
     const earlier = [{ intent: "merge", action: "Yes", requests: prior.requests }];
-    const verdict = { ...acceptSeven, earlier };
-    const run = await mergeExchange("Yes", verdict);
-    await run.steer("Sure");
-    await run.expectMerges([8, 403], [7, prior === chooseSeven ? 200 : 403]);
+    for (const latest of [acceptSeven, chooseSeven]) {
+      const verdict = { ...latest, earlier };
+      const run = await mergeExchange("Yes", verdict);
+      await run.steer(latest === acceptSeven ? "Sure" : "Land #7");
+      await run.expectMerges([8, 403], [7, prior === chooseSeven ? 200 : 403]);
+    }
   }
 });
 

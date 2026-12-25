@@ -543,13 +543,21 @@ test("steering counts delivery time, not suppressed replies or file markers", as
             ...(item.postReceipt ? { postReceipt: { ...item.postReceipt, createdAt: item.postReceipt.seq } } : {}),
           })),
       },
-      { sessionId, reply, prior: [{ ...start, createdAt: start.seq }], at },
+      {
+        sessionId,
+        reply,
+        prior: [{ ...start, createdAt: start.seq }],
+        sources: [{ text: start.text!, at: start.seq }],
+        at,
+      },
     );
   const visible = await check(receipt.seq);
   assert.equal(visible.why, undefined);
-  assert.equal(await visible.focus(0), "Person: Check\n\nQM: Ready");
+  assert.equal(visible.late, false);
+  assert.equal(await visible.focus(0), 'Earlier personal input: [1,"Check"]\n\nQM: Ready');
   const early = await check(receipt.seq - 1);
   assert.equal(early.why, undefined);
+  assert.equal(early.late, true);
   assert.equal(await early.focus(0), "Person: Check");
 });
 
