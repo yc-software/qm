@@ -10,7 +10,7 @@ import { fetchTranscript, forkCutSeq, forkCutSinceSeq, forkSession, type CoreSes
 import { api } from "./core-fetch";
 import { createConversation, disposeConversation, ensureDeliveryStream, escapePane } from "./conversations";
 import { openSession, openSessionInto, refreshSessions, workingMark } from "./sessions";
-import { markWorking } from "./session-list";
+import { setWorking } from "./session-list";
 import { createSideChatPreviews } from "./side-chat-preview";
 import { fitPanel, inRail, passageLines, placeCards, reserveBelow } from "./side-chat-rail";
 import { liveWorkDuration } from "./live-work-duration";
@@ -281,7 +281,7 @@ export function createSideChatController(ctx: ConvCtx) {
       const state = conversation?.state;
       const live = state && liveTurnOf(state);
       settlePreview();
-      if (live) chats = markWorking(chats, live);
+      if (live) chats = setWorking(chats, live, true);
       void Promise.resolve(state?.agent?.waitForIdle())
         .catch((cause) => reportHandledError("web:side_chat_close", cause))
         .then(() => sourceId === id && refreshHighlights([leaving.id]));

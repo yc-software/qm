@@ -75,9 +75,8 @@ export function chatBrowseStatusMatches(
 export function recentProjectSeeds(contexts: readonly CoreContext[]): RecentProjectSeed[] {
   return contexts.map((context): RecentProjectSeed => {
     if (context.kind === "personal") return { scopeId: context.scopeId, name: "Personal", kind: "personal" };
-    if (context.kind === "group")
-      return { scopeId: context.scopeId, name: sharedContextLabel(context.scopeId, context.name), kind: "group" };
-    return { scopeId: context.scopeId, name: sharedContextLabel(context.scopeId, context.name), kind: "channel" };
+    const kind = context.kind === "group" ? "group" : "channel";
+    return { scopeId: context.scopeId, name: sharedContextLabel(context.scopeId, context.name), kind };
   });
 }
 
@@ -211,12 +210,8 @@ export function mergeChildren(prev: CoreSession[], rootId: string, children: rea
   );
 }
 
-export function markWorking(list: CoreSession[], threadRef: string): CoreSession[] {
-  return list.map((s) => (s.threadRef === threadRef ? { ...s, working: true } : s));
-}
-
-export function clearWorking(list: CoreSession[], threadRef: string): CoreSession[] {
-  return list.map((s) => (s.threadRef === threadRef ? { ...s, working: false } : s));
+export function setWorking(list: CoreSession[], threadRef: string, working: boolean): CoreSession[] {
+  return list.map((s) => (s.threadRef === threadRef ? { ...s, working } : s));
 }
 
 export type SessionRow = CoreSession & { stateAt?: number };
@@ -282,10 +277,9 @@ export function watchActivityLabel(w: { lastFiredAt?: number }): string {
   return w.lastFiredAt ? `still watching · last check ${relTime(w.lastFiredAt)}` : "still watching";
 }
 
-export function rowIndicators(s: CoreSession, liveThreads: ReadonlySet<string> | string | null): RowIndicators {
-  const live = typeof liveThreads === "string" ? new Set([liveThreads]) : (liveThreads ?? new Set<string>());
+export function rowIndicators(s: CoreSession, liveThreads: ReadonlySet<string> | null): RowIndicators {
   return {
-    working: Boolean(s.working) || (Boolean(s.threadRef) && live.has(s.threadRef)),
+    working: Boolean(s.working) || (Boolean(s.threadRef) && Boolean(liveThreads?.has(s.threadRef))),
     awaiting: Boolean(s.awaitingInput) || (s.subagents?.waiting ?? 0) > 0,
     background: backgroundLabel(s.backgroundJobs ?? 0, s.watches ?? 0, s.crons ?? 0, s.goal),
   };

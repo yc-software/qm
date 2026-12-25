@@ -227,11 +227,10 @@ import {
 } from "./sessions";
 import {
   backgroundLabel,
-  clearWorking,
   conversationBackground,
   cronRowMeta,
   isAbandonedNewChat,
-  markWorking,
+  setWorking,
   chatSurfaceOf,
   watchActivityLabel,
 } from "./session-list";
@@ -666,7 +665,7 @@ export function createChatSurface(
   function preserveOutgoingWorkingDot(nextThreadRef: string | null): void {
     const live = liveTurnOf(chatState);
     if (!live || live === nextThreadRef) return;
-    sessionsState.list = markWorking(sessionsState.list, live);
+    sessionsState.list = setWorking(sessionsState.list, live, true);
   }
 
   function detachActiveChat(): void {
@@ -693,7 +692,7 @@ export function createChatSurface(
       hooks.onEvent?.(e);
       scheduleStreamDraw(agent);
       if (e.type === "agent_end" && !detachedAgents.has(agent))
-        sessionsState.list = clearWorking(sessionsState.list, threadRef);
+        sessionsState.list = setWorking(sessionsState.list, threadRef, false);
       const working = hooks.isWorking ? hooks.isWorking() : agent.state.isStreaming;
       if (working !== listedWorking || e.type === "agent_end") {
         listedWorking = working;
@@ -711,7 +710,7 @@ export function createChatSurface(
             reportHandledError("web:sessions_refresh", error);
           }
           if (!detachedAgents.has(agent)) {
-            sessionsState.list = clearWorking(sessionsState.list, threadRef);
+            sessionsState.list = setWorking(sessionsState.list, threadRef, false);
             renderList();
           }
           if (agent !== chatState.agent) return;
