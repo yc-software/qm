@@ -30,9 +30,8 @@ conversation's audience may see. For cloud operations, also load cloud-cli.
 
 ## Admin API limits
 
-The system prompt's admin limits apply (private reads need a DM or Open conversation,
-role changes wait on an approval card, impersonation is portal-only); any Isolated setting
-keeps the DM requirement. Beyond those:
+The system prompt's admin limits apply; any Isolated setting keeps the DM requirement.
+Beyond those:
 
 - Your token elevates only on turns that carry the admin's **own authority**: a turn they
   typed, or a cron, webhook or loop fire they own. Bot actors, external audiences and
