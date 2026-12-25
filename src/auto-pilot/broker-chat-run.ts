@@ -82,11 +82,10 @@ export async function delegationBatch(
   tenant: Tenant,
   deps: DelegationStores,
   ids: string[],
-  expires = Infinity,
+  deadline = Date.now() + CONFIG_DEFAULTS.leaseTtlMs,
   disconnect?: AbortSignal,
 ) {
   const started = Date.now();
-  const deadline = Math.min(expires, started + CONFIG_DEFAULTS.leaseTtlMs);
   if (!Number.isSafeInteger(deadline) || deadline <= started) throw new Error("delegation evidence deadline elapsed");
   const timeout = AbortSignal.timeout(deadline - started);
   const signal = disconnect ? AbortSignal.any([disconnect, timeout]) : timeout;
