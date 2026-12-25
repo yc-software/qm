@@ -32,7 +32,8 @@ function failureReason(error: unknown, message: string) {
 }
 
 function judgeFailure(error: unknown) {
-  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  const detail = error instanceof Error ? error.message : error;
+  const message = typeof detail === "string" ? detail : "";
   const stack = error instanceof Error ? error.stack : undefined;
   const frames = ((message.includes("\n") ? stack?.replace(message, "") : stack) ?? "").split("\n").flatMap((line) => {
     if (!line.startsWith("    at ") || !line.includes(projectRoot)) return [];
@@ -79,7 +80,8 @@ export function decisionEvidence(schema: z.ZodObject, parsed: Record<string, unk
     if (value === undefined) continue;
     if (Array.isArray(value)) details.push(`${field}:${value.length} items`);
     else if (typeof value === "string" && ["action", "operation", "checks", "acceptance", "closing"].includes(field)) {
-      const match = !value.trim() ? "blank" : reply.includes(value) ? "literal" : "absent";
+      const relation = reply.includes(value) ? "literal" : "absent";
+      const match = value.trim() ? relation : "blank";
       details.push(`${field}:${value.length} chars, ${match}`);
     } else if (value && typeof value === "object") {
       const entries = field === "subject" && "quote" in value ? [value.quote] : Object.values(value);
