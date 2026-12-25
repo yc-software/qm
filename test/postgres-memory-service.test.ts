@@ -1,6 +1,12 @@
 import { testTenant } from "./support/test-tenant.ts";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import pg from "pg";
+import { readApprovalPolicy } from "../src/auto-pilot/approval-policy.ts";
+import { disclosedMemory } from "../src/memory/disclosure.ts";
+import { createRegistryMemoryService } from "../src/memory/registry-memory.ts";
+import { createRoutedMemoryService } from "../src/memory/provider-router.ts";
+import { emptyMemoryRegistry } from "./support/memory-registry.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
 import { MemoryFactsMissing } from "../src/memory/facts.ts";
 import { scopeId } from "../src/types.ts";
@@ -11,7 +17,6 @@ const skip = URL ? false : "set DATABASE_URL (a Postgres) to run the Postgres me
 const at = Date.UTC(2026, 4, 31);
 
 async function sql(text: string, params: unknown[] = []) {
-  const pg = (await import("pg")).default;
   const pool = new pg.Pool({ connectionString: URL });
   try {
     return (await pool.query(text, params)).rows;
@@ -44,6 +49,56 @@ test(
     );
   },
 );
+
+test("approval snapshots read both disclosed notebooks at the cost of one fresh read", { skip }, async (t) => {
+  const db = createPostgresMemoryService(URL!);
+  const actor = { id: "U1", type: "internal" as const };
+  const scopeId = "personal:U1";
+  const org = "org:test";
+  const read = [scopeId, org];
+  const memory = disclosedMemory(
+    createRegistryMemoryService({
+      registry: emptyMemoryRegistry,
+      defaultMemory: createRoutedMemoryService({ providers: { db }, routes: [{ provider: "db", scopes: read }] }),
+    }),
+    { actor, targetScope: scopeId, nativeScopes: read, audience: [actor], open: false },
+  );
+  const snapshot = (scopes = read, view = memory) =>
+    readApprovalPolicy(
+      testTenant,
+      "demo/app",
+      { actorId: actor.id, scopeId, exp: 1 },
+      view,
+      { captureSoulSnapshot: async () => null },
+      { read: scopes },
+    );
+  const rule = "Auto-pilot approval [*] hold";
+  await db.capture(org, [rule], at);
+  await db.capture(scopeId, [rule + " hidden"], at);
+  await sql("UPDATE memory_facts SET sources = ARRAY['personal:other'] WHERE scope_id = $1 AND tenant_id = $2", [
+    scopeId,
+    testTenant.id,
+  ]);
+  const queries = t.mock.method(pg.Client.prototype, "query");
+  assert.deepEqual((await snapshot([org])).policy, [rule]);
+  const one = queries.mock.callCount();
+  assert.ok(one > 0);
+  queries.mock.resetCalls();
+  assert.deepEqual((await snapshot()).holds, []);
+  assert.equal(queries.mock.callCount(), one);
+  await db.capture(scopeId, [rule + " new"], at);
+  const next = await snapshot();
+  assert.deepEqual(next.policy, [rule]);
+  assert.deepEqual(next.holds, [rule + " new"]);
+  const reversed = await snapshot([org, scopeId]);
+  assert.deepEqual(reversed.policy, next.policy);
+  assert.deepEqual(reversed.holds, next.holds);
+  const wrong = new Map([
+    [org, { content: rule }],
+    ["personal:other", { content: "" }],
+  ]);
+  await assert.rejects(snapshot(read, { ...memory, readNotebooks: async () => wrong }), /authorized scopes/);
+});
 
 test("pg memory: add, edit and delete by id; a bad id rolls back the whole call", { skip }, async () => {
   const memory = createPostgresMemoryService(URL!);

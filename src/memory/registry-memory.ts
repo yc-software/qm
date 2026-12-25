@@ -4,7 +4,7 @@ import { SCOPE_KINDS, type ScopeId } from "../types.ts";
 import { reportFailure } from "../util/errors.ts";
 import { publicFetch, type AddressFetch } from "../util/network.ts";
 import { disclosedMemory, type MemoryDisclosure } from "./disclosure.ts";
-import { readMemoryNotebook, type MemoryService } from "./memory-service.ts";
+import { readMemoryNotebook, readMemoryNotebooks, type MemoryService } from "./memory-service.ts";
 import type { MemoryProviderConfig } from "./provider-config.ts";
 import { createMemoryProviders, logMemoryProviderError } from "./provider-factory.ts";
 import { MemoryProviderDisabled } from "./provider-outcome.ts";
@@ -128,6 +128,7 @@ export function createRegistryMemoryService(opts: {
       },
       read: async (scopeId) => (await serve()).service.read(scopeId),
       readNotebook: async (scopeId, hint) => readMemoryNotebook((await serve()).service, scopeId, hint),
+      readNotebooks: async (scopes, hint) => readMemoryNotebooks((await serve()).service, scopes, hint),
       brains: async (scopeIds, reader) => (await (await serve()).service.brains?.(scopeIds, reader)) ?? [],
       async lookup(scopeId, tool, args, by, context) {
         const { service } = await serve();

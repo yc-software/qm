@@ -5,7 +5,13 @@ import { samePerson } from "../directory/person.ts";
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import type { CurrentScopeMembers, IsCurrentSharedScopeMember } from "../resolution/scope-membership.ts";
 import { MemoryFactsMissing, parseFactId, renderFacts, type MemoryFact, type MemoryProvenance } from "./facts.ts";
-import { queryFacts, type MemoryService, type NotebookHint } from "./memory-service.ts";
+import {
+  queryFacts,
+  readMemoryNotebooks,
+  type MemoryService,
+  type NotebookHint,
+  type NotebookRead,
+} from "./memory-service.ts";
 import { swallow, swallowAs } from "../util/errors.ts";
 import { onTeam, type TurnTeam } from "../teams/teams.ts";
 
@@ -190,17 +196,21 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
         await withheld(scope, context?.sourceId);
         return memory.query(scope, query, limit, context);
       },
+      readNotebooks: undefined,
       read: async (scope) => ((await narrow(scope)) ? memory.read(scope) : ""),
     };
   }
-  let shared: { policy: ReturnType<typeof memoryDisclosurePolicy>; readers: number } | undefined;
+  type Policy = ReturnType<typeof memoryDisclosurePolicy>;
+  async function filterFacts(policy: Policy, scope: ScopeId, facts: MemoryFact[]) {
+    const allowed = await Promise.all(facts.map((fact) => policy.allows(scope, fact)));
+    return facts.filter((_, index) => allowed[index]);
+  }
+  let shared: { policy: Policy; readers: number } | undefined;
   async function visible(scope: ScopeId, hint?: NotebookHint): Promise<MemoryFact[]> {
     const slot = (shared ??= { policy: memoryDisclosurePolicy(access), readers: 0 });
     slot.readers++;
     try {
-      const facts = await listed!(scope, hint);
-      const allowed = await Promise.all(facts.map((fact) => slot.policy.allows(scope, fact)));
-      return facts.filter((_, index) => allowed[index]);
+      return await filterFacts(slot.policy, scope, await listed!(scope, hint));
     } finally {
       if (--slot.readers === 0 && shared === slot) shared = undefined;
     }
@@ -215,6 +225,21 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
     ...memory,
     ...(memory.snapshot ? { snapshot: async () => disclosedMemory(await memory.snapshot!(), access) } : {}),
     facts: visible,
+    readNotebooks:
+      memory.readNotebooks &&
+      (async (scopes, hint) => {
+        const policy = memoryDisclosurePolicy(access);
+        const reads = await readMemoryNotebooks(memory, scopes, hint);
+        return new Map<ScopeId, NotebookRead>(
+          await Promise.all(
+            scopes.map(async (scope) => {
+              const read = reads.get(scope)!;
+              if ("facts" in read) return [scope, { facts: await filterFacts(policy, scope, read.facts) }] as const;
+              return [scope, (await policy.narrow(scope)) ? read : { content: "" }] as const;
+            }),
+          ),
+        );
+      }),
     async edit(scope, edits, by, context) {
       await editable(
         scope,
