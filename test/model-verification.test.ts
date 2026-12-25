@@ -1,6 +1,32 @@
+import "./support/auto-fake-sprites.ts";
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { createModelOverlayStore } from "../src/model/model-overlay-store.ts";
+import { createHmac, scryptSync } from "node:crypto";
+import type { AddressInfo } from "node:net";
+import { afterEach, test } from "node:test";
+import { createInsecureTestServer } from "../src/api/server.ts";
+import { ProviderTurnError, type ProviderErrorCode } from "../src/core/turn-error.ts";
+import { createModelCredentialStore } from "../src/model/model-credential-store.ts";
+import { parseModelOverlay } from "../src/model/model-overlay.ts";
+import {
+  createModelOverlayStore,
+  setModelOverlays,
+  type StoredModelOverlay,
+} from "../src/model/model-overlay-store.ts";
+import { probeModel } from "../src/model/model-runtime.ts";
+import {
+  ModelVerificationError,
+  verificationFailure,
+  createModelVerifier,
+  type ModelVerifier,
+} from "../src/model/model-verification.ts";
+import { modelFromOverlay, modelUnavailableReason, resolveModel } from "../src/model/pi-models.ts";
+import { GatewayModelUnavailableError, setProviderBaseUrls } from "../src/model/provider-endpoints.ts";
+import { personalScope } from "../src/types.ts";
+import { buildApp as buildProductionApp } from "../src/wiring.ts";
+import { stopAtEnd } from "./support/build-app.ts";
+import { verificationUpstream } from "./support/model-verification-upstream.ts";
+import { testConfig } from "./support/test-config.ts";
+import { testMap } from "./support/test-database.ts";
 
 const spec = {
   id: "verify-future",
@@ -17,19 +43,6 @@ test("no model can be enabled without provider verification", async () => {
   await assert.rejects(store.upsert(spec, "admin"), /verification/i);
   assert.deepEqual(await store.statuses(), []);
 });
-
-import { afterEach } from "node:test";
-import {
-  ModelVerificationError,
-  verificationFailure,
-  createModelVerifier,
-  type ModelVerifier,
-} from "../src/model/model-verification.ts";
-import { resolveModel, modelUnavailableReason } from "../src/model/pi-models.ts";
-import { setModelOverlays } from "../src/model/model-overlay-store.ts";
-import type { StoredModelOverlay } from "../src/model/model-overlay-store.ts";
-import { ProviderTurnError, type ProviderErrorCode } from "../src/core/turn-error.ts";
-import { GatewayModelUnavailableError } from "../src/model/provider-endpoints.ts";
 
 const verified: ModelVerifier = async () => ({ fingerprint: "test-context", probe: async () => {} });
 afterEach(() => setModelOverlays([]));
@@ -154,17 +167,6 @@ test("probe failures map from structured codes and error names, never provider t
     assert.ok(failure instanceof ModelVerificationError);
   }
 });
-
-import "./support/auto-fake-sprites.ts";
-import { verificationUpstream } from "./support/model-verification-upstream.ts";
-import { buildApp as buildProductionApp } from "../src/wiring.ts";
-import { stopAtEnd } from "./support/build-app.ts";
-import { testConfig } from "./support/test-config.ts";
-import { createInsecureTestServer } from "../src/api/server.ts";
-import type { AddressInfo } from "node:net";
-import { modelFromOverlay } from "../src/model/pi-models.ts";
-import { parseModelOverlay } from "../src/model/model-overlay.ts";
-import { setProviderBaseUrls } from "../src/model/provider-endpoints.ts";
 
 const buildApp = (...args: Parameters<typeof buildProductionApp>) => stopAtEnd(buildProductionApp(...args));
 
@@ -446,8 +448,6 @@ test("the store deadline leaves a hanging provider unverified", { timeout: 25_00
   }
 });
 
-import { createHmac, scryptSync } from "node:crypto";
-
 test("verification fingerprints use a memory-hard credential-bound MAC key", async () => {
   const built = buildApp(testConfig({ openaiApiKey: "fingerprint-test-key" }));
   const keyMaterial = "deployment-fingerprint-test-key";
@@ -507,11 +507,6 @@ test("environment and gateway credential changes invalidate cached fingerprints"
   modelGateway.apiKeyHeader = "x-new-gateway-key";
   assert.notEqual((await gateway(candidate)).fingerprint, rotatedGateway);
 });
-
-import { createModelCredentialStore } from "../src/model/model-credential-store.ts";
-import { probeModel } from "../src/model/model-runtime.ts";
-import { testMap } from "./support/test-database.ts";
-import { personalScope } from "../src/types.ts";
 
 test("legacy fingerprint versions stay unavailable until a successful new verification", async () => {
   const built = buildApp(testConfig({ openaiApiKey: "test-key" }));
