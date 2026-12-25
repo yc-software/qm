@@ -61,11 +61,7 @@ struct NativeThemePalette: Codable, Equatable {
     background.mixed(with: readableForeground, fraction: (dark ? 0.09 : 0.04) * 0.42)
   }
   static func read(_ data: Data, filename: String) throws -> Self {
-    guard data.count <= 2 * 1024 * 1024 else {
-      throw QMError.message("Choose a theme file smaller than 2 MB.")
-    }
-    let name = String(
-      URL(fileURLWithPath: filename).deletingPathExtension().lastPathComponent.prefix(80))
+    let name = URL(fileURLWithPath: filename).deletingPathExtension().lastPathComponent
     if let plist = try? PropertyListSerialization.propertyList(from: data, format: nil)
       as? [String: Any]
     {
@@ -100,14 +96,17 @@ struct NativeThemePalette: Codable, Equatable {
       throw QMError.message(
         "The VS Code theme needs an editor.background color or a light/dark type.")
     }
+    let defaultForeground =
+      background.luminance < 0.5
+      ? RGB(red: 212 / 255, green: 212 / 255, blue: 212 / 255)
+      : RGB(red: 51 / 255, green: 51 / 255, blue: 51 / 255)
     let foreground =
-      RGB.hex(
-        colors["editor.foreground"] ?? colors["foreground"]
-          ?? (background.luminance < 0.5 ? "#d4d4d4" : "#333333"), over: background) ?? RGB.hex(
-        background.luminance < 0.5 ? "#d4d4d4" : "#333333")!
+      (colors["editor.foreground"] ?? colors["foreground"]).flatMap {
+        RGB.hex($0, over: background)
+      }
+      ?? defaultForeground
     return .init(
-      name: String((object["name"] as? String ?? name).prefix(80)), background: background,
-      foreground: foreground)
+      name: object["name"] as? String ?? name, background: background, foreground: foreground)
   }
 }
 
@@ -165,10 +164,6 @@ struct NativeThemeImport: View {
         let url = try result.get()
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
-        guard (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) <= 2 * 1024 * 1024
-        else {
-          throw QMError.message("Choose a theme file smaller than 2 MB.")
-        }
         let palette = try NativeThemePalette.read(
           Data(contentsOf: url), filename: url.lastPathComponent)
         try NativeThemeStore.shared.install(palette)
