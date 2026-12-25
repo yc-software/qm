@@ -95,11 +95,13 @@ export async function chatMergeConsent(
   if (!validContinuation(run, replied)) return askAgain("the original reply is no longer valid for this continuation");
   const source = run.sessionId === replied.sessionId ? run : replied;
   const delegated = run.sessionId !== replied.sessionId && !!run.request.delegatingRunId;
-  const refresh = async (live: Run) =>
-    delegated ? (await delegationBatch(tenant, deps, [live.id])).submission(live, replyId) : replyFor(live);
-  if (delegated && !(await refresh(run))) return refuse("the delegated request does not trace to the person");
   const deadline = Math.min(run.leaseExpiresAt!, claims.exp || Infinity);
   const window = historyWindow(deadline, disconnect);
+  const refresh = async (live: Run) =>
+    delegated
+      ? (await delegationBatch(tenant, deps, [live.id], deadline, window.signal)).submission(live, replyId)
+      : replyFor(live);
+  if (delegated && !(await refresh(run))) return refuse("the delegated request does not trace to the person");
   const start = await recordedReply(tenant, deps.sessions, replied, window);
   if (start.why) return refuse(start.why);
   if (replied.request.attachments?.length || hasChatAttachments(start.reply))

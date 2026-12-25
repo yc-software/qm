@@ -1,5 +1,7 @@
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { answersPersonInChat } from "../core/turn-origin.ts";
+import { CONFIG_DEFAULTS } from "../config.ts";
+import { withAbort } from "../util/async.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -22,6 +24,8 @@ export async function liveBrokerRun(
 }
 
 type BrokerChatDeps = {
+  deadline?: number;
+  signal?: AbortSignal;
   runs: Pick<RunStore, "get">;
   sessions: Pick<SessionStore, "get" | "getByThread">;
 };
@@ -33,7 +37,7 @@ export async function delegatedChatRun(deps: BrokerChatDeps, live: Run, replyId?
 
 async function delegationReply(deps: BrokerChatDeps, live: Run, replyId?: string) {
   if (live.request.approval) return null;
-  const delegation = await delegatedAuthorization(live.request, deps);
+  const delegation = await delegatedAuthorization(live.request, deps, deps.deadline, deps.signal);
   if (delegation && !delegation.readOnly && !delegation.chatReplyRunId && !replyId) return null;
   if (
     !delegation?.chatReplyRunId ||
@@ -73,16 +77,33 @@ function lookup<T>(rows: T[], key: (row: T) => string) {
   return async (id: string) => byId.get(id) ?? null;
 }
 
-export async function delegationBatch(tenant: Tenant, deps: DelegationStores, ids: string[]) {
-  const chain = await deps.runs.delegationRuns(tenant, ids);
-  const sessions = await deps.sessions.getMany(
-    {
-      ids: [...new Set(chain.flatMap(({ request }) => (request.sessionSenderId ? [request.sessionSenderId] : [])))],
-      threadRefs: [...new Set(chain.map(({ request }) => request.conversation.threadRef))],
-    },
-    tenant,
+export async function delegationBatch(
+  tenant: Tenant,
+  deps: DelegationStores,
+  ids: string[],
+  expires = Infinity,
+  disconnect?: AbortSignal,
+) {
+  const started = Date.now();
+  const deadline = Math.min(expires, started + CONFIG_DEFAULTS.leaseTtlMs);
+  if (!Number.isSafeInteger(deadline) || deadline <= started) throw new Error("delegation evidence deadline elapsed");
+  const timeout = AbortSignal.timeout(deadline - started);
+  const signal = disconnect ? AbortSignal.any([disconnect, timeout]) : timeout;
+  const chain = await deps.runs.delegationRuns(tenant, ids, deadline, signal);
+  const sessions = await withAbort(
+    () =>
+      deps.sessions.getMany(
+        {
+          ids: [...new Set(chain.flatMap(({ request }) => (request.sessionSenderId ? [request.sessionSenderId] : [])))],
+          threadRefs: [...new Set(chain.map(({ request }) => request.conversation.threadRef))],
+        },
+        tenant,
+      ),
+    signal,
   );
   const prior = {
+    deadline,
+    signal,
     runs: { get: lookup(chain, (run) => run.id) },
     sessions: { get: lookup(sessions, (s) => s.id), getByThread: lookup(sessions, (s) => s.threadRef) },
   };

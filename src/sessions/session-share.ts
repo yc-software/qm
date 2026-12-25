@@ -36,7 +36,7 @@ interface ProjectedMessage {
   role: "user" | "assistant";
   text: string;
   attachmentIds?: string[];
-  pendingFiles?: { seq: number; ids: string[] }[];
+  fileDelivery?: true;
 }
 
 export function attachmentIds(value: unknown): string[] {
@@ -68,36 +68,39 @@ export function assistantText(item: Item) {
 }
 
 export function visibleMessages(items: Item[], deliveredAttachments?: ReadonlyMap<number, string[]>) {
-  return projectMessages(items, deliveredAttachments).messages;
-}
-
-function attach(message: ProjectedMessage, ids: string[]) {
-  message.attachmentIds = [...new Set([...(message.attachmentIds ?? []), ...ids])];
+  return resolveFiles(projectMessages(items, deliveredAttachments).messages);
 }
 
 export function deliveryOrder(messages: ProjectedMessage[]) {
-  messages.sort((a, b) => a.deliveredSeq - b.deliveredSeq);
-  const deliveries = [];
+  return resolveFiles(messages.sort((a, b) => a.deliveredSeq - b.deliveredSeq));
+}
+
+function resolveFiles(messages: ProjectedMessage[]) {
+  const resolved: ProjectedMessage[] = [];
+  let seen: Set<string> | undefined;
   for (const message of messages) {
-    if (!message.pendingFiles) continue;
-    for (const file of message.pendingFiles) deliveries.push(file);
-    delete message.pendingFiles;
+    const last = resolved.at(-1);
+    if (message.fileDelivery && last?.role === "assistant") {
+      seen ??= new Set(last.attachmentIds);
+      for (const id of message.attachmentIds ?? []) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        (last.attachmentIds ??= []).push(id);
+      }
+      continue;
+    }
+    if (message.fileDelivery) delete message.fileDelivery;
+    seen = undefined;
+    resolved.push(message);
   }
-  let i = 0;
-  for (const { seq, ids } of deliveries.sort((a, b) => a.seq - b.seq)) {
-    while (messages[i + 1] && messages[i + 1]!.deliveredSeq < seq) i++;
-    const target = messages[i];
-    if (!target || target.role !== "assistant" || target.deliveredSeq >= seq)
-      throw new Error("cannot identify the delivered attachment recipient");
-    attach(target, ids);
-  }
-  return messages;
+  return resolved;
 }
 
 export function backwardMessages(before: number) {
-  let pending: Item[] = [];
+  let pending: Item | undefined;
   return (page: TranscriptItem[], done: boolean) => {
-    const items: Item[] = [...page, ...pending];
+    const items: Item[] = [...page];
+    if (pending) items.push(pending);
     for (const { postReceipt } of page) if (postReceipt && postReceipt.seq < before) items.push(postReceipt);
     const projection = projectMessages(
       items.sort((a, b) => a.seq - b.seq),
@@ -116,7 +119,7 @@ function projectMessages(
   deferFirst = false,
 ) {
   let firstBoundary: Item | undefined;
-  const pending: Item[] = [];
+  let pending: Item | undefined;
   const messages: ProjectedMessage[] = [];
   const posts = new Map<string, Item>();
   let posted = false;
@@ -138,6 +141,7 @@ function projectMessages(
       deliveredAt: Math.max(source.createdAt, deliveredAt),
       deliveredSeq,
       ...(turnId ? { turnId } : {}),
+      ...(source.kind === "AgentMessage" && source.variant === "files_delivered" ? { fileDelivery: true } : {}),
       ...(files.length ? { attachmentIds: [...new Set(files)] } : {}),
     });
   };
@@ -163,7 +167,7 @@ function projectMessages(
       if (!post.turnId || hidden || isHidden(post)) continue;
       emit("assistant", assistantText(post), attachmentIds(body.files), post, item.turnId, item.createdAt, item.seq);
     } else if (isAgentReply(item)) {
-      if (deferFirst && !firstBoundary && !posted) pending.push(item);
+      if (deferFirst && !firstBoundary && !posted) pending = item;
       else
         emit(
           "assistant",
@@ -176,14 +180,7 @@ function projectMessages(
       posted = false;
       posts.clear();
     } else if (!hidden && item.kind === "AgentMessage" && item.variant === "files_delivered") {
-      const ids = attachmentIds(body.files);
-      const last = messages.at(-1);
-      if (!ids.length) continue;
-      if (deferFirst && !last) pending.push(item);
-      else if (last?.role !== "assistant") emit("assistant", "", ids, item);
-      else if (deferFirst && (!firstBoundary || last.deliveredSeq < firstBoundary.seq))
-        (last.pendingFiles ??= []).push({ seq: item.seq, ids });
-      else attach(last, ids);
+      emit("assistant", "", attachmentIds(body.files), item);
     }
   }
   return { messages, firstBoundary, pending };

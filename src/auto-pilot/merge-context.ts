@@ -36,7 +36,9 @@ export async function recordMergeContext(
     const live = await liveBrokerRun(deps.runs, claims);
     if (!live || live.request.approval) return;
     if (live.id === chatReplyRunId) return originalChatReply(deps.runs, live, chatReplyRunId);
-    return (await delegationBatch(tenant, deps, [live.id])).evidence(live, chatReplyRunId);
+    return (
+      await delegationBatch(tenant, deps, [live.id], Math.min(live.leaseExpiresAt!, claims.exp || Infinity))
+    ).evidence(live, chatReplyRunId);
   };
   const original = await source();
   if (!original) return;
@@ -82,7 +84,7 @@ export async function readExchange(
     }
     if (matched.size !== chat.steers.size) return { ok: false, why: "missing earlier steering receipt" } as const;
   }
-  const evidence = await visibleEvidence(tenant, deps, chat, replied, message, target);
+  const evidence = await visibleEvidence(tenant, deps, chat, replied, message, target, deadline, signal);
   if (typeof evidence === "string") return { ok: false, why: evidence } as const;
   const binding = evidence.target(pullRef(target).toLowerCase());
   if (typeof binding === "string") return { ok: false, why: binding } as const;
@@ -109,10 +111,17 @@ interface Binding {
 type Party = Pick<Receipt, "actorId" | "threadRef">;
 type EvidenceStores = ExchangeStores & { questions: MergeQuestionStore; reviews: Parameters<typeof reviewedHead>[1] };
 
-async function verifiedOrigins(tenant: Tenant, deps: ExchangeStores, chat: Exchange, party: Party) {
+async function verifiedOrigins(
+  tenant: Tenant,
+  deps: ExchangeStores,
+  chat: Exchange,
+  party: Party,
+  deadline: number,
+  signal?: AbortSignal,
+) {
   const visible = new Set(chat.posts.flatMap((m) => (m.turnId ? [m.turnId] : [])));
   for (const id of chat.handbacks.keys()) visible.add(id);
-  const { chain, evidence } = await delegationBatch(tenant, deps, [...visible]);
+  const { chain, evidence } = await delegationBatch(tenant, deps, [...visible], deadline, signal);
   const origins = new Map<string, string>();
   for (const run of chain) {
     if (!visible.has(run.id) || run.sessionId !== party.threadRef || run.request.actor.id !== party.actorId) continue;
@@ -165,9 +174,11 @@ async function visibleEvidence(
   replied: Run,
   { at: issuedAt, text, direct, prior }: ReturnType<typeof currentInstruction>,
   target: ReviewedTarget,
+  deadline: number,
+  signal?: AbortSignal,
 ) {
   const party = { actorId: replied.request.actor.id, threadRef: replied.sessionId };
-  const origins = await verifiedOrigins(tenant, deps, chat, party);
+  const origins = await verifiedOrigins(tenant, deps, chat, party, deadline, signal);
   if (typeof origins === "string") return origins;
   const at = new Map<string, number>();
   const openings = new Map<string, number>();

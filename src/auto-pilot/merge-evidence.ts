@@ -154,10 +154,6 @@ export async function projectEvidence(
     const report = archived.get(sourceSeq);
     bytes += projectedMessageBytes + (turnId?.length ?? 0) * 2;
     for (const id of attachmentIds ?? []) bytes += id.length * 2 + 64;
-    for (const { ids } of message.pendingFiles ?? []) {
-      bytes += projectedMessageBytes;
-      for (const id of ids) bytes += id.length * 2 + 64;
-    }
     if (role === "user") return { ...message, text: instruction(text) };
     bytes += text.length * 2 + (report?.digest.length ?? 0);
     for (const link of links.get(sourceSeq)!) bytes += link.length * 2 + 64;
@@ -217,7 +213,7 @@ export async function projectEvidence(
         const hit = page.reports.get(sourceSeq);
         if (hit && (recent || hit.digest !== text))
           throw new MergeDecisionError("the archived report does not match its delivery");
-        const refs = hit?.links ?? linkedPulls(text);
+        const refs = hit?.links ?? (text ? linkedPulls(text) : []);
         links.set(sourceSeq, refs);
         if (!recent && text) {
           const report = hit ?? { digest: hashId([text], 64), bytes: Buffer.byteLength(text) };
