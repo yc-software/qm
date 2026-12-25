@@ -49,6 +49,14 @@ import {
   type PickerState,
 } from "./connection-preview";
 
+function allMissingScopes(accounts: ConnectedAccount[]): boolean {
+  return accounts.length > 0 && accounts.every((account) => account.missingScopes?.length);
+}
+
+function canReconnect(service: ConnectionService, needsReconnect: boolean): boolean {
+  return !service.connectUrl && (service.id === "gmail" || needsReconnect);
+}
+
 const HARNESS = "QM, your agent harness.";
 
 export class OnboardingWelcome extends LitElement {
@@ -246,20 +254,23 @@ export class OnboardingWelcome extends LitElement {
   }
   private drawPicker(): void {
     const target = this.querySelector<HTMLElement>(".welcome-picker");
-    const connected = this.preview
-      ? previewConnections(this.previewUser())
-      : this.connections.map((account) => account.toolkit);
-    const stale = this.staleToolkits();
-    const services = this.services.map((service) => ({
-      ...service,
-      connected: connected.includes(service.id),
-      stale: stale.has(service.id),
-    }));
+    const connected = new Set(
+      this.preview ? previewConnections(this.previewUser()) : this.connections.map((account) => account.toolkit),
+    );
+    const services = this.services.map((service) => {
+      const accounts =
+        !this.preview && connected.has(service.id) && !service.connectUrl
+          ? this.connections.filter((account) => account.toolkit === service.id)
+          : [];
+      const stale = allMissingScopes(accounts);
+      const replaces = stale && accounts.length === 1 ? accounts[0]?.id : undefined;
+      return { ...service, connected: connected.has(service.id), stale, replaces };
+    });
     if (target && !this.error && !this.loading)
       mountConnectionPicker(
         target,
         services,
-        (service) => this.authorize(service, this.staleAccount(service.id)),
+        (service) => this.authorize(service, service.replaces),
         this.pickerState,
         !this.seeded,
         this.seeded ? 15 : 6,
@@ -272,20 +283,6 @@ export class OnboardingWelcome extends LitElement {
     this.connectionsController?.abort();
     window.removeEventListener("focus", this.refreshConnections);
     document.removeEventListener("visibilitychange", this.refreshConnections);
-  }
-  private staleToolkits(): Set<string> {
-    if (this.preview) return new Set();
-    const toolkits = new Set(this.connections.map((account) => account.toolkit));
-    return new Set(
-      [...toolkits].filter((toolkit) =>
-        this.connections.every((account) => account.toolkit !== toolkit || account.missingScopes?.length),
-      ),
-    );
-  }
-  private staleAccount(toolkit: string): string | undefined {
-    return this.staleToolkits().has(toolkit)
-      ? this.connections.find((account) => account.toolkit === toolkit)?.id
-      : undefined;
   }
   private async disconnect(account: ConnectedAccount, name: string): Promise<boolean> {
     this.disconnecting = account.id;
@@ -339,7 +336,7 @@ export class OnboardingWelcome extends LitElement {
                   >${connectionActions(
                     service.name,
                     Boolean(this.authorizing || this.disconnecting),
-                    stale ? () => void this.authorize(service, account.id) : undefined,
+                    canReconnect(service, stale) ? () => void this.authorize(service, account.id) : undefined,
                     () => this.confirmDisconnect(account, service.name),
                   )}</span
                 >`
@@ -356,7 +353,7 @@ export class OnboardingWelcome extends LitElement {
     const accounts = listed.filter((account) => account.toolkit === service.id);
     const removable = accounts.filter((account) => account.id);
     const sole = removable.length === 1 ? removable[0] : undefined;
-    const stale = this.staleToolkits().has(service.id);
+    const stale = allMissingScopes(accounts);
     const checked = this.preview || this.connectionsChecked;
     const problem = this.connectionError || this.authorizationError;
     const retry = this.connectionOutcome === "failed" && this.retryService?.id === service.id;
@@ -373,7 +370,7 @@ export class OnboardingWelcome extends LitElement {
       working,
       problem,
       connect,
-      reconnect: sole && connect,
+      reconnect: sole && canReconnect(service, stale || this.connectionOutcome === "failed") ? connect : undefined,
       disconnect: sole && (() => this.confirmDisconnect(sole, service.name)),
       add: removable.length ? () => void this.authorize(service) : undefined,
       recheck:
