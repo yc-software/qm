@@ -75,11 +75,13 @@ npm exec qm -- check --live
 ```
 
 Render initialization requires `--repo` and `--branch` for a source checkout that
-contains Render support. Set `render.workspaceId` and the email access gate before setup. Render builds
-every service from Git and creates one project for the QM services, Postgres,
-and bundled MinIO; no AWS account or external object store is needed. Normal
-`qm up` runs keep the selected MinIO source commit. Use
-`qm up --upgrade-minio` to upgrade MinIO to the selected source commit.
+contains Render support. Scoped `RENDER_API_KEY` tokens need workspace access plus
+Sandboxes and Shared Filesystems read/write permissions. Set `render.workspaceId`
+and the email access gate before setup. Render builds every service from Git and
+creates one project for the QM services, Postgres, and bundled MinIO; no AWS
+account or external object store is needed. Normal `qm up` runs keep the
+selected MinIO source commit. Use `qm up --upgrade-minio` to upgrade MinIO to
+the selected source commit.
 The [Render runbook](templates/deployment/references/render.md) covers updates,
 rollback, custom domains, archive and restore, and permanent cleanup.
 
