@@ -172,14 +172,13 @@ export function createSessionItems(deps: {
       params.push(opts.receiptsFor);
       sql += ` AND i.external_id = ANY($${params.length}::text[]) AND i.kind = 'UserMessage' AND ${receipt("i")}`;
     }
-    if (opts?.messagesOnly === "user" || opts?.messagesOnly === "followUps") {
-      sql += ` AND ((i.kind IN ${USER_KINDS} AND i.variant IS NULL`;
-      if (opts.sinceSeq !== undefined)
-        sql += ` AND (i.hidden IS NOT TRUE OR i.seq = (
+    if (opts?.messagesOnly === "user") sql += ` AND i.kind IN ${USER_KINDS} AND i.variant IS NULL`;
+    else if (opts?.messagesOnly === "followUps")
+      sql += ` AND ((i.kind IN ${USER_KINDS} AND i.variant IS NULL
+        AND (i.hidden IS NOT TRUE OR i.seq = (
           SELECT MAX(u.seq) FROM items u WHERE u.tenant_id = ${TENANT} AND u.session_id = $1
-            AND u.kind IN ${USER_KINDS} AND u.variant IS NULL))`;
-      sql += opts.messagesOnly === "followUps" ? `) OR ${followUpBoundary("i")})` : "))";
-    } else if (opts?.messagesOnly === "instructions")
+            AND u.kind IN ${USER_KINDS} AND u.variant IS NULL))) OR ${followUpBoundary("i")})`;
+    else if (opts?.messagesOnly === "instructions")
       sql += ` AND ((i.kind IN ${USER_KINDS} AND i.hidden IS NOT TRUE) OR i.kind = 'Retraction')`;
     else if (opts?.messagesOnly === "chat")
       sql += ` AND (i.kind IN ${USER_KINDS} OR i.kind IN ('AgentMessage','Retraction') OR (i.kind='ToolCall' AND i.body->>'action'='post') OR (${clearMarker("i")}))

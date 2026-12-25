@@ -27,7 +27,10 @@ test("hidden traffic cannot exhaust a small budget for a short visible proposal"
   await sessions.append(writer, { kind: "AgentMessage", text: "Merge o/r#7?", body: {} });
   for (let n = 0; n < 8; n++) await sessions.appendMany(writer, hiddenMessages(600));
   const reply = await userReply("yes");
-  assert.deepEqual(await sessions.getItems(sessionId, { sinceSeq: 1, messagesOnly: "user" }), [reply]);
+  const users = await sessions.getItems(sessionId, { sinceSeq: 1, messagesOnly: "user" });
+  assert.equal(users.length, 4801);
+  assert.deepEqual(users.at(-1), reply);
+  assert.deepEqual(await sessions.getItems(sessionId, { sinceSeq: 1, messagesOnly: "followUps" }), [reply]);
   const result = await chatBefore(sessions, { sessionId, reply }, { budget: 1000 });
   assert.equal(result.why, undefined);
   assert.equal(await result.focus(0), "QM: Merge o/r#7?");
