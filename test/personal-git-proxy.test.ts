@@ -537,10 +537,16 @@ test("report choices require a verified identity, not just an agreed guess", asy
   await reversed.expectMerges([7, 403], [8, 403]);
 });
 
-test("same-number reports from two repositories cannot resolve to an agreed guess", async () => {
-  const seen: string[] = [];
+test("same-number choices need a unique target before a repository-specific veto", async () => {
+  const seen: string[] = [],
+    policies: (string | undefined)[] = [];
   const { built, turn, sha, from, writes } = await consentFixture(async (prompt) => {
     seen.push(prompt);
+    if (prompt.includes("<limits>")) {
+      const { repo } = JSON.parse(prompt.split("<limits>")[1]!.split("</limits>")[0]!);
+      policies.push(repo);
+      if (repo) return { consent: false, reason: "policy" };
+    }
     return chooseSeven;
   });
   const thread = randomUUID();
@@ -567,6 +573,11 @@ test("same-number reports from two repositories cannot resolve to an agreed gues
     seen.length = 0;
     await reply.finish();
   }
+  const named = await turn(thread, "Merge the first PR in the second report");
+  assert.equal((await named.merge()).status, 403);
+  assert.deepEqual(policies, [undefined, "o/r"]);
+  assert.deepEqual(writes, []);
+  await named.finish();
 });
 
 test("a refreshed report supersedes the earlier revision but keeps its disclosure and the person's limits", async () => {

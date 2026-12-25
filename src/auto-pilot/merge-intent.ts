@@ -338,12 +338,14 @@ export function mergeIntent(
       const subjects = expanded ? new Set(ranges.keys()) : choices.offered;
       const inventory = Object.fromEntries([...ranges].filter(([id]) => subjects.has(id)));
       const chat = exchange(await evidence.context(subjects, expanded));
+      const mixed = [...subjects].some((id) => !id.startsWith(`${repo}#`));
       const current = { base: target.from, head: target.sha };
       const review = async (reviewed: Revisions, extra: string[] = []): Promise<Verdict> => {
         const verified = changed ? { ...reviewed, [ref]: current } : reviewed;
+        const limits = mixed && !extra.length ? { guidance } : { repo, policy, holds, guidance };
         const prompt = [
           chat,
-          `<limits>${untrustedText(JSON.stringify({ repo, policy, holds, guidance }))}</limits>`,
+          `<limits>${untrustedText(JSON.stringify(limits))}</limits>`,
           `<reviewed>${untrustedText(JSON.stringify(reviewed))}</reviewed>`,
           ...extra,
           `UTC clock: reply ${new Date(replied.createdAt).toISOString()}. Local calendar zone: ${timezone ?? "unknown"}.`,
@@ -365,7 +367,7 @@ export function mergeIntent(
         return permission(result, ref, requested, allowAnswer, replied.request.origin.kind === "human");
       };
       const initial = await review(inventory);
-      if (!("until" in initial) || (!changed && !recorded.disclosure)) return initial;
+      if (!("until" in initial) || (!mixed && !changed && !recorded.disclosure)) return initial;
       const update = await review({ [ref]: current }, [
         `<update>${untrustedText(ref)}</update>`,
         ...(changed ? [`<revision>Prior ${recorded.from}..${recorded.sha}</revision>`] : []),
