@@ -299,6 +299,15 @@ export function createSideChatController(ctx: ConvCtx) {
     selected = null;
   }
 
+  function clearHighlights() {
+    for (const host of anchors.keys())
+      host.querySelectorAll(":scope > .side-chat-highlight").forEach((element) => element.remove());
+    anchors.clear();
+    observedRows.clear();
+    highlightResize?.disconnect();
+    watched = new WeakSet();
+  }
+
   function sync() {
     document.addEventListener("keydown", typeToDiscuss);
     document.addEventListener("selectionchange", selectionChanged);
@@ -311,12 +320,7 @@ export function createSideChatController(ctx: ConvCtx) {
     close();
     previews.reset();
     sourceId = id;
-    highlightResize?.disconnect();
-    watched = new WeakSet();
-    observedRows.clear();
-    for (const host of anchors.keys())
-      host.querySelectorAll(":scope > .side-chat-highlight").forEach((element) => element.remove());
-    anchors.clear();
+    clearHighlights();
     paintHighlights();
     chats = [];
     error = "";
@@ -625,12 +629,7 @@ export function createSideChatController(ctx: ConvCtx) {
       close();
       sourceId = null;
       previews.reset();
-      for (const host of anchors.keys())
-        host.querySelectorAll(":scope > .side-chat-highlight").forEach((element) => element.remove());
-      anchors.clear();
-      observedRows.clear();
-      highlightResize?.disconnect();
-      watched = new WeakSet();
+      clearHighlights();
     },
     hover(event: MouseEvent) {
       const card = (event.target as Element).closest<HTMLElement>(".side-chat-card");

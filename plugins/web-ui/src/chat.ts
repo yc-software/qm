@@ -3143,13 +3143,6 @@ export function createChatSurface(
     void refreshSessions({ silent: true }).finally(() => drawActiveChat());
   }
 
-  const SUBAGENT_STATE_LABEL: Record<SubagentRow["state"], string> = {
-    working: "working",
-    waiting: "waiting",
-    done: "done",
-    failed: "failed",
-  };
-
   function subagentRowTpl(rootId: string, row: SubagentRow): TemplateResult {
     const now = Date.now();
     const elapsed = goalElapsedLabel(row.startedAt, row.endedAt ?? now);
@@ -3164,9 +3157,7 @@ export function createChatSurface(
             ? html`<span class="subagent-row-purpose" dir="auto">${row.session.purpose}</span>`
             : nothing
         }
-        <span class="subagent-row-meta"
-          >${row.state === "working" ? elapsed : `${SUBAGENT_STATE_LABEL[row.state]} · ${elapsed}`}</span
-        >
+        <span class="subagent-row-meta">${row.state === "working" ? elapsed : `${row.state} · ${elapsed}`}</span>
       </button>
       ${
         row.state === "failed"
