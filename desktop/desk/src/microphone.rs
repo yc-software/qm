@@ -1,4 +1,4 @@
-use crate::cancellation;
+use crate::{cancellation, MICROPHONE_NEEDS};
 use block2::RcBlock;
 use core_foundation::base::TCFType;
 use core_foundation::string::{CFString, CFStringRef};
@@ -50,8 +50,7 @@ fn read<T>(object: AudioObjectID, selector: u32, mut value: T) -> Option<T> {
 
 fn processes() -> Result<Vec<AudioObjectID>, String> {
     let list = address(kAudioHardwarePropertyProcessObjectList);
-    let unavailable =
-        |status| format!("CoreAudio could not list audio processes (OSStatus {status}); meeting detection needs macOS 14.2 or later");
+    let unavailable = |status| format!("CoreAudio could not list audio processes (OSStatus {status}); {MICROPHONE_NEEDS}");
     let mut size = 0u32;
     let status = unsafe { AudioObjectGetPropertyDataSize(SYSTEM, NonNull::from(&list), 0, null(), NonNull::from(&mut size)) };
     if status != 0 {
@@ -104,7 +103,7 @@ pub fn watch() -> Result<(), String> {
     };
     let status = listen(SYSTEM, kAudioHardwarePropertyProcessObjectList);
     if status != 0 {
-        return Err(format!("CoreAudio refused a process list listener (OSStatus {status}); meeting detection needs macOS 14.2 or later"));
+        return Err(format!("CoreAudio refused a process list listener (OSStatus {status}); {MICROPHONE_NEEDS}"));
     }
     let mut watched = HashSet::new();
     let mut last = None;
