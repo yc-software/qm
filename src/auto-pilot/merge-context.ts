@@ -65,10 +65,15 @@ export async function readExchange(
   signal?: AbortSignal,
 ) {
   const { questions } = deps;
-  const budget = await ask.historyBudget();
-  if (!budget) return { ok: false, why: "no verification history budget is available for the policy model" } as const;
-  const policy: MergeReviewers["policy"] = (system, prompt, format) => ask.policy(system, prompt, format, signal);
-  const chat = await chatBefore(tenant, deps.sessions, message, { budget, deadline, signal, workers: ask.workers });
+  const policy = await ask.policy(signal);
+  if (!policy?.budget)
+    return { ok: false, why: "no verification history budget is available for the policy model" } as const;
+  const chat = await chatBefore(tenant, deps.sessions, message, {
+    budget: policy.budget,
+    deadline,
+    signal,
+    workers: ask.workers,
+  });
   if (chat.why !== undefined) return { ok: false, why: chat.why } as const;
   if (chat.late) return { ok: false, why: interruptedReply } as const;
   if (chat.steers.size) {
@@ -95,7 +100,7 @@ export async function readExchange(
     binding,
     linkReview: evidence.linkReview,
     evidence,
-    intent: mergeIntent(tenant, questions, policy, replied, evidence, message),
+    intent: mergeIntent(tenant, questions, policy.ask, replied, evidence, message),
   } as const;
 }
 
@@ -376,13 +381,15 @@ async function visibleEvidence(
             comparison: expanded,
             beforeSeq,
           });
-      let displayed = choices.qualified && choices.displayRequired ? presentation(expanded, true, true) : undefined;
+      const scope = choices.latestOnly ? "latest" : undefined;
+      let displayed =
+        choices.qualified && choices.displayRequired ? presentation(expanded, true, true, scope) : undefined;
       return {
         text,
         order: (label?: string, report?: "latest") =>
-          report
+          report !== scope
             ? presentation(expanded, choices.qualified, true, report)(label)
-            : (displayed ??= presentation(expanded, choices.qualified, true))(label),
+            : (displayed ??= presentation(expanded, choices.qualified, true, scope))(label),
       };
     },
     complete: ![...comparison].some((opening) => opening < dialogueStart(false) && !referenced.has(opening)),

@@ -28,18 +28,12 @@ export type AskReviewer = (
   signal?: AbortSignal,
 ) => Promise<{ answer: string; model: string } | undefined>;
 
-export type AskPolicy = (
-  system: string,
-  prompt: string,
-  format: PolicyFormat,
-  signal?: AbortSignal,
-) => ReturnType<AskReviewer>;
+export type AskPolicy = (system: string, prompt: string, format: PolicyFormat) => ReturnType<AskReviewer>;
 
 export interface MergeReviewers {
   review: AskReviewer;
-  policy: AskPolicy;
+  policy(signal?: AbortSignal): Promise<{ budget: number; ask: AskPolicy } | undefined>;
   workers?: number;
-  historyBudget(): Promise<number | undefined>;
 }
 
 export interface AutoPilotTurn {
@@ -75,27 +69,20 @@ const ANSWER_ROOM_TOKENS = 16_000;
 
 export class ReviewTooLarge extends Error {}
 
-export function reviewInputBudget(contextWindow: number | undefined, output = ANSWER_ROOM_TOKENS) {
-  if (!contextWindow || !Number.isSafeInteger(contextWindow)) return;
-  if (!Number.isSafeInteger(output) || output <= 0) return 0;
-  return Math.max(0, contextWindow - output);
+export function assertReviewFits(system: string, prompt: string, contextWindow: number | undefined): void {
+  if (contextWindow) reviewRoom(contextWindow, ANSWER_ROOM_TOKENS, system, prompt);
 }
 
-export function assertReviewFits(
-  system: string,
-  prompt: string,
-  contextWindow: number | undefined,
-  output?: number,
-): void {
-  const budget = reviewInputBudget(contextWindow, output);
-  if (budget === undefined) return;
-  const systemTokens = countTokensUntilOverBudget(system, budget);
-  const remaining = budget - systemTokens;
-  const measured = systemTokens + (remaining < 0 ? 0 : countTokensUntilOverBudget(prompt, remaining));
-  if (measured > budget)
-    throw new ReviewTooLarge(
-      `the change is too large to review: at least ${measured} tokens, and the reviewer reads at most ${Math.max(0, budget)}.`,
-    );
+export function reviewRoom(contextWindow: number, minimumOutput: number, ...parts: string[]) {
+  let remaining = contextWindow;
+  for (const part of parts) {
+    remaining -= countTokensUntilOverBudget(part, remaining);
+    if (remaining < minimumOutput)
+      throw new ReviewTooLarge(
+        `the change is too large to review: at least ${contextWindow - remaining} tokens, and the reviewer reads at most ${Math.max(0, contextWindow - minimumOutput)}.`,
+      );
+  }
+  return remaining;
 }
 
 export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {

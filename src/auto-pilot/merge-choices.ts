@@ -7,6 +7,7 @@ import {
   contains,
   digits,
   labels,
+  latestReport,
   matchesDisplay,
   numericChoice,
   pullLink,
@@ -441,7 +442,8 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
   const parsed = numericChoice(reply);
   const { text, mentions, pins, parts, amounts } = parsed;
   const single = directiveReference(reply, parsed);
-  const qualified = parts.some((p) => p.segment === "report");
+  const report = parts.findIndex((p) => p.segment === "report");
+  const qualified = report >= 0;
   let compare = qualified;
   const candidates = mentions.map((m) => {
     const key = m.compound ? `#${m.token.split(":")[0]}` : (m.alias ?? m.token);
@@ -462,10 +464,11 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
     named,
     compare,
     qualified,
+    latestOnly: latestReport(parts[report - 1]?.segment),
     explicit,
     identifier: explicit && (single?.alias ?? explicit),
     statusCompatible: (evidence?: Observation) => statusObservation(parsed, evidence),
-    displayRequired: !mentions.length && parts.some((p) => p.segment === "the" || p.segment === "report"),
+    displayRequired: !mentions.length && (qualified || parts.some((p) => p.segment === "the")),
     comparable: (facts: Claims) => comparableEvidence(facts, mentions.length),
     resolve(requested: ReadonlySet<string>, facts: Claims, presentation?: Presentation | ReadPresentation) {
       if (text.length !== reply.length) return "ambiguous-offset";

@@ -97,6 +97,7 @@ export function numericChoice(reply: string) {
   return { text, mentions, pins, amounts, dates, parts: tokens.filter((p) => p.isWordLike) };
 }
 
+export const latestReport = (name?: string) => name === "this" || name === "latest" || name === "last";
 const ordinal = (index: number) => [reportLabel(numbers.toWordsOrdinal(index)), numbers.toOrdinal(index)];
 export function matchesDisplay(subject: string, selected: ReadonlySet<string>, presentation: ReadPresentation) {
   const parts = subject.split(" ");
@@ -110,7 +111,7 @@ export function matchesDisplay(subject: string, selected: ReadonlySet<string>, p
     const reference = parts.splice(split).slice(1);
     if (reference[0] === "the") reference.shift();
     const name = reference.join(" ");
-    if (name === "this" || name === "latest" || name === "last") order = presentation(undefined, "latest")?.at(-1);
+    if (latestReport(name)) order = presentation(undefined, "latest")?.at(-1);
     else if (name === "earliest") order = presentation()?.[0];
     else order = presentation()?.find((_, i) => ordinal(i + 1).includes(name));
   } else {

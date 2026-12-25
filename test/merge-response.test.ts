@@ -46,7 +46,9 @@ test("the utility route asks for strict sampling and rejects a missing target fi
       providerBaseUrls: { anthropic: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}` },
     }),
   );
-  const ask = () => app.autoPilotAsk!.policy("Verify the request", action, policyFormats.limits);
+  const policy = await app.autoPilotAsk!.policy();
+  assert.ok(policy);
+  const ask = () => policy.ask("Verify the request", action, policyFormats.limits);
   const result = await ask();
   assert.deepEqual(JSON.parse(result!.answer).requests, [pr]);
   await assert.rejects(
