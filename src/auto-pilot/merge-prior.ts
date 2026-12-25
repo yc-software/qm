@@ -14,7 +14,7 @@ import {
 } from "./merge-choices.ts";
 import { numericChoice, reportLabel, type ReadPresentation } from "./merge-references.ts";
 
-export const earlierClaim = z.union([
+const earlierClaim = z.union([
   z.enum(["status", "hold"]),
   z.object({ intent: z.enum(["decline", "hold"]) }),
   z.strictObject({

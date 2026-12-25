@@ -137,7 +137,8 @@ export async function completeChatRequest(
     context.tools.push({
       name: "structured_result",
       description: "Return the structured result.",
-      parameters: Type.Unsafe(schema),
+      parameters: schema,
+      ...(purpose === "judge" && { constrainedSampling: { type: "json_schema", strict: "prefer" } as const }),
     });
     systems.push("Return your result by calling structured_result exactly once.");
   }

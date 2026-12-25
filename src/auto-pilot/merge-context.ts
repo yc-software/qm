@@ -67,8 +67,7 @@ export async function readExchange(
   const { questions } = deps;
   const budget = await ask.historyBudget();
   if (!budget) return { ok: false, why: "no verification history budget is available for the policy model" } as const;
-  const policy = (system: string, prompt: string, schema: Record<string, unknown>) =>
-    ask.policy(system, prompt, schema, signal);
+  const policy: MergeReviewers["policy"] = (system, prompt, format) => ask.policy(system, prompt, format, signal);
   const chat = await chatBefore(tenant, deps.sessions, message, { budget, deadline, signal, workers: ask.workers });
   if (chat.why !== undefined) return { ok: false, why: chat.why } as const;
   if (chat.late) return { ok: false, why: interruptedReply } as const;
