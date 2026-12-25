@@ -43,18 +43,9 @@ export type HistoryPage =
   | { prefix: HistoryIndex }
   | { why: string };
 
-type Earlier = { text: string; repeats: number; prefix: string; suffix: string | number };
+type Earlier = { text: string; repeats: number };
 
-function column(values: (string | number)[]) {
-  const first = values[0];
-  if (typeof first === "number" && values.every((value, i) => value === first + i)) {
-    const range = { first, last: first + values.length - 1 };
-    if (JSON.stringify(range).length < JSON.stringify({ suffixes: values }).length) return range;
-  }
-  return values;
-}
-
-function numberedWords(text: string) {
+function columns(text: string) {
   const parts: (string | number)[] = [];
   let start = 0;
   for (const { segment, index, isWordLike } of words.segment(text)) {
@@ -63,43 +54,49 @@ function numberedWords(text: string) {
     parts.push(text.slice(start, index), n);
     start = index + segment.length;
   }
-  return [...parts, text.slice(start)];
+  if (parts.length) return [...parts, text.slice(start)];
+  const split = text.lastIndexOf(" ") + 1;
+  return [text.slice(0, split), text.slice(split), ""];
 }
 
 function* compactEarlier(prior: Earlier[]) {
   for (let end = 0; end < prior.length;) {
-    const i = end++;
-    const { text, repeats, prefix, suffix } = prior[i]!;
-    if (repeats > 1) {
-      yield { text, repeats };
+    const first = prior[end++]!;
+    if (first.repeats > 1 || prior[end]?.repeats !== 1) {
+      yield first.repeats > 1 ? first : first.text;
       continue;
     }
-    while (prefix && prior[end]?.prefix === prefix && prior[end]?.repeats === 1) end++;
-    let entry;
-    if (end > i + 1) {
-      const values = column(prior.slice(i, end).map((item) => item.suffix));
-      entry = Array.isArray(values) ? { prefix, suffixes: values } : { prefix, ...values };
-    } else if (end < prior.length && typeof suffix === "string") {
-      const first = numberedWords(text);
-      const rows = [first];
-      while (prior[end]?.repeats === 1 && typeof prior[end]?.suffix === "string") {
-        const row = numberedWords(prior[end]!.text);
-        if (
-          row.length !== first.length ||
-          first.some((word, j) => (typeof word === "number" ? typeof row[j] !== "number" : word !== row[j]))
-        )
-          break;
-        rows.push(row);
-        end++;
-      }
-      if (rows.length > 1) {
-        const words = first.map((word, j) => (typeof word === "string" ? word : column(rows.map((row) => row[j]!))));
-        entry = { words };
-      }
+    const pattern = columns(first.text);
+    const rows = [pattern];
+    let length = first.text.length;
+    while (prior[end]?.repeats === 1) {
+      const text = prior[end]!.text;
+      const row = columns(text);
+      if (
+        row.length !== pattern.length ||
+        pattern.some((value, i) => (i % 2 ? typeof row[i] !== typeof value : row[i] !== value))
+      )
+        break;
+      rows.push(row);
+      length += text.length;
+      end++;
     }
-    const group = prior.slice(i, end);
-    if (entry && JSON.stringify(entry).length < group.reduce((n, item) => n + item.text.length, 0)) yield entry;
-    else for (const item of group) yield item.text;
+    if (rows.length === 1) {
+      yield first.text;
+      continue;
+    }
+    const entry = {
+      words: pattern.map((value, i) => {
+        if (i % 2 === 0) return String(value);
+        const values = rows.map((row) => row[i]!);
+        if (values.every((v) => v === value)) return String(value);
+        if (typeof value === "number" && values.every((v, j) => v === value + j))
+          return { first: value, last: value + values.length - 1 };
+        return values;
+      }),
+    };
+    if (JSON.stringify(entry).length < length) yield entry;
+    else for (let i = end - rows.length; i < end; i++) yield prior[i]!.text;
   }
 }
 
@@ -212,7 +209,7 @@ export async function projectEvidence(
     latest: number,
     reports?: ReadonlySet<number>,
     subjects?: ReadonlySet<number>,
-    { verified, comparison }: { verified?: ReadonlyMap<number, number | undefined>; comparison?: boolean } = {},
+    { comparison }: { comparison?: boolean } = {},
   ) => {
     const selected = (opening: number) => opening >= latest || subjects?.has(opening) || reports?.has(opening);
     const messages = dialogue.filter((m) => selected(m.opening) || ((reports || comparison) && m.role === "user"));
@@ -234,17 +231,10 @@ export async function projectEvidence(
       if (rendered > MAX_LLM_REQUEST_BYTES) throw new MergeDecisionError(tooLong.why);
     };
     const prior: Earlier[] = [];
-    const remember = (text: string, opening: number) => {
+    const remember = (text: string) => {
       const last = prior.at(-1);
-      if (last?.text === text) {
-        last.repeats++;
-        return;
-      }
-      const number = verified?.get(opening);
-      const suffix =
-        number !== undefined && text.endsWith(`#${number}`) ? number : text.slice(text.lastIndexOf(" ") + 1);
-      const prefix = text.slice(0, text.length - String(suffix).length);
-      prior.push({ text, repeats: 1, prefix, suffix });
+      if (last?.text === text) last.repeats++;
+      else prior.push({ text, repeats: 1 });
     };
     const flush = () => {
       if (!prior.length) return;
@@ -256,15 +246,14 @@ export async function projectEvidence(
         earlier.push(encoded);
         if (typeof entry === "string") continue;
         if ("words" in entry) formats.add("concatenate words at matching array or inclusive range positions");
-        else if ("prefix" in entry) formats.add("append suffixes in order or integers first through last");
         else formats.add("repeat text as counted");
       }
       lines.push(`Earlier from Person (${["reports omitted", ...formats].join("; ")}): [${earlier.join(",")}]`);
       prior.length = 0;
     };
-    if (reports) for (const { text } of restrictions) remember(text, -1);
+    if (reports) for (const { text } of restrictions) remember(text);
     for (const m of messages) {
-      if (!selected(m.opening)) remember(m.text, m.opening);
+      if (!selected(m.opening)) remember(m.text);
       else {
         flush();
         const text = texts.get(m.sourceSeq) ?? m.text;

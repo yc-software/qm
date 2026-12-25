@@ -181,13 +181,7 @@ async function visibleEvidence(
     members.set(opening, seen.add(ref));
   };
   for (const { sourceSeq, opening } of chat.posts) for (const ref of chat.links.get(sourceSeq)!) include(opening, ref);
-  const verified = new Map<number, number | undefined>();
-  for (const row of rows) {
-    const start = openings.get(row.key)!;
-    include(start, pullRef(row).toLowerCase(), true);
-    const unique = !verified.has(start) || verified.get(start) === row.number;
-    verified.set(start, unique && !row.ambiguous ? row.number : undefined);
-  }
+  for (const row of rows) include(openings.get(row.key)!, pullRef(row).toLowerCase(), true);
   const ordered = new Map([...reports].sort(([a], [b]) => a - b));
   const proposed = proposals[0] && pullRef(proposals[0]).toLowerCase();
   const unique =
@@ -292,7 +286,7 @@ async function visibleEvidence(
       });
     },
     context: (refs: ReadonlySet<string>, expanded = false) =>
-      chat.focus(latest, reportsFor(refs), expanded ? comparison : referenced, { verified }),
+      chat.focus(latest, reportsFor(refs), expanded ? comparison : referenced),
     async dialogue(expanded = false) {
       const text = choices.qualified
         ? await chat.focus(0)
