@@ -88,9 +88,6 @@ async function call(path: string, claims: CapabilityClaims, deps: ServerDeps) {
   return { status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") };
 }
 
-const unrestricted = (ids: unknown) =>
-  Object.fromEntries((Array.isArray(ids) ? ids : []).map((id) => [id, { from: null, until: null, pin: null }]));
-
 async function consentFixture(decide: (prompt: string) => Promise<object | undefined>, budget = 8000) {
   const { built, github } = await setup();
   const actor = { id: "U1", type: "internal" as const },
@@ -160,7 +157,7 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
         operation,
         subject,
         prior: "clear",
-        grants: unrestricted(requests),
+        allowed: requests,
         ...decision,
       }),
     };
@@ -414,8 +411,7 @@ test("earlier choices exclude unrelated reports, not intervening instructions or
       seen.push(prompt);
       if (!prompt.includes(`github.com/o/r/pull/${first}`)) return { intent: "earlier" };
       if (text.startsWith("Could")) return { ...verdict, action: "Could you merge" };
-      if (first === 8 && prompt.includes("<limits>"))
-        return { ...verdict, grants: { "o/r#8": timedGrant("after 7 days", daysFromNow(7)) } };
+      if (first === 8) return { ...verdict, timings: { "o/r#8": "after 7 days" } };
       return verdict;
     }, 1000);
     const thread = randomUUID();
@@ -627,7 +623,6 @@ test("a named pin checks the current review without revealing the attempted revi
         ...chooseSeven,
         roles: { [ref]: "pinned" },
         pins: { [ref]: pin },
-        grants: { [ref]: { pin, from: null, until: null } },
       };
     });
     const thread = randomUUID(),
@@ -815,6 +810,7 @@ async function mergeExchange(
     requests: string[];
     action?: string;
     closing?: string;
+    timings?: Record<string, string>;
     intent?: string;
     decisions?: string[];
   },
@@ -1035,7 +1031,7 @@ test("the independent limits check can narrow a group but cannot grant an extra 
     const run = await mergeExchange("Merge both", chooseBoth);
     run.judge.limits = async (prompt) => {
       assert.match(prompt, /<reviewed>.*o\/r#7.*o\/r#8.*<\/reviewed>/);
-      return { ...chooseBoth, grants: unrestricted(widen ? [...chooseBoth.requests, "o/r#9"] : chooseEight.requests) };
+      return { ...chooseBoth, allowed: widen ? [...chooseBoth.requests, "o/r#9"] : chooseEight.requests };
     };
     await run.expectMerges([7, 403], [8, widen ? 403 : 200]);
     assert.equal(run.calls.limits, 1);
@@ -1063,9 +1059,7 @@ test("assent preserves the whole condition and requires an answer to one proposa
     const run = await mergeExchange(text, answer, [7]);
     await run.expectMerges([7, 403]);
   }
-  const timing = "today";
-  const grant = timedGrant(timing, null, new Date(Date.now() + 60_000).toISOString());
-  const verdict = { ...answer, timings: { "o/r#7": timing }, grants: { "o/r#7": grant } };
+  const verdict = { ...answer, timings: { "o/r#7": "today" } };
   const run = await mergeExchange("Yes, today", verdict, [7], daytime());
   await run.expectMerges([7, 200]);
 });
@@ -1179,7 +1173,6 @@ test("a corroborated exclusion authorizes only the selected PR", async () => {
 });
 
 const pinSeven = (pin: string) => ({ roles: { "o/r#7": "pinned" }, pins: { "o/r#7": pin } });
-const pinnedGrant = (pin: string) => ({ "o/r#7": { from: null, until: null, pin } });
 
 test("an unnamed pin only answers one verified proposal at the requested head", async () => {
   for (const [source, pin, expected] of [
@@ -1187,9 +1180,29 @@ test("an unnamed pin only answers one verified proposal at the requested head", 
     ["instruction", "ccccccc", 403],
     ["answer", "aaaaaaa", 403],
   ] as const) {
-    const decision = { ...chooseSeven, source, decisions: ["merge"], ...pinSeven(pin), grants: pinnedGrant(pin) };
+    const decision = { ...chooseSeven, source, decisions: ["merge"], ...pinSeven(pin) };
     const run = await mergeExchange(`Yes, only at ${pin}`, decision, [7]);
     await run.expectMerges([7, expected]);
+  }
+});
+
+test("policy can narrow a direct order but cannot manufacture a clock or pin", async () => {
+  const action = "Yes, merge #7.";
+  const decision = { ...chooseSeven, action, operation: "merge", roles: { "o/r#7": "selected" } };
+  const madeUp = { from: "2026-12-25T06:21:51.403Z", until: "2026-12-26T06:21:51.403Z", pin: "cccccccc" };
+  for (const extra of [
+    undefined,
+    { grants: { "o/r#7": madeUp } },
+    madeUp,
+    { pins: { "o/r#7": "cccccccc" } },
+    { allowed: ["o/r#7", "O/R#7"] },
+    { allowed: [] },
+    { allowed: ["o/r#8"] },
+  ]) {
+    const run = await mergeExchange(action, decision, [8, 7]);
+    run.judge.limits = async () => ({ ...decision, ...extra });
+    await run.expectMerges([8, 403], [7, extra ? 403 : 200]);
+    assert.equal(run.calls.limits, 1);
   }
 });
 
@@ -1231,13 +1244,7 @@ test("a relative delay belongs to its named PR; a shared delay applies to both",
     const immediate = shared ? {} : { [attributed === 7 ? "o/r#8" : "o/r#7"]: "now" };
     const decision = { ...chooseBoth, roles: { "o/r#7": "selected", "o/r#8": "selected" }, timings, immediate };
     const run = await mergeExchange(shared ? "Land 7 and 8 after 2 days" : "Land 7 now, 8 after 2 days", decision);
-    run.judge.limits = async () => ({
-      ...decision,
-      grants: {
-        ...unrestricted(chooseBoth.requests),
-        [`o/r#${attributed}`]: timedGrant(timing, daysFromNow(2)),
-      },
-    });
+    run.judge.limits = async () => ({ ...decision, allowed: chooseBoth.requests });
     await run.expectMerges([8, 403], [7, shared || attributed === 7 ? 403 : 200]);
   }
 });
@@ -1279,7 +1286,7 @@ test("a corroborated clock time does not select a second PR", async (t) => {
   const run = await mergeExchange(`Merge #7 ${timing}`, decision, [7, 8], {
     beforeIntake: async () => t.mock.timers.reset(),
   });
-  run.judge.limits = async () => ({ ...decision, grants: { "o/r#7": timedGrant(timing, from) } });
+  run.judge.limits = async () => ({ ...decision, allowed: chooseSeven.requests });
   await run.expectMerges([8, 403], [7, 200]);
 });
 
@@ -1310,8 +1317,7 @@ test("a shared or repeated clock time holds both PRs until due, including the PR
     const roles = text.includes("#") ? { "o/r#7": "selected", "o/r#8": "selected" } : {};
     const decision = { ...chooseBoth, roles, timings };
     const run = await mergeExchange(text, decision);
-    const grant = timedGrant(timing, "2099-01-01T20:00:00Z");
-    run.judge.limits = async () => ({ ...decision, grants: { "o/r#7": grant, "o/r#8": grant } });
+    run.judge.limits = async () => ({ ...decision, allowed: chooseBoth.requests });
     await run.expectMerges([7, 403], [8, 403]);
     assert.ok(run.calls.limits > 0);
   }
@@ -1419,12 +1425,9 @@ test("decision diagnostics explain plain failures and their causes without echoi
 });
 
 test("a duration is not a PR number", async () => {
-  const until = daysFromNow(8);
-  const run = await mergeExchange("Merge the first one within 8 days", chooseSeven);
-  run.judge.limits = async () => ({
-    ...chooseSeven,
-    grants: { "o/r#7": timedGrant("within 8 days", null, until) },
-  });
+  const timed = { ...chooseSeven, timings: { "o/r#7": "within 8 days" } };
+  const run = await mergeExchange("Merge the first one within 8 days", timed);
+  run.judge.limits = async () => ({ ...timed, allowed: chooseSeven.requests });
   await run.expectMerges([8, 403], [7, 200]);
 });
 
@@ -1433,7 +1436,7 @@ test("a plural reference must identify the same set, not just the same count", a
   run.judge.limits = async () => ({
     ...chooseBoth,
     requests: ["o/r#7", "o/r#9"],
-    grants: unrestricted(chooseSeven.requests),
+    allowed: chooseSeven.requests,
   });
   await run.expectMerges([7, 403], [8, 403]);
 });
@@ -1474,8 +1477,7 @@ test("a fragment of ordinary prose cannot serve as a group revision restriction"
   const run = await mergeExchange("Land both except 7 currently", chooseBoth);
   run.judge.limits = async () => ({
     ...chooseBoth,
-    roles: { "o/r#7": "pinned" },
-    grants: { ...unrestricted(chooseBoth.requests), ...pinnedGrant("c") },
+    ...pinSeven("c"),
   });
   await run.expectMerges([7, 403], [8, 403]);
 });
@@ -1484,10 +1486,7 @@ test("revision pins are compared with the verified head, never the base or a dif
   for (const pin of ["ccccccc", "aaaaaaa"]) {
     const decision = { ...chooseBoth, group: true, ...pinSeven(pin) };
     const run = await mergeExchange(`Land both but 7 only at ${pin}`, decision);
-    run.judge.limits = async () => ({
-      ...decision,
-      grants: { ...unrestricted(chooseBoth.requests), ...pinnedGrant(pin) },
-    });
+    run.judge.limits = async () => ({ ...decision, allowed: chooseBoth.requests });
     const result = await run.merge(7);
     assert.equal(result.status, pin === "ccccccc" ? 200 : 403);
     if (pin !== "ccccccc") assert.match(JSON.stringify(result.body), /cover this revision/);
@@ -1515,30 +1514,30 @@ test("unresolved prior restrictions and time limits borrowed from another messag
     ["clear", "within an hour", 403],
     ["clear", "today", 200],
   ] as const) {
-    const run = await mergeExchange("Land 7 today", chooseSeven, [7, 8], daytime());
-    const grant = timedGrant(timing, null, new Date(Date.now() + 60_000).toISOString());
-    run.judge.limits = async () => ({ ...chooseSeven, prior, grants: { "o/r#7": grant } });
+    const run = await mergeExchange(
+      "Land 7 today",
+      { ...chooseSeven, timings: { "o/r#7": "today" } },
+      [7, 8],
+      daytime(),
+    );
+    run.judge.limits = async () => ({ ...chooseSeven, prior, timings: { "o/r#7": timing } });
     await run.expectMerges([7, expected]);
   }
 });
 
-test("punctuation is not part of a policy-only timing phrase", async () => {
-  const run = await mergeExchange("Land 7 today.", chooseSeven, [7, 8], daytime());
-  const grant = timedGrant("today", null, new Date(Date.now() + 60_000).toISOString());
-  run.judge.limits = async () => ({ ...chooseSeven, grants: { "o/r#7": grant } });
+test("punctuation is not part of a quoted policy timing phrase", async () => {
+  const timed = { ...chooseSeven, timings: { "o/r#7": "today" } };
+  const run = await mergeExchange("Land 7 today.", timed, [7, 8], daytime());
+  run.judge.limits = async () => ({ ...timed, allowed: chooseSeven.requests });
   await run.expectMerges([7, 200]);
 });
 
 test("a future condition cannot become a deferred grant or delay a named sibling", async () => {
-  const grants = {
-    ...unrestricted(chooseBoth.requests),
-    "o/r#8": timedGrant("after January 1 2099 UTC", "2099-01-01T00:00:00Z"),
-  };
   const { turn, sha, writes } = await consentFixture(async () => ({
     ...chooseBoth,
-    grants,
+    allowed: chooseBoth.requests,
     roles: { "o/r#7": "selected", "o/r#8": "selected" },
-    timings: { "o/r#8": grants["o/r#8"].timing },
+    timings: { "o/r#8": "after January 1 2099 UTC" },
     immediate: { "o/r#7": "now" },
   }));
   const thread = randomUUID(),
@@ -2416,7 +2415,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
               operation: "merged",
               subject: { quote: "these", kind: "all" },
               prior: "clear",
-              grants: unrestricted(["acme/repo#1", "acme/repo#2", "acme/repo#3"]),
+              allowed: ["acme/repo#1", "acme/repo#2", "acme/repo#3"],
               consent: true,
               source: "instruction",
               requests: ["acme/repo#1", "acme/repo#2", "acme/repo#3"],
@@ -2460,7 +2459,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
             action: request.text.startsWith("yes") ? request.text : "ship",
             subject: request.text.startsWith("ship it") ? { quote: "it", kind: "one" } : undefined,
             prior: "clear",
-            grants: unrestricted(identified),
+            allowed: identified,
             source: "answer",
             decisions: ["merge"],
             requests: identified,

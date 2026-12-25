@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { annotations, indexChoices, InvalidDecision } from "../src/auto-pilot/merge-choices.ts";
 import { hashId } from "../src/util/crypto.ts";
-import { validateGrants } from "../src/auto-pilot/merge-grants.ts";
+import { permission, validateGrants } from "../src/auto-pilot/merge-grants.ts";
+import { permissionWindow } from "../src/auto-pilot/merge-time.ts";
 
 const seven = ["o/r#7"],
   eight = ["o/r#8"],
@@ -38,34 +39,43 @@ test("the instruction anchors elapsed durations and local days across year bound
   t.mock.timers.enable({ apis: ["Date"], now: instructedAt });
   const from = "2027-01-01T00:00:00Z",
     until = "2027-01-02T00:00:00Z";
-  const decision = (start: string | null, end: string | null, timing = "Tomorrow", timezone = "UTC") =>
+  const requested = new Set(seven);
+  const decision = (timing = "Tomorrow", timezone = "UTC", cited = timing) =>
     validateGrants(
-      { prior: "clear", source: "instruction", grants: { "o/r#7": { from: start, until: end, timing, pin: null } } },
-      `Merge it ${timing}`,
+      { prior: "clear", source: "instruction" },
+      requested,
+      { timings: { "o/r#7": cited }, pins: {} },
       {
         instructedAt,
         timezone,
         reviewed: { "o/r#7": { base: "a", head: "c" } },
         restrictions: { "o/r#7": { timing: hashId([timing], 64), pin: null } },
       },
-    ).grants?.["o/r#7"];
-  assert.equal(decision(from, until), "condition");
+    );
+  const limit = (timing?: string, zone?: string, cited?: string) => decision(timing, zone, cited).grants?.["o/r#7"];
+  assert.deepEqual(permissionWindow("Tomorrow", instructedAt, "UTC"), {
+    from: Date.parse(from),
+    until: Date.parse(until),
+  });
+  assert.equal(limit(), "condition");
   t.mock.timers.tick(2000);
-  assert.equal(decision(from, until), Date.parse(until));
-  assert.equal(decision(from, null), "timing");
-  const reply = new Date(instructedAt).toISOString();
-  assert.equal(decision(reply, until), "timing");
-  assert.equal(decision(from, until, "Tomorrow", "America/Los_Angeles"), "timing");
-  assert.equal(decision(from, until, "after 2 days"), "timing");
-  assert.equal(decision(reply, null, "after two days"), "timing");
-  assert.equal(decision(null, until, "within an hour"), "timing");
-  assert.equal(decision(null, until, "today"), "timing");
-  assert.equal(decision(from, null, "at 8 pm"), "timing");
-  assert.equal(decision(from, null, "after lunch"), "timing");
-  assert.equal(decision(from, until, "Tomorrow at 8 pm"), "timing");
-  assert.equal(decision(reply, until, "today at 5 pm"), "timing");
-  assert.equal(decision(null, "2027-01-01T01:59:59Z", "within two hours"), Date.parse("2027-01-01T01:59:59Z"));
-  assert.equal(decision(null, "2027-01-01T02:00:00Z", "within two hours"), "timing");
+  assert.equal(limit(), Date.parse(until));
+  assert.equal(limit("Tomorrow", "America/Los_Angeles"), "condition");
+  for (const timing of ["after 2 days", "after two days", "at 8 pm"]) assert.equal(limit(timing), "condition");
+  assert.equal(limit("within an hour"), instructedAt + 3600_000);
+  assert.equal(limit("today"), Date.parse(from));
+  for (const timing of ["after lunch", "Tomorrow at 8 pm", "today at 5 pm"]) assert.equal(limit(timing), "timing");
+  assert.equal(limit("within an hour", "UTC", "within two hours"), "timing");
+  const expiring = decision("within two hours");
+  const expiresAt = Date.parse("2027-01-01T01:59:59Z");
+  assert.equal(expiring.grants?.["o/r#7"], expiresAt);
+  t.mock.timers.tick(expiresAt - Date.now() - 1);
+  const check = () => permission(expiring, "o/r#7", requested, false, true);
+  assert.deepEqual(check(), { until: expiresAt });
+  t.mock.timers.tick(1);
+  assert.ok("hold" in check());
+  t.mock.timers.tick(1000);
+  assert.ok("hold" in check());
 });
 
 test("numeric repository components belong to one qualified PR identity", () => {

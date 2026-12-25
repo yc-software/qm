@@ -1,7 +1,7 @@
 import { parse } from "chrono-node/en";
 import { advanceNextFireAt } from "../cron/schedule.ts";
 
-type Window = { from: number; until: number | null; exact?: true };
+type Window = { from: number; until: number | null };
 
 export function timeEvidence(quote: string) {
   const phrase = quote.toLowerCase().trim();
@@ -51,5 +51,5 @@ export function permissionWindow(quote: string, at: number, timezone: string | u
   }
   if (reading.hour === null) return;
   const from = advanceNextFireAt({ cron: `${reading.minute} ${reading.hour} * * *`, timezone }, at - 1);
-  if (from !== undefined) return { from, until: null, exact: true };
+  if (from !== undefined) return { from, until: null };
 }
