@@ -1,5 +1,6 @@
 import { fakeRes } from "./support/route-response.ts";
 import { refusalReasons } from "../src/auto-pilot/merge-grants.ts";
+import { assertReviewFits } from "../src/auto-pilot/service.ts";
 import { providerTurnError } from "../src/model/provider-error.ts";
 import { clearedReview, githubPull } from "./support/reviewed-pull.ts";
 import "./support/auto-fake-sprites.ts";
@@ -1228,6 +1229,7 @@ test("corroborated exclusions and polite lists preserve the exact selected set",
     ["Merge #7 but leave #8 open", chooseSeven, mixed, [200, 403], "but leave #8 open"],
     ["Merge #7 but keep #8 open", chooseSeven, mixed, [200, 403], "but keep #8 open"],
     ["Merge #7, leave #8 unmerged", chooseSeven, mixed, [200, 403], "leave #8 unmerged"],
+    ["Merge #7, leave #8 alone", chooseSeven, mixed, [200, 403], "leave #8 alone"],
     ["Merge #7, put #8 aside", chooseSeven, mixed, [200, 403], "put #8 aside"],
     ["Merge #7, do not merge #8", chooseSeven, mixed, [200, 403], "do not merge #8"],
     ["Merge #7, #8 stays open", chooseSeven, mixed, [200, 403], "#8 stays open"],
@@ -1238,7 +1240,11 @@ test("corroborated exclusions and polite lists preserve the exact selected set",
       ...verdict,
       roles,
       group: verdict === chooseEight,
-      ...(clause && { exclusions: { "o/r#8": clause } }),
+      ...(clause && {
+        exclusions: {
+          "o/r#8": { clause, effect: clause === "do not merge #8" ? "do not merge" : clause.split(" ").at(-1) },
+        },
+      }),
     };
     const run = await mergeExchange(text, decision);
     assert.deepEqual([(await run.merge(7)).status, (await run.merge(8)).status], expected, text);
@@ -1633,6 +1639,22 @@ for (const stage of ["provider", "validator"]) {
     await run.finish();
   });
 }
+
+test("a local review budget failure preserves the measured counts, not the message", async (t) => {
+  const run = await mergeExchange("Land #7", chooseSeven);
+  run.judge.limits = async () => {
+    assertReviewFits("policy", "private example ".repeat(9000), 17000);
+    return chooseSeven;
+  };
+  const warnings = t.mock.method(console, "warn", () => {});
+  const result = await run.merge(7);
+  const log = JSON.stringify(warnings.mock.calls.map((c) => c.arguments));
+  assert.equal(result.status, 403);
+  assert.match(log, /at least \d+ tokens.*at most 1000/);
+  assert.doesNotMatch(log, /private example/);
+  assert.doesNotMatch(JSON.stringify(result.body), /1000|private/);
+  await run.finish();
+});
 
 test("decision diagnostics explain plain failures and their causes without echoing inputs", async (t) => {
   const run = await mergeExchange("Land #7", chooseSeven);

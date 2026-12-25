@@ -33,7 +33,8 @@ import type { Run } from "../runs/run-store.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
 import { pullRef, sameRange, type MergeTarget, type ReviewedTarget } from "./merge-gate.ts";
 import { endingJson } from "./review.ts";
-import type { AskPolicy } from "./service.ts";
+import { ReviewTooLarge, type AskPolicy } from "./service.ts";
+import { ChatCompletionError } from "../model/chat-completion.ts";
 
 const reassessAfterHours = 24;
 
@@ -113,6 +114,7 @@ const diagnosticWords = new Set(
     "aborted authentication budget call cannot closed connect connection context deadline decode denied empty error " +
     "exceeded failed failure fetch gateway hang invalid json limit malformed missing model network null out overloaded " +
     "parse parser properties provider rate read refused request reset response retry review schema server socket " +
+    "additionalproperties field format function input_schema invalid_request_error json_schema maxitems minitems parameter required response_format structured_result tool tools type unsupported " +
     "terminated timed timeout too large transport unavailable unauthorized undefined unexpected up validation validator"
   ).split(" "),
 );
@@ -121,20 +123,24 @@ const errorTerms = new Intl.Segmenter("en", { granularity: "word" });
 function judgeFailure(error: unknown) {
   const message = errText(error);
   const summary = redactSecrets(snippet(message.split("\n", 1)[0]!, 160));
-  const detail = [...errorTerms.segment(summary)]
-    .flatMap(({ segment, isWordLike, index }) => {
-      if (!isWordLike) return [];
-      if (
-        (index === 0 || summary.slice(0, index).trimEnd().endsWith("HTTP")) &&
-        segment.length === 3 &&
-        Number(segment) >= 400 &&
-        Number(segment) < 600
-      )
-        return `HTTP ${segment}`;
-      const word = segment.toLowerCase();
-      return diagnosticWords.has(word) ? word : "…";
-    })
-    .join(" ");
+  const detail =
+    error instanceof ReviewTooLarge
+      ? summary
+      : [...errorTerms.segment(summary)]
+          .flatMap(({ segment, isWordLike, index }) => {
+            if (!isWordLike) return [];
+            if (
+              (index === 0 || summary.slice(0, index).trimEnd().endsWith("HTTP")) &&
+              segment.length === 3 &&
+              Number(segment) >= 400 &&
+              Number(segment) < 600
+            )
+              return `HTTP ${segment}`;
+            const word = segment.toLowerCase();
+            if (error instanceof ChatCompletionError && Object.hasOwn(policyFields.shape, segment)) return segment;
+            return diagnosticWords.has(word) ? word : "…";
+          })
+          .join(" ");
   const stack = error instanceof Error ? error.stack : undefined;
   const frames = ((message.includes("\n") ? stack?.replace(message, "") : stack) ?? "").split("\n").flatMap((line) => {
     if (!line.startsWith("    at ") || !line.includes(projectRoot)) return [];

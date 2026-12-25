@@ -19,13 +19,15 @@ import {
 
 export class InvalidDecision extends Error {}
 export const pullIdentity = z.string().refine((id) => isPullKey(`github.com/${id}`));
-const citations = z.record(pullIdentity, z.string().trim().nonempty()).optional();
+const citation = z.string().nonempty();
+const citations = z.record(pullIdentity, citation).optional();
+const exclusionProof = z.strictObject({ clause: citation, effect: citation });
 export const claims = z.object({
   roles: z.record(pullIdentity, z.enum(["selected", "pinned", "excluded"])).optional(),
   timings: citations,
   immediate: citations,
   pins: citations,
-  exclusions: citations,
+  exclusions: z.record(pullIdentity, exclusionProof).optional(),
   action: z.string().optional(),
   operation: z.string().optional(),
   acceptance: z.string().optional(),
@@ -39,10 +41,7 @@ export function annotations(input: Record<string, unknown>, selected: ReadonlySe
   const result = claims.safeParse(input);
   if (!result.success) throw new InvalidDecision(`invalid ${String(result.error.issues[0]?.path[0] ?? "evidence")}`);
   const parsed = result.data;
-  const read = (
-    field: "roles" | "timings" | "immediate" | "pins" | "exclusions",
-    valid: (ref: string, value: string) => boolean,
-  ) => {
+  const read = (field: "roles" | "timings" | "immediate" | "pins", valid: (ref: string, value: string) => boolean) => {
     const values: Record<string, string> = {};
     for (const [key, value] of Object.entries(parsed[field] ?? {})) {
       const ref = key.toLowerCase();
@@ -54,11 +53,22 @@ export function annotations(input: Record<string, unknown>, selected: ReadonlySe
   const roles = read("roles", (ref, role) =>
     selected.has(ref) ? role === "selected" || role === "pinned" : role === "excluded",
   );
-  const literal = (ref: string, quote: string) => selected.has(ref) && reply.includes(quote);
+  const literal = (ref: string, quote: string) => selected.has(ref) && !!quote.trim() && reply.includes(quote);
   const timings = read("timings", literal);
   const immediate = read("immediate", (ref, quote) => !timings[ref] && literal(ref, quote));
   const pins = read("pins", (ref, quote) => roles[ref] === "pinned" && literal(ref, quote));
-  const exclusions = read("exclusions", (ref, quote) => roles[ref] === "excluded" && reply.includes(quote));
+  const exclusions: Record<string, z.infer<typeof exclusionProof>> = {};
+  for (const [key, entry] of Object.entries(parsed.exclusions ?? {})) {
+    const ref = key.toLowerCase();
+    if (
+      roles[ref] !== "excluded" ||
+      Object.hasOwn(exclusions, ref) ||
+      !reply.includes(entry.clause) ||
+      !entry.clause.includes(entry.effect)
+    )
+      throw new InvalidDecision("invalid exclusion evidence");
+    exclusions[ref] = entry;
+  }
   const quote = (value?: string) => {
     if (value === undefined) return;
     const label = reportLabel(value);
@@ -119,32 +129,42 @@ const condition = new Set(["if", "when", "once", "after", "within", "tomorrow", 
 const reservation = (s: string) => negative.has(s) || s.endsWith("n't") || s.endsWith("n’t");
 const restricted = (s: string) => reservation(s) || condition.has(s) || [...s].some(digits);
 
-function independentExclusion(text: string, clause: Span, target: Span) {
-  if (!contains(clause, target)) return false;
-  const before = labels(text.slice(clause.start, target.start));
-  const after = labels(text.slice(target.end, clause.end));
-  if (before[0] === "and" || before[0] === "but") before.shift();
-  if (before.at(-1) === "pr") before.pop();
-  const predicate = [...before, ...after];
-  if (!predicate.length || predicate.some((s) => condition.has(s) || s === "or")) return false;
-  if (after.length) {
-    const outcome = predicate.pop()!;
+function independentExclusion(text: string, clause: Span, target: Span, effect: Span) {
+  if (
+    !contains(clause, target) ||
+    !contains(clause, effect) ||
+    !(target.end <= effect.start || effect.end <= target.start)
+  )
+    return false;
+  const cite = labels(text.slice(effect.start, effect.end));
+  const [first, last] = target.start < effect.start ? [target, effect] : [effect, target];
+  const uncovered = labels(
+    [text.slice(clause.start, first.start), text.slice(first.end, last.start), text.slice(last.end, clause.end)].join(
+      " ",
+    ),
+  );
+  if (uncovered[0] === "but" || uncovered[0] === "and") uncovered.shift();
+  if (uncovered.at(-1) === "pr") uncovered.pop();
+  const obligation = (word: string) =>
+    condition.has(word) || ["pending", "review", "signoff", "approval", "await", "or"].includes(word);
+  if (!cite.length || [...cite, ...uncovered].some(obligation)) return false;
+  if (effect.end <= target.start) {
+    if (uncovered.length) return false;
+    const verb = cite.pop()!;
+    if (!cite.length) return ["hold", "skip", "exclude", "omit", "defer"].includes(verb);
+    const denial = cite.pop()!;
     return (
-      ["open", "unmerged", "aside", "out"].includes(outcome) &&
-      predicate.length === 1 &&
-      !restricted(predicate[0]!) &&
-      !standardAction.has(predicate[0]!)
+      !restricted(verb) &&
+      (denial === "not" || denial === "never" || denial.endsWith("n't") || denial.endsWith("n’t")) &&
+      (cite.length === 0 || cite.join(" ") === "do")
     );
   }
-  if (before.length === 1) return ["hold", "exclude", "skip", "defer", "omit"].includes(before[0]!);
-  if (before[0] === "do") before.shift();
-  const [negation, verb] = before;
   return (
-    before.length === 2 &&
-    !!negation &&
-    !!verb &&
-    !restricted(verb) &&
-    (negation === "never" || negation === "not" || negation.endsWith("n't") || negation.endsWith("n’t"))
+    cite.length === 1 &&
+    !restricted(cite[0]!) &&
+    uncovered.length === 1 &&
+    !restricted(uncovered[0]!) &&
+    !standardAction.has(uncovered[0]!)
   );
 }
 
@@ -326,9 +346,10 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
       } else
         for (const [i, p] of positions.entries()) {
           if (roles[p.ref] !== "excluded") continue;
-          const quote = exclusions?.[p.ref];
-          const clause = quote && find(quote, positions[i - 1]?.end, positions[i + 1]?.start);
-          if (!clause || !independentExclusion(text, clause, p)) return "unbound-exclusion";
+          const proof = exclusions?.[p.ref];
+          const clause = proof && find(proof.clause, positions[i - 1]?.end, positions[i + 1]?.start);
+          const effect = clause && find(proof.effect, clause.start, clause.end);
+          if (!clause || !effect || !independentExclusion(text, clause, p, effect)) return "unbound-exclusion";
           positions[i] = { ref: p.ref, ...clause };
         }
       const restrictions = schedules(requested, positions, facts, citations);
