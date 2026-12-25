@@ -40,7 +40,7 @@ const TRANSCRIPT_LIMIT_MAX = 50000;
 const TRANSCRIPT_LIMIT_DEFAULT = 500;
 async function displayNameForPrincipal(app: App, deps: ServerDeps, principalId: string): Promise<string> {
   const member = await app.directoryMember(principalId);
-  const user = await deps.users.get(principalId).catch(() => null);
+  const user = await deps.users.get(principalId);
   return personLabel(principalId, { displayName: member?.displayName, user });
 }
 
