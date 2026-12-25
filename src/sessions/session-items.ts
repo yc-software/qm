@@ -210,13 +210,19 @@ export function createSessionItems(deps: {
       sql += ` LIMIT $${params.length}`;
     }
     if (history) {
+      if (opts?.limit === undefined) throw new Error("history pages require a row limit");
+      const rowLimit = `$${params.length}`;
       params.push(history.maxBytes, history.maxRowBytes);
-      sql = `SELECT CASE WHEN page_bytes <= $${params.length} THEN payload END AS history_item, next_seq FROM (
-        SELECT payload, seq, SUM(octet_length(payload::text)) OVER page AS page_bytes,
-          ROW_NUMBER() OVER page AS position, LEAD(seq) OVER page AS next_seq
-        FROM (SELECT row_to_json(candidate) AS payload, seq FROM (${sql}) candidate OFFSET 0) encoded
-        WINDOW page AS (ORDER BY seq DESC ROWS UNBOUNDED PRECEDING)
-      ) sized WHERE position = 1 OR page_bytes <= $${params.length - 1} ORDER BY seq DESC`;
+      sql = `WITH sized AS MATERIALIZED (
+        SELECT payload, seq, SUM(octet_length(payload::text)) OVER page AS page_bytes, ROW_NUMBER() OVER page AS position
+        FROM (SELECT row_to_json(candidate) AS payload, seq FROM (${sql}) candidate ORDER BY seq DESC OFFSET 0) encoded
+        WINDOW page AS (ORDER BY seq DESC ROWS UNBOUNDED PRECEDING) ORDER BY seq DESC
+      ), overflow AS (
+        SELECT position FROM sized WHERE position > 1 AND page_bytes > $${params.length - 1} LIMIT 1
+      ) SELECT CASE WHEN page_bytes <= $${params.length} THEN payload END AS history_item, page_bytes,
+        EXISTS (SELECT FROM overflow) AS overflow FROM (
+          SELECT * FROM sized LIMIT COALESCE((SELECT position - 1 FROM overflow), ${rowLimit})
+        ) page ORDER BY seq DESC`;
     }
     const rows = await q(sql, params, opts?.signal ? { signal: opts.signal } : undefined);
     const items = rows
@@ -230,7 +236,7 @@ export function createSessionItems(deps: {
     if (opts?.messagesOnly === "chat" || history) {
       const clear = items.findLastIndex((i) => i.kind === "ContextCompaction");
       if (clear >= 0) return items.slice(clear + 1);
-      if (rows.at(-1)?.next_seq != null) history?.onOverflow();
+      history?.onPage(Number(rows.at(-1)?.page_bytes ?? 0), rows[0]?.overflow === true);
       return items;
     }
     const delivered =

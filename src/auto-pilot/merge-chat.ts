@@ -103,6 +103,7 @@ export async function chatBefore(
     let limit = CHAT_PAGE;
     for (let beforeSeq = reply.seq; ;) {
       let overflow = false;
+      let pageBytes = 0;
       const page = await readHistory(window, () =>
         sessions.getItems(sessionId, {
           beforeSeq,
@@ -114,8 +115,9 @@ export async function chatBefore(
             maxBytes: HISTORY_PAGE_BYTES,
             maxRowBytes: historyHeapBytes,
             compact: true,
-            onOverflow: () => {
-              overflow = true;
+            onPage: (bytes, more) => {
+              pageBytes = bytes;
+              overflow = more;
             },
           },
         }),
@@ -175,7 +177,8 @@ export async function chatBefore(
       }
       const done = cut >= 0 || (!overflow && page.length < limit);
       if (pendingBytes > historyHeapBytes) return yield { why: "the pending edits exceed the history memory budget" };
-      limit = beforeSeq === reply.seq && !overflow ? HISTORY_PAGE_ROWS : Math.min(HISTORY_PAGE_ROWS, 2 * page.length);
+      const estimatedRows = Math.ceil((HISTORY_PAGE_BYTES * page.length) / Math.max(1, pageBytes));
+      limit = Math.min(HISTORY_PAGE_ROWS, Math.max(2, estimatedRows));
       const shown = project(page.slice(boundary + 1), done || pastSpeaker);
       yield { earlier, shown, truncated: pastSpeaker };
       if (cut >= 0 && prefix) yield { prefix };

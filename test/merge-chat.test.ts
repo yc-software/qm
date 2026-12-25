@@ -149,6 +149,25 @@ test("byte paging matches a revision to its original across oversized rows", asy
   assert.equal(reads.mock.callCount(), 3);
 });
 
+test("wide history pages size the next read from encoded bytes", async (t) => {
+  const { sessions, sessionId, userReply } = await mergeSession();
+  await userReply("Do not merge");
+  const report = { kind: "AgentMessage" as const, text: "Status", body: { note: "x".repeat(65536) } };
+  await sessions.appendMany(
+    { sessionId, turnId: randomUUID() },
+    Array.from({ length: 120 }, () => report),
+  );
+  const reply = await userReply("Land it");
+  const reads = t.mock.method(sessions, "getItems");
+  const chat = await chatBefore(sessions, { sessionId, reply });
+  assert.equal(chat.why, undefined);
+  assert.match(await chat.focus(chat.latestOpening, new Set()), /Do not merge/);
+  assert.deepEqual(
+    reads.mock.calls.map(({ arguments: [, opts] }) => opts?.limit),
+    [50, 64, 64],
+  );
+});
+
 test("a conflicting author cannot hide an earlier hold", async () => {
   const { sessions, sessionId } = await mergeSession();
   const body = { speakerId: "U1" };
@@ -319,7 +338,10 @@ test("long histories retain the earliest hold across repeated and distinct repor
       const reply = await sessions.append(writer, { kind: "UserMessage", text: "Merge 7", body });
       const cold = t.mock.method(sessions, "getItems");
       const chat = await chatBefore(sessions, { sessionId, reply }, { tenant: testTenant });
-      assert.equal(cold.mock.callCount(), 2);
+      assert.deepEqual(
+        cold.mock.calls.map(({ arguments: [, opts] }) => opts?.limit),
+        [50, 8192],
+      );
       cold.mock.restore();
       assert.equal(chat.why, undefined);
       assert.match(await chat.focus(chat.latestOpening, new Set()), /Do not merge/);
