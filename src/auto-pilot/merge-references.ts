@@ -5,7 +5,7 @@ import { isPullKey } from "./pull-watch.ts";
 
 export type Span = { start: number; end: number };
 export type Presentation = (string | undefined)[][];
-export type ReadPresentation = (description?: string, report?: "latest") => Presentation | undefined;
+export type ReadPresentation = (description?: string) => Presentation | undefined;
 
 export const words = new Intl.Segmenter("en", { granularity: "word" });
 export const digits = (s: string) => !!s && [...s].every((c) => "0123456789".includes(c));
@@ -97,28 +97,29 @@ export function numericChoice(reply: string) {
   return { text, mentions, pins, amounts, dates, parts: tokens.filter((p) => p.isWordLike) };
 }
 
-export const latestReport = (name?: string) => name === "this" || name === "latest" || name === "last";
 const ordinal = (index: number) => [reportLabel(numbers.toWordsOrdinal(index)), numbers.toOrdinal(index)];
+
+export function reportScope(parts: string[], count: number) {
+  const split = parts.findLastIndex((s) => s === "from" || s === "in");
+  if (split < 0 || !count) return;
+  const start = split + (parts[split + 1] === "the" ? 2 : 1);
+  const name = parts.slice(start, -1).join(" ");
+  if (["this", "latest", "last"].includes(name)) return { split, index: count - 1, latest: true };
+  if (name === "earliest") return { split, index: 0 };
+  for (let index = 0; index < count; index++) if (ordinal(index + 1).includes(name)) return { split, index };
+  return;
+}
+
 export function matchesDisplay(subject: string, selected: ReadonlySet<string>, presentation: ReadPresentation) {
   const parts = subject.split(" ");
   if (parts[0] === "the") parts.shift();
   const report = parts.at(-1) === "report";
-  let order: Presentation[number] | undefined;
-  if (report) {
-    parts.pop();
-    const split = parts.findLastIndex((s) => s === "from" || s === "in");
-    if (split < 0) return false;
-    const reference = parts.splice(split).slice(1);
-    if (reference[0] === "the") reference.shift();
-    const name = reference.join(" ");
-    if (latestReport(name)) order = presentation(undefined, "latest")?.at(-1);
-    else if (name === "earliest") order = presentation()?.[0];
-    else order = presentation()?.find((_, i) => ordinal(i + 1).includes(name));
-  } else {
-    const shown = presentation();
-    if (shown?.length !== 1) return false;
-    order = shown[0];
-  }
+  const shown = presentation();
+  if (!shown) return false;
+  const scope = report ? reportScope(parts, shown.length) : undefined;
+  if (scope) parts.splice(scope.split);
+  else if (report || shown.length !== 1) return false;
+  const order = shown[scope?.index ?? 0];
   if (!order?.length) return false;
   if (["one", "pr", "prs"].includes(parts.at(-1) ?? "")) parts.pop();
   const name = parts.join(" ");

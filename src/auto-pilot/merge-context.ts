@@ -293,7 +293,7 @@ async function visibleEvidence(
     if (!expanded && choices.explicit) return chat.overflow ? chat.replyOpening : Math.max(latest, chat.latestOpening);
     return span && (expanded || referenced.has(proposalAt)) ? proposalAt : latest;
   };
-  const presentation = (expanded: boolean, qualified: boolean, collectLabels: boolean, scope?: "latest") =>
+  const presentation = (expanded: boolean, qualified: boolean, collectLabels: boolean, scope?: typeof choices.scope) =>
     order(
       referenced,
       expanded,
@@ -360,16 +360,9 @@ async function visibleEvidence(
             comparison: expanded,
             beforeSeq,
           });
-      const scope = choices.latestOnly ? "latest" : undefined;
-      let displayed =
-        choices.qualified && choices.displayRequired ? presentation(expanded, true, true, scope) : undefined;
-      return {
-        text,
-        order: (label?: string, report?: "latest") =>
-          report !== scope
-            ? presentation(expanded, choices.qualified, true, report)(label)
-            : (displayed ??= presentation(expanded, choices.qualified, true, scope))(label),
-      };
+      const display = () => presentation(expanded, choices.qualified, true, choices.scope);
+      let displayed = choices.qualified && choices.displayRequired ? display() : undefined;
+      return { text, order: (label?: string) => (displayed ??= display())(label) };
     },
     complete: ![...comparison].some((opening) => opening < dialogueStart(false) && !referenced.has(opening)),
     choices,

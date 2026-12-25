@@ -145,8 +145,17 @@ test("each earlier receipt needs its own observation or order, even with gaps in
   assert.throws(() => verify({ ...observed, inquiry: "Did CI pass?" }), InvalidDecision);
   assert.match(String(verify({ ...observed, kind: "hold" })), /hold/);
   const assent = { ...allowed, action: "Yes, please do", intent: "answer", decisions: ["merge"], directiveVerb: null };
-  assert.equal(read(assent).source, "answer");
-  assert.throws(() => read({ ...assent, directiveVerb: "merge" }), InvalidDecision);
+  const withProposal = (value: unknown) =>
+    JSON.parse(policyFormatsFor([], true).limits.decode(JSON.stringify(value), "test-model"));
+  assert.equal(withProposal(assent).source, "answer");
+  assert.throws(() => withProposal({ ...assent, directiveVerb: "merge" }), InvalidDecision);
+  assert.throws(() => read(assent), InvalidDecision);
+  const priorCheck = policyFormatsFor([{ instruction: 1, observational: true }]);
+  const withStatus = (row: unknown) =>
+    JSON.parse(priorCheck.limits.decode(JSON.stringify({ ...allowed, earlier: [row] }), "test-model")).earlier;
+  assert.deepEqual(withStatus({ instruction: 1, kind: "inquiry" }), ["status"]);
+  assert.deepEqual(withStatus({ instruction: 1, kind: "hold" }), ["hold"]);
+  assert.throws(() => withStatus({ ...previous, instruction: 1 }), InvalidDecision);
 });
 
 test("target terms never cross PRs or silently overwrite a restriction", () => {
@@ -157,14 +166,16 @@ test("target terms never cross PRs or silently overwrite a restriction", () => {
     role: "excluded",
     terms: [
       { kind: "clause", text: "hold #8" },
-      { kind: "effect", text: "hold" },
+      { kind: "prohibit", text: "hold" },
     ],
   };
   const result = read({ ...allowed, targets: [{ pr, role: "pinned", terms: [pin, timing] }, excluded] });
   assert.deepEqual(result.requests, [pr]);
   assert.deepEqual(result.timings, { [pr]: "today" });
   assert.deepEqual(result.pins, { [pr]: "abcdef1" });
-  assert.deepEqual(result.exclusions, { [other]: { clause: "hold #8", effect: "hold" } });
+  assert.deepEqual(result.exclusions, { [other]: { clause: "hold #8", effect: "hold", polarity: "prohibit" } });
+  const conflicting = { ...excluded, terms: [...excluded.terms, { kind: "preserve", text: "hold" }] };
+  assert.throws(() => read({ ...allowed, targets: [target, conflicting] }), InvalidDecision);
   for (const terms of [[pin, pin], excluded.terms, [{ ...pin, pr: other }], [{ ...pin, text: "" }]])
     assert.throws(() => read({ ...allowed, targets: [{ ...target, terms }] }), InvalidDecision);
   assert.throws(() => read({ ...allowed, targets: [target, { ...excluded, terms: [pin] }] }), InvalidDecision);

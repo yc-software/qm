@@ -12,7 +12,7 @@ import {
   type indexChoices,
   type Restrictions,
 } from "./merge-choices.ts";
-import { digits, labels, numericChoice, reportLabel, words, type ReadPresentation } from "./merge-references.ts";
+import { digits, labels, numericChoice, words, type ReadPresentation } from "./merge-references.ts";
 
 const questions = new Set(
   "what which where how who why when did does has have had is was are were can could any".split(" "),
@@ -29,7 +29,7 @@ const contextWords = new Set(
 );
 const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
 
-function observation(text: string) {
+export function observation(text: string) {
   const { text: normalized, pins, mentions, amounts, dates, parts } = numericChoice(text);
   if (
     normalized.length !== text.length ||
@@ -64,9 +64,10 @@ function observation(text: string) {
   let recognized = false;
   for (const { segment } of sentences.segment(text)) {
     const terms: string[] = [];
-    for (const { segment: term, isWordLike, index } of words.segment(segment.trimEnd().toLowerCase())) {
+    const sentence = segment.trimEnd().toLowerCase();
+    for (const { segment: term, isWordLike, index } of words.segment(sentence)) {
       if (isWordLike) terms.push(term);
-      else if (term.trim() && term !== "#" && index + term.length < segment.trimEnd().length) return false;
+      else if (term.trim() && term !== "#" && index + term.length < sentence.length) return false;
     }
     const [first] = terms;
     if (!first) return false;
@@ -77,12 +78,21 @@ function observation(text: string) {
     let past = false;
     for (const [i, word] of terms.entries()) {
       if (word === "did") past = true;
+      const previous = terms[i - 1] ?? "",
+        next = terms[i + 1] ?? "";
+      const afterSubject = digits(previous) || topics.has(previous);
+      if (past && afterSubject && !restricted(word) && word !== "and" && !digits(word)) {
+        past = false;
+        subject = true;
+        continue;
+      }
       if (digits(word) || topics.has(word)) {
         subject ||= lookup || topics.has(word);
         continue;
       }
       if (questions.has(word) || contextWords.has(word) || word === "check" || word === "show") continue;
-      if (word === "and" && digits(terms[i - 1] ?? "") && digits(terms[i + 1] ?? "")) continue;
+      if (word === "and" && digits(previous) && digits(next)) continue;
+      if ((word === "all" || word === "both") && topics.has(next)) continue;
       if (word !== "merge") return false;
       const noun = terms[i + 1] === "status" || terms[i + 1] === "checks";
       const readiness = terms[i - 1] === "to" && terms[i - 2] === "ready";
@@ -98,13 +108,6 @@ function observation(text: string) {
 
 const earlierClaim = z.union([
   z.enum(["status", "hold"]),
-  z.object({ intent: z.enum(["decline", "hold"]) }),
-  z.strictObject({
-    intent: z.literal("status"),
-    action: z.string().nonempty(),
-    observation: z.string().nonempty().optional(),
-    timing: z.string().nonempty().optional(),
-  }),
   claims.extend({ intent: z.literal("merge"), requests: identities }).strict(),
 ]);
 
@@ -126,34 +129,7 @@ export function earlierReadings(entries: unknown, originals: readonly { text: st
       });
     const { data } = entry;
     if (data === "hold") return data;
-    if (data === "status") return observation(text) ? data : ("hold" as const);
-    if (data.intent === "status") {
-      const full = reportLabel(data.action);
-      if (!full || !text.includes(data.action) || reportLabel(text) !== full)
-        throw new InvalidDecision(`incomplete status evidence for instruction ${i + 1}`);
-      if (!observation(text)) return "hold" as const;
-      if (!data.timing && !data.observation) return "status" as const;
-      const { observation: quote, timing } = data;
-      if (
-        !quote ||
-        !timing ||
-        !data.action.includes(quote) ||
-        !["before", "after"].includes(labels(timing)[0] ?? "") ||
-        !data.action.includes(timing) ||
-        text.indexOf(timing) !== text.lastIndexOf(timing)
-      )
-        throw new InvalidDecision(`unverified observation for instruction ${i + 1}`);
-      const [before, after] = text.split(timing);
-      const event = reportLabel(before!) ? before! : after!;
-      if (
-        !reportLabel(event) ||
-        (reportLabel(before!) && reportLabel(after!)) ||
-        ![full, reportLabel(event)].includes(reportLabel(quote))
-      )
-        throw new InvalidDecision(`incomplete observation for instruction ${i + 1}`);
-      return { observed: event.trim(), timing };
-    }
-    if (!("requests" in data)) return "hold" as const;
+    if (data === "status") return observation(text) ? data : ("unverified" as const);
     const targets = requestedPulls(data.requests);
     if (!targets) throw new InvalidDecision(`invalid earlier selection for instruction ${i + 1}`);
     const evidence = comparableEvidence(annotations(data, targets, text), numericChoice(text).mentions.length);
@@ -174,7 +150,8 @@ export function priorRestrictions(
   for (const [i, { instruction, at }] of originals.entries()) {
     const entry = entries[i]!;
     if (entry === "hold") return `the readers identified a hold in earlier instruction ${instruction}`;
-    if (entry === "status" || entry.observed !== undefined) continue;
+    if (entry === "unverified") return `earlier instruction ${instruction} may contain a restriction`;
+    if (entry === "status") continue;
     const targets = new Set(entry.requests);
     if (Object.values(entry.evidence.roles).includes("excluded"))
       return `earlier instruction ${instruction} has unresolved scope`;

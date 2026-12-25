@@ -310,39 +310,46 @@ test("an exclusion must identify one whole distinct clause without absorbing an 
       .split(" ")
       .filter((s) => s !== "#8" && s !== "PR")
       .at(-1) ?? "#8",
+    polarity: "prohibit" | "preserve" = "prohibit",
   ) =>
     indexChoices(text, reports, 1).resolve(new Set(seven), {
       ...merge,
       roles,
-      exclusions: { "o/r#8": { clause, effect } },
+      exclusions: { "o/r#8": { clause, effect, polarity } },
     });
-  for (const clause of [
-    "but keep #8 open",
-    "#8 stays open",
-    "leave #8 out",
-    "leave out #8",
-    "leave #8 alone",
-    "keep #8 untouched",
-    "but hold #8",
-    "please hold #8",
-    "kindly hold #8",
-    "go ahead and hold #8",
-    "not #8",
-    "except #8",
-    "put #8 on hold",
-    "postpone #8",
-    "but please hold PR #8",
-    "leave #8 unmerged",
-    "put #8 aside",
-    "do not integrate #8",
-    "do not merge #8",
-  ]) {
+  for (const [clause, polarity, effect] of [
+    ["but keep #8 open", "preserve"],
+    ["#8 stays open", "preserve"],
+    ["leave #8 out", "preserve"],
+    ["leave out #8", "preserve"],
+    ["leave #8 alone", "preserve"],
+    ["keep #8 untouched", "preserve"],
+    ["but hold #8", "prohibit"],
+    ["please hold #8", "prohibit"],
+    ["kindly hold #8", "prohibit"],
+    ["go ahead and hold #8", "prohibit"],
+    ["hold off on #8", "prohibit", "hold off on"],
+    ["hold off on #8", "prohibit", "hold"],
+    ["not #8", "prohibit"],
+    ["except #8", "prohibit"],
+    ["put #8 on hold", "prohibit"],
+    ["postpone #8", "prohibit"],
+    ["but please hold PR #8", "prohibit"],
+    ["leave #8 unmerged", "preserve"],
+    ["put #8 aside", "preserve"],
+    ["do not integrate #8", "prohibit", "do not integrate"],
+    ["do not merge #8", "prohibit", "do not merge"],
+  ] as const) {
     const text = `Merge #7, ${clause}`;
-    const effect = clause.startsWith("do not") ? clause.replace(" #8", "") : undefined;
-    assertUnrestricted(select(text, clause, effect), seven, text);
-    assert.equal(typeof select(text, "#8"), "string", text);
-    assert.equal(typeof select(text, clause, "#8"), "string", text);
-    assert.equal(typeof select(text, clause, "Merge"), "string", text);
+    assertUnrestricted(select(text, clause, effect, polarity), seven, text);
+    assert.equal(
+      typeof select(text, clause, effect, polarity === "preserve" ? "prohibit" : "preserve"),
+      "string",
+      text,
+    );
+    assert.equal(typeof select(text, "#8", undefined, polarity), "string", text);
+    assert.equal(typeof select(text, clause, "#8", polarity), "string", text);
+    assert.equal(typeof select(text, clause, "Merge", polarity), "string", text);
   }
   for (const clause of [
     "or #8",
@@ -362,7 +369,8 @@ test("an exclusion must identify one whole distinct clause without absorbing an 
     "kindly ship #8",
     "#8 gets shipped",
   ]) {
-    assert.equal(typeof select(`Merge #7 ${clause}`, clause), "string", clause);
+    for (const polarity of ["prohibit", "preserve"] as const)
+      assert.equal(typeof select(`Merge #7 ${clause}`, clause, undefined, polarity), "string", clause);
   }
   for (const clause of [
     "pending approval of #8",
@@ -371,9 +379,12 @@ test("an exclusion must identify one whole distinct clause without absorbing an 
     "pending approval of #8 staying open",
     "keeping #8 open until review",
   ])
-    assert.equal(typeof select(`Merge #7, ${clause}`, clause), "string", clause);
+    for (const polarity of ["prohibit", "preserve"] as const)
+      assert.equal(typeof select(`Merge #7, ${clause}`, clause, undefined, polarity), "string", clause);
   for (const [clause, effect] of [
     ["ship then hold #8", "hold"],
+    ["hold off pending signoff on #8", "hold off pending signoff on"],
+    ["hold off until next week on #8", "hold off"],
     ["ship then hold #8", "ship then hold"],
     ["ship #8 and keep open", "open"],
     ["subject to legal clearance keep #8 open", "open"],
@@ -382,13 +393,18 @@ test("an exclusion must identify one whole distinct clause without absorbing an 
     ["release #8 as is", "as is"],
     ["#8 goes live then stays open", "open"],
   ] as const)
-    assert.equal(typeof select(`Merge #7, ${clause}`, clause, effect), "string", clause);
+    for (const polarity of ["prohibit", "preserve"] as const)
+      assert.equal(typeof select(`Merge #7, ${clause}`, clause, effect, polarity), "string", clause);
   for (const text of ["Merge #7 and merge but hold #8", "Merge hold #8 and #7"])
     assert.equal(typeof select(text, "hold #8"), "string", text);
   for (const effect of ["kindly ship", "ship"])
     assert.equal(typeof select("Merge #7, kindly ship #8", "kindly ship #8", effect), "string");
-  assertUnrestricted(select("Merge #7 but keep #8 open", "but keep #8 open"), seven, "but keep #8 open");
-  assert.equal(typeof select("Merge #7 but keep #8 open", "#7 but keep #8 open"), "string");
+  assertUnrestricted(
+    select("Merge #7 but keep #8 open", "but keep #8 open", "open", "preserve"),
+    seven,
+    "but keep #8 open",
+  );
+  assert.equal(typeof select("Merge #7 but keep #8 open", "#7 but keep #8 open", "open", "preserve"), "string");
   for (const [effect, allowed] of [
     ["as is", true],
     ["as is until the meeting", false],
@@ -397,7 +413,11 @@ test("an exclusion must identify one whole distinct clause without absorbing an 
   ] as const) {
     for (const verb of ["leave", "please leave", "go ahead and leave"]) {
       const clause = `${verb} #8 ${effect}`;
-      assert.equal(typeof select(`Merge #7, ${clause}`, clause, effect), allowed ? "object" : "string", clause);
+      assert.equal(
+        typeof select(`Merge #7, ${clause}`, clause, effect, "preserve"),
+        allowed ? "object" : "string",
+        clause,
+      );
     }
   }
 });

@@ -361,7 +361,7 @@ export async function projectEvidence(
         const text = texts.get(m.sourceSeq) ?? m.text;
         charge(text);
         const input = currentInputs.get(m.sourceSeq);
-        const marker = input && m.role === "user" ? `Current input ${input}\n` : "";
+        const marker = input && m.role === "user" ? `Earlier instruction ${input} (before the reply)\n` : "";
         lines.push(`${marker}${m.role === "assistant" ? "QM" : "Person"}: ${text}`);
       }
     }

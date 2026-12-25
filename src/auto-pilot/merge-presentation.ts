@@ -1,5 +1,5 @@
 import type { chatBefore } from "./merge-chat.ts";
-import { reportLabel, type Presentation } from "./merge-references.ts";
+import { numericChoice, reportLabel, type reportScope, type Presentation } from "./merge-references.ts";
 import { reportSlots } from "./merge-evidence.ts";
 import { pullRef } from "./merge-gate.ts";
 import { MergeDecisionError } from "./merge-intent.ts";
@@ -26,7 +26,7 @@ export function reportPresentation(
   };
   for (const { sourceSeq, opening } of chat.posts) for (const ref of chat.links.get(sourceSeq)!) include(opening, ref);
   for (const row of rows) include(openings.get(row.key)!, pullRef(row).toLowerCase(), true);
-  const comparison = new Set(reports.keys());
+  const comparison = new Set([...reports.keys()].sort((a, b) => a - b));
   for (const ref of chat.literal) if (ranges.has(ref)) include(chat.replyOpening, ref, true);
   return {
     comparison,
@@ -53,11 +53,13 @@ export function reportPresentation(
       qualified: boolean,
       collectLabels: boolean,
       matches: (opening: number, turnId: string, ref: string, receipts: ReadonlyMap<string, Receipt>) => boolean,
-      scope?: "latest",
+      scope?: ReturnType<typeof reportScope>,
     ) {
-      const last = scope && [...comparison].at(-1);
+      const selected = scope && [...comparison][scope.index];
       const focused = (opening: number) =>
-        scope ? opening === last : opening >= latest || (expanded ? comparison : referenced).has(opening);
+        selected !== undefined
+          ? opening === selected
+          : opening >= latest || (expanded ? comparison : referenced).has(opening);
       if (qualified && chat.truncated)
         throw new MergeDecisionError("cannot verify presentation: incomplete delivery history");
       const ambiguous = new Set(rows.filter((row) => row.ambiguous).map((row) => openings.get(row.key)!));
@@ -67,7 +69,11 @@ export function reportPresentation(
       const shown = new Map<number, (description?: string) => Presentation[number]>();
       for (const post of chat.posts) {
         const { opening, sourceSeq, turnId } = post;
-        if ((scope || !qualified) && !focused(opening)) continue;
+        if (selected !== undefined && opening < selected && !scope?.latest && !comparison.has(opening)) {
+          if (numericChoice(chat.focusedText(post)).mentions.some((m) => !m.bare))
+            throw new MergeDecisionError("cannot verify presentation: missing report reference");
+        }
+        if ((selected !== undefined || !qualified) && !focused(opening)) continue;
         if (ambiguous.has(opening)) {
           shown.set(opening, () => []);
           continue;
@@ -88,6 +94,9 @@ export function reportPresentation(
       }
       if ([...comparison].some((opening) => focused(opening) && !shown.has(opening)))
         throw new MergeDecisionError("cannot verify presentation: registered report missing");
+      if (selected !== undefined)
+        return (description?: string): Presentation =>
+          Array.from(comparison, (opening) => shown.get(opening)?.(description) ?? []);
       if (expanded && !qualified) shown.delete(latest);
       return (description?: string): Presentation => [...shown.values()].map((select) => select(description));
     },

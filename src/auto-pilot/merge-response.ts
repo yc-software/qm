@@ -7,7 +7,7 @@ import { judgeLabel } from "./merge-diagnostics.ts";
 const reference = pullIdentity.describe("Full owner/repo#number, not a URL or a bare number.");
 const literal = z.string().describe("Exact words from this personal message, never a report or paraphrase.");
 const term = z.strictObject({
-  kind: z.enum(["timing", "immediate", "pin", "otherVerb", "clause", "effect"]),
+  kind: z.enum(["timing", "immediate", "pin", "otherVerb", "clause", "prohibit", "preserve"]),
   text: literal,
 });
 const target = z.strictObject({
@@ -56,9 +56,15 @@ function selection({ intent: source, action, directiveVerb, group, targets, phra
     for (const { kind, text } of terms) {
       if (!text.trim() || seen.has(kind)) throw new InvalidDecision("empty or repeated target term");
       seen.add(kind);
-      if (kind === "clause" || kind === "effect") {
+      if (kind === "clause" || kind === "prohibit" || kind === "preserve") {
         if (role !== "excluded") throw new InvalidDecision("exclusion for a selected target");
-        (exclusions[ref] ??= {})[kind] = text;
+        const proof: Record<string, string> = (exclusions[ref] ??= {});
+        if (kind === "clause") proof.clause = text;
+        else {
+          if (proof.polarity) throw new InvalidDecision("conflicting exclusion polarity");
+          proof.polarity = kind;
+          proof.effect = text;
+        }
       } else {
         if (role === "excluded") throw new InvalidDecision("restriction on an excluded target");
         (restrictions[attributes[kind]] ??= {})[ref] = text;
@@ -127,13 +133,17 @@ function format<S extends z.ZodObject>(schema: S, convert: (value: z.infer<S>) =
   };
 }
 
-const history = {
+const receipt = z.strictObject({
+  instruction: z.number().describe("Earlier instruction number in prior_bindings. Never the reply."),
+  kind: z.enum(["inquiry", "hold"]),
+});
+const checkOnly = { earlier: z.array(receipt).nonempty() };
+const detailed = {
   earlier: z
     .array(
-      z.strictObject({
-        instruction: z.number().describe("Instruction number in prior_bindings, in order."),
-        kind: z.enum(["inquiry", "order", "hold"]),
-        orders: z.array(order).describe("One row for an earlier order or assent, otherwise empty."),
+      receipt.extend({
+        kind: z.enum([...receipt.shape.kind.options, "order"]),
+        orders: z.array(order).describe("One row only for a distinct earlier order or assent, otherwise empty."),
       }),
     )
     .nonempty(),
@@ -143,12 +153,20 @@ const fixed = {
   standalone: format(standalone, (value) => value),
   followUp: format(z.strictObject({ consent: z.boolean() }), (value) => value),
 };
-export function policyFormatsFor(groups: readonly { instruction: number }[]) {
-  const decision = (value: z.infer<typeof intent> & { earlier?: z.infer<typeof history.earlier> }) => {
+type ReceiptRows = { earlier?: z.infer<typeof checkOnly.earlier> | z.infer<typeof detailed.earlier> };
+export function policyFormatsFor(
+  groups: readonly { instruction: number; observational?: boolean }[],
+  hasProposal = false,
+) {
+  const history = groups.every((g) => g.observational) ? checkOnly : detailed;
+  const direct = intent.shape.intent.exclude(["answer"]);
+  const scope = hasProposal ? intent : intent.extend({ intent: direct });
+  const policy = hasProposal ? limits : limits.extend({ intent: direct });
+  const decision = (value: z.infer<typeof intent> & ReceiptRows) => {
     if ((value.earlier?.length ?? 0) !== groups.length) throw new InvalidDecision("incomplete earlier coverage");
     const earlier = groups.map(({ instruction }, i) => {
       const row = value.earlier![i]!;
-      if (row.instruction !== instruction || row.orders.length !== Number(row.kind === "order"))
+      if (row.instruction !== instruction || ("orders" in row && row.orders.length !== Number(row.kind === "order")))
         throw new InvalidDecision(`inconsistent evidence for earlier input ${instruction}`);
       if (row.kind === "order") return selection(row.orders[0]!);
       return row.kind === "inquiry" ? "status" : "hold";
@@ -157,10 +175,10 @@ export function policyFormatsFor(groups: readonly { instruction: number }[]) {
   };
   return {
     ...fixed,
-    intent: format(groups.length ? intent.extend(history) : intent, (value) =>
+    intent: format(groups.length ? scope.extend(history) : scope, (value: z.infer<typeof intent> & ReceiptRows) =>
       value.intent === "instruction" || value.intent === "answer" ? decision(value) : { intent: value.intent },
     ),
-    limits: format(groups.length ? limits.extend(history) : limits, (value) => {
+    limits: format(groups.length ? policy.extend(history) : policy, (value: z.infer<typeof limits> & ReceiptRows) => {
       const { consent, intent: source, prior, allowed, decisions, reason } = value;
       if (consent !== "allow")
         return { consent: consent === "ask" && value.intent !== "decline" ? "ask" : false, reason };

@@ -7,12 +7,12 @@ import {
   contains,
   digits,
   labels,
-  latestReport,
   matchesDisplay,
   numericChoice,
   pullLink,
   reportIndex,
   reportLabel,
+  reportScope,
   words,
   type Presentation,
   type ReadPresentation,
@@ -30,7 +30,11 @@ export function requestedPulls(requests: unknown) {
 }
 const citation = z.string().nonempty();
 const citations = z.record(pullIdentity, citation).optional();
-const exclusionProof = z.strictObject({ clause: citation, effect: citation });
+const exclusionProof = z.strictObject({
+  clause: citation,
+  effect: citation,
+  polarity: z.enum(["prohibit", "preserve"]),
+});
 export const claims = z.object({
   roles: z.record(pullIdentity, z.enum(["selected", "pinned", "excluded"])).optional(),
   timings: citations,
@@ -222,7 +226,15 @@ const reservation = (s: string) => negative.has(s) || s.endsWith("n't") || s.end
 export const restricted = (s: string) => reservation(s) || condition.has(s) || [...s].some(digits);
 
 const unchanged = new Set(["open", "unmerged", "untouched", "alone", "out", "aside", "as is"]);
-function independentExclusion(text: string, clause: Span, target: Span, effect: Span, operation?: string) {
+const particles = new Set(["off", "on", "back", "out"]);
+function independentExclusion(
+  text: string,
+  clause: Span,
+  target: Span,
+  effect: Span,
+  polarity: z.infer<typeof exclusionProof>["polarity"],
+  operation?: string,
+) {
   if (
     !contains(clause, target) ||
     !contains(clause, effect) ||
@@ -241,18 +253,30 @@ function independentExclusion(text: string, clause: Span, target: Span, effect: 
   if (preface.every((word, i) => lead[start + i] === word)) start += preface.length;
   const verb = lead.slice(start).join(" ");
   const predicate = reportLabel(text.slice(effect.start, effect.end));
-  if (first === effect && !verb && !gap.length) {
-    if (holds.has(predicate)) return true;
+  if (polarity === "prohibit") {
+    if (first === target) return verb === "put" && [...gap, predicate].join(" ") === "on hold";
+    if (verb) return false;
+    const [head, ...tail] = predicate.split(" ");
+    if (!tail.length && !gap.length && holds.has(predicate)) return true;
+    if (
+      head &&
+      head !== "not" &&
+      head !== "except" &&
+      holds.has(head) &&
+      [...tail, ...gap].every((word) => particles.has(word))
+    )
+      return true;
     const negated = predicate.split(" ");
     const action = negated.pop();
     return (
+      !gap.length &&
       ["do not", "don't", "don’t", "never", "not"].includes(negated.join(" ")) &&
       ["merge", "integrate", "land", "ship", operation].includes(action)
     );
   }
   const link = gap.join(" ");
-  if (verb === "put" && first === target) return ["on hold", "aside"].includes([...gap, predicate].join(" "));
-  if (!unchanged.has(predicate)) return false;
+  if (polarity !== "preserve" || !unchanged.has(predicate)) return false;
+  if (verb === "put" && first === target) return !link && predicate === "aside";
   return (
     (!link && ["keep", "leave"].includes(verb)) || (!verb && first === target && ["stays", "remains"].includes(link))
   );
@@ -396,7 +420,12 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
     named,
     compare,
     qualified,
-    latestOnly: latestReport(parts[report - 1]?.segment),
+    scope: qualified
+      ? reportScope(
+          parts.slice(0, report + 1).map((p) => p.segment),
+          index.reports.size,
+        )
+      : undefined,
     explicit,
     identifier: explicit && (single?.alias ?? explicit),
     displayRequired: !mentions.length && (qualified || parts.some((p) => p.segment === "the")),
@@ -463,7 +492,7 @@ function selection(reply: string, index: ReturnType<typeof reportIndex>, revisio
           const proof = exclusions?.[p.ref];
           const clause = proof && find(proof.clause, positions[i - 1]?.end, positions[i + 1]?.start);
           const effect = clause && find(proof.effect, clause.start, clause.end);
-          if (!i || !clause || !effect || !independentExclusion(text, clause, p, effect, operation))
+          if (!i || !clause || !effect || !independentExclusion(text, clause, p, effect, proof.polarity, operation))
             return "unbound-exclusion";
           positions[i] = { ref: p.ref, ...clause };
         }

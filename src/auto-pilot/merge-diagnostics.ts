@@ -24,7 +24,12 @@ const transportCodes = new Set([
 function failureReason(error: unknown, message: string) {
   if (error instanceof ReviewTooLarge || error instanceof InvalidDecision) return error.message;
   if (error instanceof ProviderTurnError) return `provider ${error.code} retryable=${error.retryable}`;
-  if (error instanceof ChatCompletionError) return `completion ${error.failure ?? "invalid_request"}`;
+  if (error instanceof ChatCompletionError) {
+    const { failure } = error;
+    if (typeof failure !== "object") return `completion ${failure ?? "invalid_request"}`;
+    const { status, code, parameter, reason } = failure;
+    return ["completion", status && `upstream HTTP ${status}`, code, parameter, reason].filter(Boolean).join(" ");
+  }
   const status = Number(message.slice(0, 3));
   if (message[3] === ":" && Number.isInteger(status) && status >= 400 && status < 600)
     return status === 429 ? "HTTP 429 rate limit exceeded" : `HTTP ${status}`;

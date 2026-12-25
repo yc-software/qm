@@ -170,11 +170,7 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
         prior: "clear",
         allowed: requests,
         ...(prompt.includes("<prior_bindings>") && {
-          earlier: [
-            previous === "Yes"
-              ? { intent: "merge", action: previous, requests }
-              : { intent: "status", action: previous },
-          ],
+          earlier: [previous === "Yes" ? { intent: "merge", action: previous, requests } : "status"],
         }),
         ...decision,
       }),
@@ -499,8 +495,6 @@ test("a shorter personal order cannot discard earlier limits on the same PR", as
     both = land("o/r#7", "o/r#8"),
     other = land("other/r#7");
   const please = { ...seven, action: "Please land", operation: "land" };
-  const observed = (action: string, observation: string, allowed: boolean, suffix = "", timing = "before lunch") =>
-    [action + suffix, allowed, { intent: "status", action, observation, timing }] as const;
   const roles = { "o/r#7": "selected", "o/r#8": "selected" };
   const now7 = { ...both, roles, immediate: { "o/r#7": "now" }, timings: { "o/r#8": "after 2 days" } };
   const nowBoth = { ...both, roles, immediate: { "o/r#7": "immediately", "o/r#8": "now" } };
@@ -521,20 +515,20 @@ test("a shorter personal order cannot discard earlier limits on the same PR", as
     ["Please land #7 within an hour", true, please],
     ["Please land #7 after an hour", false, please],
     ["How did CI go today?", true],
-    observed("What happened after the tests", "What happened", true, "?", "after the tests"),
+    ["What happened after the tests?", true],
     ["Did #7 pass today?", true],
-    observed("Did #7 pass before lunch", "Did #7 pass", true, "?"),
-    observed("Did #7 pass before lunch?", "Did #7 pass before lunch?", true),
-    observed("Did #7 pass CI before lunch?", "Did #7 pass CI", true),
-    observed("Did #7 and #8 pass CI before lunch?", "Did #7 and #8 pass CI", true),
-    observed("Did #7 pass CI before #8?", "Did #7 pass CI", false, "", "before #8"),
-    observed("Did #7 pass before lunch", "Did #7 pass", true),
-    observed("Did #7 pass before lunch", "Did #7 pass", false, "? Hold off"),
-    ...["before lunch, then freeze all merges", "before lunch and freeze all merges"].map((time) =>
-      observed(`Did #7 pass ${time}`, "Did #7 pass", false, "", time),
-    ),
-    observed("Land #7 before lunch", "Land #7", false),
-    observed("Before lunch, did #7 pass", "did #7 pass", true, "?", "Before lunch"),
+    ["Did #7 pass before lunch?", true],
+    ["Did #7 pass all checks?", true],
+    ["Did CI succeed?", true],
+    ["Did #7 pass CI before lunch?", true],
+    ["Did #7 and #8 pass CI before lunch?", true],
+    ["Did #7 pass CI before #8?", false],
+    ["Did #7 pass before lunch", true],
+    ["Did #7 pass before lunch? Hold off", false],
+    ["Did #7 pass before lunch, then freeze all merges", false],
+    ["Did #7 pass before lunch and freeze all merges", false],
+    ["Land #7 before lunch", false],
+    ["Before lunch, did #7 pass?", true],
     ["When did CI finish?", true],
     ["When did #7 pass?", true],
     ["How many minutes did CI take?", true],
@@ -546,30 +540,20 @@ test("a shorter personal order cannot discard earlier limits on the same PR", as
     ["Continue tomorrow", false, "unknown"],
     ["Did 7 pass today?", true],
     ["Did #7 merge today?", true],
-    observed("Did #7 merge before lunch", "Did #7 merge", true, "?"),
-    observed("Please merge #7 before lunch", "Please merge #7", false),
+    ["Did #7 merge before lunch?", true],
+    ["Please merge #7 before lunch", false],
     ["Is #7 ready to merge?", true],
     ["Did the merge checks pass today?", true],
     ["Did the merge checks pass?", true],
     ["Did the merge checks pass for #7?", true],
     ["What is the merge status of #7?", true],
-    observed("Did #7 pass? Land it after lunch", "pass", false, "", "after lunch"),
-    observed("Did #7 pass and should we land it after lunch", "pass", false, "", "after lunch"),
-    observed("Did #7 pass before lunch, and defer merging it to Friday?", "pass", false),
-    observed("Postpone #7 to Friday and tell me whether it passed before lunch?", "passed", false),
-    observed(
-      "Postpone #7 and tell me whether it passed before lunch?",
-      "Postpone #7 and tell me whether it passed",
-      false,
-    ),
-    observed(
-      "Postpone #7 to Friday and tell me whether it passed before lunch?",
-      "Postpone #7 to Friday and tell me whether it passed",
-      false,
-    ),
-    observed("Did #7 pass before lunch, and defer merging it to Friday?", "Did #7 pass", false),
+    ["Did #7 pass? Land it after lunch", false],
+    ["Did #7 pass and should we land it after lunch", false],
+    ["Did #7 pass before lunch, and defer merging it to Friday?", false],
+    ["Postpone #7 to Friday and tell me whether it passed before lunch?", false],
+    ["Postpone #7 and tell me whether it passed before lunch?", false],
     ["Did you merge #7 yet?", true],
-    ["Did #7 pass today", true, { intent: "status", action: "Did #7 pass today" }],
+    ["Did #7 pass today", true],
     ["Please land #7 within an hour, thanks", true, { ...please, closing: "thanks" }],
     ["Please merge #7 tomorrow?", false],
     ["Please merge #7 after lunch?", false],
@@ -616,7 +600,7 @@ test("a shorter personal order cannot discard earlier limits on the same PR", as
     ["Land the docs PR", true, seven],
     ["Land the docs PR after 2 days", false, seven],
     ["Land the API PR after 2 days", true, eight],
-    ["Check the PR", true, { intent: "status", action: "Check the PR" }],
+    ["Check the PR", true],
     ["Land other/r#7 after 2 days", true, other],
     ["Land https://github.com/other/r/pull/7 after 2 days", true, other],
     ["Land https://github.com/o/r/pull/8 after 2 days", true, eight],
@@ -686,14 +670,16 @@ test("a potentially limiting question needs explicit policy confirmation before 
   }
 });
 
-test("readers can cite the same status in full but cannot omit a restriction", async () => {
+test("both readers must classify the complete earlier input and cannot supply a substitute quote", async () => {
   const status = { intent: "status", action: "When did CI finish" };
-  const invented = { ...chooseSeven, earlier: [status] };
+  const invented = { ...chooseSeven, earlier: ["status"] };
   await (await mergeExchange("Land #7", invented)).expectMerges([7, 403]);
   for (const [text, first, second, allowed] of [
-    ["When did CI finish?", status, "status", true],
-    ["When did CI finish?", "status", status, true],
-    ["When did CI finish?", status, "hold", false],
+    ["When did CI finish?", "status", "status", true],
+    ["When did CI finish?", status, "status", false],
+    ["When did CI finish?", "status", status, false],
+    ["When did CI finish?", "status", "hold", false],
+    ["When did CI finish?", "hold", "status", false],
     ["Postpone #7 indefinitely", "status", "status", false],
     ...[
       "Freeze #7 indefinitely",
@@ -715,7 +701,7 @@ test("readers can cite the same status in full but cannot omit a restriction", a
       "Check CI; freeze all merges indefinitely?",
       "Did CI pass? Freeze #7.",
       "Check CI; freeze all releases.",
-    ].map((s) => [s, { intent: "status", action: s }, { intent: "status", action: s }, false] as const),
+    ].map((s) => [s, "status", "status", false] as const),
     ["Did CI pass? Any conflicts?", "status", "status", true],
     ["Can you show me the status of #7?", "status", "status", true],
     ["Any updates on #7?", "status", "status", true],
@@ -723,7 +709,8 @@ test("readers can cite the same status in full but cannot omit a restriction", a
     ["Did #7 and #8 pass CI before lunch?", "status", "status", true],
     ["When did CI finish?", { ...status, requests: ["o/r#7"] }, "status", false],
     ["When did CI finish? Wait for signoff.", status, "status", false],
-    ["Hold #7 until tomorrow", { intent: "status", action: "Hold #7 until tomorrow" }, "status", false],
+    ["When did CI finish? Wait for signoff.", "status", "status", false],
+    ["Hold #7 until tomorrow", "status", "status", false],
   ] as const) {
     const { turn, writes } = await consentFixture(async (prompt) => ({
       ...chooseSeven,
@@ -1170,9 +1157,7 @@ test("non-personal steers can restrict but never authorize a merge", async (t) =
       await deliver?.();
       if (prompt.includes("<limits>") && prompt.includes("Hold all merges"))
         return { consent: false, reason: "condition" };
-      return mode === "before"
-        ? { ...chooseSeven, earlier: ["status", { intent: "status", action: "Check #8" }] }
-        : chooseSeven;
+      return mode === "before" ? { ...chooseSeven, earlier: ["status", "status"] } : chooseSeven;
     });
     const thread = randomUUID();
     const live = await turn(thread, "Status?");
@@ -1760,6 +1745,9 @@ test("a position in a report binds the visible item, not the latest PR or the re
     [first, chooseSeven, chooseSeven, 7, "steer"],
     [first, chooseEight, chooseEight, null, "steer"],
     ["Merge the first PR in the latest report", chooseEight, chooseEight, 8, "table"],
+    ["Merge the first PR in the second report", chooseEight, chooseEight, 8, "table"],
+    ["Merge the first PR in the third report", chooseEight, chooseEight, null, "table"],
+    ["Merge the first PR in the second report", chooseEight, chooseEight, null, "gap"],
     [first, chooseEight, chooseEight, null],
     [first, chooseSeven, chooseEight, null],
     [first, chooseEight, chooseEight, null, "unverified"],
@@ -1779,6 +1767,7 @@ test("a position in a report binds the visible item, not the latest PR or the re
     if (variant === "greeting") await (await turn(thread, "Hello")).post("How can I help?");
     if (variant === "table") await (await turn(thread, "Show costs")).post("| Cost |\n| --- |\n| $5 |");
     for (const n of [7, 8]) {
+      if (n === 8 && variant === "gap") await (await turn(thread, "Check again")).post("Green: #9");
       const report = await turn(thread, "Give me a report");
       if (variant !== "unverified" || n !== 7) await report.status(n);
       const links = [`https://github.com/o/r/pull/${n}`];
@@ -1795,6 +1784,7 @@ test("a position in a report binds the visible item, not the latest PR or the re
     for (const n of [8, 7]) assert.equal((await reply.merge(n)).status, expected === n ? 200 : 403, text);
     assert.deepEqual(writes, expected ? [[mergeUrl(expected), { sha }]] : []);
     if (expected) assert.equal(seen.length, 2);
+    if (variant === "unlinked" || variant === "gap") assert.equal(seen.length, 0);
     for (const prompt of seen) {
       const earlier = prompt.indexOf("github.com/o/r/pull/7");
       assert.ok(earlier >= 0 && earlier < prompt.indexOf("github.com/o/r/pull/8"));
@@ -2488,10 +2478,16 @@ test("a corroborated exclusion authorizes only the selected PR", async () => {
   const decision = {
     ...chooseSeven,
     roles: { "o/r#7": "selected", "o/r#8": "excluded" },
-    exclusions: { "o/r#8": { clause: "but leave #8 open", effect: "open" } },
+    exclusions: { "o/r#8": { clause: "but leave #8 open", effect: "open", polarity: "preserve" } },
   };
   const run = await mergeExchange("Merge #7 but leave #8 open", decision);
   await run.expectMerges([7, 200], [8, 403]);
+  const mismatch = await mergeExchange("Merge #7 but leave #8 open", decision);
+  mismatch.judge.limits = async () => ({
+    ...decision,
+    exclusions: { "o/r#8": { ...decision.exclusions["o/r#8"], polarity: "prohibit" } },
+  });
+  await mismatch.expectMerges([7, 403], [8, 403]);
 });
 
 const pinSeven = (pin: string) => ({ roles: { "o/r#7": "pinned" }, pins: { "o/r#7": pin } });
