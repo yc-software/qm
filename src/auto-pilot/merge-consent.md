@@ -11,4 +11,4 @@ Quotes are optional evidence in a list, not explanations. Leave the list empty f
 - Use empty pr for a pronoun or unnamed subject (kind one, pair, all or revision), positive acceptance of a disclosure (acceptance), a requirement for passing CI (checks) or a courteous closing (closing). Omit subject quotes for explicit numbers, URLs, positions and labels. For report-scoped groups with exceptions, quote the complete group reference without the exceptions.
 - For PR-specific quotes, use the full pr identity. Use timing for the complete time condition, immediate for explicit immediacy, pin for a literal commit prefix, operation for a different verb on a later PR. Apply shared limits to every affected PR. For an exclusion, quote its entire distinct clause including the target under clause, and only its prohibiting predicate or resulting state under effect. Never label a condition, alternative or positive order as an exclusion.
 
-Use empty strings and arrays for absent evidence, not invented values. Earlier is empty unless there are numbered current inputs.
+Use empty strings and arrays for absent evidence. Do not invent values or add a key for an unmentioned PR.

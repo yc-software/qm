@@ -3,6 +3,9 @@ import { hashId } from "../util/crypto.ts";
 import { InvalidDecision, pullIdentity } from "./merge-choices.ts";
 import { refusalReasons } from "./merge-grants.ts";
 
+const reference = pullIdentity.describe(
+  "Full owner/repository#number from the conversation. Convert a GitHub pull URL to this format.",
+);
 const quote = z.strictObject({
   kind: z.enum([
     "one",
@@ -20,24 +23,23 @@ const quote = z.strictObject({
     "clause",
     "effect",
   ]),
-  pr: z.string(),
-  text: z.string(),
+  pr: z.string().describe("Full PR identity for a target-specific quote, empty string otherwise."),
+  text: z.string().describe("Exact words of the person, never a paraphrase or report."),
 });
 const statement = z.strictObject({
   intent: z.enum(["merge", "status", "hold"]),
   action: z.string(),
-  operation: z.string(),
+  operation: z.string().describe("A literal verb from this message only. Empty string for an answer, status or hold."),
   group: z.boolean(),
-  targets: z.array(z.strictObject({ pr: pullIdentity, role: z.enum(["selected", "pinned", "excluded"]) })),
+  targets: z.array(z.strictObject({ pr: reference, role: z.enum(["selected", "pinned", "excluded"]) })),
   quotes: z.array(quote),
 });
 const intentReply = statement.extend({
   intent: z.enum(["merge", "decline", "unclear", "earlier"]),
-  earlier: statement.array(),
 });
 const limits = intentReply.extend({
   consent: z.enum(["allow", "deny", "ask"]),
-  allowed: pullIdentity.array(),
+  allowed: reference.array(),
   source: z.enum(["instruction", "answer", "none"]),
   prior: z.enum(["clear", "unresolved"]),
   decisions: z.array(z.enum(["merge", "other"])),
@@ -99,45 +101,71 @@ function unpack({
   };
 }
 
-function decision(value: z.infer<typeof intentReply>) {
-  const current = unpack(value);
-  if (current === "hold") throw new InvalidDecision("invalid current decision");
-  return { ...current, earlier: value.earlier.map(unpack) };
-}
 export interface PolicyFormat {
   schema: Record<string, unknown>;
-  decode(content: string): string;
+  decode(content: string, model: string): string;
+}
+function fieldPath(schema: Record<string, unknown>, path: PropertyKey[]) {
+  const fields = [];
+  for (const part of path) {
+    const properties = schema.properties as Record<string, unknown> | undefined;
+    if (typeof part !== "number" && (!properties || !Object.hasOwn(properties, part))) break;
+    const next = typeof part === "number" ? schema.items : properties![String(part)];
+    if (!next || typeof next !== "object") break;
+    fields.push(String(part));
+    schema = next as Record<string, unknown>;
+  }
+  return fields.join(".") || "root";
 }
 function format<S extends z.ZodObject>(schema: S, convert: (value: z.infer<S>) => unknown): PolicyFormat {
+  const shape = z.toJSONSchema(schema, { target: "draft-7" });
   return {
-    schema: z.toJSONSchema(schema, { target: "draft-7" }),
-    decode(content) {
-      const result = schema.safeParse(JSON.parse(content));
-      if (!result.success) {
-        const issue = result.error.issues[0];
+    schema: shape,
+    decode(content, model) {
+      try {
+        const result = schema.safeParse(JSON.parse(content));
+        if (!result.success) {
+          const issue = result.error.issues[0]!;
+          throw new InvalidDecision(`${issue.code} at ${fieldPath(shape, issue.path)}`, { cause: result.error });
+        }
+        return JSON.stringify(convert(result.data));
+      } catch (cause) {
         throw new InvalidDecision(
-          `malformed structured result (${issue?.code}, depth ${issue?.path.length}, ${content.length} chars, id ${hashId([content])})`,
+          `malformed structured result from ${model} (${content.length} chars, id ${hashId([content])})`,
+          { cause },
         );
       }
-      return JSON.stringify(convert(result.data));
     },
   };
 }
-export const policyFormats = {
-  intent: format(intentReply, decision),
-  limits: format(limits, (value) => {
-    const { consent, source, prior, allowed, decisions, reason } = value;
-    if (consent !== "allow")
-      return { consent: consent === "ask" && value.intent !== "decline" ? "ask" : false, reason };
-    if (
-      reason !== "none" ||
-      value.intent !== "merge" ||
-      source === "none" ||
-      (source === "instruction" && decisions.length)
-    )
-      throw new InvalidDecision("contradictory policy permission");
-    return { ...decision(value), consent: true, allowed, source, prior, decisions };
-  }),
-  standalone: format(z.strictObject({ requests: z.array(z.string()), group: z.boolean() }), (value) => value),
+export const standalone = z.strictObject({ requests: z.array(z.string()), group: z.boolean() });
+const fixed = {
+  standalone: format(standalone, (value) => value),
   followUp: format(z.strictObject({ consent: z.boolean() }), (value) => value),
 };
+export function policyFormatsFor(groups: readonly { instruction: number }[]) {
+  const keys = groups.map((g) => `input_${g.instruction}`);
+  const earlier = z.strictObject(Object.fromEntries(keys.map((name) => [name, statement] as const)));
+  const decision = (value: z.infer<typeof intentReply> & { earlier?: Record<string, z.infer<typeof statement>> }) => {
+    const current = unpack(value);
+    if (current === "hold") throw new InvalidDecision("invalid current decision");
+    return { ...current, earlier: keys.map((name) => unpack(value.earlier![name]!)) };
+  };
+  return {
+    ...fixed,
+    intent: format(keys.length ? intentReply.extend({ earlier }) : intentReply, decision),
+    limits: format(keys.length ? limits.extend({ earlier }) : limits, (value) => {
+      const { consent, source, prior, allowed, decisions, reason } = value;
+      if (consent !== "allow")
+        return { consent: consent === "ask" && value.intent !== "decline" ? "ask" : false, reason };
+      if (
+        reason !== "none" ||
+        value.intent !== "merge" ||
+        source === "none" ||
+        (source === "instruction" && decisions.length)
+      )
+        throw new InvalidDecision("contradictory policy permission");
+      return { ...decision(value), consent: true, allowed, source, prior, decisions };
+    }),
+  };
+}

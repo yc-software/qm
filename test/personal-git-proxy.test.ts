@@ -134,6 +134,11 @@ async function consentFixture(decide: (prompt: string) => Promise<object | undef
     const decision = await decide(prompt);
     if (!decision) return;
     const requests = "requests" in decision && Array.isArray(decision.requests) ? decision.requests : [];
+    if (prompt.startsWith("<reply>"))
+      return {
+        model: "test",
+        answer: JSON.stringify({ requests, group: "group" in decision ? decision.group : false }),
+      };
     const reply = prompt.split("<reply>\n")[1]?.split("\n</reply>")[0];
     const previous = prompt.split("</chat_before>")[0]!.split("\nPerson: ").at(-1)?.split("\n")[0];
     const action =

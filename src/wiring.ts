@@ -3406,7 +3406,7 @@ export function buildApp(
         );
         const [reply] = result.choices;
         if (!reply || reply.message.tool_calls) throw new InvalidDecision("expected one policy verdict");
-        return { answer: decode(reply.message.content), model: result.model };
+        return { answer: decode(reply.message.content, result.model), model: result.model };
       },
       workers: config.workers,
       async historyBudget() {

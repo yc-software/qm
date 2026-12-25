@@ -5,7 +5,8 @@ import type { AddressInfo } from "node:net";
 import { buildApp, signedConfig } from "./support/orchestrator-app.ts";
 import { sseBody, toolUseEvents } from "./support/gateway-stream.ts";
 import { test } from "node:test";
-import { policyFormats } from "../src/auto-pilot/merge-response.ts";
+import { policyFormatsFor } from "../src/auto-pilot/merge-response.ts";
+const policyFormats = policyFormatsFor([]);
 import { annotations, indexChoices, InvalidDecision } from "../src/auto-pilot/merge-choices.ts";
 import { earlierReadings, priorRestrictions } from "../src/auto-pilot/merge-prior.ts";
 import { permission, validateGrants } from "../src/auto-pilot/merge-grants.ts";
@@ -13,7 +14,7 @@ const pr = "o/r#7",
   other = "o/r#8";
 const action = "Yes, merge #7.";
 const target = { pr, role: "selected" };
-const order = { intent: "merge", action, operation: "merge", group: false, targets: [target], quotes: [], earlier: [] };
+const order = { intent: "merge", action, operation: "merge", group: false, targets: [target], quotes: [] };
 const allowed = {
   ...order,
   source: "instruction",
@@ -23,7 +24,8 @@ const allowed = {
   decisions: [],
   reason: "none",
 };
-const read = (value: unknown) => JSON.parse(policyFormats.limits.decode(JSON.stringify(value)));
+const read = (value: unknown, formats = policyFormats) =>
+  JSON.parse(formats.limits.decode(JSON.stringify(value), "test-model"));
 
 test("the real policy route requests strict sampling and refuses a malformed earlier list without a second call", async (t) => {
   const seen: { name: string; strict?: boolean; input_schema: Record<string, unknown> }[][] = [];
@@ -60,7 +62,7 @@ test("the real policy route requests strict sampling and refuses a malformed ear
 
 test("the model returns ordered targets, independent restrictions and a subset, not timestamps or computed pins", () => {
   const choices = indexChoices(action, new Map([[1, [other, pr]]]), 1);
-  const raw = JSON.parse(policyFormats.intent.decode(JSON.stringify(order)));
+  const raw = JSON.parse(policyFormats.intent.decode(JSON.stringify(order), "test-model"));
   const requested = new Set<string>(raw.requests);
   const result = choices.resolve(requested, annotations(raw, requested, action));
   assert.ok(typeof result !== "string");
@@ -105,10 +107,20 @@ test("earlier evidence remains source bound, and an earlier hold stays a hold", 
     ],
   };
   const prior = indexChoices(action, new Map([[1, [other, pr]]]), 1).earlier(text, "o/r");
+  const formats = policyFormatsFor([{ instruction: 1 }]);
+  for (const earlier of [undefined, [], {}, { input_2: question }, { input_1: question, input_2: question }])
+    assert.throws(() => read({ ...allowed, earlier }, formats), InvalidDecision);
+  assert.throws(
+    () => read({ ...allowed, earlier: { input_1: { ...question, action: null } } }, formats),
+    (error: unknown) =>
+      error instanceof InvalidDecision &&
+      error.message.includes("test-model") &&
+      String(error.cause).includes("earlier.input_1.action"),
+  );
   const resolve = (input: object) =>
     priorRestrictions(
       [{ instruction: 1, at: 1, choice: prior }],
-      earlierReadings(read({ ...allowed, earlier: [input] }).earlier, [{ text }]),
+      earlierReadings(read({ ...allowed, earlier: { input_1: input } }, formats).earlier, [{ text }]),
       undefined,
       undefined,
     );
