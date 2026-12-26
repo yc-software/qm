@@ -96,7 +96,7 @@ const upstream = createServer((req, res) => {
     if (path === "/v1/auth/broker/org-tenant") {
       const { _sourceAuthNonce: _, ...query } = Object.fromEntries(new URL(req.url!, origin).searchParams);
       companyLookups.push(query);
-      const member = query.principal === trustedPrincipal(upstreamUrl, "idp-subject");
+      const member = query.principal === trustedPrincipal(principalIssuer, "idp-subject");
       return void res.end(JSON.stringify({ tenant: (member && companyMembers[query.org!]) || null }));
     }
     if (path === "/v1/auth/broker/principal-tenants") {
@@ -134,6 +134,7 @@ const upstream = createServer((req, res) => {
 });
 await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
 const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+const principalIssuer = "https://people.test";
 Object.assign(process.env, {
   NODE_ENV: "test",
   PUBLIC_WEB_URL: origin,
@@ -163,6 +164,7 @@ Object.assign(process.env, {
     userinfoEndpoint: `${upstreamUrl}/userinfo`,
     jwksUri: `${upstreamUrl}/keys`,
     clientId: "trusted-client",
+    principalIssuer,
   }),
   PORTAL_TRUSTED_OIDC_CLIENT_SECRET: "trusted-client-secret-0123456789abcdef",
 });
@@ -375,7 +377,7 @@ async function trustedCallback(as: string | null, returnTo = "/", fresh = false)
 test("a trusted sign-in on a shared host picks the tenant by the provider's email but keeps its own principal", async () => {
   shared = true;
   principalTenants = [];
-  const principal = trustedPrincipal(upstreamUrl, "idp-subject");
+  const principal = trustedPrincipal(principalIssuer, "idp-subject");
 
   tenants = [{ id: alpha, brandName: "Alpha" }];
   const one = await trustedCallback("founder@alpha.test");
@@ -417,7 +419,7 @@ test("a trusted founder with no workspace opens or joins their company's, and pi
   selfServed.length = 0;
   Object.assign(orgTenants, { "42": alpha, "43": beta });
   selfServe = true;
-  const principal = trustedPrincipal(upstreamUrl, "idp-subject");
+  const principal = trustedPrincipal(principalIssuer, "idp-subject");
   try {
     orgs = [{ id: "42", name: "Acme", partnerChatAccount: "4242" }, { id: "" }, "junk"];
     const one = await trustedCallback("founder@acme.test");
@@ -426,7 +428,7 @@ test("a trusted founder with no workspace opens or joins their company's, and pi
     assert.equal(selfServed.length, 1);
     assert.deepEqual(
       [selfServed[0]!.purpose, selfServed[0]!.issuer, selfServed[0]!.subject, selfServed[0]!.email, selfServed[0]!.org],
-      ["trusted-self-serve", upstreamUrl, "idp-subject", "founder@acme.test", "org:acme"],
+      ["trusted-self-serve", principalIssuer, "idp-subject", "founder@acme.test", "org:acme"],
     );
     assert.deepEqual(selfServed[0]!.externalOrg, { id: "42", name: "Acme" });
 
@@ -504,9 +506,9 @@ test("a Mac download for a named company signs in to that company, and never to 
     assert.equal(sessionOf(picked)?.t, beta);
     assert.ok(cookieFrom(picked, "portal_fresh_sign_in"), "the app opens without a second confirmation");
     assert.deepEqual(companyLookups.at(-1), {
-      issuer: upstreamUrl,
+      issuer: principalIssuer,
       org: "43",
-      principal: trustedPrincipal(upstreamUrl, "idp-subject"),
+      principal: trustedPrincipal(principalIssuer, "idp-subject"),
       email: "founder@acme.test",
     });
     assert.equal(selfServed.length, 0);
@@ -545,7 +547,7 @@ test("a Mac download for a named company signs in to that company, and never to 
 });
 
 test("a signed-in download names the company's workspace in its install token, or refuses", async () => {
-  const principal = trustedPrincipal(upstreamUrl, "idp-subject");
+  const principal = trustedPrincipal(principalIssuer, "idp-subject");
   const now = Math.floor(Date.now() / 1000);
   const session = { k: "session", sub: principal, org: "acme", auth: now, iat: now, exp: now + 3600, t: alpha };
   const cookie = `portal_session=${seal(session, sessionKey)}`;
@@ -622,7 +624,7 @@ test("a trusted sign-in on a single-tenant install stays untenanted when the dir
 
 test("a trusted provider that sends no email picks the tenant from the principal's links", async () => {
   shared = true;
-  const principal = trustedPrincipal(upstreamUrl, "idp-subject");
+  const principal = trustedPrincipal(principalIssuer, "idp-subject");
   principalLookups.length = 0;
 
   principalTenants = [
@@ -659,7 +661,7 @@ test("a trusted provider that sends no email picks the tenant from the principal
 
 test("a trusted sign-in with an email also counts the companies that know its principal, each listed once", async () => {
   shared = true;
-  const principal = trustedPrincipal(upstreamUrl, "idp-subject");
+  const principal = trustedPrincipal(principalIssuer, "idp-subject");
   principalLookups.length = 0;
 
   tenants = [];

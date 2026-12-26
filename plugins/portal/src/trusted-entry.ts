@@ -4,7 +4,9 @@ import { buildAuthorizeUrl, exchangeCode, fetchUserinfo, pkcePair, verifyIdToken
 import { safeEqual, seal } from "../../chassis/src/sealed.ts";
 import { deriveKey, openTmp, randomToken, type TmpClaims } from "./session.ts";
 
-export function trustedEntryConfig(env: NodeJS.ProcessEnv, publicUrl: string): OidcConfig | null {
+export type TrustedOidcConfig = OidcConfig & { principalIssuer: string };
+
+export function trustedEntryConfig(env: NodeJS.ProcessEnv, publicUrl: string): TrustedOidcConfig | null {
   const raw = env.PORTAL_TRUSTED_OIDC;
   const secret = env.PORTAL_TRUSTED_OIDC_CLIENT_SECRET;
   if (!raw && !secret) return null;
@@ -27,8 +29,11 @@ export function trustedEntryConfig(env: NodeJS.ProcessEnv, publicUrl: string): O
       throw new Error(`Invalid trusted OIDC ${field}`);
   }
   if (typeof obj.clientId !== "string" || !obj.clientId.trim()) throw new Error("Trusted OIDC requires clientId");
+  if (obj.principalIssuer !== undefined && (typeof obj.principalIssuer !== "string" || !obj.principalIssuer.trim()))
+    throw new Error("Invalid trusted OIDC principalIssuer");
   return {
     issuer: obj.issuer as string,
+    principalIssuer: (obj.principalIssuer as string | undefined) ?? (obj.issuer as string),
     authEndpoint: obj.authEndpoint as string,
     tokenEndpoint: obj.tokenEndpoint as string,
     userinfoEndpoint: obj.userinfoEndpoint as string,
@@ -68,7 +73,7 @@ export function trustedPrincipal(issuer: string, sub: string): string {
 }
 
 export function createTrustedEntry(
-  cfg: OidcConfig,
+  cfg: TrustedOidcConfig,
   sessionSecret: string,
   claim: (key: string, expiresAt: number) => Promise<boolean>,
   fetchImpl: typeof fetch = fetch,
@@ -110,7 +115,7 @@ export function createTrustedEntry(
         throw new Error("Trusted identity subject mismatch");
       return {
         subject: claims.sub,
-        sub: trustedPrincipal(cfg.issuer, claims.sub),
+        sub: trustedPrincipal(cfg.principalIssuer, claims.sub),
         name: typeof info.name === "string" ? info.name.trim().slice(0, 200) : "",
         email: verifiedEmail(info),
         orgs: trustedOrgs(info, claims),
