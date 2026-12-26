@@ -130,7 +130,7 @@ function deliveryProvenance(spec: TriggerSpec, threadRef: string, res?: TurnResu
 
 async function relayAttribution(deps: TriggerDeps, spec: TriggerSpec): Promise<string | undefined> {
   if (spec.message === undefined || !deps.directory) return undefined;
-  const member = await deps.directory.get(spec.owner).catch(() => null);
+  const member = await deps.directory.get(spec.owner).catch(reportFailureAs("trigger: relay attribution", null));
   return member?.displayName;
 }
 
@@ -153,7 +153,9 @@ async function actorMayReadScope(
     return kind !== "group" && kind !== "channel" ? { ok: true } : { ok: false, note: MEMBERSHIP_SKIP_NOTE };
   if (kind === "group") {
     if (await isVisible(deps.directory, actorId, { kind: "group", groupId: ref })) return { ok: true };
-    const known = await deps.directory.groupMembership?.(ref, actorId).catch(() => undefined);
+    const known = await deps.directory
+      .groupMembership?.(ref, actorId)
+      .catch(reportFailureAs("trigger: group membership", undefined));
     if (known === undefined && (await participatesInScope(deps, actorId, scope))) return { ok: true };
     return { ok: false, note: snapshotGap && known === undefined ? UNKNOWN_HOME_SKIP_NOTE : MEMBERSHIP_SKIP_NOTE };
   }
