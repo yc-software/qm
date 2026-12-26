@@ -35,6 +35,8 @@ function keychainDecided(view: KeychainApprovalView): ApprovalDecisionRecord {
   return { decision: "deny", state: view.ask.status === "declined" ? "done" : "inactive" };
 }
 
+const credentialName = (view: KeychainApprovalView) => `${escapeSlackText(view.service.slice(0, 150))} credential`;
+
 export function keychainApprovalMessage(
   view: KeychainApprovalView,
   originUrl?: string,
@@ -42,7 +44,7 @@ export function keychainApprovalMessage(
   const { ask } = view;
   const { pending, standing } = keychainCardWording(view);
   const where = `in ${escapeSlackText(view.conversation).replaceAll("|", "&#124;")}`;
-  const credential = `${escapeSlackText(view.service.slice(0, 150))} credential`;
+  const credential = credentialName(view);
   if (!pending) {
     const decided = keychainDecided(view);
     const granted = decided.decision === "always" && decided.state === "done";
@@ -81,7 +83,7 @@ function seenByOthers(destination: Pick<Destination, "type" | "target" | "audien
 }
 
 function waitingMessage(view: KeychainApprovalView, owner: string): SlackMessage {
-  const text = `⏳ Waiting on <@${owner}> to allow their *${escapeSlackText(view.service.slice(0, 150))} credential* here.`;
+  const text = `⏳ Waiting on <@${owner}> to allow their *${credentialName(view)}* here.`;
   return { text, blocks: [{ ...contextBlock(text), block_id: `keychain_ask:${view.ask.id}` }] };
 }
 
