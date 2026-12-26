@@ -1,12 +1,11 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { isIP } from "node:net";
 import { join } from "node:path";
 import { isDeploymentJunkFile } from "./deployment-files.ts";
 import { deploymentLayerBundle } from "./deployment-layer.ts";
 import { parseSkillFrontmatter, type SkillFrontmatter } from "./frontmatter.ts";
 import { errMessage } from "./log.ts";
-import { parseToolDescriptor, type ToolDescriptor } from "./tool-descriptor.ts";
-
-const nested = (a: string, b: string): boolean => a.startsWith(`${b}/`);
+import { nested, parseToolDescriptor, type ToolDescriptor } from "./tool-descriptor.ts";
 
 interface ToolEntry {
   dir: string;
@@ -47,8 +46,12 @@ const subdirs = (dir: string): string[] => {
     .sort();
 };
 
-const isCidr = (host: string): boolean =>
-  /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(host) || /^[0-9A-Fa-f:]+\/\d{1,3}$/.test(host);
+const isCidr = (host: string): boolean => {
+  const [ip = "", prefix, ...rest] = host.split("/");
+  const bits = Number(prefix);
+  const family = isIP(ip);
+  return family > 0 && !rest.length && String(bits) === prefix && bits >= 0 && bits <= (family === 4 ? 32 : 128);
+};
 
 export function validateSandboxLayer(sandboxDir: string): SandboxValidation {
   const out: SandboxValidation = {

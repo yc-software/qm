@@ -104,7 +104,7 @@ Locks, env files, preflight
 - `<configDir>/infra/terraform.tfvars`: rewritten by `renderTerraformVars`, which also reads `infra/variables.tf` and `infra/main.tf`.
 - Core side of the layer: `GET` and `PUT /v1/deployment-layer`, HMAC-signed with `x-timestamp` and `x-signature` (`cli/src/deployment-layer.ts#signingHeaders`), served by `src/api/routes/deployment-layer.ts#getDeploymentLayer` and `src/api/routes/deployment-layer.ts#putDeploymentLayer`.
 - Object-store names shared with core: root prefix `web-ui/`, pointer `live.json`, documents at `releases/<id>/<name>` (`cli/src/web-release.ts#WEB_RELEASE_ROOT`); the Render MinIO bucket and user are both `qm-storage` (`cli/src/render-services.ts#renderStorageEnv`).
-- Read from the package, once per process: `cli/manifest.json` and `cli/package.json` (`cli/src/manifest.ts#cachedPackage`). Templates under `cli/templates/` and their readers: `cli/INDEX.md` (Entry points).
+- Read from the package on each call: `cli/manifest.json` and `cli/package.json` (`cli/src/manifest.ts#readSibling`). Templates under `cli/templates/` and their readers: `cli/INDEX.md` (Entry points).
 - Env vars read here: `AWS_BIN`, `FLY_BIN` (`cli/src/util.ts#flyBin`), `QM_AWS_LEASE_RENEW_MS`, `QM_BASE_PORT` (`cli/src/config.ts#dockerBasePort`), `NO_COLOR`, `XDG_CONFIG_HOME`, any numeric setting through `cli/src/util.ts#envNum`, and any secret name through `deploymentSecretValue`.
 - In memory only: the lease renew timer and signal handlers, removed by `cli/src/aws-lease.ts#releaseAwsLease`.
 
@@ -127,7 +127,7 @@ Locks, env files, preflight
   - Two state modules: `cli/src/state.ts` is the Docker state file plus the generic lock; `cli/src/render-state.ts` is the Render resource record.
   - Two Render API clients: `cli/src/render-api.ts#renderClient` is the CLI's; core has its own SDK-based sandbox client, `src/sandbox/render-client.ts#createSdkRenderClient`.
   - The cross-tool credential-path rule exists twice: `cli/src/sandbox-layer.ts#layerLinks` for `qm check` and `src/deployment/load-layer.ts#assertDisjointCredentialLinks` in core. The 1,000,000-byte cap exists three times: `cli/src/deployment-layer.ts#deploymentLayerBody`, `cli/src/sandbox-layer.ts#1_000_000` and `cli/src/backends/aws.ts#putDeploymentLayerArtifact`.
-  - Digest checks: `cli/src/config.ts#isDigestPinned` and `cli/src/manifest.ts#immutableRef` require a full `@sha256:<64 hex>` suffix; `sandbox.baseImage` validation only looks for the substring.
+  - Digest checks: `cli/src/config.ts#isDigestPinned` (also used by `cli/src/manifest.ts#immutableRef`) requires a full `@sha256:<64 hex>` suffix; `sandbox.baseImage` validation only looks for the substring.
   - `cli/src/credential-paths.ts` holds the constants. `cli/src/tool-descriptor.ts#credentialPathError` checks a tool's credential paths against them; `src/credentials/resident-paths.ts#ephemeralCredLinkScript` is the core code that links those paths.
 
 ## Files

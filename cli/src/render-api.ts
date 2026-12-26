@@ -87,15 +87,9 @@ export function renderClient(apiKey: string, fetchImpl: typeof fetch = fetch): R
       await response.body?.cancel().catch(() => undefined);
       return undefined as T;
     }
-    if (!response.ok)
-      throw new RenderApiError(
-        response.status,
-        path,
-        method,
-        (await response.text().catch(() => "")).slice(0, 200),
-        response.headers.get("render-request-id"),
-      );
     const text = await response.text();
+    if (!response.ok)
+      throw new RenderApiError(response.status, path, method, text, response.headers.get("render-request-id"));
     if (!text) return undefined as T;
     return (response.headers.get("content-type")?.includes("json") ? JSON.parse(text) : text) as T;
   };

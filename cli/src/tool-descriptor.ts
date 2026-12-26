@@ -92,7 +92,7 @@ function parseInstallFiles(raw: unknown, sourcePath: string, owner: { id: string
 
 const BUILT_IN_CREDENTIAL_PATHS: readonly ToolCredentialPath[] = builtInCredentialPaths();
 
-const nested = (a: string, b: string): boolean => a.startsWith(`${b}/`);
+export const nested = (a: string, b: string): boolean => a.startsWith(`${b}/`);
 
 function credentialPathError(path: string, kind: "file" | "directory"): string | undefined {
   const segments = path.split("/");
