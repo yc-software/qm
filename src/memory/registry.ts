@@ -8,10 +8,12 @@ import { parseScopeId, scopeId, type ScopeId, scopeLabel } from "../types.ts";
 import { hashId } from "../util/crypto.ts";
 import { errMessage } from "../util/errors.ts";
 import { trimTrailing } from "../util/text.ts";
+import { timeout } from "./memorable/config.ts";
 import {
   isPrivateHost,
+  MAX_PROVIDER_TIMEOUT_MS,
   MEMORY_PROVIDER_ID,
-  parseMemoryProviderConfig,
+  privateMcpUrl,
   type MemoryProviderConfig,
 } from "./provider-config.ts";
 import type { MemoryCapturePolicy, MemoryProviderRoute } from "./provider-router.ts";
@@ -116,34 +118,22 @@ function bindingOptions(
 }
 
 function brainProvider(brain: RegistryBrain, clientSecret: string) {
-  const credentials = { clientIdEnv: "QM_BRAIN_CLIENT_ID", clientSecretEnv: "QM_BRAIN_CLIENT_SECRET" };
-  const config = parseMemoryProviderConfig(
-    JSON.stringify({
-      providers: [
-        {
-          id: brain.id,
-          type: "mcp",
-          url: brain.url,
-          timeoutMs: brain.timeoutMs,
-          attestActor: true,
-          read: { tool: "memory_recall", queryArg: "query", maxCharsArg: "max_chars", ...credentials },
-          ...(brain.preset === PERSONAL_PRESET
-            ? { write: { tool: "memory_write", factsArg: "facts", idempotencyArg: "idempotency_key", ...credentials } }
-            : {}),
-        },
-      ],
-      routes: [],
-    }),
-    { QM_BRAIN_CLIENT_ID: brain.auth.clientId, QM_BRAIN_CLIENT_SECRET: clientSecret },
-  )!;
-  const provider = config.providers[0]!;
-  if (provider.type !== "mcp") throw invalid("registry brains must be MCP providers");
+  const at = `memory provider ${brain.id}`;
+  if (!MEMORY_PROVIDER_ID.test(brain.id) || brain.id === "default")
+    throw new Error(`invalid memory provider id: ${brain.id}`);
+  const timeoutMs = timeout(brain.timeoutMs, `${at}.timeoutMs`, 3_000, MAX_PROVIDER_TIMEOUT_MS);
+  const url = privateMcpUrl(brain.url, `${at}.url`, new Set());
+  if (!brain.auth.clientId || !clientSecret) throw new Error(`${at} requires a client id and client secret`);
+  const auth = { clientId: brain.auth.clientId, clientSecret };
+  const read = { tool: "memory_recall", auth, queryArg: "query", maxCharsArg: "max_chars" };
+  const provider = { id: brain.id, type: "mcp" as const, url, timeoutMs, attestActor: true };
   return brain.preset === SCOPE_PRESET
-    ? { ...provider, scopeRead: true as const }
+    ? { ...provider, read, scopeRead: true as const }
     : {
         ...provider,
-        read: { ...provider.read, pagesTool: "query" },
-        forget: { tool: "forget_fact", idempotencyArg: "request_id", auth: provider.read.auth },
+        read: { ...read, pagesTool: "query" },
+        write: { tool: "memory_write", auth, factsArg: "facts", idempotencyArg: "idempotency_key" },
+        forget: { tool: "forget_fact", idempotencyArg: "request_id", auth },
       };
 }
 

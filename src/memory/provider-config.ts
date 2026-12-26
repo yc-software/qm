@@ -76,7 +76,7 @@ const namedPrivateHost = (hostname: string): boolean =>
 export const isPrivateHost = (hostname: string): boolean =>
   namedPrivateHost(trimTrailing(hostname, (char) => char === ".")) || isPrivateNetworkIp(hostname);
 
-function privateMcpUrl(value: unknown, at: string, allowedOrigins: ReadonlySet<string>): string {
+export function privateMcpUrl(value: unknown, at: string, allowedOrigins: ReadonlySet<string>): string {
   const raw = string(value, at);
   let url: URL;
   try {
