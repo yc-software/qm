@@ -18,7 +18,7 @@ Covers: `src/core/`
 - `src/core/side-chat-context.ts#sideChatContext`: called by `src/core/orchestrator/turn-prompt.ts#sideChatContext`.
 - `src/core/attachments.ts#materializeInbound`: called by `src/core/orchestrator.ts#receiveInbound`. `src/core/attachments.ts#collectNamedOutbound`: called by `src/core/orchestrator/attach-tool.ts#collectNamedOutbound`, `src/surfaces/surface-tools.ts#collectNamedOutbound` and `src/api/routes/reach.ts#collectNamedOutbound`.
 - `src/core/documents.ts#loadDocumentInputs`: called by `src/core/orchestrator.ts#ingestDocuments`. `src/core/documents.ts#documentText` (callers: `src/agent/document-inputs.ts#documentText`, `src/core/orchestrator/security-screen.ts#documentText`) starts `src/core/document-text-worker.ts` as a worker thread.
-- `src/core/individual-auth-routing.ts#loadPersonalModelAuth`: called by `src/core/orchestrator/turn-runtime.ts#loadPersonalModelAuth` and `src/api/routes/browser-model.ts#loadPersonalModelAuth`. `src/api/runtime-config.ts#resolveIndividualAuthRouting` calls the pure router directly.
+- `src/core/individual-auth-routing.ts#loadPersonalModelAuth`: called by `src/core/orchestrator/turn-runtime.ts#loadPersonalModelAuth` and `src/api/routes/browser-model.ts#loadPersonalModelAuth`. `src/api/runtime-config.ts#resolveIndividualAuthRouting` calls the pure router directly. For an OAuth route it returns the derived access token under `anthropic` or under `src/core/individual-auth-routing.ts#CODEX_SUBSCRIPTION_PROVIDER`, with `subscription` set to the routed provider.
 
 ## Can and can't
 

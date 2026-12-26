@@ -111,6 +111,7 @@ Model, history, replies:
 - Lookalikes:
   - `compactContextIfNeeded` summarizes with a model call before the turn and falls back to `compactRecent` when the summary fails or there is nothing to summarize; `compactRecent` makes no model call and keeps recent items plus the last saved summary; `scheduleBackgroundCompaction` summarizes after the turn (`src/core/orchestrator/compaction.ts#createCompaction`).
   - `authorizeCommand` consumes a command or approval-key use; `authorizeToolCall` consumes a `tool:<name>` use and is asked only when tool approvals are `"all"`; `authorizeGatedCall` checks a per-call key, then a standing tool grant (`src/core/orchestrator/approvals.ts#authorizeGatedCall`, `src/core/orchestrator.ts#toolApprovalGate`).
+  - Every single-use approval, whether from a new request or a recovered earlier decision, adds one use through `src/core/orchestrator/approvals.ts#grantOnce`.
   - `src/core/orchestrator/approvals.ts#applyTurnApprovals` handles a decision that arrives as a new request; `src/core/orchestrator/approvals.ts#resolveLiveApproval` handles a click while the run is live.
   - `src/core/orchestrator/security-screen.ts#screenInboundInput` screens at turn start; `src/core/orchestrator.ts#screenSecuritySteer` screens mid-turn and swarm messages.
   - `provision` is the default computer, `provisionScratch` the disposable one, `provisionResource` a named one, `provisionJobComputer` and `provisionJobSandbox` are for background jobs (`src/core/orchestrator/sandboxes.ts#provisionJobSandbox`).
