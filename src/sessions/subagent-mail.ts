@@ -16,6 +16,7 @@ import { claimThenBind } from "../tenants/claim.ts";
 import { type Item, proseText } from "./items.ts";
 import {
   ANCESTOR_STOP,
+  delegatedAuthorization,
   doesBotWork,
   isSidebarSession,
   isSubagentThreadRef,
@@ -30,7 +31,7 @@ import {
 } from "./session-syscalls.ts";
 import { snippet } from "../util/text.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
-import { botFirstEnabled } from "./main-chat.ts";
+import { botFirstEnabled, isMainChat } from "./main-chat.ts";
 
 const MAIL_ERROR_CAP = 1_000;
 const COMPLETION_WAKE =
@@ -90,7 +91,9 @@ export interface SubagentMailDeps {
   featureFlags?: Pick<FeatureFlagStore, "enabled">;
 }
 
-type ParentMailDeps = Pick<SubagentMailDeps, "mailbox" | "runs" | "maxAttempts" | "prepareRequest" | "featureFlags">;
+type ParentMailDeps = Pick<SubagentMailDeps, "mailbox" | "runs" | "maxAttempts" | "prepareRequest" | "featureFlags"> & {
+  sessions: Pick<SessionStore, "get" | "getByThread">;
+};
 
 interface ParentSource {
   actor: Principal;
@@ -108,7 +111,7 @@ interface ParentWake {
 
 type ParentMail = Pick<
   SessionMessage,
-  "id" | "text" | "wake" | "senderRunId" | "delegatingRunId" | "resultOf" | "peerDepth"
+  "id" | "text" | "wake" | "senderRunId" | "delegatingRunId" | "resultOf" | "peerDepth" | "fromPerson"
 >;
 
 const messageWake = (id: string, peer = false): ParentWake => ({
@@ -167,6 +170,22 @@ export async function pendingWork(
     ? await armedWatches(deps.monitors, session.scopeId, new Set([session.threadRef]), Date.now())
     : [];
   return waiting.size + watches.filter((watch) => watch.id !== endedWatchId).length;
+}
+
+async function personRunInMainChat(
+  deps: ParentMailDeps,
+  sender: Session,
+  runId: string | undefined,
+  wake: OrchestratorInput,
+): Promise<Run | undefined> {
+  if (!runId || !deps.runs.get || !(await isMainChat(deps.featureFlags, wake.actor.id, sender, sender.personaId)))
+    return undefined;
+  const authority = await delegatedAuthorization(
+    { ...wake, origin: { kind: "human" }, delegatingRunId: runId },
+    { sessions: deps.sessions, runs: { get: deps.runs.get } },
+  );
+  if (authority?.chatReplyRunId !== runId || authority.readOnly) return undefined;
+  return (await deps.runs.get(runId)) ?? undefined;
 }
 
 async function parentTurn(
@@ -252,7 +271,21 @@ async function parentTurn(
   delete request.reportTo;
   if (reportTo) request.reportTo = reportTo;
   const prepared = deps.prepareRequest ? await deps.prepareRequest(request) : request;
-  return { meta, prepared, ...(originalParent && initiatingRun ? { delegatingRunId: initiatingRun.id } : {}) };
+  const personRun =
+    peer && child.personaId === parent.personaId
+      ? await personRunInMainChat(deps, child, source.runId, prepared)
+      : undefined;
+  if (personRun) {
+    prepared.origin = { kind: "human" };
+    if (personRun.request.typedOn) prepared.typedOn = personRun.request.typedOn;
+  }
+  const delegating = personRun ?? (originalParent ? initiatingRun : undefined);
+  return {
+    meta,
+    prepared,
+    fromPerson: personRun?.request.text,
+    ...(delegating ? { delegatingRunId: delegating.id } : {}),
+  };
 }
 
 async function wakeParent(
@@ -308,7 +341,7 @@ async function mailParent(
 }
 
 export async function wakeOwnParent(
-  deps: ParentMailDeps & { sessions: Pick<SessionStore, "get"> },
+  deps: ParentMailDeps,
   senderId: string,
   parent: Session,
   source: ParentSource,
@@ -339,13 +372,13 @@ export async function wakePeer(
     ...mail,
     wake: true,
     peerDepth: source.peerDepth,
+    ...(turn.fromPerson === undefined ? {} : { fromPerson: turn.fromPerson }),
     ...(source.runId ? { senderRunId: source.runId } : {}),
   };
   return mailParent(deps, sender, recipient, turn, marked, messageWake(mail.id, true));
 }
 
 type UnreadMailDeps = ParentMailDeps & {
-  sessions: Pick<SessionStore, "get" | "getByThread">;
   signals: Pick<RunSignalStore, "pending">;
   advisoryLock: AdvisoryLock;
 };
@@ -394,6 +427,7 @@ async function wakeParentForMail(
             const source = {
               actor: message.actor,
               ...(message.botActor ? { botActor: true } : {}),
+              ...(message.senderRunId ? { runId: message.senderRunId } : {}),
               ...(message.delegatingRunId ? { delegatingRunId: message.delegatingRunId } : {}),
               ...(peer ? { peerDepth: message.peerDepth ?? 1 } : {}),
             };
