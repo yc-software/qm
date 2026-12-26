@@ -104,7 +104,6 @@ export const mockHeldTurns = {
   },
 };
 
-/** The conversation each Bot page selection was asked about, in order. */
 export const mockPagePicks: string[] = [];
 
 export function createMockAgent(): Agent {

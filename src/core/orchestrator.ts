@@ -1531,7 +1531,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               AbortSignal.any([input.cancel, input.shutdown].filter((signal) => !!signal)),
             )
           : undefined;
-      // A turn importing an overheard backlog selects pages once the backlog is in its history, as notebook recall does.
       let botRecall = importsOverheard
         ? undefined
         : startBotRecall(contextWindow.then((window) => forModelContext(window.items)));
