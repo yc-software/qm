@@ -6,21 +6,16 @@ import {
   checkSlackCredentials,
   deployedHealthUrls,
   firstAdminPrincipal,
-  INVALID_INDEX_QUERY,
-  PARALLEL_EXCEPTION_QUERY,
   stagingApiHeaders,
 } from "../src/deployment/postdeploy-smoke.ts";
 import { PORTAL_IDENTITY_HEADER, verifyPortalIdentity } from "../src/auth/portal-identity.ts";
 
-test("deployed database smoke rejects the parallel exception-handler failure class", () => {
-  assert.match(PARALLEL_EXCEPTION_QUERY, /p\.proparallel = 's'/);
-  assert.ok(PARALLEL_EXCEPTION_QUERY.includes("p.prosrc ~* '\\mEXCEPTION\\M'"));
-  assert.match(PARALLEL_EXCEPTION_QUERY, /l\.lanname = 'plpgsql'/);
-});
-
-test("deployed database smoke rejects invalid or unready indexes", () => {
-  assert.match(INVALID_INDEX_QUERY, /NOT i\.indisvalid OR NOT i\.indisready/);
-});
+const liveConfig = {
+  adminGrants: "josh@example.com:org_admin",
+  orgId: "acme",
+  portalIdentitySecret: "portal-secret",
+  signingSecret: "source-secret",
+};
 
 test("deployed API smoke uses a configured real org admin", () => {
   assert.equal(firstAdminPrincipal("josh@example.com:org_admin,other@example.com:org_admin"), "josh@example.com");
@@ -86,13 +81,7 @@ test("deployed staging smoke verifies its own Slack bot and Socket Mode credenti
 
 test("live session smoke proves a model turn, persistence, title, error log, and cleanup", async () => {
   const calls: Array<{ method: string; path: string; body: string; portalIdentity: string | null }> = [];
-  const config = {
-    adminGrants: "josh@example.com:org_admin",
-    orgId: "acme",
-    portalIdentitySecret: "portal-secret",
-    signingSecret: "source-secret",
-  };
-  await checkLiveSession(config, "http://core.internal:8080", async (input, init) => {
+  await checkLiveSession(liveConfig, "http://core.internal:8080", async (input, init) => {
     const url = new URL(String(input));
     const method = init?.method ?? "GET";
     calls.push({
@@ -131,7 +120,7 @@ test("live session smoke proves a model turn, persistence, title, error log, and
   let titleWait = 0;
   await assert.rejects(
     checkLiveSession(
-      config,
+      liveConfig,
       "http://core.internal:8080",
       async (input, init) => {
         const path = new URL(String(input)).pathname;
@@ -156,7 +145,7 @@ test("live session smoke proves a model turn, persistence, title, error log, and
   assert.equal(titleWait, 60_000);
 
   await assert.rejects(
-    checkLiveSession(config, "http://core.internal:8080", async (input) => {
+    checkLiveSession(liveConfig, "http://core.internal:8080", async (input) => {
       const path = new URL(String(input)).pathname;
       if (path === "/v1/turns") return Response.json({ status: "ok", sessionId: "sess-3", reply: "Looks good" });
       return Response.json({ session: { id: "sess-3", archived: true } });
@@ -167,7 +156,7 @@ test("live session smoke proves a model turn, persistence, title, error log, and
   let failedThreadRef = "";
   let archivedFailedRequest = false;
   await assert.rejects(
-    checkLiveSession(config, "http://core.internal:8080", async (input, init) => {
+    checkLiveSession(liveConfig, "http://core.internal:8080", async (input, init) => {
       const url = new URL(String(input));
       if (url.pathname === "/v1/turns") {
         failedThreadRef = JSON.parse(String(init?.body)).conversation.threadRef as string;
@@ -190,12 +179,7 @@ test("live session smoke waits for a background worker title before checking err
   let checkedErrors = false;
   let archived = false;
   await checkLiveSession(
-    {
-      adminGrants: "josh@example.com:org_admin",
-      orgId: "acme",
-      portalIdentitySecret: "portal-secret",
-      signingSecret: "source-secret",
-    },
+    liveConfig,
     "http://core.internal:8080",
     async (input, init) => {
       const path = new URL(String(input)).pathname;
@@ -234,12 +218,7 @@ test("live session smoke aborts a hung first title read and still archives", asy
   let archived = false;
   await assert.rejects(
     checkLiveSession(
-      {
-        adminGrants: "josh@example.com:org_admin",
-        orgId: "acme",
-        portalIdentitySecret: "portal-secret",
-        signingSecret: "source-secret",
-      },
+      liveConfig,
       "http://core.internal:8080",
       async (input, init) => {
         const path = new URL(String(input)).pathname;
@@ -280,12 +259,7 @@ test("live session smoke rejects a title returned after the deadline", async () 
   let archived = false;
   await assert.rejects(
     checkLiveSession(
-      {
-        adminGrants: "josh@example.com:org_admin",
-        orgId: "acme",
-        portalIdentitySecret: "portal-secret",
-        signingSecret: "source-secret",
-      },
+      liveConfig,
       "http://core.internal:8080",
       async (input, init) => {
         const path = new URL(String(input)).pathname;

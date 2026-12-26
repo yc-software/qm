@@ -77,7 +77,7 @@ Three things the operator of a deployment touches. First, the deployment layer: 
 - `cli/test/tool-descriptor.test.ts` asserts that the re-exports in `src/deployment/deployment-layer.ts` are the same function objects as the CLI's.
 - `test/secret-schema-drift.test.ts` requires the names in `CORE_SECRET_SPECS` to equal the CLI's required core secrets, one spec per name, and the literal line `ENV NODE_ENV=production` in `deploy/core/Dockerfile`; it spawns `node` in `plugins/portal/`. `test/secret-schema-conformance.test.ts` requires a CLI spec for every name. Adding or removing a name here alone fails them.
 - `test/postdeploy-smoke.test.ts` (injected `fetch` and clock) covers `checkLiveSession` and the individual checks. `test/postdeploy-session-command.test.ts` pins the order in `runSessionSmoke` (archive before database) and its timeout values; it uses `mock.module("pg")`, which needs the `--experimental-test-module-mocks` flag that the runner passes.
-- `test/postgres-store.test.ts` runs `PARALLEL_EXCEPTION_QUERY` against the test schema.
+- `test/postgres-store.test.ts` runs `PARALLEL_EXCEPTION_QUERY` against the test schema. No test runs `INVALID_INDEX_QUERY`, which is module-private.
 - No test runs the no-argument mode end to end.
 
 ## Traps
