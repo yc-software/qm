@@ -69,7 +69,6 @@ export interface LoopStore {
   list(): Promise<Loop[]>;
   claimTenants(): Promise<ClaimedRow[]>;
   update(id: string, patch: LoopPatch): Promise<Loop | null>;
-  editPlaybook(id: string, edit: PlaybookEdit): Promise<Loop | null>;
   setState(id: string, state: LoopState): Promise<Loop | null>;
   setHealth(id: string, health: LoopHealth, reason?: string, throttle?: boolean): Promise<Loop | null>;
   recordFireOutcome(id: string, outcome: FireOutcome): Promise<Loop | null>;
@@ -84,10 +83,8 @@ function nextFailedFires(previous: number, outcome: FireOutcome): number {
   return outcome === "failed" ? previous + 1 : previous;
 }
 
-const RUNNABLE_STATES: ReadonlySet<LoopState> = new Set<LoopState>(["enabled"]);
-
 export function isRunnable(loop: Loop): boolean {
-  return RUNNABLE_STATES.has(loop.state);
+  return loop.state === "enabled";
 }
 
 export const LOOP_ICON_ERROR =
@@ -237,17 +234,9 @@ export function createLoopStore(backing: DurableMap<Loop>): LoopStore {
         return { ...loop, ...fields };
       });
     },
-    async editPlaybook(id, edit) {
-      return this.update(id, { playbookEdit: edit });
-    },
     setState: (id, state) => merge(id, stateFields(state)),
-    async setHealth(id, health, reason, throttle) {
-      return merge(id, {
-        health,
-        ...(reason !== undefined ? { healthReason: reason } : { healthReason: undefined }),
-        ...(throttle ? { throttle: true } : { throttle: undefined }),
-      });
-    },
+    setHealth: (id, health, reason, throttle) =>
+      merge(id, { health, healthReason: reason, throttle: throttle || undefined }),
     async recordFireOutcome(id, outcome) {
       return atomicUpdate(id, (loop) => ({
         ...loop,
