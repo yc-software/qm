@@ -25,6 +25,7 @@ export interface SlackMessageEvent {
   hidden?: boolean;
   user?: string;
   username?: string;
+  app_id?: string;
   bot_id?: string;
   bot_profile?: { name?: string };
   client_msg_id?: string;
@@ -60,6 +61,7 @@ export function parseMessageEvent(event: unknown): SlackMessageEvent {
     hidden: e.hidden === true,
     user: str(e.user),
     username: str(e.username),
+    app_id: str(e.app_id),
     bot_id: str(e.bot_id),
     bot_profile: botProfile ? { ...botProfile, name: str(botProfile.name) } : undefined,
     client_msg_id: str(e.client_msg_id),
@@ -182,6 +184,7 @@ export interface SlackHistoryMessage {
   edited?: { ts?: string };
   ts?: string;
   user?: string;
+  app_id?: string;
   bot_id?: string;
   username?: string;
   bot_profile?: { name?: string };

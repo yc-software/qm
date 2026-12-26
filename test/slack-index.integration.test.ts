@@ -1133,6 +1133,27 @@ test("an external principal is refused in a DM before core sees the text", async
   }
 });
 
+for (const identityEmail of ["0", "1"] as const) {
+  test(`Slack app posts naming a member do not start turns (identityEmail=${identityEmail})`, async (t) => {
+    const f = await fixture({ identityEmail });
+    t.after(f.stop);
+    const dm = { channel: "D1", channel_type: "im", user: "U1", text: "hello" };
+    await f.app.emitMessage({ ...dm, ts: "102.11", bot_id: "BAPP" });
+    await f.app.emitMessage({ ...dm, ts: "102.12", app_id: "AAPP" });
+    await f.app.emitMessage({ ...dm, ts: "102.13", subtype: "bot_message" });
+    await f.app.emitEvent("app_mention", {
+      channel: "C1",
+      user: "U1",
+      text: "<@UBOT> hi",
+      ts: "102.14",
+      bot_profile: {},
+    });
+    assert.equal(f.core.turns.length, 0);
+    await f.app.emitMessage({ ...dm, ts: "102.15" });
+    assert.deepEqual(f.core.turns[0].origin, { kind: "human", messageTs: "102.15" });
+  });
+}
+
 test("a bot-authored mention can become a turn", async () => {
   const f = await fixture();
   try {
@@ -1154,6 +1175,7 @@ test("a bot-authored mention can become a turn", async () => {
     });
     assert.equal(f.core.turns.length, 1);
     assert.equal(f.core.turns[0].actor.externalId, "B1");
+    assert.equal(f.core.turns[0].botActor, true);
     assert.equal(f.core.turns[0].typedOn, undefined, "a post an app wrote is not a person's typed message");
     assert.equal(f.client.posts[0].text, "agent reply");
   } finally {

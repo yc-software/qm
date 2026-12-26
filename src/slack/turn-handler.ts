@@ -5,7 +5,6 @@ import {
 } from "./external-access.ts";
 import type { SlackRateLimitNotice } from "./rate-limit-notice.ts";
 import type { SlackHistoryReader } from "./history.ts";
-import type { SlackIdentityMode } from "./identity.ts";
 import { errMessage, reportFailure, reportFailureAs, swallowAs } from "../util/errors.ts";
 import {
   type ActorAssertion,
@@ -95,15 +94,6 @@ export interface TurnHandler {
     threadTs: string,
     before?: string,
   ): Promise<"self" | "sibling" | undefined>;
-}
-
-export function botAuthoredActor(
-  actor: ActorAssertion,
-  inc: { botAuthored?: boolean; userId: string | undefined },
-  identityMode: SlackIdentityMode,
-): ActorAssertion {
-  const unresolved = identityMode === "email" && !!inc.userId && actor.externalId === inc.userId;
-  return inc.botAuthored && unresolved && !actor.isBot ? { ...actor, isBot: true } : actor;
 }
 
 function channelType(kind: ConversationKind, conversationKind: ConversationKind): string {
@@ -208,16 +198,12 @@ export function createTurnHandler(deps: {
         ...(inc.prefetched.timezone ? { timezone: inc.prefetched.timezone } : {}),
       };
     else classified = await classifyUserCached(client, inc.userId);
-    if (
-      deps.externalAccess &&
-      (classified.actor.isExternalGuest || classified.actor.isBot || !inc.userId || inc.synthetic)
-    )
-      return;
+    const { actor, timezone } = classified;
+    if (inc.botAuthored && !actor.isBot) return;
+    if (deps.externalAccess && (actor.isExternalGuest || actor.isBot || !inc.userId || inc.synthetic)) return;
     if (deps.personaId && inc.synthetic) return;
     if (deps.externalAccess && inc.unprompted) inc = { ...inc, unprompted: false };
-    if (deps.allowActor && !deps.allowActor(classified.actor)) return;
-    const actor = botAuthoredActor(classified.actor, inc, ids.identityMode);
-    const timezone = classified.timezone;
+    if (deps.allowActor && !deps.allowActor(actor)) return;
     const plainText = (raw: string): string =>
       resolveMentions(
         decodeSlackEntities(raw).trim(),
@@ -463,7 +449,7 @@ export function createTurnHandler(deps: {
         where: `ch=${inc.channel} ts=${inc.ts}`,
         ...(inc.unprompted ? { unprompted: true } : {}),
         ...(inc.synthetic ? { synthetic: true } : {}),
-        ...(actor.isBot || inc.botAuthored ? { fromBot: true } : {}),
+        ...(actor.isBot ? { fromBot: true } : {}),
         prepare,
         ackEmoji: {
           candidates: () => {
