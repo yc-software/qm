@@ -420,6 +420,7 @@ test("with bot_memory, a Bot's DMs keep the speaker's memory and add the Bot's p
   assert.match(shared.reply, /\(orientation\)/);
   assert.doesNotMatch(shared.reply, /dentist/);
   assert.equal(await pending(), 1);
+  const picksBefore = mockPagePicks.length;
   await built.app.turn({
     surface: "test",
     actor: { externalId: ALICE },
@@ -430,7 +431,16 @@ test("with bot_memory, a Bot's DMs keep the speaker's memory and add the Bot's p
   });
   const history = await built.sessions.getItems(shared.sessionId);
   assert.equal(history.find((i) => i.body.speakerId === ALICE)?.body.botMemoryScope, bot);
-  assert.match(mockPagePicks.at(-1) ?? "", /Lunch is at noon/, "pages are selected with the backlog in view");
+  assert.deepEqual(
+    history.filter((i) => i.body.overheard === true).map((i) => i.body.botMemoryScope),
+    [undefined],
+    "a backlog line from a non-editor is never captured",
+  );
+  assert.match(
+    mockPagePicks.slice(picksBefore).join("\n"),
+    /Lunch is at noon/,
+    "pages are selected with the backlog in view",
+  );
   assert.equal(await pending(), 2);
   ok(await personas.setAccess(ALICE, ada.id, [owner, reader]));
   const unshared = await built.app.turn({
