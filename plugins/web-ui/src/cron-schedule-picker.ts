@@ -56,6 +56,12 @@ function draftPreset(draft: ScheduleDraft): SchedulePreset | null {
     : { kind: "weekdays", hour: draft.hour, minute: draft.minute };
 }
 
+function switchKind(draft: ScheduleDraft, kind: ScheduleKind): Partial<ScheduleDraft> {
+  if (draft.kind !== "custom") return { kind };
+  const typed = draftFromSchedule(draft.expression, draft.timezone);
+  return typed.kind === "custom" ? { kind } : { kind, hour: typed.hour, minute: typed.minute, day: typed.day };
+}
+
 function timezoneOptions(): string[] {
   const intl = Intl as unknown as { supportedValuesOf?: (key: string) => string[] };
   return intl.supportedValuesOf?.("timeZone") ?? [];
@@ -71,19 +77,19 @@ export function schedulePicker(draft: ScheduleDraft, hooks: SchedulePickerHooks)
   const preset = draftPreset(draft);
   const runs = preset ? presetNextRuns(preset, draft.timezone) : [];
   const time = `${String(draft.hour).padStart(2, "0")}:${String(draft.minute).padStart(2, "0")}`;
+  const change = (patch: Partial<ScheduleDraft>) => {
+    const next = draftPreset({ ...draft, ...patch });
+    hooks.change(next ? { ...patch, expression: presetCron(next) } : patch);
+  };
   const onTime = (e: Event) => {
     const [hour, minute] = (e.currentTarget as HTMLInputElement).value.split(":").map(Number);
-    if (Number.isInteger(hour) && Number.isInteger(minute)) hooks.change({ hour: hour!, minute: minute! });
+    if (Number.isInteger(hour) && Number.isInteger(minute)) change({ hour: hour!, minute: minute! });
   };
   return html`<form
     class="cron-card cron-schedule-form"
     @submit=${(e: SubmitEvent) => {
       e.preventDefault();
-      const preset = draftPreset(draft);
-      hooks.save({
-        cron: preset ? presetCron(preset) : draft.expression.trim().split(/\s+/).join(" "),
-        timezone: draft.timezone,
-      });
+      hooks.save({ cron: draft.expression.trim().split(/\s+/).join(" "), timezone: draft.timezone });
     }}
     @keydown=${(e: KeyboardEvent) => e.key === "Escape" && hooks.cancel()}
   >
@@ -96,7 +102,7 @@ export function schedulePicker(draft: ScheduleDraft, hooks: SchedulePickerHooks)
             aria-checked=${draft.kind === k.value ? "true" : "false"}
             class=${draft.kind === k.value ? "active" : ""}
             data-autofocus=${draft.kind === k.value ? "schedule" : nothing}
-            @click=${() => hooks.change({ kind: k.value })}
+            @click=${() => change(switchKind(draft, k.value))}
           >
             ${k.label}
           </button>`,
@@ -113,7 +119,7 @@ export function schedulePicker(draft: ScheduleDraft, hooks: SchedulePickerHooks)
                 .value=${live(String(draft.minute))}
                 @change=${(e: Event) => {
                   const minute = Number((e.currentTarget as HTMLInputElement).value);
-                  if (Number.isInteger(minute) && minute >= 0 && minute <= 59) hooks.change({ minute });
+                  if (Number.isInteger(minute) && minute >= 0 && minute <= 59) change({ minute });
                 }}
             /></label>`
           : nothing
@@ -122,7 +128,7 @@ export function schedulePicker(draft: ScheduleDraft, hooks: SchedulePickerHooks)
         draft.kind === "weekly"
           ? html`<label
               >Day<select
-                @change=${(e: Event) => hooks.change({ day: Number((e.currentTarget as HTMLSelectElement).value) })}
+                @change=${(e: Event) => change({ day: Number((e.currentTarget as HTMLSelectElement).value) })}
               >
                 ${WEEKDAYS.map((name, i) => html`<option value=${i} ?selected=${draft.day === i}>${name}</option>`)}
               </select></label
