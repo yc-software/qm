@@ -122,6 +122,7 @@ interface SlackInteraction {
   messageTs?: string;
   messageThreadTs?: string;
   messageBlocks: Array<Record<string, unknown>>;
+  ephemeral: boolean;
   triggerId?: string;
   view?: { id?: string; privateMetadata?: string };
 }
@@ -138,6 +139,7 @@ export function parseInteractionBody(body: unknown): SlackInteraction {
     messageBlocks: (Array.isArray(message?.blocks) ? message.blocks : [])
       .map(rec)
       .filter((block) => block !== undefined),
+    ephemeral: rec(b.container)?.is_ephemeral === true,
     triggerId: str(b.trigger_id),
     ...(view ? { view: { id: str(view.id), privateMetadata: str(view.private_metadata) } } : {}),
   };
