@@ -1,4 +1,4 @@
-import { createPgPool, migrateDatabase, type PgPool } from "../persistence/pg-pool.ts";
+import { createPgPool, migrateDatabase, pgvectorAvailable, type PgPool } from "../persistence/pg-pool.ts";
 import { PGVECTOR_MAX_DIMENSIONS, unitVector } from "../model/embeddings.ts";
 import { claimRows, type ClaimedRow } from "../tenants/claim.ts";
 import type { RoomNoteRow, RoomNotesInput } from "./memory-service.ts";
@@ -65,6 +65,7 @@ function vectorWidth(dimensions: number | undefined): number | null {
 export function createPostgresVectorStore(connectionString: string): MemoryVectorStore {
   const pg = createPgPool(connectionString);
   let migrated: Promise<void> | undefined;
+  let vectorAvailable: Promise<boolean> | undefined;
   const db = async (): Promise<PgPool> => {
     await (migrated ??= migrateDatabase(connectionString, { vector: true }).catch((error: unknown) => {
       migrated = undefined;
@@ -205,7 +206,13 @@ export function createPostgresVectorStore(connectionString: string): MemoryVecto
       );
       return rowCount;
     },
-    claimTenants: async () => claimRows(await db(), "claim_memory_tenants"),
+    async claimTenants() {
+      vectorAvailable ??= pgvectorAvailable(connectionString).catch((error: unknown) => {
+        vectorAvailable = undefined;
+        throw error;
+      });
+      return (await vectorAvailable) ? claimRows(await db(), "claim_memory_tenants") : [];
+    },
     close: () => pg.close(),
   };
 }
