@@ -22,6 +22,7 @@ import { singleProcessDeps } from "./support/single-process.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { personalScope } from "../src/types.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
@@ -279,7 +280,7 @@ test("reapExpired fences the dead attempt before it requeues, so a zombie can ne
   await sleep(30);
 
   const swept = await runs.reapExpired();
-  const replacement = await runs.claimById(r.id, "live-worker", 60_000);
+  const replacement = await claimRun(runs, r.id, "live-worker", 60_000);
   assert.ok(replacement?.leaseToken);
 
   assert.equal(swept.requeued, 1);

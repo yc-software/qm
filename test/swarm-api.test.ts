@@ -10,6 +10,7 @@ import { swarmFixture } from "./support/swarm-fixture.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { testCore } from "./support/build-app.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 test("swarm HTTP rejects body identity selectors and completed capabilities while allowing arbitrary context keys", async () => {
   const fixture = await swarmFixture();
@@ -193,7 +194,7 @@ test("swarm HTTP rejects credentials from a replaced run attempt", async () => {
   try {
     assert.equal((await post(token, "initial")).status, 202);
     await fixture.runs.releaseLease(first.id, first.leaseToken!);
-    const next = (await fixture.runs.claimById(first.id, "replacement", 60_000))!;
+    const next = (await claimRun(fixture.runs, first.id, "replacement", 60_000))!;
     assert.ok(next);
     assert.equal((await post(token, "stale")).status, 400);
     const current = await mintCapabilityToken(

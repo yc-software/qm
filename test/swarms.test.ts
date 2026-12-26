@@ -11,6 +11,7 @@ import { testPgPool } from "./support/test-database.ts";
 import type { AdvisoryLock } from "../src/persistence/advisory-lock.ts";
 import { personalScope } from "../src/types.ts";
 import { withoutClient } from "./support/turn-extra.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 const sharedPool = testPgPool();
 
@@ -64,7 +65,7 @@ test("delayed ready acknowledgment cannot roll back a delivered worker across ph
     const delivered = (await fixture.store.get(fixture.root.id))!;
     const notification = delivered.messages[0]!.notifications[worker!.id]!;
     assert.equal(notification.state, "queued");
-    const run = await fixture.runs.claimById(notification.runId!, "delayed-ready-worker", 60_000);
+    const run = await claimRun(fixture.runs, notification.runId!, "delayed-ready-worker", 60_000);
     assert.ok(run);
     assert.ok(await second.binding(testTenant, { ...run.request, runId: run.id }));
     context.mock.timers.tick(SWARM_LIMITS.reconcileMs + 1);
@@ -836,14 +837,14 @@ test("active recipients receive durable queued automated work rather than human 
   await service.spawn(caller, { requestId: "one", text: "Work" });
   await service.sweep();
   const initial = (await runs.list()).find((run) => run.request.swarm)!;
-  const claimed = await runs.claimById(initial.id, "worker", 60_000);
+  const claimed = await claimRun(runs, initial.id, "worker", 60_000);
   assert.equal(claimed!.status, "running");
   await service.send(caller, { requestId: "queue", text: "More work", audience: "all", wake: true });
   await service.sweep();
   const pending = (await runs.inFlightForThread(initial.sessionId)).find((run) => run.id !== initial.id)!;
   assert.equal(pending.status, "pending");
   assert.equal(pending.request.origin.kind, "automation");
-  assert.equal(await runs.claimById(pending.id, "second", 60_000), null);
+  assert.equal(await claimRun(runs, pending.id, "second", 60_000), null);
 });
 
 test("swarm provenance is bound to the durable run, content, actor, and recipient", async () => {
@@ -983,7 +984,7 @@ for (const action of ["spawn", "send", "context"] as const) {
     const update = fixture.store.update.bind(fixture.store);
     fixture.store.update = async (id, mutate, fence) => {
       await fixture.runs.releaseLease(run.id, run.leaseToken!);
-      await fixture.runs.claimById(run.id, "replacement", 60_000);
+      await claimRun(fixture.runs, run.id, "replacement", 60_000);
       return update(id, mutate, fence);
     };
     const operations = {

@@ -14,6 +14,7 @@ import { testDatabaseUrl } from "./support/test-database.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { scopeId } from "../src/types.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 const SECRET = "web-run-ownership-secret".repeat(2);
 
@@ -154,7 +155,7 @@ test("session deletion refuses in-flight runs and atomically purges terminal run
   });
   assert.equal(await built.sessions.deleteSession(session.id), false);
   assert.ok(await built.sessions.get(session.id));
-  const claimed = (await built.runs.claimById(run.id, "test-worker", 60_000))!;
+  const claimed = (await claimRun(built.runs, run.id, "test-worker", 60_000))!;
   assert.equal(await built.sessions.deleteSession(session.id), false);
   const consumedSig = (await built.signals.send(run.id, { kind: "steer", text: "consumed steer" }))!;
   await built.signals.acknowledge(run.id, consumedSig);
@@ -176,7 +177,7 @@ test("session deletion refuses in-flight runs and atomically purges terminal run
     request: { ...run.request, conversation: { kind: "dm", threadRef: emptyRef, audience: [] } },
   });
   assert.equal(await built.sessions.deleteSessionIfEmpty(empty.id), false);
-  const emptyClaim = (await built.runs.claimById(emptyRun.id, "test-worker", 60_000))!;
+  const emptyClaim = (await claimRun(built.runs, emptyRun.id, "test-worker", 60_000))!;
   await built.runs.complete(emptyRun.id, emptyClaim.leaseToken!, { status: "silent", sessionId: empty.id });
   assert.equal(await built.sessions.deleteSessionIfEmpty(empty.id), true);
   assert.equal(await built.runs.get(emptyRun.id), null);
@@ -205,14 +206,14 @@ test("session deletion refuses in-flight runs and atomically purges terminal run
     sessionId: orphanRef,
     request: { ...run.request, conversation: { kind: "dm", threadRef: orphanRef, audience: [] } },
   });
-  const orphanClaim = (await built.runs.claimById(orphan.id, "test-worker", 60_000))!;
+  const orphanClaim = (await claimRun(built.runs, orphan.id, "test-worker", 60_000))!;
   await built.runs.complete(orphan.id, orphanClaim.leaseToken!, { status: "ok", sessionId: "gone-id", reply: "old" });
   const retiredRef = `web:alice:${crypto.randomUUID()}`;
   const { run: retired } = await built.runs.enqueue({
     sessionId: retiredRef,
     request: { ...run.request, conversation: { kind: "dm", threadRef: retiredRef, audience: [] } },
   });
-  const retiredClaim = (await built.runs.claimById(retired.id, "test-worker", 60_000))!;
+  const retiredClaim = (await claimRun(built.runs, retired.id, "test-worker", 60_000))!;
   await built.runs.fail(retired.id, retiredClaim.leaseToken!, "err", { retry: false });
   const { run: pendingPreSession } = await built.runs.enqueue({
     sessionId: `web:alice:${crypto.randomUUID()}`,
@@ -233,7 +234,7 @@ test("session deletion refuses in-flight runs and atomically purges terminal run
       sessionId: liveBadRef,
       request: { ...run.request, conversation: { kind: "dm", threadRef: liveBadRef, audience: [] } },
     });
-    const liveBadClaim = (await built.runs.claimById(liveBad.id, "test-worker", 60_000))!;
+    const liveBadClaim = (await claimRun(built.runs, liveBad.id, "test-worker", 60_000))!;
     await built.runs.complete(liveBad.id, liveBadClaim.leaseToken!, {
       status: "ok",
       sessionId: liveBadSess.id,

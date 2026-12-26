@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 const request: OrchestratorInput = {
   actor: { id: "retry-test", type: "internal" },
@@ -26,7 +27,7 @@ for (const backend of ["memory", "postgres"] as const) {
       const sessionId = randomUUID();
       try {
         const first = (await runs.enqueue({ sessionId, request })).run;
-        const lease = await runs.claimById(first.id, "worker-1", 60_000);
+        const lease = await claimRun(runs, first.id, "worker-1", 60_000);
         assert.ok(lease?.leaseToken);
         const now = Date.now();
         t.mock.timers.enable({ apis: ["Date"], now });
@@ -37,17 +38,16 @@ for (const backend of ["memory", "postgres"] as const) {
         }
         const later = (await runs.enqueue({ sessionId, request })).run;
         const other = (await runs.enqueue({ sessionId: randomUUID(), request })).run;
-        assert.equal(await runs.claimById(first.id, "worker-2", 60_000), null);
-        assert.equal(await runs.claimById(later.id, "worker-2", 60_000), null);
-        const unrelated = (await runs.claim("worker-2", 60_000))[0] ?? null;
+        const [unrelated, ...held] = await runs.claim("worker-2", 60_000, 3);
         assert.equal(unrelated?.id, other.id);
+        assert.deepEqual(held, []);
         await runs.complete(other.id, unrelated!.leaseToken!, { status: "ok", sessionId: other.sessionId });
         t.mock.timers.tick(29_999);
         assert.equal((await runs.claim("worker-3", 60_000))[0] ?? null, null);
         t.mock.timers.tick(1);
-        assert.equal(await runs.claimById(later.id, "worker-3", 60_000), null);
-        const retried = (await runs.claim("worker-3", 60_000))[0] ?? null;
+        const [retried, ...behind] = await runs.claim("worker-3", 60_000, 3);
         assert.equal(retried?.id, first.id);
+        assert.deepEqual(behind, []);
         assert.equal(retried?.attempts, 2);
         assert.equal(retried?.errorAttempts, 1);
         await runs.complete(first.id, retried!.leaseToken!, { status: "ok", sessionId });
@@ -71,12 +71,10 @@ for (const backend of ["memory", "postgres"] as const) {
       try {
         const child = (await runs.enqueue({ sessionId: `agent:main:subagent:${randomUUID()}`, request })).run;
         await runs.deferReturn(child.id, 60_000);
-        const lease = await runs.claimById(child.id, "worker", 60_000);
+        const lease = await claimRun(runs, child.id, "worker", 60_000);
         assert.ok(lease?.leaseToken);
         await runs.complete(child.id, lease.leaseToken, { status: "ok", reply: "saved result" });
         const completed = await runs.get(child.id);
-        const wake = (await runs.enqueue({ sessionId: randomUUID(), request, dedupKey: `subagent-return:${child.id}` }))
-          .run;
         t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
         await runs.deferReturn(child.id, 60_000);
         if (backend === "postgres") {
@@ -86,7 +84,9 @@ for (const backend of ["memory", "postgres"] as const) {
         assert.deepEqual(await runs.pendingReturns(), []);
         assert.deepEqual(await runs.get(child.id), completed);
         const fresh = (await runs.enqueue({ sessionId: `agent:main:subagent:${randomUUID()}`, request })).run;
-        const freshLease = await runs.claimById(fresh.id, "worker", 60_000);
+        const freshLease = await claimRun(runs, fresh.id, "worker", 60_000);
+        const wake = (await runs.enqueue({ sessionId: randomUUID(), request, dedupKey: `subagent-return:${child.id}` }))
+          .run;
         await runs.fail(fresh.id, freshLease!.leaseToken!, "failed task", { retry: false });
         assert.deepEqual(
           (await runs.pendingReturns()).map((run) => run.id),
@@ -138,6 +138,28 @@ test(
       } finally {
         client.release();
       }
+    } finally {
+      await runtime.close();
+      await pool.end();
+    }
+  },
+);
+
+test(
+  "postgres: the claim rule is planned as part of the query that asks it",
+  { skip: !process.env.DATABASE_URL },
+  async () => {
+    const pg = (await import("pg")).default;
+    const url = testDatabaseUrl();
+    const runtime = createPostgresRunStore(url);
+    const pool = new pg.Pool({ connectionString: url });
+    try {
+      await runtime.runs.list({ limit: 1 });
+      const plan = await pool.query(
+        `EXPLAIN (FORMAT JSON) SELECT candidate.id FROM runs candidate, run_claimable(candidate.tenant_id, candidate.session_id,
+         candidate.status, candidate.retry_after, candidate.claim_priority, candidate.last_stop, candidate.created_at, candidate.seq, 0, false)`,
+      );
+      assert.equal(plan.rows[0]["QUERY PLAN"][0].Plan.Alias, "candidate");
     } finally {
       await runtime.close();
       await pool.end();

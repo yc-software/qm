@@ -28,6 +28,7 @@ import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { actor, scope, conversation, rig, freshSession, testSessionSyscalls } from "./support/session-syscalls.ts";
 import type { InputExtra } from "./support/turn-extra.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 const unexpectedSteer: SessionSyscallDeps["steerRun"] = async () => {
   throw new Error("unexpected steer");
@@ -56,7 +57,7 @@ test("siblings and children send durable deduplicated messages without new turns
     sessionId: r.room.threadRef,
     request: { actor, conversation, origin: { kind: "direct" }, text: "parent task" },
   });
-  const claimed = await r.runs.claimById(run.id, "parent-worker", 30_000);
+  const claimed = await claimRun(r.runs, run.id, "parent-worker", 30_000);
   await r.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "ready" });
   assert.equal((await sender.write({ target: "parent", text: "progress" })).ok, true);
   assert.equal((await parent.receive!()).length, 1);
@@ -199,10 +200,10 @@ for (const surface of ["slack", "secret-drop"])
     assert.ok(opened.ok);
     const child = await freshSession(r.sessions, opened.sessionId);
     const queued = (await r.runs.inFlightForThread(child.threadRef))[0]!;
-    const claimed = await r.runs.claimById(queued.id, "w1", 60000);
+    const claimed = await claimRun(r.runs, queued.id, "w1", 60000);
     await r.runs.complete(queued.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
     for (const pending of await r.runs.inFlightForThread(r.room.threadRef)) {
-      const parentTurn = await r.runs.claimById(pending.id, "parent", 60_000);
+      const parentTurn = await claimRun(r.runs, pending.id, "parent", 60_000);
       assert.ok(parentTurn);
       await r.runs.complete(pending.id, parentTurn.leaseToken!, { status: "silent" });
     }
@@ -254,7 +255,7 @@ async function webChildRig(audience: Principal[] = [actor]) {
   assert.ok(opened.ok);
   const child = await freshSession(r.sessions, opened.sessionId);
   const queued = (await r.runs.inFlightForThread(child.threadRef))[0]!;
-  const claimed = await r.runs.claimById(queued.id, "w1", 60000);
+  const claimed = await claimRun(r.runs, queued.id, "w1", 60000);
   await r.runs.complete(queued.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   const deliver = async () => deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(queued.id))!);
   return { ...r, room, api, deliver, wakeKey: `subagent-return:${queued.id}` };
@@ -301,7 +302,7 @@ test("a parent whose room has a guest still collects its own children's results 
   const second = await r.api.open({ task: "second" });
   assert.ok(second.ok);
   const run = (await r.runs.inFlightForThread((await freshSession(r.sessions, second.sessionId)).threadRef))[0]!;
-  const lease = (await r.runs.claimById(run.id, "w2", 60000))!.leaseToken!;
+  const lease = (await claimRun(r.runs, run.id, "w2", 60000))!.leaseToken!;
   await r.runs.complete(run.id, lease, { status: "ok", reply: "two" });
   await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(run.id))!);
   const read = r.sessions.getForParticipants;
@@ -327,7 +328,7 @@ test("a busy parent collects completion mail at its next tool boundary without a
   assert.equal(await r.runs.getByDedupKey(r.wakeKey), null);
   const mail = await r.api.receive!(0);
   await r.api.acknowledge!(mail.map((message) => message.id));
-  const claimed = await r.runs.claimById(busy.run.id, "w1", 60000);
+  const claimed = await claimRun(r.runs, busy.run.id, "w1", 60000);
   await r.runs.complete(busy.run.id, claimed!.leaseToken!, { status: "ok", reply: "hello" });
   assert.equal(await r.deliver(), true);
   assert.equal(await r.runs.getByDedupKey(r.wakeKey), null);
@@ -380,10 +381,10 @@ test("completion wakes run Slack parents as coordinators unless the author is ex
     },
   ]) {
     const r = await delegatedHumanRig({ surfaceOrigin });
-    const claimed = await r.runs.claimById(r.run.id, "w1", 60000);
+    const claimed = await claimRun(r.runs, r.run.id, "w1", 60000);
     await r.runs.complete(r.run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
     for (const pending of await r.runs.inFlightForThread(r.room.threadRef)) {
-      const parentTurn = await r.runs.claimById(pending.id, "parent", 60_000);
+      const parentTurn = await claimRun(r.runs, pending.id, "parent", 60_000);
       await r.runs.complete(pending.id, parentTurn!.leaseToken!, { status: "silent" });
     }
     await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(r.run.id))!);
@@ -402,7 +403,7 @@ test("delegated human origin keeps its identity boundaries", async () => {
     readOnly: false,
     chatReplyRunId: r.parent.id,
   });
-  const parentClaim = await r.runs.claimById(r.parent.id, "parent", 60_000);
+  const parentClaim = await claimRun(r.runs, r.parent.id, "parent", 60_000);
   await r.runs.complete(r.parent.id, parentClaim!.leaseToken!, { status: "ok", reply: "done" });
   assert.equal((await delegatedAuthorization(r.run.request, r))?.origin.kind, "human");
   for (const patch of [
@@ -427,7 +428,7 @@ test("delegated human origin keeps its identity boundaries", async () => {
 
 test("a follow-up carries its own sender's authority, not an earlier delegation's", async () => {
   const r = await delegatedHumanRig();
-  const claimed = await r.runs.claimById(r.run.id, "w1", 60000);
+  const claimed = await claimRun(r.runs, r.run.id, "w1", 60000);
   await r.runs.complete(r.run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   const parent = await r.runs.enqueue({
     sessionId: r.room.threadRef,
@@ -518,10 +519,10 @@ test("a later participant cannot change a completion's actor or destination", as
       text: "unrelated",
     },
   });
-  const claimed = await r.runs.claimById(queued.id, "w1", 60000);
+  const claimed = await claimRun(r.runs, queued.id, "w1", 60000);
   await r.runs.complete(queued.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   for (const pending of await r.runs.inFlightForThread(room.threadRef)) {
-    const parentTurn = await r.runs.claimById(pending.id, "parent", 60_000);
+    const parentTurn = await claimRun(r.runs, pending.id, "parent", 60_000);
     assert.ok(parentTurn);
     await r.runs.complete(pending.id, parentTurn.leaseToken!, { status: "silent" });
   }
@@ -536,10 +537,10 @@ test("a later participant cannot change a completion's actor or destination", as
 for (const surface of ["slack", "web"] as const) {
   test(`${surface} completion wakes preserve live authorization for subsequent delegated steps`, async () => {
     const r = await delegatedHumanRig({ surface });
-    const claimed = await r.runs.claimById(r.run.id, "w1", 60000);
+    const claimed = await claimRun(r.runs, r.run.id, "w1", 60000);
     await r.runs.complete(r.run.id, claimed!.leaseToken!, { status: "ok", reply: "step one" });
     for (const pending of await r.runs.inFlightForThread(r.room.threadRef)) {
-      const parentTurn = await r.runs.claimById(pending.id, "parent", 60_000);
+      const parentTurn = await claimRun(r.runs, pending.id, "parent", 60_000);
       assert.ok(parentTurn);
       await r.runs.complete(pending.id, parentTurn.leaseToken!, { status: "silent" });
     }
@@ -569,14 +570,14 @@ test("completed children leave only the working parent in flight and consumed re
     sessionId: r.room.threadRef,
     request: { actor, conversation, surface: "slack", origin: { kind: "human" }, text: "work" },
   });
-  await r.runs.claimById(parent.run.id, "parent", 60_000);
+  await claimRun(r.runs, parent.run.id, "parent", 60_000);
   const deps = { ...r, maxAttempts: 3 };
   for (let i = 0; i < 12; i++) {
     const opened = await r.syscallsFor(r.room).open({ task: `work ${i}` });
     assert.ok(opened.ok);
     const child = await freshSession(r.sessions, opened.sessionId);
     const [run] = await r.runs.inFlightForThread(child.threadRef);
-    const claimed = await r.runs.claimById(run!.id, "child", 60_000);
+    const claimed = await claimRun(r.runs, run!.id, "child", 60_000);
     await r.runs.complete(run!.id, claimed!.leaseToken!, { status: "ok", reply: `result ${i}` });
     const finished = (await r.runs.get(run!.id))!;
     assert.equal(await deliverSubagentMail(deps, finished), false);
@@ -607,14 +608,14 @@ test("unread completions survive parent shutdown and share one pending wakeup", 
     sessionId: r.room.threadRef,
     request: { actor, conversation, surface: "slack", origin: { kind: "human" }, text: "work" },
   });
-  const active = await r.runs.claimById(parent.run.id, "parent", 60_000);
+  const active = await claimRun(r.runs, parent.run.id, "parent", 60_000);
   assert.deepEqual(await r.syscallsFor(r.room).receive!(), []);
   for (let i = 0; i < 3; i++) {
     const opened = await r.syscallsFor(r.room).open({ task: `late result ${i}` });
     assert.ok(opened.ok);
     const child = await freshSession(r.sessions, opened.sessionId);
     const [run] = await r.runs.inFlightForThread(child.threadRef);
-    const claimed = await r.runs.claimById(run!.id, "child", 60_000);
+    const claimed = await claimRun(r.runs, run!.id, "child", 60_000);
     await r.runs.complete(run!.id, claimed!.leaseToken!, { status: "ok", reply: `late ${i}` });
     assert.equal(await deliverSubagentMail(deps, (await r.runs.get(run!.id))!), false);
   }
@@ -622,7 +623,7 @@ test("unread completions survive parent shutdown and share one pending wakeup", 
   for (const run of await r.runs.pendingReturns()) assert.equal(await deliverSubagentMail(deps, run), false);
   const wakes = await r.runs.inFlightForThread(r.room.threadRef);
   assert.equal(wakes.length, 1);
-  const wake = await r.runs.claimById(wakes[0]!.id, "parent-restarted", 60_000);
+  const wake = await claimRun(r.runs, wakes[0]!.id, "parent-restarted", 60_000);
   const mail = await r.syscallsFor(r.room).receive!();
   assert.equal(mail.length, 3);
   await r.syscallsFor(r.room).acknowledge!(mail.map((message) => message.id));
@@ -643,7 +644,7 @@ test("legacy returned children with consumed mail release queued wakeups without
   assert.ok(opened.ok);
   const child = await freshSession(r.sessions, opened.sessionId);
   const [run] = await r.runs.inFlightForThread(child.threadRef);
-  const claimed = await r.runs.claimById(run!.id, "child", 60_000);
+  const claimed = await claimRun(r.runs, run!.id, "child", 60_000);
   await r.runs.complete(run!.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   const finished = (await r.runs.get(run!.id))!;
   assert.equal(await deliverSubagentMail(deps, finished), false);
@@ -673,12 +674,12 @@ test("a completion wake that consumed mail and then retries retains its turn and
   assert.ok(opened.ok);
   const child = await freshSession(r.sessions, opened.sessionId);
   const [run] = await r.runs.inFlightForThread(child.threadRef);
-  const claimed = await r.runs.claimById(run!.id, "child", 60_000);
+  const claimed = await claimRun(r.runs, run!.id, "child", 60_000);
   await r.runs.complete(run!.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   const finished = (await r.runs.get(run!.id))!;
   await deliverSubagentMail(deps, finished);
   const wake = (await r.runs.inFlightForThread(r.room.threadRef))[0]!;
-  const running = await r.runs.claimById(wake.id, "parent", 60_000);
+  const running = await claimRun(r.runs, wake.id, "parent", 60_000);
   await r.mailbox.acknowledge(r.room.id, [`subagent-mail-${finished.id}`]);
   await r.runs.fail(wake.id, running!.leaseToken!, "transient failure", { retryAfterMs: 1000 });
   assert.equal(await deliverSubagentMail(deps, finished), true);
@@ -721,9 +722,9 @@ for (const addressed of [true, false]) {
       conversationHeader: "old header",
     };
     const r = await delegatedHumanRig({ ...inherited, ...transient });
-    const parent = await r.runs.claimById(r.parent.id, "parent", 60000);
+    const parent = await claimRun(r.runs, r.parent.id, "parent", 60000);
     await r.runs.complete(r.parent.id, parent!.leaseToken!, { status: "silent" });
-    const child = await r.runs.claimById(r.run.id, "child", 60000);
+    const child = await claimRun(r.runs, r.run.id, "child", 60000);
     await r.runs.complete(r.run.id, child!.leaseToken!, { status: "ok", reply: "verified result" });
     const result = (await r.runs.get(r.run.id))!;
     await deliverSubagentMail({ ...r, maxAttempts: 3 }, result);
@@ -789,7 +790,7 @@ for (const status of ["ok", "pending_approval"] as const) {
     assert.ok(out.ok);
     const child = await freshSession(r.sessions, out.sessionId);
     const run = (await r.runs.inFlightForThread(child.threadRef))[0]!;
-    const claimed = await r.runs.claimById(run.id, "worker", 60_000);
+    const claimed = await claimRun(r.runs, run.id, "worker", 60_000);
     const attachment = { name: "report.pdf", blobId: "report", mimetype: "application/pdf", sizeBytes: 42 };
     await r.runs.complete(run.id, claimed!.leaseToken!, {
       status,
@@ -817,7 +818,7 @@ test("file-only child completion is a result", async () => {
   assert.ok(out.ok);
   const child = await freshSession(r.sessions, out.sessionId);
   const run = (await r.runs.inFlightForThread(child.threadRef))[0]!;
-  const claimed = await r.runs.claimById(run.id, "worker", 60_000);
+  const claimed = await claimRun(r.runs, run.id, "worker", 60_000);
   await r.runs.complete(run.id, claimed!.leaseToken!, {
     status: "ok",
     attachments: [{ name: "chart.png", blobId: "chart", mimetype: "image/png", sizeBytes: 1 }],
@@ -832,7 +833,7 @@ test("stopping an idle coordinator cancels running and queued descendants and bl
   assert.ok(out.ok);
   const child = await freshSession(r.sessions, out.sessionId);
   const run = (await r.runs.inFlightForThread(child.threadRef))[0]!;
-  const claimed = await r.runs.claimById(run.id, "worker", 60_000);
+  const claimed = await claimRun(r.runs, run.id, "worker", 60_000);
   const factory = testSessionSyscalls({ ...r, maxAttempts: 3 });
   const childApi = factory.forTurn({ session: child, scopeId: scope, request: { ...run.request, runId: run.id } });
   const grandchild = await childApi.open({ task: "more work" });
@@ -862,7 +863,7 @@ test("stop still signals a queued child claimed during withdrawal", async () => 
   const runs = {
     ...r.runs,
     withdraw: async (id: string) => {
-      await r.runs.claimById(id, "racer", 60_000);
+      await claimRun(r.runs, id, "racer", 60_000);
       return false;
     },
   };
@@ -898,9 +899,9 @@ for (const surface of ["slack", "web"] as const) {
       const child = await open(parent);
       const queued = (await r.runs.inFlightForThread(child.threadRef))[0]!;
       assert.equal(queued.request.deliveryTarget, "D1");
-      const first = await r.runs.claimById(queued.id, "worker", 60_000);
+      const first = await claimRun(r.runs, queued.id, "worker", 60_000);
       await r.runs.fail(queued.id, first!.leaseToken!, "transient", { retry: true });
-      const claimed = await r.runs.claimById(queued.id, "worker", 60_000);
+      const claimed = await claimRun(r.runs, queued.id, "worker", 60_000);
       const attachment = { name: "report.txt", blobId: "report", mimetype: "text/plain", sizeBytes: 42 };
       await r.runs.complete(queued.id, claimed!.leaseToken!, {
         status: "ok",
@@ -933,7 +934,7 @@ for (const surface of ["slack", "web"] as const) {
       assert.deepEqual(files[0]!.attachments, [attachment]);
       assert.equal(files[0]!.destination.target, "D1");
       const parentRun = (await r.runs.enqueue({ sessionId: r.room.threadRef, request })).run;
-      const parentClaim = await r.runs.claimById(parentRun.id, "parent", 60_000);
+      const parentClaim = await claimRun(r.runs, parentRun.id, "parent", 60_000);
       await r.runs.complete(parentRun.id, parentClaim!.leaseToken!, { status: "ok", reply: "PUBLIC_PARENT_ANSWER" });
       await new Promise<void>((resolve) => setImmediate(resolve));
       const publicResults = await deliveries.pending(surface);

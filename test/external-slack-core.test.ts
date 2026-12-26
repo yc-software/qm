@@ -16,6 +16,7 @@ import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 const policy = { companyDomains: ["example.com"], companyTeamIds: ["TCOMPANY"], serviceCredentials: ["safe"] };
 const externalSlackPolicies = { batch: policy };
@@ -175,7 +176,7 @@ test("external broker requires the current run lease and both external-safe and 
       origin: { kind: "human" },
     },
   });
-  const run = (await runs.claimById(queued.id, "test-worker", 60_000))!;
+  const run = (await claimRun(runs, queued.id, "test-worker", 60_000))!;
   const claims: CapabilityClaims = {
     actorId: "U1",
     scopeId: `channel:${namespace}:C1`,
@@ -325,7 +326,7 @@ test("external sandbox API token cannot reach private APIs, while its safe broke
       origin: { kind: "human" },
     },
   });
-  const run = (await b.runs.claimById(queued.id, "test-worker", 60_000))!;
+  const run = (await claimRun(b.runs, queued.id, "test-worker", 60_000))!;
   let forwarded = 0;
   const server = createServer(b.app, {
     ...b,

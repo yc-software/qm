@@ -5,6 +5,7 @@ import { scopeId } from "../src/types.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 test("getRun resolves the threadRef to the real UUID and builds the admin link from chatWebUrl", async () => {
   const sessions = createPostgresSessionStore(testDatabaseUrl());
@@ -13,7 +14,7 @@ test("getRun resolves the threadRef to the real UUID and builds the admin link f
   const session = await sessions.getOrCreateByThread(threadRef, "channel", scopeId("org", "default-org"));
 
   const { run } = await runs.enqueue({ sessionId: threadRef, request: { origin: { kind: "direct" } } as never });
-  const claimed = await runs.claimById(run.id, "w1", 60_000);
+  const claimed = await claimRun(runs, run.id, "w1", 60_000);
   assert.ok(claimed, "claimed for processing");
   await runs.fail(run.id, claimed!.leaseToken!, "An unknown error occurred", { retry: false });
 
@@ -35,7 +36,7 @@ test("getRun omits the admin link when no chat web URL is configured", async () 
   const threadRef = "ch:C2:2.2";
   await sessions.getOrCreateByThread(threadRef, "channel", scopeId("org", "default-org"));
   const { run } = await runs.enqueue({ sessionId: threadRef, request: { origin: { kind: "direct" } } as never });
-  const claimed = await runs.claimById(run.id, "w1", 60_000);
+  const claimed = await claimRun(runs, run.id, "w1", 60_000);
   await runs.fail(run.id, claimed!.leaseToken!, "An unknown error occurred", { retry: false });
 
   const app = createApp({ sessions, runs } as unknown as AppDeps);
@@ -49,7 +50,7 @@ test("getRun leaves an already-UUID refused sessionId untouched (no false rewrit
   const { runs } = createPostgresRunStore(testDatabaseUrl());
   const session = await sessions.getOrCreateByThread("dm:U1", "dm", scopeId("personal", "U1"));
   const { run } = await runs.enqueue({ sessionId: "ch:C1:1.1", request: { origin: { kind: "direct" } } as never });
-  const claimed = await runs.claimById(run.id, "w1", 60_000);
+  const claimed = await claimRun(runs, run.id, "w1", 60_000);
   await runs.complete(run.id, claimed!.leaseToken!, {
     status: "refused",
     sessionId: session.id,
@@ -65,7 +66,7 @@ test("getRun drops an unresolvable threadRef sessionId (turn failed before its s
   const sessions = createPostgresSessionStore(testDatabaseUrl());
   const { runs } = createPostgresRunStore(testDatabaseUrl());
   const { run } = await runs.enqueue({ sessionId: "ch:C9:9.9", request: { origin: { kind: "direct" } } as never });
-  const claimed = await runs.claimById(run.id, "w1", 60_000);
+  const claimed = await claimRun(runs, run.id, "w1", 60_000);
   await runs.fail(run.id, claimed!.leaseToken!, "An unknown error occurred", { retry: false });
 
   const app = createApp({ sessions, runs } as unknown as AppDeps);

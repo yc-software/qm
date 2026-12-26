@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { personalScope } from "../src/types.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 test("detaching a subagent session requires current channel membership", async () => {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "session-parentage-")) }));
@@ -44,7 +45,7 @@ test("a replayed steer on a scheduled turn's subagent keeps where its answer goe
       origin: { kind: "automation", screenData: "work", destination },
     },
   });
-  const claimed = await built.runs.claimById(run.id, "worker", 60_000);
+  const claimed = await claimRun(built.runs, run.id, "worker", 60_000);
   await built.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   await built.signals.send(run.id, { kind: "steer", text: "also check the launch" });
   await built.app.replayOrphanedRunSignals(run.id);
@@ -80,7 +81,7 @@ test("late human child messages retain their sender and revalidate access", asyn
     sessionId: child.threadRef,
     request: { actor, conversation, text: "original", origin: { kind: "direct" } },
   });
-  const claimed = await built.runs.claimById(run.id, "worker", 60_000);
+  const claimed = await claimRun(built.runs, run.id, "worker", 60_000);
   await built.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   const send = async (text: string) => {
     await built.signals.send(run.id, {
@@ -138,7 +139,7 @@ test("a subagent message that missed its running turn replays as a turn from its
     sessionId: child.threadRef,
     request: { actor, conversation, text: "task", origin: { kind: "direct" } },
   });
-  const claimed = await built.runs.claimById(run.id, "worker", 60_000);
+  const claimed = await claimRun(built.runs, run.id, "worker", 60_000);
   await built.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   const stamped = `<subagent-message from="lead" fromSessionId="${parent.id}">\nuse v2\n</subagent-message>`;
   await built.signals.send(run.id, {

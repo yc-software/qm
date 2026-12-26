@@ -136,8 +136,6 @@ export interface RunStore {
 
   claim(workerId: string, ttlMs: number, limit?: number): Promise<Run[]>;
 
-  claimById(runId: string, workerId: string, ttlMs: number): Promise<Run | null>;
-
   personWaiting(createdBefore: number): Promise<boolean>;
 
   personWaitingIn(sessionIds: readonly string[], createdBefore: number): Promise<Set<string>>;

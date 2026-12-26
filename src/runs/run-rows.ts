@@ -31,7 +31,7 @@ export function rowToRun(r: Record<string, unknown>): Run {
   };
 }
 
-export const parked = (run: string) => `(${run}.claim_priority > 0 AND ${run}.last_stop::jsonb->>'kind' = 'parked')`;
+const parked = (run: string) => `(${run}.claim_priority > 0 AND ${run}.last_stop::jsonb->>'kind' = 'parked')`;
 
 export const turnOrder = (run: string) => `(CASE WHEN ${run}.claim_priority <> 0 THEN 1
     WHEN EXISTS (

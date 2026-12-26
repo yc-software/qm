@@ -39,6 +39,7 @@ import { swarmFixture } from "./support/swarm-fixture.ts";
 import { errMessage } from "../src/util/errors.ts";
 import { sleep } from "../src/util/async.ts";
 import { probedCommand } from "./support/probed-command.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 const releaseBot: Principal = { id: "release-bot", type: "internal", displayName: "Release bot" };
 const alice: Principal = { id: "alice", type: "internal" };
@@ -141,7 +142,7 @@ async function drive(
     }),
     acl,
   });
-  const claim = (await f.runs.claimById(queued.id, "turn", 60_000))!;
+  const claim = (await claimRun(f.runs, queued.id, "turn", 60_000))!;
   const result = await orchestrator.handleTurn({
     ...queued.request,
     runId: queued.id,

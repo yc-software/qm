@@ -29,6 +29,7 @@ import type { ServerDeps } from "../src/api/deps.ts";
 import { newApprovalRecord } from "../src/core/orchestrator/approvals.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
 import type { BrokerFetch, BrokerRequest } from "../src/api/credential-broker.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 const actor = { externalId: "U1" };
 
@@ -136,7 +137,7 @@ test("a trusted worker's reviewed PR read grounds one explicit approval after ha
       sessionId: threadRef,
       request: { actor, surface: "web", origin: { kind: "human" }, conversation, text, ...extra },
     });
-    const lease = (await runs.claimById(run.id, "test", 60000))!.leaseToken!;
+    const lease = (await claimRun(runs, run.id, "test", 60000))!.leaseToken!;
     const ref = { sessionId: session.id, turnId: run.id };
     const item = await sessions.append(ref, { kind: "UserMessage", text, body: { speakerId: actor.id } });
     await runs.noteTurnUserSeq(run.id, item.seq);
@@ -215,7 +216,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
       text: "Deliver the change",
     },
   });
-  const live = await built.runs.claimById(run.id, "worker", 60000);
+  const live = await claimRun(built.runs, run.id, "worker", 60000);
   assert.ok(live?.leaseToken);
   const session = await built.sessions.getByThread(threadRef);
   assert.ok(session);
@@ -387,7 +388,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
       conversation: { ...run.request.conversation, threadRef: childRef },
     },
   });
-  const worker = await built.runs.claimById(opened.run.id, "other-worker", 60000);
+  const worker = await claimRun(built.runs, opened.run.id, "other-worker", 60000);
   assert.ok(worker?.leaseToken);
   const delegated = { threadRef: childRef, runId: opened.run.id, runLeaseToken: worker.leaseToken };
   answer = "monitor";
@@ -531,7 +532,7 @@ test("a submission claim checks the transcript, queue, lease and question in the
       text: "yes",
     },
   });
-  const live = await runs.claimById(run.id, "worker", 60000);
+  const live = await claimRun(runs, run.id, "worker", 60000);
   assert.ok(live?.leaseToken);
   const read = () => signals.chatSignals(testTenant, [run.id], [threadRef]);
   const before = await read();

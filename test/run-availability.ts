@@ -9,6 +9,7 @@ import { createWorker } from "../src/runs/worker.ts";
 import type { Orchestrator, OrchestratorInput } from "../src/core/orchestrator.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { settle } from "./support/settle.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 const actor = { id: "internal:U1", type: "internal" as const };
 const request: OrchestratorInput = {
@@ -132,30 +133,30 @@ test(
         await settle(() => notifications > before);
       };
       await enqueue();
-      let claimed = await writer.runs.claimById(ids[0]!, "test", 5_000);
+      let claimed = await claimRun(writer.runs, ids[0]!, "test", 5_000);
       assert.ok(claimed);
       await enqueue();
-      assert.equal(await reader.runs.claimById(ids[1]!, "test2", 5_000), null);
+      assert.equal(await claimRun(reader.runs, ids[1]!, "test2", 5_000), null);
       let before = notifications;
       await writer.runs.complete(claimed.id, claimed.leaseToken!, { status: "ok", sessionId });
       await settle(() => notifications > before);
-      claimed = await reader.runs.claimById(ids[1]!, "test2", 5_000);
+      claimed = await claimRun(reader.runs, ids[1]!, "test2", 5_000);
       assert.ok(claimed);
       before = notifications;
       await writer.runs.fail(claimed.id, claimed.leaseToken!, "retry");
       await settle(() => notifications > before);
-      claimed = await reader.runs.claimById(ids[1]!, "test2", 5_000);
+      claimed = await claimRun(reader.runs, ids[1]!, "test2", 5_000);
       assert.ok(claimed);
       before = notifications;
       await writer.runs.releaseLease(claimed.id, claimed.leaseToken!);
       await settle(() => notifications > before);
-      claimed = await reader.runs.claimById(ids[1]!, "test2", 5_000);
+      claimed = await claimRun(reader.runs, ids[1]!, "test2", 5_000);
       assert.ok(claimed);
       before = notifications;
       await writer.runs.fail(claimed.id, claimed.leaseToken!, "terminal", { retry: false });
       await settle(() => notifications > before);
       await enqueue();
-      claimed = await reader.runs.claimById(ids[2]!, "expired", 1);
+      claimed = await claimRun(reader.runs, ids[2]!, "expired", 1);
       assert.ok(claimed);
       await sleep(5);
       before = notifications;
@@ -269,7 +270,7 @@ test(
     });
     try {
       const first = (await writer.runs.enqueue({ sessionId: "scheduled", request: { ...request, text: "first" } })).run;
-      const claimed = await writer.runs.claimById(first.id, "setup", 5_000);
+      const claimed = await claimRun(writer.runs, first.id, "setup", 5_000);
       await writer.runs.fail(first.id, claimed!.leaseToken!, "transient", { retryAfterMs: 500 });
       const { rows } = await direct.query("SELECT retry_after FROM runs WHERE id=$1", [first.id]);
       const deadline = Number(rows[0].retry_after);
@@ -321,13 +322,12 @@ test(
       const claimedOther = (await runtime.runs.claim("other-worker", 5_000))[0] ?? null;
       assert.equal(claimedOther?.id, other.id, "a locked head blocks its siblings without blocking another session");
       assert.equal((await runtime.runs.claim("waiting-worker", 5_000))[0] ?? null, null);
-      assert.equal(await runtime.runs.claimById(second.id, "targeted-worker", 5_000), null);
       await holder.query("ROLLBACK");
-      const claimedFirst = await runtime.runs.claimById(first.id, "head-worker", 5_000);
+      const claimedFirst = await claimRun(runtime.runs, first.id, "head-worker", 5_000);
       assert.equal(claimedFirst?.id, first.id);
-      assert.equal(await runtime.runs.claimById(second.id, "targeted-worker", 5_000), null);
+      assert.equal(await claimRun(runtime.runs, second.id, "waiting-worker", 5_000), null);
       await runtime.runs.complete(first.id, claimedFirst!.leaseToken!, { status: "ok" });
-      const claimedSecond = await runtime.runs.claimById(second.id, "targeted-worker", 5_000);
+      const claimedSecond = await claimRun(runtime.runs, second.id, "waiting-worker", 5_000);
       assert.equal(claimedSecond?.id, second.id);
     } finally {
       await holder.query("ROLLBACK");

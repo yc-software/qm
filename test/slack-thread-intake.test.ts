@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { buildApp, takeSignals } from "./support/build-app.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 function message(threadTs?: string, text = "Continue", key = crypto.randomUUID()): TurnRequest {
   return {
@@ -74,7 +75,7 @@ test("explicit threads steer only their own active conversation", async () => {
 test("changing model accounts queues in the same Slack thread without steering the old account", async () => {
   const b = await fixture();
   try {
-    const prior = (await b.runs.claimById(b.root.id, "test", 60000))!;
+    const prior = (await claimRun(b.runs, b.root.id, "test", 60000))!;
     await b.runs.complete(prior.id, prior.leaseToken!, { status: "ok", reply: "Done" });
     const old = (
       await b.runs.enqueue({

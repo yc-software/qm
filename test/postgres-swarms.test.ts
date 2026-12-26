@@ -10,6 +10,7 @@ import { createSwarmService } from "../src/swarms/swarm-service.ts";
 import { swarmFixture } from "./support/swarm-fixture.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 const baseUrl = process.env.DATABASE_URL;
 const databaseUrl = baseUrl ? testDatabaseUrl() : undefined;
@@ -57,7 +58,7 @@ test(
       const delivered = (await fixture.store.get(fixture.root.id))!;
       const notification = delivered.messages[0]!.notifications[worker!.id]!;
       assert.equal(notification.state, "queued");
-      const run = await fixture.runs.claimById(notification.runId!, "delayed-ready-worker", 60_000);
+      const run = await claimRun(fixture.runs, notification.runId!, "delayed-ready-worker", 60_000);
       assert.ok(run);
       assert.ok(await second.binding(testTenant, { ...run.request, runId: run.id }));
       context.mock.timers.tick(SWARM_LIMITS.reconcileMs + 1);

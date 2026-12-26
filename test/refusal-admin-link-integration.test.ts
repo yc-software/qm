@@ -26,6 +26,7 @@ import { createPostgresSessionStore } from "../src/sessions/postgres-session-sto
 import { testConfigStore, testDatabaseUrl, testDeployBackings, testMap } from "./support/test-database.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 const ORG = "default-org";
 const ADMIN = "https://portal.example.com";
@@ -98,7 +99,7 @@ test("a failed turn surfaces a refusal whose admin link points at the real sessi
   };
   const { run } = await runs.enqueue({ sessionId: threadRef, request, maxAttempts: 1 });
 
-  const claimed = await runs.claimById(run.id, "w1", leaseTtlMs);
+  const claimed = await claimRun(runs, run.id, "w1", leaseTtlMs);
   assert.ok(claimed, "claimed for processing");
   await assert.rejects(processRun({ runs, orchestrator, leaseTtlMs }, claimed!), /boom/);
 

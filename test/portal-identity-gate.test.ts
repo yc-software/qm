@@ -15,6 +15,7 @@ import { signedHeaders } from "../plugins/chassis/src/core-client.ts";
 import { authBrokerRoutes } from "../src/api/routes/auth-broker.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 const SOURCE = "shared-source-auth-secret-for-tests-0001";
 const CAP = "core-only-capability-secret-for-tests-01";
@@ -105,7 +106,7 @@ describe("user-scoped routes require a portal-verified actor when enforcement is
         text: "test request",
       },
     });
-    const claimed = await built.runs.claimById(run.id, "identity-gate-worker", 60_000);
+    const claimed = await claimRun(built.runs, run.id, "identity-gate-worker", 60_000);
     assert.ok(claimed?.leaseToken);
     await built.runs.complete(run.id, claimed.leaseToken, { status: "ok", reply: "owner-only result" });
     const strictServer = createServer(built.app, {

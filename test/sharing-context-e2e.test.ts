@@ -27,6 +27,7 @@ import { sleep } from "../src/util/async.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 import { parseScopeId, personalScope, scopeLabel, type ScopeId } from "../src/types.ts";
 import type { TurnExtra } from "./support/turn-extra.ts";
+import { claimRun } from "./support/claim-run.ts";
 
 async function fixture(t: TestContext, config: Partial<Config> = {}) {
   const cfg = testConfig({ memoryCapture: "off", ...config });
@@ -254,7 +255,7 @@ test("sharing e2e: a delegated turn shares its parent's access under current sha
     return provision(owner, opts);
   };
   const { run: running } = await b.runs.enqueue({ sessionId: parent.sessionId, request: parent.request });
-  assert.ok(await b.runs.claimById(running.id, "parent", 60_000));
+  assert.ok(await claimRun(b.runs, running.id, "parent", 60_000));
   b.runtime.start();
   const childTurn = async (
     text: string,
