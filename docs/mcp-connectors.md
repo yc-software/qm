@@ -9,8 +9,8 @@ approval. Registration controls the outbound destination and the tools available
 default; tools annotated `destructiveHint: true` and not `readOnlyHint: true`), `all`,
 or `none`. An update that omits `approval` keeps the current policy. An approval is
 bound to the exact arguments and good for one call unless the person widens it on the
-card: for this session or always, it covers that one tool on that server (the invoked
-tool of a catalog server, never the whole catalog) for that person, on turns that
+card: for this session or always, it covers every tool on that connector (every tool
+a catalog server invokes) for that person, on turns that
 carry their authority, until they revoke it in Settings. A session is the conversation
 and the subagents working under it. The `approval-grant-modes` setting can switch
 either option off.
