@@ -105,6 +105,7 @@ test("page selection uses the newest available stable Sonnet or the gateway util
   const picked = sseBody(toolUseEvents("pick", "structured_result", { selected_memories: ["orientation"] }));
   const asked: Array<{ tool_choice: { type: string }; thinking?: { type: string } }> = [];
   let requests = 0;
+  let reply = picked;
   const url = await fakeAnthropic(t, (body, _request, response) => {
     if (++requests === 2) {
       response.writeHead(529, { "content-type": "application/json" });
@@ -112,7 +113,7 @@ test("page selection uses the newest available stable Sonnet or the gateway util
       return;
     }
     asked.push(JSON.parse(body));
-    streamSse(response, picked);
+    streamSse(response, reply);
   });
   const models: Record<string, string> = { "claude-haiku-5-5": "haiku" };
   const routes = createModelRoutes({ modelGateway: { url, apiKey: "gateway-key", apiKeyHeader: "api-key", models } });
@@ -130,6 +131,12 @@ test("page selection uses the newest available stable Sonnet or the gateway util
     ],
     "structured calls force the result tool, which the API forbids with thinking",
   );
+  reply = picked.replace(String.raw`{\"selected_memories\":[\"orientation\"]}`, String.raw`{\"changes\":[]}}`);
+  await assert.rejects(
+    agent.structured!("capture", "turns", { type: "object" }, "memory_capture"),
+    /not a JSON object[^]*"changes":\[\]\}\}/,
+  );
+  reply = picked;
   models["claude-sonnet-5"] = "sonnet";
   assert.equal((await pick())?.modelId, "claude-sonnet-5");
   models["claude-sonnet-5-5"] = "newer-sonnet";

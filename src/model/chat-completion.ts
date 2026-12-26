@@ -183,6 +183,12 @@ export async function completeChatRequest(
   const structured = schema
     ? result.content.find((part) => part.type === "toolCall" && part.name === "structured_result")
     : undefined;
+  if (structured?.type === "toolCall" && structured.argumentsError)
+    throw new ChatCompletionError(
+      `${routeLabel(route)} sent structured_result input that is not a JSON object: ${structured.argumentsError}`,
+      502,
+      usage,
+    );
   const toolCalls = result.content.flatMap((part) =>
     part.type === "toolCall" && part !== structured
       ? [{ id: part.id, type: "function", function: { name: part.name, arguments: JSON.stringify(part.arguments) } }]
