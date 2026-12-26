@@ -17,6 +17,7 @@ import type { LeaderLease } from "../persistence/leader-lease.ts";
 import { createSweeper } from "../util/sweeper.ts";
 import { claimThenBind, inTenant } from "../tenants/claim.ts";
 import { currentTenant, withTenant } from "../tenants/context.ts";
+import type { RunStore } from "../runs/run-store.ts";
 import { advanceNextFireAt, firesAtMostDaily, isOneShotSchedule, recoverNextFireAt } from "./schedule.ts";
 import { cronQueueMisconfigured, fireJobStartsAt, type CronFireJob, type CronJobQueue } from "./job-queue.ts";
 import { hashId } from "../util/crypto.ts";
@@ -90,6 +91,7 @@ export interface SchedulerDeps {
   sweepAsks?: (now: number) => Promise<void>;
   jobQueue?: CronJobQueue;
   personas?: TriggerDeps["personas"];
+  runs?: Pick<RunStore, "list">;
   sessions?: NonNullable<TriggerDeps["sessions"]>;
   cronOrigin?: (cron: Cron) => Promise<CronOrigin>;
   resolveRecipient?: TriggerDeps["resolveRecipient"];
@@ -266,11 +268,24 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       await recordEnded(cron.id, fireKey, t, scheduledAt, { status: "silent", note: skipped });
       return { authzFailed: false };
     }
-    return fireEnabled(current, t, fireKey, scheduledAt);
+    const moved =
+      isOneShotSchedule(current.schedule) &&
+      scheduledAt !== undefined &&
+      scheduledAt !== (current.schedule.firstFireAt ?? current.createdAt);
+    if (moved) {
+      const threadRef = cronFireThreadRef(cron.id, fireKey);
+      if (!(await deps.runs?.list({ threadRef, surface: "cron", limit: 1 }))?.length) {
+        const note = "Cron was moved before this fire ran";
+        await recordEnded(cron.id, fireKey, t, scheduledAt, { status: "silent", note });
+        return { authzFailed: false };
+      }
+    }
+    return fireEnabled(current, t, fireKey, scheduledAt, moved);
   }
 
-  async function fireEnabled(cron: Cron, t: number, fireKey: string, scheduledAt?: number): Promise<FireResult> {
-    const retire = isOneShotSchedule(cron.schedule) || (scheduledAt !== undefined && finalWatchSlot(cron, t));
+  async function fireEnabled(cron: Cron, t: number, fireKey: string, scheduledAt?: number, moved = false) {
+    const retire =
+      !moved && (isOneShotSchedule(cron.schedule) || (scheduledAt !== undefined && finalWatchSlot(cron, t)));
     const threadRef = cronFireThreadRef(cron.id, fireKey);
     const runningEntry: CronFireLogEntry = {
       fireKey,
@@ -350,7 +365,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           onClaimed: async () => {
             await deps.crons.beginFire(cron.id, runningEntry);
           },
-          ...(cron.message !== undefined ? { message: cron.message } : {}),
+          ...(!moved && cron.message !== undefined ? { message: cron.message } : {}),
           ...(destination ? { destination } : {}),
           ...fireReporting(cron, finalWatch, failingAlready, async () => cronEnabled(await deps.crons.get(cron.id))),
         },

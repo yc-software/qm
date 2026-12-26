@@ -24,6 +24,7 @@ import { createPostgresDirectoryStore } from "../src/directory/postgres-director
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { testAdvisoryLock, testDatabaseUrl, testMap } from "./support/test-database.ts";
 import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
+import type { Run } from "../src/runs/run-store.ts";
 import { TEST_TENANT } from "./support/test-tenant.ts";
 import { withTenant } from "../src/tenants/context.ts";
 
@@ -1763,4 +1764,23 @@ test("a scheduled fire handed off before its schedule changed is still completed
   assert.ok((await scheduler.runNow(cron.id)).started);
   await scheduler.drained();
   assert.equal(calls.length, 3);
+});
+
+test("recovering an earlier fire leaves a moved one-shot to fire once at its new time", async () => {
+  for (const ran of [true, false]) {
+    let clock = Date.now();
+    const runs = { list: async () => (ran ? [{} as Run] : []) };
+    const reply = handOffOnce(() => "old result");
+    const { crons, deliveries, scheduler } = agent(reply, undefined, undefined, () => clock, { runs });
+    const { id } = await crons.create({ ...standup, schedule: { firstFireAt: clock } });
+    await scheduler.tick(clock);
+    const later = clock + 3_600_000;
+    await crons.update(id, { schedule: { firstFireAt: later }, action: null, message: "moved" });
+    for (clock of [clock + AFTER_REDRIVE_GRACE_MS, later]) {
+      await scheduler.tick(clock);
+      await scheduler.drained();
+    }
+    const sent = (await deliveries.pending("slack")).map((d) => d.text);
+    assert.deepEqual(sent, ran ? ["old result", "moved"] : ["moved"]);
+  }
 });
