@@ -51,7 +51,7 @@ Helm chart
 
 Sandbox images
 
-- The E2B template has Postgres 16 with pgvector (trust auth, `fsync = off`), Claude Code, Codex, `gh`, the AWS CLI, a Python venv on `PATH`, `x-api`, Playwright Chromium, and a user `user` with passwordless sudo that keeps the proxy variables (`deploy/e2b/e2b.Dockerfile#NOPASSWD`). Its build context must be the repo root because it copies `fly/tools/x-api` (`scripts/e2b-build-template.ts#fileContextPath: repoRoot`). The Dockerfile has no `CMD`; Postgres is started by the template start command in `scripts/e2b-build-template.ts#setStartCmd`.
+- The E2B template has Postgres 16 with pgvector (trust auth, `fsync = off`), Claude Code, Codex, `gh`, the AWS CLI, a Python venv on `PATH`, `x-api`, Playwright Chromium, and a user `user` with passwordless sudo that keeps the proxy variables (`deploy/e2b/e2b.Dockerfile#NOPASSWD`). Its tool versions are kept by hand in step with `fly/Dockerfile#GH_VERSION`. Its build context must be the repo root because it copies `fly/tools/x-api` (`scripts/e2b-build-template.ts#fileContextPath: repoRoot`). The Dockerfile has no `CMD`; Postgres is started by the template start command in `scripts/e2b-build-template.ts#setStartCmd`.
 - The DigitalOcean image has Node, Python, git and shell tools, and no agent CLIs or Postgres; `HOME` is `/workspace/home` (`deploy/do-managed-agents/Dockerfile#HOME=/workspace/home`). Core takes the template name from `src/sandbox/sandbox-settings.ts#DO_AGENTS_TEMPLATE`.
 
 ## State
