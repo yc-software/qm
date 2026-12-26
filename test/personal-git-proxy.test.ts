@@ -137,7 +137,7 @@ test("a trusted worker's reviewed PR read grounds one explicit approval after ha
       sessionId: threadRef,
       request: { actor, surface: "web", origin: { kind: "human" }, conversation, text, ...extra },
     });
-    const lease = (await runs.claimById(run.id, "test", 60000))!.leaseToken!;
+    const lease = (await claimRun(runs, run.id, "test", 60000))!.leaseToken!;
     const ref = { sessionId: session.id, turnId: run.id };
     const item = await sessions.append(ref, { kind: "UserMessage", text, body: { speakerId: actor.id } });
     await runs.noteTurnUserSeq(run.id, item.seq);

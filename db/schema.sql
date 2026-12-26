@@ -1013,27 +1013,9 @@ CREATE FUNCTION public.claim_runs(lease_until bigint, worker text, now bigint, l
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
     AS $_$ WITH picked AS (
-         SELECT candidate.tenant_id, candidate.id FROM runs candidate WHERE candidate.status='pending' AND candidate.retry_after <= $3
-  AND NOT EXISTS (
-    SELECT 1 FROM runs sibling WHERE sibling.tenant_id=candidate.tenant_id AND sibling.session_id=candidate.session_id
-      AND (sibling.status='running' OR (sibling.status='pending'
-        AND (sibling.retry_after > $3 OR (CASE
-    WHEN (sibling.claim_priority > 0 AND sibling.last_stop::jsonb->>'kind' = 'parked') IS NOT TRUE AND (candidate.claim_priority > 0 AND candidate.last_stop::jsonb->>'kind' = 'parked') IS NOT TRUE
-      THEN (sibling.created_at, sibling.seq) < (candidate.created_at, candidate.seq)
-    ELSE ((CASE WHEN sibling.claim_priority <> 0 THEN 1
-    WHEN EXISTS (
-      SELECT 1 FROM runs ahead WHERE ahead.tenant_id=sibling.tenant_id AND ahead.session_id=sibling.session_id AND ahead.status='pending'
-        AND ahead.claim_priority > 0 AND (ahead.claim_priority > 0 AND ahead.last_stop::jsonb->>'kind' = 'parked') IS NOT TRUE
-        AND (ahead.created_at, ahead.seq) < (sibling.created_at, sibling.seq)
-    ) THEN 1 ELSE 0 END), sibling.created_at, sibling.seq) < ((CASE WHEN candidate.claim_priority <> 0 THEN 1
-    WHEN EXISTS (
-      SELECT 1 FROM runs ahead WHERE ahead.tenant_id=candidate.tenant_id AND ahead.session_id=candidate.session_id AND ahead.status='pending'
-        AND ahead.claim_priority > 0 AND (ahead.claim_priority > 0 AND ahead.last_stop::jsonb->>'kind' = 'parked') IS NOT TRUE
-        AND (ahead.created_at, ahead.seq) < (candidate.created_at, candidate.seq)
-    ) THEN 1 ELSE 0 END), candidate.created_at, candidate.seq) END))))
-    OFFSET 0
-  ) AND candidate.tenant_id IN (SELECT qm_serving_tenants())
-         ORDER BY candidate.claim_priority ASC, candidate.created_at ASC, candidate.seq ASC FOR UPDATE SKIP LOCKED LIMIT $4
+         SELECT candidate.tenant_id, candidate.id FROM runs candidate, run_claimable(candidate.tenant_id, candidate.session_id, candidate.status, candidate.retry_after, candidate.claim_priority, candidate.last_stop, candidate.created_at, candidate.seq, $3, false)
+         WHERE candidate.tenant_id IN (SELECT qm_serving_tenants())
+         ORDER BY candidate.claim_priority ASC, candidate.created_at ASC, candidate.seq ASC FOR UPDATE OF candidate SKIP LOCKED LIMIT $4
        )
        UPDATE runs SET status='running', lease_token=gen_random_uuid()::text, lease_expires_at=$1, worker_id=$2,
          attempts=attempts+1, started_at=COALESCE(started_at,$3)
@@ -1370,27 +1352,9 @@ CREATE FUNCTION public.claim_todo_profiles_tenants() RETURNS TABLE(tenant_id uui
 CREATE FUNCTION public.claim_waiting_runs(created_before bigint, now bigint) RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
-    AS $_$ SELECT candidate.tenant_id, candidate.id FROM runs candidate WHERE candidate.status='pending' AND candidate.retry_after <= $2
-  AND NOT EXISTS (
-    SELECT 1 FROM runs sibling WHERE sibling.tenant_id=candidate.tenant_id AND sibling.session_id=candidate.session_id
-      AND (sibling.status='running' OR (sibling.status='pending'
-        AND (sibling.retry_after > $2 OR (CASE
-    WHEN (sibling.claim_priority > 0 AND sibling.last_stop::jsonb->>'kind' = 'parked') IS NOT TRUE AND (candidate.claim_priority > 0 AND candidate.last_stop::jsonb->>'kind' = 'parked') IS NOT TRUE
-      THEN (sibling.created_at, sibling.seq) < (candidate.created_at, candidate.seq)
-    ELSE ((CASE WHEN sibling.claim_priority <> 0 THEN 1
-    WHEN EXISTS (
-      SELECT 1 FROM runs ahead WHERE ahead.tenant_id=sibling.tenant_id AND ahead.session_id=sibling.session_id AND ahead.status='pending'
-        AND ahead.claim_priority > 0 AND (ahead.claim_priority > 0 AND ahead.last_stop::jsonb->>'kind' = 'parked') IS NOT TRUE
-        AND (ahead.created_at, ahead.seq) < (sibling.created_at, sibling.seq)
-    ) THEN 1 ELSE 0 END), sibling.created_at, sibling.seq) < ((CASE WHEN candidate.claim_priority <> 0 THEN 1
-    WHEN EXISTS (
-      SELECT 1 FROM runs ahead WHERE ahead.tenant_id=candidate.tenant_id AND ahead.session_id=candidate.session_id AND ahead.status='pending'
-        AND ahead.claim_priority > 0 AND (ahead.claim_priority > 0 AND ahead.last_stop::jsonb->>'kind' = 'parked') IS NOT TRUE
-        AND (ahead.created_at, ahead.seq) < (candidate.created_at, candidate.seq)
-    ) THEN 1 ELSE 0 END), candidate.created_at, candidate.seq) END))))
-    OFFSET 0
-  ) AND candidate.tenant_id IN (SELECT qm_serving_tenants())
-         AND candidate.claim_priority=0 AND candidate.created_at <= $1 LIMIT 1 $_$;
+    AS $_$ SELECT candidate.tenant_id, candidate.id FROM runs candidate, run_claimable(candidate.tenant_id, candidate.session_id, candidate.status, candidate.retry_after, candidate.claim_priority, candidate.last_stop, candidate.created_at, candidate.seq, $2, false)
+       WHERE candidate.tenant_id IN (SELECT qm_serving_tenants())
+         AND candidate.claim_priority = 0 AND candidate.created_at <= $1 LIMIT 1 $_$;
 
 CREATE FUNCTION public.claim_watchers(route text, after_tenant uuid, after_id text, page_size integer) RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
@@ -2126,6 +2090,32 @@ BEGIN
   RETURN NULL;
 END;
 $$;
+
+CREATE FUNCTION public.run_claimable(tenant_id uuid, session_id text, status text, retry_after bigint, claim_priority smallint, last_stop text, created_at bigint, seq bigint, now bigint, behind_running boolean) RETURNS SETOF boolean
+    LANGUAGE sql STABLE
+    AS $$ SELECT true WHERE run_claimable.status = 'pending' AND run_claimable.retry_after <= now AND NOT EXISTS (
+         SELECT 1 FROM public.runs sibling
+         WHERE sibling.tenant_id = run_claimable.tenant_id AND sibling.session_id = run_claimable.session_id
+           AND ((sibling.status = 'running' AND NOT behind_running) OR (sibling.status = 'pending'
+             AND (sibling.retry_after > now OR (CASE
+               WHEN (sibling.claim_priority > 0 AND sibling.last_stop::jsonb->>'kind' = 'parked') IS NOT TRUE
+                 AND (run_claimable.claim_priority > 0 AND run_claimable.last_stop::jsonb->>'kind' = 'parked') IS NOT TRUE
+                 THEN (sibling.created_at, sibling.seq) < (run_claimable.created_at, run_claimable.seq)
+               ELSE ((CASE WHEN sibling.claim_priority <> 0 THEN 1
+                   WHEN EXISTS (
+                     SELECT 1 FROM public.runs ahead
+                     WHERE ahead.tenant_id = sibling.tenant_id AND ahead.session_id = sibling.session_id AND ahead.status = 'pending'
+                       AND ahead.claim_priority > 0 AND (ahead.claim_priority > 0 AND ahead.last_stop::jsonb->>'kind' = 'parked') IS NOT TRUE
+                       AND (ahead.created_at, ahead.seq) < (sibling.created_at, sibling.seq)
+                   ) THEN 1 ELSE 0 END), sibling.created_at, sibling.seq)
+                 < ((CASE WHEN run_claimable.claim_priority <> 0 THEN 1
+                   WHEN EXISTS (
+                     SELECT 1 FROM public.runs ahead
+                     WHERE ahead.tenant_id = run_claimable.tenant_id AND ahead.session_id = run_claimable.session_id AND ahead.status = 'pending'
+                       AND ahead.claim_priority > 0 AND (ahead.claim_priority > 0 AND ahead.last_stop::jsonb->>'kind' = 'parked') IS NOT TRUE
+                       AND (ahead.created_at, ahead.seq) < (run_claimable.created_at, run_claimable.seq)
+                   ) THEN 1 ELSE 0 END), run_claimable.created_at, run_claimable.seq) END))))
+         OFFSET 0) $$;
 
 CREATE FUNCTION public.session_bot_work(spawn_meta text) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE
@@ -6185,3 +6175,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0071-p
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0072-render-sandbox-namespace-and-e2b-deploy-bodies', '792043aecabc4962c4a3ed82fe3c4c3a41440a94bb50ac04566b2fcfc44fb7d8');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0073-drop-render-app-storage', '893c84f809e4116504a7e88fd7ad4dbd64c961c35e3843ca6f98a90ae4a945af');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0074-harness-sessions', '6502c2f0168b03f2b5563afb91fe7cb2a07fa3ebbc981c36d64a0aa13ac24388');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0075-one-run-claim-rule', '851b891cbb44ad25095b61c2cad85c82e1c015ef9a13508f9da39b4717dc5fc5');
