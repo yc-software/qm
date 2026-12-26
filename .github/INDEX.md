@@ -86,11 +86,11 @@ Example of the reuse path: a pull request passes `cicd.yml`, and its `certify` j
 
 ## Tests
 
-- Four root test files read these workflows as text. CI runs them in the `core-tests` shards (root runner: see `INDEX.md` Tests).
-- `test/ci-reuse.test.ts`, `test/release-workflows.test.ts` and `test/deploy-core-image.test.ts` use no database; `node --test <file>` from the repository root runs them. `test/ci-reuse.test.ts` parses `cicd.yml` with the installed `yaml` package (`test/ci-reuse.test.ts#from "yaml"`). `test/deployment-skill.test.ts` needs a git checkout (`git ls-files`).
+- Three root test files read these workflows as text. CI runs them in the `core-tests` shards (root runner: see `INDEX.md` Tests).
+- `test/ci-reuse.test.ts`, `test/release-workflows.test.ts` and `test/deploy-core-image.test.ts` use no database; `node --test <file>` from the repository root runs them. `test/ci-reuse.test.ts` parses `cicd.yml` with the installed `yaml` package (`test/ci-reuse.test.ts#from "yaml"`).
 - `test/ci-reuse.test.ts`: the reuse rules over in-memory API responses, the job shape of `cicd.yml` (see Traps), and the `core` gate script run under `bash` with passing and failing job results.
 - `test/release-workflows.test.ts`: source-text assertions on `release.yml`, `release-package.yml` and `publish-cli.yml`; rewording the guarded steps fails it.
-- `test/deployment-skill.test.ts` fails if `.github/workflows/deploy.yml` is tracked or `cicd.yml` contains `aws-actions/configure-aws-credentials`, `flyctl deploy` or `qm up` (`test/deployment-skill.test.ts#flyctl deploy`). `test/deploy-core-image.test.ts` requires `run: npm run audit:prod` in `cicd.yml`.
+- `test/deploy-core-image.test.ts` requires `run: npm run audit:prod` in `cicd.yml`.
 - One ordering assertion in `test/release-workflows.test.ts#already released` searches `release.yml` for text it does not contain, so it passes whatever the order of the tag check and `gh release create`.
 - No test reads `full-suite.yml`, `pgbouncer.yml`, `wall-of-shame.yml`, `desk-native.yml`, `ios-native.yml` or `ios-testflight.yml`.
 
