@@ -79,42 +79,44 @@ const pageSyntax = new Marked({
 
 const isPageLink = (token: Token): token is PageLink => token.type === "pageLink";
 
-const LITERAL_TOKENS = new Set(["code", "codespan", "html", "escape"]);
+const LITERAL_TOKENS = new Set(["code", "codespan", "html", "escape", "link", "image"]);
 
-export function pageLinks(markdown: string): string[] {
-  const targets = new Set<string>();
-  if (markdown.includes("[["))
-    pageSyntax.walkTokens(pageSyntax.lexer(markdown), (token) => {
-      if (isPageLink(token)) targets.add(token.target);
-    });
-  return [...targets];
-}
-
-function holdsPageLink(token: Token): boolean {
-  let found = false;
-  pageSyntax.walkTokens([token], (inner) => void (found ||= isPageLink(inner)));
-  return found;
-}
-
-function replaceInBlock(block: Token, replacement: (link: WikiLink) => string | undefined): string {
+function linkSpans(block: Token): Token[] {
   const spans: Token[] = [];
   const inside = new Set<Token>();
   pageSyntax.walkTokens([block], (token) => {
     if (inside.has(token)) return;
-    const literal =
-      LITERAL_TOKENS.has(token.type) || ((token.type === "link" || token.type === "image") && !holdsPageLink(token));
+    const literal = LITERAL_TOKENS.has(token.type);
     if (!literal && !isPageLink(token)) return;
     spans.push(token);
     if (literal) pageSyntax.walkTokens([token], (inner) => void (inner !== token && inside.add(inner)));
   });
+  return spans;
+}
+
+export function pageLinks(markdown: string): string[] {
+  if (!markdown.includes("[[")) return [];
+  const spans = pageSyntax.lexer(markdown).flatMap(linkSpans);
+  return [...new Set(spans.filter(isPageLink).map((link) => link.target))];
+}
+
+function replaceInBlock(block: Token, replacement: (link: WikiLink) => string | undefined): string {
+  const spans = linkSpans(block);
+  if (!spans.some(isPageLink)) return block.raw;
+  const starts: number[] = [];
+  let from = 0;
+  for (const token of spans) {
+    const start = block.raw.indexOf(token.raw, from);
+    if (start === -1) return block.raw;
+    starts.push(start);
+    from = start + token.raw.length;
+  }
   let out = "";
   let copied = 0;
-  for (const token of spans) {
-    const start = block.raw.indexOf(token.raw, copied);
-    if (start === -1) return block.raw;
-    out += block.raw.slice(copied, start) + ((isPageLink(token) ? replacement(token) : undefined) ?? token.raw);
-    copied = start + token.raw.length;
-  }
+  spans.forEach((token, i) => {
+    out += block.raw.slice(copied, starts[i]) + ((isPageLink(token) ? replacement(token) : undefined) ?? token.raw);
+    copied = starts[i]! + token.raw.length;
+  });
   return out + block.raw.slice(copied);
 }
 
@@ -122,7 +124,7 @@ export function replacePageLinks(markdown: string, replacement: (link: WikiLink)
   if (!markdown.includes("[[")) return markdown;
   const blocks = pageSyntax.lexer(markdown);
   if (blocks.map((block) => block.raw).join("") !== markdown) return markdown;
-  return blocks.map((block) => (holdsPageLink(block) ? replaceInBlock(block, replacement) : block.raw)).join("");
+  return blocks.map((block) => replaceInBlock(block, replacement)).join("");
 }
 
 export function checkedDraft(draft: Partial<PageDraft>): PageDraft {

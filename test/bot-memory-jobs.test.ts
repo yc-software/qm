@@ -335,7 +335,10 @@ test("a scheduled dream merges duplicates, repairs links, sees standing edits, a
   await t.pages.create(t.scope, draft("Orientation day", "Tuesday"), by);
   await t.pages.create(
     t.scope,
-    draft("Buddies", "Write `[[orientation-day]]` or [the form]([[orientation-day]]); see [[orientation-day]] first"),
+    draft(
+      "Buddies",
+      "Write `[[orientation-day]]` or [the form]([[orientation-day]]); see [[orientation-day]] first\n\n- Steps\n\n  ```\n  [[orientation-day]]\n  ```",
+    ),
     by,
   );
   await t.pages.commitEdit(t.scope, {
@@ -356,7 +359,7 @@ test("a scheduled dream merges duplicates, repairs links, sees standing edits, a
   assert.equal(live.get("orientation")!.body, "Tuesday at 10");
   assert.equal(
     live.get("buddies")!.body,
-    "Write `[[orientation-day]]` or [the form]([[orientation-day]]); see [[orientation]] first",
+    "Write `[[orientation-day]]` or [the form]([[orientation-day]]); see [[orientation]] first\n\n- Steps\n\n  ```\n  [[orientation-day]]\n  ```",
   );
   const dreamt = (await t.status()).job!;
   assert.equal(dreamt.lastDream?.outcome, "ok");

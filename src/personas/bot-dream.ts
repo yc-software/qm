@@ -143,7 +143,10 @@ async function relink(
   for (const page of pages) {
     if (page.links.every((slug) => live.has(slug))) continue;
     const body = repairLinks(page.body, live, mergedInto);
-    if (body === page.body) continue;
+    if (body === page.body) {
+      bump(counts, "linksUnrepaired");
+      continue;
+    }
     try {
       await deps.pages.write(scope, page.slug, { ...page, body }, { ...by, ifVersion: page.version });
       bump(counts, "linksRepaired");
