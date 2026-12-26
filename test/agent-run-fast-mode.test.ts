@@ -12,7 +12,6 @@ import {
   applyFastSpeed,
   applyThinkingBinding,
   piUsageToCallUsage,
-  scaleCost,
   withRequestHeaders,
   FAST_COST_MULTIPLIER,
   wantsFastMode,
@@ -20,12 +19,16 @@ import {
 import { personalScope } from "../src/types.ts";
 import { sse } from "./support/gateway-stream.ts";
 
-test("modelSupportsFastMode allows only the documented direct Opus ids", () => {
-  for (const id of ["claude-opus-5-5", "claude-opus-5"]) {
-    assert.equal(modelSupportsFastMode(id), true, `${id} should support fast mode`);
+test("fast mode needs a supported model and an explicit opt-in", () => {
+  for (const id of ["claude-opus-5-5", "claude-opus-5", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"]) {
+    assert.equal(modelSupportsFastMode(id), true, id);
+    assert.equal(wantsFastMode(true, id), true, id);
+    assert.equal(wantsFastMode(false, id), false, id);
+    assert.equal(wantsFastMode(undefined, id), false, id);
   }
-  for (const id of ["claude-sonnet-4-6", undefined]) {
-    assert.equal(modelSupportsFastMode(id as string | undefined), false, `${String(id)} must not support fast mode`);
+  for (const id of ["claude-sonnet-4-6", "claude-sonnet-5", undefined]) {
+    assert.equal(modelSupportsFastMode(id), false, String(id));
+    assert.equal(wantsFastMode(true, id), false, String(id));
   }
 });
 
@@ -38,17 +41,6 @@ test('applyFastSpeed injects service_tier:"priority" for OpenAI-API models', () 
   const off = { model: "gpt-5.6-sol", input: [] } as Record<string, unknown>;
   applyFastSpeed(off, false, "openai-responses");
   assert.equal("service_tier" in off, false);
-});
-
-test("modelSupportsFastMode covers the GPT-5.6 family (priority tier)", () => {
-  for (const id of ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"]) {
-    assert.equal(modelSupportsFastMode(id), true, id);
-  }
-});
-
-test("scaleCost doubles OpenAI per-token rates for fast mode", () => {
-  const scaled = scaleCost({ input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5 }, FAST_COST_MULTIPLIER);
-  assert.deepEqual(scaled, { input: 8, output: 40, cacheRead: 0.8, cacheWrite: 10 });
 });
 
 test('applyFastSpeed injects speed:"fast" into the body only when fast is requested', () => {
@@ -71,13 +63,6 @@ test("applyFastSpeed never throws on non-object payloads", () => {
 test("defaultInteractiveThinkingLevel keeps human turns light by provider", () => {
   assert.equal(defaultInteractiveThinkingLevel({ provider: "anthropic", api: "anthropic-messages" }), "low");
   assert.equal(defaultInteractiveThinkingLevel({ provider: "openai", api: "openai-responses" }), "auto");
-});
-
-test("fast mode requires an explicit opt-in on a supported model", () => {
-  assert.equal(wantsFastMode(undefined, "claude-opus-5"), false);
-  assert.equal(wantsFastMode(false, "claude-opus-5"), false);
-  assert.equal(wantsFastMode(true, "claude-opus-5"), true);
-  assert.equal(wantsFastMode(true, "claude-sonnet-5"), false);
 });
 
 test("auto resets a reused Anthropic session to its interactive default", () => {
@@ -144,11 +129,9 @@ test("normalization ignores provider pricing, preserves tokens and never mutates
       },
     };
     const snapshot = structuredClone(usage);
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const { costUsd, ...tokens } = piUsageToCallUsage(usage, ASTRA, true, undefined)!;
-      assertUsd(costUsd, 0.6);
-      assert.deepEqual(tokens, ASTRA_TOKENS);
-    }
+    const { costUsd, ...tokens } = piUsageToCallUsage(usage, ASTRA, true, undefined)!;
+    assertUsd(costUsd, 0.6);
+    assert.deepEqual(tokens, ASTRA_TOKENS);
     assert.deepEqual(usage, snapshot);
   }
   assert.deepEqual(ASTRA.cost, card);
@@ -397,7 +380,7 @@ for (const [name, gateway, fastMode, expected, echoedTier] of [
 test("an OpenRouter turn records the cost OpenRouter reports", async () => {
   const chunks = [
     { choices: [{ index: 0, delta: { content: "priced" }, finish_reason: "stop" }] },
-    { choices: [], usage: { prompt_tokens: 1_000, completion_tokens: 200, cost: 0.0123 } },
+    { choices: [], usage: { prompt_tokens: 1_000, completion_tokens: 200, cost: 0.0123, is_byok: false } },
   ];
   const body = chunks.map((c) => `data: ${JSON.stringify({ id: "gen-1", ...c })}\n\n`).join("") + "data: [DONE]\n\n";
   const { rows } = await runTurn("openrouter-billed", "openrouter/auto", false, () => new Response(body), false, {

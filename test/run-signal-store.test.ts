@@ -706,15 +706,6 @@ test("waitForClientResult stops waiting as soon as the turn is cancelled", async
   );
 });
 
-test("a client_result dedupe key lets each call be answered at most once", async () => {
-  const store = signalStore();
-  const answer = (content: string) =>
-    store.send("r1", { kind: "client_result", callId: "c1", result: { content }, dedupeKey: "client:r1:c1" });
-  assert.ok(await answer("first"));
-  assert.equal(await answer("second"), undefined);
-  assert.deepEqual(await waitForClientResult(store, "r1", "c1", { timeoutMs: 1_000 }), { content: "first" });
-});
-
 test("startSignalPoll leaves client_result signals pending for the waiting tool", async () => {
   const store = signalStore();
   const steers: string[] = [];

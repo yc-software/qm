@@ -137,11 +137,11 @@ export function createSteering(
   store: Pick<DecisionStore, "rules"> | undefined,
   backend: DecisionBackend,
   audit: AuditLog,
-  builtIn: () => DecisionRule | undefined = () => undefined,
+  builtIn: () => Promise<DecisionRule | undefined> = async () => undefined,
 ) {
   return async (turn: DecisionTurn, guardrails: () => Promise<Guardrail[]>): Promise<Steer | undefined> => {
     const saved = (await store?.rules(turn.tenant, "steer")) ?? [];
-    const fallback = saved.length ? undefined : builtIn();
+    const fallback = saved.length ? undefined : await builtIn();
     const rules = fallback ? [fallback] : saved;
     if (!rules.length) return undefined;
     let candidates: Promise<Guardrail[]> | undefined;

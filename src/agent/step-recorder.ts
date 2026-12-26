@@ -173,8 +173,15 @@ export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown
     },
     assistant(message: AssistantMessage): void {
       flush();
-      const { api, provider, model, stopReason } = message;
-      const step: ReplayStep = { id: streamingStep ?? randomUUID(), api, provider, model, stopReason };
+      const { api, provider, model, stopReason, providerThinkingLevel } = message;
+      const step: ReplayStep = {
+        id: streamingStep ?? randomUUID(),
+        api,
+        provider,
+        model,
+        stopReason,
+        ...(providerThinkingLevel ? { providerThinkingLevel } : {}),
+      };
       streamingStep = undefined;
       last = step;
       const parts: Positioned[] = [];

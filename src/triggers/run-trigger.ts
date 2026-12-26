@@ -494,7 +494,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
         kind: "automation",
         fire: true,
         ...(spec.securityScreenData !== undefined ? { screenData: spec.securityScreenData } : {}),
-        ...(spec.destination ? { destination: spec.destination } : {}),
+        ...(spec.destination && deliverable ? { destination: spec.destination } : {}),
       },
       ...(spec.cronScript ? { cronScript: spec.cronScript } : {}),
       ...(spec.cronScriptTrial ? { cronScriptTrial: true } : {}),

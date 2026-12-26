@@ -422,6 +422,7 @@ export interface Keychain extends ServiceCredentialStore, ConnectorTokenStore {
   readOwnSecret(ownerId: string, credentialId: string): Promise<string | null>;
   remove(ownerId: string, id: string): Promise<boolean>;
 
+  grantableCredential(ownerId: string, credentialId: string): Promise<KeychainCredentialMeta>;
   createGrant(input: CreateGrantInput): Promise<KeychainGrant>;
   grantConnectorToScope(input: {
     host: string;
@@ -460,8 +461,6 @@ export interface Keychain extends ServiceCredentialStore, ConnectorTokenStore {
   materializeOwnById(ownerId: string, credentialId: string, scopeId: ScopeId): Promise<MaterializedCred>;
   materializeOwn(ownerId: string): Promise<MaterializedEnvCred[]>;
   materializeOwnFiles(ownerId: string): Promise<MaterializedFileCred[]>;
-
-  materializeStanding(scopeId: ScopeId): Promise<MaterializedEnvCred[]>;
 }
 
 export function credentialHandle(credential: Pick<KeychainCredential, "id" | "service">): string {
@@ -707,9 +706,6 @@ export function createKeychain(deps: {
       (g) => g.status === "active" && !grantRefusal(g, scopeId, t),
     );
   }
-
-  const credentialsOf = async (grants: readonly KeychainGrant[]) =>
-    new Map((await deps.creds.getMany([...new Set(grants.map((g) => g.credentialId))])).map((c) => [c.id, c]));
 
   async function freshAsk(rec: KeychainAsk, t: number): Promise<KeychainAsk> {
     if (rec.status !== "pending" && rec.status !== "expired") return rec;
@@ -1186,22 +1182,27 @@ export function createKeychain(deps: {
     };
   }
 
-  async function mintGrant(input: CreateGrantInput): Promise<KeychainGrant> {
-    const cred = await deps.creds.get(input.credentialId);
+  async function grantableCredential(ownerId: string, credentialId: string): Promise<KeychainCredentialMeta> {
+    const cred = await deps.creds.get(credentialId);
     if (!cred) throw new KeychainError(404, "unknown credential");
     if (cred.kind === "broker") {
       throw new KeychainError(400, "broker credentials are org-owned and used via the credential broker, not grants");
     }
-    if (!samePerson(cred.ownerId, input.ownerId)) {
+    if (!samePerson(cred.ownerId, ownerId)) {
       throw new KeychainError(
         403,
         "only the credential's owner can grant it — and only on a turn the owner themself sent",
       );
     }
+    if (!cred.managed && credExpired(cred, now())) throw new KeychainError(410, "credential is expired");
+    return toMeta(cred);
+  }
+
+  async function mintGrant(input: CreateGrantInput): Promise<KeychainGrant> {
+    const cred = await grantableCredential(input.ownerId, input.credentialId);
     const purpose = input.purpose.trim();
     if (!purpose) throw new KeychainError(400, "purpose required — record the owner's approval verbatim");
     const t = now();
-    if (!cred.managed && credExpired(cred, t)) throw new KeychainError(410, "credential is expired");
     const grant: KeychainGrant = {
       id: input.askId
         ? hashId([cred.id, "ask", input.askId])
@@ -1376,6 +1377,7 @@ export function createKeychain(deps: {
       return true;
     },
 
+    grantableCredential,
     createGrant: mintGrant,
 
     async grantConnectorToScope({ host, principalId, accountType, audienceScopeId, purpose }) {
@@ -1730,32 +1732,6 @@ export function createKeychain(deps: {
         (c): c is MaterializedFileCred => c !== null,
       );
     },
-
-    async materializeStanding(scopeId) {
-      const standing = (await activeGrantsFor(scopeId)).filter((g) => g.mode === "standing");
-      const creds = await credentialsOf(standing);
-      const results = await Promise.all(
-        standing.map(async (grant): Promise<MaterializedEnvCred | null> => {
-          const cred = creds.get(grant.credentialId);
-          if (!cred || cred.kind !== "env" || isBackendCredential(cred)) return null;
-          if (cred.managed === "connector") {
-            const value = cred.host ? await connectorTokenForRecord(cred) : null;
-            if (!value || !cred.host) return null;
-            return {
-              credentialId: cred.id,
-              ownerId: cred.ownerId,
-              service: cred.service,
-              env: [{ key: connectorEnvKey(cred.host), value }],
-              grantId: grant.id,
-              purpose: grant.purpose,
-            };
-          }
-          if (cred.managed || credExpired(cred, now())) return null;
-          return tryDecrypt(cred, (c) => decryptToEnv(c, { grantId: grant.id, purpose: grant.purpose }));
-        }),
-      );
-      return results.filter((c): c is MaterializedEnvCred => c !== null);
-    },
   };
 }
 
@@ -1943,7 +1919,7 @@ export async function turnScopeGrants(
   scopeId: ScopeId,
   personaScope: ScopeId | undefined,
   botActor: boolean,
-  keep: (row: Awaited<ReturnType<Keychain["grantsForScope"]>>[number]) => boolean = () => true,
+  requiredGrantId?: string,
 ): Promise<Array<Awaited<ReturnType<Keychain["grantsForScope"]>>[number] & { grantScope: ScopeId }>> {
   const rows = (
     await Promise.all(
@@ -1953,10 +1929,26 @@ export async function turnScopeGrants(
         ).map((row) => ({ ...row, grantScope })),
       ),
     )
-  )
-    .flat()
-    .filter(keep);
+  ).flat();
+  const required = requiredGrantId && rows.find((row) => row.grant.id === requiredGrantId);
+  if (required) rows.unshift(required);
   return rows.filter((row, i) => rows.findIndex((r) => r.credential.id === row.credential.id) === i);
+}
+
+export async function standingConnectorGrant(
+  keychain: Pick<Keychain, "grantsForScope">,
+  scope: ScopeId,
+  host: string,
+  grantId?: string,
+) {
+  const grants = await keychain.grantsForScope(scope, { includePersonGrants: true });
+  return grants.find(
+    ({ grant, credential }) =>
+      grant.mode === "standing" &&
+      credential.managed === "connector" &&
+      credential.host === host &&
+      (grantId === undefined || grant.id === grantId),
+  );
 }
 
 export const mayListUnshared = (turn: { botActor?: boolean; internalAudience?: boolean }): boolean =>

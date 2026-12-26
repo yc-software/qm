@@ -357,7 +357,7 @@ test("a cancel interrupting reprompts, goals, or runtime barriers exits stopped,
     { type: t, [t]: "" },
     { type: `${t}_delta`, [t]: v },
   ];
-  const cmp = (id: string) => tb(id, "context", { action: "compact", mode: "recent" });
+  const cmp = (id: string) => tb(id, "context", {});
   const s5 = (r: Awaited<ReturnType<typeof runCancel>>) => [
     r.result.stopped,
     r.result.runtimeHandoff,

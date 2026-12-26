@@ -56,6 +56,7 @@ const slackAccountClients = perTenant(
       {
         client: any;
         deliveryClient: WebClient;
+        clientForIdentity(identity: string): WebClient;
         teamId: string;
         policy?: ExternalSlackAccess;
         inFlightRuns?: { add(id: string): void; delete(id: string): void; has(id: string): boolean };
@@ -243,7 +244,6 @@ export async function startSlackPlugin(
     coreSingleton: CORE_SINGLETON && !cfg.externalAccess,
     ...(cfg.userSnapshotTtlMs ? { userSnapshotTtlMs: cfg.userSnapshotTtlMs } : {}),
     ...(cfg.channelMembersTtlMs ? { channelMembersTtlMs: cfg.channelMembersTtlMs } : {}),
-    ...(cfg.maxPrivateChannels ? { maxPrivateChannels: cfg.maxPrivateChannels } : {}),
     ...(cfg.userCacheTtlMs ? { userCacheTtlMs: cfg.userCacheTtlMs } : {}),
   });
   const siblings = () =>
@@ -387,8 +387,6 @@ export async function startSlackPlugin(
     ...(cfg.personaId ? { personaId: cfg.personaId } : {}),
     siblings,
     ...(cfg.externalAccess ? { externalAccess: cfg.externalAccess } : {}),
-    continuePrivate: (runId, task) =>
-      continueInPrivate(core, runId, task, (id) => slackAccountClients().get(id), cfg.chatWebUrl),
     onEngaged: (runId, channel, threadTs) => {
       void core.sessionStatus
         ?.start(statusClient, statusAccount(), runId, channel, threadTs)
@@ -457,7 +455,7 @@ export async function startSlackPlugin(
   async function hasMember(channel: string, user: string): Promise<boolean> {
     const info = await directory.getChannelInfo(app.client, channel);
     if (!info?.is_member || info.is_im || info.is_mpim || !isSameWorkspaceChannel(info, ids.ownTeamId)) return false;
-    const members = await directory.internalChannelMembers(app.client, channel, { info, authz: "persona-share" });
+    const members = await directory.internalChannelMembers(app.client, channel, { info });
     return members?.includes(user) === true;
   }
   registerSlackEvents(app, {
@@ -515,8 +513,7 @@ export async function startSlackPlugin(
       const account = slackAccountClients().get(id);
       return account?.policy ? externalSlackNamespace(account.teamId, account.policy) : undefined;
     },
-    continuePrivate: (runId, task) =>
-      continueInPrivate(core, runId, task, (id) => slackAccountClients().get(id), cfg.chatWebUrl),
+    continuePrivate: (runId, task) => continueInPrivate(core, runId, task, (id) => slackAccountClients().get(id)),
     core,
     flow,
     threads,
@@ -550,6 +547,7 @@ export async function startSlackPlugin(
     accounts.set(ACCOUNT_LABEL, {
       client: app.client,
       deliveryClient,
+      clientForIdentity,
       inFlightRuns: flow.inFlightRuns,
       threads,
       card: statusCard,
@@ -601,10 +599,7 @@ export async function startSlackPlugin(
   }
 
   statusSweep.start();
-  const stopServingDeliveries =
-    CORE_SINGLETON || cfg.externalAccess
-      ? core.serveDeliveries(tenant.id, (d) => deliveries.deliver(deliveryClient, d))
-      : () => {};
+  const stopServingDeliveries = core.serveDeliveries(tenant.id, (d) => deliveries.deliver(deliveryClient, d));
 
   const contextRequestsInFlight = new Set<string>();
 

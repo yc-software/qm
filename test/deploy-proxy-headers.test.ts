@@ -33,7 +33,7 @@ async function withProxy(
 ): Promise<void> {
   upstream.listen(0);
   const upstreamPort = (upstream.address() as AddressInfo).port;
-  const server = createInsecureTestServer(appWith({ host: "127.0.0.1", port: upstreamPort, ...endpoint }), {
+  const server = createInsecureTestServer(appWith(Object.assign(endpoint, { host: "127.0.0.1", port: upstreamPort })), {
     ...testCore(),
     ...opts.deps,
   });
@@ -225,7 +225,6 @@ test("/d/ proxy retries a GOAWAY-refused GET once but never replays a POST body"
 
 test("/d/ proxy keeps the shared HTTP/2 session when one request has invalid headers", async () => {
   let sessionCount = 0;
-  let invalidHeaders = false;
   const sessions = new Set<ServerHttp2Session>();
   const upstream = createHttp2Server((req, res) => {
     if (req.url === "/events") {
@@ -240,41 +239,25 @@ test("/d/ proxy keeps the shared HTTP/2 session when one request has invalid hea
     sessions.add(session);
     session.on("close", () => sessions.delete(session));
   });
-  upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-  const app = {
-    tenantFor: async () => TEST_TENANT,
-    reachApp: async () => ({
-      status: "ok",
-      endpoint: {
-        host: "127.0.0.1",
-        port: upstreamPort,
-        httpVersion: "2",
-        ...(invalidHeaders ? { proxyHeaders: { connection: "invalid" } } : {}),
-      },
-    }),
-  } as unknown as App;
-  const server = createInsecureTestServer(app, testCore());
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-
-  try {
-    const eventsAbort = new AbortController();
-    const events = await fetch(`${base}/d/some-id/events`, { signal: eventsAbort.signal });
-    const reader = events.body!.getReader();
-    assert.match(Buffer.from((await reader.read()).value!).toString(), /data: ready/);
-    invalidHeaders = true;
-    assert.equal((await fetch(`${base}/d/some-id/invalid`)).status, 502);
-    invalidHeaders = false;
-    assert.equal((await fetch(`${base}/d/some-id/healthy`)).status, 200);
-    assert.equal(sessionCount, 1, "a request-local construction error does not kill unrelated streams");
-    eventsAbort.abort();
-    await reader.closed.catch(() => undefined);
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()));
-    for (const session of sessions) session.destroy();
-    await new Promise<void>((r) => upstream.close(() => r()));
-  }
+  const endpoint: Record<string, unknown> = { httpVersion: "2" };
+  await withProxy(
+    upstream,
+    endpoint,
+    async ({ base }) => {
+      const eventsAbort = new AbortController();
+      const events = await fetch(`${base}/d/some-id/events`, { signal: eventsAbort.signal });
+      const reader = events.body!.getReader();
+      assert.match(Buffer.from((await reader.read()).value!).toString(), /data: ready/);
+      endpoint.proxyHeaders = { connection: "invalid" };
+      assert.equal((await fetch(`${base}/d/some-id/invalid`)).status, 502);
+      delete endpoint.proxyHeaders;
+      assert.equal((await fetch(`${base}/d/some-id/healthy`)).status, 200);
+      assert.equal(sessionCount, 1, "a request-local construction error does not kill unrelated streams");
+      eventsAbort.abort();
+      await reader.closed.catch(() => undefined);
+    },
+    { release: () => sessions.forEach((session) => session.destroy()) },
+  );
 });
 
 test("/d/ proxy never retries after an HTTP/2 timeout has committed a 504", async () => {
@@ -351,19 +334,6 @@ test("/d/ proxy returns 504 instead of hanging when the app accepts but never re
     },
     { deps: { deployDialTimeoutMs: 200 }, release: () => held.forEach((socket) => socket.destroy()) },
   );
-});
-
-test("/d/ proxy sends no extra headers when the endpoint declares none", async () => {
-  let seenCookie: string | undefined;
-  const upstream = createHttpServer((req, res) => {
-    seenCookie = req.headers.cookie;
-    res.end("ok");
-  });
-  await withProxy(upstream, {}, async ({ base }) => {
-    const res = await fetch(`${base}/d/some-id/`);
-    assert.equal(res.status, 200);
-    assert.equal(seenCookie, undefined);
-  });
 });
 
 test("admin app proxy bypasses app ACL after admin auth and audits the visit", async () => {

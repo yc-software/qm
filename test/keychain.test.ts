@@ -470,34 +470,6 @@ describe("connectors are grantable like any keychain record", () => {
     ]);
   });
 
-  it("a standing connector grant auto-injects the host token; a once grant does not", async () => {
-    const k = kc();
-    await k.setConnectorToken(GMAIL, "alex@x", { accessToken: "ya29.alex", expiresAt: Date.now() + 3_600_000 });
-    await k.createGrant({
-      credentialId: await cidOf(k, "alex@x"),
-      ownerId: "alex@x",
-      audienceScopeId: G1,
-      mode: "standing",
-      purpose: "ongoing",
-    });
-    const injected = await k.materializeStanding(G1);
-    assert.deepEqual(
-      injected.map((m) => m.env),
-      [[{ key: "VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM", value: "ya29.alex" }]],
-    );
-
-    const k2 = kc();
-    await k2.setConnectorToken(GMAIL, "alex@x", { accessToken: "ya29.alex", expiresAt: Date.now() + 3_600_000 });
-    await k2.createGrant({
-      credentialId: await cidOf(k2, "alex@x"),
-      ownerId: "alex@x",
-      audienceScopeId: G1,
-      mode: "once",
-      purpose: "p",
-    });
-    assert.equal((await k2.materializeStanding(G1)).length, 0);
-  });
-
   it("the manifest leaves a participant's ungranted connected apps out", async () => {
     const k = kc();
     await k.setConnectorToken(GMAIL, "alex@x", { accessToken: "ya29.alex", expiresAt: Date.now() + 3_600_000 });
@@ -572,14 +544,11 @@ test("standing grants are reusable, revocable, and die with the credential", asy
     purpose: "gh in this channel for qm PRs",
   });
 
-  assert.equal((await k.materializeStanding("channel:C1")).length, 1);
-  assert.equal((await k.materializeStanding("channel:C2")).length, 0);
   await materializeGrant(k, grant.id, "channel:C1", "U2");
   await materializeGrant(k, grant.id, "channel:C1", "U3");
 
   assert.equal(await k.revokeGrant("U2", grant.id), false, "only the owner can revoke");
   assert.equal(await k.revokeGrant("U1", grant.id), true);
-  assert.equal((await k.materializeStanding("channel:C1")).length, 0);
   await assert.rejects(materializeGrant(k, grant.id, "channel:C1", "U2"), (e: KeychainError) => e.status === 410);
 
   const grant2 = await k.createGrant({
@@ -621,7 +590,11 @@ test("grantConnectorToScope opens a connector to a channel, is idempotent, and n
     purpose: "shared link",
   });
   assert.ok(g1 && g1.mode === "standing" && g1.ownerId === "alex@x");
-  assert.equal((await k.materializeStanding("channel:C1")).length, 1, "the channel can now use Alex's gmail");
+  assert.deepEqual(
+    (await k.grantsForScope("channel:C1", { includePersonGrants: true })).map(({ grant }) => grant.id),
+    [g1.id],
+    "the channel can now use Alex's gmail",
+  );
 
   const g2 = await k.grantConnectorToScope({
     host: "gmail.googleapis.com",
@@ -712,7 +685,7 @@ test("file credentials point CLIs at their staged home", () => {
   });
 });
 
-test("standing file grants are not auto-injected, but remain re-fetchable by use", async () => {
+test("standing file grants remain re-fetchable by use", async () => {
   const k = kc();
   const b64 = (s: string) => Buffer.from(s).toString("base64");
   const cred = await k.save({
@@ -730,11 +703,6 @@ test("standing file grants are not auto-injected, but remain re-fetchable by use
     purpose: "use my glab here",
   });
 
-  assert.deepEqual(
-    await k.materializeStanding("channel:C1"),
-    [],
-    "standing file grants are not injected into provision env",
-  );
   const first = await materializeGrant(k, grant.id, "channel:C1", "U2");
   const second = await materializeGrant(k, grant.id, "channel:C1", "U2");
   assert.equal(first.kind, "file");
@@ -1240,21 +1208,6 @@ describe("/v1/keychain routes (capability-authed)", () => {
     assert.deepEqual(await unshared("B_UNSHARED", GROUP, { keychainMembers }), [], "a grant here shares it");
   });
 
-  it("a participant's granted connector is materialized under the host env var", async () => {
-    const GROUP = scopeId("group", "G_CONN");
-    await built.keychain!.setConnectorToken("gmail.googleapis.com", "alex@conn", {
-      accessToken: "ya29.alex",
-      expiresAt: Date.now() + 3_600_000,
-    });
-    const cid = (await built.keychain!.listConnectorsByOwners(["alex@conn"])).get("alex@conn")![0]!.credentialId;
-
-    const grant = await grantHere(cid, "alex@conn", GROUP, "once", "check my signature emails");
-    assert.equal((await built.keychain!.getGrant(grant.id))?.status, "active");
-    const prepared = await built.keychain!.prepareMaterialize(grant.id, GROUP, "carol@conn");
-    assert.equal(prepared.materialized.kind, "env");
-    if (prepared.materialized.kind === "env") assert.equal(prepared.materialized.env[0]?.value, "ya29.alex");
-  });
-
   it("normalizes keychain credential expiry seconds to milliseconds before storing", async () => {
     const expiresAt = Math.floor((Date.now() + 3_600_000) / 1000);
     const res = await post(
@@ -1309,26 +1262,6 @@ describe("/v1/keychain routes (capability-authed)", () => {
   it("rejects keychain calls without a capability token (no source-auth fallback identity)", async () => {
     const res = await fetch(`${base}/v1/keychain/credentials`, { method: "GET" });
     assert.notEqual(res.status, 200);
-  });
-
-  it("one-time grants materialize only in their scope, once", async () => {
-    const credential = await built.keychain!.save({
-      ownerId: "OWNER",
-      service: "github",
-      secret: "ghp_grant",
-      envKey: "GH_GRANT",
-    });
-    const grant = await grantHere(credential.id, "OWNER", "channel:C7", "once", "clone the repo");
-    await assert.rejects(
-      built.keychain!.prepareMaterialize(grant.id, "channel:OTHER", "U3"),
-      (e: KeychainError) => e.status === 403,
-    );
-    const prepared = await built.keychain!.prepareMaterialize(grant.id, "channel:C7", "U3");
-    await prepared.commit();
-    await assert.rejects(
-      built.keychain!.prepareMaterialize(grant.id, "channel:C7", "U3"),
-      (e: KeychainError) => e.status === 410,
-    );
   });
 
   it("overview returns metadata and grants without querying usage history or exposing secrets", async (t) => {
@@ -1468,9 +1401,6 @@ test("turn e2e: prompt lists exact handles and keychain env credentials are neve
   assert.ok(built.keychain, "buildApp with a signing secret wires the keychain");
   built.keychain.materializeOwn = async () => {
     throw new Error("eager owner materialization is forbidden");
-  };
-  built.keychain.materializeStanding = async () => {
-    throw new Error("eager standing materialization is forbidden");
   };
   const resolved: string[] = [];
   const materializeOwnById = built.keychain.materializeOwnById.bind(built.keychain);
@@ -1618,7 +1548,6 @@ test("Composio keys remain backend-only across all materialization paths includi
       purpose: "apps",
     });
     assert.deepEqual(await k.materializeOwn("U1"), []);
-    assert.deepEqual(await k.materializeStanding("channel:C1"), []);
     await assert.rejects(k.materializeOwnById("U1", c.id, personalScope("U1")), /keys stay in the backend/);
     await assert.rejects(materializeGrant(k, grant.id, "channel:C1", "U1"), /keys stay in the backend/);
     assert.equal(await k.composioKey("U1", c.id), "project-key");

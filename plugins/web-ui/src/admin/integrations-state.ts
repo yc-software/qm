@@ -18,19 +18,14 @@ export type Api = (
 export const context = { api: (async () => ({ ok: false })) as Api, orgScope: () => "" };
 export class SlackSetting extends SettingState {
   scope = "";
-  collect() {
-    if (this.key === "ack-emoji") return { names: [...(this.draft.names || [])] };
-    return { on: !!this.draft.on };
-  }
   change(value: any) {
     this.draft = { ...this.draft, ...value };
     this.changed();
   }
-  load(value: any, scope: string, available: boolean) {
+  load(draft: Record<string, any>, scope: string, available: boolean) {
     this.scope = scope;
     this.available = available;
-    this.draft = { on: !!value };
-    if (this.key === "ack-emoji") this.draft = { names: [...(value || [])] };
+    this.draft = draft;
     this.loaded();
   }
 }
@@ -38,12 +33,12 @@ export const states = new Map(
   ["external-slack-participants", "channel-header-pin-default", "ack-emoji"].map((key) => [key, new SlackSetting(key)]),
 );
 export function loadScope(data: any, scope: string) {
-  for (const [key, field] of Object.entries({
-    "external-slack-participants": "externalSlackParticipants",
-    "channel-header-pin-default": "channelHeaderPinDefault",
-    "ack-emoji": "ackEmoji",
-  }))
-    states.get(key)!.load(data[field], scope, scope.startsWith("org:") && field in data);
+  for (const [key, field, draft] of [
+    ["external-slack-participants", "externalSlackParticipants", { on: !!data.externalSlackParticipants }],
+    ["channel-header-pin-default", "channelHeaderPinDefault", { on: !!data.channelHeaderPinDefault }],
+    ["ack-emoji", "ackEmoji", { names: [...(data.ackEmoji || [])] }],
+  ] as const)
+    states.get(key)!.load(draft, scope, scope.startsWith("org:") && field in data);
 }
 type Connector = {
   provider: string;

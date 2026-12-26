@@ -188,6 +188,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
           </span>
           <span class="loadout-details">
             <span>${effortText(settings.effort)}</span>
+            ${option.source ? html`<span class="loadout-source">${option.source}</span>` : nothing}
             ${isUltrafastModel(option.model.id) ? html`<span class="loadout-ultrafast-badge">${icon(Zap, 10)} Ultrafast</span>` : nothing}
             ${settings.fast ? html`<span class="loadout-bolt" aria-label="Fast">${icon(Zap, 10)}</span>` : nothing}
           </span>
@@ -446,7 +447,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
     const speedTip = ultrafastOn ? "Ultrafast" : "";
     const settingLabel = choice ? modelLabel(choice) : (bindings.emptyLabel ?? "Choose model");
     const settingAria = choice
-      ? `Model: ${settingLabel}, ${effortLabel(composerState.effortLevel)} effort${speedLabel}`
+      ? `Model: ${settingLabel}, ${effortLabel(composerState.effortLevel)} effort${speedLabel}${choice.source ? `, ${choice.source}` : ""}`
       : settingLabel;
     const routedOption = routed ? catalog.options().find((option) => option.model.id === routed.modelId) : undefined;
     const routedName = routedOption ? modelLabel(routedOption) : (routed?.label ?? routed?.modelId ?? "");
@@ -459,7 +460,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
       ? `${rule ? `The ${rule} rule` : "The agent"} ran this ${rule ? "turn" : "request"} on ${routedName}. Your setting is ${settingLabel}.`
       : "";
     const effortSuffix = choice ? effortText(composerState.effortLevel) : "";
-    const suffix = routed ? reason : effortSuffix;
+    const suffix = routed ? reason : [effortSuffix, choice?.source].filter(Boolean).join(" · ");
     return html`<div
       class="menu-control loadout-control"
       data-align="left"

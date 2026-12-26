@@ -148,6 +148,7 @@ import { securityScreenPayloads, UNSCREENED_REASON, unscreenedNotice } from "../
 import { commandApprovalId, flaggedInputGrant, inputApprovalId } from "./approval-id.ts";
 import {
   applyTurnApprovals,
+  decisionDelivery,
   approvalGrantsOf,
   approvalView,
   createApprovalDecisions,
@@ -772,12 +773,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           isCurrentSharedScopeMember: live ? deps.isCurrentSharedScopeMember : isCurrentSharedScopeMember,
         })),
       ];
+      const { watch, requiredGrantId } = input.origin.kind === "automation" ? input.origin : {};
       const grantReads = new Map<ScopeId | undefined, ReturnType<CredentialCatalogTurn["scopeKeychainGrants"]>>();
       const credentialGrants = (personaScope: ScopeId | undefined) => {
         const read =
           grantReads.get(personaScope) ??
           (deps.keychain
-            ? turnScopeGrants(deps.keychain, scopeId, personaScope, input.botActor === true)
+            ? turnScopeGrants(deps.keychain, scopeId, personaScope, input.botActor === true, requiredGrantId)
             : Promise.resolve([]));
         grantReads.set(personaScope, read);
         return read;
@@ -820,6 +822,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const nameOf = (id: string): string | undefined => knownNames.get(personKey(id));
       const approvalSession = input.approval ? storedSession : null;
       const approvalRecord = input.approval ? await pending.get(input.approval.requestId) : undefined;
+      const { earlierApprovals, declineWakes, endsOnDecline } = await decisionDelivery(deps.sessions, {
+        input,
+        session: storedSession,
+        actorId: actor.id,
+        personSpoke,
+        record: approvalRecord,
+      });
       const approvalReplaysFlaggedRequest =
         !!approvalRecord?.request &&
         canonicalJson(screenedFields(approvalRecord.request)) === canonicalJson(screenedFields(input));
@@ -842,7 +851,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           : undefined;
       const replaysInbound = (approvalReplaysOwnRequest && approvalRecord?.kind === "input") || !!heldInputAllowedBy;
       const releasedAttachments = approvalReplaysOwnRequest ? approvalRecord?.classifiedAttachments : undefined;
-      const screenInbound = securityPolicy.screening !== "off" && !replaysInbound && input.approval?.approved !== false;
+      const screenInbound = securityPolicy.screening !== "off" && !replaysInbound && !endsOnDecline;
       const screenSession: { id?: string } = {};
       const pendingScreenRequests: TurnLlmRequestRecord[] = [];
       const recordScreenRequest = async (rec: TurnLlmRequestRecord): Promise<void> => {
@@ -966,7 +975,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         !isSubagentThreadRef(conversation.threadRef) &&
         (automatedTurn || sessionTurn);
       const storedSessionContext = isResumedRootSession ? storedContext(storedSession!) : undefined;
-      const report = reportContext(input, storedSession, isResumedRootSession && !storedSessionContext);
+      const report = reportContext(input, storedSession);
       const resumedSurface =
         !surface && input.surface !== "web" && isResumedRootSession
           ? (storedSessionContext?.surface ?? storedSession?.surface)
@@ -1055,6 +1064,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       }
       const scopeKeychainGrants = () => credentialGrants(persona?.scope);
       const grants = strictReadOnly || external ? [] : await scopeKeychainGrants();
+      if (
+        (requiredGrantId && !watch) ||
+        (watch && !(await deps.admitWatch?.(tenant, actor.id, scopeId, watch, grants)))
+      )
+        return {
+          status: "refused",
+          reason: "Could not verify access to the watched connection or its standing grant.",
+        };
       const preScreenedAskNotice =
         storedSession && securityPolicy.screening !== "off" && keychainView
           ? await resolveAskNotice(
@@ -1093,7 +1110,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         conversation,
         people,
         resolution,
-        screen: securityPolicy.screening !== "off" && !replaysLabelHold && input.approval?.approved !== false,
+        screen: securityPolicy.screening !== "off" && !replaysLabelHold && !endsOnDecline,
         replaysHeldInput: replaysLabelHold,
         enforceScreen,
         classifyAs,
@@ -1367,8 +1384,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         conversationSurface,
         {
           ...(input.surfaceOrigin ? { surfaceBinding: input.surfaceOrigin } : {}),
-          ...((ownsSessionContext(conversation.threadRef, input) && !isResumedRootSession) || report.opens
-            ? { context: { ...sessionContextOf({ ...input, botActor: botRequest }), ...report.context } }
+          ...((isResumedRootSession ? !storedSessionContext : ownsSessionContext(conversation.threadRef, input))
+            ? {
+                context: {
+                  ...sessionContextOf({ ...input, botActor: botRequest }),
+                  surface: conversationSurface ?? "web",
+                  ...report.context,
+                },
+              }
             : {}),
           ...sessionMode,
         },
@@ -1797,14 +1820,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           standingUnits,
           approvedCalls,
           turnEvents,
+          earlier: earlierApprovals,
+          declineWakes,
           setReleasedToolOutput: (output) => {
             releasedToolOutput = output;
           },
         };
         const approvalDecisions = createApprovalDecisions(approvalTurn);
         const { grantOnce, recordApprovalDecision } = approvalDecisions;
-        const approvalOutcome = await applyTurnApprovals(approvalTurn, approvalDecisions);
-        if (approvalOutcome) return approvalOutcome;
+        const { refusal: approvalRefusal, decisionWake } = await applyTurnApprovals(approvalTurn, approvalDecisions);
+        if (approvalRefusal) return approvalRefusal;
 
         systemPrompt = await appendTurnGuidance({
           deps,
@@ -1980,7 +2005,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             isPollFire ||
             !spineFirstBlockOpen ||
             resume ||
-            approvalReplay
+            approvalReplay ||
+            decisionWake
           )
             return;
           spineFirstBlockOpen = false;
@@ -2283,26 +2309,26 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         ): ReturnType<typeof materializeInbound> =>
           attachments?.length && !strictReadOnly
             ? materializeInbound(attachments, blobTransfer, registration, screenInboundFile(requestText))
-            : { metas: [], images: [], tooMany: [], unavailable: [], blocked: [], unsaved: [], unscreened: [] };
+            : { metas: [], images: [], issues: [], unscreened: [] };
         const takeIn = async (message: IncomingMessage, registration: ArtifactRegistration) =>
           intakeOf(await receiveInbound(message.attachments, registration, message.text), message, {
             strictReadOnly,
             enforceScreen,
           });
+        const said: IncomingMessage = decisionWake
+          ? { text: decisionWake }
+          : {
+              text: input.text,
+              ...(input.attachments ? { attachments: input.attachments } : {}),
+              ...(actor.displayName ? { sharer: actor.displayName } : {}),
+              ...(input.inboundNotes ? { notes: input.inboundNotes } : {}),
+            };
         const {
           received: inbound,
           manifest,
           issues: inboundIssues,
           unscreened: inboundUnscreened,
-        } = await takeIn(
-          {
-            text: input.text,
-            ...(input.attachments ? { attachments: input.attachments } : {}),
-            ...(actor.displayName ? { sharer: actor.displayName } : {}),
-            ...(input.inboundNotes ? { notes: input.inboundNotes } : {}),
-          },
-          fileRegistration,
-        );
+        } = await takeIn(said, fileRegistration);
 
         const importedOverheard: OverheardEntryPayload[] = [];
         if (importsOverheard) {
@@ -2417,7 +2443,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const linkedApproval =
           typeof input.linkedWebContinuation === "object" ? input.linkedWebContinuation : undefined;
         const pausedTurnUserEntry =
-          input.approval && (linkedApproval || approvalRecord?.kind !== "input")
+          input.approval && !decisionWake && (linkedApproval || approvalRecord?.kind !== "input")
             ? visibleHistory.findLast(
                 (e) => isUserItem(e) && !isOverheard(e) && (!linkedApproval || e.turnId === linkedApproval.sourceRunId),
               )
@@ -2533,7 +2559,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ]
             .filter((s) => s && s.trim())
             .join("\n\n");
-        const baseText = input.proactiveOpener && !input.text.trim() ? PROACTIVE_OPENER_PROMPT : input.text;
+        const baseText = input.proactiveOpener && !said.text.trim() ? PROACTIVE_OPENER_PROMPT : said.text;
         if (partial) {
           const turnItems = itemsForRun(
             filterHistory(await deps.sessions.getItems(session.id, { sinceSeq: partial.userSeq })),
@@ -2609,7 +2635,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           }
         }
         let turnRuntime: TurnRuntime | undefined;
-        const syntheticPrompt = syntheticInput || partial || approvalReplay || !!releasedToolOutput;
+        const syntheticPrompt = syntheticInput || partial || approvalReplay || !!decisionWake || !!releasedToolOutput;
         const inputSource = messageSource(input);
         failureUserItem =
           !syntheticPrompt && (input.text.trim() || inboundIssues.length)
@@ -2852,7 +2878,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 if (guidance) body.guidanceSnapshot = guidance.record;
                 if (inputSource && !syntheticPrompt && !continuation) body.source = inputSource;
                 if (clientSurface.record) body.clientSurface = clientSurface.record;
-                if (environment) body.environment = environment;
+                if (environment) body.environment ??= environment;
                 if (header.record !== undefined) body.conversationHeader = header.record;
                 if (appSource.record) body.appSource = appSource.record;
                 if (recall.text) body.memoryRecall = recall.record;
@@ -3273,35 +3299,33 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const pausing = outcome.paused;
         if (input.runId && !pausing && reply && reply.trim()) deps.turnStream.markReplyDone(input.runId);
         const turnUserSeq = partial?.userSeq ?? emittedEntries.find(isUserItem)?.seq;
-        const onTurnEnd = ephemeral ? undefined : memoryStrategy.onTurnEnd?.bind(memoryStrategy);
         if (botExchange && !ephemeral && turnUserSeq !== undefined) await botExchange.noteTurn(session.id, turnUserSeq);
-        startMemoryCapture({
-          tenant,
-          deps,
-          input,
-          actor,
-          session,
-          scopeId,
-          memoryScopeId: notebookScopeId,
-          audienceScopeId,
-          shownRoomSources: context.shownRoomSources,
-          memoryPolicy,
-          pendingCaptures,
-          onTurnEnd,
-          pausing,
-          cancelStopped,
-          personConversationTurn,
-          useMemory,
-          turnInput,
-          reply,
-          ...(!external &&
-          isSharedScope(notebookScopeId) &&
-          !effectiveSurface?.capabilities.mirrored &&
-          importedOverheard.length
-            ? { overheard: importedOverheard }
-            : {}),
-          spine,
-        });
+        const captures = !ephemeral && !pausing && !cancelStopped && personConversationTurn && useMemory;
+        const onTurnEnd = captures && memoryPolicy.capture !== "off" && memoryStrategy.onTurnEnd?.bind(memoryStrategy);
+        if (onTurnEnd)
+          startMemoryCapture({
+            tenant,
+            errors: deps.errors,
+            onTurnEnd,
+            pendingCaptures,
+            shownRoomSources: context.shownRoomSources,
+            ...(!external &&
+            isSharedScope(notebookScopeId) &&
+            !effectiveSurface?.capabilities.mirrored &&
+            importedOverheard.length
+              ? { overheard: importedOverheard }
+              : {}),
+            capture: {
+              scopeId: notebookScopeId,
+              conversationScopeId: scopeId,
+              ...(audienceScopeId ? { audienceScopeId } : {}),
+              input: turnInput,
+              reply,
+              actorId: actor.id,
+              sessionId: session.id,
+              idempotencyKey: input.runId ?? `${session.id}:${spine.turnUserEntrySeq ?? "turn"}`,
+            },
+          });
 
         const tail = async (): Promise<void> => {
           try {
@@ -3365,7 +3389,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         if (err instanceof NeedsApproval) {
           if (noApprover)
             return unavailableApprovalRefusal(audit, session.id, err.command, err.approvalReason, botRequester);
-          const summary = await approvalSummary(tenant, scopeId, err.command, err.approvalReason);
+          const summary = err.summary ?? (await approvalSummary(tenant, scopeId, err.command, err.approvalReason));
           let approval: PendingApproval;
           try {
             approval = await withManagedRosterVersion(() =>
@@ -3374,6 +3398,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 command: err.command,
                 reason: err.approvalReason,
                 grantModes: err.grantModes,
+                completeText: err.completeText,
+                incompleteInput: err.incompleteInput,
                 matched: err.matched,
                 summary,
                 approvalKey: err.approvalKey,
@@ -3414,6 +3440,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ? await handleModelBudgetCap(deps, tenant, conversation, actor, external, wornPersona, {
               ownKeyFailure: err.ownKeyFailure,
               supportUrl: branding.supportSlackUrl,
+              hostChat: (destinationSurface ?? effectiveSurface)?.capabilities.hostSignIn,
             })
           : turnFailureMessage(err);
         const setupCard = budget && ownWorkTurn && modelAccount === "company" ? "model_connect" : undefined;

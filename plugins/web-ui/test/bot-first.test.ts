@@ -19,9 +19,14 @@ test("bot-first shows each bot's last reply, lists the main chat's work with the
   });
   const crew = [chat("review", "main"), chat("helper", "review")];
   let running = true;
+  const batches: string[][] = [];
   const env = await browserEnv({
     fetch: async (input) => {
       const path = String(input);
+      if (path.startsWith("/api/sessions/tails?")) {
+        batches.push(new URL(path, "http://localhost").searchParams.getAll("id").sort());
+        return Response.json({ previews: batches.at(-1)!.map((id) => ({ id, preview: [] })) });
+      }
       if (path === "/api/sessions/draft" || path === "/api/sessions/review")
         return Response.json({ session: { ...chat(path.split("/").at(-1)!), archived: true } });
       if (path.startsWith("/api/sessions?") && new URL(path, "http://localhost").searchParams.get("bot") === "overview")
@@ -41,6 +46,8 @@ test("bot-first shows each bot's last reply, lists the main chat's work with the
     },
   });
   try {
+    const viewport = Object.assign(new env.dom.window.EventTarget(), { matches: false });
+    Object.defineProperty(window, "matchMedia", { value: () => viewport });
     const shell = await env.vite.ssrLoadModule("/src/shell.ts");
     const sidebar = await env.vite.ssrLoadModule("/src/sessions.ts");
     const { personasState } = await env.vite.ssrLoadModule("/src/shell-state.ts");
@@ -77,6 +84,7 @@ test("bot-first shows each bot's last reply, lists the main chat's work with the
     panel.querySelector<HTMLButtonElement>(".archived-toggle")!.click();
     assert.deepEqual(titles(".archived-toggle ~ .session-row"), ["Weekly check"]);
     assert.ok(panel.querySelector(".bot-main-chat.current"));
+    assert.deepEqual(batches, [["draft", "review"]]);
     await sidebar.refreshSessions();
     assert.ok(document.querySelector('#bot-rail .unread [aria-label="Open Editor, Working"]'));
     running = false;
@@ -95,6 +103,11 @@ test("bot-first shows each bot's last reply, lists the main chat's work with the
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.equal(panel.hasAttribute("hidden"), false);
     assert.ok(panel.querySelector(".bot-main-chat.current"));
+    document.querySelector<HTMLButtonElement>('.sidebar-toggle[aria-label="Hide bots"]')!.click();
+    viewport.matches = true;
+    viewport.dispatchEvent(Object.assign(new env.dom.window.Event("change"), { matches: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(document.querySelector(".mobile-menu-btn")?.ariaLabel, "Show sidebar");
   } finally {
     await env.close();
   }

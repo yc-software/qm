@@ -4,7 +4,7 @@ import { text, type ToolKit } from "./kit.ts";
 import { openGoal } from "../goal.ts";
 import { renderSubagentActivity } from "../../sessions/subagent-status.ts";
 import { isolationLabel } from "../../sessions/child-isolation.ts";
-import type { ChildIsolationMode } from "../../types.ts";
+import { searchFailure } from "../../search/core-search.ts";
 
 function deliveryOutcome(
   result: { title: string; delivered: string; busy?: boolean; notWoken?: string },
@@ -121,28 +121,8 @@ export function sessionTools(kit: ToolKit) {
       ),
       limit: Type.Optional(Type.Integer({ description: "read: max entries (default 30)." })),
     }),
-    async execute(callId, params) {
-      const tc = ref.current;
-      const syscalls = tc?.sessionSyscalls;
-      const p = params as {
-        action: "open" | "read" | "send_message" | "wait";
-        timeoutMs?: number;
-        requestId?: string;
-        thinkingLevel?: string;
-        fastMode?: boolean;
-        persistent?: boolean;
-        task?: string;
-        persona?: string;
-        name?: string;
-        noComputer?: boolean;
-        isolation?: ChildIsolationMode;
-        model?: string;
-        target?: string;
-        text?: string;
-        wake?: boolean;
-        interrupt?: boolean;
-        limit?: number;
-      };
+    async execute(callId, p) {
+      const syscalls = ref.current?.sessionSyscalls;
       await recordCall(callId, {
         tool: "subagents",
         action: p.action,
@@ -156,14 +136,9 @@ export function sessionTools(kit: ToolKit) {
         ...(p.interrupt ? { interrupt: true } : {}),
         ...(p.persistent ? { persistent: true } : {}),
       });
-      if (!syscalls) {
-        return recordResult(
-          callId,
-          { tool: "subagents", action: p.action, error: "unavailable" },
-          text("[error] subagents aren't available on this turn."),
-          true,
-        );
-      }
+      const fail = (message: string, error = message) =>
+        recordResult(callId, { tool: "subagents", action: p.action, error }, text(`[error] ${message}`), true);
+      if (!syscalls) return fail("subagents aren't available on this turn.", "unavailable");
       if (p.action === "wait") {
         await syscalls.receive?.(
           background() ? 0 : (p.timeoutMs ?? 60_000),
@@ -192,14 +167,7 @@ export function sessionTools(kit: ToolKit) {
           ...(p.model ? { model: p.model } : {}),
           ...(p.persistent ? { persistent: true } : {}),
         });
-        if (!result.ok) {
-          return recordResult(
-            callId,
-            { tool: "subagents", action: "open", error: result.message },
-            text(`[error] ${result.message}`),
-            true,
-          );
-        }
+        if (!result.ok) return fail(result.message);
         const placement = isolationLabel(result.isolation);
         const next = background()
           ? "Finish independent work, then end this turn without polling. Completion will wake you."
@@ -220,14 +188,7 @@ export function sessionTools(kit: ToolKit) {
           ...(p.text ? { text: p.text } : {}),
           ...(p.interrupt ? { interrupt: true } : {}),
         });
-        if (!result.ok) {
-          return recordResult(
-            callId,
-            { tool: "subagents", action: p.action, error: result.message },
-            text(`[error] ${result.message}`),
-            true,
-          );
-        }
+        if (!result.ok) return fail(result.message);
         return recordResult(
           callId,
           {
@@ -244,14 +205,7 @@ export function sessionTools(kit: ToolKit) {
         ...(p.target ? { target: p.target } : {}),
         ...(p.limit !== undefined ? { limit: p.limit } : {}),
       });
-      if (!result.ok) {
-        return recordResult(
-          callId,
-          { tool: "subagents", action: "read", error: result.message },
-          text(`[error] ${result.message}`),
-          true,
-        );
-      }
+      if (!result.ok) return fail(result.message);
       if (result.mode === "children") {
         const lines = result.children.map(
           (c) =>
@@ -325,19 +279,8 @@ export function sessionTools(kit: ToolKit) {
         }),
       ),
     }),
-    async execute(callId, params) {
+    async execute(callId, p) {
       const syscalls = ref.current?.sessionSyscalls;
-      const p = params as {
-        action: "search" | "list" | "read" | "send_message" | "new" | "fork" | "pin" | "unpin";
-        query?: string;
-        target?: string;
-        scope?: string;
-        text?: string;
-        title?: string;
-        limit?: number;
-        offset?: number;
-        wake?: boolean;
-      };
       await recordCall(callId, {
         tool: "sessions",
         action: p.action,
@@ -356,10 +299,12 @@ export function sessionTools(kit: ToolKit) {
           ...(p.limit !== undefined ? { limit: p.limit } : {}),
           ...(p.offset !== undefined ? { offset: p.offset } : {}),
         });
+        const failure = searchFailure(result.failedBackends);
         return recordResult(
           callId,
           { tool: "sessions", action: "search", count: result.hits.length, failedBackends: result.failedBackends },
-          text(JSON.stringify(result)),
+          text(failure ? `[error] ${failure} Partial results: ${JSON.stringify(result)}` : JSON.stringify(result)),
+          Boolean(failure),
         );
       }
       if (!syscalls?.list || !syscalls.start) return fail("sessions aren't available on this turn.");

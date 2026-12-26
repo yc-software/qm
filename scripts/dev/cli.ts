@@ -18,7 +18,6 @@ import {
   claimSlotPorts,
   heartbeatFresh,
   bootingUnderLiveOwner,
-  leaseReclaimReason,
   leaseStale,
   leaseStartedEpoch,
   listLeases,
@@ -60,7 +59,6 @@ function parseCli() {
         fix: { type: "boolean", default: false },
         sandbox: { type: "string", default: "auto" },
         surface: { type: "string" },
-        "no-slack": { type: "boolean", default: false },
         "no-watch": { type: "boolean", default: false },
         org: { type: "string" },
       },
@@ -77,13 +75,13 @@ const command = positionals[0] ?? "up";
 const store = poolStore();
 
 const commandOptions: Record<string, readonly string[]> = {
-  up: ["json", "force", "strict", "rotate", "sandbox", "surface", "no-slack", "no-watch", "org"],
+  up: ["json", "force", "strict", "rotate", "sandbox", "surface", "no-watch", "org"],
   down: ["json"],
   status: ["json"],
   restart: ["json"],
   canary: ["json"],
   logs: ["follow"],
-  doctor: ["json", "fix", "no-slack"],
+  doctor: ["json", "fix"],
 };
 
 const devServiceNames = [...CHILD_ORDER];
@@ -118,14 +116,9 @@ function emitJson(payload: unknown): void {
 }
 
 const orgId = opts.org ?? process.env.DEV_INSTANCE_ORG_ID ?? "acme";
-const requestedSurface =
-  opts.surface ?? (opts["no-slack"] || process.env.DEV_INSTANCE_NO_SLACK === "1" ? "web" : undefined);
+const requestedSurface = opts.surface;
 if (requestedSurface !== undefined && !["web", "slack", "both"].includes(requestedSurface)) {
   console.error("dev: --surface must be web, slack, or both");
-  process.exit(EXIT.usage);
-}
-if (opts.surface && opts["no-slack"] && opts.surface !== "web") {
-  console.error("dev: --no-slack conflicts with --surface " + opts.surface);
   process.exit(EXIT.usage);
 }
 const sandboxChoice = DEV_SANDBOX_CHOICES.find((choice) => choice === opts.sandbox);
@@ -165,18 +158,6 @@ async function reapStale(): Promise<void> {
       await teardownLease(lease);
     }
   }
-}
-
-async function reclaimReclaimable(): Promise<boolean> {
-  for (const lease of listLeases(store)) {
-    const reason = leaseReclaimReason(lease);
-    if (reason) {
-      out(`reclaiming occupied ${lease.slot}: ${reason}`);
-      await teardownLease(lease);
-      return true;
-    }
-  }
-  return false;
 }
 
 async function claimNext(exclude: Set<string>): Promise<string | null> {
@@ -376,7 +357,6 @@ async function cmdUp(): Promise<number> {
   const maxAttempts = withSlack ? Math.max(1, listSlots(store).length) : 1;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     let slot = await claim();
-    if (!slot && (await reclaimReclaimable())) slot = await claim();
     if (!slot && waitMax > 0 && attempt === 1) {
       out("");
       out(
@@ -390,8 +370,7 @@ async function cmdUp(): Promise<number> {
         await sleep(5000);
         waited += 5;
         await reapStale();
-        if (await reclaimReclaimable()) slot = await claim();
-        if (!slot) slot = await claim();
+        slot = await claim();
       }
     }
     if (!slot) {
@@ -669,7 +648,7 @@ async function main(): Promise<number> {
       });
     default:
       console.error(
-        `usage: dev [up|down|status|restart|canary|logs|doctor] [--json] [--force] [--rotate] [--strict] [--sandbox ${DEV_SANDBOX_CHOICES.join("|")}] [--surface web|slack|both] [--no-slack] [--no-watch] [--org id] [--fix]`,
+        `usage: dev [up|down|status|restart|canary|logs|doctor] [--json] [--force] [--rotate] [--strict] [--sandbox ${DEV_SANDBOX_CHOICES.join("|")}] [--surface web|slack|both] [--no-watch] [--org id] [--fix]`,
       );
       return EXIT.usage;
   }

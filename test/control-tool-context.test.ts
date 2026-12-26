@@ -226,6 +226,16 @@ test("webhook registration through the tool needs the owner's authority and a si
   assert.equal(result.webhook.owner, "U1");
   assert.equal(result.secret, "secret");
   const [webhook] = await built.app.listWebhooks();
+  const tool = createAgentTools({ current: unsigned }, { controlTools: true }).find((t) => t.name === "webhook")!;
+  assert.match(
+    textOut(await call(tool, { action: "update", id: webhook!.id, task: "triage this event" })),
+    /needs human approval/,
+  );
+  await assert.rejects(
+    unsigned.webhookUpdate(webhook!.id, { action: "triage this event" }),
+    (e: unknown) => e instanceof NeedsApproval && e.command.includes("triage this event"),
+  );
+  assert.equal((await built.app.getWebhook(webhook!.id))?.action, request.action);
   await built.app.setWebhookEnabled(webhook!.id, false);
   const disabled = await built.app.listWebhooks();
   const auditAfter = await built.auditLog.events(testTenant);

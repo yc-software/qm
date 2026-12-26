@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createMemoryStrategy, parseMemoryStrategyKind } from "../src/memory/strategy.ts";
-import { createPerTurnStrategy, MEMORY_EXTRACTION_PROMPT } from "../src/memory/strategies/per-turn.ts";
+import { createPerTurnStrategy } from "../src/memory/strategies/per-turn.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import type { ModelUtilities } from "../src/agent/agent.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
@@ -17,11 +17,11 @@ function freshMemory() {
   return { memory: createPostgresMemoryService(testDatabaseUrl()) };
 }
 
-test("per-turn via oneShot sends the extraction prompt + the exact user/reply framing the old extractor sent", async () => {
-  const calls: Array<{ system: string; prompt: string }> = [];
+test("per-turn captures the facts one oneShot extraction returns", async () => {
+  let calls = 0;
   const agent: ModelUtilities = {
-    oneShot(system, prompt) {
-      calls.push({ system, prompt });
+    oneShot() {
+      calls++;
       return Promise.resolve(
         JSON.stringify([
           { text: "Prefers terse replies", sensitivity: "ordinary" },
@@ -34,9 +34,7 @@ test("per-turn via oneShot sends the extraction prompt + the exact user/reply fr
   const strategy = createPerTurnStrategy({ agent, memory });
   await strategy.onTurnEnd!({ scopeId: SCOPE, input: "hi", reply: "hello" });
 
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0]!.system, MEMORY_EXTRACTION_PROMPT);
-  assert.equal(calls[0]!.prompt, "User said:\nhi\n\nAssistant replied:\nhello");
+  assert.equal(calls, 1);
   const body = await memory.read(SCOPE);
   assert.match(body, /Prefers terse replies/);
   assert.match(body, /Working on the Q3 launch/);
@@ -169,30 +167,23 @@ test("automatic capture unions shown room sources across bursts, dedupes, and sn
   const shown = new Set(["channel:eng", "channel:lineage"]);
   const base = {
     tenant: testTenant,
-    deps: { errors: { record() {} } } as never,
-    actor: { id: "U1", type: "internal" as const },
-    session: { id: "s1" } as never,
-    scopeId: dm,
-    memoryScopeId: dm,
-    audienceScopeId: dm,
-    memoryPolicy: { recall: "visible" as const, capture: "writable" as const, card: "on" as const },
+    errors: { record() {} } as never,
     pendingCaptures,
-    onTurnEnd: strategy.onTurnEnd,
-    pausing: false,
-    cancelStopped: false,
-    personConversationTurn: true,
-    useMemory: true,
-    reply: "ok",
-    spine: {} as never,
+    onTurnEnd: strategy.onTurnEnd!,
   };
-  startMemoryCapture({ ...base, input: { runId: "t1" } as never, turnInput: "t1", shownRoomSources: shown });
-  shown.add("channel:after");
-  startMemoryCapture({
-    ...base,
-    input: { runId: "t2" } as never,
-    turnInput: "t2",
-    shownRoomSources: new Set(["group:ops"]),
+  const capture = (runId: string) => ({
+    scopeId: dm,
+    conversationScopeId: dm,
+    audienceScopeId: dm,
+    input: runId,
+    reply: "ok",
+    actorId: "U1",
+    sessionId: "s1",
+    idempotencyKey: runId,
   });
+  startMemoryCapture({ ...base, capture: capture("t1"), shownRoomSources: shown });
+  shown.add("channel:after");
+  startMemoryCapture({ ...base, capture: capture("t2"), shownRoomSources: new Set(["group:ops"]) });
   await settle(async () => (await memory.facts!(dm)).length === 2);
   const byText = new Map((await memory.facts!(dm)).map((fact) => [fact.text, fact.sources]));
   assert.deepEqual(byText.get("Yard lead is Sam"), [dm, "channel:eng", "channel:lineage", "group:ops"]);

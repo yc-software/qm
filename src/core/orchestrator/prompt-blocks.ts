@@ -65,6 +65,11 @@ function rosterChanges<M extends { principalId: string }>(roster: readonly M[], 
 }
 
 const pairKey = (id: string, value: string): string => `${id}\0${value}`;
+const trimmed = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+const byIdThen =
+  <K extends "name" | "label">(field: K) =>
+  (a: { id: string } & Record<K, string>, b: { id: string } & Record<K, string>): number =>
+    a.id.localeCompare(b.id) || a[field].localeCompare(b[field]);
 
 function validScreenedPairs<K extends "name" | "label">(
   list: unknown,
@@ -72,12 +77,8 @@ function validScreenedPairs<K extends "name" | "label">(
 ): Array<{ id: string } & Record<K, string>> {
   if (!Array.isArray(list)) return [];
   return list.flatMap((entry) => {
-    if (!entry || typeof entry !== "object") return [];
-    const id = (entry as Record<string, unknown>).id;
-    const value = (entry as Record<string, unknown>)[field];
-    return typeof id === "string" && id.trim() && typeof value === "string" && value.trim()
-      ? ([{ id, [field]: value.trim() }] as Array<{ id: string } & Record<K, string>>)
-      : [];
+    const value = trimmed(entry?.[field]);
+    return trimmed(entry?.id) && value ? [{ id: entry.id, [field]: value } as { id: string } & Record<K, string>] : [];
   });
 }
 
@@ -96,7 +97,7 @@ function mergeScreenedPairs<K extends "name" | "label">(
     if (value && keep.has(key) && !byKey.has(key))
       byKey.set(key, { id: entry.id, [field]: value } as { id: string } & Record<K, string>);
   }
-  return [...byKey.values()].sort((a, b) => a.id.localeCompare(b.id) || a[field].localeCompare(b[field]));
+  return [...byKey.values()].sort(byIdThen(field));
 }
 
 export function unscreenedCredentialLabels(
@@ -164,27 +165,23 @@ function createEnvironmentLabelsCollector() {
   const credsByKey = new Map<string, { id: string; ownerId: string; label: string }>();
   return {
     addSpeaker(id: unknown, name: unknown): void {
-      const trimmedId = typeof id === "string" ? id.trim() : "";
-      const trimmedName = typeof name === "string" ? name.trim() : "";
+      const trimmedId = trimmed(id);
+      const trimmedName = trimmed(name);
       if (!trimmedId || !trimmedName || isSystemActor(trimmedId) || samePerson(trimmedId, "Organization")) return;
       const key = pairKey(personKey(trimmedId), trimmedName);
       if (!speakersByKey.has(key)) speakersByKey.set(key, { id: trimmedId, name: trimmedName });
     },
     addCredential(id: unknown, ownerId: unknown, label: unknown): void {
-      const trimmedId = typeof id === "string" ? id.trim() : "";
-      const trimmedOwner = typeof ownerId === "string" ? ownerId.trim() : "";
-      const trimmedLabel = typeof label === "string" ? label.trim() : "";
+      const trimmedId = trimmed(id);
+      const trimmedOwner = trimmed(ownerId);
+      const trimmedLabel = trimmed(label);
       if (!trimmedId || !trimmedOwner || !trimmedLabel) return;
       const key = pairKey(trimmedId, trimmedLabel);
       if (!credsByKey.has(key)) credsByKey.set(key, { id: trimmedId, ownerId: trimmedOwner, label: trimmedLabel });
     },
     build(): EnvironmentLabels | undefined {
-      const speakers = [...speakersByKey.values()].sort(
-        (a, b) => a.id.localeCompare(b.id) || a.name.localeCompare(b.name),
-      );
-      const credentials = [...credsByKey.values()].sort(
-        (a, b) => a.id.localeCompare(b.id) || a.label.localeCompare(b.label),
-      );
+      const speakers = [...speakersByKey.values()].sort(byIdThen("name"));
+      const credentials = [...credsByKey.values()].sort(byIdThen("label"));
       if (!speakers.length && !credentials.length) return undefined;
       return { ...(speakers.length ? { speakers } : {}), ...(credentials.length ? { credentials } : {}) };
     },

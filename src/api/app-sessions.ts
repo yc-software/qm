@@ -142,6 +142,7 @@ export function createSessionMethods(
   | "fileOpenerForViewer"
   | "listSessions"
   | "listSessionPage"
+  | "sessionTails"
   | "botOverview"
   | "sessionChildren"
   | "sideChats"
@@ -209,7 +210,6 @@ export function createSessionMethods(
     managedGroupMemberships,
     filesForViewer,
     sharedRefsForViewer,
-    canUseContext,
     currentResourceScopesForViewer,
     contextsFor,
     currentApprovals,
@@ -463,7 +463,7 @@ export function createSessionMethods(
     const session = await deps.sessions.get(sessionId);
     if (!session?.origin || !fireOrigins.has(session.origin)) return null;
     if (fireScope !== "accessible" && session.scopeId !== fireScope) return null;
-    return (await canUseContext(principalId, session.scopeId)) ? session : null;
+    return (await principalCanAccessCurrentScope(principalId, session.scopeId)) ? session : null;
   };
   const pinView = (
     rec: { id: string; text?: string; entrySeq?: number; addedBy: string; createdAt: number },
@@ -854,7 +854,7 @@ export function createSessionMethods(
     async uploadFileForViewer(tenant, principalId, input) {
       const personal = scopeId("personal", principalId);
       const createdInScope = input.scopeId ?? personal;
-      if (!(await canUseContext(principalId, createdInScope))) return null;
+      if (!(await principalCanAccessCurrentScope(principalId, createdInScope))) return null;
       const ownerScopeId = holdsItsFiles(createdInScope) ? createdInScope : personal;
       const name = safeAttachmentName(input.name);
       const mimetype = (input.mimetype ?? mimeFromName(name)).split(";")[0]!.trim().toLowerCase() || mimeFromName(name);
@@ -1066,6 +1066,27 @@ export function createSessionMethods(
         ...(archived ? { hasArchived: archived.sessions.length > 0 } : {}),
         next: page.next,
       };
+    },
+
+    async sessionTails(principalId, ids) {
+      const rows = await deps.sessions.getForParticipants(ids.map((sessionId) => ({ sessionId, principalId })));
+      const allowed = await viewable(
+        principalId,
+        rows.filter((row) => row !== null),
+      );
+      const tails = await deps.sessions.visibleItemsMany(
+        allowed.map((row) => row.id),
+        principalId,
+        ENTRIES_PER_TURN_ESTIMATE + 1,
+        { transcript: true },
+      );
+      return allowed.map(({ id }) => {
+        const items = tails.get(id) ?? [];
+        const { items: preview, earlier } = windowedTranscript(sinceCleared(items).slice(-ENTRIES_PER_TURN_ESTIMATE), {
+          tailTurns: 1,
+        });
+        return { id, preview, hasEarlier: earlier > 0 || items.length > preview.length };
+      });
     },
 
     async botOverview(tenant, principalId, query) {

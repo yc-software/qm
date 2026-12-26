@@ -35,3 +35,18 @@ func hosting(
   controller.view.layoutIfNeeded()
   try await action(window)
 }
+
+extension XCTestCase {
+  @MainActor @discardableResult
+  func capture(_ view: UIView, named name: String) -> UIImage {
+    view.layoutIfNeeded()
+    let image = UIGraphicsImageRenderer(bounds: view.bounds).image { _ in
+      view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
+    }
+    let attachment = XCTAttachment(image: image)
+    attachment.name = name
+    attachment.lifetime = .keepAlways
+    add(attachment)
+    return image
+  }
+}

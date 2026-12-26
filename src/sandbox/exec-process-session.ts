@@ -84,7 +84,7 @@ function redactPipedIntoWithToken(command: string): string {
 
 export function redactCommand(command: string, env?: Record<string, string>): string {
   const flagsRedacted = createSecretValueMasker(env)(command).replace(
-    /(--?(?:token|password|secret|client[-_]?secret|api[-_]?key)[ =])\S+/gi,
+    /(--?(?:token|password|secret|client[-_]?secret|api[-_]?key)[ =])(?!\$)\S+/gi,
     "$1<redacted>",
   );
   return redactPipedIntoWithToken(flagsRedacted).replace(

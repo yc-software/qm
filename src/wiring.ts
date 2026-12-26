@@ -26,7 +26,6 @@ import { createApprovalStore } from "./surfaces/approval-store.ts";
 import { createApprovalContinuation, createExpiredApprovalWake } from "./triggers/approval-continuation.ts";
 import { createRenderDeployProvider, type StoredRenderDeploy } from "./deploy/render-deploy-provider.ts";
 import { createRenderDeployArtifacts, type StoredRenderDeployCredential } from "./deploy/render-deploy-artifacts.ts";
-import { createRenderAppStorage, type StoredRenderAppStorage } from "./deploy/render-app-storage.ts";
 import { createVaultSecretStores } from "./credentials/vault-secret-store.ts";
 import { createEncryptedSecretStore, type SecretStoreFactory } from "./credentials/secret-store.ts";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
@@ -53,6 +52,10 @@ import { createSessionMailbox, type SessionMessage } from "./sessions/session-ma
 import type { TaskAckState } from "./slack/task-ack.ts";
 import { createLoopIngress, type LoopIngressService, type LoopIngress, type IngressDelivery } from "./loops/ingress.ts";
 import { createGmailPushClient } from "./loops/gmail-push.ts";
+import { createWatchers, type Watcher } from "./triggers/watchers.ts";
+import { watchConnectors } from "./connectors/watch-sources.ts";
+import { checkMinutes } from "./connectors/gmail-watch.ts";
+import { activePrincipal } from "./api/routes/shared.ts";
 import { createGatewayCatalog } from "./model/gateway-catalog.ts";
 import { createSuggestedActivityService, type SuggestedActivityProfile } from "./suggestions/activities.ts";
 import { createTodoService, type TodoProfile } from "./suggestions/todos.ts";
@@ -513,6 +516,7 @@ export function stopWithBackstop(
 }
 
 export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
+  auditResourcePage: ReturnType<typeof createPostgresAuditLog>["resourcePage"];
   checkReadiness: (signal: AbortSignal) => Promise<void>;
   drain: DrainController;
   suggestedActivities?: ReturnType<typeof createSuggestedActivityService>;
@@ -544,6 +548,9 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   baseModelDefault: string;
   connectionWake: ConnectionWake;
   loopIngress: LoopIngressService;
+  watchers: ReturnType<typeof createWatchers>;
+  gmailPubSub?: Config["gmailPubSub"];
+  composioWebhookSecret?: string;
   budget: BudgetTracker | undefined;
   credentialUsage: CredentialUsageSink;
   idempotency: IdempotencyStore;
@@ -729,7 +736,7 @@ export function buildApp(
         ...direct,
         ...(directProviderAvailability.codexOAuth ? { codexOAuth: true } : {}),
         ...(config.claudeAuthCredential ? { anthropic: true } : {}),
-        modelIds: new Set(Object.keys(gatewayTransport?.models ?? {})),
+        modelIds: new Set(Object.keys((await modelRoutes.companyGateway())?.models ?? {})),
       };
     },
   };
@@ -779,7 +786,7 @@ export function buildApp(
   const layerSkillsDir = config.deploymentLayerDir ? resolve(deploymentLayer.dir, "skills") : undefined;
   const brokeredTools = deploymentLayer.brokeredTools;
   const orgScope = scopeId("org", config.orgId);
-  const auditLog = createPostgresAuditLog(databaseUrl);
+  const auditLog = createPostgresAuditLog(databaseUrl, connectorSecretKey);
   const layerChanges = createPostgresNotifyBus<Record<string, never>>(
     databaseUrl,
     DEPLOYMENT_LAYER_CHANNEL,
@@ -979,7 +986,11 @@ export function buildApp(
   const renderCleanup = artifactMap<StoredRenderCleanup>("render_sandbox_cleanup");
   const renderClient =
     config.renderSandbox.apiKey && config.renderSandbox.workspaceId && config.renderSandbox.image
-      ? createSdkRenderClient({ apiKey: config.renderSandbox.apiKey, workspaceId: config.renderSandbox.workspaceId })
+      ? createSdkRenderClient({
+          apiKey: config.renderSandbox.apiKey,
+          workspaceId: config.renderSandbox.workspaceId,
+          ...(config.renderSandbox.sandboxGroupId ? { sandboxGroupId: config.renderSandbox.sandboxGroupId } : {}),
+        })
       : undefined;
   const renderBaseStore = processMap<StoredRenderBase>("render_sandbox_bases");
   const renderImages = [
@@ -992,8 +1003,10 @@ export function buildApp(
       store: renderBaseStore,
       image,
       ...(chosenImage ? { chosenImage } : {}),
+      ...(config.renderSandbox.sandboxGroupId ? { sandboxGroupId: config.renderSandbox.sandboxGroupId } : {}),
       keepImages: renderImages,
-      hold: (work) => leaderLease.hold(`render:sandbox-base:${image}`, work),
+      hold: (work) =>
+        leaderLease.hold(`render:sandbox-base:${config.renderSandbox.sandboxGroupId ?? "default"}:${image}`, work),
       onError: sandboxOnError,
     });
   const renderBase =
@@ -1207,6 +1220,7 @@ export function buildApp(
       installFiles: () => deploymentLayer.installFiles,
       blobStaging: { blobTransfer, ...controlPlaneOpts(config) },
       creatorOf: (scope) => sandboxResources.creatorOf(scope),
+      createdBy: (scope) => sandboxResources.createdBy(scope),
       onError: sandboxOnError,
     }),
   );
@@ -1432,7 +1446,7 @@ export function buildApp(
     const model = resolveEmbeddingModel(id);
     if (!model) throw new Error(`Embedding model unavailable: ${id}`);
     const key = model.provider === "openai" ? await modelCredentials.resolve("openai") : null;
-    return createMemoryEmbedder(model, key, await modelRoutes.companyGateway(), overrides.modelCredentialFetch);
+    return createMemoryEmbedder(model, key, gatewayTransport, overrides.modelCredentialFetch);
   };
   const resolveModelProviderKeys = async () => {
     await refreshModels();
@@ -1597,6 +1611,7 @@ export function buildApp(
       return routed.choice;
     },
     resolveSessionRuntime,
+    (route) => modelRoutes.session(route),
   );
 
   if (config.securityScreen === "off" || config.securityScreenClassifier !== "model") {
@@ -1743,6 +1758,42 @@ export function buildApp(
       ...(byteBucket ? { archiveBytes: durableBytes("deploy-git/", "deploy-git") } : {}),
     },
   });
+  const deployGitSecret = config.signingSecret;
+  const deployGitBase = config.apiBaseUrl;
+  const deployAppEnv =
+    deployGitSecret && deployGitBase
+      ? {
+          appEnv: async (publishedApp: PublishedApp): Promise<Record<string, string>> => {
+            const orgScope = scopeId("org", config.orgId);
+            const tenant = ambientTenant();
+            const credentials = appCredentialSlugs(
+              await serviceCreds.listServiceCredentials(orgScope),
+              await appCredentialGrants(publishedApp, {
+                tenant,
+                orgScope,
+                acl,
+                teams,
+              }),
+            );
+            return {
+              VIEWER_IDENTITY_KEY: viewerIdentityKey(deployGitSecret, publishedApp.id),
+              AGENT_API_URL: deployGitBase,
+              AGENT_CREDENTIAL_TOKEN: await mintCapabilityToken(
+                {
+                  actorId: publishedApp.createdBy,
+                  scopeId: personalScope(publishedApp.createdBy),
+                  aud: CREDENTIAL_BROKER_AUD,
+                  credentials,
+                  deployment: publishedApp.id,
+                  exp: Date.now() + APP_CREDENTIAL_TTL_MS,
+                },
+                config.capabilitySecret ?? deployGitSecret,
+                config.capabilityTokenCompression,
+              ),
+            };
+          },
+        }
+      : {};
   const renderDeployBodies = artifactMap<StoredRenderDeploy>("render_deploy_bodies");
   const renderArtifacts =
     config.deployProvider === "render"
@@ -1755,31 +1806,24 @@ export function buildApp(
       : undefined;
   const buildRenderDeploy = (): DeployProvider => {
     const render = config.renderDeploy;
-    if (!config.s3Bucket || !config.s3Endpoint || !render.source || !render.environmentId || !renderArtifacts)
+    if (!render.apiKey || !render.workspaceId || !config.apiBaseUrl || !config.signingSecret || !renderArtifacts)
       throw new Error(
-        "Render app deployment requires the QM database, storage, Git source, environment, and credential keys",
+        "Render app deployment requires RENDER_API_KEY, RENDER_WORKSPACE_ID, PUBLIC_API_URL, and CORE_SIGNING_SECRET",
       );
-    const storage = createRenderAppStorage({
-      apiKey: render.apiKey,
-      workspaceId: render.workspaceId,
-      environmentId: render.environmentId,
-      minioServiceId: render.minioServiceId,
-      endpoint: config.s3Endpoint,
-      bucket: config.s3Bucket,
-      prefix: config.s3Prefix,
-      region: config.s3Region,
-      store: artifactMap<StoredRenderAppStorage>("render_app_storage"),
-      keyMaterial: connectorSecretKey,
-      secrets: secretStore,
-    });
+    const sharedClient =
+      renderClient &&
+      config.renderSandbox.apiKey === render.apiKey &&
+      config.renderSandbox.workspaceId === render.workspaceId
+        ? renderClient
+        : undefined;
     return createRenderDeployProvider({
       ...render,
-      source: render.source,
-      environmentId: render.environmentId,
+      ...(sharedClient ? { sandboxClient: sharedClient } : {}),
       store: renderDeployBodies,
+      ...deployAppEnv,
       artifacts: renderArtifacts,
       advisoryLock,
-      resources: storage,
+      onError: sandboxOnError,
     });
   };
   const buildAwsDeploy = (): DeployProvider =>
@@ -1959,6 +2003,7 @@ export function buildApp(
     canManageScope,
   );
   const currentScopeMembers = createCurrentScopeMembers({ managedGroups, directory, identity });
+  const completeMembers = createCurrentScopeMembers({ managedGroups, directory, identity }, true);
   const isCurrentSharedScopeMember = Object.assign(
     createIsCurrentSharedScopeMember({ managedGroups, directory, identity }),
     { many: currentSharedScopes },
@@ -1969,8 +2014,6 @@ export function buildApp(
     identity.isInternal(identity.classify(actorId)) &&
     ((await isOrgAdmin(actorId)) || (await canWriteScope(actorId, scopeId)));
   membership.managesArtifactHome = managesArtifactHome;
-  const deployGitSecret = config.signingSecret;
-  const deployGitBase = config.apiBaseUrl;
   const deliveries = withOffChatRecipients(
     withWebTranscriptDeliveries(createPostgresDeliveryStore(databaseUrl), sessions, runs, sessionStateBus),
     {
@@ -2000,39 +2043,7 @@ export function buildApp(
       (identity.isInternal(identity.classify(email)) && identity.externalMember(email) !== undefined),
     managesArtifactHome,
     isOrgAdmin,
-    ...(deployGitSecret && deployGitBase
-      ? {
-          appEnv: async (publishedApp: PublishedApp): Promise<Record<string, string>> => {
-            const orgScope = scopeId("org", config.orgId);
-            const tenant = ambientTenant();
-            const credentials = appCredentialSlugs(
-              await serviceCreds.listServiceCredentials(orgScope),
-              await appCredentialGrants(publishedApp, {
-                tenant,
-                orgScope,
-                acl,
-                teams,
-              }),
-            );
-            return {
-              VIEWER_IDENTITY_KEY: viewerIdentityKey(deployGitSecret, publishedApp.id),
-              AGENT_API_URL: deployGitBase,
-              AGENT_CREDENTIAL_TOKEN: await mintCapabilityToken(
-                {
-                  actorId: publishedApp.createdBy,
-                  scopeId: personalScope(publishedApp.createdBy),
-                  aud: CREDENTIAL_BROKER_AUD,
-                  credentials,
-                  deployment: publishedApp.id,
-                  exp: Date.now() + APP_CREDENTIAL_TTL_MS,
-                },
-                config.capabilitySecret ?? deployGitSecret,
-                config.capabilityTokenCompression,
-              ),
-            };
-          },
-        }
-      : {}),
+    ...deployAppEnv,
   });
   const environments = createPostgresEnvironmentStore(databaseUrl);
   const monitors = createMonitorStore(artifactMap<Monitor>("monitors", ["ownerScopeId"]));
@@ -2177,6 +2188,7 @@ export function buildApp(
     modelCredentialFetch: overrides.modelCredentialFetch,
     refreshModels,
     userModelCredentials,
+    modelRoutes,
   };
   const personalAuthorization = async () => {
     const { actorId, personalKeys } = currentModelRequestContext();
@@ -2305,6 +2317,7 @@ export function buildApp(
   });
   const inProcessApi: InProcessApi = {};
   const orchestratorDeps: OrchestratorDeps = {
+    admitWatch: (...args) => watchers.admit(...args),
     advisoryLock,
     admittedWork,
     sessionStateBus,
@@ -2384,7 +2397,7 @@ export function buildApp(
     resolveSessionRuntime,
     directory,
     isCurrentSharedScopeMember,
-    currentScopeMembers: createCurrentScopeMembers({ managedGroups, directory, identity }, true),
+    currentScopeMembers: completeMembers,
     managedGroups,
     personas,
     ...(config.surfaceDebugFooter ? { surfaceDebugFooter: true } : {}),
@@ -2392,8 +2405,8 @@ export function buildApp(
       ? {
           replyCheck: createReplyCheck(decisions, decide),
           decide,
-          steer: createSteering(decisions, decisionBackend, auditLog, () => {
-            const model = modelRoutes.gateway?.models[modelRoutes.utilityModelId()];
+          steer: createSteering(decisions, decisionBackend, auditLog, async () => {
+            const model = (await modelRoutes.companyGateway())?.models[modelRoutes.utilityModelId()];
             return model ? builtInSteerRule(model) : undefined;
           }),
         }
@@ -2616,8 +2629,27 @@ export function buildApp(
     deliveries,
     resume: (ask, grant) => askResolution(ask, grant),
   });
+  const jobQueue = createPgBossCronQueue(databaseUrl, undefined, config.cronFireConcurrency, {
+    name: "watch-check",
+    cron: `*/${checkMinutes} * * * *`,
+    run: (row): Promise<void> => admittedWork.run(() => watchers.run(row)),
+  });
+  const watchers = createWatchers({
+    workers: config.workers,
+    store: createPostgresMap<Watcher>(pgArtifactMap.pool, "watchers", [], { versioned: false }),
+    pg: pgArtifactMap.pool,
+    enqueue: jobQueue.enqueueCheck,
+    errors,
+    completeMembers,
+    runtimeError: (scope, runtime) => availableRuntimeError({ deps: runtimeDeps }, scope, runtime),
+    connector: watchConnectors({ directory, keychain, identity, acl, serviceCreds, auditLog }, config),
+    active: (owner) => activePrincipal({ identity }, owner),
+    lock: advisoryLock,
+    app,
+  });
   const slackCore = createSlackCoreClient({
     featureFlags,
+    enqueueCheck: jobQueue.enqueueCheck,
     shutdown: () => turnWaitShutdown.signal,
     identity,
     memory,
@@ -2913,7 +2945,7 @@ export function buildApp(
     fire: loopFire,
     lock: advisoryLock,
     tenants: sessions.tenantLookup,
-    ...(config.gmailPubSub
+    ...(config.gmailPubSub?.topic
       ? { gmailConfig: config.gmailPubSub, gmailClient: createGmailPushClient(keychain, config.gmailPubSub) }
       : {}),
   });
@@ -2961,7 +2993,7 @@ export function buildApp(
     leaderLease,
     fireLoop: (loopId, fireKey, cronId, onClaimed) =>
       loopFire.fire(loopId, fireKey, cronId, onClaimed ? { onClaimed } : undefined),
-    jobQueue: createPgBossCronQueue(databaseUrl, undefined, config.cronFireConcurrency),
+    jobQueue,
     sweepAsks: async (now) => {
       if (!ingressMaintenance)
         ingressMaintenance = admittedWork
@@ -3359,6 +3391,7 @@ export function buildApp(
   };
   return {
     ...appDeps,
+    auditResourcePage: auditLog.resourcePage,
     ...coreSettings(config, sandbox, drain),
     inProcessApi,
     baseModelDefault: configuredModel(config) ?? fallback.modelId,
@@ -3398,6 +3431,9 @@ export function buildApp(
     andoEvents: andoInbound.handle,
     teamsActivities: teamsInbound.handle,
     loopIngress,
+    watchers,
+    gmailPubSub: config.gmailPubSub,
+    composioWebhookSecret: config.composioWebhookSecret,
     credentialUsage,
     egressAudit,
     principalLinks,

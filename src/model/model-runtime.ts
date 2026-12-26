@@ -14,7 +14,6 @@ import {
   type ProviderHeaders,
   type Usage,
 } from "@earendil-works/pi-ai";
-import { getServiceTierCostMultiplier } from "@earendil-works/pi-ai/api/openai-responses";
 import type { LlmCallUsage } from "../sessions/session-store.ts";
 import { claudeSubscriptionBetas, claudeSubscriptionHeaders } from "./claude-subscription.ts";
 import { gatewayModelsJson, gatewayModelsVersion } from "./gateway-models.ts";
@@ -38,6 +37,7 @@ import {
   modelSupportsFastMode,
   resolveModel,
 } from "./pi-models.ts";
+import { captureProviderResponse } from "./provider-capture.ts";
 import { providerTurnError } from "./provider-error.ts";
 import { PrivateNetworkAddressError, publicFetch } from "../util/network.ts";
 import { errMessage } from "../util/errors.ts";
@@ -58,35 +58,27 @@ export function piUsageToCallUsage(
     totalTokens: u.totalTokens ?? 0,
     costUsd: u.cost?.total ?? 0,
   };
-  const card = model?.cost ? servedTierCard(model, fast, servedTier) : undefined;
-  if (!card) return row;
-  const priced: Usage = {
-    input: row.input,
-    output: row.output,
-    cacheRead: row.cacheRead,
-    cacheWrite: row.cacheWrite,
-    ...(typeof u.cacheWrite1h === "number" ? { cacheWrite1h: Math.min(u.cacheWrite1h, row.cacheWrite) } : {}),
-    totalTokens: row.totalTokens,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  };
-  row.costUsd = calculateCost(card, priced).total;
-  return row;
-}
-
-function servedTierCard(
-  model: Model<Api>,
-  fast: boolean | undefined,
-  servedTier: string | undefined,
-): Model<Api> | undefined {
+  if (!model?.cost) return row;
+  const priced = (card: Model<Api>) =>
+    calculateCost(card, {
+      input: row.input,
+      output: row.output,
+      cacheRead: row.cacheRead,
+      cacheWrite: row.cacheWrite,
+      ...(typeof u.cacheWrite1h === "number" ? { cacheWrite1h: Math.min(u.cacheWrite1h, row.cacheWrite) } : {}),
+      totalTokens: row.totalTokens,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    }).total;
   const request = modelRequestOverrides(model.id);
   if (request && servedTier && servedTier !== request.service_tier) {
     const base = resolveModel(request.model);
-    return base?.cost
-      ? ({ ...base, cost: scaleCost(base.cost, getServiceTierCostMultiplier(base, servedTier)) } as Model<Api>)
-      : undefined;
+    const listed = priced(model);
+    if (base?.cost && listed) row.costUsd = (priced(base) * row.costUsd) / listed;
+    return row;
   }
   const servedFast = model.api === "anthropic-messages" && servedTier ? servedTier === "fast" : fast && !servedTier;
-  return servedFast ? ({ ...model, cost: scaleCost(model.cost, FAST_COST_MULTIPLIER) } as Model<Api>) : undefined;
+  if (servedFast) row.costUsd = priced({ ...model, cost: scaleCost(model.cost, FAST_COST_MULTIPLIER) } as Model<Api>);
+  return row;
 }
 
 export interface ProviderKeys {
@@ -113,14 +105,13 @@ function customModelsPath(): string | null {
 }
 
 export async function buildModelRuntime(
-  keys: ProviderKeys | string,
+  keys: ProviderKeys,
   modelGateway?: ModelGatewayTransportConfig,
   purpose?: ModelRequestPurpose,
   cacheRetention?: "long",
 ): Promise<ModelRuntime> {
   await modelGateway?.refresh?.();
-  const { [CODEX_SUBSCRIPTION_PROVIDER]: subscriptionToken, ...apiKeys }: ProviderKeys =
-    typeof keys === "string" ? { anthropic: keys } : keys;
+  const { [CODEX_SUBSCRIPTION_PROVIDER]: subscriptionToken, ...apiKeys } = keys;
   const credentials = new InMemoryCredentialStore();
   if (subscriptionToken)
     await credentials.modify(CODEX_SUBSCRIPTION_PROVIDER, async () => ({
@@ -132,7 +123,7 @@ export async function buildModelRuntime(
   const modelsPath = customModelsPath();
   const runtime = await ModelRuntime.create({ credentials, modelsPath });
   for (const [provider, apiKey] of Object.entries(apiKeys)) {
-    if (apiKey) await runtime.setRuntimeApiKey(provider, apiKey, { allowNetwork: false });
+    if (apiKey) await runtime.setRuntimeApiKey(provider, apiKey);
   }
   if (modelGateway) {
     const providers = new Set(
@@ -158,93 +149,68 @@ export async function buildModelRuntime(
       return getAuth(model, overrides);
     }) as typeof runtime.getAuth;
   }
-  const thenPayload =
-    (options: Pick<ModelsSimpleStreamOptions, "onPayload"> | undefined, model: Model<Api>, step: PayloadStep) =>
-    async (payload: unknown) => {
-      const transformed = options?.onPayload ? await options.onPayload(payload, model) : undefined;
-      return step(transformed === undefined ? payload : transformed);
-    };
-  const retained = <T extends ModelsSimpleStreamOptions | undefined>(options: T): T =>
-    cacheRetention
-      ? ({
-          ...options,
-          cacheRetention,
-          onPayload: (payload: unknown, model: Model<Api>) =>
-            thenPayload(options, model, (body) => shortConversationCache(body, model.api))(payload),
-        } as T)
-      : options;
-  const wireModelId = <T extends Pick<ModelsSimpleStreamOptions, "onPayload"> | undefined>(
-    options: T,
-    model: Model<Api>,
-    target: () => Promise<string>,
-  ): T =>
-    ({
-      ...options,
-      onPayload: thenPayload(options, model, async (body) => {
-        if (!body || typeof body !== "object" || Array.isArray(body)) {
-          throw new Error("model request payload must be an object");
-        }
-        return { ...body, ...modelRequestOverrides(model.id), model: await target() };
-      }),
-    }) as T;
   const route = <T extends ModelsSimpleStreamOptions | undefined>(
     model: Model<Api>,
     options: T,
   ): { model: Model<Api>; options: T } => {
     const request = modelGatewayRequest(modelGateway, model, purpose);
-    if (!request) {
-      const custom = resolveCustomModel(model.id);
-      const providerModelId =
-        model.provider === CODEX_SUBSCRIPTION_PROVIDER
-          ? codexProviderModelId(model.id)
-          : (modelRequestOverrides(model.id)?.model ?? custom?.upstreamId ?? model.id);
-      const unregistered = !custom && hasCustomModelPrefix(model.id);
-      const candidate = withRequestHeaders(model, true, false, apiKeys[String(model.provider)]);
-      const base = retained(options);
-      const passthrough = {
-        ...base,
-        ...(hasCustomModelPrefix(model.id)
-          ? {
-              fetch: (input: string | URL, init?: RequestInit) =>
-                publicFetch(input, init).catch((error: unknown) => {
-                  if (error instanceof PrivateNetworkAddressError)
-                    console.error(`[model] custom provider ${String(model.provider)}: ${errMessage(error)}`);
-                  throw error;
-                }),
-            }
-          : {}),
-        onPayload: thenPayload(base, model, (body) => applyThinkingBinding(body, candidate)),
-      } as T;
-      return {
-        model: candidate,
-        options:
-          providerModelId === model.id && !unregistered
-            ? passthrough
-            : wireModelId(passthrough, model, async () => {
-                if (unregistered) throw new ModelUnavailableError(model.id);
-                return providerModelId;
-              }),
-      };
-    }
-    const base = retained(options);
-    const routed = {
-      ...base,
-      apiKey: request.apiKey,
-      onPayload: thenPayload(base, model, (body) => applyThinkingBinding(body, request.model)),
-      transformHeaders: async (headers: ProviderHeaders) => ({
-        ...(options?.transformHeaders ? await options.transformHeaders(headers) : headers),
-        ...request.headers,
-      }),
-    } as T;
-    return {
-      model: request.model,
-      options: wireModelId(routed, model, async () => {
+    const custom = request ? undefined : resolveCustomModel(model.id);
+    const unregistered = !request && !custom && hasCustomModelPrefix(model.id);
+    const providerModelId =
+      model.provider === CODEX_SUBSCRIPTION_PROVIDER
+        ? codexProviderModelId(model.id)
+        : (modelRequestOverrides(model.id)?.model ?? custom?.upstreamId ?? model.id);
+    const routedModel = request?.model ?? withRequestHeaders(model, true, false, apiKeys[String(model.provider)]);
+    let target: (() => Promise<string>) | undefined;
+    if (request)
+      target = async () => {
         await modelGateway?.refresh?.();
         const current = modelGatewayRequest(modelGateway, model, purpose);
         if (!current) throw new GatewayModelUnavailableError(model.id);
         return current.target;
-      }),
+      };
+    else if (providerModelId !== model.id || unregistered)
+      target = async () => {
+        if (unregistered) throw new ModelUnavailableError(model.id);
+        return providerModelId;
+      };
+    const onPayload = async (payload: unknown) => {
+      const transformed = options?.onPayload ? await options.onPayload(payload, model) : undefined;
+      let body = transformed === undefined ? payload : transformed;
+      if (cacheRetention) body = shortConversationCache(body, model.api);
+      body = applyThinkingBinding(body, routedModel);
+      if (!target) return body;
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        throw new Error("model request payload must be an object");
+      }
+      return { ...body, ...modelRequestOverrides(model.id), model: await target() };
     };
+    const base = { ...options, disableContinuation: true, ...(cacheRetention ? { cacheRetention } : {}), onPayload };
+    if (request) {
+      const routed = {
+        ...base,
+        apiKey: request.apiKey,
+        transformHeaders: async (headers: ProviderHeaders) => ({
+          ...(options?.transformHeaders ? await options.transformHeaders(headers) : headers),
+          ...request.headers,
+        }),
+      } as T;
+      return { model: routedModel, options: routed };
+    }
+    const direct = {
+      ...base,
+      ...(hasCustomModelPrefix(model.id)
+        ? {
+            fetch: (input: string | URL, init?: RequestInit) =>
+              publicFetch(input, init).catch((error: unknown) => {
+                if (error instanceof PrivateNetworkAddressError)
+                  console.error(`[model] custom provider ${String(model.provider)}: ${errMessage(error)}`);
+                throw error;
+              }),
+          }
+        : {}),
+    } as T;
+    return { model: routedModel, options: direct };
   };
   const stream = runtime.stream.bind(runtime);
   runtime.stream = (<TApi extends Api>(
@@ -253,12 +219,16 @@ export async function buildModelRuntime(
     options?: ModelsApiStreamOptions<TApi>,
   ) => {
     const routed = route(model, options as ModelsSimpleStreamOptions | undefined);
-    return stream(routed.model as Model<TApi>, context, routed.options as unknown as ModelsApiStreamOptions<TApi>);
+    const capture = captureProviderResponse(routed.model, routed.options);
+    return capture.annotate(
+      stream(routed.model as Model<TApi>, context, capture.options as unknown as ModelsApiStreamOptions<TApi>),
+    );
   }) as typeof runtime.stream;
   const streamSimple = runtime.streamSimple.bind(runtime);
   runtime.streamSimple = ((model: Model<Api>, context: Context, options?: ModelsSimpleStreamOptions) => {
     const routed = route(model, options);
-    return streamSimple(routed.model, context, routed.options);
+    const capture = captureProviderResponse(routed.model, routed.options);
+    return capture.annotate(streamSimple(routed.model, context, capture.options));
   }) as typeof runtime.streamSimple;
   return runtime;
 }
@@ -308,7 +278,7 @@ const THINKING_BINDING = { prefix_mismatch_behavior: "drop_block" } as const;
 
 export const FAST_COST_MULTIPLIER = 2;
 
-export function scaleCost<T>(cost: T, factor: number): T {
+function scaleCost<T>(cost: T, factor: number): T {
   if (!cost || typeof cost !== "object") return cost;
   const out: Record<string, unknown> = { ...(cost as Record<string, unknown>) };
   for (const key of ["input", "output", "cacheRead", "cacheWrite"]) {
@@ -343,8 +313,6 @@ export function applyThinkingBinding<T>(
   }
   return payload;
 }
-
-type PayloadStep = (payload: unknown) => unknown;
 
 function shortConversationCache(payload: unknown, api: Api): unknown {
   const messages = (payload as { messages?: Array<{ content?: unknown }> } | undefined)?.messages;

@@ -1,5 +1,6 @@
 import "./support/auto-fake-sprites.ts";
 import { testTenant } from "./support/test-tenant.ts";
+import { seedMembers, testMember } from "./support/directory-fixtures.ts";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -27,6 +28,71 @@ const ALICE = { "x-admin-actor": "admin-alice@default-org" };
 const get = (base: string, path: string, headers: Record<string, string> = ALICE) => fetch(base + path, { headers });
 const getJson = async (base: string, path: string, headers: Record<string, string> = ALICE): Promise<any> =>
   (await get(base, path, headers)).json();
+
+test("audit names only the people on the page, including thread owners", async (t) => {
+  const { built, base, close } = start();
+  t.after(close);
+  const owner = "oidc:issuer:owner";
+  const email = "Blair@example.com";
+  await built.sessions.addParticipants(["chat"], [email, "unrelated"]);
+  await built.users.setDisplayName(email, "Blair");
+  await built.principalLinks.link({ principalId: owner, canonicalId: email, evidence: "qa", linkedBy: "" });
+  const actors = [testMember("Ann@example.com", "Ann"), testMember("ann@example.com", "Annie")];
+  await seedMembers(built.app, [...actors, testMember("other")]);
+  const participants = t.mock.method(built.sessions, "distinctParticipants");
+  const directory = t.mock.method(built.directory, "list");
+  for (const { principalId } of actors) {
+    built.auditLog.record(testTenant, {
+      at: Date.now(),
+      principalId,
+      action: "read",
+      resource: `web:${owner}:chat`,
+      scopeLabel: personalScope(principalId),
+    });
+  }
+  const path = "/v1/admin/audit?scope=org:default-org&resource=";
+  assert.deepEqual((await getJson(base, path + "missing")).events, []);
+  assert.equal(participants.mock.callCount(), 0);
+  const { events } = await getJson(base, path + "chat");
+  const single = await getJson(base, path + "chat&limit=1");
+  assert.equal(events[0].displayName, single.events[0].displayName);
+  assert.equal(events[0].displayName, "Annie");
+  assert.equal(events[1].displayName, "Annie");
+  assert.equal(events[0].resourceLabel, "web:Blair:chat");
+  assert.equal((await directory.mock.calls[1]?.result)?.length, 2);
+  assert.deepEqual(await participants.mock.calls[0]?.result, [email]);
+});
+
+test("audit resource search resumes past empty pages and splits timestamp ties without dropping matches", async () => {
+  const s = start();
+  try {
+    const scopeLabel = personalScope("alice");
+    const event = { at: Date.now() + 60000, principalId: "alice", action: "read", resource: "a%_", scopeLabel };
+    s.built.auditLog.recordMany!(testTenant, [
+      event,
+      { ...event, resource: "b%_" },
+      ...Array.from({ length: 2000 }, () => ({ ...event, resource: "abc" })),
+      { ...event, action: "write" },
+      { ...event, scopeLabel: personalScope("bob") },
+    ]);
+    const path = `/v1/admin/audit?scope=${scopeLabel}&action=read&resource=%25_&limit=1`;
+    const empty = await getJson(s.base, path);
+    assert.deepEqual(empty.events, []);
+    assert.ok(empty.nextCursor);
+    const next = (cursor: string) => getJson(s.base, `${path}&cursor=${encodeURIComponent(cursor)}`);
+    const first = await next(empty.nextCursor);
+    assert.equal(first.events[0].resource, "b%_");
+    assert.ok(first.nextCursor);
+    const last = await next(first.nextCursor);
+    assert.equal(last.events[0].resource, "a%_");
+    assert.equal(last.nextCursor, undefined);
+    assert.equal((await get(s.base, `${path}&cursor=bad`)).status, 400);
+    const changed = `${path.replace("action=read", "action=write")}&cursor=${encodeURIComponent(first.nextCursor)}`;
+    assert.equal((await get(s.base, changed)).status, 400);
+  } finally {
+    await s.close();
+  }
+});
 
 test("an org admin sees conversations, transcripts, and files top-down", async () => {
   const s = start();
@@ -346,6 +412,13 @@ test("recipient delivery rows expose origin provenance and gated origin context"
     assert.equal(event.llmRequests[0].turnSeq, sourceUser.seq);
     assert.deepEqual(event.llmRequests[0].promptEnvelope.messages, [{ role: "user", content: "post the digest" }]);
     assert.equal(event.llmRequests[1].turnSeq, sourceResume.seq);
+    const transcript = await get(
+      s.base,
+      `/v1/admin/sessions/${encodeURIComponent(recipient!.id)}?scope=org:default-org&view=transcript`,
+    );
+    const { llmRequests, sourceSession, ...visible } = event;
+    assert.ok(llmRequests && sourceSession);
+    assert.deepEqual(((await transcript.json()) as any).deliveryEvents, [visible]);
 
     const scopedRead = await get(
       s.base,

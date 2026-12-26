@@ -103,30 +103,23 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     if (!delta.length && !scheduled) return { act: false };
     const tsFrom = delta.reduce((min, m) => (min === "" || m.ts < min ? m.ts : min), "");
     const tsTo = delta.reduce((max, m) => (m.ts > max ? m.ts : max), "");
-    if (ambientOffReason) {
+    const judged = (j: Omit<Parameters<AmbientJudgmentStore["record"]>[0], "surface" | "container" | "createdAt">) =>
       recordJudgment({
         surface,
         container,
-        decision: "ignore",
-        reason: ambientOffReason,
+        ...j,
         ...(tsFrom ? { tsFrom } : {}),
         ...(tsTo ? { tsTo } : {}),
         createdAt: Date.now(),
       });
+    if (ambientOffReason) {
+      judged({ decision: "ignore", reason: ambientOffReason });
       return { act: false };
     }
     const self = ambientSelf.get(`${orgIdOf()}:${surface}:${state?.source?.account ?? ""}`);
     const unmentioned = delta.filter((m) => !m.mentionsSelf);
     const forJudge = unmentioned.filter((m) => hasContent(m.text, m.files ?? []));
-    if (unmentioned.length < delta.length)
-      recordJudgment({
-        surface,
-        container,
-        decision: "fastlane",
-        ...(tsFrom ? { tsFrom } : {}),
-        ...(tsTo ? { tsTo } : {}),
-        createdAt: Date.now(),
-      });
+    if (unmentioned.length < delta.length) judged({ decision: "fastlane" });
     const actionBots = [
       ...new Set(
         delta
@@ -181,9 +174,7 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
           message: decision.startError,
           scopeLabel: containerScope,
         });
-      recordJudgment({
-        surface,
-        container,
+      judged({
         decision: decision.act ? "act" : "ignore",
         ...(decision.reason ? { reason: decision.reason } : {}),
         ...(decision.askedBy ? { askedBy: decision.askedBy } : {}),
@@ -191,20 +182,9 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
         prompt,
         ...(judgeModel ? { model: judgeModel } : {}),
         latencyMs: Date.now() - startedAt,
-        ...(tsFrom ? { tsFrom } : {}),
-        ...(tsTo ? { tsTo } : {}),
-        createdAt: Date.now(),
       });
     } else if (unmentioned.length) {
-      recordJudgment({
-        surface,
-        container,
-        decision: "ignore",
-        reason: "no readable text in new messages",
-        ...(tsFrom ? { tsFrom } : {}),
-        ...(tsTo ? { tsTo } : {}),
-        createdAt: Date.now(),
-      });
+      judged({ decision: "ignore", reason: "no readable text in new messages" });
     }
     return decision;
   }
@@ -352,31 +332,31 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
       ),
     ]);
     const hasBot = batch.messages.some((m) => m.bot);
+    const shared = {
+      surface: batch.surface,
+      ...(surfaceOrigin ? { surfaceOrigin } : {}),
+      conversation,
+      deliveryTarget: batch.container,
+      ...fileFields,
+      surfaceTools: true,
+      async: true,
+      spawned: true,
+      idempotencyKey: `ambient:${orgIdOf()}:${batch.surface}:${batch.container}:${latestTs}`,
+    };
     const req: TurnRequest = solicited
       ? {
-          surface: batch.surface,
-          ...(surfaceOrigin ? { surfaceOrigin } : {}),
+          ...shared,
           actor: {
             externalId: solicited.member.principalId,
             ...(solicited.member.displayName ? { displayName: solicited.member.displayName } : {}),
           },
-          conversation,
-          deliveryTarget: batch.container,
           text: solicited.message.text,
           origin: { kind: "human", ...(solicited.message.ts ? { messageTs: solicited.message.ts } : {}) },
-          ...fileFields,
-          surfaceTools: true,
-          async: true,
-          spawned: true,
-          idempotencyKey: `ambient:${orgIdOf()}:${batch.surface}:${batch.container}:${latestTs}`,
         }
       : {
-          surface: batch.surface,
-          ...(surfaceOrigin ? { surfaceOrigin } : {}),
+          ...shared,
           actor: { externalId: ambientActorId() },
           ...(hasBot ? { botActor: true } : {}),
-          conversation,
-          deliveryTarget: batch.container,
           text: buildWakeEnvelope({
             reason: "ambient",
             surface: batch.surface,
@@ -394,11 +374,6 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
               : {}),
             screenData: screenDataOf(shown.map(screened)),
           },
-          ...fileFields,
-          surfaceTools: true,
-          async: true,
-          spawned: true,
-          idempotencyKey: `ambient:${orgIdOf()}:${batch.surface}:${batch.container}:${latestTs}`,
         };
     if (!solicited && (await steerIntoLiveAmbientRun(batch, latestTs, req, asked, activeIds))) return undefined;
     const result = await app.turn(req);

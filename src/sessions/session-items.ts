@@ -455,11 +455,12 @@ export function createSessionItems(deps: {
       if (!ranges.length) return [];
       return (
         await q(
-          `SELECT i.session_id, i.seq FROM items i
-        JOIN jsonb_to_recordset($1::jsonb) AS wanted("sessionId" text, "sinceSeq" bigint)
-          ON i.session_id = wanted."sessionId" AND i.seq >= wanted."sinceSeq"
-        WHERE i.tenant_id = ${TENANT} AND i.kind IN ('UserMessage', 'SteeringMessage')
-          AND ${transcriptItemPredicate("i")}`,
+          `SELECT DISTINCT i.session_id, i.seq FROM items i
+        JOIN (SELECT DISTINCT * FROM jsonb_to_recordset($1::jsonb)
+              AS r("sessionId" text, "sinceSeq" bigint, "throughSeq" bigint)) wanted
+          ON i.session_id = wanted."sessionId"
+         AND i.seq BETWEEN wanted."sinceSeq" AND coalesce(wanted."throughSeq", 9223372036854775807)
+        WHERE i.tenant_id = ${TENANT} AND i.kind IN ${USER_KINDS} AND ${transcriptItemPredicate("i")}`,
           [JSON.stringify(ranges)],
         )
       ).map((row) => ({ sessionId: row.session_id as string, seq: Number(row.seq) }));
@@ -633,7 +634,7 @@ export function createSessionItems(deps: {
 
     visibleItems: (sessionId, principalId, opts) => readItems(sessionId, opts, principalId),
 
-    async visibleItemsMany(sessionIds, principalId, limit) {
+    async visibleItemsMany(sessionIds, principalId, limit, opts) {
       const bySession = new Map<string, Item[]>();
       const uniqueIds = [...new Set(sessionIds)];
       if (!uniqueIds.length || limit <= 0) return bySession;
@@ -649,6 +650,7 @@ export function createSessionItems(deps: {
            CROSS JOIN LATERAL (
              SELECT * FROM items item
               WHERE item.tenant_id = ${TENANT} AND item.session_id = allowed.id
+                ${opts?.transcript ? `AND ${transcriptItemPredicate("item")}` : ""}
               ORDER BY item.seq DESC
               LIMIT $3
            ) i

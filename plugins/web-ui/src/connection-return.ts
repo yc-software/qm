@@ -1,4 +1,4 @@
-import type { PickerState } from "./connection-preview";
+import type { PickerState } from "./connection-picker";
 
 export interface ConnectionAttempt {
   state: string;

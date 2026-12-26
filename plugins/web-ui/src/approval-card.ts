@@ -165,11 +165,21 @@ function card(
   body: unknown,
 ) {
   const n = approvals.length;
-  return html`<section class="ac-card ${cls} ${o.typing ? "declining" : ""}" role="group" aria-label="Approval">
+  const escape = (e: KeyboardEvent): void => {
+    if (e.key !== "Escape" || e.defaultPrevented || o.busy) return;
+    e.preventDefault();
+    o.declineAll();
+  };
+  return html`<section
+    class="ac-card ${cls} ${o.typing ? "declining" : ""}"
+    role="group"
+    aria-label="Approval"
+    @keydown=${escape}
+  >
     <header class="ac-head">
       <span class="ac-eyebrow">${eyebrow(approvals)}</span>
       ${toolLine(tool)}
-      <button type="button" class="ac-dismiss" ?disabled=${o.busy} @click=${o.declineAll}>
+      <button type="button" class="ac-dismiss" aria-keyshortcuts="Escape" ?disabled=${o.busy} @click=${o.declineAll}>
         ${n > 1 ? "Decline all" : "Decline"}
       </button>
     </header>

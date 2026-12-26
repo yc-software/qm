@@ -69,6 +69,17 @@ test("create scopes the webhook to the user; list, disable, and re-enable are ow
   assert.match(created.webhook.verification.secret ?? "", /^[0-9a-f]{64}$/);
 
   const id = created.webhook.id;
+  assert.ok(await built.app.isOrgAdmin("admin-alice"));
+  const adminEdit = await fetch(
+    `${coreBase}/api/webhooks/${id}/update`,
+    asUser("admin-alice", {
+      method: "POST",
+      body: JSON.stringify({ action: "revised task", filters: [{ path: "kind", in: ["push"] }] }),
+    }),
+  );
+  assert.equal(adminEdit.status, 403);
+  const stored = await built.app.getWebhook(id);
+  assert.deepEqual([stored?.owner, stored?.action, stored?.filters], ["alice", "triage issues", undefined]);
 
   const aliceList = (await (await fetch(`${coreBase}/api/webhooks`, asUser("alice"))).json()) as {
     webhooks: Array<{ id: string; url: string; enabled: boolean; verification: { secret?: string } }>;

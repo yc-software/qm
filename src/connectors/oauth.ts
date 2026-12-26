@@ -325,8 +325,10 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     scopes: [
       "users:read",
       "channels:read",
+      "channels:write",
       "channels:history",
       "groups:read",
+      "groups:write",
       "groups:history",
       "im:read",
       "im:write",
@@ -361,7 +363,7 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
         "Paste the Client ID + Client secret below.",
       ],
       scopesRationale:
-        "User-token scopes let the agent read/post, search, and edit canvases as the connecting user, not a bot.",
+        "As the connecting user, the agent can read, post, search, edit canvases, and create and manage public and private channels.",
     },
   },
 

@@ -39,12 +39,10 @@ When Auto-pilot is on, use the `auto-pilot` skill's `review.md` and `approve.md`
    and has a 30-minute overall deadline. Set the background lifetime longer than that.
    Do not wake the model repeatedly to report pending checks.
 
-   Read the helper's JSON status, not just the exit code. Pending is not failure;
-   TLS timeouts and connection resets are not logout or permission expiry. Failed
-   checks, auth failures, rate limits, unknown errors, exhausted retries, and deadlines all
-   remain nonzero. Keep `set -e`; never mask failure with a success marker or merge.
-   A changed head invalidates successful checks and reviews: restart both on the
-   new SHA. Empty, skipped, or cancelled checks do not count as success.
+   Any nonzero exit is a failure; its JSON status says which. Never mask it
+   (`|| true`, success echoes). A changed head
+   invalidates successful checks and reviews: restart both on the new SHA. Empty,
+   skipped, or cancelled checks do not count as success.
 
    For GitLab, use `glab ci status --live`; the GitHub helper does not cover it.
    Preserve its nonzero status and investigate failures before proceeding.
@@ -59,8 +57,8 @@ When Auto-pilot is on, use the `auto-pilot` skill's `review.md` and `approve.md`
    repo's reviews, from CI, and from reviewers/bots: fix it, push, and go
    back to step 3. Re-review the **delta**, not the whole diff again — a fresh
    full review per round is how a small PR turns into an afternoon. For anything
-   that needs human judgment, ask the user. Cap at ~3 fix rounds, then stop and
-   report what's unresolved.
+   that needs human judgment, ask the user. When a fix does not clear the
+   failure it targeted, stop and report what's unresolved.
 
 6. **Merge once green AND reviewed.** Merge only when all checks pass, the
    required reviews are clean (no unaddressed findings), and there are no
@@ -83,11 +81,3 @@ When Auto-pilot is on, use the `auto-pilot` skill's `review.md` and `approve.md`
   serially on one machine can cost 4x the wall clock for the same signal. Run the
   full suite locally only when the change is broad enough that you can't tell
   which tests are affected.
-
-## Installed skill overrides
-
-This workflow uses the `github-gitlab` seed skill's bundled watcher. Existing
-user-authored skills with the same name are not overwritten by seed installation.
-If an installed `send` or `github-gitlab` skill still says to use bare `gh --watch`,
-update that managed skill explicitly with its owner's approval. Do not claim an
-upstream merge updates already-published custom skills or running watcher scripts.

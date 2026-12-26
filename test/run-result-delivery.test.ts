@@ -85,15 +85,28 @@ test("runResultDelivery retains the Slack policy used for private admission", ()
   const request = {
     ...turn("hi", "DPRIVATE"),
     surfaceOrigin: slackSurfaceOrigin({
+      outboxOnly: true,
       accountId: "partner",
       teamId: "TPARTNER",
       userId: "U1",
       policyNamespace: "external-slack:TPARTNER:policy",
     }),
   };
+  const refused = run({
+    request: { ...request, origin: { kind: "human" } },
+    result: { status: "refused", reason: "declined" },
+  });
+  assert.equal(runResultDelivery(refused)?.destination.outboxOnly, true);
+  assert.equal(runResultDelivery(refused)?.destination.target, "DPRIVATE");
+  const failure = run({ request: refused.request, result: { status: "failed", sessionId: "s1" } });
+  assert.equal(
+    runResultDelivery(failure, () => "https://example.org/error")?.text,
+    "⚠️ I couldn't finish that turn: something went wrong on my end — full error: https://example.org/error",
+  );
   assert.deepEqual(runResultDelivery(run({ request }))?.destination, {
     type: "slack",
     target: "DPRIVATE",
+    outboxOnly: true,
     account: { id: "partner", workspace: "TPARTNER", policyNamespace: "external-slack:TPARTNER:policy" },
   });
 });
@@ -543,7 +556,7 @@ test("runResultDelivery notes a reply the reply check retracted and rewrote", ()
   assert.equal(runResultDelivery(run({}))?.destination.editNote, undefined);
 });
 
-test("an approved automation replay delivers its result to origin.destination unless surfaceTools handled it", () => {
+test("an automation turn no trigger is waiting on delivers its result to origin.destination unless surfaceTools handled it", () => {
   const destination = { type: "slack", target: "C1" };
   const req = {
     ...turn("digest"),
@@ -553,7 +566,7 @@ test("an approved automation replay delivers its result to origin.destination un
   };
   assert.deepEqual(runResultDelivery(run({ request: req }))?.destination, destination);
   assert.equal(runResultDelivery(run({ request: { ...req, surfaceTools: true } })), null);
-  assert.equal(runResultDelivery(run({ request: { ...req, approval: undefined } })), null);
+  assert.deepEqual(runResultDelivery(run({ request: { ...req, approval: undefined } }))?.destination, destination);
 });
 
 test("an approval continuation started by a trigger leaves its reply to the trigger's own delivery", () => {

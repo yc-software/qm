@@ -164,7 +164,7 @@ export async function mount(page: AdminPage) {
     return full.data.item;
   };
   const [result, errors] = await Promise.all([
-    page.api("GET", "/api/sessions/" + encodeURIComponent(id) + "?" + query + "&limit=" + limit),
+    page.api("GET", "/api/sessions/" + encodeURIComponent(id) + "?" + query + "&view=transcript&limit=" + limit),
     page.fullAdmin ? page.api("GET", "/api/errors?" + query + "&sessionId=" + encodeURIComponent(id)) : null,
     loadAdminScopeLabels(page, [page.scope]),
   ]);

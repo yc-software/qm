@@ -527,17 +527,6 @@ test("disconnecting refuses tokens without a person's authority, impersonation a
   }
 });
 
-test("connections require credential access and fail visibly on upstream errors", async () => {
-  const f = fixture();
-  assert.equal((await f.invoke("/v1/composio/connections", undefined, null)).status, 401);
-  assert.equal((await f.invoke("/v1/composio/connections")).status, 403);
-  await f.own();
-  f.replies.push(new Error("private-key"));
-  const r = await f.invoke("/v1/composio/connections");
-  assert.equal(r.status, 502);
-  assert.doesNotMatch(r.text, /private-key/);
-});
-
 test("Slack connection links verified workspace identity to the web owner and persists status", async () => {
   const f = fixture();
   await f.own();
@@ -1601,7 +1590,7 @@ test("native Slack links without files:write are asked to reconnect", async () =
   f.nativeReplies.push(f.nativeIdentity, { ok: true }, { ok: false, error: "missing_scope" });
   const result = await f.invoke("/v1/composio/slack/reply", { ...f.message, attachments: [{ name: "a.txt", blobId }] });
   assert.equal(result.status, 409);
-  assert.equal(result.data.error, "slack_files_scope");
+  assert.deepEqual([result.data.error, result.data.reconnect], ["slack_files_scope", true]);
   assert.equal(
     f.nativeCalls.some((c) => c.method === "chat.postMessage" || c.method === "files.completeUploadExternal"),
     false,

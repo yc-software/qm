@@ -39,7 +39,7 @@ async function judgeMergeConsent(
 ): Promise<{ consent: boolean | "ask"; reason: string }> {
   const direct = !pending && !context.question;
   const prompt = [
-    ...(direct ? [] : [`<merge>${describeMerge(target)}</merge>`]),
+    ...(pending ? [`<merge>${describeMerge(target)}</merge>`] : []),
     ...(pending
       ? []
       : [
@@ -62,8 +62,12 @@ async function judgeMergeConsent(
     try {
       const { consent, requests } = endingJson(judged.answer, "consent");
       if (consent !== true && consent !== false && consent !== "ask") throw new Error("invalid consent decision");
-      if (direct && consent === true && !requestedPulls(requests)?.size)
-        throw new Error("missing or invalid requested PR set");
+      if (!pending && consent === true) {
+        const targets = requestedPulls(requests);
+        if (!targets?.size) throw new Error("missing or invalid requested PR set");
+        if (!direct && targets.size !== 1)
+          return { consent: false, reason: "the visible question did not uniquely identify one PR" };
+      }
       if (consent === false || (pending && consent !== true))
         return {
           consent: false,
@@ -72,14 +76,15 @@ async function judgeMergeConsent(
             : "the person did not authorize this merge",
         };
       if (consent === "ask") return { consent, reason: "the requested merge or its scope needs clarification" };
-      return { consent, requests: direct ? requests : undefined };
+      return { consent, requests };
     } catch (err) {
       swallow(`auto-pilot: malformed merge decision from ${judged.model}`, err);
       return { consent: false, reason: "QM could not read a merge decision from the response" };
     }
   };
   const { consent, reason, requests } = direct ? await context.scope(resolve) : await resolve();
-  if (direct && consent === true && !requestedPulls(requests)?.has(pullRef(target).toLowerCase()))
+  const identified = requestedPulls(requests);
+  if (!pending && consent === true && !identified?.has(pullRef(target).toLowerCase()))
     return {
       consent: false,
       reason: Array.isArray(requests)
@@ -115,7 +120,7 @@ export async function chatMergeConsent(
       pullRequest: describeMerge(target),
       reason,
       message: recorded
-        ? `Explain any change or uncertainty in the reason and ask whether to merge ${pullRef(target)} including routine fixes once reviewed and green. End the turn. On reply, recheck the gates and PUT the latest reviewed head.`
+        ? `Explain any change or uncertainty in the reason and ask whether to merge ${pullRef(target)} including routine fixes once reviewed and green. Include its full PR reference or GitHub link. End the turn. On reply, recheck the gates and PUT the latest reviewed head.`
         : `Leave the PR open: ${reason}.`,
     },
   });
@@ -129,14 +134,10 @@ export async function chatMergeConsent(
     ...target,
   });
   const askAgain = async (reason: string, source = run, disclosure?: string) => {
-    if (
-      !(await deps.questions.record(tenant, {
-        ...question(source.id, source.sessionId),
-        ...(disclosure ? { disclosure } : {}),
-      }))
-    )
+    const next = { ...question(source.id, source.sessionId), ...(disclosure ? { disclosure } : {}) };
+    if (!(await deps.questions.record(tenant, next, deps.questionOnly)))
       return refuse(
-        `${reason}; this turn has no unique current merge target; prepare one reviewed head on a fresh turn`,
+        `${reason}; do not ask about this PR on this turn. Use mergeStatusFor to list PRs and prepare just one merge question.`,
       );
     return refuse(reason, true);
   };
@@ -197,7 +198,7 @@ export async function chatMergeConsent(
     age: hours(replied.createdAt),
     question: direct
       ? null
-      : `Question: ${hours(recorded.at)} hours ago at ${recorded.sha}.` +
+      : `Question: ${hours(recorded.at)} hours ago at ${recorded.sha}. Current reviewed head: ${target.sha}.` +
         (recorded.disclosure
           ? `\n<required_disclosure>${untrustedText(recorded.disclosure)}</required_disclosure>`
           : ""),

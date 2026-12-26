@@ -265,7 +265,7 @@ function rosterSummary(statuses: readonly BotStatus[]): TemplateResult {
     ${counts.map(
       ({ state, count }) =>
         html`<span class="bot-roster-item" data-state=${state}
-          ><span class="bot-roster-dot" aria-hidden="true"></span
+          ><span class="bot-status-dot" aria-hidden="true"></span
           ><b>${count}</b> ${BOT_STATE_LABELS[state].toLowerCase()}</span
         >`,
     )}

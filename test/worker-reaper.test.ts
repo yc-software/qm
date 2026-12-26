@@ -323,14 +323,8 @@ test("shutdown cancels before handback and holds the run until the turn unwinds"
   const sessions = createPostgresSessionStore(testDatabaseUrl());
   const session = await sessions.getOrCreateByThread("t1", "dm", personalScope("U1"));
   const enq = (await runs.enqueue({ sessionId: "t1", request: turn, maxAttempts: 1 })).run;
-  let started!: () => void;
-  const ready = new Promise<void>((resolve) => {
-    started = resolve;
-  });
-  let unwind!: () => void;
-  const cleanup = new Promise<void>((resolve) => {
-    unwind = resolve;
-  });
+  const ready = Promise.withResolvers<void>();
+  const cleanup = Promise.withResolvers<void>();
   let signal!: AbortSignal;
   let shutdownSignal: AbortSignal | undefined;
   let leaseToken!: string;
@@ -340,16 +334,16 @@ test("shutdown cancels before handback and holds the run until the turn unwinds"
       shutdownSignal = input.shutdown;
       leaseToken = input.runLeaseToken!;
       const writer = { sessionId: session.id };
-      started();
+      ready.resolve();
       await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
-      await cleanup;
+      await cleanup.promise;
       await sessions.append(writer, { kind: "Stop" });
       return { status: "queued" as const, stopped: true };
     },
   } as unknown as Orchestrator;
   const worker = createWorker({ runs, orchestrator, leaseTtlMs: 5_000, heartbeatIntervalMs: 5, pollMs: 5 });
   worker.start();
-  await ready;
+  await ready.promise;
   await worker.stop(1);
   let released = false;
   const handback = worker.releaseInFlight().then(() => {
@@ -362,7 +356,7 @@ test("shutdown cancels before handback and holds the run until the turn unwinds"
   assert.equal((await runs.get(enq.id))?.status, "running");
   assert.equal((await runs.claim("replacement", 5_000))[0] ?? null, null);
   const second = worker.releaseInFlight();
-  unwind();
+  cleanup.resolve();
   await Promise.all([handback, second]);
   assert.equal((await runs.get(enq.id))?.status, "pending");
   assert.equal((await runs.get(enq.id))?.errorAttempts, 0);
@@ -512,11 +506,7 @@ test("shutdown mid-turn through the agent leaves no stop marker, and the resumed
     return session ? app.sessions.getItems(session.id) : [];
   };
   built.runtime.start();
-  const deadline = Date.now() + 5_000;
-  while (!(await entriesNow(built)).some((entry) => entry.kind === "ToolResult")) {
-    if (Date.now() > deadline) throw new Error("the first attempt never recorded its tool work");
-    await sleep(10);
-  }
+  await settle(async () => (await entriesNow(built)).some((entry) => entry.kind === "ToolResult"), 5_000);
   await built.runtime.stop();
   const resumed = buildApp(config, { agent });
   try {
@@ -568,32 +558,17 @@ test("a thrown claim neither kills the worker loop nor blocks the drain handback
   assert.equal((await store.runs.get(enq.id))?.status, "done", "the drain still settled the turn");
 });
 
-function gatedOrchestrator(
-  onStart?: () => Promise<void>,
-  onEnd?: () => Promise<void>,
-): {
-  orchestrator: Orchestrator;
-  started: Promise<void>;
-  unblock: () => void;
-} {
-  let unblock: () => void = () => {};
-  let signalStarted: () => void = () => {};
-  const gate = new Promise<void>((r) => {
-    unblock = r;
-  });
-  const started = new Promise<void>((r) => {
-    signalStarted = r;
-  });
+function gatedOrchestrator(): { orchestrator: Orchestrator; started: Promise<void>; unblock: () => void } {
+  const gate = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
   const orchestrator = {
     async handleTurn() {
-      await onStart?.();
-      signalStarted();
-      await gate;
-      await onEnd?.();
+      started.resolve();
+      await gate.promise;
       return { status: "ok", reply: "finished" };
     },
   } as unknown as Orchestrator;
-  return { orchestrator, started, unblock };
+  return { orchestrator, started: started.promise, unblock: () => gate.resolve() };
 }
 
 test("stop() lets an in-flight turn finish inside the drain budget — the run completes instead of being handed back", async () => {
@@ -745,13 +720,12 @@ test("restarting claims after a stop fills free slots while a held turn keeps ru
   const short = await enqueue("short");
   const worker = createWorker({ runs, orchestrator, leaseTtlMs: 5_000, pollMs: 5, slots: 2 });
   worker.start();
-  for (let i = 0; i < 200 && gates.size < 2; i++) await sleep(5);
+  await settle(() => gates.size === 2, 1_000);
   await worker.stopClaims();
   worker.start();
   const next = await enqueue("next");
   gates.get("short")!();
-  for (let i = 0; i < 200 && !gates.has("next"); i++) await sleep(5);
-  assert.ok(gates.has("next"), "the freed slot claims new work");
+  await settle(() => gates.has("next"), 1_000);
   assert.equal((await runs.get(long.id))?.status, "running");
   assert.equal((await runs.get(short.id))?.status, "done");
   gates.get("long")!();

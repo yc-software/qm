@@ -42,13 +42,18 @@ export async function recordMergeContext(
   questions: MergeQuestionStore,
   deps: Parameters<typeof brokerChatRun>[0],
   claims: CapabilityClaims,
-  target: ReviewedTarget,
+  context: ReviewedTarget | (() => Promise<ReviewedTarget | undefined>),
 ) {
   const { chatReplyRunId, actorId } = claims;
   if (!claims.autoPilot || !chatReplyRunId) return;
-  const live = await liveBrokerRun(deps.runs, claims);
-  const original = live && (await brokerChatRun(deps, live, chatReplyRunId));
+  const source = async () => {
+    const live = await liveBrokerRun(deps.runs, claims);
+    return live && (await brokerChatRun(deps, live, chatReplyRunId));
+  };
+  const original = await source();
   if (!original) return;
+  const target = typeof context === "function" ? await context() : context;
+  if (!target || (typeof context === "function" && (await source())?.sessionId !== original.sessionId)) return;
   const { id: runId, sessionId: threadRef } = original;
   const key = contextKey(runId, target);
   if (!(await questions.record(tenant, { key, actorId, threadRef, ...target })))

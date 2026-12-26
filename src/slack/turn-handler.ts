@@ -1,6 +1,5 @@
 import {
   externalSlackNamespace,
-  extractPrivateContinuation,
   PRIVATE_CONTINUATION_INSTRUCTION,
   type ExternalSlackAccess,
 } from "./external-access.ts";
@@ -122,7 +121,6 @@ export function createTurnHandler(deps: {
   personaId?: string;
   siblings?(): (BotIdentity & { client?: any })[];
   externalAccess?: ExternalSlackAccess;
-  continuePrivate?: (runId: string, task: string) => Promise<void>;
   rateLimitNotice?: SlackRateLimitNotice;
   onEngaged?: (runId: string, channel: string, threadTs?: string) => void;
   onSettled?: () => void;
@@ -338,7 +336,6 @@ export function createTurnHandler(deps: {
     const pickAckEmoji = (): Promise<string | undefined> =>
       ackEmoji.requestAckEmoji(text, ackEmoji.ackPickCandidates(client), { channel: inc.channel, ts: inc.ts });
     const taskAcks = !inc.unprompted && !actor.isBot && inc.kind === "dm" ? core.taskAcknowledgements : undefined;
-    const continuePrivate = deps.externalAccess && inc.kind === "channel" ? deps.continuePrivate : undefined;
 
     const prepare = async (): Promise<SurfaceTurnBody | undefined> => {
       if (inc.message) {
@@ -412,6 +409,7 @@ export function createTurnHandler(deps: {
         ...(inc.userId
           ? {
               surfaceOrigin: slackSurfaceOrigin({
+                outboxOnly: true,
                 accountId: deps.accountId ?? "default",
                 teamId: ids.ownTeamId,
                 userId: inc.userId,
@@ -483,15 +481,6 @@ export function createTurnHandler(deps: {
                     .move(client, runId, inc.channel, inc.ts, first ? pickAckEmoji : undefined)
                     .catch(swallowAs("slack: task ack move", undefined)),
                 finish: (runId) => taskAcks.finish(client, runId),
-              },
-            }
-          : {}),
-        ...(continuePrivate
-          ? {
-              handOff: async (runId, reply) => {
-                const task = extractPrivateContinuation(reply).task;
-                if (task) await continuePrivate(runId, task);
-                return !!task;
               },
             }
           : {}),

@@ -1,6 +1,6 @@
 import { isOrgEligibleScope, normalizeSkill, type NormalizedSkill, type PackConfig } from "./normalize.ts";
 import { upsertSeedSkill, type UpsertOutcome } from "./seed.ts";
-import { safeSkillFilePath, type SkillFile, type SkillManifest, type SkillStore } from "./skill-store.ts";
+import { byPath, safeSkillFilePath, type SkillFile, type SkillManifest, type SkillStore } from "./skill-store.ts";
 import type { SkillPack } from "./skill-pack-store.ts";
 import type { ScopeId } from "../types.ts";
 import { skillRecordPaths, bundleFilePaths, detectPathCollisions, SkillPackCollisionError } from "./skill-collision.ts";
@@ -72,11 +72,7 @@ function collectAssets(repo: FetchedRepo, skillDir: string): SkillFile[] | null 
     }
     out.push({ path: safe, content: f.text });
   }
-  return out.sort((a, b) => {
-    if (a.path < b.path) return -1;
-    if (a.path > b.path) return 1;
-    return 0;
-  });
+  return out.sort(byPath);
 }
 
 function isExcludedPath(path: string, globs: string[] | undefined): boolean {
@@ -152,11 +148,7 @@ export function collectSharedBundle(repo: FetchedRepo, config?: PackConfig): Ski
     }
     out.push({ path: safe, content: f.text });
   }
-  return out.sort((a, b) => {
-    if (a.path < b.path) return -1;
-    if (a.path > b.path) return 1;
-    return 0;
-  });
+  return out.sort(byPath);
 }
 
 export interface IngestContext {

@@ -381,6 +381,53 @@ test("activity is one row per user across every linked sign-in, counting only th
     [[null, "person", 1, 0]],
     "a participant with no user row still counts, under their own sign-in, but is not credited with others' turns",
   );
+  await sessions.deleteSession(channel.id);
+  const remaining = (await roster.activity(ambientTenant())).find((r) => r.userId === user.id);
+  assert.equal(remaining?.turns, 1);
+  assert.equal(remaining?.lastSeenAt, first.createdAt);
+  assert.deepEqual(remaining?.days, [Math.floor(first.createdAt / 86_400_000)]);
+});
+
+const blockedQueries =
+  "SELECT pid FROM pg_locks JOIN pg_stat_activity USING (pid) WHERE datname = current_database() AND NOT granted";
+
+test("session cleanup doesn't hold the tenant count lock while deleting participants", async (t) => {
+  const sessions = createPostgresSessionStore(url);
+  const db = createPgPool(url).forTenant(ambientTenant());
+  const { id } = await sessions.getOrCreateByThread(`dm:${randomUUID()}`, "dm", scopeId("personal", "reader"));
+  await sessions.addParticipant(id, "reader");
+  const { deletion } = await db.transaction(async (client) => {
+    await client.query("SELECT 1 FROM participants WHERE session_id = $1 FOR UPDATE", [id]);
+    const deletion = sessions.deleteSession(id);
+    await t.waitFor(async () => assert.equal((await db.q(blockedQueries)).length, 1));
+    await client.query("SELECT 1 FROM session_counts FOR UPDATE NOWAIT");
+    return { deletion };
+  });
+  assert.equal(await deletion, true);
+});
+
+test("forks with authors in opposite order can update the same daily counts together", async (t) => {
+  const sessions = createPostgresSessionStore(url);
+  const db = createPgPool(url).forTenant(ambientTenant());
+  const channel = () => sessions.getOrCreateByThread(`ch:${randomUUID()}`, "channel", scopeId("channel", "C1"));
+  const [source, left, right] = await Promise.all([channel(), channel(), channel()]);
+  const middle = unique("middle");
+  const items = await sessions.appendMany(
+    { sessionId: source.id },
+    [unique("a"), middle, unique("z")].map((author) => ({ kind: "UserMessage", text: "hi", author })),
+  );
+  const { forks } = await db.transaction(async (client) => {
+    await client.query("SELECT 1 FROM daily_user_turns WHERE author = $1 FOR UPDATE", [middle]);
+    const forks = Promise.all([
+      sessions.appendCopies({ sessionId: left.id }, items),
+      sessions.appendCopies({ sessionId: right.id }, items.toReversed()),
+    ]);
+    await t.waitFor(async () => assert.equal((await db.q(blockedQueries)).length, 2));
+    return { forks };
+  });
+  await forks;
+  const [count] = await db.q("SELECT SUM(turns)::int AS n FROM daily_user_turns WHERE author = $1", [middle]);
+  assert.equal(count?.n, 3);
 });
 
 test("resolve and get find a user by any sign-in or by its id, with every sign-in listed primary first", async () => {
