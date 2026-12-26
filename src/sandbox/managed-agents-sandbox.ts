@@ -298,16 +298,12 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
     });
   }
 
-  async function createScratch(name: string): Promise<ManagedAgentsSession> {
-    const session = await client.create({ name, ...egressAllow });
-    sessionByName.set(name, session);
-    return session;
-  }
-
   function ensureScratch(key: string): Promise<{ name: string; coldStart: boolean }> {
     const name = sandboxScopeName(`${prefix}-scratch`, key);
     return scratchLeases.acquire(key, async (first) => {
-      if (first && !sessionByName.has(name)) await createScratch(name);
+      if (first && !sessionByName.has(name)) {
+        sessionByName.set(name, await client.create({ name, ...egressAllow }));
+      }
       return name;
     });
   }
@@ -316,9 +312,14 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
     const scratchKey = scratchLeases.keyOf(name);
     if (scratchKey === undefined && !scopeByName.has(name)) throw new Error("sandbox handle has been released");
 
+    const reviveScratch = async (): Promise<ManagedAgentsSession> => {
+      const session = await client.create({ name, ...egressAllow });
+      sessionByName.set(name, session);
+      return session;
+    };
     const first =
       scratchKey !== undefined
-        ? { session: sessionByName.get(name) ?? (await createScratch(name)) }
+        ? { session: sessionByName.get(name) ?? (await reviveScratch()) }
         : await ensureSession(scopeByName.get(name) ?? "default", name);
     try {
       return await action(first.session);
@@ -328,7 +329,7 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
       sessionByName.delete(name);
       const second =
         scratchKey !== undefined
-          ? { session: await createScratch(name) }
+          ? { session: await reviveScratch() }
           : await ensureSession(scopeByName.get(name) ?? "default", name);
       return action(second.session);
     }
