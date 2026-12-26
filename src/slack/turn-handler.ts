@@ -333,7 +333,7 @@ export function createTurnHandler(deps: {
     }
 
     const pickAckEmoji = (): Promise<string | undefined> =>
-      ackEmoji.requestAckEmoji(text, ackEmoji.ackPickCandidates(client), { channel: inc.channel, ts: inc.ts });
+      ackEmoji.requestAckEmoji(text, ackEmoji.ackPickCandidates(), { channel: inc.channel, ts: inc.ts });
     const taskAcks = !inc.unprompted && !actor.isBot && inc.kind === "dm" ? core.taskAcknowledgements : undefined;
 
     const prepare = async (): Promise<SurfaceTurnBody | undefined> => {

@@ -59,8 +59,8 @@ export const CURATED_ACK_EMOJI = [
 ] as const;
 
 export interface AckEmojiPicker {
-  refreshAckEmoji(client: any): void;
-  ackPickCandidates(client: any): string[];
+  setCustomEmoji(emoji: Record<string, string>): void;
+  ackPickCandidates(): string[];
   requestAckEmoji(
     text: string,
     candidates: readonly string[],
@@ -68,7 +68,6 @@ export interface AckEmojiPicker {
   ): Promise<string | undefined>;
 }
 
-const ACK_EMOJI_TTL_MS = 60 * 60_000;
 const COMPLETION_EMOJI = /check|done|complete|approved|ship|tada|party|100|thumbsup|\+1|yes/i;
 
 const CUSTOM_PICK_SAMPLE = 40;
@@ -86,33 +85,17 @@ export function createAckEmojiPicker(
   core: SlackCoreClient,
   opts: { candidatesOverride?: () => readonly string[] | null } = {},
 ): AckEmojiPicker {
-  let ackEmojiCache: { custom: string[]; urls: Record<string, string>; at: number } | null = null;
-  let ackEmojiInFlight: Promise<void> | null = null;
-  function refreshAckEmoji(client: any): void {
-    if (ackEmojiInFlight || (ackEmojiCache && Date.now() - ackEmojiCache.at < ACK_EMOJI_TTL_MS)) return;
-    ackEmojiInFlight = Promise.resolve(client.emoji.list())
-      .then((res: { emoji?: Record<string, string> }) => {
-        const urls: Record<string, string> = {};
-        for (const [name, url] of Object.entries(res.emoji ?? {})) {
-          if (typeof url === "string" && !url.startsWith("alias:") && !COMPLETION_EMOJI.test(name)) urls[name] = url;
-        }
-        ackEmojiCache = { custom: Object.keys(urls), urls, at: Date.now() };
-      })
-      .catch(swallowAs("slack: emoji.list", undefined))
-      .finally(() => {
-        ackEmojiInFlight = null;
-      });
+  let customEmoji: Record<string, string> = {};
+  let customPickable: string[] = [];
+  function setCustomEmoji(emoji: Record<string, string>): void {
+    customEmoji = emoji;
+    customPickable = Object.keys(emoji).filter((name) => !COMPLETION_EMOJI.test(name));
   }
 
-  function resolveEmojiIcon(name: string): string | undefined {
-    return ackEmojiCache?.urls[name] ?? EMOJI_CHAR_BY_NAME[name];
-  }
-
-  function ackPickCandidates(client: any): string[] {
+  function ackPickCandidates(): string[] {
     const override = opts.candidatesOverride?.();
     if (override?.length) return [...override];
-    refreshAckEmoji(client);
-    return [...CURATED_ACK_EMOJI, ...DEFAULT_ACK_REACTIONS, ...sample(ackEmojiCache?.custom ?? [], CUSTOM_PICK_SAMPLE)];
+    return [...CURATED_ACK_EMOJI, ...DEFAULT_ACK_REACTIONS, ...sample(customPickable, CUSTOM_PICK_SAMPLE)];
   }
 
   function requestAckEmoji(
@@ -126,7 +109,7 @@ export function createAckEmojiPicker(
       .pickAckEmoji(text, candidates)
       .catch(swallowAs("slack: ack-emoji pick", undefined))
       .then((picked) => {
-        const icon = picked ? resolveEmojiIcon(picked) : undefined;
+        const icon = picked ? (customEmoji[picked] ?? EMOJI_CHAR_BY_NAME[picked]) : undefined;
         void core
           .recordAckPick({
             channel: ctx.channel,
@@ -143,5 +126,5 @@ export function createAckEmojiPicker(
       });
   }
 
-  return { refreshAckEmoji, ackPickCandidates, requestAckEmoji };
+  return { setCustomEmoji, ackPickCandidates, requestAckEmoji };
 }
