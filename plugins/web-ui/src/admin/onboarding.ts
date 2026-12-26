@@ -19,6 +19,8 @@ const fieldLabels: Record<string, string> = {
   cacheRead: "Cache read ($ / million tokens)",
   cacheWrite: "Cache write ($ / million tokens)",
 };
+const specFields = ["name", "template", "contextWindow", "maxTokens"];
+const costFields = ["input", "output", "cacheRead", "cacheWrite"];
 const flagLabels: Record<string, string> = {
   base: "Offer in admin model choices",
   webui: "Offer in web picker by default",
@@ -126,8 +128,8 @@ export class Onboarding {
         kind: "saved",
         spec,
         missing: [
-          ...["name", "template", "contextWindow", "maxTokens"].filter((field) => spec[field] == null),
-          ...["input", "output", "cacheRead", "cacheWrite"].filter((field) => spec.cost?.[field] == null),
+          ...specFields.filter((field) => spec[field] == null),
+          ...costFields.filter((field) => spec.cost?.[field] == null),
         ],
         source: "Saved administrator definition",
         message: "Review the saved definition under Advanced overrides. Changes require verification again.",
@@ -137,10 +139,8 @@ export class Onboarding {
   showLookup(result: Data) {
     this.lookup = { ...result, identity: { provider: this.registryProvider, id: this.registryId.trim() } };
     this.draft = {};
-    for (const field of ["name", "template", "contextWindow", "maxTokens"])
-      this.draft[field] = String(result.spec[field] ?? "");
-    for (const field of ["input", "output", "cacheRead", "cacheWrite"])
-      this.draft[field] = String(result.spec.cost?.[field] ?? "");
+    for (const field of specFields) this.draft[field] = String(result.spec[field] ?? "");
+    for (const field of costFields) this.draft[field] = String(result.spec.cost?.[field] ?? "");
     for (const field of Object.keys(flagLabels)) this.draft[field] = result.spec[field] ?? flagDefault(field);
     this.draft.tiers = JSON.stringify(result.spec.cost?.tiers ?? [], null, 2);
     this.advanced = false;
@@ -363,7 +363,7 @@ export class Onboarding {
       contextWindow: number("contextWindow"),
       maxTokens: number("maxTokens"),
       cost: {
-        ...Object.fromEntries(["input", "output", "cacheRead", "cacheWrite"].map((field) => [field, number(field)])),
+        ...Object.fromEntries(costFields.map((field) => [field, number(field)])),
         tiers: JSON.parse(value("tiers") || "[]"),
       },
       ...Object.fromEntries(Object.keys(flagLabels).map((field) => [field, this.draft[field]])),
