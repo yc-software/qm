@@ -991,72 +991,50 @@ final class ChatModel {
         }
       }
       var text = streamState
-      while !Task.isCancelled && current == generation {
-        do {
-          var textChanged = false
-          let publisher = Task { @MainActor in
-            while !Task.isCancelled {
-              do { try await publishTick() } catch { return }
-              guard current == generation, !Task.isCancelled else { return }
-              if textChanged {
-                publish(text)
-                textChanged = false
-              }
-            }
-          }
-          defer { publisher.cancel() }
-          var terminal: Run?
-          try await client.stream(id) { event in
-            guard current == generation, !Task.isCancelled else { throw CancellationError() }
-            try text.apply(event)
-            streamState = text
-            if event.name == "delta" || event.name == "run" || event.name == "reasoning" {
-              textChanged = true
-            }
-            if let run = event.run { observe(run, id: id) }
-            reconnectingStream = false
-            if let run = event.run, run.isFinished {
-              terminal = run
-              completedRunIDs.insert(id)
-              publish(text)
-              publisher.cancel()
-            }
-          }
-          publisher.cancel()
-          try Task.checkCancellation()
-          if let terminal {
-            await finish(terminal, id: id, generation: current)
-            return
-          }
-          if textChanged { publish(text) }
-        } catch {
-          if Task.isCancelled || current != generation { return }
-          if case QMError.signedOut = error {
-            handleRunFailure(error, id: id, generation: current)
-            return
-          }
-          Log.background.failure("Run stream", error)
-          reconnectingStream = true
-        }
-        do {
-          let run: Run = try await client.fetch("api/runs/\(id)")
+      var textChanged = false
+      let publisher = Task { @MainActor in
+        while !Task.isCancelled {
+          do { try await publishTick() } catch { return }
           guard current == generation, !Task.isCancelled else { return }
-          text.apply(run)
-          streamState = text
-          observe(run, id: id)
-          publish(text)
-          reconnectingStream = false
-          if run.isFinished {
-            await finish(run, id: id, generation: current)
-            return
+          if textChanged {
+            publish(text)
+            textChanged = false
           }
-          try await Task.sleep(for: .seconds(2))
-        } catch {
-          handleRunFailure(error, id: id, generation: current)
-          guard current == generation, !Task.isCancelled, activeRunID == id else { return }
-          try? await Task.sleep(for: .seconds(3))
         }
       }
+      defer { publisher.cancel() }
+      let finished = await client.follow(id) { event in
+        guard current == generation, !Task.isCancelled else { throw CancellationError() }
+        try text.apply(event)
+        streamState = text
+        if event.name == "delta" || event.name == "run" || event.name == "reasoning" {
+          textChanged = true
+        }
+        reconnectingStream = false
+        guard let run = event.run else { return }
+        observe(run, id: id)
+        if run.isFinished {
+          completedRunIDs.insert(id)
+          publish(text)
+          publisher.cancel()
+        }
+      } retry: { failure, streaming in
+        if streaming {
+          if Task.isCancelled || current != generation { return false }
+          if case QMError.signedOut = failure {
+            handleRunFailure(failure, id: id, generation: current)
+            return false
+          }
+          Log.background.failure("Run stream", failure)
+          reconnectingStream = true
+          return true
+        }
+        handleRunFailure(failure, id: id, generation: current)
+        guard current == generation, !Task.isCancelled, activeRunID == id else { return false }
+        try? await Task.sleep(for: .seconds(3))
+        return true
+      }
+      if let finished { await finish(finished, id: id, generation: current) }
     }
   }
 }

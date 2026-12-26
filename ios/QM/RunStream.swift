@@ -1,11 +1,21 @@
 import Foundation
 
-struct StreamEvent: Decodable {
+struct StreamEvent {
   let type: String
-  let name: String?
-  let value: Value?
-  let run: Run?
+  var name: String? = nil
+  var value: Value? = nil
+  var run: Run? = nil
 
+  struct Value: Decodable {
+    let offset: Int?
+    let startOffset: Int?
+    let delta: String?
+    let step: String?
+    let index: Int?
+  }
+}
+
+extension StreamEvent: Decodable {
   private enum CodingKeys: String, CodingKey { case type, name, value }
 
   init(from decoder: Decoder) throws {
@@ -14,14 +24,6 @@ struct StreamEvent: Decodable {
     name = try container.decodeIfPresent(String.self, forKey: .name)
     value = try container.decodeIfPresent(Value.self, forKey: .value)
     run = try name == "run" ? container.decodeIfPresent(Run.self, forKey: .value) : nil
-  }
-
-  struct Value: Decodable {
-    let offset: Int?
-    let startOffset: Int?
-    let delta: String?
-    let step: String?
-    let index: Int?
   }
 }
 
