@@ -5,11 +5,10 @@ import { createHarnessSessions, type HarnessSession } from "../src/harness/harne
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { createMemoryEventBus } from "../src/util/event-bus.ts";
-import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
 import { testMap } from "./support/test-database.ts";
 
-function setup(now = Date.now, sandbox?: Pick<Sandbox, "provision" | "teardown" | "profileFor">) {
+function setup(now = Date.now) {
   const calls: TurnRequest[] = [];
   const deliveries = createMemoryDeliveryStore();
   const store = testMap<HarnessSession>(["ownerScopeId"]);
@@ -19,7 +18,6 @@ function setup(now = Date.now, sandbox?: Pick<Sandbox, "provision" | "teardown" 
     deliveries,
     commandBus: createMemoryEventBus<{ id: string }>("harness commands"),
     longPollMs: 60_000,
-    ...(sandbox ? { sandbox, warmEveryMs: 30 * 60_000 } : {}),
     trigger: {
       deliveries,
       idempotency: createIdempotencyStore(testMap()),
@@ -136,27 +134,4 @@ test("the sweep fires a wake a crash left unfired and drops ended and never-star
   assert.equal(calls.length, 2);
   assert.match(calls[1]!.text, /never connected/);
   assert.equal(await harness.get(idle.id), null);
-});
-
-test("the sweep warms a session's computer before its provider would suspend it for being idle", async () => {
-  let clock = 1_000;
-  const warmed: string[] = [];
-  const { harness, create, store } = setup(() => clock, {
-    provision: async (_scope, o) => ({ id: o!.sandboxId!, rootDir: "/w", homeDir: "/h" }),
-    teardown: async (handle) => void warmed.push(handle.id),
-    profileFor: async () => ({
-      backend: "aws-microvm",
-      writablePersistence: "snapshot_to_workspace",
-      processSessions: true,
-      suspendsAfterIdleMs: 15 * 60_000,
-    }),
-  });
-  const s = await create();
-  await store.merge(s.id, { sandboxId: "box-1", state: "idle" });
-  clock += 4 * 60_000;
-  await harness.sweep();
-  assert.deepEqual(warmed, []);
-  clock += 2 * 60_000;
-  await harness.sweep();
-  assert.deepEqual(warmed, ["box-1"]);
 });

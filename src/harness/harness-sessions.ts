@@ -193,7 +193,7 @@ export function createHarnessSessions(deps: {
   trigger: TriggerDeps;
   deliveries: Pick<DeliveryStore, "enqueue" | "listByKeys">;
   commandBus: EventBus<{ id: string }>;
-  sandbox?: Pick<Sandbox, "provision" | "teardown" | "profileFor">;
+  sandbox?: Pick<Sandbox, "provision" | "teardown">;
   warmEveryMs?: number;
   now?: () => number;
   longPollMs?: number;
@@ -337,16 +337,9 @@ export function createHarnessSessions(deps: {
     async sweep(): Promise<void> {
       const stale = (w: HarnessWake) => now() - w.at > WAKE_REDRIVE_MS;
       const neverStarted = (s: HarnessSession) => s.state === "starting" && now() - s.createdAt > BRIDGE_START_MS;
-      const warmEvery = async (s: HarnessSession): Promise<number> => {
-        if (!deps.sandbox || !s.enabled || !s.sandboxId) return Infinity;
-        const profile = await deps.sandbox
-          .profileFor?.(s.ownerScopeId, s.sandboxId)
-          .catch(reportFailureAs("harness: computer profile", undefined, `harness=${s.id}`));
-        return Math.min(deps.warmEveryMs ?? Infinity, (profile?.suspendsAfterIdleMs ?? Infinity) / 3);
-      };
+      const cold = (s: HarnessSession) =>
+        !!deps.sandbox && !!deps.warmEveryMs && s.enabled && now() - (s.warmedAt ?? s.createdAt) > deps.warmEveryMs;
       for (const [id, session] of await store.entries()) {
-        const every = await warmEvery(session);
-        const cold = (s: HarnessSession) => s.enabled && now() - (s.warmedAt ?? s.createdAt) > every;
         if (!neverStarted(session) && !session.wakes.some(stale) && !cold(session)) continue;
         let due: HarnessWake[] = [];
         let warm = false;

@@ -2864,7 +2864,10 @@ export function buildApp(
   const harness = createHarnessSessions({
     store: harnessStore,
     sandbox,
-    warmEveryMs: config.backgroundJobTtlMaxMs / 2,
+    warmEveryMs: Math.min(
+      config.backgroundJobTtlMaxMs / 2,
+      ...Object.values(sandboxBackends).map((s) => (s.profile.suspendsAfterIdleMs ?? Infinity) / 3),
+    ),
     trigger: triggerDeps,
     deliveries,
     commandBus: createPostgresNotifyBus<{ id: string }>(databaseUrl, "qm_harness_command", "harness commands"),
