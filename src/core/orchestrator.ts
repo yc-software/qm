@@ -142,6 +142,7 @@ import type {
   SessionRoute,
 } from "../agent/agent.ts";
 import { compactedSinceLastTurn, forModelContext, forSearchView } from "../agent/context-compaction.ts";
+import { hasFinalAnswerSignature } from "../agent/pi-messages.ts";
 import { sharingSourcesForTurn } from "../resolution/sharing-access.ts";
 import { securityScreenPayloads, UNSCREENED_REASON, unscreenedNotice } from "../security/security-posture.ts";
 import { commandApprovalId, flaggedInputGrant, inputApprovalId } from "./approval-id.ts";
@@ -3219,8 +3220,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           };
         };
         const resumeSurfaceNudge = recordedTurn?.answer?.surfaceReplyPending === true;
-        let result = resumeSurfaceNudge
-          ? { reply: recordedTurn.answer!.text }
+        let result: AgentTurnResult = resumeSurfaceNudge
+          ? {
+              reply: recordedTurn.answer!.text,
+              ...(hasFinalAnswerSignature(recorded?.items.findLast(isAgentReply)?.body)
+                ? { finalAnswerMarked: true }
+                : {}),
+            }
           : await runAgentTurn(turnInput, {
               ...(priorTurns?.length ? { priorTurns } : {}),
               ...(importedOverheard.length ? { overheard: importedOverheard } : {}),
@@ -3263,7 +3269,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             ...(input.runId ? { runId: input.runId } : {}),
             stopped: true,
           };
-        const reply = stripAckPrefix(result.reply ?? "", harvestedAck);
+        const reply = result.finalAnswerMarked
+          ? (result.reply ?? "")
+          : stripAckPrefix(result.reply ?? "", harvestedAck);
         const cancelStopped = result.interrupted === true && input.cancel?.aborted === true;
 
         const outcome = deriveTurnOutcome({

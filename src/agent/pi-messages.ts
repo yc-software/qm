@@ -1,5 +1,5 @@
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, TextSignatureV1 } from "@earendil-works/pi-ai";
 import type { LlmCallUsage } from "../sessions/session-store.ts";
 import type { ProviderTurnError } from "../core/turn-error.ts";
 import { providerTurnError } from "../model/provider-error.ts";
@@ -23,13 +23,58 @@ export function sumCacheUsage(
   return saw ? { cacheRead, cacheWrite, uncachedInput } : null;
 }
 
+export type TextPhase = NonNullable<TextSignatureV1["phase"]>;
+
+export function textBlockPhase(block: unknown): TextPhase | undefined {
+  if (!block || typeof block !== "object") return undefined;
+  const { textSignature } = block as { textSignature?: unknown };
+  if (typeof textSignature !== "string" || !textSignature.startsWith("{")) return undefined;
+  try {
+    const parsed = JSON.parse(textSignature) as Partial<TextSignatureV1>;
+    if (
+      parsed.v === 1 &&
+      typeof parsed.id === "string" &&
+      (parsed.phase === "commentary" || parsed.phase === "final_answer")
+    ) {
+      return parsed.phase;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+export function hasFinalAnswerSignature(body: Record<string, unknown> | undefined): boolean {
+  if (!body) return false;
+  if (textBlockPhase(body.textBlock) === "final_answer") return true;
+  return Array.isArray(body.parts) && body.parts.some((part) => textBlockPhase(part) === "final_answer");
+}
+
+function textBlocksOf(content: unknown): Array<{ text: string; phase: TextPhase | undefined }> {
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((c) =>
+    c &&
+    typeof c === "object" &&
+    (c as { type?: unknown }).type === "text" &&
+    typeof (c as { text?: unknown }).text === "string"
+      ? [{ text: (c as { text: string }).text, phase: textBlockPhase(c) }]
+      : [],
+  );
+}
+
 export function textFromContent(content: unknown): string {
   if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .filter((c) => c && typeof c === "object" && (c as { type?: unknown }).type === "text")
-    .map((c) => (typeof (c as { text?: unknown }).text === "string" ? (c as { text: string }).text : ""))
+  return textBlocksOf(content)
+    .map((block) => block.text)
     .join("");
+}
+
+export function finalTextFromContent(content: unknown): string {
+  if (typeof content === "string") return content;
+  const blocks = textBlocksOf(content);
+  const finals = blocks.filter((block) => block.phase === "final_answer");
+  const chosen = finals.length ? finals : blocks.filter((block) => block.phase !== "commentary");
+  return chosen.map((block) => block.text).join("");
 }
 
 export function guidesOf(message: unknown): string[] {
@@ -54,7 +99,7 @@ export function piGoalWork(messages: ReadonlyArray<unknown>, maxChars?: number):
   return goalWorkDigest(lines, maxChars);
 }
 
-export type AssistantTextSession = Pick<AgentSession, "getLastAssistantText" | "messages">;
+export type AssistantTextSession = Pick<AgentSession, "messages">;
 
 export function piFailedAssistant(session: AssistantTextSession): AssistantMessage | undefined {
   const lastAssistant = [...session.messages].reverse().find((m) => m.role === "assistant") as
@@ -80,10 +125,37 @@ export function piAssistantFailure(session: AssistantTextSession): ProviderTurnE
   return providerTurnError(failed, { contextWindow, lastInputTokens: lastInputTokens(session, failed) });
 }
 
+function lastAssistantMessage(session: AssistantTextSession): AssistantMessage | undefined {
+  return [...session.messages]
+    .reverse()
+    .find(
+      (m): m is AssistantMessage =>
+        m.role === "assistant" &&
+        !(
+          (m as AssistantMessage).stopReason === "aborted" &&
+          Array.isArray((m as AssistantMessage).content) &&
+          (m as AssistantMessage).content.length === 0
+        ),
+    );
+}
+
+export function piLastAssistantHasFinalAnswer(session: AssistantTextSession): boolean {
+  const last = lastAssistantMessage(session);
+  return Boolean(
+    last && Array.isArray(last.content) && last.content.some((block) => textBlockPhase(block) === "final_answer"),
+  );
+}
+
+export function piLastAssistantText(session: AssistantTextSession): string | undefined {
+  const last = lastAssistantMessage(session);
+  if (!last || !Array.isArray(last.content)) return undefined;
+  return finalTextFromContent(last.content).trim() || undefined;
+}
+
 export function piLastAssistantTextOrThrow(session: AssistantTextSession): string | undefined {
   const err = piAssistantFailure(session);
   if (err) throw err;
-  return session.getLastAssistantText();
+  return piLastAssistantText(session);
 }
 
 export function messagesSince(session: AssistantTextSession, messagesBefore?: number): AssistantTextSession {

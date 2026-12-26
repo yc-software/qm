@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { AssistantMessage, TextContent, ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { AgentTurnInput } from "./agent.ts";
-import { guidesOf } from "./pi-messages.ts";
+import { finalTextFromContent, guidesOf, textBlockPhase } from "./pi-messages.ts";
 import { isNarration, type Item, type NewItem } from "../sessions/items.ts";
 import {
   recordedToolArguments,
@@ -82,7 +82,13 @@ export function answersBeforeRecordedSteers(history: readonly Item[], runId: str
   const answers: string[] = [];
   let answer = "";
   for (const item of history) {
-    if (!runId || item.turnId !== runId || item.kind === "Reasoning") continue;
+    if (
+      !runId ||
+      item.turnId !== runId ||
+      item.kind === "Reasoning" ||
+      (isNarration(item) && textBlockPhase(item.body) === "commentary")
+    )
+      continue;
     if (item.kind === "SteeringMessage" && answer.trim()) answers.push(answer);
     answer = isNarration(item) && !item.body.retracted && !item.body.prodded ? answer + (item.text ?? "") : "";
   }
@@ -107,7 +113,7 @@ export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown
   };
   const flush = (mark?: { retracted: string } | { prodded: string }): string => {
     if (!pending) return "";
-    const flushed = pending.parts.map(({ block }) => block.text).join("");
+    const flushed = finalTextFromContent(pending.parts.map(({ block }) => block));
     for (const { index, block } of pending.parts) {
       const { text, ...rest } = block;
       const fields = stepFields({ ...pending.step, index });

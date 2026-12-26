@@ -63,7 +63,8 @@ import { sleep } from "../util/async.ts";
 import { foldPrincipalId, ownPrivateConversation } from "../directory/person.ts";
 import { mentionedUserIds } from "../slack/mrkdwn.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
-import type { Item } from "../sessions/items.ts";
+import { isAgentReply, type Item } from "../sessions/items.ts";
+import { hasFinalAnswerSignature } from "../agent/pi-messages.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "../core/orchestrator/types.ts";
 
 const SURFACE_READ_MAX = 200;
@@ -348,7 +349,9 @@ export async function replayRecordedSurfaceAnswer(ctx: {
     for (const d of found) if (d.failedReason) failedKeys.add(d.idempotencyKey);
   }
   if (ctx.pendingSince !== undefined) return "nudge";
-  const ack = sessionDeliveries.find((d) => d.idempotencyKey === keys.ackKey)?.text;
+  const ack = hasFinalAnswerSignature(items.findLast(isAgentReply)?.body)
+    ? undefined
+    : sessionDeliveries.find((d) => d.idempotencyKey === keys.ackKey)?.text;
   const text = stripAckPrefix(ctx.text, ack).trim();
   if (!text) return "settled";
   await enqueueDirectReply({

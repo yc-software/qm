@@ -4,6 +4,7 @@ import type { Context, ImageContent, TextContent, ToolCall } from "@earendil-wor
 import { errMessage } from "../util/errors.ts";
 import { buildModelRuntime, zeroUsage } from "./model-runtime.ts";
 import { routeLabel, type ModelRoute } from "./model-route.ts";
+import { finalTextFromContent } from "../agent/pi-messages.ts";
 import { modelSupportsForcedToolChoice } from "./pi-models.ts";
 
 function object(value: unknown): Record<string, unknown> | undefined {
@@ -187,12 +188,7 @@ export async function completeChatRequest(
       : [],
   );
   const text =
-    structured?.type === "toolCall"
-      ? JSON.stringify(structured.arguments)
-      : result.content
-          .filter((part) => part.type === "text")
-          .map((part) => part.text)
-          .join("");
+    structured?.type === "toolCall" ? JSON.stringify(structured.arguments) : finalTextFromContent(result.content);
   const called = result.content.flatMap((part) => (part.type === "toolCall" ? [part.name] : []));
   if ((forced || schema) && !called.some((name) => typeof named !== "string" || name === named))
     throw new ChatCompletionError(

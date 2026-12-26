@@ -744,7 +744,7 @@ test("a swarm-paused worker's next tool result ends its reply", async () => {
   await get.execute("g1", {});
   assert.deepEqual(await pauseStampAfterToolCall(ref)({}), { terminate: true });
   assert.equal(received, 0, "a held worker's queued messages stay queued for when it resumes");
-  const endedEmpty = { getLastAssistantText: () => "", messages: [{ role: "assistant", stopReason: "stop" }] };
+  const endedEmpty = { messages: [{ role: "assistant", stopReason: "stop", content: [] }] };
   assert.equal(
     emptyEndingNote({
       wallClock: "ok",
