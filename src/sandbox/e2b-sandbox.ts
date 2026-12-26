@@ -23,6 +23,7 @@ import {
 import { runAbortable } from "./exec-kill.ts";
 import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import { sandboxScopeName } from "./exec-sandbox-base.ts";
+import { createScratchLeases } from "./scratch-leases.ts";
 import {
   E2bCommandLostError,
   E2bSandboxGoneError,
@@ -114,8 +115,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
   const sessionByName = new Map<string, E2bSession>();
   const pauseFailed = new Set<string>();
   const scopeByName = new Map<string, string>();
-  const scratchKeyByName = new Map<string, string>();
-  const activeScratch = new Map<string, number>();
+  const scratchLeases = createScratchLeases(provisionQueue, "e2b-sandbox: scratch kill");
 
   const reportError = (category: string, code: string, message: string, scopeLabel?: string): void => {
     opts.onError?.({ category, code, message, ...(scopeLabel ? { scopeLabel } : {}) });
@@ -239,32 +239,27 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
     });
   }
 
-  async function ensureScratch(key: string): Promise<{ name: string; coldStart: boolean }> {
+  async function createScratch(name: string): Promise<E2bSession> {
+    const session = await client.create({ metadata: { name, scratch: "true" }, autoPause: false });
+    sessionByName.set(name, session);
+    return session;
+  }
+
+  function ensureScratch(key: string): Promise<{ name: string; coldStart: boolean }> {
     const name = sandboxScopeName(`${prefix}-scratch`, key);
-    return provisionQueue(`scratch:${key}`, async () => {
-      scratchKeyByName.set(name, key);
-      const active = activeScratch.get(name) ?? 0;
-      if (active === 0 && !sessionByName.has(name)) {
-        const session = await client.create({ metadata: { name, scratch: "true" }, autoPause: false });
-        sessionByName.set(name, session);
-      }
-      activeScratch.set(name, active + 1);
-      return { name, coldStart: active === 0 };
+    return scratchLeases.acquire(key, async (first) => {
+      if (first && !sessionByName.has(name)) await createScratch(name);
+      return name;
     });
   }
 
   async function withSession<T>(name: string, action: (session: E2bSession) => Promise<T>): Promise<T> {
-    const scratchKey = scratchKeyByName.get(name);
+    const scratchKey = scratchLeases.keyOf(name);
     if (scratchKey === undefined && !scopeByName.has(name)) throw new Error("sandbox handle has been released");
 
-    const reviveScratch = async (): Promise<E2bSession> => {
-      const session = await client.create({ metadata: { name, scratch: "true" }, autoPause: false });
-      sessionByName.set(name, session);
-      return session;
-    };
     const first =
       scratchKey !== undefined
-        ? { session: sessionByName.get(name) ?? (await reviveScratch()) }
+        ? { session: sessionByName.get(name) ?? (await createScratch(name)) }
         : await ensureSession(scopeByName.get(name) ?? "default", name);
     try {
       return await action(first.session);
@@ -274,7 +269,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
       sessionByName.delete(name);
       const second =
         scratchKey !== undefined
-          ? { session: await reviveScratch() }
+          ? { session: await createScratch(name) }
           : await ensureSession(scopeByName.get(name) ?? "default", name);
       return action(second.session);
     }
@@ -529,24 +524,12 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
     },
 
     async teardown(handle, tdOpts?: TeardownOptions): Promise<void> {
-      if (handle.scratch) {
-        const key = scratchKeyByName.get(handle.id);
-        return provisionQueue(key ? `scratch:${key}` : handle.id, async () => {
-          const remaining = (activeScratch.get(handle.id) ?? 1) - 1;
-          if (remaining > 0) {
-            activeScratch.set(handle.id, remaining);
-            return;
-          }
-          activeScratch.delete(handle.id);
+      if (handle.scratch)
+        return scratchLeases.release(handle, tdOpts, async (settle) => {
           const session = sessionByName.get(handle.id);
-          if (session) {
-            if (tdOpts?.destroy) await session.kill();
-            else await session.kill().catch(swallowAs("e2b-sandbox: scratch kill", undefined));
-          }
+          if (session) await settle(session.kill());
           sessionByName.delete(handle.id);
-          scratchKeyByName.delete(handle.id);
         });
-      }
       if (tdOpts?.destroy && !scopeByName.has(handle.id)) return;
       const scope = scopeByName.get(handle.id) ?? "default";
       return provisionQueue(scope, () => teardownScope(handle, scope, tdOpts));
