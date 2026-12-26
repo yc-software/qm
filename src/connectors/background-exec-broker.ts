@@ -4,7 +4,6 @@ import type { ProcessCredentialFiles } from "../credentials/execute-files.ts";
 import { pollProcess } from "../sandbox/process-poll.ts";
 import { ProcessSessionGoneError, redactCommand } from "../sandbox/exec-process-session.ts";
 import { CONFIG_DEFAULTS } from "../config.ts";
-import { createExactSecretValueMasker } from "../security/secret-masking.ts";
 import { withCleanup } from "../util/errors.ts";
 import { SandboxAccessError } from "../sandbox/sandbox-resources.ts";
 
@@ -62,7 +61,7 @@ export interface BackgroundWriteResult {
 
 export interface BackgroundCredentials {
   env: Record<string, string>;
-  secrets: readonly string[];
+  mask: (text: string) => string;
   files?: ProcessCredentialFiles;
   release?: () => Promise<void>;
 }
@@ -175,7 +174,7 @@ export function createBackgroundBroker(deps: BackgroundExecBrokerDeps): Backgrou
 
       let launched = false;
       try {
-        const mask = createExactSecretValueMasker(credentials?.secrets ?? []);
+        const mask = credentials?.mask ?? ((text: string) => text);
         const register = async (id: string): Promise<void> => {
           launched = true;
           await deps.registry.register({

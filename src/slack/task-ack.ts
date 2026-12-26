@@ -2,6 +2,7 @@ import type { DurableMap } from "../persistence/durable-map.ts";
 import type { LeaderLease } from "../persistence/leader-lease.ts";
 import { sleep, createKeyedQueue } from "../util/async.ts";
 import { swallowAs } from "../util/errors.ts";
+import { slackErrorCode } from "./payloads.ts";
 import { isTerminal, type RunStore } from "../runs/run-store.ts";
 import type { SessionWorkReader } from "../sessions/session-work.ts";
 
@@ -93,7 +94,7 @@ export function createTaskAcknowledgements(
           try {
             await client.reactions[action]({ channel: snapshot.channel, timestamp: ts, name: snapshot.emoji });
           } catch (error) {
-            const code = (error as { data?: { error?: string } }).data?.error;
+            const code = slackErrorCode(error);
             if (
               !(action === "add" ? code === "already_reacted" : code === "no_reaction" || code === "message_not_found")
             )
