@@ -186,9 +186,9 @@ test("browser writes act as the signed-in person under their canonical id", asyn
   const read = await fetch(`${base}/api/ui-state?key=sidebar`, { headers: { cookie } });
   assert.equal(((await read.json()) as { value?: unknown }).value, 1, sub);
   const pinned = await write("PUT", "/api/channel-header-pin", { on: false });
-  assert.deepEqual(await pinned.json(), { scopeId: personalScope(sub), on: false, configured: false }, sub);
   const pin = await fetch(`${base}/api/channel-header-pin`, { headers: { cookie } });
-  assert.equal(((await pin.json()) as { scopeId?: string }).scopeId, personalScope(sub), sub);
+  const expected = { scopeId: personalScope(sub), on: false, configured: false, default: false };
+  assert.deepEqual([await pinned.json(), await pin.json()], [expected, expected], sub);
   assert.equal((await fetch(`${base}/api/runtime-config`, { headers: { cookie } })).status, 200, sub);
   const session = await built.sessions.getOrCreateByThread(
     "web:alice:fork-me",

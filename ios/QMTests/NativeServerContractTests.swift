@@ -222,8 +222,8 @@ final class NativeServerContractTests: XCTestCase {
   @MainActor
   func testHeaderPinNullIsDefaultAndSendsThreeStates() async throws {
     let model = try await channelPolicy(pins: [
-      .init(body: #"{"scopeId":"channel:C1","on":false,"configured":false}"#),
-      .init(body: #"{"scopeId":"channel:C1","on":true,"configured":null}"#),
+      .init(body: #"{"scopeId":"channel:C1","on":false,"configured":false,"default":true}"#),
+      .init(body: #"{"scopeId":"channel:C1","on":true,"configured":null,"default":true}"#),
     ])
     XCTAssertEqual(model.headerPinState, .default)
     await model.setHeaderPin(.default)
