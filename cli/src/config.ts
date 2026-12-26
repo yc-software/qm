@@ -539,39 +539,8 @@ function validate(raw: unknown, path: string): QmConfig {
     throw new CliError(`${path}: "orgId" must be a lowercase DNS label (a-z, 0-9, and hyphens between)`);
   }
 
-  const publicUrl = o["publicUrl"];
-  if (typeof publicUrl !== "string" || !publicUrl.trim()) {
-    throw new CliError(`${path}: "publicUrl" must be a non-empty http(s) origin URL`);
-  }
-  try {
-    const parsed = new URL(publicUrl);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("protocol");
-    if (parsed.pathname !== "/" || parsed.search || parsed.hash || parsed.username || parsed.password)
-      throw new Error("origin");
-    if (parsed.hostname.endsWith(".")) throw new Error("trailing dot");
-  } catch {
-    throw new CliError(
-      `${path}: "publicUrl" must be a non-empty http(s) origin URL without credentials, a path, query, fragment, or trailing hostname dot`,
-    );
-  }
-
-  const apiUrl = o["apiUrl"];
-  if (apiUrl !== undefined) {
-    if (typeof apiUrl !== "string" || !apiUrl.trim()) {
-      throw new CliError(`${path}: "apiUrl" must be a non-empty http(s) origin URL`);
-    }
-    try {
-      const parsed = new URL(apiUrl);
-      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("protocol");
-      if (parsed.pathname !== "/" || parsed.search || parsed.hash || parsed.username || parsed.password)
-        throw new Error("origin");
-      if (parsed.hostname.endsWith(".")) throw new Error("trailing dot");
-    } catch {
-      throw new CliError(
-        `${path}: "apiUrl" must be a non-empty http(s) origin URL without credentials, a path, query, fragment, or trailing hostname dot`,
-      );
-    }
-  }
+  const publicUrl = validateOriginUrl(o, "publicUrl", path);
+  const apiUrl = o["apiUrl"] === undefined ? undefined : validateOriginUrl(o, "apiUrl", path);
 
   const target = o["target"];
   if (!isTarget(target)) throw new CliError(`${path}: "target" must be ${hostingProviderChoices()}`);
@@ -821,6 +790,22 @@ const validEmailDomain = (value: string): boolean => {
     );
 };
 
+function allowedEmailDomain(raw: string | undefined, field: string): string | undefined {
+  const domain = raw?.trim();
+  if (domain !== undefined && (isMissingOrPlaceholder(domain) || !validEmailDomain(domain)))
+    throw new CliError(`${field} must be a valid, non-placeholder email domain when set`);
+  return domain;
+}
+
+const emailList = (raw: string | undefined): string[] =>
+  (raw ?? "")
+    .split(",")
+    .map((email) => email.trim())
+    .filter(Boolean);
+
+const allValidEmails = (emails: string[]): boolean =>
+  emails.every((email) => !isMissingOrPlaceholder(email) && validEmailAddress(email));
+
 const DERIVED_AUTH_ENV_KEYS = ["AUTH_ISSUER", "AUTH_CLIENT_ID", "AUTH_REDIRECT_URI"] as const;
 
 function validateBrokerTrust(config: QmConfig, path: string, secrets?: ReadonlyMap<string, string>): void {
@@ -847,21 +832,10 @@ function validateBrokerTrust(config: QmConfig, path: string, secrets?: ReadonlyM
       `${path}: env.auth.AUTH_EMAIL_TRANSPORT must be ${EMAIL_TRANSPORTS.map((t) => JSON.stringify(t)).join(" or ")}`,
     );
   }
-  const domain = authEnv.AUTH_ALLOWED_EMAIL_DOMAIN?.trim();
-  if (
-    authEnv.AUTH_ALLOWED_EMAIL_DOMAIN !== undefined &&
-    (isMissingOrPlaceholder(domain) || !validEmailDomain(domain!))
-  ) {
-    throw new CliError(
-      `${path}: env.auth.AUTH_ALLOWED_EMAIL_DOMAIN must be a valid, non-placeholder email domain when set`,
-    );
-  }
+  const domain = allowedEmailDomain(authEnv.AUTH_ALLOWED_EMAIL_DOMAIN, `${path}: env.auth.AUTH_ALLOWED_EMAIL_DOMAIN`);
   if (!secrets || domain) return;
-  const allowed = (secrets.get("AUTH_ALLOWED_EMAILS") ?? "")
-    .split(",")
-    .map((email) => email.trim())
-    .filter(Boolean);
-  if (!allowed.length || allowed.some((email) => isMissingOrPlaceholder(email) || !validEmailAddress(email))) {
+  const allowed = emailList(secrets.get("AUTH_ALLOWED_EMAILS"));
+  if (!allowed.length || !allValidEmails(allowed)) {
     throw new CliError(
       `${path}: the built-in auth broker requires env.auth.AUTH_ALLOWED_EMAIL_DOMAIN or a valid AUTH_ALLOWED_EMAILS in the target secret store — without one, anybody with an inbox could sign in`,
     );
@@ -900,18 +874,10 @@ export function validatePortalTrust(config: QmConfig, path = "config", secrets?:
       `${path}: sign-in requires a non-placeholder OIDC_CLIENT_ID in env.core or the target secret store`,
     );
   }
-  const domain = env.OIDC_ALLOWED_EMAIL_DOMAIN?.trim();
-  const allowedEmails =
-    env.OIDC_ALLOWED_EMAILS?.split(",")
-      .map((email) => email.trim())
-      .filter(Boolean) ?? [];
+  const domain = allowedEmailDomain(env.OIDC_ALLOWED_EMAIL_DOMAIN, `${path}: env.core.OIDC_ALLOWED_EMAIL_DOMAIN`);
+  const allowedEmails = emailList(env.OIDC_ALLOWED_EMAILS);
   const configuredTeam = env.PORTAL_EXPECTED_TEAM_ID?.trim();
-  if (domain !== undefined && (isMissingOrPlaceholder(domain) || !validEmailDomain(domain))) {
-    throw new CliError(
-      `${path}: env.core.OIDC_ALLOWED_EMAIL_DOMAIN must be a valid, non-placeholder email domain when set`,
-    );
-  }
-  if (allowedEmails.some((email) => isMissingOrPlaceholder(email) || !validEmailAddress(email))) {
+  if (!allValidEmails(allowedEmails)) {
     throw new CliError(`${path}: env.core.OIDC_ALLOWED_EMAILS must contain valid, non-placeholder email addresses`);
   }
   if ((domain || allowedEmails.length) && (env.OIDC_PRINCIPAL_CLAIM ?? "email") !== "email") {
@@ -944,11 +910,7 @@ export function requiresAwsMicrovmImage(config: QmConfig): boolean {
 }
 
 function validateAwsFrontDoor(config: QmConfig, path: string): void {
-  const publicUrl = new URL(config.publicUrl);
-  const protocol = publicUrl.protocol;
-  if (publicUrl.pathname !== "/" || publicUrl.search || publicUrl.hash || publicUrl.username || publicUrl.password) {
-    throw new CliError(`${path}: AWS publicUrl must be an origin URL without credentials, a path, query, or fragment`);
-  }
+  const protocol = new URL(config.publicUrl).protocol;
   if (config.apiUrl && new URL(config.apiUrl).protocol !== protocol) {
     throw new CliError(`${path}: AWS apiUrl must use the same protocol as publicUrl`);
   }
@@ -1391,12 +1353,11 @@ function validateAws(
   const netOut: AwsConfig["networking"] = {
     cloudMapNamespace,
   };
-  for (const key of ["subnets", "securityGroups"] as const) {
-    if (networking[key] !== undefined) {
-      throw new CliError(
-        `${path}: "aws.networking.${key}" is not supported; network placement belongs to the provisioned ECS services`,
-      );
-    }
+  const strayNetworking = Object.keys(networking).find((key) => key !== "cloudMapNamespace");
+  if (strayNetworking !== undefined) {
+    throw new CliError(
+      `${path}: "aws.networking.${strayNetworking}" is not supported; network placement belongs to the provisioned ECS services`,
+    );
   }
   const out: AwsConfig = {
     accountId,
@@ -1512,6 +1473,15 @@ function validateRender(raw: unknown, path: string): RenderConfig {
   };
 }
 
+const IGNORED_SANDBOX_FIELDS: Partial<Record<DeployableSandboxBackend, (fields: string) => string>> = {
+  local: (fields) => `ignores ${fields} — remove them; use "sandbox.image" for the runnable local sandbox image`,
+  aws: (fields) =>
+    `runs Lambda MicroVM sandboxes, which ignore ${fields} (Fly sandbox settings) — remove them or set "sandbox.backend": "sprites"`,
+  agent37: (fields) => `ignores ${fields} — remove them`,
+  superserve: (fields) => `ignores ${fields} — remove them`,
+  e2b: (fields) => `ignores ${fields} — remove them`,
+};
+
 function validateSandbox(raw: unknown, path: string, target: Target): SandboxConfig | undefined {
   if (raw === undefined) return undefined;
   if (!isPlainObject(raw)) {
@@ -1573,29 +1543,14 @@ function validateSandbox(raw: unknown, path: string, target: Target): SandboxCon
     const label = out.backend === "aws" ? " (Lambda MicroVM sandboxes)" : "";
     throw new CliError(`${path}: "sandbox.backend": ${JSON.stringify(out.backend)}${label} requires target ${targets}`);
   }
-  if (out.backend === "local") {
-    const stray = (["app", "baseImage", "env", "secretEnv"] as const).filter((key) => out[key] !== undefined);
-    if (stray.length) {
-      throw new CliError(
-        `${path}: "sandbox.backend": "local" ignores ${stray.map((key) => `"sandbox.${key}"`).join(", ")} — remove them; use "sandbox.image" for the runnable local sandbox image`,
-      );
-    }
-  }
-  if (out.backend === "aws") {
-    const stray = (["app", "image", "baseImage", "env", "secretEnv"] as const).filter((key) => out[key] !== undefined);
-    if (stray.length) {
-      throw new CliError(
-        `${path}: "sandbox.backend": "aws" runs Lambda MicroVM sandboxes, which ignore ${stray.map((key) => `"sandbox.${key}"`).join(", ")} (Fly sandbox settings) — remove them or set "sandbox.backend": "sprites"`,
-      );
-    }
-  }
-  if (out.backend === "agent37" || out.backend === "superserve" || out.backend === "e2b") {
-    const stray = (["app", "image", "baseImage", "env", "secretEnv"] as const).filter((key) => out[key] !== undefined);
-    if (stray.length) {
-      throw new CliError(
-        `${path}: "sandbox.backend": "${out.backend}" ignores ${stray.map((key) => `"sandbox.${key}"`).join(", ")} — remove them`,
-      );
-    }
+  const ignored = out.backend && IGNORED_SANDBOX_FIELDS[out.backend];
+  const stray = (ignored ? (["app", "baseImage", "env", "secretEnv"] as const) : []).filter(
+    (key) => out[key] !== undefined,
+  );
+  if (ignored && stray.length) {
+    throw new CliError(
+      `${path}: "sandbox.backend": ${JSON.stringify(out.backend)} ${ignored(stray.map((key) => `"sandbox.${key}"`).join(", "))}`,
+    );
   }
   if (out.image && !out.app && out.backend !== "local") {
     throw new CliError(`${path}: "sandbox.image" requires "sandbox.app" unless "sandbox.backend" is "local"`);
@@ -1606,6 +1561,24 @@ function validateSandbox(raw: unknown, path: string, target: Target): SandboxCon
     );
   }
   return out;
+}
+
+function validateOriginUrl(o: Record<string, unknown>, field: "publicUrl" | "apiUrl", path: string): string {
+  const url = o[field];
+  if (typeof url !== "string" || !url.trim())
+    throw new CliError(`${path}: "${field}" must be a non-empty http(s) origin URL`);
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("protocol");
+    if (parsed.pathname !== "/" || parsed.search || parsed.hash || parsed.username || parsed.password)
+      throw new Error("origin");
+    if (parsed.hostname.endsWith(".")) throw new Error("trailing dot");
+  } catch {
+    throw new CliError(
+      `${path}: "${field}" must be a non-empty http(s) origin URL without credentials, a path, query, fragment, or trailing hostname dot`,
+    );
+  }
+  return url;
 }
 
 function validateStringArray(raw: unknown, path: string, field: string): string[] {
