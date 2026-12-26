@@ -1,4 +1,3 @@
-import bolt, { type LogLevel } from "@slack/bolt";
 import { isObj } from "../util/objects.ts";
 import type { SlackFile } from "./attachments.ts";
 
@@ -247,17 +246,8 @@ export function slackErrorCode(err: unknown): string | undefined {
   return str(rec(rec(err)?.data)?.error);
 }
 
-const LOG_LEVELS: readonly LogLevel[] = [
-  bolt.LogLevel.ERROR,
-  bolt.LogLevel.WARN,
-  bolt.LogLevel.INFO,
-  bolt.LogLevel.DEBUG,
-];
-
-export function parseLogLevel(v: string | undefined): LogLevel {
-  if (v === undefined) return bolt.LogLevel.INFO;
-  const match = LOG_LEVELS.find((l) => l === v);
-  if (match) return match;
-  console.error(`[slack] unknown log level "${v}" — using info`);
-  return bolt.LogLevel.INFO;
+export function slackRetryAfterMs(err: unknown): number | undefined {
+  if (rec(err)?.code !== "slack_webapi_rate_limited_error") return undefined;
+  const ms = Number(rec(err)?.retryAfter) * 1000;
+  return Number.isFinite(ms) ? ms : 0;
 }
