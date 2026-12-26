@@ -64,6 +64,8 @@ test("shared Markdown preserves formatting without media or private file links",
 });
 
 test("turns sandbox workspace links into real file-library downloads", () => {
-  const out = render("[download](sandbox:/home/sprite/workspace/reports/interview-list.csv)");
-  assert.match(out, /href="\/api\/files\/by-name\/content\?name=interview-list\.csv"/);
+  for (const dir of ["/home/sprite/workspace", "/root/workspace", "/home/user/workspace"]) {
+    const out = render(`[download](sandbox:${dir}/reports/interview-list.csv)`);
+    assert.match(out, /href="\/api\/files\/by-name\/content\?name=interview-list\.csv"/);
+  }
 });
