@@ -14,59 +14,29 @@ import { artifactImageLoader, restoreReplayImages, type ReplayImageLoader } from
 import { createPostgresToolOutputStore, type ToolOutputStore } from "../src/sessions/tool-output.ts";
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
-import { withoutCacheControl } from "./support/anthropic-sse.ts";
+import { replyEvents, sse, withoutCacheControl } from "./support/gateway-stream.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { personalScope } from "../src/types.ts";
 
 type Body = { messages?: unknown[]; input?: unknown[] };
 type Reply = Array<Record<string, unknown>>;
 
-function anthropicSse(blocks: Reply, stop: string): Response {
-  const events: Array<Record<string, unknown>> = [
-    {
-      type: "message_start",
-      message: {
-        id: "msg",
-        type: "message",
-        role: "assistant",
-        content: [],
-        model: "m",
-        stop_reason: null,
-        usage: { input_tokens: 5, output_tokens: 0 },
-      },
-    },
-  ];
-  blocks.forEach((block, index) => {
-    if (block.type === "thinking") {
-      events.push({ type: "content_block_start", index, content_block: { type: "thinking", thinking: "" } });
-      events.push({ type: "content_block_delta", index, delta: { type: "thinking_delta", thinking: block.thinking } });
-      events.push({
-        type: "content_block_delta",
-        index,
-        delta: { type: "signature_delta", signature: block.signature },
-      });
-    } else if (block.type === "text") {
-      events.push({ type: "content_block_start", index, content_block: { type: "text", text: "" } });
-      events.push({ type: "content_block_delta", index, delta: { type: "text_delta", text: block.text } });
-    } else {
-      events.push({
-        type: "content_block_start",
-        index,
-        content_block: { type: "tool_use", id: block.id, name: block.name, input: {} },
-      });
-      events.push({
-        type: "content_block_delta",
-        index,
-        delta: { type: "input_json_delta", partial_json: JSON.stringify(block.input) },
-      });
-    }
-    events.push({ type: "content_block_stop", index });
-  });
-  events.push({ type: "message_delta", delta: { stop_reason: stop }, usage: { output_tokens: 3 } });
-  events.push({ type: "message_stop" });
-  const body = events.map((event) => `event: ${event.type as string}\ndata: ${JSON.stringify(event)}\n\n`).join("");
-  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
-}
+const anthropicSse = (blocks: Reply, stop: string): Response => sse(replyEvents(blocks, stop));
+
+const reasoning = (id: string, text: string) => ({
+  type: "reasoning",
+  id,
+  summary: [{ type: "summary_text", text }],
+  encrypted_content: `enc-${id}`,
+});
+
+const message = (id: string, text: string) => ({
+  type: "message",
+  id,
+  role: "assistant",
+  status: "completed",
+  content: [{ type: "output_text", text, annotations: [] }],
+});
 
 function openaiSse(items: Reply): Response {
   const events: Array<Record<string, unknown>> = [{ type: "response.created", response: { id: "resp" } }];
@@ -269,19 +239,6 @@ test("connector tool_search and mcp_call calls replay byte-for-byte on the next 
 });
 
 test("the next turn's OpenAI Responses request replays the previous turn's reasoning items, messages and calls exactly", async () => {
-  const reasoning = (id: string, text: string) => ({
-    type: "reasoning",
-    id,
-    summary: [{ type: "summary_text", text }],
-    encrypted_content: `enc-${id}`,
-  });
-  const message = (id: string, text: string) => ({
-    type: "message",
-    id,
-    role: "assistant",
-    status: "completed",
-    content: [{ type: "output_text", text, annotations: [] }],
-  });
   const step1: Reply = [
     reasoning("rs_1", "Search history."),
     message("msg_1", "Checking the history first."),
@@ -627,19 +584,6 @@ test("after a round trip through Postgres items, the next anthropic request repl
 
 test("after a round trip through Postgres items, the next OpenAI Responses request replays the previous turn exactly", async () => {
   await withPgSession(async ({ emit, history }) => {
-    const reasoning = (id: string, text: string) => ({
-      type: "reasoning",
-      id,
-      summary: [{ type: "summary_text", text }],
-      encrypted_content: `enc-${id}`,
-    });
-    const message = (id: string, text: string) => ({
-      type: "message",
-      id,
-      role: "assistant",
-      status: "completed",
-      content: [{ type: "output_text", text, annotations: [] }],
-    });
     const overrides: Partial<AgentTurnInput> = {
       runtime: { modelId: "gpt-5.4" },
       providerKeys: { openai: "sk-openai" },

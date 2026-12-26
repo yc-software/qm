@@ -474,9 +474,7 @@ struct CameraPicker: UIViewControllerRepresentable {
 
 extension ChatModel {
   func addAttachments(_ sources: [AttachmentSource]) {
-    guard !conversation.isSubagent, attachmentUploadTask == nil, !sending, !uploading,
-      !sources.isEmpty
-    else { return }
+    guard attachmentUploadTask == nil, !sources.isEmpty else { return }
     attachmentUploadTask = Task {
       await uploadAttachments(sources)
       if !Task.isCancelled { attachmentUploadTask = nil }
@@ -504,10 +502,13 @@ extension ChatModel {
     let cacheGeneration = AttachmentCache.generation
     let account = attachmentAccount
     var failures: [String] = []
+    func current() throws -> Bool {
+      try Task.checkCancellation()
+      return generation == client.generation
+    }
     for source in sources {
       do {
-        try Task.checkCancellation()
-        guard generation == client.generation else { break }
+        guard try current() else { break }
         guard attachments.count < AttachmentUpload.maximumFiles else {
           failures.append(
             "Up to 10 files can be attached. Remove an attachment before adding more.")
@@ -515,17 +516,14 @@ extension ChatModel {
         }
         uploadingName = source.name
         let prepared = try await source.prepare()
-        try Task.checkCancellation()
-        guard generation == client.generation else { break }
+        guard try current() else { break }
         if attachments.contains(where: { $0.localSHA == prepared.sha }) { continue }
         try await Task.detached {
           try AttachmentCache.write(prepared, account: account, generation: cacheGeneration)
         }.value
-        try Task.checkCancellation()
-        guard generation == client.generation else { break }
+        guard try current() else { break }
         let blob = try await client.upload(prepared)
-        try Task.checkCancellation()
-        guard generation == client.generation else { break }
+        guard try current() else { break }
         guard !blob.blobId.isEmpty, blob.sizeBytes == prepared.size else {
           throw QMError.message(
             "The server could not confirm this upload. Try attaching the file again.")

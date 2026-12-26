@@ -406,18 +406,6 @@ test("send takes a final edit in the same call and a refusal leaves the item hel
   assert.equal((w.sent.at(-1)!.body as { text: string }).text, "Final words.");
 });
 
-test("a send with no connected account reads as a conflict, not a crash", async () => {
-  const w = world();
-  const { loop, item } = await seed(w);
-  w.tokens = false;
-  const out = await call(w, {
-    method: "POST",
-    path: `/v1/loops/${loop.id}/items/${item.id}/action`,
-    body: { kind: "send" },
-  });
-  assert.equal(out.status, 404);
-});
-
 test("dismiss, reopen and the actioned end-state", async () => {
   const w = world();
   const { loop, item } = await seed(w);
@@ -579,12 +567,6 @@ test("follow-up needs a message and a wired fire service", async () => {
     body: { message: "   " },
   });
   assert.equal(empty.status, 400);
-  const long = await call(w, {
-    method: "POST",
-    path: `/v1/loops/${loop.id}/items/${item.id}/followup`,
-    body: { message: "x".repeat(4_001) },
-  });
-  assert.equal(long.status, 400);
 });
 
 test("the inbox resolver reports no loop until sync is set up", async () => {

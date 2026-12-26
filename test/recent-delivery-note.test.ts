@@ -1,12 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { recentPrincipalDeliveryNote } from "../src/core/orchestrator/turn-helpers.ts";
 import type { DeliveryProvenance } from "../src/types.ts";
 import { personalScope } from "../src/types.ts";
 
 async function deliveredNote(texts: string[], since?: number, provenance?: DeliveryProvenance): Promise<string> {
-  const store = createDeliveryStore();
+  const store = createMemoryDeliveryStore();
   for (const [i, text] of texts.entries()) {
     const d = await store.enqueue({
       destination: { type: "principal", target: "U-alice", onBehalfOf: "U-carol" },

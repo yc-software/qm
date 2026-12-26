@@ -2,6 +2,7 @@ import { PgBoss, type ConstructorOptions } from "pg-boss";
 import pgBossPackage from "pg-boss/package.json" with { type: "json" };
 import { createPgPool, type PgPool } from "../persistence/pg-pool.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
+import type { ClaimedRow } from "../tenants/claim.ts";
 
 export interface CronFireJob {
   tenantId: string;
@@ -74,7 +75,8 @@ export function createPgBossCronQueue(
   databaseUrl: string,
   schema: string = "pgboss",
   fireConcurrency: number = 1,
-): CronJobQueue {
+  periodic?: { name: string; cron: string; run: (target: ClaimedRow | null) => Promise<void> },
+): CronJobQueue & { enqueueCheck(targets: ClaimedRow[]): Promise<void> } {
   let pg: PgPool | null = null;
   const boss = poolBoss(
     () => {
@@ -83,6 +85,14 @@ export function createPgBossCronQueue(
     },
     { schema, migrate: false },
   );
+  async function stopWorkers() {
+    const results = await Promise.allSettled([
+      boss.offWork(FIRE_QUEUE, { wait: false }),
+      periodic && boss.offWork(periodic.name, { wait: false }),
+    ]);
+    const errors = results.flatMap((r) => (r.status === "rejected" ? [r.reason] : []));
+    if (errors.length) throw new AggregateError(errors, "Stopping queue workers failed");
+  }
   async function closePool() {
     const previous = pg;
     pg = null;
@@ -105,8 +115,16 @@ export function createPgBossCronQueue(
           await boss.start();
           initialized = true;
         }
-        await boss.createQueue(FIRE_QUEUE, FIRE_QUEUE_OPTIONS);
         const localConcurrency = Math.min(32, Math.max(1, Math.trunc(fireConcurrency)));
+        if (periodic) {
+          const { name, cron, run } = periodic;
+          await boss.createQueue(name, FIRE_QUEUE_OPTIONS);
+          await boss.schedule(name, cron, null, { group: { id: name } });
+          await boss.work<ClaimedRow | null>(name, { groupConcurrency: 1, localConcurrency }, async (jobs) => {
+            for (const job of jobs) await run(job.data);
+          });
+        }
+        await boss.createQueue(FIRE_QUEUE, FIRE_QUEUE_OPTIONS);
         await boss.work<CronFireJob>(
           FIRE_QUEUE,
           { pollingIntervalSeconds: 1, batchSize: 1, localConcurrency },
@@ -116,9 +134,7 @@ export function createPgBossCronQueue(
         );
       } catch (e) {
         if (initialized) {
-          await boss
-            .offWork(FIRE_QUEUE, { wait: false })
-            .catch(swallowAs("cron queue: stop worker after failed start", undefined));
+          await stopWorkers().catch(swallowAs("cron queue: stop worker after failed start", undefined));
         } else {
           await boss
             .stop({ close: true, graceful: false })
@@ -129,6 +145,17 @@ export function createPgBossCronQueue(
       }
       started = true;
       lastErrorAt = 0;
+    },
+    async enqueueCheck(targets) {
+      if (!targets.length) return;
+      if (!started || !periodic) throw new Error("Check worker unavailable");
+      await boss.insert(
+        periodic.name,
+        targets.map((data) => {
+          const id = `${data.tenantId}:${data.id}`;
+          return { data, singletonKey: id, group: { id } };
+        }),
+      );
     },
     async enqueueFire(job) {
       if (!started) return;
@@ -148,7 +175,7 @@ export function createPgBossCronQueue(
     },
     async stopClaims() {
       started = false;
-      await boss.offWork(FIRE_QUEUE, { wait: false });
+      await stopWorkers();
     },
     async stop() {
       started = false;

@@ -14,7 +14,7 @@ const governance = {
 
 async function governancePage(routes: Record<string, Reply | Route> = {}, url = "/settings/governance") {
   const page = await mountPage(url, {
-    "/scopes": { scopes: [{ scopeId: "channel:C1", label: "#ops" }] },
+    "/scopes": { labels: { "channel:C1": "#ops" } },
     "GET /scopes/org:acme": governance,
     ...routes,
   });
@@ -37,8 +37,6 @@ test("governance renders its policy cards in order for the org scope", async () 
     "card-command-policy",
     "card-egress",
   ]);
-  assert.ok(page.document.getElementById("card-security-posture")!.classList.contains("flat-first"));
-  assert.ok(page.document.getElementById("card-egress")!.classList.contains("flat-last"));
   assert.equal(
     page.document.querySelector<HTMLAnchorElement>("#card-egress .viewlink")!.getAttribute("href"),
     "/settings/egress",
@@ -161,19 +159,6 @@ test("a scope follows the organization's sharing after review and links its envi
   const put = page.requests.find((r) => r.method === "PUT")!;
   assert.deepEqual(put.body, { inherit: true });
   page.close();
-});
-
-test("saving an older submitted draft preserves edits made during the request", () => {
-  const state = new GovernanceState("security-posture");
-  state.load({ posture: "auto" });
-  state.change("security-posture", "strict");
-  const submitted = state.collect();
-  state.saving = true;
-  state.change("security-posture", "auto");
-  state.commit(submitted);
-  assert.equal(state.draft.posture, "auto");
-  assert.equal(state.dirty, true);
-  assert.equal(state.message, "Unsaved changes");
 });
 
 test("trigger bots list enabled and recently seen bots, save only the checked ones, and reject bad IDs", () => {

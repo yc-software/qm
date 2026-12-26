@@ -198,7 +198,7 @@ test("shared-chat trigger access follows current membership while Slack-group ow
   const controlledWebhooks = await control.listWebhooks(claims("member"));
   assert.ok(!controlledWebhooks.some((webhook) => webhook.id === chatWebhook.id));
   assert.ok(controlledWebhooks.some((webhook) => webhook.id === slackWebhook.id));
-  assert.equal((await control.disableWebhook(chatWebhook.id, claims("member"))).ok, false);
+  assert.equal((await control.setWebhookEnabled(chatWebhook.id, false, claims("member"), async () => true)).ok, false);
 
   const cronListPath = "/v1/crons?viewer=member";
   const cronList = await fetch(`${base}${cronListPath}`, { headers: signed("GET", cronListPath) });

@@ -1,5 +1,9 @@
+import type { ReviewRecord } from "../../src/auto-pilot/review.ts";
+import { emptyDeploymentLayer } from "../../src/deployment/load-layer.ts";
+import { createMcpServerStore } from "../../src/mcp/mcp-server-store.ts";
+import { createMcpToolService } from "../../src/mcp/mcp-tool-service.ts";
 import { createPostgresErrorLog } from "../../src/admin/postgres-error-log.ts";
-import { createDeliveryStore } from "../../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../../src/delivery/delivery-store.ts";
 import { createPostgresDirectoryStore } from "../../src/directory/postgres-directory-store.ts";
 import { createMemoryDurableByteStore } from "../../src/files/durable-byte-store.ts";
 import { createPostgresRunActivityStore } from "../../src/runs/postgres-run-activity-store.ts";
@@ -27,7 +31,7 @@ export const orchestratorTestDeps = () => {
     errors: createPostgresErrorLog(testDatabaseUrl()),
     signals,
     turnStream: createTurnStream(),
-    deliveries: createDeliveryStore(),
+    deliveries: createMemoryDeliveryStore(),
     directory: createPostgresDirectoryStore(testDatabaseUrl()),
     toolOutput: createPostgresToolOutputStore({ pool: testPgPool(), bytesFor: () => createMemoryDurableByteStore() }),
     defaultTurnWallClockMs: config.turnWallClockMs,
@@ -43,6 +47,10 @@ export const orchestratorTestDeps = () => {
     uiState: testMap<PersistedUiState>(),
     runs,
     runActivity: createPostgresRunActivityStore(testDatabaseUrl()),
+    autoPilot: { store: testMap<ReviewRecord>(), ask: async () => undefined },
+    mcp: createMcpToolService({ servers: createMcpServerStore(testMap()) }),
+    skillsReady: async () => {},
+    deploymentLayer: emptyDeploymentLayer(),
     sessionSyscalls: testSessionSyscalls({
       sessions: createPostgresSessionStore(testDatabaseUrl()),
       runs,

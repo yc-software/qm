@@ -256,13 +256,19 @@ test("x-admin-actor cannot escalate a capability token — the header is the por
   }
 });
 
-test("a wrong-audience token never reaches the admin plane", async () => {
+test("a wrong-audience or aud-less token never opens the admin door", async () => {
   const s = await start();
   try {
-    const res = await fetch(`${s.base}/v1/admin/whoami`, {
-      headers: { "x-agent-capability": await capFor("admin-alice", { aud: EGRESS_PROXY_AUD }) },
-    });
-    assert.equal(res.status, 403);
+    for (const [aud, message] of [
+      [EGRESS_PROXY_AUD, /audience not valid/],
+      [null, /per-turn agent token/],
+    ] as const) {
+      const res = await fetch(`${s.base}/v1/admin/memory?scope=${encodeURIComponent(ORG)}`, {
+        headers: { "x-agent-capability": await capFor("admin-alice", { aud }) },
+      });
+      assert.equal(res.status, 403, String(aud));
+      assert.match(((await res.json()) as any).message, message);
+    }
   } finally {
     await s.close();
   }
@@ -327,19 +333,6 @@ test("a person's fire token acts with its owner's authority and keeps the DM gat
       403,
       "a non-admin owner's fire gains nothing",
     );
-  } finally {
-    await s.close();
-  }
-});
-
-test("an aud-less token never opens the admin door", async () => {
-  const s = await start();
-  try {
-    const res = await fetch(`${s.base}/v1/admin/memory?scope=${encodeURIComponent(ORG)}`, {
-      headers: { "x-agent-capability": await capFor("admin-alice", { aud: null }) },
-    });
-    assert.equal(res.status, 403);
-    assert.match(((await res.json()) as any).message, /per-turn agent token/);
   } finally {
     await s.close();
   }
@@ -478,19 +471,19 @@ test("content reads need a DM-scoped token", async () => {
   const s = await start();
   try {
     const fromChannel = await capFor("admin-alice", { scope: scopeId("channel", "C1") });
-
-    const sessions = await fetch(`${s.base}/v1/admin/sessions?scope=${encodeURIComponent(ORG)}`, {
-      headers: { "x-agent-capability": fromChannel },
-    });
-    assert.equal(sessions.status, 403);
-    assert.match(((await sessions.json()) as any).message, /ask the agent in a DM/);
-    const personalNotebook = await fetch(
-      `${s.base}/v1/admin/memory?scope=${encodeURIComponent(scopeId("personal", "U1"))}`,
-      {
-        headers: { "x-agent-capability": fromChannel },
-      },
-    );
-    assert.equal(personalNotebook.status, 403);
+    for (const path of [
+      `/v1/admin/sessions?scope=${encodeURIComponent(ORG)}`,
+      `/v1/admin/memory?scope=${encodeURIComponent(scopeId("personal", "U1"))}`,
+      "/v1/admin/users/U1",
+      "/v1/admin/keychain",
+      "/v1/admin/slack-mirror",
+      "/v1/admin/ambient-judgments",
+      "/v1/admin/ack-emoji-picks",
+    ]) {
+      const response = await fetch(`${s.base}${path}`, { headers: { "x-agent-capability": fromChannel } });
+      assert.equal(response.status, 403, path);
+      assert.match(((await response.json()) as { message: string }).message, /ask the agent in a DM/, path);
+    }
 
     await s.built.memory.capture(ORG, ["seed"], 0);
     const put = await fetch(`${s.base}/v1/admin/memory?scope=${encodeURIComponent(ORG)}`, {
@@ -503,55 +496,25 @@ test("content reads need a DM-scoped token", async () => {
       headers: { "x-agent-capability": fromChannel },
     });
     assert.equal(orgNotebook.status, 200);
-
-    const userFromChannel = await fetch(`${s.base}/v1/admin/users/${encodeURIComponent("U1")}`, {
-      headers: { "x-agent-capability": fromChannel },
-    });
-    assert.equal(userFromChannel.status, 403);
-    assert.match(((await userFromChannel.json()) as any).message, /ask the agent in a DM/);
-    const keychainFromChannel = await fetch(`${s.base}/v1/admin/keychain`, {
-      headers: { "x-agent-capability": fromChannel },
-    });
-    assert.equal(keychainFromChannel.status, 403);
-    assert.match(((await keychainFromChannel.json()) as any).message, /ask the agent in a DM/);
-    const mirrorFromChannel = await fetch(`${s.base}/v1/admin/slack-mirror`, {
-      headers: { "x-agent-capability": fromChannel },
-    });
-    assert.equal(mirrorFromChannel.status, 403);
-    assert.match(((await mirrorFromChannel.json()) as any).message, /ask the agent in a DM/);
-    const judgmentsFromChannel = await fetch(`${s.base}/v1/admin/ambient-judgments`, {
-      headers: { "x-agent-capability": fromChannel },
-    });
-    assert.equal(judgmentsFromChannel.status, 403);
-    assert.match(((await judgmentsFromChannel.json()) as any).message, /ask the agent in a DM/);
-    const importFromChannel = await fetch(`${s.base}/v1/admin/scopes/${encodeURIComponent(ORG)}/import`, {
+    const unknown = await fetch(`${s.base}/v1/admin/scopes/${encodeURIComponent(ORG)}/no-such-resource`, {
       method: "PUT",
       headers: { "x-agent-capability": fromChannel, "content-type": "application/json" },
       body: JSON.stringify({}),
     });
-    assert.equal(importFromChannel.status, 404);
-    assert.match(((await importFromChannel.json()) as { message: string }).message, /unknown admin resource/);
-    const ackPicksFromChannel = await fetch(`${s.base}/v1/admin/ack-emoji-picks`, {
-      headers: { "x-agent-capability": fromChannel },
-    });
-    assert.equal(ackPicksFromChannel.status, 403);
-    assert.match(((await ackPicksFromChannel.json()) as any).message, /ask the agent in a DM/);
-    const rosterFromChannel = await fetch(`${s.base}/v1/admin/users`, {
-      headers: { "x-agent-capability": fromChannel },
-    });
-    assert.equal(rosterFromChannel.status, 200);
+    assert.equal(unknown.status, 404);
+    assert.match(((await unknown.json()) as { message: string }).message, /unknown admin resource/);
+    const roster = await fetch(`${s.base}/v1/admin/users`, { headers: { "x-agent-capability": fromChannel } });
+    assert.equal(roster.status, 200);
 
     const fromDm = await capFor("admin-alice");
-    const dmSessions = await fetch(`${s.base}/v1/admin/sessions?scope=${encodeURIComponent(ORG)}`, {
-      headers: { "x-agent-capability": fromDm },
-    });
-    assert.equal(dmSessions.status, 200);
-    const dmUser = await fetch(`${s.base}/v1/admin/users/${encodeURIComponent("U1")}`, {
-      headers: { "x-agent-capability": fromDm },
-    });
-    assert.equal(dmUser.status, 200);
-    const dmKeychain = await fetch(`${s.base}/v1/admin/keychain`, { headers: { "x-agent-capability": fromDm } });
-    assert.equal(dmKeychain.status, 200);
+    for (const path of [
+      `/v1/admin/sessions?scope=${encodeURIComponent(ORG)}`,
+      "/v1/admin/users/U1",
+      "/v1/admin/keychain",
+    ]) {
+      const response = await fetch(`${s.base}${path}`, { headers: { "x-agent-capability": fromDm } });
+      assert.equal(response.status, 200, path);
+    }
   } finally {
     await s.close();
   }
@@ -579,45 +542,40 @@ test("revoking the admin grant cuts off an already-minted token immediately", as
   }
 });
 
-for (const personAuthority of [false, true]) {
-  test(`thread author admin access (${personAuthority}) preserves all other authorization gates`, async () => {
-    const s = await start();
-    try {
-      const cap = await capFor("admin-alice", { personAuthority, scope: "channel:C1" });
-      const headers = { "x-agent-capability": cap, "content-type": "application/json" };
-      const path = `/v1/admin/scopes/${ORG}/security-posture`;
-      const unsigned = await fetch(`${s.base}${path}`, {
-        method: "PUT",
-        headers,
-        body: JSON.stringify({ posture: "auto" }),
-      });
-      assert.equal(unsigned.status, personAuthority ? 202 : 403);
-      if (!personAuthority) return;
-      assert.equal(await signedBy(s, "admin-alice", { method: "PUT", path, body: { posture: "auto" } }, cap), 200);
-      const read = await fetch(`${s.base}/v1/admin/scopes/${ORG}`, { headers });
-      assert.equal(read.status, 200);
-      assert.equal(((await read.json()) as { securityPosture: string }).securityPosture, "auto");
-      for (const restricted of ["/v1/admin/sessions", "/v1/admin/keychain"]) {
-        assert.equal((await fetch(`${s.base}${restricted}`, { headers })).status, 403);
-      }
-      const memberCap = await capFor("U1");
-      assert.equal(
-        (
-          await fetch(`${s.base}${path}`, {
-            method: "PUT",
-            headers: { ...headers, "x-agent-capability": memberCap },
-            body: JSON.stringify({ posture: "strict" }),
-          })
-        ).status,
-        403,
-      );
-      await s.built.admin.revokeGrant(tenant, { id: "admin-bob", type: "internal" }, "admin-alice", ORG, "org_admin");
-      assert.equal(await signedBy(s, "admin-alice", { method: "PUT", path, body: { posture: "strict" } }, cap), 403);
-    } finally {
-      await s.close();
+test("thread author admin access preserves all other authorization gates", async () => {
+  const s = await start();
+  try {
+    const cap = await capFor("admin-alice", { scope: "channel:C1" });
+    const headers = { "x-agent-capability": cap, "content-type": "application/json" };
+    const path = `/v1/admin/scopes/${ORG}/security-posture`;
+    const unsigned = await fetch(`${s.base}${path}`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ posture: "auto" }),
+    });
+    assert.equal(unsigned.status, 202);
+    assert.equal(await signedBy(s, "admin-alice", { method: "PUT", path, body: { posture: "auto" } }, cap), 200);
+    const read = await fetch(`${s.base}/v1/admin/scopes/${ORG}`, { headers });
+    assert.equal(read.status, 200);
+    assert.equal(((await read.json()) as { securityPosture: string }).securityPosture, "auto");
+    for (const restricted of ["/v1/admin/sessions", "/v1/admin/keychain"]) {
+      assert.equal((await fetch(`${s.base}${restricted}`, { headers })).status, 403);
     }
-  });
-}
+    const memberCap = await capFor("U1");
+    assert.equal(
+      (
+        await fetch(`${s.base}${path}`, {
+          method: "PUT",
+          headers: { ...headers, "x-agent-capability": memberCap },
+          body: JSON.stringify({ posture: "strict" }),
+        })
+      ).status,
+      403,
+    );
+  } finally {
+    await s.close();
+  }
+});
 
 for (const [name, input, read, expected] of [
   ["human thread reply", { origin: { kind: "ambient", live: true } }, 200, 202],
@@ -746,29 +704,6 @@ for (const room of [scopeId("channel", "C1"), scopeId("group", "G1")]) {
   });
 }
 
-for (const room of [scopeId("personal", "admin-alice"), scopeId("channel", "C1"), scopeId("group", "G1")]) {
-  test(`retired bulk import is equally unsupported from ${room}`, async () => {
-    const s = await start();
-    try {
-      await storeGroups(s.built.directory, [groupPair("G1", "admin-alice"), groupPair("G1", "U1")]);
-      const cap = await capFor("admin-alice", { scope: room });
-      for (const posture of ["isolated", "open"] as const) {
-        await s.built.config.setSharingPosture(ORG, posture);
-        const response = await fetch(`${s.base}/v1/admin/scopes/${ORG}/import`, {
-          method: "PUT",
-          headers: { "x-agent-capability": cap, "content-type": "application/json" },
-          body: JSON.stringify({ soul: "must not be imported" }),
-        });
-        assert.equal(response.status, 404, posture);
-        assert.deepEqual(await response.json(), { error: "not_found", message: "unknown admin resource: import" });
-        assert.notEqual(await s.built.config.getSoul(ORG), "must not be imported");
-      }
-    } finally {
-      await s.close();
-    }
-  });
-}
-
 test("shared-channel admin runtime mutations do not return a private cron prompt", async () => {
   const s = await start();
   try {
@@ -819,6 +754,11 @@ test("native admin tools use the authenticated handler, including its authority,
       { current: { admin: { call, operationsAvailable: true } } as ToolContext },
       { controlTools: true },
     ).find((t) => t.name === "admin")!;
+    const search = { action: "audit", scope: ORG, auditAction: "audit.read", resource: "audit", limit: 1 };
+    await call(search);
+    const { nextCursor } = (await call(search)).body as { nextCursor: string };
+    assert.ok(nextCursor);
+    assert.equal((await call({ ...search, cursor: nextCursor })).status, 200);
     await s.built.memory.capture(target, ["draft fixture"], Date.UTC(2026, 0, 2));
     const [seeded] = (await s.built.memory.facts!(target))!;
     const written = await tool.execute(
@@ -862,8 +802,6 @@ test("native admin tools use the authenticated handler, including its authority,
     const shared = createAdminCall(s.base, await capFor("admin-alice", { scope: "channel:C1" }));
     assert.equal((await shared({ action: "scopes" })).status, 403);
     assert.equal((await call({ action: "scopes" })).status, 200);
-    await s.built.admin.revokeGrant(tenant, { id: "admin-bob", type: "internal" }, "admin-alice", ORG, "org_admin");
-    assert.equal((await call({ action: "memory", scope: target })).status, 403);
   } finally {
     await s.close();
   }

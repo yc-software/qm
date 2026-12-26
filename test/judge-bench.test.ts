@@ -1,18 +1,27 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { floorFailures, formatScoreTable, judge, parseVerdict, summarizeVerdicts } from "../src/util/judge-bench.ts";
+import {
+  floorFailures,
+  formatScoreTable,
+  judge,
+  parseBenchScores,
+  summarizeVerdicts,
+} from "../src/util/judge-bench.ts";
 
 const AXES = ["a", "b"] as const;
 
-test("parseVerdict reads plain and fenced JSON, clamps scores, and rejects a missing axis", () => {
-  assert.deepEqual(parseVerdict('{"a": 8, "b": 7, "notes": "good"}', AXES), { scores: { a: 8, b: 7 }, notes: "good" });
-  assert.deepEqual(parseVerdict('Here:\n```json\n{"a": 14, "b": 5.6}\n```', AXES), {
+test("parseBenchScores reads plain and fenced JSON, clamps scores, and rejects a missing axis", () => {
+  assert.deepEqual(parseBenchScores('{"a": 8, "b": 7, "notes": "good"}', AXES), {
+    scores: { a: 8, b: 7 },
+    notes: "good",
+  });
+  assert.deepEqual(parseBenchScores('Here:\n```json\n{"a": 14, "b": 5.6}\n```', AXES), {
     scores: { a: 10, b: 6 },
     notes: "",
   });
-  assert.deepEqual(parseVerdict('{"a": -2, "b": 3}', AXES).scores, { a: 0, b: 3 });
-  assert.throws(() => parseVerdict('{"a": 5}', AXES), /no numeric b/);
-  assert.throws(() => parseVerdict("no json here", AXES), /no JSON object/);
+  assert.deepEqual(parseBenchScores('{"a": -2, "b": 3}', AXES).scores, { a: 0, b: 3 });
+  assert.throws(() => parseBenchScores('{"a": 5}', AXES), /no numeric b/);
+  assert.throws(() => parseBenchScores("no json here", AXES), /no JSON object/);
 });
 
 test("judge fails when no judge model answers", async () => {

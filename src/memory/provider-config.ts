@@ -1,13 +1,12 @@
 import { parseScopeId, SCOPE_KINDS, type ScopeId, type ScopeKind } from "../types.ts";
 import { isPrivateNetworkIp, parsePrivateNetworkOrigins } from "../util/network.ts";
 import type { MemoryCapturePolicy, MemoryProviderRoute } from "./provider-router.ts";
-import { parseMemorableProvider, type MemorableMemoryProviderConfig } from "./memorable/config.ts";
+import { ENV_NAME, parseMemorableProvider, timeout, type MemorableMemoryProviderConfig } from "./memorable/config.ts";
 import { trimTrailing, trimTrailingSlashes } from "../util/text.ts";
 
 const KINDS = new Set<ScopeKind>(SCOPE_KINDS);
 export const MEMORY_PROVIDER_ID = /^[a-z][a-z0-9-]{0,62}$/;
 const ARG = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/;
-const ENV = /^[A-Z][A-Z0-9_]*$/;
 export const MAX_PROVIDER_TIMEOUT_MS = 30_000;
 
 interface McpMemoryAuthConfig {
@@ -56,13 +55,6 @@ export interface MemoryProviderConfig {
   routes: MemoryProviderRoute[];
 }
 
-function timeout(value: unknown, at: string, fallback: number, max: number): number {
-  const ms = value === undefined ? fallback : value;
-  if (!Number.isSafeInteger(ms) || Number(ms) <= 0 || Number(ms) > max)
-    throw new Error(`${at} must be an integer from 1 to ${max}`);
-  return Number(ms);
-}
-
 function object(value: unknown, at: string): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${at} must be an object`);
   return value as Record<string, unknown>;
@@ -105,7 +97,8 @@ function operation(value: unknown, at: string, env: NodeJS.ProcessEnv): McpMemor
   const raw = object(value, at);
   const clientIdEnv = string(raw.clientIdEnv, `${at}.clientIdEnv`);
   const clientSecretEnv = string(raw.clientSecretEnv, `${at}.clientSecretEnv`);
-  if (!ENV.test(clientIdEnv) || !ENV.test(clientSecretEnv)) throw new Error(`${at} credential env names are invalid`);
+  if (!ENV_NAME.test(clientIdEnv) || !ENV_NAME.test(clientSecretEnv))
+    throw new Error(`${at} credential env names are invalid`);
   const clientId = env[clientIdEnv];
   const clientSecret = env[clientSecretEnv];
   if (!clientId || !clientSecret) throw new Error(`${at} requires ${clientIdEnv} and ${clientSecretEnv}`);

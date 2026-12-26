@@ -253,6 +253,8 @@ export interface EntrySearchHit extends Pick<Session, "scopeId" | "title" | "cha
   author?: string;
   text: string;
   createdAt: number;
+  score: number;
+  chatMatches: number;
 }
 
 export interface SessionSummary {
@@ -484,7 +486,7 @@ export interface SessionStore {
   get(sessionId: string): Promise<Session | null>;
   getMany(refs: { ids: readonly string[]; threadRefs: readonly string[] }): Promise<Session[]>;
   userItemSeqs(
-    ranges: readonly { sessionId: string; sinceSeq: number }[],
+    ranges: readonly { sessionId: string; sinceSeq: number; throughSeq?: number }[],
   ): Promise<Array<{ sessionId: string; seq: number }>>;
 
   updateTitle(sessionId: string, title: string): Promise<void>;
@@ -583,7 +585,12 @@ export interface SessionStore {
 
   latestVisiblePromptAt(sessionId: string, principalId: string): Promise<number | undefined>;
   visibleItems(sessionId: string, principalId: string, opts?: GetItemsOptions): Promise<Item[]>;
-  visibleItemsMany(sessionIds: readonly string[], principalId: string, limit: number): Promise<Map<string, Item[]>>;
+  visibleItemsMany(
+    sessionIds: readonly string[],
+    principalId: string,
+    limit: number,
+    opts?: Pick<GetItemsOptions, "transcript">,
+  ): Promise<Map<string, Item[]>>;
 
   recentPrompts(
     tenant: Tenant,
@@ -598,6 +605,7 @@ export interface SessionStore {
     botActor?: boolean,
     room?: SessionSearchRoom,
     shared?: boolean,
+    signal?: AbortSignal,
   ): Promise<EntrySearchHit[]>;
 
   searchSessionTitles(
@@ -607,6 +615,7 @@ export interface SessionStore {
     botActor?: boolean,
     room?: SessionSearchRoom,
     shared?: boolean,
+    signal?: AbortSignal,
   ): Promise<Session[]>;
 
   countSessions(): Promise<number>;
@@ -637,7 +646,7 @@ export interface SessionStore {
 
   listParticipants(): Promise<Participant[]>;
 
-  distinctParticipants(): Promise<string[]>;
+  distinctParticipants(only?: { tenant: Tenant; ids: readonly string[] }): Promise<string[]>;
 
   participantsOf(sessionId: string): Promise<string[]>;
   participantsOfMany(sessionIds: readonly string[]): Promise<Map<string, string[]>>;

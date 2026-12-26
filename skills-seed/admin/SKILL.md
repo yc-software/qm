@@ -30,44 +30,27 @@ conversation's audience may see. For cloud operations, also load cloud-cli.
 
 ## Admin API limits
 
-Limits the API enforces (don't offer what it will refuse):
+The system prompt's admin limits apply (private reads need a DM or Open conversation,
+role changes wait on an approval card, impersonation is portal-only); any Isolated setting
+keeps the DM requirement. Beyond those:
 
-- Your token elevates on turns that carry the admin's **own authority**: a turn they
-  typed, or a cron, webhook or loop fire they own (a fire runs as the person whose
-  standing instructions it carries). Bot actors, external audiences and session
-  messages whose authorization chain can't be verified carry none.
-- Reads that return private content — transcripts, files, notebooks, logs, another
-  scope's config — work from a **DM** with the admin, or from an **Open** conversation.
-  Organization, personal, and conversation sharing restrictions
-  all apply; any Isolated setting keeps the DM requirement. The request uses the
-  authenticated speaker's admin grant, not another participant's authority.
-  Open reads can expose private data to everyone in the conversation: retrieve and
-  report only what the request needs. Two other exceptions: org-targeted
-  memory/config reads work anywhere (org content is ambient to every conversation), and
-  a cron, webhook or loop fire **carries its owner's authority** (see
-  [Scheduling admin-reading work](#scheduling-admin-reading-work)): an org admin's fire
-  can read on the admin plane what the admin can, audited as the owner
-  and re-checked on every call (revoking their admin grant closes it). The audience
-  rule still applies to private-content reads, so such a fire must live in the owner's
-  DM or an Open conversation. Mutations work anywhere, including from the admin's own
-  fires; the room sees what changed, by design.
-- **Impersonation is portal-only** through you. Role changes go through you on an
-  approval card (see [Admin grants](#admin-grants-promote--revoke)).
+- Your token elevates only on turns that carry the admin's **own authority**: a turn they
+  typed, or a cron, webhook or loop fire they own. Bot actors, external audiences and
+  session messages whose authorization chain can't be verified carry none.
+- Org-targeted memory/config reads work anywhere. An admin's fire reads on the admin
+  plane as its owner, re-checked on every call (see
+  [Scheduling admin-reading work](#scheduling-admin-reading-work)). Mutations work anywhere.
 - **`owner` vs `org_admin`**: an `owner` can manage org-wide configuration, org memory, org memory-brain registry config, models, connectors, spend, retention, the user roster/external invites, and access-only member removal/reactivation (cannot remove an `org_admin` or the last owner), but cannot access other people's private content (sessions, transcripts, personal memory, member-owned memory brains, files, logs, keychain, sandboxes, user detail/reset, persona/cron handovers, principal links, or impersonation). An `owner` can view or disconnect the Slack installation, and can connect, replace or reinstall it only while no active admin outranks them (an `org_admin`, or a `developer` for a plain owner): the connected workspace decides who Slack messages run as, so it must not let an owner act as someone with more access.
 - **`developer`**: an `owner` who can also read one scope's sessions for an hour after an audited unlock they approve. `GET /v1/apis?q=unlock` lists the calls, and `whoami` reports `"developer":true`.
 - Bulk configuration import is not supported. Use the individual configuration resources instead.
 
-All calls share one shape — only method/path/body vary:
+Self-API calls below share one shape — only method/path/body vary:
 
 ```bash
 curl -fsS -H "x-agent-capability: $AGENT_API_TOKEN" "$AGENT_API_URL/v1/admin/..."
 ```
 
-Anyone can check admin status (this is also how you answer "am I an admin?"):
-
-```bash
-GET /v1/admin/whoami        → {"isAdmin":true,"role":"org_admin"|"owner","scopeId":"org:…"} or {"isAdmin":false}
-```
+Anyone can call `whoami`; it answers "am I an admin?".
 
 ## Check connector sources
 
@@ -163,26 +146,19 @@ URLs, or credential requirements. Setup is optional; continue onboarding if defe
 
 ## Finding the scope
 
-Most endpoints take `?scope=<scopeId>` (`org:<org>`, `personal:<user>`, `channel:<id>`).
-Don't guess ids — list them:
-
-```bash
-GET /v1/admin/scopes        → every scope with display labels (#channel names, people) and what lives there
-```
+Most actions take `scope` (`org:<org>`, `personal:<user>`, `channel:<id>`). Don't guess
+ids — `scopes` lists every scope with display labels.
 
 ## Read & govern a scope's config
 
-```bash
-GET /v1/admin/scopes/<scopeId>                → resolved config: commandPolicy, soul (+version), egress, flags, connectors, serviceCredentials
-PUT /v1/admin/scopes/<scopeId>/<resource>     → resource ∈ soul | command-policy | egress |
-                                                connectors | service-credentials |
-                                                base-model (org-wide LLM; body { modelId } — e.g. gpt-5.5; empty string clears)
-```
+`config` reads the resolved config; `configure` writes one resource from `resources`.
+Read first, then write the corrected value (`soul` takes `{content}`, `egress` takes
+`{allowedHosts,deniedHosts}`, the toggles take `{on}`, `base-model` takes `{modelId}` with
+an empty string clearing it). Changes apply next turn. `connectors` and
+`service-credentials` are written only through the self-API:
+`PUT /v1/admin/scopes/<scopeId>/<resource>`.
 
-GET first, then PUT the corrected value (`soul` takes `{content}`, `egress` takes
-`{allowedHosts,deniedHosts}`, the toggles take `{on}`). Changes apply next turn.
-
-Spend caps: `PUT …/<scopeId>/spend-limit` with `{dailyUsd?, monthlyUsd?}` (USD, per UTC
+Spend caps: resource `spend-limit` with `{dailyUsd?, monthlyUsd?}` (USD, per UTC
 day/month, counted the way the Spend page counts a scope). On the org scope it is the
 default for every person's personal scope; on a person, channel or persona scope it caps
 that scope and overrides the default. `{}` means no cap there, `{inherit:true}` clears it.
@@ -190,33 +166,25 @@ At the cap new turns there are refused until reset, and cron fires report the re
 
 ## Read & fix any scope's memory
 
-```bash
-GET /v1/admin/memory?scope=<scopeId>          → that scope's whole notebook
-PUT /v1/admin/memory?scope=<scopeId>          {"content":"…full replacement…"}
-```
-
+`memory` reads a notebook; `add_memory`, `edit_memory` and `delete_memory` change its facts.
 (For "remember this org-wide" you don't need the admin plane at all — `"scope":"org"`
 on the memory self-API is the lighter path; see the memory skill.)
 
 ## Inspect activity & content
 
+Use `sessions`, `session`, `session_llm`, `files`, `file`, `crons`, `deployments` and `skills`.
+The self-API alone serves:
+
 ```bash
-GET /v1/admin/sessions?scope=&limit=&cursor=  → conversation listing (turns, last activity); pass nextCursor for older rows
-GET /v1/admin/sessions/<id>?scope=            → a transcript (long tool output shortened, marked truncated)
 GET /v1/admin/sessions/<id>/items/<seq>?scope= → one transcript item in full
-GET /v1/admin/sessions/<id>/llm?scope=        → captured provider requests — what the model actually saw (debugging "why did it do X")
-GET /v1/admin/files?scope=                    → document store; read?id= / download?id= for content
-GET /v1/admin/volumes?scope=                  → a scope's computer/backup contents (sizes only)
-GET /v1/admin/crons|apps|skills?scope= → artifacts by owner
+GET /v1/admin/sessions/<id>/llm?scope=        → full captured provider requests
+GET /v1/admin/files/download?id=&scope=       → a file's binary content
 ```
 
 ## Observability
 
-```bash
-GET /v1/admin/audit?scope=     GET /v1/admin/errors?scope=    GET /v1/admin/egress?scope=
-GET /v1/admin/retention
-GET /v1/admin/users            → roster + admin status (org-wide)
-```
+Use `audit`, `errors`, `egress` and `users`; `GET /v1/admin/retention` is self-API only.
+With `resource`, each audit call searches up to 2,000 events, so keep paging past empty pages.
 
 Users lists the `users` table, the people and apps QM has met: someone joins on their own first
 message (not a non-person actor; a Slack id is recorded as the person the directory maps it to),

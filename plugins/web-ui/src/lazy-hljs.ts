@@ -1,4 +1,4 @@
-import { escapeHtml } from "./html-escape.ts";
+import { escapeHtml } from "../../chassis/src/html-escape.ts";
 
 type HighlightResult = { value: string };
 type Hljs = {

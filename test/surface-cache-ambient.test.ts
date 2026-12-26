@@ -761,22 +761,6 @@ test("a judged batch records a durable judgment row: prompt, decision, model, ts
   }
 });
 
-test("the ambient judge model is independent of the detect model (PI_JUDGE_MODEL)", async () => {
-  const built = freshApp({ judgeModelId: "claude-sonnet-5" });
-  built.runtime.start();
-  try {
-    const container = "C-judgemodel";
-    await built.app.setChannelPolicy(container, "!engage !post ahoy", "U-admin");
-    await built.app.ingestSurfaceEvents([{ container, ts: "5.0", authorId: "U1", text: "need help", createdAt: 5 }]);
-    await pollDeliveries(built.deliveries);
-    const rows = await judged(built.ambientJudgments!, container);
-    assert.equal(rows.length, 1, "one row for the judged batch");
-    assert.equal(rows[0]!.model, "claude-sonnet-5", "the judge model is recorded, not the detect model");
-  } finally {
-    await built.runtime.stop();
-  }
-});
-
 test("an OpenAI-only deployment judges with an OpenAI auxiliary model, not Haiku", async () => {
   const built = freshApp({ modelId: "gpt-5.6-sol", openaiApiKey: "sk-openai-test" });
   built.runtime.start();

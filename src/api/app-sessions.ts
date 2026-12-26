@@ -20,7 +20,7 @@ import { orgId as orgIdOf } from "../config.ts";
 import { actsAsScope, canonicalScopeId, isSystemActor, parseScopeId, personalScope, scopeId } from "../types.ts";
 import { accountOf } from "../surfaces/contract.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { uuidSchema } from "../util/ids.ts";
+import { isUuid } from "../../plugins/chassis/src/uuid.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { reportFailure } from "../util/errors.ts";
 import { snippet } from "../util/text.ts";
@@ -142,6 +142,7 @@ export function createSessionMethods(
   | "fileOpenerForViewer"
   | "listSessions"
   | "listSessionPage"
+  | "sessionTails"
   | "botOverview"
   | "sessionChildren"
   | "sideChats"
@@ -209,7 +210,6 @@ export function createSessionMethods(
     managedGroupMemberships,
     filesForViewer,
     sharedRefsForViewer,
-    canUseContext,
     currentResourceScopesForViewer,
     contextsFor,
     currentApprovals,
@@ -463,7 +463,7 @@ export function createSessionMethods(
     const session = await deps.sessions.get(sessionId);
     if (!session?.origin || !fireOrigins.has(session.origin)) return null;
     if (fireScope !== "accessible" && session.scopeId !== fireScope) return null;
-    return (await canUseContext(principalId, session.scopeId)) ? session : null;
+    return (await principalCanAccessCurrentScope(principalId, session.scopeId)) ? session : null;
   };
   const pinView = (
     rec: { id: string; text?: string; entrySeq?: number; addedBy: string; createdAt: number },
@@ -555,8 +555,9 @@ export function createSessionMethods(
     botActor: boolean | undefined,
     room?: SessionSearchRoom,
     shared = false,
+    signal?: AbortSignal,
   ): Promise<SessionSearchHit[]> => {
-    const matches = await deps.sessions.searchSessionTitles(principalId, query, capped, botActor, room, shared);
+    const matches = await deps.sessions.searchSessionTitles(principalId, query, capped, botActor, room, shared, signal);
     if (!matches.length) return [];
     const allowed = await managedGroupMemberships(
       matches.map((s) => s.scopeId),
@@ -853,7 +854,7 @@ export function createSessionMethods(
     async uploadFileForViewer(tenant, principalId, input) {
       const personal = scopeId("personal", principalId);
       const createdInScope = input.scopeId ?? personal;
-      if (!(await canUseContext(principalId, createdInScope))) return null;
+      if (!(await principalCanAccessCurrentScope(principalId, createdInScope))) return null;
       const ownerScopeId = holdsItsFiles(createdInScope) ? createdInScope : personal;
       const name = safeAttachmentName(input.name);
       const mimetype = (input.mimetype ?? mimeFromName(name)).split(";")[0]!.trim().toLowerCase() || mimeFromName(name);
@@ -1067,6 +1068,27 @@ export function createSessionMethods(
       };
     },
 
+    async sessionTails(principalId, ids) {
+      const rows = await deps.sessions.getForParticipants(ids.map((sessionId) => ({ sessionId, principalId })));
+      const allowed = await viewable(
+        principalId,
+        rows.filter((row) => row !== null),
+      );
+      const tails = await deps.sessions.visibleItemsMany(
+        allowed.map((row) => row.id),
+        principalId,
+        ENTRIES_PER_TURN_ESTIMATE + 1,
+        { transcript: true },
+      );
+      return allowed.map(({ id }) => {
+        const items = tails.get(id) ?? [];
+        const { items: preview, earlier } = windowedTranscript(sinceCleared(items).slice(-ENTRIES_PER_TURN_ESTIMATE), {
+          tailTurns: 1,
+        });
+        return { id, preview, hasEarlier: earlier > 0 || items.length > preview.length };
+      });
+    },
+
     async botOverview(tenant, principalId, query) {
       const [ids, approvals, active] = await Promise.all([
         deps.sessions.botOverviewIds(tenant, principalId, query),
@@ -1170,14 +1192,20 @@ export function createSessionMethods(
     async searchSessions(
       viewer,
       query,
-      { limit = SEARCH_HIT_LIMIT, titlesOnly = false, room, shared = false }: Parameters<App["searchSessions"]>[2] = {},
+      {
+        limit = SEARCH_HIT_LIMIT,
+        titlesOnly = false,
+        room,
+        shared = false,
+        signal,
+      }: Parameters<App["searchSessions"]>[2] = {},
     ) {
       const principalId = viewer.actorId;
       const capped = Math.max(1, Math.min(Math.floor(limit), 100));
-      if (titlesOnly) return titleSearchHits(principalId, query, capped, viewer.botActor, room, shared);
+      if (titlesOnly) return titleSearchHits(principalId, query, capped, viewer.botActor, room, shared, signal);
       const [hits, titleHits] = await Promise.all([
-        deps.sessions.searchEntries(principalId, query, capped, viewer.botActor, room, shared),
-        titleSearchHits(principalId, query, capped, viewer.botActor, room, shared),
+        deps.sessions.searchEntries(principalId, query, capped, viewer.botActor, room, shared, signal),
+        titleSearchHits(principalId, query, capped, viewer.botActor, room, shared, signal),
       ]);
       const allowed = await managedGroupMemberships(
         hits.map((hit) => hit.scopeId),
@@ -1198,11 +1226,15 @@ export function createSessionMethods(
             snippet: searchSnippet(hit.text, searchTerms(query)),
             createdAt: hit.createdAt,
             ...(hit.archived ? { archived: true } : {}),
+            score: hit.score,
+            chatMatches: hit.chatMatches,
           },
         ];
       });
       const bySession = Map.groupBy(entryHits, (hit) => hit.sessionId);
-      const ranked = titleHits.flatMap((hit) => bySession.get(hit.sessionId) ?? [hit]);
+      const ranked = titleHits.flatMap(
+        (hit) => bySession.get(hit.sessionId) ?? [{ ...hit, score: hits[0]?.score ?? 0 }],
+      );
       const rest = entryHits.filter((hit) => !titleHits.some((t) => t.sessionId === hit.sessionId));
       return [...ranked, ...rest].slice(0, capped);
     },
@@ -1762,9 +1794,7 @@ export function createSessionMethods(
           : null;
       }
       if (type === "meeting") {
-        const m = uuidSchema.safeParse(idOrName).success
-          ? await deps.sessions.getMeeting(tenant, idOrName.toLowerCase())
-          : null;
+        const m = isUuid(idOrName) ? await deps.sessions.getMeeting(tenant, idOrName.toLowerCase()) : null;
         const event = m?.calendar.calendar === "found" ? m.calendar.event : null;
         return m
           ? {

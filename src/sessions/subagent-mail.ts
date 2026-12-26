@@ -1,7 +1,7 @@
 import { sessionTurnOrigin } from "../core/turn-origin.ts";
 import { principalDestination } from "../reach/reach.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
-import { deliveryCandidatesFor } from "../core/orchestrator/turn-helpers.ts";
+import { candidateDestinationsFor } from "../core/orchestrator/turn-helpers.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { OrchestratorInput } from "../core/orchestrator/types.ts";
 import type { Principal, Session, SpawnMeta, StopScope } from "../types.ts";
@@ -82,7 +82,7 @@ export interface SubagentMailDeps {
   signals?: Pick<RunSignalStore, "pending">;
   deliveries?: Pick<DeliveryStore, "enqueue">;
   mailbox: SessionMailbox;
-  sessions: Pick<SessionStore, "get" | "getByThread" | "visibleItems" | "childrenOf" | "setSpawnMeta">;
+  sessions: Pick<SessionStore, "get" | "getByThread" | "visibleItems" | "descendantsOf" | "getMany" | "setSpawnMeta">;
   runs: Pick<RunStore, "enqueue" | "inFlightForThread" | "getByDedupKey" | "withdraw"> & Partial<Pick<RunStore, "get">>;
   monitors?: Pick<MonitorStore, "ownedBy">;
   maxAttempts: number;
@@ -467,7 +467,7 @@ export async function deliverSubagentMail(deps: SubagentMailDeps, run: Run, quie
     ...(result?.stopped && result.stopScope ? { stopScope: result.stopScope } : {}),
   });
   if (result?.attachments?.length && deps.deliveries && !result.stopped) {
-    const delivery = deliveryCandidatesFor(meta, parent.scopeId);
+    const delivery = candidateDestinationsFor(meta, parent.scopeId);
     const candidate = delivery.candidates.find((item) => item.key === delivery.defaultKey);
     const destination =
       candidate ??
@@ -566,7 +566,7 @@ export async function returnSubagentRun(
 
 export async function settleTreeWakes(
   deps: SubagentMailDeps & {
-    sessions: Pick<SessionStore, "childrenOf">;
+    sessions: Pick<SessionStore, "descendantsOf" | "getMany">;
     runs: Pick<RunStore, "pendingReturns" | "markReturned" | "deferReturn">;
   },
   root: Session,

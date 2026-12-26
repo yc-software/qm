@@ -35,6 +35,7 @@ export type TurnSurfaceOrigin = {
   workspace: string;
   policyNamespace?: string;
   replyThread?: string;
+  outboxOnly?: true;
 } & (
   | { audience: "internal" }
   | { audience: "external"; access: ExternalAudienceAccess; guests?: true; connectorSource?: ConnectorSource }
@@ -67,6 +68,7 @@ export interface SurfaceCapabilities {
   textOnly: boolean;
   groupsAreExternal?: true;
   noFiles?: true;
+  hostSignIn?: true;
 }
 
 export const NON_WEB_PATHS = "skills' non-web paths apply, such as an ordinary authorization link";

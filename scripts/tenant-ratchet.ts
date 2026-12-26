@@ -92,25 +92,18 @@ function main(args: string[]): number {
   if (args.includes("--list"))
     for (const [metric, sites] of Object.entries(counts))
       for (const [file, n] of [...sites].sort((a, b) => b[1] - a[1])) console.log(`${metric}\t${n}\t${file}`);
-  const baseline = JSON.parse(readFileSync(BASELINE, "utf8")) as Record<string, unknown>;
-  const metrics = Object.keys(totals) as Metric[];
-  const problems = [
-    ...Object.keys(baseline)
-      .filter((key) => !metrics.includes(key as Metric))
-      .map((key) => `${key} is not a metric this script counts; remove it from the baseline`),
-    ...metrics.flatMap((metric) => {
-      const now = totals[metric];
-      const was = baseline[metric];
-      if (typeof was !== "number") return [`${metric} has no numeric baseline; set "${metric}": ${now} by hand`];
-      if (now > was)
-        return [
-          `${metric} rose from ${was} to ${now}: node scripts/tenant-ratchet.ts --list shows the call sites, and raising the baseline is a deliberate edit to scripts/tenant-ratchet.json`,
-        ];
-      if (now < was && !args.includes("--update"))
-        return [`${metric} fell from ${was} to ${now}: run node scripts/tenant-ratchet.ts --update`];
-      return [];
-    }),
-  ];
+  const baseline = JSON.parse(readFileSync(BASELINE, "utf8")) as Partial<Record<Metric, number>>;
+  const problems = (Object.keys(totals) as Metric[]).flatMap((metric) => {
+    const now = totals[metric];
+    const was = baseline[metric] ?? 0;
+    if (now > was)
+      return [
+        `${metric} rose from ${was} to ${now}: node scripts/tenant-ratchet.ts --list shows the call sites, and raising the baseline is a deliberate edit to scripts/tenant-ratchet.json`,
+      ];
+    if (now < was && !args.includes("--update"))
+      return [`${metric} fell from ${was} to ${now}: run node scripts/tenant-ratchet.ts --update`];
+    return [];
+  });
   for (const problem of problems) console.error(`tenant ratchet: ${problem}`);
   if (problems.length) return 1;
   if (args.includes("--update")) writeFileSync(BASELINE, `${JSON.stringify(totals, null, 2)}\n`);

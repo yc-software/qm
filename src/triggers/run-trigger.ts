@@ -30,6 +30,7 @@ import {
 import { isWebThread, type SessionStore } from "../sessions/session-store.ts";
 import { chatContainer, parseGenericChatRef } from "../surfaces/generic-chat/protocol.ts";
 import { reportFailureAs, swallowAs } from "../util/errors.ts";
+import { WAKE_TRIGGERS } from "./provenance.ts";
 
 const MEMBERSHIP_SKIP_NOTE = "the acting person is no longer a member of this trigger's home scope — run skipped";
 const UNKNOWN_HOME_SKIP_NOTE =
@@ -109,9 +110,8 @@ export interface TriggerOutcome {
   heldForApproval?: true;
 }
 
-const POLL_SURFACES = new Set(["cron", "webhook", "monitor"]);
-export const firedByPoll = (turn: { origin?: Pick<TurnOrigin, "kind">; surface?: string }): boolean =>
-  turn.origin?.kind === "automation" && !!turn.surface && POLL_SURFACES.has(turn.surface);
+export const firedByWakeTrigger = (turn: { origin?: Pick<TurnOrigin, "kind">; surface?: string }): boolean =>
+  turn.origin?.kind === "automation" && !!turn.surface && WAKE_TRIGGERS.has(turn.surface);
 
 function deliveryProvenance(spec: TriggerSpec, threadRef: string, res?: TurnResult): DeliveryProvenance {
   return {
@@ -494,7 +494,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
         kind: "automation",
         fire: true,
         ...(spec.securityScreenData !== undefined ? { screenData: spec.securityScreenData } : {}),
-        ...(spec.destination ? { destination: spec.destination } : {}),
+        ...(spec.destination && deliverable ? { destination: spec.destination } : {}),
       },
       ...(spec.cronScript ? { cronScript: spec.cronScript } : {}),
       ...(spec.cronScriptTrial ? { cronScriptTrial: true } : {}),

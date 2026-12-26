@@ -91,6 +91,8 @@ test("a finished reply shows the predicted next message in the empty composer an
       ["/api/sessions/s-next/next-prompt"],
     );
     assert.equal(input().placeholder, "merge it");
+    assert.equal(input().ariaLabel, "Ask anything");
+    assert.equal(input().ariaDescription, "merge it");
     draw();
     assert.equal(requests.filter((r) => r.endsWith("/next-prompt")).length, 1, "one request per finished reply");
 

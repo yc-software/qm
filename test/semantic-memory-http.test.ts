@@ -5,7 +5,7 @@ import { test, type TestContext } from "node:test";
 import pg from "pg";
 import { createPostgresVectorStore } from "../src/memory/postgres-vector-store.ts";
 import { createMemoryEmbedder } from "../src/model/embeddings.ts";
-import { factHash } from "../src/memory/facts.ts";
+import { hashId } from "../src/util/crypto.ts";
 import type { MemoryService } from "../src/memory/memory-service.ts";
 import assert from "node:assert/strict";
 import { createServer as httpServer, type Server } from "node:http";
@@ -65,7 +65,7 @@ async function seedVectors(
           scope,
           model: embedder.id,
           factId: fact.id,
-          hash: factHash(fact.text),
+          hash: hashId([fact.text], 64),
           vector: vectors[i]!,
         })),
       );

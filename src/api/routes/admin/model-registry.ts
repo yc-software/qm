@@ -6,7 +6,7 @@ import { MODEL_REGISTRY } from "../../../model/model-registry.ts";
 import { errMessage } from "../../../util/errors.ts";
 import { sendJson } from "../../http.ts";
 import type { ApiCtx } from "../route.ts";
-import { audit, authorizeAdmin, orgScope, isObj } from "../shared.ts";
+import { audit, authorizeAdmin, orgScope, isObj, requireOrgAdmin } from "../shared.ts";
 
 export async function modelRegistry(ctx: ApiCtx): Promise<void> {
   const scope = orgScope(ctx.deps);
@@ -86,7 +86,7 @@ import { builtInModelCatalog, selectableModelCatalog } from "../../../model/mode
 import { verificationFailure } from "../../../model/model-verification.ts";
 
 export async function lookupRegistryModel(ctx: ApiCtx): Promise<void> {
-  if (!(await authorizeAdmin(ctx, orgScope(ctx.deps)))) return;
+  if (!(await requireOrgAdmin(ctx))) return;
   const input = modelLookupInput.safeParse(ctx.body);
   if (!input.success)
     return sendJson(ctx.res, 400, { error: "bad_request", message: "Choose a provider and enter a valid model ID." });

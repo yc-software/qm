@@ -4,7 +4,7 @@ import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createKeyedQueue } from "../util/async.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
-import { commandScript, turnEnv } from "./sandbox-env.ts";
+import { commandScript, turnEnv, WORKSPACE_BASENAME } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import { createLayerToolInstaller } from "./layer-tool-install.ts";
 import type { LayerInstallFile } from "../deployment/load-layer.ts";
@@ -54,7 +54,6 @@ import type {
 } from "./sandbox.ts";
 
 const HOME_DIR = "/home/user";
-const WORKSPACE_BASENAME = "workspace";
 const HOME_TAR = `${HOME_DIR}/.qm-home.tar`;
 
 const SNAPSHOT_PRUNE = HOME_SNAPSHOT_PRUNE;
@@ -235,7 +234,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
       }
       await store.merge(scope, { nativePause: client.nativePause, hydrationPending: undefined });
       sessionByName.set(name, session);
-      noteInfo(await client.info?.(session.sandboxId).catch(() => undefined));
+      noteInfo(await client.info?.(session.sandboxId).catch(swallowAs("e2b-sandbox: read sandbox info", undefined)));
       return { session, coldStart: !hydrated };
     });
   }
@@ -425,8 +424,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
       try {
         const credLinks = scratch ? "" : ` && ${ephemeralCredLinkScript(HOME_DIR, opts.credentialPaths ?? [])}`;
         const prep = await execRaw(name, `mkdir -p ${shq(workspaceDir)}${credLinks}`, 60);
-        if (prep.code !== 0)
-          throw new Error(`e2b provision prep failed: ${(prep.stderr || prep.stdout).slice(0, 200)}`);
+        if (prep.code !== 0) throw new Error(`e2b provision prep failed: ${prep.stderr || prep.stdout}`);
 
         await installLayerTools?.({
           exec: (script, t) => execRaw(name, script, t),
@@ -523,7 +521,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
       } catch (e) {
         return {
           recovery,
-          machine: `${machine} (${errMessage(e).slice(0, 120)})`,
+          machine: `${machine} (${errMessage(e)})`,
           provisioned: !(e instanceof E2bSandboxGoneError),
           guestResponsive: false,
         };

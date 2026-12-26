@@ -16,7 +16,7 @@ const KIND_LABEL: Record<string, string> = {
 const PAGE_SIZE = 50;
 const labels = new Map<string, string>();
 
-export async function loadScopeLabels(page: AdminPage, ids: string[]) {
+export async function loadAdminScopeLabels(page: AdminPage, ids: string[]) {
   const missing = [...new Set(ids)].filter((id) => id && scopeKind(id) !== "org" && !labels.has(id));
   if (!missing.length || !page.fullAdmin) return;
   const query = missing.map((id) => "&scope=" + encodeURIComponent(id)).join("");
@@ -75,12 +75,6 @@ export function cronName(cron: Row | null | undefined) {
   );
 }
 
-const matchesKind = (row: Row, kind: string) => {
-  if (kind === "conversation") return row.category !== "background";
-  if (kind === "cron") return row.origin?.kind === "cron";
-  return row.category === "background" && row.origin?.kind !== "cron";
-};
-
 function background(row: Row) {
   if (row.origin?.kind === "cron") return cronName(row.origin.cron);
   const kind = String(row.kind || row.type);
@@ -131,7 +125,7 @@ export async function mount(page: AdminPage) {
   if (kind === "cron") path += "&origin=cron" + (cron ? `&cron=${encodeURIComponent(cron)}` : "");
   if (kind === "background") path += "&origin=other_background";
   const draw = (d: Row | null, body: unknown) => {
-    const sessions: Row[] = (d?.sessions || []).filter((row: Row) => matchesKind(row, kind));
+    const sessions: Row[] = d?.sessions || [];
     const header = cron
       ? pageHeader({
           back: { label: "Cron runs", href: list({ cron: null }) },
@@ -182,9 +176,9 @@ export async function mount(page: AdminPage) {
     render(html`${header}${body ?? rows}`, page.host);
   };
   draw(null, skeleton("Loading " + KIND_LABEL[kind]!.toLowerCase() + "…", bareCard(skeletonList(14))));
-  const [result] = await Promise.all([page.api("GET", path), loadScopeLabels(page, [page.scope])]);
+  const [result] = await Promise.all([page.api("GET", path), loadAdminScopeLabels(page, [page.scope])]);
   if (result.ok && orgWide)
-    await loadScopeLabels(
+    await loadAdminScopeLabels(
       page,
       (result.data?.sessions || []).map((row: Row) => row.scopeId),
     );

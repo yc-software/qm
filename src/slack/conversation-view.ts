@@ -13,13 +13,12 @@ import {
   recentWindow,
 } from "./lib.ts";
 import type { BotIdentity, Directory } from "./directory.ts";
-import type { SlackConversationKind } from "./messaging.ts";
+import type { ConversationKind } from "../types.ts";
 import { slackBotName, slackCustomBotName, type SlackHistoryMessage } from "./payloads.ts";
 import { slackMessageContent } from "./message-content.ts";
 import { isBotAuthored, slackFileName, writtenByAny } from "./message-gating.ts";
 import { mentionedUserIds } from "./mrkdwn.ts";
 
-export const RECENT_HISTORY_LIMIT = 200;
 export const RECENT_THREAD_LIMIT = 200;
 export const MAX_NAME_LOOKUPS = 10;
 const RECENT_KEEP_SUBTYPES = new Set(["file_share", "bot_message", "thread_broadcast"]);
@@ -57,7 +56,7 @@ export interface ConversationSerializer {
     ctx: {
       audience: ActorAssertion[];
       isPrivate?: boolean;
-      kind?: SlackConversationKind;
+      kind?: ConversationKind;
       slackIdsByPrincipal?: ReadonlyMap<string, string>;
     },
   ): Promise<{ view: ConversationView; threadFiles?: SlackFile[] }>;
@@ -193,7 +192,7 @@ export function createConversationSerializer(deps: {
     ctx: {
       audience: ActorAssertion[];
       isPrivate?: boolean;
-      kind?: SlackConversationKind;
+      kind?: ConversationKind;
       slackIdsByPrincipal?: ReadonlyMap<string, string>;
     },
   ): Promise<{ view: ConversationView; threadFiles?: SlackFile[] }> {

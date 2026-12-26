@@ -1,6 +1,4 @@
-import { createHash } from "node:crypto";
 import { parseScopeId, type ScopeId } from "../types.ts";
-import { dateStr } from "./notebook.ts";
 
 export type MemorySensitivity = "ordinary" | "unknown" | "sensitive" | "restricted";
 
@@ -76,14 +74,31 @@ export function captureProvenance(
     : home;
 }
 
+export const RECALL_MAX_CHARS = 6_000;
+
+function dateStr(at: number): string {
+  return new Date(at).toISOString().slice(0, 10);
+}
+
+const DATED = /^\((\d{4}-\d\d-\d\d)\)\s*/;
+
+const factBody = (text: string): string =>
+  text
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^[-*]\s+/, "");
+
+export const cleanCapturedFact = (f: string): string =>
+  factBody(f)
+    .replace(DATED, "on $1: ")
+    .replace(/\s+\(said in ([^()]+)\)\s*$/i, " [claimed source: $1]");
+
+export const editedText = (text: string): string => factBody(text).replace(DATED, "");
+
 type Shown = Pick<MemoryFact, "text" | "createdAt">;
 
 export function renderFacts(facts: readonly Shown[]): string {
   return facts.map((fact) => `- (${dateStr(fact.createdAt)}) ${fact.text}`).join("\n");
-}
-
-export function factHash(text: string): string {
-  return createHash("sha256").update(text).digest("hex");
 }
 
 export interface MemorySource {
