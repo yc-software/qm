@@ -32,7 +32,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   mistralai: "Mistral AI",
 };
 
-function providerLabel(id: string, name: string, provider: string): string {
+export function providerLabel(id: string, name: string, provider: string): string {
   if (provider === "openrouter") {
     const namedProvider = /^([^:]{2,40}):\s/.exec(name)?.[1]?.trim();
     if (namedProvider) return namedProvider;
