@@ -386,7 +386,10 @@ export function createCronStore(
           (cron.schedule.until === undefined || now <= cron.schedule.until) &&
           (mode !== "queue" || advanceNextFireAt(cron.schedule, now) !== undefined) &&
           isDeepStrictEqual(cron, watch);
-        return admitted && mode === "direct" ? { ...cron, directMergeClaimed: true } : cron;
+        if (!admitted || mode === "ready") return cron;
+        if (mode === "direct") return { ...cron, directMergeClaimed: true };
+        const { watchSubmitSha, ...readOnly } = cron;
+        return { ...readOnly, watchedHeadSha: watchSubmitSha };
       });
       return admitted;
     },
