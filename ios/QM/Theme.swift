@@ -263,28 +263,6 @@ struct WelcomeView: View {
   }
 }
 
-struct WorkspaceMasthead: View {
-  let name: String
-  let archived: Bool
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      if name != "Your workspace" {
-        Text(name.uppercased())
-          .font(.caption2.weight(.semibold)).tracking(1.8)
-          .foregroundStyle(.secondary)
-      }
-      Text(archived ? "The archive" : "Conversations")
-        .font(.custom("IowanOldStyle-Roman", size: 30, relativeTo: .title))
-        .foregroundStyle(QMTheme.ink)
-    }
-    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-    .padding(.top, 8).padding(.bottom, 12)
-    .accessibilityElement(children: .combine)
-    .accessibilityAddTraits(.isHeader)
-  }
-}
-
 struct NativeWave: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.scenePhase) private var scenePhase

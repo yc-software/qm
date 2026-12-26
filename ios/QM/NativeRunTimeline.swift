@@ -113,8 +113,8 @@ struct NativeChatTimeline {
       guard let stepID = entry.stepID else { return [entry] }
       guard emittedSteps.insert(stepID).inserted else { return [] }
       return (groups[stepID] ?? []).enumerated().sorted {
-        let left = $0.element.stepIndex ?? Int.max
-        let right = $1.element.stepIndex ?? Int.max
+        let left = $0.element.step ?? Int.max
+        let right = $1.element.step ?? Int.max
         return left == right ? $0.offset < $1.offset : left < right
       }.map(\.element)
     }

@@ -9,7 +9,6 @@ struct ConversationSearchHit: Decodable, Identifiable {
   let archived: Bool?
   var id: String { "\(sessionId):\(seq)" }
   var matchedTitle: Bool { entryType == "title" }
-  var path: String { "s/\(sessionId)" }
 }
 
 struct ConversationSearchResults: Decodable {
