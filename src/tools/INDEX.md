@@ -101,5 +101,5 @@ Sign-off, admin and self-API:
 - The tool layer recognizes `CONTROL_UNAVAILABLE` by its `code` string, not by importing the constant (`src/agent/agent-tools/kit.ts#isUnavailable`).
 - `BACKGROUND_UNAVAILABLE_MESSAGE` says "up to 300s" as fixed text; the real ceiling is `deps.execTimeoutCeilingMs`.
 - `create_sandbox`, `sandbox_default` and `retire_sandbox` are three admin actions on one route, `POST /sandboxes/:scope`, told apart by `value.action`. The `deployments` action reads `/apps` (`src/tools/admin.ts#deployments`).
-- `createAdminCall` drops `retrySafe`, sends `auditAction` as the query parameter `action`, defaults `session` to `limit` 50, and compacts the items of a `session` response (`src/tools/admin.ts#auditAction`).
+- `createAdminCall` drops `retrySafe`, sends `auditAction` as the query parameter `action`, defaults `session` to `limit` 50, and compacts the items of a `session` response (`src/tools/admin.ts#key === "auditAction" ? "action" : key`).
 - `primitives.ts` and `sign-off.ts` import each other, and `sign-off.ts` imports `approvalCallText` from `src/agent/agent-tools/wrappers.ts#approvalCallText`.

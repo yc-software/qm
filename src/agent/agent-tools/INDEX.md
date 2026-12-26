@@ -65,8 +65,8 @@ Each file builds pi `ToolDefinition`s (name, description, typebox schema, `execu
 - Can't: an inline connector tool with a built-in tool's name is hidden (`src/agent/agent-tools/mcp.ts#is hidden because a built-in tool has the same name`).
 - Limit: a page client tool times out after 10 s unless its declaration sets `timeoutMs` (`src/agent/agent-tools/client.ts#CLIENT_TOOL_DEFAULT_TIMEOUT_MS`).
 - Can't: show a `card` when the precheck fails; `src/agent/agent-tools/card.ts#checkCard` reads catalog and Slack state through the self API and returns an error for the model to act on. Without `selfApi` the tool returns an error.
-- Limit: result text over the inline cap is cut and parked by `src/sessions/tool-output.ts#cutIfOverCap`; without a store only `src/agent/agent-tools/record.ts#MAX_TOOL_RESULT_CHARS` less notice room is kept (`src/agent/agent-tools/record.ts#capResultText`).
-- Limit: every non-empty result passes `ref.screenToolResult` when it is set, except approval and policy notices, core-authored results and a plain `[sent]` post (`src/agent/agent-tools/record.ts#screenExempt`). A quarantine verdict replaces the text and, when approvals are available, asks a person to release it (`src/agent/agent-tools/record.ts#screenReleaseKey(tool)`). A failed screen marks the text as not screened instead of dropping it.
+- Limit: result text over the inline cap is cut and parked by `src/sessions/tool-output.ts#cutIfOverCap`; without a store, a result that is not turn-local (`replayText`) keeps only `src/agent/agent-tools/record.ts#MAX_TOOL_RESULT_CHARS` less notice room, and a turn-local one is cut to the default inline cap (`src/agent/agent-tools/record.ts#capResultText`).
+- Limit: every non-empty result passes `ref.screenToolResult` when it is set, except approval and policy notices, core-authored results and a plain `[sent]` post (`src/agent/agent-tools/record.ts#screenExempt`). A quarantine verdict replaces the text and, when approvals are available and the result is not turn-local, asks a person to release it (`src/agent/agent-tools/record.ts#screenReleaseKey(tool)`). A failed screen marks the text as not screened instead of dropping it.
 
 ## State
 
@@ -75,7 +75,7 @@ Each file builds pi `ToolDefinition`s (name, description, typebox schema, `execu
 - Goal: `ref.goal` is mutated in place and persisted with `ref.saveGoal` (`src/agent/agent-tools/goal.ts#saveGoal`).
 - In memory, per turn: the fields of `src/agent/agent-tools.ts#ToolContextRef`.
 - In memory, per `createAgentTools` call: retry marks, the result queue, quarantined mail ids and the last goal-inbox poll time (`src/agent/agent-tools/record.ts#createRecorder`); `$HOME` per sandbox (`src/agent/agent-tools/code.ts#homes`); the connector index, rebuilt after a tool call reports it stale (`src/agent/agent-tools/mcp.ts#relisting`).
-- On the sandbox computer: checkpoint refs in the edited repository; during a call, a temp file beside the target and a `.b64` staging file for payloads over 64 KiB of base64 (`src/agent/agent-tools/code.ts#PAYLOAD_CHUNK_BYTES`).
+- On the sandbox computer: checkpoint refs in the edited repository (built through a temporary git index); during a call, a temp file beside the target and a `.b64` staging file for payloads over 64 KiB of base64 (`src/agent/agent-tools/code.ts#PAYLOAD_CHUNK_BYTES`).
 - Settings: exec and background-job timeouts come from `opts`, else `src/config.ts#CONFIG_DEFAULTS`; here they shape descriptions, the `wait_seconds` maximum and the default handed to the turn clock.
 
 ## Already here, don't rebuild

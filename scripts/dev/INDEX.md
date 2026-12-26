@@ -88,7 +88,7 @@ This directory runs a complete local QM instance for one git worktree. `scripts/
 ## Tests
 
 - The `test/dev-*.test.ts` files run in `npm test`; they use only temp directories, localhost ports and child processes. Runner and Postgres needs: root `INDEX.md` (Tests).
-- `test/dev-cli-lib.test.ts`: port blocks per slot stay disjoint (exact port numbers are asserted); leases are exclusive and a fresh-heartbeat or live-booting one is never stale; env precedence is caller, login shell, `dev.env`, worktree `.env`. It also spawns `node scripts/dev/cli.ts` and expects exit 2 on a bad surface.
+- `test/dev-cli-lib.test.ts`: port blocks per slot stay disjoint (exact port numbers are asserted); leases are exclusive, and one with a fresh heartbeat and live supervisor, or booting under a live owner, is not stale; env precedence is caller, login shell, `dev.env`, worktree `.env`. It also spawns `node scripts/dev/cli.ts` and expects exit 2 on a bad surface.
 - `test/dev-supervisor-child.test.ts`: `Child` readiness by log pattern, crash restart, an occupied port, stop escalating to SIGKILL. Spawns real processes and binds localhost ports including `::1`.
 - `test/dev-tunnel-commit.test.ts` puts a fake `cloudflared` on `PATH`: a quick tunnel writes no `tunnel.pid`; committing it is the supervisor's job.
 - `test/dev-canary-pick.test.ts`, `test/dev-doctor-event-delivery.test.ts`, `test/dev-superserve.test.ts`: channel choice, doctor severity (`warn` only for code `unconfigured`), the Superserve name prefix.

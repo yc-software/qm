@@ -9,7 +9,7 @@ None of these files decides who may see what. `core-search.ts` runs one query ag
 - `src/search/core-search.ts#createCoreSearch`: built on every search call by `src/api/app-search.ts#createSearchMethods`, which picks the backends. `app.search` is reached from `src/api/routes/search.ts#/v1/search`; `app.searchConversations` from the sessions tool (`src/wiring.ts#app.searchConversations`, `src/agent/agent-tools/sessions.ts#syscalls.search`).
 - `src/search/backends.ts#createIntersectionBackend`: used once, inside `src/api/app-search.ts#conversationBackend`.
 - `src/search/resource-search.ts#createPostgresResourceSearch`: built once in `src/wiring.ts#createPostgresResourceSearch` as `deps.resourceSearch`. Its only reader is `src/api/app-resource-search.ts#createResourceSearchMethods`, behind `src/api/routes/surface.ts#/v1/resources/search`.
-- `src/search/resource-search.ts#resourceHit`: turns a candidate row, or one of the caller's own `contexts` rows, into an `{ id, kind, title, snippet }` hit.
+- `src/search/resource-search.ts#resourceHit`: turns a candidate row, one of the caller's own `contexts` rows, or one of the person's memory facts (`src/api/routes/surface.ts#searchOwnFacts`) into an `{ id, kind, title, snippet }` hit.
 
 ## Can and can't
 
@@ -52,7 +52,7 @@ None of these files decides who may see what. `core-search.ts` runs one query ag
 
 ## Traps
 
-- No backend sets `score`, and none returns `page` or `external` hits: the only `SearchBackend` implementations outside tests are the three in `src/api/app-search.ts`. Merged hits are therefore ordered by `createdAt` alone.
+- No backend returns `page` or `external` hits: the only `SearchBackend` implementations outside tests are the three in `src/api/app-search.ts`. Only conversation hits carry a `score`, copied from the session search's rank (`src/api/app-search.ts#score: hit.score`); file and Slack hits carry none and count as 0, so they sort after every conversation hit with a positive score, by `createdAt` among themselves.
 - The intersection is taken over what each per-principal search returned. A hit that all principals can see is still dropped when it is missing from any one principal's returned list, for example because that list was cut at 100. Order and snippets are the first principal's, after the sort by id.
 - `search` returns rows cast, not mapped (`src/search/resource-search.ts#rows as unknown as ResourceCandidate[]`). The same keys are selected for every table, so keys a table's JSON lacks are `null` although `ResourceCandidate` declares them required: `Skill` has `scopeId` but no `ownerScopeId` or `owner` (`src/skills/skill-store.ts#export interface Skill`); crons and webhooks have `ownerScopeId` and `owner` but no `scopeId` (`src/triggers/types.ts#export interface TriggerBase`).
 - `search` also selects `members` (`src/search/resource-search.ts#json->'members' AS members`), which `ResourceCandidate` does not declare.
