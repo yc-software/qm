@@ -4,7 +4,7 @@ import { requestTeamsToken, TeamsTokenError } from "../../../surfaces/teams/clie
 import { teamsAppPackage } from "../../../surfaces/teams/manifest.ts";
 import { tenantSettings } from "../../../tenants/settings.ts";
 import { sendJson } from "../../http.ts";
-import { audit, authorizeAdmin, orgScope } from "../shared.ts";
+import { audit, authorizeChatConnect, chatConnectionAdmin, orgScope } from "../shared.ts";
 import { tenantOf, type ApiCtx } from "../route.ts";
 
 const ACTIVITIES_PATH = "/v1/surfaces/teams/activities";
@@ -20,11 +20,12 @@ function origin(ctx: ApiCtx): string | undefined {
   return ctx.deps.portalUrl ?? ctx.deps.publicUrl;
 }
 
-function status(ctx: ApiCtx) {
+function status(ctx: ApiCtx, canConnect: boolean) {
   const bot = tenantSettings().teams;
   const base = origin(ctx);
   return {
     configured: Boolean(bot),
+    canConnect,
     ...(bot ? { tenantId: bot.tenantId, appId: bot.appId } : {}),
     ...(base
       ? { endpoint: new URL(ACTIVITIES_PATH, base).href, signInRedirect: new URL(SIGN_IN_PATH, base).href }
@@ -32,20 +33,29 @@ function status(ctx: ApiCtx) {
   };
 }
 
-async function admin(ctx: ApiCtx, action: string) {
+async function admin(ctx: ApiCtx, action: "teams.read" | "teams.app-package" | "teams.update" | "teams.delete") {
   const scope = orgScope(ctx.deps);
-  const actor = await authorizeAdmin(ctx, scope);
+  const actor =
+    action === "teams.read" || action === "teams.app-package"
+      ? await chatConnectionAdmin(ctx)
+      : await authorizeChatConnect(ctx, "Teams");
   if (actor) audit(ctx, { principalId: actor.id, action, resource: "teams", scopeLabel: scope });
   return actor;
 }
 
 export async function getTeams(ctx: ApiCtx): Promise<void> {
-  if (!(await admin(ctx, "teams.read"))) return;
-  return sendJson(ctx.res, 200, status(ctx));
+  const actor = await admin(ctx, "teams.read");
+  if (!actor) return;
+  const bot = tenantSettings().teams;
+  return sendJson(ctx.res, 200, {
+    ...status(ctx, actor.canConnect),
+    ...(actor.role === "org_admin" && bot && !bot.orgAdminVerified ? { needsAdminVerification: true } : {}),
+  });
 }
 
 export async function putTeams(ctx: ApiCtx): Promise<void> {
-  if (!(await admin(ctx, "teams.update"))) return;
+  const actor = await admin(ctx, "teams.update");
+  if (!actor) return;
   if (!ctx.deps.directory?.setTeamsBot) return sendJson(ctx.res, 404, { error: "not_configured" });
   const parsed = botSchema.safeParse(ctx.body);
   if (!parsed.success)
@@ -54,7 +64,12 @@ export async function putTeams(ctx: ApiCtx): Promise<void> {
   const appSecret = parsed.data.appSecret ?? (current?.appId === parsed.data.appId ? current.appSecret : undefined);
   if (!appSecret)
     return sendJson(ctx.res, 400, { error: "invalid_teams_bot", message: "Paste the bot's client secret." });
-  const bot = { tenantId: parsed.data.tenantId, appId: parsed.data.appId, appSecret };
+  const bot = {
+    tenantId: parsed.data.tenantId,
+    appId: parsed.data.appId,
+    appSecret,
+    ...(actor.role === "org_admin" ? { orgAdminVerified: true as const } : {}),
+  };
   try {
     await requestTeamsToken(bot, ctx.deps.teamsNetworkClient);
   } catch (error) {
@@ -69,14 +84,14 @@ export async function putTeams(ctx: ApiCtx): Promise<void> {
       error: "teams_tenant_taken",
       message: "Another workspace is already connected to this Microsoft organization.",
     });
-  return sendJson(ctx.res, 200, status(ctx));
+  return sendJson(ctx.res, 200, status(ctx, true));
 }
 
 export async function deleteTeams(ctx: ApiCtx): Promise<void> {
   if (!(await admin(ctx, "teams.delete"))) return;
   if (!ctx.deps.directory?.setTeamsBot) return sendJson(ctx.res, 404, { error: "not_configured" });
   await ctx.deps.directory.setTeamsBot(tenantOf(ctx), null);
-  return sendJson(ctx.res, 200, status(ctx));
+  return sendJson(ctx.res, 200, status(ctx, true));
 }
 
 export async function getTeamsAppPackage(ctx: ApiCtx): Promise<void> {

@@ -220,6 +220,18 @@ test("owner whoami, org management, private-read denial, and privilege-escalatio
       assert.equal(denied.status, 403);
       assert.match(await denied.text(), /identity links are portal-only/);
     }
+    for (const [method, binding] of [
+      ["PUT", "teams"],
+      ["DELETE", "teams"],
+      ["POST", "slack-installation/create"],
+      ["PUT", "slack-installation"],
+      ["DELETE", "slack-installation"],
+      ["POST", "slack-installation/start"],
+    ] as const) {
+      const denied = await call(s.base, method, `/v1/admin/${binding}`, headers, {});
+      assert.equal(denied.status, 403);
+      assert.match(await denied.text(), /portal-only/);
+    }
     assert.equal(await s.built.featureFlags.enabled("ui_canvas", personalScope("rollout-user")), false);
 
     for (const path of [
@@ -512,6 +524,25 @@ test("owner cannot offboard the last owner when no org_admin exists", async () =
     assert.equal((await revokePat("owner")).status, 400);
     assert.equal((await revokePat("developer")).status, 200);
     assert.equal((await revokePat("owner")).status, 400);
+  } finally {
+    await s.close();
+  }
+});
+
+test("only a top-ranked owner can change the Teams connection", async () => {
+  const s = await start();
+  const path = "/v1/admin/teams";
+  const canConnect = async () =>
+    ((await (await req(s.base, "GET", path, OWNER_ACTOR)).json()) as { canConnect: boolean }).canConnect;
+  try {
+    for (const method of ["PUT", "DELETE"]) {
+      assert.equal((await call(s.base, method, path, { "x-agent-capability": await ownerToken() }, {})).status, 403);
+      assert.equal((await req(s.base, method, path, OWNER_ACTOR, {})).status, 403);
+    }
+    assert.equal(await canConnect(), false);
+    await s.built.identity.deactivate("admin-alice");
+    assert.equal(await canConnect(), true);
+    assert.equal((await req(s.base, "DELETE", path, OWNER_ACTOR)).status, 200);
   } finally {
     await s.close();
   }

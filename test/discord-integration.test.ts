@@ -87,7 +87,7 @@ describeTwoTenants("Discord workspace setup and delivery boundaries", (db) => {
           accountTenant,
           client: createDiscordClient(getClient),
           stageBlob: async () => ({ blobId: "" }),
-          isInternalEmail: async (address, verified) => address === email && verified,
+          memberCheck: async () => (address) => address === email,
           app: {
             async turn() {
               throw new Error("expected the shared turn driver");

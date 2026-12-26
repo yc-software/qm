@@ -25,11 +25,11 @@ function promptHints(kind: string, mentionSyntax: string | undefined): SurfacePr
 }
 
 export function genericChatPrincipal(surface: string, user: GenericChatUser, internal: boolean): ActorAssertion {
-  const email = user.email?.trim().toLowerCase();
+  const email = internal ? user.email?.trim().toLowerCase() : undefined;
   const name = user.name?.trim();
   return {
     externalId: email?.includes("@") ? email : `${surface}:${user.id}`,
-    ...(internal && email?.includes("@") ? {} : { isExternalGuest: true }),
+    ...(email?.includes("@") ? {} : { isExternalGuest: true }),
     ...(user.bot ? { isBot: true } : {}),
     ...(name ? { displayName: name } : {}),
   };

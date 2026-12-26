@@ -2723,11 +2723,9 @@ export function buildApp(
       stageBlob: slackCore.stageBlob,
       app,
       surfaceCache,
-      isInternalEmail: async (email, vouchedByHost) => {
-        if (!email.includes("@")) return false;
-        if (!vouchedByHost) return vouchedInternalEmail(email);
+      memberCheck: async () => {
         await identity.refresh();
-        return identity.isInternal(identity.classify(email, false, true));
+        return (email) => email.includes("@") && identity.isInternal(identity.classify(email, false, true));
       },
       unansweredReply: genericChatNotices.unanswered,
       guestReply: genericChatNotices.guest,
@@ -2755,7 +2753,13 @@ export function buildApp(
   const andoInbound = createAndoInbound({ client: andoChat, app, dispatch: ando.inbound.dispatch });
   const teamsChat = createTeamsClient();
   const teamsRuntime = chatRuntime(teamsChat, (account) => sessions.tenantLookup.tenantFor("teams_tenant", account));
-  const teamsInbound = createTeamsInbound({ client: teamsChat, app, dispatch: teamsRuntime.inbound.dispatch });
+  const teamsInbound = createTeamsInbound({
+    client: teamsChat,
+    app,
+    admin,
+    workspaceMembers: vouchedInternalEmails,
+    dispatch: teamsRuntime.inbound.dispatch,
+  });
   const discord = createDiscordIntegration({
     pg: pgArtifactMap.pool,
     lock: advisoryLock,

@@ -182,12 +182,6 @@ export const adminOperations = {
   }),
   security_flags: operation("Read security screening flags.", "GET", "/security/flags", { limit }),
   slack_installation: operation("Read Slack installation metadata (never tokens).", "GET", "/slack-installation"),
-  slack_start: operation("Start Slack setup or installation.", "POST", "/slack-installation/start", {
-    value: Type.Object(
-      { step: Type.Union([Type.Literal("setup"), Type.Literal("install")]) },
-      { additionalProperties: false },
-    ),
-  }),
   model_providers: operation("Read model-provider metadata.", "GET", "/model-providers"),
   custom_providers: operation("Read custom model-provider metadata.", "GET", "/custom-providers"),
   mcp_servers: operation("Read MCP-server metadata.", "GET", "/mcp-servers"),
@@ -208,8 +202,6 @@ export const adminOperations = {
   model_delete: operation("Remove a model definition.", "DELETE", "/model-registry/:id", {
     id: string,
   }),
-
-  slack_delete: operation("Remove Slack installation.", "DELETE", "/slack-installation"),
 
   model_provider_delete: operation("Remove a provider API key.", "DELETE", "/model-providers/:id", {
     id: string,
@@ -262,8 +254,6 @@ export const OWNER_ADMIN_ACTIONS: ReadonlySet<string> = new Set([
   "offboard_user",
   "reactivate_user",
   "slack_installation",
-  "slack_start",
-  "slack_delete",
   "model_providers",
   "model_provider_delete",
   "custom_providers",

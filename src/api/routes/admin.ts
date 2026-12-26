@@ -110,6 +110,10 @@ const CUSTOM_PROVIDERS =
 const IDENTITY_LINKS = {
   agent: { portalOnly: "identity links are portal-only — the agent cannot decide which sign-ins belong to one person" },
 };
+const CHAT_BINDING = {
+  owner: true,
+  agent: { portalOnly: "chat connections are portal-only — change the workspace connection in Settings" },
+};
 const MEMORY_REGISTRY_DELETE =
   "deleting a memory brain or binding never goes through the agent — an org admin deletes it through the admin API outside chat";
 
@@ -135,14 +139,14 @@ const routes: Route<ApiCtx>[] = [
       method: "POST",
       path: "/v1/admin/slack-installation/start",
       auth: "either",
-      admin: { owner: true },
+      admin: CHAT_BINDING,
       handle: startSlackInstallation,
     },
     {
       method: "POST",
       path: "/v1/admin/slack-installation/create",
       auth: "either",
-      admin: { owner: true },
+      admin: CHAT_BINDING,
       handle: createSlackInstallation,
     },
     {
@@ -175,8 +179,8 @@ const routes: Route<ApiCtx>[] = [
       handle: deleteDiscordTenant,
     },
     { method: "GET", path: "/v1/admin/teams", auth: "either", admin: { owner: true }, handle: getTeams },
-    { method: "PUT", path: "/v1/admin/teams", auth: "either", admin: { owner: true }, handle: putTeams },
-    { method: "DELETE", path: "/v1/admin/teams", auth: "either", admin: { owner: true }, handle: deleteTeams },
+    { method: "PUT", path: "/v1/admin/teams", auth: "either", admin: CHAT_BINDING, handle: putTeams },
+    { method: "DELETE", path: "/v1/admin/teams", auth: "either", admin: CHAT_BINDING, handle: deleteTeams },
     {
       method: "GET",
       path: "/v1/admin/teams/app-package",
@@ -188,14 +192,14 @@ const routes: Route<ApiCtx>[] = [
       method: "PUT",
       path: "/v1/admin/slack-installation",
       auth: "either",
-      admin: { owner: true },
+      admin: CHAT_BINDING,
       handle: putSlackInstallation,
     },
     {
       method: "DELETE",
       path: "/v1/admin/slack-installation",
       auth: "either",
-      admin: { owner: true },
+      admin: CHAT_BINDING,
       handle: deleteSlackInstallation,
     },
     {

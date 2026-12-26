@@ -49,12 +49,12 @@ test("files attached to a chat message reach the turn as staged attachments, and
       turn: async (request: TurnRequest) => (turns.push(request), { runId: "r1" }),
     } as unknown as App,
     surfaceCache: { readMessages: async () => [] },
-    isInternalEmail: async () => true,
+    memberCheck: async () => () => true,
     unansweredReply: async () => {},
     guestReply: async () => {},
     turns: { start: async (turn) => void turns.push(turn.body as TurnRequest) },
   });
-  const ada = { id: "5", email: "ada@example.com", name: "Ada Lovelace" };
+  const ada = { id: "5", member: true, email: "ada@example.com", name: "Ada Lovelace" };
   const event = (protocol?: 2) => ({
     ...(protocol ? { protocol } : {}),
     event_id: "ev-1",
