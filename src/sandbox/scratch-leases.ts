@@ -22,6 +22,7 @@ export function createScratchLeases(
 
   return {
     keyOf: (name: string) => keyByName.get(name),
+    enter,
     acquire: (key: string, open: Open) => queue(`scratch:${key}`, () => enter(key, open)),
     release(handle: SandboxHandle, opts: TeardownOptions | undefined, retire: Retire): Promise<void> {
       const key = keyByName.get(handle.id);

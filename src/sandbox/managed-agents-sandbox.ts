@@ -24,6 +24,7 @@ import {
 import { runAbortable } from "./exec-kill.ts";
 import { hasParentPathSegment, visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import { sandboxScopeName } from "./exec-sandbox-base.ts";
+import { createScratchLeases } from "./scratch-leases.ts";
 import {
   ManagedAgentsCommandLostError,
   ManagedAgentsSandboxGoneError,
@@ -134,8 +135,7 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
   const sessionByName = new Map<string, ManagedAgentsSession>();
   const pauseFailed = new Set<string>();
   const scopeByName = new Map<string, string>();
-  const scratchKeyByName = new Map<string, string>();
-  const activeScratch = new Map<string, number>();
+  const scratchLeases = createScratchLeases(provisionQueue, "managed-agents-sandbox: scratch kill");
 
   const reportError = (category: string, code: string, message: string, scopeLabel?: string): void => {
     opts.onError?.({ category, code, message, ...(scopeLabel ? { scopeLabel } : {}) });
@@ -298,21 +298,18 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
     });
   }
 
-  async function ensureScratch(key: string): Promise<{ name: string; coldStart: boolean }> {
+  function ensureScratch(key: string): Promise<{ name: string; coldStart: boolean }> {
     const name = sandboxScopeName(`${prefix}-scratch`, key);
-    return provisionQueue(`scratch:${key}`, async () => {
-      scratchKeyByName.set(name, key);
-      const active = activeScratch.get(name) ?? 0;
-      if (active === 0 && !sessionByName.has(name)) {
+    return scratchLeases.acquire(key, async (first) => {
+      if (first && !sessionByName.has(name)) {
         sessionByName.set(name, await client.create({ name, ...egressAllow }));
       }
-      activeScratch.set(name, active + 1);
-      return { name, coldStart: active === 0 };
+      return name;
     });
   }
 
   async function withSession<T>(name: string, action: (session: ManagedAgentsSession) => Promise<T>): Promise<T> {
-    const scratchKey = scratchKeyByName.get(name);
+    const scratchKey = scratchLeases.keyOf(name);
     if (scratchKey === undefined && !scopeByName.has(name)) throw new Error("sandbox handle has been released");
 
     const reviveScratch = async (): Promise<ManagedAgentsSession> => {
@@ -651,24 +648,12 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
     },
 
     async teardown(handle, tdOpts?: TeardownOptions): Promise<void> {
-      if (handle.scratch) {
-        const key = scratchKeyByName.get(handle.id);
-        return provisionQueue(key ? `scratch:${key}` : handle.id, async () => {
-          const remaining = (activeScratch.get(handle.id) ?? 1) - 1;
-          if (remaining > 0) {
-            activeScratch.set(handle.id, remaining);
-            return;
-          }
-          activeScratch.delete(handle.id);
+      if (handle.scratch)
+        return scratchLeases.release(handle, tdOpts, async (settle) => {
           const session = sessionByName.get(handle.id);
-          if (session) {
-            if (tdOpts?.destroy) await session.kill();
-            else await session.kill().catch(swallowAs("managed-agents-sandbox: scratch kill", undefined));
-          }
+          if (session) await settle(session.kill());
           sessionByName.delete(handle.id);
-          scratchKeyByName.delete(handle.id);
         });
-      }
       if (tdOpts?.destroy && !scopeByName.has(handle.id)) return;
       const scope = scopeByName.get(handle.id) ?? "default";
       return provisionQueue(scope, () => teardownScope(handle, scope, tdOpts));
