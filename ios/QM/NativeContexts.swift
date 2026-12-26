@@ -399,7 +399,7 @@ struct AmbientPolicyResponse: Decodable { let policy: AmbientPolicy }
 
 struct ChannelHeaderPin: Decodable {
   let configured: Bool?
-  var `default`: Bool?
+  let `default`: Bool?
 }
 
 @MainActor @Observable
@@ -512,10 +512,8 @@ final class ChannelPolicyModel {
     pinLoader.cancel()
     defer { updatingHeaderPin = false }
     do {
-      var updated: ChannelHeaderPin = try await client.fetch(
+      headerPin = try await client.fetch(
         "api/channel-header-pin", body: ["scopeId": scopeId, "on": state.body], method: "PUT")
-      updated.default = updated.default ?? headerPin?.default
-      headerPin = updated
     } catch { headerPinError = error.localizedDescription }
   }
 }

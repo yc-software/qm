@@ -1625,11 +1625,8 @@ async function putChannelHeaderPin(ctx: ApiCtx): Promise<void> {
     resource: "channel-header-pin",
     scopeLabel: target.scope,
   });
-  return sendJson(ctx.res, 200, {
-    scopeId: target.scope,
-    on: ctx.body.on ?? (await ctx.deps.config.getChannelHeaderPinDefaultDurable()),
-    configured: ctx.body.on,
-  });
+  const [on, def] = [ctx.body.on, await ctx.deps.config.getChannelHeaderPinDefaultDurable()];
+  return sendJson(ctx.res, 200, { scopeId: target.scope, on: on ?? def, configured: on, default: def });
 }
 
 async function getSoul(ctx: ApiCtx): Promise<void> {
