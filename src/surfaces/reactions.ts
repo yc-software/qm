@@ -140,7 +140,6 @@ export function extractReactions(reply: string): { text: string; reactions: Repl
   return { text, reactions: matches };
 }
 
-export function stripReactionDirectives(partial: string): string {
-  if (!partial) return partial ?? "";
-  return partial.replace(REACTION_DIRECTIVE, "").replace(TRAILING_OPEN_DIRECTIVE, "");
+export function stripReactionDirectives(text: string): string {
+  return extractReactions(text).text;
 }
