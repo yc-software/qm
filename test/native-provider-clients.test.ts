@@ -6,6 +6,8 @@ import { createE2bSandbox } from "../src/sandbox/e2b-sandbox.ts";
 import { createModalSandbox } from "../src/sandbox/modal-sandbox.ts";
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
+import { ConnectionConfig } from "e2b";
+import qmPackage from "../package.json" with { type: "json" };
 import {
   createSdkModalClient,
   ModalNameConflictError,
@@ -181,6 +183,7 @@ const fakeE2bSandbox = (sandboxId: string) => ({
 });
 mock.module("e2b", {
   namedExports: {
+    ConnectionConfig,
     SandboxError: FakeSandboxError,
     NotFoundError: FakeNotFoundError,
     SandboxNotFoundError: FakeSandboxNotFoundError,
@@ -388,10 +391,11 @@ test("Modal rejects invalid checkpoint retention", () => {
   }
 });
 
-test("E2B sends explicit pause lifecycle, reads state without connect, and surfaces failed pause", async () => {
+test("E2B tags its requests, sends explicit pause lifecycle, reads state without connect, and surfaces failed pause", async () => {
   e2bCalls.length = 0;
   const client = createSdkE2bClient({ apiKey: "test" });
   const session = await client.create({ metadata: { name: "test" }, autoPause: true });
+  assert.ok(new ConnectionConfig().headers?.["User-Agent"]?.split(" ").includes(`qm/${qmPackage.version}`));
   const createOpts = e2bCalls[0]![2] as { lifecycle: unknown; timeoutMs: number; network?: unknown };
   assert.deepEqual(createOpts.lifecycle, { onTimeout: "pause", autoResume: false });
   assert.equal(createOpts.timeoutMs, 3600_000 + E2B_EXEC_MARGIN_MS, "default TTL covers the longest command");
