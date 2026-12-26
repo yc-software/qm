@@ -364,7 +364,11 @@ test("a scheduled dream merges duplicates, repairs links, sees standing edits, a
   const dreamt = (await t.status()).job!;
   assert.equal(dreamt.lastDream?.outcome, "ok");
   assert.equal(dreamt.lastDream?.counts?.linksRepaired, 1);
-  for (const seen of ["Orientation is on Tuesday now", "always in the Pier room"])
+  for (const seen of [
+    "Orientation is on Tuesday now",
+    "always in the Pier room",
+    "  ```\\n  [[orientation-day]]\\n  ```",
+  ])
     assert.ok(t.prompts.at(-1)!.includes(seen), seen);
 
   t.later(25 * 60 * 60_000);

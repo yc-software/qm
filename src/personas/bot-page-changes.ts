@@ -109,8 +109,8 @@ export function notebookInput(
   edits: readonly StandingEdit[],
 ): string[] {
   return [
-    `Index:\n${untrustedText(indexOf(pages) || "(empty)")}`,
-    shown.length ? `Pages in full:\n${untrustedText(shown.map(pageInFull).join("\n\n"))}` : "",
+    `Index:\n${indexOf(pages) || "(empty)"}`,
+    shown.length ? `Pages in full:\n${shown.map(pageInFull).join("\n\n")}` : "",
     edits.length
       ? `Standing edits, oldest first:\n${untrustedText(edits.map((e) => `- [${dateStr(e.createdAt)}] ${e.text}`).join("\n"))}`
       : "",
