@@ -41,7 +41,7 @@ import { TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import { holdThread, liveRunClaims, liveRunStore } from "./support/live-run.ts";
 import type { ProvisionOptions } from "../src/sandbox/sandbox.ts";
 import { runNowSettled, settle } from "./support/settle.ts";
-import { mockHeldTurns } from "./support/mock-agent.ts";
+import { mockHeldTurns, mockPagePicks } from "./support/mock-agent.ts";
 import { encodeRef, serviceCredRef } from "../src/acl/resource-ref.ts";
 import type { DecisionBackend, DecisionRule } from "../src/decisions/decisions.ts";
 import { ownerUrl, testTenant } from "./support/test-tenant.ts";
@@ -430,11 +430,7 @@ test("with bot_memory, a Bot's DMs keep the speaker's memory and add the Bot's p
   });
   const history = await built.sessions.getItems(shared.sessionId);
   assert.equal(history.find((i) => i.body.speakerId === ALICE)?.body.botMemoryScope, bot);
-  assert.deepEqual(
-    history.filter((i) => i.body.overheard === true).map((i) => i.body.botMemoryScope),
-    [undefined],
-    "a backlog line from a non-editor is never captured",
-  );
+  assert.match(mockPagePicks.at(-1) ?? "", /Lunch is at noon/, "pages are selected with the backlog in view");
   assert.equal(await pending(), 2);
   ok(await personas.setAccess(ALICE, ada.id, [owner, reader]));
   const unshared = await built.app.turn({

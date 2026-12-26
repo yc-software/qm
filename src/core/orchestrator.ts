@@ -1522,17 +1522,19 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           : contextWindow.then((window) => recallFor(filterHistory(forModelContext(window.items))));
       const botExchange = personSpoke && !ambientTurn && !input.approval && !appEdit ? botPages : undefined;
       void earlyRecall?.catch(() => undefined);
-      const botRecall =
+      const startBotRecall = (history: Promise<Item[]>) =>
         botExchange && memoryPolicy.recall !== "off" && memberText
           ? botExchange.recall(
               botName,
-              contextWindow.then((window) =>
-                memoryRecallQuery(input.text, filterHistory(forModelContext(window.items))),
-              ),
-              contextWindow.then((window) => forModelContext(window.items)),
+              history.then((items) => memoryRecallQuery(input.text, filterHistory(items))),
+              history,
               AbortSignal.any([input.cancel, input.shutdown].filter((signal) => !!signal)),
             )
           : undefined;
+      // A turn importing an overheard backlog selects pages once the backlog is in its history, as notebook recall does.
+      let botRecall = importsOverheard
+        ? undefined
+        : startBotRecall(contextWindow.then((window) => forModelContext(window.items)));
 
       audit({
         action: "turn",
@@ -2350,6 +2352,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         }
 
         const rawEntries = (await turnWindow()).items;
+        if (importsOverheard) botRecall = startBotRecall(Promise.resolve(forModelContext(rawEntries)));
         const priorTurns = input.priorTurns;
         let visibleHistory = filterHistory(forModelContext(rawEntries));
         const { recalled, cards } = await (earlyRecall ?? recallFor(visibleHistory));
