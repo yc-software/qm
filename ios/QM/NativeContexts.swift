@@ -16,6 +16,9 @@ struct WorkspaceContext: Decodable, Identifiable, Hashable {
   var id: String { scopeId }
   private var scopeKind: ScopeKind? { ScopeKind(scopeId: scopeId) }
   var isPersonal: Bool { scopeKind == .personal }
+  var conversationCountLabel: String {
+    "\(sessionCount) \(sessionCount == 1 ? "conversation" : "conversations")"
+  }
   var icon: String {
     if isPersonal { return "person" }
     if scopeKind == .group { return "person.2" }
@@ -131,10 +134,7 @@ struct ContextsView: View {
                     .foregroundStyle(QMTheme.ink)
                   VStack(alignment: .leading, spacing: 6) {
                     Text(context.title).font(.headline)
-                    Text(
-                      "\(context.sessionCount) \(context.sessionCount == 1 ? "conversation" : "conversations")"
-                    ).font(.caption).foregroundStyle(
-                      .secondary)
+                    Text(context.conversationCountLabel).font(.caption).foregroundStyle(.secondary)
                   }
                   if context.isPrivate == true { Image(systemName: "lock").font(.caption) }
                 }.padding(.vertical, 8)
@@ -219,7 +219,7 @@ struct ContextDetailView: View {
       QMPageHeading(
         title: context.title,
         subtitle:
-          "\(context.sessionCount) \(context.sessionCount == 1 ? "conversation" : "conversations") · \(context.isPersonal ? "Your workspace" : "Shared workspace")"
+          "\(context.conversationCountLabel) · \(context.isPersonal ? "Your workspace" : "Shared workspace")"
       )
       resourceGrid
       if let error = model.error { Text(error).foregroundStyle(.red) }
@@ -231,7 +231,6 @@ struct ContextDetailView: View {
     .modifier(
       NativeCollectionRefresh(active: model.loading, label: "Refreshing context")
     )
-    .task { await model.load() }
     .task { await model.loadConversations(context.scopeId) }
     .task { await policy?.load() }
     .refreshable {
