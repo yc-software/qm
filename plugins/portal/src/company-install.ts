@@ -11,6 +11,7 @@ export interface CompanyInstallDeps {
   org: string;
   sessionMaxTtlS: number;
   companyTenant: CompanyTenantLookup | undefined;
+  trustedSubjectPrefix: string | undefined;
   sendHtml: (res: ServerResponse, status: number, html: string) => void;
   signInErrorHtml: (detail: string) => string;
   noCompanyHtml: (signedIn: boolean) => string;
@@ -27,6 +28,11 @@ export function createCompanyInstall(deps: CompanyInstallDeps) {
     return (COMPANY_TARGETS.has(url.pathname) && url.searchParams.get("company")) || undefined;
   }
 
+  function trustedSubject(session: SessionClaims | null): string | undefined {
+    if (!session || session.appOnly || !deps.trustedSubjectPrefix) return undefined;
+    return session.trustedSub?.startsWith(deps.trustedSubjectPrefix) ? session.trustedSub : undefined;
+  }
+
   async function companySession(
     res: ServerResponse,
     session: SessionClaims,
@@ -34,15 +40,17 @@ export function createCompanyInstall(deps: CompanyInstallDeps) {
   ): Promise<SessionClaims | undefined> {
     const company = requestedCompany(`${target.pathname}${target.search}`);
     if (company === undefined) return session;
-    let tenant: string | null = null;
+    const sub = trustedSubject(session);
     try {
-      if (deps.companyTenant) tenant = await deps.companyTenant(company, session.sub, null);
+      if (sub && deps.companyTenant) {
+        const tenant = await deps.companyTenant(company, sub, session.trustedEmail ?? null);
+        if (tenant) return { ...session, sub, t: tenant };
+      }
     } catch (e) {
       console.error(`[portal] company workspace lookup failed: ${errMessage(e, "unknown")}`);
       deps.sendHtml(res, 503, deps.signInErrorHtml("Sign-in is temporarily unavailable. Please try again."));
       return undefined;
     }
-    if (tenant) return tenant === session.t ? session : { ...session, t: tenant };
     if (!deps.companyTenant || target.searchParams.has(REFRESHED)) {
       deps.sendHtml(res, 403, deps.noCompanyHtml(true));
       return undefined;
@@ -72,5 +80,5 @@ export function createCompanyInstall(deps: CompanyInstallDeps) {
     return true;
   }
 
-  return { requestedCompany, companySession, download };
+  return { requestedCompany, trustedSubject, companySession, download };
 }

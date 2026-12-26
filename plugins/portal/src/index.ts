@@ -44,7 +44,7 @@ import { ADMIN_LOGIN_SCRIPT, ADMIN_LOGIN_SCRIPT_HASH, openAdminLogin } from "./a
 import { LRUCache } from "lru-cache";
 import { createCanonicalResolver, IdentityRejected } from "./canonical.ts";
 import { createSignedInNames } from "./signed-in-name.ts";
-import { createTrustedEntry, trustedEntryConfig, trustedPrincipal } from "./trusted-entry.ts";
+import { createTrustedEntry, trustedEntryConfig, trustedPrincipal, trustedPrincipalPrefix } from "./trusted-entry.ts";
 import { coreAppHostTenant, createAppHandoff } from "./app-handoff.ts";
 import {
   coreEmailTenants,
@@ -256,19 +256,18 @@ const companyTenant: CompanyTenantLookup | undefined = trustedOidc
         ...(email ? { email } : {}),
       })
   : undefined;
+const trustedSubjectPrefix = trustedOidc ? trustedPrincipalPrefix(trustedOidc.issuer) : undefined;
 const companyInstall = createCompanyInstall({
   publicUrl: PUBLIC_URL,
   origin: ORIGIN,
   org: ORG,
   sessionMaxTtlS: SESSION_MAX_TTL_S,
   companyTenant,
+  trustedSubjectPrefix,
   sendHtml: (res, status, html) => sendHtml(res, status, html),
   signInErrorHtml,
   noCompanyHtml,
 });
-const trustedSubjectPrefix = trustedOidc
-  ? `oidc:${createHash("sha256").update(trustedOidc.issuer).digest("hex")}:`
-  : undefined;
 const trustedSignInLabel = trustedOidc ? process.env.PORTAL_TRUSTED_OIDC_LABEL?.trim() || undefined : undefined;
 const trustedAssertions = Boolean(
   trustedOidc &&
@@ -291,7 +290,7 @@ const appHandoff = createAppHandoff({
   claim: (jti) => claimTrusted(`handoff:${jti}`, Date.now() + 120_000),
   session: (req) => currentSession(req),
   signOut: (res) => setSession(res, signedOutCookies(SECURE_COOKIES, COOKIE_DOMAIN, STALE_COOKIE_DOMAIN)),
-  signInApp: (res, who) => setAuthenticatedSession(res, who.sub, who.name, false, who.t, false),
+  signInApp: (res, who) => setAuthenticatedSession(res, who.sub, who.name, false, who.t, { domainWide: false }),
   page: (res, status, html) => sendHtml(res, status, html),
   errorHtml: (detail) => signInErrorHtml(detail),
 });
@@ -715,10 +714,10 @@ function isSourceSignedPassthrough(method: string, pathname: string): boolean {
 }
 
 function loginProviderCookie(sub: string): string[] {
-  if (!trustedOidc || !trustedSignInLabel) return [];
+  if (!trustedOidc || !trustedSignInLabel || !trustedSubjectPrefix) return [];
   const issuerHash = createHash("sha256").update(trustedOidc.issuer).digest("hex");
   return [
-    sub.startsWith(`oidc:${issuerHash}:`)
+    sub.startsWith(trustedSubjectPrefix)
       ? setCookie("portal_login_provider", issuerHash, {
           path: "/",
           maxAge: 365 * 24 * 60 * 60,
@@ -1543,8 +1542,8 @@ async function trustedLogin(
 ): Promise<void> {
   const pending = openTmp(readCookie(req.headers.cookie, "portal_oidc_tmp"), tmpKey, Date.now())?.returnTo;
   const returnTo = sanitizeReturnTo(url.searchParams.get("returnTo") ?? pending ?? null, PUBLIC_URL, APPS_DOMAIN);
-  const existing = currentSession(req);
-  const signedIn = existing && !existing.appOnly && existing.sub.startsWith(trustedSubjectPrefix!);
+  const signedIn =
+    companyInstall.trustedSubject(currentSession(req)) && companyInstall.requestedCompany(returnTo) === undefined;
   if (signedIn) {
     res.writeHead(302, { location: returnTo, "cache-control": "no-store" });
     return void res.end();
@@ -1602,7 +1601,7 @@ function setAuthenticatedSession(
   name = "",
   appOnly = false,
   tenant?: string,
-  domainWide = true,
+  { domainWide = true, trusted }: { domainWide?: boolean; trusted?: TrustedSignIn } = {},
 ): void {
   const now = Math.floor(Date.now() / 1000);
   const session: SessionClaims = {
@@ -1614,6 +1613,7 @@ function setAuthenticatedSession(
     exp: now + SESSION_TTL_S,
     ...(name ? { name } : {}),
     ...(appOnly ? { appOnly: true } : {}),
+    ...(trusted ? { trustedSub: trusted.sub, trustedEmail: trusted.email ?? undefined } : {}),
     ...(tenant ? { t: tenant } : {}),
   };
   setSession(res, [
@@ -1724,7 +1724,7 @@ async function finishTrustedSignIn(
   tenant?: string,
 ): Promise<void> {
   await signedInNames.record(who.sub, who.name, tenant);
-  setAuthenticatedSession(res, who.sub, who.name, false, tenant);
+  setAuthenticatedSession(res, who.sub, who.name, false, tenant, { trusted: who });
   const location = sanitizeReturnTo(returnTo, PUBLIC_URL, APPS_DOMAIN);
   if (who.freshAuth) setSession(res, [freshSignInCookie(location, who.sub, tenant)]);
   res.writeHead(302, { location, "cache-control": "no-store" });
