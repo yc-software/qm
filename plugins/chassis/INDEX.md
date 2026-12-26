@@ -126,7 +126,7 @@ Nothing runs from here on its own. Other code enters through these exports:
 | `plugins/chassis/src/uuid.ts`                 | `isUuid`.                                                                                                                                                                                             |
 | `plugins/chassis/src/voice-prompts.ts`        | `VOICE_PROMPTS` (every string the voice path sends to the model) and `spokenPrompt`.                                                                                                                  |
 | `plugins/chassis/src/websocket-relay.ts`      | `relayWebSocket`, `isWebSocketUpgrade`, `responseOnSocket`, `failUpgrade`.                                                                                                                            |
-| `plugins/chassis/src/wiki-link.ts`            | `wikiLinkExtension`: marked inline extension for `[[slug]]` and `[[slug                                                                                                                               | label]]`page links, shared by core page parsing and the web UI. Type`WikiLink`. |
+| `plugins/chassis/src/wiki-link.ts`            | `wikiLinkExtension`: marked inline extension for `[[slug]]` page links, optionally labelled after a pipe, shared by core page parsing and the web UI. Type `WikiLink`.                                |
 
 ## Tests
 
