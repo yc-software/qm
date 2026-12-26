@@ -767,7 +767,7 @@ function setAppBackgroundInert(inert: boolean): void {
   if (appState.currentView === "apps" && appState.mainEl) roots.add(appState.mainEl);
   roots.forEach((root) =>
     root
-      .querySelectorAll<HTMLElement>(".list-page-head, .list-search, .list-rows, .app-detail, .app-toast")
+      .querySelectorAll<HTMLElement>(".list-page-head, .list-search, .list-rows, .app-detail, .action-toast")
       .forEach((element) => {
         element.inert = inert;
       }),
@@ -891,7 +891,7 @@ async function restoreApp(d: AppView): Promise<void> {
 
 function undoToast(toast: { app: AppView; text: string; undo?: boolean }): TemplateResult {
   const archived = toast.undo && appArchiveUndoAvailable(toast.app);
-  return html`<div class="app-toast" role="status">
+  return html`<div class="action-toast" role="status">
     <span>${toast.text}</span
     >${archived ? html`<button type="button" ?disabled=${appSaving} @click=${() => void restoreApp(toast.app)}>Undo</button>` : nothing}<button
       class="icon-btn"

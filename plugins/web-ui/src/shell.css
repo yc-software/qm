@@ -6032,11 +6032,6 @@ a.connector-widget:focus-visible {
   font-size: 12px;
   font-weight: 600;
 }
-.app-row {
-  position: relative;
-  align-items: center;
-  gap: 12px;
-}
 .file-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
@@ -6068,10 +6063,6 @@ a.file-card:hover {
   width: min(960px, 100%);
   margin: 14px auto;
   text-align: center;
-}
-.app-row-actions {
-  display: inline-flex;
-  gap: 3px;
 }
 .app-detail {
   width: min(540px, calc(100vw - 32px));
@@ -6777,6 +6768,7 @@ a.file-card:hover {
   opacity: 0.72;
 }
 .app-row {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
@@ -7130,7 +7122,6 @@ a.file-card:hover {
   font-size: var(--font-13-5);
   line-height: 1.5;
 }
-.app-toast,
 .action-toast {
   position: fixed;
   right: 20px;
@@ -7147,12 +7138,10 @@ a.file-card:hover {
   color: var(--background);
   font-size: var(--font-13);
 }
-.app-toast > span,
 .action-toast > span {
   min-width: 0;
   flex: 1;
 }
-.app-toast > button:not(.icon-btn),
 .action-toast > button:not(.icon-btn) {
   border: 0;
   background: transparent;
@@ -7161,7 +7150,6 @@ a.file-card:hover {
   font-weight: 700;
   cursor: pointer;
 }
-.app-toast .icon-btn,
 .action-toast .icon-btn {
   color: inherit;
 }
@@ -7545,6 +7533,9 @@ h3.ambient-field-label {
   color: var(--foreground);
   font: inherit;
   font-size: var(--font-12-5);
+  min-width: 0;
+  flex: 1;
+  padding: 7px 9px;
 }
 .ambient-bot-id {
   color: var(--muted-foreground);
@@ -7554,11 +7545,6 @@ h3.ambient-field-label {
   display: flex;
   gap: 8px;
   align-items: center;
-}
-.ambient-bot-add input {
-  min-width: 0;
-  flex: 1;
-  padding: 7px 9px;
 }
 .ambient-policy .empty.compact {
   margin: 0;
@@ -10417,7 +10403,6 @@ h3.ambient-field-label {
     margin: 0;
     padding: 18px 10px calc(10px + env(safe-area-inset-bottom));
     border-radius: 20px 20px 0 0;
-    border-bottom: 0;
     transform: none !important;
     border: 1px solid var(--border);
     border-bottom: 0;
@@ -10462,9 +10447,6 @@ h3.ambient-field-label {
     letter-spacing: 0.04em;
     color: var(--muted-foreground);
   }
-}
-
-@media (max-width: 860px) {
   :where(html:not(.desktop-embed)) .custom-chat-shell.empty-chat {
     grid-template-rows: minmax(0, 1fr) auto;
   }
@@ -10483,9 +10465,6 @@ h3.ambient-field-label {
   :where(html:not(.desktop-embed)) .user-pill {
     min-height: 44px;
   }
-}
-
-@media (max-width: 860px) {
   :where(html:not(.desktop-embed)) .file-chip {
     min-height: 44px;
     font-size: 15px;
@@ -10494,18 +10473,12 @@ h3.ambient-field-label {
     min-width: 44px;
     min-height: 44px;
   }
-}
-
-@media (max-width: 860px) {
   :where(html:not(.desktop-embed)) .field-select > select,
   :where(html:not(.desktop-embed)) .field-select.compact > select {
     min-height: 42px;
     font-size: 15px;
     border-radius: 10px;
   }
-}
-
-@media (max-width: 860px) {
   :where(html:not(.desktop-embed)) .chip-x {
     width: 32px;
     height: 32px;
@@ -10525,8 +10498,6 @@ h3.ambient-field-label {
     height: 34px;
     border-radius: 8px;
   }
-}
-@media (max-width: 860px) {
   :where(html:not(.desktop-embed)) .slash-option {
     min-height: 44px;
     font-size: 15px;
@@ -10542,26 +10513,6 @@ h3.ambient-field-label {
     -webkit-user-select: none;
     user-select: none;
   }
-}
-
-@media (max-width: 860px) and (max-height: 520px) {
-  :where(html:not(.desktop-embed)) .sidebar {
-    overflow-y: auto;
-    -webkit-overflow-scrolling: touch;
-  }
-  :where(html:not(.desktop-embed)) .sidebar > .brand,
-  :where(html:not(.desktop-embed)) .sidebar > #sidebar-top,
-  :where(html:not(.desktop-embed)) .sidebar > #sidebar-footer {
-    flex: none;
-  }
-  :where(html:not(.desktop-embed)) .sidebar .list {
-    flex: none;
-    min-height: 120px;
-    overflow: visible;
-  }
-}
-
-@media (max-width: 860px) {
   :where(html:not(.desktop-embed)) .pane .session-topbar {
     margin: calc(-50px - var(--surface-safe-top)) calc(-1 * max(14px, env(safe-area-inset-right))) 12px
       calc(-1 * max(14px, env(safe-area-inset-left)));
@@ -10569,7 +10520,9 @@ h3.ambient-field-label {
   }
 
   :where(html:not(.desktop-embed)) .pane > .context-back:first-child,
-  :where(html:not(.desktop-embed)) .pane > :first-child > .context-back:first-child {
+  :where(html:not(.desktop-embed)) .pane > :first-child > .context-back:first-child,
+  :where(html:not(.desktop-embed)) .resource-pane > :first-child > .context-back:first-child,
+  :where(html:not(.desktop-embed)) .pane .context-detail > .context-back:first-child {
     margin-left: 48px;
     margin-top: -44px;
   }
@@ -10588,16 +10541,9 @@ h3.ambient-field-label {
     min-height: 40px;
     padding: 0 8px;
   }
-}
-
-@media (max-width: 860px) {
   :where(html:not(.desktop-embed)) .resource-pane {
     padding: calc(50px + var(--surface-safe-top)) max(14px, env(safe-area-inset-right))
       calc(32px + env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
-  }
-  :where(html:not(.desktop-embed)) .resource-pane > :first-child > .context-back:first-child {
-    margin-left: 48px;
-    margin-top: -44px;
   }
   :where(html:not(.desktop-embed)) .resource-pane button.btn,
   :where(html:not(.desktop-embed)) .resource-pane a.btn,
@@ -10614,10 +10560,20 @@ h3.ambient-field-label {
   }
 }
 
-@media (max-width: 860px) {
-  :where(html:not(.desktop-embed)) .pane .context-detail > .context-back:first-child {
-    margin-left: 48px;
-    margin-top: -44px;
+@media (max-width: 860px) and (max-height: 520px) {
+  :where(html:not(.desktop-embed)) .sidebar {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  :where(html:not(.desktop-embed)) .sidebar > .brand,
+  :where(html:not(.desktop-embed)) .sidebar > #sidebar-top,
+  :where(html:not(.desktop-embed)) .sidebar > #sidebar-footer {
+    flex: none;
+  }
+  :where(html:not(.desktop-embed)) .sidebar .list {
+    flex: none;
+    min-height: 120px;
+    overflow: visible;
   }
 }
 
@@ -13086,6 +13042,8 @@ button:disabled .qm-switch {
   background: none;
   color: var(--muted-foreground);
   font: inherit;
+  font-size: 0.93em;
+  margin: -4px -6px 0 auto;
   cursor: pointer;
 }
 .ac-dismiss:hover:not(:disabled) {
@@ -13125,10 +13083,6 @@ button:disabled .qm-switch {
   margin: 6px 0 0;
   padding: 0;
   list-style: none;
-}
-.ac-dismiss {
-  margin: -4px -6px 0 auto;
-  font-size: 0.93em;
 }
 .ac-item {
   display: grid;
