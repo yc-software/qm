@@ -704,35 +704,24 @@ final class NativeVoiceModel: NSObject {
       bridge.observe(run: runID)
     }
     guard followed.insert(runID).inserted else { return }
-    var latest: Run?
-    do {
-      try await client.stream(runID.apiComponent) { event in
-        guard current == revision else { throw CancellationError() }
-        guard let run = event.run else { return }
-        latest = run
-        transcript.appendActivity(run.activity ?? [], runID: runID)
-      }
-    } catch {
-      Log.background.failure("Following voice hand-off events", error)
-    }
     var failures = 0
-    while current == revision && !Task.isCancelled && failures < 3
-      && latest.map({ $0.result == nil && $0.status != "done" && $0.status != "failed" }) ?? true
-    {
-      do {
-        if latest != nil || failures > 0 { try await Task.sleep(for: .seconds(1 + failures * 2)) }
-        let run: Run = try await client.fetch("api/runs/\(runID.apiComponent)")
-        latest = run
-        failures = 0
-        transcript.appendActivity(run.activity ?? [], runID: runID)
-      } catch {
-        Log.background.failure("Fetching voice hand-off result", error)
-        failures += 1
-      }
+    let finished = await client.follow(runID.apiComponent) { event in
+      guard current == revision else { throw CancellationError() }
+      guard let run = event.run else { return }
+      failures = 0
+      transcript.appendActivity(run.activity ?? [], runID: runID)
+    } retry: { failure, streaming in
+      guard current == revision, !Task.isCancelled else { return false }
+      Log.background.failure("Following a voice hand-off", failure)
+      if streaming { return true }
+      failures += 1
+      guard failures < 3 else { return false }
+      try? await Task.sleep(for: .seconds(1 + failures * 2))
+      return true
     }
     guard current == revision, !Task.isCancelled else { return }
-    transcript.finishRun(runID, worked: latest?.workDuration)
-    if let run = latest, run.result != nil || run.status == "done" || run.status == "failed" {
+    transcript.finishRun(runID, worked: finished?.workDuration)
+    if let run = finished {
       report(
         run: runID, delegation: nil, status: run.result?.status ?? "failed",
         reply: run.result?.reply, reason: run.result?.reason)
