@@ -25,8 +25,18 @@ type BrokerChatDeps = {
   sessions: Pick<SessionStore, "get" | "getByThread">;
 };
 
+export async function watchChatRun(deps: BrokerChatDeps, live: Run, replyId: string) {
+  if (live.id === replyId) return brokerChatRun(deps, live, replyId);
+  if (live.request.conversation.threadRef !== live.sessionId) return;
+  return delegationReply(deps, live, replyId);
+}
+
 export async function delegatedChatRun(deps: BrokerChatDeps, live: Run, replyId?: string) {
   if (!isSubagentThreadRef(live.sessionId)) return;
+  return delegationReply(deps, live, replyId);
+}
+
+async function delegationReply(deps: BrokerChatDeps, live: Run, replyId?: string) {
   if (live.request.approval) return null;
   const delegation = await delegatedAuthorization(live.request, deps);
   if (delegation && !delegation.readOnly && !delegation.chatReplyRunId && !replyId) return null;
@@ -36,7 +46,10 @@ export async function delegatedChatRun(deps: BrokerChatDeps, live: Run, replyId?
     (replyId !== undefined && delegation.chatReplyRunId !== replyId)
   )
     return;
-  return originalChatReply(deps.runs, live, delegation.chatReplyRunId);
+  const child = isSubagentThreadRef(live.sessionId);
+  if (!child && !delegation.fromChild) return;
+  const original = await originalChatReply(deps.runs, live, delegation.chatReplyRunId);
+  if (child || original?.sessionId === live.sessionId) return original;
 }
 
 export async function brokerChatRun(deps: BrokerChatDeps, live: Run, replyId: string) {

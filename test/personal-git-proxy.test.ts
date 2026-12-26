@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { installPrincipalLinks } from "../src/directory/person.ts";
 import { chatBefore } from "../src/auto-pilot/merge-chat.ts";
+import { brokerChatRun } from "../src/auto-pilot/broker-chat-run.ts";
 import { PARENT_INTERRUPT, USER_STOP } from "../src/sessions/session-syscalls.ts";
 import assert from "node:assert/strict";
 import { Readable, PassThrough } from "node:stream";
@@ -13,7 +14,9 @@ import { buildApp, signedConfig } from "./support/orchestrator-app.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import { testCore } from "./support/build-app.ts";
-import { testPgPool } from "./support/test-database.ts";
+import { testMap, testPgPool } from "./support/test-database.ts";
+import { deliverSubagentMail } from "../src/sessions/subagent-mail.ts";
+import { createSessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
 import { createMergeQuestionStore, mergeClaimKey } from "../src/auto-pilot/merge-questions.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { credentialHandle } from "../src/credentials/keychain.ts";
@@ -475,12 +478,6 @@ test("a live personal PR creation arms one bounded watch only for the author's r
     { sessionId: session.id, turnId: run.id },
     Array.from({ length: 101 }, () => ({ kind: "UserMessage" as const, hidden: true, text: "Tool receipt", body: {} })),
   );
-  const before = calls;
-  steer = true;
-  answer = "submit";
-  await send({ number: 46 });
-  assert.equal(calls, before + 1);
-  assert.equal((await jobs()).length, 4);
   answer = "disconnect";
   assert.equal(await send({ number: 48 }), true);
   assert.ok(client.signal.aborted);
@@ -490,10 +487,32 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   assert.equal((await jobs()).length, 4);
   client = new AbortController();
   assert.equal(await send({ number: 49 }), true);
-  await built.signals.send(run.id, { kind: "abort", reason: USER_STOP });
+  await built.runs.complete(run.id, live.leaseToken, { status: "ok", reply: "Waiting" });
+  await built.runs.complete(opened.run.id, worker.leaseToken, { status: "silent" });
+  await built.sessions.setSpawnMeta(child.id, { ...run.request, surface: "web" });
+  const next = await built.runs.enqueue({ sessionId: childRef, request: opened.run.request });
+  const lease = (await built.runs.claimById(next.run.id, "worker", 60000))!.leaseToken!;
+  await built.runs.complete(next.run.id, lease, { status: "ok", reply: "Pushed" });
+  const mailbox = createSessionMailbox(testMap<SessionMessage>());
+  await deliverSubagentMail({ ...built, mailbox, maxAttempts: 3 }, (await built.runs.get(next.run.id))!);
+  const runId = (await built.runs.getByDedupKey(`subagent-return:${next.run.id}`))!.id;
+  const wake = (await built.runs.claimById(runId, "parent", 60000))!;
+  const resumed = { runId, runLeaseToken: wake.leaseToken };
+  assert.equal(await brokerChatRun(built, wake, run.id), undefined);
   answer = "submit";
-  assert.equal(await send({ number: 50 }), undefined);
-  assert.equal((await jobs()).length, 4);
+  assert.equal(await send({ number: 50 }, { ...resumed, chatReplyRunId: opened.run.id }), true);
+  const id = await send({ number: 50 }, resumed);
+  assert.equal((await jobs()).find((job) => job.id === id)?.watchSubmitSha, sha);
+  const before = calls;
+  steer = true;
+  await send({ number: 46 }, resumed);
+  assert.equal(calls, before + 1);
+  assert.equal((await jobs()).length, 5);
+  await built.signals.send(run.id, { kind: "abort", reason: USER_STOP });
+  assert.equal(await send({ number: 51 }, resumed), undefined);
+  await built.sessions.setParentSession(child.id, null);
+  assert.equal(await send({ number: 52 }, resumed), true);
+  assert.equal((await jobs()).length, 5);
 });
 
 test("a submission claim checks the transcript, queue, lease and question in the same statement", async () => {
