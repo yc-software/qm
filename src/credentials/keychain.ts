@@ -502,7 +502,7 @@ function keychainFilePath(path: string): string {
   }
 }
 
-function keychainService(service: string): string {
+export function keychainService(service: string): string {
   return service.trim().toLowerCase();
 }
 

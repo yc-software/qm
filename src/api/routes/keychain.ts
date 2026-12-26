@@ -1,6 +1,7 @@
 import {
   connectorHandle,
   credentialHandle,
+  isBackendCredential,
   KeychainError,
   mayListUnshared,
   turnScopeGrants,
@@ -28,6 +29,7 @@ import {
 } from "./shared.ts";
 import { swallowAs } from "../../util/errors.ts";
 import { cronIdOf } from "../../sessions/session-store.ts";
+import { isModelKeyService } from "../../model/user-model-credential-store.ts";
 import { decisionRecipient } from "../../triggers/keychain-ask.ts";
 import { connectorHostLabel } from "../../connectors/oauth.ts";
 import type { DirectoryMember } from "../../directory/directory-store.ts";
@@ -110,7 +112,6 @@ const saveCredential = keychainRoute(async (ctx, kc, { actorId, scopeId, botActo
     target?: unknown;
     host?: unknown;
     accountLabel?: unknown;
-    origin?: unknown;
     expiresAt?: unknown;
   };
   const expiresAt = normalizeInboundExpiresAt(b.expiresAt);
@@ -152,7 +153,7 @@ const saveCredential = keychainRoute(async (ctx, kc, { actorId, scopeId, botActo
     ) {
       return sendJson(res, 400, { error: "bad_request", message: "each field needs string envKey and value" });
     }
-    fields = b.fields as CredentialFieldInput[];
+    fields = (b.fields as CredentialFieldInput[]).map((f) => ({ ...f, envKey: f.envKey.trim() }));
   }
   if (typeof b.service !== "string" || (typeof b.secret !== "string" && !files?.length && !fields?.length)) {
     return sendJson(res, 400, {
@@ -166,13 +167,19 @@ const saveCredential = keychainRoute(async (ctx, kc, { actorId, scopeId, botActo
     ...(typeof b.secret === "string" ? { secret: b.secret } : {}),
     ...(cleanFiles?.length ? { files: cleanFiles } : {}),
     ...(fields?.length ? { fields } : {}),
-    ...(typeof b.envKey === "string" ? { envKey: b.envKey } : {}),
+    ...(typeof b.envKey === "string" ? { envKey: b.envKey.trim() } : {}),
     ...(typeof b.target === "string" ? { target: b.target } : {}),
     ...(typeof b.host === "string" ? { host: b.host } : {}),
     ...(typeof b.accountLabel === "string" ? { accountLabel: b.accountLabel } : {}),
-    origin: typeof b.origin === "string" ? b.origin : `agent-session:${scopeId}`,
+    origin: `agent-session:${scopeId}`,
     ...(expiresAt.value !== undefined ? { expiresAt: expiresAt.value } : {}),
   };
+  if (isBackendCredential(input) || isModelKeyService(input.service))
+    return sendJson(res, 403, {
+      error: "forbidden",
+      message:
+        "Composio and personal model keys are entered by their owner through a secret-drop link or Settings, never saved by an agent",
+    });
   let meta = await kc.create(input);
   if (!meta) {
     if (botActor === true)

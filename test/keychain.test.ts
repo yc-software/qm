@@ -45,6 +45,7 @@ import { materializeGrant } from "./support/materialize-grant.ts";
 import { testAdvisoryLock, testMap, testDatabaseUrl } from "./support/test-database.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
+import { createUserModelCredentialStore } from "../src/model/user-model-credential-store.ts";
 
 const KEY = deriveConnectorKey("keychain-test-key");
 
@@ -1131,6 +1132,22 @@ describe("/v1/keychain routes (capability-authed)", () => {
     assert.ok(!JSON.stringify(mine).includes("ghp_u1"));
     const other = (await (await get("/v1/keychain/credentials", await capFor("U2"))).json()) as any;
     assert.deepEqual(other.credentials, []);
+  });
+
+  it("an agent can't save a Composio or personal model key, or choose a save's origin", async () => {
+    const cap = await capFor("U_RESERVED");
+    const models = createUserModelCredentialStore({ keychain: built.keychain! });
+    await models.setApiKey("U_RESERVED", "anthropic", "sk-person");
+    for (const body of [
+      { service: "composio", envKey: " COMPOSIO_API_KEY", secret: "agent-chosen-project" },
+      { service: "composio", fields: [{ envKey: "COMPOSIO_API_KEY ", value: "agent-chosen-project" }] },
+      { service: " Model-Anthropic", secret: "sk-agent", origin: "individual-model-auth" },
+    ])
+      assert.equal((await post("/v1/keychain/credentials", body, cap)).status, 403);
+    const npm = { service: "npm", secret: "npm_agent", origin: "individual-model-auth" };
+    const saved = (await (await post("/v1/keychain/credentials", npm, cap)).json()) as any;
+    assert.ok(saved.credential.origin.startsWith("agent-session:"));
+    assert.equal((await models.get("U_RESERVED", "anthropic"))?.apiKey, "sk-person");
   });
 
   it("env grants expose the credential's execution handle; committing a once grant consumes it", async () => {
