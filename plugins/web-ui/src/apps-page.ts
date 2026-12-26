@@ -700,14 +700,8 @@ async function commitEditApp(d: AppView): Promise<void> {
   appSaving = true;
   drawAppDetail(d);
   try {
-    const { endpoint } = APP_EDIT_FIELDS[field];
-    const payloads: Record<AppEditField, object> = {
-      displayName: { displayName: value },
-      name: { name: value },
-      embedAncestors: { embedAncestors },
-    };
-    const payload = payloads[field];
-    await saveAppSetting(d.id, endpoint, payload);
+    const payload = field === "embedAncestors" ? { embedAncestors } : { [field]: value };
+    await saveAppSetting(d.id, APP_EDIT_FIELDS[field].endpoint, payload);
     editingApp = null;
     appDraft = "";
     embedDraft = [];
