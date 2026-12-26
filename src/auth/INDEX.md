@@ -58,17 +58,17 @@ Primitives that prove who is calling core. Nothing here decides which route acce
 
 ## Files
 
-| File                             | What it is                                                                                                                                                |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/auth/aws-role-broker.ts`    | `createAwsRoleBroker`: STS AssumeRole per user with a session policy and an in-memory cache. Exports `brokerSessionName`.                                 |
-| `src/auth/broker-sessions.ts`    | `createPostgresBrokerSessions`: `create`, `use`, `revoke` on `auth_broker_sessions`.                                                                      |
-| `src/auth/capability-token.ts`   | `CapabilityClaims`, `mintCapabilityToken`, `verifyCapabilityToken`, the blob transfer check, audience and TTL constants, bot and admin authority helpers. |
-| `src/auth/portal-identity.ts`    | `PortalIdentity` claims, `mintPortalIdentity`, `verifyPortalIdentity`, `PORTAL_IDENTITY_HEADER`.                                                          |
-| `src/auth/possession-proof.ts`   | `verifyPossessionProof`: one-time EdDSA proof bound to a method and URL.                                                                                  |
-| `src/auth/replay-dedupe.ts`      | `ReplayDedupe` interface and `createPostgresReplayDedupe` on `source_auth_replay`.                                                                        |
-| `src/auth/self-read-audience.ts` | `selfReadAudience`: own-private versus room classification from a capability; `canManageWatchers` built on it.                                            |
-| `src/auth/signed-token.ts`       | HS256 JWS mint and verify, verification of the two-part HMAC formats, key ids, `verificationKeys`, embedded-key `verifyKeyHolderPayload`.                 |
-| `src/auth/source-auth.ts`        | Request signature verification, the replay window, `createSourceAuth`, secret strength predicates.                                                        |
+| File                             | What it is                                                                                                                                                                                                           |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/auth/aws-role-broker.ts`    | `createAwsRoleBroker`: STS AssumeRole per user with a session policy and an in-memory cache. Exports `brokerSessionName`.                                                                                            |
+| `src/auth/broker-sessions.ts`    | `createPostgresBrokerSessions`: `create`, `use`, `revoke` on `auth_broker_sessions`.                                                                                                                                 |
+| `src/auth/capability-token.ts`   | `CapabilityClaims`, `mintCapabilityToken`, `verifyCapabilityToken`, the blob transfer check, audience and TTL constants (including `HARNESS_BRIDGE_AUD` for harness bridge tokens), bot and admin authority helpers. |
+| `src/auth/portal-identity.ts`    | `PortalIdentity` claims, `mintPortalIdentity`, `verifyPortalIdentity`, `PORTAL_IDENTITY_HEADER`.                                                                                                                     |
+| `src/auth/possession-proof.ts`   | `verifyPossessionProof`: one-time EdDSA proof bound to a method and URL.                                                                                                                                             |
+| `src/auth/replay-dedupe.ts`      | `ReplayDedupe` interface and `createPostgresReplayDedupe` on `source_auth_replay`.                                                                                                                                   |
+| `src/auth/self-read-audience.ts` | `selfReadAudience`: own-private versus room classification from a capability; `canManageWatchers` built on it.                                                                                                       |
+| `src/auth/signed-token.ts`       | HS256 JWS mint and verify, verification of the two-part HMAC formats, key ids, `verificationKeys`, embedded-key `verifyKeyHolderPayload`.                                                                            |
+| `src/auth/source-auth.ts`        | Request signature verification, the replay window, `createSourceAuth`, secret strength predicates.                                                                                                                   |
 
 ## Tests
 
