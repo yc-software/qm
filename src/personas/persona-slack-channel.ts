@@ -7,6 +7,7 @@ import {
   type SlackWebClientFactory,
   type WorkspaceSlackDeps,
 } from "../slack/web-client.ts";
+import { slackRetryAfterMs } from "../slack/payloads.ts";
 import type { TeamStore } from "../teams/teams.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { parseScopeId, scopeId, type ScopeId } from "../types.ts";
@@ -214,8 +215,7 @@ export async function provisionPersonaSlackChannel(
     );
   } catch (error) {
     reportFailure(`persona create: slack conversations.create (#${channelName})`, error);
-    const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined;
-    const rateLimited = code === "slack_webapi_rate_limited_error";
+    const rateLimited = slackRetryAfterMs(error) !== undefined;
     return {
       ok: false,
       status: rateLimited ? 429 : 502,

@@ -1,17 +1,10 @@
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { KeychainApprovalView } from "../credentials/keychain-approval.ts";
 import type { Directory } from "./directory.ts";
-import { parseBlockAction, parseInteractionBody } from "./payloads.ts";
+import { parseBlockAction, parseInteractionBody, slackRetryAfterMs } from "./payloads.ts";
 import { updateSlackMessage } from "./messaging.ts";
 import { escapeSlackText } from "./mrkdwn.ts";
-import {
-  findPostedByKey,
-  openConversationFor,
-  postWithVerify,
-  slackReplyArgs,
-  slackRetryAfterMs,
-  slackUserIdFor,
-} from "./delivery.ts";
+import { findPostedByKey, openConversationFor, postWithVerify, slackReplyArgs, slackUserIdFor } from "./delivery.ts";
 import type { Destination } from "../types.ts";
 import { attestableAudience, samePerson } from "../directory/person.ts";
 import { errMessage, swallow, swallowAs } from "../util/errors.ts";
