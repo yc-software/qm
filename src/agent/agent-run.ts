@@ -1204,14 +1204,13 @@ export function createAgent(opts?: AgentOptions): Agent {
 
     async structured(systemPrompt, prompt, schema, purpose, signal) {
       const route = await utilityRoute();
-      const request = { system: systemPrompt, prompt, schema, reasoning: "medium" as const };
-      return route && completeStructured(route, request, purpose, signal);
+      return route && completeStructured(route, { system: systemPrompt, prompt, schema }, purpose, signal);
     },
 
     async pickPages(systemPrompt, prompt, schema, signal) {
       const route = await pageSelectorRoute(routes, currentModelRequestContext().personalKeys);
       if (!route) return undefined;
-      const request = { system: systemPrompt, prompt, schema, reasoning: "low" as const };
+      const request = { system: systemPrompt, prompt, schema };
       return { modelId: route.modelId, reply: await completeStructured(route, request, "memory_recall", signal) };
     },
 

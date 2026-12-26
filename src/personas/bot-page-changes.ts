@@ -256,7 +256,7 @@ export async function askModel(
   if (reply === undefined) throw new Error("bot memory: no model is configured");
   if (!isObj(reply) || !Array.isArray(reply.changes))
     throw new Error(
-      `expected {"changes": [...]} from the model, got ${JSON.stringify(reply).length} characters without it`,
+      `expected {"changes": [...]} from the model, got ${isObj(reply) ? `an object with keys ${JSON.stringify(Object.keys(reply))}` : typeof reply}`,
     );
   return reply;
 }

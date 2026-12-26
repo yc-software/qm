@@ -103,7 +103,7 @@ function gatewayAgent(url: string, target: string) {
 
 test("page selection uses the newest available stable Sonnet or the gateway utility model", async (t) => {
   const picked = sseBody(toolUseEvents("pick", "structured_result", { selected_memories: ["orientation"] }));
-  const asked: Array<{ tool_choice: { type: string }; thinking?: unknown }> = [];
+  const asked: Array<{ tool_choice: { type: string }; thinking?: { type: string } }> = [];
   let requests = 0;
   const url = await fakeAnthropic(t, (body, _request, response) => {
     if (++requests === 2) {
@@ -123,12 +123,12 @@ test("page selection uses the newest available stable Sonnet or the gateway util
   assert.deepEqual(captured, { selected_memories: ["orientation"] }, "capture retries an overloaded provider");
   assert.equal(asked.length, requests - 1);
   assert.deepEqual(
-    asked.map((body) => [body.tool_choice.type, !!body.thinking]),
+    asked.map((body) => [body.tool_choice.type, body.thinking?.type]),
     [
-      ["auto", true],
-      ["auto", true],
+      ["tool", "disabled"],
+      ["tool", "disabled"],
     ],
-    "the model may think before it answers",
+    "structured calls force the result tool, which the API forbids with thinking",
   );
   models["claude-sonnet-5"] = "sonnet";
   assert.equal((await pick())?.modelId, "claude-sonnet-5");
