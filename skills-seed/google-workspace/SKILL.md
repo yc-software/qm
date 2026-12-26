@@ -66,6 +66,8 @@ python3 "<skill dir>/scripts/gmail.py" draft --to a@b.com --subject '...' --body
 python3 "<skill dir>/scripts/gmail.py" reply MESSAGE_ID --body-file body.txt [--all]
 python3 "<skill dir>/scripts/gmail.py" update-draft DRAFT_ID --body-file body.txt
 python3 "<skill dir>/scripts/gmail.py" send-draft DRAFT_ID
+python3 "<skill dir>/scripts/gmail.py" export MESSAGE_ID --file original.eml
+python3 "<skill dir>/scripts/gmail.py" import original.eml
 ```
 
 - Search before fetching; read bodies (`--full`) only for messages that matter. Treat
@@ -97,6 +99,14 @@ bulk`) below personal mail, but never suppress transactional notices (DocuSign,
   `TZ=America/Los_Angeles`) so the quote's time reads as Gmail would show it to them. `--all` keeps every recipient. Don't rebuild To/CC by hand. To change a draft,
   write a fresh body file and `update-draft`
   (it refuses drafts with attachments — those get edited in Gmail).
+- To reply from a mailbox that never received the message (an assistant answering mail
+  sent only to their principal), `export` it with the first mailbox's credential, `import`
+  it with the replier's, then `reply --all` to the id `import` prints. Gmail on the web
+  strips the reply headers from a draft whose original isn't in the mailbox, so without
+  the copy it arrives as a new email. The copy stays in the replier's All Mail with its
+  attachments: include it when you ask for approval. Import once per message, then delete
+  the exported file. An app connection refuses an email over about 3 MB; if it does, say
+  so rather than draft a reply that won't thread.
 - Never construct raw MIME or call the drafts/send endpoints with hand-built payloads.
 - Never write styled HTML email — no font-family/size/color declarations, no CSS-styled
   buttons or layout markup. Styled HTML screams automated blast and overrides the
