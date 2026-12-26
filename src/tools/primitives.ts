@@ -12,7 +12,7 @@ import {
 } from "../credentials/execute-files.ts";
 import { disclosedMemory } from "../memory/disclosure.ts";
 import { lookupText } from "../memory/mcp-memory-provider.ts";
-import { MaskedExecutionError, executionSecretEnv, createExactSecretValueMasker } from "../security/secret-masking.ts";
+import { MaskedExecutionError, createSecretValueMasker } from "../security/secret-masking.ts";
 import { withAbort, withTimeout } from "../util/async.ts";
 import type { RuntimeRequest, RuntimeResult } from "../agent/runtime-types.ts";
 import { readContextFile, type SharedFileErrorCode } from "../resolution/context-files.ts";
@@ -1017,8 +1017,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
           const commandHandle = Object.keys(commandEnv).length
             ? { ...handle, env: { ...handle.env, ...commandEnv } }
             : handle;
-          const secretEnv = executionSecretEnv(commandHandle.env, secretValues);
-          const mask = createExactSecretValueMasker(Object.values(secretEnv));
+          const mask = createSecretValueMasker(commandHandle.env, secretValues, "credential");
           try {
             const result = await tracePhase("exec.run", () => deps.sandbox.run(commandHandle, script, opts), {
               attributes: (ran) => ({
@@ -1477,7 +1476,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       try {
         credentials = staged && {
           env: staged.commandEnv,
-          secrets: Object.values(executionSecretEnv(staged.commandEnv, staged.secretValues)),
+          mask: createSecretValueMasker(staged.commandEnv, staged.secretValues, "credential"),
           ...(staged.fileExecution
             ? { files: processCredentialFiles(staged.fileExecution.plan, staged.fileCredentials) }
             : {}),

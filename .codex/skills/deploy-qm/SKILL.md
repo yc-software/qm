@@ -5,7 +5,9 @@ description: Deploy the QM package from an organization-owned repository into Fl
 
 # Deploy QM
 
-Read [`../../../deployment.md`](../../../deployment.md) completely and follow it
+Read
+[`../../../cli/templates/deployment/deployment.md`](../../../cli/templates/deployment/deployment.md)
+completely and follow it
 as the authoritative workflow. Read only the selected provider reference. Read
 `references/email.md` before collecting email secrets. Administrators can defer
 email setup and use `qm admin-login`; ordinary email sign-in needs a transport. Read
