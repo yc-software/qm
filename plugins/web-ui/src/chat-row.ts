@@ -63,11 +63,16 @@ export function plainText(text: string): string {
   return flatten(lexer(text), "\n");
 }
 
+const splitsPair = (text: string, at: number): boolean =>
+  !text.slice(at - 1, at).isWellFormed() && text.slice(at - 1, at + 1).isWellFormed();
+
 export function markedNear(text: string, query: string, lead: number, chars = text.length): TemplateResult {
   const terms = searchTerms(query);
   const first = termRanges(text, terms)[0]?.[0] ?? 0;
-  const from = first > lead * 2 ? first - lead : 0;
-  return markTerms(`${from ? "…" : ""}${text.slice(from, from + chars)}`, terms);
+  const near = first > lead * 2 ? first - lead : 0;
+  const from = splitsPair(text, near) ? near - 1 : near;
+  const to = splitsPair(text, from + chars) ? from + chars - 1 : from + chars;
+  return markTerms(`${from ? "…" : ""}${text.slice(from, to)}`, terms);
 }
 
 const reducedMotion = (): boolean => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
