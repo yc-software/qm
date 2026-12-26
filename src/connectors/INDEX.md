@@ -140,4 +140,4 @@ Background jobs (`src/connectors/background-exec-broker.ts#createBackgroundBroke
 - `runEmojiUpload` treats Slack's `error_name_taken` as success (`src/connectors/emoji-upload-service.ts#error_name_taken`).
 - `saveSlackSession` stores only the Slack cookies from what it is given, and only after they yield a session token from the workspace page (`src/connectors/emoji-upload-service.ts#mintApiToken`).
 - The connection wake is fire-and-forget: it returns nothing and reports failures instead of throwing (`src/connectors/connection-wake.ts#reportFailureAs`).
-- `start` masks the exact credential values in the output it returns; `poll`, and a `start` that reattached, return the sandbox's output as read (`src/connectors/background-exec-broker.ts#createExactSecretValueMasker`).
+- `start` passes the output it returns through the caller's mask, and returns it as read when the caller gave no credentials (`src/connectors/background-exec-broker.ts#credentials?.mask`); `poll`, and a `start` that reattached, return the sandbox's output as read.
