@@ -270,12 +270,24 @@ export function createGitFetcher(opts: GitFetcherOptions = {}): SkillPackFetcher
     }
   }
 
+  async function checkoutTarget(repoDir: string, ref: string): Promise<string> {
+    if (!ref) return "HEAD";
+    if (SHA_RE.test(ref)) return ref;
+    const remote = `refs/remotes/origin/${ref}`;
+    try {
+      await git(["rev-parse", "--verify", "--quiet", `${remote}^{commit}`], repoDir, undefined);
+      return remote;
+    } catch {
+      return ref;
+    }
+  }
+
   return {
     fetch: (pack) =>
       inTempDir(pack, "qm-skill-src-", async ({ ref, repo, auth, work }) => {
         const repoDir = join(work, "repo");
         await git(["clone", "--no-checkout", "--quiet", repo.url, "repo"], work, auth, repo.gitConfig);
-        await git(["checkout", "--detach", "--quiet", ref || "HEAD"], repoDir, undefined);
+        await git(["checkout", "--detach", "--quiet", await checkoutTarget(repoDir, ref)], repoDir, undefined);
         const commit = (await git(["rev-parse", "HEAD"], repoDir, undefined)).trim();
         return { commit, files: await readTree(repoDir) };
       }),
