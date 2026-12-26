@@ -1235,6 +1235,23 @@ test("a second ambient wake while the first worker is LIVE steers into it instea
   );
 });
 
+test("two wakes judged at once in one channel start one worker; the later one steers into it", async () => {
+  const agent = createMockAgent();
+  const judge = agent.judge!.bind(agent);
+  agent.judge = async (...args) => (await new Promise((r) => setTimeout(r, 300)), judge(...args));
+  const built = freshApp({}, { agent });
+  await built.app.setChannelPolicy("C-race", "!engage !post tag the team", "U-admin");
+  const post = (ts: string) => ({ container: "C-race", ts, authorId: "U1", text: "events site is down", createdAt: 1 });
+  await Promise.all([built.app.ingestSurfaceEvents([post("110.1")]), built.app.ingestSurfaceEvents([post("110.2")])]);
+  const runs = async () => (await built.runs.list()).filter((r) => r.sessionId.startsWith("slack:C-race:"));
+  const signals = [];
+  await settle(async () => {
+    for (const run of await runs()) signals.push(...(await takeSignals(built.signals, run.id)));
+    return signals.length > 0;
+  });
+  assert.equal((await runs()).length, 1);
+});
+
 async function ambientRun(
   built: ReturnType<typeof freshApp>,
   threadRef: string,
