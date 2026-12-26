@@ -129,11 +129,13 @@ function syncCronUrl(cronId: string | null, push = false): void {
   else history.replaceState(null, "", next);
 }
 
+function findCron(id: string | null): CronView | undefined {
+  return id ? (cronList.find((c) => c.id === id) ?? visibleCronList.find((c) => c.id === id)) : undefined;
+}
+
 export function routeCronsHistory(cronId: string | null): void {
   if (appState.currentView !== "crons") return;
-  const cron = cronId
-    ? (cronList.find((c) => c.id === cronId) ?? visibleCronList.find((c) => c.id === cronId))
-    : undefined;
+  const cron = findCron(cronId);
   if (cron) openCron(cron);
   else drawCronsPage();
 }
@@ -219,9 +221,7 @@ export async function renderCronsPage(): Promise<void> {
   pendingCronId = null;
   if (appState.currentView !== "crons") return;
   if (!loaded) return drawCronsPage();
-  const cron = wanted
-    ? (cronList.find((c) => c.id === wanted) ?? visibleCronList.find((c) => c.id === wanted))
-    : undefined;
+  const cron = findCron(wanted);
   if (wanted && !cron) {
     cronActionNotice = { cronId: null, text: "That cron wasn't found, or you don't have access to it." };
   }
@@ -552,8 +552,7 @@ function openCron(c: CronView, opts: { push?: boolean; refreshRuns?: boolean } =
   if (refs.length) {
     void loadScopeLabels(refs).then((loaded) => {
       if (!loaded || activeCronId !== c.id || appState.currentView !== "crons") return;
-      const current = cronList.find((x) => x.id === c.id) ?? visibleCronList.find((x) => x.id === c.id) ?? c;
-      openCron(current);
+      openCron(findCron(c.id) ?? c);
     });
   }
 }
@@ -797,7 +796,7 @@ async function loadCronShares(id: string, refresh = false): Promise<void> {
     cronShares.set(id, []);
   }
   if (activeCronId !== id || appState.currentView !== "crons") return;
-  const current = cronList.find((x) => x.id === id);
+  const current = findCron(id);
   if (current) openCron(current);
 }
 
@@ -857,8 +856,7 @@ async function loadCronRuns(id: string): Promise<void> {
     cronRunsLoading.delete(id);
   }
   if (activeCronId !== id || appState.currentView !== "crons") return;
-  const current =
-    cronList.find((candidate) => candidate.id === id) ?? visibleCronList.find((candidate) => candidate.id === id);
+  const current = findCron(id);
   if (current) openCron(current);
 }
 
@@ -876,7 +874,7 @@ async function reopenCron(id: string, opts: { refresh?: boolean } = {}): Promise
     return;
   }
   if (activeCronId !== id) return;
-  const c = cronList.find((x) => x.id === id) ?? visibleCronList.find((x) => x.id === id);
+  const c = findCron(id);
   if (c) openCron(c, { refreshRuns: true });
   else drawCronsPage();
 }
