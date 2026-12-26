@@ -1784,6 +1784,8 @@ export function renderAskNotice(
   );
 }
 
+export type GitAccess = "broker" | "unavailable";
+
 export interface KeychainManifestInput {
   members: Array<{ id: string; displayName?: string }>;
   entriesByOwner: Map<string, KeychainCredentialMeta[]>;
@@ -1795,6 +1797,7 @@ export interface KeychainManifestInput {
     ownerId: string;
     credentialId?: string;
     description: string;
+    gitAccess?: GitAccess;
   }>;
   detectedByOwner?: Map<string, string[]>;
 }
@@ -1837,14 +1840,17 @@ export function visibleCredentialLabel(c: KeychainCredentialMeta): string | unde
   return account ? `${service} (${account})` : service;
 }
 
-function credentialLine(c: KeychainCredentialMeta, now: number): CredentialLine {
+function credentialLine(c: KeychainCredentialMeta, now: number, access?: GitAccess): CredentialLine {
   if (c.managed === "connector") {
     const meta = connectorMeta(c, now);
     return connectorLine(meta.host, meta.accountType, meta.needsReconnect, meta.refreshError);
   }
   if (isBackendCredential(c))
     return { label: "Composio backend access", use: "use the composio skill", expired: false };
-  const use =
+  const label = visibleCredentialLabel(c) ?? c.service;
+  const expired = c.kind !== "file" && typeof c.expiresAt === "number" && c.expiresAt < now;
+  if (access === "unavailable") return { label, expired, use: "GitHub credential broker unavailable" };
+  const local =
     c.kind === "env"
       ? `env ${(c.fields?.map((f) => f.envKey) ?? [c.envKey])
           .filter(Boolean)
@@ -1853,10 +1859,11 @@ function credentialLine(c: KeychainCredentialMeta, now: number): CredentialLine 
           .join(" + ")}`
       : "files in $HOME";
   const git = personalGitRemote(c);
+  const use = access === "broker" ? "broker-only" : local;
   return {
-    label: visibleCredentialLabel(c) ?? c.service,
+    label,
+    expired,
     use: git ? `${use}; git proxy ${git.host} (github-gitlab skill), never a token in a remote URL` : use,
-    expired: c.kind !== "file" && typeof c.expiresAt === "number" && c.expiresAt < now,
   };
 }
 
@@ -1998,6 +2005,7 @@ export function renderKeychainManifest(
   };
   const execution = input.execution ?? [];
   const handleNames = new Set(execution.map((entry) => entry.handle));
+  const gitAccess = new Map(execution.map((entry) => [entry.credentialId, entry.gitAccess]));
   const handles = (credentialId: string): string =>
     execution
       .filter((entry) => entry.credentialId === credentialId)
@@ -2020,7 +2028,7 @@ export function renderKeychainManifest(
     const label = visibleCredentialLabel(credential);
     rows.set(credential.id, {
       ownerId: credential.ownerId,
-      line: credentialLine(credential, now),
+      line: credentialLine(credential, now, gitAccess.get(credential.id)),
       ...(label ? { screened: { id: credential.id, ownerId: credential.ownerId, label } } : {}),
     });
   }
@@ -2056,6 +2064,10 @@ export function renderKeychainManifest(
     "## Credentials",
     "Select handles in execute.credentials. Send tokens yourself (connectors as `Authorization: Bearer`); proxy handles via the use-shared-credential skill.",
   ];
+  if (execution.some((entry) => entry.gitAccess === "broker"))
+    lines.push(
+      "Broker-only GitHub: no local gh login or raw token; use AGENT_CREDENTIAL_TOKEN with /v1/credentials/broker (auto-pilot skill).",
+    );
   const manifestEntries: KeychainManifestEntry[] = [];
   const owners = [...groups.keys()].sort(
     (a, b) => Number(b === ORGANIZATION_OWNER_KEY) - Number(a === ORGANIZATION_OWNER_KEY) || a.localeCompare(b),

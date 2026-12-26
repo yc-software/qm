@@ -11,6 +11,7 @@ import {
   liveConnector,
   isBackendCredential,
   type KeychainManifestInput,
+  type GitAccess,
   type CredentialFile,
   type Keychain,
   type MaterializedCred,
@@ -167,6 +168,7 @@ export async function createCredentialCatalog(turn: CredentialCatalogTurn) {
     identity = credential.handle,
     ownerId = actor.id,
     credentialId?: string,
+    gitAccess?: GitAccess,
   ): void => {
     const existing = credentialIdentities.get(credential.handle);
     if (existing !== undefined) {
@@ -175,7 +177,7 @@ export async function createCredentialCatalog(turn: CredentialCatalogTurn) {
     }
     credentialIdentities.set(credential.handle, identity);
     commandCredentials.push(placeCredential(credential));
-    credentialDescriptions.push({ handle: credential.handle, ownerId, description, credentialId });
+    credentialDescriptions.push({ handle: credential.handle, ownerId, description, credentialId, gitAccess });
   };
   const authorizeServiceCredential = async (slug: string): Promise<void> => {
     if (!serviceAllowed(slug)) throw new Error("Service is not approved for external Slack.");
@@ -251,7 +253,9 @@ export async function registerKeychainCredentials(
   }
   for (const credential of own) {
     if (!grantable(credential)) continue;
-    const gitBroker = personalGitRemote(credential) ? brokerToken : undefined;
+    const git = personalGitRemote(credential);
+    const gitBroker = git ? brokerToken : undefined;
+    const gitAccess = deps.serviceCreds ? "broker" : "unavailable";
     addCredential(
       {
         handle: credentialHandle(credential),
@@ -272,6 +276,7 @@ export async function registerKeychainCredentials(
       credential.id,
       credential.ownerId,
       credential.id,
+      git && catalog.reviewGate ? gitAccess : undefined,
     );
   }
 }
