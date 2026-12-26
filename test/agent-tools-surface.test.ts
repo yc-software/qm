@@ -267,7 +267,7 @@ test("the post delivery ack is never screened — a classifier false positive ca
   const screened: string[] = [];
   const tc = {
     ...fakeToolContext(),
-    post: () => Promise.resolve({ ok: true, deliveryId: "d1" }),
+    post: () => Promise.resolve({ ok: true, deliveryId: "d1", ts: "1700000000.000100" }),
   } as unknown as ToolContext;
   const ref: ToolContextRef = {
     current: tc,
@@ -280,7 +280,7 @@ test("the post delivery ack is never screened — a classifier false positive ca
   };
   const slack = surfaceTool(ref);
   const result = (await call(slack, { action: "post", text: "hello" })) as { content: Array<{ text?: string }> };
-  assert.equal(result.content[0]?.text, "[sent]");
+  assert.equal(result.content[0]?.text, "[sent ts=1700000000.000100]");
   assert.equal(screened.length, 0, "the constant ack carries no external content to screen");
   const persisted = emitted.find((entry) => entry.kind === "ToolResult")!;
   assert.equal(persisted.body.quarantined, undefined);
