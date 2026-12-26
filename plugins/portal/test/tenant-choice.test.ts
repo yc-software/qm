@@ -296,7 +296,7 @@ test("only a sign-in the identity provider just performed opens the app without 
   };
   assert.match(
     await follow(await callback(desktop, 0)),
-    /href="qm-desktop:\/\/auth\/callback\?code=[^"]+&amp;state=s{43}"/,
+    /href="qm-desktop:\/\/auth\/callback\?code=[^"]+&amp;state=s{43}&amp;iss=http%3A%2F%2Fportal\.test"/,
   );
   for (const reused of [await callback(desktop, 60), await callback(desktop)])
     assert.match(await follow(reused), /<form method="post"/);

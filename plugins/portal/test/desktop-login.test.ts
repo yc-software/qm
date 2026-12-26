@@ -108,6 +108,7 @@ async function issue(sessionCookie = cookie) {
   assert.ok(match);
   const callback = new URL(match[1]!.replaceAll("&amp;", "&"));
   assert.equal(callback.searchParams.get("state"), state);
+  assert.deepEqual(callback.searchParams.getAll("iss"), [origin]);
   return callback.searchParams.get("code")!;
 }
 function redeem(code: string, proof = verifier, requestOrigin = origin) {
