@@ -75,6 +75,33 @@ test("write-only update: omitting the secret keeps the stored one", async () => 
   assert.equal(pub.hasSecret, true);
 });
 
+test("stored secrets stay bound to their delivery settings across both update paths", async () => {
+  const cfg = store();
+  const broker = { slug: "k", name: "K", host: "h.example" };
+  const env = { ...broker, delivery: "env" as const, envKey: "FIRST_KEY", host: "" };
+  await cfg.setServiceCredential(ORG, { ...broker, secret: "old" });
+  await cfg.setServiceCredential(ORG, { ...broker, injection: { header: "authorization", scheme: "Bearer" } });
+  assert.equal((await cfg.getServiceCredentialSecret(ORG, "k"))?.secret, "old");
+  const version = (await cfg.listServiceCredentials(ORG))[0]!.updatedAt;
+  for (const change of [
+    { host: "new.example" },
+    { injection: { header: "X-Key" } },
+    { injection: { scheme: "" } },
+    env,
+  ]) {
+    const edit = { ...broker, ...change, secret: "  " };
+    await assert.rejects(cfg.setServiceCredential(ORG, edit), /secret/);
+    await assert.rejects(cfg.setServiceCredentialIfCurrent(ORG, edit, version), /secret/);
+  }
+  assert.ok(await cfg.setServiceCredentialIfCurrent(ORG, { ...env, secret: "new" }, version));
+  await assert.rejects(cfg.setServiceCredential(ORG, { ...env, envKey: "SECOND_KEY" }), /secret/);
+  await cfg.setServiceCredential(ORG, { ...env, host: "ignored.example", injection: { header: "X-Key" } });
+  const saved = await cfg.getServiceCredentialSecret(ORG, "k");
+  assert.equal(saved?.host, "");
+  assert.equal(saved?.injection, undefined);
+  assert.equal(saved?.secret, "new");
+});
+
 test("an explicit new secret REPLACES the stored one", async () => {
   const cfg = store();
   await cfg.setServiceCredential(ORG, { slug: "k", name: "K", secret: "old", host: "h.example" });
@@ -107,13 +134,13 @@ test("conditional compensation never overwrites newer update, create, or delete 
   const original = (await cfg.listServiceCredentials(ORG)).find((credential) => credential.slug === "updated")!;
   const forwardVersion = await cfg.setServiceCredentialIfCurrent(
     ORG,
-    { slug: "updated", name: "Forward", host: "forward.example" },
+    { slug: "updated", name: "Forward", host: "forward.example", secret: "forward" },
     original.updatedAt,
   );
   assert.notEqual(forwardVersion, null);
   const concurrentVersion = await cfg.setServiceCredentialIfCurrent(
     ORG,
-    { slug: "updated", name: "Concurrent", host: "concurrent.example" },
+    { slug: "updated", name: "Concurrent", host: "concurrent.example", secret: "concurrent" },
     forwardVersion!,
   );
   assert.notEqual(concurrentVersion, null);
@@ -140,7 +167,7 @@ test("conditional compensation never overwrites newer update, create, or delete 
   assert.notEqual(
     await cfg.setServiceCredentialIfCurrent(
       ORG,
-      { slug: "created", name: "Concurrent", host: "two.example" },
+      { slug: "created", name: "Concurrent", host: "two.example", secret: "two" },
       createdVersion!,
     ),
     null,

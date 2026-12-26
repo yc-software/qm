@@ -22,7 +22,7 @@ import { shq } from "../util/shell.ts";
 import { homeRelativePath } from "./paths.ts";
 import { connectorEnvKey } from "./connector-token.ts";
 import { connectorHostLabel } from "../connectors/oauth.ts";
-import { credentialInjectionError, type CredentialInjection } from "./credential-injection.ts";
+import { credentialAuthFields, credentialInjectionError, type CredentialInjection } from "./credential-injection.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { personalGitRemote } from "./personal-git.ts";
 import { currentTenant } from "../tenants/context.ts";
@@ -178,6 +178,32 @@ export interface ServiceCredentialInput {
   deployments?: boolean;
   enabled?: boolean;
   updatedBy?: string;
+}
+
+export function serviceCredentialSecretError(
+  prior: PublicServiceCredential,
+  next: ServiceCredentialInput,
+  replacing: boolean,
+): string | undefined {
+  if (prior.hasSecret && !replacing && !sameServiceCredentialDestination(prior, next)) {
+    return "Enter the secret again to change the host, delivery mode, environment variable, authentication header or scheme.";
+  }
+  return undefined;
+}
+
+export function sameServiceCredentialDestination(
+  prior: PublicServiceCredential,
+  next: ServiceCredentialInput,
+): boolean {
+  if (prior.delivery !== (next.delivery ?? "broker")) return false;
+  if (prior.delivery === "env") return prior.envKey === next.envKey;
+  const before = credentialAuthFields(prior.injection);
+  const after = credentialAuthFields(next.injection);
+  return (
+    prior.host === next.host &&
+    before.header.toLowerCase() === after.header.toLowerCase() &&
+    before.scheme === after.scheme
+  );
 }
 
 export interface PublicServiceCredential {
@@ -784,6 +810,11 @@ export function createKeychain(deps: {
   ): KeychainCredential {
     checkServiceCredentialInput(input);
     const trimmedSecret = input.secret?.trim();
+    const replacement = trimmedSecret && sealedSecret;
+    if (prior) {
+      const error = serviceCredentialSecretError(brokerToPublic(prior), input, !!replacement);
+      if (error) throw new Error(error);
+    }
     const t = Math.max(now(), (prior?.updatedAt ?? 0) + 1);
     const delivery = input.delivery ?? "broker";
     return {
@@ -792,18 +823,18 @@ export function createKeychain(deps: {
       orgId: orgIdOf(orgScopeId),
       service: input.slug,
       kind: "broker",
-      host: input.host,
+      host: delivery === "broker" ? input.host : "",
       broker: {
         name: input.name,
         ...(delivery === "env" ? { delivery, envKey: input.envKey! } : {}),
-        ...(input.injection ? { injection: input.injection } : {}),
+        ...(delivery === "broker" && input.injection ? { injection: input.injection } : {}),
         ...(input.allowedMethods ? { allowedMethods: input.allowedMethods.map((m) => m.toUpperCase()) } : {}),
         ...(input.allowedPathPrefixes ? { allowedPathPrefixes: input.allowedPathPrefixes } : {}),
         ...(input.deployments === false ? { deployments: false } : {}),
         enabled: input.enabled !== false,
         ...(input.updatedBy ? { updatedBy: input.updatedBy } : {}),
       },
-      secretEnc: trimmedSecret && sealedSecret ? sealedSecret : (prior?.secretEnc ?? ""),
+      secretEnc: replacement || prior?.secretEnc || "",
       fingerprint: trimmedSecret ? fingerprintOf(trimmedSecret) : (prior?.fingerprint ?? ""),
       createdAt: prior?.createdAt ?? t,
       updatedAt: t,
