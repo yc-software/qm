@@ -98,7 +98,8 @@ function wakeTail(events: HarnessEvent[]): HarnessEvent[] {
 function brief(e: HarnessEvent): HarnessEvent {
   if (e.kind !== "progress" || e.input === undefined) return e;
   const input = JSON.stringify(e.input);
-  return { ...e, input: input.length > PROGRESS_INPUT_CHARS ? `${input.slice(0, PROGRESS_INPUT_CHARS)}…` : input };
+  if (input.length <= PROGRESS_INPUT_CHARS) return e;
+  return { ...e, input: `${input.slice(0, PROGRESS_INPUT_CHARS)}… (whole in bridge.mjs log)` };
 }
 
 function contiguous(events: HarnessEvent[], ackedSeq: number): HarnessEvent[] {
@@ -353,12 +354,12 @@ export function createHarnessSessions(deps: {
           return { ...current, wakes, ...(warm ? { warmedAt: at } : {}) };
         });
         if (!claimed) continue;
+        for (const wake of due)
+          await fire(claimed, wake).catch(reportFailureAs("harness: wake redrive", undefined, `harness=${id}`));
         if (warm && claimed.sandboxId)
           await keepWarm(claimed.ownerScopeId, claimed.sandboxId).catch(
             reportFailureAs("harness: keep computer warm", undefined, `harness=${id}`),
           );
-        for (const wake of due)
-          await fire(claimed, wake).catch(reportFailureAs("harness: wake redrive", undefined, `harness=${id}`));
       }
     },
   };
