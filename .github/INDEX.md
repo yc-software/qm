@@ -23,7 +23,7 @@ Example of the reuse path: a pull request passes `cicd.yml`, and its `certify` j
   - `certify`: pull requests only; prints the tested-tree receipt.
   - `notify-deployments`: non-`full` pushes to `main` only; POSTs a signed `main_green` JSON body to a webhook (`.github/workflows/cicd.yml#main_green`).
 - `.github/workflows/full-suite.yml` (`Full suite`): push to `main` or manual; calls `cicd.yml` with `full: true`, so `reuse` is skipped and every suite runs.
-- `.github/workflows/wall-of-shame.yml` (`Wall of shame review`): pull request `opened`, `edited`, `synchronize`, `reopened`; pipes `git diff --numstat` of the merge commit, with the PR body and head SHA, into `scripts/wall-of-shame-check.ts#wallOfShameProblems`.
+- `.github/workflows/wall-of-shame.yml` (`Wall of shame review`): pull request `opened`, `edited`, `synchronize`, `reopened`; pipes `git diff --numstat` of the merge commit, with the PR body and head SHA, into `scripts/wall-of-shame-check.ts#wallOfShameProblems`. A second step, which runs even when the first fails, runs the code index check against the base (`.github/workflows/wall-of-shame.yml#scripts/index-check.ts HEAD^1`).
 - `.github/workflows/pgbouncer.yml` (`PgBouncer compatibility`): every pull request and push to `main`; `bash scripts/test-pgbouncer.sh`, which starts Postgres and PgBouncer in Docker.
 - `.github/workflows/desk-native.yml` (`Desktop native checks`): pull requests that touch `desktop/desk/**`, `desktop/installer/**` or the workflow, and manual runs; on `macos-15`.
 - `.github/workflows/ios-native.yml` (`iOS native checks`): pull requests that touch `ios/**`, `desktop/assets/becalmed-off-halfway-rock.webp` or the workflow, and manual runs; on `macos-26`.
@@ -82,7 +82,7 @@ Example of the reuse path: a pull request passes `cicd.yml`, and its `certify` j
 | `.github/workflows/publish-cli.yml`     | Tests the packed CLI, pins image digests into `cli/manifest.json`, publishes `@yc-software/qm` to npm. Output: `manifest`.                                 |
 | `.github/workflows/release-package.yml` | Builds, pushes and cosign-signs the `core`, `egress-proxy` and `sandbox-base` images.                                                                      |
 | `.github/workflows/release.yml`         | Release pipeline.                                                                                                                                          |
-| `.github/workflows/wall-of-shame.yml`   | Wall of shame report check.                                                                                                                                |
+| `.github/workflows/wall-of-shame.yml`   | Wall of shame report check and the code index check.                                                                                                       |
 
 ## Tests
 
