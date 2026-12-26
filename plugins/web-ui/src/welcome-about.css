@@ -650,13 +650,6 @@
 .welcome-about[data-focus="web"] .dwin.slack {
   opacity: 0.55;
 }
-.welcome-about .dwin .wb-head {
-  gap: 8px;
-}
-.welcome-about .dwin .wb-head > b {
-  font-weight: 400;
-  color: var(--muted-foreground);
-}
 .welcome-about .dwin .wb-app {
   --open-width: 210px;
 }
@@ -1032,8 +1025,8 @@
   animation: about-bug 1ms calc(var(--mark) * var(--about-speed)) both;
 }
 .welcome-about .qdraft {
-  margin-top: 8px;
-  padding: 4px 12px 10px;
+  margin-top: 6px;
+  padding: 2px 11px 8px;
   border: 1px solid var(--border);
   border-radius: 10px;
 }
@@ -1048,14 +1041,6 @@
 .welcome-about .qdraft-b {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-size: var(--font-12-5);
-  line-height: 1.45;
-}
-.welcome-about .qdraft {
-  margin-top: 6px;
-  padding: 2px 11px 8px;
-}
-.welcome-about .qdraft-b {
   font-size: 12px;
   line-height: 1.4;
 }

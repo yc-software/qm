@@ -454,14 +454,12 @@ dialog.media-viewer[open] {
   }
   .media-viewer.fading .mv-frame {
     animation: mv-fade-out 0.2s ease-in forwards;
+    transform: scale(0.97);
+    transition: transform 0.2s ease-in;
   }
   .media-viewer.closing > :not(.mv-stage),
   .media-viewer.closing .mv-nav {
     animation: mv-fade-out 0.08s linear forwards;
-  }
-  .media-viewer.fading .mv-frame {
-    transform: scale(0.97);
-    transition: transform 0.2s ease-in;
   }
 }
 @keyframes mv-fade {

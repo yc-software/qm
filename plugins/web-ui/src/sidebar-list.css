@@ -1,6 +1,14 @@
+.bot-details,
+.bot-rail {
+  --list-bg: var(--background);
+}
 .sidebar .list {
   padding-right: 4px;
   --list-heading: color-mix(in srgb, var(--foreground) 50%, var(--muted-foreground));
+}
+.sidebar .list,
+.bot-details,
+.bot-rail {
   --row-hover: color-mix(in srgb, var(--foreground) 5.5%, var(--list-bg));
   --row-active: color-mix(in srgb, var(--foreground) 10%, var(--list-bg));
   --row-quiet: color-mix(in srgb, var(--foreground) 84%, var(--muted-foreground));
@@ -304,7 +312,10 @@ a.chat-row-open {
   transition: background-color 0.14s ease;
 }
 .recent-project-head:hover,
-.recent-project-head:has(:focus-visible) {
+.recent-project-head:has(:focus-visible),
+.bot-contact-head:hover,
+.bot-contact-head:has(:focus-visible),
+.bot-contact-head.menu-open {
   --row-solid: var(--row-hover);
   background: var(--row-hover);
 }
@@ -676,13 +687,6 @@ a.chat-row-open {
   }
 }
 
-.bot-details,
-.bot-rail {
-  --list-bg: var(--background);
-  --row-hover: color-mix(in srgb, var(--foreground) 5.5%, var(--list-bg));
-  --row-active: color-mix(in srgb, var(--foreground) 9%, var(--list-bg));
-  --row-quiet: color-mix(in srgb, var(--foreground) 84%, var(--muted-foreground));
-}
 .bot-rail {
   display: none;
   flex: none;
@@ -789,12 +793,6 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
   min-width: 0;
   border-radius: 8px;
   transition: background-color 0.14s ease;
-}
-.bot-contact-head:hover,
-.bot-contact-head:has(:focus-visible),
-.bot-contact-head.menu-open {
-  --row-solid: var(--row-hover);
-  background: var(--row-hover);
 }
 .bot-contact-head.active {
   --row-solid: var(--row-active);
