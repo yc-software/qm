@@ -41,7 +41,10 @@ function start(wrapAcl?: (acl: AclStore) => AclStore): { base: string; built: Co
   return { base, built, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
-function startBroker(brokerFetch: BrokerFetch): { base: string; built: Core; close: () => Promise<void> } {
+function startBroker(
+  brokerFetch?: BrokerFetch,
+  gitHttpFetch?: GitHttpFetch,
+): { base: string; built: Core; close: () => Promise<void> } {
   const built = buildApp(
     testConfig({ dataDir: mkdtempSync(join(tmpdir(), "svc-cred-broker-")), signingSecret: SECRET }),
   );
@@ -50,20 +53,6 @@ function startBroker(brokerFetch: BrokerFetch): { base: string; built: Core; clo
     replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
     signingSecret: SECRET,
     brokerFetch,
-  });
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  return { base, built, close: () => new Promise<void>((r) => server.close(() => r())) };
-}
-
-function startGitBroker(gitHttpFetch: GitHttpFetch): { base: string; built: Core; close: () => Promise<void> } {
-  const built = buildApp(
-    testConfig({ dataDir: mkdtempSync(join(tmpdir(), "svc-cred-git-broker-")), signingSecret: SECRET }),
-  );
-  const server = createServer(built.app, {
-    ...testCore(built),
-    replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
-    signingSecret: SECRET,
     gitHttpFetch,
   });
   server.listen(0);
@@ -896,7 +885,7 @@ test("broker route: a control-plane token is rejected (cross-onramp wall); no to
 
 test("git http broker streams smart-http GET and POST through an entitled service credential", async () => {
   const calls: Array<{ url: string; method: string; headers: Record<string, string>; body: string }> = [];
-  const srv = startGitBroker(async (url, init) => {
+  const srv = startBroker(undefined, async (url, init) => {
     calls.push({ url, method: init.method, headers: init.headers, body: await readStreamBody(init.body) });
     return {
       status: 200,
@@ -960,7 +949,7 @@ test("git http broker streams smart-http GET and POST through an entitled servic
 });
 
 test("git http broker enforces broker-token audience, entitlement, method, and path", async () => {
-  const srv = startGitBroker(async () => {
+  const srv = startBroker(undefined, async () => {
     throw new Error("must not fetch");
   });
   try {
