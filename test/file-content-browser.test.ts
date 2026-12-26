@@ -135,6 +135,32 @@ test("every non-PDF type is sandboxed, including a stored mimetype that names se
   assert.match(smuggled.headers.get("content-security-policy") ?? "", /^sandbox\b/);
 });
 
+test("quoted commas in file parameters preserve the declared charset", async (t) => {
+  const base = await frontDoor(t);
+  const mime = 'text/plain;note="one,two";charset=iso-8859-1';
+  await put("quoted", "alice", "notes.txt", mime, "42");
+  const response = await fetch(`${base}/api/files/${ids.quoted}/content`, asAlice);
+  assert.equal(response.headers.get("content-type"), mime);
+});
+
+test("script files open as plain text by name and by id", async (t) => {
+  const base = await frontDoor(t);
+  for (const mime of [
+    "Application/JavaScript; charset=utf-8",
+    "text/javascript",
+    "text/jscript",
+    "application/x-ecmascript",
+  ]) {
+    await put("source", "alice", "source.js", mime, "42");
+    for (const path of [`${ids.source}/content`, "by-name/content?name=source.js"]) {
+      const response = await fetch(`${base}/api/files/${path}`, asAlice);
+      assert.equal(response.headers.get("content-type"), "text/plain; charset=utf-8");
+      assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(await response.text(), "42");
+    }
+  }
+});
+
 test("media content answers byte ranges so players can seek", async (t) => {
   const base = await frontDoor(t);
   const url = `${base}/api/files/${ids.clip}/content`;

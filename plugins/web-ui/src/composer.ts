@@ -71,15 +71,9 @@ import type { ComposerSurface, ConvCtx, SteeringRun } from "./conv-types";
 import { isLinkedRootConversation } from "./session-list.ts";
 import { bumpSessionActivity, dropPendingSession, refreshSessions, renderList } from "./sessions";
 import { appState, freshThreadRef, personasState } from "./shell-state";
-import {
-  base64ToBytes,
-  base64ToText,
-  bytesToBase64,
-  insertIntoDraft,
-  insertSpoken,
-  pasteChipLabel,
-} from "./paste-text";
+import { base64ToText, bytesToBase64, insertIntoDraft, insertSpoken, pasteChipLabel } from "./paste-text";
 import { dataUrl, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
+import { attachmentBlob } from "./media-layout";
 import { clearDraft, draftAhead, newChatDraftKey, saveDraft } from "./drafts";
 import { canFire, FIRE_AND_FORGET, nextPaint, sentFrom } from "./fire-and-forget";
 import { tip } from "./tooltip";
@@ -2311,9 +2305,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     if (!src) {
       src =
         kind === "video"
-          ? URL.createObjectURL(
-              new Blob([base64ToBytes(attachment.content) as BlobPart], { type: attachment.mimeType }),
-            )
+          ? URL.createObjectURL(attachmentBlob(attachment.content, attachment.mimeType))
           : dataUrl(attachment.content, attachment.mimeType);
       stagedSources.set(attachment.id, src);
     }

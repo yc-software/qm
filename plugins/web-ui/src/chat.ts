@@ -250,7 +250,7 @@ import { fireAndForgetHint } from "./fire-and-forget";
 import { createForkOriginController, forkOriginView } from "./fork-origin";
 import { personaById, sessionPersonaChip } from "./personas";
 import { projectIconUrl } from "./project-icon";
-import { base64ToBytes } from "./paste-text";
+import { attachmentBlob } from "./media-layout";
 import {
   type CachedTranscript,
   latestSeq,
@@ -3943,10 +3943,7 @@ export function createChatSurface(
     const cached = localAttachmentUrls.get(a);
     if (cached) return cached;
     try {
-      const b64 = a.content.startsWith("data:") ? (a.content.split(",")[1] ?? "") : a.content;
-      const bytes = base64ToBytes(b64);
-      const blob = new Blob([bytes as BlobPart], { type: a.mimeType || "application/octet-stream" });
-      const url = URL.createObjectURL(blob);
+      const url = URL.createObjectURL(attachmentBlob(a.content, a.mimeType));
       localAttachmentUrls.set(a, url);
       return url;
     } catch {
