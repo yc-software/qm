@@ -79,7 +79,7 @@ A file artifact (a "Files record") is a row in `file_artifacts`: id, owner scope
 - The four test files that build the S3 byte store or direct uploads use a stub or fake S3 client; none needs a real bucket.
 - `test/postgres-file-artifact-store.test.ts`: `put` idempotent by id, keyset listing and filters, delete fences `publish`, `replaceContent` outcomes, edit-blob reclaim, documents grouped by content hash.
 - `test/file-artifact-store.test.ts`: `files/<sha256>` keys dedupe; delete removes the row, not shared bytes.
-- `test/direct-file-upload.test.ts`: the upload state machine with a fake S3 client and clock: 24-hour cap, signed parts bind size and checksum, idempotent begin and complete, deleted files stay deleted, wrong-tenant keys rejected.
+- `test/direct-file-upload.test.ts`: the upload state machine on the Postgres upload store with a fake S3 client and clock: 24-hour cap, signed parts bind size and checksum, idempotent begin and complete, deleted files stay deleted, wrong-tenant keys rejected.
 - `test/postgres-file-upload-store.test.ts`: the quota holds across store instances; one state transition wins; publishing a file completes its upload.
 - `test/durable-s3-file-stream.test.ts` (no Postgres, stub S3 passed as `_client`): S3 `put` streams multipart parts and aborts on failure; `abortAbandonedEdits` paging.
 - `test/file-upload-client.test.ts` spawns `python3` on `src/files/upload-client.py` against a loopback HTTP server: resume, changed file, changed destination, quota list and abort.
