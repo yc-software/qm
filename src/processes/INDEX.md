@@ -56,12 +56,11 @@ A process session is a long-running command on a sandbox computer, tracked by a 
 
 - Runner and Postgres needs: root `INDEX.md` (Tests). The sandbox is a fake, except in `test/execute-file-credentials.test.ts`, which runs real child processes on the host.
 - `test/process-reaper.test.ts`: a row is marked `reaped` only after a confirmed kill; TERM then KILL; a failed kill is retried next sweep; only the lease holder's timer sweeps. Uses short real sleeps.
-- `test/process-registry.test.ts`: expiry stamp, undeclared kinds rejected, `claimExpired` leaves status alone, credential files persist until cleared, bot-run jobs are claimed as bot jobs.
+- `test/process-registry.test.ts`: expiry stamp, undeclared kinds rejected, `claimExpired` leaves status alone, credential files persist across a new registry until cleared, bot-run jobs are claimed as bot jobs.
 - `test/job-computers.test.ts`: retire only after jobs exit and write back; the grace period; the 15-minute provisioning limit; the 5-minute retry.
 - `test/swarm-bot-computers.test.ts`: a bot's jobs are stopped once a person uses or directs its computers (`claimBarredBotJobs` through the reaper).
 - `test/durable-process-sessions.test.ts`: a live row keeps the computer warm at turn end; an exited or vanished one is reconciled. `test/execute-file-credentials.test.ts`: credential write-back at exit, and retry of a failed save.
 - `test/tenant-background-sweeps.test.ts`, `test/tenant-background-serving.test.ts`: the sweeps work each row under its own tenant; claims skip a tenant with `serving: false`.
-- In `test/process-registry.test.ts` the cases labelled `[memory]` use the Postgres registry. The `[postgres]` restart case is skipped unless `TEST_DATABASE_URL` is set, and no workflow, script or `package.json` sets it.
 
 ## Traps
 
