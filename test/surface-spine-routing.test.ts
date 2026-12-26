@@ -351,7 +351,7 @@ test("reply-or-decline nudge preserves the trigger image and environment", async
   built.runtime.start();
   try {
     const image = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    const { blobId } = await built.blobTransfer.put(image);
+    const { blobKey: blobId } = await built.blobTransfer.put(image);
     await built.app.turn({
       ...mention("!shedmute", "C-nudge-image", "710.2"),
       conversationHeader: "QA-IMAGE-ENVIRONMENT",

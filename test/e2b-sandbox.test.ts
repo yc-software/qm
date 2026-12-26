@@ -7,7 +7,7 @@ import { sandboxScopeName } from "../src/sandbox/exec-sandbox-base.ts";
 import { assertJobResume, instrumentedSnapshotStore, testSnapshotStore } from "./support/snapshot-stores.ts";
 import { supportsBlobStaging, supportsProcessSessions } from "../src/sandbox/sandbox.ts";
 import { type DurableMap } from "../src/persistence/durable-map.ts";
-import { createMemoryBlobTransferStore } from "../src/persistence/blob-transfer.ts";
+import { TRANSFER_KEYS, createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import { scopeId } from "../src/types.ts";
 import { mintCapabilityToken, EGRESS_PROXY_AUD } from "../src/auth/capability-token.ts";
 import { installFakeE2b, type FakeE2b } from "./support/fake-e2b.ts";
@@ -336,7 +336,7 @@ test("blob staging is advertised only when the channel is actually wired", async
     "without blobTransfer/secret/apiBaseUrl the capability must not be claimed — copyHome probes for it",
   );
   const wired = make({
-    blobTransfer: createMemoryBlobTransferStore(),
+    blobTransfer: createMemoryDurableByteStore(TRANSFER_KEYS),
     capabilitySecret: "blob-secret",
     apiBaseUrl: "http://core.internal:8080",
   });
@@ -345,7 +345,7 @@ test("blob staging is advertised only when the channel is actually wired", async
 
 test("stageOut posts to core's blob endpoint by streaming, never by buffering in the guest", async () => {
   const sb = make({
-    blobTransfer: createMemoryBlobTransferStore(),
+    blobTransfer: createMemoryDurableByteStore(TRANSFER_KEYS),
     capabilitySecret: "blob-secret",
     apiBaseUrl: "http://core.internal:8080",
   });
@@ -362,7 +362,7 @@ test("stageOut posts to core's blob endpoint by streaming, never by buffering in
 
 test("stageIn pulls a blob into the guest atomically (temp then mv)", async () => {
   const sb = make({
-    blobTransfer: createMemoryBlobTransferStore(),
+    blobTransfer: createMemoryDurableByteStore(TRANSFER_KEYS),
     capabilitySecret: "blob-secret",
     apiBaseUrl: "http://core.internal:8080",
   });

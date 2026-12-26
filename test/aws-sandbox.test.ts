@@ -5,7 +5,7 @@ import { createAwsSandbox, type StoredMicrovm } from "../src/sandbox/aws-sandbox
 import { supportsBlobStaging, type ProvisionOptions } from "../src/sandbox/sandbox.ts";
 import { sleep } from "../src/util/async.ts";
 import { scopeId, personalScope } from "../src/types.ts";
-import { createMemoryBlobTransferStore } from "../src/persistence/blob-transfer.ts";
+import { TRANSFER_KEYS, createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import { installFakeMicrovm, type FakeMicrovm } from "./support/fake-microvm.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { testMap } from "./support/test-database.ts";
@@ -205,7 +205,7 @@ test("blob staging is advertised only when the channel is actually wired", async
     "without blobTransfer/secret/apiBaseUrl the capability must not be claimed — copyHome probes for it",
   );
   const wired = makeSandbox(installFakeMicrovm(), {
-    blobTransfer: createMemoryBlobTransferStore(),
+    blobTransfer: createMemoryDurableByteStore(TRANSFER_KEYS),
     capabilitySecret: "blob-secret",
     apiBaseUrl: "http://core.internal:8080",
   });

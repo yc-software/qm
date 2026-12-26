@@ -14,7 +14,7 @@ import { stopAtEnd } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 import { signedHeaders, withSourceAuthNonce } from "../plugins/chassis/src/core-client.ts";
-import { BlobTooLargeError, type BlobInfo } from "../src/persistence/blob-transfer.ts";
+import { ByteSourceTooLargeError, type PutBytesResult } from "../src/files/durable-byte-store.ts";
 import { personalScope } from "../src/types.ts";
 
 const SIGNING = "web-uploads-signing-secret-0123456789";
@@ -120,7 +120,7 @@ test("an admin upload streams into the scope's files and refuses non-admins, imp
 });
 
 test("an upload the browser abandons midway leaves no partial blob and the server keeps serving", async (t) => {
-  const staged = Promise.withResolvers<BlobInfo>();
+  const staged = Promise.withResolvers<PutBytesResult>();
   const { base, port, transferDir } = await core(t, ({ blobTransfer }) => ({
     blobTransfer: { ...blobTransfer!, put: (...args) => tap(staged, blobTransfer!.put(...args)) },
   }));
@@ -178,7 +178,8 @@ test("an upload past the size limit gets its 413 while the browser is still send
     blobTransfer: {
       put: async (source: AsyncIterable<Buffer>) => {
         let seen = 0;
-        for await (const chunk of source) if ((seen += chunk.length) > 1024 * 1024) throw new BlobTooLargeError();
+        for await (const chunk of source)
+          if ((seen += chunk.length) > 1024 * 1024) throw new ByteSourceTooLargeError("blob");
         throw new Error("the upload ended before the limit");
       },
     } as unknown as Deps["blobTransfer"],
@@ -219,7 +220,7 @@ test("an upload past the size limit gets its 413 while the browser is still send
 test("an admin upload dropped while its grant check is still running settles and leaves nothing staged", async (t) => {
   let dropped!: () => void;
   const clientGone = new Promise<void>((resolve) => (dropped = resolve));
-  const staged = Promise.withResolvers<BlobInfo>();
+  const staged = Promise.withResolvers<PutBytesResult>();
   const { port, transferDir } = await core(t, (deps) => ({
     admin: Object.assign(Object.create(deps.admin!), {
       listGrants: async (tenant: Tenant) => {

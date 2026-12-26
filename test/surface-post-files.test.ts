@@ -10,8 +10,7 @@ import {
 } from "../src/core/attachments.ts";
 import { createSurfaceToolDeps, type SurfaceToolsContext } from "../src/surfaces/surface-tools.ts";
 import { turnPostKeys } from "../src/core/orchestrator/turn-helpers.ts";
-import { createMemoryBlobTransferStore } from "../src/persistence/blob-transfer.ts";
-import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
+import { createMemoryDurableByteStore, TRANSFER_KEYS } from "../src/files/durable-byte-store.ts";
 import { scopeId, personalScope } from "../src/types.ts";
 import type { Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
 import { createPostgresChannelPolicyStore } from "../src/surface-cache/channel-policy-store.ts";
@@ -34,7 +33,7 @@ const handle = { rootDir: "/root/workspace" } as SandboxHandle;
 const bytes = (s: string): Uint8Array => new TextEncoder().encode(s);
 
 test("collectNamedOutbound: resolves workspace-relative paths into blob-backed attachments", async () => {
-  const transfer = createMemoryBlobTransferStore();
+  const transfer = createMemoryDurableByteStore(TRANSFER_KEYS);
   const sandbox = fakeSandbox({ "reports/cover.png": bytes("PNGDATA"), "report.pdf": bytes("PDF") });
   const r = await collectNamedOutbound(sandbox, handle, ["reports/cover.png", "report.pdf"], transfer);
   assert.equal(r.attachments.length, 2, "both named files became attachments");
@@ -46,7 +45,7 @@ test("collectNamedOutbound: resolves workspace-relative paths into blob-backed a
 });
 
 test("collectNamedOutbound: rejects parent traversal before reading outside the workspace", async () => {
-  const transfer = createMemoryBlobTransferStore();
+  const transfer = createMemoryDurableByteStore(TRANSFER_KEYS);
   const reads: string[] = [];
   const invalid = ["../.ssh/id_ed25519", "work/../../.ssh/id_ed25519"];
   const paths = ["report.pdf", ...invalid];
@@ -58,7 +57,7 @@ test("collectNamedOutbound: rejects parent traversal before reading outside the 
   } as unknown as Sandbox;
   await assert.rejects(collectNamedOutbound(sandbox, handle, paths, transfer), /no \.\. path segments/);
   assert.deepEqual(reads, []);
-  assert.equal(await transfer.sweep(0), 0);
+  assert.equal(await transfer.sweep?.(0), 0);
 });
 
 test("collectNamedOutbound: preserves POSIX filenames containing backslashes", async () => {
@@ -67,7 +66,7 @@ test("collectNamedOutbound: preserves POSIX filenames containing backslashes", a
     fakeSandbox({ [path]: bytes("report") }),
     handle,
     [path],
-    createMemoryBlobTransferStore(),
+    createMemoryDurableByteStore(TRANSFER_KEYS),
   );
   assert.equal(r.attachments.length, 1);
   assert.equal(r.attachments[0]?.name, "final.txt");
@@ -176,7 +175,7 @@ test("a Slack bot's turn can't change a channel's guidance, bot ledger or ambien
 });
 
 test("collectNamedOutbound: a missing/empty path is reported (so post can fail the WHOLE call)", async () => {
-  const transfer = createMemoryBlobTransferStore();
+  const transfer = createMemoryDurableByteStore(TRANSFER_KEYS);
   const sandbox = fakeSandbox({ "reports/there.png": bytes("X"), "reports/blank.txt": bytes("") });
   const r = await collectNamedOutbound(
     sandbox,
@@ -187,11 +186,11 @@ test("collectNamedOutbound: a missing/empty path is reported (so post can fail t
   assert.deepEqual(r.missing, ["reports/gone.png"], "the unresolvable path is surfaced");
   assert.deepEqual(r.empty, ["reports/blank.txt"], "the empty file is surfaced");
   assert.deepEqual(r.attachments, [], "no attachment survives a doomed call");
-  assert.equal(await transfer.sweep(0), 0, "no orphaned transfer blob for the good file");
+  assert.equal(await transfer.sweep?.(0), 0, "no orphaned transfer blob for the good file");
 });
 
 test("collectNamedOutbound: a doomed call's rollback never deletes an artifact an earlier call created (idempotent ids under a shared seed)", async () => {
-  const transfer = createMemoryBlobTransferStore();
+  const transfer = createMemoryDurableByteStore(TRANSFER_KEYS);
   const store = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
   const register: ArtifactRegistration = {
     store,
@@ -237,7 +236,7 @@ test("surface post returns the sent attachments' metadata (so surfaces can rende
     defaultDestination: { type: "web", target: "web:thread" },
     strictReadOnly: false,
     provision: async () => handle,
-    blobTransfer: createMemoryBlobTransferStore(),
+    blobTransfer: createMemoryDurableByteStore(TRANSFER_KEYS),
     fileRegistration: {
       store: createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore()),
       ownerScopeId: scopeId("personal", "U1"),
@@ -264,7 +263,7 @@ test("surface post returns the sent attachments' metadata (so surfaces can rende
 
 test("stored files retain metadata and need no sandbox, including replacement and failed batches", async () => {
   const store = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
-  const transfer = createMemoryBlobTransferStore();
+  const transfer = createMemoryDurableByteStore(TRANSFER_KEYS);
   await store.put({
     id: "saved",
     ownerScopeId: personalScope("U1"),
@@ -302,7 +301,7 @@ test("stored files retain metadata and need no sandbox, including replacement an
 
 test("workspace staging selects the requested sandbox and never falls back on rejected IDs", async () => {
   const selected: Array<string | undefined> = [];
-  const transfer = createMemoryBlobTransferStore();
+  const transfer = createMemoryDurableByteStore(TRANSFER_KEYS);
   const staging = createAttachStaging({
     sandbox: {
       async readFileBytes(box: SandboxHandle) {
@@ -339,7 +338,7 @@ test("stored file validation rejects malformed inputs, excessive counts and over
   ])
     assert.equal(parseOutboundFiles(input).ok, false);
   let opened = 0;
-  const transfer = createMemoryBlobTransferStore();
+  const transfer = createMemoryDurableByteStore(TRANSFER_KEYS);
   const result = await collectNamedOutbound(
     undefined,
     async () => {
@@ -362,12 +361,12 @@ test("stored file validation rejects malformed inputs, excessive counts and over
   assert.equal(opened, 1);
   assert.deepEqual(result.oversized, ["large"]);
   assert.deepEqual(result.attachments, []);
-  assert.equal(await transfer.sweep(0), 0);
+  assert.equal(await transfer.sweep?.(0), 0);
 });
 
 test("a stored stream failure rolls back earlier workspace staging", async () => {
   const store = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
-  const transfer = createMemoryBlobTransferStore();
+  const transfer = createMemoryDurableByteStore(TRANSFER_KEYS);
   await assert.rejects(
     collectNamedOutbound(
       fakeSandbox({ "report.txt": bytes("hello") }),
@@ -390,7 +389,7 @@ test("a stored stream failure rolls back earlier workspace staging", async () =>
     ),
     /read failed/,
   );
-  assert.equal(await transfer.sweep(0), 0);
+  assert.equal(await transfer.sweep?.(0), 0);
   assert.equal((await store.listOwnedByScopes([personalScope("U1")])).files.length, 0);
 });
 
@@ -399,7 +398,7 @@ test("replacing a path preserves its artifact when staged again by ID", async ()
   const staging = createAttachStaging({
     sandbox: fakeSandbox({ "report.txt": bytes("report") }),
     provision: async () => handle,
-    blobTransfer: createMemoryBlobTransferStore(),
+    blobTransfer: createMemoryDurableByteStore(TRANSFER_KEYS),
     fileRegistration: { store, ownerScopeId: personalScope("U1"), createdBy: "U1", seed: "reference" },
     openStored: async (id) => {
       const opened = await store.open(id);
