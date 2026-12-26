@@ -23,7 +23,7 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
             name: "security-posture-choice",
             value: s.draft.posture,
             choiceFor: "security-posture",
-            onChange: (event: Event) => changeField(s, "security-posture", event),
+            onChange: (event: Event) => changeField(s, "posture", event),
           },
           [
             [
@@ -96,7 +96,7 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
           id="ambient-enabled"
           style="margin-bottom: 14px"
           .value=${s.draft.ambientEnabled == null ? "default" : String(s.draft.ambientEnabled ? "on" : "off")}
-          @change=${(event: Event) => changeField(s, "ambient-enabled", event)}
+          @change=${(event: Event) => changeField(s, "ambientEnabled", event)}
         >
           <option value="default">Default (by channel size)</option>
           <option value="on">On</option>
@@ -106,8 +106,8 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
         <textarea
           id="ambient-orders"
           placeholder="(none, the agent stays silent here unless addressed)"
-          .value=${s.value("ambient-orders")}
-          @input=${(event: Event) => changeField(s, "ambient-orders", event)}
+          .value=${s.draft.orders ?? ""}
+          @input=${(event: Event) => changeField(s, "orders", event)}
         ></textarea>
         <div class="tablewrap" style="margin-top: 14px">
           <table class="rules">
@@ -149,7 +149,7 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
             name: "sharing-posture-choice",
             value: s.draft.posture,
             choiceFor: "sharing-posture",
-            onChange: (event: Event) => changeField(s, "sharing-posture", event),
+            onChange: (event: Event) => changeField(s, "posture", event),
           },
           [
             ["isolated", "Isolated", "Resources stay in their own scope unless explicitly shared."],
@@ -229,8 +229,8 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
           <textarea
             id="egress-deny"
             placeholder="ads.example.com&#10;pastebin.com"
-            .value=${s.value("egress-deny")}
-            @input=${(event: Event) => changeField(s, "egress-deny", event)}
+            .value=${s.draft.deniedHosts ?? ""}
+            @input=${(event: Event) => changeField(s, "deniedHosts", event)}
             ?disabled=${s.disabled}
           ></textarea>
         </div>
@@ -239,8 +239,8 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
           <textarea
             id="egress"
             placeholder="example.com&#10;api.internal"
-            .value=${s.value("egress")}
-            @input=${(event: Event) => changeField(s, "egress", event)}
+            .value=${s.draft.allowedHosts ?? ""}
+            @input=${(event: Event) => changeField(s, "allowedHosts", event)}
             ?disabled=${s.disabled}
           ></textarea>
         </div>
@@ -263,7 +263,7 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
             name: "ambient-reply-choice",
             value: ({ true: "on", false: "off" } as Record<string, string>)[String(s.draft.on)] || "",
             choiceFor: "governance-org-ambient",
-            onChange: (event: Event) => changeField(s, "governance-org-ambient", event),
+            onChange: (event: Event) => changeField(s, "on", event),
           },
           [
             ["on", "Reply when useful", "Agent judges all messages and replies when useful"],
@@ -284,12 +284,12 @@ function govClass(s: GovernanceState, row = false) {
   });
 }
 
-function changeField(s: GovernanceState, id: string, event: Event) {
+function changeField(s: GovernanceState, field: string, event: Event) {
   const input = event.currentTarget as HTMLInputElement;
   let value: unknown = input.type === "checkbox" ? input.checked : input.value;
-  if (id === "governance-org-ambient") value = value === "on";
-  if (id === "ambient-enabled") value = value === "default" ? null : value === "on";
-  s.change(id, value);
+  if (field === "on") value = value === "on";
+  if (field === "ambientEnabled") value = value === "default" ? null : value === "on";
+  s.change(field, value);
 }
 function sharingLabel(s: GovernanceState): string {
   const inherited = s.scope.startsWith("org:") ? "Default" : "Following organization";
@@ -422,8 +422,7 @@ function egressExplanation(s: GovernanceState) {
 
 const titleCase = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
 const EFFECT_LABELS: Record<string, string> = { allow: "Allow", deny: "Deny", require_approval: "Require approval" };
-const ORDER = ["security-posture", "sharing-posture", "org-ambient", "ambient-policy", "command-policy", "egress"];
-const shown = () => ORDER.filter((key) => states.get(key)!.available);
+const shown = () => [...states.keys()].filter((key) => states.get(key)!.available);
 
 let page: AdminPage;
 let data: Record<string, any> | null = null;
