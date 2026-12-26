@@ -206,7 +206,7 @@ async function inbox(ctx: ApiCtx): Promise<void> {
 export const inboxRoutes: ReadonlyArray<Route<ApiCtx>> = withActor(
   "query.principalId",
   forInboxLoopsPeople([
-    { method: "GET", path: "/v1/inbox", auth: "source", handle: inbox },
+    { method: "GET", path: "/v1/inbox", browser: "self", auth: "source", handle: inbox },
     { method: "POST", path: "/v1/inbox/selection", auth: "source", handle: inbox },
   ]),
 );

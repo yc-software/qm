@@ -196,14 +196,12 @@ test("the server writes who sent a turn and where it goes; the browser's own cla
   assert.equal((await sentTurn({ threadRef: "dm:D1" })).conversation.threadRef, "web:alice:default");
 });
 
-test("while impersonating someone, a new message reaches the agent as a direct turn and nothing else reaches a run", async () => {
+test("while impersonating someone, neither messages nor signals reach a run", async () => {
   const cookie = `${browserSessionCookie("admin-carol")}; ${browserImpersonationCookie("admin-carol", "alice")}`;
-  const body = { text: "hi", threadRef: "web:alice:t1", clientTools: [scroll] };
-  assert.equal((await post("/api/turn", body, { cookie })).status, 202);
-  const { actor, origin, clientTools } = turns.at(-1)!;
-  assert.deepEqual([actor.externalId, origin, clientTools], ["alice", { kind: "direct" }, undefined]);
   const counts = [turns.length, signals.length];
   for (const [path, body] of [
+    ["/api/turn", { text: "hi", threadRef: "web:alice:t1", clientTools: [scroll] }],
+    ["/api/runs/r1/signal", { kind: "abort" }],
     ["/api/turn", { threadRef: "web:alice:t1", approval: { requestId: "a-1", approved: true } }],
     ["/api/approvals/a-1", { approved: true }],
     ["/api/runs/r1/signal", { kind: "steer", text: "more", threadRef: "web:alice:t1" }],
@@ -211,7 +209,6 @@ test("while impersonating someone, a new message reaches the agent as a direct t
   ] as const)
     assert.equal((await post(path, body, { cookie })).status, 403, path);
   assert.deepEqual([turns.length, signals.length], counts);
-  assert.equal((await post("/api/runs/r1/signal", { kind: "abort" }, { cookie })).status, 200);
 });
 
 test("a fire-and-forget send reaches the agent only in the person's own chat, new or existing", async () => {

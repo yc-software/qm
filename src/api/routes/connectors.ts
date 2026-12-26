@@ -630,8 +630,22 @@ export async function gmailSent(ctx: ApiCtx): Promise<void> {
 
 export const connectorRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...forInboxLoopsPeople([
-    { method: "GET", path: "/v1/connectors/gmail/sent/:messageId", actor: "person", auth: "source", handle: gmailSent },
-    { method: "GET", path: "/v1/connectors/gmail/sent", actor: "person", auth: "source", handle: gmailSent },
+    {
+      method: "GET",
+      path: "/v1/connectors/gmail/sent/:messageId",
+      browser: "self",
+      actor: "person",
+      auth: "source",
+      handle: gmailSent,
+    },
+    {
+      method: "GET",
+      path: "/v1/connectors/gmail/sent",
+      browser: "self",
+      actor: "person",
+      auth: "source",
+      handle: gmailSent,
+    },
   ]),
   { method: "POST", path: "/v1/connectors/oauth/consent/mint", auth: { aud: "oauth-consent" }, handle: consentMint },
   {

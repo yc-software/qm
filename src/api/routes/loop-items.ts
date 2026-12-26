@@ -612,7 +612,13 @@ export const loopItemRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...withActor(
     "query.principalId",
     forInboxLoopsPeople([
-      { method: "GET", path: "/v1/loops/:id/items/:itemId/image", auth: "source", handle: serveItemImage },
+      {
+        method: "GET",
+        path: "/v1/loops/:id/items/:itemId/image",
+        browser: "self",
+        auth: "source",
+        handle: serveItemImage,
+      },
       { method: "POST", path: "/v1/loops/inbox/sync-cron", auth: "source", handle: ensureInboxSyncCron },
       { method: "GET", path: "/v1/loops/:id/items", auth: "either", handle: listItems },
       { method: "GET", path: "/v1/loops/:id/items/:itemId", auth: "either", handle: getItem },

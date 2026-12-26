@@ -309,6 +309,7 @@ async function gate(
     return null;
   }
 
+  const requiresOwnSession = route.browser === "self" || route.admin || (method !== "GET" && method !== "HEAD");
   let actor: PortalIdentity | null = null;
   if (!capability) {
     const psecret = deps.portalIdentitySecret ?? secret;
@@ -320,7 +321,7 @@ async function gate(
         sendJson(res, signedIn.status, { error: signedIn.error, message: signedIn.message });
         return null;
       }
-      if ((route?.browser === "self" || route?.admin) && signedIn.imp) {
+      if (requiresOwnSession && signedIn.imp) {
         refuseImpersonated(res);
         return null;
       }
@@ -374,7 +375,7 @@ async function gate(
       ? async () => {
           const signedIn = await browserIdentity(req, method, deps, route?.browser === "embed", tenant);
           if ("status" in signedIn) return signedIn;
-          if ((route?.browser === "self" || route?.admin) && signedIn.imp)
+          if (requiresOwnSession && signedIn.imp)
             return { status: 403 as const, error: "forbidden", message: "Unavailable while impersonating." };
           const verified = await verifyActivePortalIdentity(signedIn, deps.identity, true);
           if (!verified)
