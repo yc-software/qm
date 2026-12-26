@@ -293,7 +293,7 @@ test("the personal-account picker preserves composer choices and saves context d
     assert.ok(catalog.includes("Add Delta to presets"));
     button('[aria-label="Use Beta"]').click();
     assert.equal(composer!.currentModelOption()?.value, "beta");
-    assert.equal(composer!.state.effortLevel, "xhigh");
+    assert.equal(button(".loadout-button .menu-suffix").textContent, "Extra high");
     button(".loadout-button").click();
 
     pick("Beta").click();
