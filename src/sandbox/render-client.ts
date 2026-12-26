@@ -149,6 +149,8 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
     sourceDigest: value.sourceDigest,
     ...(value.failureReason ? { failureReason: value.failureReason } : {}),
   });
+  const control = <T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> =>
+    retryOperation(operation, "idempotent", { ...sdkErrors, timeoutMs: CONTROL_TIMEOUT_MS });
   const listAll = async <T extends { cursor: string }>(
     page: (after: { cursor?: string }) => Promise<T[]>,
     stop?: (entries: T[]) => boolean,
@@ -156,28 +158,21 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
     const listed: T[] = [];
     for (let cursor: string | undefined; ;) {
       const after = cursor ? { cursor } : {};
-      const entries = await retryOperation(() => page(after), "idempotent", {
-        ...sdkErrors,
-        timeoutMs: CONTROL_TIMEOUT_MS,
-      });
+      const entries = await control(() => page(after));
       listed.push(...entries);
       if (entries.length < LIST_PAGE_SIZE || stop?.(entries)) return listed;
       cursor = entries.at(-1)!.cursor;
     }
   };
-  const listGroups = () =>
-    retryOperation(() => api.listGroups(), "idempotent", { ...sdkErrors, timeoutMs: CONTROL_TIMEOUT_MS });
+  const listGroups = () => control(() => api.listGroups());
   const targetGroupId = async (createIfEmpty = false): Promise<string> => {
     if (opts.sandboxGroupId) return opts.sandboxGroupId;
     let listed = await listGroups();
     if (createIfEmpty && !listed.length) {
-      await retryOperation(
-        () =>
-          api.createGroup({ name: "qm" }).catch((error: unknown) => {
-            if (!(error instanceof ClientError && error.statusCode === 409)) throw error;
-          }),
-        "idempotent",
-        { ...sdkErrors, timeoutMs: CONTROL_TIMEOUT_MS },
+      await control(() =>
+        api.createGroup({ name: "qm" }).catch((error: unknown) => {
+          if (!(error instanceof ClientError && error.statusCode === 409)) throw error;
+        }),
       );
       listed = await listGroups();
     }
@@ -187,10 +182,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
   };
   const get = async (sandboxId: string): Promise<RenderLiveSandbox | null> => {
     try {
-      const value = await retryOperation((signal) => api.get(sandboxId, undefined, signal), "idempotent", {
-        ...sdkErrors,
-        timeoutMs: CONTROL_TIMEOUT_MS,
-      });
+      const value = await control((signal) => api.get(sandboxId, undefined, signal));
       const { type, rules } = value.networkPolicy;
       return {
         ...normalizeInfo(value),
@@ -203,10 +195,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
   };
   const terminate = async (sandboxId: string): Promise<void> => {
     try {
-      await retryOperation(() => api.terminate(sandboxId), "idempotent", {
-        ...sdkErrors,
-        timeoutMs: CONTROL_TIMEOUT_MS,
-      });
+      await control(() => api.terminate(sandboxId));
     } catch (error) {
       if (!(error instanceof SandboxNotFoundError)) throw error;
     }
@@ -215,10 +204,8 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
     withAbort(() => api.exec(sandboxId, command, undefined, signal).result(), signal);
   const getSnapshot = async (snapshot: RenderSnapshot): Promise<RenderSnapshot> =>
     normalizeSnapshot(
-      await retryOperation(
-        (signal) => api.snapshots.get({ sandboxGroupId: snapshot.sandboxGroupId, snapshotId: snapshot.id }, signal),
-        "idempotent",
-        { ...sdkErrors, timeoutMs: CONTROL_TIMEOUT_MS },
+      await control((signal) =>
+        api.snapshots.get({ sandboxGroupId: snapshot.sandboxGroupId, snapshotId: snapshot.id }, signal),
       ),
     );
   const settleSnapshot = (snapshot: RenderSnapshot) =>
@@ -254,11 +241,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
   };
   const deleteSnapshot = async (snapshot: RenderSnapshot): Promise<void> => {
     try {
-      await retryOperation(
-        () => api.snapshots.delete({ sandboxGroupId: snapshot.sandboxGroupId, snapshotId: snapshot.id }),
-        "idempotent",
-        { ...sdkErrors, timeoutMs: CONTROL_TIMEOUT_MS },
-      );
+      await control(() => api.snapshots.delete({ sandboxGroupId: snapshot.sandboxGroupId, snapshotId: snapshot.id }));
     } catch (error) {
       if (!(error instanceof SandboxSnapshotNotFoundError)) throw error;
     }
@@ -378,23 +361,15 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
         api.images.list({ sandboxGroupId, name, limit: LIST_PAGE_SIZE, ...after }),
       );
       for (const { image } of versions.filter((entry) => entry.image.sourceDigest === sourceDigest))
-        await retryOperation(
-          () =>
-            api.images.delete({ sandboxGroupId, imageId: image.id }).catch((error: unknown) => {
-              if (!(error instanceof SandboxImageNotFoundError)) throw error;
-            }),
-          "idempotent",
-          { ...sdkErrors, timeoutMs: CONTROL_TIMEOUT_MS },
+        await control(() =>
+          api.images.delete({ sandboxGroupId, imageId: image.id }).catch((error: unknown) => {
+            if (!(error instanceof SandboxImageNotFoundError)) throw error;
+          }),
         );
     },
     get,
     async publicUrl(sandboxId, port) {
-      return (
-        await retryOperation(() => api.ports.get({ sandboxId, port }), "idempotent", {
-          ...sdkErrors,
-          timeoutMs: CONTROL_TIMEOUT_MS,
-        })
-      ).url;
+      return (await control(() => api.ports.get({ sandboxId, port }))).url;
     },
     async listLive(name) {
       const listed = await listAll((after) =>
@@ -404,10 +379,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
     },
     terminate,
     async suspend(sandboxId) {
-      await retryOperation(() => api.suspend(sandboxId), "idempotent", {
-        ...sdkErrors,
-        timeoutMs: CONTROL_TIMEOUT_MS,
-      });
+      await control(() => api.suspend(sandboxId));
     },
     execCommand: (sandboxId, command, signal = AbortSignal.timeout(CONTROL_TIMEOUT_MS)) =>
       exec(sandboxId, command, signal),
