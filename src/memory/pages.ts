@@ -90,19 +90,39 @@ export function pageLinks(markdown: string): string[] {
   return [...targets];
 }
 
-export function replacePageLinks(markdown: string, replacement: (link: WikiLink) => string | undefined): string {
-  if (!markdown.includes("[[")) return markdown;
+function holdsPageLink(token: Token): boolean {
+  let found = false;
+  pageSyntax.walkTokens([token], (inner) => void (found ||= isPageLink(inner)));
+  return found;
+}
+
+function replaceInBlock(block: Token, replacement: (link: WikiLink) => string | undefined): string {
+  const spans: Token[] = [];
+  const inside = new Set<Token>();
+  pageSyntax.walkTokens([block], (token) => {
+    if (inside.has(token)) return;
+    const literal =
+      LITERAL_TOKENS.has(token.type) || ((token.type === "link" || token.type === "image") && !holdsPageLink(token));
+    if (!literal && !isPageLink(token)) return;
+    spans.push(token);
+    if (literal) pageSyntax.walkTokens([token], (inner) => void (inner !== token && inside.add(inner)));
+  });
   let out = "";
   let copied = 0;
-  pageSyntax.walkTokens(pageSyntax.lexer(markdown), (token) => {
-    const link = isPageLink(token);
-    if (!link && !LITERAL_TOKENS.has(token.type)) return;
-    const start = markdown.indexOf(token.raw, copied);
-    if (start === -1) return;
-    out += markdown.slice(copied, start) + ((link ? replacement(token) : undefined) ?? token.raw);
+  for (const token of spans) {
+    const start = block.raw.indexOf(token.raw, copied);
+    if (start === -1) return block.raw;
+    out += block.raw.slice(copied, start) + ((isPageLink(token) ? replacement(token) : undefined) ?? token.raw);
     copied = start + token.raw.length;
-  });
-  return out + markdown.slice(copied);
+  }
+  return out + block.raw.slice(copied);
+}
+
+export function replacePageLinks(markdown: string, replacement: (link: WikiLink) => string | undefined): string {
+  if (!markdown.includes("[[")) return markdown;
+  const blocks = pageSyntax.lexer(markdown);
+  if (blocks.map((block) => block.raw).join("") !== markdown) return markdown;
+  return blocks.map((block) => (holdsPageLink(block) ? replaceInBlock(block, replacement) : block.raw)).join("");
 }
 
 export function checkedDraft(draft: Partial<PageDraft>): PageDraft {

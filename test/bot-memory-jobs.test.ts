@@ -333,7 +333,11 @@ test("a scheduled dream merges duplicates, repairs links, sees standing edits, a
   const by = { actorId: "U-owner", source: "tool" as const };
   await t.pages.create(t.scope, draft("Orientation", "Monday at 10"), by);
   await t.pages.create(t.scope, draft("Orientation day", "Tuesday"), by);
-  await t.pages.create(t.scope, draft("Buddies", "Write `[[orientation-day]]`; see [[orientation-day]] first"), by);
+  await t.pages.create(
+    t.scope,
+    draft("Buddies", "Write `[[orientation-day]]` or [the form]([[orientation-day]]); see [[orientation-day]] first"),
+    by,
+  );
   await t.pages.commitEdit(t.scope, {
     text: "Orientation is always in the Pier room",
     authorId: "U-owner",
@@ -350,7 +354,10 @@ test("a scheduled dream merges duplicates, repairs links, sees standing edits, a
   const live = new Map((await t.pages.list(t.scope)).map((page) => [page.slug, page]));
   assert.deepEqual([...live.keys()].sort(), ["buddies", "orientation"]);
   assert.equal(live.get("orientation")!.body, "Tuesday at 10");
-  assert.equal(live.get("buddies")!.body, "Write `[[orientation-day]]`; see [[orientation]] first");
+  assert.equal(
+    live.get("buddies")!.body,
+    "Write `[[orientation-day]]` or [the form]([[orientation-day]]); see [[orientation]] first",
+  );
   const dreamt = (await t.status()).job!;
   assert.equal(dreamt.lastDream?.outcome, "ok");
   assert.equal(dreamt.lastDream?.counts?.linksRepaired, 1);
