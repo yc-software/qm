@@ -131,7 +131,7 @@ Habits that keep task-focused changes from scarring the rest of the repo:
   transformed, or dropped; explain migration, backfill, rollout, and compatibility
   effects. Distinguish approved design, implemented code, and live schema. A migration
   diff alone is not enough. If configuration or schema is unchanged, say so explicitly.
-  Schema changes are new files in `db/migrations/` plus a regenerated `db/schema.sql`; see `db/README.md`.
+  Schema changes are new files in `db/migrations/` plus a regenerated `db/schema.sql`.
 - **Verify locally with the affected tests, not the whole suite.** Run the tests covering
   what you changed plus typecheck and `npm run lint:ci` (exactly CI's Lint job, cached),
   then push and let CI be the full gate — CI
@@ -232,8 +232,7 @@ Name upstream work in plain words instead.
   any diff.
 - Never edit a migration once merged; add a new one. A file containing only a single
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS` runs outside a transaction automatically; use
-  `SET LOCAL lock_timeout` when altering busy tables. See [`db/README.md`](./db/README.md)
-  for full details.
+  `SET LOCAL lock_timeout` when altering busy tables.
 
 ## Durable by default
 
