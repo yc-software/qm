@@ -272,6 +272,7 @@ async function showInstance(url) {
   const trusted = (requestingUrl) => requestingUrl !== "about:blank" && internalUrl(requestingUrl, origin);
   const allowed = (permission, requestingUrl) => ALLOWED_PERMISSIONS.has(permission) && trusted(requestingUrl);
   let voice = false;
+  let live = false;
   const liveItem = process.platform === "darwin" ? Menu.getApplicationMenu().getMenuItemById("live-control") : null;
   let permissionCheck;
   const disableLive = () => {
@@ -288,13 +289,19 @@ async function showInstance(url) {
         signal: AbortSignal.timeout(10_000),
       });
       if (!response.ok) console.error("QM desktop microphone denied: /me returned", response.status);
-      const permissions = response.ok ? (await response.json()).permissions : undefined;
-      voice = Array.isArray(permissions) && permissions.includes("voice");
+      const me = response.ok ? await response.json() : undefined;
+      voice = Array.isArray(me?.permissions) && me.permissions.includes("voice");
+      live = voice && me.audioRecipients?.live.includes("OpenAI") !== false;
     } catch (error) {
       console.error("QM desktop microphone denied: /me failed", error);
       voice = false;
+      live = false;
     }
     return voice;
+  };
+  const liveOn = async () => {
+    await voiceOn();
+    return live;
   };
   const microphone = async () => {
     if (!(await voiceOn())) return false;
@@ -302,7 +309,7 @@ async function showInstance(url) {
       return true;
     return systemPreferences.askForMediaAccess("microphone");
   };
-  liveWindow.configure(instanceRequest, microphone, handleComputerReply, voiceOn);
+  liveWindow.configure(instanceRequest, microphone, handleComputerReply, liveOn);
   session.setPermissionRequestHandler((_contents, permission, callback, details) => {
     const audioOnly = details.mediaTypes?.length > 0 && details.mediaTypes.every((type) => type === "audio");
     if (permission === "media" && audioOnly && trusted(details.requestingUrl))
@@ -396,7 +403,7 @@ async function showInstance(url) {
       if (loadFailed) return;
       loaded = true;
       if (page === window && liveItem) {
-        const check = (permissionCheck = voiceOn());
+        const check = (permissionCheck = liveOn());
         void check.then((enabled) => {
           if (window === mainWindow && permissionCheck === check) liveItem.enabled = enabled;
         });

@@ -247,6 +247,7 @@ export function replayableRequest(input: OrchestratorInput): TurnRequest {
     ...(input.envelopeWrapped ? { envelopeWrapped: true } : {}),
     ...(input.liveReplies ? { liveReplies: true } : {}),
     ...(input.displayText ? { displayText: input.displayText } : {}),
+    ...(input.spoken ? { spoken: true } : {}),
     ...(typeof input.turnWallClockMs === "number" ? { turnWallClockMs: input.turnWallClockMs } : {}),
     ...(input.timezone ? { timezone: input.timezone } : {}),
   };

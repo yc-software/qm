@@ -102,6 +102,8 @@ export class Onboarding {
     if (this.context.host.isConnected) render(this.page(), this.context.host);
   }
   label(provider: string) {
+    const row = this.providers.find((candidate) => candidate.provider === provider);
+    if (row?.voice) return `${row.name} (voice only)`;
     return providerLabels[provider] || provider.charAt(0).toUpperCase() + provider.slice(1);
   }
   resetLookup() {
@@ -181,7 +183,7 @@ export class Onboarding {
     this.baseModel = baseModel;
     const provider =
       Object.entries(this.models).find(([, choices]) => choices.some((model) => model.id === baseModel))?.[0] ||
-      this.providers.find((row) => row.configured)?.provider ||
+      this.providers.find((row) => row.configured && !row.voice)?.provider ||
       this.providers[0]?.provider ||
       "";
     const status = this.providers.find((row) => row.provider === provider);

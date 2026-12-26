@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { browserEnv } from "./browser-env.ts";
+import { until } from "./until.ts";
 
 test("chat preference rows persist to per-user ui-state", async (t) => {
   const saved: Array<{ key: string; value: unknown }> = [];
@@ -22,6 +23,15 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
         await holdReads;
         const key = url.searchParams.get("key")!;
         return Response.json({ value: stored.get(key) ?? null, updatedAt: stored.has(key) ? serverStamp : 0 });
+      }
+      if (url.pathname.endsWith("/api/audio-models")) {
+        if (init?.method === "PUT") saved.push({ key: "audio-models", value: JSON.parse(String(init.body)) });
+        const option = (id: string, name: string, provider: string) => ({ id, name, provider, description: "" });
+        const models = [
+          option("gpt-transcribe", "GPT-Transcribe", "OpenAI"),
+          option("scribe_v3", "Scribe v3", "ElevenLabs"),
+        ];
+        return Response.json({ live: { model: null, models: [] }, dictation: { model: "gpt-transcribe", models } });
       }
       return Response.json(url.pathname.endsWith("/api/approval-grants") ? { grants: [], sessions: [] } : {});
     },
@@ -134,6 +144,26 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
       assert.equal(prefs.alwaysSteer(), true);
       assert.deepEqual(checked("Sending while QM is working"), ["Steer"]);
     });
+
+    await t.test(
+      "dictation models name who receives the recording, and Talk is hidden where nobody offers it",
+      async () => {
+        const recipients = { dictation: ["OpenAI", "ElevenLabs"], live: [] };
+        appState.me = { ...appState.me, permissions: ["voice"], audioRecipients: recipients };
+        renderSettings();
+        const select = () => document.querySelector<HTMLSelectElement>('[aria-label="Dictation model"]');
+        await until(() => select() !== null);
+        assert.deepEqual(
+          [...select()!.options].map((option) => option.textContent?.trim()),
+          ["GPT-Transcribe · OpenAI", "Scribe v3 · ElevenLabs"],
+        );
+        assert.equal(document.querySelector('[aria-label="Talk to QM model"]'), null);
+        assert.equal(document.querySelector("#app")!.textContent!.includes("Talk to QM voice"), false);
+        select()!.value = "scribe_v3";
+        select()!.dispatchEvent(new dom.window.Event("change"));
+        assert.deepEqual(saved.at(-1), { key: "audio-models", value: { dictation: "scribe_v3" } });
+      },
+    );
 
     await t.test("a link to a section scrolls to it once the page has drawn", async () => {
       const scrolled: string[] = [];

@@ -144,9 +144,10 @@ test("each message keeps the source it was sent from, and the client the person 
       async runTurn(turn) {
         environments.push(turn.environment ?? "");
         const result = await mock.runTurn(turn);
-        const steer = { "steer from embedded": say("steer", "embedded", turn.session.threadRef), cron: cron("steer") }[
-          turn.input
-        ];
+        const steer = {
+          "steer from embedded": { ...say("steer", "embedded", turn.session.threadRef), spoken: true },
+          cron: cron("steer"),
+        }[turn.input];
         if (steer) await recordSteerIntake(turn, await turn.prepareSteer!(steer.text, steer));
         return result;
       },
@@ -155,7 +156,7 @@ test("each message keeps the source it was sent from, and the client the person 
   try {
     const threadRef = "web:U1:client-origin";
     await app.turn(say("steer from embedded", "browser", threadRef));
-    await app.turn(say("embedded again", "embedded", threadRef));
+    await app.turn({ ...say("embedded again", "embedded", threadRef), spoken: true });
     const { clientSurface: _client, ...slack } = say("from slack", undefined, threadRef);
     await app.turn({ ...slack, surface: "slack" });
     assert.match(environments[1]!, /embedded/i, "the model hears about the switch even after an embedded steer");
@@ -163,8 +164,8 @@ test("each message keeps the source it was sent from, and the client the person 
     const sources = (await sessions.getItems(session.id)).filter(isUserItem).map((item) => item.body.source);
     assert.deepEqual(sources, [
       { surface: "web", client: "browser" },
-      { surface: "web", client: "embedded" },
-      { surface: "web", client: "embedded" },
+      { surface: "web", client: "embedded", spoken: true },
+      { surface: "web", client: "embedded", spoken: true },
       { surface: "slack" },
     ]);
     await app.turn(cron("cron"));
@@ -176,21 +177,22 @@ test("each message keeps the source it was sent from, and the client the person 
 
 test("a conversation takes the source of its first person-sent message, and an older one takes it on its next message", async () => {
   const { app, sessions } = built;
-  await app.turn(say("first", "embedded", "web:U1:summary-source"));
+  await app.turn({ ...say("first", "embedded", "web:U1:summary-source"), spoken: true });
   await app.turn(say("second", "ios", "web:U1:summary-source"));
   const current = (await sessions.getByThread("web:U1:summary-source"))!;
   const older = await sessions.getOrCreateByThread("web:U1:summary-older", "dm", current.scopeId, undefined, "web");
   await sessions.append({ sessionId: older.id }, { kind: "UserMessage", text: "from before sources" });
   const summaries = await sessions.scopeSessionSummaries(current.scopeId, false, { limit: 50 });
   const sourceOf = (id: string) => summaries.find((s) => s.id === id)?.source;
-  assert.deepEqual(sourceOf(current.id), { surface: "web", client: "embedded" });
+  const spoken = { surface: "web", client: "embedded", spoken: true };
+  assert.deepEqual(sourceOf(current.id), spoken);
   assert.deepEqual(sourceOf(older.id), { surface: "web" });
   const fork = await sessions.getOrCreateByThread("web:U1:summary-fork", "dm", current.scopeId, undefined, "web");
   await sessions.appendCopies({ sessionId: fork.id }, await sessions.getItems(current.id));
   const rows = await Promise.all([current.id, older.id, fork.id].map((id) => sessions.get(id)));
   assert.deepEqual(
     rows.map((row) => row?.firstUserSource),
-    [{ surface: "web", client: "embedded" }, undefined, { surface: "web", client: "embedded" }],
+    [spoken, undefined, spoken],
   );
   await app.turn(say("back again", "ios", "web:U1:summary-older"));
   assert.deepEqual((await sessions.get(older.id))?.firstUserSource, { surface: "web", client: "ios" });

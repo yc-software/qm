@@ -88,6 +88,7 @@ test("/me describes the signed-in person, the company and the web app's settings
     supportSlackUrl: "https://acme.slack.com/archives/C1",
     suggestedActivities: activities,
     permissions: [],
+    audioRecipients: { dictation: [], live: [] },
   });
   assert.equal((await fetch(`${base}/me`)).status, 401);
 });
@@ -145,6 +146,9 @@ test("the voice permission needs the person's web_voice flag, the instance's Ope
   await built.featureFlags.setEnabled("web_voice", scopeId("personal", "dana@example.com"), true, "test");
   assert.deepEqual((await me(dana, voiced)).permissions, ["voice"]);
   assert.deepEqual((await me(dana)).permissions, []);
+  await built.modelCredentials.set("elevenlabs", "eleven-key", "admin-alice");
+  assert.deepEqual((await me(dana, voiced)).audioRecipients, { dictation: ["OpenAI", "ElevenLabs"], live: ["OpenAI"] });
+  await built.modelCredentials.delete("elevenlabs", "admin-alice");
   const impersonating = `${browserSessionCookie("admin-alice")}; ${browserImpersonationCookie("admin-alice", "dana@example.com")}`;
   assert.deepEqual((await me(impersonating, voiced)).permissions, []);
   await built.featureFlags.setEnabled("web_voice", scopeId("personal", "dana@example.com"), false, "test");

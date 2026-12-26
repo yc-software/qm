@@ -806,17 +806,34 @@ test("web: spoken words reach the model in the voice wrapper and are shown alone
   const heard = "Delete my old bots";
   const { runId } = (await (await post("/api/turn", { text: heard, spoken: true })).json()) as { runId: string };
   const turn = (await built.runs.get(runId))!.request;
-  assert.deepEqual([turn.text, turn.displayText], [P.request + heard + P.spokenNote, heard]);
+  assert.deepEqual([turn.text, turn.displayText, turn.spoken], [P.request + heard + P.spokenNote, heard, true]);
 
   const signalPath = `/api/runs/${encodeURIComponent(runId)}/signal`;
   await post(signalPath, { kind: "steer", text: "also the tests", spoken: true, remark: true });
   await post(signalPath, { kind: "steer", text: "typed", remark: true });
   const [remark, typed] = await takeSignals(built.signals, runId);
   assert.deepEqual(
-    [remark?.text, remark?.request?.text, remark?.request?.displayText],
-    [P.remark + "also the tests", P.remark + "also the tests", "also the tests"],
+    [remark?.text, remark?.request?.text, remark?.request?.displayText, remark?.request?.spoken],
+    [P.remark + "also the tests", P.remark + "also the tests", "also the tests", true],
   );
-  assert.deepEqual([typed?.text, typed?.request?.displayText], ["typed", undefined]);
+  assert.deepEqual([typed?.text, typed?.request?.displayText, typed?.request?.spoken], ["typed", undefined, undefined]);
+
+  const said = "One.\n\nTwo.";
+  await post("/api/turn", { text: said, spoken: true, midTurn: "queue" });
+  const [waiting] = (await built.app.activeRunForThread(threadRef))?.queued ?? [];
+  assert.deepEqual(
+    [(await built.app.getRun(runId))?.input?.spoken, waiting?.text, waiting?.spoken],
+    [true, said, true],
+  );
+  await post(signalPath, { kind: "steer", text: said, queuedRunId: waiting?.runId });
+  const [promoted] = await takeSignals(built.signals, runId);
+  assert.deepEqual([promoted?.text, promoted?.request?.spoken], [said, true]);
+  const unnamed = await built.app.turn({
+    ...steererRequest("alice", `${threadRef}-api`, said),
+    spoken: true,
+    async: true,
+  });
+  assert.equal((await built.app.getRun(unnamed.runId!))?.input?.spoken, undefined, "no client, so no spoken source");
 });
 
 test("web: inbox steering cannot omit or disguise its context to bypass rollout gates", async () => {
@@ -1470,11 +1487,16 @@ test("orphan replay drops a late client_result instead of starting a turn", asyn
   assert.deepEqual(await built.signals.pending(run.id), [], "the late answer is consumed");
 });
 
-test("orphan replays never carry client tools into the new run", async () => {
+test("orphan replays never carry client tools or the spoken marker into the new run", async () => {
   const requestless = `t-client-replay-${crypto.randomUUID()}`;
   const { run: first } = await built.runs.enqueue({
     sessionId: requestless,
-    request: { ...withPageTools(requestless), origin: { kind: "direct", id: "first" }, delegatingRunId: "other" },
+    request: {
+      ...withPageTools(requestless),
+      spoken: true,
+      origin: { kind: "direct", id: "first" },
+      delegatingRunId: "other",
+    },
   });
   await built.signals.send(first.id, { kind: "steer", text: "carry on", ts: "1712.101" });
   const firstClaim = await built.runs.claimById(first.id, "test-worker", 5_000);
@@ -1484,6 +1506,7 @@ test("orphan replays never carry client tools into the new run", async () => {
   assert.ok(replayed, "the requestless steer replays on the dead run's request");
   assert.equal(replayed!.request.text, "carry on");
   assert.equal(replayed!.request.clientTools, undefined, "the dead run's client tools are not inherited");
+  assert.equal(replayed!.request.spoken, undefined, "a steer replayed onto a spoken run is not itself spoken");
   const replayedOrigin = replayed!.request.origin;
   assert.ok(replayedOrigin.kind === "direct" && replayedOrigin.id && replayedOrigin.id !== "first");
 

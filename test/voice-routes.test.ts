@@ -14,7 +14,7 @@ import { signedHeaders } from "../plugins/chassis/src/core-client.ts";
 import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 import { testCore } from "./support/build-app.ts";
 import type { PersistedUiState, UiStateStore } from "../src/surfaces/ui-state.ts";
-import { LIVE_VOICES } from "../src/voice/voice.ts";
+import { DICTATION_MODELS, LIVE_MODELS, LIVE_VOICES } from "../src/voice/openai.ts";
 import { scopeId } from "../src/types.ts";
 import { VOICE_PROMPTS } from "../plugins/chassis/src/voice-prompts.ts";
 
@@ -22,6 +22,12 @@ const testTmp = await mkdtemp(join(tmpdir(), "dictation-route-test-"));
 process.env.TMPDIR = testTmp;
 const { createServer } = await import("../src/api/server.ts");
 const { sweepDictationSpool } = await import("../src/api/routes/voice.ts");
+
+const savedKeys = (keys: Record<string, string>) =>
+  ({
+    configured: async (provider: string) => provider in keys,
+    resolve: async (provider: string) => keys[provider] ?? null,
+  }) as unknown as ServerDeps["modelCredentials"];
 
 async function serve(deps: Partial<ServerDeps>): Promise<string> {
   const server = createServer(
@@ -32,6 +38,7 @@ async function serve(deps: Partial<ServerDeps>): Promise<string> {
       replayDedupe: { claim: async () => true },
       ...browserSessionDeps,
       admin: { adminStatusOf: async (_tenant: unknown, { id }: { id: string }) => ({ isAdmin: id === "admin" }) },
+      modelCredentials: savedKeys({}),
       ...deps,
     } as ServerDeps,
   );
@@ -81,13 +88,10 @@ await new Promise<void>((resolve) => openaiStub.listen(0, resolve));
 const spoolDir = join(tmpdir(), "qm-dictation");
 const spooled = async () => new Set(await readdir(spoolDir).catch(() => []));
 
-function routeOpenAIToStub(t: TestContext) {
+function routeOpenAIToStub(t: TestContext, host = "https://api.openai.com") {
   const actualFetch = globalThis.fetch;
   t.mock.method(globalThis, "fetch", (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
-    actualFetch(
-      String(input).replace("https://api.openai.com", `http://localhost:${(openaiStub.address() as AddressInfo).port}`),
-      init,
-    ),
+    actualFetch(String(input).replace(host, `http://localhost:${(openaiStub.address() as AddressInfo).port}`), init),
   );
 }
 
@@ -137,7 +141,6 @@ test("without an OpenAI key nobody gets dictation or voice", async () => {
   });
   assert.deepEqual(await (await fetch(`${keyless}/api/voice`, { headers: identity() })).json(), {
     enabled: false,
-    model: "gpt-live-1",
   });
   const dictation = await fetch(`${keyless}/api/dictation`, { method: "POST", headers, body: "audio" });
   assert.deepEqual(
@@ -447,7 +450,7 @@ test("voice sessions authenticate and refuse foreign origins and impersonation b
   const capability = await fetch(`${base}/api/voice`, { headers: identity("bob") });
   assert.deepEqual(await capability.json(), {
     enabled: true,
-    model: "gpt-live-1",
+    provider: "OpenAI",
     voice: "marin",
     voices: LIVE_VOICES,
     prompts: VOICE_PROMPTS,
@@ -565,4 +568,196 @@ test("a chosen voice is validated, remembered per person, and used for new sessi
     assert.equal(response.status, 201);
   }
   assert.deepEqual(voices, ["vesper", "marin"]);
+});
+
+test("each person picks Talk to QM and dictation models from the supported ones the provider offers", async (t) => {
+  const actualFetch = globalThis.fetch;
+  const used: unknown[] = [];
+  t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const url = String(input);
+    if (url === "https://api.openai.com/v1/models")
+      return Response.json({
+        data: ["gpt-live-1", "gpt-live-1.1", "gpt-transcribe", "whisper-1", "gpt-9"].map((id) => ({ id })),
+      });
+    if (url === "https://api.openai.com/v1/audio/transcriptions") {
+      used.push((await new Response(init?.body, { headers: init?.headers }).formData()).get("model"));
+      return Response.json({ text: "hi" });
+    }
+    if (url !== "https://api.openai.com/v1/live/sessions") return actualFetch(input, init);
+    used.push((JSON.parse(String(init?.body)) as { session: { model: string } }).session.model);
+    return Response.json({ session: { id: "live_model" }, transport: { type: "webrtc", sdp: "v=0\r\no=answer" } });
+  });
+  const models = (user: string, body?: unknown) => audioModels(base, user, body);
+  const live = LIVE_MODELS.map((model) => ({ ...model, provider: "OpenAI" }));
+  const offered = DICTATION_MODELS.filter(({ id }) => id === "gpt-transcribe" || id === "whisper-1").map((model) => ({
+    ...model,
+    provider: "OpenAI",
+  }));
+  const fresh = {
+    live: { model: "gpt-live-1", models: live },
+    dictation: { model: "gpt-transcribe", models: offered },
+  };
+  assert.deepEqual(await models("erin"), [200, fresh]);
+  for (const body of [{ live: "gpt-9" }, { live: "gpt-live-1.1", dictation: "gpt-live-1.1" }, { voice: "vesper" }])
+    assert.deepEqual(await models("erin", body), [400, { error: "invalid_model" }], JSON.stringify(body));
+  const picked = { live: "gpt-live-1.1", dictation: "whisper-1" };
+  assert.deepEqual(await models("erin", picked), [200, picked]);
+  for (const user of ["erin", "frank"]) {
+    const who = identity(user);
+    await fetch(`${base}/api/voice/sessions`, { method: "POST", headers: { ...voiceHeaders, ...who }, body: offer });
+    await fetch(`${base}/api/dictation`, { method: "POST", headers: { ...headers, ...who }, body: "audio" });
+  }
+  assert.deepEqual(used, ["gpt-live-1.1", "whisper-1", "gpt-live-1", "gpt-transcribe"]);
+  const saved = {
+    live: { model: "gpt-live-1.1", models: live },
+    dictation: { model: "whisper-1", models: offered },
+  };
+  assert.deepEqual(await models("erin"), [200, saved]);
+});
+
+async function audioModels(server: string, user: string, body?: unknown): Promise<[number, any]> {
+  const response = await fetch(`${server}/api/audio-models`, {
+    method: body ? "PUT" : "GET",
+    headers: { ...identity(user), "content-type": "application/json", origin },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  return [response.status, await response.json()];
+}
+const both = await serve({
+  openaiApiKey: "voice-test-key",
+  modelCredentials: savedKeys({ elevenlabs: "eleven-key" }),
+  uiState,
+});
+const elevenOnly = await serve({ modelCredentials: savedKeys({ elevenlabs: "eleven-key" }), uiState });
+const dictate = async (server: string, user: string, query = "") => {
+  const init = { method: "POST", headers: { ...headers, ...identity(user) }, body: "audio" };
+  const response = await fetch(`${server}/api/dictation${query}`, init);
+  const body = (await response.json()) as { text?: string; error?: string; message?: string };
+  return { status: response.status, retryAfter: response.headers.get("retry-after"), ...body };
+};
+
+test("a person can pick an ElevenLabs model, and only their dictation goes to ElevenLabs", async (t) => {
+  const uploads: unknown[] = [];
+  openai = async (req, res) => {
+    if (req.url === "/v1/models") return reply(500, {})(req, res);
+    const parts = [];
+    for await (const chunk of req) parts.push(chunk);
+    const type = { headers: { "content-type": req.headers["content-type"]! } };
+    const form = await new Response(Buffer.concat(parts), type).formData();
+    const file = form.get("file") as File;
+    form.delete("file");
+    uploads.push([
+      req.url,
+      req.headers["xi-api-key"],
+      Object.fromEntries(form),
+      file.name,
+      file.type,
+      await file.text(),
+    ]);
+    reply(200, { text: " Ship it ", words: [], transcription_id: "must-not-leak" })(req, res);
+  };
+  routeOpenAIToStub(t, "https://api.elevenlabs.io");
+  routeOpenAIToStub(t);
+  const scribe = [
+    { id: "scribe_v3", name: "Scribe v3", description: "Most accurate", provider: "ElevenLabs" },
+    { id: "scribe_v2", name: "Scribe v2", description: "Earlier model", provider: "ElevenLabs" },
+  ];
+  assert.deepEqual((await audioModels(both, "gina"))[1].dictation, { model: "gpt-transcribe", models: scribe });
+  for (const body of [{ dictation: "scribe_v9" }, { live: "scribe_v3" }])
+    assert.deepEqual(await audioModels(both, "gina", body), [400, { error: "invalid_model" }]);
+  assert.deepEqual(await audioModels(both, "gina", { dictation: "scribe_v2" }), [200, { dictation: "scribe_v2" }]);
+  assert.deepEqual(await dictate(both, "gina"), { status: 200, retryAfter: null, text: "Ship it" });
+  await dictate(both, "hugo");
+  const fields = { model_id: "scribe_v2", tag_audio_events: "false", timestamps_granularity: "none" };
+  assert.deepEqual(uploads, [
+    ["/v1/speech-to-text", "eleven-key", fields, "dictation.m4a", "audio/mp4", "audio"],
+    ["/v1/audio/transcriptions", undefined, { model: "gpt-transcribe" }, "dictation.m4a", "audio/mp4", "audio"],
+  ]);
+  const capability = await fetch(`${both}/api/dictation`, { headers: identity("gina") });
+  assert.deepEqual(await capability.json(), { enabled: true, provider: "ElevenLabs" });
+});
+
+test("ElevenLabs failures name ElevenLabs, say whether retrying helps and keep the key out of the log", async (t) => {
+  routeOpenAIToStub(t, "https://api.elevenlabs.io");
+  const logged: string[] = [];
+  t.mock.method(console, "error", (line: unknown) => void logged.push(String(line)));
+  const rejected = { status: 502, error: "dictation_rejected" };
+  const cases: [number, unknown, Record<string, unknown>][] = [
+    [401, { type: "authentication_error", code: "invalid_api_key", request_id: "req_eleven" }, rejected],
+    [402, { type: "payment_required", code: "insufficient_credits" }, rejected],
+    [403, { type: "authorization_error", code: "insufficient_permissions" }, rejected],
+    [404, { type: "not_found", code: "model_not_found" }, rejected],
+    [422, [{ loc: ["body", "model_id"], msg: "Field required", type: "missing" }], rejected],
+    [429, { code: "concurrent_limit_exceeded" }, { status: 429, retryAfter: "4", error: "provider_rate_limit" }],
+    [400, { code: "request_too_large" }, { status: 413, error: "audio_too_large" }],
+    [400, { code: "invalid_audio" }, { status: 400, error: "invalid_audio" }],
+    [500, { code: "internal_error" }, { status: 503, error: "dictation_unavailable" }],
+  ];
+  for (const [status, detail, expected] of cases) {
+    openai = reply(status, { detail }, { "retry-after": "4" });
+    const result = await dictate(elevenOnly, "ivy");
+    assert.deepEqual({ ...result, ...expected }, result, String(status));
+    if (status < 500) assert.match(result.message!, /^ElevenLabs /);
+  }
+  assert.ok(logged.some((line) => line.includes("req_eleven") && line.includes("invalid_api_key")));
+  assert.ok(!logged.join().includes("eleven-key"));
+});
+
+test("a workspace offers only the voice features and models its keys cover", async (t) => {
+  routeOpenAIToStub(t);
+  await audioModels(both, "kai", { dictation: "scribe_v3" });
+  let model: unknown;
+  openai = async (req, res) => {
+    const parts = [];
+    for await (const chunk of req) parts.push(chunk);
+    model = Buffer.concat(parts).includes("gpt-transcribe");
+    reply(200, { text: "hi" })(req, res);
+  };
+  assert.equal((await dictate(base, "kai")).status, 200);
+  assert.equal(model, true);
+  assert.deepEqual(await audioModels(base, "kai", { dictation: "scribe_v3" }), [400, { error: "invalid_model" }]);
+  const [, only] = await audioModels(elevenOnly, "lena");
+  assert.deepEqual([only.live, only.dictation.model], [{ model: null, models: [] }, "scribe_v3"]);
+  assert.deepEqual(await (await fetch(`${elevenOnly}/api/voice`, { headers: identity() })).json(), { enabled: false });
+  const session = { method: "POST", headers: voiceHeaders, body: offer };
+  assert.equal((await fetch(`${elevenOnly}/api/voice/sessions`, session)).status, 404);
+});
+
+test("audio is refused before it reaches a provider the person has not agreed to", async (t) => {
+  routeOpenAIToStub(t, "https://api.elevenlabs.io");
+  routeOpenAIToStub(t);
+  let calls = 0;
+  openai = (req, res) => {
+    calls++;
+    reply(200, { text: "hi" })(req, res);
+  };
+  for (const agreed of ["", "OpenAI"]) {
+    const refused = await dictate(elevenOnly, "mia", `?recipients=${agreed}`);
+    assert.deepEqual([refused.status, refused.error], [409, "recipient_not_agreed"]);
+    assert.match(refused.message!, /ElevenLabs/);
+  }
+  const session = { method: "POST", headers: voiceHeaders, body: offer };
+  assert.equal((await fetch(`${both}/api/voice/sessions?recipients=ElevenLabs`, session)).status, 409);
+  assert.equal(calls, 0);
+  assert.equal((await dictate(elevenOnly, "mia", "?recipients=OpenAI,ElevenLabs")).status, 200);
+  assert.equal(calls, 1);
+});
+
+test("a phone's end-of-call report reaches the server log with only its known fields", async (t) => {
+  const logged = t.mock.method(console, "info", () => undefined);
+  const send = (body: unknown, who: Record<string, string> = identity()) =>
+    fetch(`${base}/api/voice/reports`, {
+      method: "POST",
+      headers: { ...voiceHeaders, ...who },
+      body: JSON.stringify(body),
+    });
+  const events = [{ at: 12.5, kind: "network", value: "cellular" }];
+  const report = { outcome: "failed", reason: "Voice connection lost.", seconds: 14.1, sessions: ["live_1"], events };
+  assert.equal((await send({ ...report, transcript: "private words" })).status, 200);
+  assert.equal((await send({ outcome: "failed" })).status, 400);
+  assert.equal((await send(report, impersonating)).status, 404);
+  const lines = logged.mock.calls
+    .map((call) => String((call.arguments as unknown[])[0]))
+    .filter((line) => line.startsWith("[voice] call report"));
+  assert.deepEqual(lines, [`[voice] call report ${JSON.stringify({ user: "alice", ...report })}`]);
 });

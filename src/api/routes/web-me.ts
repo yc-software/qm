@@ -15,7 +15,7 @@ import { adminPermissions } from "./admin/scope-config.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
 import { webNotificationsOn } from "../../notifications/reply-notifications.ts";
 import { personalScope, scopeId } from "../../types.ts";
-import { webVoiceCredential } from "./voice.ts";
+import { audioRecipients, webVoiceEnabled } from "./voice.ts";
 import { personIds } from "../../directory/person.ts";
 import { isUsableComposioKey } from "../../credentials/keychain.ts";
 import { botFirstEnabled } from "../../sessions/main-chat.ts";
@@ -36,7 +36,11 @@ export function webMeConfig(env: NodeJS.ProcessEnv): WebMeConfig {
   };
 }
 
-async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
+async function permissionsOf(
+  ctx: ApiCtx,
+  user: string,
+  recipients: ReturnType<typeof audioRecipients>,
+): Promise<string[]> {
   const [admin, preview, notifications, voice, botFirst] = await Promise.all([
     ctx.actor?.imp
       ? null
@@ -45,7 +49,7 @@ async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
         ),
     inboxPreviewEnabled(ctx.deps, user).catch(swallowAs("web: /me inbox preview flag", false)),
     webNotificationsOn(ctx.deps, user).catch(swallowAs("web: /me notifications flag", false)),
-    webVoiceCredential(ctx),
+    recipients.then(({ dictation, live }) => dictation.length + live.length > 0 && webVoiceEnabled(ctx)),
     botFirstEnabled(ctx.deps.featureFlags, user).catch(swallowAs("web: /me bot-first flag", false)),
   ]);
   const permissions = [...(admin?.permissions ?? [])];
@@ -62,9 +66,10 @@ async function me(ctx: ApiCtx): Promise<void> {
   const config = deps.web?.me;
   if (!actor || !config) return sendJson(res, 404, { error: "not_found" });
   const user = actor.p;
+  const recipients = audioRecipients(ctx);
   const [permissions, slack, slackInstalled, auth, branding, starters, teammate, hasSentWebMessage, appConnections] =
     await Promise.all([
-      permissionsOf(ctx, user),
+      permissionsOf(ctx, user, recipients),
       app.directoryMeta().catch(swallowAs("web: /me directory meta", { workspaceUrl: null, appIconUrl: null })),
       workspaceSlackConfigured(deps, tenantOf(ctx).id).catch(swallowAs("web: /me slack installation", false)),
       modelAuthStatus(deps, user),
@@ -109,6 +114,7 @@ async function me(ctx: ApiCtx): Promise<void> {
     ...(starters.welcome ? { welcome: starters.welcome } : {}),
     ...(starters.activities.length && !generated ? { suggestedActivities: starters.activities } : {}),
     permissions,
+    audioRecipients: await recipients,
   });
 }
 

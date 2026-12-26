@@ -11,20 +11,22 @@ import { errChain } from "../../../plugins/chassis/src/errors.ts";
 import { orgId } from "../../config.ts";
 import { scopeId } from "../../types.ts";
 import { swallowAs } from "../../util/errors.ts";
+import { isObj } from "../../util/objects.ts";
 import { MAX_BLOB_BYTES } from "../../persistence/blob-transfer.ts";
 import { storeUiState, uiStateId } from "../../surfaces/ui-state.ts";
 import {
-  createComputerSession,
-  createLiveVoice,
-  DEFAULT_LIVE_VOICE,
   dictationFormats,
-  LIVE_MODEL,
-  LIVE_VOICES,
-  liveVoiceName,
-  transcribe,
+  VOICE_CAPABILITIES,
   VoiceProviderError,
-} from "../../voice/voice.ts";
-import { openaiApiKey, type OpenAICredential } from "../../voice/openai-credential.ts";
+  type Recording,
+  type VoiceCapability,
+  type VoiceCaller,
+  type VoiceCredential,
+  type VoiceOption,
+  type VoiceProvider,
+} from "../../voice/provider.ts";
+import { VOICE_PROVIDERS } from "../../voice/providers.ts";
+import { createComputerSession, openai, transcribe } from "../../voice/openai.ts";
 import { VOICE_PROMPTS } from "../../../plugins/chassis/src/voice-prompts.ts";
 import { extendBodyDeadline, sendJson } from "../http.ts";
 import type { ApiCtx, Route } from "./route.ts";
@@ -32,7 +34,7 @@ import type { ApiCtx, Route } from "./route.ts";
 const TRANSCRIBE_TIMEOUT_MS = 600_000;
 const LIVE_SESSION_TIMEOUT_MS = 25_000;
 const MAX_RETRY_AFTER_S = 3600;
-const REJECTED_STATUSES = new Set([400, 401, 403, 404, 422]);
+const REJECTED_STATUSES = new Set([400, 401, 402, 403, 404, 422]);
 
 const SPOOL_DIR = join(tmpdir(), "qm-dictation");
 const STALE_SPOOL_MS = 3_600_000;
@@ -73,54 +75,60 @@ function reportVoiceError(error: unknown, code: string, aborted = false): void {
   if (!aborted) reportBackendError(error, code, detail);
 }
 
-function openaiCredential(deps: ApiCtx["deps"]): OpenAICredential | undefined {
-  const key = deps.openaiApiKey?.trim();
-  return key ? openaiApiKey(key) : deps.openaiFederatedCredential;
+interface ProviderAccess {
+  provider: VoiceProvider;
+  credential: VoiceCredential;
 }
 
-export function voiceCredential(ctx: ApiCtx): OpenAICredential | undefined {
+async function accessTo(ctx: ApiCtx, provider: VoiceProvider): Promise<ProviderAccess | undefined> {
   ctx.res.setHeader("cache-control", "no-store");
-  return ctx.actor?.imp ? undefined : openaiCredential(ctx.deps);
+  const credential = ctx.actor?.imp ? undefined : await provider.credential(ctx.deps);
+  return credential && { provider, credential };
 }
 
-export async function webVoiceCredential(ctx: ApiCtx): Promise<OpenAICredential | undefined> {
-  const credential = voiceCredential(ctx);
-  if (!credential || !ctx.actor) return undefined;
+async function configuredProviders(ctx: ApiCtx): Promise<ProviderAccess[]> {
+  const access = await Promise.all(VOICE_PROVIDERS.map((provider) => accessTo(ctx, provider)));
+  return access.filter((found) => found !== undefined);
+}
+
+export const openaiAccess = (ctx: ApiCtx) => accessTo(ctx, openai);
+
+export async function webVoiceEnabled(ctx: ApiCtx): Promise<boolean> {
+  if (!ctx.actor || ctx.actor.imp) return false;
   const enabled = await ctx.deps.featureFlags
     ?.enabled("web_voice", scopeId("personal", ctx.actor.p))
     .catch(swallowAs("web: voice flag", false));
-  return enabled ? credential : undefined;
+  return enabled ?? false;
+}
+
+export async function audioRecipients(ctx: ApiCtx): Promise<Record<VoiceCapability, string[]>> {
+  const providers = (await configuredProviders(ctx)).map(({ provider }) => provider);
+  const offering = (capability: VoiceCapability) => providers.filter((p) => p[capability]).map(({ name }) => name);
+  return { dictation: offering("dictation"), live: offering("live") };
 }
 
 type UploadKind = "voice" | "dictation" | "meeting";
 
-interface Caller {
-  user: string;
-  org: string;
-  credential: OpenAICredential;
-  signal: AbortSignal;
-}
-
-function meetingFailure(res: ServerResponse, provider: VoiceProviderError | undefined): boolean {
+function meetingFailure(res: ServerResponse, name: string, provider: VoiceProviderError | undefined): boolean {
   const status = provider?.status;
   if (status === 401 || status === 403 || status === 404 || provider?.code === "insufficient_quota") {
     sendJson(res, 403, {
       error: "transcription_refused",
-      message: "OpenAI refused this instance's transcription requests, so the meeting cannot be transcribed.",
+      message: `${name} refused this instance's transcription requests, so the meeting cannot be transcribed.`,
     });
     return true;
   }
   if (status !== undefined && REJECTED_STATUSES.has(status)) {
     sendJson(res, 422, {
       error: "segment_rejected",
-      message: "OpenAI rejected this part of the recording. Retrying will not help.",
+      message: `${name} rejected this part of the recording. Retrying will not help.`,
     });
     return true;
   }
   return false;
 }
 
-function providerFailure(res: ServerResponse, error: unknown, kind: UploadKind): void {
+function providerFailure(res: ServerResponse, name: string, error: unknown, kind: UploadKind): void {
   const provider = error instanceof VoiceProviderError ? error : undefined;
   const dictation = kind !== "voice";
   if (provider?.status === 429 && provider.code !== "insufficient_quota") {
@@ -128,22 +136,18 @@ function providerFailure(res: ServerResponse, error: unknown, kind: UploadKind):
       res.setHeader("retry-after", String(Math.min(provider.retryAfterS, MAX_RETRY_AFTER_S)));
     return sendJson(res, 429, {
       error: "provider_rate_limit",
-      message: "OpenAI is rate limiting requests. Try again shortly.",
+      message: `${name} is rate limiting requests. Try again shortly.`,
     });
   }
-  if (dictation && provider?.status === 413)
-    return sendJson(res, 413, { error: "audio_too_large", message: "OpenAI says this recording is too large." });
-  if (
-    dictation &&
-    provider?.status === 400 &&
-    (provider.code === "unsupported_format" || (provider.code === "invalid_value" && provider.param === "file"))
-  )
-    return sendJson(res, 400, { error: "invalid_audio", message: "OpenAI could not read this recording." });
-  if (kind === "meeting" && meetingFailure(res, provider)) return;
+  if (dictation && provider?.recording === "too_large")
+    return sendJson(res, 413, { error: "audio_too_large", message: `${name} says this recording is too large.` });
+  if (dictation && provider?.recording === "unreadable")
+    return sendJson(res, 400, { error: "invalid_audio", message: `${name} could not read this recording.` });
+  if (kind === "meeting" && meetingFailure(res, name, provider)) return;
   if (provider?.status !== undefined && REJECTED_STATUSES.has(provider.status))
     return sendJson(res, 502, {
       error: dictation ? "dictation_rejected" : "voice_rejected",
-      message: "OpenAI rejected the request. Retrying will not help.",
+      message: `${name} rejected the request. Retrying will not help.`,
     });
   return dictation
     ? sendJson(res, 503, {
@@ -155,9 +159,9 @@ function providerFailure(res: ServerResponse, error: unknown, kind: UploadKind):
 
 async function callProvider(
   ctx: ApiCtx,
-  credential: OpenAICredential,
+  { provider, credential }: ProviderAccess,
   kind: UploadKind,
-  work: (caller: (timeoutMs: number) => Caller, clientGone: AbortSignal) => Promise<void>,
+  work: (caller: (timeoutMs: number) => VoiceCaller, clientGone: AbortSignal) => Promise<void>,
 ): Promise<void> {
   const { res } = ctx;
   const controller = new AbortController();
@@ -178,18 +182,18 @@ async function callProvider(
     );
   } catch (error) {
     reportVoiceError(error, kind === "voice" ? "voice_provider" : "dictation_provider", controller.signal.aborted);
-    if (!controller.signal.aborted) providerFailure(res, error, kind);
+    if (!controller.signal.aborted) providerFailure(res, provider.name, error, kind);
   } finally {
     finished.abort();
     res.off("close", disconnect);
   }
 }
 
-export async function transcribeUpload(
+async function transcribeUpload(
   ctx: ApiCtx,
-  credential: OpenAICredential,
-  prompt?: string,
-  kind: UploadKind = "dictation",
+  access: ProviderAccess,
+  kind: UploadKind,
+  transcribeWith: (recording: Recording, caller: VoiceCaller) => Promise<string>,
 ): Promise<string | null | undefined> {
   const { req, res } = ctx;
   const mimeType = req.headers["content-type"]?.split(";")[0]?.trim() ?? "";
@@ -199,7 +203,7 @@ export async function transcribeUpload(
   }
   extendBodyDeadline(req, TRANSCRIBE_TIMEOUT_MS);
   let text: string | null | undefined;
-  await callProvider(ctx, credential, kind, async (caller, clientGone) => {
+  await callProvider(ctx, access, kind, async (caller, clientGone) => {
     let audio: { file: string; size: number };
     try {
       audio = await spool(req, clientGone);
@@ -216,9 +220,7 @@ export async function transcribeUpload(
       });
     }
     try {
-      text = audio.size
-        ? await transcribe(audio.file, audio.size, mimeType, caller(TRANSCRIBE_TIMEOUT_MS), prompt)
-        : null;
+      text = audio.size ? await transcribeWith({ ...audio, mimeType }, caller(TRANSCRIBE_TIMEOUT_MS)) : null;
     } finally {
       await rm(audio.file, { force: true }).catch((error: unknown) => reportVoiceError(error, "dictation_cleanup"));
     }
@@ -226,58 +228,153 @@ export async function transcribeUpload(
   return text;
 }
 
+export function transcribeMeeting(ctx: ApiCtx, access: ProviderAccess, prompt: string) {
+  return transcribeUpload(ctx, access, "meeting", ({ file, size, mimeType }, caller) =>
+    transcribe(file, size, mimeType, caller, prompt),
+  );
+}
+
+function agreedTo(ctx: ApiCtx, { name }: VoiceProvider): boolean {
+  const agreed = ctx.url.searchParams.get("recipients");
+  if (agreed === null || agreed.split(",").includes(name)) return true;
+  sendJson(ctx.res, 409, {
+    error: "recipient_not_agreed",
+    message: `This would send your audio to ${name}, which you haven't agreed to yet.`,
+  });
+  return false;
+}
+
 async function dictate(ctx: ApiCtx): Promise<void> {
-  const credential = voiceCredential(ctx);
-  if (!credential)
+  const choice = await chosenModel(ctx, "dictation");
+  if (!choice)
     return sendJson(ctx.res, 404, {
       error: "dictation_disabled",
       message: "Dictation is not enabled for this account.",
     });
-  const text = await transcribeUpload(ctx, credential);
+  if (!agreedTo(ctx, choice.provider)) return;
+  const text = await transcribeUpload(ctx, choice, "dictation", (recording, caller) =>
+    choice.provider.dictation!.transcribe(recording, choice.model.id, caller),
+  );
   if (text === undefined) return;
   return text === null ? sendJson(ctx.res, 400, { error: "empty_audio" }) : sendJson(ctx.res, 200, { text });
 }
 
-const VOICE_PREFERENCE_KEY = "live-voice";
+const PREFERENCE_KEYS = { voice: "live-voice", live: "live-model", dictation: "dictation-model" } as const;
+type AudioPreference = keyof typeof PREFERENCE_KEYS;
 
-async function savedVoice(ctx: ApiCtx): Promise<string | undefined> {
+async function savedPreference(ctx: ApiCtx, preference: AudioPreference): Promise<unknown> {
   try {
-    return liveVoiceName((await ctx.deps.uiState.get(uiStateId(ctx.actor!.p, VOICE_PREFERENCE_KEY)))?.value);
+    return (await ctx.deps.uiState.get(uiStateId(ctx.actor!.p, PREFERENCE_KEYS[preference])))?.value;
   } catch (error) {
     reportVoiceError(error, "voice_preference");
     return undefined;
   }
 }
 
+function savePreference(ctx: ApiCtx, preference: AudioPreference, value: string) {
+  const id = uiStateId(ctx.actor!.p, PREFERENCE_KEYS[preference]);
+  return storeUiState(ctx.deps.uiState, id, { value, updatedAt: Date.now() });
+}
+
+interface ModelChoice extends ProviderAccess {
+  model: VoiceOption;
+}
+
+function modelChoices(access: ProviderAccess[], capability: VoiceCapability): ModelChoice[] {
+  return access.flatMap((found) => found.provider[capability]?.models.map((model) => ({ ...found, model })) ?? []);
+}
+
+async function chosenModel(
+  ctx: ApiCtx,
+  capability: VoiceCapability,
+  offered?: ModelChoice[],
+): Promise<ModelChoice | undefined> {
+  const [choices, saved] = await Promise.all([
+    offered ?? configuredProviders(ctx).then((access) => modelChoices(access, capability)),
+    savedPreference(ctx, capability),
+  ]);
+  return choices.find(({ model }) => model.id === saved) ?? choices[0];
+}
+
+const optionId = (options: readonly VoiceOption[], value: unknown) => options.find(({ id }) => id === value)?.id;
+
+async function chosenLive(ctx: ApiCtx) {
+  const [choice, savedVoice] = await Promise.all([chosenModel(ctx, "live"), savedPreference(ctx, "voice")]);
+  const live = choice?.provider.live;
+  return live && { ...choice, live, voice: optionId(live.voices, savedVoice) ?? live.voices[0]!.id };
+}
+
 async function voiceSettings(ctx: ApiCtx): Promise<void> {
-  const enabled = Boolean(voiceCredential(ctx));
+  const choice = await chosenLive(ctx);
+  if (!choice) return sendJson(ctx.res, 200, { enabled: false });
+  const { provider, live, voice } = choice;
   return sendJson(ctx.res, 200, {
-    enabled,
-    model: LIVE_MODEL,
-    ...(enabled
-      ? { voice: (await savedVoice(ctx)) ?? DEFAULT_LIVE_VOICE, voices: LIVE_VOICES, prompts: VOICE_PROMPTS }
-      : {}),
+    enabled: true,
+    provider: provider.name,
+    voice,
+    voices: live.voices,
+    prompts: VOICE_PROMPTS,
   });
 }
 
 async function chooseVoice(ctx: ApiCtx): Promise<void> {
-  if (!voiceCredential(ctx)) return sendJson(ctx.res, 404, { error: "voice_disabled" });
-  const voice = liveVoiceName((ctx.body as { voice?: unknown } | null)?.voice);
+  const choice = await chosenLive(ctx);
+  if (!choice) return sendJson(ctx.res, 404, { error: "voice_disabled" });
+  const voice = optionId(choice.live.voices, (ctx.body as { voice?: unknown } | null)?.voice);
   if (!voice) return sendJson(ctx.res, 400, { error: "invalid_voice" });
-  await storeUiState(ctx.deps.uiState, uiStateId(ctx.actor!.p, VOICE_PREFERENCE_KEY), {
-    value: voice,
-    updatedAt: Date.now(),
-  });
+  await savePreference(ctx, "voice", voice);
   return sendJson(ctx.res, 200, { voice });
+}
+
+async function audioModels(ctx: ApiCtx): Promise<void> {
+  const access = await configuredProviders(ctx);
+  if (!access.length) return sendJson(ctx.res, 404, { error: "voice_disabled" });
+  return callProvider(ctx, access[0]!, "voice", async (caller, clientGone) => {
+    const usableModels = async ({ provider, credential }: ProviderAccess) => {
+      try {
+        return await provider.usableModels?.({ ...caller(LIVE_SESSION_TIMEOUT_MS), credential });
+      } catch (error) {
+        if (access.length === 1 || clientGone.aborted) throw error;
+        reportVoiceError(error, "voice_provider");
+        return new Set<string>();
+      }
+    };
+    const usable = new Map(
+      await Promise.all(access.map(async (found) => [found.provider, await usableModels(found)] as const)),
+    );
+    const settings = await Promise.all(
+      VOICE_CAPABILITIES.map(async (capability) => {
+        const offered = modelChoices(access, capability);
+        const models = offered
+          .filter(({ provider, model }) => usable.get(provider)?.has(model.id) ?? true)
+          .map(({ provider, model }) => ({ ...model, provider: provider.name }));
+        return [capability, { model: (await chosenModel(ctx, capability, offered))?.model.id ?? null, models }];
+      }),
+    );
+    sendJson(ctx.res, 200, Object.fromEntries(settings));
+  });
+}
+
+async function chooseAudioModels(ctx: ApiCtx): Promise<void> {
+  const access = await configuredProviders(ctx);
+  if (!access.length) return sendJson(ctx.res, 404, { error: "voice_disabled" });
+  const body = (ctx.body ?? {}) as Record<string, unknown>;
+  const picked = VOICE_CAPABILITIES.filter((capability) => body[capability] !== undefined).map((capability) => {
+    const offered = modelChoices(access, capability).map(({ model }) => model);
+    return [capability, optionId(offered, body[capability])] as const;
+  });
+  if (!picked.length || picked.some(([, model]) => !model)) return sendJson(ctx.res, 400, { error: "invalid_model" });
+  for (const [capability, model] of picked) await savePreference(ctx, capability, model!);
+  return sendJson(ctx.res, 200, Object.fromEntries(picked));
 }
 
 async function negotiateSession(
   ctx: ApiCtx,
-  credential: OpenAICredential | undefined,
-  create: (sdp: string, caller: Caller, briefing?: string) => Promise<unknown>,
+  access: ProviderAccess | undefined,
+  create: (sdp: string, caller: VoiceCaller, briefing?: string) => Promise<unknown>,
 ): Promise<void> {
   const { req, res } = ctx;
-  if (!credential) return sendJson(res, 404, { error: "voice_disabled" });
+  if (!access) return sendJson(res, 404, { error: "voice_disabled" });
   let offer: { sdp?: unknown; briefing?: unknown } | null;
   try {
     offer = JSON.parse((await readBodyBytes(req, 65_536)).toString("utf8")) as typeof offer;
@@ -292,9 +389,39 @@ async function negotiateSession(
   if (typeof sdp !== "string" || !sdp.startsWith("v=0") || sdp.length > 60_000)
     return sendJson(res, 400, { error: "invalid_offer" });
   const briefing = typeof offer?.briefing === "string" ? offer.briefing : undefined;
-  return callProvider(ctx, credential, "voice", async (caller) =>
+  return callProvider(ctx, access, "voice", async (caller) =>
     sendJson(res, 201, await create(sdp, caller(LIVE_SESSION_TIMEOUT_MS), briefing)),
   );
+}
+
+async function startLiveSession(ctx: ApiCtx): Promise<void> {
+  const choice = await chosenLive(ctx);
+  if (!choice) return sendJson(ctx.res, 404, { error: "voice_disabled" });
+  const { provider, live, model, voice } = choice;
+  if (!agreedTo(ctx, provider)) return;
+  return negotiateSession(ctx, choice, (sdp, caller, briefing) =>
+    live.connect({ sdp, briefing }, { model: model.id, voice }, caller),
+  );
+}
+
+function voiceReport(body: unknown) {
+  if (!isObj(body) || typeof body.outcome !== "string" || typeof body.seconds !== "number") return undefined;
+  if (!Array.isArray(body.sessions) || !Array.isArray(body.events)) return undefined;
+  return {
+    outcome: body.outcome,
+    ...(typeof body.reason === "string" ? { reason: body.reason } : {}),
+    seconds: body.seconds,
+    sessions: body.sessions.map(String),
+    events: body.events.filter(isObj).map(({ at, kind, value }) => ({ at: Number(at), kind, value })),
+  };
+}
+
+async function recordVoiceReport(ctx: ApiCtx): Promise<void> {
+  if (!(await chosenModel(ctx, "live"))) return sendJson(ctx.res, 404, { error: "voice_disabled" });
+  const report = voiceReport(ctx.body);
+  if (!report) return sendJson(ctx.res, 400, { error: "invalid_report" });
+  console.info(`[voice] call report ${JSON.stringify({ user: ctx.actor!.p, ...report })}`);
+  return sendJson(ctx.res, 200, { ok: true });
 }
 
 export const voiceRoutes: ReadonlyArray<Route<ApiCtx>> = [
@@ -304,9 +431,9 @@ export const voiceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     browser: true,
     actor: "person",
     auth: "source",
-    handle: (ctx) => {
-      const enabled = Boolean(voiceCredential(ctx));
-      sendJson(ctx.res, 200, { enabled, provider: enabled ? "OpenAI" : null });
+    handle: async (ctx) => {
+      const choice = await chosenModel(ctx, "dictation");
+      sendJson(ctx.res, 200, { enabled: Boolean(choice), provider: choice?.provider.name ?? null });
     },
   },
   {
@@ -335,16 +462,37 @@ export const voiceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     handle: chooseVoice,
   },
   {
+    method: "GET",
+    path: "/v1/web/audio-models",
+    browser: true,
+    actor: "person",
+    auth: "source",
+    handle: audioModels,
+  },
+  {
+    method: "PUT",
+    path: "/v1/web/audio-models",
+    browser: true,
+    actor: "person",
+    auth: "source",
+    handle: chooseAudioModels,
+  },
+  {
     method: "POST",
     path: "/v1/web/voice/sessions",
     browser: true,
     actor: "person",
     auth: "source",
     streamBody: true,
-    handle: (ctx) =>
-      negotiateSession(ctx, voiceCredential(ctx), async (sdp, caller, briefing) =>
-        createLiveVoice(sdp, caller, briefing, await savedVoice(ctx)),
-      ),
+    handle: startLiveSession,
+  },
+  {
+    method: "POST",
+    path: "/v1/web/voice/reports",
+    browser: true,
+    actor: "person",
+    auth: "source",
+    handle: recordVoiceReport,
   },
   {
     method: "POST",
@@ -353,6 +501,7 @@ export const voiceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     actor: "person",
     auth: "source",
     streamBody: true,
-    handle: async (ctx) => negotiateSession(ctx, await webVoiceCredential(ctx), createComputerSession),
+    handle: async (ctx) =>
+      negotiateSession(ctx, (await webVoiceEnabled(ctx)) ? await openaiAccess(ctx) : undefined, createComputerSession),
   },
 ];

@@ -13,6 +13,7 @@ export interface ApnsDeviceRecord {
   token: string;
   topic: string;
   environment: ApnsEnvironment;
+  workspace?: string;
   updatedAt: number;
 }
 
@@ -30,7 +31,7 @@ export interface ApnsKey {
 export type ApnsSender = Pick<ApnsClient, "send">;
 
 export interface ApnsPush {
-  register(principalId: string, device: Pick<ApnsDeviceRecord, "token" | "topic" | "environment">): Promise<void>;
+  register(principalId: string, device: Omit<ApnsDeviceRecord, "principalId" | "updatedAt">): Promise<void>;
   unregister(principalId: string, token: string): Promise<void>;
   markWebActive(principalId: string): Promise<void>;
   send(notices: readonly AddressedReplyNotice[]): Promise<void>;
@@ -50,7 +51,7 @@ function apnsNotification(device: ApnsDeviceRecord, threadRef: string, notice: R
       sound: "default",
       threadId: fitted.sessionId,
       topic: device.topic,
-      data: { sessionId: fitted.sessionId, threadRef },
+      data: { sessionId: fitted.sessionId, threadRef, ...(device.workspace ? { workspace: device.workspace } : {}) },
     });
   const empty = { ...notice, body: "" };
   const envelope = bytes(build(empty).buildApnsOptions()) - bytes(empty);
@@ -127,12 +128,13 @@ export function createApnsPush(deps: {
       );
   };
   return {
-    async register(principalId, { token, topic, environment }) {
+    async register(principalId, { token, topic, environment, workspace }) {
       await deps.devices.put(token, {
         principalId: canonicalPerson(principalId),
         token,
         topic,
         environment,
+        ...(workspace ? { workspace } : {}),
         updatedAt: now(),
       });
     },

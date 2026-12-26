@@ -8,6 +8,7 @@ import { replyVersions, replyVersionsPanel, replyVersionsToggle, rowEntrySeqs } 
 import { messageEntrySeqs, highlightMessage } from "./message-link.ts";
 import { appEditSlug } from "../../chassis/src/app-edit";
 import { clearsChat } from "../../chassis/src/main-chat";
+import { UTTERANCE_BREAK } from "../../chassis/src/voice-prompts";
 import { isConnectionReturn } from "./connection-return";
 import "./onboarding-welcome";
 import { MODEL_BUDGET_SPENT } from "./model-connect";
@@ -2279,29 +2280,35 @@ export function createChatSurface(
           after: failure,
           meta: messageMeta(message, index),
         });
-      return html`
+      const said = message.role === "user" && message.spoken ? displayText.split(UTTERANCE_BREAK) : [displayText];
+      const row = (words: string, at: number): TemplateResult => html`
         <article
-          class="message-row user-row ${speaker && !sentByViewer(message) ? "named-user-row" : ""} ${inline ? "steered-row" : ""} ${fromSomeoneElse(message, appState.me?.user) ? "others-row" : ""} ${continuedSpeakerRows.has(message) ? "continued-row" : ""} ${slackOutbox.holds(message) ? "sending-row" : ""}"
+          class="message-row user-row ${speaker && !sentByViewer(message) ? "named-user-row" : ""} ${inline ? "steered-row" : ""} ${fromSomeoneElse(message, appState.me?.user) ? "others-row" : ""} ${at > 0 || continuedSpeakerRows.has(message) ? "continued-row" : ""} ${slackOutbox.holds(message) ? "sending-row" : ""}"
           data-index=${index}
           data-entry-seqs=${messageEntrySeqs(message).join(" ")}
         >
-          ${speaker && avatarBesideBubble(message) ? speakerFaceTpl(speaker, message) : nothing}
-          ${speakerLabelTpl(speaker, message)} ${gallery}
+          ${at === said.length - 1 && speaker && avatarBesideBubble(message) ? speakerFaceTpl(speaker, message) : nothing}
+          ${at === 0 ? html`${speakerLabelTpl(speaker, message)} ${gallery}` : nothing}
           <div
             class="message-bubble user-bubble ${deleted ? "deleted-bubble" : ""}"
             ?hidden=${!messageText(message).trim() && !edited && !deleted}
           >
             <div class="pin-content">
-              ${isReadOnlySlackView() ? slackWireBubble(displayText) : markdown(displayText)}
+              ${isReadOnlySlackView() ? slackWireBubble(words) : markdown(words)}
               ${edited || deleted ? html`<span class="revision-badge">(${deleted ? "deleted" : "edited"})</span>` : nothing}
             </div>
             <button class="pin-toggle" type="button" hidden aria-expanded="false">
               <span class="pin-toggle-label">Show more</span>${icon(ChevronDown, 14)}
             </button>
           </div>
-          ${reactionChips(slackReactions.onMessage.get(message))} ${failure} ${messageMeta(message, index)}
+          ${
+            at === said.length - 1
+              ? html`${reactionChips(slackReactions.onMessage.get(message))} ${failure} ${messageMeta(message, index)}`
+              : nothing
+          }
         </article>
       `;
+      return html`${said.map(row)}`;
     }
     if (role === "approval-decision") {
       return html`<article
@@ -3580,6 +3587,7 @@ export function createChatSurface(
                   role: "user",
                   content: q.text || (q.hasAttachments ? "(files)" : ""),
                   steered: true,
+                  spoken: q.spoken,
                 }) as unknown as AgentMessage,
             -1,
             false,

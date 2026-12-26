@@ -7,11 +7,11 @@ import {
 } from "../credentials/secret-store.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { ModelProviderAvailability } from "./pi-models.ts";
-import { MODEL_PROVIDERS, type ModelProvider } from "./provider-endpoints.ts";
 import { validateCustomProviderSpec, type CustomProviderSpec } from "./custom-providers.ts";
+import { CREDENTIAL_PROVIDERS, type CredentialProvider } from "../voice/providers.ts";
 
 export interface StoredModelCredential {
-  provider: ModelProvider;
+  provider: CredentialProvider;
   secretEnc?: string;
   disabled?: boolean;
   updatedAt: number;
@@ -19,7 +19,7 @@ export interface StoredModelCredential {
 }
 
 interface ModelCredentialStatus {
-  provider: ModelProvider;
+  provider: CredentialProvider;
   configured: boolean;
   source: "admin" | "environment" | "absent";
   updatedAt?: number;
@@ -27,9 +27,10 @@ interface ModelCredentialStatus {
 }
 
 export interface ModelCredentialStore {
-  resolve(provider: ModelProvider): Promise<string | null>;
-  set(provider: ModelProvider, apiKey: string, updatedBy: string): Promise<void>;
-  delete(provider: ModelProvider, updatedBy: string): Promise<void>;
+  configured(provider: CredentialProvider): Promise<boolean>;
+  resolve(provider: CredentialProvider): Promise<string | null>;
+  set(provider: CredentialProvider, apiKey: string, updatedBy: string): Promise<void>;
+  delete(provider: CredentialProvider, updatedBy: string): Promise<void>;
   statuses(): Promise<ModelCredentialStatus[]>;
   availability(): Promise<ModelProviderAvailability>;
 }
@@ -38,17 +39,36 @@ export function createModelCredentialStore(input: {
   backing: DurableMap<StoredModelCredential>;
   keyMaterial: string | Buffer;
   secrets?: SecretStoreFactory;
-  fallback?: Partial<Record<ModelProvider, string>>;
+  fallback?: Partial<Record<CredentialProvider, string>>;
 }): ModelCredentialStore {
   const secrets = (input.secrets ?? createEncryptedSecretStore)(
     deriveConnectorKey(input.keyMaterial, "model-credentials"),
   );
 
-  async function record(provider: ModelProvider): Promise<StoredModelCredential | null> {
+  async function record(provider: CredentialProvider): Promise<StoredModelCredential | null> {
     return input.backing.get(provider);
   }
 
+  async function status(provider: CredentialProvider): Promise<ModelCredentialStatus> {
+    const saved = await record(provider);
+    if (saved)
+      return {
+        provider,
+        configured: !saved.disabled,
+        source: "admin",
+        updatedAt: saved.updatedAt,
+        updatedBy: saved.updatedBy,
+      };
+    return input.fallback?.[provider]?.trim()
+      ? { provider, configured: true, source: "environment" }
+      : { provider, configured: false, source: "absent" };
+  }
+
   return {
+    async configured(provider) {
+      return (await status(provider)).configured;
+    },
+
     async resolve(provider) {
       const saved = await record(provider);
       if (saved?.disabled) return null;
@@ -84,22 +104,7 @@ export function createModelCredentialStore(input: {
     },
 
     async statuses() {
-      return Promise.all(
-        MODEL_PROVIDERS.map(async (provider): Promise<ModelCredentialStatus> => {
-          const saved = await record(provider);
-          if (saved)
-            return {
-              provider,
-              configured: !saved.disabled,
-              source: "admin",
-              updatedAt: saved.updatedAt,
-              updatedBy: saved.updatedBy,
-            };
-          return input.fallback?.[provider]?.trim()
-            ? { provider, configured: true, source: "environment" }
-            : { provider, configured: false, source: "absent" };
-        }),
-      );
+      return Promise.all(CREDENTIAL_PROVIDERS.map(status));
     },
 
     async availability() {

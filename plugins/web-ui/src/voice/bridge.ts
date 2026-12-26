@@ -1,5 +1,5 @@
 import { lexer, type Token, type Tokens } from "marked";
-import type { VoicePrompts } from "../../../chassis/src/voice-prompts.ts";
+import { UTTERANCE_BREAK, type VoicePrompts } from "../../../chassis/src/voice-prompts.ts";
 
 export type VoiceAction =
   | { kind: "submit"; text: string; delegation: string | null }
@@ -15,8 +15,10 @@ interface Heard {
   busy: boolean;
   sent: boolean;
   handled: boolean;
+  opens: boolean;
 }
 
+export const SAME_LINE_MS = 1500;
 const SETTLE_SECONDS = 0.35;
 const REMARK_SECONDS = 3.5;
 const APPEND_TOKENS = 400;
@@ -30,6 +32,8 @@ function fill(template: string, slot: string, value: string): string {
 export class VoiceBridge {
   outgoing: VoiceEvent[] = [];
   private heard: Heard[] = [];
+  private voicedThrough = -Infinity;
+  private saidFrom = 0;
   private waiting: { id: string; offset: number; deadline: number } | null = null;
   private delegation: string | null = null;
   private consumed = -Infinity;
@@ -74,13 +78,23 @@ export class VoiceBridge {
     switch (event.type) {
       case "session.input_transcript.delta": {
         const text = event.delta;
-        if (typeof text !== "string" || !text.trim()) return [];
+        if (typeof text !== "string") return [];
         const start = wireNumber(event.start_ms) ?? this.heard.at(-1)?.end ?? 0;
         const end = Math.max(wireNumber(event.end_ms) ?? start + 1, start);
         this.prune();
-        if (!hasWord(text) && !this.heard.some((fragment) => this.unsent(fragment))) return [];
-        this.heard.push({ text, start, end, at: now, busy: this.busy, sent: false, handled: false });
+        const word = hasWord(text);
+        if (!word && !this.heard.some((fragment) => this.unsent(fragment))) return [];
+        const previous = this.heard.at(-1);
+        const answered = previous !== undefined && this.voicedThrough > this.saidFrom;
+        const opens = word && answered && start - previous.end > SAME_LINE_MS;
+        if (opens || !previous) this.saidFrom = start;
+        this.heard.push({ text, start, end, at: now, busy: this.busy, sent: false, handled: false, opens });
         if (this.waiting && end >= this.waiting.offset) return this.release();
+        return [];
+      }
+      case "session.output_transcript.delta": {
+        const end = wireNumber(event.end_ms);
+        if (end !== null) this.voicedThrough = Math.max(this.voicedThrough, end);
         return [];
       }
       case "session.delegation.created": {
@@ -107,7 +121,7 @@ export class VoiceBridge {
     const pending = this.unsentWhileBusy();
     const newest = pending.at(-1);
     if (!newest || now - newest.at < REMARK_SECONDS) return [];
-    const words = joinWords(pending);
+    const words = paragraphs(pending);
     const active = this.activeRun;
     const id = (active !== null ? this.runDelegations.get(active) : undefined) ?? this.delegation;
     for (const fragment of pending) {
@@ -192,7 +206,7 @@ export class VoiceBridge {
   private handOff(id: string, offset: number): VoiceAction[] {
     const from = this.consumed;
     const fresh = this.heard.filter((fragment) => fragment.end > from && !fragment.sent);
-    const words = joinWords(fresh);
+    const words = paragraphs(fresh);
     for (const fragment of fresh) fragment.sent = true;
     this.consumed = Math.max(this.consumed, ...fresh.map((fragment) => fragment.end));
     this.delegation = id;
@@ -352,6 +366,24 @@ function hasWord(text: string): boolean {
   return false;
 }
 
+const CLOSING_MARKS = new Set([",", ".", "?", "!", ";", ":"]);
+
+export function joinSpeech(before: string, next: string): string {
+  const said = next.trimStart();
+  const startsWithLoneMark = CLOSING_MARKS.has(said[0] ?? "") && !said[1]?.trim();
+  return startsWithLoneMark ? before.trimEnd() + said : before + next;
+}
+
 function joinWords(fragments: readonly Heard[]): string {
-  return collapseWhitespace(fragments.map((fragment) => fragment.text).join(""));
+  return collapseWhitespace(fragments.reduce((said, fragment) => joinSpeech(said, fragment.text), ""));
+}
+
+function paragraphs(fragments: readonly Heard[]): string {
+  const groups: Heard[][] = [];
+  for (const fragment of fragments) {
+    const open = groups.at(-1);
+    if (open && !fragment.opens) open.push(fragment);
+    else groups.push([fragment]);
+  }
+  return groups.map(joinWords).filter(Boolean).join(UTTERANCE_BREAK);
 }

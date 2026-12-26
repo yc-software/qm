@@ -955,8 +955,8 @@ test("a workspace provisioner needs a strong signing secret and no deployment mo
   assert.equal(loadConfig(signed).workspaceProvisionerUrl, "http://provisioner.test/provision");
   assert.throws(() => loadConfig({ ...signed, CORE_SIGNING_SECRET: "" }), /requires CORE_SIGNING_SECRET/);
   assert.throws(
-    () => loadConfig({ ...signed, OPENAI_API_KEY: "sk-x", CODEX_AUTH_CREDENTIAL: "c" }),
-    /cannot be combined with deployment model credentials: OPENAI_API_KEY, CODEX_AUTH_CREDENTIAL/,
+    () => loadConfig({ ...signed, OPENAI_API_KEY: "sk-x", CODEX_AUTH_CREDENTIAL: "c", ELEVENLABS_API_KEY: "e" }),
+    /cannot be combined with deployment model credentials: OPENAI_API_KEY, CODEX_AUTH_CREDENTIAL, ELEVENLABS_API_KEY/,
   );
 });
 

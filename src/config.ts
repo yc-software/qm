@@ -37,6 +37,7 @@ import { parsePrivateNetworkOrigins } from "./util/network.ts";
 import { sanitizeBranding } from "./resolution/branding.ts";
 import type { OrgBranding } from "./resolution/config-store.ts";
 import type { OpenAIFederation } from "./voice/openai-credential.ts";
+import { VOICE_KEY_ENV, voiceApiKeysFromEnv } from "./voice/providers.ts";
 import { CORE_SECRET_SPECS, validateCoreSecretEnv } from "./deployment/secret-schema.ts";
 import { DEFAULT_CAPTURE_QUIET_MS } from "./memory/strategies/per-turn.ts";
 import {
@@ -85,6 +86,7 @@ export interface Config extends SandboxSettings, DeploySettings {
   anthropicApiKey?: string;
   openaiApiKey?: string;
   openrouterApiKey?: string;
+  voiceApiKeys?: ReturnType<typeof voiceApiKeysFromEnv>;
   modelProvider?: ModelProvider;
   providerBaseUrls: ProviderBaseUrls;
   modelGateway?: ModelGatewayTransportConfig;
@@ -367,7 +369,8 @@ const DEPLOYMENT_MODEL_CREDENTIALS = [
   "OPENROUTER_API_KEY",
   "CLAUDE_AUTH_CREDENTIAL",
   "CODEX_AUTH_CREDENTIAL",
-] as const;
+  ...VOICE_KEY_ENV,
+];
 
 function workspaceProvisionerUrl(env: NodeJS.ProcessEnv): string {
   const url = env.WORKSPACE_PROVISIONER_URL!;
@@ -647,6 +650,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ...(env.ANTHROPIC_API_KEY ? { anthropicApiKey: env.ANTHROPIC_API_KEY } : {}),
     ...(env.OPENAI_API_KEY ? { openaiApiKey: env.OPENAI_API_KEY } : {}),
     ...(env.OPENROUTER_API_KEY ? { openrouterApiKey: env.OPENROUTER_API_KEY } : {}),
+    voiceApiKeys: voiceApiKeysFromEnv(env),
     ...(modelProvider ? { modelProvider } : {}),
     providerBaseUrls,
     ...(modelGateway ? { modelGateway } : {}),
