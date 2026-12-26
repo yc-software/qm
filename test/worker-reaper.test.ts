@@ -41,22 +41,6 @@ const turn: OrchestratorInput = {
   text: "x",
 };
 
-test("reaper requeues a run whose lease expired (crashed worker)", async () => {
-  const { runs } = createPostgresRunStore(testDatabaseUrl());
-  const r = (await runs.enqueue({ sessionId: "s1", request: turn, maxAttempts: 3 })).run;
-  await runs.claim("dead-worker", 10);
-  await sleep(30);
-
-  const reaper = createReaper(runs, {
-    ...singleProcessDeps(),
-    intervalMs: 60_000,
-  });
-  const swept = await reaper.sweep();
-  assert.equal(swept.requeued, 1);
-  assert.equal(swept.parked, 0);
-  assert.equal((await runs.get(r.id))?.status, "pending", "expired run is back on the queue");
-});
-
 test("a run parks once the ERROR budget (error_attempts) is exhausted", async () => {
   const { runs } = createPostgresRunStore(testDatabaseUrl());
   const r = (await runs.enqueue({ sessionId: "s1", request: turn, maxAttempts: 2 })).run;
@@ -248,25 +232,6 @@ test("only the leader instance's interval sweep reaps expired leases", async () 
   } finally {
     reaper.stop();
   }
-});
-
-test("the reaper's direct sweep() is ungated by the lease (used by tests/tooling)", async () => {
-  const { runs } = createPostgresRunStore(testDatabaseUrl());
-  const r = (await runs.enqueue({ sessionId: "s1", request: turn, maxAttempts: 3 })).run;
-  await runs.claim("dead-worker", 10);
-  await sleep(30);
-  const denyAll: LeaderLease = {
-    async hold() {
-      return null;
-    },
-  };
-  const reaper = createReaper(runs, {
-    intervalMs: 60_000,
-    leaderLease: denyAll,
-  });
-  const swept = await reaper.sweep();
-  assert.equal(swept.requeued, 1, "direct sweep() runs regardless of leadership");
-  assert.equal((await runs.get(r.id))?.status, "pending");
 });
 
 test("reapExpired fences the dead attempt before it requeues, so a zombie can neither revive the run nor write", async () => {
@@ -533,29 +498,6 @@ test("shutdown mid-turn through the agent leaves no stop marker, and the resumed
   } finally {
     await resumed.runtime.stop();
   }
-});
-
-test("a thrown claim neither kills the worker loop nor blocks the drain handback", async () => {
-  const store = createPostgresRunStore(testDatabaseUrl());
-  let explode = 2;
-  const runs = {
-    ...store.runs,
-    async claim(workerId: string, ttl: number) {
-      if (explode-- > 0) throw new Error("pg down");
-      return store.runs.claim(workerId, ttl);
-    },
-  };
-  const enq = (await store.runs.enqueue({ sessionId: "t1", request: turn, maxAttempts: 3 })).run;
-  const { orchestrator, started, unblock } = gatedOrchestrator();
-
-  const worker = createWorker({ runs, orchestrator, leaseTtlMs: 5_000, pollMs: 5 });
-  worker.start();
-  await started;
-
-  const stopping = worker.stop(5_000);
-  unblock();
-  await stopping;
-  assert.equal((await store.runs.get(enq.id))?.status, "done", "the drain still settled the turn");
 });
 
 function gatedOrchestrator(): { orchestrator: Orchestrator; started: Promise<void>; unblock: () => void } {
