@@ -52,7 +52,7 @@ Root tests and support:
 - `test/support/tenant-map.ts#tenantMap` implements part of `DurableMap`; `select`, `selectEntries`, `claimIds`, `claimTenants`, `deleteBefore`, `claimTenantsWhere`, `merge`, `mutateMany` and `transaction` throw `not used by these tests`.
 - The `fakeSandbox` in `test/support/context-compaction.ts`, `test/support/prompt-modes.ts` and `test/support/system-prompt-order.ts` throws on every sandbox call; `test/support/system-prompt-order.ts#readSandbox` allows `provision`, `readFile` and `teardown`.
 - With `mock.module(...)`, the module under test must be imported dynamically after the mock is registered.
-- Gated by environment: `test/model-overlay-postgres.test.ts` and `test/pg-pool-routing.test.ts` (gates and where CI sets them: `.github/INDEX.md`), two tests in `test/render-deploy-runner.test.ts` (uid 0), `test/integration/admin-login.test.ts` (`QM_ADMIN_LOGIN_ENV_FILE`), the `[postgres]` cases of `test/process-registry.test.ts#TEST_DATABASE_URL` (nothing sets that variable, so they never run).
+- Gated by environment: `test/model-overlay-postgres.test.ts` and `test/pg-pool-routing.test.ts` (gates and where CI sets them: `.github/INDEX.md`), two tests in `test/render-deploy-runner.test.ts` (uid 0), `test/integration/admin-login.test.ts` (`QM_ADMIN_LOGIN_ENV_FILE`).
 
 Live runner:
 
@@ -237,7 +237,6 @@ Live runner:
 
 - `test/support/settle.ts#settle` polls every 10 ms and throws when the condition does not hold within its timeout, 15 s by default, with the last check's error as `cause` when the last check threw (`test/support/settle.ts#condition never held`). A check that throws counts as not yet held.
 - `testDatabaseUrl`, `testMigratedDatabaseUrl`, `testBareDatabaseUrl` and `testMap` are synchronous: they block the calling thread with `Atomics.wait` for up to 120 s while a worker thread talks to Postgres (`test/support/test-database.ts#Timed out creating a test database`). `test/support/test-database.ts#testDeployBackings` creates a database even when `deployments` and `pg` are passed in.
-- Backends labelled `memory` in root tests can be Postgres: `test/process-registry.test.ts#backends` names its one Postgres registry `memory`.
 - `testMap` tables copy the shape of table `ack_emoji` (`test/support/test-database.ts#LIKE ack_emoji INCLUDING ALL`); a change to that table changes every test map.
 - `test/support/test-tenant.ts#seedTestTenant` deletes every tenant row except `TEST_TENANT` (`test/support/test-tenant.ts#DELETE FROM tenants WHERE id`).
 - `test/run-availability.ts` has no `.test.ts` suffix. It runs only because `test/postgres-store.test.ts` imports it on its first line; removing that import drops its tests without any failure. Some of its cases are skipped without `DATABASE_URL`; the others throw without it.
