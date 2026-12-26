@@ -485,7 +485,7 @@ test("/d/ proxy forwards client cookies but scrubs the dpl_access gate token, an
   await withProxy(upstream, { proxyHeaders: { "X-aws-proxy-auth": "vm-token" } }, async ({ base }) => {
     const res = await fetch(`${base}/d/some-id/`, {
       headers: {
-        cookie: "theme=dark; dpl_access=secret-gate-token; session=abc",
+        cookie: "theme=dark; dpl_access=secret-gate-token; dpl_access = sneaky-gate-token; session=abc",
         "x-aws-proxy-auth": "spoofed",
         "x-portal-identity": "gateway-bearer",
       },
@@ -551,20 +551,5 @@ test("/d/ proxy strips fixed and Connection-named hop-by-hop response headers", 
     assert.equal(headers["x-private"], undefined);
     assert.equal(headers["proxy-authenticate"], undefined);
     assert.equal(headers["x-keep"], "kept");
-  });
-});
-
-test("/d/ proxy scrubs the dpl_access gate cookie even with stray whitespace around '='", async () => {
-  let seenCookie: string | undefined;
-  const upstream = createHttpServer((req, res) => {
-    seenCookie = req.headers.cookie;
-    res.end("ok");
-  });
-  await withProxy(upstream, {}, async ({ base }) => {
-    const res = await fetch(`${base}/d/some-id/`, {
-      headers: { cookie: "theme=dark; dpl_access = sneaky-gate-token; session=abc" },
-    });
-    assert.equal(res.status, 200);
-    assert.equal(seenCookie, "theme=dark; session=abc");
   });
 });

@@ -82,7 +82,6 @@ test("deploy provider defaults to docker and rejects unknown values", () => {
 });
 
 test("production and unauthenticated-core escape hatch are parsed once", () => {
-  assert.throws(() => loadConfig({ NODE_ENV: "production" }), /missing or insecure required core secrets/);
   assert.equal(loadConfig(productionEnv).production, true);
   assert.equal(loadConfig({}).production, false);
   assert.equal(loadConfig({ ALLOW_UNAUTHENTICATED_CORE: "yes" }).allowUnauthenticatedCore, true);

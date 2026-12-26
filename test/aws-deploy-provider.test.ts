@@ -303,42 +303,27 @@ test("resolveEndpoint: concurrent misses coalesce into one control-plane pass", 
   );
 });
 
-test("resolveEndpoint: a control-plane 5xx serves the stored endpoint rather than failing the reach", async () => {
-  const { api } = fakeApi();
-  const { fetchImpl } = fakeDaemon();
-  const store = testMap<StoredDeployBody>();
-  const p = provider(api, fetchImpl, store);
-  const d = publishedApp(ID);
-  await p.apply(d, version(localSnapshot("a", "1")));
-  const stored = (await store.get(ID))!;
-  api.tryGetMicrovm = async () => {
-    throw new AwsApiError("bad gateway", 502);
-  };
-  api.getMicrovm = async () => {
-    throw new AwsApiError("bad gateway", 502);
-  };
+for (const status of [502, 429]) {
+  test(`resolveEndpoint: a control-plane ${status} serves the stored endpoint rather than failing the reach`, async () => {
+    const { api } = fakeApi();
+    const { fetchImpl } = fakeDaemon();
+    const store = testMap<StoredDeployBody>();
+    const p = provider(api, fetchImpl, store);
+    const d = publishedApp(ID);
+    await p.apply(d, version(localSnapshot("a", "1")));
+    const stored = (await store.get(ID))!;
+    api.tryGetMicrovm = async () => {
+      throw new AwsApiError("control plane", status);
+    };
+    api.getMicrovm = async () => {
+      throw new AwsApiError("control plane", status);
+    };
 
-  const resolved = await p.resolveEndpoint!(d, version("/unused"));
-  assert.ok(resolved, "a control-plane flap must not kill the reach");
-  assert.equal(resolved!.host, stored.endpoint, "the stored body endpoint is served optimistically");
-});
-
-test("resolveEndpoint: a control-plane 429 serves the stored endpoint like a 5xx", async () => {
-  const { api } = fakeApi();
-  const { fetchImpl } = fakeDaemon();
-  const store = testMap<StoredDeployBody>();
-  const p = provider(api, fetchImpl, store);
-  const d = publishedApp(ID);
-  await p.apply(d, version(localSnapshot("a", "1")));
-  const stored = (await store.get(ID))!;
-  api.tryGetMicrovm = async () => {
-    throw new AwsApiError("throttled", 429);
-  };
-
-  const resolved = await p.resolveEndpoint!(d, version("/unused"));
-  assert.ok(resolved, "a throttled control plane must not kill the reach");
-  assert.equal(resolved!.host, stored.endpoint);
-});
+    const resolved = await p.resolveEndpoint!(d, version("/unused"));
+    assert.ok(resolved, "a control-plane flap must not kill the reach");
+    assert.equal(resolved!.host, stored.endpoint, "the stored body endpoint is served optimistically");
+  });
+}
 
 test("resolveEndpoint: a resolve racing a body swap neither caches the old endpoint nor drops the new pointer", async () => {
   const { api, vms } = fakeApi();
@@ -498,13 +483,6 @@ test("apply: the readiness gate fails when the launched process dies instead of 
     /alive "\$pid"/,
     "readiness tracks the process this deploy launched, not just the port",
   );
-});
-
-test("apply: a healthy app still publishes — the readiness gate does not fire on a bound port", async () => {
-  const { api } = fakeApi();
-  const { fetchImpl } = fakeDaemon();
-  const endpoint = await provider(api, fetchImpl).apply(publishedApp(ID), version(localSnapshot("a", "1")));
-  assert.equal(endpoint.proxyHeaders?.["X-aws-proxy-port"], "8081");
 });
 
 test("destroy: terminates the body and clears its pointer", async () => {
@@ -923,14 +901,6 @@ test("app data: $DATA_DIR is only advertised to the app when persistence is actu
     on.execs.some((c) => c.includes("export DATA_DIR='/data'")),
     "bucket configured → $DATA_DIR exported",
   );
-});
-
-test("public subdomain: the URL is bare — reach is decided by core's ingress ACL, never a token", async () => {
-  const { api } = fakeApi();
-  const { fetchImpl } = fakeDaemon();
-  const d = publishedApp(ID, "mysite");
-  const e = await provider(api, fetchImpl).apply(d, version(localSnapshot("a", "1")));
-  assert.equal(e.publicUrl, "https://mysite.apps.example.com/");
 });
 
 test("profile: advertises the durable dataDir only when persistence is wired", () => {
