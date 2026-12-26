@@ -202,7 +202,7 @@ import { filePreviewKind } from "./file-open";
 import { audioPlayer, dataUrl, mediaFeed, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { checkedReplyStep, createLiveStepLine, currentStep, preStepWork, THINKING_STEP } from "./live-step";
 import { appState, botRailLayout, renderSidebarTop, syncUrlFromState } from "./shell";
-import { freshThreadRef } from "./shell-state";
+import { DEFAULT_GREETING, freshThreadRef } from "./shell-state";
 import { contextScope, contextsState, scopeCrumb } from "./contexts";
 import { openContextPage, sessionTopbarTpl } from "./session-scope";
 import { setPaneHeaderExtra } from "./pane-header-extras";
@@ -299,27 +299,8 @@ interface SettledRowKey {
   tpl: TemplateResult | typeof nothing;
 }
 const settledRowCache = new WeakMap<object, SettledRowKey>();
-const CHAT_CTAS = [
-  "What can I help with?",
-  "Ahoy, what are we after?",
-  "What are we charting today?",
-  "Where shall we set sail?",
-  "What's the heading, captain?",
-];
-const CTA_INDEX_KEY = "web-ui:chat-cta";
 const INLINE_PAYLOAD_CHARS = 256_000;
 
-function nextChatCta(): string {
-  let index = 0;
-  try {
-    const stored = Number(localStorage.getItem(CTA_INDEX_KEY));
-    index = (Number.isInteger(stored) ? stored + 1 : 0) % CHAT_CTAS.length;
-    localStorage.setItem(CTA_INDEX_KEY, String(index));
-  } catch {
-    void 0;
-  }
-  return CHAT_CTAS[index]!;
-}
 const connectedConnectors = new Set<string>();
 const redrawHooks = new Set<() => void>();
 
@@ -549,8 +530,6 @@ export function createChatSurface(
     }
   }
 
-  let ctaThreadRef: string | null | undefined;
-  let ctaText = CHAT_CTAS[0]!;
   let workTicker: ReturnType<typeof setInterval> | null = null;
   let liveWorkExpanded = false;
   let liveFoldOpened = false;
@@ -1646,16 +1625,8 @@ export function createChatSurface(
     </div>`;
   }
 
-  function chatCta(): string {
-    if (chatState.threadRef !== ctaThreadRef) {
-      ctaThreadRef = chatState.threadRef;
-      ctaText = nextChatCta();
-    }
-    return ctaText;
-  }
-
   function emptyHeading(): TemplateResult {
-    const heading = html`<h1 class="chat-cta">${chatCta()}</h1>`;
+    const heading = html`<h1 class="chat-cta">${appState.me?.greeting ?? DEFAULT_GREETING}</h1>`;
     if (!chatState.fireAndForget) return heading;
     return html`<div class="ephemeral-empty">${heading} ${fireAndForgetHint()}</div>`;
   }
