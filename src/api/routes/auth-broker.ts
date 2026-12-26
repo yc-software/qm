@@ -334,7 +334,7 @@ async function redeemInvitation(ctx: ApiCtx): Promise<void> {
   const now = Date.now();
   if (
     !isObj(claims) ||
-    claims.purpose !== "invite" ||
+    claims.purpose !== "email-invite" ||
     claims.org !== orgScope(deps) ||
     !isTenantId(claims.t) ||
     claims.aud !== trimTrailingSlashes(deps.portalUrl) ||
