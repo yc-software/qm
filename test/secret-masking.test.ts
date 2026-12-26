@@ -39,6 +39,19 @@ test("a value embedding another is masked whole (longest first)", () => {
   assert.equal(out, "export HTTPS_PROXY='<redacted:PROXY_URL>'");
 });
 
+test("an encoded token inside a literal or URI-encoded credential cannot split its redaction", () => {
+  const env = { TOKEN: "password", CONFIG: '{"encoded":"cGFzc3dvcmQ=","key":"second-secret"}' };
+  const mask = createSecretValueMasker(env);
+  assert.equal(mask(`${env.CONFIG} ${encodeURIComponent(env.CONFIG)}`), "<redacted:CONFIG> <redacted:CONFIG>");
+});
+
+test("partially overlapping credentials are masked through the end of the last match", () => {
+  const mask = createSecretValueMasker({ FIRST: "abcdefgh", SECOND: "efghijkl" });
+  assert.equal(mask("[abcdefghijkl]"), "[<redacted:FIRST>]");
+  const repetitive = createSecretValueMasker({ TOKEN: "a".repeat(4096) });
+  assert.equal(repetitive("a".repeat(1_000_000)), "<redacted:TOKEN>");
+});
+
 test("plumbing keys and short values are not masked", () => {
   const mask = createSecretValueMasker({
     AGENT_API_URL: "https://core.example.test",

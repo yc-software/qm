@@ -31,7 +31,7 @@ export function createSecretValueMasker(
 ): (text: string) => string {
   const explicit = new Set(fields.filter((f) => f.secret !== false && env?.[f.key] === f.value).map((f) => f.key));
   const labels = new Map<string, string>();
-  const encoded: Array<[string, string]> = [];
+  const encoded = new Map<string, string>();
   for (const [key, value] of Object.entries(executionSecretEnv(env, fields))) {
     const short = value.length < MIN_MASKABLE_LENGTH;
     const name = label ?? key;
@@ -39,10 +39,9 @@ export function createSecretValueMasker(
     labels.set(value, name);
     if (short) continue;
     labels.set(encodeURIComponent(value), name);
-    for (const needle of base64Needles(value)) encoded.push([needle, name]);
+    for (const needle of base64Needles(value)) encoded.set(needle, name);
   }
-  const replace = replaceSecrets(labels);
-  return (text) => replace(encoded.length ? maskEncoded(text, encoded) : text);
+  return replaceSecrets(labels, encoded);
 }
 
 function base64Needles(value: string): string[] {
@@ -54,35 +53,78 @@ function base64Needles(value: string): string[] {
   });
 }
 
-function maskEncoded(text: string, needles: Array<[string, string]>): string {
-  const positions: number[] = [];
-  for (let i = 0; i < text.length; i++) if (text[i] !== "\n" && text[i] !== "\r") positions.push(i);
-  const joined = positions.map((i) => text[i]).join("");
-  const spans: Array<[number, number, string]> = [];
-  for (const [needle, name] of needles) {
-    for (let at = joined.indexOf(needle); at >= 0; at = joined.indexOf(needle, at + needle.length)) {
-      spans.push([positions[at]!, positions[at + needle.length - 1]! + 1, name]);
-    }
+function* matchStarts(text: string, needle: string) {
+  const first = text.indexOf(needle);
+  if (first < 0) return;
+  yield first;
+  if (first + needle.length === text.length) return;
+  const prefix = new Uint32Array(needle.length);
+  function advance(matched: number, char: string) {
+    while (matched && needle[matched] !== char) matched = prefix[matched - 1]!;
+    return matched + Number(needle[matched] === char);
   }
-  let out = "";
-  let cursor = 0;
-  for (const [from, to, name] of spans.sort((a, b) => a[0] - b[0])) {
-    if (from < cursor) continue;
-    let start = from;
-    let end = to;
-    while (start > cursor && BASE64_ALPHABET.has(text[start - 1]!)) start--;
-    while (end < text.length && BASE64_ALPHABET.has(text[end]!)) end++;
-    out += `${text.slice(cursor, start)}<redacted:${name}>`;
-    cursor = end;
+  for (let i = 1; i < needle.length; i++) prefix[i] = advance(prefix[i - 1]!, needle[i]!);
+  let matched = needle.length;
+  for (let i = first + needle.length; i < text.length; i++) {
+    matched = advance(matched, text[i]!);
+    if (matched === needle.length) yield i - matched + 1;
   }
-  return out + text.slice(cursor);
 }
 
-function replaceSecrets(labels: Map<string, string>): (text: string) => string {
+function collectMatches(
+  original: string,
+  needles: Map<string, string>,
+  record: (start: number, end: number, replacement: string) => void,
+  encoded: boolean,
+) {
+  const positions: number[] = [];
+  let text = original;
+  if (encoded && (original.includes("\n") || original.includes("\r"))) {
+    for (let i = 0; i < original.length; i++) if (original[i] !== "\n" && original[i] !== "\r") positions.push(i);
+    text = positions.map((i) => original[i]).join("");
+  }
+  for (const [needle, name] of needles) {
+    const replacement = `<redacted:${name}>`;
+    let previousEnd = 0;
+    for (const at of matchStarts(text, needle)) {
+      const last = at + needle.length - 1;
+      let start = positions[at] ?? at;
+      let end = (positions[last] ?? last) + 1;
+      if (end <= previousEnd) continue;
+      if (encoded) {
+        while (start > previousEnd && BASE64_ALPHABET.has(original[start - 1]!)) start--;
+        while (end < original.length && BASE64_ALPHABET.has(original[end]!)) end++;
+      }
+      record(start, end, replacement);
+      previousEnd = end;
+    }
+  }
+}
+
+function replaceSecrets(labels: Map<string, string>, encoded?: Map<string, string>): (text: string) => string {
   if (!labels.size) return (text) => text;
-  const needles = [...labels.keys()].sort((a, b) => b.length - a.length);
-  const pattern = new RegExp(needles.map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
-  return (text) => text.replace(pattern, (needle) => `<redacted:${labels.get(needle)}>`);
+  return (text) => {
+    let ends: Uint32Array | undefined;
+    const replacements: string[] = [];
+    function record(start: number, end: number, replacement: string) {
+      ends ??= new Uint32Array(text.length);
+      if (end <= ends[start]!) return;
+      ends[start] = end;
+      replacements[start] = replacement;
+    }
+    collectMatches(text, labels, record, false);
+    if (encoded?.size) collectMatches(text, encoded, record, true);
+    if (!ends) return text;
+    let out = "";
+    let cursor = 0;
+    for (let start = 0; start < text.length; start++) {
+      const end = ends[start]!;
+      if (end <= cursor) continue;
+      if (start >= cursor) out += text.slice(cursor, start) + replacements[start]!;
+      cursor = end;
+    }
+    return out + text.slice(cursor);
+  };
 }
 
 export class MaskedExecutionError extends Error {
