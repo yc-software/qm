@@ -32,6 +32,18 @@ anything externally facing or high-fidelity. It targets landing pages, portfolio
 redesigns. For dense product UI, admin panels, and data tables, take its accessibility
 and anti-tell sections and leave the rest.
 
+## Apps: trackers, dashboards, internal tools
+
+The playbook leaves out the basics apps keep breaking. Hold every app to these:
+
+- **One scroll.** The page scrolls; cards and panels grow to fit their content and never scroll on their own.
+- **One sticky element at most.** Anything pinned eats the first screen for good, so pin the top bar or nothing; never stack sticky filters, banners or panels.
+- **No overlap.** Fixed or floating elements never cover text or controls, at any width you render.
+- **Two primary actions per card, at most.** Everything else goes in a menu or on the detail view.
+- **Restraint, Linear-style.** A neutral palette with one accent, dense but legible rows, and a card only when the card itself is what you click, drag or open. Use a table or list for everything else.
+
+Adapted from OpenAI's published guidance: [app UI guidelines](https://developers.openai.com/plugins/concepts/ui-guidelines) and [frontend design with GPT-5.4](https://developers.openai.com/blog/designing-delightful-frontends-with-gpt-5-4).
+
 ## Runtime
 
 You have a real computer, not a hosted design canvas. Build the artifact as files in your
