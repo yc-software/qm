@@ -52,8 +52,7 @@ import { turnRuntimePurpose, usesModelPicker } from "../core/turn-options.ts";
 import { turnModelOptions } from "../agent/runtime-choice.ts";
 import { canonicalPerson, personIds, samePerson } from "../directory/person.ts";
 import { reportFailureAs, swallowAs } from "../util/errors.ts";
-import { APPROVAL_DECISION_SIGNAL_TEXT, executesOnApprove } from "../core/orchestrator/approvals.ts";
-import { visibleApproval } from "../core/approval-requester.ts";
+import { APPROVAL_DECISION_SIGNAL_TEXT, approvalView } from "../core/orchestrator/approvals.ts";
 import { sleep } from "../util/async.ts";
 import { APPROVAL_SURFACE } from "../surfaces/approval-cards.ts";
 
@@ -804,21 +803,12 @@ export function createTurnMethods(
           batch = members.flatMap((id) => byId.get(id) ?? []);
         }
       }
-      const {
-        cardBatch: _cardBatch,
-        call: _call,
-        classifiedAttachments: _classifiedAttachments,
-        allowedInputBy: _allowedInputBy,
-        ...view
-      } = record;
       return {
-        requestId,
-        ...view,
+        ...approvalView(requestId, record),
+        ...(record.createdAt !== undefined ? { createdAt: record.createdAt } : {}),
+        ...(record.request ? { request: record.request } : {}),
+        ...(record.cardTo ? { cardTo: record.cardTo } : {}),
         ...(batch && batch.length > 1 ? { batch } : {}),
-        ...(record.grant ? { grantCovers: record.grant.covers } : {}),
-        ...(record.grant?.caution ? { grantCaution: record.grant.caution } : {}),
-        ...executesOnApprove(record),
-        ...visibleApproval(record),
       };
     },
 

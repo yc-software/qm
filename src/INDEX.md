@@ -126,7 +126,7 @@ Feature flags, teams and the rest
 | `src/sandbox-provider.ts`               | Re-export barrel behind the package export `./sandbox-provider`: sandbox types, exec base, file ops, process sessions, small utilities.                                                                                                       |
 | `src/start.ts`                          | `startQm` (boot sequence, Slack runtime selection, shutdown) and `apiServerDeps`.                                                                                                                                                             |
 | `src/teams/teams.ts`                    | Postgres `TeamStore`, `teamsForTurn` (which teams apply to a turn), `scopeTeamsToTurn` (stamps team ids on a turn), `onTeam`.                                                                                                                 |
-| `src/types.ts`                          | Shared types: `Principal`, scope ids and helpers, `Conversation`, `Session`, `TurnRequest`, `TurnResult`, `Destination`, `Delivery`, `EgressPolicy`, `CommandPolicy`, approval records.                                                       |
+| `src/types.ts`                          | Shared types: `Principal`, scope ids and helpers, `Conversation`, `Session`, `TurnRequest`, `TurnResult`, `Destination`, `Delivery`, `EgressPolicy`, `CommandPolicy`, approval records and `StoredApproval`.                                  |
 | `src/wiring.ts`                         | `buildApp` composition root returning `Core`, every periodic job, the `Runtime` start/stop sequence, `stopWithBackstop`.                                                                                                                      |
 
 ## Tests
