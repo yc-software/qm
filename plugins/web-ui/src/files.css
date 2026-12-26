@@ -66,6 +66,7 @@
   min-width: 0;
 }
 .file-tile {
+  --look: #64748b;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -202,9 +203,6 @@ a.file-tile:hover :is(.file-tile-picture, .file-tile-view > video) {
   object-position: center;
 }
 
-.file-tile {
-  --look: #64748b;
-}
 .look-prose {
   --look: #1f8a8a;
 }
@@ -514,14 +512,6 @@ a.file-tile:hover .file-sheet {
   font: inherit;
   font-size: var(--font-14);
   text-align: center;
-}
-.files-empty strong,
-.files-drop-frame strong {
-  color: var(--foreground);
-  font-size: var(--font-20);
-  font-weight: 600;
-}
-.files-empty {
   border: 1.5px dashed color-mix(in srgb, var(--foreground) 30%, var(--border));
   border-radius: 20px;
   background: transparent;
@@ -529,6 +519,12 @@ a.file-tile:hover .file-sheet {
   transition:
     border-color 0.16s ease,
     background 0.16s ease;
+}
+.files-empty strong,
+.files-drop-frame strong {
+  color: var(--foreground);
+  font-size: var(--font-20);
+  font-weight: 600;
 }
 .files-empty:hover {
   border-color: color-mix(in srgb, var(--foreground) 60%, var(--border));

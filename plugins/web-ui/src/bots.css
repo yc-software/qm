@@ -349,15 +349,19 @@ button.bot-status {
 button.bot-status:hover .bot-status-subject {
   color: var(--foreground);
 }
-.bot-status-mark {
+.bot-status-mark,
+.bot-chat-mark {
   display: inline-flex;
+  color: var(--bot-state-color);
+}
+.bot-status-mark {
   align-items: center;
   justify-content: center;
   width: 14px;
   height: 1.45em;
-  color: var(--bot-state-color);
 }
-.bot-status-mark .working-wave {
+.bot-status-mark .working-wave,
+.bot-chat-mark .working-wave {
   display: block;
   color: inherit;
 }
@@ -598,14 +602,6 @@ button.bot-head-description:focus-visible svg {
 .bot-chat-row[data-state="waiting"] .bot-chat-meta {
   color: var(--foreground);
 }
-.bot-chat-mark {
-  display: inline-flex;
-  color: var(--bot-state-color);
-}
-.bot-chat-mark .working-wave {
-  display: block;
-  color: inherit;
-}
 .bot-chat-dot {
   flex: none;
   width: 7px;
@@ -632,16 +628,6 @@ button.bot-head-description:focus-visible svg {
 .bot-manage {
   container-type: inline-size;
 }
-.bot-manage-head {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin-bottom: 24px;
-}
-.bot-manage-title {
-  flex: 1;
-  min-width: 0;
-}
 .bot-manage > .action-notice,
 .bot-manage > .persona-action-error {
   margin-bottom: 20px;
@@ -667,9 +653,6 @@ button.bot-head-description:focus-visible svg {
   .bot-manage-grid {
     grid-template-columns: minmax(0, 1fr);
     row-gap: 24px;
-  }
-  .bot-manage-head {
-    flex-wrap: wrap;
   }
 }
 .bot-manage .context-model {
@@ -933,11 +916,6 @@ input:is(.bot-inline-title, .bot-inline-desc):focus {
 }
 input.bot-inline-desc:focus {
   color: var(--foreground);
-}
-.bot-notion-meta {
-  font-size: var(--font-12);
-  color: var(--muted-foreground);
-  opacity: 0.8;
 }
 .bot-notion-body {
   margin: 4px 0 28px;
