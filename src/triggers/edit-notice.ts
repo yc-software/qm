@@ -149,7 +149,7 @@ export async function notifyOwnerOfCronEdit(
       destination: principalDestination(cron.owner, args.editorId),
       text: composeCronEditNotice({
         editorName: persona
-          ? `${persona.name}, acting for ${editor?.displayName ?? args.editorId},`
+          ? `${escapeSlackText(persona.name)}, acting for ${editor?.displayName ?? args.editorId},`
           : (editor?.displayName ?? args.editorId),
         ref,
         ...(place ? { place } : {}),
