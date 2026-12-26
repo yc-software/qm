@@ -1229,38 +1229,28 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return scopeRules(snapshot, snapshot.managedVersion);
   }
 
-  async function belongsToScopes(
+  async function scopeVerdicts(
     tenant: Tenant,
     principalId: string,
     scopes: readonly ScopeId[],
+    rule: (rules: ReturnType<typeof scopeRules>, scope: ScopeId) => Promise<boolean>,
   ): Promise<Map<ScopeId, boolean>> {
     const unique = [...new Set(scopes)];
     if (unique.length === 0) return new Map();
     const rules = await snapshotRules(tenant, principalId, unique);
-    return new Map(
-      await Promise.all(
-        unique.map(async (scope) => [scope, await rules.canAccessCurrentScope(principalId, scope)] as const),
-      ),
+    return new Map(await Promise.all(unique.map(async (scope) => [scope, await rule(rules, scope)] as const)));
+  }
+
+  function belongsToScopes(tenant: Tenant, principalId: string, scopes: readonly ScopeId[]) {
+    return scopeVerdicts(tenant, principalId, scopes, (rules, scope) =>
+      rules.canAccessCurrentScope(principalId, scope),
     );
   }
 
-  async function canReadScopes(
-    tenant: Tenant,
-    principalId: string,
-    scopes: readonly ScopeId[],
-  ): Promise<Map<ScopeId, boolean>> {
-    const unique = [...new Set(scopes)];
-    if (unique.length === 0) return new Map();
-    const rules = await snapshotRules(tenant, principalId, unique);
+  function canReadScopes(tenant: Tenant, principalId: string, scopes: readonly ScopeId[]) {
     const orgScope = scopeId("org", orgIdOf());
-    return new Map(
-      await Promise.all(
-        unique.map(async (scope) => {
-          const { kind } = parseScopeId(scope);
-          if (kind === "org" && scope !== orgScope) return [scope, false] as const;
-          return [scope, await rules.canReadScope(principalId, scope)] as const;
-        }),
-      ),
+    return scopeVerdicts(tenant, principalId, scopes, async (rules, scope) =>
+      parseScopeId(scope).kind === "org" && scope !== orgScope ? false : rules.canReadScope(principalId, scope),
     );
   }
 

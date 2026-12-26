@@ -501,22 +501,20 @@ export function createSessionMethods(
     return storedItemsAt(sessionId, seqs);
   };
 
-  const viewerItemAt = async (sessionId: string, principalId: string, seq: number) => {
+  const itemAt = async (sessionId: string, principalId: string | null, seq: number) => {
     const latest = await deps.sessions.latestItemSeq(sessionId);
     if (seq > latest) return undefined;
-    let scoped = (await transcripts.forViewer(sessionId, principalId, { limit: latest - seq + 1 })).items;
-    if (scoped.length && scoped[0]!.seq > seq) {
-      scoped = (await transcripts.forViewer(sessionId, principalId)).items;
-    }
-    return scoped.find((e) => e.seq === seq) ?? (await viewerStoredItemsAt(sessionId, principalId, [seq]))[0];
-  };
-
-  const renderedItemAt = async (sessionId: string, seq: number) => {
-    const latest = await deps.sessions.latestItemSeq(sessionId);
-    if (seq > latest) return undefined;
-    let scoped = (await transcripts.forRender(sessionId, { limit: latest - seq + 1 })).items;
-    if (scoped.length && scoped[0]!.seq > seq) scoped = (await transcripts.forRender(sessionId)).items;
-    return scoped.find((e) => e.seq === seq) ?? (await deps.sessions.getItem(sessionId, seq));
+    const read = (opts?: { limit: number }) =>
+      principalId !== null
+        ? transcripts.forViewer(sessionId, principalId, opts)
+        : transcripts.forRender(sessionId, opts);
+    let scoped = (await read({ limit: latest - seq + 1 })).items;
+    if (scoped.length && scoped[0]!.seq > seq) scoped = (await read()).items;
+    const found = scoped.find((e) => e.seq === seq);
+    if (found) return found;
+    return principalId !== null
+      ? (await viewerStoredItemsAt(sessionId, principalId, [seq]))[0]
+      : await deps.sessions.getItem(sessionId, seq);
   };
 
   const slackDmChannel = (session: { surface?: string; threadRef: string }): string | null => {
@@ -533,7 +531,7 @@ export function createSessionMethods(
     if (entrySeq === undefined || !deps.deliveries) return;
     const channel = slackDmChannel(session);
     if (!channel) return;
-    const item = await renderedItemAt(session.id, entrySeq);
+    const item = await itemAt(session.id, null, entrySeq);
     const ts = item && messageTs(item);
     if (!ts) return;
     await deps.deliveries.enqueue({
@@ -799,7 +797,7 @@ export function createSessionMethods(
       if (!session) return { error: "not_found" };
       const text = pin.text?.trim().slice(0, MAX_PIN_TEXT_CHARS);
       if (pin.entrySeq !== undefined) {
-        const exists = (await viewerItemAt(session.id, addedBy, pin.entrySeq)) !== undefined;
+        const exists = (await itemAt(session.id, addedBy, pin.entrySeq)) !== undefined;
         if (!exists) return { error: "bad_entry" };
       }
       const rec = await deps.sessions.addPin(
@@ -813,7 +811,7 @@ export function createSessionMethods(
       );
       if (!rec) return (await deps.sessions.get(session.id)) ? { error: "limit" } : { error: "not_found" };
       await mirrorNativePin(session, rec.id, rec.entrySeq, false);
-      const pinned = rec.entrySeq !== undefined ? await viewerItemAt(session.id, addedBy, rec.entrySeq) : undefined;
+      const pinned = rec.entrySeq !== undefined ? await itemAt(session.id, addedBy, rec.entrySeq) : undefined;
       return { pin: pinView(rec, pinned) };
     },
 
@@ -843,7 +841,7 @@ export function createSessionMethods(
 
     async getSessionItemForViewer(sessionId, principalId, seq) {
       if (!(await sessionForViewer(sessionId, principalId))) return null;
-      const item = await viewerItemAt(sessionId, principalId, seq);
+      const item = await itemAt(sessionId, principalId, seq);
       return item ? { item } : null;
     },
 
