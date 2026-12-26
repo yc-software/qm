@@ -1,6 +1,6 @@
 # MCP connector credentials
 
-Administrators register HTTP MCP servers through `PUT /v1/admin/mcp-servers/:id`
+Only organization admins (`org_admin`, not `owner`) register or edit HTTP MCP servers through `PUT /v1/admin/mcp-servers/:id`
 from an administrator session (`/api/admin/mcp-servers/:id` in the web UI behind the portal); agent tokens
 are refused, so an agent cannot change which tools it may call or which calls need
 approval. Registration controls the outbound destination and the tools available to agents.
@@ -108,8 +108,11 @@ and OAuth token endpoints that resolve to loopback, link-local, private, or
 unspecified addresses, checked on the address actually dialed. HTTP redirects are
 rejected for every MCP authentication mode, and OAuth token requests do not follow
 redirects. A server reached over HTTPS can't send any of its requests, the OAuth token
-request included, to plain HTTP. Updating an endpoint
-or credential host is an administrative trust decision. Tool call auditing records
+request included, to plain HTTP. Changing a server URL requires supplying any shared
+bearer token or client secret again. Once a registration uses per-user credentials,
+its scope, server URL, credential host, account slot and OAuth endpoints are fixed.
+A shared server cannot change URL and switch to per-user credentials in one edit. For a different destination,
+register a new server with a separate connector and have members connect it. Tool call auditing records
 the initiating actor as before; authentication does not expand the audience allowed
 to receive the result.
 

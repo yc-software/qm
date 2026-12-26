@@ -173,7 +173,8 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
   }
   let oauthAuthorizeUrl = httpsUrl(b.oauthAuthorizeUrl);
   let oauthTokenUrl = httpsUrl(b.oauthTokenUrl);
-  const credentialAccountType = b.credentialAccountType ?? "default";
+  const accountSlot = (registration: Partial<McpServer>) => registration.credentialAccountType ?? "default";
+  const credentialAccountType = accountSlot(b);
   if (!isAccountType(credentialAccountType)) {
     return sendJson(ctx.res, 400, {
       error: "bad_request",
@@ -198,6 +199,8 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
     oauthAuthorizeUrl ??= found.authorize;
     oauthTokenUrl ??= found.token;
   }
+  const moved = existing && url !== existing.url;
+  const credentials = moved ? body : b;
   const server: McpServer = {
     id,
     name: typeof b.name === "string" && b.name.trim() ? b.name.trim().slice(0, 80) : id,
@@ -205,7 +208,7 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
     auth,
     credentialScope,
     ...(credentialScope === "per-user" ? { credentialHost, credentialAccountType } : {}),
-    ...(auth === "bearer" ? { bearerToken: b.bearerToken } : {}),
+    ...(auth === "bearer" ? { bearerToken: credentials.bearerToken } : {}),
     ...(oauthUser
       ? {
           clientId: typeof b.clientId === "string" ? b.clientId.trim() : undefined,
@@ -217,12 +220,12 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
     ...(auth === "client-credentials"
       ? {
           clientId: b.clientId,
-          clientSecret: b.clientSecret,
+          clientSecret: credentials.clientSecret,
         }
       : {}),
-    ...(existing?.tools ? { tools: existing.tools } : {}),
-    ...(existing?.about ? { about: existing.about } : {}),
-    ...(existing?.instructions ? { instructions: existing.instructions } : {}),
+    ...(!moved && existing?.tools ? { tools: existing.tools } : {}),
+    ...(!moved && existing?.about ? { about: existing.about } : {}),
+    ...(!moved && existing?.instructions ? { instructions: existing.instructions } : {}),
     ...(approval === "annotations" ? {} : { approval }),
     ...(catalog ? { catalog } : {}),
     ...(attestActor ? { attestActor } : {}),
@@ -233,6 +236,21 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
     updatedAt: Date.now(),
     updatedBy: authorized.id,
   };
+  if (
+    (moved && server.credentialScope === "per-user") ||
+    (existing?.credentialScope === "per-user" &&
+      (server.credentialScope !== existing.credentialScope ||
+        server.credentialHost !== existing.credentialHost ||
+        accountSlot(server) !== accountSlot(existing) ||
+        server.oauthAuthorizeUrl !== existing.oauthAuthorizeUrl ||
+        server.oauthTokenUrl !== existing.oauthTokenUrl))
+  ) {
+    return sendJson(ctx.res, 400, {
+      error: "bad_request",
+      message:
+        "Per-user MCP scope and destinations are fixed. Register a new server with a separate connector instead.",
+    });
+  }
   if (auth === "bearer" && !server.bearerToken) {
     return sendJson(ctx.res, 400, { error: "bad_request", message: "bearer auth requires bearerToken" });
   }
