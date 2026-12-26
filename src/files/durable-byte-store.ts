@@ -90,17 +90,12 @@ interface KeyFamily {
   pattern: RegExp;
   dir: string;
   what: string;
-  mint?: () => string;
+  transient: boolean;
 }
 
-const FILE_KEYS: KeyFamily = { pattern: BLOB_KEY, dir: "", what: "file" };
+const FILE_KEYS: KeyFamily = { pattern: BLOB_KEY, dir: "", what: "file", transient: false };
 
-export const TRANSFER_KEYS: KeyFamily = {
-  pattern: BLOB_ID,
-  dir: "transfer/",
-  what: "blob",
-  mint: () => randomBytes(16).toString("hex"),
-};
+export const TRANSFER_KEYS: KeyFamily = { pattern: BLOB_ID, dir: "transfer/", what: "blob", transient: true };
 
 export function uploadBlobKey(tenantId: string, id: string): string {
   return `${UPLOAD_BLOB_PREFIX}${tenantId.replaceAll("-", "")}/${id}`;
@@ -127,8 +122,8 @@ export function isEditBlobKey(blobKey: string): boolean {
 }
 
 function fixedKey(keys: KeyFamily, opts: PutBytesOptions | undefined): string | undefined {
-  if (opts?.blobKey === undefined) return keys.mint?.();
-  if (keys.mint || !isEditBlobKey(opts.blobKey)) throw new Error(`invalid edit blob key: ${opts.blobKey}`);
+  if (opts?.blobKey === undefined) return keys.transient ? randomBytes(16).toString("hex") : undefined;
+  if (keys.transient || !isEditBlobKey(opts.blobKey)) throw new Error(`invalid edit blob key: ${opts.blobKey}`);
   return opts.blobKey;
 }
 
@@ -192,7 +187,7 @@ export function createMemoryDurableByteStore(keys: KeyFamily = FILE_KEYS): Durab
     async delete(blobKey) {
       blobs.delete(blobKey);
     },
-    ...(keys.mint ? { sweep } : {}),
+    ...(keys.transient ? { sweep } : {}),
   };
 }
 
@@ -250,7 +245,7 @@ export function createLocalDurableByteStore(dir: string, keys: KeyFamily = FILE_
       if (isEditBlobKey(blobKey)) await rm(`${pathOf(blobKey)}.part`, { force: true });
     },
 
-    ...(keys.mint ? { sweep } : {}),
+    ...(keys.transient ? { sweep } : {}),
   };
 }
 
@@ -497,7 +492,7 @@ export function createS3DurableByteStore(options: S3DurableByteOptions): Durable
   return {
     async put(source, opts) {
       const fixed = fixedKey(keys, opts);
-      return keys.mint && fixed ? putStreamed(fixed, source, opts) : putSpooled(fixed, source, opts);
+      return keys.transient && fixed ? putStreamed(fixed, source, opts) : putSpooled(fixed, source, opts);
     },
 
     async open(blobKey, range) {
@@ -523,7 +518,7 @@ export function createS3DurableByteStore(options: S3DurableByteOptions): Durable
       if (keys.pattern.test(blobKey)) await remove(blobKey);
     },
 
-    ...(keys.mint
+    ...(keys.transient
       ? {
           sweep: (maxAgeMs: number) => sweepObjects(s3, root, maxAgeMs),
           ensureExpiry: (maxAgeDays: number) => expireObjects(s3, root, maxAgeDays),
