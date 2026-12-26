@@ -372,6 +372,27 @@ test("refreshes made through a use grant never change the owner's saved login", 
   assert.deepEqual(saved.files, before);
 });
 
+test("granted files are available as data outside the command's home and tool search paths", async (t) => {
+  const f = await fixture(t);
+  const own = await startCommand(f);
+  const staged = await prepareExecutionFiles(f.sandbox, f.handle, [
+    { files: own.files, save: (updated) => f.keychain.updateFiles(own, updated) },
+    {
+      source: { ownerId: "other", credentialId: "abc", grantId: "grant", service: "shared", writeback: false },
+      files: [textFile(".gitconfig", "[user]\nname = shared"), textFile(".aws/config", "shared")],
+      save: async () => assert.fail("granted files are not saved"),
+    },
+  ]);
+  const result = await f.sandbox.run(
+    { ...f.handle, env: staged.env },
+    'test -z "$AWS_CONFIG_FILE" && ! git config --global --get user.name && cat "$QM_GRANTED_FILES_abc/.aws/config" && echo new > "$HOME/.aws/config"',
+  );
+  await staged.finish();
+  assert.equal(result.code, 0);
+  assert.equal(result.stdout, "shared");
+  assert.deepEqual(await savedFiles(f), { ".aws/sso/cache/session.json": "original" });
+});
+
 test("an execution sweeps only stale credential directories", async (t) => {
   const f = await fixture(t);
   const stale = await prepareExecutionFiles(f.sandbox, f.handle, [
@@ -600,7 +621,7 @@ test("a background job that changed nothing leaves other commands' saves alone",
   assert.equal(await savedValue(f), "saved-meanwhile");
 });
 
-test("a command saves a whole re-login, new files included", async (t) => {
+test("a command refreshes only the files that belonged to the saved login", async (t) => {
   const f = await fixture(t);
   const m = await f.keychain.materializeOwnById(owner, f.credential.id, scope);
   if (m.kind !== "file") throw new Error("Expected files");
@@ -613,7 +634,7 @@ test("a command saves a whole re-login, new files included", async (t) => {
       credentials: ["aws"],
     });
   assert.equal(result.stderr, "");
-  assert.deepEqual(await savedFiles(f), { ".aws/config": "new", ".aws/sso/cache/session.json": "changed" });
+  assert.deepEqual(await savedFiles(f), { ".aws/sso/cache/session.json": "changed" });
 });
 
 test("a command whose change loses a conflict says so on stderr", async (t) => {

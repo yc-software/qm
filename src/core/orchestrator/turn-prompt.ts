@@ -405,6 +405,7 @@ export async function addConversationBlocks(turn: {
           allowedIds.has(entry.credentialId))),
   );
   const manifest = renderKeychainManifest({
+    actorId: actor.id,
     members: keychain.members.map((m) => (named.has(personKey(m.id)) ? m : { id: m.id })),
     entriesByOwner,
     connectorsByOwner: keychain.connectorsByOwner,
