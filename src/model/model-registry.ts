@@ -38,6 +38,23 @@ const GPT_56_CLONE = {
 
 export const MODEL_REGISTRY: readonly ModelEntry[] = [
   {
+    id: "claude-opus-5-6",
+    name: "Claude Opus 5.6",
+    fastMode: false,
+    base: true,
+    clone: {
+      template: "claude-opus-4-8",
+      thinkingLevelMap: { off: null },
+      supportsForcedToolChoice: false,
+      input: 4,
+      output: 20,
+      cacheRead: 0.2,
+      cacheWrite: 5,
+      contextWindow: 1_000_000,
+      maxTokens: 128_000,
+    },
+  },
+  {
     id: "claude-opus-5-5",
     name: "Claude Opus 5.5",
     fastMode: true,
@@ -102,6 +119,23 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
     },
   },
   { id: "claude-opus-4-8", name: "Claude Opus 4.8", fastMode: false, base: true },
+  {
+    id: "claude-sonnet-5-6",
+    name: "Claude Sonnet 5.6",
+    fastMode: false,
+    base: true,
+    clone: {
+      template: "claude-opus-4-8",
+      thinkingLevelMap: { off: null },
+      supportsForcedToolChoice: false,
+      input: 2,
+      output: 10,
+      cacheRead: 0.1,
+      cacheWrite: 2.5,
+      contextWindow: 1_000_000,
+      maxTokens: 128_000,
+    },
+  },
   {
     id: "claude-sonnet-5-5",
     name: "Claude Sonnet 5.5",
