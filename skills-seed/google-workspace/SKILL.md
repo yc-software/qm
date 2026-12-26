@@ -165,8 +165,19 @@ curl -sS -X POST 'https://www.googleapis.com/tasks/v1/lists/LIST_ID/tasks' \
 
 Creating drafts, sending mail, modifying labels, deleting mail, or editing calendar
 events is a write. Prepare the exact action, show the user the exact text, and ask for
-approval before running it. `send-draft` only ever fires on an explicitly approved
-draft.
+approval before running it, with these exceptions and limits:
+
+- **A draft they asked for.** When the user explicitly asks you to save or update a Gmail
+  draft ("put it in my drafts"), that request is the approval: save it, then show the
+  text and where it landed. Don't show it and ask again.
+- **Sending is its own act.** `send-draft` or any send runs only when the user explicitly
+  asks to send that message; asking for a draft is never permission to send.
+- **Ambiguous requests** ("write a reply to her"): show the text and offer to save it as
+  a draft; write nothing until they choose.
+- **Approval controls still apply.** A tool or connector that requires approval (an
+  approval card, a tool marked as needing approval) asks the user itself; never route
+  around it. For a requested draft, make the call and let that control ask instead of
+  asking in chat first.
 
 Calendar event creation after approval:
 
