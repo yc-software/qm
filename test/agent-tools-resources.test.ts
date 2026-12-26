@@ -272,7 +272,11 @@ test("a client tool times out with an error the model can act on", async () => {
   const { emitted, ref } = clientToolRef();
   const [tool] = createAgentTools(ref, { clientTools: [clientTool("ui__get_selection", 30)] }).slice(-1);
   const ret = (await call(tool, {})) as { content: Array<{ text: string }> };
-  assert.equal(ret.content[0]?.text, "The page didn't respond in time. It may have been closed or navigated away.");
+  assert.equal(
+    ret.content[0]?.text,
+    "The page sent no result for ui__get_selection within 30 ms, so whether it ran is unknown: " +
+      "the tab may have been closed or navigated away, or the page didn't pick up the call.",
+  );
   const toolResult = emitted.find((e) => e.kind === "ToolResult")!;
   assert.equal(toolResult.isError, true);
   assert.equal(toolResult.body.timedOut, true);
