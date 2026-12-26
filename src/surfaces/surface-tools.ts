@@ -411,16 +411,13 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
         const key = foldPrincipalId(p.id);
         if (key) ids.add(key);
       }
-      try {
-        for (const m of (await deps.directory.getMany([...ids])).values()) {
-          const key = foldPrincipalId(m.principalId);
-          if (key) ids.add(key);
-          if (m.slackId) ids.add(m.slackId);
-        }
-        return { ids, known: true };
-      } catch {
-        return { ids, known: false };
+      const members = await deps.directory.getMany([...ids]).catch(swallowAs("surface: mention roster", null));
+      for (const m of members?.values() ?? []) {
+        const key = foldPrincipalId(m.principalId);
+        if (key) ids.add(key);
+        if (m.slackId) ids.add(m.slackId);
       }
+      return { ids, known: members !== null };
     })();
     return mentionRoster;
   };
@@ -519,6 +516,21 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
     } catch (e) {
       return { ok: false, message: errMessage(e) };
     }
+  };
+  const pullHere = async (nothingHere: string, count?: number) => {
+    if (!surfaceContext)
+      return { ok: false as const, message: readBlockedMessage ?? "the surface can't be read from this turn" };
+    const target = currentDestination.target;
+    if (!target) return { ok: false as const, message: nothingHere };
+    const result = await surfaceContext.pull(input.surface ?? "unknown", {
+      conversationTarget: target,
+      viewer: actor.id,
+      ...rateLimitRecipient,
+      ...(count !== undefined ? { count } : {}),
+    });
+    if (!result) return { ok: false as const, message: "the surface didn't answer in time" };
+    if (result.note && !result.messages?.length) return { ok: false as const, message: result.note };
+    return { ok: true as const, result, target };
   };
   const buildDebugFooter = (): string | undefined => {
     if (!deps.surfaceDebugFooter || !deps.publicWebUrl) return undefined;
@@ -641,10 +653,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
     },
     react: async (input: SurfaceReactInput) => {
       const seq = postKeys.take();
-      const d = await resolveDestination({
-        ...(input.channel !== undefined ? { channel: input.channel } : {}),
-        ...(input.participants !== undefined ? { participants: input.participants } : {}),
-      });
+      const d = await resolveDestination(input);
       if (!d.ok) return { ok: false, message: d.message };
       if (d.destination.type === "principal")
         return { ok: false, message: "I can only react to a message in a channel, group DM, or this conversation." };
@@ -653,10 +662,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
     },
     edit: async (input: SurfaceEditInput) => {
       const seq = postKeys.take();
-      const d = await resolveDestination({
-        ...(input.channel !== undefined ? { channel: input.channel } : {}),
-        ...(input.participants !== undefined ? { participants: input.participants } : {}),
-      });
+      const d = await resolveDestination(input);
       if (!d.ok) return { ok: false, message: d.message };
       if (!editable(d.destination))
         return { ok: false, message: "I can only edit a Slack message in a channel, group DM, or this conversation." };
@@ -664,41 +670,22 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
     },
     delete: async (input: SurfaceDeleteInput) => {
       const seq = postKeys.take();
-      const d = await resolveDestination({
-        ...(input.channel !== undefined ? { channel: input.channel } : {}),
-        ...(input.participants !== undefined ? { participants: input.participants } : {}),
-      });
+      const d = await resolveDestination(input);
       if (!d.ok) return { ok: false, message: d.message };
       if (textOnly(d.destination)) return { ok: false, message: "Messages in this conversation can't be deleted." };
       return enqueue(withDelete(d.destination, { messageTs: input.ref }), "", seq);
     },
     readThread: async (opts?: { limit?: number }) => {
-      if (!surfaceContext)
-        return { ok: false, message: readBlockedMessage ?? "the surface can't be read from this turn" };
-      if (!currentDestination.target) return { ok: false, message: "this conversation has no thread to read" };
-      const result = await surfaceContext.pull(input.surface ?? "unknown", {
-        conversationTarget: currentDestination.target,
-        viewer: actor.id,
-        ...rateLimitRecipient,
-        ...(opts?.limit !== undefined ? { count: Math.max(1, Math.min(SURFACE_READ_MAX, opts.limit)) } : {}),
-      });
-      if (!result) return { ok: false, message: "the surface didn't answer in time" };
-      if (result.note && !result.messages?.length) return { ok: false, message: result.note };
+      const count = opts?.limit === undefined ? undefined : Math.max(1, Math.min(SURFACE_READ_MAX, opts.limit));
+      const pulled = await pullHere("this conversation has no thread to read", count);
+      if (!pulled.ok) return pulled;
+      const { result } = pulled;
       return { ok: true, messages: result.messages, ...(result.note ? { message: result.note } : {}) };
     },
     whatsNew: async (opts?: { since?: string }) => {
-      if (!surfaceContext)
-        return { ok: false, message: readBlockedMessage ?? "the surface can't be read from this turn" };
-      const dest = currentDestination;
-      if (!dest.target) return { ok: false, message: "this conversation has nothing to check" };
-      const result = await surfaceContext.pull(input.surface ?? "unknown", {
-        conversationTarget: dest.target,
-        viewer: actor.id,
-        ...rateLimitRecipient,
-        count: SURFACE_READ_MAX,
-      });
-      if (!result) return { ok: false, message: "the surface didn't answer in time" };
-      if (result.note && !result.messages?.length) return { ok: false, message: result.note };
+      const pulled = await pullHere("this conversation has nothing to check", SURFACE_READ_MAX);
+      if (!pulled.ok) return pulled;
+      const { result, target } = pulled;
       const msgs = (result.messages ?? []) as Array<{ ts?: string; threadTs?: string }>;
       const since = opts?.since;
       const self = new Set(result.selfTs);
@@ -706,7 +693,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
         (m) => typeof m?.ts === "string" && (since === undefined || m.ts > since) && !self.has(m.ts),
       );
       const isDm = conversation.kind === "dm";
-      const hereRoot = dest.target.slice(dest.target.lastIndexOf(":") + 1);
+      const hereRoot = target.slice(target.lastIndexOf(":") + 1);
       const otherRoots = new Set<string>();
       let hereNew = 0;
       for (const m of newer) {
