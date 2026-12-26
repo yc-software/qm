@@ -27,6 +27,7 @@ import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
 import type { Tenant } from "../src/tenants/context.ts";
 import { testTenant } from "./support/test-tenant.ts";
+import { fakeRes } from "./support/route-response.ts";
 
 const ORG = "default-org";
 
@@ -799,16 +800,7 @@ test("a token without the person's authority cannot MOVE a personal skill INTO a
 });
 
 function callShareRoute(state: FakeState, capability: CapabilityClaims | null, body: unknown, signOff = true) {
-  const out: { status?: number; body?: any } = {};
-  const res = {
-    getHeader() {},
-    writeHead(s: number) {
-      out.status = s;
-    },
-    end(d?: string) {
-      out.body = d ? JSON.parse(d) : undefined;
-    },
-  };
+  const { res, out } = fakeRes();
   const signedOff = signOffs({ getItems: async () => [] });
   const run = { actorId: capability?.actorId ?? "", sessionId: "dm:live", runId: `live:${capability?.actorId}` };
   const approved =
@@ -827,7 +819,7 @@ function callShareRoute(state: FakeState, capability: CapabilityClaims | null, b
     body,
     capability: capability && { ...liveRunClaims(capability.actorId), sessionId: "dm:live", ...capability },
   } as unknown as ApiCtx;
-  return shareRoute(ctx).then(() => out);
+  return shareRoute(ctx).then(() => out as { status: number; body: any });
 }
 
 test("POST /v1/share: a single toScope (scope id) → 200 grant; a name → directory-resolved", async () => {
@@ -846,16 +838,7 @@ test("POST /v1/share: a single toScope (scope id) → 200 grant; a name → dire
 
   const state = await ownerState();
   const callBrowser = async (fn: (ctx: ApiCtx) => Promise<void>, body?: unknown) => {
-    const out: { status?: number; body?: any } = {};
-    const res = {
-      getHeader() {},
-      writeHead(s: number) {
-        out.status = s;
-      },
-      end(d?: string) {
-        out.body = d ? JSON.parse(d) : undefined;
-      },
-    };
+    const { res, out } = fakeRes();
     const app = fakeApp(state);
     await fn({
       res,
@@ -869,7 +852,7 @@ test("POST /v1/share: a single toScope (scope id) → 200 grant; a name → dire
       actor: { p: "U1", exp: 9_999_999_999 },
       body,
     } as unknown as ApiCtx);
-    return out;
+    return out as { status: number; body: any };
   };
   assert.equal((await callBrowser(readShares)).status, 200);
   const posted = await callBrowser(changeShares, { scope: scopeId("channel", "C1"), access: "view" });

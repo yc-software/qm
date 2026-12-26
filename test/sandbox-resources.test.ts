@@ -13,7 +13,7 @@ import {
   type SandboxResources,
   type SandboxDefault,
 } from "../src/sandbox/sandbox-resources.ts";
-import { createSandboxRouter } from "../src/sandbox/sandbox-routing.ts";
+import { createSandboxRouter, type SandboxBackendName } from "../src/sandbox/sandbox-routing.ts";
 import {
   upgradeLegacySandboxes,
   legacySandboxBackendForScope,
@@ -36,6 +36,25 @@ async function jobComputers(resources: SandboxResources): Promise<SandboxResourc
   const found: SandboxResource[] = [];
   await resources.eachJobComputer(async (computer) => void found.push(computer));
   return found;
+}
+
+function turnSandboxes(sandbox: Sandbox, sandboxResources: SandboxResources, overrides: object = {}) {
+  return createTurnSandboxes({
+    deps: { sandbox, sandboxResources },
+    input: { origin: { kind: "user" } },
+    actor: { id: "alice", type: "internal" },
+    session: { id: "s" },
+    resolution: { writableScopeId: "personal:alice", readOnlyScopeIds: [] },
+    scopeId: "personal:alice",
+    memoryScopeId: "personal:alice",
+    transferId: "t",
+    turnSessionKey: "s",
+    connectorEnv: {},
+    visibleSkills: [],
+    visibleSkillsForTurn: async () => [],
+    perf: { credsMs: 0 },
+    ...overrides,
+  } as unknown as TurnSandboxContext);
 }
 
 function fixture(configure?: (backend: Sandbox) => void, legacyScopes = ["personal:alice"]) {
@@ -109,7 +128,12 @@ function fixture(configure?: (backend: Sandbox) => void, legacyScopes = ["person
   } satisfies Parameters<typeof createSandboxResources>[0];
   const resources = createSandboxResources(options);
   const router = createSandboxRouter({ backends: { local: backend }, defaultBackend: "local", resources });
-  return { records, defaults, routes, resources, router, provisioned, backend, options, marker, upgrade };
+  const renamed = (name: SandboxBackendName, sandbox = backend) => {
+    const backends = { [name]: sandbox };
+    const resources = createSandboxResources({ ...options, backends, defaultBackend: name });
+    return { resources, router: createSandboxRouter({ backends, defaultBackend: name, resources }) };
+  };
+  return { records, defaults, routes, resources, router, provisioned, backend, options, marker, upgrade, renamed };
 }
 
 test("blank sandbox identities coexist and default changes never copy files or redirect existing handles", async () => {
@@ -387,21 +411,7 @@ test("turn default changes invalidate cached provisioning while explicit calls d
   const a = await resources.create("alice", "personal:alice", "local");
   const b = await resources.create("alice", "personal:alice", "local");
   await resources.setDefault("alice", "personal:alice", a.id);
-  const turn = createTurnSandboxes({
-    deps: { sandbox: router, sandboxResources: resources },
-    input: { origin: { kind: "user" } },
-    actor: { id: "alice", type: "internal" },
-    session: { id: "s" },
-    resolution: { writableScopeId: "personal:alice", readOnlyScopeIds: [] },
-    scopeId: "personal:alice",
-    memoryScopeId: "personal:alice",
-    transferId: "t",
-    turnSessionKey: "s",
-    connectorEnv: { AGENT_API_TOKEN: "scope-token" },
-    visibleSkills: [],
-    visibleSkillsForTurn: async () => [],
-    perf: { credsMs: 0 },
-  } as unknown as TurnSandboxContext);
+  const turn = turnSandboxes(router, resources, { connectorEnv: { AGENT_API_TOKEN: "scope-token" } });
   const old = await turn.provision();
   await resources.setDefault("alice", "personal:alice", b.id);
   turn.invalidateProvision();
@@ -872,9 +882,8 @@ test(
   "Modal provisioning and destructive cleanup proceed while a command is in flight",
   { timeout: 10000 },
   async () => {
-    const { options, backend } = fixture();
-    const resources = createSandboxResources({ ...options, backends: { modal: backend }, defaultBackend: "modal" });
-    const router = createSandboxRouter({ backends: { modal: backend }, defaultBackend: "modal", resources });
+    const { backend, renamed } = fixture();
+    const { resources, router } = renamed("modal");
     const record = await resources.create("alice", "personal:alice", "modal");
     const handle = await router.provision("personal:alice", { sandboxId: record.id });
     const entered = Promise.withResolvers<void>();
@@ -908,9 +917,8 @@ test(
 );
 
 test("concurrent commands on one Sprites computer run together", { timeout: 10000 }, async () => {
-  const { options, backend } = fixture();
-  const resources = createSandboxResources({ ...options, backends: { sprites: backend }, defaultBackend: "sprites" });
-  const router = createSandboxRouter({ backends: { sprites: backend }, defaultBackend: "sprites", resources });
+  const { backend, renamed } = fixture();
+  const { resources, router } = renamed("sprites");
   const record = await resources.create("alice", "personal:alice", "sprites");
   const handle = await router.provision("personal:alice", { sandboxId: record.id });
   const release = Promise.withResolvers<void>();
@@ -932,10 +940,9 @@ test("concurrent commands on one Sprites computer run together", { timeout: 1000
 });
 
 test("parking teardown does not queue behind an in-flight command", { timeout: 10000 }, async () => {
-  const { options, backend } = fixture();
+  const { backend, renamed } = fixture();
   const parking: Sandbox = { ...backend, profile: { ...backend.profile, parksOnTeardown: true } };
-  const resources = createSandboxResources({ ...options, backends: { e2b: parking }, defaultBackend: "e2b" });
-  const router = createSandboxRouter({ backends: { e2b: parking }, defaultBackend: "e2b", resources });
+  const { resources, router } = renamed("e2b", parking);
   const record = await resources.create("alice", "personal:alice", "e2b");
   const handle = await router.provision("personal:alice", { sandboxId: record.id });
   const entered = Promise.withResolvers<void>();
@@ -961,10 +968,9 @@ test("parking teardown does not queue behind an in-flight command", { timeout: 1
 });
 
 test("a parking teardown keeps the computer warm when another run holds it by the time it parks", async () => {
-  const { options, backend } = fixture();
+  const { backend, renamed } = fixture();
   const parking: Sandbox = { ...backend, profile: { ...backend.profile, parksOnTeardown: true } };
-  const resources = createSandboxResources({ ...options, backends: { e2b: parking }, defaultBackend: "e2b" });
-  const router = createSandboxRouter({ backends: { e2b: parking }, defaultBackend: "e2b", resources });
+  const { resources, router } = renamed("e2b", parking);
   const record = await resources.create("alice", "personal:alice", "e2b");
   const handle = await router.provision("personal:alice", { sandboxId: record.id });
   const teardowns: unknown[] = [];
@@ -1066,10 +1072,9 @@ test("a computer stays held until its last live run releases it, and ended runs 
 });
 
 test("two concurrent turns on one parking computer: only the last turn to finish parks it", async () => {
-  const { options, backend } = fixture();
+  const { backend, renamed } = fixture();
   const parking: Sandbox = { ...backend, profile: { ...backend.profile, parksOnTeardown: true } };
-  const resources = createSandboxResources({ ...options, backends: { e2b: parking }, defaultBackend: "e2b" });
-  const router = createSandboxRouter({ backends: { e2b: parking }, defaultBackend: "e2b", resources });
+  const { resources, router } = renamed("e2b", parking);
   const record = await resources.create("alice", "personal:alice", "e2b");
   await resources.setDefault("alice", "personal:alice", record.id);
   const teardowns: unknown[] = [];
@@ -1082,21 +1087,13 @@ test("two concurrent turns on one parking computer: only the last turn to finish
     return ((await runs.claim("worker", 60_000))[0] ?? null)!;
   };
   const turn = (runId: string, sessionId: string) =>
-    createTurnSandboxes({
+    turnSandboxes(router, resources, {
       deps: { sandbox: router, sandboxResources: resources, runs },
       input: { origin: { kind: "user" }, runId },
-      actor: { id: "alice", type: "internal" },
       session: { id: sessionId },
-      resolution: { writableScopeId: "personal:alice", readOnlyScopeIds: [] },
-      scopeId: "personal:alice",
-      memoryScopeId: "personal:alice",
       transferId: runId,
       turnSessionKey: sessionId,
-      connectorEnv: {},
-      visibleSkills: [],
-      visibleSkillsForTurn: async () => [],
-      perf: { credsMs: 0 },
-    } as unknown as TurnSandboxContext);
+    });
   const a = await start("sa");
   const b = await start("sb");
   const first = turn(a.id, "sa");
@@ -1114,17 +1111,7 @@ test("same-name skills from distinct sources keep their materialized assets sepa
   const { resources, router } = fixture();
   const record = await resources.create("alice", "personal:alice", "local");
   await resources.setDefault("alice", "personal:alice", record.id);
-  const turn = createTurnSandboxes({
-    deps: { sandbox: router, sandboxResources: resources },
-    input: { origin: { kind: "user" } },
-    actor: { id: "alice", type: "internal" },
-    session: { id: "s" },
-    resolution: { writableScopeId: "personal:alice", readOnlyScopeIds: [] },
-    scopeId: "personal:alice",
-    memoryScopeId: "personal:alice",
-    transferId: "t",
-    turnSessionKey: "s",
-    connectorEnv: {},
+  const turn = turnSandboxes(router, resources, {
     visibleSkillsForTurn: async (sources: readonly string[] = ["org:example", "personal:alice"]) =>
       sources.map((source) => ({
         skill: {
@@ -1139,7 +1126,7 @@ test("same-name skills from distinct sources keep their materialized assets sepa
         },
         shadowed: [],
       })),
-  } as unknown as TurnSandboxContext);
+  });
   const a = await turn.useSkill("helper", "SKILL.md", undefined, "org:example");
   const b = await turn.useSkill("helper", "SKILL.md", undefined, "personal:alice");
   const again = await turn.useSkill("helper", "SKILL.md", undefined, "org:example");
