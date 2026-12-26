@@ -127,17 +127,13 @@ export function renderServiceEnv(
     ...(coreAccess ? { DATABASE_URL: connections.databaseUrl } : {}),
     PUBLIC_API_URL: config.apiUrl ?? config.publicUrl,
   };
+  const pluginNames = config.plugins.filter((item) => item.coreAccess !== false).map((item) => item.name);
   for (const secret of computedSecrets(config)) {
     const value = secret.managedBy === "render" ? managedValues[secret.name] : values.get(secret.name);
     if (value === undefined || secret.managedBy === "terraform") continue;
-    for (const name of runtimeSecretNames(
-      service,
-      secret,
-      config.plugins.filter((item) => item.coreAccess !== false).map((item) => item.name),
-    ))
-      out[name] = value;
+    for (const name of runtimeSecretNames(service, secret, pluginNames)) out[name] = value;
   }
-  if (service === "core")
+  if (service === "core") {
     Object.assign(out, {
       ...securityScreenEnv(config),
       ...renderManagedCoreEnv(render, config.sandbox?.baseImage),
@@ -147,7 +143,6 @@ export function renderServiceEnv(
       ...(config.model ? { PI_MODEL: config.model } : {}),
       ...(config.modelProvider ? { MODEL_PROVIDER: config.modelProvider } : {}),
     });
-  if (service === "core") {
     out.AUTH_ALLOWED_EMAIL_DOMAIN =
       (config.services.includes("auth") ? config.env.auth?.AUTH_ALLOWED_EMAIL_DOMAIN : undefined) ??
       config.env.core?.AUTH_ALLOWED_EMAIL_DOMAIN ??
