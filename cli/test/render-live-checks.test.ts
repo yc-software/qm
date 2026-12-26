@@ -50,7 +50,7 @@ test("Render live checks cancel a job that exceeds the deadline", async (t) => {
   };
   await assert.rejects(
     async () => d.backend.checkLive!({ report: false }),
-    /job-acmecanary did not finish within 20 minutes/,
+    /job-acmecanary .+ did not become ready in 20 minutes/,
   );
   assert.equal(
     c.calls.filter((call) => call.path.includes("/jobs/") && call.path.endsWith("/cancel") && call.method === "POST")
