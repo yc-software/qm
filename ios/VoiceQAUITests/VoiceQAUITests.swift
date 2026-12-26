@@ -116,9 +116,14 @@ final class VoiceQAUITests: XCTestCase {
     check("signed in", signedIn)
     guard signedIn else { return }
     shot("01-signed-in")
-    XCTAssertTrue(tapWhenReady(app.buttons["Talk to QM"].firstMatch, 20))
     let start = app.buttons["Start voice"].firstMatch
-    let started = tapWhenReady(start, 60)
+    var started = false
+    for attempt in 1...3 where !started {
+      XCTAssertTrue(tapWhenReady(app.buttons["Talk to QM"].firstMatch, 20))
+      mark("tapped Talk to QM \(attempt)")
+      started = tapWhenReady(start, 20)
+      if !started { shot("talk-no-start-\(attempt)", tree: true) }
+    }
     check("tapped Start voice", started)
     mark("start voice tapped")
     guard started else {
