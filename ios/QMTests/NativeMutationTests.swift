@@ -55,7 +55,7 @@ final class NativeMutationTests: XCTestCase {
     configuration.protocolClasses = [NativeMutationProtocol.self]
     let client = APIClient(
       baseURL: URL(string: "https://mutation.example")!, configuration: configuration)
-    let model = SkillsModel(client: client, user: "alice")
+    let model = SkillsModel(client: client, personalScope: "personal:alice")
     let save = Task {
       await model.mutate(path: "api/skills/s1", method: "PUT", body: ["body": "Changed"])
     }

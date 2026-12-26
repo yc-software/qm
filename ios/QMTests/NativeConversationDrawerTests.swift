@@ -123,7 +123,8 @@ final class NativeConversationDrawerTests: XCTestCase {
 
   func testWorkspaceGroupsAllPermittedDestinationsInThreeSections() {
     let identity = Identity(
-      user: "test", companyName: nil, displayName: "Test", permissions: ["inbox", "loops"])
+      user: "test", personalScope: "personal:test", companyName: nil, displayName: "Test",
+      permissions: ["inbox", "loops"])
     XCTAssertEqual(
       WorkspaceDestination.sections(for: identity).map(\.destinations.count), [5, 3, 5])
   }

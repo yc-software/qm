@@ -252,6 +252,7 @@ final class AppModel {
       }
       let account = client.baseURL.absoluteString + user.user
       if cleanedAccount != account {
+        try DraftStore.settleUnsent(account, personalScope: user.personalScope)
         try DraftStore.pruneAttachments(account)
         client.vault.setUser(user.user)
         cleanedAccount = account
@@ -461,7 +462,7 @@ final class AppModel {
   }
 
   func newConversation() -> Conversation? {
-    identity.map { .draft(user: $0.user) }
+    identity.map { .draft(user: $0.user, scopeId: $0.personalScope) }
   }
 
   private func unregisterPushDevice(from client: APIClient?) {

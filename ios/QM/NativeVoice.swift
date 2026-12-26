@@ -172,6 +172,7 @@ final class NativeVoiceModel: NSObject {
   private var threadRef = ""
   private var scopeID = ""
   private var user = ""
+  private var personalScope = ""
   private var resuming = false
   private let microphonePermission: @MainActor () async -> Bool
   init(
@@ -196,6 +197,7 @@ final class NativeVoiceModel: NSObject {
       let (me, settings) = try await (identity, capability)
       try Task.checkCancellation()
       user = me.user
+      personalScope = me.personalScope
       available = settings.enabled
       voices = settings.voices ?? []
       voice = settings.voice ?? ""
@@ -263,7 +265,7 @@ final class NativeVoiceModel: NSObject {
     if threadRef.isEmpty {
       threadRef =
         conversation?.threadRef ?? "web:\(user):voice-\(UUID().uuidString.lowercased())"
-      scopeID = conversation?.scopeId ?? "personal:\(user)"
+      scopeID = conversation?.scopeId ?? personalScope
     }
     remember()
     do {

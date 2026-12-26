@@ -24,7 +24,7 @@ struct WorkspaceTests {
 
   private func workspace() throws -> Workspace {
     let server = NativeRouteProtocol.Server()
-    server.reply("GET /me", #"{"user":"test"}"#)
+    server.reply("GET /me", #"{"user":"test","personalScope":"personal:test"}"#)
     server.reply("GET /api/contexts", #"{"contexts":[]}"#)
     let model = AppModel(
       defaults: UserDefaults(suiteName: "workspace-\(server.host)")!,
@@ -37,10 +37,10 @@ struct WorkspaceTests {
   private func session(
     _ id: String, activity: Double, pinned: Bool = false, awaiting: Bool = false,
     archived: Bool = false, unread: Bool = false, mentions: Int? = nil, title: String? = nil,
-    color: String? = nil
+    color: String? = nil, scope: String = "personal:test"
   ) -> String {
     let fields: [String?] = [
-      #""id":"\#(id)""#, #""scopeId":"personal:test""#, #""threadRef":"web:test:\#(id)""#,
+      #""id":"\#(id)""#, #""scopeId":"\#(scope)""#, #""threadRef":"web:test:\#(id)""#,
       #""surface":"web""#, #""canContinue":true"#, #""lastActivityAt":\#(activity)"#,
       #""pinned":\#(pinned)"#, #""awaitingInput":\#(awaiting)"#, #""archived":\#(archived)"#,
       #""unread":\#(unread)"#, mentions.map { #""mentions":\#($0)"# },
@@ -409,7 +409,37 @@ struct WorkspaceTests {
     #expect(workspace.patches("srv") == [["unread": false]])
   }
 
-  @Test func unsentDraftsLeadTheListAndUntitledRowsNameTheirSurface() async throws {
+  @Test func pendingSendsLeadTheListAndUntitledRowsNameTheirSurface() async throws {
+    let workspace = try workspace()
+    let model = workspace.model
+    let account = workspace.client.baseURL.absoluteString + "test"
+    defer {
+      model.signOut()
+      DraftStore.removeAccount(account)
+    }
+    let drafted = Conversation(
+      id: "x", scopeId: "personal:test", threadRef: "web:test:x", surface: "web", localOnly: true)
+    try DraftStore(account: account, thread: drafted.threadRef).write(
+      .init(pending: .init(text: "Unsent idea", idempotencyKey: "k"), conversation: drafted))
+    workspace.server.reply("GET /me", #"{"user":"test","personalScope":"personal:u1"}"#)
+    workspace.server.reply(
+      workspace.sessions, page([session("a", activity: 10, scope: "personal:u1")]))
+    await model.load()
+    #expect(model.conversations.map(\.id) == ["x", "a"])
+    #expect(model.conversations.map(\.label) == ["Unsent idea", "Web chat"])
+    #expect(
+      NativeConversationSection.grouped(model.conversations, contexts: [:]).map(\.id)
+        == ["scope:personal:u1"])
+    #expect(model.newConversation()?.scopeId == "personal:u1")
+    let channel = Conversation(
+      id: "c", scopeId: "channel:C1", threadRef: "ch:C1", surface: "slack", channelName: "launch")
+    #expect(channel.label == "#launch")
+    #expect(
+      Conversation(id: "d", scopeId: "personal:test", threadRef: "dm:D1", surface: "slack").label
+        == "Direct message")
+  }
+
+  @Test func unsentTextCarriesIntoTheNextNewChatInsteadOfListing() async throws {
     let workspace = try workspace()
     let model = workspace.model
     let account = workspace.client.baseURL.absoluteString + "test"
@@ -422,18 +452,25 @@ struct WorkspaceTests {
     try DraftStore(account: account, thread: drafted.threadRef).write(
       .init(text: "Unsent idea", conversation: drafted))
     workspace.server.reply(workspace.sessions, page([session("a", activity: 10)]))
+    workspace.server.reply("POST /api/turn", #"{"status":"ok","reply":"Done"}"#)
     await model.load()
-    #expect(model.conversations.map(\.id) == ["x", "a"])
-    #expect(model.conversations.map(\.label) == ["Unsent idea", "Web chat"])
-    let channel = Conversation(
-      id: "c", scopeId: "channel:C1", threadRef: "ch:C1", surface: "slack", channelName: "launch")
-    #expect(channel.label == "#launch")
-    #expect(
-      Conversation(id: "d", scopeId: "personal:test", threadRef: "dm:D1", surface: "slack").label
-        == "Direct message")
+    #expect(model.conversations.map(\.id) == ["a"])
+    func newChat() throws -> ChatModel {
+      ChatModel(
+        conversation: try #require(model.newConversation()), client: workspace.client,
+        user: "test", knownSession: false)
+    }
+    let chat = try newChat()
+    #expect(chat.draft == "Unsent idea")
+    chat.draft = "Revised idea"
+    chat.saveDraft()
+    #expect(try newChat().draft == "Revised idea")
+    await chat.send()
+    #expect(chat.draft == "")
+    #expect(try newChat().draft == "")
   }
 
-  @Test func anUnsentDraftStaysOffTheWaitingAndArchivedPages() async throws {
+  @Test func aPendingSendStaysOffTheWaitingAndArchivedPages() async throws {
     let workspace = try workspace()
     let model = workspace.model
     let account = workspace.client.baseURL.absoluteString + "test"
@@ -444,7 +481,7 @@ struct WorkspaceTests {
     let drafted = Conversation(
       id: "x", scopeId: "personal:test", threadRef: "web:test:x", surface: "web", localOnly: true)
     try DraftStore(account: account, thread: drafted.threadRef).write(
-      .init(text: "Unsent idea", conversation: drafted))
+      .init(pending: .init(text: "Unsent idea", idempotencyKey: "k"), conversation: drafted))
     workspace.server.reply(workspace.sessions, page([session("a", activity: 10)]))
     workspace.server.reply(
       workspace.sessions([.init(name: "status", value: "waiting")]),
@@ -498,7 +535,7 @@ struct WorkspaceTests {
     #expect(contexts.loadingMore == nil)
   }
 
-  @Test func loadMoreReplacesADraftRowWithTheServerRow() async throws {
+  @Test func loadMoreReplacesAPendingRowWithTheServerRow() async throws {
     let workspace = try workspace()
     let model = workspace.model
     let account = workspace.client.baseURL.absoluteString + "test"
@@ -510,7 +547,7 @@ struct WorkspaceTests {
       id: "x", scopeId: "personal:test", threadRef: "web:test:x", surface: "web",
       canContinue: true)
     try DraftStore(account: account, thread: drafted.threadRef).write(
-      .init(text: "Unsent reply", conversation: drafted))
+      .init(pending: .init(text: "Unsent reply", idempotencyKey: "k"), conversation: drafted))
     workspace.server.reply(
       workspace.sessions,
       page([session("a", activity: 10), session("b", activity: 9)], next: "9.b"))
@@ -685,9 +722,10 @@ struct WorkspaceTests {
   }
 
   @Test func browseUsesServerCapabilities() throws {
-    let restricted = try JSONDecoder().decode(Identity.self, from: Data(#"{"user":"test"}"#.utf8))
+    let me = #""user":"test","personalScope":"personal:test""#
+    let restricted = try JSONDecoder().decode(Identity.self, from: Data("{\(me)}".utf8))
     let full = try JSONDecoder().decode(
-      Identity.self, from: Data(#"{"user":"test","permissions":["inbox","loops","admin"]}"#.utf8))
+      Identity.self, from: Data(#"{\#(me),"permissions":["inbox","loops","admin"]}"#.utf8))
     let basicIDs = Set(WorkspaceDestination.available(to: restricted).map(\.id))
     let fullIDs = Set(WorkspaceDestination.available(to: full).map(\.id))
     #expect(!basicIDs.contains("inbox"))

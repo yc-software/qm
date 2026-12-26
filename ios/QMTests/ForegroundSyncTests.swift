@@ -35,7 +35,7 @@ final class ForegroundSyncProtocol: URLProtocol, @unchecked Sendable {
     let body: String
     switch request.url!.path {
     case "/me":
-      body = #"{"user":"test"}"#
+      body = #"{"user":"test","personalScope":"personal:test"}"#
     case "/api/contexts":
       body = #"{"contexts":[]}"#
     case "/api/sessions":
