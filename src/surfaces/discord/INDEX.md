@@ -6,7 +6,7 @@ A workspace (tenant) admin connects one Discord bot to one Discord server ("guil
 
 ## Entry points
 
-- `src/surfaces/discord/integration.ts#createDiscordIntegration`: built once in `src/wiring.ts#createDiscordIntegration`; returns `admin`, `start`, `stop`. `start` is called with the other background work (`src/wiring.ts#discord.start()`), so only when `src/wiring.ts#backgroundWorkEnabled` is true.
+- `src/surfaces/discord/integration.ts#createDiscordIntegration`: built once in `src/wiring.ts#createDiscordIntegration`; returns `admin`, `start`, `stop`. `start` is called with the other background work (`src/wiring.ts#periodicWorkers`, started in `src/wiring.ts#function startBackground`), so only when `src/wiring.ts#backgroundWorkEnabled` is true.
 - `GET`, `PUT`, `DELETE /v1/admin/discord-tenant` (`src/api/routes/admin.ts#/v1/admin/discord-tenant`): the handlers in `src/api/routes/admin/discord-tenant.ts#putDiscordTenant` call `status`, `connect` and `disconnect` of `src/surfaces/discord/admin.ts#createDiscordAdmin`. A thrown `DiscordConfigurationError` becomes a 400 that shows its message to the admin (`src/api/routes/admin/discord-tenant.ts#invalid_discord_tenant`). The three routes are not flagged `owner: true`, so only an `org_admin` passes; an agent's capability token is refused as portal-only (rule: `src/api/routes/INDEX.md`, Agent callers). The settings page is `plugins/web-ui/src/admin/discord.ts#/api/discord-tenant`.
 - `src/surfaces/discord/client.ts#createDiscordClient`: handed to the shared chat runtime in `src/wiring.ts#createDiscordClient(getClient, canDm)`.
 - `src/surfaces/discord/client.ts#DISCORD_HOST`: surface kind `discord` and its flags; wiring reads it for the surface registry and the approval-card routes.
@@ -36,7 +36,7 @@ A workspace (tenant) admin connects one Discord bot to one Discord server ("guil
 ## State
 
 - `tenants.settings->'discord'` (`src/surfaces/discord/settings.ts#discordSettingsSchema`), durable: `guildId`, `guildName`, `botUserId`, `botUsername`, `tokenRef`, `version`, `updatedAt`, `updatedBy`, `gatewayError`. Written through `src/surfaces/discord/settings.ts#qm_set_discord_settings` under the advisory lock `discord-config:<tenant id>` (`src/surfaces/discord/settings.ts#withDiscordSettings`) by `connect`, `disconnect` and `src/surfaces/discord/integration.ts#recordError`.
-- Secret store, durable (built in `src/wiring.ts#deriveConnectorKey(config.connectorSecretKey, "discord")`): the bot token under `discord-<tenant id>-<version>`. Replaced and disconnected tokens are deleted. The token is in neither the settings nor `status`.
+- Secret store, durable (built in `src/wiring.ts#deriveConnectorKey(connectorSecretKey, "discord")`): the bot token under `discord-<tenant id>-<version>`. Replaced and disconnected tokens are deleted. The token is in neither the settings nor `status`.
 - User mappings, durable: principal links from `discord:<user id>` to an email with origin `discord-settings` (`src/surfaces/discord/settings.ts#DISCORD_LINK_ORIGIN`). They are not part of the settings object.
 - SQL function `qm_discord_bindings` (`db/schema.sql#qm_discord_bindings`): tenant id and settings `version` of each serving tenant that has a binding, optionally for one guild. It is the reconciler's wanted list and the guild-to-tenant lookup.
 - In memory only, rebuilt by the reconciler after a restart: `slots` (per tenant: version, live bot, start in progress, stopped, retry time), `active` (guild id to live bot), `lookups` (tenant lookups in flight) and the gateway's per-message event queue.

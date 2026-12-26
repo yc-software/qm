@@ -39,7 +39,7 @@ A notice is a title and body telling one person that a conversation needs them: 
 
 - Cutting a notice body to a byte budget, counting JSON-escaped bytes: `src/notifications/reply-notifications.ts#fitReplyNotice`.
 - One fan-out for the bus event and push: `SendNotices` from `src/notifications/reply-notifications.ts#createNoticeSender`. A new notice source passes it `AddressedReplyNotice` values, as `withMentionNotices` does; set `highSignal` so push is held, not dropped, while the person is on the web.
-- Person keys: `src/notifications/apns.ts#personKey` is a private helper that does the same job as the shared `src/directory/person.ts#personKey`, which `reply-notifications.ts` imports.
+- Person keys: both files key people with the shared `src/directory/person.ts#personKey`.
 - `ReplyNotice` is declared twice: `src/notifications/reply-notifications.ts#ReplyNotice` for the server and `plugins/web-ui/src/notifications.ts#ReplyNotice` for the browser.
 
 ## Files

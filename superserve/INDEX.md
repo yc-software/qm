@@ -39,7 +39,7 @@ Two hand-run Node scripts and their shared helpers. A template is the base image
 - Release to template name: `superserve/templates/common.ts#templateNameForRelease`. Exact-name lookup on top of the SDK's prefix listing: `superserve/templates/common.ts#findTemplateByName`.
 - These scripts are the only code in the repo that uses the SDK's `Template` class. They call `@superserve/sdk` directly. Core's wrapper, which only handles sandboxes, is separate: `src/sandbox/superserve-client.ts#createSdkSuperserveClient`.
 - Three tool lists, none derived from another: what the template installs (`superserve/templates/qm-agent.ts#buildSteps`), what the verifier checks (`superserve/templates/verify-qm-agent.ts#EXPECTED_TOOLS`), and what core reports for a superserve sandbox (`src/sandbox/superserve-sandbox.ts#const profile: AgentComputerProfile`).
-- The toolchain pins (`superserve/templates/qm-agent.ts#CLAUDE_CODE_VERSION`) are kept by hand alongside the other sandbox images' pins (root `INDEX.md`).
+- The toolchain pins (`superserve/templates/qm-agent.ts#CLAUDE_CODE_INSTALL_VERSION`) are kept by hand alongside the other sandbox images' pins (root `INDEX.md`).
 
 ## Files
 
